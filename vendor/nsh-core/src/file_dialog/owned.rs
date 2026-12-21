@@ -4,6 +4,7 @@ use std::{
     sync::{Arc, Mutex, MutexGuard},
 };
 
+use super::{OpenDialog, OpenDialogKind};
 use crate::{EventPayload, NodeId};
 
 /// One engine's opt-in route back to its root, never the surface's current engine.
@@ -151,6 +152,7 @@ fn notify(wake: Option<(PickBackend, u32)>) {
 
 struct Queued {
     owner: NodeId,
+    dialog: OpenDialog,
     control: PickControl,
 }
 
@@ -179,13 +181,28 @@ impl PartialEq for PickTicket {
 impl Eq for PickTicket {}
 
 impl PickTicket {
-    pub(crate) fn new(owner: NodeId, control: PickControl) -> Self {
-        Self(Arc::new(Queued { owner, control }))
+    /// Whatever `dialog` asks for, one file: a choice holds one path.
+    pub(crate) fn new(owner: NodeId, dialog: OpenDialog, control: PickControl) -> Self {
+        let dialog = OpenDialog {
+            kind: OpenDialogKind::Files,
+            multiple: false,
+            ..dialog
+        };
+        Self(Arc::new(Queued {
+            owner,
+            dialog,
+            control,
+        }))
     }
 
     /// The root of the originating window, not the focused window.
     pub fn owner(&self) -> NodeId {
         self.0.owner
+    }
+
+    /// The dialog to show: its title and file types.
+    pub fn dialog(&self) -> &OpenDialog {
+        &self.0.dialog
     }
 
     /// The identity to retain for delayed cancellation and cleanup.
