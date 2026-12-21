@@ -1771,8 +1771,10 @@ Where no backend runs, the frame answers that no dock is placed, so every openin
 separate focus targets. The hosts still own native placement and admission. Each host's box is its
 own custody editor; the arriving view's box is read-only until custody hands it the slot and its
 words (custody.md, "The view's duties"). The box that hands over keeps an editable field, whatever
-its host's admission, until it enters again: a key it hears meanwhile is late words for the slot it
-left. The active view
+its host's admission, until it enters again, and its last leave still takes a key already on its
+way after that: each is late words for the slot it left, which custody takes only while the slot
+stands where that leave left it, so they reach a taker that hasn't typed since and are refused
+otherwise (custody.md, "Late words"). The active view
 supplies the tab and Settings section when it hands over, and Chat focuses the destination composer.
 A click on Open as window or Back to the dock leaves the keyboard where it was: on Windows a press
 focuses the button it lands on unless a `focusable(false)` view holds it, so the button sits in one,
@@ -1783,7 +1785,11 @@ custody's, so an older editor can't overwrite them after a handover.
 
 Open as window asks `presence::wanted::Surfaces` for a window generation. The native owner
 reports `Shown` and shows the contents once the new window is visible; the reducer then hides the
-old panel. On Windows a tray pick opens it in front: the menu's owner keeps the foreground the
+old panel. The pop-out takes the keyboard only once admitted: it is declared not to activate when
+shown, a parked window comes back with `show`, and `admit` focuses it as a new or reused window
+becomes the host, before it reports `Shown`, while the dock is still in front. Until then keys stay
+with the dock's box, which still writes the draft and hands it over with them. A restore from
+minimized asks for no focus. On Windows a tray pick opens it in front: the menu's owner keeps the foreground the
 tray's click gave it until the window takes it. The pump returns it at once if there is no
 window ask; the Popout returns it at dispatch if it refuses that menu's ask without opening
 or focusing a window. Later window reports do not return a menu handoff. Focus still never gates

@@ -39,10 +39,14 @@ use visibility::{SAMPLE, Sight};
 const RECHECK: Duration = Duration::from_millis(50);
 
 fn declaration() -> Window {
+    // It takes the keyboard only once admitted (`Popout::admit`), so keys typed as it arrives
+    // stay with the box that still writes the draft.
+    let mut attributes = app_window_attributes();
+    attributes.activate = Some(false);
     let declared = window()
         .id("popout")
         .kind(WindowKind::Normal)
-        .attributes(app_window_attributes())
+        .attributes(attributes)
         .default_size(size(px(920.0), px(720.0)))
         .default_position(WindowPosition::Center)
         .restore_bounds(true);
@@ -297,7 +301,12 @@ impl Popout {
             }
             mounted.header.navigation.set(self.view.selected(landing));
         }
-        window.focus();
+        // A parked window comes back without the keyboard; it takes it once admitted.
+        if matches!(stage, Stage::Reusing(_)) {
+            window.show();
+        } else {
+            window.focus();
+        }
         match (stage, mounted) {
             (Stage::Reusing(_), Some(mounted)) => {
                 mounted.reused.set(true);
@@ -591,6 +600,9 @@ impl Popout {
     fn admit(&self, life: Life, mounted: &Mounted) {
         if matches!(life.stage, Stage::Opening | Stage::Reusing(_)) {
             mounted.writer.set(Some(self.view.claim()));
+            if let Some(window) = self.window.borrow().as_ref() {
+                window.focus();
+            }
         }
         self.life.set(Some(Life {
             stage: Stage::Shown,

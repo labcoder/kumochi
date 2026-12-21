@@ -109,11 +109,12 @@ fn assert_no_open_or_focus(batch: Option<nsh_core::MountBatch>) {
     }
 }
 
-fn mounted_hiding_popout() -> (
+/// Popout A's first batch, mounted on Windows, with the window it opens.
+fn opened_popout() -> (
     Core<crate::platform::TextEngine>,
     SlotChannels,
     NodeId,
-    nsh_core::main_thread::MainThreadTask,
+    nsh_core::MountBatch,
 ) {
     let mut core = Core::new(
         crate::platform::TextEngine::default(),
@@ -125,31 +126,117 @@ fn mounted_hiding_popout() -> (
     });
     core.set_tokens(crate::ui::theme::tokens().expect("the product theme"));
     core.mount_root(&Root::of::<MountedPopout>());
-    let id = core
-        .commit()
-        .expect("the imperative open batch")
+    let batch = core.commit().expect("the imperative open batch");
+    let id = batch
         .items
-        .into_iter()
+        .iter()
         .find_map(|item| match item {
             MountItem::Command {
                 id,
                 command: Command::Desktop(command),
             } if matches!(command.as_ref(), DesktopCommand::OpenWindow(open) if open.options.id == "popout") =>
             {
-                Some(id)
+                Some(*id)
             }
             _ => None,
         })
         .expect("Popout A opened");
-    let (actions, reports) = SLOT_CHANNELS.take().expect("the mounted Popout");
+    let channels = SLOT_CHANNELS.take().expect("the mounted Popout");
+    (core, channels, id, batch)
+}
+
+fn shown_state(
+    core: &mut Core<crate::platform::TextEngine>,
+    id: NodeId,
+    update: impl FnOnce(&mut WindowState),
+) {
     let bounds = rect(100.0, 80.0, 920.0, 720.0);
-    let shown = WindowState::new(bounds, WindowPlacement::new(WindowMode::Normal, bounds));
+    let mut state = WindowState::new(bounds, WindowPlacement::new(WindowMode::Normal, bounds));
+    update(&mut state);
     core.component_event(
         id,
         EventKind::Window,
-        &EventPayload::Window(Box::new(NativeWindowEvent::State(Box::new(shown)))),
+        &EventPayload::Window(Box::new(NativeWindowEvent::State(Box::new(state)))),
     );
     core.run_component_tasks();
+}
+
+fn focused_in(batch: Option<nsh_core::MountBatch>) -> Vec<NodeId> {
+    batch
+        .into_iter()
+        .flat_map(|batch| batch.items)
+        .filter_map(|item| match item {
+            MountItem::Command {
+                id,
+                command: Command::Desktop(command),
+            } if *command == DesktopCommand::Request(WindowRequest::Focus) => Some(id),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A pop-out opens without the keyboard and takes it once admitted, so keys typed as it arrives
+/// stay with the box that still writes; a restore from minimized asks for nothing. Mutations:
+/// declare the window activating, or focus it before admission or on a restore.
+#[test]
+fn a_popout_takes_the_keyboard_only_once_admitted() {
+    let (mut core, (_actions, reports), id, opened) = opened_popout();
+    let mut declared = None;
+    for item in &opened.items {
+        if let MountItem::Command {
+            command: Command::Desktop(command),
+            ..
+        } = item
+        {
+            match command.as_ref() {
+                DesktopCommand::OpenWindow(open) if open.options.id == "popout" => {
+                    declared = Some(open.options.attributes.activate);
+                }
+                DesktopCommand::Request(WindowRequest::Focus) => panic!("focused before admission"),
+                _ => {}
+            }
+        }
+    }
+    assert_eq!(
+        declared,
+        Some(Some(false)),
+        "the pop-out shows without activating"
+    );
+    shown_state(&mut core, id, |_| {});
+    assert_eq!(
+        focused_in(core.commit()),
+        [id],
+        "admission takes the keyboard"
+    );
+    let a = generation();
+    assert!(matches!(
+        reports.try_recv(),
+        Ok(NativeEvent::Window(WindowEvent::Report(g, WindowReport::Shown))) if g == a
+    ));
+    shown_state(&mut core, id, |state| state.minimized = true);
+    assert!(matches!(
+        reports.try_recv(),
+        Ok(NativeEvent::Window(WindowEvent::Report(g, WindowReport::Minimized))) if g == a
+    ));
+    shown_state(&mut core, id, |_| {});
+    assert!(matches!(
+        reports.try_recv(),
+        Ok(NativeEvent::Window(WindowEvent::Report(g, WindowReport::Shown))) if g == a
+    ));
+    assert!(
+        focused_in(core.commit()).is_empty(),
+        "a restore keeps its own focus"
+    );
+}
+
+fn mounted_hiding_popout() -> (
+    Core<crate::platform::TextEngine>,
+    SlotChannels,
+    NodeId,
+    nsh_core::main_thread::MainThreadTask,
+) {
+    let (mut core, (actions, reports), id, _) = opened_popout();
+    shown_state(&mut core, id, |_| {});
     core.commit();
     let a = generation();
     assert!(matches!(
@@ -309,7 +396,7 @@ fn a_confirmed_hide_parks_the_same_popout_for_a_fresh_generation() {
 
     let tray = crate::platform::shell::tray_tests::standalone_popout_pick(parked);
     slot_turn(&mut core, &actions, move |popout| popout.ask(tray));
-    let mut focused = Vec::new();
+    let mut shown = Vec::new();
     for item in core.commit().expect("the reuse batch").items {
         if let MountItem::Command {
             id,
@@ -317,12 +404,17 @@ fn a_confirmed_hide_parks_the_same_popout_for_a_fresh_generation() {
         } = item
         {
             assert!(!matches!(*command, DesktopCommand::OpenWindow(_)));
-            if *command == DesktopCommand::Request(WindowRequest::Focus) {
-                focused.push(id);
+            assert_ne!(
+                *command,
+                DesktopCommand::Request(WindowRequest::Focus),
+                "a reused host takes the keyboard only once admitted"
+            );
+            if *command == DesktopCommand::Request(WindowRequest::Show) {
+                shown.push(id);
             }
         }
     }
-    assert_eq!(focused, [id], "the same mounted host takes B's focus");
+    assert_eq!(shown, [id], "the same mounted host shows for B");
     assert!(
         core.take_main_thread_tasks().is_empty(),
         "the accepted menu ask keeps its handoff"
@@ -345,7 +437,7 @@ fn a_reused_popout_is_not_shown_from_a_parked_hosts_old_visible_state() {
 
     let b = successor();
     slot_turn(&mut core, &actions, move |popout| popout.ask(show_tasks(b)));
-    let mut focused = Vec::new();
+    let mut shown = Vec::new();
     for item in core.commit().expect("the reuse batch").items {
         if let MountItem::Command {
             id,
@@ -353,19 +445,24 @@ fn a_reused_popout_is_not_shown_from_a_parked_hosts_old_visible_state() {
         } = item
         {
             assert!(!matches!(*command, DesktopCommand::OpenWindow(_)));
-            if *command == DesktopCommand::Request(WindowRequest::Focus) {
-                focused.push(id);
+            assert_ne!(
+                *command,
+                DesktopCommand::Request(WindowRequest::Focus),
+                "a reused host takes the keyboard only once admitted"
+            );
+            if *command == DesktopCommand::Request(WindowRequest::Show) {
+                shown.push(id);
             }
         }
     }
-    assert_eq!(focused, [id], "the same mounted host takes B's focus");
+    assert_eq!(shown, [id], "the same mounted host shows for B");
     assert_eq!(
         reports.try_recv().ok().and_then(|event| match event {
             NativeEvent::Window(event) => Some(event),
             _ => None,
         }),
         None,
-        "the hide receipt and B's focus request are not a new native visibility report"
+        "the hide receipt and B's show request are not a new native visibility report"
     );
 }
 
