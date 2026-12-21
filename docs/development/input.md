@@ -1083,8 +1083,8 @@ outside it), and any other with nothing, so the draw-timing prompt itself draws 
 at picture `[120,120,240,60]` and a later front box at `[240,120,240,60]`, whose top edges
 share the span from 240 to 360, for the rows that pick between overlapping ink. A hold's audio never reaches the speech model:
 its words are the fixed `Mark the fixture's screen.`, so a hold with no words starts its run.
-The hold still needs audible audio from the microphone, as any hold does: one that stays quiet
-ends empty.
+Its audio also skips the check that ends a quiet hold empty, so a quiet room at night still
+starts one; the hold still needs its microphone audio to arrive, as any hold does.
 The Brain decides marks mode once at start. It refuses any value but `1` or `overlap`, the narrated hooks
 beside it, any OS but Windows, and the variable on a start without the drawing replay. Only
 then does it start its screen worker with `--screen-marks`, which logs that it generates

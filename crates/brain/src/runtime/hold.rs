@@ -951,6 +951,13 @@ impl Brain {
         let deadline = admitted_at
             + self.config.shell_tuning().start()
             + Duration::from_millis(u64::from(MAX_HOLD_CHUNKS) * 20);
+        #[cfg(draw_replay)]
+        let audio = if self.marks {
+            audio::Audio::heard()
+        } else {
+            audio::Audio::new()
+        };
+        #[cfg(not(draw_replay))]
         let audio = audio::Audio::new();
         if Instant::now() >= deadline {
             return self.hold_end(HoldStatus::Failed(HoldFailure::TimedOut), link);
