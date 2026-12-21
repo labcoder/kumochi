@@ -1077,7 +1077,9 @@ the shell's release starts its watch, the worker seals and shrinks the frame, an
 carries the picture. The replay lists its model as taking a picture, answers every first round
 that carries one with `fixtures/responses/draw_screen_marks.json` (a box with its label, an
 underline and an arrow, kept inside 960 by 540 picture pixels), and any other with nothing, so
-the draw-timing prompt itself draws nothing. The hold still needs words from the voice model.
+the draw-timing prompt itself draws nothing. Every hold's decoded words become the fixed
+`Mark the fixture's screen.`, so a silent hold starts its run; the speech-input model still has
+to be installed and decode, as for any hold.
 The Brain refuses any value but `1`, the narrated hooks beside it, and any OS but Windows,
 where the worker would capture; the worker, which inherits the Brain's environment, makes the
 pattern only for `1`.

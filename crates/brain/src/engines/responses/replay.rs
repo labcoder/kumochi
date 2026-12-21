@@ -37,6 +37,9 @@ const SPOKEN: [&str; 3] = [
     "A second mark joins it.",
     "The third mark ends the row.",
 ];
+/// What every hold says in the screen marks replay, whatever was heard; fixture text, not user
+/// content.
+pub(crate) const MARKS_WORDS: &str = "Mark the fixture's screen.";
 const COMPLETED: &str = "data: {\"type\":\"response.completed\"}\n\n";
 
 #[cfg(feature = "test-support")]

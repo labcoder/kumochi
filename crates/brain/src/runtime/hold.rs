@@ -1091,6 +1091,12 @@ impl Brain {
                 self.hold_decode(link)
             }
             Event::Decoded(_, SttResult::Text(text)) => {
+                #[cfg(draw_replay)]
+                let text = if self.marks_words {
+                    crate::engines::responses::replay::MARKS_WORDS.to_owned()
+                } else {
+                    text
+                };
                 if text.trim().is_empty() {
                     return self.hold_end(HoldStatus::Empty, link);
                 }
