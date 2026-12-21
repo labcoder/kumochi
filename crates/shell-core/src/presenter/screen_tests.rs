@@ -23,7 +23,7 @@ use super::{
     rect, scene_ids, snapshot,
 };
 use crate::input::TalkHeld;
-use crate::platform::screen_watch::{Changed, Sources};
+use crate::platform::screen_watch::{Changed, Sources, Unstarted};
 
 /// The newest run named when the keys came up; [`RUN`] is the hold's.
 const AFTER: RunId = RunId(4);
@@ -57,12 +57,16 @@ struct Scripted {
 }
 
 impl Sources for Scripted {
-    fn start(&mut self, changed: Changed, held: TalkHeld) -> bool {
+    fn start(&mut self, changed: Changed, held: TalkHeld) -> Result<(), Unstarted> {
         let mut log = self.log.borrow_mut();
         log.starts += 1;
         log.bit = Some(changed);
         log.held = Some(held);
-        self.starts
+        if self.starts {
+            Ok(())
+        } else {
+            Err(Unstarted::NotNow)
+        }
     }
 
     fn stop(&mut self) {
