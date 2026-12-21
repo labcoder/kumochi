@@ -1,3 +1,4 @@
+// Modified for Kumochi: nodes let go during a run keep their last values until it returns (docs/development/shell-nsh.md).
 //! Signals, memos, effects and owners on a Rust runtime.
 
 use std::{

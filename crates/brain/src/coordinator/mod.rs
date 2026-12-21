@@ -61,7 +61,7 @@ use crate::store::{Failure, Interruption, RunEnd, SceneState, UnsentScreen};
 use crate::voice::reply::ReportMode;
 
 pub use admission::{BuildContext, BuildKey, ContextBuilt, Unbuilt};
-pub use attached::{AttachedTurn, ImageFrame};
+pub use attached::{AttachedTurn, ImageFrame, NoImage};
 pub(crate) use availability::PictureRoutes;
 pub(crate) use availability::{Arrived, model_unavailable};
 pub use availability::{Availability, Ready, RefusedKey};
@@ -78,7 +78,7 @@ pub use model_choice::ModelRead;
 pub use speech::{DRAIN_STALL, QUIET_TIMEOUT, Synthesized};
 pub use store_op::{LocalArrival, ReplyText, StoreOp, SummaryText};
 pub use tools::{MAX_CALLS, MAX_ROUNDS, RoundItems};
-pub use typed::{TypedPicture, TypedRead, TypedSnapshot, TypedTurn};
+pub use typed::{Picked, TypedPicture, TypedRead, TypedSnapshot, TypedTurn};
 mod page;
 pub use page::PageKey;
 
@@ -219,8 +219,6 @@ pub enum Input {
     /// A typed turn that asked for the screen with a covered release; intercepted by the
     /// runtime's typed screen owner.
     TypedScreen(TypedTurn),
-    /// An attached image's upload frame; intercepted by the runtime's upload owner.
-    Image(ImageFrame),
     /// A typed turn naming its attached image; intercepted by the runtime's upload owner.
     Attached(AttachedTurn),
     /// A typed screen turn's read; intercepted by the runtime's typed screen owner.
@@ -243,6 +241,8 @@ pub enum Input {
         turn: u32,
         /// The thread to continue, or `None` for a new one.
         thread: Option<ThreadId>,
+        /// Why, for an attached turn the shell can say something about.
+        reason: Option<kumochi_protocol::message::ErrorKey>,
     },
     /// A typed screen turn with its sealed picture, for the recipient its read pinned.
     TypedPicture(Box<TypedPicture>),
@@ -922,8 +922,9 @@ struct Run {
     hold: Option<HoldSnapshot>,
     /// The run's picture, or why it has none, which every request of the run carries.
     screen: Option<hold::RunScreen>,
-    /// The run took up a screen hold's picture, so while marks are on every round stores its
-    /// native items without boxes, even after the picture is withdrawn or can't be drawn on.
+    /// The run took up a picture, a capture's or an attached image's, so while marks are on every
+    /// round stores its native items without boxes, even after the picture is withdrawn or can't
+    /// be drawn on.
     pictured: bool,
     /// Why the hold's picture may never go again, the first cause kept. Every later build reads it.
     screen_lost: Option<Lost>,
@@ -1385,7 +1386,6 @@ impl Coordinator {
         match input {
             Input::HoldPrepared { .. }
             | Input::TypedScreen(_)
-            | Input::Image(_)
             | Input::Attached(_)
             | Input::TypedPrepared { .. }
             | Input::IssueWritten { .. }
@@ -1470,10 +1470,14 @@ impl Coordinator {
             }
             Input::ScreenTurn { turn, thread } => {
                 let owed = Some(kumochi_protocol::message::CaptureFailure::Cancelled);
-                self.screen_turn(turn, thread, owed, &mut effects);
+                self.screen_turn(turn, thread, owed, None, &mut effects);
             }
-            Input::TypedRefused { turn, thread } => {
-                self.screen_turn(turn, thread, None, &mut effects);
+            Input::TypedRefused {
+                turn,
+                thread,
+                reason,
+            } => {
+                self.screen_turn(turn, thread, None, reason, &mut effects);
             }
             Input::TypedPicture(picture) => self.typed_picture(*picture, &mut effects),
             Input::ReplaceTask {
@@ -2185,7 +2189,7 @@ impl Coordinator {
             hold,
             pictured: screen
                 .as_ref()
-                .is_some_and(|screen| matches!(screen.screen, crate::context::Screen::Picture(..))),
+                .is_some_and(|screen| screen.screen.is_picture()),
             screen_lost: None,
             grant_closed: None,
             screen,

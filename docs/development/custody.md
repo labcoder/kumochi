@@ -52,6 +52,31 @@ at the leave, or declined, never reached the field, so the leave parks its words
 Such a leave hands back an empty field and changes no draft, so it moves no generation: a refused turn
 from that slot still finds it untouched and refills it.
 
+`Applied` means the box's draft holds the write's words at that source. Its field gets them at the
+engine's next mount batch, and NativeShell's input on Windows and macOS drops an app's value as stale
+when the user typed since the engine last saw the field, so a key typed in that gap leaves the field
+showing its older text plus the key. So the field says which write it shows: each value carries the
+box's stamp (`StampedValue`), a new stamp reaches the field even with unchanged words, and every edit
+reports the stamp the field showed when it was made (`StampedEdit`). An edit made on an older stamp
+changes no draft and counts no edit; the box sends its draft again under a new stamp, so the field
+shows the write's words and the next key is made on them. The key in the gap is lost, never the
+write's words, whether a takeover's, a late write's, a clear's or a fill's. Without it a move back to
+the dock on the Windows desk, with keys 22 to 39 ms after the click, turned a takeover of words the
+window had shown (`kumo abc`) into the dock's older field plus the keys (`kumo adef`) (OSC-939).
+
+The same edit from a box that doesn't write, made on the stamp it left with, is still late words for
+the draft it left (below), and is sent the box's own field again too: a pane change empties the field
+under a new stamp while a key made on the words it left with is already on its way. A field is made
+again for each conversation, and a new field gets the box's stamp with its first value even while its
+words are empty, so its first key is made on the newest write; a box's stamps start at 1, and 0 is a
+plain value's.
+
+Shortcut: an input method holds an app's value until its composition ends, and a commit that changed
+the text then drops it, so the box sends its words again over the whole composition, not one key. On
+Windows nothing is reported until the commit, so a fill can land meanwhile; on the Mac each
+composition change is an edit, so a clear that arrives mid-composition is sent again over every later
+change (OSC-1873). Upgrade: a stamped value ends the composition when it arrives.
+
 ~~~mermaid
 sequenceDiagram
   participant P as Pump (custody)
@@ -126,8 +151,10 @@ at that generation:
 Each applied late write moves the generation the next late edit waits on. Anything else changes nothing:
 a taker that typed declines the write, and a later send, write or leave moves the slot past the leave. So
 late words never reach another conversation's draft, never replace newer typing, and never bring back
-sent words or replace words coming home. Shortcuts: keys typed while a late write is out, or after a leave
-that kept no record, are lost; queue or merge them if that bites.
+sent words or replace words coming home. One exception, a key either way: a key the taker typed before
+the late write showed in its field is made on an older stamp, so the late words stand and that key is
+lost ("The write handshake"). Shortcuts: keys typed while a late write is out, or after a leave that
+kept no record, are lost; queue or merge them if that bites.
 
 ~~~mermaid
 sequenceDiagram
@@ -167,9 +194,9 @@ sequenceDiagram
 A key the platform delivers only after the field is made again reaches the new field, which is read-only
 until its takeover lands, so it is dropped and never written anywhere. Shortcut: on a tab switch the
 Windows desk lost one only when keys shared an input batch with the click, and none at any delay from
-0 ms up; a move between hosts loses that batch's first key too, and its delays are unmeasured. Upgrade
-with a field write the platform acknowledges, so a waiting field can take keys and its takeover lands in
-front of them.
+0 ms up; a move between hosts loses that batch's first key too, and a key that reaches the field
+before its takeover shows is lost rather than the takeover's words ("The write handshake"). Upgrade:
+with the field's stamps a waiting field could take keys and its takeover land in front of them.
 
 ### The view's duties
 
@@ -185,7 +212,9 @@ front of them.
   `unsent` for one changes nothing.
 - After erase or a delete, mount again: those vetoes forget every editor on what they cleared.
 - Show every write that sets the field's words, even when they are empty or unchanged: an editor
-  that took over must not leave a late edit it refused on screen under its own draft.
+  that took over must not leave a late edit it refused on screen under its own draft. Send each write
+  with its stamp, and take an edit only when it was made on the newest one; send the draft again over
+  any other.
 - Post an edit a field hears after its editor left as `late`, from the source it left at with one more
   edit each time, until a write lands; change nothing of the field's own draft.
 - Apply a conditional write only while the field is still at its source. A box's clear also lands on a

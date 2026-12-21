@@ -753,7 +753,10 @@ impl Coordinator {
         }
     }
 
-    /// Ends the current run as failed, telling the shell why.
+    /// Ends the current run as failed, telling the shell why. A generic `Engine` refusal before
+    /// any grant that could carry this user turn is saved as `Refused` and `NotSent`: an inline
+    /// rewrite may have sent the previous summary, never this turn. Any other failure, and any
+    /// after that grant, stays as given.
     #[track_caller]
     pub(super) fn fail_with(
         &mut self,
@@ -762,7 +765,18 @@ impl Coordinator {
         reason: UserError,
         effects: &mut Vec<Effect>,
     ) -> Result<(), Stale> {
-        self.current(run)?.error = Some(reason);
+        let current = self.current(run)?;
+        current.error = Some(reason);
+        let failure = match failure {
+            Failure::Engine if current.progress.first_grant.is_none() => {
+                super::history_failure::from_evidence(
+                    current,
+                    HistoryFailureCause::Refused,
+                    Some(DeliveryProof::NotSent),
+                )
+            }
+            failure => failure,
+        };
         self.fail(run, failure, effects)
     }
 }

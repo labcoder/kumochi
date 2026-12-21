@@ -249,7 +249,7 @@ impl Coordinator {
                 Some(run)
                     if matches!(lease.context, Some(ContextGate::Replay)) && !run.exposed() =>
                 {
-                    Some(kumochi_protocol::message::ErrorKey::ScreenUnavailable.into())
+                    Some(run.picture_unavailable())
                 }
                 Some(run) => Some(run.picture_stopped()),
                 None => None,
@@ -369,6 +369,10 @@ impl Coordinator {
                 .filter(|(closed, _)| *closed == key)
         {
             return Some(cause.clone());
+        }
+        // The transports' own line names a screenshot.
+        if withheld && let Some(run) = run.filter(|run| run.attached()) {
+            return Some(run.picture_stopped());
         }
         self.engine_reason(run.and_then(|run| run.route), finish)
     }

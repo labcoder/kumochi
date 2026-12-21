@@ -458,10 +458,15 @@ index 0000000..2d8c569
 +    }
 +}
 diff --git a/src/core/classes.rs b/src/core/classes.rs
-index 37f94db..4b4d2e8 100644
+index 37f94db..ae6a607 100644
 --- a/src/core/classes.rs
 +++ b/src/core/classes.rs
-@@ -647,12 +647,18 @@ impl<M: TextEngine> Core<M> {
+@@ -1,3 +1,4 @@
++// Modified for Kumochi: focus cues shown whatever the input (docs/development/shell-nsh.md).
+ //! Tailwind classes on nodes: resolving them into styles (with the inline
+ //! `style` applied on top) and resolving them again when what they depend
+ //! on changes: the appearance, the window size, the layout direction, the
+@@ -647,12 +648,18 @@ impl<M: TextEngine> Core<M> {
      }
  
      /// Whether the focus moving now is the keyboard's, by the surface's
@@ -483,7 +488,7 @@ index 37f94db..4b4d2e8 100644
      /// hints the focus shows (`Core::focus_hints`) ask for a key first
      /// and a platform whose tooltips follow the focus
      /// ([`Self::focus_shows_hints`]).
-@@ -677,7 +683,7 @@ impl<M: TextEngine> Core<M> {
+@@ -677,7 +684,7 @@ impl<M: TextEngine> Core<M> {
      }
  
      fn keyboard_moves_focus(&self) -> bool {
@@ -986,11 +991,11 @@ index ae5519b..12c67e7 100644
      fn bottom_aligned_list_preserves_native_bottom_bounce() {
          let mut l = list(20, 50.0, 400.0);
 diff --git a/src/core/mod.rs b/src/core/mod.rs
-index 6c63e63..bbfc815 100644
+index 6c63e63..54ada2c 100644
 --- a/src/core/mod.rs
 +++ b/src/core/mod.rs
 @@ -1,3 +1,5 @@
-+// Modified for Kumochi: ordered native reader scroll samples; sensitive inputs (docs/development/shell-nsh.md).
++// Modified for Kumochi: input write stamps; ordered native reader scroll samples; sensitive inputs; window resize anchoring (docs/development/shell-nsh.md).
 +mod append_text;
  mod canvas_render;
  mod classes;
@@ -1004,7 +1009,16 @@ index 6c63e63..bbfc815 100644
  }
  
  /// A layout root other than the surface's: screens, modals and header
-@@ -810,6 +814,8 @@ struct Node {
+@@ -510,6 +514,8 @@ struct InputState {
+     value_set: bool,
+     /// Edits reported by the platform.
+     count: u32,
++    /// The app's stamp for `value` ([`crate::StampedValue`]); 0 when plain.
++    stamp: u64,
+     /// What the input shows while an input method composes in it: its
+     /// value with the composition at the caret, as the platform reports
+     /// it ([`Core::input_composing`]). Measured in place of the value, so
+@@ -810,6 +816,8 @@ struct Node {
      props: Option<Box<ViewProps>>,
      /// Raw text content.
      text: String,
@@ -1013,7 +1027,7 @@ index 6c63e63..bbfc815 100644
      scroll: Option<Box<ScrollState>>,
      list: Option<Box<ListState>>,
      input: Option<Box<InputState>>,
-@@ -1332,6 +1338,7 @@ impl Node {
+@@ -1332,6 +1340,7 @@ impl Node {
              has_logical: false,
              props: None,
              text: String::new(),
@@ -1021,7 +1035,7 @@ index 6c63e63..bbfc815 100644
              scroll: matches!(kind, Kind::Scroll | Kind::List).then(Box::default),
              list: matches!(kind, Kind::List).then(|| Box::new(ListState::new())),
              input: matches!(kind, Kind::Input).then(Box::default),
-@@ -1378,6 +1385,7 @@ struct TextContext<P> {
+@@ -1378,6 +1387,7 @@ struct TextContext<P> {
      layout_hash: u64,
      /// Platform typesetting state, created on first use.
      prepared: Option<P>,
@@ -1029,7 +1043,7 @@ index 6c63e63..bbfc815 100644
      /// Natural width of the widest UAX #14 unbreakable segment.
      min_content: Option<Points>,
      /// An input's [`FIELD_SAMPLE`] in its style: what its width comes from
-@@ -1545,6 +1553,7 @@ impl<P> TextContext<P> {
+@@ -1545,6 +1555,7 @@ impl<P> TextContext<P> {
              spacers: Vec::new(),
              text,
              prepared: None,
@@ -1037,7 +1051,16 @@ index 6c63e63..bbfc815 100644
              same_lines: None,
              no_ahead: false,
              near_screen: 0,
-@@ -3525,6 +3534,10 @@ impl<M: TextEngine> Core<M> {
+@@ -2588,6 +2599,8 @@ impl<M: TextEngine> Core<M> {
+             root.reported = Some(size);
+             root.insets = insets;
+             self.needs_layout = true;
++            // A window's own viewport changed: its scroll views keep what they show, within it.
++            self.resize_settling = true;
+         }
+     }
+ 
+@@ -3525,6 +3538,10 @@ impl<M: TextEngine> Core<M> {
          let Some(input) = self.nodes[key as usize].input.as_mut() else {
              return;
          };
@@ -1048,7 +1071,23 @@ index 6c63e63..bbfc815 100644
          input.count = count;
          if input.value != text {
              input.value.clear();
-@@ -3543,13 +3556,51 @@ impl<M: TextEngine> Core<M> {
+@@ -3533,6 +3550,15 @@ impl<M: TextEngine> Core<M> {
+         }
+     }
+ 
++    /// The stamp of the app value the core last set on input `id` ([`crate::StampedValue`]):
++    /// what the input reports with an edit once it showed that value. 0 when plain or unknown.
++    pub fn input_stamp(&self, id: NodeId) -> u64 {
++        self.key(id)
++            .ok()
++            .and_then(|key| self.nodes[key as usize].input.as_ref())
++            .map_or(0, |input| input.stamp)
++    }
++
+     /// An input method composes in input `id`: `shown` is what the input
+     /// shows meanwhile (its text with the composition at the caret), `None`
+     /// once the composition ends. The input is measured with it, so it
+@@ -3543,13 +3569,51 @@ impl<M: TextEngine> Core<M> {
          let Some(input) = self.nodes[key as usize].input.as_mut() else {
              return;
          };
@@ -1101,7 +1140,7 @@ index 6c63e63..bbfc815 100644
      /// Applies one op from JS.
      pub fn apply(&mut self, op: Op) -> Result<(), ApplyError> {
          self.work.ops += 1;
-@@ -3921,8 +3972,11 @@ impl<M: TextEngine> Core<M> {
+@@ -3921,8 +3985,11 @@ impl<M: TextEngine> Core<M> {
                  Ok(())
              }
              Op::Command { id, command } => {
@@ -1115,7 +1154,7 @@ index 6c63e63..bbfc815 100644
                  Ok(())
              }
          }
-@@ -4173,6 +4227,12 @@ impl<M: TextEngine> Core<M> {
+@@ -4173,6 +4240,12 @@ impl<M: TextEngine> Core<M> {
          let mut ids: Vec<NodeId> = self.windows.keys().copied().collect();
          ids.sort_unstable();
          for id in ids {
@@ -1128,7 +1167,7 @@ index 6c63e63..bbfc815 100644
              let Some(diff) = self.windows.get_mut(&id).and_then(|r| r.take_diff()) else {
                  continue;
              };
-@@ -4800,6 +4860,10 @@ impl<M: TextEngine> Core<M> {
+@@ -4800,6 +4873,10 @@ impl<M: TextEngine> Core<M> {
                  // silence as the writer having stopped.
                  continue;
              };
@@ -1139,7 +1178,7 @@ index 6c63e63..bbfc815 100644
              // A culled view is made for it.
              if !self.nodes[key as usize].created && !self.uncull(key) {
                  continue;
-@@ -6678,6 +6742,10 @@ impl<M: TextEngine> Core<M> {
+@@ -6678,6 +6755,10 @@ impl<M: TextEngine> Core<M> {
              DesktopCommand::SetMenu(Some(items)) | DesktopCommand::PopupMenu { items, .. } => {
                  *items = checked(items, &mut check);
              }
@@ -1150,7 +1189,18 @@ index 6c63e63..bbfc815 100644
              DesktopCommand::SetTray(Some(tray)) => {
                  check(&mut tray.icon);
                  tray.menu = checked(&tray.menu, &mut check);
-@@ -7643,6 +7711,7 @@ impl<M: TextEngine> Core<M> {
+@@ -7565,6 +7646,10 @@ impl<M: TextEngine> Core<M> {
+         let mut rebuild_span = false;
+         let mut copy_text_changed = false;
+         let mut slop_moved = false;
++        let stamp = match &prop {
++            Prop::StampedValue(value) => Some(value.stamp),
++            _ => None,
++        };
+         match prop {
+             Prop::Source(source) => {
+                 if let Some(image) = node.rare.as_deref_mut().and_then(|r| r.image.as_mut()) {
+@@ -7643,6 +7728,7 @@ impl<M: TextEngine> Core<M> {
                      let b = &mut scroll.behavior;
                      match prop {
                          ScrollProp::Paging(on) => b.paging = on,
@@ -1158,21 +1208,29 @@ index 6c63e63..bbfc815 100644
                          ScrollProp::SnapInterval(v) => b.snap_interval = v.max(Points::ZERO),
                          ScrollProp::SnapOffsets(v) => b.snap_offsets = v,
                          ScrollProp::SnapAlignment(a) => b.snap_alignment = a,
-@@ -8649,8 +8718,11 @@ impl<M: TextEngine> Core<M> {
+@@ -8649,9 +8735,19 @@ impl<M: TextEngine> Core<M> {
                      flags |= dirty::NATIVE;
                  }
              }
 -            Prop::Value(value) => {
 -                if let Some(input) = node.input.as_mut() {
-+            // A stamped value's new stamp alone re-sends the prop; the text decides as for `value`.
++            // A stamped value's new stamp reaches the input though the text did not change, so the
++            // input can report the stamp it shows (`StampedEdit`); the text decides as for `value`.
 +            Prop::Value(value) | Prop::StampedValue(crate::StampedValue { text: value, .. }) => {
 +                if let Some(input) = node.input.as_mut()
 +                    && !input.config.sensitive
 +                {
                      input.value_set = true;
++                    if let Some(stamp) = stamp
++                        && input.stamp != stamp
++                    {
++                        input.stamp = stamp;
++                        flags |= dirty::INPUT_VALUE;
++                    }
                      if input.value != value {
                          input.value = value;
-@@ -8662,6 +8734,7 @@ impl<M: TextEngine> Core<M> {
+                         flags |= dirty::INPUT_VALUE;
+@@ -8662,6 +8758,7 @@ impl<M: TextEngine> Core<M> {
              Prop::DefaultValue(value) => {
                  if let Some(input) = node.input.as_mut()
                      && !input.value_set
@@ -1180,7 +1238,7 @@ index 6c63e63..bbfc815 100644
                  {
                      input.value_set = true;
                      input.value = value;
-@@ -8669,6 +8742,22 @@ impl<M: TextEngine> Core<M> {
+@@ -8669,6 +8766,22 @@ impl<M: TextEngine> Core<M> {
                      self.measure_input(key);
                  }
              }
@@ -1203,7 +1261,7 @@ index 6c63e63..bbfc815 100644
              prop => {
                  let Some(input) = node.input.as_mut() else {
                      return Ok(());
-@@ -8689,6 +8778,8 @@ impl<M: TextEngine> Core<M> {
+@@ -8689,6 +8802,8 @@ impl<M: TextEngine> Core<M> {
                          c.placeholder_color = color;
                          false
                      }
@@ -1212,7 +1270,17 @@ index 6c63e63..bbfc815 100644
                      Prop::Secure(secure) => {
                          c.secure = secure;
                          false
-@@ -11367,8 +11458,13 @@ impl<M: TextEngine> Core<M> {
+@@ -11266,7 +11381,8 @@ impl<M: TextEngine> Core<M> {
+         if let Some(input) = node.input.as_mut() {
+             input.content = None;
+             flags |= dirty::INPUT;
+-            if !input.value.is_empty() {
++            // A new input shows a stamped value's stamp even while its text is empty.
++            if !input.value.is_empty() || input.stamp != 0 {
+                 flags |= dirty::INPUT_VALUE;
+             }
+         }
+@@ -11367,8 +11483,13 @@ impl<M: TextEngine> Core<M> {
              };
              let mut flags = std::mem::take(&mut node.dirty);
              node.queued = false;
@@ -1228,7 +1296,15 @@ index 6c63e63..bbfc815 100644
                      flags |= dirty::TEXT_MOUNT;
                  }
                  // Whether it shows characters (`terminal_layout::Role`).
-@@ -12165,7 +12261,28 @@ impl<M: TextEngine> Core<M> {
+@@ -11676,6 +11797,7 @@ impl<M: TextEngine> Core<M> {
+                         id,
+                         text: input.value.clone(),
+                         count: input.count,
++                        stamp: input.stamp,
+                     });
+                 }
+             }
+@@ -12165,7 +12287,28 @@ impl<M: TextEngine> Core<M> {
              .layout
              .expect("text block has layout");
          let colors_at_draw = self.text_engine.draws_colors_from_text();
@@ -1257,7 +1333,7 @@ index 6c63e63..bbfc815 100644
          cx.deferred = deferred;
          cx.spacers = spacers;
          let pretty_changed = cx.pretty.is_some() != pretty;
-@@ -12173,14 +12290,15 @@ impl<M: TextEngine> Core<M> {
+@@ -12173,14 +12316,15 @@ impl<M: TextEngine> Core<M> {
              cx.pretty = pretty.then(|| Box::new(Pretty::new()));
              cx.laid_out = None;
          }
@@ -1275,7 +1351,7 @@ index 6c63e63..bbfc815 100644
              && !inserted
              && cx.alignments == alignments
              && cx.options == options
-@@ -12194,7 +12312,8 @@ impl<M: TextEngine> Core<M> {
+@@ -12194,7 +12338,8 @@ impl<M: TextEngine> Core<M> {
          // from the text: its typesetting, measurements and final layout all
          // stand; the new text is mounted with the layout drawn (a fitted
          // text has a layout of its own text, made again).
@@ -1285,7 +1361,7 @@ index 6c63e63..bbfc815 100644
              && cx.alignments == alignments
              && cx.options == options
              && colors_at_draw
-@@ -12213,11 +12332,16 @@ impl<M: TextEngine> Core<M> {
+@@ -12213,11 +12358,16 @@ impl<M: TextEngine> Core<M> {
              return true;
          }
          cx.metadata_changed = false;
@@ -1304,7 +1380,7 @@ index 6c63e63..bbfc815 100644
          // Platform typesetting state embeds colors too (unless it draws
          // them from the text, above): rebuild it.
          cx.prepared = None;
-@@ -12227,7 +12351,9 @@ impl<M: TextEngine> Core<M> {
+@@ -12227,7 +12377,9 @@ impl<M: TextEngine> Core<M> {
              p.reset();
          }
          if !same_layout {
@@ -1315,7 +1391,7 @@ index 6c63e63..bbfc815 100644
              cx.cache = None;
              cx.baseline = None;
              cx.same_lines = None;
-@@ -13684,9 +13810,7 @@ impl<M: TextEngine> Core<M> {
+@@ -13684,9 +13836,7 @@ impl<M: TextEngine> Core<M> {
                      // a window's resize does to most text, typeset for nothing.
                      Some(l) if keeps_lines(cx, l, size) => (l.layout.clone(), false),
                      _ => {
@@ -1326,7 +1402,7 @@ index 6c63e63..bbfc815 100644
                          let layout =
                              engine.layout(prepared, Size::new(typeset(size.width), size.height));
                          (layout, true)
-@@ -13712,8 +13836,9 @@ impl<M: TextEngine> Core<M> {
+@@ -13712,8 +13862,9 @@ impl<M: TextEngine> Core<M> {
              // Release the platform typesetting state (CTFramesetter, PangoLayout,
              // IDWriteTextLayout) once final layout is produced. Live window
              // resizes keep it until `set_resizing(false)` to avoid re-preparing
@@ -1338,7 +1414,7 @@ index 6c63e63..bbfc815 100644
                  cx.prepared = None;
              }
          }
-@@ -13726,7 +13851,9 @@ impl<M: TextEngine> Core<M> {
+@@ -13726,7 +13877,9 @@ impl<M: TextEngine> Core<M> {
          {
              let mut prepared = std::mem::take(&mut self.measure_cache.prepared_layouts);
              for layout in prepared.drain(..) {
@@ -1349,7 +1425,7 @@ index 6c63e63..bbfc815 100644
                      cx.prepared = None;
                  }
              }
-@@ -15447,9 +15574,7 @@ fn lines_in_box<M: TextEngine>(
+@@ -15447,9 +15600,7 @@ fn lines_in_box<M: TextEngine>(
      if measured.height.0 <= height.0 + SLACK {
          return None;
      }
@@ -1360,7 +1436,7 @@ index 6c63e63..bbfc815 100644
      let layout = engine.layout(prepared, Size::new(width, measured.height));
      let lines = engine.lines(&layout);
      let (fit, total) = match lines.as_slice() {
-@@ -15812,9 +15937,7 @@ fn text_baseline<M: TextEngine>(
+@@ -15812,9 +15963,7 @@ fn text_baseline<M: TextEngine>(
      {
          return baseline;
      }
@@ -1371,7 +1447,7 @@ index 6c63e63..bbfc815 100644
      let baseline = engine.first_baseline(prepared, Points(width));
      cx.baseline = Some((width, baseline));
      baseline
-@@ -16023,10 +16146,11 @@ fn measure_text<M: TextEngine>(
+@@ -16023,10 +16172,11 @@ fn measure_text<M: TextEngine>(
          return size;
      }
      let typed = max_width.map(Points);
@@ -1384,7 +1460,7 @@ index 6c63e63..bbfc815 100644
              Some(size) => size,
              None => {
                  cx.estimated = true;
-@@ -16045,7 +16169,7 @@ fn measure_text<M: TextEngine>(
+@@ -16045,7 +16195,7 @@ fn measure_text<M: TextEngine>(
      }
      // A limit on lines cuts the last one to the width.
      let greedy = engine.breaks_lines_greedily() && cx.text.max_lines == 0;
@@ -1393,7 +1469,7 @@ index 6c63e63..bbfc815 100644
          Some(size) => size,
          None => {
              // Far from the screen during a resize: it keeps its height for
-@@ -16059,9 +16183,10 @@ fn measure_text<M: TextEngine>(
+@@ -16059,9 +16209,10 @@ fn measure_text<M: TextEngine>(
                      last.height,
                  );
              }
@@ -1407,7 +1483,7 @@ index 6c63e63..bbfc815 100644
              // Round the width up to a device pixel so the text is never
              // laid out narrower than it measured (and wraps).
              let ratio = cache.pixel_ratio();
-@@ -16099,7 +16224,9 @@ fn measure_text<M: TextEngine>(
+@@ -16099,7 +16250,9 @@ fn measure_text<M: TextEngine>(
                  }
              };
              cache.measures += measures;
@@ -1419,11 +1495,11 @@ index 6c63e63..bbfc815 100644
                  cx.same_lines = Some(SameLines {
                      narrowest: size.width.0,
 diff --git a/src/core/tests.rs b/src/core/tests.rs
-index f7b1e56..829d69d 100644
+index f7b1e56..dad87de 100644
 --- a/src/core/tests.rs
 +++ b/src/core/tests.rs
 @@ -1,3 +1,4 @@
-+// Modified for Kumochi: sensitive inputs (docs/development/shell-nsh.md).
++// Modified for Kumochi: input write stamps; sensitive inputs; window resize anchoring (docs/development/shell-nsh.md).
  use std::cell::Cell;
  
  use super::*;
@@ -1498,6 +1574,15 @@ index f7b1e56..829d69d 100644
  #[test]
  fn follow_end_animated_animates_a_large_step_of_the_end() {
      // A chart appears in the last row: 300 pt at once.
+@@ -7057,7 +7107,7 @@ fn input_values_from_js_and_native_edits() {
+     .unwrap();
+     let batch = c.commit().unwrap();
+     assert!(batch.items.iter().any(|i| matches!(i,
+-        MountItem::InputValue { id: 2, text, count: 2 } if text == "AB")));
++        MountItem::InputValue { id: 2, text, count: 2, .. } if text == "AB")));
+     // `defaultValue` no longer applies once a value was set.
+     c.apply(Op::SetProp {
+         id: 2,
 @@ -15165,15 +15215,20 @@ fn a_part_projected_focused_follows_a_press_moving_the_focus() {
  }
  
@@ -1532,7 +1617,17 @@ index f7b1e56..829d69d 100644
      c.set_input_modality(InputModality::Pointer);
      c.set_states(2, FOCUSED);
      c.commit();
-@@ -21504,6 +21562,111 @@ mod components {
+@@ -21462,7 +21520,8 @@ mod components {
+             EventKind::ChangeText,
+             &EventPayload::Text {
+                 text: "Ada".into(),
+-                count: 1
++                count: 1,
++                stamp: 0,
+             }
+         ));
+         assert!(c.component_event(input, EventKind::Focus, &EventPayload::None));
+@@ -21504,6 +21563,213 @@ mod components {
          );
      }
  
@@ -1550,7 +1645,8 @@ index f7b1e56..829d69d 100644
 +
 +    /// A new stamp sends the text again though it did not change, so the core compares it with the
 +    /// input's last report once more: an edit the app never took is replaced, and with nothing to
-+    /// replace nothing goes out. Mutation: bind the text as a plain `value`.
++    /// replace the stamp still goes out, so the input can report the stamp it shows. Mutation:
++    /// bind the text as a plain `value`, or send a stamp only with a text change.
 +    #[test]
 +    fn a_new_stamp_replaces_an_edit_the_app_never_took() {
 +        let mut c = core();
@@ -1594,17 +1690,118 @@ index f7b1e56..829d69d 100644
 +            c.commit().map_or_else(Vec::new, |batch| {
 +                (batch.items.iter())
 +                    .filter_map(|i| match i {
-+                        MountItem::InputValue { id, text, count } if *id == input => {
-+                            Some((text.clone(), *count))
-+                        }
++                        MountItem::InputValue {
++                            id,
++                            text,
++                            count,
++                            stamp,
++                        } if *id == input => Some((text.clone(), *count, *stamp)),
 +                        _ => None,
 +                    })
 +                    .collect()
 +            })
 +        };
 +        c.input_changed(input, "x", 1);
-+        assert_eq!(pressed(&mut c), [(String::new(), 1)]);
-+        assert_eq!(pressed(&mut c), [], "nothing to replace");
++        assert_eq!(pressed(&mut c), [(String::new(), 1, 1)]);
++        assert_eq!(
++            pressed(&mut c),
++            [(String::new(), 1, 2)],
++            "nothing to replace, and the stamp still goes out"
++        );
++    }
++
++    thread_local! {
++        /// The edits `Restamped`'s input reported.
++        static RESTAMPED: std::cell::RefCell<Vec<crate::StampedEdit>> =
++            const { std::cell::RefCell::new(Vec::new()) };
++    }
++
++    /// An input showing an app's empty text at stamp 7, made again under a new key by a press.
++    #[component]
++    fn Restamped() -> impl IntoElement {
++        let seat = signal(0_u64);
++        view()
++            .child(crate::element::dynamic(move || {
++                input()
++                    .key(seat.get().to_string())
++                    .stamped_value(|| crate::StampedValue {
++                        text: String::new(),
++                        stamp: 7,
++                    })
++                    .on_stamped_change(|edit: &crate::StampedEdit| {
++                        RESTAMPED.with_borrow_mut(|all| all.push(edit.clone()));
++                    })
++            }))
++            .child(view().on_press(move |_: &()| seat.update(|s| *s += 1)))
++    }
++
++    /// A new input made for a stamped value gets the stamp with its first value, even with empty
++    /// text, so the first key typed there is made on the app's newest write; the stamp a change
++    /// reports reaches the listener. Mutation: send a new input's value only for non-empty text.
++    #[test]
++    fn a_new_input_gets_its_stamp_though_its_text_is_empty() {
++        let mut c = core();
++        let mut registry = Registry::new();
++        registry.register::<Restamped>();
++        c.set_components(registry);
++        apply(
++            &mut c,
++            vec![
++                Op::Create {
++                    id: 2,
++                    tag: Tag::View,
++                },
++                Op::SetProp {
++                    id: 2,
++                    prop: Prop::Component(std::any::type_name::<Restamped>().into()),
++                },
++                Op::Insert {
++                    parent: ROOT_ID,
++                    child: 2,
++                    before: None,
++                },
++            ],
++        );
++        let values = |items: &[MountItem]| -> Vec<(NodeId, String, u64)> {
++            (items.iter())
++                .filter_map(|i| match i {
++                    MountItem::InputValue {
++                        id, text, stamp, ..
++                    } => Some((*id, text.clone(), *stamp)),
++                    _ => None,
++                })
++                .collect()
++        };
++        let batch = c.commit().unwrap();
++        let first = values(&batch.items);
++        assert_eq!(first.len(), 1, "{first:?}");
++        assert_eq!((first[0].1.as_str(), first[0].2), ("", 7));
++        let button = (batch.items.iter())
++            .find_map(|i| match i {
++                MountItem::Events { id, events } if events.contains(EventKind::Press) => Some(*id),
++                _ => None,
++            })
++            .expect("the button listens to presses");
++        assert!(c.component_event(button, EventKind::Press, &EventPayload::None));
++        let made = values(&c.commit().unwrap().items);
++        assert_eq!(made.len(), 1, "{made:?}");
++        let (input, text, stamp) = made[0].clone();
++        assert_ne!(input, first[0].0, "the input is made again");
++        assert_eq!((text.as_str(), stamp), ("", 7));
++        c.input_changed(input, "a", 1);
++        let typed = EventPayload::Text {
++            text: "a".into(),
++            count: 1,
++            stamp: 7,
++        };
++        assert!(c.component_event(input, EventKind::ChangeText, &typed));
++        assert_eq!(
++            RESTAMPED.with_borrow(Clone::clone),
++            [crate::StampedEdit {
++                text: "a".into(),
++                stamp: 7
++            }]
++        );
 +    }
 +
 +    /// A stamped value's Debug shows no text, and a sensitive input keeps none.
@@ -1644,7 +1841,7 @@ index f7b1e56..829d69d 100644
      /// Measures its box when pressed (and a ref no element carries).
      #[component]
      fn Ruler() -> impl IntoElement {
-@@ -25598,6 +25761,769 @@ mod components {
+@@ -25598,6 +25864,769 @@ mod components {
              .collect()
      }
  
@@ -2414,7 +2611,7 @@ index f7b1e56..829d69d 100644
      #[test]
      fn the_platform_answers_file_requests() {
          use crate::file_dialog::{FileFilter, FileRequest, OpenDialog};
-@@ -35533,6 +36459,222 @@ mod rust_windows {
+@@ -35533,6 +36562,222 @@ mod rust_windows {
          ));
      }
  
@@ -2637,7 +2834,7 @@ index f7b1e56..829d69d 100644
      #[component]
      fn SetsOwnTitle() -> impl IntoElement {
          view().child(window().id("settings").title("Static title").content(|| {
-@@ -43503,11 +44645,12 @@ fn a_click_into_a_field_shows_its_focus_but_leaves_its_tooltip_to_the_pointer()
+@@ -43503,11 +44748,12 @@ fn a_click_into_a_field_shows_its_focus_but_leaves_its_tooltip_to_the_pointer()
  }
  
  #[test]
@@ -2653,7 +2850,7 @@ index f7b1e56..829d69d 100644
      for os in [crate::platform::Os::Windows, crate::platform::Os::Linux] {
          let mut c = core_on(os);
          add(
-@@ -43521,11 +44664,47 @@ fn a_focus_before_any_input_shows_its_ring_but_no_tooltip() {
+@@ -43521,11 +44767,47 @@ fn a_focus_before_any_input_shows_its_ring_but_no_tooltip() {
          c.commit();
          c.set_states(2, FOCUSED);
          c.commit();
@@ -2702,7 +2899,71 @@ index f7b1e56..829d69d 100644
  #[test]
  fn the_keyboard_focus_shows_no_tooltip_on_macos_and_ios() {
      use StyleValue::Number;
-@@ -76545,3 +77724,309 @@ fn canvas_current_color_paints_with_the_text_color() {
+@@ -59104,6 +60386,63 @@ fn a_scroll_view_keeps_what_it_shows_through_a_resize() {
+     assert_eq!(scrolled(&batch), 0.0);
+ }
+ 
++/// A window grown past its scrolled content shows the content from its
++/// start: a root's reported size is a viewport change, as the app's is.
++#[test]
++fn a_scroll_view_in_a_grown_root_goes_back_to_its_start() {
++    let mut c = core();
++    apply(
++        &mut c,
++        vec![
++            Op::Create {
++                id: 2,
++                tag: Tag::Modal,
++            },
++            Op::Create {
++                id: 3,
++                tag: Tag::Scroll,
++            },
++            style_op(3, &[("flex", StyleValue::Number(1.0))]),
++            Op::Create {
++                id: 4,
++                tag: Tag::View,
++            },
++            style_op(4, &[("height", StyleValue::Number(150.0))]),
++            Op::Insert {
++                parent: 3,
++                child: 4,
++                before: None,
++            },
++            Op::Insert {
++                parent: 2,
++                child: 3,
++                before: None,
++            },
++            Op::Insert {
++                parent: 1,
++                child: 2,
++                before: None,
++            },
++        ],
++    );
++    c.set_root_size(2, size_pt(320.0, 100.0), crate::EdgeInsets::default());
++    c.commit().unwrap();
++    c.set_scroll_offset(3, point(Points::ZERO, Points(50.0)), 0);
++
++    c.set_root_size(2, size_pt(320.0, 400.0), crate::EdgeInsets::default());
++    let batch = c.commit().unwrap();
++    assert_eq!(frame_of(&batch, 3).map(|f| f.size.height.0), Some(400.0));
++    let scrolled: Vec<f32> = batch
++        .items
++        .iter()
++        .filter_map(|item| match item {
++            MountItem::ScrollBy { id: 3, dy, .. } => Some(dy.0),
++            _ => None,
++        })
++        .collect();
++    assert_eq!(scrolled, vec![-50.0]);
++}
++
+ /// A text whose lines change just ahead of its width stops being measured
+ /// ahead: it would be typeset twice per width.
+ #[test]
+@@ -76545,3 +77884,312 @@ fn canvas_current_color_paints_with_the_text_color() {
          CanvasOp::FillStyle(Paint::Color(Color(0xff00_00ff)))
      );
  }
@@ -2797,6 +3058,7 @@ index f7b1e56..829d69d 100644
 +    let text = EventPayload::Text {
 +        text: "sk-secret".into(),
 +        count: 3,
++        stamp: 0,
 +    };
 +    assert_eq!(c.seal_sensitive(2, EventKind::ChangeText, &text), None);
 +    assert_eq!(
@@ -2804,7 +3066,8 @@ index f7b1e56..829d69d 100644
 +            .map(std::borrow::Cow::into_owned),
 +        Some(EventPayload::Text {
 +            text: String::new(),
-+            count: 3
++            count: 3,
++            stamp: 0,
 +        })
 +    );
 +    // An ordinary input's events pass as they are, without a copy.
@@ -2898,6 +3161,7 @@ index f7b1e56..829d69d 100644
 +        let changed = EventPayload::Text {
 +            text: "sk-marker".into(),
 +            count: 1,
++            stamp: 0,
 +        };
 +        assert!(c.component_event(input, EventKind::ChangeText, &changed));
 +        for key in ["k", "Enter"] {
@@ -3013,10 +3277,15 @@ index f7b1e56..829d69d 100644
 +    }
 +}
 diff --git a/src/core/views.rs b/src/core/views.rs
-index e21f60f..9d54b85 100644
+index e21f60f..6313e8d 100644
 --- a/src/core/views.rs
 +++ b/src/core/views.rs
-@@ -26,7 +26,7 @@ use crate::{
+@@ -1,3 +1,4 @@
++// Modified for Kumochi: sensitive inputs keep no text value (docs/development/shell-nsh.md).
+ //! Components that run once ([`crate::element::Component::view`]) in the core:
+ //! their views are mounted with bindings, and what changes later arrives as
+ //! patches.
+@@ -26,7 +27,7 @@ use crate::{
      NodeId, Op, Tag, TextEngine,
      element::{
          Attrs, BoundListConfig, ElNode, ListConfig, Owner, SharedString, StyleRefinement,
@@ -3025,7 +3294,7 @@ index e21f60f..9d54b85 100644
          flow::{PlaceholderReplacement, Region, RegionElement, ReplacePlaceholders},
          reactive::render_effect,
      },
-@@ -40,6 +40,13 @@ pub(super) enum Patch {
+@@ -40,6 +41,13 @@ pub(super) enum Patch {
          id: NodeId,
          text: SharedString,
      },
@@ -3039,7 +3308,7 @@ index e21f60f..9d54b85 100644
      /// An element's props, the bound ones read again.
      Attrs {
          host: NodeId,
-@@ -116,6 +123,7 @@ pub(super) struct BoundNode {
+@@ -116,6 +124,7 @@ pub(super) struct BoundNode {
      pub(super) classes: Classes,
      /// Its text's content and raw text node.
      pub(super) text: Option<(SharedString, NodeId)>,
@@ -3047,7 +3316,7 @@ index e21f60f..9d54b85 100644
  }
  
  /// A region of a parent's children.
-@@ -183,6 +191,7 @@ pub(super) enum Anchor {
+@@ -183,6 +192,7 @@ pub(super) enum Anchor {
  /// applied.
  pub(super) struct Bound {
      text: Option<Rc<dyn Fn() -> SharedString>>,
@@ -3055,7 +3324,7 @@ index e21f60f..9d54b85 100644
      attrs: Vec<BoundAttrs>,
      /// The style with its bound parts (none when it has none).
      style: Option<StyleRefinement>,
-@@ -199,6 +208,7 @@ impl Bound {
+@@ -199,6 +209,7 @@ impl Bound {
          }
          Some(Self {
              text: el.bound_text.take(),
@@ -3063,7 +3332,7 @@ index e21f60f..9d54b85 100644
              attrs: std::mem::take(&mut el.bound_attrs),
              style: el.style.is_bound().then(|| {
                  let full = std::mem::take(&mut el.style);
-@@ -246,11 +256,30 @@ impl<T> Runs<T> {
+@@ -246,11 +257,30 @@ impl<T> Runs<T> {
  }
  
  impl<M: TextEngine> Core<M> {
@@ -3095,7 +3364,7 @@ index e21f60f..9d54b85 100644
          let patches = self.components.patches.clone();
          if let Some(text) = bound.text {
              let patches = patches.clone();
-@@ -264,7 +293,41 @@ impl<M: TextEngine> Core<M> {
+@@ -264,7 +294,41 @@ impl<M: TextEngine> Core<M> {
                  el.text = Some(text);
              }
          }
@@ -3137,7 +3406,7 @@ index e21f60f..9d54b85 100644
              let base = el.attrs.clone();
              let parts = bound.attrs;
              let patches = patches.clone();
-@@ -274,6 +337,11 @@ impl<M: TextEngine> Core<M> {
+@@ -274,6 +338,11 @@ impl<M: TextEngine> Core<M> {
                  for part in &parts {
                      part(&mut attrs);
                  }
@@ -3149,7 +3418,7 @@ index e21f60f..9d54b85 100644
                  runs.run(attrs, |attrs| {
                      patches.borrow_mut().push(Patch::Attrs {
                          host,
-@@ -304,6 +372,7 @@ impl<M: TextEngine> Core<M> {
+@@ -304,6 +373,7 @@ impl<M: TextEngine> Core<M> {
                  *c = config;
              }
          }
@@ -3157,7 +3426,7 @@ index e21f60f..9d54b85 100644
      }
  
      /// Records what was applied to node `id` of a view with bindings (its
-@@ -316,6 +385,7 @@ impl<M: TextEngine> Core<M> {
+@@ -316,6 +386,7 @@ impl<M: TextEngine> Core<M> {
          style: &StyleRefinement,
          classes: Classes,
          text: Option<(SharedString, NodeId)>,
@@ -3165,7 +3434,7 @@ index e21f60f..9d54b85 100644
      ) {
          inst.bound.insert(
              id,
-@@ -324,6 +394,7 @@ impl<M: TextEngine> Core<M> {
+@@ -324,6 +395,7 @@ impl<M: TextEngine> Core<M> {
                  style: style.clone(),
                  classes,
                  text,
@@ -3173,7 +3442,7 @@ index e21f60f..9d54b85 100644
              }),
          );
      }
-@@ -595,6 +666,7 @@ impl<M: TextEngine> Core<M> {
+@@ -595,6 +667,7 @@ impl<M: TextEngine> Core<M> {
          // Keep its already queued bindings from changing a former slot's
          // JS node while host cleanup waits for this batch's boundary.
          if let Patch::Text { host, id, .. }
@@ -3181,7 +3450,7 @@ index e21f60f..9d54b85 100644
          | Patch::Attrs { host, id, .. }
          | Patch::Style { host, id, .. } = &patch
              && self.components.released_hosts.contains(host)
-@@ -649,6 +721,39 @@ impl<M: TextEngine> Core<M> {
+@@ -649,6 +722,39 @@ impl<M: TextEngine> Core<M> {
                      let _ = self.apply_op(Op::SetProp { id: list, prop });
                  }
              }
@@ -3221,7 +3490,7 @@ index e21f60f..9d54b85 100644
              Patch::Text { host, id, text } => {
                  let Some(inst) = self.components.instances.get_mut(&host) else {
                      return;
-@@ -669,6 +774,8 @@ impl<M: TextEngine> Core<M> {
+@@ -669,6 +775,8 @@ impl<M: TextEngine> Core<M> {
                  }
              }
              Patch::Attrs { host, id, attrs } => {
@@ -3230,7 +3499,7 @@ index e21f60f..9d54b85 100644
                  // The root: what the views and components above give it
                  // goes after its own.
                  let cx = if id == host {
-@@ -687,7 +794,6 @@ impl<M: TextEngine> Core<M> {
+@@ -687,7 +795,6 @@ impl<M: TextEngine> Core<M> {
                  let Some(node) = inst.bound.get_mut(&id) else {
                      return;
                  };
@@ -3239,10 +3508,15 @@ index e21f60f..9d54b85 100644
                  // The app's classes changed: the styles go again.
                  let restyle = (attrs.class != old.class).then(|| {
 diff --git a/src/element/builder.rs b/src/element/builder.rs
-index 081dde1..08b6c72 100644
+index 081dde1..cf588d8 100644
 --- a/src/element/builder.rs
 +++ b/src/element/builder.rs
-@@ -748,6 +748,7 @@ pub struct ElNode {
+@@ -1,3 +1,4 @@
++// Modified for Kumochi: retained text bindings for appends (docs/development/shell-nsh.md).
+ //! The elements a view is made of ([`view`], [`text`], [`image`], other
+ //! components, slots and children).
+ 
+@@ -748,6 +749,7 @@ pub struct ElNode {
      pub(crate) kind: ElKind,
      /// A text's content when it is bound (read in a binding).
      pub(crate) bound_text: Option<Rc<dyn Fn() -> SharedString>>,
@@ -3250,7 +3524,7 @@ index 081dde1..08b6c72 100644
      /// Bound props: each sets the fields it binds on the static ones.
      pub(crate) bound_attrs: Vec<BoundAttrs>,
      /// A list's bound layout: each sets the fields it binds.
-@@ -785,6 +786,7 @@ impl ElNode {
+@@ -785,6 +787,7 @@ impl ElNode {
      /// Whether it has bound parts (text, props or styles).
      pub(crate) fn is_bound(&self) -> bool {
          self.bound_text.is_some()
@@ -3258,7 +3532,7 @@ index 081dde1..08b6c72 100644
              || !self.bound_attrs.is_empty()
              || self.style.is_bound()
              || !self.bound_list.is_empty()
-@@ -810,6 +812,9 @@ impl ElNode {
+@@ -810,6 +813,9 @@ impl ElNode {
              if let Some(text) = self.bound_text.take() {
                  self.text = Some(text());
              }
@@ -3268,7 +3542,7 @@ index 081dde1..08b6c72 100644
              if !self.bound_attrs.is_empty() {
                  self.attrs = self.resolved_attrs();
                  self.bound_attrs.clear();
-@@ -852,6 +857,7 @@ impl ElNode {
+@@ -852,6 +858,7 @@ impl ElNode {
              children: Vec::new(),
              kind: ElKind::Plain,
              bound_text: None,
@@ -3276,7 +3550,7 @@ index 081dde1..08b6c72 100644
              bound_attrs: Vec::new(),
              bound_list: Vec::new(),
          }
-@@ -3291,6 +3297,36 @@ pub fn text(content: impl IntoReactive<SharedString>) -> Text {
+@@ -3291,6 +3298,36 @@ pub fn text(content: impl IntoReactive<SharedString>) -> Text {
      Text(node)
  }
  
@@ -3314,10 +3588,15 @@ index 081dde1..08b6c72 100644
  /// [`super::ImageAsset`] (`asset!("logo@2x.png")`), which lays out at its
  /// natural size before it loads.
 diff --git a/src/element/component.rs b/src/element/component.rs
-index 29ee6ec..fafde54 100644
+index 29ee6ec..62348f6 100644
 --- a/src/element/component.rs
 +++ b/src/element/component.rs
-@@ -88,9 +88,14 @@ impl fmt::Display for ComponentError {
+@@ -1,3 +1,4 @@
++// Modified for Kumochi: what a panicking run lets go stays readable until it returns (docs/development/shell-nsh.md).
+ //! Components: the [`Component`] trait, its [`Props`] and [`Event`]s
+ //! (derived), the [`Registry`] a surface renders from, and the JS glue and
+ //! TypeScript declarations generated from them ([`declarations`]).
+@@ -88,9 +89,14 @@ impl fmt::Display for ComponentError {
      }
  }
  
@@ -3335,10 +3614,15 @@ index 29ee6ec..fafde54 100644
  
  /// The message of a panic's payload.
 diff --git a/src/element/env.rs b/src/element/env.rs
-index 990d828..1bc40ff 100644
+index 990d828..1d5998c 100644
 --- a/src/element/env.rs
 +++ b/src/element/env.rs
-@@ -36,6 +36,9 @@ pub struct Environment {
+@@ -1,3 +1,4 @@
++// Modified for Kumochi: focus cues shown whatever the input (docs/development/shell-nsh.md).
+ //! What components read from the environment: the surface, system UI, the
+ //! user's settings ([`super::window`] and the like).
+ 
+@@ -36,6 +37,9 @@ pub struct Environment {
      pub reduce_motion: bool,
      /// A screen reader runs.
      pub screen_reader: bool,
@@ -3348,7 +3632,7 @@ index 990d828..1bc40ff 100644
      /// The platform's screen readers follow active descendants
      /// ([`crate::platform::Environment::reads_active_descendants`]).
      pub reads_active_descendants: bool,
-@@ -148,6 +151,7 @@ impl Default for Environment {
+@@ -148,6 +152,7 @@ impl Default for Environment {
              font_scale: 1.0,
              reduce_motion: false,
              screen_reader: false,
@@ -3357,11 +3641,11 @@ index 990d828..1bc40ff 100644
              rtl: false,
              pixel_ratio: 1.0,
 diff --git a/src/element/events.rs b/src/element/events.rs
-index 171f156..a02bf09 100644
+index 171f156..b9faa96 100644
 --- a/src/element/events.rs
 +++ b/src/element/events.rs
 @@ -1,3 +1,4 @@
-+// Modified for Kumochi: native reader scroll samples; sensitive inputs (docs/development/shell-nsh.md).
++// Modified for Kumochi: input write stamps; native reader scroll samples; sensitive inputs (docs/development/shell-nsh.md).
  //! Typed native events: what the `on_*` methods of elements hand their
  //! listeners, decoded from the platform's [`EventPayload`].
  
@@ -3434,6 +3718,23 @@ index 171f156..a02bf09 100644
  pub(crate) fn overlay_position(p: &EventPayload) -> Option<Cow<'_, OverlayPosition>> {
      use crate::overlay::Placement;
      let placement = match string(p, "placement")? {
+@@ -562,6 +618,16 @@ pub(crate) fn layout(p: &EventPayload) -> Option<Cow<'_, Bounds<Points>>> {
+     }
+ }
+ 
++pub(crate) fn stamped_edit(p: &EventPayload) -> Option<Cow<'_, crate::StampedEdit>> {
++    match p {
++        EventPayload::Text { text, stamp, .. } => Some(Cow::Owned(crate::StampedEdit {
++            text: text.clone(),
++            stamp: *stamp,
++        })),
++        _ => None,
++    }
++}
++
+ pub(crate) fn text(p: &EventPayload) -> Option<Cow<'_, str>> {
+     match p {
+         EventPayload::Text { text, .. } => Some(Cow::Borrowed(text)),
 diff --git a/src/element/mod.rs b/src/element/mod.rs
 index 0023932..8383136 100644
 --- a/src/element/mod.rs
@@ -3466,10 +3767,15 @@ index 0023932..8383136 100644
      flow::{Each, If, IntoElements, Reset, catch_error, dynamic, each, when},
      host::{
 diff --git a/src/element/reactive.rs b/src/element/reactive.rs
-index 465d4f8..e05754d 100644
+index 465d4f8..ad025c7 100644
 --- a/src/element/reactive.rs
 +++ b/src/element/reactive.rs
-@@ -148,10 +148,6 @@ thread_local! {
+@@ -1,3 +1,4 @@
++// Modified for Kumochi: nodes let go during a run keep their last values until it returns (docs/development/shell-nsh.md).
+ //! Signals for Rust components: the reactive graph of
+ //! [`crate::reactive`] with Rust values and closures, as TSX has it
+ //! (`signal`, `computed`, `effect`, `batch`, `untracked`, `cleanup`, context).
+@@ -148,10 +149,6 @@ thread_local! {
      static CURRENT: Cell<*mut r::Graph<Rust>> = const { Cell::new(std::ptr::null_mut()) };
  }
  
@@ -3480,7 +3786,7 @@ index 465d4f8..e05754d 100644
  // SAFETY: the graph is the one entered on this thread; the graph's
  // functions and the handles here take only short borrows of it.
  unsafe impl r::Host for Rust {
-@@ -207,9 +203,6 @@ unsafe impl r::Host for Rust {
+@@ -207,9 +204,6 @@ unsafe impl r::Host for Rust {
      fn call(self, f: &Func, prev: Value) -> Option<Value> {
          match std::panic::catch_unwind(AssertUnwindSafe(|| f.run(prev))) {
              Ok(value) => Some(value),
@@ -3490,7 +3796,7 @@ index 465d4f8..e05754d 100644
              Err(panic) => {
                  let message = super::component::panic_message(panic);
                  // SAFETY: a short borrow.
-@@ -369,16 +362,22 @@ impl Handle {
+@@ -369,16 +363,22 @@ impl Handle {
          }
      }
  
@@ -3516,7 +3822,7 @@ index 465d4f8..e05754d 100644
          }
          self.id
      }
-@@ -387,13 +386,7 @@ impl Handle {
+@@ -387,13 +387,7 @@ impl Handle {
  #[cold]
  #[inline(never)]
  #[track_caller]
@@ -3531,7 +3837,7 @@ index 465d4f8..e05754d 100644
      panic!("{what} read or written after its owner was disposed");
  }
  
-@@ -459,6 +452,10 @@ enum WriteCheck {
+@@ -459,6 +453,10 @@ enum WriteCheck {
  #[inline(never)]
  fn check_signal_write(handle: Handle, value: &dyn Any) -> WriteCheck {
      let id = handle.id;
@@ -3542,7 +3848,7 @@ index 465d4f8..e05754d 100644
      if let Some(equal) = graph().custom_equals(id).copied() {
          let old = graph().value(id).clone();
          let unchanged = old.as_deref().is_some_and(|old| equal(old, value));
-@@ -533,7 +530,7 @@ fn read_value<T: 'static, R>(
+@@ -533,7 +531,7 @@ fn read_value<T: 'static, R>(
  fn read_any(handle: Handle, what: &str, tracked: bool, ty: TypeId) -> ReadValue {
      let g = graph();
      if !g.live(handle.id, handle.generation, u32::MAX) {
@@ -3551,7 +3857,7 @@ index 465d4f8..e05754d 100644
      }
      let id = handle.id;
      let value = if tracked {
-@@ -746,7 +743,7 @@ impl<T: 'static> Kept<T> {
+@@ -746,7 +744,7 @@ impl<T: 'static> Kept<T> {
          // ends with `f`, which does not reach the graph.
          let graph = unsafe { &*graph };
          let Handle { id, generation } = self.handle;
@@ -3560,7 +3866,7 @@ index 465d4f8..e05754d 100644
              return None;
          }
          graph.value(id).as_ref().map(f)
-@@ -777,7 +774,7 @@ fn make_signal<T: 'static>(value: T, equals: Equals<Compare>) -> Signal<T> {
+@@ -777,7 +775,7 @@ fn make_signal<T: 'static>(value: T, equals: Equals<Compare>) -> Signal<T> {
  }
  
  /// A signal node of the current owner; under [`DISPOSED`] one disposed at
@@ -3569,7 +3875,7 @@ index 465d4f8..e05754d 100644
  #[inline(never)]
  fn owned_signal(value: Value, equals: Equals<Compare>) -> Handle {
      let graph = graph();
-@@ -802,6 +799,9 @@ fn take_signal_value(handle: Handle) -> Value {
+@@ -802,6 +800,9 @@ fn take_signal_value(handle: Handle) -> Value {
  fn finish_signal_update(handle: Handle, value: Rc<dyn Any>) {
      if handle.live() {
          r::write(Rust, handle.id, Some(value));
@@ -3579,7 +3885,7 @@ index 465d4f8..e05754d 100644
      }
  }
  
-@@ -1160,6 +1160,28 @@ pub fn batch<R>(f: impl FnOnce() -> R) -> R {
+@@ -1160,6 +1161,28 @@ pub fn batch<R>(f: impl FnOnce() -> R) -> R {
      f()
  }
  
@@ -3608,7 +3914,7 @@ index 465d4f8..e05754d 100644
  /// Restores the listener saved on entering an untracked scope, on normal
  /// return and unwind alike.
  struct UntrackedGuard(r::SavedOwner);
-@@ -1324,11 +1346,13 @@ impl Owner {
+@@ -1324,11 +1347,13 @@ impl Owner {
      /// Runs `f` with this owner current, so what it makes is this owner's.
      /// Once the owner is disposed, before `f` or while it runs (a listener
      /// closing the view it belongs to), what `f` makes from then on is
@@ -3627,7 +3933,7 @@ index 465d4f8..e05754d 100644
      pub(crate) fn scope<R>(&self, f: impl FnOnce() -> R) -> R {
          let _guard = ScopeGuard::enter(*self);
          f()
-@@ -1345,7 +1369,11 @@ impl Owner {
+@@ -1345,7 +1370,11 @@ impl Owner {
          }
      }
  
@@ -3641,10 +3947,15 @@ index 465d4f8..e05754d 100644
          if let Some(h) = self.0
              && h.live()
 diff --git a/src/element/reactive/tests.rs b/src/element/reactive/tests.rs
-index 0591f59..19f9713 100644
+index 0591f59..8a83032 100644
 --- a/src/element/reactive/tests.rs
 +++ b/src/element/reactive/tests.rs
-@@ -143,24 +143,26 @@ fn a_stored_value_of_a_disposed_owner_is_skipped_by_try_with() {
+@@ -1,3 +1,4 @@
++// Modified for Kumochi: nodes let go during a run keep their last values until it returns (docs/development/shell-nsh.md).
+ //! Signals, memos, effects and owners on a Rust runtime.
+ 
+ use std::{
+@@ -143,24 +144,26 @@ fn a_stored_value_of_a_disposed_owner_is_skipped_by_try_with() {
  }
  
  #[test]
@@ -3678,7 +3989,7 @@ index 0591f59..19f9713 100644
              }
              n
          });
-@@ -168,11 +170,20 @@ fn a_computation_disposed_while_it_runs_stops_quietly() {
+@@ -168,11 +171,20 @@ fn a_computation_disposed_while_it_runs_stops_quietly() {
      });
      owner_cell.set(Some(owner));
      trigger.set(1);
@@ -3700,7 +4011,7 @@ index 0591f59..19f9713 100644
  }
  
  #[test]
-@@ -194,13 +205,13 @@ fn a_live_run_reading_a_disposed_node_is_still_a_failure() {
+@@ -194,13 +206,13 @@ fn a_live_run_reading_a_disposed_node_is_still_a_failure() {
  }
  
  #[test]
@@ -3717,7 +4028,7 @@ index 0591f59..19f9713 100644
      let killer = outer.run(move || {
          computed(move || {
              let n = b.get();
-@@ -211,16 +222,15 @@ fn a_computation_disposed_in_a_nested_read_stops_quietly() {
+@@ -211,16 +223,15 @@ fn a_computation_disposed_in_a_nested_read_stops_quietly() {
          })
      });
      let (owner, ()) = create_root(move || {
@@ -3739,7 +4050,7 @@ index 0591f59..19f9713 100644
              }
              n
          });
-@@ -230,7 +240,7 @@ fn a_computation_disposed_in_a_nested_read_stops_quietly() {
+@@ -230,7 +241,7 @@ fn a_computation_disposed_in_a_nested_read_stops_quietly() {
          a.set(1);
          b.set(1);
      });
@@ -3748,7 +4059,7 @@ index 0591f59..19f9713 100644
      assert!(
          runtime.take_failures().is_empty(),
          "disposal during a nested read is no failure"
-@@ -238,6 +248,226 @@ fn a_computation_disposed_in_a_nested_read_stops_quietly() {
+@@ -238,6 +249,226 @@ fn a_computation_disposed_in_a_nested_read_stops_quietly() {
      outer.dispose();
  }
  
@@ -3975,7 +4286,7 @@ index 0591f59..19f9713 100644
  #[test]
  #[should_panic(expected = "after its owner was disposed")]
  fn reading_a_disposed_signal_panics() {
-@@ -801,13 +1031,19 @@ fn create_root_panic_disposes_partial_root_and_restores_state() {
+@@ -801,13 +1032,19 @@ fn create_root_panic_disposes_partial_root_and_restores_state() {
      let cleaned = Rc::new(Cell::new(false));
      let leaked_signal: Rc<Cell<Option<Signal<i32>>>> = Rc::default();
      let runs = Rc::new(RefCell::new(0));
@@ -3998,7 +4309,7 @@ index 0591f59..19f9713 100644
              let c2 = c.clone();
              let ls2 = ls.clone();
              let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
-@@ -820,7 +1056,6 @@ fn create_root_panic_disposes_partial_root_and_restores_state() {
+@@ -820,7 +1057,6 @@ fn create_root_panic_disposes_partial_root_and_restores_state() {
              }));
              assert!(caught.is_err());
              assert_eq!(Owner::current(), before_owner);
@@ -4006,7 +4317,7 @@ index 0591f59..19f9713 100644
              // Listener was restored.
              watched.get();
              *r.borrow_mut() += 1;
-@@ -828,6 +1063,12 @@ fn create_root_panic_disposes_partial_root_and_restores_state() {
+@@ -828,6 +1064,12 @@ fn create_root_panic_disposes_partial_root_and_restores_state() {
          watched
      });
      assert!(!graph().in_round());
@@ -4019,7 +4330,7 @@ index 0591f59..19f9713 100644
      assert!(cleaned.get(), "cleanup of failed root ran");
      assert_eq!(
          leaked_signal.get().expect("signal made").try_get(),
-@@ -841,7 +1082,7 @@ fn create_root_panic_disposes_partial_root_and_restores_state() {
+@@ -841,7 +1083,7 @@ fn create_root_panic_disposes_partial_root_and_restores_state() {
  }
  
  #[test]
@@ -4028,7 +4339,7 @@ index 0591f59..19f9713 100644
      #[derive(Clone, Copy)]
      enum Kind {
          Batch,
-@@ -866,10 +1107,16 @@ fn disposed_run_unwinds_cleanly_through_all_guards() {
+@@ -866,10 +1108,16 @@ fn disposed_run_unwinds_cleanly_through_all_guards() {
          let owner_cell: Rc<Cell<Option<Owner>>> = Rc::default();
          let root_cleaned = Rc::new(Cell::new(false));
          let still_ran = Rc::new(Cell::new(false));
@@ -4047,7 +4358,7 @@ index 0591f59..19f9713 100644
              computed(move || {
                  let n = trigger.get();
                  if n == 1 {
-@@ -884,10 +1131,11 @@ fn disposed_run_unwinds_cleanly_through_all_guards() {
+@@ -884,10 +1132,11 @@ fn disposed_run_unwinds_cleanly_through_all_guards() {
                          Kind::OwnerRun => other_owner.run(dispose_and_read),
                          Kind::CreateRoot => {
                              let rc = rc.clone();
@@ -4060,7 +4371,7 @@ index 0591f59..19f9713 100644
                          }
                      }
                      sr.set(true);
-@@ -897,15 +1145,23 @@ fn disposed_run_unwinds_cleanly_through_all_guards() {
+@@ -897,15 +1146,23 @@ fn disposed_run_unwinds_cleanly_through_all_guards() {
          });
          owner_cell.set(Some(owner));
          trigger.set(1);
@@ -4145,11 +4456,11 @@ index be4adbc..90aa994 100644
      /// once (a card or chart appearing in the last row) is followed by an
      /// animated scroll whose target keeps up with the end, rather than a
 diff --git a/src/mount.rs b/src/mount.rs
-index d7eb1a0..e8f5f58 100644
+index d7eb1a0..282aa2d 100644
 --- a/src/mount.rs
 +++ b/src/mount.rs
 @@ -1,3 +1,4 @@
-+// Modified for Kumochi: ordered native reader scroll samples; sensitive inputs (docs/development/shell-nsh.md).
++// Modified for Kumochi: input write stamps; ordered native reader scroll samples; sensitive inputs (docs/development/shell-nsh.md).
  use std::sync::Arc;
  
  use nsh_macros::PropEnum;
@@ -4188,12 +4499,22 @@ index d7eb1a0..e8f5f58 100644
              keyboard: KeyboardType::Default,
              keyboard_appearance: KeyboardAppearance::Default,
              return_key: ReturnKeyType::Default,
+@@ -1117,6 +1125,9 @@ pub enum MountItem {
+         /// The input's edit count this value is based on: the platform drops
+         /// it if the user typed since (see [`crate::EventPayload::Text`]).
+         count: u32,
++        /// The app's stamp for this value ([`crate::StampedValue`]), 0 when
++        /// plain: the input reports it with its edits once it shows the text.
++        stamp: u64,
+     },
+     /// Where the text of an input goes (inside padding and border).
+     InputContent {
 diff --git a/src/ops.rs b/src/ops.rs
-index c1d8952..78ad612 100644
+index c1d8952..b024f0c 100644
 --- a/src/ops.rs
 +++ b/src/ops.rs
 @@ -1,3 +1,4 @@
-+// Modified for Kumochi: ordered native reader scroll samples; sensitive inputs (docs/development/shell-nsh.md).
++// Modified for Kumochi: input write stamps; ordered native reader scroll samples; sensitive inputs (docs/development/shell-nsh.md).
  use std::sync::Arc;
  
  use crate::{
@@ -4215,7 +4536,18 @@ index c1d8952..78ad612 100644
  pub enum EventPayload {
      /// No data.
      None,
-@@ -1487,6 +1490,37 @@ pub enum EventPayload {
+@@ -1396,6 +1399,10 @@ pub enum EventPayload {
+         /// based on an older edit is stale and must not overwrite newer
+         /// typing.
+         count: u32,
++        /// The stamp of the last app value the input showed when it reported
++        /// this ([`StampedValue`]); 0 before any stamped value, and for an
++        /// input whose value is plain.
++        stamp: u64,
+     },
+     /// Touches (`onTouch`).
+     Touch(Box<TouchEvent>),
+@@ -1487,6 +1494,37 @@ pub enum EventPayload {
      Json(crate::JsonValue),
  }
  
@@ -4243,7 +4575,7 @@ index c1d8952..78ad612 100644
 +            Key, Press, FileDrop, FileContents, Paste, TextDrop, TextLayout, Window, Json;
 +            Pan { origin, translation, velocity_x, velocity_y, value_x, value_y },
 +            PanCancelled { origin, translation, velocity_x, velocity_y, value_x, value_y },
-+            Error { message }, Text { text, count }, FileDropAt { uris, page_position },
++            Error { message }, Text { text, count, stamp }, FileDropAt { uris, page_position },
 +            Picked { id, files }, Audio { id, event }, CanvasImage { id, result },
 +            Native { name, data },
 +        )
@@ -4253,7 +4585,7 @@ index c1d8952..78ad612 100644
  impl EventPayload {
      /// An input's `onCaretMove`: the caret's `bounds` in the input's
      /// coordinates (its border box, the input's own scrolling applied), as
-@@ -1841,6 +1875,9 @@ pub enum PasteBehavior {
+@@ -1841,6 +1879,9 @@ pub enum PasteBehavior {
      /// Inserts nothing: the app does what it wants with `onPaste`'s text,
      /// images and files.
      Report,
@@ -4263,7 +4595,7 @@ index c1d8952..78ad612 100644
  }
  
  /// A bar button UIKit draws itself, with the system's look, symbol or
-@@ -2130,6 +2167,9 @@ pub enum ScrollProp {
+@@ -2130,6 +2171,9 @@ pub enum ScrollProp {
      /// `pagingEnabled`: stops at multiples of the viewport.
      #[prop(js = "pagingEnabled", on = SCROLLING)]
      Paging(bool),
@@ -4273,20 +4605,40 @@ index c1d8952..78ad612 100644
      /// `snapToInterval`: stops at multiples of this length (0: off).
      #[prop(js = "snapToInterval", on = SCROLLING)]
      SnapInterval(Points),
-@@ -3653,6 +3693,27 @@ pub fn dialog_default_button(buttons: &[DialogButton]) -> Option<usize> {
+@@ -3653,6 +3697,47 @@ pub fn dialog_default_button(buttons: &[DialogButton]) -> Option<usize> {
          .rposition(|b| b.style == DialogButtonStyle::Default)
  }
  
 +/// An input's text as a Rust app's writes give it. The core takes it as [`Prop::Value`]; a new
-+/// `stamp` (a new write) makes the element send it again though the text did not change, so the
-+/// core compares it once more with what the input last reported and replaces an edit the app
-+/// never took.
++/// `stamp` (a new write) always reaches the input, with the text the core holds, though the text
++/// did not change. The input shows the stamp's text unless the user typed since the core last saw
++/// it, and each edit it reports carries the stamp it showed then ([`StampedEdit`]), so an app can
++/// tell an edit made on its write from one made on older text. Stamp 0 is "not stamped".
 +#[derive(Clone, PartialEq, Eq)]
 +pub struct StampedValue {
 +    /// The text.
 +    pub text: String,
 +    /// The write the text is from: a new stamp is a new write.
 +    pub stamp: u64,
++}
++
++/// An edit of an input bound with [`StampedValue`]: its whole text, and the stamp of the last
++/// value the input showed when the user made it.
++#[derive(Clone, PartialEq, Eq)]
++pub struct StampedEdit {
++    /// The whole text.
++    pub text: String,
++    /// The stamp the input showed.
++    pub stamp: u64,
++}
++
++impl std::fmt::Debug for StampedEdit {
++    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        f.debug_struct("StampedEdit")
++            .field("len", &self.text.len())
++            .field("stamp", &self.stamp)
++            .finish()
++    }
 +}
 +
 +impl std::fmt::Debug for StampedValue {
@@ -4301,7 +4653,7 @@ index c1d8952..78ad612 100644
  /// A non-style property of a host node.
  #[derive(Debug, Clone, PartialEq, HostProps)]
  pub enum Prop {
-@@ -3876,6 +3937,8 @@ pub enum Prop {
+@@ -3876,6 +3961,8 @@ pub enum Prop {
      /// `value`: the text, controlled by JS.
      #[prop(js = "value", on = INPUT, shared)]
      Value(String),
@@ -4310,7 +4662,7 @@ index c1d8952..78ad612 100644
      /// `defaultValue`: the initial text.
      #[prop(js = "defaultValue", once, on = INPUT)]
      DefaultValue(String),
-@@ -3888,6 +3951,10 @@ pub enum Prop {
+@@ -3888,6 +3975,10 @@ pub enum Prop {
      /// `masked`: the text is hidden (passwords).
      #[prop(js = "masked", on = INPUT)]
      Secure(bool),
@@ -4321,7 +4673,7 @@ index c1d8952..78ad612 100644
      /// `keyboardType`: the keyboard layout.
      #[prop(js = "keyboardType", on = INPUT)]
      KeyboardType(KeyboardType),
-@@ -4645,7 +4712,12 @@ mod tests {
+@@ -4645,7 +4736,12 @@ mod tests {
                  Some((name, value.parse().ok()?))
              })
              .collect();
@@ -4334,7 +4686,7 @@ index c1d8952..78ad612 100644
              let prop = kind.prop_name().trim_start_matches("on");
              let mut name = String::new();
              for (i, c) in prop.chars().enumerate() {
-@@ -4662,7 +4734,7 @@ mod tests {
+@@ -4662,7 +4758,7 @@ mod tests {
          }
          assert_eq!(
              codes.len(),
@@ -4344,10 +4696,15 @@ index c1d8952..78ad612 100644
          );
      }
 diff --git a/src/platform.rs b/src/platform.rs
-index b82ecd1..0533148 100644
+index b82ecd1..cb66bd5 100644
 --- a/src/platform.rs
 +++ b/src/platform.rs
-@@ -446,7 +446,8 @@ pub struct Environment {
+@@ -1,3 +1,4 @@
++// Modified for Kumochi: the system's appearance and the always-shown focus setting (docs/development/shell-nsh.md).
+ //! What the platform reports about a surface (its size, safe area,
+ //! keyboard, appearance, device) and the HTTP requests it carries out: the
+ //! data both Rust components and JS read, with or without a JS runtime.
+@@ -446,7 +447,8 @@ pub struct Environment {
      pub keyboard_height: Points,
      /// Duration of the keyboard's show / hide animation in milliseconds.
      pub keyboard_duration: f32,
@@ -4357,7 +4714,7 @@ index b82ecd1..0533148 100644
      pub color_scheme: ColorScheme,
      /// Preferred text size relative to the default (1.0).
      pub font_scale: f32,
-@@ -459,6 +460,11 @@ pub struct Environment {
+@@ -459,6 +461,11 @@ pub struct Environment {
      pub pixel_ratio: f32,
      /// A screen reader runs (VoiceOver, TalkBack).
      pub screen_reader: bool,
@@ -4369,7 +4726,7 @@ index b82ecd1..0533148 100644
      /// The platform's screen readers follow the active descendant a
      /// focused view names (`accessibilityActiveDescendant`): they read the
      /// element named as it changes while the focus stays. `nsh-base`'s
-@@ -664,6 +670,7 @@ impl Default for Environment {
+@@ -664,6 +671,7 @@ impl Default for Environment {
              reduce_motion: false,
              pixel_ratio: 1.0,
              screen_reader: false,
@@ -4378,10 +4735,15 @@ index b82ecd1..0533148 100644
              os: Os::default(),
              platform: None,
 diff --git a/src/reactive.rs b/src/reactive.rs
-index b2b6863..e43e9fd 100644
+index b2b6863..3890362 100644
 --- a/src/reactive.rs
 +++ b/src/reactive.rs
-@@ -259,8 +259,14 @@ pub struct Graph<H: Host> {
+@@ -1,3 +1,4 @@
++// Modified for Kumochi: nodes let go during a run keep their slots until it returns (docs/development/shell-nsh.md).
+ //! The reactive graph: signals, memos, effects, owners and context, with
+ //! Solid 1.9's scheduling (`runUpdates`, the update and effect queues,
+ //! stale owners updated before their children).
+@@ -259,8 +260,14 @@ pub struct Graph<H: Host> {
      listener: u32,
      owner: u32,
      /// The innermost running computation ([`NONE`] outside any run,
@@ -4397,7 +4759,7 @@ index b2b6863..e43e9fd 100644
      /// Solid's `Updates`: computations to run in this round (`None`: not
      /// in a round).
      updates: Option<Vec<u32>>,
-@@ -293,6 +299,7 @@ impl<H: Host> Graph<H> {
+@@ -293,6 +300,7 @@ impl<H: Host> Graph<H> {
              listener: NONE,
              owner: NONE,
              running: NONE,
@@ -4405,7 +4767,7 @@ index b2b6863..e43e9fd 100644
              updates: None,
              effects: None,
              spare: Vec::new(),
-@@ -467,6 +474,16 @@ impl<H: Host> Graph<H> {
+@@ -467,6 +475,16 @@ impl<H: Host> Graph<H> {
              .is_some_and(|n| n.generation & mask == generation & mask && n.kind != Kind::Free)
      }
  
@@ -4422,7 +4784,7 @@ index b2b6863..e43e9fd 100644
      /// The slots in use and all slots (freed ones are reused).
      pub fn slots(&self) -> (usize, usize) {
          (self.nodes.len() - self.free.len(), self.nodes.len())
-@@ -518,12 +535,18 @@ impl<H: Host> Graph<H> {
+@@ -518,12 +536,18 @@ impl<H: Host> Graph<H> {
          self.nodes[id as usize].state != CLEAN
      }
  
@@ -4444,7 +4806,7 @@ index b2b6863..e43e9fd 100644
      }
  
      /// Node `id`'s generation when it has observers to notify after a write.
-@@ -703,12 +726,6 @@ impl<H: Host> Graph<H> {
+@@ -703,12 +727,6 @@ impl<H: Host> Graph<H> {
          };
      }
  
@@ -4457,7 +4819,7 @@ index b2b6863..e43e9fd 100644
      /// Whether a live owner owns what runs now.
      pub fn has_owner(&self) -> bool {
          self.is_live_owner(self.owner)
-@@ -970,6 +987,7 @@ impl<H: Host> Graph<H> {
+@@ -970,6 +988,7 @@ impl<H: Host> Graph<H> {
              n.kind = Kind::Free;
          }
          self.companions.clear();
@@ -4465,7 +4827,7 @@ index b2b6863..e43e9fd 100644
      }
  
      /// Makes live root `root` go with live owner `owner` ([`dispose_with`]).
-@@ -1221,8 +1239,8 @@ pub fn update_computation<H: Host>(h: H, id: u32) {
+@@ -1221,8 +1240,8 @@ pub fn update_computation<H: Host>(h: H, id: u32) {
      n.failed = false;
      n.orphaned = false;
      clean_node(h, id);
@@ -4476,7 +4838,7 @@ index b2b6863..e43e9fd 100644
          return;
      }
      let exec = g(h).exec;
-@@ -1255,6 +1273,10 @@ fn run_computation<H: Host>(h: H, id: u32, time: u64) {
+@@ -1255,6 +1274,10 @@ fn run_computation<H: Host>(h: H, id: u32, time: u64) {
      graph.leave_listener(listener);
      graph.leave_owner(owner);
      graph.leave_running(running);
@@ -4487,7 +4849,7 @@ index b2b6863..e43e9fd 100644
      // The run let the node go (its owner was disposed: a list letting a
      // cell's content go) and its slot was freed, maybe made another node
      // since: the result is no one's.
-@@ -1295,8 +1317,15 @@ fn run_computation<H: Host>(h: H, id: u32, time: u64) {
+@@ -1295,8 +1318,15 @@ fn run_computation<H: Host>(h: H, id: u32, time: u64) {
      };
      let n = &mut graph.nodes[id as usize];
      if n.disposed {
@@ -4505,7 +4867,7 @@ index b2b6863..e43e9fd 100644
          return;
      }
      if n.updated_at.is_none_or(|t| t <= time) {
-@@ -1397,7 +1426,9 @@ fn notify_observers<H: Host>(h: H, id: u32) {
+@@ -1397,7 +1427,9 @@ fn notify_observers<H: Host>(h: H, id: u32) {
  /// another reference to the value.
  pub fn read<H: Host>(h: H, id: u32) -> H::Value {
      let n = &g(h).nodes[id as usize];
@@ -4516,7 +4878,7 @@ index b2b6863..e43e9fd 100644
          let (generation, last) = (n.generation, h.dup(&n.value));
          if n.state == STALE || n.failed {
              update_computation(h, id);
-@@ -1422,6 +1453,39 @@ pub fn read<H: Host>(h: H, id: u32) -> H::Value {
+@@ -1422,6 +1454,39 @@ pub fn read<H: Host>(h: H, id: u32) -> H::Value {
      h.dup(&graph.nodes[id as usize].value)
  }
  
@@ -4556,7 +4918,7 @@ index b2b6863..e43e9fd 100644
  /// Solid's `cleanNode`: unlinks the node's sources, disposes what it owns
  /// and runs its cleanups.
  fn clean_node<H: Host>(h: H, id: u32) {
-@@ -1480,16 +1544,35 @@ pub fn dispose<H: Host>(h: H, id: u32) {
+@@ -1480,16 +1545,35 @@ pub fn dispose<H: Host>(h: H, id: u32) {
      if graph.running == id {
          graph.running = DISPOSED;
      }
@@ -4594,7 +4956,7 @@ index b2b6863..e43e9fd 100644
          if let Some(f) = func {
              h.free_func(f);
          }
-@@ -1499,6 +1582,59 @@ pub fn dispose<H: Host>(h: H, id: u32) {
+@@ -1499,6 +1583,59 @@ pub fn dispose<H: Host>(h: H, id: u32) {
      }
  }
  
@@ -4655,10 +5017,15 @@ index b2b6863..e43e9fd 100644
  /// (inside a round too: what is made while rendering reads it right away,
  /// as in Solid without transitions). With `handle`, something outside the
 diff --git a/src/reactive/tests.rs b/src/reactive/tests.rs
-index 3548b43..60901dc 100644
+index 3548b43..a67fbe1 100644
 --- a/src/reactive/tests.rs
 +++ b/src/reactive/tests.rs
-@@ -1073,3 +1073,56 @@ fn bench_reactive_updates() {
+@@ -1,3 +1,4 @@
++// Modified for Kumochi: nodes let go during a run keep their slots until it returns (docs/development/shell-nsh.md).
+ //! The graph's scheduling on a plain Rust host: numbers as values,
+ //! closures as computations.
+ 
+@@ -1073,3 +1074,56 @@ fn bench_reactive_updates() {
          check_links();
      }
  }
@@ -5444,10 +5811,15 @@ index f07061d..ec9d2c4 100644
          (**self).breaks_lines_greedily()
      }
 diff --git a/unitless.txt b/unitless.txt
-index 9b89f8f..14b09ec 100644
+index 9b89f8f..a24d297 100644
 --- a/unitless.txt
 +++ b/unitless.txt
-@@ -265,6 +265,7 @@ props::ViewProps.long_press_delay                                # time
+@@ -1,3 +1,4 @@
++# Modified for Kumochi: the reader viewport's zoom (docs/development/shell-nsh.md).
+ # Public API of nsh-core with bare floats that have no unit (geometry::unit_types,
+ # docs/dev/geometry.md): one item path per line, then the reason.
+ 
+@@ -265,6 +266,7 @@ props::ViewProps.long_press_delay                                # time
  scroll::KeyMove::Pages.0                                         # a number of viewports
  scroll::KeyMove::sign ->                                         # a direction, -1 or 1
  scroll::Live.alpha                                               # an opacity, 0..1
@@ -5456,11 +5828,11 @@ index 9b89f8f..14b09ec 100644
  scroll::ScrollHost::now ->                                       # time
  scroll::ScrollState.zoom                                         # a zoom scale factor
 diff --git a/src/element/host.rs b/src/element/host.rs
-index 564ac85..cf25922 100644
+index 564ac85..9901b54 100644
 --- a/src/element/host.rs
 +++ b/src/element/host.rs
 @@ -1,3 +1,4 @@
-+// Modified for Kumochi: sensitive inputs (docs/development/shell-nsh.md).
++// Modified for Kumochi: input write stamps; sensitive inputs (docs/development/shell-nsh.md).
  //! The host elements beyond views, texts and images: inputs, scroll views,
  //! navigation stacks and their screens, modals, canvases, web views, videos
  //! and the embedder's native components, with their props and typed events. Their props are the
@@ -5543,6 +5915,24 @@ index 564ac85..cf25922 100644
      /// What a paste does (`pasteBehavior`; default: insert its text).
      /// [`Self::on_paste`] hears what was pasted either way.
      pub fn paste_behavior(self, behavior: impl IntoReactive<PasteBehavior>) -> Self {
+@@ -920,6 +970,17 @@ impl Input {
+         )
+     }
+ 
++    /// The user edited the text of an input bound with [`Self::stamped_value`]: its whole text and
++    /// the stamp of the last value it showed ([`crate::StampedEdit`]), so the app can tell an edit
++    /// made on its newest write from one made on older text.
++    pub fn on_stamped_change<M>(self, listener: impl IntoListener<crate::StampedEdit, M>) -> Self {
++        self.listen(
++            EventKind::ChangeText,
++            listener.into_listener(),
++            events::stamped_edit,
++        )
++    }
++
+     /// The return (enter) key was pressed (the text).
+     pub fn on_submit<M>(self, listener: impl IntoListener<str, M>) -> Self {
+         self.listen(
 diff --git a/src/js/host.rs b/src/js/host.rs
 index ac9686d..97aaea0 100644
 --- a/src/js/host.rs
@@ -5563,11 +5953,11 @@ index ac9686d..97aaea0 100644
  
  /// The interfaces of the host props, by the elements their props apply
 diff --git a/src/lib.rs b/src/lib.rs
-index 2452ff3..abab56c 100644
+index 2452ff3..439b52d 100644
 --- a/src/lib.rs
 +++ b/src/lib.rs
 @@ -1,3 +1,4 @@
-+// Modified for Kumochi: sensitive inputs (docs/development/shell-nsh.md).
++// Modified for Kumochi: input write stamps; sensitive inputs (docs/development/shell-nsh.md).
  //! Platform-independent core of nsh.
  //!
  //! The core receives [`Op`]s from the JS renderer, maintains the shadow tree,
@@ -5584,16 +5974,16 @@ index 2452ff3..abab56c 100644
          PayloadValue, PinchEvent, PinchPhase, PointerType, PressEvent, Prop, ROOT_ID, ResizeMode,
          ReturnKeyType, RevealOptions, ScreenAnimation, ScreenProp, ScrollAlignment, ScrollProp,
 -        ScrollbarSetting, SheetDetent, SnapAlignment, StatusBarConfig, StatusBarSetting,
-+        ScrollbarSetting, SheetDetent, SnapAlignment, StampedValue, StatusBarConfig, StatusBarSetting,
++        ScrollbarSetting, SheetDetent, SnapAlignment, StampedEdit, StampedValue, StatusBarConfig, StatusBarSetting,
          StatusBarStyle, SubmitBehavior, Tag, TextDrop, TouchEvent, TouchPhase, TouchPoint,
          TransitionFallback, Viewability, WebElement, WebInput, WebKey, WebLoad, WebSource,
          WheelDelta, WheelEvent, dialog_default_button,
 diff --git a/src/sensitive.rs b/src/sensitive.rs
 new file mode 100644
-index 0000000..ebd9a04
+index 0000000..ae3a283
 --- /dev/null
 +++ b/src/sensitive.rs
-@@ -0,0 +1,1031 @@
+@@ -0,0 +1,1037 @@
 +// Added for Kumochi: sensitive inputs (docs/development/shell-nsh.md).
 +//! Sensitive inputs (`Input::sensitive`: a password, an API key): their text never leaves the
 +//! native editor through events, values, commands, the core or its layout. The app reads it once,
@@ -5796,10 +6186,13 @@ index 0000000..ebd9a04
 +            SensitiveState::from_payload(payload).map(SensitiveState::to_payload)
 +        }
 +        (EventKind::PasteRequest, _) => Some(EventPayload::None),
-+        (EventKind::SubmitEditing, EventPayload::Text { count, .. }) => Some(EventPayload::Text {
-+            text: String::new(),
-+            count: *count,
-+        }),
++        (EventKind::SubmitEditing, EventPayload::Text { count, stamp, .. }) => {
++            Some(EventPayload::Text {
++                text: String::new(),
++                count: *count,
++                stamp: *stamp,
++            })
++        }
 +        (EventKind::KeyPress, EventPayload::Map(entries)) => match entries.as_slice() {
 +            [("key", PayloadValue::Str(key)), ..] => NAMED_KEYS
 +                .iter()
@@ -6377,6 +6770,7 @@ index 0000000..ebd9a04
 +        let text = EventPayload::Text {
 +            text: MARKER.into(),
 +            count: 3,
++            stamp: 5,
 +        };
 +        for kind in [
 +            EventKind::ChangeText,
@@ -6390,7 +6784,8 @@ index 0000000..ebd9a04
 +            seal(EventKind::SubmitEditing, &text),
 +            Some(EventPayload::Text {
 +                text: String::new(),
-+                count: 3
++                count: 3,
++                stamp: 5,
 +            })
 +        );
 +        let press = |key: &str| EventPayload::Map(vec![("key", PayloadValue::Str(key.into()))]);
@@ -6473,6 +6868,7 @@ index 0000000..ebd9a04
 +        let pasted = EventPayload::Text {
 +            text: MARKER.into(),
 +            count: 1,
++            stamp: 0,
 +        };
 +        assert_eq!(
 +            seal(EventKind::PasteRequest, &pasted),
@@ -6626,10 +7022,15 @@ index 0000000..ebd9a04
 +    }
 +}
 diff --git a/src/desktop.rs b/src/desktop.rs
-index b42a664..9c2ac53 100644
+index b42a664..dd7e8c7 100644
 --- a/src/desktop.rs
 +++ b/src/desktop.rs
-@@ -1407,6 +1407,16 @@ impl MenuRole {
+@@ -1,3 +1,4 @@
++// Modified for Kumochi: deferred tray clicks (docs/development/shell-nsh.md).
+ //! What only desktops have: windows ([`window`]), the application menu,
+ //! context menus and keyboard shortcuts (TS `nsh/desktop`). The platforms
+ //! get them as [`DesktopCommand`]s on a window's root node (the main
+@@ -1407,6 +1408,16 @@ impl MenuRole {
      }
  }
  
@@ -6646,7 +7047,7 @@ index b42a664..9c2ac53 100644
  /// A desktop command, on a window's root node (the root for the main
  /// window and what is the app's: menus, the tray, global shortcuts).
  #[derive(Debug, Clone, PartialEq)]
-@@ -1477,6 +1487,14 @@ pub enum DesktopCommand {
+@@ -1477,6 +1488,14 @@ pub enum DesktopCommand {
          /// Where its top left corner goes.
          at: Option<Point<Points>>,
      },
@@ -6661,7 +7062,7 @@ index b42a664..9c2ac53 100644
      /// Closes the context menu [`DesktopCommand::PopupMenu`] showed, if
      /// it is still open, with nothing chosen. The core sends it when the
      /// owner that showed the menu goes, so its choices could no longer
-@@ -1576,6 +1594,8 @@ pub struct Tray {
+@@ -1576,6 +1595,8 @@ pub struct Tray {
      /// panel's text color where the platform has such icons: macOS);
      /// `None`: the app's icon where the platform has one.
      pub icon: Option<ImageSource>,
@@ -7218,10 +7619,15 @@ index 9ec4f2b..559bd81 100644
          title: tray.title,
          title_placement: tray.title_placement,
 diff --git a/src/element/menus.rs b/src/element/menus.rs
-index ebc42bf..b18b424 100644
+index ebc42bf..056f645 100644
 --- a/src/element/menus.rs
 +++ b/src/element/menus.rs
-@@ -16,11 +16,8 @@
+@@ -1,3 +1,4 @@
++// Modified for Kumochi: deferred tray clicks (docs/development/shell-nsh.md).
+ //! Menus of views ([`super::desktop::set_application_menu`],
+ //! [`super::desktop::popup_menu`]; TS: `Menu.setApplicationMenu`,
+ //! `Menu.popup`) and iOS header bar buttons
+@@ -16,11 +17,8 @@
  
  use std::rc::Rc;
  
@@ -7235,7 +7641,7 @@ index ebc42bf..b18b424 100644
  
  /// A menu item's handler.
  pub(crate) type MenuHandler = Rc<dyn Fn()>;
-@@ -52,7 +49,7 @@ pub(crate) struct ViewMenus {
+@@ -52,7 +50,7 @@ pub(crate) struct ViewMenus {
      /// The tray's menu handlers.
      pub(crate) tray: Vec<(u32, MenuHandler)>,
      /// The tray click's id and handler.
@@ -7244,7 +7650,7 @@ index ebc42bf..b18b424 100644
      /// Counts the trays set, as `app_generation`.
      pub(crate) tray_generation: u64,
      /// The global shortcuts registered.
-@@ -69,9 +66,6 @@ pub(crate) struct AppMenu {
+@@ -69,9 +67,6 @@ pub(crate) struct AppMenu {
      pub(crate) labels: crate::desktop::MenuLabels,
  }
  
@@ -7254,7 +7660,7 @@ index ebc42bf..b18b424 100644
  /// A global shortcut a view registered.
  pub(crate) struct Global {
      pub(crate) id: u32,
-@@ -107,7 +101,7 @@ impl ViewMenus {
+@@ -107,7 +102,7 @@ impl ViewMenus {
      }
  
      /// The tray click's handler, when `id` is its.
@@ -7299,10 +7705,15 @@ index 91abf29..c9c421a 100644
              pending: WindowAttributes::default(),
              fitted: None,
 diff --git a/src/svg/mod.rs b/src/svg/mod.rs
-index 35417b6..0e18b2e 100644
+index 35417b6..2f43191 100644
 --- a/src/svg/mod.rs
 +++ b/src/svg/mod.rs
-@@ -28,8 +28,10 @@
+@@ -1,3 +1,4 @@
++// Modified for Kumochi: an abort build never calls the renderer (docs/development/shell-nsh.md).
+ //! SVG images for the native backends (feature `svg`), and SVGs as
+ //! canvas drawings ([`drawing`], what `element::svg` shows).
+ //!
+@@ -28,8 +29,10 @@
  //! drawing (`layers.rs`). The text limit applies before usvg lays the text
  //! out, which it does while parsing; the system font database is scanned only
  //! when a document lays out text. A panic in the parser or the renderer is an
@@ -7315,7 +7726,7 @@ index 35417b6..0e18b2e 100644
  //!
  //! Sizes are in points: a CSS pixel of the SVG (its root `width` / `height`,
  //! else its `viewBox`) is one point. Icons and logos carry a `viewBox`; one
-@@ -40,7 +42,6 @@ use std::{
+@@ -40,7 +43,6 @@ use std::{
      collections::{HashMap, HashSet},
      fmt,
      io::Read,
@@ -7323,7 +7734,7 @@ index 35417b6..0e18b2e 100644
  };
  
  use resvg::{
-@@ -206,10 +207,21 @@ pub fn sniff(bytes: &[u8]) -> bool {
+@@ -206,10 +208,21 @@ pub fn sniff(bytes: &[u8]) -> bool {
  }
  
  /// Runs `f`, turning a panic into [`Error::Panicked`].
@@ -7349,10 +7760,15 @@ index 35417b6..0e18b2e 100644
  
  /// The USVGs font database, loaded once: text in an SVG drawn by a canvas
 diff --git a/src/svg/tests.rs b/src/svg/tests.rs
-index 6c8dc15..37fdca3 100644
+index 6c8dc15..3c00d6b 100644
 --- a/src/svg/tests.rs
 +++ b/src/svg/tests.rs
-@@ -316,6 +316,21 @@ fn svg_raster_invalid_data_is_an_error() {
+@@ -1,3 +1,4 @@
++// Modified for Kumochi: an abort build never calls the renderer (docs/development/shell-nsh.md).
+ use std::{io::Write, path::PathBuf, time::Instant};
+ 
+ use super::*;
+@@ -316,6 +317,21 @@ fn svg_raster_invalid_data_is_an_error() {
      );
  }
  
@@ -7854,3 +8270,92 @@ index 0000000..a57871c
 +        notify(wake);
 +    }
 +}
+diff --git a/src/core/reconciliation_tests.rs b/src/core/reconciliation_tests.rs
+index 8eb4741..d339f3f 100644
+--- a/src/core/reconciliation_tests.rs
++++ b/src/core/reconciliation_tests.rs
+@@ -1,3 +1,4 @@
++// Modified for Kumochi: input write stamps (docs/development/shell-nsh.md).
+ //! Regression probes for batched reconciliation cleanup.
+ //! Counts protect the algorithm independently of machine speed/profile.
+ 
+@@ -177,7 +178,8 @@ fn initial_regions_and_retained_keyed_rows_do_not_scan_host_bindings() {
+             EventKind::ChangeText,
+             &EventPayload::Text {
+                 text: "typed".into(),
+-                count: 1
++                count: 1,
++                stamp: 0,
+             }
+         ));
+         c.commit();
+@@ -202,7 +204,8 @@ fn initial_regions_and_retained_keyed_rows_do_not_scan_host_bindings() {
+             EventKind::ChangeText,
+             &EventPayload::Text {
+                 text: "latest".into(),
+-                count: 2
++                count: 2,
++                stamp: 0,
+             }
+         ));
+         let batch = c.commit().unwrap();
+@@ -237,7 +240,8 @@ fn initial_regions_and_retained_keyed_rows_do_not_scan_host_bindings() {
+             EventKind::ChangeText,
+             &EventPayload::Text {
+                 text: "stale".into(),
+-                count: 2
++                count: 2,
++                stamp: 0,
+             }
+         ));
+         assert_eq!(HITS.with(Cell::get), hits);
+@@ -282,7 +286,8 @@ fn removing_and_replacing_nested_regions_keeps_resource_counts_at_a_plateau() {
+             EventKind::ChangeText,
+             &EventPayload::Text {
+                 text: "stale".into(),
+-                count: 1
++                count: 1,
++                stamp: 0,
+             }
+         ));
+         change(&mut c, |controls| controls.detail.set(true));
+@@ -345,7 +350,8 @@ fn an_event_looks_only_at_its_nodes_handlers() {
+             EventKind::ChangeText,
+             &EventPayload::Text {
+                 text: "typed".into(),
+-                count: 1
++                count: 1,
++                stamp: 0,
+             }
+         ));
+         visits.push(c.components.handler_visits.get() - before);
+@@ -434,7 +440,8 @@ fn cleanup_keeps_slots_and_adopted_bindings_and_retires_replaced_targets() {
+         EventKind::ChangeText,
+         &EventPayload::Text {
+             text: "kept".into(),
+-            count: 1
++            count: 1,
++            stamp: 0,
+         }
+     ));
+     c.commit();
+@@ -560,7 +567,8 @@ fn shrinking_and_reexpanding_native_cells_releases_static_child_bindings() {
+             EventKind::ChangeText,
+             &EventPayload::Text {
+                 text: "stale".into(),
+-                count: 1
++                count: 1,
++                stamp: 0,
+             }
+         ));
+         {
+@@ -581,7 +589,8 @@ fn shrinking_and_reexpanding_native_cells_releases_static_child_bindings() {
+             EventKind::ChangeText,
+             &EventPayload::Text {
+                 text: "current".into(),
+-                count: 1
++                count: 1,
++                stamp: 0,
+             }
+         ));
+         let batch = c.commit().unwrap();

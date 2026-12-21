@@ -3199,7 +3199,7 @@ fn the_newest_failed_message_offers_its_repeat_named_for_its_words() {
         ),
         (
             not_sent(Some(HeldScreen::Unsent)),
-            "Try again without the screenshot",
+            "Try again without the image",
             RepeatHow::TryAgain,
         ),
         (

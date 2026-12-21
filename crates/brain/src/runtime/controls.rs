@@ -416,6 +416,13 @@ impl Brain {
             // answer.
             return;
         }
+        if let ControlToBrain::CancelPictured { through } = message {
+            if let Some(effects) = self.cancel_pictured(through) {
+                let applied = self.apply(effects, None);
+                debug_assert!(applied.is_ok(), "applying without a shell can't fail");
+            }
+            return;
+        }
         if let ControlToBrain::AccountOp(op) = message {
             let applied = self.account_input(AccountInput::Op(op), None);
             debug_assert!(applied.is_ok(), "applying without a shell can't fail");

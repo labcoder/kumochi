@@ -34,7 +34,8 @@ pub(crate) enum Phase {
 pub(crate) struct BoxEditor {
     pub(crate) draft: Signal<String>,
     pub(crate) phase: Signal<Phase>,
-    /// How many writes set the draft: the stamp that sends each one to its field.
+    /// How many writes set the draft, from 1: the stamp that sends each one to its field, which
+    /// reports with each edit the stamp it showed then (custody.md, "The write handshake").
     written: Signal<u64>,
     id: Stored<Option<EditorId>>,
     /// Custody's source for the field, once `Entered` said it.
@@ -47,6 +48,9 @@ pub(crate) struct BoxEditor {
     /// The source the field last left at, counting the edits made since, until a write lands: a
     /// field still shown hears keys until it goes read-only, and those go to the draft it left.
     left: Stored<Option<Source>>,
+    /// The stamp the field showed as it left: an edit on it is late words even once the box enters
+    /// again, and its field has not yet shown the emptying.
+    left_stamp: Stored<u64>,
     /// The field still shows the words it left with, from a leave until it enters again or a write
     /// lands: its keys are late words for the draft it left.
     shows_left: Signal<bool>,
@@ -256,7 +260,7 @@ impl BoxEditor {
             (
                 signal(String::new()),
                 signal(Phase::Gone),
-                signal(0),
+                signal(1),
                 stored(None),
                 stored(None),
                 stored(None),
@@ -265,9 +269,23 @@ impl BoxEditor {
                 stored(None),
                 stored(false),
                 signal(false),
+                stored(0),
             )
         });
-        let (draft, phase, written, id, at, erased, entered, left, post, held, shows_left) = make;
+        let (
+            draft,
+            phase,
+            written,
+            id,
+            at,
+            erased,
+            entered,
+            left,
+            post,
+            held,
+            shows_left,
+            left_stamp,
+        ) = make;
         Self {
             draft,
             phase,
@@ -277,6 +295,7 @@ impl BoxEditor {
             erased,
             entered,
             left,
+            left_stamp,
             shows_left,
             held,
             post,
@@ -299,12 +318,13 @@ impl BoxEditor {
         editor
     }
 
-    /// What the field shows: the draft, stamped with the last write that set it, so each such
-    /// write reaches the field even when its words are unchanged or empty.
+    /// What the field shows: the draft as the last write set it, stamped with that write, so each
+    /// write reaches the field even when its words are unchanged or empty. An edit changes no
+    /// stamp and sends nothing: the field already shows it.
     pub(crate) fn value(self) -> impl Fn() -> StampedValue + Copy + 'static {
         move || StampedValue {
-            text: self.draft.get(),
             stamp: self.written.get(),
+            text: self.draft.get_untracked(),
         }
     }
 
@@ -353,6 +373,7 @@ impl BoxEditor {
         self.erased.replace(None);
         self.shows_left.set(false);
         self.draft.set(String::new());
+        self.written.update(|n| *n += 1);
         self.phase.set(Phase::Waiting);
         let post = self.post.with(|post| post.clone());
         self.editors.mounted.with(|all| {
@@ -417,6 +438,7 @@ impl BoxEditor {
     fn leave_as(self, id: EditorId, source: Source, words: Content) {
         self.editors.forget(id);
         self.left.replace(Some(source));
+        self.left_stamp.replace(self.written.get_untracked());
         self.shows_left.set(true);
         self.post(BoxInput::Leave { source, words });
     }
@@ -486,9 +508,11 @@ impl BoxEditor {
     /// takeover lands.
     // shortcut: a key that reaches a field between its entry and its takeover is dropped; on a
     // tab switch the desk lost one only when keys shared an input batch with the click, and a
-    // move between hosts loses that batch's first key too (OSC-939). Upgrade: a
-    // NativeShell write the field acknowledges, so a waiting field can take keys and the takeover
-    // lands in front of them.
+    // move between hosts loses that batch's first key too, and a key that reaches the field
+    // before the takeover shows there makes NativeShell drop the takeover as stale, so the next
+    // edit replaces its words (OSC-939, custody.md "The write handshake"). Upgrade: a NativeShell
+    // write the field acknowledges, so a waiting field can take keys and the takeover lands in
+    // front of them.
     pub(crate) fn hears(self) -> bool {
         self.phase.get() == Phase::Writes || self.shows_left.get()
     }
@@ -509,22 +533,26 @@ impl BoxEditor {
         }
     }
 
-    /// The field's words changed; false when it can't be typed in or nothing changed. A field that
-    /// left and still hears a key sends its whole text to the draft it left, and keeps its own.
-    pub(crate) fn edited(self, text: &str) -> bool {
-        if self.phase.get_untracked() != Phase::Writes {
-            let left = self.left.with(|left| {
-                if let Some(left) = left {
-                    left.edits += 1;
-                }
-                *left
-            });
-            if let Some(source) = left {
-                self.post(BoxInput::Late {
-                    source,
-                    words: text.into(),
-                });
+    /// The field's words changed, made on the write `stamp` names; false when it can't be typed in,
+    /// nothing changed, or the edit was made on words a newer write replaced. That one changes no
+    /// draft and sends the field the draft again, so it shows the write's words and later keys are
+    /// made on them; a field that left and showed what it left with still gives it as late words.
+    /// A field that left and still hears a key sends its whole text to the draft it left, and keeps
+    /// its own.
+    // shortcut: an input method holds the write until its composition ends and then drops it, so
+    // the whole composition is lost to the re-send, not one key (OSC-1873). Upgrade: a stamped
+    // value ends the composition when it arrives.
+    pub(crate) fn edited_at(self, text: &str, stamp: u64) -> bool {
+        let writes = self.phase.get_untracked() == Phase::Writes;
+        if stamp != self.written.get_untracked() {
+            if !writes && stamp == self.left_stamp.get() {
+                self.late(text);
             }
+            self.written.update(|n| *n += 1);
+            return false;
+        }
+        if !writes {
+            self.late(text);
             return false;
         }
         if self.draft.with_untracked(|d| d == text) {
@@ -543,6 +571,34 @@ impl BoxEditor {
         }
         self.draft.set(text.to_owned());
         true
+    }
+
+    /// An edit on the field as it shows the box's newest write.
+    #[cfg(test)]
+    pub(crate) fn edited(self, text: &str) -> bool {
+        self.edited_at(text, self.written.get_untracked())
+    }
+
+    /// The stamp of the box's newest write.
+    #[cfg(test)]
+    pub(crate) fn stamp(self) -> u64 {
+        self.written.get_untracked()
+    }
+
+    /// The field's whole text, heard after the editor left: late words for the draft it left.
+    fn late(self, text: &str) {
+        let left = self.left.with(|left| {
+            if let Some(left) = left {
+                left.edits += 1;
+            }
+            *left
+        });
+        if let Some(source) = left {
+            self.post(BoxInput::Late {
+                source,
+                words: text.into(),
+            });
+        }
     }
 
     /// Whether the field was emptied after `clear`'s source and filled since, so it holds a

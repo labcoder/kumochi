@@ -1,4 +1,4 @@
-// Modified for Kumochi: sensitive inputs (docs/development/shell-nsh.md).
+// Modified for Kumochi: input write stamps; sensitive inputs (docs/development/shell-nsh.md).
 //! Applies mount items to the views, in order. Each kind of content has
 //! its module ([`crate::text`], [`crate::image`], [`crate::scroll`],
 //! [`crate::text_input`], [`crate::navigation`], ...); this file only
@@ -422,9 +422,14 @@ impl Mounter {
                     crate::text_input::config(surface, view, config);
                 }
             }
-            MountItem::InputValue { id, text, count } => {
+            MountItem::InputValue {
+                id,
+                text,
+                count,
+                stamp,
+            } => {
                 if let Some(view) = &self.get(*id)
-                    && crate::text_input::value(view, text, *count)
+                    && crate::text_input::value(view, text, *count, *stamp)
                 {
                     self.stale_values.push(*id);
                 }

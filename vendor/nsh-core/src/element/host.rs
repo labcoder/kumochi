@@ -1,4 +1,4 @@
-// Modified for Kumochi: sensitive inputs (docs/development/shell-nsh.md).
+// Modified for Kumochi: input write stamps; sensitive inputs (docs/development/shell-nsh.md).
 //! The host elements beyond views, texts and images: inputs, scroll views,
 //! navigation stacks and their screens, modals, canvases, web views, videos
 //! and the embedder's native components, with their props and typed events. Their props are the
@@ -967,6 +967,17 @@ impl Input {
             EventKind::ChangeText,
             listener.into_listener(),
             events::text,
+        )
+    }
+
+    /// The user edited the text of an input bound with [`Self::stamped_value`]: its whole text and
+    /// the stamp of the last value it showed ([`crate::StampedEdit`]), so the app can tell an edit
+    /// made on its newest write from one made on older text.
+    pub fn on_stamped_change<M>(self, listener: impl IntoListener<crate::StampedEdit, M>) -> Self {
+        self.listen(
+            EventKind::ChangeText,
+            listener.into_listener(),
+            events::stamped_edit,
         )
     }
 

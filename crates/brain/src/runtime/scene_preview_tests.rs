@@ -242,8 +242,9 @@ async fn a_settled_scene_streams_against_credit_and_a_newer_request_refuses_the_
         None,
         None::<std::pin::Pin<&mut std::future::Pending<()>>>,
     );
+    let uploads = crate::runtime::hold::Uploads::default();
     let reader = super::super::read_data::<false>(
-        &mut input, &turns_tx, &pages_tx, &queue, &ready, 0, None, None, None,
+        &mut input, &turns_tx, &pages_tx, &queue, &ready, 0, None, &uploads, None, None,
     );
     let writer = super::super::write_data(&mut writing, &queue, &ready, &room);
     let client = async {

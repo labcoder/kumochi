@@ -2,7 +2,8 @@
 //! there. A dependency bump that asks for another version leaves the `[patch.crates-io]` entry
 //! unused, and Cargo only warns, so the patched behavior would quietly disappear. A crate that
 //! records its changes as `patch.diff`, a unified diff against the published crate, also fails
-//! unless that diff still applies in reverse to the copy; the GPU recovery patches require theirs.
+//! unless that diff still applies in reverse to the copy, and unless every file it changes says so
+//! on its first line (Apache-2.0 §4(b)); the GPU recovery patches require theirs.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -72,6 +73,9 @@ pub(crate) fn run() -> Result<()> {
 /// The vendored crate's changes over the published one, as a unified diff with paths from its root.
 const PATCH: &str = "patch.diff";
 
+/// What the first line of a file the record changes says (Apache-2.0 §4(b)).
+const NOTICE: &str = "Modified for Kumochi";
+
 /// A copy without `patch.diff` has lost its recovery fix's record.
 const RECORDED: &[&str] = &[
     "wgpu-core",
@@ -113,7 +117,39 @@ fn recorded_changes_apply(root: &Path, dir: &Path, name: &str) -> Result<bool> {
         patch.display(),
         String::from_utf8_lossy(&output.stderr).trim()
     );
+    let record =
+        fs::read_to_string(&patch).with_context(|| format!("reading {}", patch.display()))?;
+    let unmarked: Vec<&str> = changed_files(&record)
+        .filter(|file| {
+            fs::read_to_string(dir.join(file)).map_or(true, |text| {
+                !text
+                    .lines()
+                    .next()
+                    .is_some_and(|line| line.contains(NOTICE))
+            })
+        })
+        .collect();
+    ensure!(
+        unmarked.is_empty(),
+        "{relative} changes {} without a first line saying \"{NOTICE}: <what>\"",
+        unmarked.join(", ")
+    );
     Ok(true)
+}
+
+/// The files a unified diff changes, not those it adds or deletes.
+fn changed_files(record: &str) -> impl Iterator<Item = &str> {
+    let mut old = None;
+    record.lines().filter_map(move |line| {
+        if let Some(path) = line.strip_prefix("--- ") {
+            old = Some(path);
+            return None;
+        }
+        let new = line.strip_prefix("+++ b/")?;
+        old.take()
+            .is_some_and(|path| path.starts_with("a/"))
+            .then_some(new)
+    })
 }
 
 /// The directory and version of a `path+file://` package id, as `cargo pkgid` prints it.
@@ -169,7 +205,9 @@ fn value<'a>(table: &'a str, key: &str) -> Option<&'a str> {
 mod tests {
     use std::path::PathBuf;
 
-    use super::{PATCH, RECORDED, package_id, path_source, recorded_changes_apply};
+    use super::{
+        NOTICE, PATCH, RECORDED, changed_files, package_id, path_source, recorded_changes_apply,
+    };
 
     #[test]
     fn a_path_package_id_gives_its_directory_and_version() {
@@ -229,16 +267,58 @@ mod tests {
         assert!(git.is_ok_and(|status| status.success()), "git init");
         let source = dir.join("src").join("lib.rs");
         assert!(!recorded_changes_apply(&root, &dir, "crate").expect("no record"));
-        std::fs::write(&source, "kept\nchanged\n").expect("the patched file");
+        std::fs::write(&source, "// Modified for Kumochi: x.\nkept\nchanged\n")
+            .expect("the patched file");
         std::fs::write(
             dir.join(PATCH),
-            "--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,2 +1,2 @@\n kept\n-original\n+changed\n",
+            "--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,2 +1,3 @@\n+// Modified for Kumochi: x.\n kept\n-original\n+changed\n",
         )
         .expect("the record");
         assert!(recorded_changes_apply(&root, &dir, "crate").expect("the record applies"));
-        std::fs::write(&source, "kept\nedited again\n").expect("an unrecorded edit");
+        std::fs::write(&source, "// Modified for Kumochi: x.\nkept\nedited again\n")
+            .expect("an unrecorded edit");
         assert!(recorded_changes_apply(&root, &dir, "crate").is_err());
         std::fs::remove_dir_all(&root).expect("the scratch crate goes");
+    }
+
+    /// Apache-2.0 §4(b): a file the record changes says so on its first line; one the record
+    /// adds is Kumochi's own and needs no notice.
+    #[test]
+    fn a_changed_file_must_say_it_was_modified() {
+        let root = std::env::temp_dir().join(format!("vendor-notice-{}", std::process::id()));
+        let dir = root.join("vendor").join("crate");
+        std::fs::create_dir_all(dir.join("src")).expect("a scratch crate");
+        let git = std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&root)
+            .status();
+        assert!(git.is_ok_and(|status| status.success()), "git init");
+        std::fs::write(dir.join("src").join("lib.rs"), "kept\nchanged\n")
+            .expect("the patched file");
+        std::fs::write(dir.join("src").join("ours.rs"), "added\n").expect("an added file");
+        std::fs::write(
+            dir.join(PATCH),
+            "--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,2 +1,2 @@\n kept\n-original\n+changed\n\
+             --- /dev/null\n+++ b/src/ours.rs\n@@ -0,0 +1 @@\n+added\n",
+        )
+        .expect("the record");
+        let unmarked = recorded_changes_apply(&root, &dir, "crate").expect_err("no notice");
+        assert_eq!(
+            unmarked.to_string(),
+            format!(
+                "vendor/crate changes src/lib.rs without a first line saying \"{NOTICE}: <what>\""
+            )
+        );
+        std::fs::remove_dir_all(&root).expect("the scratch crate goes");
+    }
+
+    #[test]
+    fn a_record_changes_only_the_files_it_neither_adds_nor_deletes() {
+        let record = "diff --git a/src/a.rs b/src/a.rs\nindex 1..2 100644\n--- a/src/a.rs\n+++ b/src/a.rs\n\
+                      @@ -1 +1 @@\n-x\n+y\n--- /dev/null\n+++ b/src/new.rs\n@@ -0,0 +1 @@\n+n\n\
+                      --- a/src/gone.rs\n+++ /dev/null\n@@ -1 +0,0 @@\n-g\n";
+        assert_eq!(changed_files(record).collect::<Vec<_>>(), ["src/a.rs"]);
+        assert_eq!(changed_files("").count(), 0);
     }
 
     #[test]

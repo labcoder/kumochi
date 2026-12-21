@@ -113,7 +113,17 @@ fn a_repeat_and_its_page_kind_and_refusal_append_their_tags() {
         [59]
     );
     assert_eq!(postcard::to_allocvec(&ErrorKey::LocalMoved).unwrap(), [60]);
-    assert_eq!(ErrorKey::ALL.last(), Some(&ErrorKey::LocalMoved));
+    for (key, tag) in [
+        (ErrorKey::ImageUnreadable, 61),
+        (ErrorKey::ImageBusy, 62),
+        (ErrorKey::ImageModelChanged, 63),
+        (ErrorKey::ImageModelCantSee, 64),
+        (ErrorKey::ImageUnavailable, 65),
+        (ErrorKey::ImageStopped, 66),
+    ] {
+        assert_eq!(postcard::to_allocvec(&key).unwrap(), [tag]);
+    }
+    assert_eq!(ErrorKey::ALL.last(), Some(&ErrorKey::ImageStopped));
 }
 
 #[test]
@@ -377,6 +387,8 @@ fn a_held_screens_outcome_appends_a_redacted_control_tag() {
         (HeldScreen::Screen, 3),
         // History only: no HoldScreen carries it, so it's pinned by its tag alone.
         (HeldScreen::Unsent, 4),
+        // History only, like `Unsent`.
+        (HeldScreen::Image, 5),
     ] {
         assert_eq!(postcard::to_allocvec(&outcome).expect("encodes")[0], tag);
     }

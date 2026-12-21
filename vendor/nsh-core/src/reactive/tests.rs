@@ -1,3 +1,4 @@
+// Modified for Kumochi: nodes let go during a run keep their slots until it returns (docs/development/shell-nsh.md).
 //! The graph's scheduling on a plain Rust host: numbers as values,
 //! closures as computations.
 

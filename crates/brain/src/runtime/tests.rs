@@ -772,6 +772,7 @@ async fn startup_text_metrics_are_rejected_on_the_live_data_link() {
             &ready,
             1,
             None,
+            &crate::runtime::hold::Uploads::default(),
             None,
             None,
         )

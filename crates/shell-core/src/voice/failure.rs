@@ -34,8 +34,9 @@ pub enum FailureReason {
     CaptureClockUnavailable,
     /// A screen release's control message couldn't be written.
     ScreenReleaseSend,
-    /// The target's screen notice is no longer `On`.
-    ScreenNoticeOff,
+    /// The runs owner holds no due screen release for the hold: its notice isn't `On`, or the
+    /// offer it was due under was lost.
+    ScreenReleaseNotDue,
     /// The keys read the release discontinuous, or the link tracks another hold's input.
     ScreenInputMoved,
     /// The hold isn't pending any more, or ended.
@@ -46,8 +47,10 @@ pub enum FailureReason {
     ScreenLeaseLapsed,
     /// The offer the hold was seen under isn't the one published now.
     ScreenOfferChanged,
-    /// The host couldn't start the screen watch.
+    /// The host's screen watch can't start for the rest of the run: its sources are gone.
     ScreenWatchNotStarted,
+    /// The host's screen watch couldn't start this time; the next release tries again.
+    ScreenWatchNotReady,
     /// The screen watch saw the screen change.
     ScreenWatchChanged,
     /// The keys can't be heard any more.

@@ -1,3 +1,4 @@
+// Modified for Kumochi: a file request's worker answers when its thread can't start (docs/development/shell-nsh.md).
 //! Local paths ([`nsh_core::file_dialog`]): the shell's file dialogs
 //! (`IFileOpenDialog`, with `FOS_PICKFOLDERS` for folders, and
 //! `IFileSaveDialog`) owned by the surface's window, opening a file in its

@@ -1,3 +1,4 @@
+// Modified for Kumochi: input write stamps (docs/development/shell-nsh.md).
 //! Regression probes for batched reconciliation cleanup.
 //! Counts protect the algorithm independently of machine speed/profile.
 
@@ -177,7 +178,8 @@ fn initial_regions_and_retained_keyed_rows_do_not_scan_host_bindings() {
             EventKind::ChangeText,
             &EventPayload::Text {
                 text: "typed".into(),
-                count: 1
+                count: 1,
+                stamp: 0,
             }
         ));
         c.commit();
@@ -202,7 +204,8 @@ fn initial_regions_and_retained_keyed_rows_do_not_scan_host_bindings() {
             EventKind::ChangeText,
             &EventPayload::Text {
                 text: "latest".into(),
-                count: 2
+                count: 2,
+                stamp: 0,
             }
         ));
         let batch = c.commit().unwrap();
@@ -237,7 +240,8 @@ fn initial_regions_and_retained_keyed_rows_do_not_scan_host_bindings() {
             EventKind::ChangeText,
             &EventPayload::Text {
                 text: "stale".into(),
-                count: 2
+                count: 2,
+                stamp: 0,
             }
         ));
         assert_eq!(HITS.with(Cell::get), hits);
@@ -282,7 +286,8 @@ fn removing_and_replacing_nested_regions_keeps_resource_counts_at_a_plateau() {
             EventKind::ChangeText,
             &EventPayload::Text {
                 text: "stale".into(),
-                count: 1
+                count: 1,
+                stamp: 0,
             }
         ));
         change(&mut c, |controls| controls.detail.set(true));
@@ -345,7 +350,8 @@ fn an_event_looks_only_at_its_nodes_handlers() {
             EventKind::ChangeText,
             &EventPayload::Text {
                 text: "typed".into(),
-                count: 1
+                count: 1,
+                stamp: 0,
             }
         ));
         visits.push(c.components.handler_visits.get() - before);
@@ -434,7 +440,8 @@ fn cleanup_keeps_slots_and_adopted_bindings_and_retires_replaced_targets() {
         EventKind::ChangeText,
         &EventPayload::Text {
             text: "kept".into(),
-            count: 1
+            count: 1,
+            stamp: 0,
         }
     ));
     c.commit();
@@ -560,7 +567,8 @@ fn shrinking_and_reexpanding_native_cells_releases_static_child_bindings() {
             EventKind::ChangeText,
             &EventPayload::Text {
                 text: "stale".into(),
-                count: 1
+                count: 1,
+                stamp: 0,
             }
         ));
         {
@@ -581,7 +589,8 @@ fn shrinking_and_reexpanding_native_cells_releases_static_child_bindings() {
             EventKind::ChangeText,
             &EventPayload::Text {
                 text: "current".into(),
-                count: 1
+                count: 1,
+                stamp: 0,
             }
         ));
         let batch = c.commit().unwrap();

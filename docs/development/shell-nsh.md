@@ -133,7 +133,13 @@ with NativeShell's image cache off and the dock's, the typing panel's and the po
 The shared root supplies the app window (including Welcome) and the Chat/Settings pop-out to the
 Mac switcher. NativeShell's `taskbar` attribute alone doesn't put the app in the macOS Dock:
 the switcher asks AppKit for regular activation policy while either window is open, and accessory
-again when the last one closes or returns to the dock. A refused policy gets one more main-thread
+again when the last one closes or returns to the dock. Dropping to accessory deactivates the app,
+which takes the keyboard from the non-activating typing panel. So while the panel holds a claim
+(Back to the dock keys it before the pop-out hides) the accessory request waits, and the app stays
+in the Dock until the panel's hide wakes it to ask again, with the same retry; a newer request
+retires it. A close with no claim applies it at once, and the
+app the user was in before Kumochi comes back to the front.
+A refused policy gets one more main-thread
 turn, only while still current; a second refusal logs a warning without blocking the windows.
 NativeShell can report a hidden app window
 before its first frame. Only its first shown or minimized state admits that opening to the switcher;
@@ -1920,7 +1926,9 @@ read a long answer again. A failed message's fill dims to half, and its words ke
 recorded `HistoryFailureCause` adds Kumo's sentence under the delivery line, with one move where
 one mends it here: Sign in again (ChatGPT, Claude Code) or Open Connections (an Anthropic key
 refused or out of credit). Both open Settings › Connections through the header's navigation.
-A plan used up says so, and its moves are on the card below; no recorded cause adds nothing. The cause never offers a resend. A message whose screenshot left
+A plan used up says so, and its moves are on the card below; a refusal (`Refused`) and no recorded
+cause add nothing. A refusal's reason went out on the live `RunState`, which a view may or may not
+have shown; its delivery line still says Not sent. The cause never offers a resend. A message whose screenshot left
 the machine (`Mine::screen`, a picture the page reads as `Attached` or `Screen`) has a small
 monitor mark after its Copy, in a 24-point square that always shows and takes the pointer. Its note, "A screenshot of your screen was sent in
 this message. Kumochi keeps no copy.", is its accessible name and its tooltip, which shows while the
@@ -3170,7 +3178,11 @@ later isn't seen by a release already in flight, since only rebuilt keys move th
 The UI thread prepares core's mouse worker when the app starts, beside its other watches, without
 registering for input. Only after exclusion is granted does the UI thread synchronously start
 `ScreenSources`: the mouse Raw Input registration and foreground hook supplement the proxy's
-keyboard and lifecycle notifications. A denied start disables screen release, not the dock.
+keyboard and lifecycle notifications. A start refused for good (`Unstarted::Gone`: the worker
+ended, or the platform has no sources) disables screen release for the run, not the dock. One
+refused only for now (`Unstarted::NotNow`: the worker's window isn't published yet, another
+component holds the mouse, a stop left something behind, or the change came first) ends only that
+hold voice only, and the next release starts the sources again.
 No mouse move or hover invalidates the watch.
 
 The acknowledgement names the lease it started. Release readiness also requires an open
@@ -3185,8 +3197,8 @@ ready watch alone neither authorizes a hold nor sends a release.
 The worker creates its message window asynchronously, and the synchronous start refuses instead
 of waiting while the window isn't ready. So it is prepared at start, long before any release: when
 the first dock snapshot prepared it, a fresh app's first screen hold started the sources about a
-millisecond after the worker was spawned, often before its window existed. That refused start
-latched the watch as failed, so the app had no screen holds until it restarted.
+millisecond after the worker was spawned, often before its window existed. That refusal is
+`NotNow`, so a window still late would cost only that hold its screen.
 
 ### Screen marks
 
@@ -3858,7 +3870,8 @@ tests on Windows and macOS). `deny.toml` bans its `updater`,
 `websocket`, `dev`, `js`, `zlib` and `crypto`. Unlike the Windows backend, it has no `net`,
 `webview` or `media` features: its URL-loading, web view and media code is always compiled. A
 remote image or web view is refused only by the capabilities the root declares, which grant no
-network host, so keep them that way. It's carried under `vendor/` too (below).
+network host, so keep them that way. It's carried under `vendor/` too (below). Its patch
+runs the backend's four SVG image tests only with the `svg` feature, as the Windows backend's are.
 
 The backend enables `dx12-shader-recovery` for Kumo. It implies `shader` and requires the
 removal-safe wgpu-core used by the drawing renderer (see [render.md](render.md#the-carried-wgpu-core)).
@@ -3962,6 +3975,15 @@ A compositor tick still takes a graph deadline that is due rather than making co
 wait for the next sample or the late fallback timer. The shared graph carries the previous
 sample time through retargets, so repeated starts between samples do not stall a value.
 
+A window's size reaches the core as `Core::set_root_size`, not `set_viewport`. Upstream, only
+`set_viewport` counted as a resize, so a window resized in one step took no resize anchors. A
+scroll view then kept an offset its grown viewport no longer had, because no backend clamps on a
+frame change. Welcome's Ready page showed this on the Mac after its tour scrolled it (OSC-1869).
+The `nsh-core` patch makes a root size change a resize too. One core hosts every window, so the
+layout that follows covers the scrolled plain vertical scroll views of every window, not only the
+resized one. Each one with a visible in-flow view to anchor on keeps that view in place and is
+clamped to its content. A window drag already got this from its second step.
+
 `nsh-core`, `nsh-engine`, `nsh-gpu`, `nsh-platform-windows` and `nsh-platform-macos` are carried under
 `vendor/`. Their published 0.9.0 packages identify source revision `82eb033`, whose sources of these
 five packages are
@@ -4020,6 +4042,15 @@ cargo test --locked --manifest-path "$nsh_src/Cargo.toml" -p nsh-core -p nsh-eng
 cargo test --locked --manifest-path "$nsh_src/Cargo.toml" -p nsh-engine \
     --features websocket --test engine
 ```
+
+The macOS backend activates the app before one of its windows comes front, unless the app is
+already in front: `focus()` takes the keyboard, and `show()` asks macOS for it. Upstream took
+`NSApp.isActive` to mean in front, but it is also true while a panel that does not activate the
+app (the dock card) has the keyboard and another app is in front. So Open as window from the card
+made the pop-out key without ever activating Kumochi, and the keyboard went back to the other app
+as the card hid (OSC-1868). The patch skips activation only when the app is active and also the
+workspace's frontmost app. It applies to `focus()`, to `show()` (which now asks in that state too),
+and to an open or save panel or alert shown alone.
 
 The macOS backend's `tray::under_item` (OSC-1468) places an ordinary unpositioned context menu
 below the status window while the pointer is on it. That is not a deferred tray click: the
@@ -4331,11 +4362,19 @@ limit doesn't truncate a draft or block deletions. CI runs
 `text_input::sensitive` and focused ordinary RichEdit checks with the pinned gallery fonts.
 
 The `nsh-core` patch adds `Input::stamped_value` (`Prop::StampedValue`, `nsh_core::StampedValue`),
-for the message box's writes. The core takes it as `value`; the stamp only makes the element send
-it again when the text did not change, so the core compares it once more with what the input last
-reported. No backend changes. A sensitive input refuses it like `value`, and its Debug prints
-only the length and stamp. Its tests, `stamp` in the core's library tests, run in the pinned
-source tree with the patches applied, as above.
+for the message box's writes, and `Input::on_stamped_change` (`nsh_core::StampedEdit`). The core
+takes the value as `value`, and a new stamp always reaches the input, with the text the core holds,
+in `MountItem::InputValue`'s `stamp`; a new input gets a non-zero stamp with its first value even
+while its text is empty. The Windows and macOS backends keep the stamp of the last value the field
+shows and report it in `EventPayload::Text`'s `stamp` with every edit and Enter: a value they apply,
+or whose text the field already shows, sets it, and one they drop as stale (the user typed since the
+engine saw the field, or an input method's commit changed the text) leaves it. A stale drop on
+Windows no longer makes the field report its text again. So the message box can tell an edit made on
+its newest write from one made on older text (custody.md, "The write handshake"). Plain values,
+JS and sensitive inputs carry stamp 0. A sensitive input refuses it like `value`, and the Debug of
+both types prints only the length and stamp. The core's tests, `stamp` in its library tests, run in
+the pinned source tree with the patches applied, as above; the backends' run in CI's Windows text
+input step.
 
 The `nsh-core` patch finishes a computation that a read earlier in its own run disposed, such as a
 list letting a row go while one of the row's memos catches up (OSC-1727). Upstream stops that run

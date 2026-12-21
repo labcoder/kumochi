@@ -1,3 +1,4 @@
+// Modified for Kumochi: focus cues shown whatever the input (docs/development/shell-nsh.md).
 //! What components read from the environment: the surface, system UI, the
 //! user's settings ([`super::window`] and the like).
 

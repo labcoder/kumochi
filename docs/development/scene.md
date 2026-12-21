@@ -2543,9 +2543,18 @@ to desktop annotations, never ordinary contained drawings.
 - **The sources** (`platform/screen_watch.rs`) are the platform's; the Windows ones are in
   [presence.md](presence.md#the-screen-watchs-sources-evidence-builds-only). `Sources::start` receives
   `Changed`, and between `start` and `stop` a source sets it: for a key going down in another
-  process's window, the wheel turning, a mouse button going down, another process's window
-  coming to the front, a lock, a desktop switch, a suspend, or a display change. Never for a
-  pointer move. Under NativeShell's `MouseTriggers::KeepShownMarksOnClick`, a click invalidates
+  process's window, the wheel turning, a mouse button going down, another app coming to the
+  front, a lock, a desktop switch, a suspend, or a display change. Never for a pointer move.
+  Another app is `app_switch::Over`'s rule, the one overlay cards use: the app in front when
+  the watch starts is the one the marks are over, and only a different app counts. Kumochi's
+  own windows (the typing panel, its Dismiss-one picker, the pop-out, menus) never count, and
+  neither does a return from them to that app, another window of the same app or an unknown
+  owner. If Kumochi was in front at the start, the first other app becomes the one they are
+  over. A foreground change sets its own bit, `Changed::set_foreground`, read like the change
+  bit but cleared under its own word. Keeping marks is not keeping a capture: any other
+  foreground notice from outside Kumochi (a hand-back, another window of the same app, an
+  unknown owner) sets the click bit, so a pending capture is refused and an expected mark is
+  skipped, while marks already shown stay up. Under NativeShell's `MouseTriggers::KeepShownMarksOnClick`, a click invalidates
   pending capture for that release even when the watch keeps listening for committed marks.
   GPUI keeps `MouseTriggers::ButtonsAndWheel`. Key identity, pointer position, and window
   identity never reach the presenter. `Changed::set` says whether it changed
@@ -2657,7 +2666,8 @@ stateDiagram-v2
   restores a screen scene: one in the batch is cleared, as a scene of another layout
   version is.
 - **Logs** carry one fixed word per clear and one line per skip, with no ids: `release`,
-  `changed`, `limit`, `off`, and `left` for shown marks that go any other way (a successor,
+  `changed`, `foreground` (another app came to the front), `limit`, `display`, `off`, and
+  `left` for shown marks that go any other way (a successor,
   the user's clear, the brain's removal, a failure, a lost session).
 
 #### The shell's reports

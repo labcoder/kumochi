@@ -635,7 +635,10 @@ fn a_refused_claude_code_compaction_fails_the_run() {
                 ErrorKey::ClaudeCodeBudget.into()
             ))),
         )),
-        Ok(failed_with(ErrorKey::ClaudeCodeBudget.into()))
+        Ok(failed_with(
+            Failure::Engine,
+            ErrorKey::ClaudeCodeBudget.into()
+        ))
     );
 }
 
@@ -662,6 +665,7 @@ fn a_refused_anthropic_compaction_fails_the_run_with_its_reason() {
             ))),
         )),
         Ok(failed_with(
+            Failure::Engine,
             UserError::new(
                 ErrorKey::AnthropicKeyRejected,
                 Vec::new(),
@@ -724,7 +728,10 @@ fn a_spent_compaction_keeps_the_budget_cause_and_no_user_delivery() {
 #[test]
 fn a_refused_keys_inline_compaction_fails_with_the_rejected_key_notice_in_either_order() {
     use kumochi_protocol::Secret;
-    use kumochi_protocol::message::{Action, ConnectionKind, ErrorKey, UserError};
+    use kumochi_protocol::message::{
+        Action, ConnectionKind, DeliveryProof, ErrorKey, HistoryFailure, HistoryFailureCause,
+        UserError,
+    };
     use zeroize::Zeroizing;
 
     use crate::connections::anthropic::error::{Failure as Anthropic, ProviderFailure};
@@ -733,8 +740,10 @@ fn a_refused_keys_inline_compaction_fails_with_the_rejected_key_notice_in_either
     use crate::coordinator::{Availability, RefusedKey};
     use crate::engines::EngineFailure;
 
-    let rejected = || -> Result<Vec<Effect>, Stale> {
+    // The compaction's grant couldn't carry the turn, so told first it's saved as not sent.
+    let rejected = |end| -> Result<Vec<Effect>, Stale> {
         Ok(failed_with(
+            end,
             UserError::new(
                 ErrorKey::AnthropicKeyRejected,
                 Vec::new(),
@@ -762,13 +771,19 @@ fn a_refused_keys_inline_compaction_fails_with_the_rejected_key_notice_in_either
         let told = Input::KeyRefused(RefusedKey(ConnectionTag(3), None));
         let steps = if engine_first {
             [
-                (round, rejected()),
+                (round, rejected(Failure::Engine)),
                 (told, Ok(Vec::new())),
                 (gone(), Ok(Vec::new())),
             ]
         } else {
             [
-                (told, rejected()),
+                (
+                    told,
+                    rejected(Failure::Connection(HistoryFailure {
+                        cause: HistoryFailureCause::Refused,
+                        delivery: DeliveryProof::NotSent,
+                    })),
+                ),
                 (gone(), Ok(Vec::new())),
                 (round, Err(Stale)),
             ]
@@ -780,8 +795,8 @@ fn a_refused_keys_inline_compaction_fails_with_the_rejected_key_notice_in_either
 }
 
 /// The run's failure as `ends_failed` has it, with `reason` as its notice.
-fn failed_with(reason: kumochi_protocol::message::UserError) -> Vec<Effect> {
-    let mut failed = ends_failed(Failure::Engine);
+fn failed_with(end: Failure, reason: kumochi_protocol::message::UserError) -> Vec<Effect> {
+    let mut failed = ends_failed(end);
     let Effect::Control(kumochi_protocol::message::ControlToShell::RunState { error, .. }) =
         &mut failed[1]
     else {

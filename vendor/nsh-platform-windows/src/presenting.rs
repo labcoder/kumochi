@@ -1,3 +1,4 @@
+// Modified for Kumochi: current() for the crate (docs/development/shell-nsh.md).
 //! What a module's main-thread function shows system UI from: the surface
 //! that ran it. Modules outside NSH (nshm) run Win32 code with
 //! `run_on_main_thread`; while such a function runs, its surface is

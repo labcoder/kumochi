@@ -373,6 +373,7 @@ impl Brain {
             Input::TypedRefused {
                 turn: capture.typed.turn,
                 thread: capture.typed.thread,
+                reason: None,
             }
         } else {
             refused
@@ -397,6 +398,7 @@ impl Brain {
                     text: typed.text,
                     screen: Screen::Picture(context.into_jpeg(), ink, geometry),
                     recipient,
+                    picked: crate::coordinator::Picked::Screen,
                 }))
             }
             verdict => {
@@ -406,6 +408,7 @@ impl Brain {
                 Input::TypedRefused {
                     turn: typed.turn,
                     thread: typed.thread,
+                    reason: None,
                 }
             }
         }

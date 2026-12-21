@@ -5,8 +5,10 @@ use rusqlite::OptionalExtension as _;
 
 use super::StoreError;
 
-const CORRECT_SCREEN: &str = "UPDATE runs SET screen = ?2 WHERE id = ?1
-    AND screen IN ('pending_attached', 'pending_screen', 'granted_attached', 'granted_screen')";
+const CORRECT_SCREEN: &str = concat!(
+    "UPDATE runs SET screen = ?2 WHERE id = ?1 AND screen IN ",
+    unsettled!()
+);
 
 /// A held picture proved unsent, and what should replace its pending or authorized class.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -30,7 +32,7 @@ impl UnsentScreen {
 }
 
 /// Every value the `screen` column takes; `read` knows only these.
-const ALL: [HeldScreen; 11] = [
+const ALL: [HeldScreen; 12] = [
     HeldScreen::Attached,
     HeldScreen::NotIncluded(ScreenClass::NotReady),
     HeldScreen::NotIncluded(ScreenClass::NothingThere),
@@ -42,6 +44,7 @@ const ALL: [HeldScreen; 11] = [
     HeldScreen::Withdrawn,
     HeldScreen::Screen,
     HeldScreen::Unsent,
+    HeldScreen::Image,
 ];
 
 /// The column's text for `screen`.
@@ -58,6 +61,7 @@ pub(super) fn column(screen: HeldScreen) -> &'static str {
         HeldScreen::Withdrawn => "withdrawn",
         HeldScreen::Screen => "screen",
         HeldScreen::Unsent => "unsent",
+        HeldScreen::Image => "image",
     }
 }
 
@@ -68,10 +72,14 @@ impl super::Store {
     pub(crate) fn grant_screen(&mut self, run: RunId) -> Result<bool, StoreError> {
         let run = super::sql_id(run.0, StoreError::NoRun)?;
         Ok(self.conn.execute(
-            "UPDATE runs SET screen = CASE WHEN screen IN ('pending_attached', 'granted_attached')
-                                           THEN 'granted_attached' ELSE 'granted_screen' END
-             WHERE id = ?1 AND state = 'active'
-             AND screen IN ('pending_attached', 'pending_screen', 'granted_attached', 'granted_screen')",
+            concat!(
+                "UPDATE runs SET screen = CASE
+                     WHEN screen IN ('pending_attached', 'granted_attached') THEN 'granted_attached'
+                     WHEN screen IN ('pending_image', 'granted_image') THEN 'granted_image'
+                     ELSE 'granted_screen' END
+                 WHERE id = ?1 AND state = 'active' AND screen IN ",
+                unsettled!()
+            ),
             [run],
         )? == 1)
     }
@@ -81,8 +89,9 @@ impl super::Store {
         let run = super::sql_id(run.0, StoreError::NoRun)?;
         self.conn.execute(
             "UPDATE runs SET screen = CASE screen WHEN 'granted_attached' THEN 'pending_attached'
+                                                   WHEN 'granted_image' THEN 'pending_image'
                                                    ELSE 'pending_screen' END
-             WHERE id = ?1 AND screen IN ('granted_attached', 'granted_screen')",
+             WHERE id = ?1 AND screen IN ('granted_attached', 'granted_screen', 'granted_image')",
             [run],
         )?;
         Ok(())
@@ -96,8 +105,9 @@ impl super::Store {
         let run = super::sql_id(run.0, StoreError::NoRun)?;
         self.conn.execute(
             "UPDATE runs SET screen = CASE screen WHEN 'granted_attached' THEN 'attached'
+                                                   WHEN 'granted_image' THEN 'image'
                                                    ELSE 'screen' END
-             WHERE id = ?1 AND screen IN ('granted_attached', 'granted_screen')",
+             WHERE id = ?1 AND screen IN ('granted_attached', 'granted_screen', 'granted_image')",
             [run],
         )?;
         Ok(())
@@ -155,6 +165,7 @@ pub(super) fn begun(screen: HeldScreen) -> &'static str {
     match screen {
         HeldScreen::Attached => "pending_attached",
         HeldScreen::Screen => "pending_screen",
+        HeldScreen::Image => "pending_image",
         other => column(other),
     }
 }
@@ -162,9 +173,13 @@ pub(super) fn begun(screen: HeldScreen) -> &'static str {
 /// No transport is left to settle an authorization. Only a durable grant may have written.
 pub(super) fn recover(conn: &rusqlite::Connection) -> rusqlite::Result<usize> {
     conn.execute(
-        "UPDATE runs SET screen = CASE screen WHEN 'granted_attached' THEN 'attached'
-                                               WHEN 'granted_screen' THEN 'screen' END
-         WHERE screen IN ('pending_attached', 'pending_screen', 'granted_attached', 'granted_screen')",
+        concat!(
+            "UPDATE runs SET screen = CASE screen WHEN 'granted_attached' THEN 'attached'
+                                                   WHEN 'granted_screen' THEN 'screen'
+                                                   WHEN 'granted_image' THEN 'image' END
+             WHERE screen IN ",
+            unsettled!()
+        ),
         [],
     )
 }
@@ -175,6 +190,7 @@ pub(super) fn shown(column_text: &str, active: Option<bool>) -> Option<HeldScree
     match column_text {
         "granted_attached" if active == Some(false) => Some(HeldScreen::Attached),
         "granted_screen" if active == Some(false) => Some(HeldScreen::Screen),
+        "granted_image" if active == Some(false) => Some(HeldScreen::Image),
         other => ALL.into_iter().find(|&screen| column(screen) == other),
     }
 }

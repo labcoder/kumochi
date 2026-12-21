@@ -14,6 +14,9 @@
 mod drawing;
 mod launch;
 mod platform;
+#[cfg(test)]
+#[path = "../../../tests/support/scratch.rs"]
+mod scratch;
 #[cfg_attr(
     not(test),
     expect(

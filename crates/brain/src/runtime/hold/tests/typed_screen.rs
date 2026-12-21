@@ -482,7 +482,8 @@ async fn a_typed_picture_is_checked_again_at_hand_over() {
             desk.answer(1, HELD, sealed()),
             Some(Input::TypedRefused {
                 turn: 1,
-                thread: None
+                thread: None,
+                reason: None,
             }),
             "{n}"
         );
@@ -491,6 +492,7 @@ async fn a_typed_picture_is_checked_again_at_hand_over() {
         let refused = Input::TypedRefused {
             turn: 1,
             thread: None,
+            reason: None,
         };
         assert_eq!(desk.refused_once(refused), (0, true), "{n}");
         desk.brain.close().await;
@@ -570,7 +572,8 @@ async fn a_typed_capture_whose_frame_answered_its_lease_is_refused_without_anoth
         desk.due(),
         Some(Input::TypedRefused {
             turn: 1,
-            thread: None
+            thread: None,
+            reason: None,
         })
     );
     desk.brain.close().await;
@@ -720,6 +723,7 @@ async fn a_typed_picture_sealed_too_late_is_refused() {
     let refused = Input::TypedRefused {
         turn: 1,
         thread: None,
+        reason: None,
     };
     assert_eq!(
         desk.answer_by(1, HELD, sealed(), late),

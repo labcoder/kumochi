@@ -1,3 +1,4 @@
+// Modified for Kumochi: deferred tray clicks (docs/development/shell-nsh.md).
 //! Menus of views ([`super::desktop::set_application_menu`],
 //! [`super::desktop::popup_menu`]; TS: `Menu.setApplicationMenu`,
 //! `Menu.popup`) and iOS header bar buttons

@@ -74,10 +74,15 @@ index 3f3357e..26c1e0d 100644
  features = ["agent"]
  optional = true
 diff --git a/src/chrome.rs b/src/chrome.rs
-index 33d8e4a..8535f78 100644
+index 33d8e4a..c16c234 100644
 --- a/src/chrome.rs
 +++ b/src/chrome.rs
-@@ -172,6 +172,8 @@ pub(crate) struct Chrome {
+@@ -1,3 +1,4 @@
++// Modified for Kumochi: tray menus tracked from the run loop (docs/development/shell-nsh.md).
+ //! The window's chrome (`nsh/desktop`): its title, the hidden title bar,
+ //! drag regions, the application menu and context menus.
+ //!
+@@ -172,6 +173,8 @@ pub(crate) struct Chrome {
      /// (`DesktopCommand::SetQuitOnRequest(false)`): the Quit item and
      /// Command-Q ask it ([`ask_quit`]).
      pub(crate) asks_quit: Cell<bool>,
@@ -86,7 +91,7 @@ index 33d8e4a..8535f78 100644
      /// The context menus the core asked for ([`DesktopCommand::PopupMenu`]),
      /// counted: each shows from the run loop later, unless a
      /// [`DesktopCommand::ClosePopupMenu`] came first.
-@@ -1009,31 +1011,16 @@ pub(crate) fn command(surface: &Rc<Surface>, command: &DesktopCommand) {
+@@ -1009,31 +1012,16 @@ pub(crate) fn command(surface: &Rc<Surface>, command: &DesktopCommand) {
          // The menu bar is the system's.
          DesktopCommand::SetMenuBar(_) => {}
          DesktopCommand::PopupMenu { items, at } => {
@@ -126,10 +131,10 @@ index 33d8e4a..8535f78 100644
          }
          // The owner that showed it went: the menu closes, or does not show
          // if it has not yet (#4484).
-@@ -1960,52 +1947,116 @@ pub(crate) fn close_open_menu() -> Result<(), String> {
+@@ -1960,52 +1948,116 @@ pub(crate) fn close_open_menu() -> Result<(), String> {
      Ok(())
  }
-
+ 
 +/// Track from the run loop, not while applying a batch on the main queue:
 +/// the app's batches must keep arriving while AppKit tracks the menu.
 +fn queue_popup(
@@ -265,12 +270,12 @@ index 33d8e4a..8535f78 100644
 +        ("closed", PayloadValue::Bool(true)),
 +    ]))
  }
-
+ 
  /// The root view moved to a window, or the window changed: a hidden title
-@@ -2029,6 +2080,27 @@ pub(crate) fn window_changed(surface: &Surface) {
+@@ -2029,6 +2081,27 @@ pub(crate) fn window_changed(surface: &Surface) {
  mod tests {
      use super::*;
-
+ 
 +    #[test]
 +    fn a_declined_popup_closes_without_consuming_the_app_press() {
 +        let mut press = Some(7);
@@ -671,11 +676,11 @@ index d7e763c..d1e31b0 100644
              NSEventType::KeyDown,
              NSPoint::new(0.0, 0.0),
 diff --git a/src/mount.rs b/src/mount.rs
-index eb65bca..4be9a26 100644
+index eb65bca..aae9ed5 100644
 --- a/src/mount.rs
 +++ b/src/mount.rs
 @@ -1,3 +1,4 @@
-+// Modified for Kumochi: sensitive input reattachment (docs/development/shell-nsh.md).
++// Modified for Kumochi: input write stamps; sensitive input reattachment (docs/development/shell-nsh.md).
  //! Applies mount items to the views, in order. Each kind of content has
  //! its module ([`crate::text`], [`crate::image`], [`crate::scroll`],
  //! [`crate::text_input`], [`crate::navigation`], ...); this file only
@@ -735,7 +740,25 @@ index eb65bca..4be9a26 100644
                  if parent.kind() == ViewKind::Stack {
                      crate::navigation::stack_changed(surface, parent, Some(child));
                  }
-@@ -887,7 +903,9 @@ impl Mounter {
+@@ -813,10 +829,15 @@ impl Mounter {
+                     crate::text_input::config(surface, view, config);
+                 }
+             }
+-            MountItem::InputValue { id, text, count } => {
++            MountItem::InputValue {
++                id,
++                text,
++                count,
++                stamp,
++            } => {
+                 let stale = self
+                     .get(*id)
+-                    .is_some_and(|view| crate::text_input::value(view, text, *count));
++                    .is_some_and(|view| crate::text_input::value(view, text, *count, *stamp));
+                 if stale {
+                     self.stale_values.push(*id);
+                 }
+@@ -887,7 +908,9 @@ impl Mounter {
              // An input edits; a pressable takes the keyboard focus as Tab
              // gives it.
              Command::Focus => match view {
@@ -1855,10 +1878,15 @@ index 53d0616..3b40927 100644
          // opens no window, starts no application or event monitor, and keeps
          // every view on this thread.
 diff --git a/src/synth.rs b/src/synth.rs
-index c6ec59a..49fdfbf 100644
+index c6ec59a..7cb1546 100644
 --- a/src/synth.rs
 +++ b/src/synth.rs
-@@ -333,26 +333,28 @@ pub(crate) fn key_event(
+@@ -1,3 +1,4 @@
++// Modified for Kumochi: synthetic key dispatch (docs/development/shell-nsh.md).
+ //! Input as a user's hands give it, made in process: mouse and trackpad
+ //! events posted to the app as the system posts them, keys, and pictures
+ //! of the window. The agent of `nsh test --target macos` acts with them
+@@ -333,26 +334,28 @@ pub(crate) fn key_event(
          // Key equivalents (menus) and key monitors (`nsh/keymap` and the
          // raw keys of focused views, `nsh/keyboard`) are the
          // application's, which hands the key to its key window.
@@ -1906,20 +1934,20 @@ index c6ec59a..49fdfbf 100644
 +        });
      }
  }
-
+ 
 diff --git a/src/text_input.rs b/src/text_input.rs
-index c6bf889..9837b45 100644
+index c6bf889..7506e51 100644
 --- a/src/text_input.rs
 +++ b/src/text_input.rs
 @@ -1,3 +1,4 @@
-+// Modified for Kumochi: sensitive inputs (docs/development/shell-nsh.md).
++// Modified for Kumochi: input write stamps; sensitive inputs (docs/development/shell-nsh.md).
  //! Text inputs: an `NSTextField` (single line; `NSSecureTextField` for
  //! `secureTextEntry`) or an `NSTextView` in an `NSScrollView`
  //! (`multiline`) at the content box the core laid out (inside padding and
 @@ -56,6 +57,13 @@
  //! Input accessory views (`inputAccessoryViewID`) belong over a software
  //! keyboard and have no meaning on the desktop: they are never shown.
-
+ 
 +mod sensitive;
 +pub use sensitive::bind_sensitive;
 +pub(crate) use sensitive::group::{
@@ -1971,7 +1999,7 @@ index c6bf889..9837b45 100644
              Editor::Area { view, .. } => Some(Retained::from(&***view as &NSText)),
          }
 @@ -177,6 +190,7 @@ impl Editor {
-
+ 
      fn ns_text(&self) -> Retained<NSString> {
          match self {
 +            Editor::Sensitive(_) => NSString::new(),
@@ -1989,7 +2017,7 @@ index c6bf889..9837b45 100644
          Some((r.location as u32, (r.location + r.length) as u32))
      }
 @@ -273,6 +290,10 @@ impl Editor {
-
+ 
      /// Selects `start..end` (UTF-16, clamped to the text).
      fn select(&self, start: u32, end: u32) -> bool {
 +        if let Editor::Sensitive(field) = self {
@@ -2030,7 +2058,7 @@ index c6bf889..9837b45 100644
 @@ -340,10 +368,17 @@ impl Editor {
          }
      }
-
+ 
 +    fn can_focus(&self) -> bool {
 +        !matches!(self, Editor::Sensitive(field) if field.editable().is_none())
 +    }
@@ -2048,7 +2076,7 @@ index c6bf889..9837b45 100644
 @@ -372,6 +407,12 @@ struct Lift {
      alpha: f32,
  }
-
+ 
 +#[derive(Clone, Copy, PartialEq, Eq)]
 +enum PendingFocus {
 +    Automatic,
@@ -2066,9 +2094,24 @@ index c6bf889..9837b45 100644
      /// Content box; the whole view until the core sends one.
      content: Cell<Option<Bounds<Points>>>,
      /// Where the pad is hosted while the transforms above the input cannot
-@@ -514,6 +556,11 @@ impl Ctx {
+@@ -427,9 +469,12 @@ pub(crate) struct InputState {
+     /// The text an input method is composing, while a composition is in
+     /// progress.
+     composition: RefCell<Option<String>>,
+-    /// A value from JS (text, count) that came during a composition,
++    /// A value from JS (text, count, stamp) that came during a composition,
+     /// applied when it ends.
+-    pending_value: RefCell<Option<(String, u32)>>,
++    pending_value: RefCell<Option<(String, u32, u64)>>,
++    /// The stamp of the last app value the field shows (`MountItem::InputValue`), reported with
++    /// each edit so the app can tell an edit made on its newest write; 0 before any.
++    shown_stamp: Cell<u64>,
+     /// A locale or kern update arrived during an IME composition and is deferred until
+     /// the composition ends so storage/typing attributes are not rewritten over
+     /// marked text.
+@@ -514,6 +559,11 @@ impl Ctx {
      }
-
+ 
      fn key_press(&self, key: &str) {
 +        if !matches!(key, "Enter" | "Escape" | "Backspace")
 +            && self.input.upgrade().is_some_and(|input| input.sensitive())
@@ -2078,7 +2121,7 @@ index c6bf889..9837b45 100644
          self.send(EventKind::KeyPress, || {
              EventPayload::Map(vec![("key", PayloadValue::Str(key.to_owned()))])
          });
-@@ -524,6 +571,9 @@ impl Ctx {
+@@ -524,6 +574,9 @@ impl Ctx {
          let Some((surface, view, input)) = self.get() else {
              return;
          };
@@ -2088,7 +2131,20 @@ index c6bf889..9837b45 100644
          input.update_placeholder();
          input.editing.set(false);
          if input.applying.get() {
-@@ -564,6 +614,9 @@ impl Ctx {
+@@ -544,10 +597,11 @@ impl Ctx {
+         }
+         // Always reported: the engine keeps the text for layout and for
+         // dropping stale values, whether JS listens or not.
++        let stamp = input.shown_stamp.get();
+         surface.event(
+             view.id(),
+             EventKind::ChangeText,
+-            EventPayload::Text { text, count },
++            EventPayload::Text { text, count, stamp },
+         );
+         if !composing {
+             self.composition_changed();
+@@ -564,6 +618,9 @@ impl Ctx {
          let Some(input) = self.input.upgrade() else {
              return;
          };
@@ -2098,7 +2154,22 @@ index c6bf889..9837b45 100644
          // Marked text is in the editor's text, though no change is told.
          input.update_placeholder();
          if input.applying.get() {
-@@ -769,6 +822,9 @@ impl Ctx {
+@@ -593,12 +650,12 @@ impl Ctx {
+         let composing = marked.is_some();
+         *input.composition.borrow_mut() = marked;
+         if !composing {
+-            if let Some((value, count)) = input.pending_value.take() {
++            if let Some((value, count, stamp)) = input.pending_value.take() {
+                 // Only if JS saw every edit (a commit that changed the text was
+                 // reported before).
+                 let seen = input.editor.borrow().text() == *input.known.borrow();
+                 if seen {
+-                    input.apply_value(&value, count);
++                    input.apply_value(&value, count, stamp);
+                 }
+             }
+             if input.pending_locale.replace(false) {
+@@ -769,6 +826,9 @@ impl Ctx {
          let Some((surface, view, input)) = self.get() else {
              return true;
          };
@@ -2108,7 +2179,7 @@ index c6bf889..9837b45 100644
          let (id, listens) = {
              let s = view.state();
              (s.id, s.events.contains(EventKind::Paste))
-@@ -796,6 +852,7 @@ impl Ctx {
+@@ -796,6 +856,7 @@ impl Ctx {
          };
          let mut pending = None;
          if focused {
@@ -2116,9 +2187,9 @@ index c6bf889..9837b45 100644
              let editor = input.style_editor();
              pending = input.pending_selection.take();
              if let Some((start, end)) = pending {
-@@ -872,7 +929,23 @@ impl Ctx {
+@@ -872,16 +933,36 @@ impl Ctx {
      }
-
+ 
      /// Submits the input's live draft value (`blur`: and unfocuses it).
 -    fn submit_editing(&self, input: &InputState, blur: bool) {
 +    fn submit_editing(&self, input: &InputState, blur: bool) -> bool {
@@ -2135,21 +2206,26 @@ index c6bf889..9837b45 100644
 +            self.send(EventKind::SubmitEditing, || EventPayload::Text {
 +                text: String::new(),
 +                count: 0,
++                stamp: 0,
 +            });
 +            return true;
 +        }
          let text = input.editor.borrow().text();
          let count = input.count.get();
++        let stamp = input.shown_stamp.get();
          self.send(EventKind::SubmitEditing, || EventPayload::Text {
-@@ -882,6 +955,7 @@ impl Ctx {
+             text,
+             count,
++            stamp,
+         });
          if blur {
              self.unfocus();
          }
 +        true
      }
-
+ 
      /// Return submitted the input (`blur`: and unfocuses it).
-@@ -937,6 +1011,7 @@ impl Ctx {
+@@ -937,6 +1018,7 @@ impl Ctx {
              return false;
          }
          match &*editor {
@@ -2157,7 +2233,7 @@ index c6bf889..9837b45 100644
              Editor::Line { field, .. } => field.isEnabled() && field.isEditable(),
              Editor::Area { view, .. } => view.isEditable(),
          }
-@@ -965,14 +1040,8 @@ impl Ctx {
+@@ -965,14 +1047,8 @@ impl Ctx {
          }
          match behavior {
              SubmitBehavior::Newline => false,
@@ -2173,8 +2249,8 @@ index c6bf889..9837b45 100644
 +            SubmitBehavior::BlurAndSubmit => self.submit_editing(&input, true),
          }
      }
-
-@@ -1040,6 +1109,9 @@ impl Ctx {
+ 
+@@ -1040,6 +1116,9 @@ impl Ctx {
          let Some(input) = self.user_edit() else {
              return true;
          };
@@ -2184,7 +2260,7 @@ index c6bf889..9837b45 100644
          let Some(replacement) = replacement else {
              // Attribute changes only.
              return true;
-@@ -1174,10 +1246,7 @@ impl Ctx {
+@@ -1174,10 +1253,7 @@ impl Ctx {
          if backward || command == sel!(insertTab:) || command == sel!(selectNextKeyView:) {
              // Tab and Control+Tab move the focus (in a text view too, as
              // in a single-line field), within the newest modal.
@@ -2196,9 +2272,9 @@ index c6bf889..9837b45 100644
              if let Some(surface) = self.surface.upgrade() {
                  tab(&surface, &from, backward);
              }
-@@ -3051,6 +3120,10 @@ define_class!(
+@@ -3051,6 +3127,10 @@ define_class!(
  );
-
+ 
  impl InputState {
 +    pub(crate) fn sensitive(&self) -> bool {
 +        self.config.borrow().sensitive
@@ -2207,7 +2283,30 @@ index c6bf889..9837b45 100644
      fn clear_undo(&self, editor: &Editor) {
          let fallback = self.undo_manager.borrow().clone();
          if let Some(manager) = editor.clear_undo(fallback.as_ref()) {
-@@ -3310,6 +3383,7 @@ pub(crate) fn create(surface: &Rc<Surface>, view: &NshView) {
+@@ -3137,12 +3217,17 @@ impl InputState {
+         self.cx.caret_later();
+     }
+ 
+-    /// JS's text, unless the user typed since JS saw `count`.
+-    fn apply_value(&self, text: &str, count: u32) {
+-        if count < self.count.get() || self.editor.borrow().text() == text {
+-            return;
++    /// JS's text, unless the user typed since JS saw `count`. The field
++    /// reports `stamp` with its edits once it shows the text.
++    fn apply_value(&self, text: &str, count: u32, stamp: u64) {
++        match fate(count, self.count.get(), self.editor.borrow().text() == text) {
++            Fate::Shown => self.shown_stamp.set(stamp),
++            Fate::Apply => {
++                self.replace_text(text);
++                self.shown_stamp.set(stamp);
++            }
++            Fate::Stale => {}
+         }
+-        self.replace_text(text);
+     }
+ 
+     /// The text color: an animated one over the config's.
+@@ -3310,10 +3395,12 @@ pub(crate) fn create(surface: &Rc<Surface>, view: &NshView) {
              placeholder,
              config: RefCell::new(InputConfig::default()),
              configured: Cell::new(false),
@@ -2215,8 +2314,13 @@ index c6bf889..9837b45 100644
              content: Cell::new(None),
              lift: RefCell::new(None),
              clips: RefCell::new(Vec::new()),
-@@ -3606,6 +3680,9 @@ fn new_editor(
-
+             count: Cell::new(0),
++            shown_stamp: Cell::new(0),
+             applying: Cell::new(false),
+             clipping: Cell::new(false),
+             marking: Cell::new(false),
+@@ -3606,6 +3693,9 @@ fn new_editor(
+ 
  impl Drop for InputState {
      fn drop(&mut self) {
 +        if let Editor::Sensitive(field) = self.editor.get_mut() {
@@ -2225,7 +2329,7 @@ index c6bf889..9837b45 100644
          let fallback = self.undo_manager.get_mut().clone();
          self.editor.get_mut().clear_undo(fallback.as_ref());
          // A pad hosted above the transforms around its input would outlive
-@@ -3683,7 +3760,12 @@ pub(crate) fn config(surface: &Rc<Surface>, view: &NshView, config: &InputConfig
+@@ -3683,7 +3773,12 @@ pub(crate) fn config(surface: &Rc<Surface>, view: &NshView, config: &InputConfig
      let Some(input) = view.state().input.clone() else {
          return;
      };
@@ -2238,7 +2342,7 @@ index c6bf889..9837b45 100644
          Editor::Line { secure, .. } => config.multiline || *secure != config.secure,
          Editor::Area { .. } => !config.multiline,
      };
-@@ -3725,6 +3807,7 @@ pub(crate) fn config(surface: &Rc<Surface>, view: &NshView, config: &InputConfig
+@@ -3725,6 +3820,7 @@ pub(crate) fn config(surface: &Rc<Surface>, view: &NshView, config: &InputConfig
          NSWritingDirection::Natural
      };
      match &editor {
@@ -2246,7 +2350,7 @@ index c6bf889..9837b45 100644
          Editor::Line { field, .. } => {
              let editing = field.currentEditor().is_some();
              let composing = editor.marked_text().is_some();
-@@ -3859,6 +3942,9 @@ pub(crate) fn deleted(view: &NshView) {
+@@ -3859,6 +3955,9 @@ pub(crate) fn deleted(view: &NshView) {
          return;
      };
      let editor = input.editor.borrow().clone();
@@ -2255,11 +2359,11 @@ index c6bf889..9837b45 100644
 +    }
      input.clear_undo(&editor);
  }
-
-@@ -4357,9 +4443,59 @@ fn placeholder(
+ 
+@@ -4357,9 +4456,59 @@ fn placeholder(
      }
  }
-
+ 
 +fn defer_focus(surface: &Surface, input: &Rc<InputState>, intent: PendingFocus) {
 +    let mut pending = surface.pending_sensitive_focus.borrow_mut();
 +    pending.retain(|weak| {
@@ -2316,7 +2420,7 @@ index c6bf889..9837b45 100644
      let weak = Rc::downgrade(input);
      let mut frames = 0;
      surface.add_draw_callback(move |_, _| {
-@@ -4368,11 +4504,21 @@ fn auto_focus(surface: &Rc<Surface>, input: &Rc<InputState>) {
+@@ -4368,11 +4517,21 @@ fn auto_focus(surface: &Rc<Surface>, input: &Rc<InputState>) {
              return false;
          };
          let editor = input.editor.borrow().clone();
@@ -2340,8 +2444,8 @@ index c6bf889..9837b45 100644
          false
      });
  }
-@@ -4489,7 +4635,103 @@ fn surroundings(view: &NshView, bounds: Bounds<Points>, content: Bounds<Points>)
-
+@@ -4489,7 +4648,103 @@ fn surroundings(view: &NshView, bounds: Bounds<Points>, content: Bounds<Points>)
+ 
  fn set_hidden(input: &InputState, hidden: bool) {
      if input.pad.isHidden() != hidden {
 +        if let Editor::Sensitive(field) = &*input.editor.borrow() {
@@ -2443,8 +2547,8 @@ index c6bf889..9837b45 100644
 +        }
      }
  }
-
-@@ -4550,6 +4792,7 @@ fn place(view: &NshView, input: &InputState) {
+ 
+@@ -4550,6 +4805,7 @@ fn place(view: &NshView, input: &InputState) {
      }
      let editor = input.editor.borrow();
      match &*editor {
@@ -2452,7 +2556,13 @@ index c6bf889..9837b45 100644
          Editor::Line { field, .. } => {
              // One line, centered in the box as UIKit centers it; a box
              // shorter than the line grows around its center. The cell
-@@ -5061,6 +5304,9 @@ pub(crate) fn value(view: &NshView, text: &str, count: u32) -> bool {
+@@ -5056,21 +5312,46 @@ pub(crate) fn current_text(view: &NshView) -> Option<String> {
+ /// `InputValue`: JS's text, unless the user typed since JS saw `count`;
+ /// during a composition it waits for the composition to end. True when it
+ /// is dropped as stale now: a selection JS set with it is stale too.
+-pub(crate) fn value(view: &NshView, text: &str, count: u32) -> bool {
++pub(crate) fn value(view: &NshView, text: &str, count: u32, stamp: u64) -> bool {
+     let Some(input) = view.state().input.clone() else {
          return false;
      };
      let editor = input.editor.borrow().clone();
@@ -2460,9 +2570,43 @@ index c6bf889..9837b45 100644
 +        return true;
 +    }
      if input.composition.borrow().is_some() || editor.marked_text().is_some() {
-         *input.pending_value.borrow_mut() = Some((text.to_owned(), count));
+-        *input.pending_value.borrow_mut() = Some((text.to_owned(), count));
++        *input.pending_value.borrow_mut() = Some((text.to_owned(), count, stamp));
          return false;
-@@ -5084,6 +5330,7 @@ pub(crate) fn animated(view: &NshView) {
+     }
+     *input.pending_value.borrow_mut() = None;
+     let stale = count < input.count.get();
+-    input.apply_value(text, count);
++    input.apply_value(text, count, stamp);
+     stale
+ }
+ 
++/// What an app value does to the field.
++#[derive(Debug, PartialEq, Eq)]
++enum Fate {
++    /// The field already shows the text: it takes the stamp and nothing else.
++    Shown,
++    /// The field shows the text from now on.
++    Apply,
++    /// The user typed since the app saw `count`: the field keeps its text and
++    /// its stamp.
++    Stale,
++}
++
++fn fate(count: u32, typed: u32, equal: bool) -> Fate {
++    if equal {
++        Fate::Shown
++    } else if count < typed {
++        Fate::Stale
++    } else {
++        Fate::Apply
++    }
++}
++
+ /// The view's animated values changed (a frame of a native animation):
+ /// applies an animated text color to the editor.
+ pub(crate) fn animated(view: &NshView) {
+@@ -5084,6 +5365,7 @@ pub(crate) fn animated(view: &NshView) {
      }
      let color = input.text_color();
      match &*input.editor.borrow() {
@@ -2470,7 +2614,7 @@ index c6bf889..9837b45 100644
          Editor::Line { field, .. } => {
              field.setTextColor(Some(&color));
              match field.currentEditor() {
-@@ -5125,18 +5372,39 @@ pub(crate) fn accessibility_element(view: &NshView) -> Retained<NSView> {
+@@ -5125,18 +5407,39 @@ pub(crate) fn accessibility_element(view: &NshView) -> Retained<NSView> {
          .input
          .as_ref()
          .map(|i| i.editor.borrow().clone());
@@ -2493,7 +2637,7 @@ index c6bf889..9837b45 100644
      }
 +    focus(view);
  }
-
+ 
  /// `focus()`.
  pub(crate) fn focus(view: &NshView) {
      let input = view.state().input.clone();
@@ -2514,8 +2658,8 @@ index c6bf889..9837b45 100644
 +        focus_claimed(&surface, view);
      }
  }
-
-@@ -5144,6 +5412,7 @@ pub(crate) fn focus(view: &NshView) {
+ 
+@@ -5144,6 +5447,7 @@ pub(crate) fn focus(view: &NshView) {
  pub(crate) fn blur(view: &NshView) {
      let input = view.state().input.clone();
      if let Some(input) = input {
@@ -2523,7 +2667,7 @@ index c6bf889..9837b45 100644
          input.cx.unfocus();
      }
  }
-@@ -5151,6 +5420,11 @@ pub(crate) fn blur(view: &NshView) {
+@@ -5151,6 +5455,11 @@ pub(crate) fn blur(view: &NshView) {
  /// Unfocuses whatever input of the surface has focus, in any of its
  /// windows (the main one and the app's own).
  pub(crate) fn blur_all(surface: &Rc<Surface>) {
@@ -2535,7 +2679,7 @@ index c6bf889..9837b45 100644
      let roots = std::iter::once(surface.root.clone()).chain(crate::window::roots(surface));
      for root in roots {
          if let Some(window) = root.ns().window()
-@@ -5245,9 +5519,11 @@ pub(crate) fn editing_in(root: &NshView) -> bool {
+@@ -5245,9 +5554,11 @@ pub(crate) fn editing_in(root: &NshView) -> bool {
      else {
          return false;
      };
@@ -2548,9 +2692,9 @@ index c6bf889..9837b45 100644
 +            .downcast_ref::<NSView>()
 +            .is_some_and(|v| crate::view::is_descendant(v, root))
  }
-
+ 
  /// Clips a replacement to the characters left by the selected range.
-@@ -5308,6 +5584,10 @@ pub(crate) fn paste(view: &NshView) {
+@@ -5308,6 +5619,10 @@ pub(crate) fn paste(view: &NshView) {
      let Some(input) = view.state().input.clone() else {
          return;
      };
@@ -2561,9 +2705,27 @@ index c6bf889..9837b45 100644
      let Some(editor) = input.editor.borrow().editing() else {
          return;
      };
+@@ -5381,6 +5696,17 @@ fn input_text(string: &NSString, range: NSRange) -> String {
+ mod tests {
+     use super::*;
+ 
++    /// An app value the field already shows only takes its stamp, even when it is stale; one the
++    /// user typed past is dropped; any other is shown.
++    #[test]
++    fn an_app_values_fate_follows_its_text_then_its_count() {
++        assert_eq!(fate(0, 1, true), Fate::Shown);
++        assert_eq!(fate(1, 1, true), Fate::Shown);
++        assert_eq!(fate(0, 1, false), Fate::Stale);
++        assert_eq!(fate(1, 1, false), Fate::Apply);
++        assert_eq!(fate(2, 1, false), Fate::Apply);
++    }
++
+     #[test]
+     fn input_text_preserves_unicode_and_replaces_incomplete_surrogates() {
+         let string = NSString::from_str("a😀かな");
 diff --git a/src/text_input/sensitive.rs b/src/text_input/sensitive.rs
 new file mode 100644
-index 0000000..e05d137
+index 0000000..01e6046
 --- /dev/null
 +++ b/src/text_input/sensitive.rs
 @@ -0,0 +1,883 @@
@@ -2927,7 +3089,7 @@ index 0000000..e05d137
 +        let focused = old.focused();
 +        *input.config.borrow_mut() = config.clone();
 +        drop(SensitiveText::new(input.known.take()));
-+        if let Some((text, _)) = input.pending_value.take() {
++        if let Some((text, _, _)) = input.pending_value.take() {
 +            drop(SensitiveText::new(text));
 +        }
 +        if let Some(text) = input.composition.take() {
@@ -3452,10 +3614,10 @@ index 0000000..e05d137
 +mod tests;
 diff --git a/src/text_input/sensitive/tests.rs b/src/text_input/sensitive/tests.rs
 new file mode 100644
-index 0000000..4f65824
+index 0000000..389bb00
 --- /dev/null
 +++ b/src/text_input/sensitive/tests.rs
-@@ -0,0 +1,1411 @@
+@@ -0,0 +1,1413 @@
 +// Added for Kumochi: sensitive inputs (docs/development/shell-nsh.md).
 +use super::*;
 +
@@ -3819,7 +3981,8 @@ index 0000000..4f65824
 +                    EventKind::SubmitEditing,
 +                    EventPayload::Text {
 +                        text: String::new(),
-+                        count: 0
++                        count: 0,
++                        stamp: 0,
 +                    }
 +                ),
 +            ]
@@ -4317,7 +4480,8 @@ index 0000000..4f65824
 +            EventKind::SubmitEditing,
 +            EventPayload::Text {
 +                text: String::new(),
-+                count: 0
++                count: 0,
++                stamp: 0,
 +            }
 +        )]
 +    );
@@ -4868,10 +5032,12 @@ index 0000000..4f65824
 +    assert!(pending.pending_focus.get().is_none());
 +}
 diff --git a/src/tray.rs b/src/tray.rs
-index 3abd1b5..149df78 100644
+index 3abd1b5..8bf97bd 100644
 --- a/src/tray.rs
 +++ b/src/tray.rs
-@@ -2,13 +2,20 @@
+@@ -1,14 +1,22 @@
++// Modified for Kumochi: the status item's binding and template icons (docs/development/shell-nsh.md).
+ //! The app's icon in the menu bar (`DesktopCommand::SetTray`, `nsh/desktop`'s
  //! `Tray`): an `NSStatusItem`.
  //!
  //! - The icon loads through the image pipeline, like a menu item's: an SVG is
@@ -4896,7 +5062,7 @@ index 3abd1b5..149df78 100644
  //! - A title (`Tray::title`) shows right of the icon (left with
  //!   `TrayTitlePlacement::Left`), its runs each in its color, in the menu
  //!   bar's font; the item grows to fit it.
-@@ -23,7 +30,7 @@ use std::{cell::RefCell, sync::Arc};
+@@ -23,7 +31,7 @@ use std::{cell::RefCell, sync::Arc};
  use nsh_core::{
      EventKind, EventPayload, ImageSource, PayloadValue, ROOT_ID, ResizeMode,
      color::Rgba,
@@ -4905,7 +5071,7 @@ index 3abd1b5..149df78 100644
      geometry::{Bounds, Points, size},
      image::Want,
  };
-@@ -31,12 +38,13 @@ use objc2::{
+@@ -31,12 +39,13 @@ use objc2::{
      MainThreadMarker, MainThreadOnly, define_class, msg_send, rc::Retained, runtime::NSObject, sel,
  };
  use objc2_app_kit::{
@@ -4919,9 +5085,9 @@ index 3abd1b5..149df78 100644
 +    NSCopying, NSMutableAttributedString, NSObjectProtocol, NSPoint, NSRange, NSRect, NSSize,
 +    NSString,
  };
-
+ 
  use crate::{chrome, image::Load, surface::Surface, window_state};
-@@ -59,6 +67,7 @@ struct Item {
+@@ -59,6 +68,7 @@ struct Item {
      menu_icons: Vec<Load>,
      /// The icon shown, or loading.
      icon: Option<Option<ImageSource>>,
@@ -4929,7 +5095,7 @@ index 3abd1b5..149df78 100644
      icon_load: Option<Load>,
      click: u32,
  }
-@@ -92,7 +101,8 @@ define_class!(
+@@ -92,7 +102,8 @@ define_class!(
                  matches!(e.r#type(), NSEventType::RightMouseUp | NSEventType::RightMouseDown)
                      || e.modifierFlags().contains(NSEventModifierFlags::Control)
              });
@@ -4939,7 +5105,7 @@ index 3abd1b5..149df78 100644
                  open_menu(mtm);
              } else {
                  report_click(mtm);
-@@ -112,7 +122,14 @@ pub(crate) fn set(surface: &Surface, tray: Option<&Tray>) {
+@@ -112,7 +123,14 @@ pub(crate) fn set(surface: &Surface, tray: Option<&Tray>) {
      let mtm = surface.mtm;
      let mut loads = Vec::new();
      let menu = (!tray.menu.is_empty()).then(|| chrome::menu(surface, "", &tray.menu, &mut loads));
@@ -4955,7 +5121,7 @@ index 3abd1b5..149df78 100644
          let status =
              NSStatusBar::systemStatusBar().statusItemWithLength(NSVariableStatusItemLength);
          Item {
-@@ -124,6 +141,7 @@ pub(crate) fn set(surface: &Surface, tray: Option<&Tray>) {
+@@ -124,6 +142,7 @@ pub(crate) fn set(surface: &Surface, tray: Option<&Tray>) {
              menu: None,
              menu_icons: Vec::new(),
              icon: None,
@@ -4963,7 +5129,7 @@ index 3abd1b5..149df78 100644
              icon_load: None,
              click: 0,
          }
-@@ -154,13 +172,22 @@ pub(crate) fn set(surface: &Surface, tray: Option<&Tray>) {
+@@ -154,13 +173,22 @@ pub(crate) fn set(surface: &Surface, tray: Option<&Tray>) {
          set_title(&button, &tray.title, tray.title_placement);
      }
      attach_menu(&item, mtm);
@@ -4976,7 +5142,7 @@ index 3abd1b5..149df78 100644
      }
      ITEM.with(|i| *i.borrow_mut() = Some(item));
  }
-
+ 
 +fn next_binding(current: u32, previous_owner: Option<u64>, owner: u64) -> u32 {
 +    if previous_owner == Some(owner) {
 +        current
@@ -4988,7 +5154,7 @@ index 3abd1b5..149df78 100644
  /// `surface`'s labels changed: the menu of its tray, if it set the tray,
  /// is made again with them.
  pub(crate) fn relabel(surface: &Surface) {
-@@ -288,7 +315,12 @@ fn plain_title(title: &[TrayTitleRun]) -> Option<String> {
+@@ -288,7 +316,12 @@ fn plain_title(title: &[TrayTitleRun]) -> Option<String> {
  /// Gives the item `icon` once it has loaded (now when it is in memory), or
  /// the app's icon: a failed load leaves the old icon, or that one when there
  /// is none, since an item with no image cannot be seen or clicked.
@@ -5002,7 +5168,7 @@ index 3abd1b5..149df78 100644
      let mtm = surface.mtm;
      let button = status.button(mtm)?;
      let Some(icon) = icon else {
-@@ -302,7 +334,7 @@ fn set_icon(surface: &Surface, status: &NSStatusItem, icon: Option<&ImageSource>
+@@ -302,7 +335,7 @@ fn set_icon(surface: &Surface, status: &NSStatusItem, icon: Option<&ImageSource>
      };
      let uri = icon.uri.clone();
      crate::image::load_icon(surface, icon, want, move |loaded| match loaded {
@@ -5011,10 +5177,10 @@ index 3abd1b5..149df78 100644
          Err(e) => {
              log::warn!("tray icon {uri}: {e}");
              if button.image().is_none() {
-@@ -312,6 +344,11 @@ fn set_icon(surface: &Surface, status: &NSStatusItem, icon: Option<&ImageSource>
+@@ -312,6 +345,11 @@ fn set_icon(surface: &Surface, status: &NSStatusItem, icon: Option<&ImageSource>
      })
  }
-
+ 
 +pub(crate) fn status_image(mut icon: crate::image::MenuIcon, template: bool) -> Retained<NSImage> {
 +    icon.template |= template;
 +    chrome::icon_image(&icon, SIDE)
@@ -5023,7 +5189,7 @@ index 3abd1b5..149df78 100644
  /// The app's icon, of the size the item shows it at.
  fn app_icon(mtm: MainThreadMarker) -> Option<Retained<NSImage>> {
      let icon = NSApplication::sharedApplication(mtm).applicationIconImage()?;
-@@ -333,7 +370,13 @@ fn report_click(mtm: MainThreadMarker) {
+@@ -333,7 +371,13 @@ fn report_click(mtm: MainThreadMarker) {
      if click != 0
          && let Some(surface) = Surface::with_key(owner)
      {
@@ -5038,10 +5204,10 @@ index 3abd1b5..149df78 100644
          if let Some(bounds) = bounds(&status, mtm) {
              payload.push(("bounds", PayloadValue::Bounds(bounds)));
          }
-@@ -341,6 +384,13 @@ fn report_click(mtm: MainThreadMarker) {
+@@ -341,6 +385,13 @@ fn report_click(mtm: MainThreadMarker) {
      }
  }
-
+ 
 +/// Whether a click opens the item's menu rather than being reported: a
 +/// secondary one does, unless there is no menu to open, which would leave the
 +/// click unheard.
@@ -5052,10 +5218,10 @@ index 3abd1b5..149df78 100644
  /// The item's frame in screen points: its button's window, which the menu
  /// bar sizes to the item.
  fn bounds(status: &NSStatusItem, mtm: MainThreadMarker) -> Option<Bounds<Points>> {
-@@ -351,9 +401,56 @@ fn bounds(status: &NSStatusItem, mtm: MainThreadMarker) -> Option<Bounds<Points>
+@@ -351,9 +402,56 @@ fn bounds(status: &NSStatusItem, mtm: MainThreadMarker) -> Option<Bounds<Points>
      ))
  }
-
+ 
 -/// A secondary click, with an `onClick`: the item shows its menu for as long
 -/// as the click's tracking lasts, as AppKit highlights the item and places
 -/// the menu only for a menu of its own.
@@ -5112,7 +5278,7 @@ index 3abd1b5..149df78 100644
  fn open_menu(mtm: MainThreadMarker) {
      // Not kept borrowed: the app can set the tray while the menu tracks.
      let Some((status, menu)) = ITEM.with(|i| {
-@@ -363,20 +460,26 @@ fn open_menu(mtm: MainThreadMarker) {
+@@ -363,20 +461,26 @@ fn open_menu(mtm: MainThreadMarker) {
      }) else {
          return;
      };
@@ -5149,18 +5315,18 @@ index 3abd1b5..149df78 100644
 +    status.setMenu(restore.as_deref());
 +    true
  }
-
+ 
  /// The app of the surface with `key` stopped or removed its tray: its item
-@@ -394,7 +497,7 @@ pub(crate) fn release(key: u64) {
-
+@@ -394,7 +498,7 @@ pub(crate) fn release(key: u64) {
+ 
  #[cfg(test)]
  mod tests {
 -    use nsh_core::color::rgb;
 +    use nsh_core::{Point, color::rgb};
-
+ 
      use super::*;
-
-@@ -411,4 +514,57 @@ mod tests {
+ 
+@@ -411,4 +515,57 @@ mod tests {
          ];
          assert_eq!(plain_title(&colored), None);
      }
@@ -5305,13 +5471,18 @@ index e582581..6e05231 100644
          let inputs = self.state().input_count;
          parent.track_inputs(inputs, true);
 diff --git a/src/image.rs b/src/image.rs
-index 381d335..a34951f 100644
+index 381d335..1d50bac 100644
 --- a/src/image.rs
 +++ b/src/image.rs
-@@ -1602,6 +1602,18 @@ pub(crate) struct MenuIcon {
+@@ -1,3 +1,4 @@
++// Modified for Kumochi: template status icons and SVG tests gated on `svg` (docs/development/shell-nsh.md).
+ //! `<Image>`: loading (`asset:/`, files, HTTP, `data:` URIs and `blob:`
+ //! URLs, whose bytes the source carries), decoding with
+ //! ImageIO off the main thread, and showing the result in an image sublayer
+@@ -1602,6 +1603,18 @@ pub(crate) struct MenuIcon {
      pub(crate) template: bool,
  }
-
+ 
 +impl MenuIcon {
 +    fn from_picture(picture: &Picture) -> Result<Self, String> {
 +        let image = picture
@@ -5327,7 +5498,7 @@ index 381d335..a34951f 100644
  /// Loads a menu item's icon off the main thread, at `scale` pixels per
  /// point; `done` runs on the main thread, before this returns when the
  /// icon is in memory. Dropping the load gives up.
-@@ -1623,15 +1635,7 @@ pub(crate) fn load_icon(
+@@ -1623,15 +1636,7 @@ pub(crate) fn load_icon(
      done: impl FnOnce(Result<MenuIcon, String>) + 'static,
  ) -> Option<Load> {
      let done = move |result: Result<(Picture, DisplayLease), String>| {
@@ -5344,10 +5515,36 @@ index 381d335..a34951f 100644
      };
      fetch(
          surface,
-@@ -2627,6 +2631,17 @@ mod tests {
+@@ -2185,7 +2190,9 @@ mod tests {
+ 
+     use super::*;
+ 
++    #[cfg(feature = "svg")]
+     const SVG_ICON: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" fill="#000"/></svg>"##;
++    #[cfg(feature = "svg")]
+     const SVG_LOGO: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="48" height="24"><rect width="24" height="24" fill="#f00"/><rect x="24" width="24" height="24" fill="#00f"/></svg>"##;
+ 
+     /// `bytes` decoded with its longest side `longest` pixels (0: its own).
+@@ -2399,6 +2406,7 @@ mod tests {
+         assert_eq!(animated.cost(), cg_picture.cost() * 3);
+     }
+ 
++    #[cfg(feature = "svg")]
+     #[test]
+     fn svg_decodes_at_the_size_shown() {
+         let icon = decoded(SVG_ICON, 54).unwrap();
+@@ -2437,6 +2445,7 @@ mod tests {
+         assert!(decoded(b"<svg xmlns=\"http://www.w3.org/2000/svg\"><rect", 24).is_err());
+     }
+ 
++    #[cfg(feature = "svg")]
+     #[test]
+     fn svg_info_reports_points() {
+         let reported = |bytes: &[u8]| {
+@@ -2627,6 +2636,17 @@ mod tests {
          nsh_core::image::decode_data_uri("data:;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==").unwrap().1
      }
-
+ 
 +    #[test]
 +    fn a_raster_status_icon_is_a_template_only_when_requested() {
 +        let picture = decoded(&png_pixel(), 18).unwrap();
@@ -5362,11 +5559,32 @@ index 381d335..a34951f 100644
      /// An ICO of PNGs `sides` pixels square, in that order, as favicons
      /// are.
      fn ico(sides: &[usize]) -> Vec<u8> {
+@@ -2674,6 +2694,7 @@ mod tests {
+         assert_eq!(info_size(&icon), Some(Natural::Pixels(48, 48)));
+     }
+ 
++    #[cfg(feature = "svg")]
+     #[test]
+     fn svg_is_a_canvas_image() {
+         let logo = decoded(SVG_LOGO, 48).unwrap();
+@@ -2685,6 +2706,7 @@ mod tests {
+         assert!(bitmap("asset:/a.png", png).is_ok());
+     }
+ 
++    #[cfg(feature = "svg")]
+     #[test]
+     fn svg_tints_through_alpha() {
+         // `tintColor` shows a color through the image's alpha (a mask): the
 diff --git a/src/app.rs b/src/app.rs
-index 3287f81..6082c48 100644
+index 3287f81..594aea0 100644
 --- a/src/app.rs
 +++ b/src/app.rs
-@@ -191,6 +191,10 @@ pub struct AppOptions {
+@@ -1,3 +1,4 @@
++// Modified for Kumochi: the app's quit handling (docs/development/shell-nsh.md).
+ //! `AppView` (one surface as an AppKit view, for embedding) and the
+ //! standalone app ([`run_app`]: one `AppView` filling a window).
+ 
+@@ -191,6 +192,10 @@ pub struct AppOptions {
      /// runs, so the Dock never shows an accessory app.
      /// [`background`](Self::background) takes precedence.
      pub activation_policy: ActivationPolicy,
@@ -5377,7 +5595,7 @@ index 3287f81..6082c48 100644
      /// Hides the standalone window on close while retaining its engine. In
      /// window model v2 the host never shows; a Dock reopen reaches the app's
      /// `reopen` listeners, which open or focus the window they want (an
-@@ -281,6 +285,7 @@ impl Default for AppOptions {
+@@ -281,6 +286,7 @@ impl Default for AppOptions {
              keep_size: false,
              background: false,
              activation_policy: ActivationPolicy::Regular,
@@ -5385,7 +5603,7 @@ index 3287f81..6082c48 100644
              keep_alive_on_close: false,
              components: Default::default(),
              appearance: Appearance::System,
-@@ -687,6 +692,7 @@ struct Running {
+@@ -687,6 +693,7 @@ struct Running {
      keep_alive_on_close: bool,
      quit_options: QuitRequestOptions,
      quit_requests: QuitRequests,
@@ -5393,10 +5611,10 @@ index 3287f81..6082c48 100644
      /// It runs in the background ([`AppOptions::background`]).
      #[cfg(feature = "dev")]
      background: bool,
-@@ -697,30 +703,149 @@ struct Running {
+@@ -697,30 +704,149 @@ struct Running {
      held: Cell<bool>,
  }
-
+ 
 +/// Who decides the pending quit.
 +#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 +enum Pending {
@@ -5439,7 +5657,7 @@ index 3287f81..6082c48 100644
 +    /// answers each; an approval's one reply ends the process.
 +    owed: u32,
  }
-
+ 
  impl QuitRequests {
 -    /// Whether a new confirmation is needed. Starting a system request
 -    /// changes the serial so an old timeout cannot cancel a later one.
@@ -5504,7 +5722,7 @@ index 3287f81..6082c48 100644
          }
          notify
      }
-
+ 
 -    /// Clears the confirmation; whether AppKit needs an answer.
 -    fn take(&mut self) -> bool {
 -        self.pending.take() == Some(true)
@@ -5553,9 +5771,9 @@ index 3287f81..6082c48 100644
 +        }
      }
  }
-
-@@ -945,7 +1070,7 @@ define_class!(
-
+ 
+@@ -945,7 +1071,7 @@ define_class!(
+ 
          #[unsafe(method(applicationShouldTerminate:))]
          fn should_terminate(&self, app: &NSApplication) -> NSApplicationTerminateReply {
 -            if let Some(reply) = ask_quit(system_quit()) {
@@ -5563,7 +5781,7 @@ index 3287f81..6082c48 100644
                  return reply;
              }
              finish_running(app);
-@@ -1095,19 +1220,27 @@ pub(crate) fn close_main_window(key: u64) -> bool {
+@@ -1095,19 +1221,27 @@ pub(crate) fn close_main_window(key: u64) -> bool {
  /// Stops its engine and returns from [`run_app`]. May be called from any thread;
  /// the request is dispatched to AppKit's main thread. With no standalone runner
  /// this has no effect; embedded hosts own their application lifecycle.
@@ -5597,10 +5815,10 @@ index 3287f81..6082c48 100644
              if system {
                  // Keep AppKit's event loop running to finish termination.
                  stop_running();
-@@ -1133,46 +1266,85 @@ pub(crate) fn restart_app() {
+@@ -1133,46 +1267,85 @@ pub(crate) fn restart_app() {
      });
  }
-
+ 
 -/// Reports a standalone quit request without waiting for the engine.
 -/// System requests keep AppKit's termination pending until answered.
 -fn ask_quit(system: bool) -> Option<NSApplicationTerminateReply> {
@@ -5693,7 +5911,7 @@ index 3287f81..6082c48 100644
 -        Some(NSApplicationTerminateReply::TerminateCancel)
      }
  }
-
+ 
 +/// The app's quit hook ([`AppOptions::on_user_quit`]) declined a quit another process asked
 +/// for: AppKit tells that process now, and a later quit is the app's own. A logout, restart or
 +/// shutdown that arrived meanwhile is not refused. May be called from any thread.
@@ -5712,17 +5930,17 @@ index 3287f81..6082c48 100644
  /// The main close uses either the window's guard or the shared quit
  /// confirmation, never both. A retained window still hides on close.
  pub(crate) fn ask_main_window_quit(key: u64, close_on_press: bool) -> bool {
-@@ -1184,7 +1356,7 @@ pub(crate) fn ask_main_window_quit(key: u64, close_on_press: bool) -> bool {
+@@ -1184,7 +1357,7 @@ pub(crate) fn ask_main_window_quit(key: u64, close_on_press: bool) -> bool {
                  && running.quit_options.main_window_close
          })
      });
 -    ask && ask_quit(false).is_some()
 +    ask && request_quit(QuitSource::App, false).is_some()
  }
-
+ 
  /// Configures only the standalone runner owning this surface.
-@@ -1211,46 +1383,80 @@ pub(crate) fn pending_quit_request(key: u64) -> Option<u64> {
-
+@@ -1211,46 +1384,80 @@ pub(crate) fn pending_quit_request(key: u64) -> Option<u64> {
+ 
  /// Resolves AppKit's pending request outside a mount or delegate callback.
  pub(crate) fn cancel_quit_request(key: u64) {
 -    let system = RUNNING.with(|running| {
@@ -5758,7 +5976,7 @@ index 3287f81..6082c48 100644
 +    /// (`keyAEQuitReason`).
 +    SessionEnding,
  }
-
+ 
 -/// Whether the quit AppKit asks about is the system's: logging out,
 -/// restarting or shutting down send the app a quit Apple event with a
 -/// reason (`keyAEQuitReason`); the Quit item, Command-Q and the Dock's
@@ -5831,10 +6049,10 @@ index 3287f81..6082c48 100644
 +        _ => QuitSource::Requested,
 +    }
  }
-
+ 
  /// Ends the standalone event loop, returning process ownership to its caller.
-@@ -1298,10 +1504,10 @@ fn stop_event_loop(app: &NSApplication) {
-
+@@ -1298,10 +1505,10 @@ fn stop_event_loop(app: &NSApplication) {
+ 
  /// Stops the standalone app's engine (its window closes).
  fn stop_running() {
 -    if let Some(running) = RUNNING.with(|r| r.borrow_mut().take()) {
@@ -5848,7 +6066,7 @@ index 3287f81..6082c48 100644
          }
          running.view.stop();
          drop(running.window);
-@@ -1477,6 +1683,7 @@ pub fn run_app(source: AppSource, mut options: AppOptions) -> std::process::Exit
+@@ -1477,6 +1684,7 @@ pub fn run_app(source: AppSource, mut options: AppOptions) -> std::process::Exit
              keep_alive_on_close: options.keep_alive_on_close,
              quit_options: QuitRequestOptions::default(),
              quit_requests: QuitRequests::default(),
@@ -5856,10 +6074,10 @@ index 3287f81..6082c48 100644
              #[cfg(feature = "dev")]
              background: options.background,
              #[cfg(feature = "dev")]
-@@ -1558,6 +1765,167 @@ mod tests {
-
+@@ -1558,6 +1766,167 @@ mod tests {
+ 
      use super::{ActivationPolicy, AppOptions, AppSource, Bundle, activation_policy, secondary};
-
+ 
 +    /// Only logout, restart and shutdown bypass the user's confirmation, and every other quit
 +    /// Apple event (the Dock's Quit, System Settings' Quit & Reopen, Quit All) still has a sender
 +    /// waiting for the reply, unlike the app's own Quit.
@@ -6025,22 +6243,29 @@ index 3287f81..6082c48 100644
      /// activates it.
      #[test]
 diff --git a/src/window.rs b/src/window.rs
-index bcb0a2c..fa99e2c 100644
+index bcb0a2c..71f6593 100644
 --- a/src/window.rs
 +++ b/src/window.rs
-@@ -58,8 +58,9 @@ use objc2_app_kit::{
+@@ -1,3 +1,4 @@
++// Modified for Kumochi: AppKit's own window animation off; reopen outside a mount; activation when only a panel holds the keyboard (docs/development/shell-nsh.md).
+ //! Windows (`nsh/desktop`'s `Window`, `WindowRef`): the main window (the
+ //! one the surface's root is in) and the app's windows of its own, each a
+ //! dialog root (a `modal` node) of the same engine shown in a window of its
+@@ -57,9 +58,10 @@ use objc2_app_kit::{
+     NSAppearanceCustomization, NSApplication, NSAutoresizingMaskOptions, NSBackingStoreType,
      NSColor, NSEvent, NSEventType, NSFloatingWindowLevel, NSNormalWindowLevel, NSPanel,
      NSProgressIndicator, NSProgressIndicatorStyle, NSRequestUserAttentionType, NSResponder,
-     NSScreen, NSStatusWindowLevel, NSView, NSVisualEffectBlendingMode, NSVisualEffectMaterial,
+-    NSScreen, NSStatusWindowLevel, NSView, NSVisualEffectBlendingMode, NSVisualEffectMaterial,
 -    NSVisualEffectState, NSVisualEffectView, NSWindow, NSWindowButton, NSWindowCollectionBehavior,
 -    NSWindowDelegate, NSWindowOcclusionState, NSWindowOrderingMode, NSWindowStyleMask,
-+    NSVisualEffectState, NSVisualEffectView, NSWindow, NSWindowAnimationBehavior, NSWindowButton,
-+    NSWindowCollectionBehavior, NSWindowDelegate, NSWindowOcclusionState, NSWindowOrderingMode,
-+    NSWindowStyleMask,
++    NSRunningApplication, NSScreen, NSStatusWindowLevel, NSView, NSVisualEffectBlendingMode,
++    NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView, NSWindow,
++    NSWindowAnimationBehavior, NSWindowButton, NSWindowCollectionBehavior, NSWindowDelegate,
++    NSWindowOcclusionState, NSWindowOrderingMode, NSWindowStyleMask, NSWorkspace,
  };
  use objc2_core_graphics::kCGDesktopIconWindowLevel;
  use objc2_foundation::{NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString};
-@@ -301,7 +302,9 @@ fn make_window(
+@@ -301,7 +303,9 @@ fn make_window(
                  defer: false
              ]
          };
@@ -6051,7 +6276,7 @@ index bcb0a2c..fa99e2c 100644
      } else {
          new_window(mtm, rect, style, focusable, false, in_background(mtm))
      };
-@@ -333,7 +336,16 @@ pub(crate) fn new_window(
+@@ -333,7 +337,16 @@ pub(crate) fn new_window(
              defer: false
          ]
      };
@@ -6067,9 +6292,24 @@ index bcb0a2c..fa99e2c 100644
 +fn own_ordering(window: &NSWindow) {
 +    window.setAnimationBehavior(NSWindowAnimationBehavior::None);
  }
-
+ 
  /// Sets whether `window` may become key, when it is one of NSH's.
-@@ -629,6 +641,10 @@ impl Sight {
+@@ -577,7 +590,13 @@ pub(crate) fn panel_window(surface: &Surface) -> Option<Retained<NSWindow>> {
+     let window = sheet_window(surface);
+     let app = NSApplication::sharedApplication(surface.mtm);
+     let sight = window.as_deref().map(|w| Sight::of(w, &app));
+-    match panel_placement(sight, app.isActive(), in_background(surface.mtm)) {
++    let active = app.isActive();
++    match panel_placement(
++        sight,
++        active,
++        active && frontmost(),
++        in_background(surface.mtm),
++    ) {
+         PanelPlacement::Sheet => window,
+         PanelPlacement::Alone(activation) => {
+             activation.apply(&app);
+@@ -629,6 +648,10 @@ impl Sight {
      fn placed(self) -> bool {
          self.shown && !self.minimized && self.on_screen
      }
@@ -6078,12 +6318,30 @@ index bcb0a2c..fa99e2c 100644
 +        active && !has_key && hidden == Some(false) && (self.shown || self.minimized)
 +    }
  }
-
+ 
  /// The root view the surface's display link is made from
-@@ -1237,20 +1253,23 @@ fn set_look(
+@@ -727,10 +750,15 @@ enum PanelPlacement {
+ /// slide down from (`None`: the surface is in no window) and whether the
+ /// app is active and runs in the background: alone, it takes the keyboard
+ /// as `focus()` does, since the user asked for it.
+-fn panel_placement(sight: Option<Sight>, active: bool, background: bool) -> PanelPlacement {
++fn panel_placement(
++    sight: Option<Sight>,
++    active: bool,
++    frontmost: bool,
++    background: bool,
++) -> PanelPlacement {
+     match sight {
+         Some(s) if s.shown && !s.minimized && s.on_screen => PanelPlacement::Sheet,
+-        _ => PanelPlacement::Alone(activation(active, background, true, true)),
++        _ => PanelPlacement::Alone(activation(active, frontmost, background, true, true)),
      }
  }
-
+ 
+@@ -1237,20 +1265,23 @@ fn set_look(
+     }
+ }
+ 
 +fn outside_mount(request: &WindowRequest) -> bool {
 +    matches!(
 +        request,
@@ -6110,7 +6368,7 @@ index bcb0a2c..fa99e2c 100644
          let key = surface.key();
          let request = request.clone();
          DispatchQueue::main().exec_async(move || {
-@@ -1268,6 +1287,26 @@ fn request(surface: &Rc<Surface>, id: NodeId, request: &WindowRequest) {
+@@ -1268,6 +1299,26 @@ fn request(surface: &Rc<Surface>, id: NodeId, request: &WindowRequest) {
          WindowRequest::Show => show(surface, id, &window, false),
          WindowRequest::Hide => hide(surface, id, &window),
          WindowRequest::Focus => show(surface, id, &window, true),
@@ -6137,10 +6395,10 @@ index bcb0a2c..fa99e2c 100644
          WindowRequest::Close => close_request(surface, id, &window),
          WindowRequest::Minimize => {
              window.miniaturize(None);
-@@ -1411,6 +1450,17 @@ fn direct_restore(minimized: bool, key: bool, can_become_key: bool) -> bool {
+@@ -1411,6 +1462,17 @@ fn direct_restore(minimized: bool, key: bool, can_become_key: bool) -> bool {
      minimized && key && can_become_key
  }
-
+ 
 +fn make_key(window: &NSWindow, direct: bool, after_restore: impl FnOnce() -> bool) {
 +    if direct {
 +        window.deminiaturize(None);
@@ -6155,9 +6413,20 @@ index bcb0a2c..fa99e2c 100644
  /// Orders `window` front: the app activates first when it may (ordering a
  /// window front in an inactive app leaves it behind the front app's), the
  /// window becomes key when it may.
-@@ -1424,12 +1474,7 @@ fn order_front(surface: &Surface, window: &NSWindow, activate: bool, key: bool,
+@@ -1422,14 +1484,17 @@ fn order_front(surface: &Surface, window: &NSWindow, activate: bool, key: bool,
+     if focus && minimized && !direct {
+         window.deminiaturize(None);
      }
-     activation(app.isActive(), in_background(surface.mtm), activate, focus).apply(&app);
+-    activation(app.isActive(), in_background(surface.mtm), activate, focus).apply(&app);
++    let active = app.isActive();
++    activation(
++        active,
++        active && frontmost(),
++        in_background(surface.mtm),
++        activate,
++        focus,
++    )
++    .apply(&app);
      if key && can_become_key {
 -        if direct {
 -            window.deminiaturize(None);
@@ -6169,31 +6438,120 @@ index bcb0a2c..fa99e2c 100644
          became_key(surface, window);
      } else {
          window.orderFront(None);
-@@ -1942,10 +1987,19 @@ pub(crate) fn state_changed(surface: &Surface, id: NodeId) {
+@@ -1446,8 +1511,8 @@ fn order_front(surface: &Surface, window: &NSWindow, activate: bool, key: bool,
+ /// open or save panel or an alert shown alone).
+ #[derive(Debug, PartialEq, Eq)]
+ enum Activation {
+-    /// Not at all: it is active, the window does not activate it (a panel),
+-    /// or it runs in the background and never does.
++    /// Not at all: it is active and in front, the window does not activate
++    /// it (a panel), or it runs in the background and never does.
+     None,
+     /// It asks macOS, which may turn it down: a window shown (`show()`, a
+     /// new window) stays out of the way of the app the user is in.
+@@ -1476,8 +1541,17 @@ impl Activation {
+     }
+ }
+ 
+-fn activation(active: bool, background: bool, activates: bool, focus: bool) -> Activation {
+-    if active || background || !activates {
++/// `active` alone is not in front: it is also true while a panel that does
++/// not activate the app has the keyboard and another app is in front
++/// (`frontmost`), which a window the app focuses must still take from it.
++fn activation(
++    active: bool,
++    frontmost: bool,
++    background: bool,
++    activates: bool,
++    focus: bool,
++) -> Activation {
++    if (active && frontmost) || background || !activates {
+         Activation::None
+     } else if focus {
+         Activation::Take
+@@ -1486,6 +1560,13 @@ fn activation(active: bool, background: bool, activates: bool, focus: bool) -> A
+     }
+ }
+ 
++/// Whether the app is the one macOS has in front.
++fn frontmost() -> bool {
++    NSWorkspace::sharedWorkspace()
++        .frontmostApplication()
++        .is_some_and(|front| front == NSRunningApplication::currentApplication())
++}
++
+ /// `close()`: closes window `id` whatever `closeOnPress` says.
+ fn close_request(surface: &Rc<Surface>, id: NodeId, window: &NSWindow) {
+     if id == ROOT_ID {
+@@ -1942,8 +2023,17 @@ pub(crate) fn state_changed(surface: &Surface, id: NodeId) {
          send(surface, id, WindowEvent::TitleBar(area));
      }
      if let Some(state) = state {
 -        send(surface, id, WindowEvent::State(Box::new(state)));
 +        report_state(surface, id, state);
-     }
- }
-
++    }
++}
++
 +pub(crate) fn report_state(surface: &Surface, id: NodeId, state: WindowState) {
 +    if (!state.visible || state.minimized)
 +        && let Some(root) = root_view(surface, id)
 +    {
 +        crate::text_input::retire_hidden(&root);
-+    }
+     }
 +    send(surface, id, WindowEvent::State(Box::new(state)));
-+}
-+
+ }
+ 
  /// The main window's state was read: its controls go back where the app
- /// put them, and losing the focus closes it with `closeOnBlur`.
- pub(crate) fn main_changed(surface: &Surface, state: Option<&WindowState>) {
-@@ -2999,6 +3053,36 @@ mod tests {
+@@ -2980,14 +3070,39 @@ mod tests {
+     fn focus_takes_the_keyboard_where_show_asks_for_it() {
+         // An inactive app, in front of the user, the window one that
+         // activates it: `focus()` takes the keyboard, `show()` asks.
+-        assert_eq!(activation(false, false, true, true), Activation::Take);
+-        assert_eq!(activation(false, false, true, false), Activation::Ask);
+-        // Nothing to do for an active app, a background one (a test's,
++        assert_eq!(
++            activation(false, false, false, true, true),
++            Activation::Take
++        );
++        assert_eq!(
++            activation(false, false, false, true, false),
++            Activation::Ask
++        );
++        // Active through a panel that does not activate it, with another app
++        // in front (a click in the dock card), or in front but not active
++        // yet: the same.
++        assert_eq!(activation(true, false, false, true, true), Activation::Take);
++        assert_eq!(activation(true, false, false, true, false), Activation::Ask);
++        assert_eq!(activation(false, true, false, true, true), Activation::Take);
++        assert_eq!(activation(false, true, false, true, false), Activation::Ask);
++        // A window that does not activate the app (a panel) leaves it as it
++        // is there too.
++        assert_eq!(
++            activation(true, false, false, false, true),
++            Activation::None
++        );
++        // Nothing to do for an app in front, a background one (a test's,
+         // which never activates) or a panel, focused or not.
+         for focus in [true, false] {
+-            assert_eq!(activation(true, false, true, focus), Activation::None);
+-            assert_eq!(activation(false, true, true, focus), Activation::None);
+-            assert_eq!(activation(false, false, false, focus), Activation::None);
++            assert_eq!(activation(true, true, false, true, focus), Activation::None);
++            assert_eq!(
++                activation(false, false, true, true, focus),
++                Activation::None
++            );
++            assert_eq!(
++                activation(false, false, false, false, focus),
++                Activation::None
++            );
+         }
+     }
+ 
+@@ -2999,6 +3114,36 @@ mod tests {
          assert!(!direct_restore(true, true, false));
      }
-
+ 
 +    #[test]
 +    fn a_dock_restore_leaves_the_mounter_free_for_nested_layout() {
 +        assert!(outside_mount(&WindowRequest::Reopen));
@@ -6227,17 +6585,56 @@ index bcb0a2c..fa99e2c 100644
      #[test]
      fn panels_are_sheets_of_windows_in_sight_else_shown_alone() {
          let seen = Sight {
+@@ -3011,7 +3156,7 @@ mod tests {
+         // not, as it always did.
+         for (active, background) in [(true, false), (false, false), (false, true)] {
+             assert_eq!(
+-                panel_placement(Some(seen), active, background),
++                panel_placement(Some(seen), active, active, background),
+                 PanelPlacement::Sheet
+             );
+         }
+@@ -3037,15 +3182,19 @@ mod tests {
+         ];
+         for sight in out_of_sight {
+             assert_eq!(
+-                panel_placement(sight, false, false),
++                panel_placement(sight, false, false, false),
++                PanelPlacement::Alone(Activation::Take)
++            );
++            assert_eq!(
++                panel_placement(sight, true, false, false),
+                 PanelPlacement::Alone(Activation::Take)
+             );
+             assert_eq!(
+-                panel_placement(sight, true, false),
++                panel_placement(sight, true, true, false),
+                 PanelPlacement::Alone(Activation::None)
+             );
+             assert_eq!(
+-                panel_placement(sight, false, true),
++                panel_placement(sight, false, false, true),
+                 PanelPlacement::Alone(Activation::None)
+             );
+         }
 diff --git a/src/window_state.rs b/src/window_state.rs
-index 51833cd..4b0bcce 100644
+index 51833cd..408f2ac 100644
 --- a/src/window_state.rs
 +++ b/src/window_state.rs
-@@ -320,5 +320,5 @@ fn enter_full_screen(watch: &Watch, window: &NSWindow) {
+@@ -1,3 +1,4 @@
++// Modified for Kumochi: hidden() for the window module (docs/development/shell-nsh.md).
+ //! A window's state (`WindowRef.state()`, the main window's in the
+ //! environment's `window_state`), the displays (`displays()`) and the
+ //! requests that change the mode and the bounds, on AppKit.
+@@ -319,7 +320,7 @@ fn enter_full_screen(watch: &Watch, window: &NSWindow) {
+ 
  /// `window`, observed with `watch`, is hidden: ordered out, or hidden by
  /// the app and on its way out of full screen ([`hide`]).
 -fn hidden(watch: &Watch, window: &NSWindow) -> bool {
 +pub(crate) fn hidden(watch: &Watch, window: &NSWindow) -> bool {
      ordered_out(window) || watch.full_screen.get().hiding()
  }
+ 
 diff --git a/src/shader.rs b/src/shader.rs
 index 64e28e1..150e346 100644
 --- a/src/shader.rs
@@ -7140,10 +7537,15 @@ index 0000000..11d7e86
 +    if dispatch { Press } else { Refused }
 +}
 diff --git a/src/system.rs b/src/system.rs
-index c570b0b..4b0c3c5 100644
+index c570b0b..5c7c6d7 100644
 --- a/src/system.rs
 +++ b/src/system.rs
-@@ -18,9 +18,10 @@
+@@ -1,3 +1,4 @@
++// Modified for Kumochi: the system's color scheme under the app's appearance (docs/development/shell-nsh.md).
+ //! Surface-wide commands and the environment: dialogs, announcements,
+ //! the clipboard, exiting; the system's settings followed into
+ //! [`Environment`].
+@@ -18,9 +19,10 @@
  //! app's other windows waits for the answer.
  //!
  //! The environment follows:
@@ -7157,7 +7559,7 @@ index c570b0b..4b0c3c5 100644
  //! - the locale (`Intl`'s default): `NSLocale.currentLocale` (the region
  //!   format of System Settings), live;
  //! - the locale settings (`localeSettings()`), read together with the other
-@@ -202,8 +203,9 @@ struct System {
+@@ -202,8 +204,9 @@ struct System {
      surfaces: Vec<Weak<Surface>>,
      /// Notification observers, kept for as long as the thread runs.
      observers: Vec<Retained<ProtocolObject<dyn NSObjectProtocol>>>,
@@ -7169,7 +7571,7 @@ index c570b0b..4b0c3c5 100644
      /// Monitors OS memory pressure (`DISPATCH_SOURCE_TYPE_MEMORYPRESSURE`).
      memory_pressure: Option<MemoryPressureWatcher>,
      /// The dialogs shown or waiting to show, oldest first.
-@@ -252,21 +254,25 @@ pub(crate) fn appearance_changed(surface: &Rc<Surface>) {
+@@ -252,21 +255,25 @@ pub(crate) fn appearance_changed(surface: &Rc<Surface>) {
      update(surface);
  }
  
@@ -7207,7 +7609,7 @@ index c570b0b..4b0c3c5 100644
  }
  
  /// Starts following the system's settings.
-@@ -399,7 +405,8 @@ fn install(mtm: MainThreadMarker) {
+@@ -399,7 +406,8 @@ fn install(mtm: MainThreadMarker) {
              },
          ])
          .collect();
@@ -7217,7 +7619,7 @@ index c570b0b..4b0c3c5 100644
      // SAFETY: NSObject's initializer.
      let observer: Retained<Observer> = unsafe { msg_send![Observer::alloc(mtm), init] };
      // SAFETY: the observer is kept (and never removed) while the thread
-@@ -413,11 +420,25 @@ fn install(mtm: MainThreadMarker) {
+@@ -413,11 +421,25 @@ fn install(mtm: MainThreadMarker) {
              std::ptr::null_mut(),
          );
      }
@@ -7244,7 +7646,7 @@ index c570b0b..4b0c3c5 100644
          s.memory_pressure = Some(memory_pressure);
      });
  }
-@@ -548,7 +569,8 @@ pub(crate) fn testing_started(surface: &Surface) {
+@@ -548,7 +570,8 @@ pub(crate) fn testing_started(surface: &Surface) {
  fn update(surface: &Surface) -> Lifecycle {
      let workspace = NSWorkspace::sharedWorkspace();
      let mut env: Environment = surface.environment.get();
@@ -7254,7 +7656,7 @@ index c570b0b..4b0c3c5 100644
      env.locale = current_locale();
      env.locale_settings = locale_settings(env.locale);
      env.font_scale = 1.0;
-@@ -667,7 +689,7 @@ fn follow_background(surface: &Surface) {
+@@ -667,7 +690,7 @@ fn follow_background(surface: &Surface) {
          });
      let color = app.unwrap_or(if !surface.standalone.get() {
          nsh_core::Color::rgba(0, 0, 0, 0)
@@ -7263,7 +7665,7 @@ index c570b0b..4b0c3c5 100644
          nsh_core::Color::rgba(10, 10, 10, 255)
      } else {
          nsh_core::Color::rgba(255, 255, 255, 255)
-@@ -978,8 +1000,9 @@ fn end_dialogs(surface: &Surface, only: Option<u32>) {
+@@ -978,8 +1001,9 @@ fn end_dialogs(surface: &Surface, only: Option<u32>) {
      }
  }
  
@@ -7275,7 +7677,7 @@ index c570b0b..4b0c3c5 100644
  pub(crate) fn set_appearance(surface: &Rc<Surface>, appearance: nsh_core::platform::Appearance) {
      if surface.appearance.replace(appearance) == appearance {
          return;
-@@ -989,7 +1012,7 @@ pub(crate) fn set_appearance(surface: &Rc<Surface>, appearance: nsh_core::platfo
+@@ -989,7 +1013,7 @@ pub(crate) fn set_appearance(surface: &Rc<Surface>, appearance: nsh_core::platfo
          .ns()
          .setAppearance(ns_appearance(appearance).as_deref());
      crate::window::set_appearance(surface, ns_appearance(appearance).as_deref());
@@ -7284,7 +7686,7 @@ index c570b0b..4b0c3c5 100644
  }
  
  /// The AppKit appearance of `appearance` (`None`: the system's).
-@@ -1864,6 +1887,50 @@ mod tests {
+@@ -1864,6 +1888,50 @@ mod tests {
          on_memory_pressure, paste_item, pasted_html, sync_background_trim, trim_background_caches,
      };
  
@@ -7336,10 +7738,15 @@ index c570b0b..4b0c3c5 100644
      fn alerts_on_their_own_show_one_at_a_time_oldest_first() {
          use Shows::{Alone, Sheet, Waiting};
 diff --git a/src/login_item.rs b/src/login_item.rs
-index 72fbf13..9b4ce96 100644
+index 72fbf13..6f6fc54 100644
 --- a/src/login_item.rs
 +++ b/src/login_item.rs
-@@ -66,7 +66,7 @@ const JOB_NOT_FOUND: isize = 6;
+@@ -1,3 +1,4 @@
++// Modified for Kumochi: a public LoginItem (docs/development/shell-nsh.md).
+ //! The app's login item on macOS (`Application.loginItem()`,
+ //! [`nsh_core::desktop::LoginItemBackend`]): `SMAppService.mainApp`, the
+ //! app bundle's login item, which System Settings lists under Login Items.
+@@ -66,7 +67,7 @@ const JOB_NOT_FOUND: isize = 6;
  const LAUNCH_DENIED_BY_USER: isize = 11;
  
  /// The app bundle's login item.
