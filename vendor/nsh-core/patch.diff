@@ -1321,7 +1321,7 @@ index 6c63e63..1405e2c 100644
                  cx.same_lines = Some(SameLines {
                      narrowest: size.width.0,
 diff --git a/src/core/tests.rs b/src/core/tests.rs
-index f7b1e56..7d30aed 100644
+index f7b1e56..3b0013a 100644
 --- a/src/core/tests.rs
 +++ b/src/core/tests.rs
 @@ -1,3 +1,4 @@
@@ -1434,7 +1434,7 @@ index f7b1e56..7d30aed 100644
      c.set_input_modality(InputModality::Pointer);
      c.set_states(2, FOCUSED);
      c.commit();
-@@ -25598,6 +25656,685 @@ mod components {
+@@ -25598,6 +25656,755 @@ mod components {
              .collect()
      }
 
@@ -2065,6 +2065,76 @@ index f7b1e56..7d30aed 100644
 +            assert!(control.revoked() && control.retired());
 +        }
 +
++        thread_local! {
++            static SHOWN: Cell<Option<crate::element::Signal<bool>>> = const { Cell::new(None) };
++        }
++
++        #[component]
++        fn NestedPickerWindow() -> impl IntoElement {
++            let shown = signal(true);
++            SHOWN.set(Some(shown));
++            view().child(when(shown, || {
++                view()
++                    .child(window().id("picker").content(|| {
++                        WINDOW.set(Some(current_window()));
++                        text("Picker")
++                    }))
++                    .child(when(true, || {
++                        crate::element::cleanup(|| {
++                            if let Some(mut pick) = HELD.take() {
++                                SEEN.set(Some(poll_once(&mut pick)));
++                            }
++                        });
++                        text("Sibling")
++                    }))
++            }))
++        }
++
++        #[test]
++        fn a_disposing_ancestor_yields_no_choice_to_a_sibling_cleanup() {
++            let mut c = core();
++            c.set_environment(crate::element::Environment {
++                os: crate::platform::Os::MacOs,
++                file_requests: true,
++                ..Default::default()
++            });
++            c.mount_root(&Root::of::<NestedPickerWindow>());
++            c.commit().unwrap();
++            let window = WINDOW.take().unwrap();
++            let (backend, rx) = enable(&mut c);
++            let (pick, id, ticket) = ask(&mut c, &window);
++            let control = pick.control();
++            ticket
++                .start(&backend, || panic!())
++                .unwrap()
++                .finish(Ok(Some(note_path("secret.md"))));
++            deliver(&mut c, &rx, id);
++            HELD.set(Some(pick));
++            {
++                let _entered = c.components.runtime.enter();
++                SHOWN.take().unwrap().set(false);
++            }
++            c.commit();
++            assert_eq!(SEEN.take(), Some(Poll::Ready(Ok(None))));
++            assert!(control.revoked() && control.retired());
++        }
++
++        #[test]
++        fn a_panicking_close_still_wakes_a_queued_sibling() {
++            let (mut c, window) = mounted();
++            let (backend, rx) = enable(&mut c);
++            let (_a, _, a) = ask(&mut c, &window);
++            let (mut b, b_id, _b_ticket) = ask(&mut c, &window);
++            let _running = a.start(&backend, || panic!("close failed")).unwrap();
++            {
++                let _entered = c.components.runtime.enter();
++                window.close();
++            }
++            c.commit();
++            deliver(&mut c, &rx, b_id);
++            assert_eq!(poll_once(&mut b), Poll::Ready(Ok(None)));
++        }
++
 +        #[test]
 +        fn a_close_callback_cannot_start_a_sibling_pick() {
 +            let (mut c, window) = mounted();
@@ -2120,7 +2190,16 @@ index f7b1e56..7d30aed 100644
      #[test]
      fn the_platform_answers_file_requests() {
          use crate::file_dialog::{FileFilter, FileRequest, OpenDialog};
-@@ -35533,6 +36270,222 @@ mod rust_windows {
+@@ -32175,7 +32982,7 @@ mod views {
+     struct OptionalItemPageProps {}
+
+     thread_local! {
+-        static SHOWN: Cell<Option<Signal<bool>>> = const { Cell::new(None) };
++        static SHOWN: Cell<Option<crate::element::Signal<bool>>> = const { Cell::new(None) };
+     }
+
+     impl Component for OptionalItemPage {
+@@ -35533,6 +36340,222 @@ mod rust_windows {
          ));
      }
 
@@ -2343,7 +2422,7 @@ index f7b1e56..7d30aed 100644
      #[component]
      fn SetsOwnTitle() -> impl IntoElement {
          view().child(window().id("settings").title("Static title").content(|| {
-@@ -43503,11 +44456,12 @@ fn a_click_into_a_field_shows_its_focus_but_leaves_its_tooltip_to_the_pointer()
+@@ -43503,11 +44526,12 @@ fn a_click_into_a_field_shows_its_focus_but_leaves_its_tooltip_to_the_pointer()
  }
 
  #[test]
@@ -2359,7 +2438,7 @@ index f7b1e56..7d30aed 100644
      for os in [crate::platform::Os::Windows, crate::platform::Os::Linux] {
          let mut c = core_on(os);
          add(
-@@ -43521,11 +44475,47 @@ fn a_focus_before_any_input_shows_its_ring_but_no_tooltip() {
+@@ -43521,11 +44545,47 @@ fn a_focus_before_any_input_shows_its_ring_but_no_tooltip() {
          c.commit();
          c.set_states(2, FOCUSED);
          c.commit();
@@ -2408,7 +2487,16 @@ index f7b1e56..7d30aed 100644
  #[test]
  fn the_keyboard_focus_shows_no_tooltip_on_macos_and_ios() {
      use StyleValue::Number;
-@@ -76545,3 +77535,309 @@ fn canvas_current_color_paints_with_the_text_color() {
+@@ -62154,7 +63214,7 @@ mod each_updates {
+
+     thread_local! {
+         /// Whether [`Vanishing`] shows its [`GoneTip`].
+-        static SHOWN: Cell<Option<Signal<bool>>> = const { Cell::new(None) };
++        static SHOWN: Cell<Option<crate::element::Signal<bool>>> = const { Cell::new(None) };
+     }
+
+     /// A tip that, as it renders, has the view holding it drop it: its
+@@ -76545,3 +77605,309 @@ fn canvas_current_color_paints_with_the_text_color() {
          CanvasOp::FillStyle(Paint::Color(Color(0xff00_00ff)))
      );
  }
@@ -6310,7 +6398,7 @@ index b42a664..9c2ac53 100644
      pub tooltip: String,
      /// Text beside the icon, in runs each of its own color: what the app
 diff --git a/src/element/desktop.rs b/src/element/desktop.rs
-index 9ec4f2b..d97ef45 100644
+index 9ec4f2b..559bd81 100644
 --- a/src/element/desktop.rs
 +++ b/src/element/desktop.rs
 @@ -1,3 +1,4 @@
@@ -6459,7 +6547,7 @@ index 9ec4f2b..d97ef45 100644
                  target: Target::Own(element),
                  state: Some(state),
                  title_bar: Some(title_bar),
-@@ -857,28 +907,102 @@ impl IntoElement for Window {
+@@ -857,28 +907,103 @@ impl IntoElement for Window {
  /// Every window of the app's own that is open now (the app root's ref
  /// aside), however it opened: a [`window`] in the tree or [`open_window`].
  #[derive(Default, Clone)]
@@ -6487,12 +6575,13 @@ index 9ec4f2b..d97ef45 100644
 +        true
 +    }
 +
-+    /// Hands the choice over only from a live origin. Disposal runs inside the origin's graph,
-+    /// so with none entered, a still-open list already proves the window is mounted.
++    /// Hands the choice over only while the window's owner and every owner above it are live:
++    /// disposal marks only the owner it starts at. It runs inside the origin's graph, so with
++    /// none entered, a still-open list already proves the window is mounted.
 +    pub(super) fn transfer(self: &Rc<Self>, control: &crate::file_dialog::PickControl) -> bool {
 +        let live = super::try_global::<LiveWindows>().is_none_or(|live| {
 +            live.with_untracked(|l| l.0.iter().any(|(_, picks)| Rc::ptr_eq(picks, self)))
-+                && self.owner.is_live()
++                && std::iter::successors(Some(self.owner), Owner::parent).all(|o| o.is_live())
 +        });
 +        self.forget(control) && live
 +    }
@@ -6568,7 +6657,7 @@ index 9ec4f2b..d97ef45 100644
      }
  }
 
-@@ -890,11 +1014,11 @@ pub(crate) struct WindowAccess(pub(crate) Option<std::sync::Arc<crate::access::A
+@@ -890,11 +1015,11 @@ pub(crate) struct WindowAccess(pub(crate) Option<std::sync::Arc<crate::access::A
  #[derive(Default, Clone)]
  struct OpenedWindows(Vec<Opened>);
 
@@ -6583,7 +6672,7 @@ index 9ec4f2b..d97ef45 100644
      /// One of NSH's own windows ([`open_builtin_window`]).
      builtin: bool,
      window: Rc<RefCell<Option<Window>>>,
-@@ -903,7 +1027,7 @@ struct Opened {
+@@ -903,7 +1028,7 @@ struct Opened {
 
  impl PartialEq for Opened {
      fn eq(&self, other: &Self) -> bool {
@@ -6592,7 +6681,7 @@ index 9ec4f2b..d97ef45 100644
      }
  }
 
-@@ -973,8 +1097,8 @@ pub fn open_window(mut window: Window) -> Option<WindowRef> {
+@@ -973,8 +1098,8 @@ pub fn open_window(mut window: Window) -> Option<WindowRef> {
      let open = LiveWindows::get(&id).or_else(|| {
          opened.with_untracked(|o| {
              o.0.iter()
@@ -6603,7 +6692,7 @@ index 9ec4f2b..d97ef45 100644
          })
      });
      if let Some(open) = open {
-@@ -989,7 +1113,7 @@ pub fn open_window(mut window: Window) -> Option<WindowRef> {
+@@ -989,7 +1114,7 @@ pub fn open_window(mut window: Window) -> Option<WindowRef> {
          // Opened and not yet rendered count, NSH's own windows do not.
          let (pending, builtin) = opened.with_untracked(|o| {
              o.0.iter().fold((0, 0), |(pending, builtin), w| {
@@ -6612,7 +6701,7 @@ index 9ec4f2b..d97ef45 100644
                      (false, false) => (pending + 1, builtin),
                      (true, true) => (pending, builtin + 1),
                      _ => (pending, builtin),
-@@ -1006,41 +1130,52 @@ pub fn open_window(mut window: Window) -> Option<WindowRef> {
+@@ -1006,41 +1131,52 @@ pub fn open_window(mut window: Window) -> Option<WindowRef> {
          }
      }
      let builtin = window.options.builtin;
@@ -6694,7 +6783,7 @@ index 9ec4f2b..d97ef45 100644
              builtin,
              window: Rc::new(RefCell::new(Some(window))),
              owner,
-@@ -1060,32 +1195,13 @@ impl super::Component for OpenedWindowsHost {
+@@ -1060,32 +1196,13 @@ impl super::Component for OpenedWindowsHost {
      fn view(_: (), _: super::Scope<super::NoEvent>) -> impl IntoElement {
          super::each(
              move || super::global::<OpenedWindows>().get().0,
@@ -6730,7 +6819,7 @@ index 9ec4f2b..d97ef45 100644
              },
          )
      }
-@@ -1730,7 +1846,7 @@ pub fn set_application_menu(items: impl Into<Option<Vec<MenuItem>>>) {
+@@ -1730,7 +1847,7 @@ pub fn set_application_menu(items: impl Into<Option<Vec<MenuItem>>>) {
  /// (at once off desktops), so a button that opened it can look pressed
  /// until then; it need not be awaited.
  pub fn popup_menu(items: Vec<MenuItem>) -> Answer<()> {
@@ -6739,7 +6828,7 @@ index 9ec4f2b..d97ef45 100644
  }
 
  /// As [`popup_menu`], with the menu's top left corner at `at` (the
-@@ -1738,10 +1854,31 @@ pub fn popup_menu(items: Vec<MenuItem>) -> Answer<()> {
+@@ -1738,10 +1855,31 @@ pub fn popup_menu(items: Vec<MenuItem>) -> Answer<()> {
  /// [`on_context_menu`](super::Interactive::on_context_menu)'s
  /// `page_position`; TS: `Menu.popup(items, at)`).
  pub fn popup_menu_at(items: Vec<MenuItem>, at: Point<Points>) -> Answer<()> {
@@ -6773,7 +6862,7 @@ index 9ec4f2b..d97ef45 100644
      let (answer, slot) = Answer::new();
      if !desktop_os() {
          slot.borrow_mut().deliver(());
-@@ -1789,10 +1926,7 @@ fn popup(items: Vec<MenuItem>, at: Option<Point<Points>>) -> Answer<()> {
+@@ -1789,10 +1927,7 @@ fn popup(items: Vec<MenuItem>, at: Option<Point<Points>>) -> Answer<()> {
              }
          }
      });
@@ -6785,7 +6874,7 @@ index 9ec4f2b..d97ef45 100644
      answer
  }
 
-@@ -1805,6 +1939,9 @@ pub struct TrayClickEvent {
+@@ -1805,6 +1940,9 @@ pub struct TrayClickEvent {
      /// beside it. `None` when the system does not say where the icon is
      /// (always on Linux).
      pub bounds: Option<Bounds<Points>>,
@@ -6795,7 +6884,7 @@ index 9ec4f2b..d97ef45 100644
  }
 
  /// The app's icon in the system tray, for [`set_tray`] (TS:
-@@ -1813,7 +1950,7 @@ pub struct TrayClickEvent {
+@@ -1813,7 +1951,7 @@ pub struct TrayClickEvent {
  #[derive(Default)]
  #[must_use = "a tray shows nothing until given to set_tray"]
  pub struct Tray {
@@ -6804,7 +6893,7 @@ index 9ec4f2b..d97ef45 100644
      tooltip: String,
      title: Vec<TrayTitleRun>,
      title_placement: TrayTitlePlacement,
-@@ -1821,7 +1958,12 @@ pub struct Tray {
+@@ -1821,7 +1959,12 @@ pub struct Tray {
      on_click: Option<TrayClick>,
  }
 
@@ -6818,7 +6907,7 @@ index 9ec4f2b..d97ef45 100644
 
  /// A tray icon to give to [`set_tray`]: the app's icon, its name as the
  /// tooltip, no menu.
-@@ -1835,7 +1977,14 @@ impl Tray {
+@@ -1835,7 +1978,14 @@ impl Tray {
      /// macOS, drawn in the menu bar's text color; elsewhere it keeps its
      /// colors. Without one, the app's icon where the system has one.
      pub fn icon(mut self, src: impl Into<ImageSrc>) -> Self {
@@ -6834,7 +6923,7 @@ index 9ec4f2b..d97ef45 100644
          self
      }
 
-@@ -1933,12 +2082,17 @@ pub fn set_tray(tray: impl Into<Option<Tray>>) {
+@@ -1933,12 +2083,17 @@ pub fn set_tray(tray: impl Into<Option<Tray>>) {
      let items = decode(tray.menu, super::os() == Os::MacOs, &owner, &mut handlers);
      let click = tray.on_click.map(|f| {
          let id = menus.borrow_mut().next_id();
@@ -7228,10 +7317,10 @@ index 49e4d2d..e619847 100644
                  None => Ok((!paths.is_empty()).then_some(paths)),
 diff --git a/src/file_dialog/owned.rs b/src/file_dialog/owned.rs
 new file mode 100644
-index 0000000..e57d4c0
+index 0000000..a57871c
 --- /dev/null
 +++ b/src/file_dialog/owned.rs
-@@ -0,0 +1,254 @@
+@@ -0,0 +1,260 @@
 +use std::{
 +    fmt,
 +    path::PathBuf,
@@ -7358,16 +7447,22 @@ index 0000000..e57d4c0
 +    }
 +}
 +
-+/// The callbacks a revocation still owes.
++/// The callbacks a revocation still owes. Dropped unrun, as when an earlier close panics,
++/// it still wakes its waiter but requests no closure.
 +#[must_use]
 +pub(crate) struct Revoked(Option<Close>, Option<(PickBackend, u32)>);
 +
 +impl Revoked {
-+    pub(crate) fn run(self) {
-+        if let Some(close) = self.0 {
++    pub(crate) fn run(mut self) {
++        if let Some(close) = self.0.take() {
 +            close();
 +        }
-+        notify(self.1);
++    }
++}
++
++impl Drop for Revoked {
++    fn drop(&mut self) {
++        notify(self.1.take());
 +    }
 +}
 +

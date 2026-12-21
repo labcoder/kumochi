@@ -124,16 +124,22 @@ impl PickControl {
     }
 }
 
-/// The callbacks a revocation still owes.
+/// The callbacks a revocation still owes. Dropped unrun, as when an earlier close panics,
+/// it still wakes its waiter but requests no closure.
 #[must_use]
 pub(crate) struct Revoked(Option<Close>, Option<(PickBackend, u32)>);
 
 impl Revoked {
-    pub(crate) fn run(self) {
-        if let Some(close) = self.0 {
+    pub(crate) fn run(mut self) {
+        if let Some(close) = self.0.take() {
             close();
         }
-        notify(self.1);
+    }
+}
+
+impl Drop for Revoked {
+    fn drop(&mut self) {
+        notify(self.1.take());
     }
 }
 

@@ -26283,6 +26283,76 @@ mod components {
             assert!(control.revoked() && control.retired());
         }
 
+        thread_local! {
+            static SHOWN: Cell<Option<crate::element::Signal<bool>>> = const { Cell::new(None) };
+        }
+
+        #[component]
+        fn NestedPickerWindow() -> impl IntoElement {
+            let shown = signal(true);
+            SHOWN.set(Some(shown));
+            view().child(when(shown, || {
+                view()
+                    .child(window().id("picker").content(|| {
+                        WINDOW.set(Some(current_window()));
+                        text("Picker")
+                    }))
+                    .child(when(true, || {
+                        crate::element::cleanup(|| {
+                            if let Some(mut pick) = HELD.take() {
+                                SEEN.set(Some(poll_once(&mut pick)));
+                            }
+                        });
+                        text("Sibling")
+                    }))
+            }))
+        }
+
+        #[test]
+        fn a_disposing_ancestor_yields_no_choice_to_a_sibling_cleanup() {
+            let mut c = core();
+            c.set_environment(crate::element::Environment {
+                os: crate::platform::Os::MacOs,
+                file_requests: true,
+                ..Default::default()
+            });
+            c.mount_root(&Root::of::<NestedPickerWindow>());
+            c.commit().unwrap();
+            let window = WINDOW.take().unwrap();
+            let (backend, rx) = enable(&mut c);
+            let (pick, id, ticket) = ask(&mut c, &window);
+            let control = pick.control();
+            ticket
+                .start(&backend, || panic!())
+                .unwrap()
+                .finish(Ok(Some(note_path("secret.md"))));
+            deliver(&mut c, &rx, id);
+            HELD.set(Some(pick));
+            {
+                let _entered = c.components.runtime.enter();
+                SHOWN.take().unwrap().set(false);
+            }
+            c.commit();
+            assert_eq!(SEEN.take(), Some(Poll::Ready(Ok(None))));
+            assert!(control.revoked() && control.retired());
+        }
+
+        #[test]
+        fn a_panicking_close_still_wakes_a_queued_sibling() {
+            let (mut c, window) = mounted();
+            let (backend, rx) = enable(&mut c);
+            let (_a, _, a) = ask(&mut c, &window);
+            let (mut b, b_id, _b_ticket) = ask(&mut c, &window);
+            let _running = a.start(&backend, || panic!("close failed")).unwrap();
+            {
+                let _entered = c.components.runtime.enter();
+                window.close();
+            }
+            c.commit();
+            deliver(&mut c, &rx, b_id);
+            assert_eq!(poll_once(&mut b), Poll::Ready(Ok(None)));
+        }
+
         #[test]
         fn a_close_callback_cannot_start_a_sibling_pick() {
             let (mut c, window) = mounted();
@@ -32912,7 +32982,7 @@ mod views {
     struct OptionalItemPageProps {}
 
     thread_local! {
-        static SHOWN: Cell<Option<Signal<bool>>> = const { Cell::new(None) };
+        static SHOWN: Cell<Option<crate::element::Signal<bool>>> = const { Cell::new(None) };
     }
 
     impl Component for OptionalItemPage {
@@ -63144,7 +63214,7 @@ mod each_updates {
 
     thread_local! {
         /// Whether [`Vanishing`] shows its [`GoneTip`].
-        static SHOWN: Cell<Option<Signal<bool>>> = const { Cell::new(None) };
+        static SHOWN: Cell<Option<crate::element::Signal<bool>>> = const { Cell::new(None) };
     }
 
     /// A tip that, as it renders, has the view holding it drop it: its

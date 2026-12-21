@@ -930,12 +930,13 @@ impl WindowPicks {
         true
     }
 
-    /// Hands the choice over only from a live origin. Disposal runs inside the origin's graph,
-    /// so with none entered, a still-open list already proves the window is mounted.
+    /// Hands the choice over only while the window's owner and every owner above it are live:
+    /// disposal marks only the owner it starts at. It runs inside the origin's graph, so with
+    /// none entered, a still-open list already proves the window is mounted.
     pub(super) fn transfer(self: &Rc<Self>, control: &crate::file_dialog::PickControl) -> bool {
         let live = super::try_global::<LiveWindows>().is_none_or(|live| {
             live.with_untracked(|l| l.0.iter().any(|(_, picks)| Rc::ptr_eq(picks, self)))
-                && self.owner.is_live()
+                && std::iter::successors(Some(self.owner), Owner::parent).all(|o| o.is_live())
         });
         self.forget(control) && live
     }
