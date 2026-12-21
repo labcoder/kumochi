@@ -3862,7 +3862,8 @@ tests on Windows and macOS). `deny.toml` bans its `updater`,
 `websocket`, `dev`, `js`, `zlib` and `crypto`. Unlike the Windows backend, it has no `net`,
 `webview` or `media` features: its URL-loading, web view and media code is always compiled. A
 remote image or web view is refused only by the capabilities the root declares, which grant no
-network host, so keep them that way. It's carried under `vendor/` too (below).
+network host, so keep them that way. It's carried under `vendor/` too (below). Its patch
+runs the backend's four SVG image tests only with the `svg` feature, as the Windows backend's are.
 
 The backend enables `dx12-shader-recovery` for Kumo. It implies `shader` and requires the
 removal-safe wgpu-core used by the drawing renderer (see [render.md](render.md#the-carried-wgpu-core)).
