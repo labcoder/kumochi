@@ -27,6 +27,11 @@ const PANEL_COPY_START: f32 = 0.9375;
 const KUMO_PILL_CONTACT: f32 = 0.1875;
 const WELCOME_ARRIVAL_MS: f32 = 240.0;
 const WELCOME_ARRIVAL_SCALE: f32 = 0.9;
+/// Shorter than the pump's wait before it closes Welcome, so the fade ends in view.
+const WELCOME_DEPARTURE_MS: f32 = 240.0;
+/// How far Kumo drifts toward the dock on each axis as it leaves, in points.
+const WELCOME_DEPARTURE_DRIFT: f32 = 28.0;
+const WELCOME_DEPARTURE_SCALE: f32 = 0.6;
 
 /// The window: 0.44 s, 0.84.
 pub(crate) fn window() -> Spring {
@@ -56,6 +61,40 @@ pub(super) fn welcome_arrival(displayable: impl Fn() -> bool + 'static) -> Anima
         }
     });
     scale
+}
+
+/// Kumo leaving Welcome for the dock: its slot's offset across and down, its scale and its
+/// opacity. Once per mount, when `leaving` first says which way the dock lies and the window
+/// shows; reduced motion only fades.
+pub(super) fn welcome_departure(
+    leaving: impl Fn() -> Option<[i8; 2]> + 'static,
+    visible: Memo<bool>,
+) -> [AnimatedValue; 4] {
+    let [across, down, opacity] = [0.0, 0.0, 1.0].map(animated_value);
+    let scale = animated_value(1.0);
+    let left = Cell::new(false);
+    effect(move || {
+        let Some(toward) = leaving() else {
+            return;
+        };
+        if left.replace(true) || !visible.get_untracked() {
+            return;
+        }
+        if untracked(reduce_motion) {
+            drop(opacity.timing(0.0, LIGHT_MS, Easing::Linear));
+            return;
+        }
+        let [x, y] = toward.map(|axis| f32::from(axis) * WELCOME_DEPARTURE_DRIFT);
+        for (value, to) in [
+            (across, x),
+            (down, y),
+            (scale, WELCOME_DEPARTURE_SCALE),
+            (opacity, 0.0),
+        ] {
+            drop(value.timing(to, WELCOME_DEPARTURE_MS, SHRINK_EASING));
+        }
+    });
+    [across, down, scale, opacity]
 }
 
 /// The Greeting's eyes lift and settle on the existing arrival driver.

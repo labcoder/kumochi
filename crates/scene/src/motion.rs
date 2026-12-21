@@ -374,6 +374,17 @@ const DONE: Timing = Timing {
     flow: 0,
 };
 
+/// How the source uses the layout's halo paint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SourceHalo {
+    /// No halo.
+    Off,
+    /// The layout's paint.
+    Page,
+    /// Explicit overlay text whose built-in halo may contrast with the base ink.
+    StaticText,
+}
+
 #[derive(Debug)]
 struct Node {
     handle: Handle,
@@ -386,7 +397,7 @@ struct Node {
     opacity: f32,
     inherited: f32,
     paint_scale: f32,
-    halo: bool,
+    halo: SourceHalo,
     timing: Timing,
     /// Put by the step this view activated, so [`SceneView::delay_entrance`] moves its timing.
     fresh: bool,
@@ -445,7 +456,7 @@ fn build_nodes(layout: &LayoutState, timing: impl Fn(&Item) -> Timing) -> Vec<No
     order
         .iter()
         .map(|(_, handle)| {
-            let (item, rest, inherited, label_start, paint_scale, behind) = items[handle];
+            let (item, rest, inherited, label_start, paint_scale, behind, authored) = items[handle];
             let parent = item.parent.and_then(|parent| index.get(&parent).copied());
             let own = parent.is_none() && matches!(source(*handle), Some(Op::Diagram(_)));
             let loose =
@@ -463,7 +474,13 @@ fn build_nodes(layout: &LayoutState, timing: impl Fn(&Item) -> Timing) -> Vec<No
                 opacity: item.opacity,
                 inherited,
                 paint_scale,
-                halo: item.halo,
+                halo: if !item.halo {
+                    SourceHalo::Off
+                } else if authored {
+                    SourceHalo::StaticText
+                } else {
+                    SourceHalo::Page
+                },
                 timing: timing(item),
                 fresh: false,
                 owners: [None; 10],
@@ -715,11 +732,19 @@ impl SceneView {
     }
     /// Every object's handle, the composed scale its rect fallbacks were charged at, its
     /// primitives as the shared list its frames carry, for paint state that outlives a borrow,
-    /// and whether the layout's [halo](LayoutState::halo) paints under its strokes.
-    pub fn shared_sources(&self) -> impl Iterator<Item = (Handle, f32, &Arc<[Prim]>, bool)> {
-        self.nodes
-            .iter()
-            .map(|node| (node.handle, node.paint_scale, &node.primitives, node.halo))
+    /// and how the layout's [halo](LayoutState::halo) paints under its ink.
+    pub fn shared_sources(&self) -> impl Iterator<Item = (Handle, f32, &Arc<[Prim]>, SourceHalo)> {
+        self.nodes.iter().map(|node| {
+            let halo = match node.halo {
+                SourceHalo::StaticText
+                    if node.rest.color.is_some() || node.owners[slot(Track::Color)].is_some() =>
+                {
+                    SourceHalo::Page
+                }
+                halo => halo,
+            };
+            (node.handle, node.paint_scale, &node.primitives, halo)
+        })
     }
     /// The activated layout, which a cut freezes.
     pub fn layout(&self) -> &LayoutState {
