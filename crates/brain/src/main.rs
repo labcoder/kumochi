@@ -38,6 +38,7 @@ enum Route {
     #[cfg(speech_leaf_fixture)]
     SpeechLeafCheck(std::path::PathBuf),
     Voice,
+    Seal,
     Diagnostic(DevCheck),
 }
 
@@ -92,6 +93,13 @@ fn route(mut args: impl Iterator<Item = OsString>) -> Route {
             }
         }
         Some(arg) if arg == VOICE_WORKER => Route::Voice,
+        Some(arg) if arg == constants::SEAL_WORKER_ARG => {
+            if args.next().is_none() {
+                Route::Seal
+            } else {
+                Route::BadArguments
+            }
+        }
         Some(arg) if arg == constants::IMAGE_CHECK_ARG => Route::Diagnostic(DevCheck::Image),
         Some(arg) if arg == constants::IMAGE_DIAGNOSTIC_ARG => {
             Route::Diagnostic(DevCheck::ImageDiagnostic)
@@ -212,6 +220,10 @@ fn main() -> ExitCode {
             }
             ExitCode::SUCCESS
         }
+        Route::Seal => match kumochi_brain::seal_worker::serve() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(_) => ExitCode::FAILURE,
+        },
         Route::Diagnostic(diagnostic) => run_diagnostic(diagnostic),
     }
 }

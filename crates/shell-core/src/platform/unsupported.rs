@@ -1,5 +1,31 @@
 #[cfg(not(target_os = "macos"))]
 use std::io;
+
+/// No contained worker here: sealing fails closed.
+pub(crate) mod seal {
+    use std::io;
+    use std::path::Path;
+    use std::time::Duration;
+
+    use crate::platform::SealChild;
+
+    #[derive(Debug)]
+    pub(crate) enum Ender {}
+
+    impl Ender {
+        pub(crate) fn end(&self) {
+            match *self {}
+        }
+
+        pub(crate) fn ended_within(&self, _: Duration) -> bool {
+            match *self {}
+        }
+    }
+
+    pub(crate) fn start(_: &Path, _: &str, _: &str) -> io::Result<SealChild> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+}
 #[cfg(not(target_os = "macos"))]
 use std::path::Path;
 

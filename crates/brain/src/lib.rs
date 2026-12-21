@@ -33,6 +33,7 @@ mod runtime;
 #[path = "../../../tests/support/scratch.rs"]
 mod scratch;
 pub mod screen;
+pub mod seal_worker;
 mod shell_process;
 pub mod speech;
 mod startup;

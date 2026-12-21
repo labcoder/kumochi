@@ -269,7 +269,9 @@ flowchart LR
 The job, `AppContainer` and piped-start primitives (`Job`, `Helper`, `Container`, the environment
 block and `spawn_lock`) live in the `kumochi-process` crate, so the shell can start a contained
 worker the same way; the brain's `platform` re-exports them, and the launch policy below stays the
-brain's.
+brain's. A profile is per user, so `Container::open` serializes a process's own opens and deletes,
+and tries again for up to 2 s when the OS reports the profile half made (`ERROR_BAD_ENVIRONMENT`),
+as it can while another process makes or deletes the same one.
 
 - **The brain job** has `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, and only the brain holds its handle.
   When the brain exits or is killed, Windows ends everything in it.
@@ -336,6 +338,38 @@ brain's.
   on the peer pid, which is weaker (unverified).
 - **The shell** isn't in any job, so a brain crash doesn't take the window with it. Each process
   starts the other detached and, where the starting job allows it, outside that job.
+
+### The sealing worker
+
+The shell seals a picked image in `kumochid --seal-worker`, its own child and never the brain's,
+so the image stays with the shell until Send. `shell-core::attach::seal_in_worker` blocks, so it
+runs off the UI thread:
+
+- It starts the worker with `Job::spawn_contained` in the edition's `SEAL_CONTAINER` profile, an
+  AppContainer with no capabilities, granted read and run on `kumochid.exe` where its DACL can
+  change. The worker inherits only its stdin and stdout, and its environment is only the Windows
+  folder and its profile's own folder, as for every contained worker.
+- The worker's job, made with `Job::capped`, ends it when its last handle closes (so the shell's
+  death ends it too), runs at most one process and caps what it commits at 512 MiB, so an
+  allocation past that fails inside the worker. The cap is a trial bound above the decoder's
+  estimated peak, to be measured before attachments turn on.
+- The request is the fit, a length and the input; the reply is a sealed JPEG with its size, or
+  one refusal code. Each side bounds every length before reading it, and the client refuses
+  anything after the reply (`kumochi-attach-seal`'s `worker` module).
+- An input over the 25 MiB cap is refused before any worker starts.
+- A watchdog thread ends the job at the caller's deadline, and stays armed until both the read
+  of the reply and the write of the request are over, so a worker that replies but never reads
+  can't hold the call. A broken reply ends the worker at once. After a whole reply the worker
+  gets 2 s to exit before its job ends it, and the call returns only after that. A worker that
+  crashes, runs out of memory or breaks the exchange is `Lost`; one past its deadline is
+  `TimedOut`.
+- `--seal-worker` serves nothing unless its own token is an AppContainer with no capabilities,
+  and takes no other argument. It logs nothing.
+- The shell's own starts (the brain, Gate) take `kumochi_process::spawn_lock` too, so the brain
+  can't inherit a worker's pipe ends while they're inheritable. shell-core's and shell-nsh's
+  `clippy.toml` ban an unlocked `Command::spawn`, `output` or `status`, as the brain's does.
+- Elsewhere the shell has no contained worker, so sealing fails closed with `Unavailable`; there
+  is no in-process fallback.
 
 Resource owners can opt into a per-command dispatch receipt without changing other callers.
 The supervisor records `Dispatched(generation)` before handing the body to a writer; only
