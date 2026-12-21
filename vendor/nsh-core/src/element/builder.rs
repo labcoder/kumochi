@@ -1,3 +1,4 @@
+// Modified for Kumochi: retained text bindings for appends (docs/development/shell-nsh.md).
 //! The elements a view is made of ([`view`], [`text`], [`image`], other
 //! components, slots and children).
 

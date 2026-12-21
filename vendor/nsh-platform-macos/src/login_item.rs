@@ -1,3 +1,4 @@
+// Modified for Kumochi: a public LoginItem (docs/development/shell-nsh.md).
 //! The app's login item on macOS (`Application.loginItem()`,
 //! [`nsh_core::desktop::LoginItemBackend`]): `SMAppService.mainApp`, the
 //! app bundle's login item, which System Settings lists under Login Items.

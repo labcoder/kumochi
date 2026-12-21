@@ -1,3 +1,4 @@
+// Modified for Kumochi: the status item's binding and template icons (docs/development/shell-nsh.md).
 //! The app's icon in the menu bar (`DesktopCommand::SetTray`, `nsh/desktop`'s
 //! `Tray`): an `NSStatusItem`.
 //!
