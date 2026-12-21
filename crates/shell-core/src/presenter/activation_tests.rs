@@ -752,6 +752,10 @@ fn a_wake_whose_head_is_no_longer_due_drops_its_request_and_drains() {
         .next_wake(painted)
         .expect("the head is back on the wake");
     assert_eq!(wake, ms(now, 250));
+    assert_eq!(
+        presenter.timed_wake(painted),
+        Some((wake, crate::presenter::owner::WakeKind::AuthoredRest))
+    );
     let dispatched = presenter.completed(held.run(), painted).expect("admitted");
     assert_eq!(super::credit(&dispatched), super::FRAME);
     work.extend(jobs(dispatched));

@@ -1165,6 +1165,85 @@ fn a_lapse_the_link_won_t_take_ends_the_connection() {
     assert_eq!(sent(&heard).len(), 0);
 }
 
+#[test]
+fn a_refused_capture_lapse_disarms_the_rest_before_the_pump_waits() {
+    use std::cell::Cell;
+    use std::rc::Rc;
+    use std::task::{Context, Waker};
+
+    use kumochi_render::EventSink;
+    use kumochi_shell_core::presenter::owner::{Port, WakeKind};
+
+    let wired = Report::wired(&[Role::Surfaces, Role::Keys, Role::Pointer]);
+    let jobs = crate::drawing::tests::Jobs::default();
+    let (mut shell, heard, stage) = super::drawing_tests::presented_with(&jobs, wired);
+    let now = Instant::now();
+    shell.native(NativeEvent::Display(Changed::default()), now);
+    let excludes = excluding(&mut shell, 0, now);
+    land(&mut shell, excludes, now);
+    let [cover] = covers(&stage)[..] else {
+        panic!("the drawing host owes a cover receipt");
+    };
+    report(&mut shell, excluded(&stage, cover, true), now);
+    assert_eq!(shell.capture.stand(), Stand::Granted);
+    shell.capture.publish(LeaseGeneration(1), 1, HOLD);
+
+    shell.drawn();
+    while let Some(frame) = stage.answer(kumochi_render::Outcome::Presented, None) {
+        report(&mut shell, frame, now);
+        shell.drawn();
+    }
+    let at = now + Duration::from_secs(30);
+    shell.drive(|driver| driver.arm_watchdog(Some((at, WakeKind::AuthoredRest))));
+    assert!(shell.fine_drawing_wait(at));
+    assert_eq!(shell.drawn(), Some(at), "no earlier painter deadline");
+    let session = shell.session.clone().expect("connected");
+    let (_links, links) = async_channel::unbounded();
+    let (_natives, natives) = async_channel::unbounded();
+    let (sink, events) = crate::drawing::route();
+    let wait = Rc::new(());
+    let ends = Cell::new(0);
+    let timer = |deadline| {
+        let rest = (deadline == at).then(|| Rc::clone(&wait));
+        async move {
+            std::future::pending::<()>().await;
+            drop(rest);
+        }
+    };
+    let mut pump = pin!(run(
+        shell,
+        links,
+        natives,
+        Some(Stage { events, timer }),
+        wired,
+        |act| {
+            if matches!(act, Act::End(..)) {
+                ends.set(ends.get() + 1);
+            }
+        },
+        |_| {},
+    ));
+    let mut cx = Context::from_waker(Waker::noop());
+    assert!(pump.as_mut().poll(&mut cx).is_pending());
+    assert_eq!(Rc::strong_count(&wait), 2, "the authored wait is pending");
+    #[cfg(windows)]
+    assert_eq!(crate::platform::fine_held(), 1);
+    assert_eq!(ends.get(), 0);
+
+    session.close();
+    assert!(sink.post(stage.report(StageReport::Warmed)).is_ok());
+    assert!(pump.as_mut().poll(&mut cx).is_pending());
+    assert_eq!(ends.get(), 1, "the lapse's refusal ended the session");
+    assert_eq!(sent(&heard), []);
+    assert_eq!(
+        Rc::strong_count(&wait),
+        1,
+        "the rest ended in the same turn"
+    );
+    #[cfg(windows)]
+    assert_eq!(crate::platform::fine_held(), 0);
+}
+
 /// `connected`'s shell with the drawing owner over a fake stage in place of the refuser.
 fn drawing(now: Instant) -> (Shell, fixture::Stage, Receiver<ControlToBrain>) {
     let (mut shell, heard) = connected(now);
