@@ -1355,7 +1355,7 @@ mod glass {
         const PUT: &str = r##"{"step":{"id":"start","put":[
             {"text":{"id":"a","at":[110,90],"text":"Brick","color":"#654321","size":22,"bold":true,"enter":"none"}},
             {"text":{"id":"b","at":[300,90],"text":"Brick","color":"#654321","size":22,"bold":true,"enter":"none"}},
-            {"shape":{"id":"c","kind":"rect","box":[215,145,140,80],"fill":"blue","width":0,"label":"C","enter":"none"}}
+            {"shape":{"id":"c","kind":"rect","box":[215,145,140,80],"fill":"#7aa2ff","width":0,"label":"C","enter":"none"}}
         ]}}"##;
         const TRACK: &str = r##"{"step":{"id":"tint","put":[{"anim":{"target":"b","track":"color","keys":[[0,"#654321"],[100,"white"],[200,"#654321"]]}}]}}"##;
         const RESET: &str = r##"{"step":{"id":"reset","set":[{"target":"b","color":"#654321"}]}}"##;
