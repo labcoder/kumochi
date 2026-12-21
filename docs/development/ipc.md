@@ -1758,11 +1758,12 @@ The brain assembles the upload in one dump-excluded buffer of exactly `len` byte
 when the submit takes it, on an abort, at its deadline, on a `CancelPictured` covering its turn
 (which also keeps that turn's later upload from opening), and when the connection ends. The
 submit takes only its own turn's whole upload that starts and ends as a JPEG; any other open
-upload closes with it. Every data frame is read into a buffer zeroed when dropped, so one cut
-short or failing to decode leaves nothing behind; a decoded frame other than a chunk is freed
-plainly. Until then, a chunk also passes through the turn queue in a zeroing buffer that isn't
-dump-excluded, and queued chunks have no clock until the core takes them (a `shortcut:` to close
-before the switch turns on). `ImageBytes` prints only its length, `ScreenRecipient` neither its
+upload closes with it. Every data frame is read into a buffer zeroed when dropped, so the payload
+of one cut short or failing to decode is zeroed, and so are image bytes it decoded; values a failed
+decode already built from another frame, such as its words, are freed as before. A decoded frame
+other than a chunk is freed plainly. Before the core takes a chunk, it waits in the turn queue in
+a zeroing buffer that isn't dump-excluded, with no clock yet (a `shortcut:` to close before the
+switch turns on). `ImageBytes` prints only its length, `ScreenRecipient` neither its
 route nor its model, and the attached turn neither its words nor its recipient; the tap records no
 shell-to-brain data frame after the greeting. An unregistered queued pair refuses the image frames
 as it refuses turns. While `ATTACH_IMAGES` is off the brain drops every image frame, and refuses
