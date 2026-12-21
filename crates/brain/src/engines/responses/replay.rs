@@ -27,6 +27,27 @@ const RECORDED: &str = include_str!("../../../fixtures/responses/draw_y_squared_
 /// land on any 16:9 or 16:10 display's picture. A portrait or 32:9 display's is smaller, and the
 /// steps outside it are refused.
 const SCREEN_MARKS: &str = include_str!("../../../fixtures/responses/draw_screen_marks.json");
+/// Two box highlights whose top edges share the span from 240 to 360: the later one is in front.
+const OVERLAP_MARKS: &str =
+    include_str!("../../../fixtures/responses/draw_screen_marks_overlap.json");
+
+/// The recorded screen marks a marks replay draws.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Marks {
+    /// A box with its label, an underline and an arrow, apart.
+    Apart,
+    /// A rear box and a later front box that overlap it.
+    Overlap,
+}
+
+impl Marks {
+    fn records(self) -> &'static str {
+        match self {
+            Self::Apart => SCREEN_MARKS,
+            Self::Overlap => OVERLAP_MARKS,
+        }
+    }
+}
 const STAGED: [&str; 3] = [
     r#"{"step":{"id":"timing-first","say":"one two three four","put":[{"shape":{"id":"timing-a-now","kind":"rect","box":[92,380,14,35],"enter":"none"}},{"shape":{"id":"timing-a","kind":"rect","box":[120,380,35,35],"enter":"none","delay":150}}]}}"#,
     r#"{"step":{"id":"timing-second","put":[{"shape":{"id":"timing-b","kind":"rect","box":[210,380,35,35],"enter":"none"}}]}}"#,
@@ -85,13 +106,13 @@ impl Replay {
     }
 
     /// The screen marks replay: every first round whose request carries a picture is answered
-    /// with [`SCREEN_MARKS`], so each screen hold gets its marks, and any other with nothing.
+    /// with `marks`, so each screen hold gets its marks, and any other with nothing.
     ///
     /// # Errors
     /// The recorded marks aren't JSON.
-    pub(crate) fn marks(receipt: &Arc<Observation>) -> io::Result<Self> {
+    pub(crate) fn marks(receipt: &Arc<Observation>, marks: Marks) -> io::Result<Self> {
         Ok(Self {
-            recipe: Arc::new(Wire::marks()?),
+            recipe: Arc::new(Wire::marks(marks)?),
             #[cfg(feature = "test-support")]
             later: None,
             followup: None,
@@ -395,9 +416,9 @@ impl Wire {
         Ok(Self::http(&sse, marks))
     }
 
-    /// One `draw` call of [`SCREEN_MARKS`], then the round's end.
-    fn marks() -> io::Result<Self> {
-        let args: Value = serde_json::from_str(SCREEN_MARKS)?;
+    /// One `draw` call of `marks`, then the round's end.
+    fn marks(marks: Marks) -> io::Result<Self> {
+        let args: Value = serde_json::from_str(marks.records())?;
         let mut sse = String::new();
         append_call(&mut sse, 0, "fixture-marks", "draw", &args.to_string());
         sse.push_str(COMPLETED);
@@ -652,16 +673,26 @@ mod tests {
         );
     }
 
-    /// The recorded marks reach the brain as one draw call, and every step is admitted on the
-    /// reference display's picture: 1280 by 720 of 2560 by 1440.
+    /// Each set of recorded marks reaches the brain as one draw call, and every step is admitted
+    /// on the reference display's picture, in order: the overlap's front box after its rear one.
     #[test]
     fn the_screen_marks_replay_draws_every_step_on_its_smallest_picture() {
+        for (marks, expected) in [
+            (super::Marks::Apart, &["box", "underline", "arrow"][..]),
+            (super::Marks::Overlap, &["rear", "front"][..]),
+        ] {
+            assert_eq!(admitted_steps(&Wire::marks(marks).unwrap()), expected);
+        }
+    }
+
+    /// The ids of each step of `wire`'s one draw call, admitted on the reference display's
+    /// picture: 1280 by 720 of 2560 by 1440.
+    fn admitted_steps(wire: &Wire) -> Vec<String> {
         use kumochi_scene::record::ScreenDisplay;
         use kumochi_scene::{
             Admission, GlobalBudget, Record, SceneState, parse_screen_draw_record, screen,
         };
 
-        let wire = Wire::marks().unwrap();
         let end = wire
             .bytes
             .windows(4)
@@ -704,7 +735,7 @@ mod tests {
                 Record::End(_) => {}
             }
         }
-        assert_eq!(steps, ["box", "underline", "arrow"]);
+        steps
     }
 
     /// Each hold's first round, from any run, plays the marks; a first round with no picture and
@@ -720,6 +751,7 @@ mod tests {
 
         let replay = super::Replay::marks(
             &crate::connections::model::text_observation::Observation::silent_replay(),
+            super::Marks::Apart,
         )
         .unwrap();
         let request = |run, round, pictured| {

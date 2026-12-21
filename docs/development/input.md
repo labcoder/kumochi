@@ -1078,12 +1078,14 @@ carries the picture. The replay lists its model as taking a picture, answers eve
 that carries one with `fixtures/responses/draw_screen_marks.json` (a box with its label, an
 underline and an arrow, kept inside 720 by 460 picture pixels, so they land on any 16:9 or
 16:10 display's picture; a portrait or 32:9 display's picture is smaller and refuses the steps
-outside it), and any other with nothing, so
-the draw-timing prompt itself draws nothing. A hold's audio never reaches the speech model:
+outside it), and any other with nothing, so the draw-timing prompt itself draws nothing.
+`KUMOCHI_DRAW_MARKS=overlap` answers with `draw_screen_marks_overlap.json` instead: a rear box
+at picture `[120,120,240,60]` and a later front box at `[240,120,240,60]`, whose top edges
+share the span from 240 to 360, for the rows that pick between overlapping ink. A hold's audio never reaches the speech model:
 its words are the fixed `Mark the fixture's screen.`, so a hold with no words starts its run.
 The hold still needs audible audio from the microphone, as any hold does: one that stays quiet
 ends empty.
-The Brain decides marks mode once at start. It refuses any value but `1`, the narrated hooks
+The Brain decides marks mode once at start. It refuses any value but `1` or `overlap`, the narrated hooks
 beside it, any OS but Windows, and the variable on a start without the drawing replay. Only
 then does it start its screen worker with `--screen-marks`, which logs that it generates
 pictures and never opens a capture; the plain `--screen` worker never reads the variable. A

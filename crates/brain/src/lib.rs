@@ -561,37 +561,45 @@ fn draw_opt_in_refuses_a_different_model() {
 enum Recipe {
     Plain,
     Spoken,
-    Marks,
+    Marks(engines::responses::replay::Marks),
 }
 
 /// Which drawing replay a start in `mode` serves, from its narrated and marks switches. Only `1`
-/// turns either on. A normal start serves none and refuses the marks switch, so the brain is the
-/// one owner of marks mode and no screen worker makes a picture outside the fixture.
+/// turns either on; the marks switch also takes `overlap` for the overlapping marks. A normal
+/// start serves none and refuses the marks switch, so the brain is the one owner of marks mode
+/// and no screen worker makes a picture outside the fixture.
 #[cfg(draw_replay)]
 fn recipe(
     mode: StartMode,
     narrated: Option<&std::ffi::OsStr>,
     marks: Option<&std::ffi::OsStr>,
 ) -> Result<Option<Recipe>, &'static str> {
+    use engines::responses::replay::Marks;
+
     if mode == StartMode::Normal {
         return marks.map_or(Ok(None), |_| {
             Err("the screen marks replay needs the drawing replay")
         });
     }
-    let on = |value: Option<&std::ffi::OsStr>, refusal| match value {
-        None => Ok(false),
-        Some(value) if value == "1" => Ok(true),
-        Some(_) => Err(refusal),
+    let spoken = match narrated {
+        None => false,
+        Some(value) if value == "1" => true,
+        Some(_) => return Err("the narrated drawing replay accepts only 1"),
     };
-    let spoken = on(narrated, "the narrated drawing replay accepts only 1")?;
-    match (spoken, on(marks, "the screen marks replay accepts only 1")?) {
-        (false, false) => Ok(Some(Recipe::Plain)),
-        (true, false) => Ok(Some(Recipe::Spoken)),
-        (true, true) => Err("the screen marks replay isn't narrated"),
-        (false, true) if !platform::MARKS_PICTURE => {
+    let marks = match marks {
+        None => None,
+        Some(value) if value == "1" => Some(Marks::Apart),
+        Some(value) if value == "overlap" => Some(Marks::Overlap),
+        Some(_) => return Err("the screen marks replay accepts only 1 or overlap"),
+    };
+    match (spoken, marks) {
+        (false, None) => Ok(Some(Recipe::Plain)),
+        (true, None) => Ok(Some(Recipe::Spoken)),
+        (true, Some(_)) => Err("the screen marks replay isn't narrated"),
+        (false, Some(_)) if !platform::MARKS_PICTURE => {
             Err("this platform's screen worker can't make the marks picture")
         }
-        (false, true) => Ok(Some(Recipe::Marks)),
+        (false, Some(marks)) => Ok(Some(Recipe::Marks(marks))),
     }
 }
 
@@ -615,8 +623,8 @@ fn replay_engine(mode: StartMode) -> Result<Option<Selected>, BrainError> {
     let replay = match recipe {
         Recipe::Plain => engines::responses::replay::Replay::new(observation),
         Recipe::Spoken => engines::responses::replay::Replay::spoken(observation),
-        Recipe::Marks => {
-            return engines::responses::replay::Replay::marks(observation)
+        Recipe::Marks(marks) => {
+            return engines::responses::replay::Replay::marks(observation, marks)
                 .map(|replay| Some(Selected::DrawMarks(Box::new(replay))))
                 .map_err(BrainError::Fixture);
         }
@@ -631,11 +639,16 @@ fn replay_engine(mode: StartMode) -> Result<Option<Selected>, BrainError> {
 fn only_a_draw_start_with_one_switch_set_to_1_picks_a_recipe() {
     use std::ffi::OsStr;
 
+    use engines::responses::replay::Marks;
+
     let one = Some(OsStr::new("1"));
-    let marks = if platform::MARKS_PICTURE {
-        Ok(Some(Recipe::Marks))
-    } else {
-        Err("this platform's screen worker can't make the marks picture")
+    let overlap = Some(OsStr::new("overlap"));
+    let marks = |marks| {
+        if platform::MARKS_PICTURE {
+            Ok(Some(Recipe::Marks(marks)))
+        } else {
+            Err("this platform's screen worker can't make the marks picture")
+        }
     };
     for (mode, narrated, switch, expected) in [
         (StartMode::Normal, None, None, Ok(None)),
@@ -654,7 +667,32 @@ fn only_a_draw_start_with_one_switch_set_to_1_picks_a_recipe() {
         ),
         (StartMode::Draw, None, None, Ok(Some(Recipe::Plain))),
         (StartMode::Draw, one, None, Ok(Some(Recipe::Spoken))),
-        (StartMode::Draw, None, one, marks),
+        (StartMode::Draw, None, one, marks(Marks::Apart)),
+        (StartMode::Draw, None, overlap, marks(Marks::Overlap)),
+        (
+            StartMode::Normal,
+            None,
+            overlap,
+            Err("the screen marks replay needs the drawing replay"),
+        ),
+        (
+            StartMode::Draw,
+            one,
+            overlap,
+            Err("the screen marks replay isn't narrated"),
+        ),
+        (
+            StartMode::Draw,
+            overlap,
+            None,
+            Err("the narrated drawing replay accepts only 1"),
+        ),
+        (
+            StartMode::Draw,
+            None,
+            Some(OsStr::new("Overlap")),
+            Err("the screen marks replay accepts only 1 or overlap"),
+        ),
         (
             StartMode::Draw,
             one,
@@ -665,13 +703,13 @@ fn only_a_draw_start_with_one_switch_set_to_1_picks_a_recipe() {
             StartMode::Draw,
             None,
             Some(OsStr::new("")),
-            Err("the screen marks replay accepts only 1"),
+            Err("the screen marks replay accepts only 1 or overlap"),
         ),
         (
             StartMode::Draw,
             None,
             Some(OsStr::new("true")),
-            Err("the screen marks replay accepts only 1"),
+            Err("the screen marks replay accepts only 1 or overlap"),
         ),
         (
             StartMode::Draw,
