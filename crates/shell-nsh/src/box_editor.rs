@@ -23,7 +23,8 @@ pub(crate) enum Phase {
     /// Entered, until custody's takeover lands: read-only.
     Waiting,
     Writes,
-    /// Handed over, refused, or not entered: read-only until it enters again.
+    /// Handed over, refused, or not entered: read-only until it enters again, unless its field
+    /// still shows the words it left with (`BoxEditor::hears`).
     Gone,
 }
 
@@ -46,6 +47,9 @@ pub(crate) struct BoxEditor {
     /// The source the field last left at, counting the edits made since, until a write lands: a
     /// field still shown hears keys until it goes read-only, and those go to the draft it left.
     left: Stored<Option<Source>>,
+    /// The field still shows the words it left with, from a leave until it enters again or a write
+    /// lands: its keys are late words for the draft it left.
+    shows_left: Signal<bool>,
     /// Its field is about to be made again for another conversation: it enters nothing until then.
     held: Stored<bool>,
     post: Stored<Option<Post>>,
@@ -260,9 +264,10 @@ impl BoxEditor {
                 stored(None),
                 stored(None),
                 stored(false),
+                signal(false),
             )
         });
-        let (draft, phase, written, id, at, erased, entered, left, post, held) = make;
+        let (draft, phase, written, id, at, erased, entered, left, post, held, shows_left) = make;
         Self {
             draft,
             phase,
@@ -272,6 +277,7 @@ impl BoxEditor {
             erased,
             entered,
             left,
+            shows_left,
             held,
             post,
             editors,
@@ -345,6 +351,7 @@ impl BoxEditor {
         self.id.replace(Some(id));
         self.at.replace(None);
         self.erased.replace(None);
+        self.shows_left.set(false);
         self.draft.set(String::new());
         self.phase.set(Phase::Waiting);
         let post = self.post.with(|post| post.clone());
@@ -387,9 +394,8 @@ impl BoxEditor {
         self.phase.try_set(Phase::Gone);
     }
 
-    /// Its field is to be made again for another conversation: the box leaves now, so the field
-    /// goes read-only and a key it still hears is late words for the draft it left, and enters
-    /// nothing until `release`.
+    /// Its field is to be made again for another conversation: the box leaves now, so a key the
+    /// field still hears is late words for the draft it left, and enters nothing until `release`.
     pub(crate) fn hold(self) {
         self.leave();
         self.held.replace(true);
@@ -411,11 +417,12 @@ impl BoxEditor {
     fn leave_as(self, id: EditorId, source: Source, words: Content) {
         self.editors.forget(id);
         self.left.replace(Some(source));
+        self.shows_left.set(true);
         self.post(BoxInput::Leave { source, words });
     }
 
-    /// Another host's box arrived on this slot: this one leaves and stays read-only until its
-    /// host is activated again.
+    /// Another host's box arrived on this slot: this one leaves, and its field's keys are late
+    /// words until its host is activated again.
     fn hand_over(self) {
         self.leave();
     }
@@ -463,6 +470,7 @@ impl BoxEditor {
         };
         if let Answer::Applied(source) = answer {
             self.left.replace(None);
+            self.shows_left.set(false);
             self.at.replace(Some(source));
             self.phase.set(Phase::Writes);
         }
@@ -470,6 +478,14 @@ impl BoxEditor {
             id: write.id,
             answer,
         });
+    }
+
+    /// Whether the field takes keys: while it writes, and after a leave while it still shows the
+    /// words it left with, when each is late words for that draft. Once it enters again its field
+    /// is emptied, and a key there would replace the draft it left, so it is read-only until its
+    /// takeover lands.
+    pub(crate) fn hears(self) -> bool {
+        self.phase.get() == Phase::Writes || self.shows_left.get()
     }
 
     /// Custody's fill: it lands only on a field still empty at its source, else it is declined and
