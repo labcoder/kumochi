@@ -205,7 +205,7 @@ impl Owner<'_> {
             steps.push(release_failed(
                 gesture,
                 lease,
-                FailureReason::ScreenNoticeOff,
+                FailureReason::ScreenReleaseNotDue,
             ));
             self.settled(gesture, &mut steps);
             return (steps, None);
@@ -251,7 +251,7 @@ impl Owner<'_> {
         let offered = original.is_some() && self.gates.offer_now() == original;
         let sent = permitted
             .and_then(|()| guard(offered, FailureReason::ScreenOfferChanged))
-            .and_then(|()| message.ok_or(FailureReason::ScreenNoticeOff))
+            .and_then(|()| message.ok_or(FailureReason::ScreenReleaseNotDue))
             .and_then(|message| {
                 let sent = cx.link.send_control(&watch.session, message);
                 guard(sent, FailureReason::ScreenReleaseSend)

@@ -9,6 +9,7 @@ use async_channel::Sender;
 use kumochi_protocol::geometry::{PhysicalPoint, PhysicalRect};
 use kumochi_shell_core::platform::macos::desktop::{self, TransparencyWatch};
 use kumochi_shell_core::platform::macos::keys::input_stamp;
+use kumochi_shell_core::platform::screen_watch::Unstarted;
 use nsh_platform_macos::objc2::MainThreadMarker;
 use nsh_platform_macos::objc2::runtime::AnyClass;
 
@@ -33,7 +34,7 @@ impl Watch for Mac {
         if let WatchAsk::Start { lease, .. } = ask {
             drop(route.try_send(NativeEvent::WatchStarted {
                 lease,
-                started: false,
+                started: Err(Unstarted::Gone),
             }));
         }
     }

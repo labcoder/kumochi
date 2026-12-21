@@ -16,7 +16,7 @@ use super::{
     Armed, Ending, MOUSE_WATCH, Mouse, Native, Registration, ScreenSources, Shared, Win32, window,
 };
 use crate::input::{Edge, Event, Key, TalkHeld};
-use crate::platform::screen_watch::{Changed, MouseTriggers, Sources};
+use crate::platform::screen_watch::{Changed, MouseTriggers, Sources, Unstarted};
 
 /// Windows, scripted: every call is logged, and a call named in `fail` fails once. A failed
 /// `registration` is one that couldn't be read.
@@ -28,6 +28,7 @@ struct Fake {
     armed: Rc<RefCell<Option<Changed>>>,
     hook: Rc<Cell<Option<u32>>>,
     installations: Rc<Cell<u32>>,
+    gone: Rc<Cell<bool>>,
 }
 
 impl Fake {
@@ -102,6 +103,10 @@ impl Native for Fake {
         }
         removed
     }
+
+    fn gone(&self) -> bool {
+        self.gone.get()
+    }
 }
 
 fn sources() -> (ScreenSources<Fake>, Fake, Receiver<()>) {
@@ -125,7 +130,7 @@ const START: [&str; 4] = ["registration", "arm", "register", "hook"];
 fn start_arms_before_it_registers_and_stop_gives_everything_back_once() {
     let (mut sources, fake, wakes) = sources();
     let bit = Changed::default();
-    assert!(sources.start(bit.clone(), TalkHeld::default()));
+    assert_eq!(sources.start(bit.clone(), TalkHeld::default()), Ok(()));
     let acquire: Vec<_> = fake
         .calls()
         .into_iter()
@@ -179,7 +184,10 @@ fn start_refuses_over_another_component_s_mouse_registration_and_takes_nothing()
         let (mut sources, fake, wakes) = sources();
         fake.registration.set(Some(registration));
         let bit = Changed::default();
-        assert!(!sources.start(bit.clone(), TalkHeld::default()));
+        assert_eq!(
+            sources.start(bit.clone(), TalkHeld::default()),
+            Err(Unstarted::NotNow)
+        );
         assert!(
             fake.calls().iter().all(|call| *call == "registration"),
             "a refusal takes no ownership, even temporarily"
@@ -199,7 +207,7 @@ fn start_refuses_over_another_component_s_mouse_registration_and_takes_nothing()
 
         fake.registration.set(None);
         let bit = Changed::default();
-        assert!(sources.start(bit.clone(), TalkHeld::default()));
+        assert_eq!(sources.start(bit.clone(), TalkHeld::default()), Ok(()));
         assert_eq!(fake.registration.get(), Some(Registration::Ours));
         assert!(hears(&bit));
         assert_eq!(wakes.try_recv(), Ok(()));
@@ -210,7 +218,10 @@ fn start_refuses_over_another_component_s_mouse_registration_and_takes_nothing()
 #[test]
 fn a_registration_that_can_t_be_read_stays_owed_until_a_read_settles_it() {
     let (mut sources, fake, _wakes) = sources();
-    assert!(sources.start(Changed::default(), TalkHeld::default()));
+    assert_eq!(
+        sources.start(Changed::default(), TalkHeld::default()),
+        Ok(())
+    );
     fake.calls();
     // The read fails at stop. Nothing says the registration is gone, so it isn't removed
     // unverified and it is still owed.
@@ -222,14 +233,17 @@ fn a_registration_that_can_t_be_read_stays_owed_until_a_read_settles_it() {
     // It fails again at the next start: nothing is armed over it.
     fake.fail.borrow_mut().push("registration");
     let bit = Changed::default();
-    assert!(!sources.start(bit.clone(), TalkHeld::default()));
+    assert_eq!(
+        sources.start(bit.clone(), TalkHeld::default()),
+        Err(Unstarted::NotNow)
+    );
     assert_eq!(fake.calls(), ["registration"]);
     assert!(fake.armed.borrow().is_none());
     assert!(!hears(&bit));
 
     // Then it reads as ours: the removal is retried, and that start goes on.
     let bit = Changed::default();
-    assert!(sources.start(bit.clone(), TalkHeld::default()));
+    assert_eq!(sources.start(bit.clone(), TalkHeld::default()), Ok(()));
     let mut calls = vec!["registration", "remove"];
     calls.extend(START);
     assert_eq!(fake.calls(), calls);
@@ -260,8 +274,9 @@ fn a_step_that_fails_undoes_the_steps_before_it() {
         let (mut sources, fake, wakes) = sources();
         fake.fail.borrow_mut().push(failing);
         let bit = Changed::default();
-        assert!(
-            !sources.start(bit.clone(), TalkHeld::default()),
+        assert_eq!(
+            sources.start(bit.clone(), TalkHeld::default()),
+            Err(Unstarted::NotNow),
             "{failing}"
         );
         assert_eq!(fake.calls(), calls, "{failing}");
@@ -270,7 +285,10 @@ fn a_step_that_fails_undoes_the_steps_before_it() {
         assert!(!hears(&bit), "{failing}");
         assert!(wakes.is_empty());
         // The failure was that start's alone.
-        assert!(sources.start(Changed::default(), TalkHeld::default()));
+        assert_eq!(
+            sources.start(Changed::default(), TalkHeld::default()),
+            Ok(())
+        );
         assert_eq!(fake.calls(), START, "{failing}");
     }
 }
@@ -278,7 +296,10 @@ fn a_step_that_fails_undoes_the_steps_before_it() {
 #[test]
 fn a_removal_that_fails_twice_keeps_the_next_start_from_arming() {
     let (mut sources, fake, _wakes) = sources();
-    assert!(sources.start(Changed::default(), TalkHeld::default()));
+    assert_eq!(
+        sources.start(Changed::default(), TalkHeld::default()),
+        Ok(())
+    );
     fake.calls();
     fake.fail.borrow_mut().extend(["remove", "remove"]);
     sources.stop();
@@ -286,7 +307,10 @@ fn a_removal_that_fails_twice_keeps_the_next_start_from_arming() {
     assert_eq!(fake.registration.get(), Some(Registration::Ours));
 
     let bit = Changed::default();
-    assert!(!sources.start(bit.clone(), TalkHeld::default()));
+    assert_eq!(
+        sources.start(bit.clone(), TalkHeld::default()),
+        Err(Unstarted::NotNow)
+    );
     assert_eq!(
         fake.calls(),
         ["registration", "remove"],
@@ -296,7 +320,7 @@ fn a_removal_that_fails_twice_keeps_the_next_start_from_arming() {
     assert!(!hears(&bit));
 
     let bit = Changed::default();
-    assert!(sources.start(bit.clone(), TalkHeld::default()));
+    assert_eq!(sources.start(bit.clone(), TalkHeld::default()), Ok(()));
     let mut calls = vec!["registration", "remove"];
     calls.extend(START);
     assert_eq!(fake.calls(), calls);
@@ -306,7 +330,10 @@ fn a_removal_that_fails_twice_keeps_the_next_start_from_arming() {
 #[test]
 fn a_registration_another_component_replaced_is_forgotten_not_removed() {
     let (mut sources, fake, wakes) = sources();
-    assert!(sources.start(Changed::default(), TalkHeld::default()));
+    assert_eq!(
+        sources.start(Changed::default(), TalkHeld::default()),
+        Ok(())
+    );
     fake.fail.borrow_mut().push("remove");
     sources.stop();
     assert_eq!(fake.registration.get(), Some(Registration::Ours));
@@ -314,7 +341,10 @@ fn a_registration_another_component_replaced_is_forgotten_not_removed() {
 
     fake.registration.set(Some(Registration::Other));
     let bit = Changed::default();
-    assert!(!sources.start(bit.clone(), TalkHeld::default()));
+    assert_eq!(
+        sources.start(bit.clone(), TalkHeld::default()),
+        Err(Unstarted::NotNow)
+    );
     assert_eq!(fake.registration.get(), Some(Registration::Other));
     assert!(fake.armed.borrow().is_none());
     assert_eq!(fake.hook.get(), None);
@@ -327,7 +357,7 @@ fn a_registration_another_component_replaced_is_forgotten_not_removed() {
 
     fake.registration.set(None);
     let bit = Changed::default();
-    assert!(sources.start(bit.clone(), TalkHeld::default()));
+    assert_eq!(sources.start(bit.clone(), TalkHeld::default()), Ok(()));
     assert!(
         !fake.calls().contains(&"remove"),
         "nothing of ours was left to remove"
@@ -338,11 +368,33 @@ fn a_registration_another_component_replaced_is_forgotten_not_removed() {
     assert!(wakes.is_empty());
 }
 
+/// A mouse thread gone for good still has what a failed stop left given back on the UI thread:
+/// the owed unhook is retried before `Gone` refuses. Mutation: read `gone` before the release.
+#[test]
+fn a_gone_mouse_thread_still_gives_back_what_a_failed_stop_left() {
+    let (mut sources, fake, _wakes) = sources();
+    assert_eq!(
+        sources.start(Changed::default(), TalkHeld::default()),
+        Ok(())
+    );
+    fake.fail.borrow_mut().push("unhook");
+    sources.stop();
+    assert!(fake.hook.get().is_some(), "the failed unhook left the hook");
+    fake.calls();
+    fake.gone.set(true);
+    assert_eq!(
+        sources.start(Changed::default(), TalkHeld::default()),
+        Err(Unstarted::Gone)
+    );
+    assert_eq!(fake.calls(), ["unhook"]);
+    assert_eq!(fake.hook.get(), None);
+}
+
 #[test]
 fn a_hook_that_cannot_be_removed_keeps_the_next_start_from_arming() {
     let (mut sources, fake, wakes) = sources();
     let original = Changed::default();
-    assert!(sources.start(original.clone(), TalkHeld::default()));
+    assert_eq!(sources.start(original.clone(), TalkHeld::default()), Ok(()));
     let original_hook = fake.hook.get().expect("the first foreground hook");
     fake.fail.borrow_mut().extend(["unhook", "unhook"]);
     sources.stop();
@@ -355,7 +407,10 @@ fn a_hook_that_cannot_be_removed_keeps_the_next_start_from_arming() {
     assert!(fake.calls().contains(&"unhook"));
 
     let refused = Changed::default();
-    assert!(!sources.start(refused.clone(), TalkHeld::default()));
+    assert_eq!(
+        sources.start(refused.clone(), TalkHeld::default()),
+        Err(Unstarted::NotNow)
+    );
     assert_eq!(fake.hook.get(), Some(original_hook));
     assert!(fake.armed.borrow().is_none());
     assert_eq!(fake.registration.get(), None);
@@ -371,7 +426,7 @@ fn a_hook_that_cannot_be_removed_keeps_the_next_start_from_arming() {
     );
 
     let next = Changed::default();
-    assert!(sources.start(next.clone(), TalkHeld::default()));
+    assert_eq!(sources.start(next.clone(), TalkHeld::default()), Ok(()));
     assert_ne!(
         fake.hook.get().expect("the new foreground hook"),
         original_hook
@@ -409,7 +464,7 @@ fn a_hook_that_cannot_be_removed_keeps_the_next_start_from_arming() {
 fn dropping_the_sources_stops_them() {
     let (mut sources, fake, _wakes) = sources();
     let bit = Changed::default();
-    assert!(sources.start(bit.clone(), TalkHeld::default()));
+    assert_eq!(sources.start(bit.clone(), TalkHeld::default()), Ok(()));
     fake.calls();
     drop(sources);
     assert_eq!(fake.calls(), ["disarm", "registration", "remove", "unhook"]);
@@ -750,14 +805,18 @@ fn the_real_sources_register_the_mouse_to_their_own_window_and_leave_nothing() {
         Registration::None,
         "the mouse must be unregistered before this fixture runs"
     );
-    assert!(sources.start(Changed::default(), TalkHeld::default()));
+    assert_eq!(
+        sources.start(Changed::default(), TalkHeld::default()),
+        Ok(())
+    );
     assert_eq!(sources.native.registration(), Registration::Ours);
     assert!(sources.native.hook.is_some());
     sources.stop();
     assert_eq!(sources.native.registration(), Registration::None);
     assert!(sources.native.hook.is_none());
-    assert!(
+    assert_eq!(
         sources.start(Changed::default(), TalkHeld::default()),
+        Ok(()),
         "again"
     );
     drop(sources);
@@ -798,7 +857,10 @@ fn a_mouse_registration_ends_with_the_worker_s_window() {
         Registration::None,
         "the mouse must be unregistered before this fixture runs"
     );
-    assert!(sources.start(Changed::default(), TalkHeld::default()));
+    assert_eq!(
+        sources.start(Changed::default(), TalkHeld::default()),
+        Ok(())
+    );
     assert_eq!(sources.native.registration(), Registration::Ours);
 
     // The worker's window closes with the registration still made. The `exited` flag is set
@@ -817,9 +879,42 @@ fn a_mouse_registration_ends_with_the_worker_s_window() {
     );
     sources.stop();
     assert!(sources.native.hook.is_none());
+    // A window its procedure closed can be gone before the thread's end sets `exited`.
     assert!(
-        !sources.start(Changed::default(), TalkHeld::default()),
+        wait(&|| shared.exited.load(Ordering::SeqCst)),
+        "the thread ended"
+    );
+    assert_eq!(
+        sources.start(Changed::default(), TalkHeld::default()),
+        Err(Unstarted::Gone),
         "no thread, no watch"
     );
     assert_eq!(sources.native.registration(), Registration::None);
+}
+
+/// A start before the mouse thread publishes its window, as a fresh app's first screen hold
+/// could make, is refused only for now; one after the thread ended is refused for good. Reads
+/// the process's registrations and registers nothing. Mutation: report a refused arm as `Gone`.
+#[test]
+fn a_start_before_the_mouse_window_is_published_is_refused_only_for_now() {
+    let (wake, _wakes) = super::super::tests::wake();
+    let shared = Arc::new(Shared::default());
+    let native = Win32 {
+        shared: Arc::clone(&shared),
+        hook: None,
+    };
+    let mut sources = ScreenSources::over(native, wake);
+    assert_eq!(
+        sources.start(Changed::default(), TalkHeld::default()),
+        Err(Unstarted::NotNow)
+    );
+    assert!(
+        shared.pending().is_empty(),
+        "the refused arm waits for nothing"
+    );
+    shared.exit();
+    assert_eq!(
+        sources.start(Changed::default(), TalkHeld::default()),
+        Err(Unstarted::Gone)
+    );
 }
