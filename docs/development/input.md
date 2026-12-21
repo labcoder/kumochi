@@ -1078,7 +1078,9 @@ picture. The replay lists its model as taking a picture, answers every first rou
 one with `fixtures/responses/draw_screen_marks.json` (a box with its label, an underline and an
 arrow, kept inside 720 by 460 picture pixels, so they land on any 16:9 or 16:10 display's
 picture; a portrait or 32:9 display's picture is smaller and refuses the steps outside it), and
-any other with nothing, so the draw-timing prompt itself draws nothing.
+any other with nothing, so the draw-timing prompt itself draws nothing. Each run's marks begin
+a scene named for the run, the recorded name plus `-<run>`: the next hold clears them, and a
+cleared scene name never begins again in its thread.
 `KUMOCHI_DRAW_MARKS=overlap` answers with `draw_screen_marks_overlap.json` instead: a rear box
 at picture `[120,120,240,60]` and a later front box at `[240,120,240,60]`, whose top edges share
 the span from 240 to 360, for the rows that pick between overlapping ink. A hold's audio never
