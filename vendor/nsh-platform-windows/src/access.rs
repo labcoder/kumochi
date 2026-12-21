@@ -1,3 +1,4 @@
+// Modified for Kumochi: text links as accessible elements (docs/development/shell-nsh.md).
 //! Accessibility: a UI Automation provider tree over the views, with
 //! control types, names and states from the views' `ViewProps` and text.
 //!

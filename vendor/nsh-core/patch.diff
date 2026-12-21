@@ -458,10 +458,15 @@ index 0000000..2d8c569
 +    }
 +}
 diff --git a/src/core/classes.rs b/src/core/classes.rs
-index 37f94db..4b4d2e8 100644
+index 37f94db..ae6a607 100644
 --- a/src/core/classes.rs
 +++ b/src/core/classes.rs
-@@ -647,12 +647,18 @@ impl<M: TextEngine> Core<M> {
+@@ -1,3 +1,4 @@
++// Modified for Kumochi: focus cues shown whatever the input (docs/development/shell-nsh.md).
+ //! Tailwind classes on nodes: resolving them into styles (with the inline
+ //! `style` applied on top) and resolving them again when what they depend
+ //! on changes: the appearance, the window size, the layout direction, the
+@@ -647,12 +648,18 @@ impl<M: TextEngine> Core<M> {
      }
  
      /// Whether the focus moving now is the keyboard's, by the surface's
@@ -483,7 +488,7 @@ index 37f94db..4b4d2e8 100644
      /// hints the focus shows (`Core::focus_hints`) ask for a key first
      /// and a platform whose tooltips follow the focus
      /// ([`Self::focus_shows_hints`]).
-@@ -677,7 +683,7 @@ impl<M: TextEngine> Core<M> {
+@@ -677,7 +684,7 @@ impl<M: TextEngine> Core<M> {
      }
  
      fn keyboard_moves_focus(&self) -> bool {
@@ -3013,10 +3018,15 @@ index f7b1e56..829d69d 100644
 +    }
 +}
 diff --git a/src/core/views.rs b/src/core/views.rs
-index e21f60f..9d54b85 100644
+index e21f60f..6313e8d 100644
 --- a/src/core/views.rs
 +++ b/src/core/views.rs
-@@ -26,7 +26,7 @@ use crate::{
+@@ -1,3 +1,4 @@
++// Modified for Kumochi: sensitive inputs keep no text value (docs/development/shell-nsh.md).
+ //! Components that run once ([`crate::element::Component::view`]) in the core:
+ //! their views are mounted with bindings, and what changes later arrives as
+ //! patches.
+@@ -26,7 +27,7 @@ use crate::{
      NodeId, Op, Tag, TextEngine,
      element::{
          Attrs, BoundListConfig, ElNode, ListConfig, Owner, SharedString, StyleRefinement,
@@ -3025,7 +3035,7 @@ index e21f60f..9d54b85 100644
          flow::{PlaceholderReplacement, Region, RegionElement, ReplacePlaceholders},
          reactive::render_effect,
      },
-@@ -40,6 +40,13 @@ pub(super) enum Patch {
+@@ -40,6 +41,13 @@ pub(super) enum Patch {
          id: NodeId,
          text: SharedString,
      },
@@ -3039,7 +3049,7 @@ index e21f60f..9d54b85 100644
      /// An element's props, the bound ones read again.
      Attrs {
          host: NodeId,
-@@ -116,6 +123,7 @@ pub(super) struct BoundNode {
+@@ -116,6 +124,7 @@ pub(super) struct BoundNode {
      pub(super) classes: Classes,
      /// Its text's content and raw text node.
      pub(super) text: Option<(SharedString, NodeId)>,
@@ -3047,7 +3057,7 @@ index e21f60f..9d54b85 100644
  }
  
  /// A region of a parent's children.
-@@ -183,6 +191,7 @@ pub(super) enum Anchor {
+@@ -183,6 +192,7 @@ pub(super) enum Anchor {
  /// applied.
  pub(super) struct Bound {
      text: Option<Rc<dyn Fn() -> SharedString>>,
@@ -3055,7 +3065,7 @@ index e21f60f..9d54b85 100644
      attrs: Vec<BoundAttrs>,
      /// The style with its bound parts (none when it has none).
      style: Option<StyleRefinement>,
-@@ -199,6 +208,7 @@ impl Bound {
+@@ -199,6 +209,7 @@ impl Bound {
          }
          Some(Self {
              text: el.bound_text.take(),
@@ -3063,7 +3073,7 @@ index e21f60f..9d54b85 100644
              attrs: std::mem::take(&mut el.bound_attrs),
              style: el.style.is_bound().then(|| {
                  let full = std::mem::take(&mut el.style);
-@@ -246,11 +256,30 @@ impl<T> Runs<T> {
+@@ -246,11 +257,30 @@ impl<T> Runs<T> {
  }
  
  impl<M: TextEngine> Core<M> {
@@ -3095,7 +3105,7 @@ index e21f60f..9d54b85 100644
          let patches = self.components.patches.clone();
          if let Some(text) = bound.text {
              let patches = patches.clone();
-@@ -264,7 +293,41 @@ impl<M: TextEngine> Core<M> {
+@@ -264,7 +294,41 @@ impl<M: TextEngine> Core<M> {
                  el.text = Some(text);
              }
          }
@@ -3137,7 +3147,7 @@ index e21f60f..9d54b85 100644
              let base = el.attrs.clone();
              let parts = bound.attrs;
              let patches = patches.clone();
-@@ -274,6 +337,11 @@ impl<M: TextEngine> Core<M> {
+@@ -274,6 +338,11 @@ impl<M: TextEngine> Core<M> {
                  for part in &parts {
                      part(&mut attrs);
                  }
@@ -3149,7 +3159,7 @@ index e21f60f..9d54b85 100644
                  runs.run(attrs, |attrs| {
                      patches.borrow_mut().push(Patch::Attrs {
                          host,
-@@ -304,6 +372,7 @@ impl<M: TextEngine> Core<M> {
+@@ -304,6 +373,7 @@ impl<M: TextEngine> Core<M> {
                  *c = config;
              }
          }
@@ -3157,7 +3167,7 @@ index e21f60f..9d54b85 100644
      }
  
      /// Records what was applied to node `id` of a view with bindings (its
-@@ -316,6 +385,7 @@ impl<M: TextEngine> Core<M> {
+@@ -316,6 +386,7 @@ impl<M: TextEngine> Core<M> {
          style: &StyleRefinement,
          classes: Classes,
          text: Option<(SharedString, NodeId)>,
@@ -3165,7 +3175,7 @@ index e21f60f..9d54b85 100644
      ) {
          inst.bound.insert(
              id,
-@@ -324,6 +394,7 @@ impl<M: TextEngine> Core<M> {
+@@ -324,6 +395,7 @@ impl<M: TextEngine> Core<M> {
                  style: style.clone(),
                  classes,
                  text,
@@ -3173,7 +3183,7 @@ index e21f60f..9d54b85 100644
              }),
          );
      }
-@@ -595,6 +666,7 @@ impl<M: TextEngine> Core<M> {
+@@ -595,6 +667,7 @@ impl<M: TextEngine> Core<M> {
          // Keep its already queued bindings from changing a former slot's
          // JS node while host cleanup waits for this batch's boundary.
          if let Patch::Text { host, id, .. }
@@ -3181,7 +3191,7 @@ index e21f60f..9d54b85 100644
          | Patch::Attrs { host, id, .. }
          | Patch::Style { host, id, .. } = &patch
              && self.components.released_hosts.contains(host)
-@@ -649,6 +721,39 @@ impl<M: TextEngine> Core<M> {
+@@ -649,6 +722,39 @@ impl<M: TextEngine> Core<M> {
                      let _ = self.apply_op(Op::SetProp { id: list, prop });
                  }
              }
@@ -3221,7 +3231,7 @@ index e21f60f..9d54b85 100644
              Patch::Text { host, id, text } => {
                  let Some(inst) = self.components.instances.get_mut(&host) else {
                      return;
-@@ -669,6 +774,8 @@ impl<M: TextEngine> Core<M> {
+@@ -669,6 +775,8 @@ impl<M: TextEngine> Core<M> {
                  }
              }
              Patch::Attrs { host, id, attrs } => {
@@ -3230,7 +3240,7 @@ index e21f60f..9d54b85 100644
                  // The root: what the views and components above give it
                  // goes after its own.
                  let cx = if id == host {
-@@ -687,7 +794,6 @@ impl<M: TextEngine> Core<M> {
+@@ -687,7 +795,6 @@ impl<M: TextEngine> Core<M> {
                  let Some(node) = inst.bound.get_mut(&id) else {
                      return;
                  };
@@ -3239,10 +3249,15 @@ index e21f60f..9d54b85 100644
                  // The app's classes changed: the styles go again.
                  let restyle = (attrs.class != old.class).then(|| {
 diff --git a/src/element/builder.rs b/src/element/builder.rs
-index 081dde1..08b6c72 100644
+index 081dde1..cf588d8 100644
 --- a/src/element/builder.rs
 +++ b/src/element/builder.rs
-@@ -748,6 +748,7 @@ pub struct ElNode {
+@@ -1,3 +1,4 @@
++// Modified for Kumochi: retained text bindings for appends (docs/development/shell-nsh.md).
+ //! The elements a view is made of ([`view`], [`text`], [`image`], other
+ //! components, slots and children).
+ 
+@@ -748,6 +749,7 @@ pub struct ElNode {
      pub(crate) kind: ElKind,
      /// A text's content when it is bound (read in a binding).
      pub(crate) bound_text: Option<Rc<dyn Fn() -> SharedString>>,
@@ -3250,7 +3265,7 @@ index 081dde1..08b6c72 100644
      /// Bound props: each sets the fields it binds on the static ones.
      pub(crate) bound_attrs: Vec<BoundAttrs>,
      /// A list's bound layout: each sets the fields it binds.
-@@ -785,6 +786,7 @@ impl ElNode {
+@@ -785,6 +787,7 @@ impl ElNode {
      /// Whether it has bound parts (text, props or styles).
      pub(crate) fn is_bound(&self) -> bool {
          self.bound_text.is_some()
@@ -3258,7 +3273,7 @@ index 081dde1..08b6c72 100644
              || !self.bound_attrs.is_empty()
              || self.style.is_bound()
              || !self.bound_list.is_empty()
-@@ -810,6 +812,9 @@ impl ElNode {
+@@ -810,6 +813,9 @@ impl ElNode {
              if let Some(text) = self.bound_text.take() {
                  self.text = Some(text());
              }
@@ -3268,7 +3283,7 @@ index 081dde1..08b6c72 100644
              if !self.bound_attrs.is_empty() {
                  self.attrs = self.resolved_attrs();
                  self.bound_attrs.clear();
-@@ -852,6 +857,7 @@ impl ElNode {
+@@ -852,6 +858,7 @@ impl ElNode {
              children: Vec::new(),
              kind: ElKind::Plain,
              bound_text: None,
@@ -3276,7 +3291,7 @@ index 081dde1..08b6c72 100644
              bound_attrs: Vec::new(),
              bound_list: Vec::new(),
          }
-@@ -3291,6 +3297,36 @@ pub fn text(content: impl IntoReactive<SharedString>) -> Text {
+@@ -3291,6 +3298,36 @@ pub fn text(content: impl IntoReactive<SharedString>) -> Text {
      Text(node)
  }
  
@@ -3314,10 +3329,15 @@ index 081dde1..08b6c72 100644
  /// [`super::ImageAsset`] (`asset!("logo@2x.png")`), which lays out at its
  /// natural size before it loads.
 diff --git a/src/element/component.rs b/src/element/component.rs
-index 29ee6ec..fafde54 100644
+index 29ee6ec..62348f6 100644
 --- a/src/element/component.rs
 +++ b/src/element/component.rs
-@@ -88,9 +88,14 @@ impl fmt::Display for ComponentError {
+@@ -1,3 +1,4 @@
++// Modified for Kumochi: what a panicking run lets go stays readable until it returns (docs/development/shell-nsh.md).
+ //! Components: the [`Component`] trait, its [`Props`] and [`Event`]s
+ //! (derived), the [`Registry`] a surface renders from, and the JS glue and
+ //! TypeScript declarations generated from them ([`declarations`]).
+@@ -88,9 +89,14 @@ impl fmt::Display for ComponentError {
      }
  }
  
@@ -3335,10 +3355,15 @@ index 29ee6ec..fafde54 100644
  
  /// The message of a panic's payload.
 diff --git a/src/element/env.rs b/src/element/env.rs
-index 990d828..1bc40ff 100644
+index 990d828..1d5998c 100644
 --- a/src/element/env.rs
 +++ b/src/element/env.rs
-@@ -36,6 +36,9 @@ pub struct Environment {
+@@ -1,3 +1,4 @@
++// Modified for Kumochi: focus cues shown whatever the input (docs/development/shell-nsh.md).
+ //! What components read from the environment: the surface, system UI, the
+ //! user's settings ([`super::window`] and the like).
+ 
+@@ -36,6 +37,9 @@ pub struct Environment {
      pub reduce_motion: bool,
      /// A screen reader runs.
      pub screen_reader: bool,
@@ -3348,7 +3373,7 @@ index 990d828..1bc40ff 100644
      /// The platform's screen readers follow active descendants
      /// ([`crate::platform::Environment::reads_active_descendants`]).
      pub reads_active_descendants: bool,
-@@ -148,6 +151,7 @@ impl Default for Environment {
+@@ -148,6 +152,7 @@ impl Default for Environment {
              font_scale: 1.0,
              reduce_motion: false,
              screen_reader: false,
@@ -3466,10 +3491,15 @@ index 0023932..8383136 100644
      flow::{Each, If, IntoElements, Reset, catch_error, dynamic, each, when},
      host::{
 diff --git a/src/element/reactive.rs b/src/element/reactive.rs
-index 465d4f8..e05754d 100644
+index 465d4f8..ad025c7 100644
 --- a/src/element/reactive.rs
 +++ b/src/element/reactive.rs
-@@ -148,10 +148,6 @@ thread_local! {
+@@ -1,3 +1,4 @@
++// Modified for Kumochi: nodes let go during a run keep their last values until it returns (docs/development/shell-nsh.md).
+ //! Signals for Rust components: the reactive graph of
+ //! [`crate::reactive`] with Rust values and closures, as TSX has it
+ //! (`signal`, `computed`, `effect`, `batch`, `untracked`, `cleanup`, context).
+@@ -148,10 +149,6 @@ thread_local! {
      static CURRENT: Cell<*mut r::Graph<Rust>> = const { Cell::new(std::ptr::null_mut()) };
  }
  
@@ -3480,7 +3510,7 @@ index 465d4f8..e05754d 100644
  // SAFETY: the graph is the one entered on this thread; the graph's
  // functions and the handles here take only short borrows of it.
  unsafe impl r::Host for Rust {
-@@ -207,9 +203,6 @@ unsafe impl r::Host for Rust {
+@@ -207,9 +204,6 @@ unsafe impl r::Host for Rust {
      fn call(self, f: &Func, prev: Value) -> Option<Value> {
          match std::panic::catch_unwind(AssertUnwindSafe(|| f.run(prev))) {
              Ok(value) => Some(value),
@@ -3490,7 +3520,7 @@ index 465d4f8..e05754d 100644
              Err(panic) => {
                  let message = super::component::panic_message(panic);
                  // SAFETY: a short borrow.
-@@ -369,16 +362,22 @@ impl Handle {
+@@ -369,16 +363,22 @@ impl Handle {
          }
      }
  
@@ -3516,7 +3546,7 @@ index 465d4f8..e05754d 100644
          }
          self.id
      }
-@@ -387,13 +386,7 @@ impl Handle {
+@@ -387,13 +387,7 @@ impl Handle {
  #[cold]
  #[inline(never)]
  #[track_caller]
@@ -3531,7 +3561,7 @@ index 465d4f8..e05754d 100644
      panic!("{what} read or written after its owner was disposed");
  }
  
-@@ -459,6 +452,10 @@ enum WriteCheck {
+@@ -459,6 +453,10 @@ enum WriteCheck {
  #[inline(never)]
  fn check_signal_write(handle: Handle, value: &dyn Any) -> WriteCheck {
      let id = handle.id;
@@ -3542,7 +3572,7 @@ index 465d4f8..e05754d 100644
      if let Some(equal) = graph().custom_equals(id).copied() {
          let old = graph().value(id).clone();
          let unchanged = old.as_deref().is_some_and(|old| equal(old, value));
-@@ -533,7 +530,7 @@ fn read_value<T: 'static, R>(
+@@ -533,7 +531,7 @@ fn read_value<T: 'static, R>(
  fn read_any(handle: Handle, what: &str, tracked: bool, ty: TypeId) -> ReadValue {
      let g = graph();
      if !g.live(handle.id, handle.generation, u32::MAX) {
@@ -3551,7 +3581,7 @@ index 465d4f8..e05754d 100644
      }
      let id = handle.id;
      let value = if tracked {
-@@ -746,7 +743,7 @@ impl<T: 'static> Kept<T> {
+@@ -746,7 +744,7 @@ impl<T: 'static> Kept<T> {
          // ends with `f`, which does not reach the graph.
          let graph = unsafe { &*graph };
          let Handle { id, generation } = self.handle;
@@ -3560,7 +3590,7 @@ index 465d4f8..e05754d 100644
              return None;
          }
          graph.value(id).as_ref().map(f)
-@@ -777,7 +774,7 @@ fn make_signal<T: 'static>(value: T, equals: Equals<Compare>) -> Signal<T> {
+@@ -777,7 +775,7 @@ fn make_signal<T: 'static>(value: T, equals: Equals<Compare>) -> Signal<T> {
  }
  
  /// A signal node of the current owner; under [`DISPOSED`] one disposed at
@@ -3569,7 +3599,7 @@ index 465d4f8..e05754d 100644
  #[inline(never)]
  fn owned_signal(value: Value, equals: Equals<Compare>) -> Handle {
      let graph = graph();
-@@ -802,6 +799,9 @@ fn take_signal_value(handle: Handle) -> Value {
+@@ -802,6 +800,9 @@ fn take_signal_value(handle: Handle) -> Value {
  fn finish_signal_update(handle: Handle, value: Rc<dyn Any>) {
      if handle.live() {
          r::write(Rust, handle.id, Some(value));
@@ -3579,7 +3609,7 @@ index 465d4f8..e05754d 100644
      }
  }
  
-@@ -1160,6 +1160,28 @@ pub fn batch<R>(f: impl FnOnce() -> R) -> R {
+@@ -1160,6 +1161,28 @@ pub fn batch<R>(f: impl FnOnce() -> R) -> R {
      f()
  }
  
@@ -3608,7 +3638,7 @@ index 465d4f8..e05754d 100644
  /// Restores the listener saved on entering an untracked scope, on normal
  /// return and unwind alike.
  struct UntrackedGuard(r::SavedOwner);
-@@ -1324,11 +1346,13 @@ impl Owner {
+@@ -1324,11 +1347,13 @@ impl Owner {
      /// Runs `f` with this owner current, so what it makes is this owner's.
      /// Once the owner is disposed, before `f` or while it runs (a listener
      /// closing the view it belongs to), what `f` makes from then on is
@@ -3627,7 +3657,7 @@ index 465d4f8..e05754d 100644
      pub(crate) fn scope<R>(&self, f: impl FnOnce() -> R) -> R {
          let _guard = ScopeGuard::enter(*self);
          f()
-@@ -1345,7 +1369,11 @@ impl Owner {
+@@ -1345,7 +1370,11 @@ impl Owner {
          }
      }
  
@@ -3641,10 +3671,15 @@ index 465d4f8..e05754d 100644
          if let Some(h) = self.0
              && h.live()
 diff --git a/src/element/reactive/tests.rs b/src/element/reactive/tests.rs
-index 0591f59..19f9713 100644
+index 0591f59..8a83032 100644
 --- a/src/element/reactive/tests.rs
 +++ b/src/element/reactive/tests.rs
-@@ -143,24 +143,26 @@ fn a_stored_value_of_a_disposed_owner_is_skipped_by_try_with() {
+@@ -1,3 +1,4 @@
++// Modified for Kumochi: nodes let go during a run keep their last values until it returns (docs/development/shell-nsh.md).
+ //! Signals, memos, effects and owners on a Rust runtime.
+ 
+ use std::{
+@@ -143,24 +144,26 @@ fn a_stored_value_of_a_disposed_owner_is_skipped_by_try_with() {
  }
  
  #[test]
@@ -3678,7 +3713,7 @@ index 0591f59..19f9713 100644
              }
              n
          });
-@@ -168,11 +170,20 @@ fn a_computation_disposed_while_it_runs_stops_quietly() {
+@@ -168,11 +171,20 @@ fn a_computation_disposed_while_it_runs_stops_quietly() {
      });
      owner_cell.set(Some(owner));
      trigger.set(1);
@@ -3700,7 +3735,7 @@ index 0591f59..19f9713 100644
  }
  
  #[test]
-@@ -194,13 +205,13 @@ fn a_live_run_reading_a_disposed_node_is_still_a_failure() {
+@@ -194,13 +206,13 @@ fn a_live_run_reading_a_disposed_node_is_still_a_failure() {
  }
  
  #[test]
@@ -3717,7 +3752,7 @@ index 0591f59..19f9713 100644
      let killer = outer.run(move || {
          computed(move || {
              let n = b.get();
-@@ -211,16 +222,15 @@ fn a_computation_disposed_in_a_nested_read_stops_quietly() {
+@@ -211,16 +223,15 @@ fn a_computation_disposed_in_a_nested_read_stops_quietly() {
          })
      });
      let (owner, ()) = create_root(move || {
@@ -3739,7 +3774,7 @@ index 0591f59..19f9713 100644
              }
              n
          });
-@@ -230,7 +240,7 @@ fn a_computation_disposed_in_a_nested_read_stops_quietly() {
+@@ -230,7 +241,7 @@ fn a_computation_disposed_in_a_nested_read_stops_quietly() {
          a.set(1);
          b.set(1);
      });
@@ -3748,7 +3783,7 @@ index 0591f59..19f9713 100644
      assert!(
          runtime.take_failures().is_empty(),
          "disposal during a nested read is no failure"
-@@ -238,6 +248,226 @@ fn a_computation_disposed_in_a_nested_read_stops_quietly() {
+@@ -238,6 +249,226 @@ fn a_computation_disposed_in_a_nested_read_stops_quietly() {
      outer.dispose();
  }
  
@@ -3975,7 +4010,7 @@ index 0591f59..19f9713 100644
  #[test]
  #[should_panic(expected = "after its owner was disposed")]
  fn reading_a_disposed_signal_panics() {
-@@ -801,13 +1031,19 @@ fn create_root_panic_disposes_partial_root_and_restores_state() {
+@@ -801,13 +1032,19 @@ fn create_root_panic_disposes_partial_root_and_restores_state() {
      let cleaned = Rc::new(Cell::new(false));
      let leaked_signal: Rc<Cell<Option<Signal<i32>>>> = Rc::default();
      let runs = Rc::new(RefCell::new(0));
@@ -3998,7 +4033,7 @@ index 0591f59..19f9713 100644
              let c2 = c.clone();
              let ls2 = ls.clone();
              let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
-@@ -820,7 +1056,6 @@ fn create_root_panic_disposes_partial_root_and_restores_state() {
+@@ -820,7 +1057,6 @@ fn create_root_panic_disposes_partial_root_and_restores_state() {
              }));
              assert!(caught.is_err());
              assert_eq!(Owner::current(), before_owner);
@@ -4006,7 +4041,7 @@ index 0591f59..19f9713 100644
              // Listener was restored.
              watched.get();
              *r.borrow_mut() += 1;
-@@ -828,6 +1063,12 @@ fn create_root_panic_disposes_partial_root_and_restores_state() {
+@@ -828,6 +1064,12 @@ fn create_root_panic_disposes_partial_root_and_restores_state() {
          watched
      });
      assert!(!graph().in_round());
@@ -4019,7 +4054,7 @@ index 0591f59..19f9713 100644
      assert!(cleaned.get(), "cleanup of failed root ran");
      assert_eq!(
          leaked_signal.get().expect("signal made").try_get(),
-@@ -841,7 +1082,7 @@ fn create_root_panic_disposes_partial_root_and_restores_state() {
+@@ -841,7 +1083,7 @@ fn create_root_panic_disposes_partial_root_and_restores_state() {
  }
  
  #[test]
@@ -4028,7 +4063,7 @@ index 0591f59..19f9713 100644
      #[derive(Clone, Copy)]
      enum Kind {
          Batch,
-@@ -866,10 +1107,16 @@ fn disposed_run_unwinds_cleanly_through_all_guards() {
+@@ -866,10 +1108,16 @@ fn disposed_run_unwinds_cleanly_through_all_guards() {
          let owner_cell: Rc<Cell<Option<Owner>>> = Rc::default();
          let root_cleaned = Rc::new(Cell::new(false));
          let still_ran = Rc::new(Cell::new(false));
@@ -4047,7 +4082,7 @@ index 0591f59..19f9713 100644
              computed(move || {
                  let n = trigger.get();
                  if n == 1 {
-@@ -884,10 +1131,11 @@ fn disposed_run_unwinds_cleanly_through_all_guards() {
+@@ -884,10 +1132,11 @@ fn disposed_run_unwinds_cleanly_through_all_guards() {
                          Kind::OwnerRun => other_owner.run(dispose_and_read),
                          Kind::CreateRoot => {
                              let rc = rc.clone();
@@ -4060,7 +4095,7 @@ index 0591f59..19f9713 100644
                          }
                      }
                      sr.set(true);
-@@ -897,15 +1145,23 @@ fn disposed_run_unwinds_cleanly_through_all_guards() {
+@@ -897,15 +1146,23 @@ fn disposed_run_unwinds_cleanly_through_all_guards() {
          });
          owner_cell.set(Some(owner));
          trigger.set(1);
@@ -4344,10 +4379,15 @@ index c1d8952..78ad612 100644
          );
      }
 diff --git a/src/platform.rs b/src/platform.rs
-index b82ecd1..0533148 100644
+index b82ecd1..cb66bd5 100644
 --- a/src/platform.rs
 +++ b/src/platform.rs
-@@ -446,7 +446,8 @@ pub struct Environment {
+@@ -1,3 +1,4 @@
++// Modified for Kumochi: the system's appearance and the always-shown focus setting (docs/development/shell-nsh.md).
+ //! What the platform reports about a surface (its size, safe area,
+ //! keyboard, appearance, device) and the HTTP requests it carries out: the
+ //! data both Rust components and JS read, with or without a JS runtime.
+@@ -446,7 +447,8 @@ pub struct Environment {
      pub keyboard_height: Points,
      /// Duration of the keyboard's show / hide animation in milliseconds.
      pub keyboard_duration: f32,
@@ -4357,7 +4397,7 @@ index b82ecd1..0533148 100644
      pub color_scheme: ColorScheme,
      /// Preferred text size relative to the default (1.0).
      pub font_scale: f32,
-@@ -459,6 +460,11 @@ pub struct Environment {
+@@ -459,6 +461,11 @@ pub struct Environment {
      pub pixel_ratio: f32,
      /// A screen reader runs (VoiceOver, TalkBack).
      pub screen_reader: bool,
@@ -4369,7 +4409,7 @@ index b82ecd1..0533148 100644
      /// The platform's screen readers follow the active descendant a
      /// focused view names (`accessibilityActiveDescendant`): they read the
      /// element named as it changes while the focus stays. `nsh-base`'s
-@@ -664,6 +670,7 @@ impl Default for Environment {
+@@ -664,6 +671,7 @@ impl Default for Environment {
              reduce_motion: false,
              pixel_ratio: 1.0,
              screen_reader: false,
@@ -4378,10 +4418,15 @@ index b82ecd1..0533148 100644
              os: Os::default(),
              platform: None,
 diff --git a/src/reactive.rs b/src/reactive.rs
-index b2b6863..e43e9fd 100644
+index b2b6863..3890362 100644
 --- a/src/reactive.rs
 +++ b/src/reactive.rs
-@@ -259,8 +259,14 @@ pub struct Graph<H: Host> {
+@@ -1,3 +1,4 @@
++// Modified for Kumochi: nodes let go during a run keep their slots until it returns (docs/development/shell-nsh.md).
+ //! The reactive graph: signals, memos, effects, owners and context, with
+ //! Solid 1.9's scheduling (`runUpdates`, the update and effect queues,
+ //! stale owners updated before their children).
+@@ -259,8 +260,14 @@ pub struct Graph<H: Host> {
      listener: u32,
      owner: u32,
      /// The innermost running computation ([`NONE`] outside any run,
@@ -4397,7 +4442,7 @@ index b2b6863..e43e9fd 100644
      /// Solid's `Updates`: computations to run in this round (`None`: not
      /// in a round).
      updates: Option<Vec<u32>>,
-@@ -293,6 +299,7 @@ impl<H: Host> Graph<H> {
+@@ -293,6 +300,7 @@ impl<H: Host> Graph<H> {
              listener: NONE,
              owner: NONE,
              running: NONE,
@@ -4405,7 +4450,7 @@ index b2b6863..e43e9fd 100644
              updates: None,
              effects: None,
              spare: Vec::new(),
-@@ -467,6 +474,16 @@ impl<H: Host> Graph<H> {
+@@ -467,6 +475,16 @@ impl<H: Host> Graph<H> {
              .is_some_and(|n| n.generation & mask == generation & mask && n.kind != Kind::Free)
      }
  
@@ -4422,7 +4467,7 @@ index b2b6863..e43e9fd 100644
      /// The slots in use and all slots (freed ones are reused).
      pub fn slots(&self) -> (usize, usize) {
          (self.nodes.len() - self.free.len(), self.nodes.len())
-@@ -518,12 +535,18 @@ impl<H: Host> Graph<H> {
+@@ -518,12 +536,18 @@ impl<H: Host> Graph<H> {
          self.nodes[id as usize].state != CLEAN
      }
  
@@ -4444,7 +4489,7 @@ index b2b6863..e43e9fd 100644
      }
  
      /// Node `id`'s generation when it has observers to notify after a write.
-@@ -703,12 +726,6 @@ impl<H: Host> Graph<H> {
+@@ -703,12 +727,6 @@ impl<H: Host> Graph<H> {
          };
      }
  
@@ -4457,7 +4502,7 @@ index b2b6863..e43e9fd 100644
      /// Whether a live owner owns what runs now.
      pub fn has_owner(&self) -> bool {
          self.is_live_owner(self.owner)
-@@ -970,6 +987,7 @@ impl<H: Host> Graph<H> {
+@@ -970,6 +988,7 @@ impl<H: Host> Graph<H> {
              n.kind = Kind::Free;
          }
          self.companions.clear();
@@ -4465,7 +4510,7 @@ index b2b6863..e43e9fd 100644
      }
  
      /// Makes live root `root` go with live owner `owner` ([`dispose_with`]).
-@@ -1221,8 +1239,8 @@ pub fn update_computation<H: Host>(h: H, id: u32) {
+@@ -1221,8 +1240,8 @@ pub fn update_computation<H: Host>(h: H, id: u32) {
      n.failed = false;
      n.orphaned = false;
      clean_node(h, id);
@@ -4476,7 +4521,7 @@ index b2b6863..e43e9fd 100644
          return;
      }
      let exec = g(h).exec;
-@@ -1255,6 +1273,10 @@ fn run_computation<H: Host>(h: H, id: u32, time: u64) {
+@@ -1255,6 +1274,10 @@ fn run_computation<H: Host>(h: H, id: u32, time: u64) {
      graph.leave_listener(listener);
      graph.leave_owner(owner);
      graph.leave_running(running);
@@ -4487,7 +4532,7 @@ index b2b6863..e43e9fd 100644
      // The run let the node go (its owner was disposed: a list letting a
      // cell's content go) and its slot was freed, maybe made another node
      // since: the result is no one's.
-@@ -1295,8 +1317,15 @@ fn run_computation<H: Host>(h: H, id: u32, time: u64) {
+@@ -1295,8 +1318,15 @@ fn run_computation<H: Host>(h: H, id: u32, time: u64) {
      };
      let n = &mut graph.nodes[id as usize];
      if n.disposed {
@@ -4505,7 +4550,7 @@ index b2b6863..e43e9fd 100644
          return;
      }
      if n.updated_at.is_none_or(|t| t <= time) {
-@@ -1397,7 +1426,9 @@ fn notify_observers<H: Host>(h: H, id: u32) {
+@@ -1397,7 +1427,9 @@ fn notify_observers<H: Host>(h: H, id: u32) {
  /// another reference to the value.
  pub fn read<H: Host>(h: H, id: u32) -> H::Value {
      let n = &g(h).nodes[id as usize];
@@ -4516,7 +4561,7 @@ index b2b6863..e43e9fd 100644
          let (generation, last) = (n.generation, h.dup(&n.value));
          if n.state == STALE || n.failed {
              update_computation(h, id);
-@@ -1422,6 +1453,39 @@ pub fn read<H: Host>(h: H, id: u32) -> H::Value {
+@@ -1422,6 +1454,39 @@ pub fn read<H: Host>(h: H, id: u32) -> H::Value {
      h.dup(&graph.nodes[id as usize].value)
  }
  
@@ -4556,7 +4601,7 @@ index b2b6863..e43e9fd 100644
  /// Solid's `cleanNode`: unlinks the node's sources, disposes what it owns
  /// and runs its cleanups.
  fn clean_node<H: Host>(h: H, id: u32) {
-@@ -1480,16 +1544,35 @@ pub fn dispose<H: Host>(h: H, id: u32) {
+@@ -1480,16 +1545,35 @@ pub fn dispose<H: Host>(h: H, id: u32) {
      if graph.running == id {
          graph.running = DISPOSED;
      }
@@ -4594,7 +4639,7 @@ index b2b6863..e43e9fd 100644
          if let Some(f) = func {
              h.free_func(f);
          }
-@@ -1499,6 +1582,59 @@ pub fn dispose<H: Host>(h: H, id: u32) {
+@@ -1499,6 +1583,59 @@ pub fn dispose<H: Host>(h: H, id: u32) {
      }
  }
  
@@ -4655,10 +4700,15 @@ index b2b6863..e43e9fd 100644
  /// (inside a round too: what is made while rendering reads it right away,
  /// as in Solid without transitions). With `handle`, something outside the
 diff --git a/src/reactive/tests.rs b/src/reactive/tests.rs
-index 3548b43..60901dc 100644
+index 3548b43..a67fbe1 100644
 --- a/src/reactive/tests.rs
 +++ b/src/reactive/tests.rs
-@@ -1073,3 +1073,56 @@ fn bench_reactive_updates() {
+@@ -1,3 +1,4 @@
++// Modified for Kumochi: nodes let go during a run keep their slots until it returns (docs/development/shell-nsh.md).
+ //! The graph's scheduling on a plain Rust host: numbers as values,
+ //! closures as computations.
+ 
+@@ -1073,3 +1074,56 @@ fn bench_reactive_updates() {
          check_links();
      }
  }
@@ -5444,10 +5494,15 @@ index f07061d..ec9d2c4 100644
          (**self).breaks_lines_greedily()
      }
 diff --git a/unitless.txt b/unitless.txt
-index 9b89f8f..14b09ec 100644
+index 9b89f8f..a24d297 100644
 --- a/unitless.txt
 +++ b/unitless.txt
-@@ -265,6 +265,7 @@ props::ViewProps.long_press_delay                                # time
+@@ -1,3 +1,4 @@
++# Modified for Kumochi: the reader viewport's zoom (docs/development/shell-nsh.md).
+ # Public API of nsh-core with bare floats that have no unit (geometry::unit_types,
+ # docs/dev/geometry.md): one item path per line, then the reason.
+ 
+@@ -265,6 +266,7 @@ props::ViewProps.long_press_delay                                # time
  scroll::KeyMove::Pages.0                                         # a number of viewports
  scroll::KeyMove::sign ->                                         # a direction, -1 or 1
  scroll::Live.alpha                                               # an opacity, 0..1
@@ -6626,10 +6681,15 @@ index 0000000..ebd9a04
 +    }
 +}
 diff --git a/src/desktop.rs b/src/desktop.rs
-index b42a664..9c2ac53 100644
+index b42a664..dd7e8c7 100644
 --- a/src/desktop.rs
 +++ b/src/desktop.rs
-@@ -1407,6 +1407,16 @@ impl MenuRole {
+@@ -1,3 +1,4 @@
++// Modified for Kumochi: deferred tray clicks (docs/development/shell-nsh.md).
+ //! What only desktops have: windows ([`window`]), the application menu,
+ //! context menus and keyboard shortcuts (TS `nsh/desktop`). The platforms
+ //! get them as [`DesktopCommand`]s on a window's root node (the main
+@@ -1407,6 +1408,16 @@ impl MenuRole {
      }
  }
  
@@ -6646,7 +6706,7 @@ index b42a664..9c2ac53 100644
  /// A desktop command, on a window's root node (the root for the main
  /// window and what is the app's: menus, the tray, global shortcuts).
  #[derive(Debug, Clone, PartialEq)]
-@@ -1477,6 +1487,14 @@ pub enum DesktopCommand {
+@@ -1477,6 +1488,14 @@ pub enum DesktopCommand {
          /// Where its top left corner goes.
          at: Option<Point<Points>>,
      },
@@ -6661,7 +6721,7 @@ index b42a664..9c2ac53 100644
      /// Closes the context menu [`DesktopCommand::PopupMenu`] showed, if
      /// it is still open, with nothing chosen. The core sends it when the
      /// owner that showed the menu goes, so its choices could no longer
-@@ -1576,6 +1594,8 @@ pub struct Tray {
+@@ -1576,6 +1595,8 @@ pub struct Tray {
      /// panel's text color where the platform has such icons: macOS);
      /// `None`: the app's icon where the platform has one.
      pub icon: Option<ImageSource>,
@@ -7218,10 +7278,15 @@ index 9ec4f2b..559bd81 100644
          title: tray.title,
          title_placement: tray.title_placement,
 diff --git a/src/element/menus.rs b/src/element/menus.rs
-index ebc42bf..b18b424 100644
+index ebc42bf..056f645 100644
 --- a/src/element/menus.rs
 +++ b/src/element/menus.rs
-@@ -16,11 +16,8 @@
+@@ -1,3 +1,4 @@
++// Modified for Kumochi: deferred tray clicks (docs/development/shell-nsh.md).
+ //! Menus of views ([`super::desktop::set_application_menu`],
+ //! [`super::desktop::popup_menu`]; TS: `Menu.setApplicationMenu`,
+ //! `Menu.popup`) and iOS header bar buttons
+@@ -16,11 +17,8 @@
  
  use std::rc::Rc;
  
@@ -7235,7 +7300,7 @@ index ebc42bf..b18b424 100644
  
  /// A menu item's handler.
  pub(crate) type MenuHandler = Rc<dyn Fn()>;
-@@ -52,7 +49,7 @@ pub(crate) struct ViewMenus {
+@@ -52,7 +50,7 @@ pub(crate) struct ViewMenus {
      /// The tray's menu handlers.
      pub(crate) tray: Vec<(u32, MenuHandler)>,
      /// The tray click's id and handler.
@@ -7244,7 +7309,7 @@ index ebc42bf..b18b424 100644
      /// Counts the trays set, as `app_generation`.
      pub(crate) tray_generation: u64,
      /// The global shortcuts registered.
-@@ -69,9 +66,6 @@ pub(crate) struct AppMenu {
+@@ -69,9 +67,6 @@ pub(crate) struct AppMenu {
      pub(crate) labels: crate::desktop::MenuLabels,
  }
  
@@ -7254,7 +7319,7 @@ index ebc42bf..b18b424 100644
  /// A global shortcut a view registered.
  pub(crate) struct Global {
      pub(crate) id: u32,
-@@ -107,7 +101,7 @@ impl ViewMenus {
+@@ -107,7 +102,7 @@ impl ViewMenus {
      }
  
      /// The tray click's handler, when `id` is its.
@@ -7299,10 +7364,15 @@ index 91abf29..c9c421a 100644
              pending: WindowAttributes::default(),
              fitted: None,
 diff --git a/src/svg/mod.rs b/src/svg/mod.rs
-index 35417b6..0e18b2e 100644
+index 35417b6..2f43191 100644
 --- a/src/svg/mod.rs
 +++ b/src/svg/mod.rs
-@@ -28,8 +28,10 @@
+@@ -1,3 +1,4 @@
++// Modified for Kumochi: an abort build never calls the renderer (docs/development/shell-nsh.md).
+ //! SVG images for the native backends (feature `svg`), and SVGs as
+ //! canvas drawings ([`drawing`], what `element::svg` shows).
+ //!
+@@ -28,8 +29,10 @@
  //! drawing (`layers.rs`). The text limit applies before usvg lays the text
  //! out, which it does while parsing; the system font database is scanned only
  //! when a document lays out text. A panic in the parser or the renderer is an
@@ -7315,7 +7385,7 @@ index 35417b6..0e18b2e 100644
  //!
  //! Sizes are in points: a CSS pixel of the SVG (its root `width` / `height`,
  //! else its `viewBox`) is one point. Icons and logos carry a `viewBox`; one
-@@ -40,7 +42,6 @@ use std::{
+@@ -40,7 +43,6 @@ use std::{
      collections::{HashMap, HashSet},
      fmt,
      io::Read,
@@ -7323,7 +7393,7 @@ index 35417b6..0e18b2e 100644
  };
  
  use resvg::{
-@@ -206,10 +207,21 @@ pub fn sniff(bytes: &[u8]) -> bool {
+@@ -206,10 +208,21 @@ pub fn sniff(bytes: &[u8]) -> bool {
  }
  
  /// Runs `f`, turning a panic into [`Error::Panicked`].
@@ -7349,10 +7419,15 @@ index 35417b6..0e18b2e 100644
  
  /// The USVGs font database, loaded once: text in an SVG drawn by a canvas
 diff --git a/src/svg/tests.rs b/src/svg/tests.rs
-index 6c8dc15..37fdca3 100644
+index 6c8dc15..3c00d6b 100644
 --- a/src/svg/tests.rs
 +++ b/src/svg/tests.rs
-@@ -316,6 +316,21 @@ fn svg_raster_invalid_data_is_an_error() {
+@@ -1,3 +1,4 @@
++// Modified for Kumochi: an abort build never calls the renderer (docs/development/shell-nsh.md).
+ use std::{io::Write, path::PathBuf, time::Instant};
+ 
+ use super::*;
+@@ -316,6 +317,21 @@ fn svg_raster_invalid_data_is_an_error() {
      );
  }
  

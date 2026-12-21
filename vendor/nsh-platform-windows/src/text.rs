@@ -1,3 +1,4 @@
+// Modified for Kumochi: retained text preparation for appends (docs/development/shell-nsh.md).
 //! DirectWrite text engine (engine thread) and text drawing (main thread).
 //!
 //! Text is typeset once, on the engine thread, with DirectWrite's shared
