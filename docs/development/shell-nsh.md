@@ -1170,6 +1170,14 @@ flowchart LR
   due or the scale wait's. A due already asked about is left out, so a stuck one never wakes the pump again but can't
   hide the watchdog, and a closed painter has none while the watchdog still stands. `due` fires
   the watchdog if its deadline is past and asks after an overdue host if a painter due is.
+  When the pump's next timer ends an authored rest on the shown drawing host, that wait holds
+  the platform's fine-timer guard (1 ms on Windows; macOS assumes ordinary waits are on time,
+  which hasn't been measured). The guard is dropped
+  before dispatching the wake, when the wait is replaced or cancelled, or on pump shutdown or
+  host hide. Before yielding, the pump also rechecks an armed fine wait that the final shell
+  settlement may have invalidated, for example when a refused capture lapse ends the session.
+  Earlier painter, scale, or panel deadlines and ordinary watchdog deadlines keep normal
+  precision; drawing-free idle doesn't acquire a drawing guard.
 - **Placement.** Each `DockPlaced` with a geometry gives the drawings their stage through
   shell-core's shared policy (`presence::stage::machine::settle`, the GPUI shell's too), then
   `Presenter::set_stage`, and a changed stage redraws. The dock's footprint is the pill's corridor
@@ -1374,8 +1382,9 @@ from the first placement. Hovering, opening Chat and withdrawing never move or r
 window; a previously presented peek stays at the same screen coordinates while the next frame
 is drawn. The view converts rectangles and radii to points relative to the overlay, not the proxy.
 
-The resting pill takes the theme's background. Its soft state light follows Kumo's mood;
-Ready has none. Needs you adds a ring in Day. A standing task notice changes the light
+The resting pill takes the theme's background immediately, including its first visible
+frame. Only its separate state light and ring ease with a mood change. Ready has no light.
+Needs you adds a ring in Day. A standing task notice changes the light
 and the tray's status word without opening the peek. A new failure opens it briefly.
 
 At rest, only the 96 × 24 band against the edge takes input. Hover opens the peek; its
@@ -1533,9 +1542,10 @@ wording; only an offered link Retry is actionable. Task titles and model names a
 
 One 150 ms path moves the card between the pill and its settled bounds. Growth uses
 NativeShell's `EaseOut`; shrinking uses `EaseIn`. Kumo follows the card, and his light touches
-the edge on the way out and back. The text fades in at full size. Reduced motion keeps the
-geometry still and fades the card linearly over 120 ms. Neither mode uploads a new hit mask on
-an animation frame.
+the edge on the way out and back. For the docked panel, `Reveal` gives Kumo about 100 ms to
+travel. The tabs fade in at full size once he is seated and clear before he returns to the pill.
+Reduced motion keeps the geometry still and fades the card linearly over 120 ms. Neither mode
+uploads a new hit mask on an animation frame.
 
 An opening mounts and first lays out what it shows in the turn that asks for it, before the card
 moves: Kumo's view (`kumo::place` stands him on the bar's centre at no travel), the card's first
@@ -2192,6 +2202,13 @@ sequenceDiagram
   at its `if_at`. A sent press's clear keeps a draft retyped after an observed erase whole;
   otherwise it takes only the sent words off a field that still begins with them. Words that
   come home show in an untouched box, or else as the slot's "Not sent" item with Restore.
+- **Writes reach the field.** The field, and a Needs you card's reply field, show
+  `BoxEditor::value`: the draft, stamped with how many writes changed it. Each such write sends
+  the draft to the core again even when its words didn't change, so a takeover replaces a late
+  edit the read-only field refused instead of leaving it shown under a different draft. The core
+  sends nothing when the field already shows those words. Edits, declined writes and a clear that
+  keeps a retyped draft never stamp, and the platform still drops a value the field's newer edit
+  count outdates.
 - **Over speech.** A press only queued speech keeps out cuts it, as a hold does (the hold owner's
   "Hold over speech"), and waits on that run's drain as a `DrainSend`, which carries its permit
   and the pressed words, so those words go when the pair takes turns even after an edit; only the
@@ -2632,14 +2649,16 @@ stateDiagram-v2
   untouched since the press, or become that slot's Not sent item (custody.md).
 - **One field per address.** The native field is keyed by what the box addresses
   (`surface_view::seat`, `typing::field_input`): each move to another target makes the field again, so
-  a late edit, input-method commit or Enter from the old field reaches no node and can't write or
-  send the next target's words; custody keeps each address's words apart in its slots. New and the task the pump named from it keep one field, and so
-  does a return through the overview to the same target. The new field takes the focus when the
-  old one had it (`auto_focus`), and a move that asks for the box (activating Chat, New task)
-  focuses it once the update that makes it has rendered (`typing::focus_box`). A switch hands
-  custody the old field's words as its last edit left them (`BoxEditor::leave`); keystrokes in
-  flight that hadn't reached it and an input-method composition not yet committed aren't read back
-  (custody.md, "Not here").
+  no undo or input-method state crosses targets; custody keeps each address's words apart in its
+  slots. The move leaves first (`BoxEditor::hold`): the old field goes read-only while it still
+  listens, and at the next display frame, a turn after that commit, the field is made again and the
+  box enters the new slot, so an edit or input-method commit the old field hears until then is late
+  words for its own draft, and its Enter sends nothing (custody.md, "Late words"). New and the task
+  the pump named from it keep one field, and so does a return through the overview to the same
+  target. The new field takes the focus when the old one had it (`auto_focus`), and a move that asks
+  for the box (activating Chat, New task) focuses it once that frame's update has rendered
+  (`typing::focus_box`). A key the platform delivers only after the field is made again, and an input-method composition not yet committed,
+  aren't read back (custody.md, "Not here").
 - **Done (M5).** A Done task open on the shown tab is acknowledged with
   `Attention::acknowledge_open` as it opens, as the tab returns to it, and when
   `TaskAttention.completed` names it. The check repeats with each overview change while the task
@@ -3878,6 +3897,20 @@ since the last frame is copied, and a program that reads no clock (`Shader::anim
 only a direct `nsh.time` read) sees `nsh.time` as 0, so Kumo's built-ins are copied only when its
 size or scale changes.
 
+The Windows compositor still supplies ticks via `DwmFlush`. When only the animation
+graph needs a frame and all its drivers request a frame rate, the surface samples the graph
+at the highest requested rate instead of stepping and writing it on every compositor tick.
+A tick can sample slightly early (up to half the observed tick spacing, capped at 3 ms)
+so dispatch jitter does not turn a 24 Hz float on a 144 Hz display into alternating
+short and long gaps. Late ticks do not trigger catch-up frames and pausing clears the phase.
+Uncapped drivers, native frame clients, explicit frame requests, FPS diagnostics and the
+test agent still take every tick; engine batches and deadline timers bypass the gate.
+Windows treats every native frame client as uncapped. The macOS display link can also honor
+rate requests from keyframe frame callbacks and treats queued batches as uncapped.
+A compositor tick still takes a graph deadline that is due rather than making completion
+wait for the next sample or the late fallback timer. The shared graph carries the previous
+sample time through retargets, so repeated starts between samples do not stall a value.
+
 `nsh-core`, `nsh-engine`, `nsh-gpu`, `nsh-platform-windows` and `nsh-platform-macos` are carried under
 `vendor/`. Their published 0.9.0 packages identify source revision `82eb033`, whose sources of these
 five packages are
@@ -4245,6 +4278,13 @@ selection. Multiline fills accept LF, not CR, so the text round-trips. The adapt
 the whole native write and restores the prior draft and selection on failure. Lowering the
 limit doesn't truncate a draft or block deletions. CI runs
 `text_input::sensitive` and focused ordinary RichEdit checks with the pinned gallery fonts.
+
+The `nsh-core` patch adds `Input::stamped_value` (`Prop::StampedValue`, `nsh_core::StampedValue`),
+for the message box's writes. The core takes it as `value`; the stamp only makes the element send
+it again when the text did not change, so the core compares it once more with what the input last
+reported. No backend changes. A sensitive input refuses it like `value`, and its Debug prints
+only the length and stamp. Its tests, `stamp` in the core's library tests, run in the pinned
+source tree with the patches applied, as above.
 
 The `nsh-core` patch finishes a computation that a read earlier in its own run disposed, such as a
 list letting a row go while one of the row's memos catches up (OSC-1727). Upstream stops that run

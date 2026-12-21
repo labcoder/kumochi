@@ -9,8 +9,8 @@ use super::{
     CLEAR, OPEN_BYTES, ORIGIN, built, frame, label, paint, pixel, posed, shared, software, square,
 };
 use crate::{
-    BuildInput, Built, Color, Cursor, Drawn, Gpu, GpuFailure, Label, Mesh, Page, Placed, Record,
-    Sheet,
+    BuildInput, Built, Color, Cursor, Drawn, Gpu, GpuFailure, Label, LabelHalo, Mesh, Page, Placed,
+    Record, Sheet,
     stage::Raster,
     tests::{FAMILY, cache},
 };
@@ -56,7 +56,7 @@ fn sprite(n: u16, prim: u32, anchor: [f32; 2]) -> Placed {
                 opacity: 1.0,
             },
             recolour: true,
-            halo: false,
+            halo: LabelHalo::Off,
             scale: 256,
         },
     }
@@ -285,7 +285,7 @@ fn a_label_rastered_at_twice_its_size_draws_one_texel_a_pixel_at_twice_the_pose(
                 opacity: 1.0,
             },
             recolour: true,
-            halo: false,
+            halo: LabelHalo::Off,
             scale: 512,
         },
     }];
@@ -558,7 +558,7 @@ fn a_haloed_recolourable_label_paints_its_coverage_in_its_own_colour_and_the_hal
     let mut placed = [sprite(0, 0, [1.0, 4.0]), sprite(0, 1, [5.0, 4.0])];
     for one in &mut placed {
         one.label.color.rgb = 0x00_00_FF;
-        one.label.halo = true;
+        one.label.halo = LabelHalo::Page;
     }
     built(&mut mesh, 61, 2, &[label("a")]);
     let page = Page {
@@ -603,5 +603,52 @@ fn a_haloed_recolourable_label_paints_its_coverage_in_its_own_colour_and_the_hal
         [128, 0, 0, 128],
         "and recolours the ink"
     );
+    gpu.release_built(built).expect("its own geometry");
+}
+
+#[test]
+fn two_brown_labels_share_coverage_but_only_the_static_one_changes_its_ring() {
+    let mut gpu = shared();
+    let mut mesh = Mesh::new();
+    let pixels = page(&[[[255, 0, 0, 0], [0, 0, 0, 255]]]);
+    let mut placed = [sprite(0, 0, [1.0, 4.0]), sprite(0, 1, [5.0, 4.0])];
+    for (one, halo) in placed
+        .iter_mut()
+        .zip([LabelHalo::Contrast, LabelHalo::Page])
+    {
+        one.label.color.rgb = 0x65_43_21;
+        one.label.halo = halo;
+    }
+    built(&mut mesh, 62, 2, &[label("a")]);
+    let page = Page {
+        placed: &placed,
+        pixels: &pixels,
+        stride: STRIDE,
+        halo: Some(Color {
+            rgb: 0x1d_1b_26,
+            opacity: 0.9,
+        }),
+    };
+    let built = gpu.upload(&mesh, Some(page)).expect("it uploads");
+    for [r, g, b] in [[0x65, 0x43, 0x21], [0xf3, 0xf1, 0xf8]] {
+        let mut records = [posed(0, 0, 1, [0.0; 2]), posed(1, 0, 1, [0.0; 2])];
+        records[1].color = Some(Color {
+            rgb: u32::from_be_bytes([0, r, g, b]),
+            opacity: 1.0,
+        });
+        let (_, image) = draw(&mut gpu, &built, &records, [8, 8]);
+        assert_eq!(pixel(&image, 8, [2, 2]), [0x65, 0x43, 0x21, 255]);
+        assert_eq!(pixel(&image, 8, [6, 2]), [r, g, b, 255]);
+        for (x, expected) in [(1, [225, 224, 230, 230]), (5, [26, 24, 34, 230])] {
+            let actual = pixel(&image, 8, [x, 2]);
+            assert!(
+                actual
+                    .into_iter()
+                    .zip(expected)
+                    .all(|(a, b)| a.abs_diff(b) <= 1),
+                "premultiplied ring at {x}: {actual:?}"
+            );
+        }
+    }
     gpu.release_built(built).expect("its own geometry");
 }

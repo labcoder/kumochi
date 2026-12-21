@@ -1,4 +1,4 @@
-// Modified for Kumochi: Windows shader recovery, idle device release, reader scroll samples and partial frames of composing windows; sensitive inputs (docs/development/shell-nsh.md).
+// Modified for Kumochi: Windows shader recovery, idle device release, reader scroll samples, partial frames, animation cadence, and sensitive inputs (docs/development/shell-nsh.md).
 //! One surface: an engine thread and the views it mounts on the window's
 //! (main) thread.
 //!
@@ -88,6 +88,13 @@ const LATE: f64 = 0.05;
 /// How long a test's app waits for the ticker's frame before one runs
 /// without it ([`Surface::keep_deadline`]): a frame at 60 Hz.
 const TEST_FRAME: f64 = 1.0 / 60.0;
+
+#[derive(Clone, Copy)]
+struct GraphFrame {
+    hz: f32,
+    due: f64,
+    last_tick: f64,
+}
 
 /// How often an open shader device is checked for holders: two checks in a
 /// row with none release it ([`Surface::check_shader_idle`]).
@@ -293,6 +300,7 @@ pub(crate) struct Surface {
     /// The time of the current (last) frame (seconds since the surface was
     /// made).
     now: Cell<f64>,
+    graph_frame: Cell<Option<GraphFrame>>,
     /// The last key's time ([`Surface::event_time`]): keys never go back.
     key_time: Cell<f64>,
     epoch: std::time::Instant,
@@ -429,6 +437,7 @@ impl Surface {
             #[cfg(feature = "dev")]
             held_by: Cell::new(0.0),
             now: Cell::new(0.0),
+            graph_frame: Cell::new(None),
             key_time: Cell::new(f64::MIN),
             epoch: std::time::Instant::now(),
             on_error: RefCell::new(None),
@@ -1409,9 +1418,7 @@ impl Surface {
         if self.composing() {
             self.ensure_ticking();
         } else {
-            if let Some(t) = &*self.ticker.borrow() {
-                t.pause();
-            }
+            self.pause_ticker();
             self.keep_deadline();
         }
         let (any_paintable, any_painting) = SURFACES.with(|s| {
@@ -1835,15 +1842,20 @@ impl Surface {
         }
         self.keep_deadline();
         if !self.composing() {
-            if let Some(t) = &*self.ticker.borrow() {
-                t.pause();
-            }
+            self.pause_ticker();
             return;
         }
         let mut ticker = self.ticker.borrow_mut();
         match &*ticker {
             Some(t) => t.resume(),
             None => *ticker = crate::window::Ticker::start(self.hwnd()),
+        }
+    }
+
+    fn pause_ticker(&self) {
+        self.graph_frame.set(None);
+        if let Some(t) = &*self.ticker.borrow() {
+            t.pause();
         }
     }
 
@@ -1949,10 +1961,8 @@ impl Surface {
                 surface.frame(false);
                 // Nothing composes, so no tick of the ticker's would pause
                 // it: this frame does when it leaves nothing to do.
-                if !surface.wants_frames()
-                    && let Some(t) = &*surface.ticker.borrow()
-                {
-                    t.pause();
+                if !surface.wants_frames() {
+                    surface.pause_ticker();
                 }
             }
             surface.keep_deadline();
@@ -1962,12 +1972,12 @@ impl Surface {
     /// One frame of the ticker (`WM_NSH_TICK`).
     pub(crate) fn tick(self: &Rc<Self>) {
         self.frame(true);
-        if let Some(t) = &*self.ticker.borrow() {
-            if self.wants_frames() && self.composing() {
+        if self.wants_frames() && self.composing() {
+            if let Some(t) = &*self.ticker.borrow() {
                 t.ticked();
-            } else {
-                t.pause();
             }
+        } else {
+            self.pause_ticker();
         }
     }
 
@@ -1985,6 +1995,13 @@ impl Surface {
             return;
         }
         self.refresh_shader();
+        self.advance_frame(drawn, self.clock());
+    }
+
+    fn advance_frame(self: &Rc<Self>, drawn: bool, now: f64) {
+        if drawn && !self.compositor_frame_due(now) {
+            return;
+        }
         let started = self
             .fps
             .borrow()
@@ -1993,7 +2010,6 @@ impl Surface {
         let moved = self.anim.borrow().animating()
             || self.js_frame.get()
             || !self.frame_clients.borrow().is_empty();
-        let now = self.clock();
         self.now.set(now);
         if self.anim.borrow().animating() {
             if drawn {
@@ -2022,6 +2038,46 @@ impl Surface {
         if let (Some(started), Some(fps)) = (started, self.fps()) {
             fps.ticked(started.elapsed(), moved);
         }
+    }
+
+    fn compositor_frame_due(&self, now: f64) -> bool {
+        let rate = if self.js_frame.get()
+            || !self.frame_clients.borrow().is_empty()
+            || self.fps.borrow().is_some()
+            || self.testing()
+        {
+            None
+        } else {
+            self.anim.borrow().frame_rate()
+        };
+        let Some(hz) = rate else {
+            self.graph_frame.set(None);
+            return true;
+        };
+        let interval = f64::from(hz).recip();
+        let (mut due, slack) = self
+            .graph_frame
+            .get()
+            .filter(|frame| frame.hz.to_bits() == hz.to_bits())
+            .map_or((now, 0.0), |frame| {
+                let slack = ((now - frame.last_tick) * 0.5)
+                    .clamp(0.0, 0.003)
+                    .min(interval * 0.5);
+                (frame.due, slack)
+            });
+        let draw = now + slack >= due;
+        if draw {
+            due += interval;
+            if due <= now {
+                due = now + interval;
+            }
+        }
+        self.graph_frame.set(Some(GraphFrame {
+            hz,
+            due,
+            last_tick: now,
+        }));
+        draw || self.anim.borrow().deadline(now).is_some_and(|at| at <= now)
     }
 }
 
@@ -3394,6 +3450,138 @@ mod tests {
         assert_eq!(animated_opacity(&surface, 2), Some(0.5));
         surface.write_animations();
         assert_eq!(animated_opacity(&surface, 2), Some(1.0));
+    }
+
+    fn compositor_timing(node: u32, animation: u32, frame_rate: Option<f32>) -> MountItem {
+        use nsh_core::animation::{AnimationOp, Driver, Easing};
+
+        MountItem::Animation(AnimationOp::Start {
+            node,
+            animation,
+            driver: Driver::Timing {
+                to: 1.0,
+                duration_ms: 1000.0,
+                easing: Easing::Linear,
+                delay_ms: 0.0,
+                frame_rate,
+            },
+        })
+    }
+
+    #[test]
+    fn compositor_samples_capped_graphs_at_their_rate_until_uncapped_work_arrives() {
+        use nsh_core::animation::AnimationOp;
+
+        let surface = Surface::new(Environment::default());
+        let start = |node, frame_rate| {
+            surface.apply(&MountBatch {
+                items: vec![
+                    MountItem::Animation(AnimationOp::CreateValue { node, value: 0.0 }),
+                    compositor_timing(node, node, frame_rate),
+                ],
+            });
+        };
+        let sample = || surface.anim.borrow().value(2);
+        start(2, Some(24.0));
+        surface.advance_frame(true, 0.0);
+        surface.advance_frame(true, 0.037);
+        assert_eq!(sample(), 0.0, "an early tick outside the slack is skipped");
+        surface.advance_frame(true, 0.041);
+        assert_eq!(sample(), 0.041, "the slightly early tick still runs");
+        surface.advance_frame(true, 0.077);
+        assert_eq!(sample(), 0.041);
+        surface.advance_frame(true, 0.082);
+        assert_eq!(sample(), 0.082);
+
+        start(3, None);
+        surface.advance_frame(true, 0.090);
+        assert_eq!(sample(), 0.090, "an uncapped driver takes the next tick");
+        surface
+            .anim
+            .borrow_mut()
+            .apply(&MountItem::Animation(AnimationOp::Stop { node: 3 }));
+        surface.advance_frame(true, 0.100);
+        surface
+            .frame_clients
+            .borrow_mut()
+            .push((Box::new(|_, _| Next::Done), None));
+        surface.advance_frame(true, 0.110);
+        assert_eq!(sample(), 0.110, "a native client takes the next tick too");
+    }
+
+    #[test]
+    fn compositor_does_not_defer_a_due_graph_deadline() {
+        use nsh_core::animation::AnimationOp;
+
+        for drawn in [true, false] {
+            let surface = Surface::new(Environment::default());
+            surface.apply(&MountBatch {
+                items: vec![
+                    MountItem::Animation(AnimationOp::CreateValue {
+                        node: 2,
+                        value: 0.0,
+                    }),
+                    compositor_timing(2, 2, Some(24.0)),
+                ],
+            });
+            surface.advance_frame(true, 0.0);
+            surface.advance_frame(true, 0.042);
+            surface.advance_frame(true, 0.995);
+            assert_eq!(surface.anim.borrow().value(2), 0.995);
+            let at = surface.deadline(0.995).expect("a finite animation");
+            assert_eq!(at, 1.001);
+
+            surface.advance_frame(drawn, if drawn { 1.002 } else { at + LATE });
+            let anim = surface.anim.borrow();
+            assert_eq!(anim.value(2), 1.0, "drawn={drawn}");
+            assert!(!anim.animating(), "drawn={drawn}");
+        }
+    }
+
+    #[test]
+    fn compositor_keeps_24_hz_on_a_jittery_144_hz_clock() {
+        use nsh_core::animation::AnimationOp;
+
+        let surface = Surface::new(Environment::default());
+        let create = MountItem::Animation(AnimationOp::CreateValue { node: 2, value: 0.0 });
+        surface.anim.borrow_mut().apply(&create);
+        let start = |animation, hz| {
+            surface
+                .anim
+                .borrow_mut()
+                .apply(&compositor_timing(2, animation, Some(hz)));
+        };
+        start(2, 24.0);
+        let jitter = [0.002, 0.0005, 0.001, 0.0014, 0.0009];
+        let mut last_sample = 0.0;
+        for tick in 0..=30 {
+            let at = tick as f64 / 144.0 + jitter[tick % jitter.len()];
+            surface.advance_frame(true, at);
+            if tick % 6 == 0 {
+                last_sample = at;
+            }
+            assert_eq!(surface.now.get(), last_sample, "compositor tick {tick}");
+        }
+
+        surface.advance_frame(true, 0.300);
+        assert_eq!(surface.now.get(), 0.300, "one sample after the stall");
+        surface.advance_frame(true, 0.307);
+        assert_eq!(surface.now.get(), 0.300, "no catch-up burst");
+        surface.advance_frame(true, 0.342);
+        assert_eq!(surface.now.get(), 0.342, "resume on the new phase");
+
+        start(3, 30.0);
+        surface.advance_frame(true, 0.343);
+        assert_eq!(surface.now.get(), 0.343, "a rate switch samples immediately");
+        surface.advance_frame(true, 0.373);
+        assert_eq!(surface.now.get(), 0.343, "30 Hz is not due yet");
+        surface.advance_frame(true, 0.377);
+        assert_eq!(surface.now.get(), 0.377, "sample at the new rate");
+
+        surface.pause_ticker();
+        start(4, 30.0);
+        surface.advance_frame(true, 0.378);
+        assert_eq!(surface.now.get(), 0.378, "resume discards the old phase");
     }
 
     thread_local! {

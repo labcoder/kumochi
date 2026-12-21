@@ -3693,6 +3693,27 @@ pub fn dialog_default_button(buttons: &[DialogButton]) -> Option<usize> {
         .rposition(|b| b.style == DialogButtonStyle::Default)
 }
 
+/// An input's text as a Rust app's writes give it. The core takes it as [`Prop::Value`]; a new
+/// `stamp` (a new write) makes the element send it again though the text did not change, so the
+/// core compares it once more with what the input last reported and replaces an edit the app
+/// never took.
+#[derive(Clone, PartialEq, Eq)]
+pub struct StampedValue {
+    /// The text.
+    pub text: String,
+    /// The write the text is from: a new stamp is a new write.
+    pub stamp: u64,
+}
+
+impl std::fmt::Debug for StampedValue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StampedValue")
+            .field("len", &self.text.len())
+            .field("stamp", &self.stamp)
+            .finish()
+    }
+}
+
 /// A non-style property of a host node.
 #[derive(Debug, Clone, PartialEq, HostProps)]
 pub enum Prop {
@@ -3916,6 +3937,8 @@ pub enum Prop {
     /// `value`: the text, controlled by JS.
     #[prop(js = "value", on = INPUT, shared)]
     Value(String),
+    /// The text as a Rust app's writes give it ([`StampedValue`]).
+    StampedValue(StampedValue),
     /// `defaultValue`: the initial text.
     #[prop(js = "defaultValue", once, on = INPUT)]
     DefaultValue(String),

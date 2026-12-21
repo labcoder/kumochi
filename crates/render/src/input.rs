@@ -4,12 +4,13 @@
 use kumochi_scene::{
     display::{OUTLINE_POINT_LIMIT, Paint, Prim, backs_its_labels, rect_corners},
     geom::Rect,
+    motion::SourceHalo,
     record::Align as Placed,
 };
 
 use crate::{
     cache::RenderCache,
-    stage::{Align, BuildInput, Color, Cursor, Failure, Shape, index},
+    stage::{Align, BuildInput, Color, Cursor, Failure, LabelHalo, Shape, index},
 };
 
 impl BuildInput {
@@ -58,7 +59,12 @@ impl BuildInput {
         self.begin(cache.id(), from, cache.halo().map(color))?;
         for (object, (_, paint_scale, prims, halo)) in sources.iter().enumerate().skip(first) {
             let start = if object == first { start } else { 0 };
-            let labels = *halo && !backs_its_labels(prims);
+            let labels = match halo {
+                SourceHalo::Off => LabelHalo::Off,
+                _ if backs_its_labels(prims) => LabelHalo::Off,
+                SourceHalo::Page => LabelHalo::Page,
+                SourceHalo::StaticText => LabelHalo::Contrast,
+            };
             if prims.is_empty() {
                 if !self.fits(0, 0, 1) {
                     let to = at(object, 0)?;
@@ -82,19 +88,21 @@ impl BuildInput {
                 if prim_index == start {
                     self.object()?;
                 }
-                let shape = self.shape_of(prim, *paint_scale)?;
-                let haloed = if matches!(prim, Prim::Text { .. }) {
-                    labels
-                } else {
-                    *halo
-                };
-                self.shape(if haloed { shape.haloed() } else { shape })?;
+                let shape = self.shape_of(prim, *paint_scale, *halo, labels)?;
+                self.shape(shape)?;
             }
         }
         Ok(None)
     }
 
-    fn shape_of(&mut self, prim: &Prim, paint_scale: f32) -> Result<Shape, Failure> {
+    fn shape_of(
+        &mut self,
+        prim: &Prim,
+        paint_scale: f32,
+        source: SourceHalo,
+        labels: LabelHalo,
+    ) -> Result<Shape, Failure> {
+        let halo = source != SourceHalo::Off;
         Ok(match prim {
             Prim::Rect {
                 rect,
@@ -112,7 +120,7 @@ impl BuildInput {
                     radius,
                     segments,
                     fill: fill.map(color),
-                    border: border.map(|(paint, width)| (color(paint), width, false)),
+                    border: border.map(|(paint, width)| (color(paint), width, halo)),
                 }
             }
             Prim::Fill {
@@ -135,7 +143,7 @@ impl BuildInput {
                 width: *width,
                 dashed: *dashed,
                 round: false,
-                halo: false,
+                halo,
             },
             Prim::Text {
                 origin,
@@ -156,7 +164,7 @@ impl BuildInput {
                     Placed::Center => Align::Center,
                     Placed::Right => Align::Right,
                 },
-                halo: false,
+                halo: labels,
             },
         })
     }

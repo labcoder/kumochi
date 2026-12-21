@@ -849,6 +849,9 @@ import: the order a paint is acknowledged in (`ack_paint`: a failure's effects f
 `StepShown` while the paint counts, then the first paint's start) and the scene watchdog's arming
 (`watchdog`, and `watchdog_fired` or `watchdog_fired_at` at the timer's own time, which do nothing
 once the deadline or the session has changed).
+The watchdog also tells the port whether that instant ends an authored rest: a future motion
+boundary or an authored `after` start, not an admission, expiry, or a later speech onset. The
+port's default keeps its existing deadline-only timer.
 It also dispatches the presenter's effects in order (`scene_effects_at`: a broken stream or a
 refused control ends the connection, and a consumption that ends the session stops the dispatch),
 applies a worker's completion after the effects already ready (`completed`), routes a stop
@@ -992,6 +995,13 @@ painter's numbers; the shell's `presence/ink.rs` builds the strokes from them.
 Points are physical desktop pixels, and the overlay covers the primary display from the
 desktop's origin, so a point needs only the display's scale to become the overlay's logical
 pixels. A point is drawn at its pixel's centre, where the painter puts it.
+
+The dormant fading-trail release projector in `shell-core` uses the last acknowledged
+visible frame's clock, not the later exclusion-lease clock. The trail stays opaque for
+1,000 ms and fades to zero at 1,500 ms; the newest point remains opaque. Expired points
+are removed before either drawing or sending anything derived from them. A lone point
+has no ink. The current opaque producer is unchanged; live fade requires evidence of
+the presented trail and a matching display before it can use the new release message.
 
 **While the keys are down** (`presence/voice.rs`). A hold whose recognition went out as
 `ScreenHoldRecognized` starts a sampler from where the pointer was read at recognition. A hold

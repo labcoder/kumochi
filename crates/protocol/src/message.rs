@@ -7,7 +7,9 @@
 use serde::{Deserialize, Serialize};
 
 use crate::Secret;
-use crate::geometry::{PhysicalPoint, PhysicalRect, PointerPath, ReleasePointer, WindowRef};
+use crate::geometry::{
+    PhysicalPoint, PhysicalRect, PointerPath, ReleasePointer, VisibleTrail, WindowRef,
+};
 pub use kumochi_scene::display::TextMetricsV1;
 
 mod account;
@@ -714,6 +716,23 @@ pub enum ControlToBrain {
     CancelLinkPreview {
         /// The request number to stop.
         request: u32,
+    },
+    /// Releases a screen hold like `ScreenRelease`, carrying only ink that was visible.
+    ScreenReleaseVisible {
+        /// The released gesture.
+        gesture: GestureId,
+        /// The exclusion lease protecting capture.
+        lease: LeaseGeneration,
+        /// When the keys were released, in QPC ticks.
+        t_qpc: u64,
+        /// When the last window was excluded, in QPC ticks.
+        excluded_qpc: u64,
+        /// The pointer at release, which picks the display.
+        pointer: ReleasePointer,
+        /// The visible trail and its display. An empty path means no ink.
+        ink: Box<VisibleTrail>,
+        /// The offer the hold was armed under.
+        notice: Option<NoticeRevision>,
     },
 }
 

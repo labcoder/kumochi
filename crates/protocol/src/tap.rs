@@ -92,6 +92,7 @@ impl Tapped for ControlToBrain {
             Self::VoiceHoldStopped { .. } => "VoiceHoldStopped",
             Self::ScreenHoldRecognized { .. } => "ScreenHoldRecognized",
             Self::ScreenRelease { .. } => "ScreenRelease",
+            Self::ScreenReleaseVisible { .. } => "ScreenReleaseVisible",
             Self::SceneSkipped { .. } => "SceneSkipped",
             Self::StepReady { .. } => "StepReady",
             Self::ReadModel { .. } => "ReadModel",

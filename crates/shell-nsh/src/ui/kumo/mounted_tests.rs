@@ -50,6 +50,8 @@ thread_local! {
     static REFRESH_HZ: Cell<Option<f32>> = const { Cell::new(None) };
     /// Whether the renderer reports each new layer's first shaded frame as it commits.
     static DRAWS: Cell<bool> = const { Cell::new(true) };
+    static WATCH_PANEL: Cell<bool> = const { Cell::new(false) };
+    static PANEL_OPACITY: Cell<f32> = const { Cell::new(0.0) };
 }
 
 /// A later change to what the ground is asked for.
@@ -98,6 +100,10 @@ impl Component for Ground {
 /// The open peek on a placed dock, as the dock's view mounts it.
 struct Peek;
 
+thread_local! {
+    static QUIET_REPLY_FRAME: Cell<Option<u32>> = const { Cell::new(None) };
+}
+
 impl Component for Peek {
     type Props = ();
     type Event = NoEvent;
@@ -126,6 +132,20 @@ impl Component for Peek {
                 });
             });
         }
+        if let Some(frame) = QUIET_REPLY_FRAME.take() {
+            let quiet = Facts {
+                voice: kumochi_shell_core::presence::kumo::Voice::Off,
+                ..Facts::READY
+            };
+            live.set(Told::only(quiet));
+            spawn(async move {
+                timer(FRAME * frame).await;
+                live.set(Told::only(Facts {
+                    reply_expression: Some(kumochi_protocol::message::ReplyMood::Excited),
+                    ..quiet
+                }));
+            });
+        }
         let heard = signal_with(VoiceLevel::default(), SignalEquals::Never);
         for (after, level) in HEARD.take() {
             if after == 0 {
@@ -139,6 +159,9 @@ impl Component for Peek {
         }
         let preset = PRESET.take();
         let reveal = Reveal::new(geometry, preset);
+        if WATCH_PANEL.take() {
+            effect(move || PANEL_OPACITY.set(reveal.composer_frame().map_or(0.0, |f| f.opacity)));
+        }
         let facts = displayed_facts(live, reveal, preset);
         if preset.is_some_and(|p| p.bar) {
             effect(move || BAR_FACTS.set(facts.get()));
@@ -345,6 +368,70 @@ fn cloud_layer(items: &[MountItem]) -> (nsh_core::NodeId, u64) {
     layer
 }
 
+struct CloudFloor {
+    chain: Vec<(nsh_core::NodeId, [f32; 2])>,
+    local: Option<[f32; 2]>,
+}
+
+impl CloudFloor {
+    fn new(items: &[MountItem]) -> Self {
+        let (id, _) = cloud_layer(items);
+        let parent_of = |id| {
+            items.iter().find_map(|item| match item {
+                MountItem::Insert { parent, child, .. } if *child == id => Some(*parent),
+                _ => None,
+            })
+        };
+        let chain = std::iter::successors(Some(id), |&id| parent_of(id))
+            .map(|id| (id, [0.0; 2]))
+            .collect();
+        let mut floor = Self { chain, local: None };
+        floor.update(items);
+        floor
+    }
+
+    fn update(&mut self, items: &[MountItem]) -> Option<[f32; 2]> {
+        for item in items {
+            match item {
+                MountItem::Frame { id, frame } => {
+                    if let Some((_, origin)) = self.chain.iter_mut().find(|(node, _)| id == node) {
+                        *origin = [frame.origin.x.0, frame.origin.y.0];
+                    }
+                }
+                MountItem::Shader {
+                    id,
+                    layer: Some(layer),
+                } if *id == self.chain[0].0 => {
+                    self.local = Some([32, 33].map(|i| f32::from_bits(layer.uniforms[i])));
+                }
+                MountItem::Delete { id } if self.chain.iter().any(|(node, _)| id == node) => {
+                    self.local = None;
+                }
+                _ => {}
+            }
+        }
+        self.local.map(|floor| {
+            self.chain
+                .iter()
+                .fold(floor, |[x, y], (_, [left, top])| [x + left, y + top])
+        })
+    }
+}
+
+fn mounted_floor(cloud: &mut Option<CloudFloor>, items: &[MountItem]) -> Option<[u32; 2]> {
+    if cloud.is_none()
+        && items
+            .iter()
+            .any(|i| matches!(i, MountItem::Shader { layer: Some(_), .. }))
+    {
+        *cloud = Some(CloudFloor::new(items));
+    }
+    cloud
+        .as_mut()?
+        .update(items)
+        .map(|point| point.map(f32::to_bits))
+}
+
 impl Mounted {
     /// A display frame's time passes: the frame comes if the view asked for one, due timers
     /// fire, and what that committed comes back.
@@ -486,6 +573,32 @@ fn layers(items: &[MountItem]) -> Vec<Option<Vec<u32>>> {
             _ => None,
         })
         .collect()
+}
+
+#[test]
+fn the_mounted_lid_reversal_adds_weight_on_the_peek_not_the_docked_header() {
+    let peek = open();
+    let panel = DockGeometry {
+        panel: Some(19),
+        ..peek
+    };
+    for (geometry, width, height) in [
+        (peek, 64.0_f32, 0x3ca2_a1a1),
+        (panel, 40.0_f32, 0x3c46_9b67),
+    ] {
+        QUIET_REPLY_FRAME.set(Some(150));
+        RATES.set(vec![(1, KumoRate::Uncapped)]);
+        let (mut mounted, _) = mount_placed("", vec![(0, Some(geometry))]);
+        for _ in 0..156 {
+            mounted.step();
+        }
+        let [Some(words)] = &layers(&mounted.step())[..] else {
+            panic!("one shader binding at the bend reversal");
+        };
+        assert_eq!(words[34], (width / 1.82).to_bits(), "placed width");
+        assert_eq!([words[11], words[19]], [0xb9e0_8087; 2], "same bend");
+        assert_eq!([words[7], words[15]], [height; 2], "{width} pt eye heights");
+    }
 }
 
 /// The full hint at rest, word by word as its row lays it out, then the glance row it carries.
@@ -660,53 +773,68 @@ fn the_window_header_s_kumo_is_shaded_sleeps_at_rest_and_follows_the_state() {
     assert_eq!(thinking, 20, "thinking draws on each step after it starts");
 }
 
-/// Kumo waits for the cloud's first shaded frame: nothing stands in for a frame that comes within
-/// 500 ms, and past that the plain Kumo (its view, the silhouette's four shapes and two eyes)
-/// stands in until the frame deletes it. Mutation: drop the `late` gate, a bound that never
-/// fires, or never set `ready`.
 #[test]
-fn kumo_waits_for_its_first_shaded_frame_and_shows_the_plain_one_only_past_the_bound() {
-    fn count(items: &[MountItem], kind: fn(&MountItem) -> bool) -> usize {
-        items.iter().filter(|item| kind(item)).count()
-    }
-    let created = |items: &[MountItem]| count(items, |i| matches!(i, MountItem::Create { .. }));
-    let deleted = |items: &[MountItem]| count(items, |i| matches!(i, MountItem::Delete { .. }));
-    let shaded = |peek: &mut Mounted, (id, revision)| {
-        let payload = peek
-            .core
-            .shader_first_frame(id, revision)
-            .expect("the cloud's first frame");
-        assert!(peek.core.component_event(id, EventKind::Ready, &payload));
-        peek.step()
-    };
+fn a_cold_peek_never_mounts_plain_art_while_awaiting_its_first_shaded_frame() {
     DRAWS.set(false);
-    {
-        let (mut peek, first) = mount("working", &[]);
-        let layer = cloud_layer(&first);
-        // The mount's tasks start, the wait's timer among them.
-        assert_eq!(created(&peek.step_by(Duration::ZERO)), 0);
-        assert_eq!(created(&peek.step_by(Duration::from_millis(499))), 0);
-        assert_eq!(deleted(&shaded(&mut peek, layer)), 0, "nothing stood in");
-        let after: usize = (0..120).map(|_| created(&peek.step())).sum();
-        assert_eq!(after, 0, "and nothing stands in after the first frame");
+    let (mut peek, first) = mount("quiet", &[0, 100]);
+    assert!(layers(&first).is_empty(), "the resting bar has no shader");
+    let mut shader = None;
+    for _ in 0..24 {
+        let items = peek.step();
+        if shader.is_none() && !layers(&items).is_empty() {
+            shader = Some(cloud_layer(&items));
+        }
     }
-    {
-        let (mut peek, first) = mount("working", &[]);
-        let layer = cloud_layer(&first);
-        // The mount's tasks start, the wait's timer among them.
-        assert_eq!(created(&peek.step_by(Duration::ZERO)), 0);
-        assert_eq!(created(&peek.step_by(Duration::from_millis(499))), 0);
-        assert_eq!(
-            created(&peek.step_by(Duration::from_millis(1))),
-            7,
-            "past the bound the plain Kumo stands in"
+    let (id, revision) = shader.expect("opening mounted the shader");
+    let payload = peek
+        .core
+        .shader_first_frame(id, revision)
+        .expect("first shaded frame");
+    assert!(peek.core.component_event(id, EventKind::Ready, &payload));
+    for _ in 0..40 {
+        let items = peek.step();
+        assert!(
+            !items.iter().any(|i| matches!(i, MountItem::Create { .. })),
+            "the open peek must not mount a temporary plain cloud"
         );
-        assert_eq!(
-            deleted(&shaded(&mut peek, layer)),
-            7,
-            "until the first frame"
+        assert!(
+            !items
+                .iter()
+                .any(|i| matches!(i, MountItem::Delete { id: gone } if *gone == id))
         );
     }
+    assert_eq!(peek.core.next_task_timer(), None);
+    assert!(!peek.core.wants_frame());
+}
+
+#[test]
+fn a_dock_shader_that_never_answers_chooses_plain_art_once() {
+    DRAWS.set(false);
+    let (mut peek, first) = mount("quiet", &[]);
+    let (id, revision) = cloud_layer(&first);
+    peek.step_by(Duration::ZERO);
+    assert!(peek.step_by(Duration::from_millis(499)).is_empty());
+    let fallback = peek.step_by(Duration::from_millis(1));
+    assert!(
+        fallback
+            .iter()
+            .any(|i| matches!(i, MountItem::Delete { id: gone } if *gone == id))
+    );
+    assert_eq!(
+        fallback
+            .iter()
+            .filter(|i| matches!(i, MountItem::ViewStyle { style, .. } if style.background_color.0 & 0xff != 0))
+            .count(),
+        6,
+        "the four solid body pieces and both eyes show"
+    );
+    assert!(
+        peek.core.shader_first_frame(id, revision).is_none(),
+        "a late frame cannot swap the art back"
+    );
+    assert!(peek.step_by(Duration::from_secs(1)).is_empty());
+    assert_eq!(peek.core.next_task_timer(), None);
+    assert!(!peek.core.wants_frame());
 }
 
 /// A pipeline the device refuses swaps the cloud for the plain body and both eyes, still, for the
@@ -839,7 +967,7 @@ fn the_renderer_gets_the_placement_words_at_the_expected_offsets() {
     };
     // `kumo.wgsl` reads 19 words of four numbers: the pose's eight, then `K`, `REACH` and the
     // three of `PUFF`, then the palette's five and the ground. The peek's Kumo is 64 points wide.
-    let place = super::place(open(), Some(64.0), 1.0, 0.0).expect("the peek holds Kumo");
+    let place = super::tests::place(open(), Some(64.0), 1.0, 0.0).expect("the peek holds Kumo");
     let [near, mid, far] = place.puffs;
     let placed = [place.k, [place.reach, 0.0, 0.0, 0.0], near, mid, far];
     assert_eq!(sent.len(), 4 * 19);
@@ -1468,6 +1596,174 @@ fn the_panel_survives_mask_surrender_and_reversal_until_placement_ends() {
         mounted.step();
     }
     assert!(!mounted.core.wants_frame());
+}
+
+#[test]
+fn the_cloud_is_in_its_header_slot_before_the_tabs_show() {
+    let dock = open();
+    let panel = DockGeometry {
+        panel: Some(11),
+        ..dock
+    };
+    let rest = DockGeometry {
+        visibility: Some(Visibility::Rest),
+        ..dock
+    };
+    WATCH_PANEL.set(true);
+    let (mut mounted, first) = mount_placed(
+        "quiet",
+        vec![(0, Some(dock)), (100, Some(panel)), (400, Some(rest))],
+    );
+    let mut cloud = CloudFloor::new(&first);
+    let [x, y, ..] = dock.local_shape(dock.shapes.panel());
+    let header = [x + 40.0, y + 41.0].map(f32::to_bits);
+    let mut visible = 0;
+    for _ in 0..34 {
+        let floor = cloud.update(&mounted.step());
+        if PANEL_OPACITY.get() > 0.0 {
+            visible += 1;
+            assert_eq!(floor.map(|p| p.map(f32::to_bits)), Some(header));
+        }
+    }
+    assert!(visible > 8, "the panel actually showed its tabs");
+}
+
+#[test]
+fn a_panel_interrupting_the_peek_seats_the_cloud_before_copy_shows() {
+    let dock = open();
+    let panel = DockGeometry {
+        panel: Some(11),
+        ..dock
+    };
+    let rest = DockGeometry {
+        visibility: Some(Visibility::Rest),
+        ..dock
+    };
+    WATCH_PANEL.set(true);
+    let (mut mounted, _) = mount_placed(
+        "quiet",
+        vec![(0, Some(rest)), (100, Some(dock)), (144, Some(panel))],
+    );
+    let mut cloud = None;
+    let [x, y, ..] = dock.local_shape(dock.shapes.panel());
+    let header = [x + 40.0, y + 41.0].map(f32::to_bits);
+    let mut visible = 0;
+    for _ in 0..200 {
+        let floor = mounted_floor(&mut cloud, &mounted.step_by(Duration::from_millis(2)));
+        if PANEL_OPACITY.get() > 0.0 {
+            visible += 1;
+            assert_eq!(floor, Some(header));
+        }
+    }
+    assert!(visible > 25, "the interrupted opening showed its copy");
+}
+
+#[test]
+fn the_direct_open_gives_the_cloud_time_to_travel() {
+    let dock = open();
+    let panel = DockGeometry {
+        panel: Some(11),
+        ..dock
+    };
+    let rest = DockGeometry {
+        visibility: Some(Visibility::Rest),
+        ..dock
+    };
+    let (mut mounted, _) = mount_placed("quiet", vec![(0, Some(rest)), (100, Some(panel))]);
+    let [x, y, w, h, _] = dock.local_shape(dock.shapes.pill());
+    let pill = [x + w / 2.0, y + h / 2.0].map(f32::to_bits);
+    let [x, y, ..] = dock.local_shape(dock.shapes.panel());
+    let header = [x + 40.0, y + 41.0].map(f32::to_bits);
+    let mut cloud = None;
+    let mut departed = None;
+    for _ in 0..170 {
+        if let Some(floor) = mounted_floor(&mut cloud, &mounted.step_by(Duration::from_millis(2)))
+            && floor != pill
+        {
+            let began = *departed.get_or_insert(mounted.at);
+            if floor == header {
+                let travelled = mounted.at - began;
+                assert!(travelled >= Duration::from_millis(100), "{travelled:?}");
+                return;
+            }
+        }
+    }
+    panic!("the direct opening never reached the header");
+}
+
+#[test]
+fn the_closing_cloud_reaches_the_pill_before_unmounting() {
+    let dock = open();
+    let panel = DockGeometry {
+        panel: Some(11),
+        ..dock
+    };
+    let rest = DockGeometry {
+        visibility: Some(Visibility::Rest),
+        ..dock
+    };
+    let (mut mounted, first) = mount_placed("quiet", vec![(0, Some(panel)), (100, Some(rest))]);
+    let mut cloud = CloudFloor::new(&first);
+    let header = cloud
+        .update(&first)
+        .expect("the cloud starts in the header");
+    let [x, y, w, h, _] = dock.local_shape(dock.shapes.pill());
+    let pill = [x + w / 2.0, y + h / 2.0].map(f32::to_bits);
+    let mut departed = None;
+    let mut travelled = None;
+    let mut last = None;
+    for _ in 0..200 {
+        last = cloud.update(&mounted.step_by(Duration::from_millis(2)));
+        if let Some(floor) = last.map(|p| p.map(f32::to_bits))
+            && floor != header.map(f32::to_bits)
+        {
+            let began = *departed.get_or_insert(mounted.at);
+            if floor == pill {
+                travelled.get_or_insert(mounted.at - began);
+            }
+        }
+    }
+    let travelled = travelled.expect("the body reached the pill before it went away");
+    assert!(
+        travelled >= Duration::from_millis(100),
+        "the return lasted only {travelled:?}"
+    );
+    assert_eq!(last, None, "no body remains on the resting pill");
+    assert!(!mounted.core.wants_frame());
+    assert_eq!(mounted.core.next_task_timer(), None);
+}
+
+#[test]
+fn the_return_does_not_resize_a_live_shader_bitmap() {
+    let dock = open();
+    let panel = DockGeometry {
+        panel: Some(11),
+        ..dock
+    };
+    let rest = DockGeometry {
+        visibility: Some(Visibility::Rest),
+        ..dock
+    };
+    let (mut mounted, first) = mount_placed("quiet", vec![(0, Some(panel)), (100, Some(rest))]);
+    let (shader, _) = cloud_layer(&first);
+    let size = first
+        .iter()
+        .find_map(|item| match item {
+            MountItem::Frame { id, frame } if *id == shader => Some(frame.size),
+            _ => None,
+        })
+        .expect("the mounted shader can draw a bitmap");
+    assert!(size.width.0 > 0.0 && size.height.0 > 0.0);
+    for _ in 0..200 {
+        for item in mounted.step_by(Duration::from_millis(2)) {
+            match item {
+                MountItem::Frame { id, frame } if id == shader => assert_eq!(frame.size, size),
+                MountItem::Delete { id } if id == shader => return,
+                _ => {}
+            }
+        }
+    }
+    panic!("the shader must unmount at the pill");
 }
 
 #[test]
