@@ -624,6 +624,8 @@ impl Shell {
     /// A pair connected: the keys read its presentation for speech a hold may cut.
     pub(super) fn hold_connected(&mut self, session: &Session) {
         self.hold.gates.present(Some(session.presentation()));
+        // The loss was shown when it happened; the connect's refresh mustn't show it again.
+        self.hold.state.lost = None;
         self.hold_cancel();
     }
 

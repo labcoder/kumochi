@@ -1814,7 +1814,7 @@ fn a_pair_the_shell_ends_still_gives_the_held_words_back() {
 }
 
 /// The lost notice shows once: a new pair's connect doesn't show it again. Mutation: keep the
-/// loss through the cancel that clears a standing notice.
+/// loss through the connect.
 #[test]
 fn a_new_pair_does_not_show_the_lost_notice_again() {
     let mut chat = chat_open();
