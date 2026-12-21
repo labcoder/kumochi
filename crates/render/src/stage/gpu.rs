@@ -38,6 +38,8 @@ use std::{
 
 pub use draw::{Drawn, View};
 pub use label::Page;
+#[cfg(test)]
+pub(crate) use label::words as label_words;
 #[cfg(all(test, windows))]
 pub(crate) use shader::{assert_lost_shader_allocations, shader_device};
 pub use surface::{Released, Surface};
@@ -1206,6 +1208,16 @@ impl Gpu {
         self.on_cpu
     }
 
+    pub(crate) fn assert_windows_warp(&self) {
+        let info = self.adapter.get_info();
+        assert!(
+            info.backend == wgpu::Backend::Dx12
+                && info.device_type == wgpu::DeviceType::Cpu
+                && info.name == "Microsoft Basic Render Driver",
+            "glass requires the DX12 CPU adapter Microsoft Basic Render Driver"
+        );
+    }
+
     pub(crate) fn charged(&self) -> u64 {
         self.budget.charged
     }
@@ -1296,13 +1308,6 @@ impl Gpu {
         matches!(self.wait(), Err(wgpu::PollError::Timeout))
     }
 
-    fn wait(&self) -> Result<wgpu::PollStatus, wgpu::PollError> {
-        self.device.poll(wgpu::PollType::Wait {
-            submission_index: None,
-            timeout: Some(std::time::Duration::from_secs(10)),
-        })
-    }
-
     /// Replaces the loss callback with one that polls its own device, then runs `then`. Test
     /// only.
     pub(crate) fn on_loss_polling(&self, then: impl Fn() + Send + Sync + 'static) {
@@ -1311,6 +1316,16 @@ impl Gpu {
             drop(device.poll(wgpu::PollType::Poll));
             then();
         });
+    }
+}
+
+#[cfg(all(test, any(windows, target_os = "macos")))]
+impl Gpu {
+    fn wait(&self) -> Result<wgpu::PollStatus, wgpu::PollError> {
+        self.device.poll(wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: Some(std::time::Duration::from_secs(10)),
+        })
     }
 
     /// The resolved image's pixels, row by row, each as its four bytes `[B, G, R, A]`. Test only:
@@ -1341,7 +1356,7 @@ impl Gpu {
         );
         self.queue.submit([encoder.finish()]);
         buffer.slice(..).map_async(wgpu::MapMode::Read, |_| {});
-        self.settle();
+        self.wait().expect("the submitted work finishes");
         let mapped = buffer.slice(..).get_mapped_range();
         let pixels = (0..height)
             .flat_map(|y| (0..width).map(move |x| y * row + x * 4))

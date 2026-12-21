@@ -1524,7 +1524,8 @@ the shell reads the instance item ([logging](logging.md)).
 block. Once connected, each pipe gets a writer thread and data gets a reader thread. The UI
 thread sends on bounded channels and never waits: with no connection or a full channel the send
 fails at once, so a typed turn shows it wasn't sent, and `Stop` or `ClearDrawing` is logged as
-unsent after its local effect already happened.
+unsent after its local effect already happened. `DismissDrawing` is a one-shot request: if the
+queue refuses it, the shell leaves the connection and the drawing alone and does not retry.
 
 After `EraseProfile` on an ordinary connection, the link takes only `Quitting` there until the
 answer to that request is `Busy`, `Failed`, `TooOld` or `SettingsUnreadable`, which change nothing else. It owes the
@@ -1533,9 +1534,9 @@ other request, lets nothing go, and it sends no second `EraseProfile` on a conne
 owed one: the brain answers a second request `Busy` whatever became of the first. For every
 send that goes through the outbox (control, data, microphone packets, Talk Back), the fence, the
 debt and the queue change together under its lock, so none queued after the erase gets past it,
-and an erase that couldn't be queued owes nothing. `Stop`, `StopScenes`, `ClearDrawing` and
-`SceneFailed` skip that lock and check the fence only before they queue. Maintenance's unasked
-`Erasing` or `Incomplete`, the first frame after `ShellTuning`, is the only thing that makes a
+and an erase that couldn't be queued owes nothing. `Stop`, `StopScenes`, `ClearDrawing`,
+`DismissDrawing` and `SceneFailed` skip that lock and check the fence only before they queue.
+Maintenance's unasked `Erasing` or `Incomplete`, the first frame after `ShellTuning`, is the only thing that makes a
 maintenance connection: one later on the connection, or one that answers a request, changes
 nothing, and the unasked `Complete` an ordinary connection may get first is only a notice. On a maintenance connection, an `Incomplete` with
 its request lets the next Try again go out. `Restarting`, or an ordinary erase ending
@@ -1596,7 +1597,7 @@ page request, `Stop` or grant meant for a connection that has ended does nothing
 
 | Channel | Bound | When it's full |
 |---|---|---|
-| Control out | 64 messages [guess] | The send fails; the shell sends only `Stop`, `ClearDrawing`, `Pong`, `DeleteThread` and `Quitting`; a delete is tried again |
+| Control out | 64 messages [guess] | The send fails; a targeted dismissal is not retried; a delete is tried again |
 | Data out | 64 turns plus 8 for pages and credit | Not reached: the shell refuses a turn first and keeps at most four page requests unanswered |
 | Brain to UI | unbounded, one channel in arrival order | The link thread never waits on the UI |
 

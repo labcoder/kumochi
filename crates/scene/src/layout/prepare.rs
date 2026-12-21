@@ -77,6 +77,9 @@ pub fn prepare(
     let mut after = before.clone();
     after.canvas = viewport;
     after.halo = Some(theme.ink_halo());
+    after.builtin_overlay = after.surface == crate::record::Surface::Overlay
+        && matches!(surface, SurfaceGeometry::Overlay { .. })
+        && (*theme == Theme::default() || *theme == Theme::light());
     if !ticket.extras.is_empty() {
         after
             .extras

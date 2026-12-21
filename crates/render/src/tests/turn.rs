@@ -31,8 +31,8 @@ use windows::Win32::Foundation::HWND;
 use super::{FAMILY, filler};
 use crate::{
     BatchLease, BuildInput, Color, Cursor, Event, EventSink, Exit, Failure, FrameLease, GeometryId,
-    HostId, Label, Open, Opened, Outcome, Part, Refusal, RenderCache, Renderer, Report, RequestId,
-    Sheet, Shutdown, SubmissionId, Tick,
+    HostId, Label, LabelHalo, Open, Opened, Outcome, Part, Refusal, RenderCache, Renderer, Report,
+    RequestId, Sheet, Shutdown, SubmissionId, Tick,
     handle::REFUSE_SPAWN,
     limits::PICTURES,
     stage::{
@@ -1923,7 +1923,7 @@ fn ink_label(scale: u16) -> Label {
             opacity: 1.0,
         },
         recolour: true,
-        halo: false,
+        halo: LabelHalo::Off,
         scale,
     }
 }
