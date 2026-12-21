@@ -9,6 +9,7 @@ use kumochi_shell_core::custody::{
     Answer, EditorId, Entered, Field, Offer, Pane, SlotKey, Source, Write,
 };
 use kumochi_shell_core::strings::Text;
+use nsh_core::StampedValue;
 use nsh_core::element::{Owner, Signal, Stored, create_root, signal, stored, untracked};
 
 use crate::platform::shell::chat::boxed::{BoxInput, BoxTold};
@@ -32,6 +33,8 @@ pub(crate) enum Phase {
 pub(crate) struct BoxEditor {
     pub(crate) draft: Signal<String>,
     pub(crate) phase: Signal<Phase>,
+    /// How many writes set the draft: the stamp that sends each one to its field.
+    written: Signal<u64>,
     id: Stored<Option<EditorId>>,
     /// Custody's source for the field, once `Entered` said it.
     at: Stored<Option<Source>>,
@@ -237,6 +240,7 @@ impl BoxEditor {
             (
                 signal(String::new()),
                 signal(Phase::Gone),
+                signal(0),
                 stored(None),
                 stored(None),
                 stored(None),
@@ -244,10 +248,11 @@ impl BoxEditor {
                 stored(None),
             )
         });
-        let (draft, phase, id, at, erased, entered, post) = make;
+        let (draft, phase, written, id, at, erased, entered, post) = make;
         Self {
             draft,
             phase,
+            written,
             id,
             at,
             erased,
@@ -270,6 +275,15 @@ impl BoxEditor {
         editor.id.replace(Some(at.editor));
         editor.at.replace(Some(at));
         editor
+    }
+
+    /// What the field shows: the draft, stamped with the last write that set it, so each such
+    /// write reaches the field even when its words are unchanged or empty.
+    pub(crate) fn value(self) -> impl Fn() -> StampedValue + Copy + 'static {
+        move || StampedValue {
+            text: self.draft.get(),
+            stamp: self.written.get(),
+        }
     }
 
     /// Where the box's events go: its host's route to the pump.
@@ -400,6 +414,7 @@ impl BoxEditor {
                             let rest = rest.trim_start().to_owned();
                             let edits = u32::from(!rest.is_empty());
                             self.draft.set(rest);
+                            self.written.update(|n| *n += 1);
                             Answer::Applied(Source { edits, ..fresh })
                         }
                         None => Answer::Declined(at),
@@ -409,6 +424,7 @@ impl BoxEditor {
             (Some(cond), None) if cond != at => Answer::Declined(at),
             _ => {
                 self.draft.set(write.words.as_str().to_owned());
+                self.written.update(|n| *n += 1);
                 Answer::Applied(fresh)
             }
         };

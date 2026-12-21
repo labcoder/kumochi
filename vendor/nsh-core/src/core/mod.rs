@@ -8718,7 +8718,8 @@ impl<M: TextEngine> Core<M> {
                     flags |= dirty::NATIVE;
                 }
             }
-            Prop::Value(value) => {
+            // A stamped value's new stamp alone re-sends the prop; the text decides as for `value`.
+            Prop::Value(value) | Prop::StampedValue(crate::StampedValue { text: value, .. }) => {
                 if let Some(input) = node.input.as_mut()
                     && !input.config.sensitive
                 {
