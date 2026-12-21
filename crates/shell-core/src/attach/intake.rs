@@ -23,7 +23,8 @@ static READING: AtomicBool = AtomicBool::new(false);
 
 /// Reads the file at `path`, as the user picked it, and seals it to `fit` in a sealing worker
 /// started from the brain's `exe`, ending at `deadline`: during the open, a read or the seal.
-/// Blocking, so never on the UI thread.
+/// Blocking, so never on the UI thread. One file is read at a time across the process: a call
+/// while another's reader still runs, even one that has timed out, is `Busy` and reads nothing.
 ///
 /// # Errors
 /// [`SealError`].
@@ -52,14 +53,14 @@ pub fn seal_file(
 /// waits for it until `deadline`. Then that thread's blocking open or read is cancelled and this
 /// returns `TimedOut` without waiting for it: an open or read the OS can't cancel ends on its own,
 /// and what it read is zeroed when it does. While `reading` shows a reader still running, this is
-/// `Unavailable` and starts none.
+/// `Busy` and starts none.
 fn until(
     reading: &'static AtomicBool,
     deadline: Instant,
     intake: impl FnOnce() -> Result<Zeroizing<Vec<u8>>, SealError> + Send + 'static,
 ) -> Result<Zeroizing<Vec<u8>>, SealError> {
     if reading.swap(true, Ordering::AcqRel) {
-        return Err(SealError::Unavailable);
+        return Err(SealError::Busy);
     }
     let (sent, got) = mpsc::sync_channel(1);
     let reader = thread::Builder::new()
@@ -73,6 +74,7 @@ fn until(
                     intake()
                 }
             };
+            // The guard has cleared, so a caller that gets this answer can start the next intake.
             drop(sent.send(read));
         })
         .map_err(|_| {

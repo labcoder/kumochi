@@ -363,7 +363,7 @@ It blocks, so it runs off the UI thread:
   passed, and the caller waits for it only until the deadline. Then that thread's blocking open
   or read is cancelled (`CancelSynchronousIo` on Windows) and the caller gets `TimedOut` at once.
   An open or read the OS can't cancel, such as a stalled disk served by a user-mode driver, ends
-  on its own later; what it read is zeroed then. Until it ends, another intake is `Unavailable`
+  on its own later; what it read is zeroed then. Until it ends, another intake is `Busy`
   and starts no thread, so stalled readers don't pile up. The deadline also bounds the seal.
 - Elsewhere the open fails closed, as `Unavailable`.
 
