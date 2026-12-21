@@ -131,16 +131,20 @@ fn a_live_hold_prunes_expired_geometry_and_interpolates_the_release_alphas() {
             }
         }
     }
+    assert_oversized_hold_refused(&mut gpu, thawed);
+}
+
+fn assert_oversized_hold_refused(gpu: &mut Gpu, line: HoldLine<'_>) {
     let oversized = [7680, 4320];
     let line = HoldLine {
         display: DisplayRef(PhysicalRect {
             size: oversized,
-            ..display.0
+            ..line.display.0
         }),
         ..line
     };
     assert_eq!(
-        gpu.write_live_hold(line, 3, start + Duration::from_millis(1702), oversized),
+        gpu.write_live_hold(line, 3, line.start + Duration::from_millis(1501), oversized),
         None,
         "the budget refuses the mask, without an opaque fallback"
     );

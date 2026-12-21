@@ -773,41 +773,43 @@ impl Brain {
     /// closes. At the next start, runs still active in the store become `failed(crash)`;
     /// committed outcomes stay, and uncommitted work may be lost. Reports what each later stage
     /// was seen to do.
-    pub(crate) async fn close(mut self) -> Shutdown {
-        self.settings_owed = Some(settings::Owed::default());
-        self.local.cancel_check();
-        let deadline = Instant::now() + close_wait();
-        self.voice_quit();
-        self.pump_settings_offline();
-        self.finish_filing(deadline).await;
-        let settled = tokio::time::timeout(close_wait(), async {
-            while self.coordinator.ending_runs() > 0 {
-                let Some(input) = self.inputs.recv().await else {
-                    break;
-                };
-                self.offline(input);
+    pub(crate) fn close(mut self) -> Pin<Box<dyn Future<Output = Shutdown> + Send>> {
+        Box::pin(async move {
+            self.settings_owed = Some(settings::Owed::default());
+            self.local.cancel_check();
+            let deadline = Instant::now() + close_wait();
+            self.voice_quit();
+            self.pump_settings_offline();
+            self.finish_filing(deadline).await;
+            let settled = tokio::time::timeout(close_wait(), async {
+                while self.coordinator.ending_runs() > 0 {
+                    let Some(input) = self.inputs.recv().await else {
+                        break;
+                    };
+                    self.offline(input);
+                }
+            })
+            .await;
+            if settled.is_err() {
+                let ending = self.coordinator.ending_runs();
+                tracing::warn!(ending, "closing before the store confirmed every run");
+            }
+            // Its own wait from here, unlike Quit's one deadline.
+            let store = self.close_store(Instant::now() + close_wait()).await;
+            let settings = self.drain_settings_by(deadline).await;
+            let claude = self.close_claude(deadline).await;
+            let account = self
+                .account
+                .close(deadline, Instant::now() + REFRESH_WAIT)
+                .await;
+            Shutdown {
+                quit: None,
+                store,
+                settings,
+                claude,
+                account,
             }
         })
-        .await;
-        if settled.is_err() {
-            let ending = self.coordinator.ending_runs();
-            tracing::warn!(ending, "closing before the store confirmed every run");
-        }
-        // Its own wait from here, unlike Quit's one deadline.
-        let store = self.close_store(Instant::now() + close_wait()).await;
-        let settings = self.drain_settings_by(deadline).await;
-        let claude = self.close_claude(deadline).await;
-        let account = self
-            .account
-            .close(deadline, Instant::now() + REFRESH_WAIT)
-            .await;
-        Shutdown {
-            quit: None,
-            store,
-            settings,
-            claude,
-            account,
-        }
     }
 
     /// Closes the store thread by `deadline`. Its receipt proves SQLite closed, not that its
