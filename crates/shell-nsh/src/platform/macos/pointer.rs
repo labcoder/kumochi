@@ -527,7 +527,7 @@ fn watched(left: Left) -> bool {
 /// again; else it is the shown drawing's, the typing panel's own while that has the keyboard.
 fn escape_pressed() {
     if native::owner() == kumochi_shell_core::escape::SpeechEscapeOwner::Panel
-        && let Some(serial) = crate::platform::panel::dismiss_escape_owner()
+        && let Some(serial) = crate::platform::dismiss_escape_owner()
     {
         binding::tell(NativeEvent::DismissEscape(serial));
         return;

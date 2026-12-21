@@ -40,8 +40,6 @@ mod header;
 #[path = "panel/serving.rs"]
 pub(crate) mod serving;
 
-#[cfg(any(windows, target_os = "macos"))]
-pub(crate) use dismiss::dismiss_escape_owner;
 use fit::{Fit, Fitted};
 
 /// The panel's frame against the dock: its rounded rectangle in physical pixels, and the scale.
@@ -357,7 +355,7 @@ impl Panel {
         if self.opening.get() != Some(opening) {
             return None;
         }
-        self.close_dismissal(None);
+        self.close_dismissal();
         self.retire_connections();
         self.opening.set(None);
         if let Some(header) = self.header.get() {
@@ -381,7 +379,7 @@ impl Panel {
         now: Instant,
         shortcut: Option<PairedLease>,
     ) -> (Arrival, async_channel::Receiver<()>) {
-        self.close_dismissal(None);
+        self.close_dismissal();
         self.retire_connections();
         self.stop_arrival();
         self.back_tab.set(None);
@@ -618,7 +616,7 @@ impl Panel {
                 && panel.window_life.get() == Some(life)
                 && let Some(opening) = panel.opening.get()
             {
-                panel.close_dismissal(None);
+                panel.close_dismissal();
                 panel.check_departure(opening);
             }
         });
@@ -673,7 +671,7 @@ impl Panel {
     /// the UI sent before it served the reopen can be handled after `begin`; the engine dispatches it
     /// no later than the turn after the frame answer, before it can poll the shape answer that shows
     /// the panel.
-    fn escape(&self, life: u64) {
+    fn escape(self: &Rc<Self>, life: u64) {
         if self.window_life.get() == Some(life)
             && let Some(serial) = self
                 .dismissal

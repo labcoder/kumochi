@@ -90,6 +90,29 @@ fn a_plain_escape_is_the_panels_only_for_a_live_window_with_a_panel_in_front() {
 }
 
 #[test]
+fn a_focused_picker_takes_either_registered_escape_without_releasing_the_hold() {
+    let live = HWND(std::ptr::without_provenance_mut(1));
+    let keys = Keys::new(|| true, None).with_dismiss_escape(|| Some(13));
+    let seen = Rc::new(Cell::new(None));
+    let record = Rc::clone(&seen);
+    assert!(
+        keys.deliver
+            .set(Box::new(move |event, at| {
+                record.set(Some((event, at.dismiss_escape)));
+                None
+            }))
+            .is_ok()
+    );
+    keys.escapes.plain_id.set(7);
+    keys.escapes.talk.set(5);
+    for key in [7, 5] {
+        assert!(keys.on_message(live, WM_HOTKEY, WPARAM(key), LPARAM(0)));
+        assert_eq!(seen.replace(None), Some((Event::Escape, Some(13))));
+        assert_eq!(keys.escapes.talk.get(), 5);
+    }
+}
+
+#[test]
 fn a_second_arm_on_the_thread_is_refused_before_it_registers() {
     let keys = Keys::default();
     super::PROXY.set(HWND(std::ptr::without_provenance_mut(1)));

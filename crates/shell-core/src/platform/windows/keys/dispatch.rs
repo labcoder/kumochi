@@ -170,24 +170,21 @@ impl Keys {
         let mut at = EventTime::new(Instant::now());
         let mut id = None;
         let event = match message {
-            _ if self.plain_escape(message, wparam) => {
+            _ if self.plain_escape(message, wparam)
+                || hotkey::fired(message, wparam, self.escapes.talk.get()) =>
+            {
+                let plain = self.plain_escape(message, wparam);
                 if !hwnd.is_invalid() && (self.owns_escape)() {
-                    at.speech_escape_owner = crate::escape::SpeechEscapeOwner::Panel;
-                    at.dismiss_escape = (self.dismiss_escape)();
-                }
-                if at.dismiss_escape.is_none() {
-                    self.physical.borrow_mut().reset();
-                }
-                Event::Escape
-            }
-            _ if hotkey::fired(message, wparam, self.escapes.talk.get()) => {
-                if !hwnd.is_invalid() && (self.owns_escape)() {
+                    if plain {
+                        at.speech_escape_owner = crate::escape::SpeechEscapeOwner::Panel;
+                    }
                     at.dismiss_escape = (self.dismiss_escape)();
                 }
                 if at.dismiss_escape.is_some() {
                     Event::Escape
                 } else {
-                    self.physical.borrow_mut().reset()
+                    let reset = self.physical.borrow_mut().reset();
+                    if plain { Event::Escape } else { reset }
                 }
             }
             WM_INPUT => {

@@ -258,7 +258,7 @@ impl KeysUi {
         let stamp = hold.hold.next_stamp()?;
         let keys = Rc::new(
             Keys::new(panel_owns_escape, None)
-                .with_dismiss_escape(crate::platform::panel::dismiss_escape_owner),
+                .with_dismiss_escape(crate::platform::dismiss_escape_owner),
         );
         let told = Rc::clone(&hold);
         let escape = escape_lease(&keys, move |refused| {

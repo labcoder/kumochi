@@ -6,27 +6,20 @@ use kumochi_shell_core::presenter::DismissTarget;
 use kumochi_shell_core::strings::Text;
 use nsh_core::KeyCapture;
 use nsh_core::element::{
-    Accessible, Element, ElementRef, Interactive, IntoElement, ParentElement, Styled, dynamic,
-    effect, element_ref, px, request_animation_frame, scroll, view, when,
+    Accessible, Element, Interactive, IntoElement, ParentElement, Styled, dynamic, effect,
+    element_ref, px, request_animation_frame, scroll, view, when,
 };
 use nsh_core::keymap::{Key, Keystroke, Modifiers};
 
 use super::Panel;
 use crate::drawing::{DismissChoice, DismissOffer};
 use crate::platform::shell::NativeEvent;
-use crate::platform::{Os, Watch};
+use crate::platform::{DISMISS_ESCAPE, Os, Watch};
 use crate::ui::button::{Kind, compact};
 use crate::ui::text::caption;
 use crate::words::catalog;
 
 static SERIAL: AtomicU64 = AtomicU64::new(1);
-static ESCAPE: AtomicU64 = AtomicU64::new(0);
-
-#[cfg(any(windows, target_os = "macos"))]
-pub(crate) fn dismiss_escape_owner() -> Option<u64> {
-    let serial = ESCAPE.load(Relaxed);
-    (serial != 0).then_some(serial)
-}
 
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct Picker {
@@ -60,7 +53,7 @@ impl Panel {
             .try_send(NativeEvent::ArmDismissal { opening, serial })
             .is_ok()
         {
-            ESCAPE.store(serial, Relaxed);
+            DISMISS_ESCAPE.store(serial, Relaxed);
             self.dismissal.set(Some(Picker {
                 serial,
                 opening,
@@ -78,34 +71,42 @@ impl Panel {
         });
     }
 
-    pub(in crate::platform) fn dismiss_escape(&self, serial: u64) {
+    pub(in crate::platform) fn dismiss_escape(self: &Rc<Self>, serial: u64) {
         if self
             .dismissal
             .with_untracked(|p| p.as_ref().is_some_and(|p| p.serial == serial))
         {
-            self.close_dismissal(self.dismiss_button.get());
+            self.close_and_refocus();
         }
     }
 
-    pub(super) fn close_dismissal(&self, focus: Option<ElementRef>) {
-        let mut closed = None;
-        self.dismissal.update(|picker| closed = picker.take());
-        if let Some(picker) = closed {
-            ESCAPE
-                .compare_exchange(picker.serial, 0, Relaxed, Relaxed)
+    pub(super) fn close_dismissal(&self) {
+        if let Some(serial) = self
+            .dismissal
+            .with_untracked(|p| p.as_ref().map(|p| p.serial))
+        {
+            DISMISS_ESCAPE
+                .compare_exchange(serial, 0, Relaxed, Relaxed)
                 .ok();
-            if let Some(focus) = focus {
-                let dismissal = self.dismissal;
-                drop(request_animation_frame(move |_| {
-                    if dismissal.try_get() == Some(None) {
-                        focus.focus();
-                    }
-                }));
-            }
+            self.dismissal.set(None);
         }
     }
 
-    fn choose_dismissal(&self, serial: u64, choice: DismissChoice) {
+    fn close_and_refocus(self: &Rc<Self>) {
+        self.close_dismissal();
+        if let (Some(opening), Some(focus)) = (self.opening.get(), self.dismiss_button.get()) {
+            let panel = Rc::downgrade(self);
+            drop(request_animation_frame(move |_| {
+                if panel.upgrade().is_some_and(|panel| {
+                    panel.opening.get() == Some(opening) && panel.dismissal.try_get() == Some(None)
+                }) {
+                    focus.focus();
+                }
+            }));
+        }
+    }
+
+    fn choose_dismissal(self: &Rc<Self>, serial: u64, choice: DismissChoice) {
         let chosen = self.dismissal.with_untracked(|picker| {
             let picker = picker
                 .as_ref()
@@ -116,7 +117,7 @@ impl Panel {
             Some((picker.opening, Arc::clone(offer)))
         });
         if let Some((opening, offer)) = chosen {
-            self.close_dismissal(self.dismiss_button.get());
+            self.close_and_refocus();
             drop(self.natives.try_send(NativeEvent::ConfirmDismissal {
                 opening,
                 offer,
@@ -252,5 +253,53 @@ impl Panel {
                     _ => view().child(caption(words.get(Text::DismissUnavailable))),
                 })
             })))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Instant;
+
+    use nsh_core::element::{Owner, Runtime};
+
+    use super::{NativeEvent, Panel, State};
+
+    #[test]
+    fn an_earlier_pickers_reply_and_escape_cannot_cancel_a_reopened_panel() {
+        let runtime = Runtime::default();
+        let _entered = runtime.enter();
+        let (send, reports) = async_channel::unbounded();
+        let panel = Panel::new(send, Owner::detached());
+        let now = Instant::now();
+
+        let arm = |opening| {
+            panel.begin(opening, now);
+            panel.window_life.set(Some(opening));
+            panel.arm_dismissal(opening);
+            match reports.try_recv() {
+                Ok(NativeEvent::ArmDismissal {
+                    opening: found,
+                    serial,
+                }) if found == opening => serial,
+                _ => panic!("expected the panel's picker request"),
+            }
+        };
+        let old = arm(1);
+        let current = arm(2);
+        panel.dismiss_offer(old, None);
+        panel.dismiss_escape(old);
+        assert_eq!(
+            panel.dismissal.with_untracked(|p| {
+                p.as_ref()
+                    .map(|p| (p.serial, matches!(p.state, State::Checking)))
+            }),
+            Some((current, true))
+        );
+        panel.escape(2);
+        assert!(panel.dismissal.get_untracked().is_none());
+        assert!(
+            reports.is_empty(),
+            "the picker did not send an ordinary Esc"
+        );
     }
 }
