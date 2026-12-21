@@ -27,7 +27,7 @@ thickness, and ambient occlusion. A `Framing` places the cloud in the square; `C
 room for the shadow and gives the edge a soft vapour band about a pixel wide. The bake's cost
 grows with the size squared, so it runs when the size or display scale changes, never per frame
 and never inside GPUI's paint. `kumo_view::still` bakes once and shades the still pose for a window
-that shows Kumo without animating it, such as onboarding's welcome.
+that shows Kumo without animating it, such as GPUI's onboarding welcome.
 
 Tests cover the field's sign inside and outside, the framing's centre and corner, the bake's
 empty corners and covered middle, the soft band against a crisp one, determinism, and the empty
@@ -494,17 +494,17 @@ flowchart LR
   Day ground and shading the sky foot toward Kumo's shadow tone. The shared material stays
   fixed. One soft radial paint sits entirely inside the crown, behind the eyes. Its opacity
   follows the same expression as the two strokes per eye: the scale, arch and light share
-  the same 240 ms arrival, which starts only once the owning Welcome window reports visible
-  and not minimized. The light clears when the eyes return to their pills. Restore does not
-  replay or extend the cue, and reduced motion leaves the light off even when it interrupts
-  the arrival. It adds no driver, shader or presenter state.
+  the 240 ms settle. After settling, both eyes hold a glance down toward the name field.
+  The responsive slot reserves room for the figure and its float without increasing the
+  row height at minimum size or with large text.
 - **Small plain Welcome art.** The four existing rounded pieces share Greeting's fixed
-  upper-left to lower-right body paint, without its radial light, in the same 80 × 64-point
-  slot. In Dusk only, the small guide keeps the sky tone at the foot instead of shading it
-  toward shadow, so the lower rim stays clearer against the dark ground.
-  The existing arrival briefly compresses the eyes vertically, then restores them.
-  They keep their centers, width and ink. Reduced motion snaps the arrival to the open pose
-  without replay. Voice, About and general fallback art do not use this blink or body paint.
+  upper-left to lower-right body paint in a wider slot, without the radial light.
+  In Dusk only, the guide keeps the sky tone at the foot so the rim stays clearer.
+  The eyes glance toward the next action after settling. Greeting and the small guide share a
+  visibility-scoped timer and native transform drivers for idle floats, blinks and repeat glances.
+  Hiding, minimizing or enabling reduced motion cancels the work; restoring restarts only
+  the idle wait. Voice, About, and the other Kumo fallback art do not use this motion or paint.
+  See [Welcome motion](onboarding.md#welcome-motion) for sizes and timing.
 - **Without the shader.** Reduced motion shows each state's still pose, and only Done's end
   wakes it. When `shaders_available()` is false, the program doesn't compile (the shell logs
   `Kumo's shader didn't compile; drawing the plain Kumo`), or the device refuses its pipeline
