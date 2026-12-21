@@ -849,6 +849,9 @@ import: the order a paint is acknowledged in (`ack_paint`: a failure's effects f
 `StepShown` while the paint counts, then the first paint's start) and the scene watchdog's arming
 (`watchdog`, and `watchdog_fired` or `watchdog_fired_at` at the timer's own time, which do nothing
 once the deadline or the session has changed).
+The watchdog also tells the port whether that instant ends an authored rest: a future motion
+boundary or an authored `after` start, not an admission, expiry, or a later speech onset. The
+port's default keeps its existing deadline-only timer.
 It also dispatches the presenter's effects in order (`scene_effects_at`: a broken stream or a
 refused control ends the connection, and a consumption that ends the session stops the dispatch),
 applies a worker's completion after the effects already ready (`completed`), routes a stop
