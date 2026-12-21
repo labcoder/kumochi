@@ -15,8 +15,8 @@ use kumochi_protocol::message::{
 };
 
 use super::{
-    Cancel, Collection, Discard, Hold, Offer, ReceiptStep, Recognition, Refused, Release, RunStep,
-    Source, Stamp, State, StatusStep, Unsent, VoiceOnly, discard,
+    Cancel, Collection, Discard, FailureReason, Hold, Offer, ReceiptStep, Recognition, Refused,
+    Release, RunStep, Source, Stamp, State, StatusStep, Unsent, VoiceOnly, discard,
 };
 use crate::link::Session;
 use crate::link::output::Denied;
@@ -488,41 +488,48 @@ fn a_release_is_current_only_under_its_own_target_choice_and_pair() {
     let open = Session::detached(STAMP.session, Incarnation(1));
     let yes = || true;
     let never = || -> bool { panic!("read after the hold refused") };
-    let permits = |gesture, target, choice, session| {
-        state.permits(GestureId(gesture), yes, || (target, choice, session), never)
+    let refusal = |gesture, target, choice, session| {
+        state.refusal(GestureId(gesture), yes, || (target, choice, session), never)
     };
-    assert!(state.permits(
-        GestureId(1),
-        yes,
-        || (STAMP.target, STAMP.choice, Some(&open)),
-        yes
-    ));
-    assert!(!permits(2, STAMP.target, STAMP.choice, Some(&open)));
-    assert!(!permits(
-        1,
-        (Some(ThreadId(7)), 4),
-        STAMP.choice,
-        Some(&open)
-    ));
-    assert!(!permits(1, STAMP.target, 3, Some(&open)));
+    assert_eq!(
+        state.refusal(
+            GestureId(1),
+            yes,
+            || (STAMP.target, STAMP.choice, Some(&open)),
+            yes
+        ),
+        None
+    );
+    assert_eq!(
+        refusal(2, STAMP.target, STAMP.choice, Some(&open)),
+        Some(FailureReason::ScreenHoldEnded)
+    );
+    let moved = Some(FailureReason::ScreenTargetMoved);
+    assert_eq!(
+        refusal(1, (Some(ThreadId(7)), 4), STAMP.choice, Some(&open)),
+        moved
+    );
+    assert_eq!(refusal(1, STAMP.target, 3, Some(&open)), moved);
     let next = Session::detached(STAMP.session + 1, Incarnation(1));
-    assert!(!permits(1, STAMP.target, STAMP.choice, Some(&next)));
+    assert_eq!(refusal(1, STAMP.target, STAMP.choice, Some(&next)), moved);
     let seen = || (STAMP.target, STAMP.choice, Some(&open));
-    assert!(
-        !state.permits(
+    assert_eq!(
+        state.refusal(
             GestureId(1),
             || false,
             || panic!("read after untrusted input"),
             never
         ),
+        Some(FailureReason::ScreenInputMoved),
         "an untrusted release"
     );
-    assert!(
-        !state.permits(GestureId(1), yes, seen, || false),
+    assert_eq!(
+        state.refusal(GestureId(1), yes, seen, || false),
+        Some(FailureReason::ScreenLeaseLapsed),
         "a revoked lease"
     );
     open.close();
-    assert!(!permits(1, STAMP.target, STAMP.choice, Some(&open)));
+    assert_eq!(refusal(1, STAMP.target, STAMP.choice, Some(&open)), moved);
 }
 
 #[test]

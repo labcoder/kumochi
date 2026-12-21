@@ -434,7 +434,7 @@ fn a_release_s_screen_goes_once_after_its_last_exclude_and_its_key_up_after_it()
     );
     let started = NativeEvent::WatchStarted {
         lease,
-        started: true,
+        started: Ok(()),
     };
     shell.native(started, now);
     let told = told(&heard);
@@ -485,7 +485,7 @@ fn watch_started(shell: &mut Shell, lease: LeaseGeneration, now: Instant) {
     shell.native(
         NativeEvent::WatchStarted {
             lease,
-            started: true,
+            started: Ok(()),
         },
         now,
     );
@@ -1276,7 +1276,11 @@ fn a_target_unsettled_while_starting_refuses_the_release_even_reanswered() {
         "the re-answer reads On again"
     );
     receipt(&mut shell, join, now);
-    watch_started(&mut shell, lease, now);
+    assert_eq!(
+        refusal(|| watch_started(&mut shell, lease, now)),
+        "ScreenReleaseNotDue",
+        "the latched release went with the offer, though the notice reads On again"
+    );
     assert_eq!(counts(&told(&heard)), (0, 1), "no release, one key-up");
     assert!(!shell.capture.has_published_capture(now));
     assert!(given_back(&shell));
@@ -1343,21 +1347,67 @@ fn a_display_change_or_the_lease_s_end_while_starting_still_ends_the_hold() {
     }
 }
 
-/// A refused screen release's warning names the guard that refused it, one per road: the watch
-/// the UI thread couldn't start, a display change and the lease's lifetime while starting, an
-/// offer republished while starting, and a model change that took the hold's input. Mutation:
-/// log every refusal under one reason.
+/// The reason the one release refusal `road` logs names.
+fn refusal(road: impl FnOnce()) -> String {
+    let log = kumochi_shell_core::presenter::fixture::logged(road);
+    let failed: Vec<_> = (log.lines())
+        .filter(|line| line.contains("voice::release: held speech input failed"))
+        .collect();
+    let [line] = failed[..] else {
+        panic!("one release failure: {log}");
+    };
+    let (_, reason) = line
+        .rsplit_once("reason=")
+        .expect("the failure names a reason");
+    reason.to_owned()
+}
+
+/// A refused screen release's warning names the guard that refused it, one per road: a watch the
+/// UI thread couldn't start for now or for good, a quit, a lost session and lost keys while
+/// starting, a display change and the lease's lifetime while starting, an offer republished while
+/// starting, and a model change that took the hold's input. Mutation: log every refusal under one
+/// reason.
 #[test]
 fn a_refused_release_names_its_guard() {
-    use kumochi_shell_core::presenter::fixture::logged;
-
     type Road = fn(&mut Shell, LeaseGeneration, Instant);
-    let roads: [(Road, &str); 5] = [
+    let roads: [(Road, &str); 9] = [
         (
             |shell, lease, now| {
                 let started = NativeEvent::WatchStarted {
                     lease,
-                    started: false,
+                    started: Err(Unstarted::NotNow),
+                };
+                shell.native(started, now);
+            },
+            "ScreenWatchNotReady",
+        ),
+        (
+            |shell, lease, now| {
+                assert!(matches!(shell.end(Act::Quit), Some(Act::Quit)));
+                watch_started(shell, lease, now);
+            },
+            "ScreenQuit",
+        ),
+        (
+            |shell, lease, now| {
+                shell.session.as_ref().expect("connected").close();
+                watch_started(shell, lease, now);
+            },
+            "ScreenSessionClosed",
+        ),
+        (
+            |shell, lease, now| {
+                // As the watch reads lost keys before their loss ends the hold.
+                shell.keys.state = KeysState::Lost(KeysLoss::Failed);
+                watch_started(shell, lease, now);
+            },
+            "ScreenKeysLost",
+        ),
+        (
+            |shell, lease, now| {
+                let started = NativeEvent::WatchStarted {
+                    lease,
+                    started: Err(Unstarted::Gone),
                 };
                 shell.native(started, now);
             },
@@ -1410,19 +1460,23 @@ fn a_refused_release_names_its_guard() {
         let now = Instant::now();
         let (mut shell, heard, join, lease) = starting(now);
         receipt(&mut shell, join, now);
-        let log = logged(|| road(&mut shell, lease, now));
-        let failed: Vec<_> = (log.lines())
-            .filter(|line| line.contains("held speech input failed"))
-            .collect();
-        let [line] = failed[..] else {
-            panic!("one failure for {reason}: {log}");
-        };
-        assert!(
-            line.ends_with(&format!("reason={reason}")),
-            "{reason}: {line}"
-        );
+        assert_eq!(refusal(|| road(&mut shell, lease, now)), reason);
         assert_eq!(counts(&told(&heard)).0, 0, "{reason}: no screen release");
     }
+}
+
+/// A release whose control write fails names the write. Mutation: log the write's failure under
+/// any other reason.
+#[test]
+fn a_release_whose_write_fails_names_the_write() {
+    let now = Instant::now();
+    let (mut shell, heard, join, lease) = starting(now);
+    receipt(&mut shell, join, now);
+    drop(heard);
+    assert_eq!(
+        refusal(|| watch_started(&mut shell, lease, now)),
+        "ScreenReleaseSend"
+    );
 }
 
 /// H1c. The session is lost while the watch starts with the microphone joined: the watch is
@@ -1707,7 +1761,7 @@ fn a_watch_that_cannot_start_skips_the_hold_s_mark() {
     shell.native(
         NativeEvent::WatchStarted {
             lease: *lease,
-            started: false,
+            started: Err(Unstarted::Gone),
         },
         now,
     );
@@ -1897,8 +1951,13 @@ fn a_change_before_the_start_s_answer_refuses_the_release() {
         panic!("one start: {asks:?}");
     };
     changed.set();
-    receipt(&mut shell, join, now);
-    watch_started(&mut shell, *lease, now);
+    assert_eq!(
+        refusal(|| {
+            receipt(&mut shell, join, now);
+            watch_started(&mut shell, *lease, now);
+        }),
+        "ScreenWatchChanged"
+    );
     assert!(given_back(&shell));
     assert_eq!(counts(&told(&heard)).0, 0, "no screen release");
 }
@@ -2548,7 +2607,7 @@ fn a_pictured_send_that_fails_before_its_write_is_refused_once_and_frees_the_box
                 let lease = typed.covered(now);
                 let event = NativeEvent::WatchStarted {
                     lease,
-                    started: false,
+                    started: Err(Unstarted::Gone),
                 };
                 typed.shell.native(event, now);
                 typed.shell.exclusion_turn(now);
