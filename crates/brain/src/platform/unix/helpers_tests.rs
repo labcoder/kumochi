@@ -24,6 +24,7 @@ const BOUND: Duration = Duration::from_secs(10);
 const SPEECH: &str = crate::SPEECH_WORKER;
 const BRAIN: &str = "KUMOCHI_HELPERS_TEST_BRAIN";
 const HERE: &str = "platform::unix::process::helpers_tests::";
+const LEAF_PID: &str = "leaf.pid";
 const RETRY: Duration = Duration::from_millis(20);
 const ADMIT: &str = concat!(
     "printf '\\0010123456789abcdef' >&3\n",
@@ -203,7 +204,7 @@ fn retirement_ends_a_registered_leaf_during_its_exchange() {
     assert_eq!(job.all_reaped().map_err(|error| error.kind()), Ok(()));
 }
 
-/// Stands in for a brain when the parent test runs it: holds the lock, starts one leaf, prints its
+/// Stands in for a brain when the parent test runs it: holds the lock, starts one leaf, records its
 /// pid and exits without its job's cleanup, as a crashed brain would.
 fn brain_child(scratch: &Path) {
     let path = scratch.join("edition.helpers.lock");
@@ -211,7 +212,8 @@ fn brain_child(scratch: &Path) {
         Job::admitted(held(&path), scratch.join("leaf"), LeafLaunch::fixture()).expect("the job");
     let (helper, _pipes) =
         Job::spawn_piped(&scratch.join("leaf"), SPEECH, &[&job]).expect("a leaf");
-    println!("leaf={}", helper.pid());
+    std::fs::write(scratch.join(LEAF_PID), helper.pid().to_string())
+        .expect("record the leaf's pid");
     std::process::exit(0);
 }
 
@@ -223,23 +225,17 @@ fn run_brain(test: &str, scratch: &Path) -> (Group, libc::pid_t) {
     command
         .args(["--exact", &format!("{HERE}{test}"), "--nocapture"])
         .env(BRAIN, scratch)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    let (group, stdout, _) = Group::spawn(&mut command).expect("the brain stand-in");
+        .stdout(Stdio::null());
+    let (group, _, _) = Group::spawn(&mut command).expect("the brain stand-in");
     drop(spawning);
-    let mut out = String::new();
-    stdout
-        .expect("the output")
-        .read_to_string(&mut out)
-        .expect("read to its end");
-    group
+    let status = group
         .observe_exit(Instant::now() + BOUND)
         .expect("the stand-in exited");
-    let leaf = out
-        .lines()
-        .find_map(|line| line.strip_prefix("leaf="))
-        .and_then(|pid| pid.parse().ok())
-        .expect("the leaf's pid");
+    assert_eq!(status.exit_status(), Some(0), "the stand-in exited cleanly");
+    let leaf = std::fs::read_to_string(scratch.join(LEAF_PID))
+        .expect("read the leaf's pid")
+        .parse()
+        .expect("parse the leaf's pid");
     (group, leaf)
 }
 
