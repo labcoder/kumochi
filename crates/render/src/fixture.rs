@@ -233,13 +233,30 @@ impl Stage {
     /// If that frame carries no hold or did not use the requested frozen clock.
     #[must_use]
     pub fn hold_answer(&self, elapsed_ms: u32, frozen_at: Option<Instant>) -> Option<Event> {
+        self.hold_paint_answer(crate::stage::HoldPaint::Timed(elapsed_ms), frozen_at)
+    }
+
+    /// Answers a frozen frame that drew the budget fallback's opaque stroke.
+    ///
+    /// # Panics
+    /// If that frame does not carry the requested frozen hold.
+    #[must_use]
+    pub fn opaque_hold_answer(&self, frozen_at: Instant) -> Option<Event> {
+        self.hold_paint_answer(crate::stage::HoldPaint::Opaque, Some(frozen_at))
+    }
+
+    fn hold_paint_answer(
+        &self,
+        paint: crate::stage::HoldPaint,
+        frozen_at: Option<Instant>,
+    ) -> Option<Event> {
         self.answer(Outcome::Presented, None).map(|event| {
             assert_eq!(
                 event.hold_frame().map(|(line, _)| line.frozen_at),
                 Some(frozen_at),
                 "the frame must carry the expected hold clock"
             );
-            event.with_hold(Some(Ok(crate::stage::HoldPaint::Timed(elapsed_ms))))
+            event.with_hold(Some(Ok(paint)))
         })
     }
 

@@ -569,6 +569,41 @@ fn a_drawn_hold_waits_for_its_frozen_frame_and_releases_only_that_faded_ink() {
 }
 
 #[test]
+fn an_opaque_hold_clears_on_its_capture_done_without_starting_a_fade() {
+    let up = Instant::now();
+    let down = up - Duration::from_millis(1250);
+    let (mut shell, stage, heard) = screen_ready(down);
+    let (join, _) = screen_hold(&mut shell, &stage, down);
+    let Scenes::Drawn(drawings) = &mut shell.scenes else {
+        unreachable!("the shell draws");
+    };
+    drawings.cursor = Box::new(move || Some((ACROSS, down)));
+    shell.stage(stage.tick_at(down, Some(Duration::from_millis(8))));
+    shell.drawn();
+    told(&heard);
+    release(&mut shell, ACROSS, up);
+    shell.stage_at(stage.hold_answer(1250, None).expect("moving frame"), up);
+    shell.drawn();
+    shell.stage_at(stage.opaque_hold_answer(up).expect("frozen frame"), up);
+    let excludes = snapshots(&mut shell, up);
+    land(&mut shell, excludes, up);
+    let exclude = drawing_exclude(&stage);
+    drawing_excluded(&mut shell, &stage, exclude, up);
+    let lease = start(&mut shell).expect("watch starts");
+    receipt(&mut shell, join, up);
+    watch_started(&mut shell, lease, up);
+    assert_eq!(counts(&told(&heard)), (1, 1));
+    assert!(matches!(&shell.scenes, Scenes::Drawn(drawings) if
+        drawings.hold_line().is_some_and(|line| line.frozen_at == Some(up))));
+
+    shell.apply(LinkEvent::CaptureDone {
+        generation: 1,
+        capture_for: CaptureFor::Gesture(G1),
+    });
+    assert!(matches!(&shell.scenes, Scenes::Drawn(drawings) if drawings.hold_line().is_none()));
+}
+
+#[test]
 fn a_drawn_hold_has_two_refresh_intervals_to_freeze_or_releases_voice_only() {
     let up = Instant::now();
     let down = up.checked_sub(Duration::from_millis(1499)).unwrap();

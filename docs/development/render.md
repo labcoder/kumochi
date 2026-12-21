@@ -1678,9 +1678,12 @@ flowchart LR
   FIFO can retain an accepted frame before the user sees it. If the mask cannot fit the device
   budget, the stage uses the original opaque stroke and returns that mode in the same receipt.
   For example, a 7680×4320 surface and mask would need 1,061,683,216 bytes before the fixed
-  buffers, above the 863,371,264-byte cap. The opaque stroke uses the already charged line slot
-  and waits rather than interrupting a split picture build. Its confirmed release uses the full
-  stroke, without fading. Other failures still refuse the hold; a picture cut fences older
+  buffers, above the 863,371,264-byte cap. The opaque stroke uses the already charged line slot.
+  It rebuilds on each submitted hold frame and clears while a split picture build owns the
+  scratch mesh; a release without a confirmed frozen frame is voice only. Close to the budget,
+  freeing picture resources mid-hold can let a later frame use the fading mask instead. An
+  opaque frozen receipt releases the full stroke, without fading. Other failures still refuse
+  the hold; a picture cut fences older
   presentation receipts but not a refusal for the same hold, host, and connection. A secondary
   release with a primary frame in flight keeps its trail and waits for the primary paint decision,
   using the same key-up deadline. A refusal or unresolved deadline is voice only; a successful
