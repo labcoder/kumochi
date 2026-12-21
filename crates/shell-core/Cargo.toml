@@ -102,6 +102,8 @@ keyring.workspace = true
 kumochi-process.workspace = true
 kumochi-storage = { path = "../storage" }
 windows = { version = "0.62", features = [
+    "Wdk_Storage_FileSystem",
+    "Wdk_System_SystemServices",
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
     "Win32_Media_Audio",

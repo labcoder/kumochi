@@ -408,8 +408,9 @@ and the whole tree is searched for a framework's name.
 
 `kumochi-attach-seal` is the file-to-JPEG boundary for chat attachments. It has no shell
 runtime, accounts or UI, and the shell never runs it in its own process:
-`shell-core::attach::seal_in_worker` hands the bytes to the sealing worker (see
-[processes.md](processes.md#the-sealing-worker)) and re-exports only what its reply carries.
+`shell-core::attach::seal_file` reads the picked file through one checked handle (see
+[processes.md](processes.md#reading-a-picked-file)), and `seal_in_worker` hands the bytes to the
+sealing worker and re-exports only what its reply carries.
 It takes bytes, not paths, and the call blocks, so it never runs on the UI thread. It admits PNG, JPEG, GIF and WebP by
 content, checks the 25 MiB input limit, then the 8192-pixel side limit and the 16-million-pixel
 area limit on the canvas the header declares, before decoding pixels, and takes only the first

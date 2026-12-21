@@ -12,7 +12,7 @@ use image::{ExtendedColorType, ImageEncoder as _};
 use kumochi_attach_seal::worker::{read_reply, write_request};
 use kumochi_brain::platform::{Container, Job};
 use kumochi_protocol::constants::{SEAL_CONTAINER, SEAL_WORKER_ARG};
-use kumochi_shell_core::attach::{Fit, Refusal, WorkerError, seal_in_worker};
+use kumochi_shell_core::attach::{Fit, Refusal, SealError, seal_in_worker};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_kumochid");
 
@@ -49,7 +49,7 @@ fn the_worker_refuses_what_isnt_an_image() {
     let sealed = seal_in_worker(Path::new(WORKER), Fit::Default, b"not an image", soon());
     assert_eq!(
         sealed.map(drop),
-        Err(WorkerError::Refused(Refusal::UnsupportedFormat))
+        Err(SealError::Refused(Refusal::UnsupportedFormat))
     );
 }
 
@@ -57,7 +57,7 @@ fn the_worker_refuses_what_isnt_an_image() {
 fn a_worker_past_its_deadline_is_ended() {
     let started = Instant::now();
     let sealed = seal_in_worker(Path::new(WORKER), Fit::Default, &png(64, 64), started);
-    assert_eq!(sealed.map(drop), Err(WorkerError::TimedOut));
+    assert_eq!(sealed.map(drop), Err(SealError::TimedOut));
     assert!(
         started.elapsed() < Duration::from_secs(5),
         "{:?}",

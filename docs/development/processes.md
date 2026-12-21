@@ -340,6 +340,30 @@ can while another process makes or deletes the same one.
 - **The shell** isn't in any job, so a brain crash doesn't take the window with it. Each process
   starts the other detached and, where the starting job allows it, outside that job.
 
+### Reading a picked file
+
+`shell-core::attach::seal_file` reads the file the user picked and seals it in the worker below.
+It blocks, so it runs off the UI thread:
+
+- On Windows it opens one handle, read-only and sharing only reading, so nobody writes the file
+  while it's open, and never follows a link at the path's end. It refuses a directory, a link or
+  other reparse point, a device, an offline or cloud placeholder, anything that isn't on a disk,
+  and a file on a network share or mapped drive: the device under the handle must not mark itself
+  remote, and a failed device query is refused too.
+  Attributes are read before the open through a handle with no data access, so the open can't
+  fetch a placeholder's content, and checked again on the handle. The length comes from that
+  handle.
+- A length over 25 MiB is `InputTooLarge`, and an empty file `UnsupportedFormat`, before anything
+  is read. It reads exactly that many bytes, 64 KiB at a time, into a buffer zeroed on drop,
+  checking the deadline between reads, then reads once more. A file that ends early, or has more
+  below the cap, changed while it was read and is `Unreadable`; more at the cap is
+  `InputTooLarge`.
+- The deadline is checked between reads and bounds the seal, but not the open or a read in
+  progress. Refusing a handle on a network redirector's device and placeholder files doesn't make
+  every read a fast local one: a cloud-synced folder's file whose content is present, or a disk
+  served by a user-mode driver, still opens and can stall a read.
+- Elsewhere the open fails closed, as `Unavailable`.
+
 ### The sealing worker
 
 The shell seals a picked image in `kumochid --seal-worker`, its own child and never the brain's,
