@@ -49,6 +49,8 @@ enum Step {
     Take,
     Bounce,
     Leave(Ed),
+    /// The newest field that left hears one more key before it goes read-only.
+    Late,
     /// The newest editor whose takeover hasn't reached it unmounts.
     Unmount,
     Restore(Ed),
@@ -81,6 +83,9 @@ struct Editor {
     /// Its field is untouched since a clear it declined, or since it took a slot whose parked
     /// words were already sent: a press there must not send them again.
     kept_sent: bool,
+    /// Once it left: where its field stands, counting late keys, and what it still shows until it
+    /// goes read-only.
+    left: Option<(Source, Vec<u32>)>,
 }
 
 /// A sent turn as the test's own ledger keeps it.
@@ -315,8 +320,9 @@ impl World {
         self.editors[i].mounted = false;
         self.writes
             .retain(|w| w.editor != editor.id || w.if_at.is_some());
-        let words = text(&std::mem::take(&mut self.editors[i].field));
-        self.writes.extend(self.c.leave(source, words));
+        let field = std::mem::take(&mut self.editors[i].field);
+        self.editors[i].left = Some((source, field.clone()));
+        self.writes.extend(self.c.leave(source, text(&field)));
     }
 
     fn unpark_sent(&mut self, slot: SlotKey) -> bool {
@@ -688,6 +694,27 @@ impl World {
                     self.leave(i);
                 }
             }
+            Step::Late => {
+                self.flush();
+                let Some(i) = self.editors.iter().rposition(|e| e.left.is_some()) else {
+                    return;
+                };
+                // As with typing, the user takes sent words out of the field first.
+                let elsewhere = self.elsewhere();
+                let kept_sent = std::mem::take(&mut self.editors[i].kept_sent);
+                self.typed += 1;
+                // Custody may drop a late key, but no other word.
+                self.disposed.push(self.typed);
+                self.withdrawn.push(self.typed);
+                let Some((source, shows)) = &mut self.editors[i].left else {
+                    return;
+                };
+                shows.retain(|w| !(kept_sent && elsewhere.contains(w)));
+                shows.push(self.typed);
+                source.edits += 1;
+                let late = self.c.late(*source, text(shows));
+                self.writes.extend(late);
+            }
             Step::Unmount => {
                 if let Some(i) = self.editors.iter().rposition(|e| e.mounted && !e.ready) {
                     self.leave(i);
@@ -889,6 +916,7 @@ impl World {
             field: Vec::new(),
             mounted,
             ready: false,
+            left: None,
         });
     }
 
@@ -1138,6 +1166,7 @@ fn an_unnamed_claim_survives_every_short_order() {
         Step::Clear(Ed::First),
         Step::Press(Ed::Latest),
         Step::Leave(Ed::Latest),
+        Step::Late,
         Step::Enter(SlotKey::Kumo),
         Step::Unmount,
         Step::Show(Shown::Overview),
@@ -1161,6 +1190,7 @@ fn a_named_claim_survives_every_short_order() {
         Step::Refuse,
         Step::Name,
         Step::Leave(Ed::Latest),
+        Step::Late,
         Step::Enter(SlotKey::Kumo),
         Step::Deliver,
         Step::Answer,
@@ -1192,6 +1222,7 @@ fn a_held_item_survives_every_short_order() {
         Step::Type(Ed::Latest),
         Step::Clear(Ed::Latest),
         Step::Leave(Ed::Latest),
+        Step::Late,
         Step::Enter(SlotKey::Kumo),
         Step::Refuse,
         Step::Veto(Veto::ClearMain),
@@ -1222,6 +1253,7 @@ fn a_new_tasks_claim_survives_every_short_order() {
         Step::Type(Ed::Latest),
         Step::Press(Ed::Latest),
         Step::Leave(Ed::Latest),
+        Step::Late,
         Step::Enter(new),
         Step::Deliver,
         Step::Answer,
@@ -1245,6 +1277,7 @@ fn a_waiting_permit_survives_every_short_order() {
         Step::Press(Ed::Latest),
         Step::Canned(Ed::Latest),
         Step::Leave(Ed::Latest),
+        Step::Late,
         Step::Enter(SlotKey::Kumo),
         Step::Unmount,
         Step::Deliver,
@@ -1272,6 +1305,7 @@ fn a_cards_offer_survives_every_short_order() {
         Step::Type(Ed::Latest),
         Step::Ask(Ed::Latest),
         Step::Leave(Ed::Latest),
+        Step::Late,
         Step::Show(Shown::Detail(task)),
         Step::Enter(task),
         Step::Show(Shown::Overview),

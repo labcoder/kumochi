@@ -2014,3 +2014,163 @@ fn a_stop_takes_back_only_the_wait_it_saw() {
         [Told::Resume(Ticket(newer))]
     );
 }
+
+/// A field's late edits reach only the draft it left, newest first and never an older one; an
+/// editor that never left there changes nothing. Mutation: take a late edit from any editor, or
+/// one no newer than the last taken.
+#[test]
+fn a_late_edit_goes_only_to_the_draft_its_field_left_in_order() {
+    let mut c = Custody::default();
+    let first = typed(boxed(&mut c, 1, SlotKey::Kumo), 1);
+    assert_eq!(c.leave(first, "draft".into()), None);
+    let unknown = Source {
+        editor: EditorId(9),
+        ..typed(first, 1)
+    };
+    assert_eq!(c.late(unknown, "other".into()), None);
+    assert_eq!(parked(&c, SlotKey::Kumo), "draft");
+    assert_eq!(c.late(typed(first, 2), "draft, late".into()), None);
+    assert_eq!(c.late(typed(first, 1), "draft, l".into()), None);
+    assert_eq!(c.late(typed(first, 2), "draft, lat".into()), None);
+    assert_eq!(parked(&c, SlotKey::Kumo), "draft, late");
+    show(&mut c, Shown::Detail(SlotKey::Task(B)));
+    let b = typed(boxed(&mut c, 2, SlotKey::Task(B)), 1);
+    assert_eq!(c.leave(b, "b words".into()), None);
+    assert_eq!(c.late(typed(first, 3), "draft, later".into()), None);
+    assert_eq!(parked(&c, SlotKey::Kumo), "draft, later");
+    assert_eq!(parked(&c, SlotKey::Task(B)), "b words");
+    show(&mut c, Shown::Chat);
+    let (_, draft) = mount(&mut c, 3, PANEL, Field::Box, SlotKey::Kumo);
+    assert_eq!(draft, "draft, later");
+}
+
+/// Late edits after a hand-over go to the editor that took the words, as a write conditional on
+/// its untouched takeover: applied, the next late edit follows; declined or past a send, they
+/// go nowhere. Mutation: write them unconditionally, or to the slot once it moved on.
+#[test]
+fn a_late_edit_reaches_only_the_untouched_editor_that_took_its_words() {
+    let mut c = Custody::default();
+    let first = typed(boxed(&mut c, 1, SlotKey::Kumo), 1);
+    let Entered::Deferred { .. } =
+        c.enter(EditorId(2), WINDOW, Field::Box, SlotKey::Kumo, c.pane())
+    else {
+        panic!("the window waits on the panel");
+    };
+    let take = c
+        .leave(first, "hello".into())
+        .expect("the window takes the words");
+    let window = apply(&mut c, &take);
+    let late = c
+        .late(typed(first, 2), "hello, late".into())
+        .expect("a late write");
+    assert_eq!((late.editor, late.if_at), (EditorId(2), Some(window)));
+    assert_eq!(late.words.as_str(), "hello, late");
+    let window = apply(&mut c, &late);
+    let later = c
+        .late(typed(first, 3), "hello, later".into())
+        .expect("a later write");
+    assert_eq!(later.if_at, Some(window));
+    let typed_on = typed(window, 1);
+    assert_eq!(c.answered(later.id, Answer::Declined(typed_on)), None);
+    let after = send(&mut c, typed_on, 1);
+    assert_eq!(c.late(typed(first, 4), "hello, latest".into()), None);
+    assert_eq!(c.leave(typed(after, 1), "mine".into()), None);
+    assert_eq!(parked(&c, SlotKey::Kumo), "mine");
+}
+
+/// A late edit that comes while the takeover of its words is still out replaces them, then follows
+/// the takeover as a conditional write once applied, and the next late edit follows that; an
+/// editor that leaves before applying parks the late words. Mutation: keep the takeover's words
+/// over the late ones, or leave the next late edit waiting on the takeover's generation.
+#[test]
+fn a_late_edit_overtakes_a_takeover_still_out() {
+    for applies in [true, false] {
+        let mut c = Custody::default();
+        let first = typed(boxed(&mut c, 1, SlotKey::Kumo), 1);
+        assert_eq!(c.leave(first, "draft".into()), None);
+        let Entered::Took { write, .. } =
+            c.enter(EditorId(2), PANEL, Field::Box, SlotKey::Kumo, c.pane())
+        else {
+            panic!("the box takes Kumo's slot");
+        };
+        assert_eq!(write.words.as_str(), "draft");
+        assert_eq!(c.late(typed(first, 2), "draft, late".into()), None);
+        if applies {
+            let fresh = at(EditorId(2), &write);
+            let late = c
+                .answered(write.id, Answer::Applied(fresh))
+                .expect("a late write");
+            assert_eq!(
+                (late.if_at, late.words.as_str()),
+                (Some(fresh), "draft, late")
+            );
+            let landed = apply(&mut c, &late);
+            let next = c.late(typed(first, 3), "draft, later".into());
+            assert_eq!(next.map(|write| write.if_at), Some(Some(landed)));
+        } else {
+            let unwritten = Source {
+                editor: EditorId(2),
+                basis: Gen::UNWRITTEN,
+                edits: 0,
+            };
+            assert_eq!(c.leave(unwritten, Content::default()), None);
+            assert_eq!(parked(&c, SlotKey::Kumo), "draft, late");
+        }
+    }
+}
+
+/// A leave that parked words other than the field's own (a carrying write's, at its source) or
+/// handed them to a permit takes no late edit: the words coming home, the sent words and the
+/// item stay where they are. Mutation: record every leave for late edits.
+#[test]
+fn a_late_edit_never_replaces_words_its_field_did_not_hold() {
+    // Words coming home cross the leave: the carrying write's words are parked.
+    let mut c = Custody::default();
+    let first = typed(boxed(&mut c, 1, SlotKey::Kumo), 1);
+    let cleared = send_words(&mut c, first, 1, "refused words".into());
+    let carry = home_write(c.heard(refused(PAIR, 1, Some(MAIN)))).expect("a carrying write");
+    assert_eq!(carry.if_at, Some(cleared));
+    assert_eq!(c.leave(cleared, Content::default()), None);
+    assert_eq!(c.late(typed(cleared, 1), "k".into()), None);
+    assert_eq!(parked(&c, SlotKey::Kumo), "refused words");
+
+    // A clear crosses the leave, with or without a box waiting to take the words.
+    for waiting in [false, true] {
+        let mut c = Custody::default();
+        let first = typed(boxed(&mut c, 1, SlotKey::Kumo), 1);
+        let permit = permit(c.press(first, Kind::Plain, &facts()));
+        assert!(c.sent(permit, 1, "hello".into()).clear.is_some());
+        if waiting {
+            let window = c.enter(EditorId(2), WINDOW, Field::Box, SlotKey::Kumo, c.pane());
+            assert!(matches!(window, Entered::Deferred { .. }));
+        }
+        let take = c.leave(first, "hello".into());
+        assert_eq!(take.map(|take| take.words), waiting.then(Content::default));
+        assert_eq!(c.late(typed(first, 1), "hello!".into()), None);
+        assert_eq!(parked(&c, SlotKey::Kumo), "");
+    }
+
+    // A pictured press's permit holds the words the field left with, before and after it's spent.
+    let mut c = Custody::default();
+    let first = typed(boxed(&mut c, 1, SlotKey::Kumo), 1);
+    let permit = permit(c.press(first, Kind::Pictured, &facts()));
+    assert_eq!(c.leave(first, "hello".into()), None);
+    assert_eq!(c.late(typed(first, 1), "hello!".into()), None);
+    assert_eq!(c.sent(permit, 1, "hello".into()), Sent::default());
+    assert_eq!(c.late(typed(first, 2), "hello!!".into()), None);
+    assert_eq!(parked(&c, SlotKey::Kumo), "");
+
+    // Restore's carrying write crosses the leave: the item and the field's words are parked.
+    let mut c = Custody::default();
+    let first = typed(boxed(&mut c, 1, SlotKey::Kumo), 1);
+    let cleared = send_words(&mut c, first, 1, "pic".into());
+    let carry = home_write(c.heard(refused(PAIR, 1, Some(MAIN)))).expect("a carrying write");
+    let moved_on = typed(cleared, 1);
+    assert_eq!(c.answered(carry.id, Answer::Declined(moved_on)), None);
+    assert_eq!(c.held(SlotKey::Kumo), Some(Why::NotSent));
+    let restore = c.restore(moved_on, "abc").expect("a carrying write");
+    assert_eq!(restore.if_at, Some(moved_on));
+    assert_eq!(c.leave(moved_on, "abc".into()), None);
+    assert_eq!(c.late(typed(moved_on, 1), "abcd".into()), None);
+    assert_eq!(parked(&c, SlotKey::Kumo), "pic\n\nabc");
+}

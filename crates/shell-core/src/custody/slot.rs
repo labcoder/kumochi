@@ -78,6 +78,10 @@ enum Purpose {
     Resync,
     /// A carrying write whose item a veto dropped: applied, it is undone by a resync.
     Withdrawn,
+    /// Late words from the field that left, for the editor that took its words, still untouched.
+    Late,
+    /// A takeover whose words late ones replaced after it went out: applied, a late write follows.
+    Overtaken,
 }
 
 /// The one write in flight to the slot's writer, outstanding until the editor answers it.
@@ -122,6 +126,9 @@ pub(super) struct Slot {
     reserved: Option<Reserved>,
     /// Sent words still in the field: the generation and edit count a declined clear left it at.
     sent_in_field: Option<(Gen, u32)>,
+    /// The last writer's leave, counting the late edits taken since, and the generation it left:
+    /// late words are taken only while the slot still stands there.
+    last_leave: Option<(Source, Gen)>,
 }
 
 impl fmt::Debug for Slot {
@@ -165,6 +172,7 @@ impl Slot {
             out: None,
             reserved: None,
             sent_in_field: None,
+            last_leave: None,
         }
     }
 
@@ -272,12 +280,25 @@ impl Slot {
                             out.words,
                         ));
                     }
-                    Purpose::Take | Purpose::Clear | Purpose::Resync => {}
+                    Purpose::Overtaken => {
+                        let (id, generation) = fresh();
+                        self.late_at(generation);
+                        let words = out.words;
+                        return Some(self.offer(
+                            id,
+                            generation,
+                            source,
+                            Purpose::Late,
+                            words,
+                            out.prior,
+                        ));
+                    }
+                    Purpose::Take | Purpose::Clear | Purpose::Resync | Purpose::Late => {}
                 }
             }
             Answer::Applied(source) | Answer::Declined(source) => {
                 // A takeover stays in flight until applied, so the editor's leave parks its words.
-                if out.purpose == Purpose::Take {
+                if matches!(out.purpose, Purpose::Take | Purpose::Overtaken) {
                     self.out = Some(out);
                 } else if source.basis == self.generation {
                     self.seen = self.seen.max(source.edits);
@@ -315,9 +336,11 @@ impl Slot {
         let mut sent = self.holds_sent(source);
         let mut at = source;
         let mut left = None;
+        // Whether the draft is the field's own snapshot, which a late edit may still type past.
+        let mut own = false;
         let words = match self.out.take() {
             // Answers come before a leave, so an unanswered takeover never reached the field.
-            Some(out) if out.purpose == Purpose::Take => {
+            Some(out) if matches!(out.purpose, Purpose::Take | Purpose::Overtaken) => {
                 sent |= self.sent_in_field.is_some();
                 // A field that never had the takeover hands back nothing, so the draft is unchanged.
                 if words.is_empty() {
@@ -343,9 +366,11 @@ impl Slot {
                 }
                 self.generation = out.generation;
                 match out.purpose {
-                    Purpose::Withdrawn if !applied => words,
-                    Purpose::Withdrawn if source.edits == 0 => out.prior,
-                    _ if applied => words,
+                    Purpose::Withdrawn if source.edits == 0 && applied => out.prior,
+                    _ if applied || out.purpose == Purpose::Withdrawn => {
+                        own = true;
+                        words
+                    }
                     _ => out.words,
                 }
             }
@@ -359,7 +384,10 @@ impl Slot {
                         sent = false;
                         Content::default()
                     }
-                    _ => words,
+                    _ => {
+                        own = true;
+                        words
+                    }
                 }
             }
         };
@@ -373,9 +401,75 @@ impl Slot {
         self.seen = 0;
         self.parked = words;
         self.sent_in_field = (sent && !self.parked.is_empty()).then_some((self.generation, 0));
+        // shortcut: after a leave that parked a write's words or handed its own to a permit, the
+        // field's text isn't the draft, so its late keys are lost; merge them if that bites.
+        self.last_leave = own.then_some((source, self.generation));
         let next = self.waiting.pop()?;
         let (id, _) = fresh();
         Some(self.take(next, id))
+    }
+
+    /// Whether `editor` was the last writer to leave.
+    pub(super) fn left_by(&self, editor: EditorId) -> bool {
+        self.last_leave
+            .is_some_and(|(left, _)| left.editor == editor)
+    }
+
+    /// The whole field of the writer that left, edited after its leave. Taken only after a leave
+    /// that parked that field's own snapshot, from its source with more edits than any taken, while
+    /// the slot stands where the leave left it: as the parked words, or for the editor that took
+    /// them, while it's untouched since. Anything else changes nothing.
+    pub(super) fn late(
+        &mut self,
+        source: Source,
+        words: Content,
+        fresh: impl FnOnce() -> (WriteId, Gen),
+    ) -> Option<Write> {
+        let (left, at) = self.last_leave?;
+        if source.edits <= left.edits || at != self.generation {
+            return None;
+        }
+        self.last_leave = Some((source, at));
+        match (self.writer, self.out.as_mut()) {
+            (None, None) => {
+                let (_, generation) = fresh();
+                self.late_at(generation);
+                self.parked = words;
+                self.adopt(generation);
+                None
+            }
+            (Some(_), Some(out)) if matches!(out.purpose, Purpose::Take | Purpose::Overtaken) => {
+                out.purpose = Purpose::Overtaken;
+                out.words = words;
+                None
+            }
+            (Some(editor), None) => {
+                let (id, generation) = fresh();
+                self.late_at(generation);
+                let cond = Source {
+                    editor,
+                    basis: self.generation,
+                    edits: 0,
+                };
+                Some(self.offer(
+                    id,
+                    generation,
+                    cond,
+                    Purpose::Late,
+                    words,
+                    Content::default(),
+                ))
+            }
+            // shortcut: keys typed while a late write is out are lost; queue them if that bites.
+            _ => None,
+        }
+    }
+
+    /// Late words wait on `generation` now: taken there, they let the next late edit in too.
+    fn late_at(&mut self, generation: Gen) {
+        if let Some((_, at)) = &mut self.last_leave {
+            *at = generation;
+        }
     }
 
     /// Reserves the slot for a permit made at `source`.
