@@ -754,6 +754,23 @@ fn a_tick_while_the_drawing_moves_asks_for_the_next() {
 }
 
 #[test]
+fn an_authored_deadline_needs_the_current_generation_and_matching_scale() {
+    let mut rig = Rig::new();
+    rig.show();
+    let at = Instant::now() + Duration::from_secs(30);
+    rig.driver()
+        .arm_watchdog(Some((at, owner::WakeKind::AuthoredRest)));
+    assert_eq!(rig.drawings.fine_deadline(Some(1)), Some(at));
+    assert_eq!(rig.drawings.fine_deadline(Some(2)), None);
+    assert_eq!(rig.drawings.fine_deadline(None), None);
+
+    rig.drawings.mismatch = Some(at);
+    assert_eq!(rig.drawings.fine_deadline(Some(1)), None);
+    rig.drawings.mismatch = None;
+    assert_eq!(rig.drawings.fine_deadline(Some(1)), Some(at));
+}
+
+#[test]
 fn the_deadline_is_the_watchdogs_or_the_painters_and_a_spent_due_is_not_woken_for_again() {
     let mut rig = Rig::new();
     let watchdog = Instant::now() + Duration::from_secs(60);
