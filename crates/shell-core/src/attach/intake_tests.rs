@@ -184,33 +184,29 @@ fn an_intake_that_panics_is_unavailable() {
 }
 
 #[test]
-fn a_new_intake_is_unavailable_while_a_reader_still_runs() {
+fn a_new_intake_is_busy_while_a_reader_still_runs() {
     static READING: AtomicBool = AtomicBool::new(false);
+    let (began, running) = mpsc::channel::<()>();
     let (release, held) = mpsc::channel::<()>();
-    let stalled = until(
-        &READING,
-        Instant::now() + Duration::from_millis(50),
-        move || {
+    let first = thread::spawn(move || {
+        until(&READING, soon(), move || {
+            began.send(()).expect("the test listens");
             held.recv().expect("released");
             Err(SealError::Unreadable)
-        },
-    );
-    assert_eq!(stalled.map(drop), Err(SealError::TimedOut));
+        })
+    });
+    running.recv().expect("the first reader runs");
     let (ran, started) = mpsc::channel::<()>();
     let refused = until(&READING, soon(), move || {
         ran.send(()).expect("the test listens");
         Ok(Zeroizing::new(vec![1]))
     });
-    assert_eq!(refused.map(drop), Err(SealError::Unavailable));
+    assert_eq!(refused.map(drop), Err(SealError::Busy));
     assert_eq!(started.try_recv(), Err(mpsc::TryRecvError::Disconnected));
-    release.send(()).expect("the stalled reader still runs");
-    let end = Instant::now() + Duration::from_secs(5);
-    let again = loop {
-        match until(&READING, soon(), || Ok(Zeroizing::new(vec![2]))) {
-            Err(SealError::Unavailable) if Instant::now() < end => thread::yield_now(),
-            again => break again,
-        }
-    };
+    release.send(()).expect("the first reader still runs");
+    let answered = first.join().expect("the first intake returned");
+    assert_eq!(answered.map(drop), Err(SealError::Unreadable));
+    let again = until(&READING, soon(), || Ok(Zeroizing::new(vec![2])));
     assert_eq!(again.map(|input| input.to_vec()), Ok(vec![2]));
 }
 
