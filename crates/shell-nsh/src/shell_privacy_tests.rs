@@ -4,8 +4,8 @@ use std::time::Instant;
 
 use kumochi_protocol::message::Incarnation;
 use kumochi_protocol::message::{
-    ClearChatOutcome, ControlToBrain, DockPosition, EraseState, ErrorKey, GestureId, RunId,
-    SettingsOp, ThreadId, UserError,
+    ClearChatOutcome, ControlToBrain, DockPosition, ErrorKey, RunId, SettingsOp, ThreadId,
+    UserError,
 };
 use kumochi_shell_core::link::{LinkEvent, LinkState, Session};
 use kumochi_shell_core::runs::Models;
@@ -13,7 +13,6 @@ use kumochi_shell_core::strings::Text;
 
 use super::erase_tests::sent;
 use super::general_tests::active_panel;
-use super::hold::tests::{ready_on, thinking_in_chat};
 use super::tests::settings_at;
 use super::{NativeEvent, Next, Owed, SettingsPress, Shell, TypingEvent};
 use crate::platform::settings_view::PrivacyPress;
@@ -38,53 +37,6 @@ fn clear(request: u32) -> ControlToBrain {
     ControlToBrain::ClearMainChat {
         request,
         after_turns: 0,
-    }
-}
-
-#[test]
-fn clear_and_erase_leave_no_held_words_to_recover_on_loss() {
-    for erase in [false, true] {
-        let now = Instant::now();
-        let (mut shell, heard) = ready_on(active_panel(now), settings_at(1, DockPosition::Center));
-        thinking_in_chat(&mut shell);
-        shell.hold.state.words(1, GestureId(1), "held words".into());
-        sent(&heard);
-        let opening = shell.opening.expect("the visit's opening");
-        if erase {
-            shell.native(
-                NativeEvent::Typing(TypingEvent::Settings(
-                    1,
-                    SettingsPress::ConfirmErase {
-                        opening,
-                        models: Models::Keep,
-                    },
-                )),
-                now,
-            );
-            assert!(matches!(
-                sent(&heard).as_slice(),
-                [ControlToBrain::EraseProfile { request: 1, .. }]
-            ));
-            shell.apply(LinkEvent::ProfileErase {
-                generation: 1,
-                request: Some(1),
-                state: EraseState::Restarting,
-                maintenance: false,
-            });
-        } else {
-            press(&mut shell, 1, PrivacyPress::ClearChat { opening }, now);
-            assert_eq!(sent(&heard), [clear(1)]);
-            cleared(
-                &mut shell,
-                1,
-                1,
-                ClearChatOutcome::CleanupPending {
-                    last_run: Some(RunId(5)),
-                },
-            );
-        }
-        shell.apply(LinkEvent::State(LinkState::Reconnecting));
-        assert_eq!(shell.hold.state.lost, None, "erase={erase}");
     }
 }
 

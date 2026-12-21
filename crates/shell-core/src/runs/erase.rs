@@ -311,7 +311,7 @@ impl Runs {
         clippy::fn_params_excessive_bools,
         reason = "the link's classification of the connection is one bit"
     )]
-    pub(crate) fn profile_erased(
+    pub fn profile_erased(
         &mut self,
         generation: u64,
         request: Option<u32>,

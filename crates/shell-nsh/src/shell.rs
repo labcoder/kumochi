@@ -2666,8 +2666,13 @@ impl Shell {
                 self.receive_settings(generation, view, update);
                 None
             }
-            event @ LinkEvent::MainChatCleared { .. } => {
-                self.main_chat_cleared(&event);
+            LinkEvent::MainChatCleared {
+                generation,
+                request,
+                thread,
+                outcome,
+            } => {
+                self.main_chat_cleared(generation, request, thread, outcome);
                 None
             }
             // The store's physical cleanup debt, on reconnect and on change: Privacy says the

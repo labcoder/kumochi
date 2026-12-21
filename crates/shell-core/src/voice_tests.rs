@@ -18,8 +18,8 @@ use super::{
     Cancel, Collection, Discard, Hold, Offer, ReceiptStep, Recognition, Refused, Release, RunStep,
     Source, Stamp, State, StatusStep, Unsent, VoiceOnly, discard,
 };
+use crate::link::Session;
 use crate::link::output::Denied;
-use crate::link::{LinkEvent, LinkState, Session};
 use crate::platform::microphone::{CollectionGate, Finalization, MicError};
 use crate::runs::{Applied, HoldState, Refused as RunRefused, Runs};
 use crate::strings::Text;
@@ -86,17 +86,9 @@ fn only_a_committed_or_unanswered_clear_prevents_main_voice_recovery() {
         runs.settings(main);
         runs.confirm_clear_main_chat(|_| true).unwrap();
         if let Some(outcome) = outcome {
-            let _update = runs.apply_privacy(
-                &mut voice,
-                &LinkEvent::MainChatCleared {
-                    generation: STAMP.session,
-                    request: 1,
-                    thread: main,
-                    outcome,
-                },
-            );
+            let _update = runs.apply_main_chat_clear(&mut voice, STAMP.session, 1, main, outcome);
         }
-        let _update = runs.apply_privacy(&mut voice, &LinkEvent::State(LinkState::Reconnecting));
+        runs.discard_unconfirmed_voice_recovery(&mut voice);
         let mut restored = None;
         voice.lose(
             |_| false,
