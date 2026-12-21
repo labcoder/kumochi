@@ -40,7 +40,7 @@ plain guide grows from 96 to 112 points wide within the existing 64-point row.
 | Greeting and the small plain guide are idle | Kumo rises up to three points and eases back in short bursts. The eyes blink for 160 ms, at varied intervals of three to six seconds. One timer waits for the next cue; native animation bindings move the art without running the component each frame. The float requests 24 frames per second on backends that honor a rate hint. | No float or blink. |
 | The microphone check starts or stops | The existing Kumo presenter shows Listening or Ready. Listening follows the check’s level; Ready has no repeating idle blink here. | Still Listening or Ready pose, without level animation. |
 | The brain accepts a finish Ready asked for | Ready's Kumo drifts 28 points toward the dock's saved place on each axis, shrinks to 60% and fades out in 240 ms, ease-in. The page and the window stay where they are. | Kumo fades in place over 120 ms. |
-| **Take a short tour** opens its tips below what shows of Ready | The page scrolls to the button and its tips with the scroller's own 300 ms ease-out, started by that press only. A second press hides the tips and puts the page at its end at once, which cancels a scroll still under way; no second glide starts. Not yet observed on a real window. | The page jumps there. |
+| **Take a short tour** opens its tips below what shows of Ready | The page scrolls to the button and its tips with the scroller's own 300 ms ease-out, started by that press only. A second press hides the tips and tells the page to stay where it last reported being, without animation: that cancels a scroll still under way where it is, no second glide starts, and the scroller clamps only a place the shorter page no longer has. Not yet observed on a real window. | The page jumps there. |
 | Controls, progress dots, copy, popups, other scrolling and window lifetime | Existing feedback, selection, content, layout, placement and dismissal; no new animation. There is no drag or throw. | Unchanged. |
 
 Both sizes of plain Welcome art hold their opening pose until NativeShell reports that
@@ -112,17 +112,18 @@ tips are one text, a line each, mounted empty in a polite live region of no heig
 the press. The Windows and macOS backends announce a text that changes in a live region, not one
 that is newly mounted, and Windows asks a reader to keep only the most recent of several polite
 changes, so three texts changing together could lose all but the last.
-Focus stays on the button. The press that opens the tips also scrolls the page to them: at
-large text they open below what shows. It reveals the button and its tips together (`reveal`,
+Focus stays on the button. The press that opens the tips also scrolls the page to them: at large
+text they open below what shows. It reveals the button and its tips together (`reveal`,
 nearest), with the gap above the button so its focus ring isn't clipped. The page moves as
-little as shows them all; where they are taller together than what shows, the button sits at
-the top with as much of the tips as fits below it, and the announcement carries the rest. The
-scroll glides, or jumps when the user asked for less motion. Hiding the tips sends the page to
-its end at once: that stops a glide still under way, which would otherwise run on to an offset
-the shorter page no longer has, and it is where the shorter page settles anyway, the button in
-view. Nothing but those two presses scrolls the page; a relayout while the tips show doesn't.
-The choice is the page's own state: the pump isn't told, nothing is timed or saved, and leaving
-Ready forgets it.
+little as shows them all; where they are taller together than what shows, the button sits at the
+top with as much of the tips as fits below it, and the announcement carries the rest. The scroll
+glides, or jumps when the user asked for less motion. Hiding the tips tells the page to stay
+where it last said it was (`on_scroll`), without a glide. A scroll command is the only thing
+that ends the scroller's glide, so one still under way stops there, and doesn't run on to an
+offset the shorter page no longer has. A reader's own place is kept; the scroller clamps only a
+place past the shorter page's end. Nothing but those two presses scrolls the page; a relayout
+while the tips show doesn't. The choice is the page's own state: the pump isn't told, nothing is
+timed or saved, and leaving Ready forgets it.
 A fuller tutorial would replace the three tips behind the same button.
 
 While Welcome owns the window, the peek, typing and Settings don't open over it. The dock can

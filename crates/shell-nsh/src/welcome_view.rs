@@ -8,11 +8,11 @@ use kumochi_shell_core::settings::Error;
 use kumochi_shell_core::strings::{Strings, Text};
 use nsh_base::{SelectEvent, theme};
 use nsh_core::element::{
-    AccessibilityRole, Accessible, ComponentBuilder, Element, ElementRef, Interactive, IntoElement,
-    ParentElement, Signal, Styled, computed, dynamic, element_ref, px, reduce_motion, scroll,
-    signal, view,
+    AccessibilityRole, Accessible, ComponentBuilder, Element, Interactive, IntoElement,
+    ParentElement, ScrollEvent, Scrollable, Signal, Styled, computed, dynamic, element_ref, px,
+    reduce_motion, scroll, signal, view,
 };
-use nsh_core::geometry::{Bounds, Length, Points};
+use nsh_core::geometry::{Bounds, Length, Points, point};
 use nsh_core::{LiveRegion, RevealOptions, ScrollAlignment};
 
 use super::erase::{Press, Screen};
@@ -89,7 +89,16 @@ pub(super) fn welcome(
     let field_escape = move || escape_tell(Press::WelcomeEscape { window });
     let notice = computed(move || screen.with(|s| s.welcome.notice)).get();
     let page = element_ref();
-    let scroller = scroll().element_ref(&page).flex_1().min_h(px(0.0));
+    // Where the page last said it was. A scroll sent back there without a glide stops it in
+    // place: the scroller has no other way to end a glide, and clamps a place it no longer has.
+    let at = Rc::new(Cell::new(Points::ZERO));
+    let said = Rc::clone(&at);
+    let stay = move || page.scroll_to(point(Points::ZERO, at.get()), false);
+    let scroller = scroll()
+        .element_ref(&page)
+        .on_scroll(move |event: &ScrollEvent| said.set(event.offset.y))
+        .flex_1()
+        .min_h(px(0.0));
     view()
         .flex_1()
         .min_h(px(0.0))
@@ -143,7 +152,7 @@ pub(super) fn welcome(
                 Welcome::Voice => {
                     voice_page(Rc::clone(&strings), screen, window, voice).into_element()
                 }
-                Welcome::Ready => ready_page(screen, page, &strings).into_element(),
+                Welcome::Ready => ready_page(screen, stay, &strings).into_element(),
             }),
         )
         .child(navigation(
@@ -160,8 +169,13 @@ pub(super) fn welcome(
 const TOUR: [Text; 3] = [Text::TourHome, Text::TourMore, Text::TourShortcut];
 
 /// Ready's body: the short tour, which stays on the page for as long as it is wanted, and a
-/// refused finish's line. The footer's Finish is the way past the tour.
-fn ready_page(screen: Signal<Screen>, page: ElementRef, strings: &Strings) -> impl IntoElement {
+/// refused finish's line. The footer's Finish is the way past the tour. `stay` stops the page
+/// where it is.
+fn ready_page(
+    screen: Signal<Screen>,
+    stay: impl Fn() + 'static,
+    strings: &Strings,
+) -> impl IntoElement {
     let touring = signal(false);
     let tour = element_ref();
     let gap = || px(length(Size::GapGroupHeader, 8.0));
@@ -192,8 +206,9 @@ fn ready_page(screen: Signal<Screen>, page: ElementRef, strings: &Strings) -> im
                                             .animated(!reduce_motion()),
                                     );
                                 } else {
-                                    // A scroll at once stops a glide still on its way to them.
-                                    page.scroll_to_end(false);
+                                    // A glide still on its way to them would run on past the
+                                    // shorter page's end.
+                                    stay();
                                 }
                             },
                         )

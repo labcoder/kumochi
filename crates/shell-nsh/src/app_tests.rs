@@ -2973,22 +2973,23 @@ fn ready_s_short_tour_shows_its_tips_on_the_page_for_readers_and_large_text() {
     }
 }
 
+/// The page's scroll view on Ready.
+fn ready_body(items: &[MountItem]) -> nsh_core::NodeId {
+    items
+        .iter()
+        .find_map(|item| match item {
+            MountItem::ScrollContent { id, .. } => Some(*id),
+            _ => None,
+        })
+        .expect("the page's scroll view")
+}
+
 /// Requirement 2.6 at large text, where the tips open below what shows of the page: the press
 /// that opens them scrolls the page to them without losing the button that keeps the focus,
-/// and nothing else scrolls it. Hiding them sends the page to its end at once, which stops a
-/// glide still under way; a relayout while they show scrolls nothing. Mutation: reveal nothing,
-/// the tips alone or on every press, always or never glide, leave the page gliding when the
-/// tips hide, or reveal on each layout.
+/// and a relayout while they show scrolls nothing. Mutation: reveal nothing, the tips alone or
+/// on each layout, always or never glide, or leave no gap above the button.
 #[test]
 fn ready_s_short_tour_scrolls_to_its_tips_and_keeps_its_button_in_view() {
-    use nsh_core::geometry::point;
-
-    let scroll_to = |to: nsh_core::geometry::Point<Points>, animated| nsh_core::Command::ScrollTo {
-        x: to.x,
-        y: to.y,
-        animated,
-    };
-
     // The window as it opens, at default text and at 225%, and a narrow one at 225% for someone
     // who asked for less motion.
     for (width, scale, reduce_motion) in [
@@ -3003,69 +3004,31 @@ fn ready_s_short_tour_scrolls_to_its_tips_and_keeps_its_button_in_view() {
         };
         let (mut core, mut items) = ready_mounted(width, &environment);
         ready_settled(&mut core, &mut items);
-        let tour = ready_button(&items, "Take a short tour");
-        let body = items
-            .iter()
-            .find_map(|item| match item {
-                MountItem::ScrollContent { id, .. } => Some(*id),
-                _ => None,
-            })
-            .expect("the page's scroll view");
-        let frames = |items: &[MountItem], idle| {
-            let [_, region] = tip_a_reader_hears(items, idle, READY_TIPS);
-            let [button, shown] = [tour, body].map(|node| welcome_frame_in_window(items, node));
-            [button, region, shown]
-        };
+        let (tour, body) = (
+            ready_button(&items, "Take a short tour"),
+            ready_body(&items),
+        );
         let idle = items.len();
         ready_press(&mut core, tour);
         ready_settled(&mut core, &mut items);
-        let by = the_page_keeps_the_tour_in_view(
+        let [_, region] = tip_a_reader_hears(&items, idle, READY_TIPS);
+        let [button, shown] = [tour, body].map(|node| welcome_frame_in_window(&items, node));
+        the_page_keeps_the_tour_in_view(
             &items[idle..],
             body,
-            frames(&items, idle),
+            [button, region, shown],
             &environment,
         );
 
-        // A second press before the platform says where its glide has got to.
-        let opened = items.len();
-        ready_press(&mut core, tour);
-        ready_settled(&mut core, &mut items);
-        let page = items[opened..]
-            .iter()
-            .find_map(|item| match item {
-                MountItem::ScrollContent { id, size } if *id == body => Some(size.height),
-                _ => None,
-            })
-            .expect("the page without its tips");
-        let shown = welcome_frame_in_window(&items, body).size.height;
-        let end = point(Points(0.0), Points((page - shown).0.max(0.0)));
-        assert_eq!(
-            ready_scrolls(&items[opened..]),
-            [(body, scroll_to(end, false))],
-            "hiding the tips sends the page to its end at once, glide or no glide"
-        );
-
-        // Opened again, the page goes where it went before.
-        let applied = u32::try_from(ready_scrolls(&items).len()).expect("a few scrolls");
-        core.set_scroll_offset(body, end, applied);
-        let hidden = items.len();
-        ready_press(&mut core, tour);
-        ready_settled(&mut core, &mut items);
-        let again = the_page_keeps_the_tour_in_view(
-            &items[hidden..],
-            body,
-            frames(&items, idle),
-            &environment,
-        );
-        assert_eq!(again, by, "the same place each time");
         // The reader goes back to the page's top; then the window is made narrower and shorter,
         // which lays the tour out again.
-        let applied = u32::try_from(ready_scrolls(&items).len()).expect("a few scrolls");
-        core.set_scroll_offset(body, point(Points(0.0), Points(0.0)), applied);
+        let applied = u32::try_from(ready_scrolls(&items).len()).expect("a scroll at most");
+        core.set_scroll_offset(body, nsh_core::geometry::Point::default(), applied);
         let settled = items.len();
         core.set_viewport(Size::new(Points(width - 40.0), Points(520.0)));
         ready_settled(&mut core, &mut items);
-        let [_, region, shown] = frames(&items, idle);
+        let [_, region] = tip_a_reader_hears(&items, idle, READY_TIPS);
+        let shown = welcome_frame_in_window(&items, body);
         assert_eq!(
             region.bottom() > shown.bottom(),
             scale > 1.0,
@@ -3075,6 +3038,88 @@ fn ready_s_short_tour_scrolls_to_its_tips_and_keeps_its_button_in_view() {
             ready_scrolls(&items[settled..]),
             [],
             "a relayout is not a press"
+        );
+    }
+}
+
+/// Requirement 2.6, hiding the tips: the page is told to stay where it last said it was,
+/// without a glide, so a reveal still on its way stops there and a reader keeps a place the
+/// shorter page still has. The word goes out after the page's new size, so a place past its
+/// new end is the scroller's to clamp. Mutation: scroll nothing on hiding, glide, go to the
+/// page's end or its top, or forget where the reader went.
+#[test]
+fn hiding_ready_s_short_tour_leaves_the_page_where_it_is() {
+    use nsh_core::geometry::point;
+    use nsh_core::{EventKind, EventPayload};
+
+    // Narrow, at 225%, and short enough that the page scrolls without its tips too.
+    let environment = nsh_core::element::Environment {
+        font_scale: 2.25,
+        ..Default::default()
+    };
+    let (mut core, mut items) = ready_mounted(360.0, &environment);
+    core.set_viewport(Size::new(Points(360.0), Points(480.0)));
+    ready_settled(&mut core, &mut items);
+    let (tour, body) = (
+        ready_button(&items, "Take a short tour"),
+        ready_body(&items),
+    );
+    // How far the page scrolls, as it was last laid out.
+    let range = |items: &[MountItem]| {
+        let content = items.iter().rev().find_map(|item| match item {
+            MountItem::ScrollContent { id, size } if *id == body => Some(size.height),
+            _ => None,
+        });
+        let shown = welcome_frame_in_window(items, body).size.height;
+        Points((content.expect("the page's content") - shown).0.max(0.0))
+    };
+    let short = range(&items);
+    assert!(
+        short > Points(20.0),
+        "the page scrolls without its tips: {short:?}"
+    );
+
+    // Hidden before the reveal has reported anything, from a place the shorter page still has,
+    // and from the tips' end, which it hasn't.
+    for read_to in [None, Some(Points(20.0)), Some(Points(f32::INFINITY))] {
+        ready_press(&mut core, tour);
+        ready_settled(&mut core, &mut items);
+        let long = range(&items);
+        assert!(long > short, "the tips make the page longer: {long:?}");
+        let at = read_to.map_or(Points(0.0), |to| Points(to.0.min(long.0)));
+        if read_to.is_some() {
+            let applied = u32::try_from(ready_scrolls(&items).len()).expect("a few scrolls");
+            core.set_scroll_offset(body, point(Points(0.0), at), applied);
+            core.component_event(
+                body,
+                EventKind::Scroll,
+                &EventPayload::Scroll(point(Points(0.0), at)),
+            );
+            ready_settled(&mut core, &mut items);
+        }
+        let shown = items.len();
+        ready_press(&mut core, tour);
+        ready_settled(&mut core, &mut items);
+        let stay = nsh_core::Command::ScrollTo {
+            x: Points(0.0),
+            y: at,
+            animated: false,
+        };
+        assert_eq!(
+            ready_scrolls(&items[shown..]),
+            [(body, stay)],
+            "hiding the tips leaves the page where it last said it was, {at:?}"
+        );
+        let hiding = &items[shown..];
+        let shrunk = hiding
+            .iter()
+            .position(|item| matches!(item, MountItem::ScrollContent { id, .. } if *id == body));
+        let told = hiding
+            .iter()
+            .position(|item| matches!(item, MountItem::Command { id, .. } if *id == body));
+        assert!(
+            shrunk.is_some() && shrunk < told && range(&items) == short,
+            "told after the page is its shorter self: {shrunk:?} then {told:?}"
         );
     }
 }
