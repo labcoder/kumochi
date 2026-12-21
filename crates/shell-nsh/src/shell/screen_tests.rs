@@ -2034,113 +2034,105 @@ fn a_release_reads_the_primary_display_again() {
 #[test]
 fn a_stable_secondary_display_releases_without_the_primary_trail() {
     for pending in [false, true] {
-        stable_secondary(pending);
+        let now = Instant::now();
+        let point = PhysicalPoint([-320, 180]);
+        let second = PhysicalRect {
+            origin: [-1920, 0],
+            size: [1920, 1080],
+        };
+        let (mut shell, stage, heard) = screen_ready(now);
+        let (join, _) = screen_hold(&mut shell, &stage, now);
+        let Scenes::Drawn(drawings) = &mut shell.scenes else {
+            unreachable!("the shell draws");
+        };
+        drawings.display_at = |_| {
+            Some((
+                PhysicalRect {
+                    origin: [-1920, 0],
+                    size: [1920, 1080],
+                },
+                1.25,
+            ))
+        };
+        drawings.cursor = Box::new(move || Some((ACROSS, now)));
+        shell.stage_at(stage.tick_at(now, None), now);
+        let accepted = pending.then(|| {
+            shell.drawn();
+            stage.hold_answer(0, None).expect("a moving primary frame")
+        });
+        told(&heard);
+        let now = now + Duration::from_nanos(1);
+        release(&mut shell, point, now);
+        if let Some(accepted) = accepted {
+            assert!(exclusions(&mut shell).is_empty(), "wait for the mask");
+            assert!(start(&mut shell).is_none(), "no watch while waiting");
+            shell.stage_at(accepted, now);
+        }
+        let excludes = snapshots(&mut shell, now);
+        land(&mut shell, excludes, now);
+        let exclude = drawing_exclude(&stage);
+        drawing_excluded(&mut shell, &stage, exclude, now);
+        let lease = start(&mut shell).expect("watch starts on a known secondary");
+        receipt(&mut shell, join, now);
+        watch_started(&mut shell, lease, now);
+        let sent = told(&heard);
+        let [
+            ControlToBrain::ScreenReleaseVisible { ink, pointer, .. },
+            ControlToBrain::KeyUp { .. },
+        ] = &sent[..]
+        else {
+            panic!("one screen release, then one key-up: {sent:?}");
+        };
+        assert_eq!(
+            (*pointer, ink.display.0, ink.path.points()),
+            (ReleasePointer(point), second, &[][..])
+        );
     }
-}
-
-fn stable_secondary(pending: bool) {
-    let now = Instant::now();
-    let point = PhysicalPoint([-320, 180]);
-    let second = PhysicalRect {
-        origin: [-1920, 0],
-        size: [1920, 1080],
-    };
-    let (mut shell, stage, heard) = screen_ready(now);
-    let (join, _) = screen_hold(&mut shell, &stage, now);
-    let Scenes::Drawn(drawings) = &mut shell.scenes else {
-        unreachable!("the shell draws");
-    };
-    drawings.display_at = |_| {
-        Some((
-            PhysicalRect {
-                origin: [-1920, 0],
-                size: [1920, 1080],
-            },
-            1.25,
-        ))
-    };
-    drawings.cursor = Box::new(move || Some((ACROSS, now)));
-    shell.stage_at(stage.tick_at(now, None), now);
-    let accepted = pending.then(|| {
-        shell.drawn();
-        stage.hold_answer(0, None).expect("a moving primary frame")
-    });
-    told(&heard);
-    let now = now + Duration::from_nanos(1);
-    release(&mut shell, point, now);
-    if let Some(accepted) = accepted {
-        assert!(exclusions(&mut shell).is_empty(), "wait for the mask");
-        assert!(start(&mut shell).is_none(), "no watch while waiting");
-        shell.stage_at(accepted, now);
-    }
-    let excludes = snapshots(&mut shell, now);
-    land(&mut shell, excludes, now);
-    let exclude = drawing_exclude(&stage);
-    drawing_excluded(&mut shell, &stage, exclude, now);
-    let lease = start(&mut shell).expect("watch starts on a known secondary");
-    receipt(&mut shell, join, now);
-    watch_started(&mut shell, lease, now);
-    let sent = told(&heard);
-    let [
-        ControlToBrain::ScreenReleaseVisible { ink, pointer, .. },
-        ControlToBrain::KeyUp { .. },
-    ] = &sent[..]
-    else {
-        panic!("one screen release, then one key-up: {sent:?}");
-    };
-    assert_eq!(
-        (*pointer, ink.display.0, ink.path.points()),
-        (ReleasePointer(point), second, &[][..])
-    );
 }
 
 #[test]
 fn a_refused_primary_stroke_cannot_release_on_a_stable_secondary_display() {
     for key_first in [false, true] {
-        refused_primary_on_secondary(key_first);
-    }
-}
+        let now = Instant::now();
+        let point = PhysicalPoint([-320, 180]);
+        let (mut shell, stage, heard) = screen_ready(now);
+        let (join, _) = screen_hold(&mut shell, &stage, now);
+        let Scenes::Drawn(drawings) = &mut shell.scenes else {
+            unreachable!("the shell draws");
+        };
+        drawings.display_at = |_| {
+            Some((
+                PhysicalRect {
+                    origin: [-1920, 0],
+                    size: [1920, 1080],
+                },
+                1.25,
+            ))
+        };
+        drawings.cursor = Box::new(move || Some((ACROSS, now)));
+        shell.stage_at(stage.tick_at(now, None), now);
+        shell.drawn();
+        let refused = stage.hold_refused().expect("the primary was refused");
+        told(&heard);
+        let now = now + Duration::from_nanos(1);
+        if key_first {
+            release(&mut shell, point, now);
+            assert!(
+                exclusions(&mut shell).is_empty(),
+                "unanswered primary ink cannot cover a secondary display"
+            );
+            assert!(start(&mut shell).is_none(), "no watch before refusal");
+        }
+        shell.stage_at(refused, now);
+        if !key_first {
+            release(&mut shell, point, now);
+        }
+        receipt(&mut shell, join, now);
 
-fn refused_primary_on_secondary(key_first: bool) {
-    let now = Instant::now();
-    let point = PhysicalPoint([-320, 180]);
-    let (mut shell, stage, heard) = screen_ready(now);
-    let (join, _) = screen_hold(&mut shell, &stage, now);
-    let Scenes::Drawn(drawings) = &mut shell.scenes else {
-        unreachable!("the shell draws");
-    };
-    drawings.display_at = |_| {
-        Some((
-            PhysicalRect {
-                origin: [-1920, 0],
-                size: [1920, 1080],
-            },
-            1.25,
-        ))
-    };
-    drawings.cursor = Box::new(move || Some((ACROSS, now)));
-    shell.stage_at(stage.tick_at(now, None), now);
-    shell.drawn();
-    let refused = stage.hold_refused().expect("the primary was refused");
-    told(&heard);
-    let now = now + Duration::from_nanos(1);
-    if key_first {
-        release(&mut shell, point, now);
-        assert!(
-            exclusions(&mut shell).is_empty(),
-            "unanswered primary ink cannot cover a secondary display"
-        );
-        assert!(start(&mut shell).is_none(), "no watch before refusal");
+        assert!(exclusions(&mut shell).is_empty(), "no cover was requested");
+        assert!(start(&mut shell).is_none(), "no capture watch started");
+        assert_eq!(counts(&told(&heard)), (0, 1), "voice only");
     }
-    shell.stage_at(refused, now);
-    if !key_first {
-        release(&mut shell, point, now);
-    }
-    receipt(&mut shell, join, now);
-
-    assert!(exclusions(&mut shell).is_empty(), "no cover was requested");
-    assert!(start(&mut shell).is_none(), "no capture watch started");
-    assert_eq!(counts(&told(&heard)), (0, 1), "voice only");
 }
 
 #[test]
