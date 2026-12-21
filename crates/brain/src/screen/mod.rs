@@ -52,9 +52,9 @@ pub(crate) use encode::JPEG_CAP;
 pub(crate) use frame::RawFrame;
 #[cfg(target_os = "macos")]
 pub(crate) use frame::byte_len;
-pub(crate) use ink::InkBounds;
 #[cfg(debug_assertions)]
 pub(crate) use ink::paint as paint_pointer;
+pub(crate) use ink::{InkBounds, ReleaseInk};
 #[cfg(all(windows, any(test, feature = "test-support")))]
 pub(crate) use mask::MaskSet;
 pub use mask::Unavailable;
