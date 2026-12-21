@@ -2779,7 +2779,7 @@ mod tests {
         );
     }
 
-    /// Whether the last commit made `input` editable or read-only; `None` when it didn't say.
+    /// The editable flag the next commit sets on `input`, if it sets one.
     fn editable(core: &mut Core<TextEngine>, input: nsh_core::NodeId) -> Option<bool> {
         let items = core.commit().map_or_default(|batch| batch.items);
         items.iter().rev().find_map(|item| match item {
@@ -2788,30 +2788,57 @@ mod tests {
         })
     }
 
-    /// A field whose box left still takes keys, since each is late words for the draft it left: a
-    /// dock that lost its admission to the window and then handed its box over, and a field held
-    /// for its next conversation, both stay editable. Mutations: make the field read-only once its
-    /// box left, or while its host isn't admitted.
+    /// The field made again for a move, if the next commit made one, and whether it is editable.
+    fn made_again(
+        core: &mut Core<TextEngine>,
+        old: nsh_core::NodeId,
+    ) -> Option<(nsh_core::NodeId, bool)> {
+        let items = core.commit().map_or_default(|batch| batch.items);
+        items.iter().find_map(|item| match item {
+            MountItem::Input { id, config } if *id != old => Some((*id, config.editable)),
+            _ => None,
+        })
+    }
+
+    /// A field whose box left takes keys while it still shows the words it left with, since each is
+    /// late words for that draft: a dock that lost its admission to the window and then handed its
+    /// box over, and a field held for its next conversation. The field made again for that
+    /// conversation is emptied, so it is read-only until its takeover lands. Mutations: make the
+    /// field read-only once its box left, or while its host isn't admitted; let the field made
+    /// again take keys before its takeover.
     #[test]
-    fn a_field_whose_box_left_still_takes_keys() {
+    fn a_left_field_takes_keys_only_while_it_shows_the_words_it_left_with() {
         let (mut core, input) = relinking();
         take_over(&mut core, "kumo ");
         assert_eq!(editable(&mut core, input), Some(true));
         step(&mut core, Box::new(|_, _, _| seated().1.set(false)));
-        assert_eq!(
+        assert_ne!(
             editable(&mut core, input),
-            None,
+            Some(false),
             "a writing box still writes"
         );
         step(&mut core, Box::new(|_, _, editor| editor.leave()));
-        assert_eq!(editable(&mut core, input), None, "its keys are late words");
+        assert_ne!(
+            editable(&mut core, input),
+            Some(false),
+            "its keys are late words"
+        );
         assert_eq!(phases(&mut core, |seen| seen()), [Phase::Gone]);
 
         let (mut core, input) = relinking();
         take_over(&mut core, "task ");
         assert_eq!(editable(&mut core, input), Some(true));
         step(&mut core, Box::new(|_, _, _| seated().0.set(1)));
-        assert_eq!(editable(&mut core, input), None, "held until made again");
+        assert_ne!(
+            editable(&mut core, input),
+            Some(false),
+            "held until made again"
+        );
+        frame(&mut core);
+        let (field, open) = made_again(&mut core, input).expect("the field made again");
+        assert!(!open, "the emptied field waits for its takeover");
+        take_over(&mut core, "kumo ");
+        assert_eq!(editable(&mut core, field), Some(true));
     }
 
     /// The pump's projection that comes during a move waits for the field made again: the box

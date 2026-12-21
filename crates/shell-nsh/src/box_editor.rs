@@ -17,13 +17,14 @@ use crate::platform::shell::chat::compose;
 
 type Post = Rc<dyn Fn(compose::Input)>;
 
-/// Whether a box writes its slot.
+/// Whether a box's field may be typed in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Phase {
-    /// Entered, until custody's takeover lands.
+    /// Entered, until custody's takeover lands: read-only.
     Waiting,
     Writes,
-    /// Handed over, refused, or not entered, until it enters again.
+    /// Handed over, refused, or not entered: read-only until it enters again, unless its field
+    /// still shows the words it left with (`BoxEditor::hears`).
     Gone,
 }
 
@@ -44,8 +45,11 @@ pub(crate) struct BoxEditor {
     /// The slot and pane the current editor entered with.
     entered: Stored<Option<(SlotKey, Pane)>>,
     /// The source the field last left at, counting the edits made since, until a write lands: a
-    /// field still shown hears keys until it is made again, and those go to the draft it left.
-    left: Signal<Option<Source>>,
+    /// field still shown hears keys until it goes read-only, and those go to the draft it left.
+    left: Stored<Option<Source>>,
+    /// The field still shows the words it left with, from a leave until it enters again or a write
+    /// lands: its keys are late words for the draft it left.
+    shows_left: Signal<bool>,
     /// Its field is about to be made again for another conversation: it enters nothing until then.
     held: Stored<bool>,
     post: Stored<Option<Post>>,
@@ -250,12 +254,13 @@ impl BoxEditor {
                 stored(None),
                 stored(None),
                 stored(None),
-                signal(None),
+                stored(None),
                 stored(None),
                 stored(false),
+                signal(false),
             )
         });
-        let (draft, phase, written, id, at, erased, entered, left, post, held) = make;
+        let (draft, phase, written, id, at, erased, entered, left, post, held, shows_left) = make;
         Self {
             draft,
             phase,
@@ -265,6 +270,7 @@ impl BoxEditor {
             erased,
             entered,
             left,
+            shows_left,
             held,
             post,
             editors,
@@ -338,6 +344,7 @@ impl BoxEditor {
         self.id.replace(Some(id));
         self.at.replace(None);
         self.erased.replace(None);
+        self.shows_left.set(false);
         self.draft.set(String::new());
         self.phase.set(Phase::Waiting);
         let post = self.post.with(|post| post.clone());
@@ -402,7 +409,8 @@ impl BoxEditor {
 
     fn leave_as(self, id: EditorId, source: Source, words: Content) {
         self.editors.forget(id);
-        self.left.set(Some(source));
+        self.left.replace(Some(source));
+        self.shows_left.set(true);
         self.post(BoxInput::Leave { source, words });
     }
 
@@ -454,7 +462,8 @@ impl BoxEditor {
             }
         };
         if let Answer::Applied(source) = answer {
-            self.left.set(None);
+            self.left.replace(None);
+            self.shows_left.set(false);
             self.at.replace(Some(source));
             self.phase.set(Phase::Writes);
         }
@@ -464,23 +473,25 @@ impl BoxEditor {
         });
     }
 
-    /// Whether the field takes keys: while it writes, and once it left, when `edited` posts each
-    /// as late words for the draft it left. Elsewhere a key would reach no draft, so a native
-    /// field read-only exactly then drops nothing it was given.
+    /// Whether the field takes keys: while it writes, and after a leave while it still shows the
+    /// words it left with, when each is late words for that draft. Once it enters again its field
+    /// is emptied, and a key there would replace the draft it left, so it is read-only until its
+    /// takeover lands.
     pub(crate) fn hears(self) -> bool {
-        self.phase.get() == Phase::Writes || self.left.with(Option::is_some)
+        self.phase.get() == Phase::Writes || self.shows_left.get()
     }
 
     /// The field's words changed; false when it can't be typed in or nothing changed. A field that
     /// left and still hears a key sends its whole text to the draft it left, and keeps its own.
     pub(crate) fn edited(self, text: &str) -> bool {
         if self.phase.get_untracked() != Phase::Writes {
-            let left = (self.left.get_untracked()).map(|left| Source {
-                edits: left.edits + 1,
-                ..left
+            let left = self.left.with(|left| {
+                if let Some(left) = left {
+                    left.edits += 1;
+                }
+                *left
             });
             if let Some(source) = left {
-                self.left.set(left);
                 self.post(BoxInput::Late {
                     source,
                     words: text.into(),

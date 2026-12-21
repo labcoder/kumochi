@@ -916,6 +916,40 @@ fn a_reply_that_takes_its_slot_back_replaces_a_refused_late_edit() {
     );
 }
 
+/// A card's reply field that left its task's slot still takes keys, since each is late words for
+/// that task's draft. Mutation: make the reply field read-only whenever its box doesn't write.
+#[test]
+fn a_reply_field_that_left_its_slot_still_takes_keys() {
+    let mut core = Core::new(
+        TextEngine::default(),
+        Extent::new(Points(520.0), Points(1200.0)),
+    );
+    core.set_tokens(palette::tokens().expect("the product theme"));
+    core.mount_root(&Root::new::<Rejoining>(|| ()));
+    let items = core.commit().expect("the overview mounted").items;
+    let field = reply_field(&items);
+    let editable = |items: &[MountItem]| {
+        items.iter().rev().find_map(|item| match item {
+            MountItem::Input { id, config } if *id == field => Some(config.editable),
+            _ => None,
+        })
+    };
+    assert_eq!(
+        editable(&items),
+        Some(true),
+        "the reply writes its task's draft"
+    );
+    let steps = CARD_STEPS.take().expect("mounted");
+    let left: CardStep = Box::new(|state| {
+        state.cards.update(|cards| cards.reply_pane = None);
+    });
+    steps.try_send(left).expect("the view runs steps");
+    CARD_STEPS.set(Some(steps));
+    core.run_component_tasks();
+    let items = core.commit().map_or_default(|batch| batch.items);
+    assert_eq!(editable(&items), None, "its keys are late words");
+}
+
 thread_local! {
     static CLOSED: RefCell<Vec<TasksInput>> = const { RefCell::new(Vec::new()) };
 }
@@ -2089,10 +2123,13 @@ mod detail {
         // went read-only would refuse the keys queued before the next frame makes it again, and
         // those keys are late words for task 3.
         let left = turn(&mut core);
-        let locked = (left.iter()).any(|item| {
-            matches!(item, MountItem::Input { id, config } if *id == old && !config.editable)
-        });
-        assert!(!locked, "the old field takes keys until it goes");
+        let editable = (left.iter().rev())
+            .find_map(|item| match item {
+                MountItem::Input { id, config } if *id == old => Some(config.editable),
+                _ => None,
+            })
+            .unwrap_or(true);
+        assert!(editable, "the old field takes keys until it goes");
         let queued = EventPayload::Text {
             text: "task words, late.".into(),
             count: 3,

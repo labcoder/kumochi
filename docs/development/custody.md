@@ -103,10 +103,12 @@ stateDiagram-v2
 ### Late words
 
 A field that stays mounted can still hear a key after its editor leaves: a pane change that enters the
-same slot again, a hand-over to another host, a card's pane, a field about to be made again. So a field
-whose editor left stays editable (`BoxEditor::hears`): a native field made read-only would drop those
-keys before anyone saw them. The editor keeps
-the source it left at and posts each such edit as `late(source, words)`, its whole field with
+same slot again, a hand-over to another host, a card's pane, a field about to be made again. So while
+the field still shows the words it left with, it stays editable (`BoxEditor::hears`): a native field
+made read-only would drop those keys before anyone saw them. Once the editor enters again its field is
+emptied, so it is read-only until its takeover lands; a key typed there would replace the draft it
+left. A key the platform queued before that read-only landed still arrives. The editor keeps the
+source it left at and posts each such edit as `late(source, words)`, its whole field with
 `source.edits` one higher per edit. Its own draft doesn't change, and a late Enter sends nothing.
 
 The slot remembers its last writer's leave and the generation that leave left it at, but only when the
