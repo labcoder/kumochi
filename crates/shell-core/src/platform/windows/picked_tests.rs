@@ -6,11 +6,13 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use windows::Win32::Storage::FileSystem::{
-    FILE_ATTRIBUTE_OFFLINE, FILE_FLAG_BACKUP_SEMANTICS, SetFileAttributesW,
+    FILE_ATTRIBUTE_ARCHIVE, FILE_ATTRIBUTE_OFFLINE, FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS,
+    FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_SPARSE_FILE, FILE_FLAG_BACKUP_SEMANTICS,
+    SetFileAttributesW,
 };
 use windows::core::HSTRING;
 
-use super::{cancel, check, open, options};
+use super::{cancel, check, open, options, refuse, unread};
 use crate::attach::{SealError, Unread};
 use crate::scratch;
 
@@ -186,4 +188,40 @@ fn a_synced_file_opens_only_when_its_content_is_here() {
         before,
         "the online-only file was fetched"
     );
+}
+
+#[test]
+fn each_failed_open_says_why() {
+    for (code, why) in [
+        (2, Unread::Missing),
+        (3, Unread::Missing),
+        (5, Unread::Denied),
+        (32, Unread::InUse),
+        (33, Unread::InUse),
+        (1117, Unread::Failed),
+    ] {
+        let error = std::io::Error::from_raw_os_error(code);
+        assert_eq!(unread(&error), SealError::Unreadable(why), "{code}");
+    }
+}
+
+#[test]
+fn a_placeholder_is_not_here_even_with_its_reparse_bit_showing() {
+    let exposed = FILE_ATTRIBUTE_REPARSE_POINT.0
+        | FILE_ATTRIBUTE_SPARSE_FILE.0
+        | FILE_ATTRIBUTE_OFFLINE.0
+        | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS.0;
+    let disguised = FILE_ATTRIBUTE_ARCHIVE.0 | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS.0;
+    for attributes in [exposed, disguised] {
+        assert_eq!(
+            refuse(attributes),
+            Err(SealError::Unreadable(Unread::NotHere)),
+            "{attributes:#010x}"
+        );
+    }
+    assert_eq!(
+        refuse(FILE_ATTRIBUTE_REPARSE_POINT.0),
+        Err(SealError::Unreadable(Unread::NotAFile))
+    );
+    assert_eq!(refuse(FILE_ATTRIBUTE_ARCHIVE.0), Ok(()));
 }

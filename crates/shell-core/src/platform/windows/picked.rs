@@ -62,13 +62,14 @@ fn unread(error: &io::Error) -> SealError {
     })
 }
 
-/// Refuses a file whose `attributes` show it isn't a regular file, or that its content isn't here.
+/// Refuses a file whose `attributes` show that its content isn't here, or that it isn't a
+/// regular file. A placeholder can also carry the reparse bit, so its content is checked first.
 fn refuse(attributes: u32) -> Result<(), SealError> {
-    if attributes & NOT_A_FILE != 0 {
-        return Err(SealError::Unreadable(Unread::NotAFile));
-    }
     if attributes & NOT_HERE != 0 {
         return Err(SealError::Unreadable(Unread::NotHere));
+    }
+    if attributes & NOT_A_FILE != 0 {
+        return Err(SealError::Unreadable(Unread::NotAFile));
     }
     Ok(())
 }
