@@ -464,7 +464,8 @@ fn a_connection_the_link_left_is_forgotten_disarmed_with_a_cut_and_not_ended() {
         (
             Some(Watchdog {
                 deadline,
-                generation: Some(1)
+                generation: Some(1),
+                kind: WakeKind::Ordinary,
             }),
             None
         )
@@ -609,6 +610,7 @@ fn rest_stamps_follow_the_counted_step_and_its_activation_not_the_last_wake() {
     rig.drawings.watchdog = Some(Watchdog {
         deadline: tick,
         generation: Some(0),
+        kind: WakeKind::Ordinary,
     });
     rig.driver().due(tick);
     assert_eq!(rig.driver().armed(), Some(tick));
@@ -749,6 +751,23 @@ fn a_tick_while_the_drawing_moves_asks_for_the_next() {
         (asked, rig.stage().controls()),
         (vec![Asked::Tick], vec![Asked::Tick])
     );
+}
+
+#[test]
+fn an_authored_deadline_needs_the_current_generation_and_matching_scale() {
+    let mut rig = Rig::new();
+    rig.show();
+    let at = Instant::now() + Duration::from_secs(30);
+    rig.driver()
+        .arm_watchdog(Some((at, owner::WakeKind::AuthoredRest)));
+    assert_eq!(rig.drawings.fine_deadline(Some(1)), Some(at));
+    assert_eq!(rig.drawings.fine_deadline(Some(2)), None);
+    assert_eq!(rig.drawings.fine_deadline(None), None);
+
+    rig.drawings.mismatch = Some(at);
+    assert_eq!(rig.drawings.fine_deadline(Some(1)), None);
+    rig.drawings.mismatch = None;
+    assert_eq!(rig.drawings.fine_deadline(Some(1)), Some(at));
 }
 
 #[test]

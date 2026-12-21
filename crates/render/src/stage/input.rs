@@ -37,6 +37,17 @@ pub enum Align {
     Right,
 }
 
+/// Which paint rings a label's glyphs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LabelHalo {
+    /// No halo.
+    Off,
+    /// Use the supplied page paint unchanged.
+    Page,
+    /// Static overlay text may use the other built-in surface.
+    Contrast,
+}
+
 /// One primitive's header; points and text live beside it in the input.
 #[derive(Clone, Copy, PartialEq)]
 pub enum Shape {
@@ -94,31 +105,15 @@ pub enum Shape {
         max_width: Option<f32>,
         /// Alignment in the wrapping width.
         align: Align,
-        /// Whether its part's halo rings its glyphs.
-        halo: bool,
+        /// How its part's halo rings its glyphs.
+        halo: LabelHalo,
     },
 }
 
 const _: () = assert!(
     size_of::<Shape>() == 52,
-    "a halo is a bit on its shape, so the reserved headers don't grow with it"
+    "the halo choice must not grow the reserved headers"
 );
-
-impl Shape {
-    /// This shape with its border, stroke or glyphs under its part's halo.
-    pub(crate) fn haloed(mut self) -> Self {
-        if let Self::Rect {
-            border: Some((_, _, halo)),
-            ..
-        }
-        | Self::Line { halo, .. }
-        | Self::Text { halo, .. } = &mut self
-        {
-            *halo = true;
-        }
-        self
-    }
-}
 
 /// Geometry is drawing content: the kind only.
 impl fmt::Debug for Shape {

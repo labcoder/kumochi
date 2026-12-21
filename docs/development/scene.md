@@ -1118,16 +1118,22 @@ Ink with no backing of its own meets whatever is behind the overlay, so it gets 
 (`Kind::haloed`); nodes, tables, charts and their rows and series paint their own backing.
 Screen-surface marks and labels have their own two-tone edge, so their items take no halo,
 though admission, which doesn't know the surface, still charges them. A haloed item sets
-`Item::halo`, and its layout holds one halo paint for all of them, from the palette its items
-were prepared in: the surface at `HALO_OPACITY`, 0.9, the least that keeps
-every ink at AA over a black or a white desktop. The contrast test checks each ink on that halo
-too. The painter strokes a haloed line again under it, wider, and bands a haloed border again, so
+`Item::halo`, and its layout holds the default halo paint from the palette its items
+were prepared in: the surface at `HALO_OPACITY`, 0.9. The contrast test checks the palette's
+text inks on that halo over black and white. The painter strokes a haloed line again under
+it, wider, and bands a haloed border again, so
 admission charges a haloed object's line segments twice and paint work its outline points twice.
 A rect shape's segments, unless it is dashed, and a box or ring highlight's are a band, so they
 count once, as does a shape of width 0. An underline's and an arrow highlight's are lines, so they
 count twice; an arrow highlight reserves a tail and a head in each of the screen's two tones.
 Round lines and fills take no halo. The label page rings free text in haloed items, but not
 labels backed by their item's own fill (`display::backs_its_labels`).
+
+On a Day or Dusk overlay, only explicitly colored free text can use the other surface for
+its [label halo](render.md). `SceneView::shared_sources` checks the current generation, not
+just the primitive: a color track keeps the default halo while running and while its color
+rests, even across a cut. A `set.color` replaces that base ink and clears the old override.
+The halo choice changes neither the authored ink nor the space reserved for the label.
 
 `display` defines immutable prepared primitives and handle-tagged items. Polygon and
 polyline vertices use shared slices; painters can share prepared primitives instead
@@ -2521,12 +2527,12 @@ to desktop annotations, never ordinary contained drawings.
 - **The sources** (`platform/screen_watch.rs`) are the platform's; the Windows ones are in
   [presence.md](presence.md#the-screen-watchs-sources-evidence-builds-only). `Sources::start` receives
   `Changed`, and between `start` and `stop` a source sets it: for a key going down in another
-  process's window, the wheel turning, a mouse button going down (under NativeShell's
-  `MouseTriggers::KeepShownMarksOnClick`, button clicks invalidate pending capture without
-  dismissing marks that are already shown; GPUI keeps `MouseTriggers::ButtonsAndWheel`),
-  another process's window coming to the front, a lock, a desktop switch, a suspend, or a
-  display change. Never for a pointer move. Which key, where and which window never reach
-  the core, and the watch keeps nothing but the bit. `Changed::set` says whether it changed
+  process's window, the wheel turning, a mouse button going down, another process's window
+  coming to the front, a lock, a desktop switch, a suspend, or a display change. Never for a
+  pointer move. Under NativeShell's `MouseTriggers::KeepShownMarksOnClick`, a click invalidates
+  pending capture for that release even when the watch keeps listening for committed marks.
+  GPUI keeps `MouseTriggers::ButtonsAndWheel`. Key identity, pointer position, and window
+  identity never reach the presenter. `Changed::set` says whether it changed
   the bit, so a source wakes the UI once for a change and not for each event after it. The
   presenter reads the bit on every data frame, on every `tick` and in `source_woke`, which
   the UI calls when a source wakes it. While the sources listen it also reads the bit, and

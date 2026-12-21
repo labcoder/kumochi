@@ -281,10 +281,13 @@ pub(crate) fn tab_ref(refs: [ElementRef; 3], tab: Tab) -> Option<ElementRef> {
         .map(|(_, control)| control)
 }
 
-/// Focuses the message box once this update has rendered: a move to another address makes the
-/// field again (`editor`), and a focus asked of the field it takes down would go with it.
+/// Focuses the message box once the next display frame's update has rendered: a move to another
+/// address makes the field again then (`field`), and a focus asked of the field it takes down
+/// would go with it.
 pub(crate) fn focus_box(field: ElementRef) {
-    after_render(move || field.focus());
+    drop(request_animation_frame(move |_| {
+        after_render(move || field.focus());
+    }));
 }
 
 pub(crate) fn focus_tab(refs: [ElementRef; 3], tab: Tab) {
@@ -301,8 +304,9 @@ pub(crate) struct BoxState {
     pub(crate) admitted: Signal<bool>,
     pub(crate) composer: Signal<Composer>,
     pub(crate) refusal: Signal<Option<Text>>,
-    /// Advances when the box addresses another conversation: the field is made again, so a late
-    /// edit or Enter from the old field reaches no one.
+    /// Advances when the box addresses another conversation: the box leaves, and at the next
+    /// display frame the field is made again and the box enters, so the old field is read-only
+    /// before it goes.
     pub(crate) seat: Memo<u64>,
     /// The box's name and placeholder: who it addresses.
     pub(crate) hint: Memo<String>,
@@ -404,6 +408,38 @@ pub(crate) fn field(
             untracked(|| editor.follow(slot));
         }
     });
+    // The old field hears keys until it goes read-only, so the box leaves first and the field is
+    // made again at the next display frame, a turn after the read-only commit: those keys are
+    // late words for the draft it left (custody.md).
+    let keyed = nsh_core::element::signal(state.seat.get_untracked());
+    effect(move || {
+        let seat = state.seat.get();
+        untracked(|| {
+            if seat == keyed.get() {
+                // Back before its field was made again, whose frame this run cancelled.
+                if editor.release() && admitted.get() {
+                    editor.follow(composer.with(|c| c.slot));
+                }
+                return;
+            }
+            if !admitted.get() {
+                keyed.set(seat);
+                return;
+            }
+            editor.hold();
+            drop(request_animation_frame(move |_| {
+                keyed.set(state.seat.get_untracked());
+                editor.release();
+                if admitted.get_untracked() {
+                    editor.follow(composer.with_untracked(|c| c.slot));
+                }
+            }));
+        });
+    });
+    let state = BoxState {
+        seat: computed(move || keyed.get()),
+        ..state
+    };
     cleanup(move || editor.unmount());
     view()
         .size_full()
@@ -449,8 +485,8 @@ fn field_min() -> nsh_core::Points {
     leading() * nsh_core::element::font_scale() + px(2.0 * FIELD_PAD)
 }
 
-/// The native field, made again for each address the box takes (`BoxState::seat`), so a late
-/// edit or Enter from the old one reaches no one. The new field takes the focus the old one had.
+/// The native field, made again for each address the box takes (`BoxState::seat`) once its box
+/// left the old one. The new field takes the focus the old one had.
 fn field_input(
     field: ElementRef,
     state: BoxState,
@@ -487,7 +523,7 @@ fn field_input(
     });
     dynamic(move || {
         text_input()
-            // A late edit or Enter from the field of another address reaches no one.
+            // Each address gets its own native field, so no undo or composition crosses them.
             .key(seat.get().to_string())
             .element_ref(&field)
             .auto_focus(had_focus.get())
@@ -2469,6 +2505,8 @@ mod tests {
 
     thread_local! {
         static STEPS: std::cell::Cell<Option<async_channel::Sender<Step>>> = const { std::cell::Cell::new(None) };
+        /// The relinking box's seat and whether its host shows.
+        static SEATED: std::cell::Cell<Option<(Signal<u64>, Signal<bool>)>> = const { std::cell::Cell::new(None) };
     }
 
     /// A box on Kumo's slot whose field stays mounted while custody moves it between slots; the
@@ -2497,9 +2535,13 @@ mod tests {
                     step(editors, composer, editor);
                 }
             }));
+            let (seat, admitted) = (signal(0), signal(true));
+            SEATED.set(Some((seat, admitted)));
             let state = BoxState {
                 editor,
                 composer,
+                admitted,
+                seat: computed(move || seat.get()),
                 ..BoxState::fixture("", signal(true))
             };
             field(element_ref(), state, || false, (), quiet())
@@ -2643,5 +2685,126 @@ mod tests {
             "the equal draft replaces the refused edit"
         );
         assert_eq!(values(&mut core, input), [], "once");
+    }
+
+    /// The next display frame, and the component tasks waiting for it.
+    fn frame(core: &mut Core<TextEngine>) {
+        core.run_frame(nsh_core::time::now());
+        core.run_component_tasks();
+    }
+
+    fn seated() -> (Signal<u64>, Signal<bool>) {
+        SEATED.get().expect("mounted")
+    }
+
+    /// A move to another conversation and straight back within one turn leaves the box where it
+    /// was: it enters its slot again and takes its words, with no field made again. Mutation:
+    /// leave the box held when the seat comes back before its field was made again.
+    #[test]
+    fn a_move_away_and_back_in_one_turn_enters_again() {
+        let (mut core, input) = relinking();
+        take_over(&mut core, "a");
+        assert_eq!(values(&mut core, input), [("a".to_owned(), 0)]);
+        let phases = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let seen = std::rc::Rc::clone(&phases);
+        step(
+            &mut core,
+            Box::new(move |_, _, editor| {
+                let (seat, _) = seated();
+                seat.set(1);
+                seen.borrow_mut().push(editor.phase.get_untracked());
+                seat.set(0);
+                seen.borrow_mut().push(editor.phase.get_untracked());
+            }),
+        );
+        assert_eq!(*phases.borrow(), [Phase::Gone, Phase::Waiting]);
+        take_over(&mut core, "a");
+        assert_eq!(
+            values(&mut core, input),
+            [("a".to_owned(), 0)],
+            "the same field"
+        );
+    }
+
+    /// The phase the box is in, read inside the view after each of `turn`'s steps.
+    fn phases(core: &mut Core<TextEngine>, turn: impl FnOnce(&dyn Fn()) + 'static) -> Vec<Phase> {
+        let phases = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let seen = std::rc::Rc::clone(&phases);
+        step(
+            core,
+            Box::new(move |_, _, editor| {
+                turn(&|| seen.borrow_mut().push(editor.phase.get_untracked()));
+            }),
+        );
+        phases.take()
+    }
+
+    /// A hidden box enters nothing (B2): a move while hidden makes its field again at once and the
+    /// box keeps its slot, and a box hidden before its field is made again enters only once shown.
+    /// Mutation: hold a hidden box, or let the made-again field's box enter while hidden.
+    #[test]
+    fn a_hidden_box_enters_nothing_on_a_move() {
+        let (mut core, input) = relinking();
+        take_over(&mut core, "a");
+        drop(values(&mut core, input));
+        let moved = phases(&mut core, |seen| {
+            let (seat, admitted) = seated();
+            admitted.set(false);
+            seat.set(1);
+            seen();
+        });
+        assert_eq!(moved, [Phase::Writes]);
+        let made = core.commit().expect("the field made again").items;
+        assert!(made.iter().any(|item| matches!(item,
+            MountItem::Delete { id } | MountItem::Remove { id } if *id == input)));
+
+        let (mut core, _) = relinking();
+        take_over(&mut core, "a");
+        let hidden = phases(&mut core, |seen| {
+            let (seat, admitted) = seated();
+            seat.set(1);
+            admitted.set(false);
+            seen();
+        });
+        frame(&mut core);
+        let after = phases(&mut core, |seen| seen());
+        let shown = phases(&mut core, |seen| {
+            seated().1.set(true);
+            seen();
+        });
+        assert_eq!(
+            (hidden, after, shown),
+            (vec![Phase::Gone], vec![Phase::Gone], vec![Phase::Waiting])
+        );
+    }
+
+    /// The pump's projection that comes during a move waits for the field made again: the box
+    /// enters nothing until then, and the new slot after. Mutation: let a held box follow.
+    #[test]
+    fn a_projection_during_a_move_waits_for_the_new_field() {
+        use kumochi_shell_core::custody::SlotKey;
+
+        let (mut core, _) = relinking();
+        take_over(&mut core, "a");
+        let during = std::rc::Rc::new(std::cell::Cell::new(None));
+        let seen = std::rc::Rc::clone(&during);
+        step(
+            &mut core,
+            Box::new(move |_, composer, editor| {
+                seated().0.set(1);
+                composer.update(|c| {
+                    c.slot = c.slot.map(|(_, pane)| {
+                        (SlotKey::Task(kumochi_protocol::message::ThreadId(3)), pane)
+                    });
+                });
+                seen.set(Some(editor.phase.get_untracked()));
+            }),
+        );
+        frame(&mut core);
+        let after = phases(&mut core, |seen| seen());
+        assert_eq!(
+            (during.get(), after),
+            (Some(Phase::Gone), vec![Phase::Waiting])
+        );
     }
 }

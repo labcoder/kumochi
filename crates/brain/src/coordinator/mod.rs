@@ -12,6 +12,7 @@
 mod activity;
 mod admission;
 mod ask;
+mod attached;
 mod availability;
 mod calls;
 mod cards;
@@ -60,6 +61,7 @@ use crate::store::{Failure, Interruption, RunEnd, SceneState, UnsentScreen};
 use crate::voice::reply::ReportMode;
 
 pub use admission::{BuildContext, BuildKey, ContextBuilt, Unbuilt};
+pub use attached::{AttachedTurn, ImageFrame};
 pub(crate) use availability::PictureRoutes;
 pub(crate) use availability::{Arrived, model_unavailable};
 pub use availability::{Availability, Ready, RefusedKey};
@@ -217,6 +219,10 @@ pub enum Input {
     /// A typed turn that asked for the screen with a covered release; intercepted by the
     /// runtime's typed screen owner.
     TypedScreen(TypedTurn),
+    /// An attached image's upload frame; intercepted by the runtime's upload owner.
+    Image(ImageFrame),
+    /// A typed turn naming its attached image; intercepted by the runtime's upload owner.
+    Attached(AttachedTurn),
     /// A typed screen turn's read; intercepted by the runtime's typed screen owner.
     TypedPrepared {
         /// The turn.
@@ -1379,6 +1385,8 @@ impl Coordinator {
         match input {
             Input::HoldPrepared { .. }
             | Input::TypedScreen(_)
+            | Input::Image(_)
+            | Input::Attached(_)
             | Input::TypedPrepared { .. }
             | Input::IssueWritten { .. }
             | Input::ClearMainChat { .. }

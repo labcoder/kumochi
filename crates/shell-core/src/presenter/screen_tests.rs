@@ -397,6 +397,30 @@ fn a_click_invalidates_pending_capture_while_keeping_shown_marks_until_wheel() {
 }
 
 #[test]
+fn a_click_keeps_activated_marks_without_restoring_capture_authority() {
+    let (mut presenter, now, log, effects) = shown();
+    presenter
+        .completed(only_job(effects).run(&mut Shaper), now)
+        .expect("prepared");
+    presenter.advance(GENERATION, now).expect("activation");
+    assert!(presenter.screen_unchanged());
+
+    let changed = log.borrow().bit.clone().expect("watch bit");
+    assert!(changed.set_click());
+    assert!(!presenter.screen_unchanged(), "before the click is read");
+    assert!(presenter.source_woke(now).expect("click wake").is_empty());
+    assert_eq!(presenter.marks_owner(), Some((RUN, MARKS)));
+    assert_eq!(counts(&log), (1, 0), "sources stay armed for the marks");
+    assert!(!presenter.screen_unchanged(), "after the click is read");
+
+    release(&mut presenter, RUN, now);
+    assert!(
+        presenter.screen_unchanged(),
+        "a new release has its own watch"
+    );
+}
+
+#[test]
 fn a_click_between_precheck_and_first_mark_judge_skips_the_mark() {
     let (mut presenter, now, log) = watched();
     release(&mut presenter, AFTER, now);
