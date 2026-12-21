@@ -753,9 +753,10 @@ impl Coordinator {
         }
     }
 
-    /// Ends the current run as failed, telling the shell why. A refusal before any grant could
-    /// carry the turn is saved as `Refused` and `NotSent`, since nothing left the app; after one,
-    /// the failure stays as given.
+    /// Ends the current run as failed, telling the shell why. A generic `Engine` refusal before
+    /// any grant that could carry this user turn is saved as `Refused` and `NotSent`: an inline
+    /// rewrite may have sent the previous summary, never this turn. Any other failure, and any
+    /// after that grant, stays as given.
     #[track_caller]
     pub(super) fn fail_with(
         &mut self,
