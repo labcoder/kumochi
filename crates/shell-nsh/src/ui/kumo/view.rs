@@ -26,7 +26,7 @@ use nsh_core::geometry::{deg, percentage};
 use nsh_core::shader::{Shader, UniformValue};
 use nsh_core::time::now;
 
-use super::{Input, Place, Preset, Shown, Stage, Words};
+use super::{DockPlacement, Input, Place, Preset, Shown, Stage, Words};
 use crate::platform::shell::{DockGeometry, PeekCopy, Told};
 use crate::platform::{Os, Timers};
 use crate::ui::card;
@@ -62,9 +62,14 @@ pub(crate) fn displayed_facts(
 /// How long the warm-up's point stays after a chord's key-down: past the 300 ms recognition and
 /// the 180 ms a device and pipeline take (docs/development/kumo.md).
 const WARM_FOR: Duration = Duration::from_secs(1);
-/// How long Kumo waits for the cloud's first shaded frame before showing the plain Kumo: a cold
-/// device took 331 to 392 ms on the reference machine (docs/development/kumo.md).
+/// The first shaded frame took 331–392 ms on a cold device; allow about 100 ms more.
 const FIRST_FRAME_WITHIN: Duration = Duration::from_millis(500);
+
+#[derive(Clone, Copy)]
+enum LateFrame {
+    KeepPlain,
+    Underlay,
+}
 
 fn shader_source() -> String {
     let [r, g, b] = COOL_GREY;
@@ -146,19 +151,22 @@ pub(crate) fn on_peek(
     (heard, spoken): (Signal<VoiceLevel>, VoiceLevel),
     chords: Signal<u64>,
 ) -> [AnyElement; 2] {
-    let place = computed(move || {
+    let placement = computed(move || {
         let geometry = geometry.get()?;
-        if geometry.preview.is_some()
-            || !reveal.open() && !reveal.panel_requested() && reveal.visible() <= 0.0
-        {
+        if geometry.preview.is_some() {
             return None;
         }
         let width = match preset {
             Some(preset) => Some(theme().number(preset.width.token())?),
             None => None,
         };
-        let (travel, header) = reveal.travel();
-        super::place(geometry, width, travel, header)
+        DockPlacement::new(geometry, width)
+    });
+    let place = computed(move || {
+        if !reveal.open() && !reveal.panel_requested() && reveal.visible() <= 0.0 {
+            return None;
+        }
+        Some(placement.get()?.at(reveal.kumo_travel()))
     });
     // Compiled once, by the warm-up or the first peek, whichever comes first.
     let compiled = Rc::new(OnceCell::new());
@@ -243,7 +251,7 @@ fn mounted(
 ) -> [AnyElement; 2] {
     let start = now();
     let compiles = program.is_some();
-    let refused = signal(false);
+    let plain_only = signal(false);
     // A memo, so a place that moves and still holds the cloud doesn't step the presenter.
     let fits = computed(move || place.with(|place| place.is_some_and(Place::drawn)));
     // Read after the mount too: the platform learns it has no GPU when its first shader mounts.
@@ -252,7 +260,7 @@ fn mounted(
             preset,
             facts.get(),
             reduce_motion(),
-            compiles && !refused.get() && shaders_available() && fits.get(),
+            compiles && !plain_only.get() && shaders_available() && fits.get(),
         );
         if reveal.panel_requested() {
             input.focus = Focus::Ambient;
@@ -261,7 +269,14 @@ fn mounted(
     };
     let (words, mood) = staged(read, start, appearance, (heard, spoken));
     let drawn = computed(move || read().shader);
-    let cloud = cloud(program, place, words, (drawn, refused), || {});
+    let cloud = cloud(
+        program,
+        place,
+        words,
+        (drawn, plain_only),
+        LateFrame::KeepPlain,
+        || {},
+    );
     let lines = computed(move || match preset {
         Some(_) => PeekCopy::preset(mood.get()),
         None => copy.get(),
@@ -269,6 +284,7 @@ fn mounted(
     let card = computed(move || place.get().map(|p| p.card));
     let cloud = view()
         .absolute()
+        .pointer_events(nsh_core::PointerEvents::None)
         .accessibility_elements_hidden(true)
         .opacity(move || reveal.visible())
         .style_with(move |style| {
@@ -342,13 +358,13 @@ fn staged(
     (words, mood)
 }
 
-/// The cloud where shaders draw and `drawn` holds, else the plain Kumo. A pipeline the device
-/// refuses sets `refused`, which `drawn` reads.
+/// The cloud where shaders draw and `drawn` holds, else the plain Kumo.
 fn cloud(
     program: Option<Shader>,
     place: Memo<Option<Place>>,
     words: Signal<Words>,
-    (drawn, refused): (Memo<bool>, Signal<bool>),
+    (drawn, plain_only): (Memo<bool>, Signal<bool>),
+    late_frame: LateFrame,
     art_ready: impl Fn() + Copy + 'static,
 ) -> impl IntoElement {
     // Per theme change, not per frame: the two ends of the palette, mixed by the placement's
@@ -367,19 +383,12 @@ fn cloud(
             let Some(program) = program.clone() else {
                 return view().into_element();
             };
-            // Kumo waits for its first shaded frame, so the plain Kumo never steps in for one that
-            // comes in time; past the bound it stands in under the cloud until that frame.
-            let ready = signal(false);
             // Every word goes as one uniform: each bound uniform is a binding the pin resolves
             // again when it changes, so one costs fewer allocation requests than eleven.
             let cloud = shader()
                 .source(program)
                 .size_full()
-                .on_error(move |_: &ShaderErrorEvent| refused.set(true))
-                .on_ready(move |(): &()| {
-                    ready.set(true);
-                    art_ready();
-                })
+                .on_error(move |_: &ShaderErrorEvent| plain_only.set(true))
                 .uniform("w", move || {
                     let placed = place.get().unwrap_or_default();
                     let pose = words.get();
@@ -399,6 +408,7 @@ fn cloud(
                             .collect(),
                     )
                 });
+            let ready = signal(false);
             view()
                 .size_full()
                 .child(when(
@@ -408,12 +418,18 @@ fn cloud(
                         // Ends with the wait, at the first frame or when the mount goes.
                         spawn(async move {
                             timer(FIRST_FRAME_WITHIN).await;
-                            late.set(true);
+                            match late_frame {
+                                LateFrame::KeepPlain => plain_only.set(true),
+                                LateFrame::Underlay => late.set(true),
+                            }
                         });
                         when(move || late.get(), move || fallback().absolute())
                     },
                 ))
-                .child(cloud)
+                .child(cloud.on_ready(move |(): &()| {
+                    ready.set(true);
+                    art_ready();
+                }))
                 .into_element()
         },
     )
@@ -677,7 +693,14 @@ fn live_art(
     let read = move || input(compiles && !refused.get() && shaders_available());
     let (words, _) = staged(read, now(), appearance, voices);
     let drawn = computed(move || read().shader);
-    cloud(program, place, words, (drawn, refused), art_ready)
+    cloud(
+        program,
+        place,
+        words,
+        (drawn, refused),
+        LateFrame::Underlay,
+        art_ready,
+    )
 }
 
 /// What Welcome's Kumo reads: ready, or listening while the check does.

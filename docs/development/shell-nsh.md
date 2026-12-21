@@ -1374,8 +1374,9 @@ from the first placement. Hovering, opening Chat and withdrawing never move or r
 window; a previously presented peek stays at the same screen coordinates while the next frame
 is drawn. The view converts rectangles and radii to points relative to the overlay, not the proxy.
 
-The resting pill takes the theme's background. Its soft state light follows Kumo's mood;
-Ready has none. Needs you adds a ring in Day. A standing task notice changes the light
+The resting pill takes the theme's background immediately, including its first visible
+frame. Only its separate state light and ring ease with a mood change. Ready has no light.
+Needs you adds a ring in Day. A standing task notice changes the light
 and the tray's status word without opening the peek. A new failure opens it briefly.
 
 At rest, only the 96 × 24 band against the edge takes input. Hover opens the peek; its
@@ -1533,9 +1534,10 @@ wording; only an offered link Retry is actionable. Task titles and model names a
 
 One 150 ms path moves the card between the pill and its settled bounds. Growth uses
 NativeShell's `EaseOut`; shrinking uses `EaseIn`. Kumo follows the card, and his light touches
-the edge on the way out and back. The text fades in at full size. Reduced motion keeps the
-geometry still and fades the card linearly over 120 ms. Neither mode uploads a new hit mask on
-an animation frame.
+the edge on the way out and back. For the docked panel, `Reveal` gives Kumo about 100 ms to
+travel. The tabs fade in at full size once he is seated and clear before he returns to the pill.
+Reduced motion keeps the geometry still and fades the card linearly over 120 ms. Neither mode
+uploads a new hit mask on an animation frame.
 
 An opening mounts and first lays out what it shows in the turn that asks for it, before the card
 moves: Kumo's view (`kumo::place` stands him on the bar's centre at no travel), the card's first
