@@ -54,6 +54,14 @@ struct Timers {
     fired: Cell<Option<Instant>>,
 }
 
+fn timer(timers: &Rc<Timers>, at: Instant) -> Timer {
+    timers.set.borrow_mut().push(at);
+    Timer {
+        at,
+        timers: Rc::clone(timers),
+    }
+}
+
 /// One of the pump's timers: ready once the test fires its deadline, noted when dropped.
 struct Timer {
     at: Instant,
@@ -174,13 +182,7 @@ fn rigged(host: Host, admitted_at: Option<Instant>) -> (Rig, impl Future<Output 
     let acts = Rc::new(RefCell::new(Vec::new()));
     let timers = Rc::new(Timers::default());
     let (done, set) = (Rc::clone(&acts), Rc::clone(&timers));
-    let timer = move |at| {
-        set.set.borrow_mut().push(at);
-        Timer {
-            at,
-            timers: Rc::clone(&set),
-        }
-    };
+    let timer = move |at| timer(&set, at);
     let running = run(
         shell,
         link_events,
@@ -686,7 +688,6 @@ fn an_authored_rest_owns_one_fine_timer_until_the_wait_ends() {
         Escape,
         Replaced,
         Hidden,
-        Fired,
     }
 
     for end in [
@@ -695,7 +696,6 @@ fn an_authored_rest_owns_one_fine_timer_until_the_wait_ends() {
         End::Escape,
         End::Replaced,
         End::Hidden,
-        End::Fired,
     ] {
         let (rig, running) = closed();
         let mut running = pin!(running);
@@ -740,10 +740,6 @@ fn an_authored_rest_owns_one_fine_timer_until_the_wait_ends() {
                 });
                 assert!(rig.sink.post(ended).is_ok());
             }
-            End::Fired => {
-                std::thread::sleep(armed.saturating_duration_since(Instant::now()));
-                rig.fire(armed);
-            }
         }
         if !matches!(end, End::Link) {
             drain(running.as_mut());
@@ -761,6 +757,44 @@ fn an_authored_rest_owns_one_fine_timer_until_the_wait_ends() {
             }));
         }
     }
+}
+
+#[cfg(windows)]
+#[test]
+fn firing_an_already_due_authored_rest_releases_its_fine_timer() {
+    use crate::platform::fine_held;
+
+    let jobs = Jobs::default();
+    let (mut shell, _, stage) = escapable(&jobs);
+    shell.apply(drawing_started());
+    shell.apply(scene(1, begin(A), 10));
+    shell.apply(scene(1, commit_frame(A, 0, step(STILL_A)), 20));
+    show(&mut shell, &jobs, &stage);
+    let at = Instant::now();
+    shell.drive(|driver| driver.arm_watchdog(Some((at, owner::WakeKind::AuthoredRest))));
+    let (_links, links) = async_channel::unbounded();
+    let (_natives, natives) = async_channel::unbounded();
+    let (_sink, events) = route();
+    let timers = Rc::new(Timers::default());
+    let mut running = pin!(run(
+        shell,
+        links,
+        natives,
+        Some(Stage {
+            events,
+            timer: |at| timer(&timers, at),
+        }),
+        WIRED,
+        |_| {},
+        |_| {},
+    ));
+    assert!(poll(running.as_mut()).is_pending());
+    assert_eq!(timers.set.borrow().as_slice(), &[at]);
+    assert_eq!(fine_held(), 1);
+    timers.fired.set(Some(at));
+    assert!(poll(running.as_mut()).is_pending());
+    assert_eq!(timers.dropped.borrow().as_slice(), &[at]);
+    assert_eq!(fine_held(), 0);
 }
 
 #[cfg(windows)]

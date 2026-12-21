@@ -1171,7 +1171,8 @@ flowchart LR
   hide the watchdog, and a closed painter has none while the watchdog still stands. `due` fires
   the watchdog if its deadline is past and asks after an overdue host if a painter due is.
   When the pump's next timer ends an authored rest on the shown drawing host, that wait holds
-  the platform's fine-timer guard (1 ms on Windows, no change on macOS). The guard is dropped
+  the platform's fine-timer guard (1 ms on Windows; macOS assumes ordinary waits are on time,
+  which hasn't been measured). The guard is dropped
   before dispatching the wake, when the wait is replaced or cancelled, or on pump shutdown or
   host hide. Earlier painter, scale, or panel deadlines and ordinary watchdog deadlines keep
   normal precision; drawing-free idle doesn't acquire a drawing guard.

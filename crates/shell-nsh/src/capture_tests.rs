@@ -1194,14 +1194,13 @@ fn a_refused_capture_lapse_disarms_the_rest_before_the_pump_waits() {
     let (_natives, natives) = async_channel::unbounded();
     let (sink, events) = crate::drawing::route();
     let wait = Rc::new(());
-    let owned = Rc::downgrade(&wait);
     let ends = Cell::new(0);
     let timer = |deadline| {
-        let rest = (deadline == at).then(|| owned.upgrade().expect("the probe is live"));
-        std::future::poll_fn(move |_| {
-            let _rest = &rest;
-            std::task::Poll::Pending
-        })
+        let rest = (deadline == at).then(|| Rc::clone(&wait));
+        async move {
+            let _rest = rest;
+            std::future::pending::<()>().await;
+        }
     };
     let mut pump = pin!(run(
         shell,
