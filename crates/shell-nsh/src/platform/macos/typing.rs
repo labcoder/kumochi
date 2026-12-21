@@ -37,6 +37,12 @@ thread_local! {
     static POPOUT_SEEN: Cell<Option<PopoutSeen>> = const { Cell::new(None) };
 }
 
+/// Whether the typing panel holds the keyboard its opening claimed, which it does until its hide
+/// stops serving it.
+pub(super) fn holds_keyboard() -> bool {
+    SERVING.get().is_some_and(|s| s.held.is_some())
+}
+
 fn key_panel(opening: u64, window: &NSWindow, mtm: MainThreadMarker) -> bool {
     let claimed = CLAIMED.with_borrow(|claim| {
         let (served, held) = claim.as_ref()?;
@@ -260,7 +266,11 @@ impl crate::platform::Panels for super::Mac {
     // blurred panel. Order the panel out on a restore hide if first light shows keys lost during
     // the fade.
     fn hide(ask: &TypingAsk) -> Option<bool> {
-        SERVING.with(|slot| serving::stop(slot, ask, dock::busy, |()| {}))
+        let stopped = SERVING.with(|slot| serving::stop(slot, ask, dock::busy, |()| {}));
+        if stopped == Some(true) {
+            super::keyboard_released();
+        }
+        stopped
     }
 
     fn panel_shown() -> Option<bool> {
@@ -310,6 +320,51 @@ mod tests {
             POPOUT_SEEN.set(Some(seen));
             assert_eq!(<Mac as Panels>::popout_hidden(), hidden, "{:?}", seen());
         }
+    }
+
+    /// Dropping to Accessory deactivates the app and takes the keyboard from the panel that Back to
+    /// the dock keyed while the window had the app active (OSC-1874), so it waits for the panel's
+    /// hide. With no claim held it applies at once, as when the close button ends the last window.
+    /// Mutation: apply Accessory whatever the panel holds.
+    #[test]
+    fn the_app_leaves_the_dock_only_once_the_typing_panel_lets_go_of_the_keyboard() {
+        use nsh_platform_macos::objc2_app_kit::NSApplicationActivationPolicy as Policy;
+
+        use super::super::{Asked, POLICY_SETTER, ask_policy};
+        thread_local! {
+            static SET: RefCell<Vec<Policy>> = const { RefCell::new(Vec::new()) };
+        }
+        POLICY_SETTER.set(Some(|policy| {
+            SET.with_borrow_mut(|set| set.push(policy));
+            true
+        }));
+        let set = || SET.take();
+        let hold = |opening| {
+            assert!(SERVING.with(|slot| serving::serve(slot, opening, || false, ())));
+            assert_eq!(
+                SERVING.with(|slot| serving::claim(slot, opening, || false, || Some(()))),
+                Some(TypingEvent::Activated(opening))
+            );
+        };
+
+        assert!(ask_policy(Policy::Accessory) == Asked::Set);
+        assert_eq!(set(), [Policy::Accessory]);
+
+        hold(1);
+        assert!(ask_policy(Policy::Accessory) == Asked::WaitsForPanel);
+        assert_eq!(set(), []);
+        assert_eq!(<Mac as Panels>::hide(&hide(2)), Some(false));
+        assert_eq!(set(), []);
+        assert_eq!(<Mac as Panels>::hide(&hide(1)), Some(true));
+        assert_eq!(set(), [Policy::Accessory]);
+        assert_eq!(<Mac as Panels>::hide(&hide(1)), Some(false));
+        assert_eq!(set(), []);
+
+        hold(3);
+        assert!(ask_policy(Policy::Accessory) == Asked::WaitsForPanel);
+        assert!(ask_policy(Policy::Regular) == Asked::Set);
+        assert_eq!(<Mac as Panels>::hide(&hide(3)), Some(true));
+        assert_eq!(set(), [Policy::Regular]);
     }
 
     #[test]

@@ -133,7 +133,12 @@ with NativeShell's image cache off and the dock's, the typing panel's and the po
 The shared root supplies the app window (including Welcome) and the Chat/Settings pop-out to the
 Mac switcher. NativeShell's `taskbar` attribute alone doesn't put the app in the macOS Dock:
 the switcher asks AppKit for regular activation policy while either window is open, and accessory
-again when the last one closes or returns to the dock. A refused policy gets one more main-thread
+again when the last one closes or returns to the dock. Dropping to accessory deactivates the app,
+which takes the keyboard from the non-activating typing panel. So while the panel holds a claim
+(Back to the dock keys it before the pop-out hides) the accessory policy waits, and the app stays
+in the Dock until the panel's hide applies it. A close with no claim applies it at once, and the
+app the user was in before Kumochi comes back to the front.
+A refused policy gets one more main-thread
 turn, only while still current; a second refusal logs a warning without blocking the windows.
 NativeShell can report a hidden app window
 before its first frame. Only its first shown or minimized state admits that opening to the switcher;
