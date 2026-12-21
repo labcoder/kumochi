@@ -2538,12 +2538,12 @@ to desktop annotations, never ordinary contained drawings.
 - **The sources** (`platform/screen_watch.rs`) are the platform's; the Windows ones are in
   [presence.md](presence.md#the-screen-watchs-sources-evidence-builds-only). `Sources::start` receives
   `Changed`, and between `start` and `stop` a source sets it: for a key going down in another
-  process's window, the wheel turning, a mouse button going down (under NativeShell's
-  `MouseTriggers::KeepShownMarksOnClick`, button clicks invalidate pending capture without
-  dismissing marks that are already shown; GPUI keeps `MouseTriggers::ButtonsAndWheel`),
-  another process's window coming to the front, a lock, a desktop switch, a suspend, or a
-  display change. Never for a pointer move. Which key, where and which window never reach
-  the core, and the watch keeps nothing but the bit. `Changed::set` says whether it changed
+  process's window, the wheel turning, a mouse button going down, another process's window
+  coming to the front, a lock, a desktop switch, a suspend, or a display change. Never for a
+  pointer move. Under NativeShell's `MouseTriggers::KeepShownMarksOnClick`, a click invalidates
+  pending capture for that release even when the watch keeps listening for committed marks.
+  GPUI keeps `MouseTriggers::ButtonsAndWheel`. Key identity, pointer position, and window
+  identity never reach the presenter. `Changed::set` says whether it changed
   the bit, so a source wakes the UI once for a change and not for each event after it. The
   presenter reads the bit on every data frame, on every `tick` and in `source_woke`, which
   the UI calls when a source wakes it. While the sources listen it also reads the bit, and

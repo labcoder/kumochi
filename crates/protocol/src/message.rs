@@ -13,6 +13,7 @@ use crate::geometry::{
 pub use kumochi_scene::display::TextMetricsV1;
 
 mod account;
+mod attach;
 mod connections;
 mod content;
 mod erase;
@@ -33,6 +34,7 @@ pub use account::{
     AccountEmail, AccountOp, AccountRecovery, AccountView, Cleanup, EmailError, MANAGE_USAGE_URL,
     MAX_EMAIL_BYTES, PlanState, SavedSignInFailure,
 };
+pub use attach::{IMAGE_UPLOAD_TIME, ImageBytes, MAX_IMAGE_BYTES, MAX_IMAGE_CHUNK};
 pub use connections::{
     ANTHROPIC_KEY_BYTES, ClaudeCodeView, ClaudeVersion, ConnectionKind, ConnectionOp,
     ConnectionsView, KeyCheckFailure, KeyCheckOutcome, KeyRecoveryRead, KeyRejection,
@@ -133,13 +135,19 @@ pub struct ThreadId(pub u64);
 )]
 pub struct RunId(pub u64);
 
-/// Who a hold's picture goes to: a model on a route, at any effort.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// Who a hold's picture goes to: a model on a route, at any effort. `Debug` prints neither.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScreenRecipient {
     /// The route.
     pub connection: ConnectionKind,
     /// The model.
     pub slug: ModelSlug,
+}
+
+impl std::fmt::Debug for ScreenRecipient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ScreenRecipient").finish_non_exhaustive()
+    }
 }
 
 /// A hold gesture, counted up by the shell on each connection.
@@ -224,6 +232,10 @@ pub enum ScreenChoice {
     },
     /// Include the display under the pointer, covered as [`TypedRelease`] says. Appended.
     Screen(Box<TypedRelease>),
+    /// Include the image uploaded for this turn by [`DataToBrain::ImageBegin`], for the model the
+    /// shell showed it going to. The brain refuses it in order until it admits attached images.
+    /// Appended.
+    Attached(ScreenRecipient),
 }
 
 /// A typed send's covered screen, as a hold's [`ControlToBrain::ScreenRelease`] gives one.
@@ -678,7 +690,8 @@ pub enum ControlToBrain {
         action: VoicePreviewAction,
     },
     /// The user stopped typed turns before the brain named their runs: no screen is captured or
-    /// sent for a [`ScreenChoice::Screen`] turn numbered at or below `through`. Appended.
+    /// sent, and no attached image is kept, for a [`ScreenChoice::Screen`] or
+    /// [`ScreenChoice::Attached`] turn numbered at or below `through`. Appended.
     CancelPictured {
         /// The highest stopped turn on this connection.
         through: u32,
@@ -1296,6 +1309,28 @@ pub enum DataToBrain {
         thread: ThreadId,
         /// The scene, as a history row's [`SceneId`] names it.
         scene: SceneId,
+    },
+    /// Opens the upload of turn `turn`'s attached image, `len` bytes in all. One upload is open
+    /// at a time; its chunks follow, then the turn's submit, within [`IMAGE_UPLOAD_TIME`].
+    /// Appended.
+    ImageBegin {
+        /// The turn whose submit names the image.
+        turn: u32,
+        /// The whole image, 1 to [`MAX_IMAGE_BYTES`] bytes.
+        len: u32,
+    },
+    /// The next part of turn `turn`'s image, 1 to [`MAX_IMAGE_CHUNK`] bytes. Appended.
+    ImageChunk {
+        /// The turn whose upload is open.
+        turn: u32,
+        /// The bytes, zeroed when dropped.
+        bytes: ImageBytes,
+    },
+    /// The shell dropped turn `turn`'s upload before its submit; the brain zeroes what arrived.
+    /// Appended.
+    ImageAbort {
+        /// The turn whose upload is open.
+        turn: u32,
     },
 }
 

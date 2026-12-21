@@ -54,11 +54,11 @@ impl Presenter {
         self.sources.is_some()
     }
 
-    /// Whether nothing may have changed the screen since the last release: its bit unread and
-    /// the watch still listening. Reads only, so the presenter's own read still finds the bit,
-    /// and a change it has already read still counts.
+    /// Whether the last release still has an unchanged screen for capture. A click invalidates
+    /// capture even when committed marks keep the watch listening. Reads without consuming any
+    /// pending events.
     pub fn screen_unchanged(&self) -> bool {
-        !self.changed.is_set() && self.watch.listening()
+        !self.changed.is_set() && self.watch.capture_unchanged()
     }
 
     /// The keys of a hold came up at `now`, and its `ScreenRelease` is about to be written;
