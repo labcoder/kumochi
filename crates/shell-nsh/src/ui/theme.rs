@@ -8,6 +8,8 @@ use nsh_base::{Input, Theme, ThemeError, input, theme};
 use nsh_core::element::{Memo, Signal, Styled, Tokens, color, computed, set_color_scheme, signal};
 use nsh_core::platform::Appearance;
 
+use crate::platform::{Os, Scheme as _};
+
 /// The theme file, in shadcn's `cssVars` form: Dusk is its `dark` set and Day its `light` set.
 const THEME: &str = include_str!("../../theme.json");
 
@@ -44,11 +46,16 @@ pub(crate) fn tokens() -> Result<Tokens, ThemeError> {
 }
 
 pub(crate) fn text_input() -> Input {
-    input()
+    let field = input()
         .text_color(|| theme().foreground)
         .caret_color(|| color(theme().foreground))
         // Unset, Windows paints a placeholder at half the ink, under 4.5:1 on glass and on `secondary`; three quarters holds it.
-        .placeholder_color(|| color(theme().foreground.opacity(0.75)))
+        .placeholder_color(|| color(theme().foreground.opacity(0.75)));
+    if !Os::THEMED_SELECTION {
+        return field;
+    }
+    // Unset, Windows tints a selection for dark ink in either look; a contrast theme's own still wins.
+    field.selection_color(|| color(theme().selection()))
 }
 
 /// Declares `$name`, one variant per token, with `ALL` and each one's name in the theme file.
@@ -78,6 +85,7 @@ token_names! {
     /// A colour the theme adds to `NativeShell`'s, named for its role.
     Tone {
         SubtleForeground = "subtle-foreground",
+        Selection = "selection",
         Bubble = "bubble",
         BubbleForeground = "bubble-foreground",
         Code = "code",
@@ -494,50 +502,65 @@ pub(crate) mod tests {
         }
     }
 
+    /// An empty field as the backend gets it in `look`, the look's colours by name, and the
+    /// grounds a window can put behind it.
+    fn empty_field(
+        look: Look,
+    ) -> (
+        nsh_core::InputConfig,
+        impl Fn(&str) -> Rgba,
+        [(&'static str, Rgba); 5],
+    ) {
+        let mut core = Core::new(
+            ApproxTextEngine,
+            nsh_core::Size::new(Points(240.0), Points(40.0)),
+        );
+        core.set_environment(Environment {
+            idiom: Idiom::Desktop,
+            ..Environment::default()
+        });
+        core.set_tokens(tokens().expect("the theme file is JSON"));
+        core.set_appearance(appearance(look));
+        core.mount_root(&Root::new::<EmptyField>(|| ()));
+        let config = core
+            .commit()
+            .expect("the field mounted")
+            .items
+            .iter()
+            .find_map(|item| match item {
+                MountItem::Input { config, .. } => Some(config.as_ref().clone()),
+                _ => None,
+            })
+            .expect("the field");
+        let color = move |name: &str| {
+            let token = core.tokens().color(name).expect(name);
+            Rgba::from(if look == Look::Day {
+                token.light
+            } else {
+                token.dark
+            })
+        };
+        let (glass, thin) = (color("glass"), color(Tone::GlassThin.token()));
+        let grounds = [
+            ("solid", color("background")),
+            ("glass over black", Rgba::from(black()).blend(glass)),
+            ("glass over white", Rgba::from(white()).blend(glass)),
+            ("glass-thin over black", Rgba::from(black()).blend(thin)),
+            ("glass-thin over white", Rgba::from(white()).blend(thin)),
+        ];
+        (config, color, grounds)
+    }
+
     #[test]
     fn an_empty_text_input_reads_on_the_grounds_of_the_tasks_and_model_searches() {
         for look in [Look::Day, Look::Dusk] {
-            let mut core = Core::new(
-                ApproxTextEngine,
-                nsh_core::Size::new(Points(240.0), Points(40.0)),
-            );
-            core.set_environment(Environment {
-                idiom: Idiom::Desktop,
-                ..Environment::default()
-            });
-            core.set_tokens(tokens().expect("the theme file is JSON"));
-            core.set_appearance(appearance(look));
-            core.mount_root(&Root::new::<EmptyField>(|| ()));
-            let items = core.commit().expect("the field mounted").items;
-            let config = items
-                .iter()
-                .find_map(|item| match item {
-                    MountItem::Input { config, .. } => Some(config),
-                    _ => None,
-                })
-                .expect("the field");
+            let (config, color, grounds) = empty_field(look);
             // Windows and macOS paint an unset placeholder at half the ink.
             let ink = Rgba::from(
                 config
                     .placeholder_color
                     .unwrap_or(config.style.color.with_alpha(0.5)),
             );
-            let color = |name: &str| {
-                let token = core.tokens().color(name).expect(name);
-                Rgba::from(if look == Look::Day {
-                    token.light
-                } else {
-                    token.dark
-                })
-            };
-            let (glass, thin) = (color("glass"), color(Tone::GlassThin.token()));
-            let grounds = [
-                ("solid", color("background")),
-                ("glass over black", Rgba::from(black()).blend(glass)),
-                ("glass over white", Rgba::from(white()).blend(glass)),
-                ("glass-thin over black", Rgba::from(black()).blend(thin)),
-                ("glass-thin over white", Rgba::from(white()).blend(thin)),
-            ];
             for (ground, base) in grounds {
                 // The Tasks search fills `secondary` over the panel; the model search sits on `popover`.
                 for (search, surface) in [
@@ -552,6 +575,38 @@ pub(crate) mod tests {
                     assert!(
                         ratio < contrast(color("foreground"), surface),
                         "{look:?}: the {search} placeholder on {ground} stays secondary"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn selected_text_reads_and_its_selection_shows_in_every_field_of_both_looks() {
+        for look in [Look::Day, Look::Dusk] {
+            let (config, color, grounds) = empty_field(look);
+            let fill = config
+                .selection_color
+                .expect("a field paints the theme's selection");
+            assert_eq!(fill.0 & 0xff, 0xff, "{look:?}: an opaque selection");
+            let fill = Rgba::from(fill);
+            let text = contrast(Rgba::from(config.style.color), fill);
+            assert!(text >= 4.5, "{look:?}: selected text is {text}:1");
+            let (card, secondary) = (color("card"), color("secondary"));
+            for (ground, base) in grounds {
+                // Over white through glass, ink at 4.5 leaves a Dusk card's reply field 1.33 at most.
+                let floor = if ground == "solid" { 2.3 } else { 1.29 };
+                for (field, surface) in [
+                    ("bare", base),
+                    ("the message box", base.blend(card)),
+                    ("the Tasks search", base.blend(secondary)),
+                    ("a task card's reply", base.blend(card).blend(secondary)),
+                    ("the model search", base.blend(color("popover"))),
+                ] {
+                    let ratio = contrast(fill, surface);
+                    assert!(
+                        ratio >= floor,
+                        "{look:?}: a selection in {field} on {ground} is {ratio}:1"
                     );
                 }
             }
