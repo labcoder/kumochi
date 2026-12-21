@@ -291,6 +291,12 @@ impl Painter {
         self.hold_receipt == HoldReceipt::Refused
     }
 
+    /// A submission could still answer for the current timed trail.
+    #[must_use]
+    pub fn hold_in_flight(&self) -> bool {
+        self.flights.iter().any(Option::is_some)
+    }
+
     fn same_hold(&self, hold: HoldLine<'_>) -> bool {
         self.line
             .hold()
@@ -336,10 +342,17 @@ impl Painter {
         let HoldReceipt::Drawn(at) = self.hold_receipt else {
             return None;
         };
-        if hold.frozen_at.is_none() && self.flights.iter().any(Option::is_some) {
+        if hold.frozen_at.is_none() && self.hold_in_flight() {
             return None;
         }
         Some((hold, at))
+    }
+
+    /// A matching moving hold received a mask decision and no submission is still out.
+    #[must_use]
+    pub fn moving_hold_admitted(&self, gesture: GestureId) -> bool {
+        self.proved_hold(gesture)
+            .is_some_and(|(hold, _)| hold.frozen_at.is_none())
     }
 
     /// Whether the matching frozen frame still stands, without projecting its points again.

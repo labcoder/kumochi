@@ -1005,9 +1005,9 @@ are removed before either drawing or sending anything derived from them. A lone 
 has no ink. The stage receipt must match the release's frozen frame, and the display and scale
 must still match; refused or unconfirmed ink is voice only. The frozen image remains unchanged
 until the capture seals or ends, then fading continues from the frozen clock. A valid release on
-another display captures that display without ink from the primary; a refused mask cannot be
-retried as an empty capture there. GPUI still uses the legacy
-opaque producer.
+another display captures that display without ink from the primary. If a primary frame is still
+out, the secondary release waits for the mask decision under the same key-up deadline; refusal
+or timeout is voice only. GPUI still uses the legacy opaque producer.
 
 **While the keys are down** (`presence/voice.rs`). A hold whose recognition went out as
 `ScreenHoldRecognized` starts a sampler from where the pointer was read at recognition. A hold

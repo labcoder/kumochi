@@ -1094,7 +1094,7 @@ impl Shell {
                         .as_ref()
                         .is_some_and(|display| !display.is_set()) =>
             {
-                match drawings.frozen_ink(waiting.target) {
+                match drawings.release_ink(gesture, waiting.target) {
                     Ok(None) => {
                         self.hold.picture = Some(waiting);
                         return;
@@ -1105,6 +1105,9 @@ impl Shell {
             }
             _ => None,
         };
+        if let Scenes::Drawn(drawings) = &mut self.scenes {
+            drawings.finish_secondary(gesture);
+        }
         self.cover_picture(waiting.cover, waiting.held, waiting.keys, ink, now);
     }
 

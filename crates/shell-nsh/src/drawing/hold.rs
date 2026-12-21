@@ -22,6 +22,7 @@ pub(super) struct HeldLine {
 
 enum Phase {
     Sampling,
+    CheckingSecondary,
     Frozen(Instant),
     Fading,
 }
@@ -143,10 +144,20 @@ impl Drawings {
         }) {
             return Freeze::Refused;
         }
-        if display.0 != bounds || self.points.is_empty() {
+        if self.points.is_empty() {
             return Freeze::Empty(target);
         }
         let deadline = released_at + 2 * self.hold_interval;
+        if display.0 != bounds {
+            if !self.painter.hold_in_flight() {
+                return Freeze::Empty(target);
+            }
+            if now >= deadline || !agree {
+                return Freeze::Refused;
+            }
+            line.phase = Phase::CheckingSecondary;
+            return Freeze::Waiting(target, deadline);
+        }
         if now >= deadline || !agree || !self.painter.freeze_hold(gesture, released_at) {
             return Freeze::Refused;
         }
@@ -155,8 +166,11 @@ impl Drawings {
         Freeze::Waiting(target, deadline)
     }
 
-    pub(crate) fn frozen_ink(&self, target: ReleaseTarget) -> Result<Option<VisibleTrail>, ()> {
-        let gesture = target.frozen.ok_or(())?;
+    pub(crate) fn release_ink(
+        &self,
+        gesture: GestureId,
+        target: ReleaseTarget,
+    ) -> Result<Option<VisibleTrail>, ()> {
         if !self.target_current(target)
             || !self.scales_agree()
             || self.line_gesture != Some(gesture)
@@ -164,7 +178,34 @@ impl Drawings {
         {
             return Err(());
         }
-        Ok(self.painter.visible_hold(gesture))
+        if target.frozen == Some(gesture) {
+            return Ok(self.painter.visible_hold(gesture));
+        }
+        if !self
+            .line
+            .as_ref()
+            .is_some_and(|line| matches!(line.phase, Phase::CheckingSecondary))
+        {
+            return Err(());
+        }
+        if self.painter.hold_in_flight() {
+            return Ok(None);
+        }
+        self.painter
+            .moving_hold_admitted(gesture)
+            .then(|| Some(target.empty()))
+            .ok_or(())
+    }
+
+    pub(crate) fn finish_secondary(&mut self, gesture: GestureId) {
+        if self.line_gesture == Some(gesture)
+            && self
+                .line
+                .as_ref()
+                .is_some_and(|line| matches!(line.phase, Phase::CheckingSecondary))
+        {
+            self.stop_line();
+        }
     }
 
     pub(crate) fn resume_fade(&mut self, gesture: GestureId, now: Instant) {
@@ -203,7 +244,7 @@ impl Drawings {
             return false;
         };
         match line.phase {
-            Phase::Frozen(_) => return false,
+            Phase::Frozen(_) | Phase::CheckingSecondary => return false,
             Phase::Fading => {
                 let ms = now.saturating_duration_since(line.start).as_millis();
                 let ms = u32::try_from(ms).unwrap_or(u32::MAX);

@@ -1256,9 +1256,10 @@ flowchart LR
   ran out, a drawn hold settles voice-only. Otherwise sampling stops and only the matching
   frozen receipt can start cover. `Watch::display_at` selects the
   display under key-up, never the nearest one; its bounds and scale are checked through cover
-  and watch. A stable secondary receives a picture without the primary trail only if the
-  gesture's mask was not refused. Losing the host
-  or receiving a new display notification invalidates the trail even at the same bounds.
+  and watch. A stable secondary receives a picture without the primary trail. If a primary frame
+  is still out at key-up, the pump stops sampling but keeps the gesture until the renderer
+  answers. Only a successful mask decision before the same deadline can start cover. Losing the
+  host or receiving a new display notification invalidates the trail even at the same bounds.
   A matching capture completion thaws the line so it continues fading without adding a point.
   The keys read the pointer at a recognition and at each end
   they deliver (`HoldKey`'s `pointer`, a `ReleasePointer` whose `Debug` prints no numbers); an end
