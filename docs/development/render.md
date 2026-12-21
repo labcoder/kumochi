@@ -97,14 +97,19 @@ The stage can exercise the mask without selecting it for the live hold, which st
 Lyon, as do picture strokes. The dormant path reuses the hold's upload slot. Its shader
 interpolates capsule offsets and hold-relative age, writing max alpha into the core and rim
 channels of a four-sample RG8 coverage texture. The final draw picks core where its alpha
-is nonzero, otherwise rim, and blends once per sample over the pictures before the existing
-resolve. The full-target texture and 16 bytes of parameters are charged to the existing GPU
-budget; exceeding it refuses the mask rather than allocating beyond it.
+is nonzero, and the rim contributes only coverage beyond the core's alpha. This preserves
+a fresh rim crossing a faded core without building up opacity on retraces. The pass blends
+once per sample over the pictures before the existing resolve. The full-target texture
+and 16 bytes of parameters are charged to the existing GPU budget; exceeding it refuses
+the mask rather than allocating beyond it.
 
 Births and the draw clock are whole milliseconds from the same monotonic hold start, through
 2^24 ms inclusive. A new revision validates the births and rebuilds the mesh; changing only
-the clock updates the parameters, not the geometry. Clearing the line retires the coverage
-resource under the same tracked-submission accounting as other GPU resources.
+the clock stages new parameters, not geometry. This stages a small transient write in
+wgpu, so live activation must coalesce ticks that cannot submit. The pipelines stay on the
+device; a clear removes the ink but leaves a same-size texture available for reuse. A size
+change or budget pressure on the idle texture retires its charge under the same
+tracked-submission accounting as other GPU resources.
 
 A picture draw-in or dash phase changes per frame without a rebuild. The picture pipeline
 interpolates `along`, `reveal` and `weight` across a triangle and reads `skip` flat from the

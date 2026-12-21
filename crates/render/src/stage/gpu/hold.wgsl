@@ -31,10 +31,8 @@ fn mask_vertex(
 @fragment
 fn mask_fragment(s: Sample) -> @location(0) vec2<f32> {
     let radius = pieces[s.layer].radius;
-    if dot(s.offset, s.offset) > radius * radius {
-        return vec2(0.0);
-    }
-    let alpha = clamp(1.0 - s.age / f32(hold.w), 0.0, 1.0);
+    let inside = dot(s.offset, s.offset) <= radius * radius;
+    let alpha = select(0.0, clamp(1.0 - s.age / f32(hold.w), 0.0, 1.0), inside);
     return select(vec2(0.0, alpha), vec2(alpha, 0.0), s.layer == 0u);
 }
 
@@ -49,8 +47,7 @@ fn paint_fragment(
     @builtin(sample_index) sample: u32,
 ) -> @location(0) vec4<f32> {
     let ink = textureLoad(coverage, vec2<i32>(at.xy), sample).rg;
-    let core = ink.r > 0.0;
-    let color = pieces[select(1u, 0u, core)].color.rgb;
-    let alpha = select(ink.g, ink.r, core);
-    return vec4(color * alpha, alpha);
+    let rim = max(ink.g - ink.r, 0.0);
+    let color = pieces[0].color.rgb * ink.r + pieces[1].color.rgb * rim;
+    return vec4(color, max(ink.r, ink.g));
 }

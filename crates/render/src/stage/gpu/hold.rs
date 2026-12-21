@@ -19,6 +19,9 @@ pub(crate) struct Clock {
 
 impl Clock {
     fn elapsed(self, at: Instant) -> Option<u32> {
+        if at < self.start {
+            return None;
+        }
         let elapsed = u32::try_from(at.checked_duration_since(self.start)?.as_millis()).ok()?;
         (elapsed <= MAX_MS && self.fade_ms.get() <= MAX_MS).then_some(elapsed)
     }
@@ -43,16 +46,26 @@ struct Stamp {
 pub(super) struct Mask {
     pub(super) image: [u32; 2],
     pub(super) held: Held,
-    stamp: Stamp,
+    stamp: Option<Stamp>,
     params: wgpu::Buffer,
     view: wgpu::TextureView,
-    raster: wgpu::RenderPipeline,
     raster_bind: wgpu::BindGroup,
-    paint: wgpu::RenderPipeline,
     paint_bind: wgpu::BindGroup,
 }
 
+pub(super) struct Pipelines {
+    raster: wgpu::RenderPipeline,
+    paint: wgpu::RenderPipeline,
+}
+
 impl Gpu {
+    pub(super) fn active_hold(&self) -> Option<(&Mask, &Pipelines)> {
+        let mask = self.hold.as_ref().filter(|mask| mask.active())?;
+        self.hold_pipelines
+            .as_ref()
+            .map(|pipelines| (mask, pipelines))
+    }
+
     /// Admits a revision or advances its clock without rebuilding or rewriting its mesh.
     /// The live stage still calls `write_line`; a future producer must provide the revisions.
     #[cfg_attr(
@@ -66,7 +79,7 @@ impl Gpu {
         at: Instant,
         image: [u32; 2],
     ) -> Result<(), GpuFailure> {
-        if let Some(old) = self.hold.as_ref().map(|mask| mask.stamp)
+        if let Some(old) = self.hold.as_ref().and_then(|mask| mask.stamp)
             && (hold.revision < old.revision
                 || (hold.revision == old.revision && hold.clock != old.clock)
                 || (hold.clock == old.clock
@@ -99,7 +112,9 @@ impl Gpu {
             elapsed,
         };
         let old = self.hold.as_ref();
-        let rebuild = old.is_none_or(|mask| mask.stamp.revision != stamp.revision);
+        let rebuild = old
+            .and_then(|mask| mask.stamp)
+            .is_none_or(|old| old.revision != stamp.revision);
         let resize = old.is_none_or(|mask| mask.image != image);
         if rebuild {
             if mesh.building()
@@ -118,9 +133,7 @@ impl Gpu {
             }
         }
         if resize {
-            if let Some(old) = self.hold.take() {
-                self.release(old.held.bytes, old.held.last.get());
-            }
+            self.release_hold();
             let [width, height] = image;
             let most = self.device.limits().max_texture_dimension_2d;
             if width == 0 || height == 0 || width > most || height > most {
@@ -132,12 +145,23 @@ impl Gpu {
                 .and_then(|coverage| coverage.checked_add(PARAMS_BYTES))
                 .ok_or(GpuFailure::Budget)?;
             self.reserve(bytes)?;
+            if self.hold_pipelines.is_none() {
+                let made = scoped(&self.device, || Pipelines::new(&self.device));
+                self.hold_pipelines = Some(
+                    self.live()
+                        .and(made)
+                        .inspect_err(|_| self.budget.refund(bytes))?,
+                );
+            }
             let made = scoped(&self.device, || {
-                Mask::new(&self.device, &self.line, image, bytes, stamp)
+                self.hold_pipelines
+                    .as_ref()
+                    .map(|pipelines| Mask::new(&self.device, &self.line, image, bytes, pipelines))
             });
             self.hold = Some(
                 self.live()
                     .and(made)
+                    .and_then(|mask| mask.ok_or(GpuFailure::Refused))
                     .inspect_err(|_| self.budget.refund(bytes))?,
             );
         }
@@ -145,9 +169,10 @@ impl Gpu {
             self.write_line_slot(mesh)?;
         }
         let mask = self.hold.as_mut().ok_or(GpuFailure::Mismatch)?;
-        let clock_changed =
-            resize || mask.stamp.elapsed != elapsed || mask.stamp.clock != stamp.clock;
-        mask.stamp = stamp;
+        let clock_changed = mask
+            .stamp
+            .is_none_or(|old| old.elapsed != elapsed || old.clock != stamp.clock);
+        mask.stamp = Some(stamp);
         if clock_changed {
             let [width, height] = image;
             let words = [width, height, elapsed, stamp.clock.fade_ms.get()];
@@ -162,12 +187,20 @@ impl Gpu {
 }
 
 impl Mask {
+    pub(super) fn active(&self) -> bool {
+        self.stamp.is_some()
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.stamp = None;
+    }
+
     fn new(
         device: &wgpu::Device,
         slot: &StageSlot,
         image: [u32; 2],
         bytes: u64,
-        stamp: Stamp,
+        pipelines: &Pipelines,
     ) -> Self {
         let [width, height] = image;
         let view = device
@@ -193,6 +226,82 @@ impl Mask {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let bind = |pipeline: &wgpu::RenderPipeline, entries| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: None,
+                layout: &pipeline.get_bind_group_layout(0),
+                entries,
+            })
+        };
+        let pieces = || wgpu::BindGroupEntry {
+            binding: 1,
+            resource: slot.pieces.as_entire_binding(),
+        };
+        let mask_entries = [
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: params.as_entire_binding(),
+            },
+            pieces(),
+        ];
+        let raster_bind = bind(&pipelines.raster, &mask_entries);
+        let paint_bind = bind(
+            &pipelines.paint,
+            &[
+                pieces(),
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(&view),
+                },
+            ],
+        );
+        Self {
+            image,
+            held: Held::new(bytes, 0),
+            stamp: None,
+            params,
+            view,
+            raster_bind,
+            paint_bind,
+        }
+    }
+
+    pub(super) fn cover(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        slot: &StageSlot,
+        pipelines: &Pipelines,
+        done: u64,
+    ) {
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &self.view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            ..Default::default()
+        });
+        pass.set_pipeline(&pipelines.raster);
+        pass.set_bind_group(0, &self.raster_bind, &[]);
+        pass.set_vertex_buffer(0, slot.vertices.slice(..));
+        pass.set_index_buffer(slot.indices.slice(..), wgpu::IndexFormat::Uint32);
+        pass.draw_indexed(0..slot.len, 0, 0..1);
+        self.held.last.set(done);
+    }
+
+    pub(super) fn composite(&self, pass: &mut wgpu::RenderPass<'_>, pipelines: &Pipelines) {
+        pass.set_pipeline(&pipelines.paint);
+        pass.set_bind_group(0, &self.paint_bind, &[]);
+        pass.draw(0..3, 0..1);
+    }
+}
+
+impl Pipelines {
+    fn new(device: &wgpu::Device) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: None,
             source: wgpu::ShaderSource::Wgsl(include_str!("hold.wgsl").into()),
@@ -221,73 +330,7 @@ impl Mask {
             FORMAT,
             wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING,
         );
-        let bind = |pipeline: &wgpu::RenderPipeline, entries| {
-            device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: None,
-                layout: &pipeline.get_bind_group_layout(0),
-                entries,
-            })
-        };
-        let pieces = || wgpu::BindGroupEntry {
-            binding: 1,
-            resource: slot.pieces.as_entire_binding(),
-        };
-        let mask_entries = [
-            wgpu::BindGroupEntry {
-                binding: 0,
-                resource: params.as_entire_binding(),
-            },
-            pieces(),
-        ];
-        let raster_bind = bind(&raster, &mask_entries);
-        let paint_bind = bind(
-            &paint,
-            &[
-                pieces(),
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::TextureView(&view),
-                },
-            ],
-        );
-        Self {
-            image,
-            held: Held::new(bytes, 0),
-            stamp,
-            params,
-            view,
-            raster,
-            raster_bind,
-            paint,
-            paint_bind,
-        }
-    }
-
-    pub(super) fn cover(&self, encoder: &mut wgpu::CommandEncoder, slot: &StageSlot, done: u64) {
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &self.view,
-                depth_slice: None,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            ..Default::default()
-        });
-        pass.set_pipeline(&self.raster);
-        pass.set_bind_group(0, &self.raster_bind, &[]);
-        pass.set_vertex_buffer(0, slot.vertices.slice(..));
-        pass.set_index_buffer(slot.indices.slice(..), wgpu::IndexFormat::Uint32);
-        pass.draw_indexed(0..slot.len, 0, 0..1);
-        self.held.last.set(done);
-    }
-
-    pub(super) fn composite(&self, pass: &mut wgpu::RenderPass<'_>) {
-        pass.set_pipeline(&self.paint);
-        pass.set_bind_group(0, &self.paint_bind, &[]);
-        pass.draw(0..3, 0..1);
+        Self { raster, paint }
     }
 }
 

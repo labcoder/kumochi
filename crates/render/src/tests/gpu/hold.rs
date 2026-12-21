@@ -65,6 +65,15 @@ fn the_mask_interpolates_between_births_and_keeps_each_cap_at_its_birth() {
         "the middle is halfway between births"
     );
     assert_eq!(pixels[7 * 24 + 21], OPAQUE, "the second cap is new");
+    assert!(
+        [[127; 4], [128; 4]].contains(&pixels[10 * 24 + 23]),
+        "the round rim covers two of four samples there"
+    );
+    assert_eq!(
+        pixels[11 * 24 + 23],
+        CLEAR,
+        "the cap does not fill the corner of the quad"
+    );
     gpu.release_target(target).expect("its own target");
 }
 
@@ -103,14 +112,10 @@ fn the_mask_keeps_the_strongest_sample_and_does_not_rebuild_on_the_clock() {
     assert!(unused.indices().is_empty(), "clock updates do not rebuild");
     let [core, rim, outside] = draw(&mut gpu);
     assert!(
-        (127..=128).contains(&core[3]),
-        "retraces and both layers must not increase coverage: {core:?}"
+        [[73, 10, 127, 127], [74, 10, 128, 128]].contains(&core),
+        "the core wins without building up on retraces: {core:?}"
     );
-    assert_eq!([core[2], rim[0], rim[1], rim[2], rim[3]], [core[3]; 5]);
-    assert!(
-        core[0] > core[1] && core[1] > 0 && core[0] < core[2],
-        "the core wins: {core:?}"
-    );
+    assert_eq!(rim, [core[3]; 4]);
     assert_eq!(outside, CLEAR);
     assert_eq!(
         gpu.write_hold_mask(&mut unused, hold(start, 1, &[0; 3]), start, IMAGE),
@@ -127,6 +132,60 @@ fn the_mask_keeps_the_strongest_sample_and_does_not_rebuild_on_the_clock() {
         Err(GpuFailure::Mismatch)
     );
     assert_eq!(draw(&mut gpu), [CLEAR; 3], "refusal clears the old mask");
+    assert_eq!(
+        gpu.charged(),
+        OPEN_BYTES + 24 * 16 * 20 + COVERAGE_BYTES,
+        "a same-size hold can reuse the idle mask"
+    );
+    let another = gpu
+        .target(1, 1)
+        .expect("budget pressure evicts the idle mask");
+    assert_eq!(gpu.charged(), OPEN_BYTES + 24 * 16 * 20 + 20);
+    gpu.release_target(another).expect("its own target");
+    gpu.release_target(target).expect("its own target");
+}
+
+#[test]
+fn a_new_rim_stays_opaque_where_it_crosses_a_fading_core() {
+    let _one_at_a_time = shared();
+    let mut gpu =
+        Gpu::software(OPEN_BYTES + 24 * 16 * 20 + COVERAGE_BYTES).expect("software adapter");
+    let target = gpu.target(24, 16).expect("target");
+    let start = Instant::now();
+    let points = [
+        [3.0, 8.0],
+        [22.0, 8.0],
+        [22.0, 14.0],
+        [14.0, 14.0],
+        [14.0, 2.0],
+    ];
+    let crossing = Hold {
+        points: &points,
+        ..hold(start, 1, &[0, 0, 250, 250, 250])
+    };
+    gpu.write_hold_mask(
+        &mut Mesh::new(),
+        crossing,
+        start + Duration::from_millis(250),
+        IMAGE,
+    )
+    .expect("an older horizontal core and a fresh vertical rim");
+    gpu.draw(
+        &target,
+        &FrameBuf::new(),
+        None,
+        &[],
+        View {
+            origin: [0.0; 2],
+            scale: 1.0,
+        },
+    )
+    .expect("mask submits");
+    let pixel = gpu.read(&target)[7 * 24 + 10];
+    assert!(
+        [[201, 137, 255, 255], [201, 138, 255, 255]].contains(&pixel),
+        "the fresh rim fills the alpha left by the half-faded core: {pixel:?}"
+    );
     gpu.release_target(target).expect("its own target");
 }
 

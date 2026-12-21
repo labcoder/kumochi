@@ -203,9 +203,8 @@ impl Gpu {
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-        let hold = self.hold.as_ref().filter(|_| self.line.len != 0);
-        if let Some(mask) = hold {
-            mask.cover(&mut encoder, &self.line, done);
+        if let Some((mask, pipelines)) = self.active_hold() {
+            mask.cover(&mut encoder, &self.line, pipelines, done);
         }
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -301,8 +300,8 @@ impl Gpu {
         if self.line.len == 0 {
             return;
         }
-        if let Some(mask) = &self.hold {
-            mask.composite(pass);
+        if let Some((mask, pipelines)) = self.active_hold() {
+            mask.composite(pass, pipelines);
         } else {
             pass.set_bind_group(0, &self.line.bind, &[]);
             pass.set_vertex_buffer(0, self.line.vertices.slice(..));
@@ -321,12 +320,13 @@ impl Gpu {
         view: View,
         image: [u32; 2],
     ) -> Result<(), GpuFailure> {
-        if self.hold.as_ref().is_some_and(|mask| mask.image != image) {
+        let mask = self.active_hold().map(|(mask, _)| mask);
+        if mask.is_some_and(|mask| mask.image != image) {
             return Err(GpuFailure::Mismatch);
         }
         let (first, records) = frame.span(pictures);
         self.stage_records(first, records, view, image)?;
-        if self.hold.is_none() {
+        if mask.is_none() {
             self.stage_line(image)?;
         }
         self.stage_backing(image, view)

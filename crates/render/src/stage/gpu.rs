@@ -140,6 +140,7 @@ pub struct Gpu {
     labels: label::Labels,
     line: StageSlot,
     hold: Option<hold::Mask>,
+    hold_pipelines: Option<hold::Pipelines>,
     backing: StageSlot,
     /// Each backing card's index range in the slot, in the order the list draws them.
     plates: [Option<(u32, u32)>; BACKING_PIECES],
@@ -270,6 +271,7 @@ impl Gpu {
             labels,
             line,
             hold: None,
+            hold_pipelines: None,
             backing,
             plates: [None; BACKING_PIECES],
         })
@@ -494,6 +496,12 @@ impl Gpu {
     /// The hold line's slot draws nothing from the next submission on.
     pub(crate) fn clear_line(&mut self) {
         self.line.len = 0;
+        if let Some(mask) = &mut self.hold {
+            mask.clear();
+        }
+    }
+
+    fn release_hold(&mut self) {
         if let Some(mask) = self.hold.take() {
             self.release(mask.held.bytes, mask.held.last.get());
         }
@@ -595,6 +603,12 @@ impl Gpu {
         self.budget.reclaim(self.retired.load(Ordering::Acquire));
         if self.budget.reserve(bytes).is_ok() {
             return Ok(());
+        }
+        if self.hold.as_ref().is_some_and(|mask| !mask.active()) {
+            self.release_hold();
+            if self.budget.reserve(bytes).is_ok() {
+                return Ok(());
+            }
         }
         if self.budget.waits_past(self.submitted) {
             self.submit(None)?;
