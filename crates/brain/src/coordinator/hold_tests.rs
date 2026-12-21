@@ -2092,6 +2092,23 @@ fn a_typed_picture_lost_at_its_send_fails_the_run() {
         )),
         "{effects:?}"
     );
+    assert!(
+        effects.iter().any(|effect| matches!(
+            effect,
+            Effect::Store(StoreOp::EndRun {
+                run: R,
+                end: crate::store::RunEnd::Failed(crate::store::Failure::Connection(
+                    kumochi_protocol::message::HistoryFailure {
+                        cause: kumochi_protocol::message::HistoryFailureCause::Refused,
+                        delivery: kumochi_protocol::message::DeliveryProof::NotSent,
+                    }
+                )),
+                screen: Some(crate::store::UnsentScreen::Unsent),
+                ..
+            })
+        )),
+        "saved as not sent, with its picture unsent: {effects:?}"
+    );
     assert_eq!(core.current_run(), None);
 }
 
@@ -2110,6 +2127,7 @@ fn typed_picture(core: &Coordinator, thread: Option<ThreadId>) -> super::super::
         text: "words".into(),
         screen: image(),
         recipient,
+        picked: super::super::Picked::Screen,
     }
 }
 
@@ -2227,4 +2245,147 @@ fn a_typed_picture_goes_with_its_own_line() {
         .collect();
     assert_eq!(lines.len(), 1);
     assert!(lines[0].contains("They chose to include it"), "{lines:?}");
+}
+
+/// A file the user attached, as its run carries it.
+fn attached_image() -> crate::context::Screen {
+    let jpeg = crate::test_support::sealed_jpeg(8, 8);
+    crate::context::Screen::Image(crate::context::Jpeg::sealed(
+        zeroize::Zeroizing::new(jpeg),
+        [8, 8],
+        None,
+    ))
+}
+
+/// Whether `effects` fail run `R` with `ImageUnavailable`.
+fn image_unavailable(effects: &[Effect]) -> bool {
+    effects.iter().any(|effect| {
+        matches!(
+            effect,
+            Effect::Control(ControlToShell::RunState { run: R, error: Some(error), .. })
+                if error.key() == kumochi_protocol::message::ErrorKey::ImageUnavailable
+        )
+    })
+}
+
+/// An attached image's first request carries it with its own line, never the screen's, and the
+/// turn is not told until a grant: its picture waits for durable authorization. Turning showing
+/// the screen off leaves it, since it isn't the screen. Mutations: classify the image as told at the
+/// first request; withdraw every picture when the screen goes off; give it the screenshot's line.
+#[test]
+fn an_attached_image_goes_with_its_own_line_and_waits_for_its_grant() {
+    use crate::context::{InputItem, PictureRecipient, Route};
+    let mut core = ready_for("captured");
+    let recipient = PictureRecipient {
+        route: Route::chatgpt(0),
+        model: ModelSlug::new("captured").unwrap(),
+    };
+    core.submit_typed_picture(3, Some(T), attached_image(), recipient);
+    core.handle(Input::TurnStored { run: R }).unwrap();
+    let effects = core.handle(typed_build(&core)).unwrap();
+    let [input] = started(&effects).try_into().expect("one request");
+    let line = crate::context::localized_line("image-attached", None).unwrap();
+    let lines: Vec<_> = input
+        .iter()
+        .filter_map(|item| match item {
+            InputItem::Message {
+                role: crate::context::Role::Developer,
+                text,
+            } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(lines.contains(&line.as_str()), "{lines:?}");
+    assert!(
+        !lines
+            .iter()
+            .any(|text| text.contains("screenshot of the user's screen"))
+    );
+    assert_eq!(
+        input
+            .iter()
+            .filter(|item| matches!(item, InputItem::Image(_)))
+            .count(),
+        1
+    );
+    let carried = core
+        .current
+        .live()
+        .unwrap()
+        .carried()
+        .expect("still to be granted");
+    assert_eq!(
+        carried.outcome,
+        kumochi_protocol::message::HeldScreen::Image
+    );
+    assert!(matches!(
+        carried.origin,
+        super::super::PictureOrigin::Attached(_)
+    ));
+
+    let effects = core.handle(Input::ShowScreenOff).unwrap();
+    assert!(!image_unavailable(&effects) && !screen_unavailable(&effects));
+    assert!(matches!(
+        core.current_screen(),
+        Some(crate::context::Screen::Image(_))
+    ));
+    assert_eq!(core.current_run(), Some(R));
+}
+
+/// An attached image whose model stops taking pictures before any send fails its run with the
+/// image's own line, and its turn reads unsent, as a typed screen turn's would. Mutation: strip the
+/// image and go on, or fail with the screen's line.
+#[test]
+fn an_attached_image_lost_before_any_send_fails_its_run() {
+    use crate::context::{PictureRecipient, Route};
+    use crate::store::UnsentScreen;
+    let mut core = ready_for("captured");
+    let recipient = PictureRecipient {
+        route: Route::chatgpt(0),
+        model: ModelSlug::new("captured").unwrap(),
+    };
+    core.submit_typed_picture(3, Some(T), attached_image(), recipient);
+    core.handle(Input::TurnStored { run: R }).unwrap();
+    let Input::Engines(kind, Availability::Ready(mut blind)) =
+        held_catalog("captured", Effort::Low)
+    else {
+        unreachable!()
+    };
+    blind.images.clear();
+    core.handle(Input::Engines(kind, Availability::Ready(blind)))
+        .unwrap();
+    let effects = core.handle(typed_build(&core)).unwrap();
+    assert_eq!(started(&effects).len(), 0);
+    assert!(image_unavailable(&effects));
+    assert!(!screen_unavailable(&effects));
+    assert_eq!(core.current_run(), None);
+    assert!(
+        effects.iter().any(|effect| matches!(
+            effect,
+            Effect::Store(StoreOp::EndRun {
+                screen: Some(UnsentScreen::Unsent),
+                ..
+            })
+        )),
+        "{effects:?}"
+    );
+}
+
+/// An attached image pinned to one account fails its run with its own line when the first build
+/// finds another, before any request starts. Mutation: fail it with the screen's line.
+#[test]
+fn an_attached_image_for_another_account_fails_with_its_own_line() {
+    use crate::context::{PictureRecipient, Route};
+    let mut core = ready_for("captured");
+    let recipient = PictureRecipient {
+        route: Route::chatgpt(1),
+        model: ModelSlug::new("captured").unwrap(),
+    };
+    core.submit_typed_picture(3, Some(T), attached_image(), recipient);
+    core.handle(Input::TurnStored { run: R }).unwrap();
+    let effects = core.handle(typed_build(&core)).unwrap();
+    assert_eq!(started(&effects).len(), 0);
+    assert!(image_unavailable(&effects), "{effects:?}");
+    assert!(!screen_unavailable(&effects));
+    assert_eq!(core.current_run(), None);
 }

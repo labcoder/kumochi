@@ -367,7 +367,7 @@ fn delivery_line(
     let label = strings.get(match mine.repeat {
         _ if sending => Text::ChatSending,
         Some(RepeatHow::TryAgain) if mine.screen == Some(HeldScreen::Unsent) => {
-            Text::ChatTryAgainWithoutScreenshot
+            Text::ChatTryAgainWithoutImage
         }
         Some(RepeatHow::AskAgain) => Text::ChatAskAgain,
         _ => Text::ChatTryAgain,
@@ -392,7 +392,7 @@ fn delivery_line(
 
 /// Kumo's sentence for what a failure's recorded cause was, and the move that fixes it here, if
 /// one does. Both moves lead to Settings › Connections, where each sign-in and key is mended. A
-/// refusal has none: its notice said why when it happened, and "Not sent" says the rest.
+/// refusal has none: its reason went out on the live run state, and "Not sent" says the rest.
 fn cause(cause: HistoryFailureCause) -> Option<(Text, Option<Text>)> {
     Some(match cause {
         HistoryFailureCause::ChatGptSignIn => (
@@ -667,7 +667,8 @@ fn actions(
         return copy(strings, body, Some(assistant), current);
     };
     let copy = copy(strings, body, None, current);
-    if !screen.is_some_and(HeldScreen::is_picture) {
+    // shortcut: an attached image's turn shows no mark yet; its own mark comes with the picker.
+    if !matches!(screen, Some(HeldScreen::Attached | HeldScreen::Screen)) {
         return copy;
     }
     view()

@@ -63,6 +63,8 @@ pub(crate) enum PictureOrigin {
     Hold(HoldKey),
     /// A typed turn's, which the user chose to include.
     Typed(TypedKey),
+    /// A typed turn's file, which the user attached.
+    Attached(TypedKey),
 }
 
 /// A run's picture with where it came from and the one recipient it may go to, frozen at
@@ -103,7 +105,9 @@ impl super::Run {
             route: self.route.expect("the run has a route"),
             model: ModelSlug::new(model).expect("a slug"),
         };
-        let mut screen = RunScreen::typed(TypedKey { epoch: 0, turn: 1 }, screen, recipient);
+        let picked = super::Picked::of(&screen);
+        let mut screen =
+            RunScreen::picked(TypedKey { epoch: 0, turn: 1 }, picked, screen, recipient);
         screen.told = true;
         self.screen = Some(screen);
     }
@@ -188,13 +192,7 @@ impl super::Run {
     /// carried an image, which waits for the grant since none of it leaves before that.
     pub(super) fn tell_screen_unless_image(&mut self, effects: &mut Vec<Effect>) {
         let image = self.screen().map(crate::context::Screen::held);
-        if !matches!(
-            image,
-            Some(
-                kumochi_protocol::message::HeldScreen::Attached
-                    | kumochi_protocol::message::HeldScreen::Screen
-            )
-        ) {
+        if !image.is_some_and(kumochi_protocol::message::HeldScreen::is_picture) {
             self.tell_screen(effects);
         }
     }
@@ -214,12 +212,15 @@ impl super::Run {
         })
     }
 
-    /// Whether the run holds a typed turn's picture that no send could have written yet.
+    /// Whether the run holds a typed turn's picture or attached file that no send could have
+    /// written yet.
     pub(super) fn unsent_typed_picture(&self) -> bool {
         self.screen.as_ref().is_some_and(|screen| {
-            matches!(screen.origin, PictureOrigin::Typed(_))
-                && !screen.told
-                && matches!(screen.screen, Screen::Picture(..))
+            matches!(
+                screen.origin,
+                PictureOrigin::Typed(_) | PictureOrigin::Attached(_)
+            ) && !screen.told
+                && screen.screen.is_picture()
         })
     }
 
@@ -228,19 +229,40 @@ impl super::Run {
     pub(super) fn exposed(&self) -> bool {
         self.screen
             .as_ref()
-            .is_some_and(|screen| screen.told && matches!(screen.screen, Screen::Picture(..)))
+            .is_some_and(|screen| screen.told && screen.screen.is_picture())
+    }
+
+    pub(super) fn attached(&self) -> bool {
+        self.screen
+            .as_ref()
+            .is_some_and(|screen| matches!(screen.origin, PictureOrigin::Attached(_)))
+    }
+
+    /// Why the run ends when its picture may no longer go before any send could have written it.
+    pub(super) fn picture_unavailable(&self) -> kumochi_protocol::message::UserError {
+        if self.attached() {
+            kumochi_protocol::message::ErrorKey::ImageUnavailable.into()
+        } else {
+            kumochi_protocol::message::ErrorKey::ScreenUnavailable.into()
+        }
     }
 
     /// Why the run ends when its picture may no longer go after a send may have written it.
     pub(super) fn picture_stopped(&self) -> kumochi_protocol::message::UserError {
-        match self.screen_lost {
-            Some(super::Lost::Generation) => kumochi_protocol::message::UserError::new(
-                kumochi_protocol::message::ErrorKey::ScreenConnectionChanged,
+        use kumochi_protocol::message::ErrorKey;
+        match (self.screen_lost, self.attached()) {
+            (Some(super::Lost::Generation), attached) => kumochi_protocol::message::UserError::new(
+                if attached {
+                    ErrorKey::ImageStopped
+                } else {
+                    ErrorKey::ScreenConnectionChanged
+                },
                 Vec::new(),
                 vec![kumochi_protocol::message::Action::OpenSettings],
             )
             .expect("one action is within the limit"),
-            _ => kumochi_protocol::message::ErrorKey::ScreenPictureStopped.into(),
+            (_, true) => ErrorKey::ImageStopped.into(),
+            (_, false) => ErrorKey::ScreenPictureStopped.into(),
         }
     }
 
@@ -252,7 +274,7 @@ impl super::Run {
         let Some(screen) = self.screen.as_mut().filter(|screen| !screen.told) else {
             return;
         };
-        if !matches!(screen.screen, Screen::Picture(..)) {
+        if !screen.screen.is_picture() {
             return;
         }
         screen.screen = Screen::PictureNotIncluded(ScreenClass::ModelCantSee);
@@ -442,7 +464,7 @@ impl Coordinator {
             return false;
         };
         if current.unsent_typed_picture() {
-            let reason = kumochi_protocol::message::ErrorKey::ScreenUnavailable.into();
+            let reason = current.picture_unavailable();
             self.fail_with(run, crate::store::Failure::Engine, reason, effects)
                 .expect("the run is current");
             return false;
@@ -461,7 +483,8 @@ impl Coordinator {
         let run = self.current.live()?;
         matches!(
             run.screen.as_ref()?.origin,
-            PictureOrigin::Typed(key) if key.epoch == epoch && key.turn <= through
+            PictureOrigin::Typed(key) | PictureOrigin::Attached(key)
+                if key.epoch == epoch && key.turn <= through
         )
         .then_some(run.id)
     }
@@ -482,7 +505,8 @@ impl Coordinator {
         recipient: crate::context::PictureRecipient,
     ) -> Vec<Effect> {
         let mut effects = Vec::new();
-        let screen = RunScreen::typed(TypedKey { epoch: 0, turn }, screen, recipient);
+        let picked = super::Picked::of(&screen);
+        let screen = RunScreen::picked(TypedKey { epoch: 0, turn }, picked, screen, recipient);
         self.start_turn(
             RunOrigin::Typed { turn },
             thread,

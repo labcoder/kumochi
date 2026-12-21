@@ -403,3 +403,101 @@ fn an_old_send_that_wrote_nothing_clears_only_its_own_stopped_run() {
     );
     assert_eq!(core.current_run(), Some(next));
 }
+
+/// An attached image's run, built once for the model it was pinned to.
+fn attached_run() -> Coordinator {
+    use crate::context::{PictureRecipient, Route};
+    let mut core = ready_for("captured");
+    let recipient = PictureRecipient {
+        route: Route::chatgpt(0),
+        model: ModelSlug::new("captured").unwrap(),
+    };
+    core.submit_typed_picture(3, Some(T), attached_image(), recipient);
+    core.handle(Input::TurnStored { run: R }).unwrap();
+    assert_eq!(starts(&core.handle(typed_build(&core)).unwrap()), 1);
+    core
+}
+
+/// An attached image's first send waits for its durable grant: the store write goes first with
+/// no transport grant, the grant only after its ack, and a send that may have written marks the
+/// turn's picture sent. Mutation: count only a desktop capture as pictured at the build.
+#[test]
+fn an_attached_image_s_first_send_waits_for_its_durable_grant() {
+    let mut core = attached_run();
+    let effects = core.handle(ask(&core)).unwrap();
+    let [
+        Effect::Store(StoreOp::GrantScreen { lease }),
+        Effect::ArmSendDeadline { .. },
+    ] = effects.as_slice()
+    else {
+        panic!("a store write and its deadline, no transport grant: {effects:?}")
+    };
+    assert!(core.leases.is_empty());
+    let granted = core
+        .handle(Input::ScreenGrantStored {
+            lease: *lease,
+            result: Ok(()),
+        })
+        .unwrap();
+    let lease = lease_of(&granted);
+    let settled = core.handle(Input::SendSettled { lease }).unwrap();
+    assert!(settled.contains(&marked()), "{settled:?}");
+}
+
+/// An attached image's run whose first send holds its transport grant.
+fn attached_granted() -> (Coordinator, LeaseId) {
+    let mut core = attached_run();
+    let lease = match core.handle(ask(&core)).unwrap().as_slice() {
+        [Effect::Store(StoreOp::GrantScreen { lease }), ..] => *lease,
+        effects => panic!("no grant asked: {effects:?}"),
+    };
+    let granted = core
+        .handle(Input::ScreenGrantStored {
+            lease,
+            result: Ok(()),
+        })
+        .unwrap();
+    (core, lease_of(&granted))
+}
+
+/// An attached image whose model stops taking it after a send may have carried it ends its run
+/// with the image's own warning, never the screenshot's. Mutation: give it the screenshot's line.
+#[test]
+fn an_attached_image_lost_after_a_send_ends_with_its_own_warning() {
+    let (mut core, lease) = attached_granted();
+    core.handle(Input::SendSettled { lease }).unwrap();
+    let Input::Engines(kind, Availability::Ready(mut blind)) =
+        held_catalog("captured", Effort::Low)
+    else {
+        unreachable!()
+    };
+    blind.images.clear();
+    let mut effects = core
+        .handle(Input::Engines(kind, Availability::Ready(blind)))
+        .unwrap();
+    core.build(R, 2, &mut effects);
+    effects.extend(core.handle(typed_build(&core)).unwrap_or_default());
+    assert!(started(&effects).is_empty(), "{effects:?}");
+    assert_eq!(
+        super::super::routes::failure(&effects),
+        Some(ErrorKey::ImageStopped.into()),
+        "{effects:?}"
+    );
+}
+
+/// An attached image's send stopped by its own lease with no cause recorded, as a lapsed send
+/// deadline stops one, ends with the image's own warning, not the transport's screenshot line.
+/// Mutation: leave the reason to the transport.
+#[test]
+fn an_attached_image_s_withheld_send_ends_with_its_own_warning() {
+    use crate::connections::model::error::Failure;
+    use crate::engines::{EngineFailure, Finish, TurnEvent};
+    let (mut core, _) = attached_granted();
+    let withheld = TurnEvent::Finished(Finish::Failed(EngineFailure::Stream(Failure::Withheld)));
+    let ended = core.handle(engine(engine_key(&core, R), withheld)).unwrap();
+    assert_eq!(
+        super::super::routes::failure(&ended),
+        Some(ErrorKey::ImageStopped.into()),
+        "{ended:?}"
+    );
+}

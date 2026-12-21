@@ -521,6 +521,7 @@ impl ModelRequest {
             Screen::PictureNotIncluded(ScreenClass::ModelCantSee) => {
                 localized_line("screen-model-cant-see", None)
             }
+            Screen::Image(_) => localized_line("image-attached", None),
             Screen::Withdrawn => return Err(ImageRefused::Withdrawn),
         };
         let mut lines = vec![line.ok_or(ImageRefused::Unbundled)?];
@@ -541,11 +542,11 @@ impl ModelRequest {
             );
         }
         let after = match screen {
-            Screen::Picture(image, ..) => {
+            Screen::Picture(image, ..) | Screen::Image(image) => {
                 self.insert_image(image.clone(), pictured)?;
                 2
             }
-            _ => 1,
+            Screen::PictureNotIncluded(_) | Screen::Withdrawn => 1,
         };
         let at = self.turn()? + after;
         for (offset, text) in lines.into_iter().enumerate() {
@@ -636,12 +637,24 @@ pub(crate) enum Screen {
     /// The picture the user withdrew by turning showing the screen off; no request may carry the
     /// run on.
     Withdrawn,
+    /// A file the user attached to a typed message: not the screen, so nothing is drawn on it.
+    Image(Jpeg),
 }
 
 impl Screen {
+    /// Whether the run carries a picture, of the screen or a file. Exhaustive, so a new kind is
+    /// classified before it compiles.
+    pub(crate) fn is_picture(&self) -> bool {
+        match self {
+            Self::Picture(..) | Self::Image(_) => true,
+            Self::PictureNotIncluded(_) | Self::Withdrawn => false,
+        }
+    }
+
     /// What the run's turn carries, for its stored row and the shell.
     pub(crate) fn held(&self) -> kumochi_protocol::message::HeldScreen {
         match self {
+            Self::Image(_) => kumochi_protocol::message::HeldScreen::Image,
             Self::Picture(..) => kumochi_protocol::message::HeldScreen::Screen,
             Self::PictureNotIncluded(class) => {
                 kumochi_protocol::message::HeldScreen::NotIncluded(*class)
@@ -688,6 +701,7 @@ impl fmt::Debug for Screen {
                 f.debug_tuple("PictureNotIncluded").field(class).finish()
             }
             Self::Withdrawn => f.write_str("Withdrawn"),
+            Self::Image(image) => f.debug_tuple("Image").field(image).finish(),
         }
     }
 }

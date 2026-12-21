@@ -1,52 +1,63 @@
-//! An image the user attached to a typed turn (OSC-857): its upload, assembled in one zeroed,
-//! dump-excluded buffer of exactly its declared length, bounded in size, chunk and time, then
-//! taken by its turn's submit. Dormant: every attached turn is refused in order and its upload
-//! zeroed. Until the brain admits an attached image to its run, even a whole one is refused.
+//! An image the user attached to a typed turn (OSC-857): its upload, assembled by the data reader
+//! in one zeroed, dump-excluded buffer of exactly its declared length, bounded in size, chunk and
+//! time, then held in the pair's one slot until its turn's run takes it or the turn is refused.
+//! The turn queue carries only the turn, so a stop reaches the bytes at once. Dormant: every
+//! attached turn is refused in order and its upload zeroed.
 
 use std::fmt;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use kumochi_protocol::constants::ATTACH_IMAGES;
-use kumochi_protocol::message::{IMAGE_UPLOAD_TIME, MAX_IMAGE_BYTES, MAX_IMAGE_CHUNK};
+use kumochi_protocol::message::{
+    ConnectionKind, IMAGE_UPLOAD_TIME, MAX_IMAGE_BYTES, MAX_IMAGE_CHUNK,
+};
+use tokio::sync::Notify;
 use tokio::time::Instant;
 use zeroize::{Zeroize as _, Zeroizing};
 
-use crate::coordinator::{AttachedTurn, ImageFrame, Input};
-use crate::runtime::{Brain, Ended};
+use crate::context::{Jpeg, PictureRecipient, Screen};
+use crate::coordinator::{
+    AttachedTurn, Effect, ImageFrame, Input, NoImage, Picked, TypedKey, TypedPicture, TypedSnapshot,
+};
+use crate::runtime::{Brain, Full, Link, Origin};
 
 const _: () = assert!(
     MAX_IMAGE_BYTES <= crate::screen::JPEG_CAP,
     "an attached image fits the picture cap"
 );
 
-/// Why an attached turn carries no image.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum NoImage {
-    /// Attached images are off.
-    Dormant,
-    /// The user stopped the turn.
-    Stopped,
-    /// No whole upload for the turn was open: none began, it was aborted, ran out of time, or
-    /// stopped short.
-    Missing,
-    /// The bytes aren't a whole JPEG.
-    NotJpeg,
+/// The pair's one attached image, from its upload's first frame until its run takes it.
+#[derive(Debug, Default)]
+enum Slot {
+    #[default]
+    Empty,
+    /// Arriving, until its submit or deadline.
+    Open(Upload),
+    /// Whole and checked, waiting for its turn's run.
+    Ready(Upload, [u32; 2]),
 }
 
-/// One connection's image upload, at most one open at a time.
+/// One pair's attached image, shared by the data reader, which fills it, and the core, which
+/// stops, expires and empties it. Never borrowed across an await.
 #[derive(Debug, Default)]
-pub(super) struct Uploads {
-    open: Option<Upload>,
-    /// The highest turn the user stopped before the brain named its run.
+pub(in crate::runtime) struct Uploads {
+    slot: Slot,
+    /// A turn whose upload began while another image was ready: its frames are dropped and its
+    /// submit is refused as busy.
+    busy: Option<u32>,
+    /// The highest turn the user stopped.
     stopped: Option<u32>,
+    /// Woken when an upload opens, so the core's deadline timer starts.
+    opened: Arc<Notify>,
     /// Tests admit attached images; production reads `ATTACH_IMAGES`.
     #[cfg(test)]
     pub(super) on: bool,
 }
 
-/// An open upload: its buffer holds exactly `len` bytes once whole, and is zeroed when dropped.
+/// An upload: its buffer holds exactly `len` bytes once whole, and is zeroed when dropped.
 struct Upload {
     /// Declared first, so it drops after `Drop` zeroes the bytes and before they're freed.
-    _dump: Option<crate::platform::DumpExclusion>,
+    dump: Option<crate::platform::DumpExclusion>,
     bytes: Zeroizing<Vec<u8>>,
     turn: u32,
     len: usize,
@@ -69,10 +80,65 @@ impl fmt::Debug for Upload {
     }
 }
 
+impl Upload {
+    /// The image for its run: the bytes and the dump registration covering them move together,
+    /// with no copy.
+    fn into_jpeg(mut self, size: [u32; 2]) -> Jpeg {
+        let bytes = std::mem::take(&mut self.bytes);
+        Jpeg::sealed(bytes, size, self.dump.take())
+    }
+}
+
+/// A sealed JPEG's width and height from its frame header, read in place without decoding pixels.
+/// One that carries source metadata isn't sealed, and the header read never sees it.
+fn jpeg_size(bytes: &[u8]) -> Option<[u32; 2]> {
+    if !sealed_segments(bytes) {
+        return None;
+    }
+    let mut decoder = zune_jpeg::JpegDecoder::new(std::io::Cursor::new(bytes));
+    decoder.decode_headers().ok()?;
+    let (width, height) = decoder.dimensions()?;
+    Some([u32::try_from(width).ok()?, u32::try_from(height).ok()?])
+}
+
+/// Whether the segments before `bytes`' scan are whole and carry none of the source metadata a
+/// seal strips: APP1 (Exif, XMP), APP2 (ICC, MPF) or APP13 (IPTC), which the header read would
+/// copy out of the upload.
+fn sealed_segments(bytes: &[u8]) -> bool {
+    let mut at = 2;
+    loop {
+        let Some(&[0xFF, marker]) = bytes.get(at..at + 2) else {
+            return false;
+        };
+        match marker {
+            0xDA => return true,
+            0xE1 | 0xE2 | 0xED => return false,
+            0xFF => at += 1,
+            0x01 | 0xD0..=0xD7 => at += 2,
+            _ => {
+                let Some(&[high, low]) = bytes.get(at + 2..at + 4) else {
+                    return false;
+                };
+                at += 2 + usize::from(u16::from_be_bytes([high, low]));
+            }
+        }
+    }
+}
+
+/// Whether `size` fits what the shell seals for `kind`: Claude Code's seed is narrower.
+fn fits([width, height]: [u32; 2], kind: ConnectionKind) -> bool {
+    let [max_width, max_height] = match kind {
+        ConnectionKind::ClaudeCode => kumochi_attach_seal::CLAUDE_CODE_FIT,
+        _ => kumochi_attach_seal::FIT,
+    };
+    (1..=max_width).contains(&width) && (1..=max_height).contains(&height)
+}
+
 impl Uploads {
-    /// A new connection's: nothing open, nothing stopped. Whatever was open is zeroed.
+    /// A new pair's: nothing held, nothing stopped. Whatever was held is zeroed.
     pub(super) fn opened(&mut self) {
         *self = Self {
+            opened: Arc::clone(&self.opened),
             #[cfg(test)]
             on: self.on,
             ..Self::default()
@@ -90,38 +156,55 @@ impl Uploads {
         ATTACH_IMAGES || self.on
     }
 
-    /// When the open upload runs out of time.
-    pub(super) fn deadline(&self) -> Option<Instant> {
-        self.open.as_ref().map(|upload| upload.deadline)
+    /// What wakes the core when an upload opens.
+    pub(super) fn woken(&self) -> Arc<Notify> {
+        Arc::clone(&self.opened)
     }
 
-    /// Zeroes the open upload once its time is up at `now`.
+    /// When the arriving upload runs out of time. A whole one waits for its run without a clock.
+    pub(in crate::runtime) fn deadline(&self) -> Option<Instant> {
+        match &self.slot {
+            Slot::Open(upload) => Some(upload.deadline),
+            Slot::Empty | Slot::Ready(..) => None,
+        }
+    }
+
+    /// Zeroes the arriving upload once its time is up at `now`.
     pub(super) fn expire(&mut self, now: Instant) {
-        if self.open.take_if(|upload| upload.deadline <= now).is_some() {
+        if matches!(&self.slot, Slot::Open(upload) if upload.deadline <= now) {
+            self.slot = Slot::Empty;
             tracing::info!("an image upload ran out of time");
         }
     }
 
-    /// The user stopped every turn up to `through`: their uploads are zeroed and never begin.
+    /// The user stopped every turn up to `through`: their images are zeroed now and never begin.
     pub(super) fn stop(&mut self, through: u32) {
         self.stopped = self.stopped.max(Some(through));
-        self.open.take_if(|upload| upload.turn <= through);
+        if let Slot::Open(upload) | Slot::Ready(upload, _) = &self.slot
+            && upload.turn <= through
+        {
+            self.slot = Slot::Empty;
+        }
     }
 
-    fn stopped(&self, turn: u32) -> bool {
+    pub(super) fn stopped(&self, turn: u32) -> bool {
         self.stopped.is_some_and(|through| turn <= through)
     }
 
     /// Takes `frame` at `now`. A frame no open upload takes is dropped, which zeroes its bytes;
     /// one that breaks the upload's order or bounds ends the connection.
-    pub(super) fn frame(&mut self, frame: ImageFrame, now: Instant) -> Result<(), &'static str> {
+    pub(in crate::runtime) fn frame(
+        &mut self,
+        frame: ImageFrame,
+        now: Instant,
+    ) -> Result<(), &'static str> {
         self.expire(now);
         if !self.on() {
             return Ok(());
         }
         match frame {
             ImageFrame::Begin { turn, len } => {
-                if self.open.is_some() {
+                if matches!(self.slot, Slot::Open(_)) || self.busy.is_some() {
                     return Err("an image upload began over another");
                 }
                 let len = usize::try_from(len).unwrap_or(usize::MAX);
@@ -131,20 +214,25 @@ impl Uploads {
                 if self.stopped(turn) {
                     return Ok(());
                 }
+                if matches!(self.slot, Slot::Ready(..)) {
+                    self.busy = Some(turn);
+                    return Ok(());
+                }
                 let bytes = Zeroizing::new(Vec::with_capacity(len));
-                self.open = Some(Upload {
-                    _dump: crate::platform::DumpExclusion::new(bytes.as_ptr(), bytes.capacity()),
+                self.slot = Slot::Open(Upload {
+                    dump: crate::platform::DumpExclusion::new(bytes.as_ptr(), bytes.capacity()),
                     bytes,
                     turn,
                     len,
                     deadline: now + IMAGE_UPLOAD_TIME,
                 });
+                self.opened.notify_one();
             }
             ImageFrame::Chunk { turn, bytes } => {
                 if !(1..=MAX_IMAGE_CHUNK).contains(&bytes.0.len()) {
                     return Err("an image chunk's length is out of bounds");
                 }
-                let Some(upload) = &mut self.open else {
+                let Slot::Open(upload) = &mut self.slot else {
                     return Ok(());
                 };
                 if upload.turn != turn {
@@ -156,56 +244,244 @@ impl Uploads {
                 upload.bytes.extend_from_slice(&bytes.0);
             }
             ImageFrame::Abort { turn } => {
-                self.open.take_if(|upload| upload.turn == turn);
+                self.busy.take_if(|busy| *busy == turn);
+                if matches!(&self.slot, Slot::Open(upload) if upload.turn == turn) {
+                    self.slot = Slot::Empty;
+                }
             }
         }
         Ok(())
     }
 
-    /// Turn `turn`'s whole upload at `now`, holding a JPEG; whatever upload is open closes either
-    /// way.
-    fn take(&mut self, turn: u32, now: Instant) -> Result<Upload, NoImage> {
+    /// Closes at turn `turn`'s submit whatever upload is still arriving: what it held, and whether
+    /// `turn`'s own upload was refused as busy.
+    fn closing(&mut self, turn: u32, now: Instant) -> (Option<Upload>, bool) {
         self.expire(now);
-        let upload = self.open.take();
+        let open = match std::mem::take(&mut self.slot) {
+            Slot::Open(upload) => Some(upload),
+            held => {
+                self.slot = held;
+                None
+            }
+        };
+        (open, self.busy.take() == Some(turn))
+    }
+
+    /// Turn `turn`'s submit at `now`, naming no image: any upload still arriving is zeroed.
+    pub(in crate::runtime) fn close(&mut self, turn: u32, now: Instant) {
+        drop(self.closing(turn, now));
+    }
+
+    /// Turn `turn`'s submit at `now`, naming an image for a model on `kind`: only its own upload,
+    /// whole, a JPEG and within that model's fit, is held for its run.
+    pub(in crate::runtime) fn submit(
+        &mut self,
+        turn: u32,
+        kind: ConnectionKind,
+        now: Instant,
+    ) -> Result<(), NoImage> {
+        let (open, busy) = self.closing(turn, now);
         if !self.on() {
             return Err(NoImage::Dormant);
         }
         if self.stopped(turn) {
             return Err(NoImage::Stopped);
         }
-        let upload = upload
+        if busy {
+            return Err(NoImage::Busy);
+        }
+        let upload = open
             .filter(|upload| upload.turn == turn && upload.bytes.len() == upload.len)
             .ok_or(NoImage::Missing)?;
-        if upload.bytes.starts_with(&[0xFF, 0xD8, 0xFF]) && upload.bytes.ends_with(&[0xFF, 0xD9]) {
-            Ok(upload)
-        } else {
-            Err(NoImage::NotJpeg)
+        if !upload.bytes.starts_with(&[0xFF, 0xD8, 0xFF]) || !upload.bytes.ends_with(&[0xFF, 0xD9])
+        {
+            return Err(NoImage::NotJpeg);
+        }
+        let size = jpeg_size(&upload.bytes).ok_or(NoImage::NotJpeg)?;
+        if !fits(size, kind) {
+            return Err(NoImage::Unfit);
+        }
+        self.slot = Slot::Ready(upload, size);
+        Ok(())
+    }
+
+    /// Turn `turn`'s held image, for its run; nothing for any other turn.
+    fn take(&mut self, turn: u32) -> Option<Jpeg> {
+        match std::mem::take(&mut self.slot) {
+            Slot::Ready(upload, size) if upload.turn == turn => Some(upload.into_jpeg(size)),
+            held => {
+                self.slot = held;
+                None
+            }
+        }
+    }
+
+    /// Drops turn `turn`'s held image, which zeroes it; another turn's stays.
+    fn release(&mut self, turn: u32) {
+        if matches!(&self.slot, Slot::Ready(upload, _) if upload.turn == turn) {
+            self.slot = Slot::Empty;
+        }
+    }
+
+    /// Whether an image is held for its run, for tests.
+    #[cfg(test)]
+    pub(in crate::runtime) fn holds(&self) -> Option<u32> {
+        match &self.slot {
+            Slot::Ready(upload, _) => Some(upload.turn),
+            Slot::Empty | Slot::Open(_) => None,
         }
     }
 }
 
-impl Brain {
-    /// Takes an image frame in its place; one that breaks its upload ends the connection.
-    pub(in crate::runtime) fn image_frame(&mut self, frame: ImageFrame) -> Result<(), Ended> {
-        self.holds
-            .uploads
-            .frame(frame, Instant::now())
-            .map_err(Ended::Broken)
+/// The pair's attached image, shared by its data reader and the core, and locked only between
+/// awaits.
+#[derive(Clone, Debug, Default)]
+pub(in crate::runtime) struct Shared(Arc<Mutex<Uploads>>);
+
+impl Shared {
+    pub(in crate::runtime) fn lock(&self) -> MutexGuard<'_, Uploads> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Takes attached turn `attached` in its place: its upload, then its in-order refusal, since
-    /// no run admits an attached image yet. The image is zeroed either way.
-    pub(in crate::runtime) fn attached_turn(&mut self, attached: &AttachedTurn) -> Input {
-        let verdict = self
-            .holds
-            .uploads
-            .take(attached.turn, Instant::now())
-            .map(|upload| upload.len);
-        tracing::info!(refused = ?verdict.err(), "attached turn");
+    /// A slot that takes attached images, as `ATTACH_IMAGES` will.
+    #[cfg(test)]
+    pub(in crate::runtime) fn switched_on() -> Self {
+        let shared = Self::default();
+        shared.lock().on = true;
+        shared
+    }
+}
+
+impl Brain {
+    /// Takes attached turn `attached` in its place: its checks, then its thread's read, behind
+    /// which later turns wait. What the core then handles, if anything yet.
+    pub(in crate::runtime) fn attached_turn(
+        &mut self,
+        attached: AttachedTurn,
+        link: &mut Link<'_, '_>,
+    ) -> Result<Option<Input>, Full> {
+        if let Err(no) = self.attached_checks(&attached) {
+            return Ok(Some(self.attached_refused(&attached, no)));
+        }
+        let key = TypedKey {
+            epoch: self.epoch,
+            turn: attached.turn,
+        };
+        let Some(op) =
+            self.coordinator
+                .prepare_typed(key, attached.thread, self.snapshot(Origin::Kumo))
+        else {
+            return Ok(Some(self.attached_refused(&attached, NoImage::NotRead)));
+        };
+        self.holds.attached = Some(Box::new((key, attached)));
+        self.apply(vec![Effect::Store(op)], Some(link))
+            .map_err(|_| Full)?;
+        Ok(None)
+    }
+
+    /// Whether turn `key`'s read is an attached turn's.
+    pub(in crate::runtime) fn reads_attached(&self, key: TypedKey) -> bool {
+        self.holds
+            .attached
+            .as_ref()
+            .is_some_and(|pending| pending.0 == key)
+    }
+
+    /// Takes attached turn `key`'s read: its recipient, then its image for the run. What the core
+    /// then handles: the picture, or the turn's refusal.
+    pub(in crate::runtime) fn attached_prepared(
+        &mut self,
+        key: TypedKey,
+        result: Result<TypedSnapshot, ()>,
+    ) -> Option<Input> {
+        let (_, attached) = *self.holds.attached.take_if(|pending| pending.0 == key)?;
+        // A stop meanwhile wins over whatever the read says.
+        let picked = if self.holds.uploads.lock().stopped(attached.turn) {
+            Err(NoImage::Stopped)
+        } else {
+            result.map_err(|()| NoImage::NotRead).and_then(|snapshot| {
+                let recipient = self.attached_recipient(&attached, &snapshot)?;
+                let image = self.holds.uploads.lock().take(attached.turn);
+                let image = image.ok_or(NoImage::Stopped)?;
+                Ok((snapshot, recipient, image))
+            })
+        };
+        Some(match picked {
+            Ok((snapshot, recipient, image)) => {
+                tracing::info!("attached turn admitted");
+                Input::TypedPicture(Box::new(TypedPicture {
+                    snapshot,
+                    text: attached.text,
+                    screen: Screen::Image(image),
+                    recipient,
+                    picked: Picked::File,
+                }))
+            }
+            Err(no) => self.attached_refused(&attached, no),
+        })
+    }
+
+    /// The checks before the read: a stop, then the words, which both refuse with no reason, then
+    /// the image whole.
+    fn attached_checks(&self, attached: &AttachedTurn) -> Result<(), NoImage> {
+        if self.holds.uploads.lock().stopped(attached.turn) {
+            return Err(NoImage::Stopped);
+        }
+        if attached.text.trim().is_empty() {
+            return Err(NoImage::Blank);
+        }
+        attached.image
+    }
+
+    /// After the read: the read choice exactly the recipient the shell showed, that model taking
+    /// images on its route, and its sign-in.
+    fn attached_recipient(
+        &self,
+        attached: &AttachedTurn,
+        snapshot: &TypedSnapshot,
+    ) -> Result<PictureRecipient, NoImage> {
+        let choice = snapshot
+            .defaults
+            .choice
+            .as_ref()
+            .filter(|choice| {
+                choice.connection == attached.to.connection && choice.model == attached.to.slug
+            })
+            .ok_or(NoImage::ModelChanged)?;
+        if !self
+            .coordinator
+            .takes_pictures(choice.connection, &choice.model)
+        {
+            return Err(NoImage::ModelCantSee);
+        }
+        self.coordinator
+            .typed_recipient(snapshot)
+            .ok_or(NoImage::NotRead)
+    }
+
+    /// Ends `attached`'s admission with `no`: its image is zeroed, and the core refuses it in
+    /// its place with `no`'s reason.
+    fn attached_refused(&mut self, attached: &AttachedTurn, no: NoImage) -> Input {
+        self.holds.uploads.lock().release(attached.turn);
+        tracing::info!(refused = ?no, "attached turn");
         Input::TypedRefused {
             turn: attached.turn,
             thread: attached.thread,
+            reason: no.reason(),
         }
+    }
+
+    /// Takes an image frame in its place, as the data reader does.
+    #[cfg(test)]
+    pub(in crate::runtime) fn image_frame(
+        &mut self,
+        frame: ImageFrame,
+    ) -> Result<(), crate::runtime::Ended> {
+        self.holds
+            .uploads
+            .lock()
+            .frame(frame, Instant::now())
+            .map_err(crate::runtime::Ended::Broken)
     }
 }
 
