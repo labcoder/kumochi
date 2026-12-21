@@ -342,39 +342,65 @@ fn open_probe() {
     let Some(at) = args.iter().position(|arg| arg == OPEN_MARK) else {
         return;
     };
-    let opened = Container::open(&args[at + 1]).map(drop);
-    println!("OPENED {:?}", opened.map_err(|error| error.raw_os_error()));
+    io::stdin().read_exact(&mut [0]).expect("the start signal");
+    let opened = Container::open_noting(&args[at + 1], &mut |step, code| {
+        println!("RETRIED {step} {code:#010x}");
+    });
+    println!(
+        "OPENED {:?}",
+        opened.map(drop).map_err(|error| error.raw_os_error())
+    );
 }
 
+/// Six processes, started together by one signal, open one fresh profile at once, in each of
+/// four rounds. Each must open it; the half-made answers they tried again after are printed, so a
+/// run shows which ones the OS gives.
 #[test]
 fn a_profile_opened_by_several_processes_at_once_opens_in_each() {
-    let name = format!(
-        "KumochiTest.{}.{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    );
-    let job = Job::new().expect("job");
-    let arg =
-        format!("--exact {OPENER} --ignored --nocapture -q --test-threads=1 {OPEN_MARK} {name}");
-    let children: Vec<_> = (0..6)
-        .map(|_| Job::spawn_piped(&exe(), &arg, &[&job]).expect("a start"))
-        .collect();
-    let lines: Vec<String> = children
-        .into_iter()
-        .map(|(_process, pipes)| {
-            drop(pipes.stdin);
-            let mut text = String::new();
-            let mut stdout = pipes.stdout;
-            stdout
-                .read_to_string(&mut text)
-                .expect("the child's report");
-            let line = text.lines().find(|line| line.starts_with("OPENED "));
-            line.unwrap_or("no report").to_owned()
-        })
-        .collect();
-    let deleted = Container::delete(&name);
-    assert_eq!(lines, vec!["OPENED Ok(())".to_owned(); 6]);
-    deleted.expect("deleted");
+    for _ in 0..4 {
+        let name = format!(
+            "KumochiTest.{}.{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        );
+        let job = Job::new().expect("job");
+        let arg = format!(
+            "--exact {OPENER} --ignored --nocapture -q --test-threads=1 {OPEN_MARK} {name}"
+        );
+        let mut children: Vec<_> = (0..6)
+            .map(|_| Job::spawn_piped(&exe(), &arg, &[&job]).expect("a start"))
+            .collect();
+        for (_, pipes) in &mut children {
+            pipes.stdin.write_all(&[1]).expect("the start signal");
+        }
+        let reports: Vec<String> = children
+            .into_iter()
+            .map(|(_process, pipes)| {
+                drop(pipes.stdin);
+                let mut text = String::new();
+                let mut stdout = pipes.stdout;
+                stdout
+                    .read_to_string(&mut text)
+                    .expect("the child's report");
+                text
+            })
+            .collect();
+        let deleted = Container::delete(&name);
+        for retried in reports.iter().flat_map(|text| text.lines()) {
+            if retried.starts_with("RETRIED ") {
+                eprintln!("{retried}");
+            }
+        }
+        let opened: Vec<&str> = reports
+            .iter()
+            .map(|text| {
+                let line = text.lines().find(|line| line.starts_with("OPENED "));
+                line.unwrap_or("no report")
+            })
+            .collect();
+        assert_eq!(opened, vec!["OPENED Ok(())"; 6]);
+        deleted.expect("deleted");
+    }
 }
 
 /// Run by hand on a quiet machine: it touches the network.
