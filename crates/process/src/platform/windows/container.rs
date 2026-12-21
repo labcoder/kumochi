@@ -35,22 +35,39 @@ use kumochi_storage::remove_tree;
 /// `HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS)`.
 const ALREADY_EXISTS: HRESULT = 0x8007_00B7_u32.cast_signed();
 /// Held while this process creates, opens or deletes a profile: two threads creating one at once
-/// can find it half made, and the OS refuses with one of [`HALF_MADE`].
+/// can find it half made.
 static PROFILES: Mutex<()> = Mutex::new(());
-/// What opening a profile another thread or process is still making answers, as `HRESULT`s, all
-/// seen on Windows CI: `ERROR_FILE_NOT_FOUND`, `ERROR_PATH_NOT_FOUND`, `ERROR_BAD_ENVIRONMENT`,
-/// `ERROR_KEY_DELETED` and `E_UNEXPECTED`. The profile's name is taken before its folder and the
-/// folder's registration exist.
-const HALF_MADE: [HRESULT; 5] = [
-    0x8007_0002_u32.cast_signed(),
-    0x8007_0003_u32.cast_signed(),
-    0x8007_000A_u32.cast_signed(),
-    0x8007_03FA_u32.cast_signed(),
-    0x8000_FFFF_u32.cast_signed(),
-];
+/// The steps a profile another thread or process is still making can fail at. Its name is taken
+/// before its folder and the folder's registration exist, and the OS answers with whatever the
+/// half-made parts give: CI has seen six codes, so any failure at these steps is tried again.
+const HALF_MADE: [&str; 2] = ["create", "folder"];
 /// How long [`Container::open`] waits for a profile another process is making. Profiles are per
 /// user, not per process: another session's shell, or a delete, can be on the same one.
 const SETTLE: Duration = Duration::from_secs(2);
+
+/// Runs `once` until it succeeds or fails at a step outside [`HALF_MADE`], every 50 ms for up to
+/// [`SETTLE`], telling `retried` each failure it tries again after.
+fn settle<T>(
+    mut once: impl FnMut() -> Result<T, (&'static str, io::Error)>,
+    retried: &mut dyn FnMut(&str, HRESULT),
+) -> io::Result<T> {
+    let settled = Instant::now() + SETTLE;
+    loop {
+        match once() {
+            Ok(done) => return Ok(done),
+            Err((step, error)) if HALF_MADE.contains(&step) => {
+                let code = error.raw_os_error().unwrap_or_default();
+                if Instant::now() >= settled {
+                    tracing::warn!(step, code = %format_args!("{code:#010x}"), "a profile never settled");
+                    return Err(error);
+                }
+                retried(step, code);
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Err((_, error)) => return Err(error),
+        }
+    }
+}
 
 fn profiles() -> MutexGuard<'static, ()> {
     PROFILES.lock().unwrap_or_else(PoisonError::into_inner)
@@ -67,8 +84,8 @@ pub struct Container {
 }
 
 impl Container {
-    /// Creates the profile `name` with no capabilities, or opens it when it already exists. One
-    /// another process is still making is tried again for up to [`SETTLE`].
+    /// Creates the profile `name` with no capabilities, or opens it when it already exists. A
+    /// failure at a [`HALF_MADE`] step is tried again for up to [`SETTLE`].
     ///
     /// # Errors
     /// Returns the OS's refusal.
@@ -76,8 +93,8 @@ impl Container {
         Self::open_with(name, &mut |_, _| {})
     }
 
-    /// [`Container::open`], telling `retried` the step and code of each half-made answer it
-    /// tried again after.
+    /// [`Container::open`], telling `retried` the step and code of each failure it tried again
+    /// after.
     ///
     /// # Errors
     /// As [`Container::open`].
@@ -89,21 +106,7 @@ impl Container {
     fn open_with(name: &str, retried: &mut dyn FnMut(&str, HRESULT)) -> io::Result<Self> {
         let _profiles = profiles();
         let name = wide(OsStr::new(name));
-        let settled = Instant::now() + SETTLE;
-        loop {
-            match Self::open_once(&name) {
-                Err((step, error))
-                    if error
-                        .raw_os_error()
-                        .is_some_and(|code| HALF_MADE.contains(&code))
-                        && Instant::now() < settled =>
-                {
-                    retried(step, error.raw_os_error().unwrap_or_default());
-                    std::thread::sleep(Duration::from_millis(50));
-                }
-                opened => return opened.map_err(|(_, error)| error),
-            }
-        }
+        settle(|| Self::open_once(&name), retried)
     }
 
     /// One try at [`Container::open`]; a failure names the step that failed.
@@ -366,3 +369,7 @@ fn win32(status: u32) -> io::Result<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "container_tests.rs"]
+mod tests;
