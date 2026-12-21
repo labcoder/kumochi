@@ -1468,6 +1468,11 @@ mod glass {
             let [still_cell, changed_cell, filled_cell] = sheet.placed() else {
                 panic!("{phase}: three native raster cells");
             };
+            assert_eq!(
+                filled_cell.label.color.rgb,
+                fixture::DUSK_FOREGROUND,
+                "{phase}: the filled shape label keeps the Dusk foreground"
+            );
             let atlas = raster.read().expect("unringed native ink");
             let bounds = [
                 (still, still_cell, LabelHalo::Contrast, 1),
@@ -1564,13 +1569,11 @@ mod glass {
             );
             assert_eq!(at(450, 370), [0xff, 0xa2, 0x7a, 255], "{phase}: blue fill");
             assert!(
-                filled.0.into_iter().any(|x| filled.1.clone().any(|y| {
-                    at(x, y)
-                        .into_iter()
-                        .zip([0x26, 0x1b, 0x1d, 255])
-                        .all(|(a, b)| a.abs_diff(b) <= 12)
-                })),
-                "{phase}: the unringed 2× label actually draws dark ink over blue"
+                filled.0.into_iter().any(|x| filled
+                    .1
+                    .clone()
+                    .any(|y| fixture::dusk_foreground_pixel(at(x, y)))),
+                "{phase}: the unringed 2× label actually draws the Dusk foreground over blue"
             );
             for (index, pixel) in pixels.iter().enumerate() {
                 let (x, y) = (index % STRIDE, index / STRIDE);

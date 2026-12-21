@@ -84,6 +84,27 @@ pub(super) fn overlay_header() -> Record {
         .expect("header")
 }
 
+pub(super) const DUSK_FOREGROUND: u32 = 0xf3_f1_f8;
+
+pub(super) fn dusk_foreground_pixel(pixel: [u8; 4]) -> bool {
+    let [_, red, green, blue] = DUSK_FOREGROUND.to_be_bytes();
+    pixel
+        .into_iter()
+        .zip([blue, green, red, 255])
+        .all(|(actual, expected)| actual.abs_diff(expected) <= 12)
+}
+
+#[test]
+fn the_filled_label_oracle_requires_foreground_not_blank_fill_or_surface_ink() {
+    let foreground = [0xf8, 0xf1, 0xf3, 255];
+    let blank_blue_fill = [0xff, 0xa2, 0x7a, 255];
+    let wrong_surface_ink = [0x26, 0x1b, 0x1d, 255];
+    assert_eq!(
+        [foreground, blank_blue_fill, wrong_surface_ink].map(dusk_foreground_pixel),
+        [true, false, false]
+    );
+}
+
 fn prepared(
     begin: Record,
     steps: impl Iterator<Item = Record>,
