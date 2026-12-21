@@ -57,6 +57,10 @@ fn isolated_owned_brain_exits_cooperatively_when_its_shell_exits() {
     let (mut owner, owner_leg) = UnixStream::pair().expect("owner release channel");
     timed(&brain);
     timed(&owner);
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "Rust opens descriptors close-on-exec, so this start inherits only its own stdio"
+    )]
     let mut parent = FixtureOwner(
         Command::new(std::env::current_exe().expect("fixture executable"))
             .args(args(OWNER))
