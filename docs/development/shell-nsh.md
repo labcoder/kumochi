@@ -3170,7 +3170,11 @@ later isn't seen by a release already in flight, since only rebuilt keys move th
 The UI thread prepares core's mouse worker when the app starts, beside its other watches, without
 registering for input. Only after exclusion is granted does the UI thread synchronously start
 `ScreenSources`: the mouse Raw Input registration and foreground hook supplement the proxy's
-keyboard and lifecycle notifications. A denied start disables screen release, not the dock.
+keyboard and lifecycle notifications. A start refused for good (`Unstarted::Gone`: the worker
+ended, or the platform has no sources) disables screen release for the run, not the dock. One
+refused only for now (`Unstarted::NotNow`: the worker's window isn't published yet, another
+component holds the mouse, a stop left something behind, or the change came first) ends only that
+hold voice only, and the next release starts the sources again.
 No mouse move or hover invalidates the watch.
 
 The acknowledgement names the lease it started. Release readiness also requires an open
@@ -3185,8 +3189,8 @@ ready watch alone neither authorizes a hold nor sends a release.
 The worker creates its message window asynchronously, and the synchronous start refuses instead
 of waiting while the window isn't ready. So it is prepared at start, long before any release: when
 the first dock snapshot prepared it, a fresh app's first screen hold started the sources about a
-millisecond after the worker was spawned, often before its window existed. That refused start
-latched the watch as failed, so the app had no screen holds until it restarted.
+millisecond after the worker was spawned, often before its window existed. That refusal is
+`NotNow`, so a window still late would cost only that hold its screen.
 
 ### Screen marks
 
@@ -3962,6 +3966,15 @@ A compositor tick still takes a graph deadline that is due rather than making co
 wait for the next sample or the late fallback timer. The shared graph carries the previous
 sample time through retargets, so repeated starts between samples do not stall a value.
 
+A window's size reaches the core as `Core::set_root_size`, not `set_viewport`. Upstream, only
+`set_viewport` counted as a resize, so a window resized in one step took no resize anchors. A
+scroll view then kept an offset its grown viewport no longer had, because no backend clamps on a
+frame change. Welcome's Ready page showed this on the Mac after its tour scrolled it (OSC-1869).
+The `nsh-core` patch makes a root size change a resize too. One core hosts every window, so the
+layout that follows covers the scrolled plain vertical scroll views of every window, not only the
+resized one. Each one with a visible in-flow view to anchor on keeps that view in place and is
+clamped to its content. A window drag already got this from its second step.
+
 `nsh-core`, `nsh-engine`, `nsh-gpu`, `nsh-platform-windows` and `nsh-platform-macos` are carried under
 `vendor/`. Their published 0.9.0 packages identify source revision `82eb033`, whose sources of these
 five packages are
@@ -4020,6 +4033,15 @@ cargo test --locked --manifest-path "$nsh_src/Cargo.toml" -p nsh-core -p nsh-eng
 cargo test --locked --manifest-path "$nsh_src/Cargo.toml" -p nsh-engine \
     --features websocket --test engine
 ```
+
+The macOS backend activates the app before one of its windows comes front, unless the app is
+already in front: `focus()` takes the keyboard, and `show()` asks macOS for it. Upstream took
+`NSApp.isActive` to mean in front, but it is also true while a panel that does not activate the
+app (the dock card) has the keyboard and another app is in front. So Open as window from the card
+made the pop-out key without ever activating Kumochi, and the keyboard went back to the other app
+as the card hid (OSC-1868). The patch skips activation only when the app is active and also the
+workspace's frontmost app. It applies to `focus()`, to `show()` (which now asks in that state too),
+and to an open or save panel or alert shown alone.
 
 The macOS backend's `tray::under_item` (OSC-1468) places an ordinary unpositioned context menu
 below the status window while the pointer is on it. That is not a deferred tray click: the

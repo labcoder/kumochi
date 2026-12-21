@@ -1,3 +1,4 @@
+// Modified for Kumochi: AppKit's own window animation off; reopen outside a mount; activation when only a panel holds the keyboard (docs/development/shell-nsh.md).
 //! Windows (`nsh/desktop`'s `Window`, `WindowRef`): the main window (the
 //! one the surface's root is in) and the app's windows of its own, each a
 //! dialog root (a `modal` node) of the same engine shown in a window of its
@@ -57,10 +58,10 @@ use objc2_app_kit::{
     NSAppearanceCustomization, NSApplication, NSAutoresizingMaskOptions, NSBackingStoreType,
     NSColor, NSEvent, NSEventType, NSFloatingWindowLevel, NSNormalWindowLevel, NSPanel,
     NSProgressIndicator, NSProgressIndicatorStyle, NSRequestUserAttentionType, NSResponder,
-    NSScreen, NSStatusWindowLevel, NSView, NSVisualEffectBlendingMode, NSVisualEffectMaterial,
-    NSVisualEffectState, NSVisualEffectView, NSWindow, NSWindowAnimationBehavior, NSWindowButton,
-    NSWindowCollectionBehavior, NSWindowDelegate, NSWindowOcclusionState, NSWindowOrderingMode,
-    NSWindowStyleMask,
+    NSRunningApplication, NSScreen, NSStatusWindowLevel, NSView, NSVisualEffectBlendingMode,
+    NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView, NSWindow,
+    NSWindowAnimationBehavior, NSWindowButton, NSWindowCollectionBehavior, NSWindowDelegate,
+    NSWindowOcclusionState, NSWindowOrderingMode, NSWindowStyleMask, NSWorkspace,
 };
 use objc2_core_graphics::kCGDesktopIconWindowLevel;
 use objc2_foundation::{NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString};
@@ -589,7 +590,13 @@ pub(crate) fn panel_window(surface: &Surface) -> Option<Retained<NSWindow>> {
     let window = sheet_window(surface);
     let app = NSApplication::sharedApplication(surface.mtm);
     let sight = window.as_deref().map(|w| Sight::of(w, &app));
-    match panel_placement(sight, app.isActive(), in_background(surface.mtm)) {
+    let active = app.isActive();
+    match panel_placement(
+        sight,
+        active,
+        active && frontmost(),
+        in_background(surface.mtm),
+    ) {
         PanelPlacement::Sheet => window,
         PanelPlacement::Alone(activation) => {
             activation.apply(&app);
@@ -743,10 +750,15 @@ enum PanelPlacement {
 /// slide down from (`None`: the surface is in no window) and whether the
 /// app is active and runs in the background: alone, it takes the keyboard
 /// as `focus()` does, since the user asked for it.
-fn panel_placement(sight: Option<Sight>, active: bool, background: bool) -> PanelPlacement {
+fn panel_placement(
+    sight: Option<Sight>,
+    active: bool,
+    frontmost: bool,
+    background: bool,
+) -> PanelPlacement {
     match sight {
         Some(s) if s.shown && !s.minimized && s.on_screen => PanelPlacement::Sheet,
-        _ => PanelPlacement::Alone(activation(active, background, true, true)),
+        _ => PanelPlacement::Alone(activation(active, frontmost, background, true, true)),
     }
 }
 
@@ -1472,7 +1484,15 @@ fn order_front(surface: &Surface, window: &NSWindow, activate: bool, key: bool, 
     if focus && minimized && !direct {
         window.deminiaturize(None);
     }
-    activation(app.isActive(), in_background(surface.mtm), activate, focus).apply(&app);
+    let active = app.isActive();
+    activation(
+        active,
+        active && frontmost(),
+        in_background(surface.mtm),
+        activate,
+        focus,
+    )
+    .apply(&app);
     if key && can_become_key {
         make_key(window, direct, || true);
         became_key(surface, window);
@@ -1491,8 +1511,8 @@ fn order_front(surface: &Surface, window: &NSWindow, activate: bool, key: bool, 
 /// open or save panel or an alert shown alone).
 #[derive(Debug, PartialEq, Eq)]
 enum Activation {
-    /// Not at all: it is active, the window does not activate it (a panel),
-    /// or it runs in the background and never does.
+    /// Not at all: it is active and in front, the window does not activate
+    /// it (a panel), or it runs in the background and never does.
     None,
     /// It asks macOS, which may turn it down: a window shown (`show()`, a
     /// new window) stays out of the way of the app the user is in.
@@ -1521,14 +1541,30 @@ impl Activation {
     }
 }
 
-fn activation(active: bool, background: bool, activates: bool, focus: bool) -> Activation {
-    if active || background || !activates {
+/// `active` alone is not in front: it is also true while a panel that does
+/// not activate the app has the keyboard and another app is in front
+/// (`frontmost`), which a window the app focuses must still take from it.
+fn activation(
+    active: bool,
+    frontmost: bool,
+    background: bool,
+    activates: bool,
+    focus: bool,
+) -> Activation {
+    if (active && frontmost) || background || !activates {
         Activation::None
     } else if focus {
         Activation::Take
     } else {
         Activation::Ask
     }
+}
+
+/// Whether the app is the one macOS has in front.
+fn frontmost() -> bool {
+    NSWorkspace::sharedWorkspace()
+        .frontmostApplication()
+        .is_some_and(|front| front == NSRunningApplication::currentApplication())
 }
 
 /// `close()`: closes window `id` whatever `closeOnPress` says.
@@ -3034,14 +3070,39 @@ mod tests {
     fn focus_takes_the_keyboard_where_show_asks_for_it() {
         // An inactive app, in front of the user, the window one that
         // activates it: `focus()` takes the keyboard, `show()` asks.
-        assert_eq!(activation(false, false, true, true), Activation::Take);
-        assert_eq!(activation(false, false, true, false), Activation::Ask);
-        // Nothing to do for an active app, a background one (a test's,
+        assert_eq!(
+            activation(false, false, false, true, true),
+            Activation::Take
+        );
+        assert_eq!(
+            activation(false, false, false, true, false),
+            Activation::Ask
+        );
+        // Active through a panel that does not activate it, with another app
+        // in front (a click in the dock card), or in front but not active
+        // yet: the same.
+        assert_eq!(activation(true, false, false, true, true), Activation::Take);
+        assert_eq!(activation(true, false, false, true, false), Activation::Ask);
+        assert_eq!(activation(false, true, false, true, true), Activation::Take);
+        assert_eq!(activation(false, true, false, true, false), Activation::Ask);
+        // A window that does not activate the app (a panel) leaves it as it
+        // is there too.
+        assert_eq!(
+            activation(true, false, false, false, true),
+            Activation::None
+        );
+        // Nothing to do for an app in front, a background one (a test's,
         // which never activates) or a panel, focused or not.
         for focus in [true, false] {
-            assert_eq!(activation(true, false, true, focus), Activation::None);
-            assert_eq!(activation(false, true, true, focus), Activation::None);
-            assert_eq!(activation(false, false, false, focus), Activation::None);
+            assert_eq!(activation(true, true, false, true, focus), Activation::None);
+            assert_eq!(
+                activation(false, false, true, true, focus),
+                Activation::None
+            );
+            assert_eq!(
+                activation(false, false, false, false, focus),
+                Activation::None
+            );
         }
     }
 
@@ -3095,7 +3156,7 @@ mod tests {
         // not, as it always did.
         for (active, background) in [(true, false), (false, false), (false, true)] {
             assert_eq!(
-                panel_placement(Some(seen), active, background),
+                panel_placement(Some(seen), active, active, background),
                 PanelPlacement::Sheet
             );
         }
@@ -3121,15 +3182,19 @@ mod tests {
         ];
         for sight in out_of_sight {
             assert_eq!(
-                panel_placement(sight, false, false),
+                panel_placement(sight, false, false, false),
                 PanelPlacement::Alone(Activation::Take)
             );
             assert_eq!(
-                panel_placement(sight, true, false),
+                panel_placement(sight, true, false, false),
+                PanelPlacement::Alone(Activation::Take)
+            );
+            assert_eq!(
+                panel_placement(sight, true, true, false),
                 PanelPlacement::Alone(Activation::None)
             );
             assert_eq!(
-                panel_placement(sight, false, true),
+                panel_placement(sight, false, false, true),
                 PanelPlacement::Alone(Activation::None)
             );
         }

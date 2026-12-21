@@ -6025,22 +6025,29 @@ index 3287f81..6082c48 100644
      /// activates it.
      #[test]
 diff --git a/src/window.rs b/src/window.rs
-index bcb0a2c..fa99e2c 100644
+index bcb0a2c..71f6593 100644
 --- a/src/window.rs
 +++ b/src/window.rs
-@@ -58,8 +58,9 @@ use objc2_app_kit::{
+@@ -1,3 +1,4 @@
++// Modified for Kumochi: AppKit's own window animation off; reopen outside a mount; activation when only a panel holds the keyboard (docs/development/shell-nsh.md).
+ //! Windows (`nsh/desktop`'s `Window`, `WindowRef`): the main window (the
+ //! one the surface's root is in) and the app's windows of its own, each a
+ //! dialog root (a `modal` node) of the same engine shown in a window of its
+@@ -57,9 +58,10 @@ use objc2_app_kit::{
+     NSAppearanceCustomization, NSApplication, NSAutoresizingMaskOptions, NSBackingStoreType,
      NSColor, NSEvent, NSEventType, NSFloatingWindowLevel, NSNormalWindowLevel, NSPanel,
      NSProgressIndicator, NSProgressIndicatorStyle, NSRequestUserAttentionType, NSResponder,
-     NSScreen, NSStatusWindowLevel, NSView, NSVisualEffectBlendingMode, NSVisualEffectMaterial,
+-    NSScreen, NSStatusWindowLevel, NSView, NSVisualEffectBlendingMode, NSVisualEffectMaterial,
 -    NSVisualEffectState, NSVisualEffectView, NSWindow, NSWindowButton, NSWindowCollectionBehavior,
 -    NSWindowDelegate, NSWindowOcclusionState, NSWindowOrderingMode, NSWindowStyleMask,
-+    NSVisualEffectState, NSVisualEffectView, NSWindow, NSWindowAnimationBehavior, NSWindowButton,
-+    NSWindowCollectionBehavior, NSWindowDelegate, NSWindowOcclusionState, NSWindowOrderingMode,
-+    NSWindowStyleMask,
++    NSRunningApplication, NSScreen, NSStatusWindowLevel, NSView, NSVisualEffectBlendingMode,
++    NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView, NSWindow,
++    NSWindowAnimationBehavior, NSWindowButton, NSWindowCollectionBehavior, NSWindowDelegate,
++    NSWindowOcclusionState, NSWindowOrderingMode, NSWindowStyleMask, NSWorkspace,
  };
  use objc2_core_graphics::kCGDesktopIconWindowLevel;
  use objc2_foundation::{NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString};
-@@ -301,7 +302,9 @@ fn make_window(
+@@ -301,7 +303,9 @@ fn make_window(
                  defer: false
              ]
          };
@@ -6051,7 +6058,7 @@ index bcb0a2c..fa99e2c 100644
      } else {
          new_window(mtm, rect, style, focusable, false, in_background(mtm))
      };
-@@ -333,7 +336,16 @@ pub(crate) fn new_window(
+@@ -333,7 +337,16 @@ pub(crate) fn new_window(
              defer: false
          ]
      };
@@ -6067,9 +6074,24 @@ index bcb0a2c..fa99e2c 100644
 +fn own_ordering(window: &NSWindow) {
 +    window.setAnimationBehavior(NSWindowAnimationBehavior::None);
  }
-
+ 
  /// Sets whether `window` may become key, when it is one of NSH's.
-@@ -629,6 +641,10 @@ impl Sight {
+@@ -577,7 +590,13 @@ pub(crate) fn panel_window(surface: &Surface) -> Option<Retained<NSWindow>> {
+     let window = sheet_window(surface);
+     let app = NSApplication::sharedApplication(surface.mtm);
+     let sight = window.as_deref().map(|w| Sight::of(w, &app));
+-    match panel_placement(sight, app.isActive(), in_background(surface.mtm)) {
++    let active = app.isActive();
++    match panel_placement(
++        sight,
++        active,
++        active && frontmost(),
++        in_background(surface.mtm),
++    ) {
+         PanelPlacement::Sheet => window,
+         PanelPlacement::Alone(activation) => {
+             activation.apply(&app);
+@@ -629,6 +648,10 @@ impl Sight {
      fn placed(self) -> bool {
          self.shown && !self.minimized && self.on_screen
      }
@@ -6078,12 +6100,30 @@ index bcb0a2c..fa99e2c 100644
 +        active && !has_key && hidden == Some(false) && (self.shown || self.minimized)
 +    }
  }
-
+ 
  /// The root view the surface's display link is made from
-@@ -1237,20 +1253,23 @@ fn set_look(
+@@ -727,10 +750,15 @@ enum PanelPlacement {
+ /// slide down from (`None`: the surface is in no window) and whether the
+ /// app is active and runs in the background: alone, it takes the keyboard
+ /// as `focus()` does, since the user asked for it.
+-fn panel_placement(sight: Option<Sight>, active: bool, background: bool) -> PanelPlacement {
++fn panel_placement(
++    sight: Option<Sight>,
++    active: bool,
++    frontmost: bool,
++    background: bool,
++) -> PanelPlacement {
+     match sight {
+         Some(s) if s.shown && !s.minimized && s.on_screen => PanelPlacement::Sheet,
+-        _ => PanelPlacement::Alone(activation(active, background, true, true)),
++        _ => PanelPlacement::Alone(activation(active, frontmost, background, true, true)),
      }
  }
-
+ 
+@@ -1237,20 +1265,23 @@ fn set_look(
+     }
+ }
+ 
 +fn outside_mount(request: &WindowRequest) -> bool {
 +    matches!(
 +        request,
@@ -6110,7 +6150,7 @@ index bcb0a2c..fa99e2c 100644
          let key = surface.key();
          let request = request.clone();
          DispatchQueue::main().exec_async(move || {
-@@ -1268,6 +1287,26 @@ fn request(surface: &Rc<Surface>, id: NodeId, request: &WindowRequest) {
+@@ -1268,6 +1299,26 @@ fn request(surface: &Rc<Surface>, id: NodeId, request: &WindowRequest) {
          WindowRequest::Show => show(surface, id, &window, false),
          WindowRequest::Hide => hide(surface, id, &window),
          WindowRequest::Focus => show(surface, id, &window, true),
@@ -6137,10 +6177,10 @@ index bcb0a2c..fa99e2c 100644
          WindowRequest::Close => close_request(surface, id, &window),
          WindowRequest::Minimize => {
              window.miniaturize(None);
-@@ -1411,6 +1450,17 @@ fn direct_restore(minimized: bool, key: bool, can_become_key: bool) -> bool {
+@@ -1411,6 +1462,17 @@ fn direct_restore(minimized: bool, key: bool, can_become_key: bool) -> bool {
      minimized && key && can_become_key
  }
-
+ 
 +fn make_key(window: &NSWindow, direct: bool, after_restore: impl FnOnce() -> bool) {
 +    if direct {
 +        window.deminiaturize(None);
@@ -6155,9 +6195,20 @@ index bcb0a2c..fa99e2c 100644
  /// Orders `window` front: the app activates first when it may (ordering a
  /// window front in an inactive app leaves it behind the front app's), the
  /// window becomes key when it may.
-@@ -1424,12 +1474,7 @@ fn order_front(surface: &Surface, window: &NSWindow, activate: bool, key: bool,
+@@ -1422,14 +1484,17 @@ fn order_front(surface: &Surface, window: &NSWindow, activate: bool, key: bool,
+     if focus && minimized && !direct {
+         window.deminiaturize(None);
      }
-     activation(app.isActive(), in_background(surface.mtm), activate, focus).apply(&app);
+-    activation(app.isActive(), in_background(surface.mtm), activate, focus).apply(&app);
++    let active = app.isActive();
++    activation(
++        active,
++        active && frontmost(),
++        in_background(surface.mtm),
++        activate,
++        focus,
++    )
++    .apply(&app);
      if key && can_become_key {
 -        if direct {
 -            window.deminiaturize(None);
@@ -6169,31 +6220,120 @@ index bcb0a2c..fa99e2c 100644
          became_key(surface, window);
      } else {
          window.orderFront(None);
-@@ -1942,10 +1987,19 @@ pub(crate) fn state_changed(surface: &Surface, id: NodeId) {
+@@ -1446,8 +1511,8 @@ fn order_front(surface: &Surface, window: &NSWindow, activate: bool, key: bool,
+ /// open or save panel or an alert shown alone).
+ #[derive(Debug, PartialEq, Eq)]
+ enum Activation {
+-    /// Not at all: it is active, the window does not activate it (a panel),
+-    /// or it runs in the background and never does.
++    /// Not at all: it is active and in front, the window does not activate
++    /// it (a panel), or it runs in the background and never does.
+     None,
+     /// It asks macOS, which may turn it down: a window shown (`show()`, a
+     /// new window) stays out of the way of the app the user is in.
+@@ -1476,8 +1541,17 @@ impl Activation {
+     }
+ }
+ 
+-fn activation(active: bool, background: bool, activates: bool, focus: bool) -> Activation {
+-    if active || background || !activates {
++/// `active` alone is not in front: it is also true while a panel that does
++/// not activate the app has the keyboard and another app is in front
++/// (`frontmost`), which a window the app focuses must still take from it.
++fn activation(
++    active: bool,
++    frontmost: bool,
++    background: bool,
++    activates: bool,
++    focus: bool,
++) -> Activation {
++    if (active && frontmost) || background || !activates {
+         Activation::None
+     } else if focus {
+         Activation::Take
+@@ -1486,6 +1560,13 @@ fn activation(active: bool, background: bool, activates: bool, focus: bool) -> A
+     }
+ }
+ 
++/// Whether the app is the one macOS has in front.
++fn frontmost() -> bool {
++    NSWorkspace::sharedWorkspace()
++        .frontmostApplication()
++        .is_some_and(|front| front == NSRunningApplication::currentApplication())
++}
++
+ /// `close()`: closes window `id` whatever `closeOnPress` says.
+ fn close_request(surface: &Rc<Surface>, id: NodeId, window: &NSWindow) {
+     if id == ROOT_ID {
+@@ -1942,8 +2023,17 @@ pub(crate) fn state_changed(surface: &Surface, id: NodeId) {
          send(surface, id, WindowEvent::TitleBar(area));
      }
      if let Some(state) = state {
 -        send(surface, id, WindowEvent::State(Box::new(state)));
 +        report_state(surface, id, state);
-     }
- }
-
++    }
++}
++
 +pub(crate) fn report_state(surface: &Surface, id: NodeId, state: WindowState) {
 +    if (!state.visible || state.minimized)
 +        && let Some(root) = root_view(surface, id)
 +    {
 +        crate::text_input::retire_hidden(&root);
-+    }
+     }
 +    send(surface, id, WindowEvent::State(Box::new(state)));
-+}
-+
+ }
+ 
  /// The main window's state was read: its controls go back where the app
- /// put them, and losing the focus closes it with `closeOnBlur`.
- pub(crate) fn main_changed(surface: &Surface, state: Option<&WindowState>) {
-@@ -2999,6 +3053,36 @@ mod tests {
+@@ -2980,14 +3070,39 @@ mod tests {
+     fn focus_takes_the_keyboard_where_show_asks_for_it() {
+         // An inactive app, in front of the user, the window one that
+         // activates it: `focus()` takes the keyboard, `show()` asks.
+-        assert_eq!(activation(false, false, true, true), Activation::Take);
+-        assert_eq!(activation(false, false, true, false), Activation::Ask);
+-        // Nothing to do for an active app, a background one (a test's,
++        assert_eq!(
++            activation(false, false, false, true, true),
++            Activation::Take
++        );
++        assert_eq!(
++            activation(false, false, false, true, false),
++            Activation::Ask
++        );
++        // Active through a panel that does not activate it, with another app
++        // in front (a click in the dock card), or in front but not active
++        // yet: the same.
++        assert_eq!(activation(true, false, false, true, true), Activation::Take);
++        assert_eq!(activation(true, false, false, true, false), Activation::Ask);
++        assert_eq!(activation(false, true, false, true, true), Activation::Take);
++        assert_eq!(activation(false, true, false, true, false), Activation::Ask);
++        // A window that does not activate the app (a panel) leaves it as it
++        // is there too.
++        assert_eq!(
++            activation(true, false, false, false, true),
++            Activation::None
++        );
++        // Nothing to do for an app in front, a background one (a test's,
+         // which never activates) or a panel, focused or not.
+         for focus in [true, false] {
+-            assert_eq!(activation(true, false, true, focus), Activation::None);
+-            assert_eq!(activation(false, true, true, focus), Activation::None);
+-            assert_eq!(activation(false, false, false, focus), Activation::None);
++            assert_eq!(activation(true, true, false, true, focus), Activation::None);
++            assert_eq!(
++                activation(false, false, true, true, focus),
++                Activation::None
++            );
++            assert_eq!(
++                activation(false, false, false, false, focus),
++                Activation::None
++            );
+         }
+     }
+ 
+@@ -2999,6 +3114,36 @@ mod tests {
          assert!(!direct_restore(true, true, false));
      }
-
+ 
 +    #[test]
 +    fn a_dock_restore_leaves_the_mounter_free_for_nested_layout() {
 +        assert!(outside_mount(&WindowRequest::Reopen));
@@ -6227,6 +6367,38 @@ index bcb0a2c..fa99e2c 100644
      #[test]
      fn panels_are_sheets_of_windows_in_sight_else_shown_alone() {
          let seen = Sight {
+@@ -3011,7 +3156,7 @@ mod tests {
+         // not, as it always did.
+         for (active, background) in [(true, false), (false, false), (false, true)] {
+             assert_eq!(
+-                panel_placement(Some(seen), active, background),
++                panel_placement(Some(seen), active, active, background),
+                 PanelPlacement::Sheet
+             );
+         }
+@@ -3037,15 +3182,19 @@ mod tests {
+         ];
+         for sight in out_of_sight {
+             assert_eq!(
+-                panel_placement(sight, false, false),
++                panel_placement(sight, false, false, false),
++                PanelPlacement::Alone(Activation::Take)
++            );
++            assert_eq!(
++                panel_placement(sight, true, false, false),
+                 PanelPlacement::Alone(Activation::Take)
+             );
+             assert_eq!(
+-                panel_placement(sight, true, false),
++                panel_placement(sight, true, true, false),
+                 PanelPlacement::Alone(Activation::None)
+             );
+             assert_eq!(
+-                panel_placement(sight, false, true),
++                panel_placement(sight, false, false, true),
+                 PanelPlacement::Alone(Activation::None)
+             );
+         }
 diff --git a/src/window_state.rs b/src/window_state.rs
 index 51833cd..4b0bcce 100644
 --- a/src/window_state.rs
