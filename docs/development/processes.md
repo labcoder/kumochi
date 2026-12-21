@@ -271,8 +271,8 @@ block and `spawn_lock`) live in the `kumochi-process` crate, so the shell can st
 worker the same way; the brain's `platform` re-exports them, and the launch policy below stays the
 brain's. A profile is per user, so `Container::open` serializes a process's own opens and deletes,
 and tries again for up to 2 s when the OS reports the profile half made (`ERROR_FILE_NOT_FOUND`,
-`ERROR_PATH_NOT_FOUND`, `ERROR_BAD_ENVIRONMENT` or `E_UNEXPECTED`), as it can while another
-process makes or deletes the same one.
+`ERROR_PATH_NOT_FOUND`, `ERROR_BAD_ENVIRONMENT`, `ERROR_KEY_DELETED` or `E_UNEXPECTED`), as it
+can while another process makes or deletes the same one.
 
 - **The brain job** has `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, and only the brain holds its handle.
   When the brain exits or is killed, Windows ends everything in it.

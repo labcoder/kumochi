@@ -38,13 +38,14 @@ const ALREADY_EXISTS: HRESULT = 0x8007_00B7_u32.cast_signed();
 /// can find it half made, and the OS refuses with one of [`HALF_MADE`].
 static PROFILES: Mutex<()> = Mutex::new(());
 /// What opening a profile another thread or process is still making answers, as `HRESULT`s, all
-/// seen on Windows CI: `ERROR_FILE_NOT_FOUND`, `ERROR_PATH_NOT_FOUND`, `ERROR_BAD_ENVIRONMENT`
-/// and `E_UNEXPECTED`. The profile's name is taken before its folder and the folder's
-/// registration exist.
-const HALF_MADE: [HRESULT; 4] = [
+/// seen on Windows CI: `ERROR_FILE_NOT_FOUND`, `ERROR_PATH_NOT_FOUND`, `ERROR_BAD_ENVIRONMENT`,
+/// `ERROR_KEY_DELETED` and `E_UNEXPECTED`. The profile's name is taken before its folder and the
+/// folder's registration exist.
+const HALF_MADE: [HRESULT; 5] = [
     0x8007_0002_u32.cast_signed(),
     0x8007_0003_u32.cast_signed(),
     0x8007_000A_u32.cast_signed(),
+    0x8007_03FA_u32.cast_signed(),
     0x8000_FFFF_u32.cast_signed(),
 ];
 /// How long [`Container::open`] waits for a profile another process is making. Profiles are per
