@@ -14,11 +14,15 @@
 //! hosts the renderer.
 
 mod draw;
+mod hold;
 mod label;
 mod rest;
 #[cfg(all(test, windows))]
 mod shader;
 mod surface;
+
+#[cfg(all(test, windows))]
+pub(crate) use hold::{Clock, Hold};
 
 use std::{
     cell::Cell,
@@ -34,6 +38,8 @@ use std::{
 
 pub use draw::{Drawn, View};
 pub use label::Page;
+#[cfg(test)]
+pub(crate) use label::words as label_words;
 #[cfg(all(test, windows))]
 pub(crate) use shader::{assert_lost_shader_allocations, shader_device};
 pub use surface::{Released, Surface};
@@ -135,6 +141,8 @@ pub struct Gpu {
     pipeline: wgpu::RenderPipeline,
     labels: label::Labels,
     line: StageSlot,
+    hold: Option<hold::Mask>,
+    hold_pipelines: Option<hold::Pipelines>,
     backing: StageSlot,
     /// Each backing card's index range in the slot, in the order the list draws them.
     plates: [Option<(u32, u32)>; BACKING_PIECES],
@@ -264,6 +272,8 @@ impl Gpu {
             pipeline,
             labels,
             line,
+            hold: None,
+            hold_pipelines: None,
             backing,
             plates: [None; BACKING_PIECES],
         })
@@ -449,6 +459,11 @@ impl Gpu {
     /// [`GpuFailure::Budget`] for a line past the slot; [`GpuFailure::Refused`] and
     /// [`GpuFailure::Lost`] as an upload's writes answer them. The slot draws nothing then.
     pub(crate) fn write_line(&mut self, mesh: &Mesh) -> Result<(), GpuFailure> {
+        self.clear_line();
+        self.write_line_slot(mesh)
+    }
+
+    fn write_line_slot(&mut self, mesh: &Mesh) -> Result<(), GpuFailure> {
         self.line.len = 0;
         self.usable()?;
         if mesh.vertices().len() > LINE_VERTICES
@@ -483,6 +498,15 @@ impl Gpu {
     /// The hold line's slot draws nothing from the next submission on.
     pub(crate) fn clear_line(&mut self) {
         self.line.len = 0;
+        if let Some(mask) = &mut self.hold {
+            mask.clear();
+        }
+    }
+
+    fn release_hold(&mut self) {
+        if let Some(mask) = self.hold.take() {
+            self.release(mask.held.bytes, mask.held.last.get());
+        }
     }
 
     /// Writes the backing `mesh` holds into the backing's slot, drawn under every picture from
@@ -581,6 +605,12 @@ impl Gpu {
         self.budget.reclaim(self.retired.load(Ordering::Acquire));
         if self.budget.reserve(bytes).is_ok() {
             return Ok(());
+        }
+        if self.hold.as_ref().is_some_and(|mask| !mask.active()) {
+            self.release_hold();
+            if self.budget.reserve(bytes).is_ok() {
+                return Ok(());
+            }
         }
         if self.budget.waits_past(self.submitted) {
             self.submit(None)?;
@@ -982,6 +1012,13 @@ impl Budget {
 
 /// Words per encoded vertex: position, along, skip, reveal, weight and piece.
 const VERTEX_WORDS: usize = 7;
+const VERTEX_LAYOUT: wgpu::VertexBufferLayout<'static> = wgpu::VertexBufferLayout {
+    array_stride: 28,
+    step_mode: wgpu::VertexStepMode::Vertex,
+    attributes: &wgpu::vertex_attr_array![
+        0 => Float32x2, 1 => Float32, 2 => Float32, 3 => Float32, 4 => Float32, 5 => Uint32
+    ],
+};
 /// Words per encoded piece: colour, opacity, length, flags and two of padding.
 const PIECE_WORDS: usize = 8;
 /// Piece flags, as drawing reads them.
@@ -1171,6 +1208,16 @@ impl Gpu {
         self.on_cpu
     }
 
+    pub(crate) fn assert_windows_warp(&self) {
+        let info = self.adapter.get_info();
+        assert!(
+            info.backend == wgpu::Backend::Dx12
+                && info.device_type == wgpu::DeviceType::Cpu
+                && info.name == "Microsoft Basic Render Driver",
+            "glass requires the DX12 CPU adapter Microsoft Basic Render Driver"
+        );
+    }
+
     pub(crate) fn charged(&self) -> u64 {
         self.budget.charged
     }
@@ -1261,13 +1308,6 @@ impl Gpu {
         matches!(self.wait(), Err(wgpu::PollError::Timeout))
     }
 
-    fn wait(&self) -> Result<wgpu::PollStatus, wgpu::PollError> {
-        self.device.poll(wgpu::PollType::Wait {
-            submission_index: None,
-            timeout: Some(std::time::Duration::from_secs(10)),
-        })
-    }
-
     /// Replaces the loss callback with one that polls its own device, then runs `then`. Test
     /// only.
     pub(crate) fn on_loss_polling(&self, then: impl Fn() + Send + Sync + 'static) {
@@ -1276,6 +1316,16 @@ impl Gpu {
             drop(device.poll(wgpu::PollType::Poll));
             then();
         });
+    }
+}
+
+#[cfg(all(test, any(windows, target_os = "macos")))]
+impl Gpu {
+    fn wait(&self) -> Result<wgpu::PollStatus, wgpu::PollError> {
+        self.device.poll(wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: Some(std::time::Duration::from_secs(10)),
+        })
     }
 
     /// The resolved image's pixels, row by row, each as its four bytes `[B, G, R, A]`. Test only:
@@ -1306,7 +1356,7 @@ impl Gpu {
         );
         self.queue.submit([encoder.finish()]);
         buffer.slice(..).map_async(wgpu::MapMode::Read, |_| {});
-        self.settle();
+        self.wait().expect("the submitted work finishes");
         let mapped = buffer.slice(..).get_mapped_range();
         let pixels = (0..height)
             .flat_map(|y| (0..width).map(move |x| y * row + x * 4))

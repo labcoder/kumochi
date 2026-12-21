@@ -147,7 +147,7 @@ struct Fake {
 }
 impl Capturer for Fake {
     /// One frame of the fake's monitor, after the `foreground` gate before sampling and the
-    /// `capture` gate after; a point left of it reads as a changed display.
+    /// `capture` gate after; one reserved point simulates a changed display.
     fn capture_display(
         &mut self,
         point: PhysicalPoint,
@@ -167,7 +167,7 @@ impl Capturer for Fake {
         if let Some(gate) = self.capture.take() {
             gate.wait();
         }
-        if point.0[0] < 0 {
+        if point == PhysicalPoint([-1, 1]) {
             return Err(Refusal::DisplayChanged.into());
         }
         if let Some(failure) = self.completion.take() {

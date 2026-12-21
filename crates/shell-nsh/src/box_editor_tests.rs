@@ -93,6 +93,10 @@ impl Desk {
                         let write = self.custody.answered(id, answer);
                         self.write(write);
                     }
+                    BoxInput::Late { source, words } => {
+                        let write = self.custody.late(source, words);
+                        self.write(write);
+                    }
                     pressed => self.pressed.push(pressed),
                 }
             }
@@ -337,8 +341,8 @@ fn a_resume_goes_only_to_the_box_that_pressed() {
     assert_eq!((source.edits, words.as_str()), (1, "hello"));
 }
 
-/// A box that left takes no late edit, so a discarded field's callbacks write nobody's draft.
-/// Mutation: let a box that left take edits.
+/// A box that left takes no late edit itself: its field's late words go to the draft it left,
+/// whose next box writes them. Mutation: let a box that left take edits, or drop its late edit.
 #[test]
 fn a_box_that_left_takes_no_late_edit() {
     let runtime = Runtime::default();
@@ -350,9 +354,68 @@ fn a_box_that_left_takes_no_late_edit() {
     field.leave();
     desk.settle();
     assert!(!field.edited("late"));
+    assert_eq!(field.draft.get_untracked(), "draft");
     let again = desk.mount();
     desk.show(again, 0);
-    assert_eq!(again.draft.get_untracked(), "draft");
+    assert_eq!(again.draft.get_untracked(), "late");
+}
+
+/// A key typed after a pane change's leave and before the field goes read-only reaches the draft
+/// it left, here the same box's once its takeover lands. Mutation: drop the late edit, or keep
+/// the takeover's words over it.
+#[test]
+fn a_keystroke_after_a_pane_changes_leave_reaches_its_draft() {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let mut desk = Desk::new();
+    let field = desk.mount();
+    desk.show(field, 0);
+    assert!(field.edited("draft"));
+    let _ = desk.custody.intent(Shown::Overview);
+    let _ = desk.custody.intent(Shown::Chat);
+    field.follow(Some((SlotKey::Kumo, desk.custody.pane())));
+    assert_eq!(field.phase.get_untracked(), Phase::Waiting);
+    assert!(
+        !field.edited("draft, late"),
+        "the box takes no late edit itself"
+    );
+    desk.settle();
+    assert_eq!(field.phase.get_untracked(), Phase::Writes);
+    assert_eq!(field.draft.get_untracked(), "draft, late");
+    assert!(field.edited("draft, late, on"));
+    let again = desk.mount();
+    desk.show(again, 1);
+    assert_eq!(again.draft.get_untracked(), "draft, late, on");
+}
+
+/// The dock's key typed after its hand-over reaches the window that took its words, while the
+/// window is untouched since; once the window types, the late words go nowhere. Mutation: write
+/// the late words unconditionally, or drop them.
+#[test]
+fn a_late_keystroke_after_a_handover_reaches_only_an_untouched_taker() {
+    for typed in [None, Some("hello again")] {
+        let runtime = Runtime::default();
+        let _entered = runtime.enter();
+        let mut desk = Desk::new();
+        let panel = desk.mount();
+        desk.show(panel, 0);
+        assert!(panel.edited("hello"));
+        let window = desk.mount();
+        desk.show(window, 1);
+        assert_eq!(window.draft.get_untracked(), "hello");
+        if let Some(typed) = typed {
+            assert!(window.edited(typed));
+        }
+        assert!(!panel.edited("hello, late"));
+        desk.settle();
+        let shown = typed.unwrap_or("hello, late");
+        assert_eq!(window.draft.get_untracked(), shown, "{typed:?}");
+        assert_eq!(panel.draft.get_untracked(), "hello", "{typed:?}");
+        assert_eq!(panel.phase.get_untracked(), Phase::Gone);
+        assert_eq!(desk.pressed.len(), 0, "late words press nothing");
+        desk.show(panel, 0);
+        assert_eq!(panel.draft.get_untracked(), shown, "{typed:?}");
+    }
 }
 
 /// A box gone before custody says its source leaves once it does, so it holds no slot: the next
@@ -502,4 +565,71 @@ fn a_refill_declines_a_field_typed_on_since_its_clear() {
     assert_eq!(field.draft.get_untracked(), "new words");
     desk.settle();
     assert_eq!(desk.custody.held(SlotKey::Kumo), Some(Why::NotSent));
+}
+
+/// Only a write that sets the draft stamps it for the field: a clear that takes the sent words off
+/// does; edits, a clear that keeps a retyped draft and a declined refill don't. Mutation: stamp
+/// every applied answer, or every answer.
+#[test]
+fn only_a_write_that_sets_the_draft_stamps_the_field() {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let stamp = |field: BoxEditor| field.value()().stamp;
+    let sent = |desk: &mut Desk, field: BoxEditor, words: &str| {
+        assert!(field.edited(words));
+        field.press();
+        desk.settle();
+        let Pressed::Send(permit) = desk.decide(Admission::Proceed) else {
+            panic!("the press sends");
+        };
+        permit
+    };
+
+    let mut desk = Desk::new();
+    let field = desk.mount();
+    desk.show(field, 0);
+    let took = stamp(field);
+    let permit = sent(&mut desk, field, "a");
+    assert!(field.edited(""));
+    assert!(field.edited("apple"));
+    assert_eq!(stamp(field), took, "edits");
+    let clear = desk.custody.sent(permit, 1, "a".into()).clear;
+    let told = BoxTold::Clear {
+        write: clear.expect("the field is cleared"),
+        sent: "a".into(),
+    };
+    assert_eq!(desk.editors.told(told), None);
+    assert_eq!(field.draft.get_untracked(), "apple");
+    assert_eq!(stamp(field), took, "a clear that keeps the retyped draft");
+    desk.settle();
+    let home = desk.custody.heard(Heard::Refused {
+        pair: PAIR,
+        turn: 1,
+        target: Some(ThreadId(1)),
+    });
+    let [
+        Told::Home {
+            write: Some(write), ..
+        },
+    ] = home.as_slice()
+    else {
+        panic!("the words come home through the field: {home:?}");
+    };
+    assert_eq!(desk.editors.told(BoxTold::Write(write.clone())), None);
+    assert_eq!(field.draft.get_untracked(), "apple");
+    assert_eq!(stamp(field), took, "a declined refill");
+
+    let mut desk = Desk::new();
+    let field = desk.mount();
+    desk.show(field, 0);
+    let took = stamp(field);
+    let permit = sent(&mut desk, field, "hello");
+    let clear = desk.custody.sent(permit, 1, "hello".into()).clear;
+    let told = BoxTold::Clear {
+        write: clear.expect("the field is cleared"),
+        sent: "hello".into(),
+    };
+    assert_eq!(desk.editors.told(told), None);
+    assert_eq!(field.draft.get_untracked(), "");
+    assert_eq!(stamp(field), took + 1, "a clear that empties the field");
 }

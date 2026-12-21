@@ -1,6 +1,7 @@
 //! Physical desktop coordinates and opaque native window references shared by capture messages.
 
 use std::fmt;
+use std::num::NonZeroU8;
 
 use serde::{Deserialize, Serialize};
 
@@ -64,6 +65,73 @@ impl PointerPath {
 impl fmt::Debug for PointerPath {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_tuple("PointerPath").field(&self.0.len()).finish()
+    }
+}
+
+/// One visible sample of the release trail. Alpha zero is not representable.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VisiblePoint {
+    /// Where this sample was presented, in physical desktop pixels.
+    pub point: PhysicalPoint,
+    /// The sample's nonzero opacity in 255ths.
+    pub alpha: NonZeroU8,
+}
+
+impl fmt::Debug for VisiblePoint {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("VisiblePoint").finish_non_exhaustive()
+    }
+}
+
+/// The visible part of a hold's trail, oldest point first. Empty means no ink.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "Vec<VisiblePoint>")]
+pub struct VisiblePath(Vec<VisiblePoint>);
+
+/// A visible path must be empty or have enough points for ink, within the path limit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("a visible path must have zero or 2 to {MAX_PATH_POINTS} points")]
+pub struct VisiblePathSize;
+
+impl TryFrom<Vec<VisiblePoint>> for VisiblePath {
+    type Error = VisiblePathSize;
+
+    fn try_from(points: Vec<VisiblePoint>) -> Result<Self, Self::Error> {
+        if points.len() == 1 || points.len() > MAX_PATH_POINTS {
+            return Err(VisiblePathSize);
+        }
+        Ok(Self(points))
+    }
+}
+
+impl VisiblePath {
+    /// The visible points and their alphas.
+    #[must_use]
+    pub fn points(&self) -> &[VisiblePoint] {
+        &self.0
+    }
+}
+
+impl fmt::Debug for VisiblePath {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("VisiblePath").field(&self.0.len()).finish()
+    }
+}
+
+/// Visible release ink and the display it was presented on.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VisibleTrail {
+    /// The display that showed the trail.
+    pub display: DisplayRef,
+    /// The part of the trail that was visible, or empty for no ink.
+    pub path: VisiblePath,
+}
+
+impl fmt::Debug for VisibleTrail {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("VisibleTrail")
+            .field("path", &self.path)
+            .finish_non_exhaustive()
     }
 }
 

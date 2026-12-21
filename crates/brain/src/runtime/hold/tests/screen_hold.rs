@@ -206,6 +206,74 @@ async fn a_screen_hold_arms_at_recognition_and_captures_the_display_at_release()
 }
 
 #[tokio::test]
+async fn visible_release_preserves_the_hold_gate_and_worker_opacity() {
+    use kumochi_protocol::geometry::{
+        DisplayRef, PhysicalRect, VisiblePath, VisiblePoint, VisibleTrail,
+    };
+
+    let scratch = Scratch::new("screen-hold-visible-release");
+    let (mut brain, mut rig, _keep) = desk(&scratch).await;
+    let (out, mut output) = mpsc::channel(64);
+    let queue = RefCell::new(DataQueue::new(crate::runtime::window()));
+    let ready_notify = Notify::new();
+    let mut tap = Tap::from_env();
+    let mut link = Link::new(&out, &queue, &ready_notify, &mut tap);
+    let point = PhysicalPoint([5, 5]);
+    let trail = VisibleTrail {
+        display: DisplayRef(PhysicalRect {
+            origin: [0, 0],
+            size: [80, 80],
+        }),
+        path: VisiblePath::try_from(vec![
+            VisiblePoint {
+                point,
+                alpha: std::num::NonZeroU8::MIN,
+            },
+            VisiblePoint {
+                point: PhysicalPoint([7, 5]),
+                alpha: std::num::NonZeroU8::MAX,
+            },
+        ])
+        .unwrap(),
+    };
+    let message = ControlToBrain::ScreenReleaseVisible {
+        gesture: KEY.gesture,
+        lease: LEASE,
+        t_qpc: 100,
+        excluded_qpc: 200,
+        pointer: ReleasePointer(point),
+        ink: Box::new(trail.clone()),
+        notice: Some(kumochi_protocol::message::NoticeRevision::FIRST),
+    };
+    assert!(
+        brain
+            .hold_control(&recognized(KEY.gesture), &mut link)
+            .unwrap()
+    );
+    prepared(&mut brain);
+    assert!(brain.hold_control(&message, &mut link).unwrap());
+    let (_, request) = rig.next().await;
+    let Request::DisplayVisible {
+        ink: actual,
+        point: at,
+        excluded,
+        ..
+    } = request
+    else {
+        panic!("not the visible display: {request:?}");
+    };
+    assert_eq!((actual, at, excluded), (trail, point, 200));
+    assert!(brain.hold_control(&message, &mut link).unwrap());
+    assert!(
+        controls(&mut output).is_empty(),
+        "a duplicate may not end the live lease"
+    );
+    brain.holds.lost();
+    crate::screen::release_next(&mut rig, KEY).await;
+    brain.close().await;
+}
+
+#[tokio::test]
 async fn a_screen_hold_captures_the_display_under_its_checks() {
     use kumochi_protocol::message::{ModelSlug, ScreenHolds, ScreenOff};
     let scratch = Scratch::new("screen-hold-display-only");

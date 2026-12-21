@@ -1170,7 +1170,8 @@ impl Shared {
                 Some(QueuedHold::Recognized(*gesture))
             }
             ControlToBrain::KeyUp { gesture, .. }
-            | ControlToBrain::ScreenRelease { gesture, .. } => {
+            | ControlToBrain::ScreenRelease { gesture, .. }
+            | ControlToBrain::ScreenReleaseVisible { gesture, .. } => {
                 if *hold != Some(QueuedHold::Listening(*gesture)) || !self.input_is(*gesture) {
                     return false;
                 }

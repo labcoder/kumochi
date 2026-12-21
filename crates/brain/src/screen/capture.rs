@@ -11,6 +11,7 @@ use super::elements::{
 };
 use super::encode::overview_inked;
 use super::frame::RawFrame;
+use super::ink::ReleaseInk;
 use super::mask::MaskSet;
 use super::sanitize::sanitize;
 use super::wire::{CaptureId, ElementTarget, FrameMeta, Refusal, TicketWire};
@@ -128,7 +129,7 @@ struct Held {
     spent: bool,
     shown: Option<Shown>,
     /// The pointer's path to paint on the image, in physical pixels.
-    ink: Vec<PhysicalPoint>,
+    ink: ReleaseInk,
 }
 
 /// The earlier of the local ticket limit and the stamped grant. Only the local bound wakes waits.
@@ -253,13 +254,13 @@ impl Screen {
             foreground,
             spent: false,
             shown: None,
-            ink: Vec::new(),
+            ink: ReleaseInk::default(),
         });
         Ok(meta)
     }
 
     /// Keeps what the frame shows for the seal's check, and the path the seal paints.
-    pub(super) fn pin(&mut self, shown: Shown, ink: Vec<PhysicalPoint>) {
+    pub(super) fn pin(&mut self, shown: Shown, ink: ReleaseInk) {
         if let Some(held) = &mut self.held {
             held.shown = Some(shown);
             held.ink = ink;
@@ -296,6 +297,14 @@ impl Screen {
             .shown
             .as_ref()
             .is_some_and(|shown| display_at(shown.bounds) == Some((shown.bounds, shown.dpi)))
+        {
+            return Err(Refusal::DisplayChanged.into());
+        }
+        if let ReleaseInk::Visible(ink) = &held.ink
+            && !held
+                .shown
+                .as_ref()
+                .is_some_and(|shown| shown.bounds == ink.display.0)
         {
             return Err(Refusal::DisplayChanged.into());
         }
