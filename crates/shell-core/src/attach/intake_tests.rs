@@ -151,8 +151,8 @@ fn the_deadline_stops_the_check_for_more() {
 
 #[test]
 fn the_deadline_bounds_an_intake_that_never_returns() {
-    let started = Instant::now();
     static READING: AtomicBool = AtomicBool::new(false);
+    let started = Instant::now();
     let held = until(&READING, started + Duration::from_millis(100), || {
         thread::sleep(Duration::from_secs(30));
         Ok(Zeroizing::new(vec![1]))
@@ -191,14 +191,14 @@ fn a_new_intake_is_unavailable_while_a_reader_still_runs() {
         &READING,
         Instant::now() + Duration::from_millis(50),
         move || {
-            drop(held.recv());
+            held.recv().expect("released");
             Err(SealError::Unreadable)
         },
     );
     assert_eq!(stalled.map(drop), Err(SealError::TimedOut));
     let (ran, started) = mpsc::channel::<()>();
     let refused = until(&READING, soon(), move || {
-        drop(ran.send(()));
+        ran.send(()).expect("the test listens");
         Ok(Zeroizing::new(vec![1]))
     });
     assert_eq!(refused.map(drop), Err(SealError::Unavailable));
@@ -219,7 +219,7 @@ fn a_reader_started_after_the_deadline_opens_nothing() {
     static READING: AtomicBool = AtomicBool::new(false);
     let (ran, started) = mpsc::channel::<()>();
     let late = until(&READING, Instant::now(), move || {
-        drop(ran.send(()));
+        ran.send(()).expect("the test listens");
         Ok(Zeroizing::new(vec![1]))
     });
     assert_eq!(late.map(drop), Err(SealError::TimedOut));
