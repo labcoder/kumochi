@@ -2791,36 +2791,84 @@ fn ready_mounted(
     (core, items)
 }
 
-/// The scrolls `items` ask of the platform: how far down, and whether to glide there.
-fn ready_scrolls(items: &[MountItem]) -> Vec<(Points, bool)> {
+/// The button of Ready's that reads `label`.
+fn ready_button(items: &[MountItem], label: &str) -> nsh_core::NodeId {
+    ready_text(items, label)
+        .and_then(|text| ready_parent(items, text))
+        .unwrap_or_else(|| panic!("no {label}"))
+}
+
+fn ready_press(core: &mut Core<crate::platform::TextEngine>, button: nsh_core::NodeId) {
+    core.component_event(
+        button,
+        nsh_core::EventKind::Press,
+        &nsh_core::EventPayload::Press(nsh_core::PressEvent::default()),
+    );
+}
+
+/// Commits until the page is at rest, running what each commit's layout and events owe it, and
+/// adds what that mounted to `items`.
+fn ready_settled(core: &mut Core<crate::platform::TextEngine>, items: &mut Vec<MountItem>) {
+    use nsh_core::element::JsEvent;
+
+    for _ in 0..8 {
+        core.run_component_tasks();
+        let batch = core.commit();
+        let mut events = Vec::new();
+        core.take_events(&mut events);
+        if batch.is_none() && events.is_empty() {
+            return;
+        }
+        items.extend(batch.into_iter().flat_map(|batch| batch.items));
+        for event in events {
+            match event {
+                JsEvent::Event(id, kind, payload) => {
+                    core.component_event(id, kind, &payload);
+                }
+                JsEvent::LayoutListener {
+                    host,
+                    id,
+                    listener,
+                    frame,
+                } => core.component_layout(host, id, &listener, frame),
+                _ => {}
+            }
+        }
+    }
+    panic!("Ready never came to rest");
+}
+
+/// The scrolls `items` ask of the platform, in order: of which view, and where to.
+fn ready_scrolls(items: &[MountItem]) -> Vec<(nsh_core::NodeId, nsh_core::Command)> {
+    use nsh_core::Command::{ScrollTo, ScrollToEnd};
     items
         .iter()
         .filter_map(|item| match item {
-            MountItem::Command {
-                command: nsh_core::Command::ScrollTo { y, animated, .. },
-                ..
-            } => Some((*y, *animated)),
+            MountItem::Command { id, command } => Some((*id, command.clone())),
             _ => None,
         })
+        .filter(|(_, command)| matches!(command, ScrollTo { .. } | ScrollToEnd { .. }))
         .collect()
 }
 
-/// The press that opened the tips in `region`, and mounted `opening`, moved the page that shows
-/// in `shown` as little as shows them all, or put their start at its top where they are taller
-/// than that, gliding unless `environment` asks for less motion. Returns how many scrolls it
-/// asked for.
-fn the_page_follows_its_tips(
+/// The press that opened the tour, and mounted `opening`, moved the page `body`, which shows in
+/// `shown`, as little as shows the `button` and all the tips in `region`; where they are taller
+/// together than what shows, it put the button at the top, the gap above it and so its focus
+/// ring in view, and as much of the tips as fits below. It glides unless `environment` asks
+/// for less motion. Returns how far down it sent the page.
+fn the_page_keeps_the_tour_in_view(
     opening: &[MountItem],
-    [region, shown]: [nsh_core::Bounds<Points>; 2],
+    body: nsh_core::NodeId,
+    [button, region, shown]: [nsh_core::Bounds<Points>; 3],
     environment: &nsh_core::element::Environment,
-) -> u32 {
-    let reduce_motion = environment.reduce_motion;
+) -> Points {
+    let top = button.origin.y.0 - 8.0;
     let owed = if region.bottom() <= shown.bottom() {
         None
-    } else if region.size.height <= shown.size.height {
+    } else if region.bottom().0 - top <= shown.size.height.0 {
         Some(region.bottom().0 - shown.bottom().0)
     } else {
-        Some(region.origin.y.0 - shown.origin.y.0)
+        Some(top - shown.origin.y.0)
     };
     assert_eq!(
         owed.is_some(),
@@ -2828,63 +2876,55 @@ fn the_page_follows_its_tips(
         "the tips open out of view at large text only: {region:?} in {shown:?}"
     );
     let scrolls = ready_scrolls(opening);
-    match (owed, &scrolls[..]) {
-        (None, []) => {}
-        (Some(owed), [(by, glides)]) if (by.0 - owed).abs() < 0.01 && *glides != reduce_motion => {}
+    let by = match (owed, &scrolls[..]) {
+        (None, []) => 0.0,
+        (Some(owed), [(page, nsh_core::Command::ScrollTo { y, animated, .. })])
+            if *page == body
+                && (y.0 - owed).abs() < 0.01
+                && *animated != environment.reduce_motion =>
+        {
+            y.0
+        }
         _ => panic!(
-            "the page scrolls {owed:?} to show the tips in {region:?}, gliding unless less \
-             motion is asked for ({reduce_motion}), not {scrolls:?}"
+            "the page scrolls {owed:?} to show {button:?} and the tips in {region:?}, gliding \
+             unless less motion is asked for ({}), not {scrolls:?}",
+            environment.reduce_motion
         ),
-    }
-    u32::try_from(scrolls.len()).expect("one scroll at most")
+    };
+    let ring = 2.0 * kumochi_shell_core::button::RING;
+    assert!(
+        button.origin.y.0 - by >= shown.origin.y.0 + ring
+            && button.bottom().0 - by + ring <= shown.bottom().0,
+        "the button that keeps the focus, and its ring, stay in view: {button:?} moved up \
+         {by} in {shown:?}"
+    );
+    Points(by)
 }
+
+// One announcement: several polite changes at once would leave a reader only the last.
+const READY_TIPS: &str = "I live in the dock, the short line on your screen. Point at it to see me.\n\
+                          My card there has Chat, Tasks and Settings.\n\
+                          You can check or change your shortcut in Settings.";
 
 /// Requirement 2.6: Ready's short tour fills one text a screen reader already knows with its
 /// three tips, a line each, in a polite region that takes no room until then, wrapped inside the
-/// page at large text, and its button says whether they show; only Finish finishes. The press
-/// that opens them scrolls the page so they show, from their start where they are taller than
-/// what shows of the page; hiding them scrolls nothing. Mutation: show the tips unasked, mount
-/// them only on the press, give each its own text, drop the live region or the button's expanded
-/// state, reorder the tips, keep them to one line, or leave the page where it was.
+/// page at large text, and its button says whether they show; only Finish finishes. Mutation:
+/// show the tips unasked, mount them only on the press, give each its own text, drop the live
+/// region or the button's expanded state, reorder the tips, or keep them to one line.
 #[test]
 fn ready_s_short_tour_shows_its_tips_on_the_page_for_readers_and_large_text() {
-    use nsh_core::{EventKind, EventPayload, PressEvent};
-
-    // One announcement: several polite changes at once would leave a reader only the last.
-    const TIPS: &str = "I live in the dock, the short line on your screen. Point at it to see me.\n\
-                        My card there has Chat, Tasks and Settings.\n\
-                        You can check or change your shortcut in Settings.";
-    // The window as it opens, at default text and at 225%, and a narrow one at 225% for someone
-    // who asked for less motion.
-    for (width, scale, reduce_motion) in [
-        (440.0, 1.0, false),
-        (440.0, 2.25, false),
-        (360.0, 2.25, true),
-    ] {
+    for (width, scale) in [(440.0, 1.0), (360.0, 2.25)] {
         let environment = nsh_core::element::Environment {
             font_scale: scale,
-            reduce_motion,
             ..Default::default()
         };
         let (mut core, mut items) = ready_mounted(width, &environment);
         assert_eq!(
-            ready_text(&items, TIPS),
+            ready_text(&items, READY_TIPS),
             None,
             "no tips before they are asked for"
         );
-        let button = |items: &[MountItem], label: &str| {
-            ready_text(items, label)
-                .and_then(|text| ready_parent(items, text))
-                .unwrap_or_else(|| panic!("no {label}"))
-        };
-        let press = |core: &mut Core<_>, button| {
-            core.component_event(
-                button,
-                EventKind::Press,
-                &EventPayload::Press(PressEvent::default()),
-            );
-        };
-        let tour = button(&items, "Take a short tour");
+        let tour = ready_button(&items, "Take a short tour");
         let expanded = |items: &[MountItem]| {
             items.iter().rev().find_map(|item| match item {
                 MountItem::ViewProps { id, props } if *id == tour => {
@@ -2895,22 +2935,22 @@ fn ready_s_short_tour_shows_its_tips_on_the_page_for_readers_and_large_text() {
         };
         assert_eq!(expanded(&items), Some(Some(false)), "collapsed at first");
         let idle = items.len();
-        press(&mut core, tour);
+        ready_press(&mut core, tour);
         items.extend(core.commit().expect("the tips redraw the page").items);
         assert_eq!(READY_INPUTS.take(), [""; 0], "the tour finishes nothing");
         assert_eq!(expanded(&items), Some(Some(true)), "expanded with its tips");
-        let (body, page) = items
+        let page = items
             .iter()
             .rev()
             .find_map(|item| match item {
                 MountItem::ScrollContent { id, size } => {
                     let shown = welcome_frame_in_window(&items, *id);
-                    Some((*id, nsh_core::Bounds::new(shown.origin, *size)))
+                    Some(nsh_core::Bounds::new(shown.origin, *size))
                 }
                 _ => None,
             })
             .expect("the page's scroll content");
-        let [bounds, region] = tip_a_reader_hears(&items, idle, TIPS);
+        let [bounds, _] = tip_a_reader_hears(&items, idle, READY_TIPS);
         assert!(
             bounds.origin.x >= page.origin.x
                 && bounds.right() <= page.right()
@@ -2924,25 +2964,118 @@ fn ready_s_short_tour_shows_its_tips_on_the_page_for_readers_and_large_text() {
             bounds.size.height >= Points(lines * 20.0 * scale),
             "three tips, wrapped: {bounds:?}"
         );
-        let shown = welcome_frame_in_window(&items, body);
-        let applied = the_page_follows_its_tips(&items[idle..], [region, shown], &environment);
-        // A reader who went on to the tips' end hides them from there.
-        let end = page.size.height - shown.size.height;
-        if end > Points(0.0) {
-            core.set_scroll_offset(body, nsh_core::geometry::point(Points(0.0), end), applied);
-        }
-        let opened = items.len();
-        press(&mut core, tour);
+        ready_press(&mut core, tour);
         items.extend(core.commit().expect("the tips leave the page").items);
         assert_eq!(expanded(&items), Some(Some(false)), "collapsed again");
-        assert_eq!(
-            ready_scrolls(&items[opened..]),
-            [],
-            "hiding the tips scrolls nothing"
+
+        ready_press(&mut core, ready_button(&items, "Finish"));
+        assert_eq!(READY_INPUTS.take(), ["Finish"]);
+    }
+}
+
+/// Requirement 2.6 at large text, where the tips open below what shows of the page: the press
+/// that opens them scrolls the page to them without losing the button that keeps the focus,
+/// and nothing else scrolls it. Hiding them sends the page to its end at once, which stops a
+/// glide still under way; a relayout while they show scrolls nothing. Mutation: reveal nothing,
+/// the tips alone or on every press, always or never glide, leave the page gliding when the
+/// tips hide, or reveal on each layout.
+#[test]
+fn ready_s_short_tour_scrolls_to_its_tips_and_keeps_its_button_in_view() {
+    use nsh_core::geometry::point;
+
+    let scroll_to = |to: nsh_core::geometry::Point<Points>, animated| nsh_core::Command::ScrollTo {
+        x: to.x,
+        y: to.y,
+        animated,
+    };
+
+    // The window as it opens, at default text and at 225%, and a narrow one at 225% for someone
+    // who asked for less motion.
+    for (width, scale, reduce_motion) in [
+        (440.0, 1.0, false),
+        (440.0, 2.25, false),
+        (360.0, 2.25, true),
+    ] {
+        let environment = nsh_core::element::Environment {
+            font_scale: scale,
+            reduce_motion,
+            ..Default::default()
+        };
+        let (mut core, mut items) = ready_mounted(width, &environment);
+        ready_settled(&mut core, &mut items);
+        let tour = ready_button(&items, "Take a short tour");
+        let body = items
+            .iter()
+            .find_map(|item| match item {
+                MountItem::ScrollContent { id, .. } => Some(*id),
+                _ => None,
+            })
+            .expect("the page's scroll view");
+        let frames = |items: &[MountItem], idle| {
+            let [_, region] = tip_a_reader_hears(items, idle, READY_TIPS);
+            let [button, shown] = [tour, body].map(|node| welcome_frame_in_window(items, node));
+            [button, region, shown]
+        };
+        let idle = items.len();
+        ready_press(&mut core, tour);
+        ready_settled(&mut core, &mut items);
+        let by = the_page_keeps_the_tour_in_view(
+            &items[idle..],
+            body,
+            frames(&items, idle),
+            &environment,
         );
 
-        press(&mut core, button(&items, "Finish"));
-        assert_eq!(READY_INPUTS.take(), ["Finish"]);
+        // A second press before the platform says where its glide has got to.
+        let opened = items.len();
+        ready_press(&mut core, tour);
+        ready_settled(&mut core, &mut items);
+        let page = items[opened..]
+            .iter()
+            .find_map(|item| match item {
+                MountItem::ScrollContent { id, size } if *id == body => Some(size.height),
+                _ => None,
+            })
+            .expect("the page without its tips");
+        let shown = welcome_frame_in_window(&items, body).size.height;
+        let end = point(Points(0.0), Points((page - shown).0.max(0.0)));
+        assert_eq!(
+            ready_scrolls(&items[opened..]),
+            [(body, scroll_to(end, false))],
+            "hiding the tips sends the page to its end at once, glide or no glide"
+        );
+
+        // Opened again, the page goes where it went before.
+        let applied = u32::try_from(ready_scrolls(&items).len()).expect("a few scrolls");
+        core.set_scroll_offset(body, end, applied);
+        let hidden = items.len();
+        ready_press(&mut core, tour);
+        ready_settled(&mut core, &mut items);
+        let again = the_page_keeps_the_tour_in_view(
+            &items[hidden..],
+            body,
+            frames(&items, idle),
+            &environment,
+        );
+        assert_eq!(again, by, "the same place each time");
+        // The reader goes back to the page's top; then the window is made narrower and shorter,
+        // which lays the tour out again.
+        let applied = u32::try_from(ready_scrolls(&items).len()).expect("a few scrolls");
+        core.set_scroll_offset(body, point(Points(0.0), Points(0.0)), applied);
+        let settled = items.len();
+        core.set_viewport(Size::new(Points(width - 40.0), Points(520.0)));
+        ready_settled(&mut core, &mut items);
+        let [_, region, shown] = frames(&items, idle);
+        assert_eq!(
+            region.bottom() > shown.bottom(),
+            scale > 1.0,
+            "at large text the tips are out of view from there: {region:?} in {shown:?}"
+        );
+        assert_eq!(
+            ready_scrolls(&items[settled..]),
+            [],
+            "a relayout is not a press"
+        );
     }
 }
 
