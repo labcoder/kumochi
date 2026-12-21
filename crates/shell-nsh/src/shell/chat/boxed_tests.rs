@@ -1693,7 +1693,6 @@ fn a_brain_lost_before_it_stores_a_held_turn_fills_the_empty_box_with_its_words(
     assert_eq!((write.if_at, write.words.as_str()), (Some(field), MARK));
     let printed = format!("{told:?}");
     assert!(!printed.contains(MARK), "{printed}");
-    assert_eq!(chat.shell.hold.state.lost, Some(Text::HoldLostRestored));
     assert_eq!(hold_says(&chat), Some(Text::HoldLostRestored));
     chat.apply(write);
     let _ = chat.shell.apply(LinkEvent::State(LinkState::Reconnecting));
@@ -1722,7 +1721,6 @@ fn a_brain_lost_after_it_stored_the_held_turn_gives_nothing_back() {
     let _ = chat.shell.apply(LinkEvent::State(LinkState::Reconnecting));
     let told = chat.box_told();
     assert!(told.is_empty(), "{told:?}");
-    assert_eq!(chat.shell.hold.state.lost, None);
     assert_eq!(hold_says(&chat), None);
 }
 
@@ -1776,7 +1774,7 @@ fn a_lost_task_holds_words_go_only_to_that_tasks_box() {
     };
     assert_eq!((write.if_at, write.words.as_str()), (Some(field), MARK));
     assert_eq!(chat.shell.chat.custody(|c| c.held(SlotKey::Kumo)), None);
-    assert_eq!(chat.shell.hold.state.lost, Some(Text::HoldLostRestored));
+    assert_eq!(hold_says(&chat), Some(Text::HoldLostRestored));
 
     let mut chat = chat_open();
     assert!(chat.shell.chat.runs_mut().select_thread(Some(task)));
@@ -1792,7 +1790,7 @@ fn a_lost_task_holds_words_go_only_to_that_tasks_box() {
     for slot in [SlotKey::Kumo, SlotKey::Task(task)] {
         assert_eq!(chat.shell.chat.custody(|c| c.held(slot)), None, "{slot:?}");
     }
-    assert_eq!(chat.shell.hold.state.lost, None);
+    assert_eq!(hold_says(&chat), None);
 }
 
 /// A pair the shell ends itself still gives the hold's words back, before the chat forgets it.
@@ -1810,21 +1808,25 @@ fn a_pair_the_shell_ends_still_gives_the_held_words_back() {
         panic!("the words come home as one fill: {told:?}");
     };
     assert_eq!((write.if_at, write.words.as_str()), (Some(field), MARK));
-    assert_eq!(chat.shell.hold.state.lost, Some(Text::HoldLostRestored));
+    assert_eq!(hold_says(&chat), Some(Text::HoldLostRestored));
 }
 
-/// The lost notice shows once: a new pair's connect doesn't show it again. Mutation: keep the
-/// loss through the connect.
+/// The lost notice shows once: neither a failed reconnect attempt nor the next pair's connect
+/// shows it again. Mutation: read the loss without taking it where the refresh shows it.
 #[test]
-fn a_new_pair_does_not_show_the_lost_notice_again() {
-    let mut chat = chat_open();
-    let _ = chat.mount(1);
-    hold_tests::thinking_in_chat(&mut chat.shell);
-    held_words(&mut chat, MARK);
-    let _ = chat.shell.apply(LinkEvent::State(LinkState::Reconnecting));
-    let shown = chat.shell.hold.failed(Instant::now());
-    assert_eq!(shown.map(|(_, text)| text), Some(Text::HoldLostRestored));
-    let _ = chat.shell.apply(LinkEvent::Connected(session(2)));
-    assert_eq!(chat.shell.hold.failed(Instant::now()), shown);
-    assert_eq!(chat.shell.hold.state.lost, None);
+fn a_reconnect_does_not_show_the_lost_notice_again() {
+    for next in [
+        LinkEvent::State(LinkState::Failed),
+        LinkEvent::Connected(session(2)),
+    ] {
+        let mut chat = chat_open();
+        let _ = chat.mount(1);
+        hold_tests::thinking_in_chat(&mut chat.shell);
+        held_words(&mut chat, MARK);
+        let _ = chat.shell.apply(LinkEvent::State(LinkState::Reconnecting));
+        let shown = chat.shell.hold.failed(Instant::now());
+        assert_eq!(shown.map(|(_, text)| text), Some(Text::HoldLostRestored));
+        let _ = chat.shell.apply(next);
+        assert_eq!(chat.shell.hold.failed(Instant::now()), shown);
+    }
 }

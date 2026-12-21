@@ -1773,7 +1773,9 @@ sequenceDiagram
 Two limits are known. A brain lost before `HoldWords` reaches the shell still loses the words.
 Between the store's commit and the receipt reaching the shell, the words can be both stored
 and given back with a "Not sent" notice. No hold identity goes into the store, so the shell
-can't tell those apart.
+can't tell those apart. A pair the shell ends itself (NativeShell's `Shell::pair_lost`) leaves
+the brain running, so a turn there is likelier to be stored and also given back than after a
+crash.
 
 The STT owner publishes serving-ready before Loaded in the same mutex-protected
 transition, after checking the current ask and shutdown. The serving loop retains

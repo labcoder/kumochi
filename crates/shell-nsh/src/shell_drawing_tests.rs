@@ -3683,3 +3683,34 @@ fn a_retired_hold_s_late_run_is_cancelled_beside_another_run_s_scene() {
     );
     assert!(pair.open());
 }
+
+/// A drawing seal that ends the pair still gives a thinking hold's words back: the hold's loss
+/// reads its target before the chat forgets the pair. Mutation: forget the pair's chat at the seal
+/// without the hold's loss.
+#[test]
+fn a_drawing_seal_still_gives_the_held_words_back() {
+    let jobs = Jobs::default();
+    let (shell, heard, _stage) = escapable(&jobs);
+    let settings = super::tests::settings_at(1, DockPosition::Center);
+    let (mut shell, _heard) = super::hold::tests::ready_on((shell, heard), settings);
+    super::hold::tests::thinking_in_chat(&mut shell);
+    shell.apply(LinkEvent::Data {
+        generation: 1,
+        message: DataToShell::HoldWords {
+            gesture: GestureId(1),
+            words: "held".into(),
+        },
+        bytes: 4,
+    });
+    shell.apply(LinkEvent::Data {
+        generation: 1,
+        message: DataToShell::RunEnd { run: RUN },
+        bytes: 5,
+    });
+    shell.apply(scene(1, begin(A), 10));
+    shell.apply(scene(1, commit_frame(A, 0, step(STILL_A)), 20));
+    assert!(shell.session.is_none(), "the seal ended the pair");
+    shell.apply(LinkEvent::State(LinkState::Reconnecting));
+    let says = shell.hold.failed(Instant::now()).map(|(_, text)| text);
+    assert_eq!(says, Some(Text::HoldLostRestored));
+}
