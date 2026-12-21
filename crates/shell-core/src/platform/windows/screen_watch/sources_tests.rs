@@ -5,10 +5,12 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use async_channel::Receiver;
+use windows::Win32::Foundation::HWND;
+use windows::Win32::UI::Accessibility::HWINEVENTHOOK;
 use windows::Win32::UI::WindowsAndMessaging::{
-    IsWindow, RI_MOUSE_BUTTON_4_DOWN, RI_MOUSE_BUTTON_4_UP, RI_MOUSE_BUTTON_5_DOWN,
-    RI_MOUSE_BUTTON_5_UP, RI_MOUSE_HWHEEL, RI_MOUSE_MIDDLE_BUTTON_DOWN, RI_MOUSE_MIDDLE_BUTTON_UP,
-    RI_MOUSE_RIGHT_BUTTON_DOWN, RI_MOUSE_RIGHT_BUTTON_UP,
+    EVENT_SYSTEM_FOREGROUND, IsWindow, RI_MOUSE_BUTTON_4_DOWN, RI_MOUSE_BUTTON_4_UP,
+    RI_MOUSE_BUTTON_5_DOWN, RI_MOUSE_BUTTON_5_UP, RI_MOUSE_HWHEEL, RI_MOUSE_MIDDLE_BUTTON_DOWN,
+    RI_MOUSE_MIDDLE_BUTTON_UP, RI_MOUSE_RIGHT_BUTTON_DOWN, RI_MOUSE_RIGHT_BUTTON_UP,
 };
 use windows::core::HSTRING;
 
@@ -125,6 +127,75 @@ fn hears(bit: &Changed) -> bool {
 }
 
 const START: [&str; 4] = ["registration", "arm", "register", "hook"];
+
+thread_local! {
+    /// The process the scripted foreground reads.
+    static IN_FRONT: Cell<u32> = const { Cell::new(0) };
+}
+
+fn in_front() -> u32 {
+    IN_FRONT.get()
+}
+
+/// A foreground notice as the hook delivers it, for a window that may be long gone.
+fn notice() {
+    // SAFETY: a synthetic notice; the callback never reads its window.
+    unsafe {
+        super::foreground_changed(
+            HWINEVENTHOOK::default(),
+            EVENT_SYSTEM_FOREGROUND,
+            HWND::default(),
+            0,
+            0,
+            0,
+            0,
+        );
+    }
+}
+
+/// Mutations: drop the start's read of the app in front, or count the notice's own window as
+/// the old callback did.
+#[test]
+fn the_hook_compares_what_is_in_front_with_the_app_the_start_found() {
+    super::super::FRONT.set(in_front);
+    let ours = std::process::id();
+    // Process ids are multiples of four, so none is this test's.
+    let (editor, browser, mail) = (
+        ours.wrapping_add(4),
+        ours.wrapping_add(8),
+        ours.wrapping_add(12),
+    );
+    let (mut sources, _fake, wakes) = sources();
+    IN_FRONT.set(editor);
+    let first = Changed::default();
+    sources
+        .start(first.clone(), TalkHeld::default())
+        .expect("started");
+    assert!(!first.is_set(), "the start's own read is no notice");
+    // Another window of the editor comes forward before the capture: the marks may stay, but
+    // the release may not go.
+    notice();
+    assert!(!first.take() && !first.take_foreground(), "the marks stay");
+    assert!(first.take_click(), "the pending capture is invalidated");
+    IN_FRONT.set(browser);
+    notice();
+    assert!(first.take_foreground(), "another app clears the marks");
+    sources.stop();
+    IN_FRONT.set(mail);
+    notice();
+    assert!(!first.is_set(), "a stopped watch hears nothing");
+
+    // The next watch is over the app in front at its start, not the one the last one ended on.
+    let second = Changed::default();
+    sources
+        .start(second.clone(), TalkHeld::default())
+        .expect("started again");
+    IN_FRONT.set(browser);
+    notice();
+    assert!(second.take_foreground());
+    assert!(!first.is_set());
+    assert_eq!(wakes.len(), 3, "the click, then one switch per watch");
+}
 
 #[test]
 fn start_arms_before_it_registers_and_stop_gives_everything_back_once() {
