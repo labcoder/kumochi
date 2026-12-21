@@ -11321,7 +11321,7 @@ index f51d4f2..597029e 100644
          || state.style.blend_mode != BlendMode::Normal
          || has_backdrop_filter(&state)
 diff --git a/src/file_requests.rs b/src/file_requests.rs
-index 59b6821..04a81d6 100644
+index 59b6821..9daed29 100644
 --- a/src/file_requests.rs
 +++ b/src/file_requests.rs
 @@ -57,8 +57,18 @@ pub(crate) fn request(surface: &Rc<Surface>, id: u32, request: &FileRequest) {
@@ -11338,11 +11338,32 @@ index 59b6821..04a81d6 100644
 +/// (Modified for Kumochi).
 +fn answer_unstarted<T>(spawned: std::io::Result<T>, id: u32, answer: impl FnOnce(EventPayload)) {
      if let Err(e) = spawned {
-         log::warn!("cannot carry out a file request: {e}");
+-        log::warn!("cannot carry out a file request: {e}");
++        log::warn!("cannot start the file request thread");
 +        answer(EventPayload::file_failed(id, e.to_string()));
      }
  }
- 
+
+@@ -83,8 +93,8 @@ fn answer(id: u32, owner: HWND, request: &FileRequest) -> EventPayload {
+         FileRequest::OpenPath(path) => open(path).map(|()| Vec::new()),
+         FileRequest::RevealPath(path) => reveal(path).map(|()| Vec::new()),
+         FileRequest::MoveToTrash(path) => trash(path).map(|()| Vec::new()),
+-        other => {
+-            log::debug!("windows: file request {other:?} is not supported");
++        _ => {
++            log::debug!("windows: file request is not supported");
+             return EventPayload::file_failed(id, "not supported");
+         }
+     };
+@@ -95,7 +105,7 @@ fn answer(id: u32, owner: HWND, request: &FileRequest) -> EventPayload {
+                 request,
+                 FileRequest::OpenDialog(_) | FileRequest::SaveDialog(_)
+             ) {
+-                log::warn!("the file dialog failed: {e}");
++                log::warn!("the file dialog failed: HRESULT {:#010x}", e.code().0);
+             }
+             EventPayload::file_failed(id, e.message())
+         }
 @@ -334,3 +344,26 @@ fn trash(path: &Path) -> windows::core::Result<()> {
      }
      Ok(())

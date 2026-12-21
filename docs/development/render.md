@@ -81,9 +81,22 @@ stage builds the hold's own line the same way, through `Mesh::hold_line` (below)
 border is the band between a rect's outline and its inset, one quad of its own per outline
 edge. Main fills that band even-odd, which covers the same area.
 
-A draw-in or a dash phase changes per frame without a rebuild, so each vertex carries what a
-rasterizer needs to place it. A consumer interpolates `along`, `reveal` and `weight` across a
-triangle, and reads `skip` flat from the triangle's first index:
+The analytic hold-mask builder is separate from the active Lyon hold line. It writes the
+pink core before the white edge so the core takes priority where both layers cover a
+sample. At joins and retraces the coverage pass must take the maximum alpha contribution
+per sample and layer before compositing, rather than blending each segment. Each pair emits one strip
+and two cap quads per layer: **16 vertices and 36 indices per pair, across both layers**.
+The mask interpolates `along` (the signed cap offset along the axis, zero on the strip)
+and `skip` (the signed offset across the axis), rejecting coverage outside the radius in
+`Piece::length`. It also interpolates `reveal`, the endpoint birth in milliseconds:
+the strip blends the two births, and each cap keeps its endpoint's birth. Coincident
+endpoints use the first birth for the whole disc. The builder reuses the reserved mesh and
+keeps the 30 px width limit. Nothing uploads or draws this mask yet; both the current hold
+and picture strokes still use Lyon.
+
+A picture draw-in or dash phase changes per frame without a rebuild. The picture pipeline
+interpolates `along`, `reveal` and `weight` across a triangle and reads `skip` flat from the
+triangle's first index:
 
 - **Strokes.** A pixel's source distance, which dashes and reveal walk, is the interpolated
   `along` plus the first vertex's `skip`, and its reveal is that distance over its piece's
