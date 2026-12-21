@@ -73,21 +73,25 @@ impl Ui {
             return;
         };
         let ours = process == std::process::id();
-        let set = if self.over.front(process) {
-            changed.set_foreground()
+        let (set, kept) = if self.over.front(process) {
+            (changed.set_foreground(), None)
         } else if read == Read::Notice {
             let app = match process {
                 _ if ours => "ours",
                 0 => "unknown",
                 _ => "same or first",
             };
-            tracing::info!(app, "screen watch kept marks through a foreground change");
-            !ours && changed.set_click()
+            (!ours && changed.set_click(), Some(app))
         } else {
-            false
+            (false, None)
         };
         if set {
             wake();
+        }
+        // Logged only once the bit is visible: the pump may judge a release on another thread
+        // while the write runs, and it must already see a capture this notice refused.
+        if let Some(app) = kept {
+            tracing::info!(app, "screen watch kept marks through a foreground change");
         }
     }
 
