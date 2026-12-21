@@ -315,7 +315,7 @@ impl Shared {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// A slot that takes attached images, as \`ATTACH_IMAGES\` will.
+    /// A slot that takes attached images, as `ATTACH_IMAGES` will.
     #[cfg(test)]
     pub(in crate::runtime) fn switched_on() -> Self {
         let shared = Self::default();

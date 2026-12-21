@@ -77,7 +77,7 @@ impl Desk {
     }
 
     /// Answers turn `turn`'s read with its thread on `choice`, or a failed read, as the store would.
-    fn read(&mut self, turn: u32, choice: Option<Option<ModelChoice>>) -> Option<Input> {
+    fn read(&mut self, turn: u32, choice: Result<Option<ModelChoice>, ()>) -> Option<Input> {
         let key = TypedKey { epoch: 0, turn };
         let Some(StoreOp::ReadTyped(read)) =
             self.brain
@@ -87,7 +87,7 @@ impl Desk {
             panic!("no typed read");
         };
         let mut snapshot: TypedSnapshot = read.snapshot;
-        let result = choice.ok_or(()).map(|choice| {
+        let result = choice.map(|choice| {
             snapshot.defaults.choice = choice;
             snapshot
         });
@@ -109,20 +109,20 @@ fn recipient(connection: ConnectionKind, slug: &str) -> ScreenRecipient {
     }
 }
 
-fn choice(connection: ConnectionKind, slug: &str) -> Option<ModelChoice> {
-    Some(ModelChoice {
+fn choice(connection: ConnectionKind, slug: &str) -> ModelChoice {
+    ModelChoice {
         model: ModelSlug::new(slug).unwrap(),
         effort: kumochi_protocol::message::Effort::Low,
         connection,
-    })
+    }
 }
 
-fn refused(turn: u32, reason: Option<ErrorKey>) -> Option<Input> {
-    Some(Input::TypedRefused {
+fn refused(turn: u32, reason: Option<ErrorKey>) -> Input {
+    Input::TypedRefused {
         turn,
         thread: None,
         reason,
-    })
+    }
 }
 
 const SOL: &str = "gpt-6-sol";
@@ -139,7 +139,7 @@ async fn an_attached_turn_on_the_shown_model_gets_its_image() {
     assert_eq!(desk.turn(1, SOL, Ok(())), None);
     assert!(!desk.admits_turn(), "later turns wait behind the read");
     let Some(Input::TypedPicture(picture)) =
-        desk.read(1, Some(choice(ConnectionKind::ChatGpt, SOL)))
+        desk.read(1, Ok(Some(choice(ConnectionKind::ChatGpt, SOL))))
     else {
         panic!("no picture");
     };
@@ -165,18 +165,18 @@ async fn an_attached_turn_goes_only_to_the_model_the_shell_showed() {
     let mut desk = Desk::new(&scratch);
     let cases = [
         (
-            choice(ConnectionKind::ChatGpt, "gpt-6.1-sol"),
+            Some(choice(ConnectionKind::ChatGpt, "gpt-6.1-sol")),
             SOL,
             ErrorKey::ImageModelChanged,
         ),
         (
-            choice(ConnectionKind::AnthropicKey, SOL),
+            Some(choice(ConnectionKind::AnthropicKey, SOL)),
             SOL,
             ErrorKey::ImageModelChanged,
         ),
         (None, SOL, ErrorKey::ImageModelChanged),
         (
-            choice(ConnectionKind::ChatGpt, "gpt-6.1-sol"),
+            Some(choice(ConnectionKind::ChatGpt, "gpt-6.1-sol")),
             "gpt-6.1-sol",
             ErrorKey::ImageModelCantSee,
         ),
@@ -184,7 +184,7 @@ async fn an_attached_turn_goes_only_to_the_model_the_shell_showed() {
     for (turn, (read, shown, reason)) in (1..).zip(cases) {
         desk.upload(turn, [8, 8]);
         assert_eq!(desk.turn(turn, shown, Ok(())), None);
-        assert_eq!(desk.read(turn, Some(read)), refused(turn, Some(reason)));
+        assert_eq!(desk.read(turn, Ok(read)), Some(refused(turn, Some(reason))));
         assert_eq!(desk.held(), None, "case {turn} zeroed its image");
     }
     desk.brain.close().await;
@@ -199,8 +199,8 @@ async fn an_attached_turn_without_a_read_or_an_image_is_refused_in_its_place() {
     desk.upload(1, [8, 8]);
     assert_eq!(desk.turn(1, SOL, Ok(())), None);
     assert_eq!(
-        desk.read(1, None),
-        refused(1, Some(ErrorKey::ImageUnavailable))
+        desk.read(1, Err(())),
+        Some(refused(1, Some(ErrorKey::ImageUnavailable)))
     );
     assert_eq!(desk.held(), None);
     for (turn, no) in [
@@ -209,7 +209,10 @@ async fn an_attached_turn_without_a_read_or_an_image_is_refused_in_its_place() {
         (4, NoImage::Unfit),
         (5, NoImage::Dormant),
     ] {
-        assert_eq!(desk.turn(turn, SOL, Err(no)), refused(turn, no.reason()));
+        assert_eq!(
+            desk.turn(turn, SOL, Err(no)),
+            Some(refused(turn, no.reason()))
+        );
         assert!(desk.admits_turn(), "no read waits");
     }
     desk.brain.close().await;
@@ -233,8 +236,8 @@ async fn a_stop_during_the_read_drops_the_image_before_the_answer() {
     drop(link);
     assert_eq!(desk.held(), None, "dropped at the stop");
     assert_eq!(
-        desk.read(1, Some(choice(ConnectionKind::ChatGpt, SOL))),
-        refused(1, None)
+        desk.read(1, Ok(Some(choice(ConnectionKind::ChatGpt, SOL)))),
+        Some(refused(1, None))
     );
     desk.brain.close().await;
 }
@@ -248,7 +251,7 @@ async fn stopping_an_attached_turn_stops_the_run_its_image_started() {
     desk.upload(1, [8, 8]);
     assert_eq!(desk.turn(1, SOL, Ok(())), None);
     let picture = desk
-        .read(1, Some(choice(ConnectionKind::ChatGpt, SOL)))
+        .read(1, Ok(Some(choice(ConnectionKind::ChatGpt, SOL))))
         .expect("the picture");
     let effects = desk.brain.handle(picture).expect("effects");
     let mut link = Link::new(&desk.out, &desk.queue, &desk.ready, &mut desk.tap);

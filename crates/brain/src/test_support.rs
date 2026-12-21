@@ -352,7 +352,11 @@ fn in_child(name: &str, case: &str) -> bool {
 /// A real JPEG of `width` by `height`, encoded as the shell's seal encodes one.
 pub(crate) fn sealed_jpeg(width: u32, height: u32) -> Vec<u8> {
     let pixels = image::RgbImage::from_fn(width, height, |x, y| {
-        image::Rgb([(x % 251) as u8, (y % 241) as u8, 90])
+        image::Rgb([
+            u8::try_from(x % 251).expect("below 256"),
+            u8::try_from(y % 241).expect("below 256"),
+            90,
+        ])
     });
     let mut jpeg = Vec::new();
     image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 85)
