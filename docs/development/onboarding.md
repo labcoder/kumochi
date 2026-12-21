@@ -93,7 +93,7 @@ and arrives by the peek's ordinary opening in the dock's overlay. The direction 
 It is right for a Welcome window near the middle of the dock's display and approximate elsewhere.
 
 The pump alone decides when the window closes. `sync_welcome` turns the accepted view into
-`FinishOffer::Leaving { until }` and asks for one wake; the page takes no input meanwhile.
+`FinishOffer::Leaving { until }` and asks for one wake; the pump takes no input from the page meanwhile.
 At the wake `land_welcome` closes the window and tells the surfaces `PeekEvent::BarTapped`, so
 the landing follows the bar tap's rules: a placed dock, nothing over a fullscreen app, six
 seconds, never shortening another hold. Close or Esc during the leave lands at once. A hidden or
