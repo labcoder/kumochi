@@ -7,7 +7,7 @@ use kumochi_shell_core::voice::line::{CORE, EDGE, PINK, WHITE};
 
 use super::painter::{presenter_of, shown_host};
 use crate::{
-    FrameBuf, Line, Painter, Renderer,
+    Failure, FrameBuf, Line, Mesh, Painter, Renderer,
     limits::{FRAME_BUFFERS, ROUND_POINTS, ROUND_WIDTH},
     stage::{HOLD_LINE, LineBuf},
 };
@@ -36,6 +36,152 @@ fn carried(buf: &FrameBuf) -> Carried {
 fn the_stage_s_line_is_the_sampler_s_colours_and_widths() {
     let rgb = |[red, green, blue]: [u8; 3]| u32::from_be_bytes([0, red, green, blue]);
     assert_eq!(HOLD_LINE, [(rgb(WHITE), 1.0), (rgb(PINK), CORE / EDGE)]);
+}
+
+#[test]
+fn a_hold_mask_carries_both_radii_and_births_through_a_turn() {
+    let mut mesh = Mesh::new();
+    mesh.hold_mask(&POINTS, &[0, 500, 1_000], 5.0)
+        .expect("a mask for two segments");
+    assert_eq!(
+        mesh.pieces()
+            .iter()
+            .map(|p| (p.color.rgb, p.length.to_bits()))
+            .collect::<Vec<_>>(),
+        [
+            (0xff_14_93, 1.5_f32.to_bits()),
+            (0xff_ff_ff, 2.5_f32.to_bits())
+        ]
+    );
+    assert_eq!((mesh.vertices().len(), mesh.indices().len()), (32, 72));
+    let sample = |i: usize| {
+        let v = mesh.vertices()[i];
+        (
+            [v.at[0], v.at[1], v.along, v.skip, v.reveal].map(f32::to_bits),
+            v.piece,
+        )
+    };
+    for (index, values, piece) in [
+        (0, [-0.5, 0.5, -1.5, -1.5, 0.0], 0),
+        (2, [1.0, 0.5, 0.0, -1.5, 0.0], 0),
+        (4, [5.0, 0.5, 0.0, -1.5, 500.0], 0),
+        (6, [6.5, 0.5, 1.5, -1.5, 500.0], 0),
+        (8, [6.5, 0.5, -1.5, -1.5, 500.0], 0),
+        (14, [6.5, 7.5, 1.5, -1.5, 1_000.0], 0),
+        (16, [-1.5, -0.5, -2.5, -2.5, 0.0], 1),
+    ] {
+        assert_eq!(sample(index), (values.map(f32::to_bits), piece));
+    }
+    assert_eq!(
+        &mesh.indices()[..18],
+        [0, 1, 2, 2, 1, 3, 2, 3, 4, 4, 3, 5, 4, 5, 6, 6, 5, 7]
+    );
+    assert_eq!(mesh.geometry(), None);
+}
+
+#[test]
+fn a_coincident_hold_mask_pair_uses_the_first_birth() {
+    let mut mesh = Mesh::new();
+    mesh.hold_mask(&[POINTS[0]; 2], &[100, 850], 5.0)
+        .expect("a mask for a disc");
+    assert_eq!((mesh.vertices().len(), mesh.indices().len()), (16, 36));
+    assert!(
+        mesh.vertices()
+            .iter()
+            .all(|v| v.reveal.to_bits() == 100.0_f32.to_bits())
+    );
+}
+
+#[test]
+fn a_hold_mask_refuses_invalid_input_without_leaving_geometry() {
+    let mut mesh = Mesh::new();
+    let births = [0, 500, 1_000];
+    for (points, born, width) in [
+        (&POINTS[..], &births[..2], 5.0),
+        (&POINTS[..2], &births[..], 5.0),
+        (&POINTS[..], &births[..], ROUND_WIDTH.next_up()),
+        (&POINTS[..], &births[..], -1.0),
+        (&POINTS[..], &births[..], f32::NAN),
+        (
+            &[[0.0, 0.0], [2.0, 0.0], [f32::INFINITY, 0.0]],
+            &births[..],
+            5.0,
+        ),
+        (
+            &[[0.0, 0.0], [f32::MAX, 0.0], [-f32::MAX, 0.0]],
+            &births[..],
+            5.0,
+        ),
+    ] {
+        mesh.hold_mask(&POINTS, &births, 5.0)
+            .expect("a previous mask");
+        assert_eq!(mesh.hold_mask(points, born, width), Err(Failure::Build));
+        assert_eq!(
+            (
+                mesh.vertices().len(),
+                mesh.indices().len(),
+                mesh.pieces().len()
+            ),
+            (0, 0, 0)
+        );
+    }
+    for (points, times, width) in [
+        (&POINTS[..0], &births[..0], 5.0),
+        (&POINTS[..1], &births[..1], 5.0),
+        (&POINTS[..], &births[..], 0.0),
+    ] {
+        mesh.hold_mask(points, times, width).expect("no ink");
+        assert_eq!(
+            (
+                mesh.vertices().len(),
+                mesh.indices().len(),
+                mesh.pieces().len()
+            ),
+            (0, 0, 0)
+        );
+    }
+}
+
+#[test]
+fn a_full_retracing_hold_mask_fits_the_reservation_without_allocating() {
+    let mut mesh = Mesh::new();
+    let points: Vec<_> = POINTS[..2]
+        .iter()
+        .copied()
+        .cycle()
+        .take(ROUND_POINTS + 1)
+        .collect();
+    let born = vec![0; points.len()];
+    let (result, activity) = super::allocation::activity(|| {
+        mesh.hold_mask(&points[..ROUND_POINTS], &born[..ROUND_POINTS], ROUND_WIDTH)
+    });
+    assert_eq!(result, Ok(()));
+    assert_eq!(activity, [0, 0]);
+    assert_eq!(
+        (
+            mesh.vertices().len(),
+            mesh.indices().len(),
+            mesh.pieces().len()
+        ),
+        (32_752, 73_692, 2)
+    );
+    assert_eq!(
+        mesh.hold_mask(&points, &born, ROUND_WIDTH),
+        Err(Failure::Build)
+    );
+    assert_eq!(
+        (
+            mesh.vertices().len(),
+            mesh.indices().len(),
+            mesh.pieces().len()
+        ),
+        (0, 0, 0)
+    );
+    mesh.release();
+    let (result, activity) =
+        super::allocation::activity(|| mesh.hold_mask(&points[..2], &born[..2], ROUND_WIDTH));
+    assert_eq!(result, Err(Failure::Build));
+    assert_eq!(activity, [0, 0]);
 }
 
 #[test]

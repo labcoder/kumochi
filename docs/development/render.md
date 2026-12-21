@@ -81,6 +81,14 @@ stage builds the hold's own line the same way, through `Mesh::hold_line` (below)
 border is the band between a rect's outline and its inset, one quad of its own per outline
 edge. Main fills that band even-odd, which covers the same area.
 
+The analytic hold-mask builder is separate from the active Lyon hold line. It writes the
+pink core before the white edge. For each pair it emits one strip and two cap quads per
+layer, for 16 vertices and 36 indices total. The strip carries the two endpoint births
+for interpolation; each cap holds its endpoint's birth. Coincident endpoints use the
+first birth for the whole disc. The vertices carry offsets for the mask to clip to its
+radius. The builder reuses the reserved mesh and keeps the 30 px width limit. Nothing
+uploads or draws this mask yet; both the current hold and picture strokes still use Lyon.
+
 A draw-in or a dash phase changes per frame without a rebuild, so each vertex carries what a
 rasterizer needs to place it. A consumer interpolates `along`, `reveal` and `weight` across a
 triangle, and reads `skip` flat from the triangle's first index:

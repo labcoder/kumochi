@@ -3,6 +3,8 @@
 //! main's lyon settings. A vertex carries its distance along its stroke's source points, so
 //! reveal and dashes change per frame without a rebuild.
 
+mod hold_mask;
+
 use std::{fmt, ops::Range};
 
 use lyon::{
