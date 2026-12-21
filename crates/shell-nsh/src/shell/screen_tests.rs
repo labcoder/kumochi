@@ -1343,6 +1343,88 @@ fn a_display_change_or_the_lease_s_end_while_starting_still_ends_the_hold() {
     }
 }
 
+/// A refused screen release's warning names the guard that refused it, one per road: the watch
+/// the UI thread couldn't start, a display change and the lease's lifetime while starting, an
+/// offer republished while starting, and a model change that took the hold's input. Mutation:
+/// log every refusal under one reason.
+#[test]
+fn a_refused_release_names_its_guard() {
+    use kumochi_shell_core::presenter::fixture::logged;
+
+    type Road = fn(&mut Shell, LeaseGeneration, Instant);
+    let roads: [(Road, &str); 5] = [
+        (
+            |shell, lease, now| {
+                let started = NativeEvent::WatchStarted {
+                    lease,
+                    started: false,
+                };
+                shell.native(started, now);
+            },
+            "ScreenWatchNotStarted",
+        ),
+        (
+            |shell, _, now| {
+                // As the UI thread places a display: the old one's bit, then the new one.
+                shell.display.as_ref().expect("placed").set();
+                shell.native(NativeEvent::Display(Changed::default()), now);
+                shell.exclusion_turn(now);
+            },
+            "ScreenDisplayChanged",
+        ),
+        (
+            |shell, _, now| {
+                shell.native(NativeEvent::Tick, now + LIFETIME);
+                shell.exclusion_turn(now + LIFETIME);
+            },
+            "ScreenLeaseLapsed",
+        ),
+        (
+            |shell, lease, now| {
+                let state = ScreenHolds::On {
+                    model: luna().display_name,
+                    connection: ConnectionKind::ChatGpt,
+                    slug: luna().slug,
+                    revision: NoticeRevision::FIRST.next(),
+                };
+                batch(
+                    shell,
+                    [LinkEvent::ScreenHolds {
+                        generation: 1,
+                        state,
+                    }],
+                );
+                watch_started(shell, lease, now);
+            },
+            "ScreenOfferChanged",
+        ),
+        (
+            |shell, lease, now| {
+                set_model(shell);
+                watch_started(shell, lease, now);
+            },
+            "ScreenInputMoved",
+        ),
+    ];
+    for (road, reason) in roads {
+        let now = Instant::now();
+        let (mut shell, heard, join, lease) = starting(now);
+        receipt(&mut shell, join, now);
+        let log = logged(|| road(&mut shell, lease, now));
+        let failed: Vec<_> = (log.lines())
+            .filter(|line| line.contains("held speech input failed"))
+            .collect();
+        let [line] = failed[..] else {
+            panic!("one failure for {reason}: {log}");
+        };
+        assert!(
+            line.ends_with(&format!("reason={reason}")),
+            "{reason}: {line}"
+        );
+        assert_eq!(counts(&told(&heard)).0, 0, "{reason}: no screen release");
+    }
+}
+
 /// H1c. The session is lost while the watch starts with the microphone joined: the watch is
 /// stopped, the lease goes back, the hold ends and nothing is sent. Mutation: the watch's exit
 /// leaves a starting ticket unanswered.
