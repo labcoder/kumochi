@@ -1,4 +1,4 @@
-// Modified for Kumochi: ordered native reader scroll samples; sensitive inputs (docs/development/shell-nsh.md).
+// Modified for Kumochi: ordered native reader scroll samples; sensitive inputs; window resize anchoring (docs/development/shell-nsh.md).
 mod append_text;
 mod canvas_render;
 mod classes;
@@ -2597,6 +2597,8 @@ impl<M: TextEngine> Core<M> {
             root.reported = Some(size);
             root.insets = insets;
             self.needs_layout = true;
+            // A window's own viewport changed: its scroll views keep what they show, within it.
+            self.resize_settling = true;
         }
     }
 

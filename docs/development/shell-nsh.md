@@ -3952,6 +3952,13 @@ A compositor tick still takes a graph deadline that is due rather than making co
 wait for the next sample or the late fallback timer. The shared graph carries the previous
 sample time through retargets, so repeated starts between samples do not stall a value.
 
+A window's size reaches the core as `Core::set_root_size`, not `set_viewport`. Upstream, only
+`set_viewport` counted as a resize, so a window resized in one step took no resize anchors. A
+scroll view then kept an offset its grown viewport no longer had, because no backend clamps on a
+frame change. Welcome's Ready page showed this on the Mac after its tour scrolled it (OSC-1869).
+The `nsh-core` patch makes a root size change a resize too: the layout that follows anchors
+every scrolled plain scroll view and clamps it to its content, as a window drag already did.
+
 `nsh-core`, `nsh-engine`, `nsh-gpu`, `nsh-platform-windows` and `nsh-platform-macos` are carried under
 `vendor/`. Their published 0.9.0 packages identify source revision `82eb033`, whose sources of these
 five packages are
