@@ -1720,11 +1720,50 @@ Slice 7 appended `t_qpc`, `chunks`, `KeyDown`, `MicPcm` and `Transcribing` witho
 types or allocating another run.
 
 An ask about a clicked part, `DataToBrain::AskAbout { turn, scene, element }`, is the last data
-tag. It carries only its turn count, a `SceneId` and a `Handle`, all varints, so at most 19 bytes
+tag before the image upload's. It carries only its turn count, a `SceneId` and a `Handle`, all varints, so at most 19 bytes
 with the tag. It counts as a turn like `TextSubmit`, shares its 64-turn bound, and is answered by
 `TurnRefused` or the run's first `RunState`, and then a `Focus` (see
 [runs](runs.md#asking-about-a-part)). A queued pair admits it once registered, as it admits
 `TextSubmit`. The tap records only its operation and length.
+
+### Attached images
+
+A typed turn may carry one image the user attached (OSC-857), dormant behind the shared
+`ATTACH_IMAGES` switch. The shell uploads it on the data pipe, in order with the turns, before
+the `TextSubmit` naming it: `ImageBegin { turn, len }`, then `ImageChunk { turn, bytes }` until
+`len` bytes arrived, or `ImageAbort { turn }` to drop it. The submit's appended
+`ScreenChoice::Attached(ScreenRecipient)` names the model the shell showed the image going to;
+its words leave room for that at its longest encoding (87 bytes).
+
+```mermaid
+sequenceDiagram
+    participant S as Shell
+    participant B as Brain
+    S->>B: ImageBegin { turn, len }
+    loop until len bytes
+        S->>B: ImageChunk { turn, bytes }
+    end
+    S->>B: TextSubmit { turn, screen: Attached(recipient) }
+    B-->>S: TurnRefused { turn } (while dormant)
+```
+
+| Bound | Value | Breaking it |
+| --- | --- | --- |
+| `len` | 1 to `MAX_IMAGE_BYTES` (2 MiB, the picture cap) | ends the connection |
+| a chunk | 1 to `MAX_IMAGE_CHUNK` (192 KiB), within the upload's `len` | ends the connection |
+| open uploads | one; a chunk names its turn | another begin or turn ends the connection |
+| time | `IMAGE_UPLOAD_TIME` (10 s) from the begin to the submit | the upload is zeroed and a late chunk dropped |
+
+The brain assembles the upload in one dump-excluded buffer of exactly `len` bytes and zeroes it
+when the submit takes it, on an abort, at its deadline, on a `CancelPictured` covering its turn
+(which also drops that turn's later upload), and when the connection ends. The submit takes only
+its own turn's whole upload that starts and ends as a JPEG; any other open upload closes with it.
+The data reader zeroes the payload of an image chunk, and of any frame that fails to decode,
+once read. `ImageBytes` prints only its length, `ScreenRecipient`'s slug only its length, and
+the attached turn neither its words nor its recipient; the tap records only the frames'
+operations and lengths. An unregistered pair refuses the image frames. While `ATTACH_IMAGES` is
+off the brain drops every image frame, and refuses every attached turn in its place with
+`TurnRefused`; no attached image reaches a run yet.
 
 ## Voice wire contract
 
