@@ -357,7 +357,7 @@ It blocks, so it runs off the UI thread:
 - A length over 25 MiB is `InputTooLarge`, and an empty file `UnsupportedFormat`, before anything
   is read. It reads exactly that many bytes, 64 KiB at a time, into a buffer zeroed on drop,
   checking the deadline between reads, then reads once more. A file that ends early, or has more
-  below the cap, changed while it was read and is `Unreadable`; more at the cap is
+  below the cap, changed while it was read and is `Unreadable(Changed)`; more at the cap is
   `InputTooLarge`.
 - The open and the reads run on their own thread, which opens nothing once the deadline has
   passed, and the caller waits for it only until the deadline. Then that thread's blocking open
@@ -365,6 +365,10 @@ It blocks, so it runs off the UI thread:
   An open or read the OS can't cancel, such as a stalled disk served by a user-mode driver, ends
   on its own later; what it read is zeroed then. Until it ends, another intake is `Busy`
   and starts no thread, so stalled readers don't pile up. The deadline also bounds the seal.
+- A refused or failed open says why, as `Unreadable` with an `Unread` reason the composer can
+  turn into advice: `Missing`, `NotHere` (a placeholder, an offline file, or a share or mapped
+  drive), `NotAFile` (a folder, link or device), `InUse` (another app is writing it), `Denied`,
+  `Changed` or `Failed`. The reason carries no path.
 - Elsewhere the open fails closed, as `Unavailable`.
 
 ### The sealing worker
