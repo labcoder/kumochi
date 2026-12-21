@@ -1493,6 +1493,7 @@ const fn error_id(key: ErrorKey) -> &'static str {
         ErrorKey::ImageModelChanged => "error-image-model-changed",
         ErrorKey::ImageModelCantSee => "error-image-model-cant-see",
         ErrorKey::ImageUnavailable => "error-image-unavailable",
+        ErrorKey::ImageStopped => "error-image-stopped",
         ErrorKey::NotRepeatable => "error-not-repeatable",
         ErrorKey::RenewalUnconfirmed => "error-renewal-unconfirmed",
 

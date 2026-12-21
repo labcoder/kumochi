@@ -151,6 +151,9 @@ pub enum ErrorKey {
     ImageModelCantSee,
     /// The attached image couldn't go with its message, so the message was stopped. Appended.
     ImageUnavailable,
+    /// The answer was stopped once its attached image could no longer go to its model, after a
+    /// send may already have carried it. Appended.
+    ImageStopped,
 }
 
 macro_rules! catalog {
@@ -245,6 +248,7 @@ impl ErrorKey {
         ImageModelChanged,
         ImageModelCantSee,
         ImageUnavailable,
+        ImageStopped,
     }
 }
 
