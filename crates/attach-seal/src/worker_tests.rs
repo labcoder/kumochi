@@ -3,7 +3,7 @@ use std::io::{Cursor, ErrorKind};
 use image::codecs::png::PngEncoder;
 use image::{ExtendedColorType, ImageEncoder};
 
-use super::{Fit, REFUSALS, read_reply, serve, write_request};
+use super::{Fit, code, read_reply, serve, write_request};
 use crate::{INPUT_CAP, JPEG_CAP, Refusal, seal, seal_for_claude_code};
 
 fn png(width: u32, height: u32) -> Vec<u8> {
@@ -52,11 +52,18 @@ fn every_refusal_crosses_by_its_own_code() {
         exchange(Fit::Default, b"not an image").unwrap_err(),
         Refusal::UnsupportedFormat
     );
-    for (at, refusal) in REFUSALS.iter().enumerate() {
-        let code = u8::try_from(at + 1).unwrap();
+    for (wire, refusal) in [
+        (1, Refusal::InputTooLarge),
+        (2, Refusal::UnsupportedFormat),
+        (3, Refusal::Dimensions),
+        (4, Refusal::Decode),
+        (5, Refusal::Encode),
+        (6, Refusal::OutputTooLarge),
+    ] {
+        assert_eq!(code(refusal), wire, "{refusal:?}");
         assert_eq!(
-            read_reply(&mut Cursor::new([code])).unwrap().unwrap_err(),
-            *refusal
+            read_reply(&mut Cursor::new([wire])).unwrap().unwrap_err(),
+            refusal
         );
     }
     for tag in [7, u8::MAX] {
@@ -83,6 +90,20 @@ fn an_input_over_the_cap_is_refused_unread_and_never_requested() {
             .kind(),
         ErrorKind::InvalidInput
     );
+}
+
+#[test]
+fn an_input_at_the_cap_or_empty_is_read_and_sealed() {
+    for len in [INPUT_CAP, 0] {
+        let mut request = Vec::new();
+        write_request(&mut request, Fit::Default, &vec![0; len]).unwrap();
+        assert_eq!(request.len(), 5 + len);
+        assert_eq!(
+            served(&request).unwrap(),
+            [2],
+            "{len} bytes: UnsupportedFormat"
+        );
+    }
 }
 
 #[test]
@@ -132,6 +153,10 @@ fn a_sealed_reply_out_of_bounds_cut_short_or_followed_by_more_is_refused() {
         .unwrap()
         .unwrap();
     assert_eq!((edge.size(), edge.jpeg().len()), ([1568, 1568], 2));
+    let full = read_reply(&mut Cursor::new(reply(1, 1, cap, JPEG_CAP)))
+        .unwrap()
+        .unwrap();
+    assert_eq!(full.jpeg().len(), JPEG_CAP);
     let whole = reply(1, 1, 2, 2);
     for end in 0..whole.len() {
         assert_eq!(

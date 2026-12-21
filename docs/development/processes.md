@@ -354,14 +354,18 @@ runs off the UI thread:
 - The request is the fit, a length and the input; the reply is a sealed JPEG with its size, or
   one refusal code. Each side bounds every length before reading it, and the client refuses
   anything after the reply (`kumochi-attach-seal`'s `worker` module).
-- A watchdog thread ends the job at the caller's deadline. Once the exchange ends, the worker
+- An input over the 25 MiB cap is refused before any worker starts.
+- A watchdog thread ends the job at the caller's deadline, and stays armed until both the read
+  of the reply and the write of the request are over, so a worker that replies but never reads
+  can't hold the call. A broken reply ends the worker at once. After a whole reply the worker
   gets 2 s to exit before its job ends it, and the call returns only after that. A worker that
   crashes, runs out of memory or breaks the exchange is `Lost`; one past its deadline is
   `TimedOut`.
 - `--seal-worker` serves nothing unless its own token is an AppContainer with no capabilities,
   and takes no other argument. It logs nothing.
-- The shell's own starts (the brain, Gate) now take `kumochi_process::spawn_lock` too, so the
-  brain can't inherit a worker's pipe ends while they're inheritable.
+- The shell's own starts (the brain, Gate) take `kumochi_process::spawn_lock` too, so the brain
+  can't inherit a worker's pipe ends while they're inheritable. shell-core's and shell-nsh's
+  `clippy.toml` ban an unlocked `Command::spawn`, `output` or `status`, as the brain's does.
 - Elsewhere the shell has no contained worker, so sealing fails closed with `Unavailable`; there
   is no in-process fallback.
 

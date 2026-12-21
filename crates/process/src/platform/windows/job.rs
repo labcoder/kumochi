@@ -155,6 +155,30 @@ impl Job {
         Ok(info.ActiveProcesses)
     }
 
+    /// The cap on what this job's processes may commit, if it has one.
+    ///
+    /// # Errors
+    /// Fails when the OS refuses the query.
+    #[cfg(feature = "test-support")]
+    pub fn memory_cap(&self) -> io::Result<Option<usize>> {
+        let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        // SAFETY: `limits` is the struct this information class expects, with its true size.
+        let ok = unsafe {
+            QueryInformationJobObject(
+                self.raw(),
+                JobObjectExtendedLimitInformation,
+                (&raw mut limits).cast(),
+                size_u32::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>(),
+                std::ptr::null_mut(),
+            )
+        };
+        if ok == FALSE {
+            return Err(io::Error::last_os_error());
+        }
+        let capped = limits.BasicLimitInformation.LimitFlags & JOB_OBJECT_LIMIT_JOB_MEMORY != 0;
+        Ok(capped.then_some(limits.JobMemoryLimit))
+    }
+
     /// Whether `process` runs in this job or a job nested in it.
     ///
     /// # Errors

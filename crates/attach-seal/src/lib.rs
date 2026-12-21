@@ -20,7 +20,8 @@ pub mod worker;
 #[cfg(test)]
 mod tests;
 
-const INPUT_CAP: usize = 25 * 1024 * 1024;
+/// The most bytes an attachment's input may hold.
+pub const INPUT_CAP: usize = 25 * 1024 * 1024;
 const INPUT_SIDE: u32 = 8192;
 const INPUT_PIXELS: u64 = 16_000_000;
 const DECODER_ALLOC: u64 = 160 * 1024 * 1024;

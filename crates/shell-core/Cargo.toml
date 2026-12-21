@@ -149,6 +149,7 @@ objc2-foundation = { version = "=0.3.2", default-features = false, features = [
 kumochi-brain = { path = "../brain", features = ["test-support"] }
 
 [target.'cfg(windows)'.dev-dependencies]
+kumochi-process = { workspace = true, features = ["test-support"] }
 kumochi-storage = { path = "../storage", features = ["test-support"] }
 
 [features]

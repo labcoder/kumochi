@@ -36,6 +36,11 @@ impl Ender {
     }
 }
 
+/// The worker's job: it ends the worker with its last handle, runs one process and caps commits.
+fn job() -> io::Result<Job> {
+    Job::capped(1, WORKER_MEMORY)
+}
+
 /// Starts `exe` with `arg` in profile `container`, granted read and run on `exe` where its DACL
 /// may change. A refused grant is logged and the start goes on: under Program Files every app
 /// package may already read and run it, and a container that can't fails its own start.
@@ -44,11 +49,23 @@ pub(crate) fn start(exe: &Path, arg: &str, container: &str) -> io::Result<SealCh
     if let Err(error) = container.grant_file(exe) {
         tracing::warn!(kind = ?error.kind(), "the seal worker's executable wasn't granted");
     }
-    let job = Job::capped(1, WORKER_MEMORY)?;
+    let job = job()?;
     let (process, pipes) = Job::spawn_contained(exe, arg, &[&job], &container)?;
     Ok(SealChild {
         stdin: pipes.stdin,
         stdout: pipes.stdout,
         end: Ender { job, process },
     })
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_worker_job_caps_commits_at_512_mib() {
+        let job = super::job().expect("the job");
+        assert_eq!(
+            job.memory_cap().expect("the query"),
+            Some(512 * 1024 * 1024)
+        );
+    }
 }

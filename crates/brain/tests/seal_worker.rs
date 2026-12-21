@@ -71,7 +71,7 @@ fn a_worker_that_commits_past_its_cap_seals_nothing() {
     container
         .grant_file(Path::new(WORKER))
         .expect("the worker is granted");
-    let image = png(4096, 4096);
+    let image = png(3900, 3900);
     let seal_in = |job: Job| {
         let (process, pipes) =
             Job::spawn_contained(Path::new(WORKER), SEAL_WORKER_ARG, &[&job], &container)
@@ -87,7 +87,7 @@ fn a_worker_that_commits_past_its_cap_seals_nothing() {
         );
         reply
     };
-    // The decoded image alone is 48 MiB.
+    // The decoded image alone is 43.5 MiB; its 15.2 million pixels are inside the area limit.
     let capped = seal_in(Job::capped(1, 32 * 1024 * 1024).expect("a capped job"));
     assert!(!matches!(capped, Ok(Ok(_))), "{capped:?}");
     let uncapped = seal_in(Job::limited(1).expect("a job"));
