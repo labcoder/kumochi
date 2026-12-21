@@ -4,7 +4,7 @@
 use std::fmt;
 
 use super::{FORMAT, GpuFailure, SAMPLES, bytes, stage};
-use crate::stage::{Color, Placed, extent};
+use crate::stage::{Color, LabelHalo, Placed, extent};
 
 /// Words per encoded label: its cell packed in two, its anchor, its ink's column and baseline row
 /// packed in one, its opacity, whether an override recolours it, its colour, and its halo's
@@ -213,13 +213,20 @@ pub(super) fn upload(
 /// anchor, its ink's column and baseline row as two `u16`s, opacity, its flags (the low bit
 /// recolourable, the high half its raster scale in 8.8 fixed), its colour, and the colour and
 /// opacity of `halo` when it rings the label, zero when it doesn't.
-fn words(placed: &Placed, halo: Option<Color>) -> [u32; LABEL_WORDS] {
+pub(crate) fn words(placed: &Placed, halo: Option<Color>) -> [u32; LABEL_WORDS] {
     let [x, y, width, height] = placed.cell.map(u32::from);
     let label = &placed.label;
-    let halo = halo.filter(|_| label.halo).unwrap_or(Color {
-        rgb: 0,
-        opacity: 0.0,
-    });
+    let halo = match (halo, label.halo) {
+        (None, _) | (_, LabelHalo::Off) => Color {
+            rgb: 0,
+            opacity: 0.0,
+        },
+        (Some(paint), LabelHalo::Contrast) if label.recolour => Color {
+            rgb: crate::limits::text_halo_rgb(label.color.rgb, paint.rgb, paint.opacity),
+            ..paint
+        },
+        (Some(paint), _) => paint,
+    };
     [
         x | (y << 16),
         width | (height << 16),

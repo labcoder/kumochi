@@ -6,7 +6,7 @@ use crate::{
     geom::{Affine, Rect, Vec2},
     limits::MAX_OBJECT_DEPTH,
     mermaid::Extra,
-    record::{Direction, KeyValue, Rgb, Track},
+    record::{Direction, KeyValue, Rgb, Surface, Track},
     theme::Theme,
     three::view::ViewGeometry,
 };
@@ -66,7 +66,7 @@ impl Rest {
 }
 
 /// What [`LayoutState::placed`] yields for one object.
-pub(crate) type PlacedEntry<'a> = (&'a Item, Rest, f32, usize, f32, Option<Handle>);
+pub(crate) type PlacedEntry<'a> = (&'a Item, Rest, f32, usize, f32, Option<Handle>, bool);
 
 /// Explicit motion envelopes by property, shared between prefixes until one changes them.
 pub(super) type Motions = BTreeMap<&'static str, crate::state::work::Motion>;
@@ -133,6 +133,8 @@ pub struct LayoutState {
     pub(super) views: BTreeMap<WireId, Arc<ViewGeometry>>,
     pub(super) canvas: Rect,
     pub(super) declared_canvas: bool,
+    pub(super) surface: Surface,
+    pub(super) builtin_overlay: bool,
     pub(super) content: Option<Rect>,
     pub(super) presentation_scale: f32,
     pub(super) presentation_limit: f32,
@@ -177,6 +179,8 @@ impl LayoutState {
                 ),
             },
             declared_canvas: scene.header().size.is_some(),
+            surface: scene.header().surface,
+            builtin_overlay: false,
             content: None,
             presentation_scale: crate::limits::presentation_scale(scene.header().surface),
             presentation_limit: crate::limits::presentation_scale(scene.header().surface),
@@ -223,7 +227,8 @@ impl LayoutState {
         }
     }
     /// Every placed item with its resting values and inherited opacity, for activation.
-    /// Each object's item, rest, inherited opacity, label start, paint scale and behind link.
+    /// Each object's item, rest, inherited opacity, label start, paint scale, behind link
+    /// and eligibility for a contrasting ring under authored text.
     pub(crate) fn placed(&self) -> impl Iterator<Item = PlacedEntry<'_>> {
         self.objects.values().map(|object| {
             let primitives = &object.item.primitives;
@@ -242,6 +247,8 @@ impl LayoutState {
                 label_start,
                 object.paint_scale,
                 object.behind,
+                self.builtin_overlay
+                    && matches!(&*object.source, Op::Text(text) if text.color.is_some()),
             )
         })
     }
@@ -510,6 +517,8 @@ impl LayoutState {
             },
             canvas: self.canvas,
             declared_canvas: self.declared_canvas,
+            surface: self.surface,
+            builtin_overlay: self.builtin_overlay,
             content: None,
             presentation_scale: self.presentation_scale,
             presentation_limit: self.presentation_limit,

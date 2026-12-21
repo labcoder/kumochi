@@ -15,7 +15,8 @@ use super::{super::RasterInitError, text::Shaper};
 use crate::limits::{LABEL_HALO, LABEL_TEXT_UNITS, PAGE, label_cell};
 use crate::stage::platform::whole;
 use crate::stage::{
-    BuildInput, Failure, Label, Part, Shape, Sheet, Weight, colour_glyphs, fixed, unfixed, units,
+    BuildInput, Failure, Label, LabelHalo, Part, Shape, Sheet, Weight, colour_glyphs, fixed,
+    unfixed, units,
 };
 
 /// One geometry's labels on the page.
@@ -164,8 +165,8 @@ impl Raster {
             return Ok(());
         };
         let weight = if bold { Weight::Bold } else { Weight::Regular };
-        let halo = halo && sheet.halo().is_some();
-        let scale = if halo { 1.0 } else { scale };
+        let ring = halo != LabelHalo::Off && sheet.halo().is_some();
+        let scale = if ring { 1.0 } else { scale };
         let stored = fixed(scale);
         // The shader decodes the stored value, so the cell is drawn at exactly its size.
         let scale = unfixed(stored);
@@ -183,7 +184,7 @@ impl Raster {
             return Err(Failure::Label);
         }
         let cell =
-            label_cell(shaped.size, if halo { LABEL_HALO } else { 0 }).ok_or(Failure::Label)?;
+            label_cell(shaped.size, if ring { LABEL_HALO } else { 0 }).ok_or(Failure::Label)?;
         let [left, top] = cell.inset;
         let baseline = whole(shaped.ascent.round() + f32::from(top)).ok_or(Failure::Label)?;
         let label = Label {
