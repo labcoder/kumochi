@@ -18,12 +18,16 @@ use crate::platform::{SealChild, seal};
 /// How long a worker that replied gets to exit before its job ends it.
 const REAP: Duration = Duration::from_secs(2);
 
-/// Why sealing in the worker gave no image. It carries no path or image byte.
+/// Why sealing gave no image. It carries no path or image byte.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
-pub enum WorkerError {
+pub enum SealError {
     /// This system can't start a contained worker, or the start failed.
     #[error("the sealing worker couldn't start")]
     Unavailable,
+    /// The picked file isn't one local regular file with its content present, couldn't be read,
+    /// or changed length while it was read.
+    #[error("the picked file couldn't be read")]
+    Unreadable,
     /// The image was refused, by the worker or, over the input cap, before one started.
     #[error(transparent)]
     Refused(#[from] Refusal),
@@ -40,20 +44,20 @@ pub enum WorkerError {
 /// `deadline`.
 ///
 /// # Errors
-/// [`WorkerError`].
+/// [`SealError`].
 pub fn seal_in_worker(
     exe: &Path,
     fit: Fit,
     input: &[u8],
     deadline: Instant,
-) -> Result<Sealed, WorkerError> {
+) -> Result<Sealed, SealError> {
     if input.len() > INPUT_CAP {
         return Err(Refusal::InputTooLarge.into());
     }
     let SealChild { stdin, stdout, end } = seal::start(exe, SEAL_WORKER_ARG, SEAL_CONTAINER)
         .map_err(|error| {
             tracing::warn!(kind = ?error.kind(), "the sealing worker didn't start");
-            WorkerError::Unavailable
+            SealError::Unavailable
         })?;
     exchange(stdin, stdout, &end, fit, input, deadline)
 }
@@ -86,7 +90,7 @@ fn exchange(
     fit: Fit,
     input: &[u8],
     deadline: Instant,
-) -> Result<Sealed, WorkerError> {
+) -> Result<Sealed, SealError> {
     let (result, timed_out) = thread::scope(|scope| {
         let (done, finished) = mpsc::channel::<()>();
         let watchdog = thread::Builder::new()
@@ -100,7 +104,7 @@ fn exchange(
                 expired
             });
         let Ok(watchdog) = watchdog else {
-            return (Err(WorkerError::Unavailable), false);
+            return (Err(SealError::Unavailable), false);
         };
         let writer = thread::Builder::new()
             .name("seal writer".into())
@@ -120,16 +124,16 @@ fn exchange(
                 match (reply, wrote) {
                     (Ok(Ok(sealed)), Ok(())) => Ok(sealed),
                     (Ok(Err(refusal)), Ok(())) => Err(refusal.into()),
-                    _ => Err(WorkerError::Lost),
+                    _ => Err(SealError::Lost),
                 }
             }
-            Err(_) => Err(WorkerError::Unavailable),
+            Err(_) => Err(SealError::Unavailable),
         };
         drop(done);
         (result, watchdog.join().unwrap_or(true))
     });
     let result = if timed_out {
-        Err(WorkerError::TimedOut)
+        Err(SealError::TimedOut)
     } else {
         result
     };

@@ -5,6 +5,8 @@
 pub use kumochi_attach_seal::worker::Fit;
 pub use kumochi_attach_seal::{Refusal, Sealed};
 
+mod intake;
 mod worker;
 
-pub use worker::{WorkerError, seal_in_worker};
+pub use intake::seal_file;
+pub use worker::{SealError, seal_in_worker};

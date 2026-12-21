@@ -1,6 +1,17 @@
 #[cfg(not(target_os = "macos"))]
 use std::io;
 
+/// No checked open of a picked file here: intake fails closed.
+pub(crate) mod picked {
+    use std::fs::File;
+    use std::io;
+    use std::path::Path;
+
+    pub(crate) fn open(_: &Path) -> io::Result<(File, u64)> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+}
+
 /// No contained worker here: sealing fails closed.
 pub(crate) mod seal {
     use std::io;

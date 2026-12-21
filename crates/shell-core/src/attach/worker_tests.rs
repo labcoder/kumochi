@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, mpsc};
 use std::time::{Duration, Instant};
 
-use super::{End, Fit, INPUT_CAP, Refusal, WorkerError, exchange, seal_in_worker};
+use super::{End, Fit, INPUT_CAP, Refusal, SealError, exchange, seal_in_worker};
 
 /// A whole sealed reply: a 1×1 image of two bytes.
 const SEALED: [u8; 15] = [0, 1, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 0xFF, 0xD8];
@@ -39,7 +39,7 @@ struct Worker {
 }
 
 struct Run {
-    result: Result<[u32; 2], WorkerError>,
+    result: Result<[u32; 2], SealError>,
     ended: bool,
     took: Duration,
 }
@@ -92,7 +92,7 @@ fn a_worker_that_breaks_its_reply_and_never_reads_is_ended_at_once() {
         LARGE,
         Duration::from_secs(30),
     );
-    assert_eq!((run.result, run.ended), (Err(WorkerError::Lost), true));
+    assert_eq!((run.result, run.ended), (Err(SealError::Lost), true));
     assert!(run.took < Duration::from_secs(5), "{:?}", run.took);
 }
 
@@ -107,7 +107,7 @@ fn a_worker_that_replies_whole_but_never_reads_is_ended_at_the_deadline() {
         LARGE,
         Duration::from_millis(300),
     );
-    assert_eq!((run.result, run.ended), (Err(WorkerError::TimedOut), true));
+    assert_eq!((run.result, run.ended), (Err(SealError::TimedOut), true));
     assert!(run.took >= Duration::from_millis(300), "{:?}", run.took);
 }
 
@@ -122,7 +122,7 @@ fn a_silent_worker_is_ended_at_the_deadline() {
         3,
         Duration::from_millis(300),
     );
-    assert_eq!((run.result, run.ended), (Err(WorkerError::TimedOut), true));
+    assert_eq!((run.result, run.ended), (Err(SealError::TimedOut), true));
     assert!(run.took >= Duration::from_millis(300), "{:?}", run.took);
 }
 
@@ -161,10 +161,10 @@ fn an_input_over_the_cap_is_refused_before_any_worker_starts() {
     let sealed = seal_in_worker(missing, Fit::Default, &vec![0; INPUT_CAP + 1], deadline);
     assert_eq!(
         sealed.map(drop),
-        Err(WorkerError::Refused(Refusal::InputTooLarge))
+        Err(SealError::Refused(Refusal::InputTooLarge))
     );
     let at_cap = seal_in_worker(missing, Fit::Default, &vec![0; INPUT_CAP], deadline);
-    assert_eq!(at_cap.map(drop), Err(WorkerError::Unavailable));
+    assert_eq!(at_cap.map(drop), Err(SealError::Unavailable));
 }
 
 #[cfg(not(windows))]
@@ -172,5 +172,5 @@ fn an_input_over_the_cap_is_refused_before_any_worker_starts() {
 fn sealing_fails_closed_without_a_contained_worker() {
     let deadline = Instant::now() + Duration::from_secs(5);
     let sealed = seal_in_worker(Path::new("kumochid"), Fit::Default, b"\x89PNG", deadline);
-    assert_eq!(sealed.map(drop), Err(WorkerError::Unavailable));
+    assert_eq!(sealed.map(drop), Err(SealError::Unavailable));
 }

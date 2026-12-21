@@ -74,10 +74,10 @@ pub(crate) use unix::leg::PipeClient;
 pub(crate) use unsupported::PipeClient;
 #[cfg(not(any(windows, target_os = "macos")))]
 use unsupported::launch_detached;
-#[cfg(not(windows))]
-pub(crate) use unsupported::seal;
 #[cfg(not(any(windows, target_os = "macos")))]
 pub use unsupported::session_id;
+#[cfg(not(windows))]
+pub(crate) use unsupported::{picked, seal};
 #[cfg(windows)]
 pub(crate) use windows::PipeClient;
 #[cfg(windows)]
@@ -92,9 +92,9 @@ pub(crate) use windows::pipe::test_pair;
 #[cfg(windows)]
 pub use windows::presence;
 #[cfg(windows)]
-pub(crate) use windows::seal;
-#[cfg(windows)]
 pub use windows::{data_dir, keyboard_ticks, session_id};
+#[cfg(windows)]
+pub(crate) use windows::{picked, seal};
 
 /// A started sealing worker: its stdin and stdout, and what ends and reaps it.
 #[derive(Debug)]
