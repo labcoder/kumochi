@@ -107,8 +107,12 @@ pane change that enters the same slot again, a hand-over to another host, a card
 the source it left at and posts each such edit as `late(source, words)`, its whole field with
 `source.edits` one higher per edit. Its own draft doesn't change, and a late Enter sends nothing.
 
-The slot remembers its last writer's leave and the generation that leave left it at. It takes late words
-only from that source, with more edits than any it took, while it still stands at that generation:
+The slot remembers its last writer's leave and the generation that leave left it at, but only when the
+leave parked that field's own snapshot. A leave at a write's source parks what that write makes (a
+clear's nothing, a carrying write's item), and one at a waiting permit's source hands the words to the
+permit; then the field's text isn't the draft, so the slot keeps no record and takes no late words. It
+takes late words only from the recorded source, with more edits than any it took, while it still stands
+at that generation:
 
 - with no writer, they replace the parked words and move the generation;
 - while the takeover of those words is still out, they replace its words, and once it is applied a
@@ -116,10 +120,10 @@ only from that source, with more edits than any it took, while it still stands a
 - once the taker applied its takeover, that conditional write goes out at once.
 
 Each applied late write moves the generation the next late edit waits on. Anything else changes nothing:
-a taker that typed declines the write, and a send or another leave moves the slot past the leave. So late
-words never reach another conversation's draft and never replace newer typing. Shortcuts: keys typed
-while a late write is out, or after a leave at a waiting permit's source, are lost; queue or split them if
-that bites.
+a taker that typed declines the write, and a later send, write or leave moves the slot past the leave. So
+late words never reach another conversation's draft, never replace newer typing, and never bring back
+sent words or replace words coming home. Shortcuts: keys typed while a late write is out, or after a leave
+that kept no record, are lost; queue or merge them if that bites.
 
 ~~~mermaid
 sequenceDiagram

@@ -336,6 +336,8 @@ impl Slot {
         let mut sent = self.holds_sent(source);
         let mut at = source;
         let mut left = None;
+        // Whether the draft is the field's own snapshot, which a late edit may still type past.
+        let mut own = false;
         let words = match self.out.take() {
             // Answers come before a leave, so an unanswered takeover never reached the field.
             Some(out) if matches!(out.purpose, Purpose::Take | Purpose::Overtaken) => {
@@ -364,9 +366,11 @@ impl Slot {
                 }
                 self.generation = out.generation;
                 match out.purpose {
-                    Purpose::Withdrawn if !applied => words,
-                    Purpose::Withdrawn if source.edits == 0 => out.prior,
-                    _ if applied => words,
+                    Purpose::Withdrawn if source.edits == 0 && applied => out.prior,
+                    _ if applied || out.purpose == Purpose::Withdrawn => {
+                        own = true;
+                        words
+                    }
                     _ => out.words,
                 }
             }
@@ -380,7 +384,10 @@ impl Slot {
                         sent = false;
                         Content::default()
                     }
-                    _ => words,
+                    _ => {
+                        own = true;
+                        words
+                    }
                 }
             }
         };
@@ -394,7 +401,9 @@ impl Slot {
         self.seen = 0;
         self.parked = words;
         self.sent_in_field = (sent && !self.parked.is_empty()).then_some((self.generation, 0));
-        self.last_leave = Some((source, self.generation));
+        // shortcut: after a leave that parked a write's words or handed its own to a permit, the
+        // field's text isn't the draft, so its late keys are lost; merge them if that bites.
+        self.last_leave = own.then_some((source, self.generation));
         let next = self.waiting.pop()?;
         let (id, _) = fresh();
         Some(self.take(next, id))
@@ -406,10 +415,10 @@ impl Slot {
             .is_some_and(|(left, _)| left.editor == editor)
     }
 
-    /// The whole field of the writer that left, edited after its leave. Taken only from that
-    /// leave's source with more edits than any taken, while the slot stands where the leave left
-    /// it: as the parked words, or for the editor that took them, while it's untouched since.
-    /// Anything else changes nothing.
+    /// The whole field of the writer that left, edited after its leave. Taken only after a leave
+    /// that parked that field's own snapshot, from its source with more edits than any taken, while
+    /// the slot stands where the leave left it: as the parked words, or for the editor that took
+    /// them, while it's untouched since. Anything else changes nothing.
     pub(super) fn late(
         &mut self,
         source: Source,
@@ -417,14 +426,7 @@ impl Slot {
         fresh: impl FnOnce() -> (WriteId, Gen),
     ) -> Option<Write> {
         let (left, at) = self.last_leave?;
-        // shortcut: a field that left at a press's source and then typed on can't split the
-        // pressed words from the late ones, so those keys are lost; split them if that bites.
-        let pressed = (self.reserved.as_ref()).is_some_and(|reserved| reserved.left.is_some());
-        if left.basis != source.basis
-            || source.edits <= left.edits
-            || at != self.generation
-            || pressed
-        {
+        if source.edits <= left.edits || at != self.generation {
             return None;
         }
         self.last_leave = Some((source, at));

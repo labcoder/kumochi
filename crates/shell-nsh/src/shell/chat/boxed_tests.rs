@@ -305,11 +305,16 @@ fn box_inputs_and_tells_print_no_words() {
         source: typed,
         words: MARK.into(),
     };
+    let late = BoxInput::Late {
+        source: typed,
+        words: MARK.into(),
+    };
     let printed = format!(
-        "{printed} {:?} {:?} {:?}",
+        "{printed} {:?} {:?} {:?} {:?}",
         told.into_iter().map(Told::Box).collect::<Vec<_>>(),
         Input::Box(restore),
         Input::Box(leave),
+        Input::Box(late),
     );
     assert!(printed.contains("Clear"), "{printed}");
     assert!(!printed.contains(MARK), "{printed}");
