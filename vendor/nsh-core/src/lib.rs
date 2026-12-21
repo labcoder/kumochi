@@ -162,7 +162,7 @@ pub use crate::{
         MouseEvent, NativeProp, NodeId, Op, OverlayProp, PasteBehavior, PasteEvent, PastedFile,
         PayloadValue, PinchEvent, PinchPhase, PointerType, PressEvent, Prop, ROOT_ID, ResizeMode,
         ReturnKeyType, RevealOptions, ScreenAnimation, ScreenProp, ScrollAlignment, ScrollProp,
-        ScrollbarSetting, SheetDetent, SnapAlignment, StatusBarConfig, StatusBarSetting,
+        ScrollbarSetting, SheetDetent, SnapAlignment, StampedValue, StatusBarConfig, StatusBarSetting,
         StatusBarStyle, SubmitBehavior, Tag, TextDrop, TouchEvent, TouchPhase, TouchPoint,
         TransitionFallback, Viewability, WebElement, WebInput, WebKey, WebLoad, WebSource,
         WheelDelta, WheelEvent, dialog_default_button,

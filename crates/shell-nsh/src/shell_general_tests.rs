@@ -3,14 +3,19 @@
 use std::time::Instant;
 
 use kumochi_protocol::message::{
-    AssistantName, ControlToBrain, DockPosition, ErrorKey, HelpInstructions, SettingsOp, UserError,
+    AssistantName, ControlToBrain, DockPosition, EraseState, ErrorKey, HelpInstructions,
+    Incarnation, RunId, SettingsOp, ThreadId, ThreadOp, UserError,
 };
-use kumochi_shell_core::link::LinkEvent;
-use kumochi_shell_core::settings::Field;
+use kumochi_shell_core::link::{LinkEvent, LinkState, Session};
+use kumochi_shell_core::runs::{EraseStatus, Models};
+use kumochi_shell_core::settings::{Field, Save, TaskbarApplication, TaskbarChoice, Update};
+use kumochi_shell_core::strings::Strings;
 
 use super::erase_tests::{placed_with_a_profile, sent};
 use super::tests::settings_at;
-use super::{NativeEvent, Next, Op, Owed, SettingsPress, Shell, TypingEvent};
+use super::{
+    NativeEvent, Next, Op, Owed, SettingsPress, Shell, TaskbarAttempt, TaskbarRefresh, TypingEvent,
+};
 use crate::platform::settings_view::{GeneralPress, HelpInput, LoginBusy, LoginDisplay, NameInput};
 use crate::platform::{LoginChange, LoginState};
 
@@ -268,6 +273,612 @@ fn general_s_quit_quits_like_the_tray() {
         shell.owed.iter().any(|owed| matches!(owed, Owed::Act(_))),
         "the quit starts"
     );
+}
+
+#[test]
+fn a_taskbar_save_refusal_does_not_appear_on_general_s_bar_position_row() {
+    let now = Instant::now();
+    let (mut shell, heard) = active_panel(now);
+    let pair = shell.session.as_ref().map(|session| (&shell.link, session));
+    let save = Save::Taskbar(TaskbarChoice::Shown);
+    assert_eq!(shell.prefs.apply_save(save, pair).result, Ok(true));
+    assert_eq!(
+        sent(&heard),
+        [ControlToBrain::Settings(SettingsOp::SetTaskbar(true))]
+    );
+    shell.apply(LinkEvent::Error {
+        generation: 1,
+        error: UserError::from(ErrorKey::SettingsRefused),
+    });
+    shell.erase_screen();
+    assert_eq!(shell.screen.general.position_notice, None);
+    assert_eq!(shell.prefs.taskbar_choice(), Some(TaskbarChoice::Hidden));
+    assert_eq!(
+        sent(&heard),
+        [],
+        "refusal must not send a compensating save"
+    );
+}
+
+fn taskbar_view(shell: &mut Shell, generation: u64, choice: TaskbarChoice, update: Update) {
+    let LinkEvent::Settings { mut view, .. } = settings_at(generation, DockPosition::Center) else {
+        unreachable!("settings_at makes a settings event");
+    };
+    view.show_in_taskbar = choice == TaskbarChoice::Shown;
+    shell.apply(LinkEvent::Settings {
+        generation,
+        view,
+        answer: update == Update::Answer,
+    });
+    shell.erase_screen();
+}
+
+fn taskbar_asks(shell: &mut Shell) -> Vec<TaskbarAttempt> {
+    shell
+        .owed
+        .drain(..)
+        .filter_map(|owed| match owed {
+            Owed::Next(Next::Taskbar(attempt, _)) => Some(attempt),
+            _ => None,
+        })
+        .collect()
+}
+
+fn taskbar_notice(shell: &Shell) -> Option<String> {
+    shell
+        .taskbar_display()
+        .expect("available")
+        .message(&Strings::english())
+}
+
+fn ask_erase(shell: &mut Shell, heard: &async_channel::Receiver<ControlToBrain>) {
+    shell.delete_everything = true;
+    shell.confirm_erase(shell.opening.expect("profile opening"), Models::Keep);
+    assert_eq!(
+        sent(heard),
+        [ControlToBrain::EraseProfile {
+            request: 1,
+            remove_models: false,
+        }]
+    );
+    assert_eq!(shell.erase_status(), EraseStatus::Requesting);
+}
+
+fn erase_reply(shell: &mut Shell, request: u32, state: EraseState) {
+    shell.apply(LinkEvent::ProfileErase {
+        generation: 1,
+        request: Some(request),
+        state,
+        maintenance: false,
+    });
+}
+
+#[test]
+fn an_erase_refusal_resumes_the_confirmed_taskbar_choice_once() {
+    use TaskbarChoice::Shown;
+    for refusal in [EraseState::Busy, EraseState::Failed] {
+        let now = Instant::now();
+        let (mut shell, heard) = active_panel(now);
+        shell.taskbar.available = true;
+        panel_press(&mut shell, 1, GeneralPress::Taskbar(Shown), now);
+        assert_eq!(
+            sent(&heard),
+            [ControlToBrain::Settings(SettingsOp::SetTaskbar(true))]
+        );
+        ask_erase(&mut shell, &heard);
+        taskbar_view(&mut shell, 1, Shown, Update::Answer);
+        assert_eq!(taskbar_asks(&mut shell), []);
+        erase_reply(&mut shell, 2, refusal);
+        assert_eq!(shell.erase_status(), EraseStatus::Requesting);
+        assert_eq!(taskbar_asks(&mut shell), []);
+        erase_reply(&mut shell, 1, refusal);
+        let asks = taskbar_asks(&mut shell);
+        assert_eq!(asks.len(), 1, "the matching refusal resumes native work");
+        assert_eq!(asks[0].choice, Shown);
+        erase_reply(&mut shell, 1, refusal);
+        assert_eq!(taskbar_asks(&mut shell), []);
+        assert_eq!(sent(&heard), []);
+    }
+}
+
+#[test]
+fn a_taskbar_outcome_received_during_erase_survives_its_refusal() {
+    use TaskbarChoice::Shown;
+    let now = Instant::now();
+    let (mut shell, heard) = active_panel(now);
+    shell.taskbar.available = true;
+    taskbar_view(&mut shell, 1, Shown, Update::Unsolicited);
+    let asks = taskbar_asks(&mut shell);
+    let [show] = asks.as_slice() else {
+        panic!("one native apply");
+    };
+    ask_erase(&mut shell, &heard);
+    shell.native(
+        NativeEvent::Taskbar(*show, TaskbarApplication::Refused),
+        now,
+    );
+    assert_eq!(taskbar_asks(&mut shell), []);
+    erase_reply(&mut shell, 1, EraseState::Busy);
+    assert_eq!(
+        taskbar_notice(&shell).as_deref(),
+        Some("Couldn't add to the taskbar.")
+    );
+    assert_eq!(shell.prefs.saved_taskbar_choice(), Some(Shown));
+    assert_eq!(taskbar_asks(&mut shell), []);
+    assert_eq!(sent(&heard), []);
+}
+
+#[test]
+fn a_superseded_show_during_erase_does_not_settle_the_resumed_choice() {
+    use TaskbarChoice::{Hidden, Shown};
+    for final_choice in [Shown, Hidden] {
+        let now = Instant::now();
+        let (mut shell, heard) = active_panel(now);
+        shell.taskbar.available = true;
+        taskbar_view(&mut shell, 1, Shown, Update::Unsolicited);
+        let asks = taskbar_asks(&mut shell);
+        let [old_show] = asks.as_slice() else {
+            panic!("one initial show");
+        };
+        assert_eq!(old_show.choice, Shown);
+
+        panel_press(&mut shell, 1, GeneralPress::Taskbar(Hidden), now);
+        let mut expected = vec![ControlToBrain::Settings(SettingsOp::SetTaskbar(false))];
+        if final_choice == Shown {
+            panel_press(&mut shell, 1, GeneralPress::Taskbar(Shown), now);
+            expected.push(ControlToBrain::Settings(SettingsOp::SetTaskbar(true)));
+        }
+        assert_eq!(sent(&heard), expected);
+        ask_erase(&mut shell, &heard);
+
+        taskbar_view(&mut shell, 1, Hidden, Update::Answer);
+        let outcome = if final_choice == Shown {
+            TaskbarApplication::Refused
+        } else {
+            TaskbarApplication::Applied
+        };
+        shell.native(NativeEvent::Taskbar(*old_show, outcome), now);
+        if final_choice == Shown {
+            taskbar_view(&mut shell, 1, Shown, Update::Answer);
+        }
+        assert_eq!(shell.prefs.saved_taskbar_choice(), Some(final_choice));
+        assert_eq!(taskbar_asks(&mut shell), []);
+
+        erase_reply(&mut shell, 1, EraseState::Busy);
+        let asks = taskbar_asks(&mut shell);
+        let [resumed] = asks.as_slice() else {
+            panic!("one current apply once erase is refused");
+        };
+        assert_eq!(resumed.choice, final_choice);
+        assert_ne!(resumed, old_show);
+        assert_eq!(taskbar_notice(&shell), None);
+        erase_reply(&mut shell, 1, EraseState::Busy);
+        assert_eq!(taskbar_asks(&mut shell), []);
+        shell.native(
+            NativeEvent::Taskbar(*resumed, TaskbarApplication::Refused),
+            now,
+        );
+        taskbar_view(&mut shell, 1, final_choice, Update::Unsolicited);
+        assert_eq!(
+            taskbar_asks(&mut shell),
+            [],
+            "no retry of a current refusal"
+        );
+        assert_eq!(sent(&heard), []);
+    }
+}
+
+#[test]
+fn a_superseded_refresh_during_erase_reapplies_the_returning_choice() {
+    use TaskbarChoice::{Hidden, Shown};
+
+    for settled in [true, false] {
+        let now = Instant::now();
+        let (mut shell, heard) = active_panel(now);
+        shell.taskbar.available = true;
+        taskbar_view(&mut shell, 1, Shown, Update::Unsolicited);
+        let [old] = taskbar_asks(&mut shell)[..] else {
+            panic!("one initial show");
+        };
+        if settled {
+            shell.native(NativeEvent::Taskbar(old, TaskbarApplication::Applied), now);
+        }
+        panel_press(&mut shell, 1, GeneralPress::Taskbar(Hidden), now);
+        panel_press(&mut shell, 1, GeneralPress::Taskbar(Shown), now);
+        assert_eq!(
+            sent(&heard),
+            [
+                ControlToBrain::Settings(SettingsOp::SetTaskbar(false)),
+                ControlToBrain::Settings(SettingsOp::SetTaskbar(true)),
+            ]
+        );
+        ask_erase(&mut shell, &heard);
+        taskbar_view(&mut shell, 1, Hidden, Update::Answer);
+        shell.native(
+            NativeEvent::TaskbarRefreshed(old, TaskbarRefresh::Refused),
+            now,
+        );
+        taskbar_view(&mut shell, 1, Shown, Update::Answer);
+        assert_eq!(shell.prefs.saved_taskbar_choice(), Some(Shown));
+        assert_eq!(taskbar_asks(&mut shell), []);
+        erase_reply(&mut shell, 1, EraseState::Busy);
+        let [current] = taskbar_asks(&mut shell)[..] else {
+            panic!("one fresh show after erase refusal");
+        };
+        assert_eq!(current.choice, Shown);
+        assert_ne!(current, old);
+        shell.native(
+            NativeEvent::TaskbarRefreshed(old, TaskbarRefresh::Refused),
+            now,
+        );
+        assert_eq!(taskbar_notice(&shell), None);
+        shell.native(
+            NativeEvent::Taskbar(current, TaskbarApplication::Refused),
+            now,
+        );
+        assert_eq!(
+            taskbar_notice(&shell).as_deref(),
+            Some("Couldn't add to the taskbar.")
+        );
+        assert_eq!(taskbar_asks(&mut shell), []);
+        assert_eq!(sent(&heard), []);
+    }
+}
+
+#[test]
+fn an_older_taskbar_save_answer_keeps_the_newer_unsent_warning() {
+    use TaskbarChoice::{Hidden, Shown};
+    let now = Instant::now();
+    let (mut shell, _) = active_panel(now);
+    shell.taskbar.available = true;
+    let heard = shell.link.record_controls_bounded();
+    let pair = shell.session.clone().expect("connected");
+    let capacity = heard.capacity().expect("bounded control queue");
+    assert_eq!(shell.prefs.saved_taskbar_choice(), Some(Hidden));
+    panel_press(&mut shell, 1, GeneralPress::Taskbar(Shown), now);
+    let filler = ControlToBrain::ThreadOp(ThreadOp::AcknowledgeDone {
+        thread: ThreadId(1),
+        run: RunId(1),
+    });
+    for _ in 1..capacity {
+        assert!(shell.link.send_control(&pair, filler.clone()));
+    }
+    assert!(heard.is_full());
+
+    panel_press(&mut shell, 1, GeneralPress::Taskbar(Hidden), now);
+    let warning = Some("Couldn't send that change. Try again in a moment.");
+    assert_eq!(taskbar_notice(&shell).as_deref(), warning);
+    assert_eq!(shell.prefs.taskbar_choice(), Some(Shown));
+    assert_eq!(shell.prefs.saved_taskbar_choice(), Some(Hidden));
+    let mut expected = vec![ControlToBrain::Settings(SettingsOp::SetTaskbar(true))];
+    expected.resize(capacity, filler);
+    assert_eq!(sent(&heard), expected);
+
+    taskbar_view(&mut shell, 1, Shown, Update::Answer);
+    assert_eq!(
+        shell.taskbar_display().expect("available").choice,
+        Some(Shown)
+    );
+    assert_eq!(shell.prefs.saved_taskbar_choice(), Some(Shown));
+    assert_eq!(taskbar_notice(&shell).as_deref(), warning);
+    assert_eq!(sent(&heard), []);
+    panel_press(&mut shell, 1, GeneralPress::Taskbar(Hidden), now);
+    assert_eq!(taskbar_notice(&shell), None);
+    assert_eq!(shell.prefs.saved_taskbar_choice(), Some(Shown));
+    assert_eq!(
+        sent(&heard),
+        [ControlToBrain::Settings(SettingsOp::SetTaskbar(false))]
+    );
+}
+
+fn refuse_taskbar_hide(shell: &mut Shell, now: Instant) {
+    use TaskbarChoice::{Hidden, Shown};
+    panel_press(shell, 1, GeneralPress::Taskbar(Hidden), now);
+    shell.apply(LinkEvent::Error {
+        generation: 1,
+        error: UserError::from(ErrorKey::SettingsRefused),
+    });
+    taskbar_view(shell, 1, Shown, Update::Answer);
+}
+
+#[test]
+fn taskbar_reports_both_relevant_failures_and_retires_the_old_choice_notice() {
+    use TaskbarChoice::{Hidden, Shown};
+    let now = Instant::now();
+    let (mut shell, heard) = active_panel(now);
+    shell.taskbar.available = true;
+    taskbar_view(&mut shell, 1, Shown, Update::Unsolicited);
+    let asks = taskbar_asks(&mut shell);
+    let [show] = asks.as_slice() else {
+        panic!("one native apply");
+    };
+    refuse_taskbar_hide(&mut shell, now);
+    assert_eq!(
+        sent(&heard),
+        [ControlToBrain::Settings(SettingsOp::SetTaskbar(false))]
+    );
+    shell.native(
+        NativeEvent::Taskbar(*show, TaskbarApplication::Refused),
+        now,
+    );
+    assert_eq!(
+        taskbar_notice(&shell).as_deref(),
+        Some("Couldn't add to the taskbar.\nCouldn't save that setting. Try again.")
+    );
+    assert_eq!(shell.prefs.saved_taskbar_choice(), Some(Shown));
+    taskbar_view(&mut shell, 1, Hidden, Update::Unsolicited);
+    assert_eq!(taskbar_notice(&shell), None, "a different confirmed choice");
+    taskbar_view(&mut shell, 1, Shown, Update::Unsolicited);
+    assert_eq!(
+        taskbar_notice(&shell),
+        None,
+        "the retired notice stays gone"
+    );
+    assert_eq!(shell.screen.general.position_notice, None);
+    assert_eq!(sent(&heard), []);
+}
+
+#[test]
+fn a_previous_pair_s_save_refusal_cannot_mask_the_current_taskbar_failure() {
+    use TaskbarChoice::Shown;
+    let now = Instant::now();
+    let (mut shell, heard) = active_panel(now);
+    shell.taskbar.available = true;
+    taskbar_view(&mut shell, 1, Shown, Update::Unsolicited);
+    let asks = taskbar_asks(&mut shell);
+    let [show] = asks.as_slice() else {
+        panic!("one native apply on the first pair");
+    };
+    shell.native(
+        NativeEvent::Taskbar(*show, TaskbarApplication::Applied),
+        now,
+    );
+    refuse_taskbar_hide(&mut shell, now);
+    assert_eq!(
+        sent(&heard),
+        [ControlToBrain::Settings(SettingsOp::SetTaskbar(false))]
+    );
+    shell.apply(LinkEvent::State(LinkState::Reconnecting));
+    shell.apply(LinkEvent::Connected(Session::detached(2, Incarnation(1))));
+    taskbar_view(&mut shell, 2, Shown, Update::Unsolicited);
+    let asks = taskbar_asks(&mut shell);
+    let [current] = asks.as_slice() else {
+        panic!("one native apply on the new pair");
+    };
+    shell.native(
+        NativeEvent::Taskbar(*current, TaskbarApplication::Refused),
+        now,
+    );
+    assert_eq!(
+        taskbar_notice(&shell).as_deref(),
+        Some("Couldn't add to the taskbar.")
+    );
+    assert_eq!(shell.prefs.saved_taskbar_choice(), Some(Shown));
+    shell.erase_screen();
+    assert_eq!(shell.screen.general.position_notice, None);
+    assert_eq!(sent(&heard), []);
+}
+
+#[test]
+fn taskbar_press_is_admitted_and_native_work_waits_for_the_saved_answer() {
+    use TaskbarChoice::{Hidden, Shown};
+    let now = Instant::now();
+    let (mut shell, heard) = active_panel(now);
+    shell.taskbar.available = false;
+    panel_press(&mut shell, 1, GeneralPress::Taskbar(Shown), now);
+    assert_eq!(sent(&heard), []);
+    assert_eq!(taskbar_asks(&mut shell), []);
+
+    shell.taskbar.available = true;
+    panel_press(&mut shell, 2, GeneralPress::Taskbar(Shown), now);
+    assert_eq!(sent(&heard), []);
+    panel_press(&mut shell, 1, GeneralPress::Taskbar(Shown), now);
+    assert_eq!(
+        sent(&heard),
+        [ControlToBrain::Settings(SettingsOp::SetTaskbar(true))]
+    );
+    assert_eq!(
+        shell.taskbar_display().expect("available").choice,
+        Some(Shown)
+    );
+    assert_eq!(
+        taskbar_asks(&mut shell),
+        [],
+        "the queued save is not durable"
+    );
+    taskbar_view(&mut shell, 1, Hidden, Update::Unsolicited);
+    assert_eq!(taskbar_asks(&mut shell), []);
+
+    shell.apply(LinkEvent::Error {
+        generation: 1,
+        error: UserError::from(ErrorKey::SettingsRefused),
+    });
+    taskbar_view(&mut shell, 1, Hidden, Update::Answer);
+    let displayed = shell.taskbar_display().expect("available");
+    assert_eq!(displayed.choice, Some(Hidden));
+    assert_eq!(
+        taskbar_notice(&shell).as_deref(),
+        Some("Couldn't save that setting. Try again.")
+    );
+    assert_eq!(sent(&heard), []);
+    assert_eq!(taskbar_asks(&mut shell), []);
+
+    panel_press(&mut shell, 1, GeneralPress::Taskbar(Shown), now);
+    assert_eq!(
+        sent(&heard),
+        [ControlToBrain::Settings(SettingsOp::SetTaskbar(true))]
+    );
+    taskbar_view(&mut shell, 1, Shown, Update::Answer);
+    let asks = taskbar_asks(&mut shell);
+    let [show] = asks.as_slice() else {
+        panic!("one native apply for a committed choice");
+    };
+    assert_eq!(show.choice, Shown);
+}
+
+#[test]
+fn a_native_taskbar_refusal_keeps_the_saved_choice_and_does_not_retry_on_snapshots() {
+    use TaskbarChoice::Shown;
+    let now = Instant::now();
+    let (mut shell, heard) = active_panel(now);
+    shell.taskbar.available = true;
+    taskbar_view(&mut shell, 1, Shown, Update::Unsolicited);
+    let asks = taskbar_asks(&mut shell);
+    let [show] = asks.as_slice() else {
+        panic!("the initial saved choice is applied");
+    };
+    assert_eq!(show.choice, Shown);
+    taskbar_view(&mut shell, 1, Shown, Update::Unsolicited);
+    assert_eq!(taskbar_asks(&mut shell), []);
+    shell.native(
+        NativeEvent::Taskbar(*show, TaskbarApplication::Refused),
+        now,
+    );
+    taskbar_view(&mut shell, 1, Shown, Update::Unsolicited);
+    let displayed = shell.taskbar_display().expect("available");
+    assert_eq!(displayed.choice, Some(Shown));
+    assert_eq!(
+        taskbar_notice(&shell).as_deref(),
+        Some("Couldn't add to the taskbar.")
+    );
+    assert_eq!(shell.prefs.saved_taskbar_choice(), Some(Shown));
+    assert_eq!(sent(&heard), []);
+    assert_eq!(taskbar_asks(&mut shell), []);
+}
+
+#[test]
+fn an_unconfirmed_taskbar_change_retries_on_the_next_settings_snapshot() {
+    use TaskbarChoice::Shown;
+    let now = Instant::now();
+    let (mut shell, heard) = active_panel(now);
+    shell.taskbar.available = true;
+    taskbar_view(&mut shell, 1, Shown, Update::Unsolicited);
+    let [first] = taskbar_asks(&mut shell).try_into().expect("one apply");
+    shell.native(
+        NativeEvent::Taskbar(first, TaskbarApplication::Unconfirmed),
+        now,
+    );
+    assert_eq!(
+        taskbar_notice(&shell).as_deref(),
+        Some("Couldn't confirm the taskbar change.")
+    );
+    assert_eq!(taskbar_asks(&mut shell), []);
+
+    taskbar_view(&mut shell, 1, Shown, Update::Unsolicited);
+    let [retry] = taskbar_asks(&mut shell).try_into().expect("one retry");
+    assert_ne!(retry, first);
+    assert_eq!(retry.choice, Shown);
+    shell.native(
+        NativeEvent::Taskbar(first, TaskbarApplication::Refused),
+        now,
+    );
+    shell.native(
+        NativeEvent::Taskbar(retry, TaskbarApplication::Applied),
+        now,
+    );
+    taskbar_view(&mut shell, 1, Shown, Update::Unsolicited);
+    assert_eq!(taskbar_asks(&mut shell), []);
+    assert_eq!(taskbar_notice(&shell), None);
+    assert_eq!(sent(&heard), []);
+}
+
+#[test]
+fn taskbar_coalesces_a_new_pair_and_ignores_late_receipts_and_quit() {
+    use TaskbarChoice::{Hidden, Shown};
+    let now = Instant::now();
+    let (mut shell, _) = active_panel(now);
+    shell.taskbar.available = true;
+    taskbar_view(&mut shell, 1, Shown, Update::Unsolicited);
+    let asks = taskbar_asks(&mut shell);
+    let [old] = asks.as_slice() else {
+        panic!("the old pair's one apply");
+    };
+    shell.apply(LinkEvent::State(LinkState::Reconnecting));
+    assert_eq!(shell.taskbar_display().expect("available").choice, None);
+    shell.apply(LinkEvent::Connected(Session::detached(2, Incarnation(1))));
+    taskbar_view(&mut shell, 1, Shown, Update::Unsolicited);
+    assert_eq!(shell.taskbar_display().expect("available").choice, None);
+    taskbar_view(&mut shell, 2, Hidden, Update::Unsolicited);
+    assert_eq!(
+        taskbar_asks(&mut shell),
+        [],
+        "one outstanding native request"
+    );
+    shell.native(NativeEvent::Taskbar(*old, TaskbarApplication::Refused), now);
+    let asks = taskbar_asks(&mut shell);
+    let [new] = asks.as_slice() else {
+        panic!("coalesce to the current pair's confirmed choice");
+    };
+    assert_eq!(new.choice, Hidden);
+    assert_eq!(taskbar_notice(&shell), None);
+    shell.native(
+        NativeEvent::Taskbar(*new, TaskbarApplication::Unconfirmed),
+        now,
+    );
+    shell.native(NativeEvent::Taskbar(*old, TaskbarApplication::Applied), now);
+    assert_eq!(
+        taskbar_notice(&shell).as_deref(),
+        Some("Couldn't confirm the taskbar change.")
+    );
+    assert!(shell.closed().is_some());
+    taskbar_view(&mut shell, 2, Shown, Update::Unsolicited);
+    assert_eq!(taskbar_asks(&mut shell), []);
+}
+
+#[test]
+fn taskbar_refresh_reports_loss_and_recovery_only_for_the_current_show() {
+    use TaskbarChoice::Shown;
+    let now = Instant::now();
+    let (mut shell, heard) = active_panel(now);
+    shell.taskbar.available = true;
+    taskbar_view(&mut shell, 1, Shown, Update::Unsolicited);
+    let asks = taskbar_asks(&mut shell);
+    let [show] = asks.as_slice() else {
+        panic!("one native show");
+    };
+    shell.native(
+        NativeEvent::TaskbarRefreshed(*show, TaskbarRefresh::Refused),
+        now,
+    );
+    shell.native(
+        NativeEvent::Taskbar(*show, TaskbarApplication::Applied),
+        now,
+    );
+    assert_eq!(
+        taskbar_notice(&shell).as_deref(),
+        Some("Couldn't add to the taskbar."),
+        "a delayed initial receipt cannot erase a later native outcome"
+    );
+    assert_eq!(taskbar_asks(&mut shell), []);
+    shell.native(
+        NativeEvent::TaskbarRefreshed(*show, TaskbarRefresh::Restored),
+        now,
+    );
+    assert_eq!(taskbar_notice(&shell), None, "the live show recovered");
+
+    shell.apply(LinkEvent::State(LinkState::Reconnecting));
+    shell.apply(LinkEvent::Connected(Session::detached(2, Incarnation(1))));
+    taskbar_view(&mut shell, 2, Shown, Update::Unsolicited);
+    let asks = taskbar_asks(&mut shell);
+    let [current] = asks.as_slice() else {
+        panic!("one native show on the new pair");
+    };
+    shell.native(
+        NativeEvent::Taskbar(*current, TaskbarApplication::Refused),
+        now,
+    );
+    shell.native(
+        NativeEvent::TaskbarRefreshed(*show, TaskbarRefresh::Restored),
+        now,
+    );
+    assert_eq!(
+        taskbar_notice(&shell).as_deref(),
+        Some("Couldn't add to the taskbar."),
+        "a retired show's refresh cannot clear the current failure"
+    );
+    assert_eq!(shell.prefs.saved_taskbar_choice(), Some(Shown));
+    assert_eq!(taskbar_asks(&mut shell), []);
+    assert_eq!(sent(&heard), []);
 }
 
 /// The event that carries a typed name prints its length, never the name.

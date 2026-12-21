@@ -827,6 +827,95 @@ fn an_open_reply_field_is_named_for_its_task_and_sends_its_words_there() {
     );
 }
 
+type CardStep = Box<dyn FnOnce(TasksState)>;
+
+thread_local! {
+    static CARD_STEPS: std::cell::Cell<Option<async_channel::Sender<CardStep>>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Task 2's reply open over custody's desk; the test runs each step inside the view.
+struct Rejoining;
+
+impl Component for Rejoining {
+    type Props = ();
+    type Event = NoEvent;
+
+    fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+        let state = TasksState::fixture();
+        state.cards.set(shown());
+        let send = CardDesk::new(state, |_| {}).send();
+        state.toggle(ThreadId(2));
+        let (step, steps) = async_channel::unbounded::<CardStep>();
+        CARD_STEPS.set(Some(step));
+        drop(nsh_core::element::spawn(async move {
+            while let Ok(step) = steps.recv().await {
+                step(state);
+            }
+        }));
+        content(state, || false, send)
+    }
+}
+
+/// A card's reply field leaves its task's slot, refuses a late edit that was already on its way,
+/// then takes the slot back with the task's empty draft: the empty words reach the field once and
+/// replace the refused edit. Mutation: bind the reply's draft as a plain value.
+#[test]
+fn a_reply_that_takes_its_slot_back_replaces_a_refused_late_edit() {
+    let mut core = Core::new(
+        TextEngine::default(),
+        Extent::new(Points(520.0), Points(1200.0)),
+    );
+    core.set_tokens(palette::tokens().expect("the product theme"));
+    core.mount_root(&Root::new::<Rejoining>(|| ()));
+    let field = reply_field(&core.commit().expect("the overview mounted").items);
+    let values = |core: &mut Core<TextEngine>, step: CardStep| {
+        let steps = CARD_STEPS.take().expect("mounted");
+        steps.try_send(step).expect("the view runs steps");
+        CARD_STEPS.set(Some(steps));
+        core.run_component_tasks();
+        let items = core.commit().map_or_default(|batch| batch.items);
+        assert!(
+            !items.iter().any(|i| matches!(i,
+                MountItem::Delete { id } | MountItem::Remove { id } if *id == field)),
+            "the reply field stays"
+        );
+        (items.iter())
+            .filter_map(|i| match i {
+                MountItem::InputValue { id, text, count } if *id == field => {
+                    Some((text.clone(), *count))
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let pane = std::rc::Rc::new(std::cell::Cell::new(None));
+    let left = values(&mut core, {
+        let pane = std::rc::Rc::clone(&pane);
+        Box::new(move |state| {
+            state
+                .cards
+                .update(|cards| pane.set(cards.reply_pane.take()));
+        })
+    });
+    assert_eq!(left, [], "leaving writes nothing");
+    core.input_changed(field, "x", 1);
+    let late = EventPayload::Text {
+        text: "x".into(),
+        count: 1,
+    };
+    core.component_event(field, EventKind::ChangeText, &late);
+    let back = values(
+        &mut core,
+        Box::new(move |state| state.cards.update(|cards| cards.reply_pane = pane.get())),
+    );
+    assert_eq!(
+        back,
+        [(String::new(), 1)],
+        "the empty draft replaces the refused edit"
+    );
+}
+
 thread_local! {
     static CLOSED: RefCell<Vec<TasksInput>> = const { RefCell::new(Vec::new()) };
 }

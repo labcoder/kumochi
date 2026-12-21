@@ -1,3 +1,4 @@
+// Modified for Kumochi: bind file selection to the rendering window's lifetime.
 //! Desktop windows and menus for Rust components, using the platform's
 //! native chrome (TS: `nsh/desktop`'s `Window`, `currentWindow()` and
 //! `Menu`).
@@ -269,6 +270,26 @@ impl WindowRef {
             Target::Main => None,
             Target::Own(element) => Some(*element),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pick_observers(&self) -> usize {
+        let (_, picks) = self.pick_origin().expect("live window");
+        super::reactive::cleanup_count(picks.owner)
+            + picks.pending.borrow().as_ref().map_or(0, Vec::len)
+    }
+
+    pub(super) fn pick_origin(&self) -> Option<(crate::NodeId, Rc<WindowPicks>)> {
+        let picks = super::try_global::<LiveWindows>()?.with_untracked(|live| {
+            live.0
+                .iter()
+                .find(|(w, _)| Rc::ptr_eq(&w.id, &self.id))
+                .map(|(_, picks)| picks.clone())
+        })?;
+        if !picks.owner.is_live() || picks.pending.borrow().is_none() {
+            return None;
+        }
+        Some((self.dialog_root()?.node()?, picks))
     }
 
     fn command(&self, command: DesktopCommand) {
@@ -886,17 +907,84 @@ impl IntoElement for Window {
 /// Every window of the app's own that is open now (the app root's ref
 /// aside), however it opened: a [`window`] in the tree or [`open_window`].
 #[derive(Default, Clone)]
-struct LiveWindows(Vec<WindowRef>);
+struct LiveWindows(Vec<(WindowRef, Rc<WindowPicks>)>);
+
+pub(crate) struct WindowPicks {
+    owner: Owner,
+    pending: RefCell<Option<Vec<crate::file_dialog::PickControl>>>,
+}
+
+impl WindowPicks {
+    pub(super) fn watch(&self, control: crate::file_dialog::PickControl) {
+        if let Some(pending) = self.pending.borrow_mut().as_mut() {
+            pending.push(control);
+        }
+    }
+
+    pub(super) fn forget(&self, control: &crate::file_dialog::PickControl) -> bool {
+        let mut pending = self.pending.borrow_mut();
+        let Some(pending) = pending.as_mut() else {
+            return false;
+        };
+        pending.retain(|other| other != control);
+        true
+    }
+
+    /// Hands the choice over only while the window's owner and every owner above it are live:
+    /// disposal marks only the owner it starts at. It runs inside the origin's graph, so with
+    /// none entered, a still-open list already proves the window is mounted.
+    pub(super) fn transfer(self: &Rc<Self>, control: &crate::file_dialog::PickControl) -> bool {
+        let live = super::try_global::<LiveWindows>().is_none_or(|live| {
+            live.with_untracked(|l| l.0.iter().any(|(_, picks)| Rc::ptr_eq(picks, self)))
+                && std::iter::successors(Some(self.owner), Owner::parent).all(|o| o.is_live())
+        });
+        self.forget(control) && live
+    }
+
+    /// Revokes every start right before any close callback can run.
+    fn close(&self) {
+        let pending = self.pending.take().unwrap_or_default();
+        let revoked: Vec<_> = pending
+            .iter()
+            .map(crate::file_dialog::PickControl::revoke)
+            .collect();
+        for revoked in revoked {
+            revoked.run();
+        }
+    }
+}
+
+impl Drop for WindowPicks {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct PickMount(pub(crate) std::rc::Weak<WindowPicks>);
+
+impl Drop for PickMount {
+    fn drop(&mut self) {
+        if let Some(picks) = self.0.upgrade() {
+            picks.close();
+        }
+    }
+}
 
 impl LiveWindows {
     /// Lists `window` until the owner rendering it is disposed (it closes).
     fn add(window: WindowRef) {
         let live = super::global::<Self>();
         let id = window.id.clone();
-        live.update(|l| l.0.push(window));
+        let picks = Rc::new(WindowPicks {
+            owner: Owner::current(),
+            pending: RefCell::new(Some(Vec::new())),
+        });
+        live.update(|l| l.0.push((window, picks.clone())));
         super::cleanup(move || {
+            picks.close();
             if live.is_live() {
-                live.update(|l| l.0.retain(|w| !Rc::ptr_eq(&w.id, &id)));
+                live.update(|l| l.0.retain(|(w, _)| !Rc::ptr_eq(&w.id, &id)));
             }
         });
     }
@@ -905,15 +993,15 @@ impl LiveWindows {
     fn get(id: &str) -> Option<WindowRef> {
         super::global::<Self>().with_untracked(|l| {
             l.0.iter()
-                .find(|w| &*w.id == id && w.early.is_some_and(Early::is_open))
-                .cloned()
+                .find(|(w, _)| &*w.id == id && w.early.is_some_and(Early::is_open))
+                .map(|(w, _)| w.clone())
         })
     }
 
     fn count() -> usize {
         super::global::<Self>().with_untracked(|l| {
             l.0.iter()
-                .filter(|w| w.early.is_some_and(Early::is_open))
+                .filter(|(w, _)| w.early.is_some_and(Early::is_open))
                 .count()
         })
     }

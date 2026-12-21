@@ -453,16 +453,22 @@ under the same names. The Mac's app icon comes from its bundle (`CFBundleIconFil
 [mac-dev-bundle.md](mac-dev-bundle.md)), and its menu bar image is the tray's
 ([the tray](#the-tray)).
 
-**Optional taskbar button (not wired).** `platform/windows/taskbar.rs` owns a separate, unowned
+**Optional taskbar button.** `platform/windows/taskbar.rs` owns a separate, unowned
 zero-area popup with the app title and shared icon 1. NativeShell gives a zero-size declaration
 a normal window size. The adapter instead uses Win32 directly, without changing the dock, its
-proxy, the hidden host or the normal setup and pop-out windows. Nothing calls `set` yet.
+proxy, the hidden host or the normal setup and pop-out windows.
 
 Only the UI thread handles the popup. A show, Explorer restart or removal can deliver window
 messages before it returns. `WM_NCDESTROY` clears the matching handle without releasing the turn;
 failed removal retains a handle for cleanup, not for input. Activation and Close use the tray's
 Open and Quit requests, so the pump decides whether to restore Chat or ask before quitting.
-Window visibility alone doesn't prove that Explorer shows a button.
+The app queues a final removal on quit or restart, outside the optional retire barrier.
+A surviving popup handles Explorer's restart notice. The adapter reports the actual refresh
+failure or recovery under the show that owns that popup; General accepts it only for the matching
+attempt and confirmed choice on the current connection. An unconfirmed apply retries on the
+next accepted Settings snapshot, not immediately. A native refusal without a popup retries on
+the next confirmed change or new settings connection. Window visibility alone doesn't prove
+that Explorer shows a button.
 
 **Version resource.** `build.rs` also writes the executable's version resource: its
 `FileDescription` and `ProductName` are the edition's display name from the protocol's
@@ -655,7 +661,23 @@ tray's quit with its working-task question. The shared Settings picker projectio
 points. A custom point shows **Custom position** and describes its nearest preset without
 selecting it; only an explicit pick requests a save. The projection follows pending and refused
 saves through the existing Settings state. A `GeneralPress` carries a name's or the help box's
-text, so Settings presses aren't `Copy`, and its Debug prints only lengths. Show in the taskbar isn't drawn: NativeShell has no taskbar entry to show.
+text, so Settings presses aren't `Copy`, and its Debug prints only lengths.
+
+**Show in the taskbar** appears only on Windows, after Bar position.
+The switch displays the newest selection while saving, but the pump takes its native intent
+only from the current connection's confirmed setting. A UI-thread receipt settles only a still
+current attempt; a superseded receipt frees the slot for reconciliation, including a hide if the
+old show may have created a button. An Explorer refresh matching the waiting or settled show
+uses the same ownership check. A superseded show can't count as settled if the choice returns
+while erase blocks new work. On erase refusal the pump reconciles the confirmed choice; it
+doesn't retry an unchanged current refusal. A brain refusal belongs to that connection
+and confirmed choice. A change that could not be sent leaves the switch where it was and its
+warning stays with that displayed choice, even when an older save confirms it. An applicable save
+error and native failure can both show without rewriting preferences. General localizes these
+typed notices in the mounted row, not in the pump's screen projection. As for the quit warning,
+the switch's description keeps a polite caption mounted even when empty, so the first failure
+changes text the Windows backend already knows. The tray is independent.
+
 **Open when Windows starts**, **Open at login** on a Mac, is a switch over the system's own
 sign-in entry, its only record: nothing is saved beside it, so a choice the user made in Task
 Manager or System Settings is what the row reads. The row's label and its three lines are the
@@ -2170,6 +2192,13 @@ sequenceDiagram
   at its `if_at`. A sent press's clear keeps a draft retyped after an observed erase whole;
   otherwise it takes only the sent words off a field that still begins with them. Words that
   come home show in an untouched box, or else as the slot's "Not sent" item with Restore.
+- **Writes reach the field.** The field, and a Needs you card's reply field, show
+  `BoxEditor::value`: the draft, stamped with how many writes changed it. Each such write sends
+  the draft to the core again even when its words didn't change, so a takeover replaces a late
+  edit the read-only field refused instead of leaving it shown under a different draft. The core
+  sends nothing when the field already shows those words. Edits, declined writes and a clear that
+  keeps a retyped draft never stamp, and the platform still drops a value the field's newer edit
+  count outdates.
 - **Over speech.** A press only queued speech keeps out cuts it, as a hold does (the hold owner's
   "Hold over speech"), and waits on that run's drain as a `DrainSend`, which carries its permit
   and the pressed words, so those words go when the pair takes turns even after an edit; only the
@@ -3879,6 +3908,35 @@ same git revision. The root patches the existing `longbridge/nsh` source rather 
 a fork. `cargo xtask check-vendor` checks the resolved paths and patch records. On an
 upgrade, re-vendor the packages and their Apache licence, then reapply or retire the patches.
 
+For path-only file requests, the shared `EventPayload::FileRequest` formatter shows the request
+ID, path count and failure status, never the paths or error text. `JsEvent` forwards to that
+formatter; the waiting task still receives the original paths or error. Unsupported requests
+have fixed messages on both desktops. Windows reports thread-start failure with a fixed warning
+and logs only the HRESULT for open/save dialog failures.
+This hardens diagnostics before delivery; it does not enable a picker or change `pick_files`.
+
+`nsh-core` also has a dormant, single-file `element::pick_path_for` request. It requires
+the render-captured window and a separate, per-engine backend. Neither desktop registers
+one. Ordinary file-dialog support does not opt in, and refusal never opens a fallback.
+Copies of `FileRequest::OwnedOpen` share one start right. Cancellation before claim rules
+out a start even if a batch is lost. After claim it requests closure; only the running
+owner can acknowledge cleanup. Losing that owner leaves the request unretired.
+
+An empty root file event wakes the waiter. The path stays on the ticket until the unique
+future takes it or cancellation discards it, even after native retirement. The ticket keeps
+only fixed errors, never backend diagnostics. The mounted window tracks choices through
+transfer, independently of the wake slot. Detaching it or an ancestor, disposing the render
+owner or dropping the waiter revokes an unclaimed choice. A choice transfers only while the
+window's render owner and every owner above it are live, so no cleanup can take one while the
+window or an enclosing branch is being disposed. Closing a window revokes every pending choice
+before it runs any close callback, so one callback cannot start a sibling; if one panics, the
+remaining closes are skipped but every waiter is still woken. The waiter is armed before the
+host is notified, so an unwinding notifier still revokes the request. A detached window stays
+closed to new requests even if it is attached again. Window records drop before the
+reactive graph, so shutdown requests closure outside graph teardown. A caller must keep the same
+control through cleanup and result disposal or transfer: retirement alone does not prove
+disposal. No file is read and no attachment is authorized by this request.
+
 Ordinary workspace tests don't run the vendored core and engine tests. CI runs their library
 tests only for changes under `vendor/`, in a disposable NativeShell source tree at the pin.
 It verifies that the recorded patches reproduce the vendored source and unit ledgers.
@@ -4208,6 +4266,13 @@ selection. Multiline fills accept LF, not CR, so the text round-trips. The adapt
 the whole native write and restores the prior draft and selection on failure. Lowering the
 limit doesn't truncate a draft or block deletions. CI runs
 `text_input::sensitive` and focused ordinary RichEdit checks with the pinned gallery fonts.
+
+The `nsh-core` patch adds `Input::stamped_value` (`Prop::StampedValue`, `nsh_core::StampedValue`),
+for the message box's writes. The core takes it as `value`; the stamp only makes the element send
+it again when the text did not change, so the core compares it once more with what the input last
+reported. No backend changes. A sensitive input refuses it like `value`, and its Debug prints
+only the length and stamp. Its tests, `stamp` in the core's library tests, run in the pinned
+source tree with the patches applied, as above.
 
 The `nsh-core` patch finishes a computation that a read earlier in its own run disposed, such as a
 list letting a row go while one of the row's memos catches up (OSC-1727). Upstream stops that run
