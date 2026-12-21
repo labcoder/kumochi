@@ -108,6 +108,14 @@ impl Theme {
             Token::Black => rgb(0x0015_141b),
         }
     }
+    pub(crate) fn shape_label(&self, backing: Option<Color>) -> Rgb {
+        match backing {
+            Some(Color::Token(Token::White)) => self.resolve(&Color::Token(Token::Black)),
+            Some(Color::Token(Token::Black)) => self.resolve(&Color::Token(Token::White)),
+            Some(Color::Token(Token::Surface) | Color::Hex(_)) | None => self.fg,
+            Some(Color::Token(_)) => self.surface,
+        }
+    }
     /// The halo under strokes with no backing: the surface, faded so it softens rather than boxes
     /// what it meets.
     pub(crate) fn ink_halo(&self) -> Paint {
@@ -182,6 +190,8 @@ fn contrast(a: [f64; 3], b: [f64; 3]) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::display::{Item, Prim};
+    use serde_json::json;
     #[test]
     fn typed_colors_keep_the_spike_palette_and_host_overrides() {
         let theme = Theme {
@@ -238,6 +248,188 @@ mod tests {
                         );
                     }
                 }
+            }
+        }
+    }
+
+    fn prepared_shapes(theme: &Theme, put: &serde_json::Value) -> Vec<Item> {
+        use crate::{
+            Record, SceneEvent,
+            display::WideMeasure,
+            layout::{SurfaceGeometry, recover},
+            parse_draw_record,
+        };
+        use std::sync::{Arc, atomic::AtomicBool};
+
+        let Record::Begin(header) =
+            parse_draw_record(br#"{"begin":{"scene":"labels","surface":"overlay","alt":""}}"#)
+                .expect("header")
+        else {
+            panic!("begin");
+        };
+        let record = json!({"step":{"id":"s","put":put}});
+        let Record::Step(step) = parse_draw_record(record.to_string().as_bytes()).expect("step")
+        else {
+            panic!("step");
+        };
+        let log = [SceneEvent::Step {
+            revision: 1,
+            step: Arc::new(step),
+        }];
+        let (_, layout) = recover(
+            header,
+            &log,
+            SurfaceGeometry::Overlay {
+                default_canvas: [960.0, 600.0],
+            },
+            &Arc::new(theme.clone()),
+            &mut WideMeasure,
+            &AtomicBool::new(false),
+            None,
+        )
+        .expect("prepared drawing");
+        layout.items()
+    }
+
+    fn label(item: &Item) -> Paint {
+        let Some(Prim::Text { color, .. }) = item.primitives.last() else {
+            panic!("shape label");
+        };
+        *color
+    }
+
+    fn fill_paint(item: &Item) -> Paint {
+        match item.primitives[0] {
+            Prim::Rect {
+                fill: Some(color), ..
+            }
+            | Prim::Fill { color, .. } => color,
+            _ => panic!("shape fill"),
+        }
+    }
+
+    fn label_contrast(item: &Item, back: Paint) -> f64 {
+        let ink = label(item);
+        assert_eq!((item.opacity, back.opacity, ink.opacity), (1.0, 1.0, 1.0));
+        contrast(channels(ink.rgb), channels(back.rgb))
+    }
+
+    #[test]
+    fn shape_labels_meet_aa_on_their_own_palette_fill() {
+        for fill in [
+            "blue", "green", "amber", "red", "purple", "teal", "orange", "pink", "accent", "fg",
+            "muted", "gray", "surface", "white", "black",
+        ] {
+            for (name, theme) in [("Dusk", Theme::default()), ("Day", Theme::light())] {
+                let items = prepared_shapes(
+                    &theme,
+                    &json!([{"shape":{
+                        "id":"a","kind":"rect","box":[0,0,120,40],"width":0,"fill":fill,"label":"A"
+                    }}]),
+                );
+                let ratio = label_contrast(&items[0], fill_paint(&items[0]));
+                assert!(ratio >= 4.5, "{name}: label on {fill} is {ratio:.2}");
+            }
+        }
+    }
+
+    #[test]
+    fn shape_labels_contrast_with_a_border_covering_the_entire_fill() {
+        for theme in [Theme::default(), Theme::light()] {
+            for (fill, border) in [("blue", "surface"), ("surface", "blue")] {
+                let items = prepared_shapes(
+                    &theme,
+                    &json!([{"shape":{
+                        "id":"a","kind":"rect","box":[40,40,120,40],"fill":fill,
+                        "color":border,"width":20,"label":"A"
+                    }}]),
+                );
+                let Prim::Rect {
+                    border: Some((back, _)),
+                    ..
+                } = items[0].primitives[0]
+                else {
+                    panic!("bordered label");
+                };
+                let ratio = label_contrast(&items[0], back);
+                assert!(ratio >= 4.5, "label on {border} border is {ratio:.2}");
+            }
+        }
+    }
+
+    #[test]
+    fn shape_labels_in_a_polygon_cutout_keep_contrast_on_the_underlying_surface() {
+        for theme in [Theme::default(), Theme::light()] {
+            let items = prepared_shapes(
+                &theme,
+                &json!([
+                    {"shape":{"id":"s","kind":"rect","box":[0,0,240,240],"fill":"surface","width":0}},
+                    {"shape":{"id":"a","kind":"polygon","fill":"blue","width":0,"label":"A",
+                        "points":[[0,0],[240,0],[240,40],[40,40],[40,240],[0,240]]}}
+                ]),
+            );
+            let ratio = label_contrast(&items[1], fill_paint(&items[0]));
+            assert!(ratio >= 4.5, "label over cutout is {ratio:.2}");
+        }
+    }
+
+    #[test]
+    fn shape_labels_at_the_wrap_cap_cannot_assume_centered_clearance() {
+        let long = "W".repeat(400);
+        for theme in [Theme::default(), Theme::light()] {
+            let wide = |text: &str, width: u16| {
+                prepared_shapes(
+                    &theme,
+                    &json!([{"shape":{
+                        "id":"a","kind":"rect","box":[0,0,6400,4600],"fill":"blue",
+                        "color":"surface","width":width,"label":text
+                    }}]),
+                )
+            };
+            let capped = wide(&long, 2100);
+            let Prim::Rect {
+                border: Some((back, _)),
+                ..
+            } = capped[0].primitives[0]
+            else {
+                panic!("inset border");
+            };
+            let ratio = label_contrast(&capped[0], back);
+            assert!(ratio >= 4.5, "capped label on left border is {ratio:.2}");
+            for items in [wide("A", 2100), wide(&long, 0)] {
+                assert!(label_contrast(&items[0], fill_paint(&items[0])) >= 4.5);
+            }
+        }
+    }
+
+    #[test]
+    fn shape_labels_need_room_for_the_whole_measured_box() {
+        for theme in [Theme::default(), Theme::light()] {
+            let backed = prepared_shapes(
+                &theme,
+                &json!([
+                    {"shape":{"id":"fit","kind":"rect","box":[0,0,64,45],"fill":"blue","width":0,"label":"AAAAAAAA"}},
+                    {"shape":{"id":"round","kind":"circle","box":[240,0,60,60],"fill":"blue","label":"A"}},
+                    {"shape":{"id":"wide","kind":"ellipse","box":[320,0,100,40],"fill":"blue","label":"A"}}
+                ]),
+            );
+            assert_eq!(backed.len(), 3);
+            for item in &backed {
+                assert!(label_contrast(item, fill_paint(item)) >= 4.5);
+            }
+            let uncertain = prepared_shapes(
+                &theme,
+                &json!([
+                    {"shape":{"id":"wrap","kind":"rect","box":[80,0,64,44],"fill":"blue","width":0,"label":"AAAAAAAA"}},
+                    {"shape":{"id":"inset","kind":"rect","box":[160,0,64,40],"fill":"blue","color":"surface","width":12,"label":"A"}},
+                    {"shape":{"id":"dashes","kind":"rect","box":[240,0,64,40],"fill":"surface","color":"blue","dash":true,"width":20,"label":"A"}},
+                    {"shape":{"id":"radius","kind":"rect","box":[320,0,64,45],"radius":12,"fill":"blue","width":0,"label":"AAAAAAAA"}},
+                    {"shape":{"id":"corner","kind":"circle","box":[440,0,40,40],"fill":"blue","width":0,"label":"AAA"}}
+                ]),
+            );
+            assert_eq!(uncertain.len(), 5);
+            for item in &uncertain {
+                assert_eq!(label(item).rgb, theme.fg);
             }
         }
     }

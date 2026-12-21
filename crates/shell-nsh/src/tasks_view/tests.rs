@@ -827,6 +827,95 @@ fn an_open_reply_field_is_named_for_its_task_and_sends_its_words_there() {
     );
 }
 
+type CardStep = Box<dyn FnOnce(TasksState)>;
+
+thread_local! {
+    static CARD_STEPS: std::cell::Cell<Option<async_channel::Sender<CardStep>>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Task 2's reply open over custody's desk; the test runs each step inside the view.
+struct Rejoining;
+
+impl Component for Rejoining {
+    type Props = ();
+    type Event = NoEvent;
+
+    fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+        let state = TasksState::fixture();
+        state.cards.set(shown());
+        let send = CardDesk::new(state, |_| {}).send();
+        state.toggle(ThreadId(2));
+        let (step, steps) = async_channel::unbounded::<CardStep>();
+        CARD_STEPS.set(Some(step));
+        drop(nsh_core::element::spawn(async move {
+            while let Ok(step) = steps.recv().await {
+                step(state);
+            }
+        }));
+        content(state, || false, send)
+    }
+}
+
+/// A card's reply field leaves its task's slot, refuses a late edit that was already on its way,
+/// then takes the slot back with the task's empty draft: the empty words reach the field once and
+/// replace the refused edit. Mutation: bind the reply's draft as a plain value.
+#[test]
+fn a_reply_that_takes_its_slot_back_replaces_a_refused_late_edit() {
+    let mut core = Core::new(
+        TextEngine::default(),
+        Extent::new(Points(520.0), Points(1200.0)),
+    );
+    core.set_tokens(palette::tokens().expect("the product theme"));
+    core.mount_root(&Root::new::<Rejoining>(|| ()));
+    let field = reply_field(&core.commit().expect("the overview mounted").items);
+    let values = |core: &mut Core<TextEngine>, step: CardStep| {
+        let steps = CARD_STEPS.take().expect("mounted");
+        steps.try_send(step).expect("the view runs steps");
+        CARD_STEPS.set(Some(steps));
+        core.run_component_tasks();
+        let items = core.commit().map_or_default(|batch| batch.items);
+        assert!(
+            !items.iter().any(|i| matches!(i,
+                MountItem::Delete { id } | MountItem::Remove { id } if *id == field)),
+            "the reply field stays"
+        );
+        (items.iter())
+            .filter_map(|i| match i {
+                MountItem::InputValue { id, text, count } if *id == field => {
+                    Some((text.clone(), *count))
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let pane = std::rc::Rc::new(std::cell::Cell::new(None));
+    let left = values(&mut core, {
+        let pane = std::rc::Rc::clone(&pane);
+        Box::new(move |state| {
+            state
+                .cards
+                .update(|cards| pane.set(cards.reply_pane.take()));
+        })
+    });
+    assert_eq!(left, [], "leaving writes nothing");
+    core.input_changed(field, "x", 1);
+    let late = EventPayload::Text {
+        text: "x".into(),
+        count: 1,
+    };
+    core.component_event(field, EventKind::ChangeText, &late);
+    let back = values(
+        &mut core,
+        Box::new(move |state| state.cards.update(|cards| cards.reply_pane = pane.get())),
+    );
+    assert_eq!(
+        back,
+        [(String::new(), 1)],
+        "the empty draft replaces the refused edit"
+    );
+}
+
 thread_local! {
     static CLOSED: RefCell<Vec<TasksInput>> = const { RefCell::new(Vec::new()) };
 }
@@ -1620,6 +1709,10 @@ mod detail {
             core: &mut Core<TextEngine>,
             events: Vec<NativeEvent>,
         ) -> Vec<MountItem> {
+            // A later turn of the engine: the display frame the last commit asked for came first.
+            if core.wants_frame() {
+                core.run_frame(nsh_core::time::now());
+            }
             for event in events {
                 let (tasks, composer, _) = self.shell.chat.card_route();
                 match &event {
@@ -1650,6 +1743,18 @@ mod detail {
                 .filter(|frame| !matches!(frame, DataToBrain::PageRequest { .. }))
                 .collect()
         }
+    }
+
+    /// The rest of the engine's turn after an event: its component tasks, then its one commit.
+    fn turn(core: &mut Core<TextEngine>) -> Vec<MountItem> {
+        core.run_component_tasks();
+        core.commit().map_or_else(Vec::new, |batch| batch.items)
+    }
+
+    /// The engine's next turn, a display frame later.
+    fn next_frame(core: &mut Core<TextEngine>) -> Vec<MountItem> {
+        core.run_frame(nsh_core::time::now());
+        turn(core)
     }
 
     fn press(core: &mut Core<TextEngine>, id: NodeId) {
@@ -1872,11 +1977,10 @@ mod detail {
         drop(panel.pump(&mut core));
         assert_eq!(words(), ("card words".into(), "Kumo words".into(), None));
         press(&mut core, labelled_input(&items, "Tasks"));
-        let returned = core
-            .commit()
-            .expect("the retained pane shows before another pump turn");
+        drop(turn(&mut core));
+        let returned = next_frame(&mut core);
         assert_ne!(
-            labelled_input(&returned.items, "Start a task"),
+            labelled_input(&returned, "Start a task"),
             labelled_input(&items, "Message Kumo"),
             "New has a field of its own"
         );
@@ -1932,9 +2036,12 @@ mod detail {
         assert_eq!(words(), (String::new(), "task words".into(), None));
         press(&mut core, labelled_input(&items, "Chat"));
         drop(panel.pump(&mut core));
+        // The box enters Kumo's slot at the next frame, once the task's field went read-only.
+        drop(panel.pump(&mut core));
         assert!(chat.card_route() == (None, Some(current.clone()), Open::Task(CARD)));
         assert_eq!(words(), (String::new(), "Kumo words".into(), None));
         press(&mut core, labelled_input(&items, "Tasks"));
+        drop(panel.pump(&mut core));
         drop(panel.pump(&mut core));
         assert!(
             matches!(chat.card_route(), (Some(entered), Some(visit), Open::Task(CARD))
@@ -1947,10 +2054,11 @@ mod detail {
         assert_eq!(first_owner, (Target::Task(CARD), revision, None, false));
     }
 
-    /// Task 3's focused field, left for Kumo's chat, delivers an edit and an Enter late: Kumo's
-    /// words stay Kumo's, nothing is sent, and task 3 keeps its own words. Kumo's own field takes
-    /// the focus, then edits and sends as before. Mutation: mount one field for every address, or
-    /// make it without the old one's focus.
+    /// Task 3's focused field, left for Kumo's chat, delivers an edit and an Enter late: the field
+    /// stays until its box has left, so the edit reaches task 3's draft, Kumo's words stay Kumo's
+    /// and nothing is sent. Kumo's own field takes the focus, then edits and sends as before.
+    /// Mutation: mount one field for every address, make it without the old one's focus, or make
+    /// it again before its box leaves.
     #[test]
     fn an_old_fields_change_and_submit_touch_only_its_own_draft() {
         let (mut panel, mut core, items, _) = questioned();
@@ -1972,11 +2080,24 @@ mod detail {
             text: "task words, late".into(),
             count: 2,
         };
-        // Queued behind the press in the same turn, before the commit that removes the field: the
-        // node still hears them, and its replaced listeners write nobody's draft.
+        // Queued behind the press in the same turn, before the commit that makes the field
+        // read-only: its box left, so the edit is late words for task 3 and the Enter sends nothing.
         core.input_changed(old, "task words, late", 2);
         assert!(core.component_event(old, EventKind::ChangeText, &late));
         assert!(core.component_event(old, EventKind::SubmitEditing, &late));
+        // Its box left, so this turn's commit makes it read-only and keeps it listening: an edit
+        // the platform delivers before the next frame makes the field again still reaches task 3.
+        let left = turn(&mut core);
+        let locked = (left.iter()).any(|item| {
+            matches!(item, MountItem::Input { id, config } if *id == old && !config.editable)
+        });
+        assert!(locked, "the old field is read-only before it goes");
+        let queued = EventPayload::Text {
+            text: "task words, late.".into(),
+            count: 3,
+        };
+        core.input_changed(old, "task words, late.", 3);
+        assert!(core.component_event(old, EventKind::ChangeText, &queued));
         let kumo = panel.pump(&mut core);
         let field = labelled_input(&kumo, "Message Kumo");
         assert_ne!(field, old, "Kumo's field is made again");
@@ -1997,10 +2118,10 @@ mod detail {
         assert_eq!(panel.turns(), []);
 
         // After the commit, the old field is gone: its late events reach no node.
-        core.input_changed(old, "task words, later", 3);
+        core.input_changed(old, "task words, later", 4);
         let later = EventPayload::Text {
             text: "task words, later".into(),
-            count: 3,
+            count: 4,
         };
         assert!(!core.component_event(old, EventKind::ChangeText, &later));
         assert!(!core.component_event(old, EventKind::SubmitEditing, &later));
@@ -2020,7 +2141,7 @@ mod detail {
         press(&mut core, labelled_input(&items, "Tasks"));
         drop(panel.pump(&mut core));
         drop(panel.pump(&mut core));
-        assert_eq!(words().1, "task words");
+        assert_eq!(words().1, "task words, late.");
     }
 }
 

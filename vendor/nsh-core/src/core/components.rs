@@ -1481,8 +1481,9 @@ pub(super) struct Components {
     next_screen_color: u32,
     /// Requests on local paths (`pick_paths`, `open_path`, ...), by
     /// request id: their answers.
-    file_requests: FxHashMap<u32, FileAnswer>,
-    next_file_request: u32,
+    pub(super) file_requests: FxHashMap<u32, FileAnswer>,
+    pub(super) pick_backend: Option<crate::file_dialog::PickBackend>,
+    pub(super) next_file_request: u32,
     /// HTTP requests of tasks (`ui::fetch`), by request id: what arrived
     /// so far and the answer.
     fetches: FxHashMap<u32, PendingFetch>,
@@ -1657,6 +1658,7 @@ impl Default for Components {
             screen_colors: FxHashMap::default(),
             next_screen_color: 1,
             file_requests: FxHashMap::default(),
+            pick_backend: None,
             next_file_request: 1,
             next_clipboard_read: 1,
             picks: FxHashMap::default(),
@@ -8709,16 +8711,57 @@ impl<M: TextEngine> Core<M> {
                     answer.deliver(Vec::new(), Some(refused));
                     return;
                 }
-                let id = self.components.next_file_request;
+                let mut id = self.components.next_file_request;
+                while self.components.file_requests.contains_key(&id) {
+                    id = id.wrapping_add(1);
+                }
+                if let FileRequest::OwnedOpen(ticket) = &request {
+                    let owner = ticket.owner();
+                    let mounted = owner != ROOT_ID
+                        && self.id_in_tree(owner)
+                        && self.window_ids.values().any(|(node, _)| *node == owner);
+                    let (Some(backend), Some(window), FileAnswer::Owned(origin, _, _)) = (
+                        self.components.pick_backend.clone().filter(|_| mounted),
+                        self.windows.get_mut(&owner),
+                        &answer,
+                    ) else {
+                        answer.deliver(
+                            Vec::new(),
+                            Some("owned file selection is unavailable".into()),
+                        );
+                        return;
+                    };
+                    let mount = window.picks.get_or_insert_with(|| {
+                        Rc::new(crate::element::desktop::PickMount(origin.clone()))
+                    });
+                    if !mount.0.ptr_eq(origin) {
+                        answer.deliver(
+                            Vec::new(),
+                            Some("file selection needs a mounted window".into()),
+                        );
+                        return;
+                    }
+                    if !ticket.bind(backend, id) {
+                        answer.deliver(Vec::new(), None);
+                        return;
+                    }
+                }
                 self.components.next_file_request = id.wrapping_add(1);
                 self.components.file_requests.insert(id, answer);
-                let _ = self.apply_op(Op::Command {
-                    id: crate::ROOT_ID,
-                    command: Command::FileRequest {
-                        id,
-                        request: Box::new(request),
-                    },
-                });
+                if self
+                    .apply_op(Op::Command {
+                        id: crate::ROOT_ID,
+                        command: Command::FileRequest {
+                            id,
+                            request: Box::new(request),
+                        },
+                    })
+                    .is_err()
+                    && let Some(FileAnswer::Owned(_, control, _)) =
+                        self.components.file_requests.get(&id)
+                {
+                    control.refuse("file request submission failed");
+                }
             }
         }
     }
@@ -9630,7 +9673,17 @@ impl<M: TextEngine> Core<M> {
                 else {
                     return false;
                 };
-                if let Some(answer) = self.components.file_requests.remove(request) {
+                if let Some(FileAnswer::Owned(_, control, _)) =
+                    self.components.file_requests.get(request)
+                {
+                    if control.ready()
+                        && paths.is_empty()
+                        && error.is_none()
+                        && let Some(answer) = self.components.file_requests.remove(request)
+                    {
+                        answer.deliver(Vec::new(), None);
+                    }
+                } else if let Some(answer) = self.components.file_requests.remove(request) {
                     answer.deliver(paths.clone(), error.clone());
                 }
                 true

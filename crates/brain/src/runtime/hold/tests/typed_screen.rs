@@ -618,7 +618,7 @@ async fn hold_and_typed_captures_exclude_each_other() {
     let aim = crate::runtime::hold::screen::Aim {
         point: PhysicalPoint([0, 0]),
         excluded: 0,
-        ink: kumochi_protocol::geometry::PointerPath(Vec::new()),
+        ink: kumochi_protocol::geometry::PointerPath(Vec::new()).into(),
     };
     assert!(!desk.brain.holds.start(KEY, aim, LEASE, screen_deadline()));
     assert!(matches!(

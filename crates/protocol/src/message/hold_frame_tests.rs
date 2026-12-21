@@ -721,6 +721,48 @@ fn a_pointer_path_holds_at_most_2048_points() {
 }
 
 #[test]
+fn visible_release_appends_a_bounded_content_free_control_tag() {
+    use crate::geometry::{DisplayRef, PhysicalRect, VisiblePath, VisiblePoint, VisibleTrail};
+    use std::num::NonZeroU8;
+
+    let corner = PhysicalPoint([i32::MIN, i32::MAX]);
+    let sample = VisiblePoint {
+        point: corner,
+        alpha: NonZeroU8::MAX,
+    };
+    let message = ControlToBrain::ScreenReleaseVisible {
+        gesture: GESTURE,
+        lease: LEASE,
+        t_qpc: u64::MAX,
+        excluded_qpc: u64::MAX,
+        pointer: ReleasePointer(corner),
+        ink: Box::new(VisibleTrail {
+            display: DisplayRef(PhysicalRect {
+                origin: corner.0,
+                size: [u32::MAX; 2],
+            }),
+            path: VisiblePath::try_from(vec![sample; 2048]).unwrap(),
+        }),
+        notice: Some(super::NoticeRevision(std::num::NonZeroU64::MAX)),
+    };
+    let payload = postcard::to_allocvec(&message).unwrap();
+    assert_eq!(payload[0], 48);
+    round_trip(&message, Pipe::Control, 22_602);
+    redacted(&message, Direction::ToBrain, "ScreenReleaseVisible", 22_602);
+    assert!(!format!("{message:?}").contains(&i32::MIN.to_string()));
+    assert!(!format!("{sample:?}").contains("255"));
+    assert!(postcard::from_bytes::<ControlToBrain>(&payload[..payload.len() - 1]).is_err());
+    for invalid in [
+        vec![(corner, 1_u8)],
+        vec![(corner, 1_u8); 2049],
+        vec![(corner, 1_u8), (corner, 0_u8)],
+    ] {
+        let bytes = postcard::to_allocvec(&invalid).unwrap();
+        assert!(postcard::from_bytes::<VisiblePath>(&bytes).is_err());
+    }
+}
+
+#[test]
 fn where_the_user_pointed_is_absent_from_debug_and_from_the_tap() {
     const IN_PATH: i32 = 1_357_924_680;
     const AT_RELEASE: i32 = -1_246_813_579;

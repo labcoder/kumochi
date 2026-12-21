@@ -81,9 +81,40 @@ stage builds the hold's own line the same way, through `Mesh::hold_line` (below)
 border is the band between a rect's outline and its inset, one quad of its own per outline
 edge. Main fills that band even-odd, which covers the same area.
 
-A draw-in or a dash phase changes per frame without a rebuild, so each vertex carries what a
-rasterizer needs to place it. A consumer interpolates `along`, `reveal` and `weight` across a
-triangle, and reads `skip` flat from the triangle's first index:
+The analytic hold-mask builder is separate from the active Lyon hold line. It writes the
+pink core before the white edge so the core takes priority where both layers cover a
+sample. At joins and retraces the coverage pass must take the maximum alpha contribution
+per sample and layer before compositing, rather than blending each segment. Each pair emits one strip
+and two cap quads per layer: **16 vertices and 36 indices per pair, across both layers**.
+The mask interpolates `along` (the signed cap offset along the axis, zero on the strip)
+and `skip` (the signed offset across the axis), rejecting coverage outside the radius in
+`Piece::length`. It also interpolates `reveal`, the endpoint birth in milliseconds:
+the strip blends the two births, and each cap keeps its endpoint's birth. Coincident
+endpoints use the first birth for the whole disc. The builder reuses the reserved mesh and
+keeps the 30 px width limit.
+
+The stage can exercise the mask without selecting it for the live hold, which still uses
+Lyon, as do picture strokes. The dormant path reuses the hold's upload slot. Its shader
+interpolates capsule offsets and hold-relative age, writing max alpha into the core and rim
+channels of a four-sample RG8 coverage texture. The final draw adds the core's coverage
+and only the part of the rim's coverage above it, with alpha equal to the larger of the
+two channels. This preserves a fresh rim crossing a faded core without building up
+opacity on retraces. The pass blends
+once per sample over the pictures before the existing resolve. The full-target texture
+and 16 bytes of parameters are charged to the existing GPU budget; exceeding it refuses
+the mask rather than allocating beyond it.
+
+Births and the draw clock are whole milliseconds from the same monotonic hold start, through
+2^24 ms inclusive. A new revision validates the births and rebuilds the mesh; changing only
+the clock stages new parameters, not geometry. This stages a small transient write in
+wgpu, so live activation must coalesce ticks that cannot submit. The pipelines stay on the
+device; a clear removes the ink but leaves a same-size texture available for reuse. A size
+change or budget pressure on the idle texture retires its charge under the same
+tracked-submission accounting as other GPU resources.
+
+A picture draw-in or dash phase changes per frame without a rebuild. The picture pipeline
+interpolates `along`, `reveal` and `weight` across a triangle and reads `skip` flat from the
+triangle's first index:
 
 - **Strokes.** A pixel's source distance, which dashes and reveal walk, is the interpolated
   `along` plus the first vertex's `skip`, and its reveal is that distance over its piece's

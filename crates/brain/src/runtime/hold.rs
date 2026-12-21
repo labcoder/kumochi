@@ -60,8 +60,9 @@ enum NoScreen {
     TooLate,
     /// No worker client, or the hold isn't pending or already has a part.
     NotStarted,
-    /// A release whose path has more than `MAX_PATH_POINTS` points.
-    PathTooLong,
+    /// A release whose path exceeds `MAX_PATH_POINTS` or whose visible pointer or path sample
+    /// lies outside its named display.
+    InvalidPath,
     /// A release for no screen hold, for one that isn't armed, or for one whose choice changed.
     NotArmed,
     /// A release whose exclusion stamp is earlier than its own stamp.
@@ -600,7 +601,8 @@ impl Brain {
                     }
                 }
             }
-            ControlToBrain::ScreenRelease { gesture, .. } => {
+            ControlToBrain::ScreenRelease { gesture, .. }
+            | ControlToBrain::ScreenReleaseVisible { gesture, .. } => {
                 self.screen_release(key(*gesture), message, link)?;
             }
             ControlToBrain::ScreenOfferFor(asked) => {

@@ -113,6 +113,7 @@
       "bar-attention-ring": "transparent",
       "light-error": "#F27A8A",
       "kumo-mid": "#D3CEFC",
+      "kumo-greeting": "#D3CEFC",
       "kumo-floor": "#A6D0FF",
       "kumo-shadow": "#07061A"
     },
@@ -162,6 +163,7 @@
       "bar-attention-ring": "#E8875A",
       "light-error": "#E8566C",
       "kumo-mid": "#C9C3FA",
+      "kumo-greeting": "#A99CF1",
       "kumo-floor": "#93C0F7",
       "kumo-shadow": "#4F548C"
     }

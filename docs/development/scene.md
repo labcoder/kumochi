@@ -95,8 +95,8 @@ states these minimums and the positive bounds of circle `r`, path `scale`, text 
 `max_width` and highlight `pad`; box and size components are checked only at
 admission. `set` cannot change a width. `set color` on a shape or path with a fill recolours
 the fill as well as the outline, as an `anim` colour track paints those two, so "make it red"
-reaches a filled shape. Unlike a colour track, it leaves a shape's label at the theme
-foreground. A `set` therefore can't give a filled shape an outline colour unlike its fill; that
+reaches a filled shape. Unlike a colour track, it reselects the shape's default label ink
+at preparation. A `set` therefore can't give a filled shape an outline colour unlike its fill; that
 takes a remove and a new put (`shortcut:` in `layout::prepare::patch`). Drawings saved before
 this rule recover with it too: an old `set color` on a filled shape now recolours its fill. The
 layout version stays 2, because a bump would make recovery skip and clear every stored scene.
@@ -1093,6 +1093,25 @@ and the spotlight's scrim (`Theme::scrim`) stays dark in both. A test keeps text
 and the line color at 3:1 on the backings drawings paint: a chart frame, a node, and a table row
 tinted with the ink's own hue, each over a black and a white desktop. Host foreground/accent
 overrides don't change the named hues.
+
+For an opaque palette-filled shape, `layout::primitives` checks the measured label box
+before choosing ink. Normally the box is centered. On a shape wider than `MAX_LABEL_WIDTH`,
+a measurement reaching that cap (rounded up to a pixel) can mean the shaper centered the
+text within a narrower wrap at the left edge. The backing check then requires coverage
+across the full shape width without changing the label's position or wrap.
+
+A rectangle can back the label inside the outline and clear of
+rounded corners. A solid inset border that consumes the entire interior is itself the
+backing. For circles and ellipses the box plus stroke clearance must fit in the diamond
+joining the four axis extremes, inside the flattened fill. These checks are conservative:
+arbitrary polygons (whose centers can be empty), mixed or uncertain backings, overflow,
+unfilled shapes, literal RGB fills and shapes authored below full opacity keep `theme.fg`.
+
+On a known backing `Theme::shape_label` pairs the palette's inks with `theme.surface`,
+the `surface` token (raised surface) with `theme.fg`, and fixed `white` and `black` with
+each other. These pairs meet 4.5:1 in both built-in palettes for solid, unmodified paint.
+This is a local layout decision, not a check of glyph overhang, transformed or overlapping
+art, the desktop or sampled motion. Colour and opacity tracks still apply to the whole item.
 
 Ink with no backing of its own meets whatever is behind the overlay, so it gets a halo
 (OSC-1492). Lines, paths, shapes, text, callouts, highlights and edges are haloed kinds

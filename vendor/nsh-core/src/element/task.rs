@@ -1,3 +1,4 @@
+// Modified for Kumochi: wake owned file choices without copying paths.
 //! Async tasks ([`super::spawn`]): futures run on the engine thread (they
 //! may hold signals and other `!Send` handles) by a small executor of the
 //! core, polled inside a tokio runtime's context, so the tokio ecosystem
@@ -339,6 +340,11 @@ pub(crate) enum NotificationAction {
 /// A request on local paths waiting for the platform's answer
 /// ([`Action::FileRequest`]).
 pub(crate) enum FileAnswer {
+    Owned(
+        std::rc::Weak<super::desktop::WindowPicks>,
+        crate::file_dialog::PickControl,
+        AnswerSlot<()>,
+    ),
     /// The paths picked in the open dialog, none when cancelled.
     OpenDialog(AnswerSlot<Result<Option<Vec<std::path::PathBuf>>, String>>),
     /// The path chosen in the save dialog, none when cancelled.
@@ -354,6 +360,15 @@ impl FileAnswer {
     /// `error`.
     pub(crate) fn deliver(self, mut paths: Vec<std::path::PathBuf>, error: Option<String>) {
         match self {
+            FileAnswer::Owned(_, control, slot) => {
+                if error.is_some() {
+                    control.refuse("owned file selection is unavailable");
+                }
+                let waker = slot.borrow_mut().set_value(());
+                if let Some(waker) = waker {
+                    waker.wake();
+                }
+            }
             FileAnswer::OpenDialog(slot) => slot.borrow_mut().deliver(match error {
                 Some(error) => Err(error),
                 None => Ok((!paths.is_empty()).then_some(paths)),

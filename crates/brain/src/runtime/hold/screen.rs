@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use kumochi_protocol::geometry::{PhysicalPoint, PointerPath};
+use kumochi_protocol::geometry::PhysicalPoint;
 use kumochi_protocol::message::{
     CaptureFailure, CaptureFor, ConnectionKind, ControlToBrain, ControlToShell, LeaseGeneration,
     ModelSlug, NoticeRevision, ScreenHolds,
@@ -18,7 +18,7 @@ use crate::context::{Screen, ScreenClass};
 use crate::coordinator::{CaptureKey, HoldKey};
 use crate::runtime::{Full, Link};
 use crate::screen::{
-    CaptureDeadline, Closed, Generation, HoldClient, MAX_TTL, Refusal, ScreenContext,
+    CaptureDeadline, Closed, Generation, HoldClient, MAX_TTL, Refusal, ReleaseInk, ScreenContext,
 };
 
 /// How long the shell's exclusion lease keeps Kumochi's windows out of a capture.
@@ -117,7 +117,7 @@ impl std::fmt::Debug for ScreenEvent {
 pub(super) struct Aim {
     pub(super) point: PhysicalPoint,
     pub(super) excluded: u64,
-    pub(super) ink: PointerPath,
+    pub(super) ink: ReleaseInk,
 }
 
 impl super::Holds {
@@ -365,36 +365,52 @@ impl crate::runtime::Brain {
         message: &ControlToBrain,
         link: &mut Link<'_, '_>,
     ) -> Result<(), Full> {
-        let ControlToBrain::ScreenRelease {
-            lease,
-            t_qpc,
-            excluded_qpc,
-            pointer,
-            path,
-            notice,
-            ..
-        } = message
-        else {
-            return Ok(());
+        let (lease, t_qpc, excluded_qpc, pointer, notice, trail) = match message {
+            ControlToBrain::ScreenRelease {
+                lease,
+                t_qpc,
+                excluded_qpc,
+                pointer,
+                path,
+                notice,
+                ..
+            } => (
+                *lease,
+                *t_qpc,
+                *excluded_qpc,
+                pointer.0,
+                *notice,
+                path.clone().into(),
+            ),
+            ControlToBrain::ScreenReleaseVisible {
+                lease,
+                t_qpc,
+                excluded_qpc,
+                pointer,
+                ink,
+                notice,
+                ..
+            } => (
+                *lease,
+                *t_qpc,
+                *excluded_qpc,
+                pointer.0,
+                *notice,
+                ReleaseInk::Visible(ink.as_ref().clone()),
+            ),
+            _ => return Ok(()),
         };
-        self.holds.typed.seen(*lease);
+        self.holds.typed.seen(lease);
         if self.holds.pending.as_ref().is_some_and(|hold| {
             hold.key == key && matches!(hold.screen, ScreenPart::Capturing { .. })
         }) {
             tracing::info!("hold screen release dropped");
             return Ok(());
         }
-        // The only bound on a path's length: about 6,500 points fit in a control frame.
-        let started = if path.check().is_err() {
-            Err(NoScreen::PathTooLong)
+        let started = if trail.valid_for(pointer) {
+            self.hold_release(key, (lease, t_qpc, excluded_qpc), pointer, trail, notice)
         } else {
-            self.hold_release(
-                key,
-                (*lease, *t_qpc, *excluded_qpc),
-                pointer.0,
-                path.clone(),
-                *notice,
-            )
+            Err(NoScreen::InvalidPath)
         };
         tracing::info!(?started, "hold screen released");
         let Err(refused) = started else {
@@ -417,7 +433,7 @@ impl crate::runtime::Brain {
         key: HoldKey,
         (lease, t_qpc, excluded): (LeaseGeneration, u64, u64),
         point: PhysicalPoint,
-        ink: PointerPath,
+        ink: ReleaseInk,
         notice: Option<NoticeRevision>,
     ) -> Result<(), NoScreen> {
         let Some(hold) = self.holds.pending.as_ref().filter(|hold| {

@@ -1342,7 +1342,7 @@ impl FileContents {
 }
 
 /// Data delivered with an event.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub enum EventPayload {
     /// No data.
     None,
@@ -1488,6 +1488,37 @@ pub enum EventPayload {
     },
     /// A JSON value handed to JS as it is ([`EventKind::Host`]).
     Json(crate::JsonValue),
+}
+
+impl std::fmt::Debug for EventPayload {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        macro_rules! debug_payload {
+            ($($tuple:ident),+; $($named:ident { $($field:ident),+ }),+ $(,)?) => {
+                match self {
+                    Self::None => f.write_str("None"),
+                    Self::FileRequest { id, paths, error } => f
+                        .debug_struct("FileRequest")
+                        .field("id", id)
+                        .field("path_count", &paths.len())
+                        .field("failed", &error.is_some())
+                        .finish(),
+                    $(Self::$tuple(value) => f.debug_tuple(stringify!($tuple)).field(value).finish(),)+
+                    $(Self::$named { $($field),+ } => f.debug_struct(stringify!($named))
+                        $(.field(stringify!($field), $field))+.finish(),)+
+                }
+            };
+        }
+
+        debug_payload!(
+            Value, Map, Layout, Scroll, Image, Touch, Mouse, ContextMenu, Wheel, Pinch,
+            Key, Press, FileDrop, FileContents, Paste, TextDrop, TextLayout, Window, Json;
+            Pan { origin, translation, velocity_x, velocity_y, value_x, value_y },
+            PanCancelled { origin, translation, velocity_x, velocity_y, value_x, value_y },
+            Error { message }, Text { text, count }, FileDropAt { uris, page_position },
+            Picked { id, files }, Audio { id, event }, CanvasImage { id, result },
+            Native { name, data },
+        )
+    }
 }
 
 impl EventPayload {
@@ -3662,6 +3693,27 @@ pub fn dialog_default_button(buttons: &[DialogButton]) -> Option<usize> {
         .rposition(|b| b.style == DialogButtonStyle::Default)
 }
 
+/// An input's text as a Rust app's writes give it. The core takes it as [`Prop::Value`]; a new
+/// `stamp` (a new write) makes the element send it again though the text did not change, so the
+/// core compares it once more with what the input last reported and replaces an edit the app
+/// never took.
+#[derive(Clone, PartialEq, Eq)]
+pub struct StampedValue {
+    /// The text.
+    pub text: String,
+    /// The write the text is from: a new stamp is a new write.
+    pub stamp: u64,
+}
+
+impl std::fmt::Debug for StampedValue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StampedValue")
+            .field("len", &self.text.len())
+            .field("stamp", &self.stamp)
+            .finish()
+    }
+}
+
 /// A non-style property of a host node.
 #[derive(Debug, Clone, PartialEq, HostProps)]
 pub enum Prop {
@@ -3885,6 +3937,8 @@ pub enum Prop {
     /// `value`: the text, controlled by JS.
     #[prop(js = "value", on = INPUT, shared)]
     Value(String),
+    /// The text as a Rust app's writes give it ([`StampedValue`]).
+    StampedValue(StampedValue),
     /// `defaultValue`: the initial text.
     #[prop(js = "defaultValue", once, on = INPUT)]
     DefaultValue(String),
