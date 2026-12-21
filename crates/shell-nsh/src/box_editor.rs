@@ -17,8 +17,8 @@ use crate::platform::shell::chat::compose;
 
 type Post = Rc<dyn Fn(compose::Input)>;
 
-/// Writes a box remembers the words of until its field reports a stamp: an edit made on an older
-/// one is sent the draft again, unmerged.
+/// Writes a box remembers the words of until its field reports a stamp, besides the field's last
+/// edit: an edit made on an older one is sent the draft again, unmerged.
 const UNSEEN: usize = 8;
 
 /// Whether a box's field may be typed in.
@@ -41,10 +41,12 @@ pub(crate) struct BoxEditor {
     /// How many writes set the draft, from 1: the stamp that sends each one to its field, which
     /// reports with each edit the stamp it showed then (custody.md, "The write handshake").
     written: Signal<u64>,
-    /// What the field may show under each stamp it can still report: the words of each write since
-    /// its last edit, and that edit's text under its stamp. An edit made on an older stamp is
-    /// merged from there onto the draft (`edited_at`).
+    /// The words of each write since the field's last edit, by stamp: an edit made on an older
+    /// stamp is merged from there onto the draft (`edited_at`).
     shown: Stored<Vec<(u64, String)>>,
+    /// The field's last edit: its stamp and text, which the field's next edit under that stamp
+    /// was made on.
+    seen: Stored<(u64, String)>,
     /// Edits the field made while the box waited for its takeover: each stamp's words before the
     /// first and after the last, merged onto the takeover's words when it lands.
     waited: Stored<Vec<(u64, String, String)>>,
@@ -283,6 +285,7 @@ impl BoxEditor {
                 stored((0, None)),
                 stored(Vec::new()),
                 stored(Vec::new()),
+                stored((0, String::new())),
             )
         });
         let (
@@ -300,12 +303,14 @@ impl BoxEditor {
             left_stamp,
             shown,
             waited,
+            seen,
         ) = make;
         Self {
             draft,
             phase,
             written,
             shown,
+            seen,
             waited,
             id,
             at,
@@ -627,10 +632,13 @@ impl BoxEditor {
 
     /// The field reported `text` under `stamp`: the words it showed there before, if known.
     fn saw(self, stamp: u64, text: &str) -> Option<String> {
+        let (at, words) = self.seen.replace((stamp, text.to_owned()));
         self.shown.with(|shown| {
-            let base = (shown.iter().find(|(at, _)| *at == stamp)).map(|(_, words)| words.clone());
+            let written = shown.iter().find(|(at, _)| *at == stamp);
+            let base = (at == stamp)
+                .then_some(words)
+                .or_else(|| written.map(|(_, w)| w.clone()));
             shown.retain(|(at, _)| *at > stamp);
-            shown.insert(0, (stamp, text.to_owned()));
             base
         })
     }

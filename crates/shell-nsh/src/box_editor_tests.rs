@@ -932,6 +932,20 @@ fn keys_typed_before_a_takeover_shows_all_reach_the_draft() {
     }
 }
 
+/// More keys reach the field before a re-send shows than the box remembers writes: each re-send
+/// is one more write, yet the words the field last reported stay known, so every key lands. The
+/// Mac reports each step of a composition the same way. Mutation: forget the field's last report
+/// with the oldest write.
+#[test]
+fn more_keys_than_remembered_writes_all_reach_the_draft() {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let mut desk = Desk::new();
+    let (panel, _, left) = back_to_the_dock(&mut desk);
+    typed_on(&mut desk, panel, "kumo abc", left, ".defghijklmnop");
+    assert_eq!(panel.draft.get_untracked(), "kumo abcdefghijklmnop");
+}
+
 /// A deletion and a paste made on the words the dock left with reach the draft as made, before
 /// and after the takeover lands. Mutation: append an old-stamp edit's new text instead of
 /// merging it.
