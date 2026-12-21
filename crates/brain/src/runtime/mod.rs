@@ -262,8 +262,8 @@ pub(crate) struct Brain {
     fixture: Option<Ready>,
     #[cfg(debug_assertions)]
     fixture_engine: bool,
-    /// The screen marks replay is selected: every hold's decoded words become its fixed words,
-    /// so an unattended lane's silent hold still starts a run.
+    /// The screen marks replay is selected: every hold is answered with its fixed words instead
+    /// of the speech model's, so an unattended lane's silent hold still starts a run.
     #[cfg(draw_replay)]
     marks_words: bool,
     /// Store replies, never paused.

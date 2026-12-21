@@ -1007,17 +1007,32 @@ impl Brain {
             samples,
             reply,
         };
-        let result = if let Some(stt) = self.hold_voice().1 {
-            stt.decode_for(ask, decode)
-        } else {
-            decode.discard();
-            Err(HoldFailure::NotLoaded)
-        };
-        if let Err(failure) = result {
+        if let Err(failure) = self.hold_transcribe(ask, decode) {
             return self.hold_end(HoldStatus::Failed(failure), link);
         }
         self.holds.pending.as_mut().expect("pending decode").decode = Some(receive);
         Self::hold_status(key, HoldStatus::Transcribing, link)
+    }
+
+    /// Hands the hold's audio to the speech model. The screen marks replay answers with its fixed
+    /// words instead, whatever was said, so an unattended lane's silent hold still starts a run.
+    fn hold_transcribe(&self, ask: u64, decode: Decode) -> Result<(), HoldFailure> {
+        #[cfg(draw_replay)]
+        if self.marks_words {
+            let Decode {
+                mut samples, reply, ..
+            } = decode;
+            samples.zeroize();
+            let words = crate::engines::responses::replay::MARKS_WORDS.to_owned();
+            reply.send(SttResult::Text(words)).ok();
+            return Ok(());
+        }
+        if let Some(stt) = self.hold_voice().1 {
+            stt.decode_for(ask, decode)
+        } else {
+            decode.discard();
+            Err(HoldFailure::NotLoaded)
+        }
     }
 
     pub(super) fn hold_event(&mut self, event: Event, link: &mut Link<'_, '_>) -> Result<(), Full> {
@@ -1091,12 +1106,6 @@ impl Brain {
                 self.hold_decode(link)
             }
             Event::Decoded(_, SttResult::Text(text)) => {
-                #[cfg(draw_replay)]
-                let text = if self.marks_words {
-                    crate::engines::responses::replay::MARKS_WORDS.to_owned()
-                } else {
-                    text
-                };
                 if text.trim().is_empty() {
                     return self.hold_end(HoldStatus::Empty, link);
                 }
