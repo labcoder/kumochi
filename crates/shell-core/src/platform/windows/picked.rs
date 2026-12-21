@@ -7,7 +7,7 @@ use std::os::windows::fs::{MetadataExt as _, OpenOptionsExt as _};
 use std::os::windows::io::AsRawHandle as _;
 use std::path::Path;
 
-use windows::Win32::Foundation::{ERROR_INVALID_PARAMETER, HANDLE};
+use windows::Win32::Foundation::HANDLE;
 use windows::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_DEVICE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_OFFLINE,
     FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS, FILE_ATTRIBUTE_RECALL_ON_OPEN,
@@ -50,7 +50,7 @@ fn options() -> OpenOptions {
 }
 
 /// The open `file`'s length, once its handle shows a local regular file on a disk with its
-/// content present. `InvalidInput` otherwise, and when it can't tell whether the file is remote.
+/// content present. `InvalidInput` otherwise.
 fn check(file: &File) -> io::Result<u64> {
     let handle = HANDLE(file.as_raw_handle());
     // SAFETY: `handle` is the open file's, borrowed for the call.
@@ -72,11 +72,12 @@ fn check(file: &File) -> io::Result<u64> {
             size,
         )
     };
-    // Only a remote file answers; a local one is refused as an invalid class.
-    match asked {
-        Err(error) if error.code() == ERROR_INVALID_PARAMETER.to_hresult() => Ok(metadata.len()),
-        _ => Err(io::ErrorKind::InvalidInput.into()),
+    // Only a remote file answers. A local one fails the query, and not with one code to match:
+    // Windows CI's local temp file didn't answer `ERROR_INVALID_PARAMETER`.
+    if asked.is_ok() {
+        return Err(io::ErrorKind::InvalidInput.into());
     }
+    Ok(metadata.len())
 }
 
 #[cfg(test)]

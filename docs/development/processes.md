@@ -347,7 +347,7 @@ It blocks, so it runs off the UI thread:
 - On Windows it opens one handle, read-only and sharing only reading, so nobody writes the file
   while it's open, and never follows a link at the path's end. It refuses a directory, a link or
   other reparse point, a device, an offline or cloud placeholder, anything that isn't on a disk,
-  and a file on a network share; when it can't tell whether a file is remote, it refuses it.
+  and a file on a network share: only a remote file answers the remote-protocol query.
   Attributes are read before the open through a handle with no data access, so the open can't
   fetch a placeholder's content, and checked again on the handle. The length comes from that
   handle.
