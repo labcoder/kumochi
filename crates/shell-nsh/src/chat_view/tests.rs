@@ -28,7 +28,7 @@ use nsh_core::element::{
 };
 use nsh_core::geometry::{Point, deg, point, px};
 use nsh_core::keymap::Keystroke;
-use nsh_core::platform::Os;
+use nsh_core::platform::{InputModality, Os};
 use nsh_core::scroll::{self, ScrollHost, ScrollState};
 use nsh_core::tailwind::state;
 use nsh_core::{
@@ -3217,11 +3217,6 @@ fn the_newest_failed_message_offers_its_repeat_named_for_its_words() {
             RepeatHow::AskAgain,
         ),
         (
-            not_sent(Some(HeldScreen::Image)),
-            "Try again without the image",
-            RepeatHow::TryAgain,
-        ),
-        (
             PageEventKind::FailedHeldTurn {
                 screen: HeldScreen::Image,
             },
@@ -3396,6 +3391,11 @@ fn a_message_whose_screenshot_left_has_a_mark_always_shown_and_named_by_its_note
             [(1.0, true)],
             "{screen:?}: one mark, shown at rest and pointable for its note"
         );
+        assert_eq!(
+            marks_named(&m, IMAGE_SENT),
+            [],
+            "it names no attached image"
+        );
         assert_eq!(m.focus_stops(), [m.list()], "no Tab stop at rest");
 
         m.key("ArrowUp");
@@ -3417,8 +3417,9 @@ fn a_message_whose_screenshot_left_has_a_mark_always_shown_and_named_by_its_note
 }
 
 /// An attached image's mark carries its own note, never a screenshot's, on a sent message and on
-/// one that failed after the image may have gone. Mutations: mark an image as a screenshot; leave
-/// an image unmarked.
+/// one that failed after the image may have gone. The keyboard opens the note, whose shown copy a
+/// screen reader doesn't read again. Mutations: mark an image as a screenshot; leave an image
+/// unmarked; leave the shown copy in the accessibility tree.
 #[test]
 fn a_message_whose_attached_image_may_have_left_has_its_own_mark() {
     for kind in [
@@ -3449,6 +3450,19 @@ fn a_message_whose_attached_image_may_have_left_has_its_own_mark() {
             m.focus_stops().contains(&mark),
             "Tab from the list reaches the cursor's mark"
         );
+
+        assert!(
+            !m.words().contains(&IMAGE_SENT),
+            "the note waits for the focus"
+        );
+        m.core.set_input_modality(InputModality::Keyboard);
+        m.core.set_states(mark, state::FOCUSED);
+        m.settle();
+        let shown = m.above(m.word(IMAGE_SENT));
+        assert!(
+            (shown.iter()).any(|node| m.props.get(node).is_some_and(|p| p.accessibility.hidden)),
+            "the mark's name already says it"
+        );
     }
 }
 
@@ -3473,6 +3487,12 @@ fn no_mark_where_no_screenshot_left() {
             "Withdrawn",
         ),
         (
+            PageEventKind::HeldTurn {
+                screen: HeldScreen::Unsent,
+            },
+            "Unsent",
+        ),
+        (
             PageEventKind::FailedHeldTurn {
                 screen: HeldScreen::NotIncluded(ScreenClass::NotReady),
             },
@@ -3487,6 +3507,7 @@ fn no_mark_where_no_screenshot_left() {
         ),
     ]);
     assert_eq!(screen_marks(&m), []);
+    assert_eq!(marks_named(&m, IMAGE_SENT), []);
 }
 
 #[test]

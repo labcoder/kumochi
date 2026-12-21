@@ -1927,7 +1927,7 @@ the machine (`Mine::screen`, a picture the page reads as `Attached` or `Screen`)
 monitor mark after its Copy, in a 24-point square that always shows and takes the pointer. Its note, "A screenshot of your screen was sent in
 this message. Kumochi keeps no copy.", is its accessible name and its tooltip, which shows while the
 pointer rests on it or, on Windows, the keyboard focuses it (macOS tooltips follow only the
-pointer); like Copy it's a Tab stop only under the message cursor. A message with an image the user attached
+pointer) and is hidden from screen readers, since the name already says it; like Copy it's a Tab stop only under the message cursor. A message with an image the user attached
 (`Image`) has a picture mark there instead, built the same way, whose note is "An image you attached may
 have been sent with this message. Kumochi does not save the image in chat history." The shell never
 decodes that image, so the row doesn't show it. A turn whose picture wasn't
@@ -1936,7 +1936,7 @@ a later read adds it only if a send may have written the picture.
 
 The thread's newest message, when its page says it failed in a way that allows it, offers a
 repeat on its delivery line: Try again for one that was never sent, whatever its hold held (a
-repeat carries no picture, and one whose hold reads `Unsent` or `Image` is labelled Try again without
+repeat carries no picture, and one whose hold reads `Unsent` is labelled Try again without
 the image), and Ask again for one that may have been read (a broken-off answer, an unproven
 delivery, or no recorded delivery), labelled Ask again without the image when it reads `Image`. Not delivered offers none: its cause's
 move mends it. The button's name is its label and the message's words. A press goes to the pump as

@@ -107,9 +107,9 @@ value; and a text-only turn has none (a typed turn with a captured picture reads
 does). The module also decides the repeat a message offers from its
 page alone, and only for the thread's newest message read at the newest end, as the store repeats
 only that one: a NotSent failure is tried again whatever its hold held, a broken-off answer, an
-Unproven delivery or a failure with no recorded delivery is asked again (a repeat carries no
-picture, and one whose hold reads `Unsent` or `Image` says so in its label), and NotAccepted offers
-nothing.
+Unproven delivery or a failure with no recorded delivery is asked again, and NotAccepted offers
+nothing. A repeat carries no picture. Try again says so when its hold reads `Unsent`, and Ask again
+when it reads `Image`; the page never gives a NotSent failure to a message whose picture went.
 A `Repeated` original keeps its stored line, offers nothing and sets `asked_below`. The caller
 supplies only what a press is doing (`MineFacts::asking`, from `Runs::asking`), and
 `ChatRows::offered` answers the decision's re-check. This module does not admit a repeat or

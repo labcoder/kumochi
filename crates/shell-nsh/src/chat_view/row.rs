@@ -367,9 +367,7 @@ fn delivery_line(
     let sending = mine.asking == Asking::Sending;
     let label = strings.get(match mine.repeat {
         _ if sending => Text::ChatSending,
-        Some(RepeatHow::TryAgain)
-            if matches!(mine.screen, Some(HeldScreen::Unsent | HeldScreen::Image)) =>
-        {
+        Some(RepeatHow::TryAgain) if mine.screen == Some(HeldScreen::Unsent) => {
             Text::ChatTryAgainWithoutImage
         }
         Some(RepeatHow::AskAgain) if mine.screen == Some(HeldScreen::Image) => {
@@ -735,8 +733,9 @@ fn picture() -> Painter {
 }
 
 /// The mark under a message whose picture may have left the machine. It always shows; its note is
-/// its name and shows while the pointer rests on it or the keyboard focuses it. The keyboard
-/// reaches it from the message cursor, as it does Copy.
+/// its name and shows while the pointer rests on it or the keyboard focuses it; the shown copy is
+/// hidden from screen readers, which read the name. The keyboard reaches it from the message cursor,
+/// as it does Copy.
 fn picture_mark(note: String, glyph: fn() -> Painter, current: Memo<bool>) -> View {
     let note = SharedString::from(note);
     view()
@@ -752,6 +751,7 @@ fn picture_mark(note: String, glyph: fn() -> Painter, current: Memo<bool>) -> Vi
         // shortcut: macOS tooltips skip the focus; add a focus caption when the Mac shell comes.
         .tooltip(
             view()
+                .accessibility_elements_hidden(true)
                 .max_w(px(260.0))
                 .px(px(8.0))
                 .py(px(6.0))
