@@ -1171,6 +1171,7 @@ fn a_refused_capture_lapse_disarms_the_rest_before_the_pump_waits() {
     use std::rc::Rc;
     use std::task::{Context, Waker};
 
+    use kumochi_render::EventSink;
     use kumochi_shell_core::presenter::owner::{Port, WakeKind};
 
     let now = Instant::now();
@@ -1207,7 +1208,7 @@ fn a_refused_capture_lapse_disarms_the_rest_before_the_pump_waits() {
         links,
         natives,
         Some(Stage { events, timer }),
-        Report::wired(&[]),
+        Report::wired(&[Role::Surfaces, Role::Keys, Role::Pointer]),
         |act| {
             if matches!(act, Act::End(..)) {
                 ends.set(ends.get() + 1);
