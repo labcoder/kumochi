@@ -1187,7 +1187,7 @@ fn a_refused_capture_lapse_disarms_the_rest_before_the_pump_waits() {
     shell.capture.publish(LeaseGeneration(1), 1, HOLD);
 
     shell.drawn();
-    while let Some(frame) = stage.answer(Outcome::Presented, None) {
+    while let Some(frame) = stage.answer(kumochi_render::Outcome::Presented, None) {
         report(&mut shell, frame, now);
         shell.drawn();
     }
