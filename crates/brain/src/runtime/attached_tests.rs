@@ -141,7 +141,7 @@ async fn the_pairs_end_zeroes_its_upload_and_held_image() {
 
 const SOL: &str = "gpt-6-sol";
 
-/// A brain whose default model, `gpt-6-sol` on ChatGPT, takes images, with attached images
+/// A brain whose default model, `gpt-6-sol` on `ChatGPT`, takes images, with attached images
 /// switched on, playing `engine`.
 fn seeing(scratch: &Scratch, engine: impl crate::engines::Engine + 'static) -> super::Brain {
     let mut brain = test_support::brain(scratch, "0 text a");

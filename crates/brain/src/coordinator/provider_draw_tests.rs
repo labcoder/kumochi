@@ -3988,7 +3988,7 @@ fn screen_off_ends_an_attached_claude_code_run_saying_its_image_may_have_gone() 
     let Input::ContextBuilt(mut built) = super::super::routes::built_for(key, &model) else {
         unreachable!()
     };
-    built.snapshot = Some(snapshot.clone());
+    built.snapshot = Some(snapshot);
     built.result.as_mut().unwrap().request = request;
     core.handle(Input::ContextBuilt(built)).unwrap();
     let asked = core

@@ -111,8 +111,8 @@ fn sealed_size(bytes: &[u8]) -> Option<[u32; 2]> {
                 let &[_, h1, h0, w1, w0, ..] = body else {
                     return None;
                 };
-                let side = |high, low| u32::from(u16::from_be_bytes([high, low]));
-                size = Some([side(w1, w0), side(h1, h0)]);
+                let word = |high, low| u32::from(u16::from_be_bytes([high, low]));
+                size = Some([word(w1, w0), word(h1, h0)]);
             }
             0xDA => return size.filter(|_| entropy_then_end(&bytes[at..])),
             _ => return None,
