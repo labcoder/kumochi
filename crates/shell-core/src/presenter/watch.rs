@@ -1,12 +1,13 @@
 //! The screen watch: when a screen scene may be shown, and when it must go. Plain state with
 //! no clock and no operating-system call: the presenter owns one, feeds it events and does what
-//! it answers. It keeps one bit about the screen and nothing about what set it, plus a
-//! bounded set of dismissed handles for the single shown screen scene.
+//! it answers. An ordinary screen change ends the watch or marks its expected scene stale.
+//! A click can instead invalidate the capture for this release while keeping activated marks.
+//! The same watch owns the bounded set of dismissed handles for its shown screen scene.
 
 use std::time::{Duration, Instant};
 
 use kumochi_protocol::message::{RunId, SceneId};
-use kumochi_scene::{Handle, limits::MAX_SCREEN_MARKS};
+use kumochi_scene::Handle;
 
 /// How long screen marks stay up after their answer ends.
 pub(super) const MARKS_KEPT: Duration = Duration::from_secs(60);
@@ -45,10 +46,12 @@ enum State {
 #[derive(Debug, Default)]
 pub(super) struct Watch {
     state: State,
-    dismissed: [Option<Handle>; MAX_SCREEN_MARKS],
+    dismissed: Vec<Handle>,
     /// Whether any screen scene in this watch lifetime has committed its first activation.
     /// Preserved across successor handoff (`Passing`) and reset on a new arm (`released`).
     activated: bool,
+    /// A click invalidated capture but left the marks' watch listening.
+    capture_clicked: bool,
     /// The run whose marks were skipped because the screen changed first, until the next
     /// release.
     skipped: Option<RunId>,
@@ -65,6 +68,7 @@ impl Watch {
             until: now + UNNAMED_KEPT,
         };
         self.activated = false;
+        self.capture_clicked = false;
         self.skipped = None;
     }
 
@@ -125,10 +129,12 @@ impl Watch {
     }
 
     /// A mouse button clicked in another window under `KeepShownMarksOnClick`: invalidates
-    /// the watch (including unactivated `Showing` and `Passing`) until the first activation
-    /// commits, then keeps activated marks and their successor handoff up across clicks.
+    /// capture for this release. Until the first activation commits, this also invalidates the
+    /// watch, including unactivated `Showing` and `Passing`; after that it keeps the marks and
+    /// their successor handoff up.
     pub(super) fn clicked(&mut self) -> bool {
         if self.activated {
+            self.capture_clicked = true;
             false
         } else {
             self.changed()
@@ -180,26 +186,24 @@ impl Watch {
             | State::Passing { .. } => return false,
         };
         if !self.shows(scene) {
-            self.dismissed.fill(None);
+            self.dismissed.clear();
         }
         self.state = State::Showing { scene, run, ends };
         true
     }
 
-    pub(super) fn dismiss_mark(
-        &mut self,
-        scene: SceneId,
-        handle: Handle,
-    ) -> Option<&[Option<Handle>]> {
+    pub(super) fn dismiss_mark(&mut self, scene: SceneId, handle: Handle) -> Option<&[Handle]> {
         if !self.shows(scene) {
             return None;
         }
-        *self.dismissed.iter_mut().find(|slot| slot.is_none())? = Some(handle);
+        if let Err(index) = self.dismissed.binary_search(&handle) {
+            self.dismissed.insert(index, handle);
+        }
         Some(&self.dismissed)
     }
 
-    pub(super) fn dismissed_marks(&self, scene: SceneId) -> Option<&[Option<Handle>]> {
-        (self.dismissed[0].is_some() && self.shows(scene)).then_some(&self.dismissed)
+    pub(super) fn dismissed_marks(&self, scene: SceneId) -> Option<&[Handle]> {
+        (!self.dismissed.is_empty() && self.shows(scene)).then_some(&self.dismissed)
     }
 
     /// A run ended: its terminal state and its `RunEnd` are both in. A watch expecting that
@@ -295,6 +299,11 @@ impl Watch {
             self.state,
             State::Expecting { changed: false, .. } | State::Showing { .. } | State::Passing { .. }
         )
+    }
+
+    /// Whether the release still listens and no click has invalidated its capture.
+    pub(super) fn capture_unchanged(&self) -> bool {
+        !self.capture_clicked && self.listening()
     }
 
     pub(super) fn shows(&self, scene: SceneId) -> bool {

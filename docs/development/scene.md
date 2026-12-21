@@ -2515,11 +2515,15 @@ connection is ending then anyway. Route B's real presenter replaces the refuser.
 ### Screen scenes in the shell
 
 Point dismissal can hide one screen mark by its original handle. The single screen watch owns the
-mask, bounded by the screen scene's lifetime mark cap; a replacement scene starts with no mask.
-Sampling and re-placement omit that mark from the actual frame, rather than acknowledging an
-empty picture or changing the scene's layout. New handles are still eligible to paint; the watch's
-existing deadline is unchanged. Picking uses the sampled mark's transform and ink,
-excluding a spotlight's scrim and the hollow center of an outline.
+sorted mask, which allocates only on a user's dismissal and is bounded by the scene's lifetime
+step and mark caps. A replacement scene starts with an empty mask. Sampling and re-placement omit
+the marked ink without changing the layout. An activated step whose remaining handles are all
+dismissed sends one `StepShown` for the resulting state, without a synthetic paint or paint-timing
+observation. New handles still paint; the original deadline stays in force while a mark remains.
+An exhausted terminal scene with no pending
+work retires immediately, so an invisible mark cannot own Esc or block a history preview. Picking
+uses sampled ink and a drawing's visible backing, not its empty placement bounds. Dash gaps,
+spotlight scrims and hollow outline centers do not count as ink; unsupported coverage can miss.
 
 A screen scene's marks point at the screen as it was when a hold was released, so the
 presenter shows one only while its input watch remains valid, and clears it on a qualifying
@@ -2534,12 +2538,12 @@ to desktop annotations, never ordinary contained drawings.
 - **The sources** (`platform/screen_watch.rs`) are the platform's; the Windows ones are in
   [presence.md](presence.md#the-screen-watchs-sources-evidence-builds-only). `Sources::start` receives
   `Changed`, and between `start` and `stop` a source sets it: for a key going down in another
-  process's window, the wheel turning, a mouse button going down (under NativeShell's
-  `MouseTriggers::KeepShownMarksOnClick`, button clicks invalidate pending capture without
-  dismissing marks that are already shown; GPUI keeps `MouseTriggers::ButtonsAndWheel`),
-  another process's window coming to the front, a lock, a desktop switch, a suspend, or a
-  display change. Never for a pointer move. Which key, where and which window never reach
-  the core, and the watch keeps nothing but the bit. `Changed::set` says whether it changed
+  process's window, the wheel turning, a mouse button going down, another process's window
+  coming to the front, a lock, a desktop switch, a suspend, or a display change. Never for a
+  pointer move. Under NativeShell's `MouseTriggers::KeepShownMarksOnClick`, a click invalidates
+  pending capture for that release even when the watch keeps listening for committed marks.
+  GPUI keeps `MouseTriggers::ButtonsAndWheel`. Key identity, pointer position, and window
+  identity never reach the presenter. `Changed::set` says whether it changed
   the bit, so a source wakes the UI once for a change and not for each event after it. The
   presenter reads the bit on every data frame, on every `tick` and in `source_woke`, which
   the UI calls when a source wakes it. While the sources listen it also reads the bit, and

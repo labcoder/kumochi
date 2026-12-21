@@ -274,6 +274,9 @@ impl Tapped for DataToBrain {
             Self::AskAbout { .. } => "AskAbout",
             Self::Repeat { .. } => "Repeat",
             Self::ScenePreviewRequest { .. } => "ScenePreviewRequest",
+            Self::ImageBegin { .. } => "ImageBegin",
+            Self::ImageChunk { .. } => "ImageChunk",
+            Self::ImageAbort { .. } => "ImageAbort",
         }
     }
 

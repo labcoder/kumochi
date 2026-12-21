@@ -3,7 +3,7 @@ use std::time::Instant;
 use kumochi_protocol::message::{ControlToBrain, SceneId};
 use kumochi_scene::{
     FrameItem, Handle,
-    display::Prim,
+    display::{DASH, Prim},
     geom::{Rect, Vec2},
 };
 
@@ -46,6 +46,37 @@ impl Presenter {
         targets
     }
 
+    /// A sampled position to help distinguish targets in the keyboard list.
+    pub fn dismiss_target_position(&self, target: DismissTarget) -> Option<Vec2> {
+        let frames = self.frames.borrow();
+        match target {
+            DismissTarget::Card(id) => Some(frames.card(id)?.0.center()),
+            DismissTarget::Mark(id, handle) => {
+                let (_, slot) = frames
+                    .slots
+                    .iter()
+                    .flatten()
+                    .find(|(scene, _)| *scene == id)?;
+                let item = slot
+                    .frame
+                    .items()
+                    .iter()
+                    .find(|item| item.handle == handle)?;
+                let spotlit = self.scenes.get(&id)?.view.layout().is_spotlight(handle);
+                let origin = mark_primitives(item, spotlit)
+                    .iter()
+                    .find_map(|prim| match prim {
+                        Prim::Rect { rect, .. } => Some(rect.center()),
+                        Prim::Fill { points, .. } | Prim::Line { points, .. } => {
+                            points.get(points.len() / 2).copied()
+                        }
+                        Prim::Text { origin, .. } => Some(*origin),
+                    })?;
+                Some(item.transform.point(origin))
+            }
+        }
+    }
+
     /// Topmost target under a logical point in the sample the host has proved it is showing.
     pub fn pick_dismissal(&self, point: Vec2) -> Option<DismissTarget> {
         let frames = self.frames.borrow();
@@ -58,35 +89,60 @@ impl Presenter {
                 continue;
             }
             if self.watch.shows(*id) {
-                let layout = self.scenes.get(id)?.view.layout();
+                let Some(scene) = self.scenes.get(id) else {
+                    continue;
+                };
+                let layout = scene.view.layout();
                 for item in slot.frame.items().iter().rev() {
-                    let start = if layout.is_spotlight(item.handle) {
-                        item.primitives.len().saturating_sub(2)
-                    } else {
-                        0
-                    };
-                    if mark_hit(item, &item.primitives[start..], point) {
+                    if mark_hit(
+                        item,
+                        mark_primitives(item, layout.is_spotlight(item.handle)),
+                        point,
+                    ) {
                         return complete_mark(item)
                             .then_some(DismissTarget::Mark(*id, item.handle));
                     }
                 }
             } else {
-                let card = frames.card(*id)?;
-                if within(card.0, 0.0, point) {
-                    let ambiguous = frames.slots[..index].iter().flatten().any(|(older, slot)| {
-                        slot.draws_ink()
-                            && frames
-                                .card(*older)
-                                .is_some_and(|card| within(card.0, 0.0, point))
-                    });
-                    if ambiguous
-                        && !slot.frame.items().iter().any(|item| {
-                            complete_mark(item) && mark_hit(item, &item.primitives, point)
+                let Some(card) = frames.card(*id) else {
+                    continue;
+                };
+                let plate = frames.backing(*id).is_some_and(|backing| {
+                    within(card.0, backing.radius, point)
+                        && backing.paint.opacity > 0.0
+                        && slot
+                            .frame
+                            .items()
+                            .iter()
+                            .any(|item| item.diagram && item.opacity > 0.0 && item.draw > 0.0)
+                        && !frames.slots[..index].iter().flatten().any(|(older, slot)| {
+                            slot.draws_ink()
+                                && frames
+                                    .card(*older)
+                                    .is_some_and(|older| older.0.intersects(card.0))
                         })
-                    {
-                        return None;
-                    }
+                });
+                if plate
+                    || slot
+                        .frame
+                        .items()
+                        .iter()
+                        .any(|item| complete_mark(item) && mark_hit(item, &item.primitives, point))
+                {
                     return self.card_dismissal(*id).map(|_| DismissTarget::Card(*id));
+                }
+                if within(card.0, 0.0, point)
+                    && (!slot.frame.views().is_empty()
+                        || slot.frame.items().iter().any(|item| {
+                            item.opacity > 0.0
+                                && (item.draw < 1.0
+                                    || item
+                                        .primitives
+                                        .iter()
+                                        .any(|primitive| matches!(primitive, Prim::Text { .. })))
+                        }))
+                {
+                    return None;
                 }
             }
         }
@@ -157,6 +213,8 @@ impl Presenter {
                 }
             }
         }
+        drop(frames);
+        self.retire_exhausted_marks(now, &mut out)?;
         Ok(out.finish())
     }
 }
@@ -165,8 +223,21 @@ fn complete_mark(item: &FrameItem) -> bool {
     item.opacity > 0.0 && item.draw >= 1.0 && !item.primitives.is_empty()
 }
 
+fn mark_primitives(item: &FrameItem, spotlit: bool) -> &[Prim] {
+    let start = if spotlit {
+        item.primitives.len().saturating_sub(2)
+    } else {
+        0
+    };
+    &item.primitives[start..]
+}
+
 fn mark_hit(item: &FrameItem, primitives: &[Prim], point: Vec2) -> bool {
-    let Some(inverse) = item.transform.inverse().filter(|_| item.opacity > 0.0) else {
+    let Some(inverse) = item
+        .transform
+        .inverse()
+        .filter(|_| item.opacity > 0.0 && item.color.is_none_or(|color| color.opacity > 0.0))
+    else {
         return false;
     };
     let point = inverse.point(point);
@@ -199,8 +270,12 @@ fn mark_hit(item: &FrameItem, primitives: &[Prim], point: Vec2) -> bool {
             points,
             width,
             color,
+            dashed,
             ..
         } => {
+            let period = DASH[0] + DASH[1];
+            let phase = (1.0 - item.flow.rem_euclid(1.0)) * period;
+            let mut along = 0.0;
             color.opacity > 0.0
                 && points.windows(2).any(|pair| {
                     let d = pair[1] - pair[0];
@@ -210,8 +285,13 @@ fn mark_hit(item: &FrameItem, primitives: &[Prim], point: Vec2) -> bool {
                         return false;
                     }
                     let t = dot(at, d) / len_sq;
+                    let length = len_sq.sqrt();
+                    let distance = along + t * length;
+                    along += length;
                     let offset = at - d * t;
-                    (0.0..=1.0).contains(&t) && dot(offset, offset) <= (*width * 0.5).powi(2)
+                    (0.0..=1.0).contains(&t)
+                        && dot(offset, offset) <= (*width * 0.5).powi(2)
+                        && (!dashed || (distance + phase).rem_euclid(period) < DASH[0])
                 })
         }
         Prim::Text { .. } => false,

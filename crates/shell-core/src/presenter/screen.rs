@@ -54,11 +54,11 @@ impl Presenter {
         self.sources.is_some()
     }
 
-    /// Whether nothing may have changed the screen since the last release: its bit unread and
-    /// the watch still listening. Reads only, so the presenter's own read still finds the bit,
-    /// and a change it has already read still counts.
+    /// Whether the last release still has an unchanged screen for capture. A click invalidates
+    /// capture even when committed marks keep the watch listening. Reads without consuming any
+    /// pending events.
     pub fn screen_unchanged(&self) -> bool {
-        !self.changed.is_set() && self.watch.listening()
+        !self.changed.is_set() && self.watch.capture_unchanged()
     }
 
     /// The keys of a hold came up at `now`, and its `ScreenRelease` is about to be written;
@@ -113,10 +113,11 @@ impl Presenter {
 
     /// A run ended: its terminal `RunState` and its `RunEnd` are both in. A watch still
     /// expecting that run's scene ends, and a shown scene of that run goes 60 seconds from
-    /// `now`.
-    pub fn run_ended(&mut self, run: RunId, now: Instant) {
+    /// `now`. True if the owner should settle now rather than waiting for that limit.
+    pub fn run_ended(&mut self, run: RunId, now: Instant) -> bool {
         self.watch.ended(run, now);
         self.hush();
+        self.watch.deadline().is_some() && self.dismissed_screen().is_some()
     }
 
     /// A source woke the UI after setting the bit. The wake itself says nothing: it only has
@@ -207,8 +208,53 @@ impl Presenter {
         if self.listening {
             self.heed(now, out)?;
             self.expire_marks(now, out)?;
+            self.retire_exhausted_marks(now, out)?;
         }
         Ok(())
+    }
+
+    pub(super) fn retire_exhausted_marks(
+        &mut self,
+        now: Instant,
+        out: &mut Out,
+    ) -> Result<(), Broken> {
+        let Some(id) = self.watch.deadline().and_then(|_| self.dismissed_screen()) else {
+            return Ok(());
+        };
+        if self.held.is_empty()
+            && self.lane.as_ref().is_none_or(|lane| lane.scene != id)
+            && self.scenes.get(&id).is_some_and(|scene| {
+                scene.cut == super::Cut::Open
+                    && !scene.skipping
+                    && scene.running.is_none()
+                    && scene.queue.is_empty()
+                    && scene.ready.is_empty()
+                    && scene.pending_consumption.is_none()
+                    && scene.activation.acknowledged()
+            })
+            && self
+                .frames
+                .borrow()
+                .slots
+                .iter()
+                .flatten()
+                .any(|(scene, slot)| *scene == id && slot.frame.items().is_empty())
+        {
+            self.clear_scenes(vec![id], now, out)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn dismissed_screen(&self) -> Option<SceneId> {
+        let id = self.watch.shown()?;
+        let dismissed = self.watch.dismissed_marks(id)?;
+        self.scenes
+            .get(&id)?
+            .view
+            .layout()
+            .handles()
+            .all(|handle| dismissed.binary_search(&handle).is_ok())
+            .then_some(id)
     }
 
     /// Consumes the `NativeShell` click bit into `self.watch` and hushes stopped sources.

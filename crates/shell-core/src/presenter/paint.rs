@@ -260,7 +260,7 @@ impl Frames {
         scene: SceneId,
         view: &SceneView,
         theme: &Theme,
-        dismissed: Option<&[Option<Handle>]>,
+        dismissed: Option<&[Handle]>,
     ) {
         let (_, slot) = self
             .slots
