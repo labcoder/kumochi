@@ -18,11 +18,12 @@ The confirmation belongs to Settings → Privacy. After confirmation,
 send or a `Busy` or `Failed` reply leaves the chat and Retry untouched. There is no reconnect
 replay. An unanswered Clear at disconnect makes the old main history untrusted: check
 `unconfirmed_main_chat_clear` before recovering the composer and reread the main history.
+The shared voice recovery path also drops the main thread's held words in that case, since
+the Clear may have committed before its reply was lost.
 
-`Runs::main_chat_cleared` accepts only the expected connection, request and main thread.
-Its `CleanupPending` effect drops main run recovery and stale output; the host returns the
-effect’s credit, calls `invalidate_main_history` with `CommittedClear` on both history views and
-`discard_thread_recovery` on voice, and discards its main composer draft and cached preview.
+`Runs::apply_main_chat_clear` accepts a Clear receipt only for the expected connection, request and
+main thread. `CleanupPending` drops main run recovery, held words and stale output; the host
+returns the effect’s credit and invalidates the main history and its cached preview.
 Task views and task drafts stay. A subsequent `Complete` settles only disk cleanup, never
 the newer chat. `history_cleanup_pending` is the separate store-wide readout. It is unknown
 on disconnect until the new connection reports, and can also reflect a task deletion.
@@ -30,6 +31,10 @@ NativeShell asks for it under Settings → Privacy ([shell-nsh](shell-nsh.md)). 
 message box's unsent words, which aren't chat yet, and its lost connection already drops every
 history read, so it has no use for `UnconfirmedClear`. That variant discards the old rows but
 doesn't confirm an empty [chat history](chat-rows.md).
+
+Before restoring held voice words, the voice owner checks for a pending privacy request.
+Delete everything stays pending through a restart receipt, so both an acknowledged restart
+and an unanswered erase suppress all held voice recovery. A refusal does not discard the words.
 
 ## The shell's input target
 

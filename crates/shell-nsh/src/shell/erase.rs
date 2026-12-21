@@ -190,13 +190,13 @@ impl Shell {
                 generation,
                 press,
             ),
-            Press::FinishLater { window } => self.finish_later(window),
+            Press::FinishLater { window } => self.finish_later(window, now),
             Press::WelcomeEscape { window } => {
                 if self.window == window
                     && matches!(self.page, Page::Welcome(_))
                     && self.escape(EscapePanel::Onboarding, now)
                 {
-                    self.finish_later(window);
+                    self.finish_later(window, now);
                 }
             }
             Press::TryAgain { offer, models } => {
@@ -212,7 +212,7 @@ impl Shell {
                         }
                     }
                     Page::Refused => self.page = Page::Hidden,
-                    Page::Welcome(_) => self.dismiss_welcome(),
+                    Page::Welcome(_) => self.dismiss_welcome(now),
                     Page::Hidden => {}
                 }
             }
@@ -222,10 +222,10 @@ impl Shell {
     }
 
     /// Welcome's Finish later, or an Esc the order lets close it: not while finishing is saving.
-    fn finish_later(&mut self, window: u64) {
+    fn finish_later(&mut self, window: u64, now: Instant) {
         if self.window == window && matches!(self.page, Page::Welcome(_)) && !self.prefs.finishing()
         {
-            self.dismiss_welcome();
+            self.dismiss_welcome(now);
         }
     }
 

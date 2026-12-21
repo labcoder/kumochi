@@ -730,7 +730,10 @@ Changing it never quits the app or cancels a question already waiting for captur
 A fresh Quit uses the latest confirmed setting.
 
 While a working-task quit question can still be canceled, General replaces Quit with
-**Cancel Quit**. The button belongs to the displayed question ticket and settings generation.
+**Cancel Quit**. The question initially takes the keyboard on Cancel. Once it has received
+focus, it doesn't take it back when the user moves to another window. General's action may
+start below the fold in the Settings scroll view; keyboard traversal should reveal it.
+The button belongs to the displayed question ticket and settings generation.
 The button's root reports Focus and Blur in event order: a press can follow either before
 the next commit. With keyboard as the last input, pressing the focused action queues focus
 for General's selected sidebar tab only in the still-active Settings host whose window reports
@@ -1767,8 +1770,10 @@ Where no backend runs, the frame answers that no dock is placed, so every openin
 `surface_view::Mount` gives the panel and pop-out the same Chat, Tasks and Settings bodies and
 separate focus targets. The hosts still own native placement and admission. Each host's box is its
 own custody editor; the arriving view's box is read-only until custody hands it the slot and its
-words (custody.md, "The view's duties"). The active view supplies
-the tab and Settings section when it hands over, and Chat focuses the destination composer.
+words (custody.md, "The view's duties"). The box that hands over keeps an editable field, whatever
+its host's admission, until it enters again: a key it hears meanwhile is late words for the slot it
+left. The active view
+supplies the tab and Settings section when it hands over, and Chat focuses the destination composer.
 The incoming host restores the shared reading place in its own native list viewport. The admitted
 host takes a stamp that decides only which host is admitted; which box writes the words is
 custody's, so an older editor can't overwrite them after a handover.
@@ -2650,12 +2655,12 @@ stateDiagram-v2
 - **One field per address.** The native field is keyed by what the box addresses
   (`surface_view::seat`, `typing::field_input`): each move to another target makes the field again, so
   no undo or input-method state crosses targets; custody keeps each address's words apart in its
-  slots. The move leaves first (`BoxEditor::hold`): the old field goes read-only while it still
-  listens, and at the next display frame, a turn after that commit, the field is made again and the
-  box enters the new slot, so an edit or input-method commit the old field hears until then is late
-  words for its own draft, and its Enter sends nothing (custody.md, "Late words"). New and the task
-  the pump named from it keep one field, and so does a return through the overview to the same
-  target. The new field takes the focus when the old one had it (`auto_focus`), and a move that asks
+  slots. The move leaves first (`BoxEditor::hold`): the old field still listens and stays editable
+  (`BoxEditor::hears`), and at the next display frame, a turn after that commit, the field is made
+  again, read-only until its takeover lands, and the box enters the new slot. So an edit or
+  input-method commit the old field hears until then is late words for its own draft, and its Enter
+  sends nothing (custody.md, "Late words"). New and the task the pump named from it keep one
+  field, and so does a return through the overview to the same target. The new field takes the focus when the old one had it (`auto_focus`), and a move that asks
   for the box (activating Chat, New task) focuses it once that frame's update has rendered
   (`typing::focus_box`). A key the platform delivers only after the field is made again, and an input-method composition not yet committed,
   aren't read back (custody.md, "Not here").
@@ -3414,6 +3419,17 @@ applies each call's steps at once.
   pump tracks a hold's input only once it passes the owner's refusals (`Step::Dismiss`), or a cut
   hold's at its recognition, so a newer hold refused at recognition leaves an older hold's tail to
   cross.
+- **Held words after a lost brain.** `HoldWords` and `HoldStored` go to shell-core's
+  `voice::State` (`Shell::hold_data`), which keeps an accepted hold's words until its turn is
+  stored (voice.md, "Held words after a lost brain"). A lost link runs `hold_lost` before
+  `Runs::disconnected` forgets the pair's main chat, so `lose` can still match the hold's target
+  with the box's; a pair the shell ends itself (`end_session`, the drawing owner's seal) does the
+  same through `Shell::pair_lost`. Words it gives back go through custody (`Custody::spoken_home`,
+  custody.md, "The spoken path"): into the box's empty field, its idle draft, or otherwise its
+  unsent item with Restore, never over a draft. The peek shows `lost` before the status, so a
+  loss with no live copy (the turn was stored, revoked or dropped) shows no `HoldLost`; a new
+  pair's connect clears `lost` before its refresh, so it doesn't show again then. "Your words
+  are in the box" also stands when the box held words and they wait behind Restore instead.
 - **Peek.** The turn begins at Listening (`PeekEvent::TurnBegan`) and ends with the hold
   (`TurnEnded`, its ending from the last notice). A run that takes the hold over (`Answering`
   or `Done`) still releases its input there, but when its speech is bound on the open pair and
