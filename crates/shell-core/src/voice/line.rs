@@ -6,10 +6,13 @@
 //! consumer.
 
 use std::cell::RefCell;
+use std::num::NonZeroU8;
 use std::rc::Rc;
 use std::time::Instant;
 
-use kumochi_protocol::geometry::{MAX_PATH_POINTS, PhysicalPoint, PointerPath};
+use kumochi_protocol::geometry::{
+    MAX_PATH_POINTS, PhysicalPoint, PointerPath, VisiblePath, VisiblePoint,
+};
 use kumochi_protocol::message::GestureId;
 use kumochi_scene::geom::Vec2;
 
@@ -23,6 +26,36 @@ pub const CORE: f32 = 1.5;
 pub const EDGE: f32 = 2.5;
 /// What the brain shrinks a display's picture to fit; it never enlarges one.
 pub const IMAGE_LIMIT: [u32; 2] = [1280, 720];
+
+/// Projects a presented line at its own clock, never the later capture or lease clock.
+/// `None` refuses an impossible snapshot; an empty path means no visible ink.
+#[must_use]
+pub fn visible_path(samples: &[(PhysicalPoint, Instant)], shown: Instant) -> Option<VisiblePath> {
+    if samples.len() > MAX_PATH_POINTS
+        || !samples.is_sorted_by_key(|&(_, born)| born)
+        || samples.last().is_some_and(|&(_, born)| born > shown)
+    {
+        return None;
+    }
+    let mut points: Vec<_> = samples
+        .iter()
+        .enumerate()
+        .filter_map(|(index, &(point, born))| {
+            let age = shown.duration_since(born).as_millis();
+            let alpha = if index + 1 == samples.len() {
+                u8::MAX
+            } else {
+                let remaining = 1500_u128.saturating_sub(age).min(500);
+                u8::try_from((remaining * 255 + 250) / 500).ok()?
+            };
+            NonZeroU8::new(alpha).map(|alpha| VisiblePoint { point, alpha })
+        })
+        .collect();
+    if points.len() < 2 {
+        points.clear();
+    }
+    VisiblePath::try_from(points).ok()
+}
 
 /// The running screen hold's sampler, shared with the overlay's root, which paints its line.
 pub type Held = Rc<RefCell<Option<Sampler>>>;

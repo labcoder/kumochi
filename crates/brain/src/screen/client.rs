@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use kumochi_protocol::geometry::{PhysicalPoint, PointerPath};
+use kumochi_protocol::geometry::PhysicalPoint;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::time::Instant;
 
@@ -165,15 +165,24 @@ impl HoldClient {
         owner: Owner,
         point: PhysicalPoint,
         excluded: u64,
-        ink: PointerPath,
+        ink: impl Into<super::ink::ReleaseInk>,
         deadline: CaptureDeadline,
     ) -> Result<Held, Closed> {
-        self.capture(owner, deadline, |key, ticket| Request::Display {
-            key,
-            ticket,
-            point,
-            excluded,
-            ink,
+        self.capture(owner, deadline, |key, ticket| match ink.into() {
+            super::ink::ReleaseInk::Opaque(ink) => Request::Display {
+                key,
+                ticket,
+                point,
+                excluded,
+                ink,
+            },
+            super::ink::ReleaseInk::Visible(ink) => Request::DisplayVisible {
+                key,
+                ticket,
+                point,
+                excluded,
+                ink,
+            },
         })
         .await
     }

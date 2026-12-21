@@ -1,6 +1,8 @@
-use kumochi_protocol::geometry::{PhysicalPoint, PhysicalRect};
+use kumochi_protocol::geometry::{
+    DisplayRef, PhysicalPoint, PhysicalRect, VisiblePath, VisiblePoint, VisibleTrail,
+};
 
-use super::{InkBounds, PINK, WHITE, paint};
+use super::{InkBounds, PINK, ReleaseInk, WHITE, paint};
 
 /// A blank image of `size` whose region is the same size at the origin, so a physical pixel is an
 /// image pixel.
@@ -100,6 +102,99 @@ fn a_two_point_path_colours_exactly_its_line_and_edge() {
         .filter(|pixel| **pixel == [0, 0, 0])
         .count();
     assert_eq!(untouched, 32 * 24 - 71);
+}
+
+#[test]
+fn visible_ink_requires_the_pointer_and_every_sample_on_the_presented_display() {
+    let ink = |middle_sample| {
+        ReleaseInk::Visible(VisibleTrail {
+            display: DisplayRef(PhysicalRect {
+                origin: [-4, 0],
+                size: [4, 3],
+            }),
+            path: VisiblePath::try_from(
+                [[-4, 0], middle_sample, [-1, 2]]
+                    .map(|point| VisiblePoint {
+                        point: PhysicalPoint(point),
+                        alpha: std::num::NonZeroU8::MAX,
+                    })
+                    .to_vec(),
+            )
+            .unwrap(),
+        })
+    };
+    let inside = ink([-2, 1]);
+    assert!(inside.valid_for(PhysicalPoint([-1, 2])));
+    assert!(
+        !inside.valid_for(PhysicalPoint([-1, 3])),
+        "a pointer on the excluded bottom edge must be refused"
+    );
+    assert!(
+        !ink([0, 1]).valid_for(PhysicalPoint([-1, 2])),
+        "even one sample on the excluded right edge must be refused"
+    );
+}
+
+#[test]
+fn visible_ink_keeps_one_faded_core_under_a_fresh_crossing_rim() {
+    let size = [28, 18];
+    let (mut rgb, region) = blank(size);
+    for pixel in rgb.as_chunks_mut::<3>().0 {
+        *pixel = [24, 40, 64];
+    }
+    let path = [
+        ([3, 8], 128),
+        ([22, 8], 128),
+        ([3, 8], 128),
+        ([22, 8], 128),
+        ([22, 14], 255),
+        ([14, 14], 255),
+        ([14, 2], 255),
+    ];
+    let path = VisiblePath::try_from(
+        path.into_iter()
+            .map(|(point, alpha)| VisiblePoint {
+                point: PhysicalPoint(point),
+                alpha: std::num::NonZeroU8::new(alpha).unwrap(),
+            })
+            .collect::<Vec<_>>(),
+    )
+    .unwrap();
+    assert_eq!(
+        super::paint_visible(&mut rgb, size, region, &VisiblePath::default()),
+        None
+    );
+    assert!(
+        rgb.as_chunks::<3>()
+            .0
+            .iter()
+            .all(|pixel| *pixel == [24, 40, 64])
+    );
+    let bounds = super::paint_visible(&mut rgb, size, region, &path).unwrap();
+    assert_eq!(bounds.right, 25);
+    let pixels = rgb.as_chunks::<3>().0;
+    assert_eq!(
+        pixels[6 * 28 + 1],
+        [53, 67, 88],
+        "only one of the four samples hits the white rim here"
+    );
+    assert_eq!(
+        pixels[11 * 28 + 22],
+        [197, 25, 126],
+        "the segment interior interpolates between its faded and fresh ends"
+    );
+    assert_eq!(
+        pixels[8 * 28 + 9],
+        [140, 30, 106],
+        "the retrace does not accumulate alpha"
+    );
+    assert_eq!(
+        pixels[8 * 28 + 12],
+        [255, 137, 201],
+        "the fresher rim fills the core's deficit"
+    );
+    assert_eq!(pixels[8 * 28 + 14], PINK);
+    assert_eq!(pixels[8 * 28 + 27], [24, 40, 64]);
 }
 
 #[test]

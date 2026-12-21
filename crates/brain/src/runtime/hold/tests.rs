@@ -1771,7 +1771,7 @@ fn start_capture(brain: &mut Brain, key: HoldKey, deadline: CaptureDeadline) -> 
     let aim = screen::Aim {
         point: kumochi_protocol::geometry::PhysicalPoint([5, 5]),
         excluded: 1,
-        ink: kumochi_protocol::geometry::PointerPath(Vec::new()),
+        ink: kumochi_protocol::geometry::PointerPath(Vec::new()).into(),
     };
     brain.holds.start(key, aim, LEASE, deadline)
 }
