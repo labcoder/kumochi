@@ -139,10 +139,28 @@ sequenceDiagram
   Note over B: applies only while untouched since its takeover
 ~~~
 
-A move to another conversation makes NativeShell's box again (`BoxState::seat`), and NativeShell drops
-the old field's listeners at that render, so a key the old field hears before the commit removes it
-reaches no editor (shortcut: such a key is lost, never written anywhere; keep a made-again field's change
-listener until its node goes if that bites).
+A move to another conversation makes NativeShell's field again (`BoxState::seat`), and NativeShell
+drops a field's listeners at the render that replaces it. So the box leaves first: in the update that
+moves, its editor leaves and the old field goes read-only while it still listens, and only a commit
+later is the field made again, with the editor entering the new slot and taking the focus
+(`typing::field`). A key the old field hears until then is late words for the draft it left.
+
+~~~mermaid
+sequenceDiagram
+  participant F as Old field
+  participant E as BoxEditor
+  participant P as Pump (custody)
+  Note over F,E: update 1: the move
+  E->>P: leave(source, words)
+  Note over F: read-only from this commit, still listening
+  F->>E: key typed before the read-only landed
+  E->>P: late(source + 1 edit, words)
+  Note over F,E: a commit later: field made again
+  E->>P: enter(new slot)
+~~~
+
+A key the platform delivers only after the field is made again still reaches no editor (shortcut: such a
+key is lost, never written anywhere; Windows and Mac rows check how often that happens).
 
 ### The view's duties
 

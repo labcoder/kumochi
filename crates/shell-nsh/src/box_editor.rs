@@ -46,6 +46,8 @@ pub(crate) struct BoxEditor {
     /// The source the field last left at, counting the edits made since, until a write lands: a
     /// field still shown hears keys until it goes read-only, and those go to the draft it left.
     left: Stored<Option<Source>>,
+    /// Its field is about to be made again for another conversation: it enters nothing until then.
+    held: Stored<bool>,
     post: Stored<Option<Post>>,
     editors: Editors,
     owner: Owner,
@@ -250,9 +252,10 @@ impl BoxEditor {
                 stored(None),
                 stored(None),
                 stored(None),
+                stored(false),
             )
         });
-        let (draft, phase, written, id, at, erased, entered, left, post) = make;
+        let (draft, phase, written, id, at, erased, entered, left, post, held) = make;
         Self {
             draft,
             phase,
@@ -262,6 +265,7 @@ impl BoxEditor {
             erased,
             entered,
             left,
+            held,
             post,
             editors,
             owner,
@@ -317,7 +321,9 @@ impl BoxEditor {
     /// The pump's projection for a shown box: it enters `slot` unless it already writes there. A
     /// hidden host never enters, and hiding one changes nothing (B2).
     pub(crate) fn follow(self, slot: Option<(SlotKey, Pane)>) {
-        if self.entered.get() == slot && self.phase.get_untracked() != Phase::Gone {
+        if self.held.get()
+            || self.entered.get() == slot && self.phase.get_untracked() != Phase::Gone
+        {
             return;
         }
         self.leave();
@@ -372,6 +378,19 @@ impl BoxEditor {
             }),
         }
         self.phase.try_set(Phase::Gone);
+    }
+
+    /// Its field is to be made again for another conversation: the box leaves now, so the field
+    /// goes read-only and a key it still hears is late words for the draft it left, and enters
+    /// nothing until `release`.
+    pub(crate) fn hold(self) {
+        self.leave();
+        self.held.replace(true);
+    }
+
+    /// The field was made again: the box follows the pump's projection again.
+    pub(crate) fn release(self) {
+        self.held.replace(false);
     }
 
     /// The field that shows the box is torn down: it leaves while its state still lives, then

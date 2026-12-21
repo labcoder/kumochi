@@ -281,10 +281,13 @@ pub(crate) fn tab_ref(refs: [ElementRef; 3], tab: Tab) -> Option<ElementRef> {
         .map(|(_, control)| control)
 }
 
-/// Focuses the message box once this update has rendered: a move to another address makes the
-/// field again (`editor`), and a focus asked of the field it takes down would go with it.
+/// Focuses the message box once the next update has rendered: a move to another address makes the
+/// field again a commit later (`field`), and a focus asked of the field it takes down would go
+/// with it.
 pub(crate) fn focus_box(field: ElementRef) {
-    after_render(move || field.focus());
+    drop(nsh_core::element::spawn(async move {
+        after_render(move || field.focus());
+    }));
 }
 
 pub(crate) fn focus_tab(refs: [ElementRef; 3], tab: Tab) {
@@ -301,8 +304,8 @@ pub(crate) struct BoxState {
     pub(crate) admitted: Signal<bool>,
     pub(crate) composer: Signal<Composer>,
     pub(crate) refusal: Signal<Option<Text>>,
-    /// Advances when the box addresses another conversation: the field is made again, so a late
-    /// edit or Enter from the old field reaches no one.
+    /// Advances when the box addresses another conversation: the box leaves, and a turn later the
+    /// field is made again and the box enters, so the old field is read-only before it goes.
     pub(crate) seat: Memo<u64>,
     /// The box's name and placeholder: who it addresses.
     pub(crate) hint: Memo<String>,
@@ -404,6 +407,33 @@ pub(crate) fn field(
             untracked(|| editor.follow(slot));
         }
     });
+    // The old field hears keys until it goes read-only, so the box leaves first and the field is
+    // made again a turn later: those keys are late words for the draft it left (custody.md).
+    let keyed = nsh_core::element::signal(state.seat.get_untracked());
+    effect(move || {
+        let seat = state.seat.get();
+        untracked(|| {
+            if seat == keyed.get() {
+                return;
+            }
+            if !admitted.get() {
+                keyed.set(seat);
+                return;
+            }
+            editor.hold();
+            drop(nsh_core::element::spawn(async move {
+                keyed.set(state.seat.get_untracked());
+                editor.release();
+                if admitted.get_untracked() {
+                    editor.follow(composer.with_untracked(|c| c.slot));
+                }
+            }));
+        });
+    });
+    let state = BoxState {
+        seat: computed(move || keyed.get()),
+        ..state
+    };
     cleanup(move || editor.unmount());
     view()
         .size_full()
@@ -449,8 +479,8 @@ fn field_min() -> nsh_core::Points {
     leading() * nsh_core::element::font_scale() + px(2.0 * FIELD_PAD)
 }
 
-/// The native field, made again for each address the box takes (`BoxState::seat`), so a late
-/// edit or Enter from the old one reaches no one. The new field takes the focus the old one had.
+/// The native field, made again for each address the box takes (`BoxState::seat`) once its box
+/// left the old one. The new field takes the focus the old one had.
 fn field_input(
     field: ElementRef,
     state: BoxState,
@@ -487,7 +517,7 @@ fn field_input(
     });
     dynamic(move || {
         text_input()
-            // A late edit or Enter from the field of another address reaches no one.
+            // Each address gets its own native field, so no undo or composition crosses them.
             .key(seat.get().to_string())
             .element_ref(&field)
             .auto_focus(had_focus.get())

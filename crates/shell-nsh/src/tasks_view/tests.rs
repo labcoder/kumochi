@@ -1961,9 +1961,9 @@ mod detail {
         drop(panel.pump(&mut core));
         assert_eq!(words(), ("card words".into(), "Kumo words".into(), None));
         press(&mut core, labelled_input(&items, "Tasks"));
-        let returned = core
-            .commit()
-            .expect("the retained pane shows before another pump turn");
+        core.commit().expect("the pane shows first");
+        core.run_component_tasks();
+        let returned = core.commit().expect("New's own field");
         assert_ne!(
             labelled_input(&returned.items, "Start a task"),
             labelled_input(&items, "Message Kumo"),
@@ -2036,10 +2036,11 @@ mod detail {
         assert_eq!(first_owner, (Target::Task(CARD), revision, None, false));
     }
 
-    /// Task 3's focused field, left for Kumo's chat, delivers an edit and an Enter late: Kumo's
-    /// words stay Kumo's, nothing is sent, and task 3 keeps its own words. Kumo's own field takes
-    /// the focus, then edits and sends as before. Mutation: mount one field for every address, or
-    /// make it without the old one's focus.
+    /// Task 3's focused field, left for Kumo's chat, delivers an edit and an Enter late: the field
+    /// stays until its box has left, so the edit reaches task 3's draft, Kumo's words stay Kumo's
+    /// and nothing is sent. Kumo's own field takes the focus, then edits and sends as before.
+    /// Mutation: mount one field for every address, make it without the old one's focus, or make
+    /// it again before its box leaves.
     #[test]
     fn an_old_fields_change_and_submit_touch_only_its_own_draft() {
         let (mut panel, mut core, items, _) = questioned();
@@ -2061,11 +2062,27 @@ mod detail {
             text: "task words, late".into(),
             count: 2,
         };
-        // Queued behind the press in the same turn, before the commit that removes the field: the
-        // node still hears them, and its replaced listeners write nobody's draft.
+        // Queued behind the press in the same turn, before the commit that makes the field
+        // read-only: its box left, so the edit is late words for task 3 and the Enter sends nothing.
         core.input_changed(old, "task words, late", 2);
         assert!(core.component_event(old, EventKind::ChangeText, &late));
         assert!(core.component_event(old, EventKind::SubmitEditing, &late));
+        // Its box left, so this commit makes it read-only and keeps it listening: an edit the
+        // platform delivers before the field is made again still reaches task 3.
+        let left = core
+            .commit()
+            .expect("the task's field goes read-only")
+            .items;
+        let locked = (left.iter()).any(|item| {
+            matches!(item, MountItem::Input { id, config } if *id == old && !config.editable)
+        });
+        assert!(locked, "the old field is read-only before it goes");
+        let queued = EventPayload::Text {
+            text: "task words, late.".into(),
+            count: 3,
+        };
+        core.input_changed(old, "task words, late.", 3);
+        assert!(core.component_event(old, EventKind::ChangeText, &queued));
         let kumo = panel.pump(&mut core);
         let field = labelled_input(&kumo, "Message Kumo");
         assert_ne!(field, old, "Kumo's field is made again");
@@ -2086,10 +2103,10 @@ mod detail {
         assert_eq!(panel.turns(), []);
 
         // After the commit, the old field is gone: its late events reach no node.
-        core.input_changed(old, "task words, later", 3);
+        core.input_changed(old, "task words, later", 4);
         let later = EventPayload::Text {
             text: "task words, later".into(),
-            count: 3,
+            count: 4,
         };
         assert!(!core.component_event(old, EventKind::ChangeText, &later));
         assert!(!core.component_event(old, EventKind::SubmitEditing, &later));
@@ -2109,7 +2126,7 @@ mod detail {
         press(&mut core, labelled_input(&items, "Tasks"));
         drop(panel.pump(&mut core));
         drop(panel.pump(&mut core));
-        assert_eq!(words().1, "task words");
+        assert_eq!(words().1, "task words, late.");
     }
 }
 
