@@ -4,7 +4,8 @@
 
 use std::{fmt, time::Instant};
 
-use kumochi_protocol::message::{MAX_VISIBLE_SCENES, SceneId};
+use kumochi_protocol::geometry::{DisplayRef, TrailSample};
+use kumochi_protocol::message::{GestureId, MAX_VISIBLE_SCENES, SceneId};
 
 use super::{Color, Failure, GeometryId, index, push};
 use crate::limits::{PICTURES, RECORDS, ROUND_POINTS, ROUND_WIDTH, STAGE_RECORDS, UPLOADED};
@@ -87,12 +88,45 @@ pub struct Line<'a> {
     pub width: f32,
 }
 
+/// A timed hold trail, in physical pixels on its named display. It is never drawn as opaque ink.
+#[derive(Clone, Copy)]
+pub struct HoldLine<'a> {
+    /// The hold that owns this trail.
+    pub gesture: GestureId,
+    /// The display in whose pixels it was sampled.
+    pub display: DisplayRef,
+    /// The origin of the samples' millisecond clock.
+    pub start: Instant,
+    /// Display-local samples, oldest first.
+    pub samples: &'a [TrailSample],
+    /// The edge's full width in physical pixels.
+    pub width: f32,
+}
+
+impl fmt::Debug for HoldLine<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HoldLine")
+            .field("samples", &self.samples.len())
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct HoldMeta {
+    gesture: GestureId,
+    display: DisplayRef,
+    start: Instant,
+    width: f32,
+}
+
 /// A hold's line in a buffer reserved once, and the revision each change moves.
 pub(crate) struct LineBuf {
     points: Vec<[f32; 2]>,
     /// None while there is no line.
     width: Option<f32>,
     revision: u64,
+    hold: Option<HoldMeta>,
+    samples: Vec<TrailSample>,
 }
 
 /// Counts only: the points are the pointer's path.
@@ -110,6 +144,8 @@ impl LineBuf {
             points: Vec::with_capacity(points),
             width: None,
             revision: 0,
+            hold: None,
+            samples: Vec::with_capacity(points),
         }
     }
 
@@ -121,9 +157,11 @@ impl LineBuf {
                 && (0.0..=ROUND_WIDTH).contains(&line.width)
                 && line.points.iter().flatten().all(|at| at.is_finite())
         });
-        if self.get() == line.map(|line| (line.points, line.width)) {
+        if self.hold.is_none() && self.get() == line.map(|line| (line.points, line.width)) {
             return false;
         }
+        self.hold = None;
+        self.samples.clear();
         self.points.clear();
         self.points
             .extend_from_slice(line.map_or(&[][..], |line| line.points));
@@ -137,6 +175,40 @@ impl LineBuf {
         self.width.map(|width| (&self.points[..], width))
     }
 
+    pub(crate) fn set_hold(&mut self, hold: HoldLine<'_>) -> bool {
+        if hold.samples.len() > self.samples.capacity() {
+            return self.set(None);
+        }
+        let meta = HoldMeta {
+            gesture: hold.gesture,
+            display: hold.display,
+            start: hold.start,
+            width: hold.width,
+        };
+        if self.hold == Some(meta) && self.samples == hold.samples {
+            return false;
+        }
+        self.width = None;
+        self.points.clear();
+        self.hold = Some(meta);
+        self.samples.clear();
+        self.samples.extend_from_slice(hold.samples);
+        self.revision += 1;
+        true
+    }
+
+    pub(crate) fn hold(&self) -> Option<HoldLine<'_>> {
+        self.hold.map(|meta| HoldLine {
+            gesture: meta.gesture,
+            display: meta.display,
+            start: meta.start,
+            width: meta.width,
+            samples: &self.samples,
+        })
+    }
+
+    pub(crate) const SAMPLE_BYTES: usize = size_of::<[f32; 2]>() + size_of::<TrailSample>();
+
     pub(crate) fn revision(&self) -> u64 {
         self.revision
     }
@@ -145,6 +217,7 @@ impl LineBuf {
     #[cfg(test)]
     pub(crate) fn reserved(&self) -> usize {
         self.points.capacity() * size_of::<[f32; 2]>()
+            + self.samples.capacity() * size_of::<TrailSample>()
     }
 }
 
@@ -194,6 +267,7 @@ pub struct FrameBuf {
     records: Vec<Record>,
     swap: Option<Swap>,
     line: LineBuf,
+    pub(crate) hold_ms: Option<u32>,
     most: [usize; 2],
 }
 
@@ -202,7 +276,7 @@ impl FrameBuf {
     pub const BYTES: usize = size_of::<Self>()
         + PICTURES * size_of::<Picture>()
         + RECORDS * size_of::<Record>()
-        + ROUND_POINTS * size_of::<[f32; 2]>();
+        + ROUND_POINTS * LineBuf::SAMPLE_BYTES;
     /// Bytes one of the stage's lists reserves.
     pub(crate) const STAGE_BYTES: usize =
         size_of::<Self>() + UPLOADED * size_of::<Picture>() + STAGE_RECORDS * size_of::<Record>();
@@ -221,6 +295,7 @@ impl FrameBuf {
             records: Vec::with_capacity(records),
             swap: None,
             line: LineBuf::with_capacity(0),
+            hold_ms: None,
             most: [pictures, records],
         }
     }
@@ -246,6 +321,9 @@ impl FrameBuf {
         self.line.points.extend_from_slice(&line.points);
         self.line.width = line.width;
         self.line.revision = line.revision;
+        self.line.hold = line.hold;
+        self.line.samples.clear();
+        self.line.samples.extend_from_slice(&line.samples);
     }
 
     /// The pictures listed so far, in the order they were written.
@@ -316,6 +394,7 @@ impl FrameBuf {
         self.pictures.clear();
         self.records.clear();
         self.swap = None;
+        self.hold_ms = None;
     }
 
     /// Appends a picture's records with `write`, and lists the picture under `hold` if it wrote
@@ -449,7 +528,7 @@ impl FrameBuf {
         size_of::<Self>()
             + self.pictures.capacity() * size_of::<Picture>()
             + self.records.capacity() * size_of::<Record>()
-            + self.line.points.capacity() * size_of::<[f32; 2]>()
+            + self.line.reserved()
     }
 }
 

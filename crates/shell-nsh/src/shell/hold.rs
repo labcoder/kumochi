@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
+use kumochi_protocol::geometry::VisibleTrail;
 use kumochi_protocol::message::{
     CaptureFor, ControlToBrain, GestureId, HoldStatus, LeaseGeneration, Phase, RunId, RunOrigin,
     ScreenHolds,
@@ -30,7 +31,6 @@ use kumochi_shell_core::strings::Text;
 use kumochi_shell_core::voice::barge::Barge;
 use kumochi_shell_core::voice::gates::{After, CutView, Gates, RECHECK};
 use kumochi_shell_core::voice::level::VoiceLevel;
-use kumochi_shell_core::voice::line::Sampler;
 use kumochi_shell_core::voice::owner::{self, Ctx, Facts, Owner, Step, Steps, Ticket};
 use kumochi_shell_core::voice::release::{Cover, Live, Screen, Watch};
 use kumochi_shell_core::voice::source::{Forward, SourceEvent};
@@ -223,11 +223,11 @@ impl Live for NshLive<'_> {
     }
 }
 
-/// A hold's release waiting for presence to be covered: its ticket, its line's sampler, and the
+/// A hold's release waiting for presence to be covered: its ticket, its presented trail, and the
 /// keys it was released under.
 pub(super) struct HoldCover {
     cover: Cover,
-    sampler: Option<Sampler>,
+    ink: Option<VisibleTrail>,
     keys: Option<u64>,
 }
 
@@ -999,12 +999,10 @@ impl Shell {
         self.hold.poke();
     }
 
-    /// Stops the hold's line; its sampler, for a release's path.
-    fn stop_line(&mut self) -> Option<Sampler> {
-        let Scenes::Drawn(drawings) = &mut self.scenes else {
-            return None;
-        };
-        drawings.stop_line()
+    pub(super) fn stop_line(&mut self) {
+        if let Scenes::Drawn(drawings) = &mut self.scenes {
+            drawings.stop_line();
+        }
     }
 
     /// The screen notice may have changed, once per applied link batch: the offer is published,
@@ -1030,14 +1028,17 @@ impl Shell {
     /// Answers a release's [`Cover`]: the line stops first, then presence is covered for it, and
     /// the cover's answer waits in the watch. A refused capture refuses the release at once.
     fn hold_cover(&mut self, cover: Cover, held: TalkHeld, keys: Option<u64>, now: Instant) {
-        let sampler = self.stop_line();
-        let input = CaptureFor::Gesture(cover.gesture);
-        let ticket = HoldCover {
-            cover,
-            sampler,
-            keys,
+        let (pointer, qpc) = cover.released_at();
+        let ink = match &mut self.scenes {
+            Scenes::Drawn(drawings) => drawings.release_line(cover.gesture, pointer, qpc),
+            Scenes::Refused(_) => None,
         };
-        let asked = (self.request_capture(input, Admission::Screen(held), now)).is_ok();
+        let input = CaptureFor::Gesture(cover.gesture);
+        let ticket = HoldCover { cover, ink, keys };
+        let asked = ticket.ink.is_some()
+            && self
+                .request_capture(input, Admission::Screen(held), now)
+                .is_ok();
         // Its watch may have left the wait as it was asked; the ticket is answered either way.
         let waiting = (self.watch.as_mut())
             .filter(|watch| asked && matches!(watch.phase, WatchPhase::Covering(_, None)));
@@ -1059,13 +1060,16 @@ impl Shell {
     ) -> Option<HoldWatch> {
         let HoldCover {
             cover: ticket,
-            sampler,
+            ink,
             keys,
         } = ticket;
+        let ink = ink.filter(|ink| {
+            matches!(&self.scenes, Scenes::Drawn(drawings) if drawings.on_display(ink.display))
+        });
         let gesture = ticket.gesture;
         let read = self.counter.map(|read| (cover, read));
         let (steps, watch) = self.owner_live(gesture, keys, now, |mut owner, mut cx, _, inputs| {
-            owner.covered(&mut cx, ticket, sampler, read, inputs)
+            owner.covered_visible(&mut cx, ticket, ink, read, inputs)
         });
         self.apply_hold(steps, now);
         let watch = watch?;
@@ -1086,6 +1090,10 @@ impl Shell {
     )]
     pub(super) fn hold_watched(&mut self, ticket: HoldWatch, started: bool, now: Instant) {
         let HoldWatch { watch, keys } = ticket;
+        let started = started
+            && watch.visible_display().is_some_and(|display| {
+                matches!(&self.scenes, Scenes::Drawn(drawings) if drawings.on_display(display))
+            });
         let steps = self.owner_live(
             watch.gesture,
             keys,
@@ -1229,10 +1237,10 @@ impl Shell {
                 Step::Admitted { dispatch: true } => self.hold.gates.poke(),
                 Step::StartLine(gesture, origin) => {
                     if let Scenes::Drawn(drawings) = &mut self.scenes {
-                        drawings.start_line(gesture, origin);
+                        drawings.start_line(gesture, origin, now);
                     }
                 }
-                Step::StopLine => drop(self.stop_line()),
+                Step::StopLine => self.stop_line(),
                 // The brain never saw this lease, or its release didn't go: it goes back now, and no
                 // later one does.
                 Step::Revoke(lease) => self.capture.revoked(lease),

@@ -237,7 +237,7 @@ fn sampled(mesh: &Mesh, piece: u32, at: [f32; 2]) -> Vec<[f64; 2]> {
 #[test]
 fn fixed_bytes_is_what_the_buffers_reserve_the_label_page_and_lyons_allowance() {
     let reserved = 3 * FrameBuf::new().reserved()
-        + LineBuf::with_capacity(ROUND_POINTS).reserved()
+        + 2 * LineBuf::with_capacity(ROUND_POINTS).reserved()
         + Show::new().reserved()
         + BuildInput::new().reserved()
         + Mesh::new().reserved()

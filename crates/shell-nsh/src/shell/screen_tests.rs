@@ -387,7 +387,9 @@ fn told(heard: &Receiver<ControlToBrain>) -> Vec<ControlToBrain> {
         .filter(|told| {
             matches!(
                 told,
-                ControlToBrain::ScreenRelease { .. } | ControlToBrain::KeyUp { .. }
+                ControlToBrain::ScreenRelease { .. }
+                    | ControlToBrain::ScreenReleaseVisible { .. }
+                    | ControlToBrain::KeyUp { .. }
             )
         })
         .collect()
@@ -439,11 +441,12 @@ fn a_release_s_screen_goes_once_after_its_last_exclude_and_its_key_up_after_it()
     shell.native(started, now);
     let told = told(&heard);
     let [
-        ControlToBrain::ScreenRelease {
+        ControlToBrain::ScreenReleaseVisible {
             gesture,
             lease: released,
             excluded_qpc,
             pointer,
+            ink,
             ..
         },
         ControlToBrain::KeyUp { gesture: up, .. },
@@ -454,6 +457,12 @@ fn a_release_s_screen_goes_once_after_its_last_exclude_and_its_key_up_after_it()
     assert_eq!((*gesture, *released, *up), (G1, lease, G1));
     assert_eq!(*excluded_qpc, 1_004, "read once the fourth exclude landed");
     assert_eq!(*pointer, ReleasePointer(ACROSS));
+    assert_eq!(ink.display.0.size, [2560, 1440]);
+    assert_eq!(
+        ink.path,
+        kumochi_protocol::geometry::VisiblePath::default(),
+        "a hold with no drawn line releases no ink"
+    );
 }
 
 /// A screen hold released and covering: its windows' excludes landed and the drawing's still out,
@@ -494,9 +503,12 @@ fn watch_started(shell: &mut Shell, lease: LeaseGeneration, now: Instant) {
 
 /// How many screen releases and key-ups the brain was told.
 fn counts(told: &[ControlToBrain]) -> (usize, usize) {
-    let releases = told
-        .iter()
-        .filter(|told| matches!(told, ControlToBrain::ScreenRelease { .. }));
+    let releases = told.iter().filter(|told| {
+        matches!(
+            told,
+            ControlToBrain::ScreenRelease { .. } | ControlToBrain::ScreenReleaseVisible { .. }
+        )
+    });
     let key_ups = told
         .iter()
         .filter(|told| matches!(told, ControlToBrain::KeyUp { .. }));
@@ -1115,7 +1127,7 @@ fn a_standing_label_change_while_starting_keeps_the_release() {
     watch_started(&mut shell, lease, now);
     let sent = told(&heard);
     let [
-        ControlToBrain::ScreenRelease {
+        ControlToBrain::ScreenReleaseVisible {
             gesture: G1,
             lease: held,
             notice,
@@ -1203,7 +1215,7 @@ fn a_correlated_offer_lost_while_starting_never_dispatches_the_release() {
         if !lost {
             assert!(matches!(
                 sent.as_slice(),
-                [ControlToBrain::ScreenRelease { gesture: G1, lease: held, notice: Some(seen), .. },
+                [ControlToBrain::ScreenReleaseVisible { gesture: G1, lease: held, notice: Some(seen), .. },
                  ControlToBrain::KeyUp { gesture: G1, .. }] if *held == lease && *seen == revision
             ));
         }
@@ -1821,8 +1833,7 @@ fn a_change_before_the_start_s_answer_refuses_the_release() {
     assert_eq!(counts(&told(&heard)).0, 0, "no screen release");
 }
 
-/// Each release reads the primary display again, so a mark of the display it reads then shows,
-/// though no placement followed the change. Mutation: release without `marks_display`.
+/// The release rechecks its display after covering, even without a new placement event.
 #[test]
 fn a_release_reads_the_primary_display_again() {
     let now = Instant::now();
@@ -1838,16 +1849,26 @@ fn a_release_reads_the_primary_display_again() {
         Some((display, 1.0))
     };
     drawing_excluded(&mut shell, &stage, exclude, now);
-    let asks = watch_asks(&mut shell);
-    let [WatchAsk::Start { lease, .. }] = &asks[..] else {
-        panic!("one start: {asks:?}");
-    };
+    assert!(
+        start(&mut shell).is_none(),
+        "a different display cannot start the watch"
+    );
     receipt(&mut shell, join, now);
-    watch_started(&mut shell, *lease, now);
-    run_state(&mut shell, 2, Some(RunOrigin::Hold { gesture: G1 }));
-    mark(&mut shell, 10, 2, BESIDE);
-    assert_eq!(presenter(&shell).marks_shown(), Some(RunId(2)));
-    assert_eq!(skipped(&heard), []);
+    assert_eq!(counts(&told(&heard)), (0, 1), "voice only");
+    assert!(given_back(&shell));
+}
+
+#[test]
+fn replacing_the_display_notification_before_key_up_refuses_even_at_the_same_bounds() {
+    let now = Instant::now();
+    let (mut shell, stage, heard) = screen_ready(now);
+    let (join, _) = screen_hold(&mut shell, &stage, now);
+    told(&heard);
+    shell.native(NativeEvent::Display(Changed::default()), now);
+    release(&mut shell, ACROSS, now);
+    receipt(&mut shell, join, now);
+    assert_eq!(counts(&told(&heard)), (0, 1), "voice only");
+    assert!(given_back(&shell));
 }
 
 /// A press of Esc takes the marks first, whatever else it goes to. Mutation: Esc without

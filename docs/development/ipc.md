@@ -391,7 +391,8 @@ picks the display, the pointer's path over the hold, and the recognition's `noti
   `ReleasePointer`'s prints no numbers. Neither message is on the tap's content-free list, so a
   recording holds only their op and length.
 - The brain admits a `ScreenHoldRecognized` as it would a voice hold and arms its screen part;
-  the `ScreenRelease` starts the capture ([screen](screen.md)). A release that starts nothing is
+  `ScreenReleaseVisible` from NativeShell and the legacy `ScreenRelease` use the same capture
+  admission ([screen](screen.md)). A release that starts nothing is
   answered `CaptureFailed` with `Unavailable`, which ends its lease. One for
   a screen hold whose capture is running is dropped unanswered instead, because that answer
   would end the running capture's lease.

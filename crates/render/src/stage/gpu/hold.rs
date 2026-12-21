@@ -1,11 +1,14 @@
-//! Dormant analytic hold renderer. It shares only the hold slot and packed mesh with Lyon.
+//! Analytic hold renderer. It shares only the hold slot and packed mesh with Lyon.
 
 use std::{num::NonZeroU32, time::Instant};
+
+use kumochi_protocol::geometry::{TRAIL_FADE_MS, TRAIL_SOLID_MS, trail_first};
 
 use super::{
     FORMAT, Gpu, GpuFailure, Held, Mesh, SAMPLES, StageSlot, VERTEX_LAYOUT, scoped, stage,
 };
-use crate::limits::ROUND_POINTS;
+use crate::limits::{ROUND_POINTS, ROUND_WIDTH};
+use crate::stage::HoldLine;
 
 const COVERAGE: wgpu::TextureFormat = wgpu::TextureFormat::Rg8Unorm;
 const MAX_MS: u32 = 1 << 24;
@@ -34,6 +37,8 @@ pub(crate) struct Hold<'a> {
     pub(crate) points: &'a [[f32; 2]],
     pub(crate) births: &'a [u32],
     pub(crate) width: f32,
+    pub(crate) first: usize,
+    pub(crate) plateau_ms: u32,
 }
 
 #[derive(Clone, Copy)]
@@ -41,6 +46,7 @@ struct Stamp {
     revision: u64,
     clock: Clock,
     elapsed: u32,
+    first: usize,
 }
 
 pub(super) struct Mask {
@@ -59,6 +65,12 @@ pub(super) struct Pipelines {
 }
 
 impl Gpu {
+    pub(crate) fn clear_live_hold(&mut self) {
+        if self.active_hold().is_some() {
+            self.clear_line();
+        }
+    }
+
     pub(super) fn active_hold(&self) -> Option<(&Mask, &Pipelines)> {
         let mask = self.hold.as_ref().filter(|mask| mask.active())?;
         self.hold_pipelines
@@ -66,12 +78,98 @@ impl Gpu {
             .map(|pipelines| (mask, pipelines))
     }
 
+    /// Prepares exactly the visible suffix, returning the clock only when the mask (or blank
+    /// suffix) can be drawn. A refused mask never changes to an opaque line.
+    pub(crate) fn write_live_hold(
+        &mut self,
+        mesh: &mut Mesh,
+        hold: HoldLine<'_>,
+        revision: u64,
+        at: Instant,
+        image: [u32; 2],
+    ) -> Option<u32> {
+        let result = self.stage_live_hold(mesh, hold, revision, at, image);
+        if result.is_none() {
+            self.clear_line();
+        }
+        result
+    }
+
+    fn stage_live_hold(
+        &mut self,
+        mesh: &mut Mesh,
+        hold: HoldLine<'_>,
+        revision: u64,
+        at: Instant,
+        image: [u32; 2],
+    ) -> Option<u32> {
+        let clock = Clock {
+            start: hold.start,
+            fade_ms: NonZeroU32::new(TRAIL_FADE_MS)?,
+        };
+        let elapsed = clock.elapsed(at)?;
+        if elapsed == MAX_MS
+            || hold.display.0.size != image
+            || !(0.0 < hold.width && hold.width <= ROUND_WIDTH)
+            || hold.samples.len() > ROUND_POINTS
+            || hold
+                .samples
+                .last()
+                .is_some_and(|sample| sample.born_ms > elapsed)
+        {
+            return None;
+        }
+        let first = trail_first(hold.samples, elapsed);
+        let samples = &hold.samples[first..];
+        if samples.len() < 2 {
+            self.clear_line();
+            return Some(elapsed);
+        }
+        let mut points = [[0.0; 2]; ROUND_POINTS];
+        let mut births = [0; ROUND_POINTS];
+        let mut len = 0;
+        if !self.has_hold_mesh(revision, first) {
+            if !hold.samples.is_sorted_by_key(|sample| sample.born_ms) {
+                return None;
+            }
+            for sample in samples {
+                if [0, 1]
+                    .into_iter()
+                    .any(|axis| u32::from(sample.offset[axis]) >= image[axis])
+                {
+                    return None;
+                }
+                points[len] = sample.offset.map(|at| f32::from(at) + 0.5);
+                births[len] = sample.born_ms;
+                len += 1;
+            }
+        }
+        self.write_hold_mask(
+            mesh,
+            Hold {
+                revision,
+                clock,
+                points: &points[..len],
+                births: &births[..len],
+                width: hold.width,
+                first,
+                plateau_ms: TRAIL_SOLID_MS,
+            },
+            at,
+            image,
+        )
+        .ok()
+        .map(|()| elapsed)
+    }
+
+    fn has_hold_mesh(&self, revision: u64, first: usize) -> bool {
+        self.hold
+            .as_ref()
+            .and_then(|mask| mask.stamp)
+            .is_some_and(|stamp| stamp.revision == revision && stamp.first == first)
+    }
+
     /// Admits a revision or advances its clock without rebuilding or rewriting its mesh.
-    /// The live stage still calls `write_line`; a future producer must provide the revisions.
-    #[cfg_attr(
-        not(all(test, windows)),
-        expect(dead_code, reason = "not selected by the live hold")
-    )]
     pub(crate) fn write_hold_mask(
         &mut self,
         mesh: &mut Mesh,
@@ -110,11 +208,10 @@ impl Gpu {
             revision: hold.revision,
             clock: hold.clock,
             elapsed,
+            first: hold.first,
         };
         let old = self.hold.as_ref();
-        let rebuild = old
-            .and_then(|mask| mask.stamp)
-            .is_none_or(|old| old.revision != stamp.revision);
+        let rebuild = !self.has_hold_mesh(hold.revision, hold.first);
         let resize = old.is_none_or(|mask| mask.image != image);
         if rebuild {
             if mesh.building()
@@ -125,7 +222,20 @@ impl Gpu {
             {
                 return Err(GpuFailure::Mismatch);
             }
-            mesh.hold_mask(hold.points, hold.births, hold.width)
+            let mut adjusted = [0; ROUND_POINTS];
+            let births = if hold.plateau_ms > 0 && !hold.births.is_empty() {
+                let timed = &mut adjusted[..hold.births.len()];
+                for (birth, &recorded) in timed.iter_mut().zip(hold.births) {
+                    *birth = recorded.saturating_add(hold.plateau_ms).min(MAX_MS);
+                }
+                if let Some(head) = timed.last_mut() {
+                    *head = MAX_MS;
+                }
+                &*timed
+            } else {
+                hold.births
+            };
+            mesh.hold_mask(hold.points, births, hold.width)
                 .map_err(|_| GpuFailure::Mismatch)?;
             if mesh.indices().is_empty() {
                 self.clear_line();

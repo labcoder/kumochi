@@ -507,7 +507,7 @@ impl Renderer {
     /// lost to its own: the caller routes each event by renderer. A receipt counts only for the
     /// exact request and host outstanding.
     pub fn settle(&mut self, event: Event) -> Option<Answer> {
-        let ours = event.renderer() == self.id;
+        let ours = self.owns_event(&event);
         let (report, frame, input) = event.into_parts();
         let mut answer = Answer {
             report,
@@ -583,6 +583,10 @@ impl Renderer {
             }
         }
         Some(answer)
+    }
+
+    pub(crate) fn owns_event(&self, event: &Event) -> bool {
+        event.renderer() == self.id
     }
 }
 

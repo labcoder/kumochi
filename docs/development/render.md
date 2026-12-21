@@ -77,25 +77,25 @@ It takes at most `ROUND_POINTS` (2,048) at `ROUND_WIDTH` (30, the brain's 5-pixe
 to an 8K display), whose round arcs `ROUND_VERTICES` and `ROUND_INDICES` bound; more is
 refused. A round line is built in a geometry of its own, which holds two: the caller paints
 its white edge first, then its pink core over it, as two lines on the same points. The
-stage builds the hold's own line the same way, through `Mesh::hold_line` (below). A
+opaque hold line uses the same builder, through `Mesh::hold_line` (below). A
 border is the band between a rect's outline and its inset, one quad of its own per outline
 edge. Main fills that band even-odd, which covers the same area.
 
-The analytic hold-mask builder is separate from the active Lyon hold line. It writes the
+The live NativeShell hold uses the analytic hold-mask builder rather than Lyon. It writes the
 pink core before the white edge so the core takes priority where both layers cover a
 sample. At joins and retraces the coverage pass must take the maximum alpha contribution
 per sample and layer before compositing, rather than blending each segment. Each pair emits one strip
 and two cap quads per layer: **16 vertices and 36 indices per pair, across both layers**.
 The mask interpolates `along` (the signed cap offset along the axis, zero on the strip)
 and `skip` (the signed offset across the axis), rejecting coverage outside the radius in
-`Piece::length`. It also interpolates `reveal`, the endpoint birth in milliseconds:
-the strip blends the two births, and each cap keeps its endpoint's birth. Coincident
-endpoints use the first birth for the whole disc. The builder reuses the reserved mesh and
+`Piece::length`. Each vertex uses `reveal`, the endpoint's fade-start clock in milliseconds,
+to compute its rounded alpha byte before interpolation. The strip blends those alphas,
+and each cap keeps its endpoint's alpha. Coincident endpoints use the first for the whole disc.
+The builder reuses the reserved mesh and
 keeps the 30 px width limit.
 
-The stage can exercise the mask without selecting it for the live hold, which still uses
-Lyon, as do picture strokes. The dormant path reuses the hold's upload slot. Its shader
-interpolates capsule offsets and hold-relative age, writing max alpha into the core and rim
+Picture strokes still use Lyon. The mask reuses the hold's upload slot. Its shader
+interpolates capsule offsets and endpoint alpha, writing max alpha into the core and rim
 channels of a four-sample RG8 coverage texture. The final draw adds the core's coverage
 and only the part of the rim's coverage above it, with alpha equal to the larger of the
 two channels. This preserves a fresh rim crossing a faded core without building up
@@ -1633,33 +1633,36 @@ pieces, a full 2,621,440-byte atlas and 4,096 labels each, and the record buffer
 
 ## The hold's line
 
-A hold's pointer line is the stage's top layer, drawn over every picture in the same pass,
-after the last picture's labels. It is no picture: it has no scene, ticket or geometry slot.
+A hold's pointer line is the stage's top layer, composited after the last picture's labels.
+It is not a picture: it has no scene, ticket or geometry slot.
 
 ```mermaid
 flowchart LR
-  A["Painter::set_line"] -->|"copied into every frame"| B["FrameBuf line + revision"]
-  B -->|"revision moved"| C["Mesh::hold_line"]
-  C --> D["Gpu::write_line: queue writes into the slot"]
-  D --> E["encode: one indexed draw after the pictures"]
+  A["Painter::set_hold"] --> B["FrameBuf trail and display"]
+  B -->|"stage clock selects the visible suffix"| C["Gpu::write_live_hold"]
+  C -->|"revision or visible suffix changed"| D["Mesh::hold_mask"]
+  C --> E["One clock write on a clock-only frame"]
+  D --> F["Mask and composite"]
+  E --> F
+  F -->|"successful present only"| G["Hold clock on the matching frame receipt"]
 ```
 
-- **Owner.** `Painter::set_line` copies the points into a buffer reserved at `ROUND_POINTS`.
-  A line past `ROUND_POINTS` or `ROUND_WIDTH`, or with a point not finite, is no line. Only a
-  change moves its revision and owes a frame. Every frame `paint` submits carries the current
-  line, or none, copied only into a buffer holding another revision, so a frame never depends
-  on an earlier one arriving.
-- **Stage.** `Stage::build_line` runs in each drawn frame and rebuilds only when the frame's
-  revision differs from the one built, so an unchanged line costs a compare. It reuses the
-  stage's `Mesh`, and while that mesh holds an unfinished geometry it waits: the
-  continuation comes with the next frame. A barrier keeps the line, and a host's end clears it.
+- **Owner.** A timed sample packs two display-local coordinates and its millisecond birth in
+  eight bytes. The painter and each frame buffer reserve room for `ROUND_POINTS` up front. The
+  painter retains the acknowledged trail separately; a queued, hidden, refused, or fenced frame
+  cannot replace it as release evidence. No older evidence is used while a frame is in flight.
+- **Stage.** One clock chooses the eligible suffix and the renderer acknowledges that exact
+  clock only after the swap chain accepts the frame. This is not a compositor display timestamp:
+  FIFO can retain an accepted frame before the user sees it. A resize, unavailable mesh, or oversized or
+  over-budget mask can draw the pictures without hold ink; that frame cannot release the trail.
+  An empty eligible suffix is a valid blank. A barrier, hidden host or ended host clears the
+  live mask. No unsupported case repaints it as an opaque line.
 - **GPU.** `Gpu::open` makes the slot's vertex, index and piece buffers at the caps of an edge
   and a core, `LINE_VERTICES` and `LINE_INDICES` (2 × `ROUND_VERTICES`, 2 ×
-  `ROUND_INDICES`) and 2 pieces, and charges them to the budget: 3,162,176 bytes. A
-  `write_line` only queues writes of the used part, so nothing is created or charged per tick.
-  The line's record is the record buffer's second-to-last slot, an identity pose in target
-  pixels, staged with each present while the line draws. Points are in the target's pixels,
-  not world units.
+  `ROUND_INDICES`) and 2 pieces, and charges them to the budget: 3,162,176 bytes.
+  The timed line writes geometry only when its revision or visible suffix changes; the draw
+  clock is a separate 16-byte uniform. The old opaque draw still stages the record buffer's
+  second-to-last slot. Points in both cases are in the target's pixels, not world units.
 
 ## The backing cards
 
@@ -1717,9 +1720,9 @@ returns its sum, a constant (`limits::FIXED_BYTES`):
 
 | Buffer | Sized for | Bytes |
 |---|---|---|
-| Three `FrameBuf`s | 4 pictures, 3,000 64-byte records (both passes of 1,500 objects) and a hold's line of 2,048 points | 3 × 208,992 |
-| The painter's hold line | 2,048 points of 8 bytes | 16,384 |
-| The stage's two lists | 5 pictures and 6,000 records each, for its one host | 2 × 384,712 |
+| Three `FrameBuf`s | 4 pictures, 3,000 64-byte records and both line formats at 2,048 points | 3 × `FrameBuf::BYTES` |
+| Painter's requested and acknowledged line | One reservation for each format in each list | 65,536 |
+| The stage's two lists | 5 pictures and 6,000 records each, for its one host | `Show::BYTES` |
 | One `BuildInput` batch | 4 views with their halo paint, 1,500 objects, 27,449 primitive headers, 42,048 points, 262,144 bytes of text | 2,038,188 |
 | One `Mesh` | 165,120 28-byte vertices, 376,896 indices, 47,602 16-byte pieces, and its primitive, object and halo tables | 7,118,788 |
 | The backing cards' `Mesh` | 256 28-byte vertices, 768 indices, 4 16-byte pieces, no range tables | 10,920 |
@@ -1728,7 +1731,7 @@ returns its sum, a constant (`limits::FIXED_BYTES`):
 | One label `Sheet` | 4,096 36-byte placements | 147,544 |
 | The label page | 2,048 by 320 pixels, premultiplied BGRA | 2,621,440 |
 | The label raster's copy of one label | 1,600 UTF-16 units, its longest UTF-8 length | 3,200 |
-| Total | | 16,660,396 |
+| Total | | `limits::FIXED_BYTES` |
 
 The range tables are reserved when a `Gpu` opens. The page and the label's copy are charged
 ahead of the label raster that reserves them. What the GPU's buffers and textures request is
@@ -1759,8 +1762,8 @@ lyon's tessellators grow their own working memory, which the mesh can't cap; the
 `record_allocations` test measures what they keep after builds at the fill cap against the
 allowance.
 
-The whole is held under a 16 MiB ceiling (`limits::FIXED_CEILING_BYTES`, a proposal, checked
-when the crate compiles), which leaves 116,820 bytes. The label page is its largest single
+The whole remains under the unchanged 16 MiB ceiling (`limits::FIXED_CEILING_BYTES`, checked
+when the crate compiles). The label page is its largest single
 term, and a second CPU copy of it doesn't fit, so the GPU upload reads the page where it is
 rastered. The label list's 4,096 is a reservation, not a capacity: the page fills first.
 

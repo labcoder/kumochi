@@ -50,6 +50,7 @@ pub struct PathRecorder {
     /// The pointer's last place on the display since the path started: where the line ends.
     end: Option<PhysicalPoint>,
     points: Vec<PhysicalPoint>,
+    births: Vec<Instant>,
 }
 
 impl PathRecorder {
@@ -69,6 +70,7 @@ impl PathRecorder {
             kept: None,
             end: None,
             points: Vec::with_capacity(MAX_PATH_POINTS),
+            births: Vec::with_capacity(MAX_PATH_POINTS),
         }
     }
 
@@ -97,6 +99,7 @@ impl PathRecorder {
                 point
             };
             self.points.push(start);
+            self.births.push(now);
             self.eased = start.0.map(f64::from);
             (start, true)
         };
@@ -110,6 +113,7 @@ impl PathRecorder {
             return started;
         }
         self.points.push(eased);
+        self.births.push(now);
         self.kept = Some(now);
         if self.points.len() > FULL {
             self.thin();
@@ -125,7 +129,7 @@ impl PathRecorder {
         let mut tolerance = self.tolerance;
         while self.points.len() > THINNED {
             let before = self.points.len();
-            straighten(&mut self.points, tolerance);
+            straighten(&mut self.points, &mut self.births, tolerance);
             if before - self.points.len() < before / 8 {
                 tolerance *= 2.0;
             }
@@ -141,6 +145,11 @@ impl PathRecorder {
     /// The kept points, oldest first.
     pub fn points(&self) -> &[PhysicalPoint] {
         &self.points
+    }
+
+    /// Each kept point and when it first entered the line, preserved when the path is thinned.
+    pub fn timed(&self) -> impl Iterator<Item = (PhysicalPoint, Instant)> + '_ {
+        self.points.iter().copied().zip(self.births.iter().copied())
     }
 
     /// Where the line ends: the pointer's last place on the display since the path started.
@@ -189,24 +198,28 @@ fn pixel(at: f64) -> i32 {
 /// Drops each point that lies within `tolerance` of the straight stretch from the kept point
 /// before it to the point after it, which then stays. So one pass takes at most every second
 /// point, moves the line by less than `tolerance`, and keeps the first and the last.
-fn straighten(points: &mut Vec<PhysicalPoint>, tolerance: f64) {
+fn straighten(points: &mut Vec<PhysicalPoint>, births: &mut Vec<Instant>, tolerance: f64) {
     let (mut kept, mut next) = (1, 1);
     while next + 1 < points.len() {
         let [before, at, after] = [points[kept - 1], points[next], points[next + 1]];
         if off_stretch_squared(at, before, after) < tolerance * tolerance {
             points[kept] = after;
+            births[kept] = births[next + 1];
             next += 2;
         } else {
             points[kept] = at;
+            births[kept] = births[next];
             next += 1;
         }
         kept += 1;
     }
     if next < points.len() {
         points[kept] = points[next];
+        births[kept] = births[next];
         kept += 1;
     }
     points.truncate(kept);
+    births.truncate(kept);
 }
 
 /// How far `at` is from the straight stretch between `from` and `to`, squared. Past either

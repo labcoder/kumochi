@@ -15,10 +15,14 @@ use async_channel::{RecvError, Sender, TryRecvError};
 use atomic_waker::AtomicWaker;
 use concurrent_queue::{ConcurrentQueue, PopError, PushError};
 use kumochi_protocol::constants::StartMode;
-use kumochi_protocol::geometry::{PhysicalPoint, PhysicalRect, WindowRef};
+use kumochi_protocol::geometry::{
+    DisplayRef, PhysicalPoint, PhysicalRect, TrailSample, VisiblePath, VisibleTrail, WindowRef,
+};
 use kumochi_protocol::message::{GestureId, Look};
 use kumochi_render::limits::{PICTURES, ROUND_POINTS, SINK_EVENTS};
-use kumochi_render::{Event, EventSink, HostId, Line, Painter, Report, RequestId, Stack, Stager};
+use kumochi_render::{
+    Event, EventSink, HoldLine, HostId, Painter, Report, RequestId, Stack, Stager,
+};
 use kumochi_scene::display::TextMeasure;
 #[cfg(test)]
 use kumochi_scene::geom::Rect;
@@ -260,9 +264,9 @@ pub(crate) struct Drawings {
     /// The draw-timing fixture's stamp of the frame whose paint is being counted.
     presented: Option<paint_stamps::Presented>,
     /// The running screen hold's line, sampled on each of the stage's ticks.
-    line: Option<Sampler>,
+    line: Option<HeldLine>,
     /// The line's points as the painter takes them, reserved once.
-    points: Vec<[f32; 2]>,
+    points: Vec<TrailSample>,
     /// Where the pointer is, and the primary display the host covers.
     pub(crate) cursor: fn() -> Option<PhysicalPoint>,
     pub(crate) primary: fn() -> Option<(PhysicalRect, f32)>,
@@ -270,6 +274,13 @@ pub(crate) struct Drawings {
     relay: marks::Relay,
     /// The hold whose release the screen watch was last told of.
     watched: Option<marks::Watched>,
+}
+
+struct HeldLine {
+    sampler: Sampler,
+    start: Instant,
+    scale: f32,
+    receipted_qpc: Option<u64>,
 }
 
 /// What picks the palette of drawings begun next.
@@ -560,34 +571,87 @@ impl Drawings {
 
     /// Starts a screen hold's line at `origin` on the primary display, which the host covers;
     /// none when that display can't be read. The stage ticks for it; the hold's start woke it.
-    pub(crate) fn start_line(&mut self, gesture: GestureId, origin: PhysicalPoint) {
+    pub(crate) fn start_line(&mut self, gesture: GestureId, origin: PhysicalPoint, at: Instant) {
+        self.stop_line();
         let Some((display, scale)) = (self.primary)() else {
             return;
         };
         let recorder = PathRecorder::new(origin, scale, display);
-        self.line = Some(Sampler::new(gesture, recorder));
+        self.line = Some(HeldLine {
+            sampler: Sampler::new(gesture, recorder),
+            start: at,
+            scale,
+            receipted_qpc: None,
+        });
         self.painter.want_tick();
     }
 
-    /// Stops the line: the painter draws none, and the sampler goes to the release.
-    pub(crate) fn stop_line(&mut self) -> Option<Sampler> {
+    /// Stops the line without carrying its ink into a release.
+    pub(crate) fn stop_line(&mut self) {
         self.painter.set_line(None);
-        self.line.take()
+        self.line = None;
+        self.points.clear();
     }
 
-    /// Samples the pointer into a running line at `now`, the tick's clock, and hands the painter a
-    /// line that changed; whether one runs.
+    pub(crate) fn on_display(&self, display: DisplayRef) -> bool {
+        (self.primary)().is_some_and(|(bounds, _)| bounds == display.0)
+    }
+
+    /// Stops the line, taking only what the current host confirmed before the keys came up.
+    /// A hold which never had anything to draw needs no host to release an empty trail.
+    pub(crate) fn release_line(
+        &mut self,
+        gesture: GestureId,
+        pointer: PhysicalPoint,
+        qpc: u64,
+    ) -> Option<VisibleTrail> {
+        let ink = self.line.as_ref().and_then(|line| {
+            let sampler = &line.sampler;
+            let (display, scale) = (self.primary)()?;
+            if sampler.gesture() != gesture
+                || display != sampler.display_bounds()
+                || scale.to_bits() != line.scale.to_bits()
+                || !display.contains(pointer)
+            {
+                return None;
+            }
+            if sampler.line().is_empty() {
+                return Some(VisibleTrail {
+                    display: DisplayRef(display),
+                    path: VisiblePath::default(),
+                });
+            }
+            if line.receipted_qpc.is_none_or(|at| at > qpc) || !self.scales_agree() {
+                return None;
+            }
+            self.painter.visible_hold(gesture)
+        });
+        self.stop_line();
+        ink
+    }
+
+    /// Samples the pointer on the tick's clock. Stationary holds still advance their fade.
     fn follow_line(&mut self, now: Instant) -> bool {
-        let Some(sampler) = self.line.as_mut() else {
+        let Some(line) = self.line.as_mut() else {
             return false;
         };
-        if (self.cursor)().is_some_and(|point| sampler.sample(point, now)) {
-            let line = sampler.line();
-            self.points.clear();
-            self.points.extend(line.iter().map(|at| [at.x, at.y]));
-            let width = 2.0 * EDGE * shrink(sampler.display());
-            let points = &self.points;
-            self.painter.set_line(Some(Line { points, width }));
+        let Some(point) = (self.cursor)() else {
+            self.stop_line();
+            return false;
+        };
+        let sampler = &mut line.sampler;
+        if sampler.sample(point, now) && !sampler.timed(line.start, &mut self.points) {
+            self.stop_line();
+            return false;
+        }
+        if !sampler.line().is_empty() {
+            self.painter.set_hold(HoldLine {
+                gesture: sampler.gesture(),
+                display: DisplayRef(sampler.display_bounds()),
+                start: line.start,
+                width: 2.0 * EDGE * shrink(sampler.display()),
+                samples: &self.points,
+            });
         }
         true
     }
@@ -596,7 +660,7 @@ impl Drawings {
     fn line_drawn(&self) -> bool {
         self.line
             .as_ref()
-            .is_some_and(|sampler| !sampler.line().is_empty())
+            .is_some_and(|line| !line.sampler.line().is_empty())
     }
 
     /// What the host machine is called with now.
@@ -627,6 +691,17 @@ impl Driver<'_> {
         let frames = self.drawings.presenter.frames();
         let taken = self.drawings.painter.take(event, &frames.borrow(), now);
         drop(frames);
+        if matches!(taken.report, Some(Report::Frame { .. }))
+            && let Some(line) = self.drawings.line.as_mut()
+        {
+            line.receipted_qpc = self
+                .drawings
+                .painter
+                .hold_receipted()
+                .then(|| Os::INPUT_COUNTER.and_then(|read| u64::try_from(read()).ok()))
+                .flatten()
+                .filter(|&stamp| stamp > 0);
+        }
         if taken.counted {
             self.drawings.host.painted();
         }
@@ -636,6 +711,10 @@ impl Driver<'_> {
             self.drawings.restack = Restack::Sent(sent);
         }
         if let Some(report) = taken.report {
+            if matches!(report, Report::Ended { host, .. } if self.drawings.host.tracked() == Some(host))
+            {
+                self.drawings.stop_line();
+            }
             self.receipt(report, now);
         }
         if taken.failed || taken.counted {

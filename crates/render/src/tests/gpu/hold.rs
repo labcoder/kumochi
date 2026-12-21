@@ -1,5 +1,10 @@
+use kumochi_protocol::{
+    geometry::{DisplayRef, PhysicalRect, TrailSample},
+    message::GestureId,
+};
+
 use crate::{
-    Gpu, GpuFailure, Mesh, View,
+    Gpu, GpuFailure, HoldLine, Mesh, View,
     stage::{Clock, FrameBuf, Hold},
 };
 use std::{
@@ -25,7 +30,94 @@ fn hold(start: Instant, revision: u64, births: &[u32]) -> Hold<'_> {
         points: &POINTS,
         births,
         width: 8.0,
+        first: 0,
+        plateau_ms: 0,
     }
+}
+
+#[test]
+fn a_live_hold_prunes_expired_geometry_and_interpolates_the_release_alphas() {
+    let _one_at_a_time = shared();
+    let mut gpu =
+        Gpu::software(OPEN_BYTES + 24 * 16 * 20 + COVERAGE_BYTES).expect("software adapter");
+    let target = gpu.target(24, 16).expect("target");
+    let start = Instant::now();
+    let display = DisplayRef(PhysicalRect {
+        origin: [-24, 0],
+        size: IMAGE,
+    });
+    let samples = [
+        TrailSample {
+            offset: [2, 0],
+            born_ms: 0,
+        },
+        TrailSample {
+            offset: [4, 8],
+            born_ms: 100,
+        },
+        TrailSample {
+            offset: [20, 8],
+            born_ms: 100,
+        },
+    ];
+    let line = HoldLine {
+        gesture: GestureId(1),
+        display,
+        start,
+        samples: &samples,
+        width: 8.0,
+    };
+    let mut mesh = Mesh::new();
+    for (ms, middle) in [(1500, 153), (1550, 141)] {
+        assert_eq!(
+            gpu.write_live_hold(&mut mesh, line, 1, start + Duration::from_millis(ms), IMAGE),
+            Some(u32::try_from(ms).unwrap())
+        );
+        gpu.draw(
+            &target,
+            &FrameBuf::new(),
+            None,
+            &[],
+            View {
+                origin: [0.0; 2],
+                scale: 1.0,
+            },
+        )
+        .expect("hold submitted");
+        let pixels = gpu.read(&target);
+        assert_eq!(
+            pixels[3 * 24 + 3],
+            CLEAR,
+            "the expired prefix contributes no bridge"
+        );
+        assert!(
+            pixels[8 * 24 + 12][3].abs_diff(middle) <= 2,
+            "the midpoint interpolates the endpoint alphas"
+        );
+        assert_eq!(pixels[8 * 24 + 21], OPAQUE, "the head remains opaque");
+        mesh.begin(crate::GeometryId(1));
+    }
+    let oversized = [7680, 4320];
+    let line = HoldLine {
+        display: DisplayRef(PhysicalRect {
+            size: oversized,
+            ..display.0
+        }),
+        ..line
+    };
+    mesh.cancel();
+    assert_eq!(
+        gpu.write_live_hold(
+            &mut mesh,
+            line,
+            2,
+            start + Duration::from_millis(1551),
+            oversized
+        ),
+        None,
+        "the budget refuses the mask, without an opaque fallback"
+    );
+    assert_eq!(gpu.line_len(), 0);
 }
 
 #[test]

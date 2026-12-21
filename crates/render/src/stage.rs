@@ -24,7 +24,7 @@ pub(crate) use frame::LineBuf;
 #[cfg(test)]
 pub(crate) use frame::overlaps;
 pub(crate) use frame::{Card, Carded};
-pub use frame::{FrameBuf, Line, Picture, Record, Swap};
+pub use frame::{FrameBuf, HoldLine, Line, Picture, Record, Swap};
 pub use gpu::{Built, Drawn, Gpu, GpuFailure, Page, Released, Surface, Target, View};
 #[cfg(all(test, windows))]
 pub(crate) use gpu::{assert_lost_shader_allocations, shader_device};

@@ -12,10 +12,6 @@ const _: () = assert!(
     "the analytic core and edge fit the existing hold slot"
 );
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "not submitted by the stage yet")
-)]
 impl Mesh {
     /// Replaces the mesh with a core-first hold mask, without finishing picture geometry.
     /// Each pair contributes a strip and two cap quads per layer. Their vertices carry the

@@ -787,6 +787,9 @@ impl Stage {
             self.drop_frame(submission, clock());
         }
         self.cancel_build();
+        if let Some(gpu) = self.gpu.as_mut() {
+            gpu.clear_live_hold();
+        }
         self.show.keep(keep, swap, clock());
         let (cleared, failed) = match self.redraw() {
             Some(Presented::Shown | Presented::Hidden) => (true, false),
@@ -917,6 +920,11 @@ impl Stage {
         };
         live.visibility = seen;
         let host = live.id;
+        if seen == Visibility::Hidden
+            && let Some(gpu) = self.gpu.as_mut()
+        {
+            gpu.clear_live_hold();
+        }
         if self.inbox.sighted(seen) {
             self.post(Report::Visibility { host });
         }
@@ -999,8 +1007,9 @@ impl Stage {
             taken = Some(took.taken);
         }
         let mut outcomes = dropped(&buf);
+        let mut hold_ms = None;
         if drawn == Presented::Shown {
-            self.build_line(&buf);
+            hold_ms = self.prepare_line(&buf, clock());
             let Self { show, slots, .. } = &mut *self;
             outcomes = show.compose(&buf, clock(), |geometry| {
                 if slots
@@ -1020,6 +1029,11 @@ impl Stage {
         match drawn {
             Presented::Shown => self.show.adopt(),
             Presented::Hidden | Presented::Failed => {
+                if buf.line().hold().is_some()
+                    && let Some(gpu) = self.gpu.as_mut()
+                {
+                    gpu.clear_live_hold();
+                }
                 for outcome in outcomes.iter_mut().flatten() {
                     if *outcome == Outcome::Presented {
                         *outcome = Outcome::Dropped;
@@ -1038,7 +1052,8 @@ impl Stage {
             taken,
             tick,
         };
-        let event = Event::frame(&self.inbox, report, buf, input);
+        let hold_ms = hold_ms.filter(|_| drawn == Presented::Shown);
+        let event = Event::frame(&self.inbox, report, buf, input).with_hold(hold_ms);
         self.deliver(event);
         match drawn {
             Presented::Failed => self.end(HostEnd::Device),
@@ -1049,6 +1064,24 @@ impl Stage {
     /// Builds the hold's line `buf` carries into the device's slot once its revision moved, or
     /// clears the slot for none. It waits while the mesh holds an unfinished geometry, whose
     /// next batch comes with the next frame.
+    fn prepare_line(&mut self, buf: &FrameBuf, now: Instant) -> Option<u32> {
+        let gpu = self.gpu.as_mut()?;
+        let Some(hold) = buf.line().hold() else {
+            gpu.clear_live_hold();
+            self.build_line(buf);
+            return None;
+        };
+        self.line = None;
+        let surface = self.live.as_ref()?.surface.as_ref()?;
+        gpu.write_live_hold(
+            &mut self.mesh,
+            hold,
+            buf.line().revision(),
+            now,
+            surface.size(),
+        )
+    }
+
     fn build_line(&mut self, buf: &FrameBuf) {
         let line = buf.line();
         let Some(gpu) = self.gpu.as_mut() else {

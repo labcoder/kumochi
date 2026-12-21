@@ -993,12 +993,13 @@ Points are physical desktop pixels, and the overlay covers the primary display f
 desktop's origin, so a point needs only the display's scale to become the overlay's logical
 pixels. A point is drawn at its pixel's centre, where the painter puts it.
 
-The dormant fading-trail release projector in `shell-core` uses the last acknowledged
-visible frame's clock, not the later exclusion-lease clock. The trail stays opaque for
+NativeShell's fading-trail release uses the last acknowledged presentation clock,
+not the later exclusion-lease clock. The trail stays opaque for
 1,000 ms and fades to zero at 1,500 ms; the newest point remains opaque. Expired points
 are removed before either drawing or sending anything derived from them. A lone point
-has no ink. The current opaque producer is unchanged; live fade requires evidence of
-the presented trail and a matching display before it can use the new release message.
+has no ink. A NativeShell release needs the matching display and a receipt that came back
+before key-up, with no newer frame still out; after refused or unavailable ink it is voice only.
+GPUI still uses the legacy opaque producer.
 
 **While the keys are down** (`presence/voice.rs`). A hold whose recognition went out as
 `ScreenHoldRecognized` starts a sampler from where the pointer was read at recognition. A hold

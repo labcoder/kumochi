@@ -1541,6 +1541,7 @@ impl Shell {
                 self.capture.revoke();
                 // A display placed again changed the screen under any marks, whatever it reads now.
                 if self.display.replace(display).is_some() {
+                    self.stop_line();
                     #[expect(
                         clippy::redundant_closure_for_method_calls,
                         reason = "the method's path fixes the driver's lifetime before the borrow names it"

@@ -11,8 +11,10 @@ use std::{
 };
 
 use kumochi_protocol::{
-    geometry::WindowRef,
-    message::{DataToShell, LeaseGeneration, SceneDescriptorV1, SceneId, SceneSnapshotChunk},
+    geometry::{DisplayRef, PhysicalPoint, PhysicalRect, TrailSample, WindowRef},
+    message::{
+        DataToShell, GestureId, LeaseGeneration, SceneDescriptorV1, SceneId, SceneSnapshotChunk,
+    },
 };
 use kumochi_scene::{
     SceneEvent, Step,
@@ -32,8 +34,8 @@ use kumochi_shell_core::presenter::{
 
 use super::allocation;
 use crate::{
-    Cursor, Event, Failure, FrameLease, HostEnd, HostId, Open, OpenFailure, Opened, Outcome,
-    Painter, Pass, Renderer, Report, RequestId, Stack, Stager, Swap, Taken,
+    Cursor, Event, Failure, FrameLease, HoldLine, HostEnd, HostId, Open, OpenFailure, Opened,
+    Outcome, Painter, Pass, Renderer, Report, RequestId, Stack, Stager, Swap, Taken,
     limits::{
         BARRIER_DEADLINE, FRAME_BUFFERS, OPEN_DEADLINE, PICTURES, PRESENT_DEADLINE, RETIRE_DEADLINE,
     },
@@ -177,6 +179,99 @@ fn frame_report(host: HostId, submission: crate::SubmissionId, outcome: Option<O
         taken: None,
         tick: None,
     }
+}
+
+#[test]
+fn a_hold_releases_only_the_ink_of_its_last_confirmed_frame() {
+    let (_, frames, now) = presenter(&[OTHER]);
+    let (mut painter, inbox) = painter();
+    shown_host(&mut painter, &inbox, &frames, now);
+    let gesture = GestureId(1);
+    let display = DisplayRef(PhysicalRect {
+        origin: [-32, 0],
+        size: [32, 16],
+    });
+    let samples = [
+        TrailSample {
+            offset: [1, 2],
+            born_ms: 0,
+        },
+        TrailSample {
+            offset: [5, 4],
+            born_ms: 200,
+        },
+        TrailSample {
+            offset: [20, 4],
+            born_ms: 300,
+        },
+    ];
+    let line = HoldLine {
+        gesture,
+        display,
+        start: now,
+        samples: &samples,
+        width: 5.0,
+    };
+    painter.set_hold(line);
+    assert!(painter.paint(&frames.borrow(), now).submitted);
+    assert_eq!(
+        painter.visible_hold(gesture),
+        None,
+        "submission is not a presentation"
+    );
+    let receipt = answer(&inbox, Outcome::Presented).with_hold(Some(1500));
+    painter.take(receipt, &frames.borrow(), now);
+    let trail = painter
+        .visible_hold(gesture)
+        .expect("timed hold was presented");
+    let points: Vec<_> = trail
+        .path
+        .points()
+        .iter()
+        .map(|p| (p.point, p.alpha.get()))
+        .collect();
+    assert_eq!(trail.display, display);
+    assert_eq!(
+        points,
+        [
+            (PhysicalPoint([-27, 4]), 102),
+            (PhysicalPoint([-12, 4]), 255)
+        ]
+    );
+
+    painter.set_hold(HoldLine {
+        samples: &samples[..1],
+        ..line
+    });
+    assert_eq!(
+        painter.visible_hold(gesture),
+        Some(trail),
+        "a new sample had not gone to the stage"
+    );
+    assert!(painter.paint(&frames.borrow(), now).submitted);
+    assert_eq!(
+        painter.visible_hold(gesture),
+        None,
+        "unconfirmed ink may have replaced the old frame"
+    );
+    let refused = answer(&inbox, Outcome::Presented);
+    painter.take(refused, &frames.borrow(), now);
+    assert_eq!(
+        painter.visible_hold(gesture),
+        None,
+        "pictures may present without their hold mask"
+    );
+
+    painter.set_hold(line);
+    assert!(painter.paint(&frames.borrow(), now).submitted);
+    painter.cut(&frames.borrow(), now);
+    let stale = answer(&inbox, Outcome::Presented).with_hold(Some(1500));
+    painter.take(stale, &frames.borrow(), now);
+    assert_eq!(
+        painter.visible_hold(gesture),
+        None,
+        "a cut fences an older receipt"
+    );
 }
 
 /// The fake stage's answer to the oldest queued frame: each listed picture earns `outcome`, and

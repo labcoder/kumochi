@@ -3,19 +3,21 @@
 //! hands each answer back to the presenter only while it still stands
 //! (docs/development/render.md).
 
-use std::time::Instant;
+use std::{num::NonZeroU8, time::Instant};
 
 use kumochi_protocol::{
-    geometry::WindowRef,
-    message::{LeaseGeneration, SceneId},
+    geometry::{
+        PhysicalPoint, VisiblePath, VisiblePoint, VisibleTrail, WindowRef, trail_alpha, trail_first,
+    },
+    message::{GestureId, LeaseGeneration, SceneId},
 };
 use kumochi_scene::Frame;
 use kumochi_shell_core::presenter::{Drawn, Frames, PaintTicket, Replacement, SceneCache};
 
 use crate::{
-    Answer, BatchLease, Cursor, Event, EventSink, Failure, FrameLease, GeometryId, HostId, Line,
-    Open, Outcome, Refusal, Refused, RenderCache, Renderer, Report, RequestId, Shutdown,
-    SubmissionId, Swap,
+    Answer, BatchLease, Cursor, Event, EventSink, Failure, FrameLease, GeometryId, HoldLine,
+    HostId, Line, Open, Outcome, Refusal, Refused, RenderCache, Renderer, Report, RequestId,
+    Shutdown, SubmissionId, Swap,
     limits::{
         BARRIER_DEADLINE, FRAME_BUFFERS, OPEN_DEADLINE, PICTURES, PRESENT_DEADLINE,
         RETIRE_DEADLINE, ROUND_POINTS,
@@ -125,6 +127,8 @@ pub struct Painter {
     listed: [Option<SceneId>; PICTURES],
     /// The hold's line, which every frame submitted carries.
     line: LineBuf,
+    shown_hold: LineBuf,
+    hold_ms: Option<u32>,
 }
 
 impl Painter {
@@ -158,6 +162,8 @@ impl Painter {
             marks: [None; PICTURES],
             listed: [None; PICTURES],
             line: LineBuf::with_capacity(ROUND_POINTS),
+            shown_hold: LineBuf::with_capacity(ROUND_POINTS),
+            hold_ms: None,
         }
     }
 
@@ -219,6 +225,7 @@ impl Painter {
     /// owed, and the fence moves, so no answer to a frame from before counts after a later show.
     pub fn hidden(&mut self, host: HostId) {
         if self.host == Some(host) {
+            self.hold_ms = None;
             self.shown = false;
             self.owed = false;
             self.fence = self.seq;
@@ -227,6 +234,7 @@ impl Painter {
 
     /// A new connection: every answer to a submission of the old one is dropped.
     pub fn reconnect(&mut self) {
+        self.hold_ms = None;
         self.connection += 1;
         self.owed = false;
     }
@@ -241,7 +249,75 @@ impl Painter {
     /// Sets the hold's line drawn over every picture, or none. A line past [`ROUND_POINTS`] or
     /// `ROUND_WIDTH`, or with a point not finite, is no line. A change owes a frame.
     pub fn set_line(&mut self, line: Option<Line<'_>>) {
+        self.hold_ms = None;
+        self.shown_hold.set(None);
         self.owed |= self.line.set(line);
+    }
+
+    /// Sets the live timed line. An unchanging trail still owes a frame for its clock.
+    pub fn set_hold(&mut self, hold: HoldLine<'_>) {
+        let changed = self.line.set_hold(hold);
+        self.owed |= changed
+            || self
+                .hold_ms
+                .is_none_or(|at| hold.samples.len() - trail_first(hold.samples, at) >= 2);
+    }
+
+    /// Whether the current host has confirmed a hold presentation.
+    #[must_use]
+    pub const fn hold_receipted(&self) -> bool {
+        self.hold_ms.is_some()
+    }
+
+    /// The most recent timed trail requested by the owner.
+    #[must_use]
+    pub fn hold_line(&self) -> Option<HoldLine<'_>> {
+        self.line.hold()
+    }
+
+    /// Releases only an acknowledged picture of this hold. A frame still out could already
+    /// have replaced it; in that case nothing older is safe to release.
+    #[must_use]
+    pub fn visible_hold(&self, gesture: GestureId) -> Option<VisibleTrail> {
+        if !self.shown
+            || self.uncertain
+            || self.visibility != Visibility::Visible
+            || self.flights.iter().any(Option::is_some)
+        {
+            return None;
+        }
+        let hold = self
+            .shown_hold
+            .hold()
+            .filter(|hold| hold.gesture == gesture)?;
+        let at = self.hold_ms?;
+        let samples = &hold.samples[trail_first(hold.samples, at)..];
+        let points = if samples.len() < 2 {
+            Vec::new()
+        } else {
+            samples
+                .iter()
+                .enumerate()
+                .map(|(index, sample)| {
+                    let alpha = if index + 1 == samples.len() {
+                        NonZeroU8::MAX
+                    } else {
+                        NonZeroU8::new(trail_alpha(at.saturating_sub(sample.born_ms)))?
+                    };
+                    let [x, y] = [0, 1].map(|axis| {
+                        hold.display.0.origin[axis].checked_add(i32::from(sample.offset[axis]))
+                    });
+                    Some(VisiblePoint {
+                        point: PhysicalPoint([x?, y?]),
+                        alpha,
+                    })
+                })
+                .collect::<Option<Vec<_>>>()?
+        };
+        Some(VisibleTrail {
+            display: hold.display,
+            path: VisiblePath::try_from(points).ok()?,
+        })
     }
 
     /// The hold's line as last set; none without one.
@@ -277,6 +353,7 @@ impl Painter {
     /// The cut, after the presenter has made it: the fence moves at once, and a barrier keeps
     /// what the frames show now and what the waiting swap names.
     pub fn cut(&mut self, frames: &Frames, now: Instant) {
+        self.hold_ms = None;
         let keep = frames.on_screen();
         self.fence = self.seq;
         self.marks = self.marks.map(|mark| {
@@ -406,6 +483,7 @@ impl Painter {
     /// Settles the event, so its buffers are home, then applies what it says if it still stands.
     /// It never submits: the owner calls [`Painter::paint`] when a frame is owed.
     pub fn take(&mut self, event: Event, frames: &Frames, now: Instant) -> Taken {
+        self.take_hold(&event);
         let Some(Answer {
             report,
             sent,
@@ -457,6 +535,7 @@ impl Painter {
             }
             Report::Visibility { host } => {
                 if let Some(seen) = seen.filter(|_| self.host == Some(host)) {
+                    self.hold_ms = None;
                     self.owed |= self.shown
                         && self.visibility == Visibility::Hidden
                         && seen == Visibility::Visible;
@@ -471,6 +550,37 @@ impl Painter {
             | Report::Warmed => {}
         }
         taken
+    }
+
+    fn take_hold(&mut self, event: &Event) {
+        let Report::Frame { submission, .. } = *event.as_report() else {
+            return;
+        };
+        if !self.renderer.owns_event(event)
+            || !self
+                .flights
+                .iter()
+                .flatten()
+                .any(|flight| flight.id == submission && self.counts(flight))
+        {
+            return;
+        }
+        self.hold_ms = None;
+        if let (Some((hold, at)), Some(current)) = (event.hold_frame(), self.line.hold())
+            && hold.gesture == current.gesture
+            && hold.start == current.start
+        {
+            self.shown_hold.set_hold(hold);
+            self.hold_ms = Some(at);
+        }
+    }
+
+    fn counts(&self, flight: &Flight) -> bool {
+        flight.connection == self.connection
+            && self.host == Some(flight.host)
+            && self.shown
+            && !self.uncertain
+            && flight.seq >= self.fence
     }
 
     /// The host the owner must retire, refusing what it showed: a receipt of it is past its
@@ -544,13 +654,7 @@ impl Painter {
             .flights
             .iter_mut()
             .find_map(|slot| slot.take_if(|flight| flight.id == submission));
-        let Some(flight) = flight.filter(|flight| {
-            flight.connection == self.connection
-                && self.host == Some(flight.host)
-                && self.shown
-                && !self.uncertain
-                && flight.seq >= self.fence
-        }) else {
+        let Some(flight) = flight.filter(|flight| self.counts(flight)) else {
             return;
         };
         let built = built.map_or(0, |built| usize::try_from(built).unwrap_or(usize::MAX));
@@ -676,6 +780,7 @@ impl Painter {
 
     /// The host is gone or ended: nothing of it stands.
     fn lose(&mut self) {
+        self.hold_ms = None;
         self.host = None;
         self.shown = false;
         self.visibility = Visibility::Visible;
