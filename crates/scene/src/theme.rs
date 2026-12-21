@@ -201,6 +201,15 @@ mod tests {
     }
 
     #[test]
+    fn a_nonstandard_halo_opacity_keeps_the_supplied_surface() {
+        let dark = Theme::default().surface.get();
+        let light = Theme::light().surface.get();
+        let brown = 0x65_43_21;
+        assert_eq!(text_halo_rgb(brown, dark, HALO_OPACITY), light);
+        assert_eq!(text_halo_rgb(brown, dark, HALO_OPACITY.next_down()), dark);
+    }
+
+    #[test]
     fn both_palettes_keep_aa_contrast_on_the_backings_drawings_paint() {
         let (black, white) = ([0.0; 3], [255.0; 3]);
         assert!((contrast(black, white) - 21.0).abs() < 1e-9);

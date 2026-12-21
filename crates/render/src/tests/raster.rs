@@ -1216,9 +1216,10 @@ mod glass {
         let grounds = [0, 255];
         let boundary = |third: usize| xs.start + xs.len() * third / 3;
         let columns = [0, 1, 2].map(|third| {
-            let mut columns = [0; 3];
+            let mut columns = [0; 4];
             for x in boundary(third)..boundary(third + 1) {
                 let mut seen = [false; 3];
+                let mut has_ink = false;
                 for y in ys.clone() {
                     let stem = pixel(x, y);
                     if !grounds.into_iter().all(|ground| {
@@ -1229,6 +1230,7 @@ mod glass {
                     }) {
                         continue;
                     }
+                    has_ink = true;
                     let mut contacts = [0; 3];
                     let reach = 2 * zoom;
                     for col in xs.start.max(x.saturating_sub(reach))..xs.end.min(x + reach + 1) {
@@ -1264,11 +1266,14 @@ mod glass {
                     }
                     seen = [0, 1, 2].map(|i| seen[i] || contacts[i] >= 2);
                 }
-                columns = [0, 1, 2].map(|i| columns[i] + usize::from(seen[i]));
+                for (count, passed) in columns.iter_mut().zip([has_ink, seen[0], seen[1], seen[2]])
+                {
+                    *count += usize::from(passed);
+                }
             }
             columns
         });
-        for [covered, painted, clear] in columns {
+        for [ink_columns, covered, painted, clear] in columns {
             assert!(
                 covered >= minimum,
                 "{palette} {name}: too few adjacent contacts {columns:?}"
@@ -1279,13 +1284,35 @@ mod glass {
             );
             if require_aa {
                 assert!(
-                    clear >= minimum && 2 * clear > covered,
+                    clear >= minimum && 2 * clear > ink_columns,
                     "{palette} {name}: insufficient 4.5:1 contrast on both grounds {columns:?}"
                 );
             } else {
                 assert_eq!(clear, 0, "{palette} {name}: retained Page is not AA");
             }
         }
+    }
+
+    #[test]
+    #[should_panic(expected = "insufficient 4.5:1 contrast on both grounds")]
+    fn glass_rejects_mostly_missing_contacts_even_when_surviving_contacts_pass() {
+        const THIRD: usize = 12;
+        const WIDTH: usize = 3 * THIRD;
+        let mut pixels = [[0; 4]; WIDTH * 5];
+        for start in [0, THIRD, 2 * THIRD] {
+            pixels[2 * WIDTH + start..2 * WIDTH + start + 10].fill([33, 67, 101, 255]);
+            for row in [1, 3] {
+                pixels[row * WIDTH + start + 1] = [230; 4];
+            }
+        }
+        assert_glass_contacts(
+            (&pixels, WIDTH),
+            (0..WIDTH, 0..5),
+            0x65_43_21,
+            0xff_ff_ff,
+            ("Dusk", "synthetic", 3),
+            (1, true),
+        );
     }
 
     mod twice {
