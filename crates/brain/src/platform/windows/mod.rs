@@ -22,9 +22,9 @@ mod protected;
 mod root_store;
 mod spawn;
 
-#[cfg(draw_replay)]
-pub(crate) use capture::MARKS_PICTURE;
 pub(crate) use capture::{DISPLAY_CAPTURE, display_at, screen_capturer};
+#[cfg(draw_replay)]
+pub(crate) use capture::{MARKS_PICTURE, marks_capturer};
 #[cfg(draw_replay)]
 pub(crate) use clock::qpc_now;
 pub(crate) use clock::{qpc_age, qpc_at, qpc_left};

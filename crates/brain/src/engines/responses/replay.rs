@@ -23,8 +23,9 @@ use crate::platform::qpc_now;
 
 pub(crate) const MODEL: &str = kumochi_protocol::constants::DRAW_REPLAY_MODEL;
 const RECORDED: &str = include_str!("../../../fixtures/responses/draw_y_squared_1.json");
-/// Screen marks for a generated picture: three steps inside 960 by 540 picture pixels, so they
-/// land on any display the overview shrinks to that size or more.
+/// Screen marks for a generated picture: three steps inside 720 by 460 picture pixels, so they
+/// land on any 16:9 or 16:10 display's picture. A portrait or 32:9 display's is smaller, and the
+/// steps outside it are refused.
 const SCREEN_MARKS: &str = include_str!("../../../fixtures/responses/draw_screen_marks.json");
 const STAGED: [&str; 3] = [
     r#"{"step":{"id":"timing-first","say":"one two three four","put":[{"shape":{"id":"timing-a-now","kind":"rect","box":[92,380,14,35],"enter":"none"}},{"shape":{"id":"timing-a","kind":"rect","box":[120,380,35,35],"enter":"none","delay":150}}]}}"#,
@@ -192,15 +193,11 @@ impl Replay {
     }
 }
 
-impl fmt::Debug for Replay {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("DrawReplay")
-    }
-}
-
-impl Engine for Replay {
-    fn start(&self, request: RunRequest, events: mpsc::Sender<TurnEvent>, gate: SendGate) -> Round {
-        let (wire, hold) = match request.key {
+impl Replay {
+    /// The wire `request`'s round plays, and the notice a follow-up round waits on; none for a
+    /// round the replay doesn't answer.
+    fn wire(&self, request: &RunRequest) -> (Option<Arc<Wire>>, Option<Arc<Notify>>) {
+        match request.key {
             SendKey::Build(key)
                 if key.round == 1
                     && self.marks
@@ -259,7 +256,19 @@ impl Engine for Replay {
                 (Some(Arc::new(Wire::http(COMPLETED, Vec::new()))), None)
             }
             _ => (None, None),
-        };
+        }
+    }
+}
+
+impl fmt::Debug for Replay {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("DrawReplay")
+    }
+}
+
+impl Engine for Replay {
+    fn start(&self, request: RunRequest, events: mpsc::Sender<TurnEvent>, gate: SendGate) -> Round {
+        let (wire, hold) = self.wire(&request);
         let receipt = Arc::clone(&self.receipt);
         Box::pin(async move {
             if let Some(hold) = hold {
@@ -644,7 +653,7 @@ mod tests {
     }
 
     /// The recorded marks reach the brain as one draw call, and every step is admitted on the
-    /// smallest picture they're kept inside: 960 by 540 of a 1920 by 1080 display.
+    /// reference display's picture: 1280 by 720 of 2560 by 1440.
     #[test]
     fn the_screen_marks_replay_draws_every_step_on_its_smallest_picture() {
         use kumochi_scene::record::ScreenDisplay;
@@ -674,14 +683,14 @@ mod tests {
         let records: serde_json::Value = serde_json::from_str(&args).unwrap();
         let display = ScreenDisplay {
             origin: [0, 0],
-            size: [1920, 1080],
+            size: [2560, 1440],
             dpi: 96,
         };
         let (mut scene, mut budget, mut steps) = (None, GlobalBudget::default(), Vec::new());
         for record in records["records"].as_array().unwrap() {
             match parse_screen_draw_record(record.to_string().as_bytes()).unwrap() {
                 Record::Begin(mut begin) => {
-                    screen::stamp(&mut begin, [960, 540], display).unwrap();
+                    screen::stamp(&mut begin, [1280, 720], display).unwrap();
                     scene = Some(SceneState::begin(begin).unwrap());
                 }
                 Record::Step(step) => {
@@ -696,6 +705,45 @@ mod tests {
             }
         }
         assert_eq!(steps, ["box", "underline", "arrow"]);
+    }
+
+    /// Each hold's first round, from any run, plays the marks; a first round with no picture and
+    /// a pictured run's second round play only the round's end.
+    #[test]
+    fn the_marks_replay_draws_only_on_a_pictured_first_round() {
+        use std::sync::Arc;
+
+        use kumochi_protocol::message::{RunId, ThreadId};
+
+        use crate::coordinator::{BuildKey, SendKey};
+        use crate::engines::RunRequest;
+
+        let replay = super::Replay::marks(
+            &crate::connections::model::text_observation::Observation::silent_replay(),
+        )
+        .unwrap();
+        let request = |run, round, pictured| {
+            let mut request = RunRequest::for_tests(RunId(run), ThreadId(1), "");
+            request.key = SendKey::Build(BuildKey {
+                run: RunId(run),
+                round,
+                attempt: u64::from(round),
+            });
+            if pictured {
+                let image = crate::context::Jpeg::new(vec![0xFF, 0xD8, 0xFF]).unwrap();
+                request
+                    .request
+                    .input
+                    .push(crate::context::InputItem::Image(image));
+            }
+            request
+        };
+        let played = |request: RunRequest| replay.wire(&request).0.unwrap();
+        let end = Wire::http(super::COMPLETED, Vec::new()).bytes;
+        assert!(Arc::ptr_eq(&played(request(1, 1, true)), &replay.recipe));
+        assert!(Arc::ptr_eq(&played(request(2, 1, true)), &replay.recipe));
+        assert_eq!(played(request(3, 1, false)).bytes, end);
+        assert_eq!(played(request(1, 2, true)).bytes, end);
     }
 
     #[test]

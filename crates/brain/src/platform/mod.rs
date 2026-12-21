@@ -605,8 +605,6 @@ pub(crate) mod llama;
 pub(crate) use kumochi_storage::{pause_after_check, paused};
 #[cfg(all(target_os = "macos", draw_replay))]
 pub(crate) use macos::clock::qpc_now;
-#[cfg(all(windows, draw_replay))]
-pub(crate) use windows::MARKS_PICTURE;
 #[cfg(all(windows, debug_assertions))]
 pub(crate) use windows::call_throwing_export;
 #[cfg(all(test, windows))]
@@ -627,6 +625,8 @@ pub(crate) use windows::{
 };
 #[cfg(all(test, windows))]
 pub(crate) use windows::{DaclEntry, dacl_entries, dacl_sddl, set_dacl, this_user};
+#[cfg(all(windows, draw_replay))]
+pub(crate) use windows::{MARKS_PICTURE, marks_capturer};
 #[cfg(windows)]
 pub use windows::{
     PipeServer, STORE_SWAP, client_image, client_process, config_dir, create_owner_only, data_dir,
@@ -648,6 +648,16 @@ pub(crate) const DISPLAY_CAPTURE: bool = false;
 /// that capturer; anywhere else a marks hold would capture the screen, so the replay refuses.
 #[cfg(all(not(windows), draw_replay))]
 pub(crate) const MARKS_PICTURE: bool = false;
+
+/// No capturer here makes the marks picture; the brain never asks for one where
+/// [`MARKS_PICTURE`] is false.
+///
+/// # Errors
+/// Always `Unsupported`.
+#[cfg(all(not(windows), draw_replay))]
+pub(crate) fn marks_capturer() -> Result<Box<dyn crate::screen::Capturer>, crate::screen::Failure> {
+    Err(crate::screen::Refusal::Unsupported.into())
+}
 
 /// No shared clock for shell input stamps is implemented here.
 #[cfg(not(any(windows, target_os = "macos")))]

@@ -653,9 +653,7 @@ fn open_state(
     #[cfg(draw_replay)]
     Observation::prepare(exe);
     #[cfg(draw_replay)]
-    let replay = (mode == StartMode::Draw)
-        .then(super::draw_engine)
-        .transpose()?;
+    let replay = super::replay_engine(mode)?;
     #[cfg(not(draw_replay))]
     let replay = {
         let _ = (mode, exe);

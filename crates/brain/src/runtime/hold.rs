@@ -1015,16 +1015,13 @@ impl Brain {
     }
 
     /// Hands the hold's audio to the speech model. The screen marks replay answers with its fixed
-    /// words instead, whatever was said, so an unattended lane's silent hold still starts a run.
+    /// words instead, whatever was said, so an unattended lane's hold with no words still starts
+    /// a run.
     fn hold_transcribe(&self, ask: u64, decode: Decode) -> Result<(), HoldFailure> {
         #[cfg(draw_replay)]
-        if self.marks_words {
-            let Decode {
-                mut samples, reply, ..
-            } = decode;
-            samples.zeroize();
+        if self.marks {
             let words = crate::engines::responses::replay::MARKS_WORDS.to_owned();
-            reply.send(SttResult::Text(words)).ok();
+            decode.answer(SttResult::Text(words));
             return Ok(());
         }
         if let Some(stt) = self.hold_voice().1 {

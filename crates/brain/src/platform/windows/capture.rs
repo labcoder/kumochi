@@ -66,15 +66,26 @@ pub(crate) const MARKS_PICTURE: bool = true;
 /// `Unsupported` when the system says it can't capture, else the platform's HRESULT
 /// as a fault.
 pub(crate) fn screen_capturer() -> Result<Box<dyn Capturer>, Failure> {
-    #[cfg(draw_replay)]
-    if std::env::var_os(kumochi_protocol::constants::DRAW_MARKS_ENV).is_some_and(|on| on == "1") {
-        physical_pixels();
-        return Ok(Box::new(Pattern));
-    }
     supported(GraphicsCaptureSession::IsSupported())?;
     Wgc::new()
         .map(|wgc| -> Box<dyn Capturer> { Box::new(wgc) })
         .map_err(|error| Failure::Fault(error.code().0))
+}
+
+/// Opens the screen marks replay's worker capturer, [`Pattern`]: the brain asks for it with the
+/// worker's own argument, never the environment.
+///
+/// # Errors
+/// Never; the signature is [`screen_capturer`]'s.
+#[cfg(draw_replay)]
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "the worker opens either capturer through one signature"
+)]
+pub(crate) fn marks_capturer() -> Result<Box<dyn Capturer>, Failure> {
+    tracing::info!("screen marks fixture: generated pictures, no capture");
+    physical_pixels();
+    Ok(Box::new(Pattern))
 }
 
 /// Only the system's no reads as `Unsupported`; an error asking is a fault like any other, so no
@@ -132,10 +143,14 @@ impl Capturer for Pattern {
         &mut self,
         point: PhysicalPoint,
         _: u32,
-        _: u64,
-        _: Deadline,
+        excluded: u64,
+        deadline: Deadline,
         frame: &mut RawFrame,
     ) -> Result<(Acquired, PhysicalRect), Failure> {
+        if excluded == 0 {
+            return Err(Refusal::Expired.into());
+        }
+        deadline.tighten(Instant::now()).ok_or(Refusal::Expired)?;
         let [x, y] = point.0;
         // SAFETY: asks which monitor is nearest a point; no pointers.
         let monitor = unsafe { MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST) };
@@ -908,6 +923,49 @@ mod tests {
             assert_eq!(frame.image(), Some((meta, &packed[..])));
             assert_eq!(copy_rows(&bad, 2, 3, &mut frame), not_implemented);
             assert_eq!(frame.image(), None);
+        }
+    }
+
+    /// The marks picture fills exactly the display's size in 64-pixel squares, opaque, and a side
+    /// the frame can't hold is refused before anything is written.
+    #[cfg(draw_replay)]
+    #[test]
+    fn the_checkerboard_fills_the_display_size_in_64_pixel_squares() {
+        let size = [130, 70];
+        let mut frame = RawFrame::default();
+        assert_eq!(super::checkerboard(&mut frame, size), Ok(()));
+        let meta = FrameMeta {
+            capture: CaptureId(1),
+            display: PhysicalRect {
+                origin: [0, 0],
+                size,
+            },
+            dpi: 96,
+            acquired_after_ms: 0,
+        };
+        frame
+            .commit(meta)
+            .expect("the checkerboard is the display's size");
+        let (_, bgra) = frame.image().expect("committed");
+        assert_eq!(bgra.len(), 130 * 70 * 4);
+        let pixel = |x: usize, y: usize| &bgra[(y * 130 + x) * 4..][..4];
+        for (x, y, shade) in [
+            (0, 0, 0x50),
+            (63, 63, 0x50),
+            (64, 0, 0x78),
+            (0, 64, 0x78),
+            (64, 64, 0x50),
+            (129, 69, 0x50),
+            (128, 0, 0x50),
+        ] {
+            assert_eq!(pixel(x, y), [shade, shade, shade, 0xff], "({x}, {y})");
+        }
+        for side in [[0, 70], [130, 0], [8193, 1]] {
+            assert_eq!(
+                super::checkerboard(&mut frame, side),
+                Err(Refusal::Invalid),
+                "{side:?}"
+            );
         }
     }
 }

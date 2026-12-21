@@ -109,6 +109,10 @@ const UNWATCHED_GRACE: Duration = Duration::from_secs(15);
 
 /// The argument that starts `kumochid` as the screen worker.
 pub const SCREEN_WORKER: &str = "--screen";
+/// The argument that starts the screen worker for the screen marks replay: it makes each hold's
+/// picture and never captures. Only the brain that selected that replay passes it.
+#[cfg(draw_replay)]
+pub const SCREEN_MARKS_WORKER: &str = "--screen-marks";
 /// The argument that starts `kumochid` as the speech worker.
 pub const SPEECH_WORKER: &str = "--speech";
 /// The argument that starts `kumochid` as the GPU voice worker.
@@ -374,7 +378,15 @@ fn draw_admission(
 /// Gives screen holds the brain's one screen worker. One that can't start leaves screen holds
 /// `Unsupported` for the session, the way a voice part that can't start is unavailable.
 fn start_screen(brain: &mut Brain, exe: PathBuf, jobs: io::Result<std::sync::Arc<Job>>) {
-    match jobs.and_then(|jobs| screen::HoldClient::start(exe, jobs)) {
+    #[cfg(draw_replay)]
+    let start = if brain.marks {
+        screen::HoldClient::start_marks
+    } else {
+        screen::HoldClient::start
+    };
+    #[cfg(not(draw_replay))]
+    let start = screen::HoldClient::start;
+    match jobs.and_then(|jobs| start(exe, jobs)) {
         Ok(client) => brain.attach_screen(std::sync::Arc::new(client)),
         Err(error) => tracing::warn!(kind = ?error.kind(), "the screen worker can't start"),
     }
@@ -543,48 +555,137 @@ fn draw_opt_in_refuses_a_different_model() {
     }
 }
 
+/// The drawing replay a start serves.
 #[cfg(draw_replay)]
-fn draw_engine() -> Result<Selected, BrainError> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Recipe {
+    Plain,
+    Spoken,
+    Marks,
+}
+
+/// Which drawing replay a start in `mode` serves, from its narrated and marks switches. Only `1`
+/// turns either on. A normal start serves none and refuses the marks switch, so the brain is the
+/// one owner of marks mode and no screen worker makes a picture outside the fixture.
+#[cfg(draw_replay)]
+fn recipe(
+    mode: StartMode,
+    narrated: Option<&std::ffi::OsStr>,
+    marks: Option<&std::ffi::OsStr>,
+) -> Result<Option<Recipe>, &'static str> {
+    if mode == StartMode::Normal {
+        return marks.map_or(Ok(None), |_| {
+            Err("the screen marks replay needs the drawing replay")
+        });
+    }
+    let on = |value: Option<&std::ffi::OsStr>, refusal| match value {
+        None => Ok(false),
+        Some(value) if value == "1" => Ok(true),
+        Some(_) => Err(refusal),
+    };
+    let spoken = on(narrated, "the narrated drawing replay accepts only 1")?;
+    match (spoken, on(marks, "the screen marks replay accepts only 1")?) {
+        (false, false) => Ok(Some(Recipe::Plain)),
+        (true, false) => Ok(Some(Recipe::Spoken)),
+        (true, true) => Err("the screen marks replay isn't narrated"),
+        (false, true) if !platform::MARKS_PICTURE => {
+            Err("this platform's screen worker can't make the marks picture")
+        }
+        (false, true) => Ok(Some(Recipe::Marks)),
+    }
+}
+
+/// The drawing replay a start in `mode` serves, from the environment's switches, or none.
+#[cfg(draw_replay)]
+fn replay_engine(mode: StartMode) -> Result<Option<Selected>, BrainError> {
+    use kumochi_protocol::constants::{DRAW_MARKS_ENV, DRAW_NARRATED_ENV};
+
+    let narrated = std::env::var_os(DRAW_NARRATED_ENV);
+    let marks = std::env::var_os(DRAW_MARKS_ENV);
+    let Some(recipe) = recipe(mode, narrated.as_deref(), marks.as_deref())
+        .map_err(|refusal| BrainError::Fixture(io::Error::other(refusal)))?
+    else {
+        return Ok(None);
+    };
     let observation = Observation::drawing().ok_or_else(|| {
         BrainError::Fixture(io::Error::other(
             "drawing replay needs a fresh drawing receipt",
         ))
     })?;
-    let switch = |name, refusal| match std::env::var(name) {
-        Err(std::env::VarError::NotPresent) => Ok(false),
-        Ok(value) if value == "1" => Ok(true),
-        _ => Err(BrainError::Fixture(io::Error::other(refusal))),
-    };
-    let spoken = switch(
-        kumochi_protocol::constants::DRAW_NARRATED_ENV,
-        "the narrated drawing replay accepts only 1",
-    )?;
-    let marks = switch(
-        kumochi_protocol::constants::DRAW_MARKS_ENV,
-        "the screen marks replay accepts only 1",
-    )?;
-    if marks {
-        if spoken {
-            return Err(BrainError::Fixture(io::Error::other(
-                "the screen marks replay isn't narrated",
-            )));
+    let replay = match recipe {
+        Recipe::Plain => engines::responses::replay::Replay::new(observation),
+        Recipe::Spoken => engines::responses::replay::Replay::spoken(observation),
+        Recipe::Marks => {
+            return engines::responses::replay::Replay::marks(observation)
+                .map(|replay| Some(Selected::DrawMarks(Box::new(replay))))
+                .map_err(BrainError::Fixture);
         }
-        if !platform::MARKS_PICTURE {
-            return Err(BrainError::Fixture(io::Error::other(
-                "this platform's screen worker can't make the marks picture",
-            )));
-        }
-        return engines::responses::replay::Replay::marks(observation)
-            .map(|replay| Selected::DrawMarks(Box::new(replay)))
-            .map_err(BrainError::Fixture);
-    }
-    let replay = if spoken {
-        engines::responses::replay::Replay::spoken(observation)
-    } else {
-        engines::responses::replay::Replay::new(observation)
     }
     .map_err(BrainError::Fixture)?;
-    Ok(Selected::DrawReplay(Box::new(replay)))
+    Ok(Some(Selected::DrawReplay(Box::new(replay))))
+}
+
+/// Each switch value in each mode, against the recipe it gives or its refusal.
+#[cfg(draw_replay)]
+#[test]
+fn only_a_draw_start_with_one_switch_set_to_1_picks_a_recipe() {
+    use std::ffi::OsStr;
+
+    let one = Some(OsStr::new("1"));
+    let marks = if platform::MARKS_PICTURE {
+        Ok(Some(Recipe::Marks))
+    } else {
+        Err("this platform's screen worker can't make the marks picture")
+    };
+    for (mode, narrated, switch, expected) in [
+        (StartMode::Normal, None, None, Ok(None)),
+        (StartMode::Normal, one, None, Ok(None)),
+        (
+            StartMode::Normal,
+            None,
+            one,
+            Err("the screen marks replay needs the drawing replay"),
+        ),
+        (
+            StartMode::Normal,
+            None,
+            Some(OsStr::new("0")),
+            Err("the screen marks replay needs the drawing replay"),
+        ),
+        (StartMode::Draw, None, None, Ok(Some(Recipe::Plain))),
+        (StartMode::Draw, one, None, Ok(Some(Recipe::Spoken))),
+        (StartMode::Draw, None, one, marks),
+        (
+            StartMode::Draw,
+            one,
+            one,
+            Err("the screen marks replay isn't narrated"),
+        ),
+        (
+            StartMode::Draw,
+            None,
+            Some(OsStr::new("")),
+            Err("the screen marks replay accepts only 1"),
+        ),
+        (
+            StartMode::Draw,
+            None,
+            Some(OsStr::new("true")),
+            Err("the screen marks replay accepts only 1"),
+        ),
+        (
+            StartMode::Draw,
+            Some(OsStr::new("2")),
+            None,
+            Err("the narrated drawing replay accepts only 1"),
+        ),
+    ] {
+        assert_eq!(
+            recipe(mode, narrated, switch),
+            expected,
+            "{mode:?} {narrated:?} {switch:?}"
+        );
+    }
 }
 
 #[test]

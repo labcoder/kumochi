@@ -29,6 +29,8 @@ mod wire;
 
 pub use crate::supervise::{Generation, WorkerLost};
 pub use actor::serve;
+#[cfg(draw_replay)]
+pub use actor::serve_marks;
 #[cfg(any(windows, target_os = "macos"))]
 pub(crate) use capture::Capturer;
 pub(crate) use capture::Failure;

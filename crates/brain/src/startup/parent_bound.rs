@@ -356,7 +356,7 @@ pub(crate) fn replay(mode: StartMode) -> Result<Option<Selected>, BrainError> {
         #[cfg(all(target_os = "macos", draw_replay))]
         StartMode::Draw => {
             crate::connections::model::text_observation::Observation::prepare_draw();
-            crate::draw_engine().map(Some)
+            crate::replay_engine(StartMode::Draw)
         }
         #[cfg(not(all(target_os = "macos", draw_replay)))]
         StartMode::Draw => Err(BrainError::Fixture(io::Error::other(

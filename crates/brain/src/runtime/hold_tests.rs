@@ -615,6 +615,40 @@ async fn exact_ordered_pcm_and_independent_resampling_tail_reach_one_real_hold_r
     }
 }
 
+/// The screen marks replay's hold runs with its fixed words, and its audio never reaches the
+/// speech model.
+#[cfg(draw_replay)]
+#[tokio::test]
+async fn a_marks_hold_runs_its_fixed_words_without_the_speech_model() {
+    use crate::engines::responses::replay::MARKS_WORDS;
+
+    let scratch = Scratch::trusted("hold-marks-words");
+    let (mut brain, _release, mut decoded, _fetch) =
+        input(&scratch, vec![121, 31, 41, 51], "the speech model's words").await;
+    brain.marks = true;
+    let ((control, data), mut shell) = duplex();
+    let mut tap = Tap::from_env();
+    let client = async {
+        opened(&mut shell).await;
+        recognize(&mut shell).await;
+        packet(&mut shell, 16_000, 0, true, vec![121, 31, 41, 51]).await;
+        release_source(&mut shell, 1).await;
+        status(&mut shell, HoldStatus::Transcribing).await;
+        let (run, _) = shell.state().await;
+        shell.held(G, MARKS_WORDS).await;
+        shell.read_to_end(run).await;
+        drop(shell);
+    };
+    let (_, ()) = tokio::time::timeout(super::PATIENCE, async {
+        tokio::join!(brain.serve(control, data, &mut tap), client)
+    })
+    .await
+    .unwrap();
+    assert_eq!(decoded.try_recv(), Err(mpsc::error::TryRecvError::Empty));
+    brain.close().await;
+    assert_eq!(users(&scratch), [MARKS_WORDS]);
+}
+
 #[tokio::test]
 async fn accepted_sparse_capture_pcm_reaches_transcription() {
     let scratch = Scratch::trusted("hold-sparse-capture");

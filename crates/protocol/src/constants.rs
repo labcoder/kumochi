@@ -667,8 +667,9 @@ pub const DRAW_PAINT_STAMPS_FILE: &str = "draw-paint.stamps";
 pub const DRAW_REST_STAMPS_FILE: &str = "draw-rest.stamps";
 /// Gate drawing replay only: `1` makes the replay's three timing steps start with their speech.
 pub const DRAW_NARRATED_ENV: &str = "KUMOCHI_DRAW_NARRATED";
-/// Gate drawing replay only: `1` gives each screen hold a generated pattern at the display's size
-/// instead of a capture, and the replay answers the run that carries it with recorded screen marks.
+/// Gate drawing replay only: `1` selects the screen marks replay. The brain starts its screen
+/// worker to generate each hold's picture instead of capturing, and answers the run that carries
+/// it with recorded screen marks. A start without the drawing replay refuses it.
 pub const DRAW_MARKS_ENV: &str = "KUMOCHI_DRAW_MARKS";
 
 /// Dev builds only: the most Claude Code launches the brain may seed. Every seeded launch counts
