@@ -8,8 +8,9 @@ use kumochi_protocol::message::{
     AudioSession, ControlToBrain, DataToBrain, Incarnation, LeaseGeneration, NoticeRevision, Phase,
     RunId, RunOrigin, ScreenChoice, ThreadId, TypedRelease,
 };
+use kumochi_protocol::message::{ConnectionKind, MAX_SLUG_BYTES, ModelSlug, ScreenRecipient};
 
-use super::{Claimed, PICTURED_OVERHEAD, Refused, Runs, Stopped};
+use super::{ATTACHED_OVERHEAD, Claimed, PICTURED_OVERHEAD, Refused, Runs, Stopped};
 use crate::presence::typing::Pictured;
 
 #[test]
@@ -65,6 +66,24 @@ fn a_pictured_turn_s_longest_text_fills_a_data_frame_and_one_byte_more_is_too_lo
             thread: Some(ThreadId(1)),
             text: at_limit.into(),
         })
+    );
+}
+
+#[test]
+fn an_attached_turn_s_longest_text_fills_a_data_frame() {
+    let limit = Pipe::Data.max_payload() - ATTACHED_OVERHEAD;
+    let largest = DataToBrain::TextSubmit {
+        turn: u32::MAX,
+        screen: ScreenChoice::Attached(ScreenRecipient {
+            connection: ConnectionKind::LocalChat,
+            slug: ModelSlug::new(&"a".repeat(MAX_SLUG_BYTES)).expect("a slug"),
+        }),
+        thread: Some(ThreadId(u64::MAX)),
+        text: "x".repeat(limit).into(),
+    };
+    assert_eq!(
+        frame::encode_payload(&largest).expect("encodes").len(),
+        Pipe::Data.max_payload()
     );
 }
 

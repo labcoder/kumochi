@@ -21,6 +21,7 @@ use subtle::ConstantTimeEq as _;
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::sync::oneshot;
 use tokio::time::{Instant, timeout_at};
+use zeroize::Zeroizing;
 
 use crate::platform::{self, Instance, PipeServer};
 use crate::runtime::{Brain, Ended, PairStart};
@@ -727,10 +728,43 @@ async fn read_text_metrics(
     Ok(metrics)
 }
 
+/// Reads one data-pipe frame. Its payload is zeroed when dropped, unless it decoded to a frame
+/// that holds no image bytes.
+pub(crate) async fn read_data(
+    pipe: &mut (impl AsyncRead + Unpin),
+) -> Result<Option<DataToBrain>, FrameError> {
+    let Some(mut payload) = read_payload(pipe, Pipe::Data.max_payload()).await? else {
+        return Ok(None);
+    };
+    decode_data(&mut payload).map(Some)
+}
+
+/// Decodes a data frame. Its payload stays in its zeroing buffer when it holds image bytes or
+/// didn't decode, and is taken out to be freed plainly otherwise, so audio pays no zeroing.
+fn decode_data(payload: &mut Zeroizing<Vec<u8>>) -> Result<DataToBrain, FrameError> {
+    let message = frame::decode::<DataToBrain>(payload)?;
+    if !matches!(message, DataToBrain::ImageChunk { .. }) {
+        drop(std::mem::take(&mut **payload));
+    }
+    Ok(message)
+}
+
 async fn read_capped<T: DeserializeOwned>(
     pipe: &mut (impl AsyncRead + Unpin),
     max: usize,
 ) -> Result<Option<(T, usize)>, FrameError> {
+    let Some(payload) = read_payload(pipe, max).await? else {
+        return Ok(None);
+    };
+    frame::decode(&payload).map(|message| Some((message, payload.len())))
+}
+
+/// One frame's payload, at most `max` bytes, zeroed when dropped: a frame cut short, by an error
+/// or by the read being dropped, leaves none of its bytes behind.
+async fn read_payload(
+    pipe: &mut (impl AsyncRead + Unpin),
+    max: usize,
+) -> Result<Option<Zeroizing<Vec<u8>>>, FrameError> {
     let closed = |e: &io::Error| {
         matches!(
             e.kind(),
@@ -758,9 +792,9 @@ async fn read_capped<T: DeserializeOwned>(
     if len > max {
         return Err(FrameError::TooLarge { len, max });
     }
-    let mut payload = vec![0; len];
+    let mut payload = Zeroizing::new(vec![0; len]);
     pipe.read_exact(&mut payload).await.map_err(truncated)?;
-    frame::decode(&payload).map(|message| Some((message, len)))
+    Ok(Some(payload))
 }
 
 #[cfg(test)]
@@ -1698,5 +1732,47 @@ mod tests {
         )
         .await;
         assert!(waited.is_err(), "still waiting for the relaunched shell");
+    }
+}
+
+#[cfg(test)]
+mod data_tests {
+    use kumochi_protocol::frame::{self, FrameError};
+    use kumochi_protocol::message::{DataToBrain, ImageBytes};
+    use zeroize::Zeroizing;
+
+    use super::decode_data;
+
+    /// A data frame's payload stays in its zeroing buffer while it holds image bytes or didn't
+    /// decode; only a plain frame's is taken out. Mutation: take every decoded payload out.
+    #[test]
+    fn only_a_plain_data_frame_leaves_its_zeroing_buffer() {
+        let chunk = frame::encode_payload(&DataToBrain::ImageChunk {
+            turn: 1,
+            bytes: ImageBytes(Zeroizing::new(vec![0xAA; 3])),
+        })
+        .expect("encodes");
+        let mut payload = Zeroizing::new(chunk.clone());
+        assert!(matches!(
+            decode_data(&mut payload),
+            Ok(DataToBrain::ImageChunk { turn: 1, .. })
+        ));
+        assert_eq!(*payload, chunk);
+
+        let cut = chunk[..chunk.len() - 1].to_vec();
+        let mut payload = Zeroizing::new(cut.clone());
+        assert!(matches!(
+            decode_data(&mut payload),
+            Err(FrameError::Malformed(_))
+        ));
+        assert_eq!(*payload, cut);
+
+        let abort = frame::encode_payload(&DataToBrain::ImageAbort { turn: 1 }).expect("encodes");
+        let mut payload = Zeroizing::new(abort);
+        assert!(matches!(
+            decode_data(&mut payload),
+            Ok(DataToBrain::ImageAbort { turn: 1 })
+        ));
+        assert_eq!(payload.capacity(), 0, "taken out");
     }
 }

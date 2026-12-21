@@ -31,6 +31,8 @@ mod accounts;
 mod anthropic;
 #[path = "ask_tests.rs"]
 mod asks;
+#[path = "attached_tests.rs"]
+mod attached;
 #[cfg(windows)]
 #[path = "claude_publish_tests.rs"]
 mod claude_publish;
