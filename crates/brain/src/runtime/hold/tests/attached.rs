@@ -203,16 +203,13 @@ async fn an_attached_turn_without_a_read_or_an_image_is_refused_in_its_place() {
         Some(refused(1, Some(ErrorKey::ImageUnavailable)))
     );
     assert_eq!(desk.held(), None);
-    for (turn, no) in [
-        (2, NoImage::Missing),
-        (3, NoImage::Busy),
-        (4, NoImage::Unfit),
-        (5, NoImage::Dormant),
+    for (turn, no, reason) in [
+        (2, NoImage::Missing, Some(ErrorKey::ImageUnreadable)),
+        (3, NoImage::Busy, Some(ErrorKey::ImageBusy)),
+        (4, NoImage::Unfit, Some(ErrorKey::ImageUnreadable)),
+        (5, NoImage::Dormant, None),
     ] {
-        assert_eq!(
-            desk.turn(turn, SOL, Err(no)),
-            Some(refused(turn, no.reason()))
-        );
+        assert_eq!(desk.turn(turn, SOL, Err(no)), Some(refused(turn, reason)));
         assert!(desk.admits_turn(), "no read waits");
     }
     desk.brain.close().await;
@@ -297,4 +294,68 @@ async fn a_stop_closes_its_turns_upload_for_good() {
         "a stopped turn's upload"
     );
     brain.close().await;
+}
+
+/// A stop or blank words refuse a turn with no reason, whatever its ticket or its read says.
+/// Mutations: check the ticket before them; let a failed read after a stop give its reason.
+#[tokio::test]
+async fn a_stop_or_blank_words_refuse_with_no_reason_over_any_other() {
+    let scratch = Scratch::new("attached-no-reason");
+    let mut desk = Desk::new(&scratch);
+    let blank = AttachedTurn {
+        turn: 1,
+        thread: None,
+        text: " ".into(),
+        to: recipient(ConnectionKind::ChatGpt, SOL),
+        image: Err(NoImage::Busy),
+    };
+    let mut link = Link::new(&desk.out, &desk.queue, &desk.ready, &mut desk.tap);
+    assert_eq!(
+        desk.brain.attached_turn(blank, &mut link).unwrap(),
+        Some(refused(1, None))
+    );
+    let cancel = ControlToBrain::CancelPictured { through: 2 };
+    assert!(!desk.brain.hold_control(&cancel, &mut link).unwrap());
+    drop(link);
+    assert_eq!(
+        desk.turn(2, SOL, Err(NoImage::Busy)),
+        Some(refused(2, None))
+    );
+
+    desk.upload(3, [8, 8]);
+    assert_eq!(desk.turn(3, SOL, Ok(())), None);
+    let mut link = Link::new(&desk.out, &desk.queue, &desk.ready, &mut desk.tap);
+    let cancel = ControlToBrain::CancelPictured { through: 3 };
+    assert!(!desk.brain.hold_control(&cancel, &mut link).unwrap());
+    drop(link);
+    assert_eq!(desk.read(3, Err(())), Some(refused(3, None)));
+    desk.brain.close().await;
+}
+
+/// A stop the control leg takes after the data leg ended, while the pair is in its grace, still
+/// stops the run the image started, before a grant can take it; a stop of earlier turns leaves
+/// it. Mutation: the control path without a shell ignores `CancelPictured`.
+#[tokio::test]
+async fn a_stop_after_the_data_leg_ended_still_stops_the_run() {
+    let scratch = Scratch::new("attached-stop-offline");
+    let mut desk = Desk::new(&scratch);
+    desk.upload(1, [8, 8]);
+    assert_eq!(desk.turn(1, SOL, Ok(())), None);
+    let picture = desk
+        .read(1, Ok(Some(choice(ConnectionKind::ChatGpt, SOL))))
+        .expect("the picture");
+    let effects = desk.brain.handle(picture).expect("effects");
+    let mut link = Link::new(&desk.out, &desk.queue, &desk.ready, &mut desk.tap);
+    desk.brain.apply(effects, Some(&mut link)).unwrap();
+    drop(link);
+    let run = desk.brain.coordinator.current_run();
+    assert!(run.is_some());
+    desk.brain.holds.lost();
+    let earlier = ControlToBrain::CancelPictured { through: 0 };
+    desk.brain.control_offline(earlier, 0, &mut desk.tap);
+    assert_eq!(desk.brain.coordinator.current_run(), run);
+    let covering = ControlToBrain::CancelPictured { through: 1 };
+    desk.brain.control_offline(covering, 0, &mut desk.tap);
+    assert_eq!(desk.brain.coordinator.current_run(), None);
+    desk.brain.close().await;
 }

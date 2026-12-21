@@ -574,6 +574,19 @@ impl Brain {
         (handled, failed)
     }
 
+    /// Stops typed turns through `through`, with a shell or after it's gone: their captures and
+    /// uploads close, and a run their picture started, which the shell didn't know yet, stops
+    /// before a grant can take that picture. The stop's effects, to apply.
+    pub(super) fn cancel_pictured(&mut self, through: u32) -> Option<Vec<Effect>> {
+        self.holds.typed_control(None, Some(through));
+        self.holds.uploads.lock().stop(through);
+        let run = self.coordinator.typed_picture_run(self.epoch, through)?;
+        self.handle(Input::Stop {
+            run,
+            revealed: Vec::new(),
+        })
+    }
+
     #[expect(clippy::too_many_lines, reason = "one bounded hold control router")]
     pub(super) fn hold_control(
         &mut self,
@@ -728,15 +741,7 @@ impl Brain {
                 return Ok(false);
             }
             ControlToBrain::CancelPictured { through } => {
-                self.holds.typed_control(None, Some(*through));
-                self.holds.uploads.lock().stop(*through);
-                // Stopped before its run was known: the run ends before a grant can take its picture.
-                if let Some(run) = self.coordinator.typed_picture_run(self.epoch, *through)
-                    && let Some(effects) = self.handle(Input::Stop {
-                        run,
-                        revealed: Vec::new(),
-                    })
-                {
+                if let Some(effects) = self.cancel_pictured(*through) {
                     self.apply(effects, Some(link)).map_err(|_| Full)?;
                 }
                 return Ok(false);
