@@ -14,11 +14,15 @@
 //! hosts the renderer.
 
 mod draw;
+mod hold;
 mod label;
 mod rest;
 #[cfg(all(test, windows))]
 mod shader;
 mod surface;
+
+#[cfg(all(test, windows))]
+pub(crate) use hold::{Clock, Hold};
 
 use std::{
     cell::Cell,
@@ -135,6 +139,7 @@ pub struct Gpu {
     pipeline: wgpu::RenderPipeline,
     labels: label::Labels,
     line: StageSlot,
+    hold: Option<hold::Mask>,
     backing: StageSlot,
     /// Each backing card's index range in the slot, in the order the list draws them.
     plates: [Option<(u32, u32)>; BACKING_PIECES],
@@ -264,6 +269,7 @@ impl Gpu {
             pipeline,
             labels,
             line,
+            hold: None,
             backing,
             plates: [None; BACKING_PIECES],
         })
@@ -449,6 +455,11 @@ impl Gpu {
     /// [`GpuFailure::Budget`] for a line past the slot; [`GpuFailure::Refused`] and
     /// [`GpuFailure::Lost`] as an upload's writes answer them. The slot draws nothing then.
     pub(crate) fn write_line(&mut self, mesh: &Mesh) -> Result<(), GpuFailure> {
+        self.clear_line();
+        self.write_line_slot(mesh)
+    }
+
+    fn write_line_slot(&mut self, mesh: &Mesh) -> Result<(), GpuFailure> {
         self.line.len = 0;
         self.usable()?;
         if mesh.vertices().len() > LINE_VERTICES
@@ -483,6 +494,9 @@ impl Gpu {
     /// The hold line's slot draws nothing from the next submission on.
     pub(crate) fn clear_line(&mut self) {
         self.line.len = 0;
+        if let Some(mask) = self.hold.take() {
+            self.release(mask.held.bytes, mask.held.last.get());
+        }
     }
 
     /// Writes the backing `mesh` holds into the backing's slot, drawn under every picture from
@@ -982,6 +996,13 @@ impl Budget {
 
 /// Words per encoded vertex: position, along, skip, reveal, weight and piece.
 const VERTEX_WORDS: usize = 7;
+const VERTEX_LAYOUT: wgpu::VertexBufferLayout<'static> = wgpu::VertexBufferLayout {
+    array_stride: 28,
+    step_mode: wgpu::VertexStepMode::Vertex,
+    attributes: &wgpu::vertex_attr_array![
+        0 => Float32x2, 1 => Float32, 2 => Float32, 3 => Float32, 4 => Float32, 5 => Uint32
+    ],
+};
 /// Words per encoded piece: colour, opacity, length, flags and two of padding.
 const PIECE_WORDS: usize = 8;
 /// Piece flags, as drawing reads them.
