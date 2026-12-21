@@ -21,12 +21,12 @@ pub use event::{
 pub(crate) use event::{
     Control, Inbox, Sight, Submission, Visibility, Warm, Warmth, fresh, queues,
 };
-pub(crate) use frame::LineBuf;
 /// The stage's overlap test, re-exported so a test can pin it to the scene's own.
 #[cfg(test)]
 pub(crate) use frame::overlaps;
 pub(crate) use frame::{Card, Carded};
 pub use frame::{FrameBuf, HoldLine, Line, Picture, Record, Swap};
+pub(crate) use frame::{HoldPaint, LineBuf};
 #[cfg(test)]
 pub(crate) use gpu::label_words;
 pub use gpu::{Built, Drawn, Gpu, GpuFailure, Page, Released, Surface, Target, View};

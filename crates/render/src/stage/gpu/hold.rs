@@ -9,8 +9,8 @@ use super::{
     VERTEX_WORDS, piece_words, scoped, stage, surface::surface_bytes, vertex_words,
 };
 use crate::limits::{ROUND_POINTS, ROUND_WIDTH};
-use crate::stage::HoldLine;
 use crate::stage::mesh::HoldMesh;
+use crate::stage::{HoldLine, HoldPaint, Mesh};
 
 const COVERAGE: wgpu::TextureFormat = wgpu::TextureFormat::Rg8Unorm;
 const MAX_MS: u32 = 1 << 24;
@@ -70,7 +70,7 @@ pub(super) struct Pipelines {
 
 impl Gpu {
     pub(crate) fn clear_live_hold(&mut self) {
-        if self.active_hold().is_some() {
+        if self.opaque_hold || self.active_hold().is_some() {
             self.clear_line();
         }
     }
@@ -82,20 +82,51 @@ impl Gpu {
             .map(|pipelines| (mask, pipelines))
     }
 
-    /// Prepares exactly the visible suffix, returning the clock only when the mask (or blank
-    /// suffix) can be drawn. A refused mask never changes to an opaque line.
     pub(crate) fn write_live_hold(
         &mut self,
+        mesh: &mut Mesh,
         hold: HoldLine<'_>,
         revision: u64,
         at: Instant,
         image: [u32; 2],
-    ) -> Option<u32> {
-        let result = self.stage_live_hold(hold, revision, at, image);
-        if result.is_none() {
-            self.clear_line();
+    ) -> Option<Result<HoldPaint, ()>> {
+        self.opaque_hold = false;
+        match self.stage_live_hold(hold, revision, at, image) {
+            Ok(elapsed) => Some(Ok(HoldPaint::Timed(elapsed))),
+            Err(failure) => {
+                self.clear_line();
+                if failure != GpuFailure::Budget {
+                    return Some(Err(()));
+                }
+                if mesh.building() {
+                    return None;
+                }
+                Some(self.write_opaque_hold(mesh, hold, image))
+            }
         }
-        result
+    }
+
+    fn write_opaque_hold(
+        &mut self,
+        mesh: &mut Mesh,
+        hold: HoldLine<'_>,
+        image: [u32; 2],
+    ) -> Result<HoldPaint, ()> {
+        if !hold.samples.is_sorted_by_key(|sample| sample.born_ms) {
+            return Err(());
+        }
+        let mut points = [[0.0; 2]; ROUND_POINTS];
+        for (point, sample) in points.iter_mut().zip(hold.samples) {
+            if (0..2).any(|axis| u32::from(sample.offset[axis]) >= image[axis]) {
+                return Err(());
+            }
+            *point = sample.offset.map(|at| f32::from(at) + 0.5);
+        }
+        mesh.hold_line(&points[..hold.samples.len()], hold.width)
+            .map_err(|_| ())?;
+        self.write_line(mesh).map_err(|_| ())?;
+        self.opaque_hold = true;
+        Ok(HoldPaint::Opaque)
     }
 
     fn stage_live_hold(
@@ -104,13 +135,13 @@ impl Gpu {
         revision: u64,
         at: Instant,
         image: [u32; 2],
-    ) -> Option<u32> {
+    ) -> Result<u32, GpuFailure> {
         let clock = Clock {
             start: hold.start,
-            fade_ms: NonZeroU32::new(TRAIL_FADE_MS)?,
+            fade_ms: NonZeroU32::new(TRAIL_FADE_MS).ok_or(GpuFailure::Mismatch)?,
         };
         let at = hold.frozen_at.unwrap_or(at);
-        let elapsed = clock.elapsed(at)?;
+        let elapsed = clock.elapsed(at).ok_or(GpuFailure::Mismatch)?;
         if elapsed == MAX_MS
             || hold.display.0.size != image
             || !(0.0 < hold.width && hold.width <= ROUND_WIDTH)
@@ -120,27 +151,30 @@ impl Gpu {
                 .last()
                 .is_some_and(|sample| sample.born_ms > elapsed)
         {
-            return None;
+            return Err(GpuFailure::Mismatch);
         }
         let first = trail_first(hold.samples, elapsed);
         let samples = &hold.samples[first..];
         if samples.len() < 2 {
+            if hold.samples.len() >= 2 {
+                self.ensure_hold_mask(image, 0)?;
+            }
             self.clear_line();
-            return Some(elapsed);
+            return Ok(elapsed);
         }
         let mut points = [[0.0; 2]; ROUND_POINTS];
         let mut births = [0; ROUND_POINTS];
         let mut len = 0;
         if !self.has_hold_mesh(revision, first) {
             if !hold.samples.is_sorted_by_key(|sample| sample.born_ms) {
-                return None;
+                return Err(GpuFailure::Mismatch);
             }
             for sample in samples {
                 if [0, 1]
                     .into_iter()
                     .any(|axis| u32::from(sample.offset[axis]) >= image[axis])
                 {
-                    return None;
+                    return Err(GpuFailure::Mismatch);
                 }
                 points[len] = sample.offset.map(|at| f32::from(at) + 0.5);
                 births[len] = sample.born_ms;
@@ -161,7 +195,6 @@ impl Gpu {
             at,
             image,
         )
-        .ok()
         .map(|()| elapsed)
     }
 

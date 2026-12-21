@@ -10,6 +10,12 @@ use kumochi_protocol::message::{GestureId, MAX_VISIBLE_SCENES, SceneId};
 use super::{Color, Failure, GeometryId, index, push};
 use crate::limits::{PICTURES, RECORDS, ROUND_POINTS, ROUND_WIDTH, STAGE_RECORDS, UPLOADED};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HoldPaint {
+    Timed(u32),
+    Opaque,
+}
+
 /// One drawn range of one object, with its sampled pose.
 #[derive(Clone, Copy, PartialEq)]
 pub struct Record {
@@ -284,7 +290,7 @@ pub struct FrameBuf {
     records: Vec<Record>,
     swap: Option<Swap>,
     line: LineBuf,
-    pub(crate) hold_ms: Option<Result<u32, ()>>,
+    pub(crate) hold_paint: Option<Result<HoldPaint, ()>>,
     most: [usize; 2],
 }
 
@@ -312,7 +318,7 @@ impl FrameBuf {
             records: Vec::with_capacity(records),
             swap: None,
             line: LineBuf::with_capacity(0),
-            hold_ms: None,
+            hold_paint: None,
             most: [pictures, records],
         }
     }
@@ -409,7 +415,7 @@ impl FrameBuf {
         self.pictures.clear();
         self.records.clear();
         self.swap = None;
-        self.hold_ms = None;
+        self.hold_paint = None;
     }
 
     /// Appends a picture's records with `write`, and lists the picture under `hold` if it wrote

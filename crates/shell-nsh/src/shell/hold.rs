@@ -1109,7 +1109,7 @@ impl Shell {
             return;
         };
         let gesture = waiting.cover.gesture;
-        let ink = match &self.scenes {
+        let ink = match &mut self.scenes {
             Scenes::Drawn(drawings)
                 if now < waiting.deadline
                     && !self.quit

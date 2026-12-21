@@ -24,6 +24,7 @@ enum Phase {
     Sampling,
     CheckingSecondary,
     Frozen(Instant),
+    FrozenOpaque,
     Fading,
 }
 
@@ -172,7 +173,7 @@ impl Drawings {
     }
 
     pub(crate) fn release_ink(
-        &self,
+        &mut self,
         gesture: GestureId,
         target: ReleaseTarget,
     ) -> Result<Option<VisibleTrail>, ()> {
@@ -184,7 +185,14 @@ impl Drawings {
             return Err(());
         }
         if target.frozen == Some(gesture) {
-            return Ok(self.painter.visible_hold(gesture));
+            let ink = self.painter.visible_hold(gesture);
+            if ink.is_some()
+                && self.painter.frozen_hold_is_opaque(gesture)
+                && let Some(line) = &mut self.line
+            {
+                line.phase = Phase::FrozenOpaque;
+            }
+            return Ok(ink);
         }
         if !self
             .line
@@ -220,6 +228,10 @@ impl Drawings {
         let Some(line) = self.line.as_mut() else {
             return;
         };
+        if matches!(line.phase, Phase::FrozenOpaque) {
+            self.stop_line();
+            return;
+        }
         let Phase::Frozen(at) = line.phase else {
             return;
         };
@@ -249,7 +261,7 @@ impl Drawings {
             return false;
         };
         match line.phase {
-            Phase::Frozen(_) | Phase::CheckingSecondary => return false,
+            Phase::Frozen(_) | Phase::FrozenOpaque | Phase::CheckingSecondary => return false,
             Phase::Fading => {
                 let ms = now.saturating_duration_since(line.start).as_millis();
                 let ms = u32::try_from(ms).unwrap_or(u32::MAX);

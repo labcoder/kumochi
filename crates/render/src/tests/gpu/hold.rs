@@ -4,8 +4,8 @@ use kumochi_protocol::{
 };
 
 use crate::{
-    Gpu, GpuFailure, HoldLine, View,
-    stage::{Clock, FrameBuf, Hold},
+    Gpu, GpuFailure, HoldLine, Mesh, View,
+    stage::{Clock, FrameBuf, Hold, HoldPaint},
 };
 use std::{
     num::NonZeroU32,
@@ -78,6 +78,7 @@ fn a_live_hold_prunes_expired_geometry_and_interpolates_the_release_alphas() {
         ..line
     };
     let mut before_expiry = None;
+    let mut mesh = Mesh::new();
     for (stroke, revision, stage_ms, elapsed, middle) in [
         (line, 1, 1499, 1499, 153),
         (line, 1, 1500, 1500, 153),
@@ -88,12 +89,13 @@ fn a_live_hold_prunes_expired_geometry_and_interpolates_the_release_alphas() {
     ] {
         assert_eq!(
             gpu.write_live_hold(
+                &mut mesh,
                 stroke,
                 revision,
                 start + Duration::from_millis(stage_ms),
                 IMAGE
             ),
-            Some(elapsed),
+            Some(Ok(HoldPaint::Timed(elapsed))),
             "the receipt follows the frozen clock, not its later stage time"
         );
         gpu.draw(
@@ -131,24 +133,82 @@ fn a_live_hold_prunes_expired_geometry_and_interpolates_the_release_alphas() {
             }
         }
     }
-    assert_oversized_hold_refused(&mut gpu, thawed);
-}
-
-fn assert_oversized_hold_refused(gpu: &mut Gpu, line: HoldLine<'_>) {
-    let oversized = [7680, 4320];
     let line = HoldLine {
         display: DisplayRef(PhysicalRect {
-            size: oversized,
-            ..line.display.0
+            size: [7680, 4320],
+            ..thawed.display.0
         }),
-        ..line
+        ..thawed
     };
     assert_eq!(
-        gpu.write_live_hold(line, 3, line.start + Duration::from_millis(1501), oversized),
-        None,
-        "the budget refuses the mask, without an opaque fallback"
+        gpu.write_live_hold(
+            &mut mesh,
+            line,
+            3,
+            thawed.start + Duration::from_millis(1501),
+            IMAGE
+        ),
+        Some(Err(())),
+        "a trail for a different display is not a budget fallback"
     );
     assert_eq!(gpu.line_len(), 0);
+}
+
+#[test]
+fn a_hold_draws_its_opaque_stroke_when_the_mask_cannot_fit() {
+    let _one_at_a_time = shared();
+    let limit = OPEN_BYTES + 24 * 16 * 20 + COVERAGE_BYTES - 1;
+    let mut gpu = Gpu::software(limit).expect("software adapter");
+    let target = gpu.target(24, 16).expect("target");
+    let start = Instant::now();
+    let frozen = start + Duration::from_millis(2000);
+    let samples = [
+        TrailSample {
+            offset: [4, 8],
+            born_ms: 0,
+        },
+        TrailSample {
+            offset: [20, 8],
+            born_ms: 100,
+        },
+    ];
+    let line = HoldLine {
+        gesture: GestureId(1),
+        display: DisplayRef(PhysicalRect {
+            origin: [0, 0],
+            size: IMAGE,
+        }),
+        start,
+        frozen_at: Some(frozen),
+        samples: &samples,
+        width: 8.0,
+    };
+    assert_eq!(
+        gpu.write_live_hold(&mut Mesh::new(), line, 1, frozen, IMAGE),
+        Some(Ok(HoldPaint::Opaque))
+    );
+    assert_eq!(
+        gpu.charged(),
+        limit + 1 - COVERAGE_BYTES,
+        "no mask was charged"
+    );
+    let draw = |gpu: &mut Gpu| {
+        gpu.draw(
+            &target,
+            &FrameBuf::new(),
+            None,
+            &[],
+            View {
+                origin: [0.0; 2],
+                scale: 1.0,
+            },
+        )
+        .expect("hold submitted");
+        gpu.read(&target)[8 * 24 + 12]
+    };
+    assert_eq!(draw(&mut gpu), OPAQUE);
+    gpu.clear_live_hold();
+    assert_eq!(draw(&mut gpu), CLEAR);
 }
 
 #[test]

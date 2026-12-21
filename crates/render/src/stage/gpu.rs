@@ -143,6 +143,7 @@ pub struct Gpu {
     line: StageSlot,
     hold: Option<hold::Mask>,
     hold_pipelines: Option<hold::Pipelines>,
+    opaque_hold: bool,
     backing: StageSlot,
     /// Each backing card's index range in the slot, in the order the list draws them.
     plates: [Option<(u32, u32)>; BACKING_PIECES],
@@ -274,6 +275,7 @@ impl Gpu {
             line,
             hold: None,
             hold_pipelines: None,
+            opaque_hold: false,
             backing,
             plates: [None; BACKING_PIECES],
         })
@@ -498,6 +500,7 @@ impl Gpu {
     /// The hold line's slot draws nothing from the next submission on.
     pub(crate) fn clear_line(&mut self) {
         self.line.len = 0;
+        self.opaque_hold = false;
         if let Some(mask) = &mut self.hold {
             mask.clear();
         }

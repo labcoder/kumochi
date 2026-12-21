@@ -18,7 +18,7 @@ use kumochi_protocol::{
     message::{LeaseGeneration, SceneId},
 };
 
-use super::{BuildInput, FrameBuf, Outcome, Swap};
+use super::{BuildInput, FrameBuf, HoldPaint, Outcome, Swap};
 use crate::limits::{CONTROL_SLOTS, FRAME_BUFFERS, PICTURES};
 
 /// The one count every id in the process is drawn from, so no two renderers share one.
@@ -382,14 +382,16 @@ impl Event {
         &self.report
     }
 
-    pub(crate) fn hold_frame(&self) -> Option<(super::HoldLine<'_>, Option<Result<u32, ()>>)> {
+    pub(crate) fn hold_frame(
+        &self,
+    ) -> Option<(super::HoldLine<'_>, Option<Result<HoldPaint, ()>>)> {
         let frame = self.frame.as_ref()?;
-        Some((frame.line().hold()?, frame.hold_ms))
+        Some((frame.line().hold()?, frame.hold_paint))
     }
 
-    pub(crate) fn with_hold(mut self, hold_ms: Option<Result<u32, ()>>) -> Self {
+    pub(crate) fn with_hold(mut self, paint: Option<Result<HoldPaint, ()>>) -> Self {
         if let Some(frame) = self.frame.as_mut() {
-            frame.hold_ms = hold_ms;
+            frame.hold_paint = paint;
         }
         self
     }

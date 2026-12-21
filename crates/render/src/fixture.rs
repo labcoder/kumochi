@@ -239,7 +239,7 @@ impl Stage {
                 Some(frozen_at),
                 "the frame must carry the expected hold clock"
             );
-            event.with_hold(Some(Ok(elapsed_ms)))
+            event.with_hold(Some(Ok(crate::stage::HoldPaint::Timed(elapsed_ms))))
         })
     }
 

@@ -81,7 +81,7 @@ opaque hold line uses the same builder, through `Mesh::hold_line` (below). A
 border is the band between a rect's outline and its inset, one quad of its own per outline
 edge. Main fills that band even-odd, which covers the same area.
 
-The live NativeShell hold uses the analytic hold-mask builder rather than Lyon. It writes the
+The live NativeShell hold normally uses the analytic hold-mask builder rather than Lyon. It writes the
 pink core before the white edge so the core takes priority where both layers cover a
 sample. At joins and retraces the coverage pass must take the maximum alpha contribution
 per sample and layer before compositing, rather than blending each segment. Each pair emits one strip
@@ -1660,7 +1660,9 @@ flowchart LR
   C --> E["One clock write on a clock-only frame"]
   D --> F["Mask and composite"]
   E --> F
-  F -->|"successful present only"| G["Hold clock on the matching frame receipt"]
+  C -->|"mask over budget"| O["Opaque stroke in the same line slot"]
+  F -->|"successful present only"| G["Paint mode on the matching frame receipt"]
+  O --> G
 ```
 
 - **Owner.** A timed sample packs two display-local coordinates and its millisecond birth in
@@ -1669,19 +1671,21 @@ flowchart LR
   deadline, up to two measured refresh intervals from that edge (34 ms before a refresh is known,
   from 8 to 68 ms with the interval clamped). Presence is covered only after that freeze's
   matching receipt, not a queued moving frame. Subsequent paints keep the same clock and
-  samples until capture seals or terminates. A cut, hide, host loss or mask refusal invalidates
-  the frozen release.
+  samples until capture seals or terminates. A cut, hide, host loss or refusal to draw the hold
+  invalidates the frozen release.
 - **Stage.** One clock chooses the eligible suffix and the renderer acknowledges that exact
   clock only after the swap chain accepts the frame. This is not a compositor display timestamp:
-  FIFO can retain an accepted frame before the user sees it. An oversized or over-budget mask can
-  draw the pictures without hold ink; that gesture remains ineligible even if it later expires
-  to blank or releases on another display. A picture cut fences older presentation receipts but
-  not a mask refusal for the same hold, host, and connection. A secondary release with a primary
-  frame in flight keeps its trail and waits for the primary mask decision before asking for cover,
+  FIFO can retain an accepted frame before the user sees it. If the mask cannot fit the device
+  budget, the stage uses the original opaque stroke and returns that mode in the same receipt.
+  For example, a 7680×4320 surface and mask would need 1,061,683,216 bytes before the fixed
+  buffers, above the 863,371,264-byte cap. The opaque stroke uses the already charged line slot
+  and waits rather than interrupting a split picture build. Its confirmed release uses the full
+  stroke, without fading. Other failures still refuse the hold; a picture cut fences older
+  presentation receipts but not a refusal for the same hold, host, and connection. A secondary
+  release with a primary frame in flight keeps its trail and waits for the primary paint decision,
   using the same key-up deadline. A refusal or unresolved deadline is voice only; a successful
   answer does not send primary ink to the secondary. A stroke that was not refused may freeze as a
-  valid blank. A barrier, hidden or ended host clears the live mask. No unsupported case repaints
-  it as an opaque line.
+  valid blank. A barrier, hidden or ended host clears either kind of live hold ink.
 - **GPU.** `Gpu::open` makes the slot's vertex, index and piece buffers at the caps of an edge
   and a core, `LINE_VERTICES` and `LINE_INDICES` (2 × `ROUND_VERTICES`, 2 ×
   `ROUND_INDICES`) and 2 pieces, and charges them to the budget: 3,162,176 bytes.

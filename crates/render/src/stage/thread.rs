@@ -12,9 +12,9 @@ use kumochi_protocol::message::{LeaseGeneration, MAX_VISIBLE_SCENES, SceneId};
 
 use super::{
     BuildInput, Built, Card, Control, Cursor, Event, EventSink, Failure, FrameBuf, GeometryId, Gpu,
-    GpuFailure, HostEnd, HostFailure, HostId, Inbox, Mesh, Open, OpenFailure, Opened, Outcome,
-    Page, Part, Raster, Record, Report, RequestId, Shape, Sheet, Show, Stack, Submission, Surface,
-    Swap, Tick, View, Visibility, Warm, extent,
+    GpuFailure, HoldPaint, HostEnd, HostFailure, HostId, Inbox, Mesh, Open, OpenFailure, Opened,
+    Outcome, Page, Part, Raster, Record, Report, RequestId, Shape, Sheet, Show, Stack, Submission,
+    Surface, Swap, Tick, View, Visibility, Warm, extent,
     platform::{Signal, Timer, Window, Woke, dispatch, refresh, wait},
     ring,
     show::Geometry,
@@ -977,9 +977,9 @@ impl Stage {
             taken = Some(took.taken);
         }
         let mut outcomes = dropped(&buf);
-        let mut hold_ms = None;
+        let mut hold_paint = None;
         if drawn == Presented::Shown {
-            hold_ms = self.prepare_line(&buf, clock());
+            hold_paint = self.prepare_line(&buf, clock());
             let Self { show, slots, .. } = &mut *self;
             outcomes = show.compose(&buf, clock(), |geometry| {
                 if slots
@@ -1022,8 +1022,8 @@ impl Stage {
             taken,
             tick,
         };
-        let hold_ms = hold_ms.filter(|_| drawn == Presented::Shown);
-        let event = Event::frame(&self.inbox, report, buf, input).with_hold(hold_ms);
+        let hold_paint = hold_paint.filter(|_| drawn == Presented::Shown);
+        let event = Event::frame(&self.inbox, report, buf, input).with_hold(hold_paint);
         self.deliver(event);
         match drawn {
             Presented::Failed => self.end(HostEnd::Device),
@@ -1033,7 +1033,7 @@ impl Stage {
 
     /// Builds the hold's line `buf` carries into the device's slot once its revision moved, or
     /// clears the slot for none. The analytic mask streams without touching the picture mesh.
-    fn prepare_line(&mut self, buf: &FrameBuf, now: Instant) -> Option<Result<u32, ()>> {
+    fn prepare_line(&mut self, buf: &FrameBuf, now: Instant) -> Option<Result<HoldPaint, ()>> {
         let gpu = self.gpu.as_mut()?;
         let Some(hold) = buf.line().hold() else {
             gpu.clear_live_hold();
@@ -1042,9 +1042,12 @@ impl Stage {
         };
         self.line = None;
         let surface = self.live.as_ref()?.surface.as_ref()?;
-        Some(
-            gpu.write_live_hold(hold, buf.line().revision(), now, surface.size())
-                .ok_or(()),
+        gpu.write_live_hold(
+            &mut self.mesh,
+            hold,
+            buf.line().revision(),
+            now,
+            surface.size(),
         )
     }
 

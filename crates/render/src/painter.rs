@@ -23,7 +23,7 @@ use crate::{
         RETIRE_DEADLINE, ROUND_POINTS,
     },
     record,
-    stage::{LineBuf, Visibility},
+    stage::{HoldPaint, LineBuf, Visibility},
 };
 
 /// Lists `ticket`'s picture in `buf`, with the backing its scene paints under it.
@@ -135,7 +135,7 @@ pub struct Painter {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum HoldReceipt {
     Awaiting,
-    Drawn(u32),
+    Drawn(HoldPaint),
     Refused,
 }
 
@@ -290,8 +290,10 @@ impl Painter {
         self.owed |= changed
             || match self.hold_receipt {
                 HoldReceipt::Awaiting => true,
-                HoldReceipt::Drawn(at) => hold.samples.len() - trail_first(hold.samples, at) >= 2,
-                HoldReceipt::Refused => false,
+                HoldReceipt::Drawn(HoldPaint::Timed(at)) => {
+                    hold.samples.len() - trail_first(hold.samples, at) >= 2
+                }
+                HoldReceipt::Drawn(HoldPaint::Opaque) | HoldReceipt::Refused => false,
             };
     }
 
@@ -347,7 +349,7 @@ impl Painter {
         self.line.hold()
     }
 
-    fn proved_hold(&self, gesture: GestureId) -> Option<(HoldLine<'_>, u32)> {
+    fn proved_hold(&self, gesture: GestureId) -> Option<(HoldLine<'_>, HoldPaint)> {
         if !self.shown || self.uncertain || self.visibility != Visibility::Visible {
             return None;
         }
@@ -382,11 +384,22 @@ impl Painter {
             .is_some_and(|(hold, _)| hold.frozen_at.is_some())
     }
 
+    /// Whether the matching frozen frame used the opaque stroke rather than the fading mask.
+    #[must_use]
+    pub fn frozen_hold_is_opaque(&self, gesture: GestureId) -> bool {
+        self.proved_hold(gesture)
+            .is_some_and(|(hold, paint)| hold.frozen_at.is_some() && paint == HoldPaint::Opaque)
+    }
+
     /// The matching acknowledged trail, never a superseded moving frame.
     #[must_use]
     pub fn visible_hold(&self, gesture: GestureId) -> Option<VisibleTrail> {
-        let (hold, at) = self.proved_hold(gesture)?;
-        let samples = &hold.samples[trail_first(hold.samples, at)..];
+        let (hold, paint) = self.proved_hold(gesture)?;
+        let first = match paint {
+            HoldPaint::Timed(at) => trail_first(hold.samples, at),
+            HoldPaint::Opaque => 0,
+        };
+        let samples = &hold.samples[first..];
         let points = if samples.len() < 2 {
             Vec::new()
         } else {
@@ -394,10 +407,11 @@ impl Painter {
                 .iter()
                 .enumerate()
                 .map(|(index, sample)| {
-                    let alpha = if index + 1 == samples.len() {
-                        NonZeroU8::MAX
-                    } else {
-                        NonZeroU8::new(trail_alpha(at.saturating_sub(sample.born_ms)))?
+                    let alpha = match paint {
+                        HoldPaint::Timed(at) if index + 1 < samples.len() => {
+                            NonZeroU8::new(trail_alpha(at.saturating_sub(sample.born_ms)))?
+                        }
+                        HoldPaint::Timed(_) | HoldPaint::Opaque => NonZeroU8::MAX,
                     };
                     let [x, y] = [0, 1].map(|axis| {
                         hold.display.0.origin[axis].checked_add(i32::from(sample.offset[axis]))

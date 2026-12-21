@@ -1526,6 +1526,7 @@ impl Rig {
 fn a_hold_s_line_opens_the_host_only_past_the_dead_zone() {
     let mut rig = Rig::new();
     rig.start_line(PRIMARY_1440);
+    assert!(rig.stage().warm(), "a screen hold asks for its mask");
     let first = Instant::now() + Duration::from_secs(60);
     let short = rig.tick_at([123, 100], first);
     assert_eq!(

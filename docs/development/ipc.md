@@ -402,9 +402,10 @@ instead of the opaque `PointerPath`. Each retained point has one nonzero opacity
 is empty for no ink or contains 2–2,048 points, with a maximum control payload of 22,602 bytes.
 The release pointer and its visible samples must be inside the named display. All lease, model,
 notice and deadline checks are shared. Neither release records its ink; the new variant does
-not change tag 30 or the cross-build bootstrap. NativeShell uses the visible variant. A nonempty
+not change tag 30 or the cross-build bootstrap. NativeShell uses the visible variant even if
+it drew the budget fallback stroke: that receipt records full opacity for every point. A nonempty
 visible path keeps its trail frozen and its exclusion lease outstanding until sealing, failure
-or expiry. Empty and opaque releases still end their lease when the worker holds the frame.
+or expiry. Empty paths and legacy `ScreenRelease` still end their lease when the worker holds the frame.
 The renderer's `TrailSample` (display-local offset and birth time) is in-process scratch,
 not part of either release payload.
 
