@@ -5,7 +5,7 @@ use kumochi_protocol::{
 
 use crate::{
     Gpu, GpuFailure, HoldLine, Mesh, View,
-    stage::{Clock, FrameBuf, Hold, HoldPaint},
+    stage::{Clock, FrameBuf, Hold, HoldPaint, Target},
 };
 use std::{
     num::NonZeroU32,
@@ -19,6 +19,35 @@ const OPAQUE: [u8; 4] = [0x93, 0x14, 0xff, 0xff];
 const CLEAR: [u8; 4] = [0; 4];
 const COVERAGE_BYTES: u64 = 24 * 16 * 8 + 16;
 const POINTS: [[f32; 2]; 3] = [[4.0, 8.0], [20.0, 8.0], [4.0, 8.0]];
+const PRUNING_SAMPLES: [TrailSample; 3] = [
+    TrailSample {
+        offset: [2, 0],
+        born_ms: 0,
+    },
+    TrailSample {
+        offset: [4, 8],
+        born_ms: 100,
+    },
+    TrailSample {
+        offset: [20, 8],
+        born_ms: 100,
+    },
+];
+
+fn draw(gpu: &mut Gpu, target: &Target) -> Vec<[u8; 4]> {
+    gpu.draw(
+        target,
+        &FrameBuf::new(),
+        None,
+        &[],
+        View {
+            origin: [0.0; 2],
+            scale: 1.0,
+        },
+    )
+    .expect("hold submitted");
+    gpu.read(target)
+}
 
 fn hold(start: Instant, revision: u64, births: &[u32]) -> Hold<'_> {
     Hold {
@@ -47,26 +76,12 @@ fn a_live_hold_prunes_expired_geometry_and_interpolates_the_release_alphas() {
         origin: [-24, 0],
         size: IMAGE,
     });
-    let samples = [
-        TrailSample {
-            offset: [2, 0],
-            born_ms: 0,
-        },
-        TrailSample {
-            offset: [4, 8],
-            born_ms: 100,
-        },
-        TrailSample {
-            offset: [20, 8],
-            born_ms: 100,
-        },
-    ];
     let line = HoldLine {
         gesture: GestureId(1),
         display,
         start,
         frozen_at: None,
-        samples: &samples,
+        samples: &PRUNING_SAMPLES,
         width: 8.0,
     };
     let frozen = HoldLine {
@@ -98,18 +113,7 @@ fn a_live_hold_prunes_expired_geometry_and_interpolates_the_release_alphas() {
             Some(Ok(HoldPaint::Timed(elapsed))),
             "the receipt follows the frozen clock, not its later stage time"
         );
-        gpu.draw(
-            &target,
-            &FrameBuf::new(),
-            None,
-            &[],
-            View {
-                origin: [0.0; 2],
-                scale: 1.0,
-            },
-        )
-        .expect("hold submitted");
-        let pixels = gpu.read(&target);
+        let pixels = draw(&mut gpu, &target);
         if elapsed >= 1500 {
             assert_eq!(
                 pixels[3 * 24 + 3],
@@ -192,23 +196,9 @@ fn a_hold_draws_its_opaque_stroke_when_the_mask_cannot_fit() {
         limit + 1 - COVERAGE_BYTES,
         "no mask was charged"
     );
-    let draw = |gpu: &mut Gpu| {
-        gpu.draw(
-            &target,
-            &FrameBuf::new(),
-            None,
-            &[],
-            View {
-                origin: [0.0; 2],
-                scale: 1.0,
-            },
-        )
-        .expect("hold submitted");
-        gpu.read(&target)[8 * 24 + 12]
-    };
-    assert_eq!(draw(&mut gpu), OPAQUE);
+    assert_eq!(draw(&mut gpu, &target)[8 * 24 + 12], OPAQUE);
     gpu.clear_live_hold();
-    assert_eq!(draw(&mut gpu), CLEAR);
+    assert_eq!(draw(&mut gpu, &target)[8 * 24 + 12], CLEAR);
 }
 
 #[test]

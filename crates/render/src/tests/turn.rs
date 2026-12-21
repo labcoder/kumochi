@@ -2672,7 +2672,11 @@ fn an_upload_the_device_refuses_answers_nothing_presented_and_ends_the_host_afte
 #[cfg(windows)]
 #[test]
 fn a_live_hold_rebuilds_its_pruned_suffix_during_a_split_picture_upload() {
-    use crate::{HoldLine, limits::ROUND_POINTS, stage::LineBuf};
+    use crate::{
+        HoldLine,
+        limits::ROUND_POINTS,
+        stage::{HoldPaint, LineBuf},
+    };
     use kumochi_protocol::{
         geometry::{DisplayRef, PhysicalRect, TrailSample},
         message::GestureId,
@@ -2729,7 +2733,10 @@ fn a_live_hold_rebuilds_its_pruned_suffix_during_a_split_picture_upload() {
         let at = start + Duration::from_millis(u64::from(ms));
         rig.stage.turn(&|| at);
         let event = rig.events.try_recv().expect("a frame receipt");
-        assert_eq!(event.hold_frame().map(|(_, draw)| draw), Some(Some(Ok(ms))));
+        assert_eq!(
+            event.hold_frame().map(|(_, draw)| draw),
+            Some(Some(Ok(HoldPaint::Timed(ms))))
+        );
         assert_eq!(answers(&[*event.as_report()]), [(earned(&pictures), taken)]);
         assert_eq!(rig.stage.direct().0.line_len(), indices);
     }

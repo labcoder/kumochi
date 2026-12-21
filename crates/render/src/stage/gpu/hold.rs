@@ -5,8 +5,8 @@ use std::{num::NonZeroU32, time::Instant};
 use kumochi_protocol::geometry::{TRAIL_FADE_MS, TRAIL_SOLID_MS, trail_first};
 
 use super::{
-    FORMAT, Gpu, GpuFailure, Held, PIECE_WORDS, SAMPLES, StageSlot, Surface, VERTEX_LAYOUT,
-    VERTEX_WORDS, piece_words, scoped, stage, surface::surface_bytes, vertex_words,
+    FORMAT, Gpu, GpuFailure, Held, LineOwner, PIECE_WORDS, SAMPLES, StageSlot, Surface,
+    VERTEX_LAYOUT, VERTEX_WORDS, piece_words, scoped, stage, surface::surface_bytes, vertex_words,
 };
 use crate::limits::{ROUND_POINTS, ROUND_WIDTH};
 use crate::stage::mesh::HoldMesh;
@@ -70,7 +70,7 @@ pub(super) struct Pipelines {
 
 impl Gpu {
     pub(crate) fn clear_live_hold(&mut self) {
-        if self.opaque_hold || self.active_hold().is_some() {
+        if matches!(self.line_owner, LineOwner::Hold) || self.active_hold().is_some() {
             self.clear_line();
         }
     }
@@ -90,7 +90,7 @@ impl Gpu {
         at: Instant,
         image: [u32; 2],
     ) -> Option<Result<HoldPaint, ()>> {
-        self.opaque_hold = false;
+        self.line_owner = LineOwner::Standalone;
         match self.stage_live_hold(hold, revision, at, image) {
             Ok(elapsed) => Some(Ok(HoldPaint::Timed(elapsed))),
             Err(failure) => {
@@ -125,7 +125,7 @@ impl Gpu {
         mesh.hold_line(&points[..hold.samples.len()], hold.width)
             .map_err(|_| ())?;
         self.write_line(mesh).map_err(|_| ())?;
-        self.opaque_hold = true;
+        self.line_owner = LineOwner::Hold;
         Ok(HoldPaint::Opaque)
     }
 
