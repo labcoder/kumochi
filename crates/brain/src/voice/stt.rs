@@ -101,8 +101,8 @@ pub(crate) struct Decode {
 }
 
 impl Decode {
-    /// A receiver that went away doesn't need the answer.
-    fn answer(mut self, result: SttResult) {
+    /// Zeroes the samples, then answers. A receiver that went away doesn't need the answer.
+    pub(crate) fn answer(mut self, result: SttResult) {
         self.samples.zeroize();
         self.reply.send(result).ok();
     }
