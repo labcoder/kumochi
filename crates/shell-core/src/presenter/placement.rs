@@ -246,7 +246,9 @@ impl Presenter {
                 .expect("the peer was just read")
                 .view;
             if view.set_band(stage, band) {
-                self.frames.borrow_mut().reposition(peer, view, &theme);
+                self.frames
+                    .borrow_mut()
+                    .reposition(peer, view, &theme, None);
             }
         }
     }
@@ -314,7 +316,7 @@ impl Presenter {
             }) {
                 older[index] = scene.view.card_geometry();
             }
-            frames.reposition(*id, &scene.view, &scene.theme);
+            frames.reposition(*id, &scene.view, &scene.theme, None);
         }
         true
     }

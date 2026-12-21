@@ -1,6 +1,7 @@
 use std::time::{Duration, Instant};
 
 use kumochi_protocol::message::{RunId, SceneId};
+use kumochi_scene::Handle;
 
 use super::{MARKS_KEPT, State, Watch};
 
@@ -74,6 +75,21 @@ fn a_second_scene_of_the_shown_run_takes_its_place_and_another_run_is_skipped() 
     assert!(!watch.marked(FIRST, OTHER));
     assert!(watch.shows(SECOND));
     assert_eq!(watch.skipped(), None);
+}
+
+#[test]
+fn a_new_screen_scene_does_not_inherit_the_previous_scenes_dismissals() {
+    let mut watch = showing();
+    let handle = Handle::new(1, 0).expect("first mark");
+    watch.dismiss_mark(FIRST, handle).expect("shown mark");
+    assert!(watch.marked(FIRST, HOLD));
+    assert_eq!(
+        watch.dismissed_marks(FIRST).map(|marks| marks[0]),
+        Some(Some(handle))
+    );
+    assert!(watch.replaced(&[FIRST], SECOND));
+    assert!(watch.marked(SECOND, HOLD));
+    assert_eq!(watch.dismissed_marks(SECOND), None);
 }
 
 #[test]
