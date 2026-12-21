@@ -36,8 +36,8 @@ use crate::{
     handle::REFUSE_SPAWN,
     limits::PICTURES,
     stage::{
-        Control, LabelPage, Signal, Stage, Submission, Timer, Turn, draw_labels, fixed, fresh,
-        queues,
+        Control, LabelPage, LabelPlan, ScaleCell, Signal, Stage, Submission, Timer, Turn,
+        draw_labels, fresh, queues,
     },
 };
 #[cfg(windows)]
@@ -1852,6 +1852,7 @@ fn a_label_the_page_cannot_hold_fails_its_picture_and_its_restart_the_same_way()
 /// A page that remembers all ink, even after a wipe.
 struct Fake {
     layouts: Vec<u16>,
+    shaped: usize,
     ink: Vec<u16>,
     painted: Vec<u16>,
     refuse_paint: bool,
@@ -1863,6 +1864,7 @@ impl Fake {
     fn new() -> Self {
         Self {
             layouts: Vec::with_capacity(crate::limits::MAX_LABELS),
+            shaped: 0,
             ink: Vec::new(),
             painted: Vec::new(),
             refuse_paint: false,
@@ -1887,27 +1889,28 @@ impl LabelPage for Fake {
 
     fn shape(
         &mut self,
-        _: &str,
+        text: &str,
         _: crate::stage::Shape,
         _: Option<Color>,
-        scale: f32,
-    ) -> Option<([u16; 2], Label, u16)> {
-        let stored = fixed(scale);
-        let size = if scale > 1.0 { [200, 38] } else { [100, 19] };
-        Some((size, ink_label(stored), stored))
+    ) -> Option<LabelPlan<u16>> {
+        self.shaped += 1;
+        Some(LabelPlan {
+            size: [100, 19],
+            scaled: (text != "limited").then_some(ScaleCell {
+                size: [98.0, 17.0],
+                ascent: 12.0,
+            }),
+            label: ink_label(256),
+            layout: 0,
+        })
     }
 
     fn paint(&mut self, placed: &[crate::stage::Placed], layouts: &[u16]) -> Result<(), Failure> {
-        if placed.len() != layouts.len()
-            || placed
-                .iter()
-                .zip(layouts)
-                .any(|(cell, scale)| cell.label.scale != *scale)
-        {
+        if placed.len() != layouts.len() {
             return Err(Failure::Build);
         }
-        self.ink.extend_from_slice(layouts);
-        self.painted.extend_from_slice(layouts);
+        self.ink.extend(placed.iter().map(|p| p.label.scale));
+        self.painted.extend(placed.iter().map(|p| p.label.scale));
         (!self.refuse_paint).then_some(()).ok_or(Failure::Label)
     }
 
@@ -1962,6 +1965,7 @@ fn a_page_that_fills_at_twice_the_scale_draws_only_at_its_own_size() {
         "a scale that cannot fit must not paint any ink"
     );
     assert_eq!(page.painted, vec![256; 100]);
+    assert_eq!(page.shaped, 100, "fallback must not shape any label twice");
     page.assert_reused_layouts(allocation);
     let mut clean_sheet = Sheet::new();
     clean_sheet.begin(view.id());
@@ -1981,18 +1985,43 @@ fn a_page_that_fills_at_twice_the_scale_draws_only_at_its_own_size() {
     assert_eq!(cells(&sheet), cells(&clean_sheet));
     assert_eq!(page.ink, clean.ink);
 
-    for (count, scale) in [(80, 320), (81, 256)] {
+    for (count, scale) in [(80, 512), (81, 256)] {
         let view = super::cache(1, 1, &labels[..count]);
         input.wipe();
         assert_eq!(input.add(&view, Cursor::START), Ok(None));
         sheet.begin(view.id());
         let part = input.part(view.id()).expect("its part");
-        let mut fractional = Fake::new();
+        let mut bounded = Fake::new();
         assert_eq!(
-            draw_labels(&mut fractional, &mut sheet, &input, part, 1.25),
+            draw_labels(&mut bounded, &mut sheet, &input, part, 2.0),
             Ok(())
         );
-        assert_eq!(fractional.painted, vec![scale; count]);
+        assert_eq!(bounded.painted, vec![scale; count]);
+        assert_eq!(bounded.shaped, count);
+    }
+}
+
+#[test]
+fn mixed_script_and_limited_parts_shape_each_label_once() {
+    for (last, scale) in [("e\u{0301} — שלום", 320), ("limited", 256)] {
+        let labels = [
+            super::label("first"),
+            super::label("second"),
+            super::label(last),
+        ];
+        let view = super::cache(1, 1, &labels);
+        let mut input = BuildInput::new();
+        assert_eq!(input.add(&view, Cursor::START), Ok(None));
+        let part = input.part(view.id()).expect("one part");
+        let mut sheet = Sheet::new();
+        sheet.begin(view.id());
+        let mut page = Fake::new();
+        assert_eq!(
+            draw_labels(&mut page, &mut sheet, &input, part, 1.25),
+            Ok(())
+        );
+        assert_eq!(page.shaped, labels.len());
+        assert_eq!(page.painted, vec![scale; labels.len()]);
     }
 }
 
@@ -2162,8 +2191,18 @@ fn a_failed_paint_is_not_a_fit_refusal() {
         "only the admitted scale painted"
     );
     assert_eq!(page.ink, page.painted);
+    assert_eq!(page.shaped, 3);
     page.assert_reused_layouts(allocation);
     assert_eq!(sheet.placed(), []);
+    page.refuse_paint = false;
+    assert_eq!(
+        draw_labels(&mut page, &mut sheet, &input, part, 2.0),
+        Ok(())
+    );
+    for (placed, (prim, x)) in sheet.placed().iter().zip([(0, 0), (1, 198), (2, 396)]) {
+        assert_eq!(placed.prim, prim);
+        assert_eq!(placed.cell, [x, 0, 198, 36]);
+    }
 }
 
 #[test]
@@ -2182,6 +2221,7 @@ fn a_page_that_does_not_fit_at_either_scale_keeps_no_ink_or_placement() {
         Err(Failure::Label)
     );
     assert_eq!(page.painted.len(), 0);
+    assert_eq!(page.shaped, labels.len());
     page.assert_reused_layouts(allocation);
     assert_eq!(sheet.placed(), []);
 }

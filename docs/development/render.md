@@ -1535,17 +1535,20 @@ has its own, below; on any other system there is no raster, so every label fails
 - **Initial clear (Windows).** The raster isn't ready until Direct2D completes its first clear.
   If `EndDraw` fails, the page is dropped and the raster stays unmade. The current labeled build,
   if any, fails with `Label`; a later labeled build or a warm from cold can make a fresh page.
-- **A part.** `Sheet` plans placements on a copy of its shelf before any ink is drawn. If
-  a label doesn't fit at the requested scale, it discards that plan and tries the part at 1×.
-  It keeps at most `MAX_LABELS` native layouts in a list reserved once by the raster, then
-  draws just the admitted plan and releases the layouts. Each label's UTF-16 scratch copy
+- **A part.** `Sheet` shapes each label once at its logical size. Before any ink is drawn, it
+  tries the requested cell sizes on a copy of its shelf. If a scaled cell is limited or the
+  larger cells don't fit, it packs the same layouts at 1×. It keeps at most `MAX_LABELS` native
+  layouts in a list reserved once by the raster, then draws just the admitted plan and releases
+  the layouts. Each label's UTF-16 scratch copy
   is zeroed as soon as shaping returns. On Windows the admitted labels share a single Direct2D
   pass. A refused `EndDraw` fails the picture; it cannot cause a different scale to be painted.
-- **A cell.** The raster scales the font size and requested wrap width together. Rounding
-  and native shaping can still change line breaks. The scale is capped at `MAX_LABEL_SCALE`;
-  a haloed label stays at 1× since its ring is a fixed number of texels.
-  The measure's size is rounded up, with a pixel of margin on every side (`label_cell`),
-  and a haloed label's up to `LABEL_HALO` more, as much as the page leaves; the baseline row is
+- **A cell.** The layout's logical breaks, alignment and advances agree with the measure and do
+  not change with backing resolution. Direct2D and Core Graphics paint that layout at the
+  admitted density using a device transform and a physical cell clip, not a scaled 1× bitmap.
+  The scale is capped at `MAX_LABEL_SCALE`; a haloed label stays at 1× since its ring is a fixed
+  number of texels. The measure's size times the density is rounded up, with a pixel of margin on
+  every side (`label_cell`), and a haloed label's up to `LABEL_HALO` more, as much as the page
+  leaves; the baseline row is
   the rounded ascent plus the top margin. The layout is drawn so its leftmost ink starts a
   margin in and its first baseline falls on that row, clipped to the cell. The anchor and the
   record's scale are in the label's own units, so drawing divides the cell by the scale. A

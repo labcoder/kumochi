@@ -16,6 +16,7 @@ use super::{
     text::{Line, Shaper},
 };
 use crate::limits::{LABEL_LAYOUT_BYTES, LABEL_TEXT_UNITS, MAX_LABELS, PAGE};
+use crate::stage::label::{LabelPlan, unfixed};
 use crate::stage::platform::{NativeLayout, shape_label};
 use crate::stage::{Color, Failure, Label, LabelPage, Placed, Shape};
 
@@ -119,25 +120,29 @@ impl LabelPage for Raster {
         text: &str,
         shape: Shape,
         page_halo: Option<Color>,
-        scale: f32,
-    ) -> Option<([u16; 2], Label, PaintLayout)> {
-        let (size, label, layout) = shape_label(
+    ) -> Option<LabelPlan<PaintLayout>> {
+        let LabelPlan {
+            size,
+            scaled,
+            label,
+            layout,
+        } = shape_label(
             text,
             shape,
             page_halo,
-            scale,
             &mut self.text16,
             |text, size, weight, wrap, align| self.shaper.shaped(text, size, weight, wrap, align),
         )?;
-        Some((
+        Some(LabelPlan {
             size,
+            scaled,
             label,
-            NativeLayout {
+            layout: NativeLayout {
                 data: layout.data.into_boxed_slice(),
                 left: layout.left,
                 ascent: layout.ascent,
             },
-        ))
+        })
     }
 
     fn paint(&mut self, placed: &[Placed], layouts: &[PaintLayout]) -> Result<(), Failure> {
@@ -156,8 +161,10 @@ impl Raster {
             baseline,
             left,
             color,
+            scale,
             ..
         } = placed.label;
+        let scale = unfixed(scale);
         let [red, green, blue] = [1, 2, 3].map(|at| f64::from(color.rgb.to_be_bytes()[at]) / 255.0);
         // Core Graphics counts up from the page's bottom, where the sheet counts down from its top.
         let up = |down: f32| f64::from(f32::from(PAGE[1]) - down);
@@ -170,9 +177,21 @@ impl Raster {
         CGContext::save_g_state(context);
         CGContext::clip_to_rect(context, cell);
         CGContext::set_rgb_fill_color(context, red, green, blue, 1.0);
+        if scale > 1.0 {
+            CGContext::translate_ctm(
+                context,
+                f64::from(x + f32::from(left)),
+                up(y + f32::from(baseline)),
+            );
+            CGContext::scale_ctm(context, f64::from(scale), f64::from(scale));
+        }
         for (line, [across, down]) in &shaped.data {
-            let pen = x + f32::from(left) - shaped.left + across;
-            CGContext::set_text_position(context, f64::from(pen), up(top + down));
+            let (pen, row) = if scale > 1.0 {
+                (across - shaped.left, f64::from(shaped.ascent - down))
+            } else {
+                (x + f32::from(left) - shaped.left + across, up(top + down))
+            };
+            CGContext::set_text_position(context, f64::from(pen), row);
             // SAFETY: a line and the page's context, which outlive the call.
             unsafe { line.draw(&self.page) };
         }

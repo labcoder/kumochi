@@ -22,7 +22,7 @@ use crate::stage::{join, leave};
 use crate::{
     BuildInput, Cursor, Failure, Measure, Sheet,
     limits::{LABEL_LAYOUT_BYTES, MAX_LABELS, PAGE, label_cell},
-    stage::{LabelPage, Raster, draw_labels_at},
+    stage::{LabelPage, Raster},
 };
 
 /// A family the system ships.
@@ -53,6 +53,7 @@ const KEPT: u16 = 19;
 
 /// Where every fixture label's wrapping box, or ink, starts.
 const ORIGIN: [f32; 2] = [10.0, 20.0];
+const DENSITIES: [(f32, u16); 5] = [(1.25, 320), (1.5, 384), (2.0, 512), (3.0, 768), (4.0, 1024)];
 
 /// The rows a cell of `lines` 14 px lines takes, its margin included.
 fn rows(lines: f32) -> u16 {
@@ -103,7 +104,7 @@ fn rastered_at(page: &mut Raster, prims: &[Prim], scale: f32) -> (Sheet, Result<
     let part = input.part(labels.id()).expect("its part");
     let mut sheet = Sheet::new();
     sheet.begin(labels.id());
-    let drawn = draw_labels_at(page, &mut sheet, &input, part, scale);
+    let drawn = page.extend(&mut sheet, &input, part, scale);
     input.wipe();
     (sheet, drawn)
 }
@@ -166,21 +167,36 @@ fn the_native_layout_reservation_fits_its_fixed_charge() {
 
 #[test]
 fn a_cell_is_the_public_measure_and_a_one_pixel_margin() {
-    let content = "a\tb c\rd ef";
-    let [width, height] = Measure::new(FAMILY)
-        .expect("the system ships its family")
-        .measure(content, style(14.0), Some(30.0))
-        .expect("it measures");
+    let mut measure = Measure::new(FAMILY).expect("the system ships its family");
+    let [edge, line] = measure
+        .measure("Kumochi", style(14.0), None)
+        .expect("one line");
     let mut page = raster();
-    let (sheet, drawn) = rastered(&mut page, &[text(content, Some(30.0), Align::Left)]);
-    assert_eq!(drawn, Ok(()));
-    let cell = only(&sheet);
-    let margined = [width, height].map(|side| side.ceil() + 2.0);
-    assert!(
-        (f32::from(cell[2]) - margined[0]).abs() < 1e-3
-            && (f32::from(cell[3]) - margined[1]).abs() < 1e-3,
-        "{cell:?} for {margined:?}"
-    );
+    for (content, wrap) in [("a\tb c\rd ef", 30.0), ("Kumochi", edge)] {
+        let size = measure
+            .measure(content, style(14.0), Some(wrap))
+            .expect("it measures");
+        if wrap.to_bits() == edge.to_bits() {
+            assert_eq!(
+                size[1].to_bits(),
+                line.to_bits(),
+                "exact wrap stays one line"
+            );
+        }
+        for (scale, stored) in [(1.0, 256)].into_iter().chain(DENSITIES) {
+            assert!(page.wipe());
+            let (sheet, drawn) =
+                rastered_at(&mut page, &[text(content, Some(wrap), Align::Left)], scale);
+            assert_eq!(drawn, Ok(()));
+            assert_eq!(sheet.placed()[0].label.scale, stored);
+            let [_, _, width, height] = only(&sheet);
+            let expected = size.map(|side| (side * scale).ceil() + 2.0);
+            assert_eq!(
+                [f32::from(width), f32::from(height)].map(f32::to_bits),
+                expected.map(f32::to_bits)
+            );
+        }
+    }
 }
 
 #[test]
@@ -205,11 +221,9 @@ fn a_label_rastered_at_twice_its_size_keeps_its_anchor_and_stores_the_scale() {
         (high - (2 * small_high - 2)).abs() <= 2,
         "{high} for {small_high}"
     );
-    // The anchor is in the label's own units, so it stays where the text was put.
-    let moved = [0, 1].map(|at| (large.label.anchor[at] - small.label.anchor[at]).abs());
-    assert!(
-        moved[0] < 1.0 && moved[1] < 1.0,
-        "the anchor moved by {moved:?}"
+    assert_eq!(
+        large.label.anchor.map(f32::to_bits),
+        small.label.anchor.map(f32::to_bits)
     );
     let pixels = pixels(&page.read().expect("the page"), large.cell);
     assert!(ring_empty(&pixels), "nothing on the margin ring");
@@ -233,17 +247,118 @@ fn a_two_line_label_with_an_emoji_keeps_its_ink_inside_the_margin_ring() {
 #[test]
 fn a_label_s_lowest_ink_sits_on_its_stored_baseline() {
     let mut page = raster();
-    let (sheet, drawn) = rastered(&mut page, &[text("H", None, Align::Left)]);
-    assert_eq!(drawn, Ok(()));
-    let pixels = pixels(&page.read().expect("the page"), only(&sheet));
-    let lowest = pixels
-        .iter()
-        .rposition(|row| row.iter().any(|pixel| pixel[3] > 0));
-    assert_eq!(
-        lowest,
-        Some(usize::from(sheet.placed()[0].label.baseline) - 1),
-        "the row just above the baseline is the last one inked"
-    );
+    let mut stem_span = 0;
+    for (scale, stored) in [(1.0, 256)].into_iter().chain(DENSITIES) {
+        assert!(page.wipe());
+        let (sheet, drawn) = rastered_at(&mut page, &[text("H", None, Align::Left)], scale);
+        assert_eq!(drawn, Ok(()));
+        let placed = &sheet.placed()[0];
+        assert_eq!(placed.label.scale, stored);
+        let cell = pixels(&page.read().expect("the page"), placed.cell);
+        let lowest = cell
+            .iter()
+            .rposition(|row| row.iter().any(|pixel| pixel[3] > 0));
+        let baseline = usize::from(placed.label.baseline);
+        assert_eq!(lowest, Some(baseline - 1), "last ink row at scale {scale}");
+        assert!(ring_empty(&cell));
+        let row = &cell[baseline - 4];
+        let left = row
+            .iter()
+            .position(|pixel| pixel[3] > 0)
+            .expect("left stem");
+        let right = row
+            .iter()
+            .rposition(|pixel| pixel[3] > 0)
+            .expect("right stem");
+        if stored == 256 {
+            stem_span = right - left;
+        } else if stored == 512 {
+            assert!(
+                right - left >= 2 * stem_span - 1,
+                "native-density stem span"
+            );
+            assert!(
+                row[left..]
+                    .iter()
+                    .take_while(|pixel| (1..255).contains(&pixel[3]))
+                    .count()
+                    <= 1,
+                "the left edge is at most one partially covered device pixel"
+            );
+        }
+    }
+}
+
+#[test]
+fn combining_rtl_fallback_and_colour_glyphs_keep_their_logical_cells_at_native_density() {
+    let mut page = raster();
+    let mut measure = Measure::new(FAMILY).expect("the system ships its family");
+    for (class, content) in [
+        ("combining", "e\u{0301} cafe\u{0301}"),
+        ("RTL", "שלום עליכם"),
+        ("fallback font", "नमस्ते"),
+        ("colour glyph", "🙂"),
+    ] {
+        let wrap = Some(64.0);
+        let size = measure
+            .measure(content, style(14.0), wrap)
+            .expect("it measures");
+        let prim = text(content, wrap, Align::Right);
+        assert!(page.wipe());
+        let (own, draw) = rastered(&mut page, std::slice::from_ref(&prim));
+        assert_eq!(draw, Ok(()), "{class}");
+        let anchor = own.placed()[0].label.anchor.map(f32::to_bits);
+        for (scale, stored) in DENSITIES {
+            assert!(page.wipe());
+            let (sheet, draw) = rastered_at(&mut page, std::slice::from_ref(&prim), scale);
+            assert_eq!(draw, Ok(()), "{class} at {scale}×");
+            let placed = &sheet.placed()[0];
+            let [x, y, width, height] = placed.cell;
+            let expected = size.map(|side| (side * scale).ceil() + 2.0);
+            assert_eq!(
+                [f32::from(width), f32::from(height)].map(f32::to_bits),
+                expected.map(f32::to_bits),
+                "{class} at {scale}×"
+            );
+            assert_eq!(placed.label.scale, stored, "{class} at {scale}×");
+            assert_eq!(
+                placed.label.anchor.map(f32::to_bits),
+                anchor,
+                "{class} at {scale}×"
+            );
+            let all = page.read().expect("the page");
+            let cell = pixels(&all, placed.cell);
+            if cfg!(target_os = "macos") && matches!(class, "fallback font" | "colour glyph") {
+                // A substituted Core Text face can ink the margin even at 1×. Check the clip.
+                assert_eq!([x, y], [0, 0], "one cell on a fresh page");
+                assert!(
+                    all.chunks_exact(usize::from(PAGE[0]) * 4)
+                        .enumerate()
+                        .all(|(row, bytes)| {
+                            let end = if row < usize::from(height) {
+                                usize::from(width) * 4
+                            } else {
+                                0
+                            };
+                            bytes[end..].iter().all(|&byte| byte == 0)
+                        }),
+                    "clip of {class} at {scale}×"
+                );
+            } else {
+                assert!(ring_empty(&cell), "margin of {class} at {scale}×");
+            }
+            assert!(inked(&cell), "ink for {class} at {scale}×");
+            if class == "colour glyph" {
+                assert!(!placed.label.recolour);
+                assert!(
+                    cell.iter()
+                        .flatten()
+                        .any(|&[b, g, r, a]| a > 0 && (b != g || g != r)),
+                    "native coloured ink at {scale}×"
+                );
+            }
+        }
+    }
 }
 
 #[test]
@@ -502,25 +617,6 @@ fn a_real_page_that_fills_at_twice_the_scale_draws_only_at_its_own_size() {
     let clean_placed = clean_sheet.placed().to_vec();
     drop(clean);
     for scale in [2.0, 4.0] {
-        // The refusal at the scale, on its own clean sheet and page, through the page seam.
-        let mut probe = raster();
-        let mut probe_sheet = Sheet::new();
-        probe_sheet.begin(labels.id());
-        assert_eq!(
-            draw_labels_at(&mut probe, &mut probe_sheet, &input, part, scale),
-            Err(Failure::Label),
-            "the page fills at {scale}"
-        );
-        assert_eq!(probe_sheet.placed(), []);
-        assert!(
-            probe
-                .read()
-                .expect("the page")
-                .iter()
-                .all(|&byte| byte == 0),
-            "a plan refused at {scale} leaves the page clear"
-        );
-        drop(probe);
         // From a fresh sheet and page, admission should choose 1× before painting.
         let mut page = raster();
         let mut sheet = Sheet::new();
@@ -549,12 +645,18 @@ fn a_single_line_taller_than_the_page_rasteres_at_its_own_size_only() {
     // 160 px is 213 px of line in Segoe UI and 186 in Helvetica Neue, inside the page's 318;
     // at twice the size it is past it, so that raster would be clipped and is refused.
     let tall = sized(&"x".repeat(10), 160.0, None, Align::Left);
+    let (own, drawn) = rastered(&mut page, std::slice::from_ref(&tall));
+    assert_eq!(drawn, Ok(()), "its own size fits");
+    let ink = page.read().expect("direct 1× ink");
+    assert!(page.wipe());
+    let (fallback, drawn) = rastered_at(&mut page, &[tall], 2.0);
+    assert_eq!(drawn, Ok(()));
     assert_eq!(
-        rastered_at(&mut page, std::slice::from_ref(&tall), 2.0).1,
-        Err(Failure::Label),
-        "a line taller than the page at twice its size"
+        fallback.placed(),
+        own.placed(),
+        "an oversized scaled cell falls back"
     );
-    assert_eq!(rastered(&mut page, &[tall]).1, Ok(()), "its own size fits");
+    assert!(page.read().expect("fallback ink") == ink);
 }
 
 /// `HRESULT`s a join answers.
@@ -751,7 +853,6 @@ fn line_rows(cell: &[Vec<[u8; 4]>], at: u16) -> Vec<Vec<[u8; 4]>> {
 }
 
 /// Whether any of `rows` holds ink.
-#[cfg(target_os = "macos")]
 fn inked(rows: &[Vec<[u8; 4]>]) -> bool {
     rows.iter().flatten().any(|pixel| pixel[3] > 0)
 }
@@ -932,19 +1033,24 @@ fn a_wipe_clears_the_page() {
     assert_eq!(read(&mut page), 0, "nothing is left");
 }
 
-/// Rasters `prim` as an item of `halo`'s bit and a halo paint, rings it as the stage does, and
-/// answers its cell's pixels and the cell.
-fn ringed(prim: &Prim, item: super::label::Item) -> (Vec<Vec<[u8; 4]>>, [u16; 4]) {
+/// Rasters an item's labels with a page halo and rings the haloed cells as the stage does.
+fn ringed(items: &[(&[Prim], super::label::Item)], scale: f32) -> (Sheet, Vec<u8>) {
     let paint = Paint::from(Rgb::try_from(0x10_20_30).expect("a colour"));
     let labels = crate::RenderCache::of(
         1,
         Some(paint),
-        vec![(
-            super::handle(0),
-            1.0,
-            std::sync::Arc::from(vec![prim.clone()]),
-            item == super::label::Item::Haloed,
-        )],
+        items
+            .iter()
+            .enumerate()
+            .map(|(index, &(prims, item))| {
+                (
+                    super::handle(index),
+                    1.0,
+                    std::sync::Arc::from(prims),
+                    item == super::label::Item::Haloed,
+                )
+            })
+            .collect(),
     );
     let mut input = BuildInput::new();
     input.add(&labels, Cursor::START).expect("the part copies");
@@ -952,22 +1058,26 @@ fn ringed(prim: &Prim, item: super::label::Item) -> (Vec<Vec<[u8; 4]>>, [u16; 4]
     let mut page = raster();
     let mut sheet = Sheet::new();
     sheet.begin(labels.id());
-    assert_eq!(page.extend(&mut sheet, &input, part, 1.0), Ok(()));
-    let cell = only(&sheet);
-    let placed = sheet.placed().to_vec();
-    page.page(cell[1] + cell[3], |bytes, stride| {
-        crate::stage::ring(&placed, sheet.halo(), bytes, stride);
+    assert_eq!(page.extend(&mut sheet, &input, part, scale), Ok(()));
+    page.page(crate::stage::extent(sheet.placed())[1], |bytes, stride| {
+        crate::stage::ring(sheet.placed(), sheet.halo(), bytes, stride);
     })
     .expect("the page");
     let all = page.read().expect("the page");
-    (pixels(&all, cell), cell)
+    (sheet, all)
 }
 
 #[test]
 fn a_haloed_label_keeps_its_ink_two_pixels_further_in_and_rings_it_in_red_coverage() {
-    let prim = text("HH", None, Align::Left);
-    let (plain, plain_cell) = ringed(&prim, super::label::Item::Plain);
-    let (haloed, cell) = ringed(&prim, super::label::Item::Haloed);
+    use super::label::Item::{Haloed, Plain};
+    let prim = [text("HH", None, Align::Left)];
+    let (plain, plain_pixels) = ringed(&[(&prim, Plain)], 1.0);
+    let (haloed, halo_pixels) = ringed(&[(&prim, Haloed)], 1.0);
+    let (plain_cell, cell) = (only(&plain), only(&haloed));
+    let (plain, haloed) = (
+        pixels(&plain_pixels, plain_cell),
+        pixels(&halo_pixels, cell),
+    );
     assert_eq!(
         [cell[2] - plain_cell[2], cell[3] - plain_cell[3]],
         [4, 4],
@@ -990,6 +1100,35 @@ fn a_haloed_label_keeps_its_ink_two_pixels_further_in_and_rings_it_in_red_covera
         plain.iter().flatten().all(|texel| texel[2] <= texel[3]),
         "the plain label's red is its ink's, never past its alpha"
     );
+}
+
+#[test]
+fn scaled_neighbours_keep_their_own_ink_and_do_not_transform_the_following_halo() {
+    use super::label::Item::{Haloed, Plain};
+    let pair = [painted("H", 0xFF_00_00), painted("H", 0x00_00_FF)];
+    let halo = [text("HH", None, Align::Left)];
+    let (direct, direct_pixels) = ringed(&[(&halo, Haloed)], 1.0);
+    let own = pixels(&direct_pixels, only(&direct));
+    for (scale, stored) in DENSITIES {
+        let (sheet, all) = ringed(&[(&pair, Plain), (&halo, Haloed)], scale);
+        let [red, blue, ring] = sheet.placed() else {
+            panic!("two scaled cells and the halo")
+        };
+        assert_eq!(
+            [red.label.scale, blue.label.scale, ring.label.scale],
+            [stored, stored, 256]
+        );
+        assert_eq!(pixels(&all, ring.cell), own);
+        for (placed, channel) in [(red, 2), (blue, 0)] {
+            let cell = pixels(&all, placed.cell);
+            assert!(inked(&cell) && ring_empty(&cell));
+            assert!(
+                cell.iter()
+                    .flatten()
+                    .all(|p| { p[channel] == p[3] && p[1] == 0 && p[2 - channel] == 0 })
+            );
+        }
+    }
 }
 
 mod glass {
