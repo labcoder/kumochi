@@ -99,6 +99,7 @@ objc2-core-graphics = { version = "=0.3.2", default-features = false, features =
 
 [target.'cfg(windows)'.dependencies]
 keyring.workspace = true
+kumochi-process.workspace = true
 kumochi-storage = { path = "../storage" }
 windows = { version = "0.62", features = [
     "Win32_Foundation",

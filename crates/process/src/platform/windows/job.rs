@@ -17,7 +17,7 @@ use windows_sys::Win32::Foundation::{
 };
 use windows_sys::Win32::Security::SECURITY_CAPABILITIES;
 use windows_sys::Win32::System::JobObjects::{
-    CreateJobObjectW, IsProcessInJob, JOB_OBJECT_LIMIT_ACTIVE_PROCESS,
+    CreateJobObjectW, IsProcessInJob, JOB_OBJECT_LIMIT_ACTIVE_PROCESS, JOB_OBJECT_LIMIT_JOB_MEMORY,
     JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectBasicAccountingInformation,
     JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject,
@@ -57,7 +57,7 @@ impl Job {
     /// # Errors
     /// Fails when the OS refuses to create or configure the job.
     pub fn new() -> io::Result<Self> {
-        Self::with_limit(None)
+        Self::with_limits(None, None)
     }
 
     /// Creates an empty job as [`Job::new`] does that also refuses to run more than `processes`
@@ -66,10 +66,19 @@ impl Job {
     /// # Errors
     /// As [`Job::new`].
     pub fn limited(processes: u32) -> io::Result<Self> {
-        Self::with_limit(Some(processes))
+        Self::with_limits(Some(processes), None)
     }
 
-    fn with_limit(processes: Option<u32>) -> io::Result<Self> {
+    /// Creates an empty job as [`Job::limited`] does that also refuses to commit more than `bytes`
+    /// across its processes: an allocation that would pass it fails in the process that asked.
+    ///
+    /// # Errors
+    /// As [`Job::new`].
+    pub fn capped(processes: u32, bytes: usize) -> io::Result<Self> {
+        Self::with_limits(Some(processes), Some(bytes))
+    }
+
+    fn with_limits(processes: Option<u32>, bytes: Option<usize>) -> io::Result<Self> {
         // SAFETY: no attributes (so the handle isn't inheritable) and no name.
         let raw = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
         if raw.is_null() {
@@ -86,6 +95,10 @@ impl Job {
         if let Some(processes) = processes {
             limits.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
             limits.BasicLimitInformation.ActiveProcessLimit = processes;
+        }
+        if let Some(bytes) = bytes {
+            limits.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_JOB_MEMORY;
+            limits.JobMemoryLimit = bytes;
         }
         // SAFETY: `limits` is the struct this information class expects, with its true size.
         let set = unsafe {

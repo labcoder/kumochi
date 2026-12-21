@@ -40,7 +40,10 @@ impl Os for GateChild {
     }
 
     fn spawn(&mut self) -> io::Result<()> {
-        let child = spawn_before(self.deadline, || self.command.spawn())?;
+        let child = spawn_before(self.deadline, || {
+            let _spawning = kumochi_process::spawn_lock();
+            self.command.spawn()
+        })?;
         self.pid
             .set(child.id())
             .expect("the owner spawns just once");
@@ -139,7 +142,10 @@ pub(crate) fn launch_gate(
 /// Fails when the process can't be created.
 pub(crate) fn launch_detached(exe: &Path) -> io::Result<Child> {
     let base = DETACHED_PROCESS.0 | CREATE_NEW_PROCESS_GROUP.0;
-    let spawn = |flags: u32| command(exe).creation_flags(flags).spawn();
+    let spawn = |flags: u32| {
+        let _spawning = kumochi_process::spawn_lock();
+        command(exe).creation_flags(flags).spawn()
+    };
     // A job that forbids breakaway refuses the flag; then the brain stays in that job.
     let child = match spawn(base | CREATE_BREAKAWAY_FROM_JOB.0) {
         Err(e) if e.raw_os_error() == Some(win32_code(ERROR_ACCESS_DENIED.0)) => spawn(base),

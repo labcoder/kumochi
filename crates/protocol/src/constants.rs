@@ -113,6 +113,8 @@ pub struct ProductIdentity {
     pub shell_app_id: &'static str,
     /// The GPU voice worker's `AppContainer` profile, which holds its shader cache.
     pub voice_container: &'static str,
+    /// The attachment sealing worker's `AppContainer` profile.
+    pub seal_container: &'static str,
 }
 
 /// Builds one edition's names from its display literal, its lowercase prefix, its shell's app id
@@ -129,6 +131,7 @@ macro_rules! identity {
             shell_lock: concat!($prefix, "-shell"),
             shell_app_id: $app_id,
             voice_container: concat!($container, ".Voice"),
+            seal_container: concat!($container, ".Seal"),
         }
     };
 }
@@ -412,6 +415,14 @@ pub const SHELL_APP_ID: &str = ProductIdentity::ACTIVE.shell_app_id;
 /// The GPU voice worker's `AppContainer` profile for this edition
 /// ([`ProductIdentity::voice_container`]).
 pub const VOICE_CONTAINER: &str = ProductIdentity::ACTIVE.voice_container;
+
+/// The attachment sealing worker's `AppContainer` profile for this edition
+/// ([`ProductIdentity::seal_container`]).
+pub const SEAL_CONTAINER: &str = ProductIdentity::ACTIVE.seal_container;
+
+/// The brain's argument that runs it as the attachment sealing worker: one picked image in on
+/// stdin, one sealed JPEG or refusal out on stdout, inside [`SEAL_CONTAINER`].
+pub const SEAL_WORKER_ARG: &str = "--seal-worker";
 
 /// The credential store account under [`INSTANCE_SERVICE`] holding the capability. Windows
 /// appends the session id ([`instance_entry`]), since each session runs its own brain; a Gate

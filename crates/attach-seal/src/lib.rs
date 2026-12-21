@@ -1,7 +1,7 @@
 //! Seal untrusted attachment bytes before they can enter the shell's compose state.
 //!
 //! This is the pure normalization boundary: bytes in, a bounded JPEG out. It holds no shell
-//! runtime, accounts or UI, so the shell and a future minimal shell-owned child share it.
+//! runtime, accounts or UI; the sealing worker (`kumochid --seal-worker`) runs it for the shell.
 
 use std::fmt;
 use std::io::{Cursor, ErrorKind};
@@ -15,6 +15,7 @@ use image::{
 use zeroize::Zeroizing;
 
 mod webp;
+pub mod worker;
 
 #[cfg(test)]
 mod tests;
@@ -26,6 +27,8 @@ const DECODER_ALLOC: u64 = 160 * 1024 * 1024;
 const JPEG_CAP: usize = 2 * 1024 * 1024;
 const JPEG_QUALITY: u8 = 85;
 const RETRY_QUALITY: u8 = 65;
+/// The longest side a sealed image has, under either fit.
+const SEALED_SIDE: u32 = 1568;
 
 /// Newly encoded JPEG pixels, with neither source metadata nor source bytes.
 pub struct Sealed {
@@ -55,7 +58,7 @@ impl fmt::Debug for Sealed {
 }
 
 /// A content-free reason for refusing an attachment.
-#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum Refusal {
     /// The input is over the 25 MiB byte limit.
     #[error("attachment input exceeds the byte limit")]
@@ -83,7 +86,7 @@ pub enum Refusal {
 /// Returns [`Refusal`] when the input is too large, unsupported, out of bounds, undecodable or
 /// unencodable within the output limit.
 pub fn seal(bytes: &[u8]) -> Result<Sealed, Refusal> {
-    seal_to_fit(bytes, [1568, 1568])
+    seal_to_fit(bytes, [SEALED_SIDE, SEALED_SIDE])
 }
 
 /// Seal with Claude Code's narrower 1280×720 seed bounds. Run on a worker.
@@ -94,9 +97,8 @@ pub fn seal_for_claude_code(bytes: &[u8]) -> Result<Sealed, Refusal> {
     seal_to_fit(bytes, [1280, 720])
 }
 
-// shortcut: decoding runs in the caller's process, and the WebP lossless decoder ignores our
-// allocation limit. Sealing must run in a memory-capped, killable worker before attachment
-// input is enabled.
+// shortcut: the WebP lossless decoder ignores our allocation limit, so only the sealing worker's
+// job memory cap bounds it; run this only in that worker, until the decoder takes a limit.
 fn seal_to_fit(bytes: &[u8], [max_width, max_height]: [u32; 2]) -> Result<Sealed, Refusal> {
     if bytes.len() > INPUT_CAP {
         return Err(Refusal::InputTooLarge);

@@ -337,6 +337,34 @@ brain's.
 - **The shell** isn't in any job, so a brain crash doesn't take the window with it. Each process
   starts the other detached and, where the starting job allows it, outside that job.
 
+### The sealing worker
+
+The shell seals a picked image in `kumochid --seal-worker`, its own child and never the brain's,
+so the image stays with the shell until Send. `shell-core::attach::seal_in_worker` blocks, so it
+runs off the UI thread:
+
+- It starts the worker with `Job::spawn_contained` in the edition's `SEAL_CONTAINER` profile, an
+  AppContainer with no capabilities, granted read and run on `kumochid.exe` where its DACL can
+  change. The worker inherits only its stdin and stdout, and its environment is only the Windows
+  folder and its profile's own folder, as for every contained worker.
+- The worker's job, made with `Job::capped`, ends it when its last handle closes (so the shell's
+  death ends it too), runs at most one process and caps what it commits at 512 MiB, so an
+  allocation past that fails inside the worker. The cap is a trial bound above the decoder's
+  estimated peak, to be measured before attachments turn on.
+- The request is the fit, a length and the input; the reply is a sealed JPEG with its size, or
+  one refusal code. Each side bounds every length before reading it, and the client refuses
+  anything after the reply (`kumochi-attach-seal`'s `worker` module).
+- A watchdog thread ends the job at the caller's deadline. Once the exchange ends, the worker
+  gets 2 s to exit before its job ends it, and the call returns only after that. A worker that
+  crashes, runs out of memory or breaks the exchange is `Lost`; one past its deadline is
+  `TimedOut`.
+- `--seal-worker` serves nothing unless its own token is an AppContainer with no capabilities,
+  and takes no other argument. It logs nothing.
+- The shell's own starts (the brain, Gate) now take `kumochi_process::spawn_lock` too, so the
+  brain can't inherit a worker's pipe ends while they're inheritable.
+- Elsewhere the shell has no contained worker, so sealing fails closed with `Unavailable`; there
+  is no in-process fallback.
+
 Resource owners can opt into a per-command dispatch receipt without changing other callers.
 The supervisor records `Dispatched(generation)` before handing the body to a writer; only
 discarding a command that was never handed off records `NotDispatched`. A caller timeout or a
