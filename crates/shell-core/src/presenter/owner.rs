@@ -12,6 +12,13 @@ use crate::escape::{RunStop, run_stop};
 use crate::presence::frame_rate::FrameLoop;
 use crate::presenter::{Broken, Completion, Effect, Presenter, Sample};
 
+/// Why the watchdog should wake. An authored rest also wins when another reason is due then.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum WakeKind {
+    AuthoredRest,
+    Ordinary,
+}
+
 /// What the sequences read from the shell that owns the drawing, and do to it.
 pub trait Port {
     type Error: std::fmt::Display;
@@ -65,6 +72,13 @@ pub trait Port {
     fn runs_changed_at(&mut self, now: Instant) -> Result<(), Self::Error>;
     /// Drops the watchdog's timer and arms one for `deadline`, if any, for the session now.
     fn arm(&mut self, deadline: Option<Instant>);
+    /// Updates the watchdog's wait; a port may scope timer precision to an authored rest.
+    fn arm_watchdog(&mut self, wake: Option<(Instant, WakeKind)>) {
+        let deadline = wake.map(|(at, _)| at);
+        if self.armed() != deadline {
+            self.arm(deadline);
+        }
+    }
     /// Sees a failed paint's effects before they apply.
     fn applying(&mut self, _effects: &[Effect]) {}
     /// What was drawn stops being current: a scene was cleared, stopped or failed, or the session
@@ -120,18 +134,21 @@ pub fn ack_paint<P: Port>(p: &mut P, failed: bool) -> Result<(), P::Error> {
 }
 
 /// Arms the scene watchdog for the presenter's deadline, or its next wake while nothing moves.
-/// The same deadline keeps the timer it has.
+/// Ports that use ordinary timers only rearm when the deadline changes.
 #[expect(
     clippy::fn_params_excessive_bools,
     reason = "whether the scene is moving, as the frame reports it"
 )]
 pub fn watchdog<P: Port>(p: &mut P, now: Instant, moving: bool) {
-    let wake = (!moving).then(|| p.presenter().next_wake(now)).flatten();
-    let deadline = p.presenter().deadline().into_iter().chain(wake).min();
-    if p.armed() == deadline {
-        return;
-    }
-    p.arm(deadline);
+    let presenter = p.presenter();
+    let wake = (!moving).then(|| presenter.timed_wake(now)).flatten();
+    let next = presenter
+        .deadline()
+        .map(|at| (at, WakeKind::Ordinary))
+        .into_iter()
+        .chain(wake)
+        .min();
+    p.arm_watchdog(next);
 }
 
 /// The watchdog's timer for `deadline` fired, armed in the session `generation`. One rearmed

@@ -34,7 +34,7 @@ use kumochi_shell_core::presence::frame_rate::FrameLoop;
 use kumochi_shell_core::presence::geometry::Layout;
 use kumochi_shell_core::presence::role::{Capability, Report as Roles, Role};
 use kumochi_shell_core::presence::stage::machine::{Placed, settle};
-use kumochi_shell_core::presenter::owner::{self, Port};
+use kumochi_shell_core::presenter::owner::{self, Port, WakeKind};
 use kumochi_shell_core::presenter::{Completion, Presenter, Sample};
 use kumochi_shell_core::voice::line::{EDGE, Sampler, shrink};
 #[cfg(test)]
@@ -69,6 +69,7 @@ pub(crate) type Spawn = Box<dyn FnMut(Work)>;
 pub(crate) struct Watchdog {
     pub(crate) deadline: Instant,
     pub(crate) generation: Option<u64>,
+    pub(crate) kind: WakeKind,
 }
 
 /// How long the drawings wait for the dock and the host to agree on a new scale before they're
@@ -457,6 +458,17 @@ impl Drawings {
     /// What is drawn and moving, for Esc's decision.
     pub(crate) fn presenter(&self) -> &Presenter {
         &self.presenter
+    }
+
+    pub(crate) fn fine_deadline(&self, generation: Option<u64>) -> Option<Instant> {
+        self.watchdog
+            .filter(|wake| {
+                wake.kind == WakeKind::AuthoredRest
+                    && wake.generation == generation
+                    && self.host.counted()
+                    && self.mismatch.is_none()
+            })
+            .map(|wake| wake.deadline)
     }
 
     pub(crate) fn panel_site(
