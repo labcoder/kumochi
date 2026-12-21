@@ -4034,6 +4034,15 @@ cargo test --locked --manifest-path "$nsh_src/Cargo.toml" -p nsh-engine \
     --features websocket --test engine
 ```
 
+The macOS backend activates the app before one of its windows comes front, unless the app is
+already in front: `focus()` takes the keyboard, and `show()` asks macOS for it. Upstream took
+`NSApp.isActive` to mean in front, but it is also true while a panel that does not activate the
+app (the dock card) has the keyboard and another app is in front. So Open as window from the card
+made the pop-out key without ever activating Kumochi, and the keyboard went back to the other app
+as the card hid (OSC-1868). The patch skips activation only when the app is active and also the
+workspace's frontmost app. It applies to `focus()`, to `show()` (which now asks in that state too),
+and to an open or save panel or alert shown alone.
+
 The macOS backend's `tray::under_item` (OSC-1468) places an ordinary unpositioned context menu
 below the status window while the pointer is on it. That is not a deferred tray click: the
 pointer can move during admission, and a status window's bottom need not be the menu bar's.
