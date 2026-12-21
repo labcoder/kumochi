@@ -181,6 +181,7 @@ impl Stage {
         let result = Ok(Opened {
             scale,
             size: [8, 8],
+            origin: [0, 0],
             excluded: None,
         });
         let report = Report::Opened {

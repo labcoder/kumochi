@@ -31,6 +31,8 @@ use crate::platform::surface_view::{Header, ViewState};
 use crate::platform::{ADOPTED, Os, PANEL_MARKER, Panels as _, typing_view};
 use crate::ui::motion::Reveal;
 
+#[path = "panel/dismiss.rs"]
+mod dismiss;
 #[path = "panel/fit.rs"]
 mod fit;
 #[path = "panel/header.rs"]
@@ -38,6 +40,8 @@ mod header;
 #[path = "panel/serving.rs"]
 pub(crate) mod serving;
 
+#[cfg(any(windows, target_os = "macos"))]
+pub(crate) use dismiss::dismiss_escape_owner;
 use fit::{Fit, Fitted};
 
 /// The panel's frame against the dock: its rounded rectangle in physical pixels, and the scale.
@@ -186,6 +190,8 @@ pub(super) struct Panel {
     closing: Cell<Option<Close>>,
     checking: Cell<Option<u64>>,
     ended: Cell<bool>,
+    dismissal: Signal<Option<dismiss::Picker>>,
+    dismiss_button: Cell<Option<ElementRef>>,
 }
 
 impl Panel {
@@ -250,6 +256,8 @@ impl Panel {
             closing: Cell::default(),
             checking: Cell::default(),
             ended: Cell::default(),
+            dismissal: signal(None),
+            dismiss_button: Cell::default(),
         })
     }
 
@@ -349,6 +357,7 @@ impl Panel {
         if self.opening.get() != Some(opening) {
             return None;
         }
+        self.close_dismissal(None);
         self.retire_connections();
         self.opening.set(None);
         if let Some(header) = self.header.get() {
@@ -372,6 +381,7 @@ impl Panel {
         now: Instant,
         shortcut: Option<PairedLease>,
     ) -> (Arrival, async_channel::Receiver<()>) {
+        self.close_dismissal(None);
         self.retire_connections();
         self.stop_arrival();
         self.back_tab.set(None);
@@ -608,6 +618,7 @@ impl Panel {
                 && panel.window_life.get() == Some(life)
                 && let Some(opening) = panel.opening.get()
             {
+                panel.close_dismissal(None);
                 panel.check_departure(opening);
             }
         });
@@ -652,7 +663,7 @@ impl Panel {
                     })
                     .child(typing_view::composer_layer(
                         move || presentation.and_then(|(r, _)| r.composer_frame()),
-                        self.bodies(life, field),
+                        self.with_dismissal(life, self.bodies(life, field)),
                     )),
             )
     }
@@ -663,6 +674,14 @@ impl Panel {
     /// no later than the turn after the frame answer, before it can poll the shape answer that shows
     /// the panel.
     fn escape(&self, life: u64) {
+        if self.window_life.get() == Some(life)
+            && let Some(serial) = self
+                .dismissal
+                .with_untracked(|pick| pick.as_ref().map(|p| p.serial))
+        {
+            self.dismiss_escape(serial);
+            return;
+        }
         if self.window_life.get() == Some(life)
             && matches!(
                 self.admission.get(),

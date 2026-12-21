@@ -1307,6 +1307,67 @@ fn drawing_card(shell: &mut Shell) -> kumochi_scene::geom::Rect {
         .expect("the drawing owner")
 }
 
+#[test]
+fn the_picker_refuses_an_off_display_point_and_an_offer_from_before_a_move() {
+    use crate::drawing::DismissChoice;
+    use kumochi_protocol::geometry::{PhysicalPoint, PhysicalRect};
+    use kumochi_shell_core::presenter::DismissTarget;
+
+    let jobs = Jobs::default();
+    let (mut shell, heard, stage) = escapable_with(&jobs, WIRED);
+    shell.drive(|driver| {
+        driver.drawings.primary = || {
+            Some((
+                PhysicalRect {
+                    origin: [0, 0],
+                    size: [8, 8],
+                },
+                1.0,
+            ))
+        };
+    });
+    let dock = overlapping_dock();
+    let now = Instant::now();
+    shell.native(NativeEvent::DockPlaced(Some(dock)), now);
+    shell.apply(drawing_started());
+    shell.apply(scene(1, begin(A), 10));
+    shell.apply(scene(1, commit_frame(A, 0, step(STILL_A)), 20));
+    show(&mut shell, &jobs, &stage);
+    let _ = controls(&heard);
+    let offer = shell
+        .drive(|driver| driver.drawings.offer_dismissal(1))
+        .flatten()
+        .expect("the current whole picture offers a card");
+    assert_eq!(offer.targets, [DismissTarget::Card(A)]);
+
+    shell.drive(|driver| driver.dismiss(&offer, DismissChoice::Point(PhysicalPoint([8, 0])), now));
+    let moved = DockGeometry::new(dock.position, [0, 0, 1280, 820], 1.0, None).expect("dock fits");
+    shell.native(NativeEvent::DockPlaced(Some(moved)), now);
+    shell
+        .drive(|driver| driver.dismiss(&offer, DismissChoice::Listed(DismissTarget::Card(A)), now));
+    assert_eq!(controls(&heard), []);
+
+    shell.drawn();
+    while let Some(event) = stage.answer(Outcome::Presented, None) {
+        shell.stage(event);
+        shell.drawn();
+    }
+    let offer = shell
+        .drive(|driver| driver.drawings.offer_dismissal(1))
+        .flatten()
+        .expect("the new whole picture offers a card");
+    shell
+        .drive(|driver| driver.dismiss(&offer, DismissChoice::Listed(DismissTarget::Card(A)), now));
+    assert_eq!(
+        controls(&heard),
+        [ControlToBrain::DismissDrawing {
+            scene: A,
+            revision: 1,
+            cut_revision: 0
+        }]
+    );
+}
+
 fn panel_opens(shell: &Shell) -> usize {
     shell
         .owed

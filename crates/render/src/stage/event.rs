@@ -142,6 +142,8 @@ pub struct Opened {
     pub scale: f32,
     /// The display's size in physical pixels.
     pub size: [u32; 2],
+    /// The display's top-left corner in physical desktop coordinates.
+    pub origin: [i32; 2],
     /// The lease the host was kept out of capture under before it showed.
     pub excluded: Option<LeaseGeneration>,
 }

@@ -3518,6 +3518,24 @@ shortcut step read the same disclosure from `PrivacyDisplay`.
 The pump checks for an admitted drawing owner and a counter for an implemented screen release,
 not merely a wired keyboard, paint clock or live screen offer. Windows uses its input counter;
 Mac retains its paint clock but has no release counter until its screen watch is implemented.
+
+### Dismiss one drawing or mark
+
+The docked typing panel's **Dismiss one…** opens a focused picker. With **Dismiss at pointer**
+focused, point at the drawing or mark without clicking and press Enter. The same picker offers
+named buttons for keyboard and screen-reader selection. Esc cancels and returns focus to the
+opener; leaving the panel or reopening it cancels without pulling focus back.
+
+The drawing owner offers targets only after the painter confirms the whole current sample. It
+compares the connection, host, exact submission and physical display again at confirmation,
+including the display's sticky change bit and the mark watch's existing checks. A miss, stale
+action, or ambiguous overlap without a definite ink hit does nothing. Numbered choices refer
+only to that offer. A pointer over the typing panel cannot select ink behind it.
+
+The focused picker owns plain Esc before other owners. Windows stamps it in the existing
+keys dispatcher so the shared screen watch does not see it as an invalidation or clear a
+pending change from another source. Ordinary Esc, pointer click-through and other watch
+boundaries do not change.
 Without both, no shortcut screenshot can be taken or sent in
 this session; the saved choice may apply after a restart. With both, the copy describes what an
 eligible default hold may send and notes that the local Claude Code process may keep a copy.

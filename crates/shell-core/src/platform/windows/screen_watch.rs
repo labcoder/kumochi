@@ -87,7 +87,10 @@ impl Ui {
 
 /// A keyboard or lifecycle event the proxy heard, already reduced by the keyboard adapter. It
 /// reaches only the watch armed on the calling thread; on any other thread it does nothing.
-pub fn heard(event: Event, modifier: Option<PhysicalKey>) {
+pub fn heard(event: Event, modifier: Option<PhysicalKey>, dismiss_escape: Option<u64>) {
+    if event == Event::Escape && dismiss_escape.is_some() {
+        return;
+    }
     // A proxy disarmed as the thread's locals are torn down may find this one gone: nothing hears.
     UI.try_with(|ui| {
         ui.borrow_mut().key(event, modifier, || {
@@ -291,6 +294,18 @@ mod tests {
             lifecycle(event);
             assert_eq!(seen(&bit, &wakes), expected, "{event:?}");
         }
+        disarm();
+    }
+
+    #[test]
+    fn the_picker_takes_only_its_escape_before_the_watch() {
+        let (bit, wakes) = watch(TalkHeld::default());
+        super::heard(Event::Escape, None, Some(7));
+        assert_eq!((bit.is_set(), wakes.len()), (false, 0));
+        super::heard(Event::Escape, None, None);
+        assert_eq!((bit.is_set(), wakes.len()), (true, 1));
+        super::heard(Event::Escape, None, Some(7));
+        assert_eq!((bit.is_set(), wakes.len()), (true, 1));
         disarm();
     }
 

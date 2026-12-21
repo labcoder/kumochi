@@ -103,6 +103,7 @@ pub struct Keys {
     escapes: Rc<Escapes>,
     /// Whether a panel is in front, so a plain Esc is the panel's.
     owns_escape: fn() -> bool,
+    dismiss_escape: fn() -> Option<u64>,
     /// Where a left make that skips a re-arm is noted.
     note: Option<fn(&'static str)>,
     /// Refuses the next Esc lease taken for a null window.
@@ -142,10 +143,18 @@ impl Keys {
             layout: Cell::new(None),
             escapes: Rc::default(),
             owns_escape,
+            dismiss_escape: || None,
             note,
             #[cfg(any(test, feature = "test-support"))]
             refuse_talk_escape: Cell::new(false),
         }
+    }
+
+    /// Shares the existing Esc lease with a focused drawing picker, ahead of other owners.
+    #[must_use]
+    pub fn with_dismiss_escape(mut self, owner: fn() -> Option<u64>) -> Self {
+        self.dismiss_escape = owner;
+        self
     }
 
     /// Handles keyboard and lifecycle messages for the proxy. True means the message is
@@ -164,12 +173,22 @@ impl Keys {
             _ if self.plain_escape(message, wparam) => {
                 if !hwnd.is_invalid() && (self.owns_escape)() {
                     at.speech_escape_owner = crate::escape::SpeechEscapeOwner::Panel;
+                    at.dismiss_escape = (self.dismiss_escape)();
                 }
-                self.physical.borrow_mut().reset();
+                if at.dismiss_escape.is_none() {
+                    self.physical.borrow_mut().reset();
+                }
                 Event::Escape
             }
             _ if hotkey::fired(message, wparam, self.escapes.talk.get()) => {
-                self.physical.borrow_mut().reset()
+                if !hwnd.is_invalid() && (self.owns_escape)() {
+                    at.dismiss_escape = (self.dismiss_escape)();
+                }
+                if at.dismiss_escape.is_some() {
+                    Event::Escape
+                } else {
+                    self.physical.borrow_mut().reset()
+                }
             }
             WM_INPUT => {
                 at.read_chord = Some(read_chord);
@@ -187,6 +206,17 @@ impl Keys {
                 let Some((event, physical)) = decoded else {
                     return false;
                 };
+                if matches!(
+                    event,
+                    Event::Key {
+                        key: Key::Escape(_),
+                        ..
+                    }
+                ) && (self.owns_escape)()
+                    && (self.dismiss_escape)().is_some()
+                {
+                    return false;
+                }
                 id = physical;
                 event
             }
@@ -241,6 +271,13 @@ impl Keys {
     }
 
     fn forward(&self, hwnd: HWND, event: Event, id: Option<PhysicalKey>, mut at: EventTime) {
+        screen_watch::heard(event, id, at.dismiss_escape);
+        if at.dismiss_escape.is_some() {
+            if let Some(deliver) = self.deliver.get() {
+                deliver(event, at);
+            }
+            return;
+        }
         let retiring = if self.escapes.talk.get() != 0
             && matches!(
                 event,
@@ -260,8 +297,6 @@ impl Keys {
             0
         };
         at.defer_terminal = retiring != 0;
-        // A rejected gesture make can still signal a foreign edit to the screen watch.
-        screen_watch::heard(event, id);
         if at.repeated_modifier && id.is_none() {
             return;
         }
@@ -292,7 +327,7 @@ impl Keys {
             if !self.escape_trusted() && !matches!(event, Event::Reset | Event::Escape) {
                 self.mark_coverage_boundary();
                 let reset = self.physical.borrow_mut().lose();
-                screen_watch::heard(reset, None);
+                screen_watch::heard(reset, None, None);
                 deadline = deliver.and_then(|deliver| deliver(reset, at));
             }
         }

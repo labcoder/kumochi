@@ -54,6 +54,7 @@ fn a_host_opens_hidden_over_the_primary_monitor_with_all_six_styles() {
             [true; 6],
             [0, 0, width, height],
             Opened {
+                origin: [0, 0],
                 scale,
                 size,
                 excluded: None

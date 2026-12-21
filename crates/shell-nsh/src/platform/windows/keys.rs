@@ -182,6 +182,10 @@ impl DockHold {
     /// Delivers `event` to the hold, then tells the pump of a plain Esc and a double tap's open,
     /// in that order; returns the gesture's next deadline.
     fn deliver(&self, stamp: u64, chord: &Chord, event: Event, at: EventTime) -> Option<Instant> {
+        if let Some(serial) = at.dismiss_escape {
+            self.hold.send(NativeEvent::DismissEscape(serial));
+            return None;
+        }
         let delivered = self.hold.deliver(stamp, chord, event, at);
         // The plain lease fires only with no modifier down, and a hold's own Esc comes as Reset
         // through the talk chord, so every Escape is a press, even when the fence also ends a
@@ -252,7 +256,10 @@ impl KeysUi {
     pub(super) fn new() -> Option<Self> {
         let hold = HOLD.with(|cell| cell.get().cloned())?;
         let stamp = hold.hold.next_stamp()?;
-        let keys = Rc::new(Keys::new(panel_owns_escape, None));
+        let keys = Rc::new(
+            Keys::new(panel_owns_escape, None)
+                .with_dismiss_escape(crate::platform::panel::dismiss_escape_owner),
+        );
         let told = Rc::clone(&hold);
         let escape = escape_lease(&keys, move |refused| {
             let effect = KeyEffect::EscapeRefused(refused);

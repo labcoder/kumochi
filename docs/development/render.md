@@ -910,6 +910,10 @@ leases are lost to their own.
   the connection, the host, a sequence number, the time, the placement count and the tickets.
   `Pass::failed` means call `paint_failed` once the borrow ends. It submits nothing before a
   confirmed show, on a hidden or an uncertain host, while a barrier is out or once closed.
+- **Picking.** `presented_submission(pose)` only proves the newest, complete presentation for the
+  sampled pose. It is unavailable while another frame or barrier is outstanding, a frame is
+  owed, or the host cannot paint. A cut, hide or connection change drops the proof. The
+  picker holds the submission, not just the pose, so a later paint at the same pose invalidates it.
 - **A hidden host.** A settled `Visibility` naming the current host reads the stage's state.
   While it reads hidden, `owed()` is false and `paint` submits nothing, so a `Dropped`
   answer, which still forgets a whole geometry and owes a frame, sends nothing until the host

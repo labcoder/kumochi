@@ -62,7 +62,7 @@ use super::backstop::{Backstop, Order};
 use super::capture::{
     Answer, Ask, Capture, Held, Op as CaptureOp, Refusal, Reply, Route as Toward, Stand,
 };
-use crate::drawing::{Anchor, Bound, Drawings, Driver, Events};
+use crate::drawing::{Anchor, Bound, DismissChoice, DismissOffer, Drawings, Driver, Events};
 use crate::platform::erase::{Page, Press, Screen};
 use crate::platform::shortcut::{
     Event as ShortcutEvent, Lease as ShortcutLease, PairedLease, Section as ShortcutSection,
@@ -183,6 +183,16 @@ pub(crate) use peek::{DockGeometry, Presentation, Reopen};
 /// What reaches the pump beside the link: the UI thread's answers, their deadlines, the bound
 /// window's end, and the quit.
 pub(crate) enum NativeEvent {
+    ArmDismissal {
+        opening: u64,
+        serial: u64,
+    },
+    ConfirmDismissal {
+        opening: u64,
+        offer: Arc<DismissOffer>,
+        choice: DismissChoice,
+    },
+    DismissEscape(u64),
     Chat(chat::Visit, chat::Input),
     /// The Tasks tab of `Visit`'s host.
     Tasks(chat::Visit, chat::TasksInput),
@@ -379,6 +389,9 @@ impl fmt::Debug for NativeEvent {
             Self::VoiceOver(_) => "VoiceOver",
             Self::Exclusion(_) => "Exclusion",
             Self::Display(_) => "Display",
+            Self::ArmDismissal { .. } => "ArmDismissal",
+            Self::ConfirmDismissal { .. } => "ConfirmDismissal",
+            Self::DismissEscape(_) => "DismissEscape",
             Self::WatchStarted { .. } => "WatchStarted",
             Self::ScreenWoke => "ScreenWoke",
             Self::Tick => "Tick",
@@ -700,6 +713,8 @@ pub(crate) struct Post {
 /// What the pump hands the root beside its acts.
 #[derive(Debug)]
 pub(crate) enum Next {
+    DismissOffer(u64, Option<DismissOffer>),
+    DismissEscape(u64),
     ChatChanged,
     /// What the Tasks tab shows changed.
     Tasks(chat::tasks::Cards),
@@ -1510,6 +1525,29 @@ impl Shell {
                 self.keyed(stamp, effect, now);
                 None
             }
+            NativeEvent::ArmDismissal { opening, serial } => {
+                let offer = self.dismissal_connection(opening).and_then(|connection| {
+                    self.drive(|driver| driver.drawings.offer_dismissal(connection))
+                        .flatten()
+                });
+                self.owed
+                    .push(Owed::Next(Next::DismissOffer(serial, offer)));
+                None
+            }
+            NativeEvent::ConfirmDismissal {
+                opening,
+                offer,
+                choice,
+            } => {
+                if self.dismissal_connection(opening).is_some() {
+                    self.drive(|driver| driver.dismiss(&offer, choice, now));
+                }
+                None
+            }
+            NativeEvent::DismissEscape(serial) => {
+                self.owed.push(Owed::Next(Next::DismissEscape(serial)));
+                None
+            }
             NativeEvent::PlainEscape(effect) => {
                 self.plain_escaped(effect, now);
                 None
@@ -1869,6 +1907,19 @@ impl Shell {
             KeyEffect::Escape(_) | KeyEffect::EscapeRefused(_) => self.plain_escaped(effect, now),
             KeyEffect::Ended(_) | KeyEffect::CheckedOpen(_) | KeyEffect::CheckedHold(..) => {}
         }
+    }
+
+    fn dismissal_connection(&self, opening: u64) -> Option<u64> {
+        let session = self.open_session()?;
+        (!self.quitting_or_restarting()
+            && self
+                .display
+                .as_ref()
+                .is_none_or(|display| !display.is_set())
+            && self
+                .panel()
+                .is_some_and(|panel| panel.activated && panel.opening.id() == opening))
+        .then(|| session.generation())
     }
 
     fn shortcut_current(&self, lease: ShortcutLease) -> bool {
