@@ -195,7 +195,7 @@ impl PreparedStep {
     pub fn validate(&self, scene: &SceneState, before: &LayoutState) -> Result<(), PrepareError> {
         if !scene.preparation_is_current(&self.ticket)
             || !Arc::ptr_eq(&self.base, &before.version)
-            || before.cut_revision != scene.preparation_cut()
+            || before.cut_revision != scene.cut_revision()
         {
             return Err(PrepareError::Stale);
         }

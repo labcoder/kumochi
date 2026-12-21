@@ -82,6 +82,7 @@ fn next_name(next: &Next) -> &'static str {
         Next::GrantAnchor(..) => "grant anchor",
         Next::GrantPoll(..) => "grant poll",
         Next::Typing(_) | Next::TypingPlaced(..) => "typing",
+        Next::DismissOffer(..) | Next::DismissEscape(_) => "dismiss-picker",
         Next::Window(_) => "window",
         Next::KeepWindow(_) => "keep window",
         Next::ReadKeptWindow => "read the kept window",

@@ -597,6 +597,7 @@ pub(super) fn elsewhere(rig: &mut Rig) {
     let window = rig.stage.window().expect("a live host");
     let opened = window.opened();
     window.pretend(Opened {
+        origin: opened.origin,
         scale: opened.scale * 2.0,
         size: opened.size,
         excluded: None,
@@ -1022,6 +1023,7 @@ fn a_host_less_hand_over_allocates_and_frees_nothing_once_warm() {
     let (host, request) = renderer.open().expect("an open is sent");
     assert!(matches!(inbox.control(), Ok(Control::Open { .. })));
     let result = Ok(Opened {
+        origin: [0, 0],
         scale: 1.0,
         size: [8, 8],
         excluded: None,
