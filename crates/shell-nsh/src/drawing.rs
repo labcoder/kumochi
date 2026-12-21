@@ -239,6 +239,7 @@ pub(crate) struct Drawings {
     placed: Option<Placed>,
     /// The host and display it opened on, from its open's receipt.
     host_display: Option<(HostId, kumochi_render::Opened)>,
+    pub(crate) display_generation: u64,
     /// While the scales disagree, when the drawings are refused if they still do; none while they
     /// agree.
     mismatch: Option<Instant>,
@@ -318,6 +319,7 @@ impl Drawings {
             reserved_panel: None,
             placed: None,
             host_display: None,
+            display_generation: 0,
             mismatch: None,
             acts: Vec::new(),
             told: Vec::new(),

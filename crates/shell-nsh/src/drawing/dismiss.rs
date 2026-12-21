@@ -1,5 +1,6 @@
 use kumochi_scene::geom::Vec2;
 use kumochi_shell_core::presenter::DismissTarget;
+use kumochi_shell_core::strings::Text;
 
 use super::{Drawings, Driver, HostId, Instant, PhysicalPoint, PhysicalRect, Port, owner};
 
@@ -8,6 +9,7 @@ struct Presentation {
     connection: u64,
     host: HostId,
     submission: u64,
+    display_generation: u64,
     display: PhysicalRect,
     scale: u32,
 }
@@ -15,7 +17,32 @@ struct Presentation {
 #[derive(PartialEq, Eq)]
 pub(crate) struct Offer {
     presentation: Presentation,
-    pub(crate) targets: Vec<DismissTarget>,
+    pub(crate) targets: Vec<(DismissTarget, Option<Text>)>,
+}
+
+#[cfg(test)]
+impl Offer {
+    pub(crate) fn for_panel_test() -> Self {
+        let (mut painter, _stage) = kumochi_render::fixture::painter();
+        let (host, _) = painter.open(Instant::now()).expect("fixture host");
+        Self {
+            presentation: Presentation {
+                connection: 1,
+                host,
+                submission: 1,
+                display_generation: 0,
+                display: PhysicalRect {
+                    origin: [0, 0],
+                    size: [1280, 800],
+                },
+                scale: 1.0_f32.to_bits(),
+            },
+            targets: vec![(
+                DismissTarget::Card(kumochi_protocol::message::SceneId(1)),
+                Some(Text::Center),
+            )],
+        }
+    }
 }
 
 impl std::fmt::Debug for Offer {
@@ -56,6 +83,7 @@ impl Drawings {
                 connection,
                 host,
                 submission,
+                display_generation: self.display_generation,
                 display,
                 scale: scale.to_bits(),
             })
@@ -63,7 +91,18 @@ impl Drawings {
 
     pub(crate) fn offer_dismissal(&self, connection: u64) -> Option<Offer> {
         let presentation = self.dismiss_presentation(connection)?;
-        let targets = self.presenter.dismiss_targets();
+        let targets: Vec<_> = self
+            .presenter
+            .dismiss_targets()
+            .into_iter()
+            .map(|target| {
+                let position = self
+                    .presenter
+                    .dismiss_target_position(target)
+                    .and_then(|point| location(presentation, point));
+                (target, position)
+            })
+            .collect();
         (!targets.is_empty()).then_some(Offer {
             presentation,
             targets,
@@ -95,11 +134,26 @@ impl Driver<'_> {
             .and_then(|point| self.drawings.presenter.pick_dismissal(point)),
             Choice::Listed(target) => Some(target),
         };
-        if let Some(target) = target.filter(|target| offer.targets.contains(target)) {
+        if let Some(target) =
+            target.filter(|target| offer.targets.iter().any(|(listed, _)| target == listed))
+        {
             let effects = self.drawings.presenter.dismiss_presented(target, now);
             owner::scene_effects(self, effects);
         }
     }
+}
+
+fn location(presentation: Presentation, point: Vec2) -> Option<Text> {
+    let [width, height] = presentation.display.size;
+    let scale = f32::from_bits(presentation.scale);
+    let third = |axis, size| {
+        let size = f32::from(u16::try_from(size).ok()?);
+        let at = axis * scale;
+        Some(usize::from(at >= size / 3.0) + usize::from(at >= size * (2.0 / 3.0)))
+    };
+    let row = third(point.y, height)?;
+    let column = third(point.x, width)?;
+    Some(Text::POSITIONS[row * 3 + column])
 }
 
 fn logical(display: PhysicalRect, scale: f32, point: PhysicalPoint) -> Option<Vec2> {

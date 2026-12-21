@@ -91,6 +91,9 @@ fn a_plain_escape_is_the_panels_only_for_a_live_window_with_a_panel_in_front() {
 
 #[test]
 fn a_focused_picker_takes_either_registered_escape_without_releasing_the_hold() {
+    use crate::input::TalkHeld;
+    use crate::platform::screen_watch::{self, Changed};
+
     let live = HWND(std::ptr::without_provenance_mut(1));
     let keys = Keys::new(|| true, None).with_dismiss_escape(|| Some(13));
     let seen = Rc::new(Cell::new(None));
@@ -105,10 +108,58 @@ fn a_focused_picker_takes_either_registered_escape_without_releasing_the_hold() 
     );
     keys.escapes.plain_id.set(7);
     keys.escapes.talk.set(5);
+    let changed = Changed::default();
+    screen_watch::arm(
+        changed.clone(),
+        std::sync::Arc::new(|| ()),
+        TalkHeld::default(),
+    );
     for key in [7, 5] {
         assert!(keys.on_message(live, WM_HOTKEY, WPARAM(key), LPARAM(0)));
         assert_eq!(seen.replace(None), Some((Event::Escape, Some(13))));
         assert_eq!(keys.escapes.talk.get(), 5);
+    }
+    screen_watch::disarm();
+    assert!(!changed.is_set(), "the real Esc handoff spared the watch");
+}
+
+#[test]
+fn raw_escape_dispatch_passes_through_only_when_the_picker_does_not_own_it() {
+    use crate::input::PhysicalKey;
+
+    let live = HWND(std::ptr::without_provenance_mut(1));
+    for (owns_escape, expected) in [
+        (true, None),
+        (
+            false,
+            Some(Event::Key {
+                key: Key::Escape(PhysicalKey::new(1).unwrap()),
+                edge: Edge::Down,
+            }),
+        ),
+    ] {
+        let front: fn() -> bool = if owns_escape { || true } else { || false };
+        let keys = Keys::new(front, None).with_dismiss_escape(|| Some(13));
+        let seen = Rc::new(Cell::new(None));
+        let record = Rc::clone(&seen);
+        assert!(
+            keys.deliver
+                .set(Box::new(move |event, _| {
+                    record.set(Some(event));
+                    None
+                }))
+                .is_ok()
+        );
+        assert!(!keys.message(live, WM_INPUT, WPARAM(0), LPARAM(0), |_| {
+            Ok(Some((
+                super::HANDLE(std::ptr::without_provenance_mut(1)),
+                super::RAWKEYBOARD {
+                    MakeCode: 1,
+                    ..Default::default()
+                },
+            )))
+        }));
+        assert_eq!(seen.get(), expected);
     }
 }
 

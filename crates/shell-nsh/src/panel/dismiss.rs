@@ -2,19 +2,18 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
+use kumochi_protocol::geometry::PhysicalPoint;
 use kumochi_shell_core::presenter::DismissTarget;
 use kumochi_shell_core::strings::Text;
-use nsh_core::KeyCapture;
 use nsh_core::element::{
     Accessible, Element, Interactive, IntoElement, ParentElement, Styled, dynamic, effect,
     element_ref, px, request_animation_frame, scroll, view, when,
 };
-use nsh_core::keymap::{Key, Keystroke, Modifiers};
 
 use super::Panel;
 use crate::drawing::{DismissChoice, DismissOffer};
+use crate::platform::DISMISS_ESCAPE;
 use crate::platform::shell::NativeEvent;
-use crate::platform::{DISMISS_ESCAPE, Os, Watch};
 use crate::ui::button::{Kind, compact};
 use crate::ui::text::caption;
 use crate::words::catalog;
@@ -106,7 +105,11 @@ impl Panel {
         }
     }
 
-    fn choose_dismissal(self: &Rc<Self>, serial: u64, choice: DismissChoice) {
+    fn choose_dismissal(
+        self: &Rc<Self>,
+        serial: u64,
+        choice: impl FnOnce() -> Option<DismissChoice>,
+    ) {
         let chosen = self.dismissal.with_untracked(|picker| {
             let picker = picker
                 .as_ref()
@@ -118,11 +121,13 @@ impl Panel {
         });
         if let Some((opening, offer)) = chosen {
             self.close_and_refocus();
-            drop(self.natives.try_send(NativeEvent::ConfirmDismissal {
-                opening,
-                offer,
-                choice,
-            }));
+            if let Some(choice) = choice() {
+                drop(self.natives.try_send(NativeEvent::ConfirmDismissal {
+                    opening,
+                    offer,
+                    choice,
+                }));
+            }
         }
     }
 
@@ -130,6 +135,7 @@ impl Panel {
         self: &Rc<Self>,
         life: u64,
         bodies: T,
+        cursor: fn() -> Option<PhysicalPoint>,
     ) -> impl IntoElement + use<T> {
         let trigger = element_ref();
         self.dismiss_button.set(Some(trigger));
@@ -157,10 +163,13 @@ impl Panel {
                     )
                     .child(view().flex_1().min_h(px(0.0)).child(bodies)),
             )
-            .child(when(picking, move || panel.dismissal_view()))
+            .child(when(picking, move || panel.dismissal_view(cursor)))
     }
 
-    fn dismissal_view(self: &Rc<Self>) -> impl IntoElement + use<> {
+    fn dismissal_view(
+        self: &Rc<Self>,
+        cursor: fn() -> Option<PhysicalPoint>,
+    ) -> impl IntoElement + use<> {
         let shown = self.dismissal;
         let serial = shown.with_untracked(|p| p.as_ref().map_or(0, |p| p.serial));
         let (point, cancel_button) = (element_ref(), element_ref());
@@ -188,32 +197,18 @@ impl Panel {
                     .flex_row()
                     .gap_2()
                     .child(
-                        view()
-                            .capture_keys(KeyCapture::keys([Keystroke {
-                                key: Key::Enter,
-                                modifiers: Modifiers::default(),
-                            }]))
-                            .on_key_down({
-                                let choose = Rc::clone(&choose);
-                                move |key: &nsh_core::KeyEvent| {
-                                    if key.default_prevented
-                                        && &*key.key == "Enter"
-                                        && !key.repeat
-                                        && let Some(point) = Os::cursor()
-                                    {
-                                        choose
-                                            .choose_dismissal(serial, DismissChoice::Point(point));
-                                    }
-                                }
-                            })
-                            .child(
-                                compact(
-                                    words.get(Text::DismissPoint),
-                                    Kind::Secondary,
-                                    move || !ready(),
-                                )
-                                .element_ref(&point),
-                            ),
+                        compact(words.get(Text::DismissPoint), Kind::Secondary, move || {
+                            !ready()
+                        })
+                        .element_ref(&point)
+                        .on_press({
+                            let choose = Rc::clone(&choose);
+                            move || {
+                                choose.choose_dismissal(serial, || {
+                                    cursor().map(DismissChoice::Point)
+                                });
+                            }
+                        }),
                     )
                     .child(
                         compact(words.get(Text::DismissCancel), Kind::Quiet, || false)
@@ -230,19 +225,21 @@ impl Panel {
                             .iter()
                             .copied()
                             .enumerate()
-                            .map(|(index, target)| {
+                            .map(|(index, (target, position))| {
                                 let label = match target {
                                     DismissTarget::Card(_) => Text::DismissCard,
                                     DismissTarget::Mark(..) => Text::DismissMark,
                                 };
                                 let choose = Rc::clone(&choose);
                                 compact(
-                                    words.with_words(label, &(index + 1).to_string()),
+                                    words.dismiss_target(label, index + 1, position),
                                     Kind::Quiet,
                                     || false,
                                 )
                                 .on_press(move || {
-                                    choose.choose_dismissal(serial, DismissChoice::Listed(target));
+                                    choose.choose_dismissal(serial, || {
+                                        Some(DismissChoice::Listed(target))
+                                    });
                                 })
                             })
                             .collect::<Vec<_>>(),
@@ -258,11 +255,110 @@ impl Panel {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
     use std::time::Instant;
 
-    use nsh_core::element::{Owner, Runtime};
+    use nsh_core::element::{Component, IntoElement, NoEvent, Owner, Runtime, Scope, view};
+    use nsh_core::{AccessibilityRole, Command, EventKind, EventPayload, MountItem, PressEvent};
 
-    use super::{NativeEvent, Panel, State};
+    use super::{
+        DismissChoice, DismissOffer, NativeEvent, Panel, PhysicalPoint, State, Text, catalog,
+    };
+    use crate::platform::shell::TypingEvent;
+
+    thread_local! {
+        static REPORTS: Cell<Option<async_channel::Receiver<NativeEvent>>> = const { Cell::new(None) };
+    }
+
+    const POINTER: PhysicalPoint = PhysicalPoint([350, 42]);
+    struct MountedPicker<const FOUND: bool>;
+
+    impl<const FOUND: bool> Component for MountedPicker<FOUND> {
+        type Props = ();
+        type Event = NoEvent;
+
+        fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+            let (send, reports) = async_channel::unbounded();
+            let panel = Panel::new(send, Owner::current());
+            panel.begin(1, Instant::now());
+            panel.window_life.set(Some(1));
+            let header = super::super::Header::mounted(Default::default(), None);
+            header.admitted.set(true);
+            panel.header.set(Some(header));
+            panel.arm_dismissal(1);
+            let Ok(NativeEvent::ArmDismissal { serial, .. }) = reports.try_recv() else {
+                panic!("picker armed");
+            };
+            panel.dismiss_offer(serial, Some(DismissOffer::for_panel_test()));
+            REPORTS.set(Some(reports));
+            panel.with_dismissal(1, view(), || FOUND.then_some(POINTER))
+        }
+    }
+
+    #[test]
+    fn native_pointer_press_confirms_once_and_returns_focus() {
+        press_pointer::<true>();
+    }
+
+    #[test]
+    fn native_pointer_press_returns_focus_even_when_the_cursor_is_unavailable() {
+        press_pointer::<false>();
+    }
+
+    fn press_pointer<const FOUND: bool>() {
+        use super::super::tests::{mount, path_from_root};
+
+        let (mut core, items) = mount::<MountedPicker<FOUND>>();
+        let reports = REPORTS.take().expect("mounted panel reports");
+        let button = |text| {
+            let label = catalog().get(text);
+            let id = items
+                .iter()
+                .find_map(|item| match item {
+                    MountItem::Text { id, text, .. } if text.text == label => Some(*id),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("picker label present: {label}"));
+            path_from_root(&items, id)
+                .into_iter()
+                .rev()
+                .find(|node| {
+                    items.iter().any(|item| {
+                        matches!(item, MountItem::ViewProps { id, props }
+                            if id == node && props.accessibility.role == AccessibilityRole::Button)
+                    })
+                })
+                .unwrap_or_else(|| panic!("picker button present: {label}"))
+        };
+        let (trigger, point) = (button(Text::DismissOne), button(Text::DismissPoint));
+        core.run_frame(Instant::now());
+        core.run_component_tasks();
+        drop(core.commit());
+        let press = EventPayload::Press(PressEvent::default());
+        assert!(core.component_event(point, EventKind::Press, &press));
+        if FOUND {
+            let Ok(NativeEvent::ConfirmDismissal {
+                opening: 1,
+                choice: DismissChoice::Point(point),
+                ..
+            }) = reports.try_recv()
+            else {
+                panic!("the pointer press must confirm");
+            };
+            assert_eq!(point, POINTER);
+        }
+        assert!(reports.is_empty());
+        drop(core.commit());
+        core.run_frame(Instant::now());
+        core.run_component_tasks();
+        let next = core.commit().expect("focus return").items;
+        assert!(next.iter().any(|item| matches!(
+            item,
+            MountItem::Command { id, command: Command::Focus } if *id == trigger
+        )));
+        core.component_event(point, EventKind::Press, &press);
+        assert!(reports.is_empty(), "a duplicate cannot confirm");
+    }
 
     #[test]
     fn an_earlier_pickers_reply_and_escape_cannot_cancel_a_reopened_panel() {
@@ -286,6 +382,7 @@ mod tests {
         };
         let old = arm(1);
         let current = arm(2);
+        panel.admission.set(super::super::Admission::Confirming);
         panel.dismiss_offer(old, None);
         panel.dismiss_escape(old);
         assert_eq!(
@@ -301,5 +398,10 @@ mod tests {
             reports.is_empty(),
             "the picker did not send an ordinary Esc"
         );
+        panel.escape(2);
+        assert!(matches!(
+            reports.try_recv(),
+            Ok(NativeEvent::Typing(TypingEvent::Escape(2)))
+        ));
     }
 }

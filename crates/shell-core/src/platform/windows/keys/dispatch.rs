@@ -166,6 +166,17 @@ impl Keys {
     /// # Panics
     /// Never: the low word of the keyboard tick count always fits a `u32`.
     pub fn on_message(&self, hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> bool {
+        self.message(hwnd, message, wparam, lparam, read_key)
+    }
+
+    fn message(
+        &self,
+        hwnd: HWND,
+        message: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+        read: impl FnOnce(LPARAM) -> Result<Option<RawKey>, ()>,
+    ) -> bool {
         // Stamped first, so gesture timing starts at callback entry.
         let mut at = EventTime::new(Instant::now());
         let mut id = None;
@@ -189,7 +200,7 @@ impl Keys {
             }
             WM_INPUT => {
                 at.read_chord = Some(read_chord);
-                let raw = read_key(lparam);
+                let raw = read(lparam);
                 if let Ok(Some((_, raw))) = &raw
                     && matches!(raw.MakeCode, 0x1D | 0x38)
                     && u32::from(raw.Flags) & (RI_KEY_BREAK | RI_KEY_E0 | RI_KEY_E1) == 0

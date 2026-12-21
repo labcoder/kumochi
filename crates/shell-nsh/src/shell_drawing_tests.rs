@@ -1435,12 +1435,23 @@ pub(super) fn presented_with(
 }
 
 fn show(shell: &mut Shell, jobs: &Jobs, stage: &fixture::Stage) {
+    show_on(shell, jobs, stage, |host, request| {
+        stage.opened(host, request)
+    });
+}
+
+fn show_on(
+    shell: &mut Shell,
+    jobs: &Jobs,
+    stage: &fixture::Stage,
+    open_host: impl FnOnce(HostId, RequestId) -> kumochi_render::Event,
+) {
     prepare(shell, jobs);
     shell.drawn();
     let [(host, request)] = opens(stage)[..] else {
         panic!("the prepared step opens the host once");
     };
-    shell.stage(stage.opened(host, request));
+    shell.stage(open_host(host, request));
     shell.drawn();
     while let Some(event) = stage.answer(Outcome::Presented, None) {
         shell.stage(event);
@@ -1472,56 +1483,63 @@ fn drawing_card(shell: &mut Shell) -> kumochi_scene::geom::Rect {
 }
 
 #[test]
-fn the_picker_refuses_an_off_display_point_and_an_offer_from_before_a_move() {
+fn an_equal_geometry_display_replacement_revokes_the_picker_offer() {
     use crate::drawing::DismissChoice;
-    use kumochi_protocol::geometry::{PhysicalPoint, PhysicalRect};
-    use kumochi_shell_core::presenter::DismissTarget;
+    use kumochi_protocol::geometry::PhysicalRect;
+    use kumochi_shell_core::presence::geometry::Position;
+    use kumochi_shell_core::{platform::screen_watch::Changed, presenter::DismissTarget};
 
     let jobs = Jobs::default();
-    let (mut shell, heard, stage) = escapable_with(&jobs, WIRED);
+    let (mut shell, heard, stage) = escapable(&jobs);
+    let now = Instant::now();
+    let old_display = Changed::default();
+    let display = PhysicalRect {
+        origin: [0, 0],
+        size: [1280, 800],
+    };
     shell.drive(|driver| {
         driver.drawings.primary = || {
             Some((
                 PhysicalRect {
                     origin: [0, 0],
-                    size: [8, 8],
+                    size: [1280, 800],
                 },
                 1.0,
             ))
         };
     });
-    let dock = overlapping_dock();
-    let now = Instant::now();
+    let dock =
+        DockGeometry::new(Position::BottomCenter, [0, 0, 1280, 800], 1.0, None).expect("dock");
     shell.native(NativeEvent::DockPlaced(Some(dock)), now);
+    shell.native(NativeEvent::Display(old_display.clone()), now);
+    open(&mut shell);
+    shell.native(NativeEvent::Typing(TypingEvent::Shown(1)), now);
+    shell.native(NativeEvent::Typing(TypingEvent::Activated(1)), now);
     shell.apply(drawing_started());
     shell.apply(scene(1, begin(A), 10));
     shell.apply(scene(1, commit_frame(A, 0, step(STILL_A)), 20));
-    show(&mut shell, &jobs, &stage);
-    let _ = controls(&heard);
-    let offer = shell
-        .drive(|driver| driver.drawings.offer_dismissal(1))
-        .flatten()
-        .expect("the current whole picture offers a card");
-    assert_eq!(offer.targets, [DismissTarget::Card(A)]);
+    show_on(&mut shell, &jobs, &stage, |host, request| {
+        stage.opened_on(
+            host,
+            request,
+            kumochi_render::Opened {
+                origin: display.origin,
+                size: display.size,
+                scale: 1.0,
+                excluded: None,
+            },
+        )
+    });
+    drop(controls(&heard));
 
-    shell.drive(|driver| driver.dismiss(&offer, DismissChoice::Point(PhysicalPoint([8, 0])), now));
-    let moved = DockGeometry::new(dock.position, [0, 0, 1280, 820], 1.0, None).expect("dock fits");
-    shell.native(NativeEvent::DockPlaced(Some(moved)), now);
-    shell
-        .drive(|driver| driver.dismiss(&offer, DismissChoice::Listed(DismissTarget::Card(A)), now));
+    let choice = DismissChoice::Listed(DismissTarget::Card(A));
+    let old = picker_offer(&mut shell, 1, now);
+    old_display.set();
+    shell.native(NativeEvent::Display(Changed::default()), now);
+    let fresh = picker_offer(&mut shell, 2, now);
+    picker_confirm(&mut shell, old, choice, now);
     assert_eq!(controls(&heard), []);
-
-    shell.drawn();
-    while let Some(event) = stage.answer(Outcome::Presented, None) {
-        shell.stage(event);
-        shell.drawn();
-    }
-    let offer = shell
-        .drive(|driver| driver.drawings.offer_dismissal(1))
-        .flatten()
-        .expect("the new whole picture offers a card");
-    shell
-        .drive(|driver| driver.dismiss(&offer, DismissChoice::Listed(DismissTarget::Card(A)), now));
+    picker_confirm(&mut shell, fresh, choice, now);
     assert_eq!(
         controls(&heard),
         [ControlToBrain::DismissDrawing {
@@ -1530,6 +1548,250 @@ fn the_picker_refuses_an_off_display_point_and_an_offer_from_before_a_move() {
             cut_revision: 0
         }]
     );
+}
+
+#[test]
+fn the_picker_refuses_an_off_display_point_and_an_offer_from_before_a_move() {
+    use crate::drawing::DismissChoice;
+    use kumochi_protocol::geometry::{PhysicalPoint, PhysicalRect};
+    use kumochi_shell_core::presence::geometry::Position;
+    use kumochi_shell_core::presenter::DismissTarget;
+
+    const DISPLAY: PhysicalRect = PhysicalRect {
+        origin: [0, 0],
+        size: [1280, 800],
+    };
+    let jobs = Jobs::default();
+    let (mut shell, heard, stage) = escapable_with(&jobs, WIRED);
+    shell.drive(|driver| {
+        driver.drawings.primary = || Some((DISPLAY, 1.0));
+    });
+    let dock =
+        DockGeometry::new(Position::TopLeft, [0, 0, 1280, 800], 1.0, None).expect("dock fits");
+    let now = Instant::now();
+    shell.native(NativeEvent::DockPlaced(Some(dock)), now);
+    open(&mut shell);
+    shell.native(NativeEvent::Typing(TypingEvent::Shown(1)), now);
+    shell.native(NativeEvent::Typing(TypingEvent::Activated(1)), now);
+    shell.apply(drawing_started());
+    shell.apply(scene(1, begin(A), 10));
+    let filled = step(
+        r#"{"step":{"id":"a","put":[
+        {"shape":{"id":"a","kind":"rect","box":[0,0,120,100],"fill":"blue","enter":"none"}}
+    ]}}"#,
+    );
+    shell.apply(scene(1, commit_frame(A, 0, filled), 20));
+    show_on(&mut shell, &jobs, &stage, |host, request| {
+        stage.opened_on(
+            host,
+            request,
+            kumochi_render::Opened {
+                origin: DISPLAY.origin,
+                size: DISPLAY.size,
+                scale: 1.0,
+                excluded: None,
+            },
+        )
+    });
+    let _ = controls(&heard);
+    let offer = picker_offer(&mut shell, 1, now);
+    assert_eq!(offer.targets.len(), 1);
+    assert_eq!(offer.targets[0].0, DismissTarget::Card(A));
+
+    picker_confirm(
+        &mut shell,
+        offer.clone(),
+        DismissChoice::Point(PhysicalPoint([1280, 0])),
+        now,
+    );
+    let moved = DockGeometry::new(dock.position, [0, 0, 1280, 820], 1.0, None).expect("dock fits");
+    shell.native(NativeEvent::DockPlaced(Some(moved)), now);
+    picker_confirm(
+        &mut shell,
+        offer,
+        DismissChoice::Listed(DismissTarget::Card(A)),
+        now,
+    );
+    assert_eq!(controls(&heard), []);
+
+    shell.drawn();
+    while let Some(event) = stage.answer(Outcome::Presented, None) {
+        shell.stage(event);
+        shell.drawn();
+    }
+    let offer = picker_offer(&mut shell, 2, now);
+    let ink = drawing_card(&mut shell).center();
+    assert_eq!(
+        shell
+            .drive(|driver| driver.presenter().pick_dismissal(ink))
+            .flatten(),
+        Some(DismissTarget::Card(A)),
+    );
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "the 1280×800 fixture bounds its center"
+    )]
+    let point = PhysicalPoint([ink.x.round() as i32, ink.y.round() as i32]);
+    picker_confirm(&mut shell, offer, DismissChoice::Point(point), now);
+    assert_eq!(
+        controls(&heard),
+        [ControlToBrain::DismissDrawing {
+            scene: A,
+            revision: 1,
+            cut_revision: 0
+        }]
+    );
+}
+
+fn picker_offer(shell: &mut Shell, serial: u64, now: Instant) -> Arc<crate::drawing::DismissOffer> {
+    assert_eq!(shell.dismissal_connection(1), Some(1));
+    shell.native(NativeEvent::ArmDismissal { opening: 1, serial }, now);
+    shell
+        .owed
+        .drain(..)
+        .find_map(|owed| match owed {
+            Owed::Next(Next::DismissOffer(found, Some(offer))) if found == serial => {
+                Some(offer.into())
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("the current picture offers targets for serial {serial}"))
+}
+
+fn picker_confirm(
+    shell: &mut Shell,
+    offer: Arc<crate::drawing::DismissOffer>,
+    choice: crate::drawing::DismissChoice,
+    now: Instant,
+) {
+    shell.native(
+        NativeEvent::ConfirmDismissal {
+            opening: 1,
+            offer,
+            choice,
+        },
+        now,
+    );
+}
+
+#[test]
+fn the_picker_only_selects_a_screen_mark_outside_the_panel() {
+    use crate::drawing::DismissChoice;
+    use kumochi_protocol::geometry::{PhysicalPoint, PhysicalRect};
+    use kumochi_protocol::message::SceneHeader;
+    use kumochi_scene::geom::Vec2;
+    use kumochi_scene::record::ScreenDisplay;
+    use kumochi_scene::{Handle, Record, parse_screen_draw_record, screen};
+    use kumochi_shell_core::presence::geometry::Position;
+    use kumochi_shell_core::presenter::DismissTarget;
+
+    const AREA: PhysicalRect = PhysicalRect {
+        origin: [0, 0],
+        size: [1280, 800],
+    };
+    let jobs = Jobs::default();
+    let (mut shell, _heard, stage) = escapable(&jobs);
+    let now = Instant::now();
+    let dock =
+        DockGeometry::new(Position::BottomCenter, [0, 0, 1280, 800], 1.0, None).expect("dock fits");
+    let [x, y, ..] = dock.panel_site().panel;
+    shell.drive(|driver| driver.drawings.primary = || Some((AREA, 1.0)));
+    shell.native(NativeEvent::DockPlaced(Some(dock)), now);
+    shell.native(NativeEvent::Display(Changed::default()), now);
+    open(&mut shell);
+    shell.native(NativeEvent::Typing(TypingEvent::Shown(1)), now);
+    shell.native(NativeEvent::Typing(TypingEvent::Activated(1)), now);
+    shell.apply(drawing_started());
+    shell.drive(|driver| {
+        driver
+            .presenter()
+            .screen_released(RunId(0), TalkHeld::default(), now)
+            .expect("released");
+        driver.presenter().screen_run(RUN, now);
+    });
+    let Record::Begin(mut begin) =
+        parse_screen_draw_record(br#"{"begin":{"scene":"marks","surface":"screen","alt":""}}"#)
+            .expect("begin")
+    else {
+        panic!("screen scene")
+    };
+    screen::stamp(
+        &mut begin,
+        AREA.size,
+        ScreenDisplay {
+            origin: AREA.origin,
+            size: AREA.size,
+            dpi: 96,
+        },
+    )
+    .expect("same display");
+    shell.apply(scene(
+        1,
+        DataToShell::SceneBegin {
+            scene: A,
+            header: SceneHeader {
+                begin,
+                layout_version: header().layout_version,
+            },
+        },
+        10,
+    ));
+    let marks = format!(
+        r#"{{"step":{{"id":"marks","put":[
+        {{"highlight":{{"id":"inside","style":"marker","target":{{"box":[{}, {}, 30, 30]}},"enter":"none"}}}},
+        {{"highlight":{{"id":"outside","style":"marker","target":{{"box":[40, 40, 30, 30]}},"enter":"none"}}}}
+    ]}}}}"#,
+        x + 64,
+        y + 64
+    );
+    let Record::Step(marks) = parse_screen_draw_record(marks.as_bytes()).expect("marks") else {
+        panic!("mark step")
+    };
+    shell.apply(scene(1, commit_frame(A, 0, marks), 20));
+    show_on(&mut shell, &jobs, &stage, |host, request| {
+        stage.opened_on(
+            host,
+            request,
+            kumochi_render::Opened {
+                origin: AREA.origin,
+                size: AREA.size,
+                scale: 1.0,
+                excluded: None,
+            },
+        )
+    });
+    let inside = DismissTarget::Mark(A, Handle::new(1, 0).expect("first mark"));
+    let outside = DismissTarget::Mark(A, Handle::new(1, 1).expect("second mark"));
+    let under_panel = [x + 79, y + 79];
+    let [px, py] = under_panel.map(|axis| f32::from(i16::try_from(axis).expect("small fixture")));
+    assert_eq!(
+        shell
+            .drive(|driver| driver.presenter().pick_dismissal(Vec2::new(px, py)))
+            .flatten(),
+        Some(inside)
+    );
+    let offer = picker_offer(&mut shell, 1, now);
+    assert_eq!(offer.targets[0], (outside, Some(Text::TopLeft)));
+    picker_confirm(
+        &mut shell,
+        offer,
+        DismissChoice::Point(PhysicalPoint(under_panel)),
+        now,
+    );
+    let targets = |shell: &mut Shell| {
+        shell
+            .drive(|driver| driver.presenter().dismiss_targets())
+            .expect("drawing owner")
+    };
+    assert_eq!(targets(&mut shell), [outside, inside]);
+    let offer = picker_offer(&mut shell, 2, now);
+    picker_confirm(
+        &mut shell,
+        offer,
+        DismissChoice::Point(PhysicalPoint([55, 55])),
+        now,
+    );
+    assert_eq!(targets(&mut shell), [inside]);
 }
 
 fn panel_opens(shell: &Shell) -> usize {

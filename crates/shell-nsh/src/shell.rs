@@ -1594,11 +1594,11 @@ impl Shell {
                     )]
                     self.drive(|driver| driver.marks_changed());
                 }
-                #[expect(
-                    clippy::redundant_closure_for_method_calls,
-                    reason = "the method's path fixes the driver's lifetime before the borrow names it"
-                )]
-                self.drive(|driver| driver.marks_display());
+                self.drive(|driver| {
+                    driver.drawings.display_generation =
+                        driver.drawings.display_generation.wrapping_add(1);
+                    driver.marks_display();
+                });
                 None
             }
             NativeEvent::WatchStarted { lease, started } => {

@@ -661,7 +661,7 @@ impl Panel {
                     })
                     .child(typing_view::composer_layer(
                         move || presentation.and_then(|(r, _)| r.composer_frame()),
-                        self.with_dismissal(life, self.bodies(life, field)),
+                        self.with_dismissal(life, self.bodies(life, field), Os::cursor),
                     )),
             )
     }
