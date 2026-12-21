@@ -232,16 +232,37 @@ impl super::Run {
             .is_some_and(|screen| screen.told && screen.screen.is_picture())
     }
 
+    pub(super) fn attached(&self) -> bool {
+        self.screen
+            .as_ref()
+            .is_some_and(|screen| matches!(screen.origin, PictureOrigin::Attached(_)))
+    }
+
+    /// Why the run ends when its picture may no longer go before any send could have written it.
+    pub(super) fn picture_unavailable(&self) -> kumochi_protocol::message::UserError {
+        if self.attached() {
+            kumochi_protocol::message::ErrorKey::ImageUnavailable.into()
+        } else {
+            kumochi_protocol::message::ErrorKey::ScreenUnavailable.into()
+        }
+    }
+
     /// Why the run ends when its picture may no longer go after a send may have written it.
     pub(super) fn picture_stopped(&self) -> kumochi_protocol::message::UserError {
-        match self.screen_lost {
-            Some(super::Lost::Generation) => kumochi_protocol::message::UserError::new(
-                kumochi_protocol::message::ErrorKey::ScreenConnectionChanged,
+        use kumochi_protocol::message::ErrorKey;
+        match (self.screen_lost, self.attached()) {
+            (Some(super::Lost::Generation), attached) => kumochi_protocol::message::UserError::new(
+                if attached {
+                    ErrorKey::ImageStopped
+                } else {
+                    ErrorKey::ScreenConnectionChanged
+                },
                 Vec::new(),
                 vec![kumochi_protocol::message::Action::OpenSettings],
             )
             .expect("one action is within the limit"),
-            _ => kumochi_protocol::message::ErrorKey::ScreenPictureStopped.into(),
+            (_, true) => ErrorKey::ImageStopped.into(),
+            (_, false) => ErrorKey::ScreenPictureStopped.into(),
         }
     }
 
@@ -443,15 +464,7 @@ impl Coordinator {
             return false;
         };
         if current.unsent_typed_picture() {
-            let attached = current
-                .screen
-                .as_ref()
-                .is_some_and(|screen| matches!(screen.origin, PictureOrigin::Attached(_)));
-            let reason = if attached {
-                kumochi_protocol::message::ErrorKey::ImageUnavailable.into()
-            } else {
-                kumochi_protocol::message::ErrorKey::ScreenUnavailable.into()
-            };
+            let reason = current.picture_unavailable();
             self.fail_with(run, crate::store::Failure::Engine, reason, effects)
                 .expect("the run is current");
             return false;

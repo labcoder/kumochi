@@ -2353,3 +2353,22 @@ fn an_attached_image_lost_before_any_send_fails_its_run() {
         "{effects:?}"
     );
 }
+
+/// An attached image pinned to one account fails its run with its own line when the first build
+/// finds another, before any request starts. Mutation: fail it with the screen's line.
+#[test]
+fn an_attached_image_for_another_account_fails_with_its_own_line() {
+    use crate::context::{PictureRecipient, Route};
+    let mut core = ready_for("captured");
+    let recipient = PictureRecipient {
+        route: Route::chatgpt(1),
+        model: ModelSlug::new("captured").unwrap(),
+    };
+    core.submit_typed_picture(3, Some(T), attached_image(), recipient);
+    core.handle(Input::TurnStored { run: R }).unwrap();
+    let effects = core.handle(typed_build(&core)).unwrap();
+    assert_eq!(started(&effects).len(), 0);
+    assert!(image_unavailable(&effects), "{effects:?}");
+    assert!(!screen_unavailable(&effects));
+    assert_eq!(core.current_run(), None);
+}

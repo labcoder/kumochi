@@ -922,8 +922,9 @@ struct Run {
     hold: Option<HoldSnapshot>,
     /// The run's picture, or why it has none, which every request of the run carries.
     screen: Option<hold::RunScreen>,
-    /// The run took up a screen hold's picture, so while marks are on every round stores its
-    /// native items without boxes, even after the picture is withdrawn or can't be drawn on.
+    /// The run took up a picture, a capture's or an attached image's, so while marks are on every
+    /// round stores its native items without boxes, even after the picture is withdrawn or can't
+    /// be drawn on.
     pictured: bool,
     /// Why the hold's picture may never go again, the first cause kept. Every later build reads it.
     screen_lost: Option<Lost>,

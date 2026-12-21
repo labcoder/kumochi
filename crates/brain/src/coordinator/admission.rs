@@ -442,9 +442,9 @@ impl Coordinator {
                     .flatten()
             })
             .or_else(|| {
-                let screen = self.current.live()?.screen.as_ref()?;
-                (!screen.goes_to(route, choice.as_ref()))
-                    .then(|| kumochi_protocol::message::ErrorKey::ScreenUnavailable.into())
+                let run = self.current.live()?;
+                (!run.screen.as_ref()?.goes_to(route, choice.as_ref()))
+                    .then(|| run.picture_unavailable())
             });
         if let Some(reason) = refused {
             return self.fail_with(key.run, Failure::Engine, reason, effects);
@@ -518,7 +518,7 @@ impl Coordinator {
             let reason = if !pictured && current.exposed() {
                 current.picture_stopped()
             } else {
-                kumochi_protocol::message::ErrorKey::ScreenUnavailable.into()
+                current.picture_unavailable()
             };
             return self.fail_with(key.run, Failure::Engine, reason, effects);
         }

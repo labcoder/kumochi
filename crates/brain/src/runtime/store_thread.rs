@@ -1040,7 +1040,7 @@ fn serve_op(
             if generation.is_some() && store.generation(thread)? != generation {
                 return Ok(Input::TurnRefused {
                     run,
-                    reason: ErrorKey::ScreenUnavailable.into(),
+                    reason: picture_unavailable(screen).into(),
                 });
             }
             Ok(
@@ -1236,6 +1236,15 @@ fn clear(store: &mut Store, scenes: Vec<SceneId>) -> Input {
     Input::ScenesCleared { scenes, ok }
 }
 
+/// Why a turn whose picture can't go is refused: an attached image's own line, or the screen's.
+fn picture_unavailable(screen: Option<HeldScreen>) -> ErrorKey {
+    if matches!(screen, Some(HeldScreen::Image)) {
+        ErrorKey::ImageUnavailable
+    } else {
+        ErrorKey::ScreenUnavailable
+    }
+}
+
 /// Where a turn of `thread` is stored: bound to the local server `local` names, on the saved
 /// route, or refused. A local task's turn is kept only bound to the server it arrived under, and
 /// with a picture only when it was taken for that server, which takes pictures; a screen that
@@ -1252,7 +1261,7 @@ fn turn_route(
         (Some(ConnectionKind::LocalChat), _) => match local {
             None => Err(ErrorKey::LocalOff.into()),
             Some(local) if screen.is_some_and(HeldScreen::is_picture) && !local.screen => {
-                Err(ErrorKey::ScreenUnavailable.into())
+                Err(picture_unavailable(screen).into())
             }
             Some(local) => Ok(Some(local)),
         },
