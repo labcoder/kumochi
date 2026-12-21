@@ -1,6 +1,6 @@
 //! `kumochid --seal-worker` as the shell starts it: in its container profile and a job that caps
-//! its memory, through the shell's client. It seals, refuses, is ended at its deadline, fails
-//! when it commits past its cap, and serves nothing outside its container.
+//! its memory, through the shell's client. It seals, a picked file too, refuses, is ended at its
+//! deadline, fails when it commits past its cap, and serves nothing outside its container.
 #![cfg(windows)]
 
 use std::path::Path;
@@ -12,7 +12,7 @@ use image::{ExtendedColorType, ImageEncoder as _};
 use kumochi_attach_seal::worker::{read_reply, write_request};
 use kumochi_brain::platform::{Container, Job};
 use kumochi_protocol::constants::{SEAL_CONTAINER, SEAL_WORKER_ARG};
-use kumochi_shell_core::attach::{Fit, Refusal, SealError, seal_in_worker};
+use kumochi_shell_core::attach::{Fit, Refusal, SealError, seal_file, seal_in_worker};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_kumochid");
 
@@ -42,6 +42,15 @@ fn the_worker_seals_an_image_to_each_fit() {
             (&[0xFF, 0xD8, 0xFF][..], &[0xFF, 0xD9][..])
         );
     }
+}
+
+#[test]
+fn a_picked_file_is_read_and_sealed() {
+    let path = std::env::temp_dir().join(format!("seal-file-{}.png", std::process::id()));
+    std::fs::write(&path, png(3000, 1500)).expect("written");
+    let sealed = seal_file(Path::new(WORKER), &path, Fit::Default, soon());
+    std::fs::remove_file(&path).expect("removed");
+    assert_eq!(sealed.expect("it seals").size(), [1568, 784]);
 }
 
 #[test]

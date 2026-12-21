@@ -9,4 +9,4 @@ mod intake;
 mod worker;
 
 pub use intake::seal_file;
-pub use worker::{SealError, seal_in_worker};
+pub use worker::{SealError, Unread, seal_in_worker};

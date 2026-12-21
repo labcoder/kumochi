@@ -13,7 +13,7 @@ use kumochi_attach_seal::worker::Fit;
 use kumochi_attach_seal::{INPUT_CAP, Refusal, Sealed};
 use zeroize::Zeroizing;
 
-use super::{SealError, seal_in_worker};
+use super::{SealError, Unread, seal_in_worker};
 use crate::platform::picked;
 
 /// How much one read takes, so the deadline is checked between reads.
@@ -36,14 +36,8 @@ pub fn seal_file(
 ) -> Result<Sealed, SealError> {
     let path = path.to_owned();
     let input = until(&READING, deadline, move || {
-        let (file, len) = picked::open(&path).map_err(|error| {
-            tracing::warn!(kind = ?error.kind(), "a picked file wasn't opened");
-            if error.kind() == ErrorKind::Unsupported {
-                SealError::Unavailable
-            } else {
-                SealError::Unreadable
-            }
-        })?;
+        let (file, len) = picked::open(&path)
+            .inspect_err(|error| tracing::warn!(?error, "a picked file wasn't opened"))?;
         read(file, len, deadline)
     })?;
     seal_in_worker(exe, fit, &input, deadline)
@@ -122,10 +116,10 @@ fn read(mut from: impl Read, len: u64, deadline: Instant) -> Result<Zeroizing<Ve
         }
         let end = len.min(at + CHUNK);
         match from.read(&mut input[at..end]) {
-            Ok(0) => return Err(SealError::Unreadable),
+            Ok(0) => return Err(SealError::Unreadable(Unread::Changed)),
             Ok(read) => at += read,
             Err(error) if error.kind() == ErrorKind::Interrupted => {}
-            Err(_) => return Err(SealError::Unreadable),
+            Err(_) => return Err(SealError::Unreadable(Unread::Failed)),
         }
     }
     loop {
@@ -135,8 +129,9 @@ fn read(mut from: impl Read, len: u64, deadline: Instant) -> Result<Zeroizing<Ve
         return match from.read(&mut [0]) {
             Ok(0) => Ok(input),
             Ok(_) if len == INPUT_CAP => Err(Refusal::InputTooLarge.into()),
+            Ok(_) => Err(SealError::Unreadable(Unread::Changed)),
             Err(error) if error.kind() == ErrorKind::Interrupted => continue,
-            _ => Err(SealError::Unreadable),
+            Err(_) => Err(SealError::Unreadable(Unread::Failed)),
         };
     }
 }
