@@ -1571,7 +1571,26 @@ fn a_dashed_foreground_card_does_not_win_through_a_gap() {
 
     let (mut presenter, now) = live();
     presenter.set_stage(at(0.0, 0.0, 240.0, 140.0));
-    draw(&mut presenter, LIVE, Others::Clear, [200, 100], now);
+    let mut rear_header = header();
+    rear_header.begin.size = Some([200.0, 100.0].map(|axis| axis.try_into().expect("canvas axis")));
+    data(
+        &mut presenter,
+        DataToShell::SceneBegin {
+            scene: LIVE,
+            header: rear_header,
+        },
+        now,
+    )
+    .expect("begin rear drawing");
+    activate_step(
+        &mut presenter,
+        LIVE,
+        0,
+        step(
+            r#"{"step":{"id":"rear","put":[{"shape":{"id":"rear","kind":"rect","box":[0,0,200,100],"fill":"blue"}}]}}"#,
+        ),
+        now,
+    );
     let front = SceneId(LIVE.0 + 1);
     let mut hdr = header();
     hdr.begin.scene = WireId::try_from("front".to_owned()).expect("scene name");
@@ -1626,9 +1645,9 @@ fn a_dashed_foreground_card_does_not_win_through_a_gap() {
         presenter.pick_dismissal(ink),
         Some(DismissTarget::Card(front))
     );
-    assert_ne!(
+    assert_eq!(
         presenter.pick_dismissal(gap),
-        Some(DismissTarget::Card(front))
+        Some(DismissTarget::Card(LIVE))
     );
 }
 

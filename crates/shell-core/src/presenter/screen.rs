@@ -117,7 +117,9 @@ impl Presenter {
     pub fn run_ended(&mut self, run: RunId, now: Instant) -> bool {
         self.watch.ended(run, now);
         self.hush();
-        self.watch.deadline().is_some() && self.dismissed_screen().is_some()
+        self.watch.shown_run() == Some(run)
+            && self.watch.deadline().is_some()
+            && self.dismissed_screen().is_some()
     }
 
     /// A source woke the UI after setting the bit. The wake itself says nothing: it only has

@@ -268,31 +268,35 @@ fn mark_hit(item: &FrameItem, primitives: &[Prim], point: Vec2) -> bool {
         Prim::Fill { points, color } => color.opacity > 0.0 && polygon(points, point),
         Prim::Line {
             points,
+            closed,
             width,
             color,
             dashed,
-            ..
         } => {
             let period = DASH[0] + DASH[1];
             let phase = (1.0 - item.flow.rem_euclid(1.0)) * period;
             let mut along = 0.0;
             color.opacity > 0.0
-                && points.windows(2).any(|pair| {
-                    let d = pair[1] - pair[0];
-                    let at = point - pair[0];
-                    let len_sq = dot(d, d);
-                    if len_sq <= 0.0 {
-                        return false;
-                    }
-                    let t = dot(at, d) / len_sq;
-                    let length = len_sq.sqrt();
-                    let distance = along + t * length;
-                    along += length;
-                    let offset = at - d * t;
-                    (0.0..=1.0).contains(&t)
-                        && dot(offset, offset) <= (*width * 0.5).powi(2)
-                        && (!dashed || (distance + phase).rem_euclid(period) < DASH[0])
-                })
+                && points
+                    .iter()
+                    .zip(points.iter().cycle().skip(1))
+                    .take(points.len().saturating_sub(usize::from(!closed)))
+                    .any(|(&from, &to)| {
+                        let d = to - from;
+                        let at = point - from;
+                        let len_sq = dot(d, d);
+                        if len_sq <= 0.0 {
+                            return false;
+                        }
+                        let t = dot(at, d) / len_sq;
+                        let length = len_sq.sqrt();
+                        let distance = along + t * length;
+                        along += length;
+                        let offset = at - d * t;
+                        (0.0..=1.0).contains(&t)
+                            && dot(offset, offset) <= (*width * 0.5).powi(2)
+                            && (!dashed || (distance + phase).rem_euclid(period) < DASH[0])
+                    })
         }
         Prim::Text { .. } => false,
     })
