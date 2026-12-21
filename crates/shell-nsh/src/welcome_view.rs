@@ -12,7 +12,7 @@ use nsh_core::element::{
     AccessibilityRole, Accessible, ComponentBuilder, Element, Interactive, IntoElement,
     ParentElement, Signal, Styled, computed, dynamic, element_ref, px, scroll, signal, view,
 };
-use nsh_core::geometry::{Bounds, Points};
+use nsh_core::geometry::{Bounds, Length, Points};
 
 use super::erase::{Press, Screen};
 use super::settings_view::Settings;
@@ -33,6 +33,8 @@ pub(crate) struct Detail {
     pub(crate) saving: bool,
     pub(crate) error: Option<Error>,
     pub(crate) finish_error: bool,
+    /// Kumo is leaving Ready for the dock, which lies this way: across then down, each -1, 0 or 1.
+    pub(crate) leaving: Option<[i8; 2]>,
 }
 
 pub(crate) enum WelcomeInput {
@@ -138,18 +140,7 @@ pub(super) fn welcome(
                 Welcome::Voice => {
                     voice_page(Rc::clone(&strings), screen, window, voice).into_element()
                 }
-                Welcome::Ready => view()
-                    .gap(|| px(length(Size::GapGroupHeader, 8.0)))
-                    .child(body(strings.get(Text::OnboardingReadyHelp)))
-                    .child(nsh_core::element::when(
-                        move || screen.with(|s| s.welcome.finish_error),
-                        || {
-                            view()
-                                .accessibility_live_region(|| LiveRegion::Polite)
-                                .child(muted(catalog().get(Text::OnboardingSaveRefused)))
-                        },
-                    ))
-                    .into_element(),
+                Welcome::Ready => ready_page(screen, &strings).into_element(),
             }),
         )
         .child(navigation(
@@ -159,6 +150,65 @@ pub(super) fn welcome(
             send,
             finish_later,
             &strings,
+        ))
+}
+
+/// The short tour's tips, in order.
+const TOUR: [Text; 3] = [Text::TourHome, Text::TourMore, Text::TourShortcut];
+
+/// Ready's body: the short tour, which stays on the page for as long as it is wanted, and a
+/// refused finish's line. The footer's Finish is the way past the tour.
+fn ready_page(screen: Signal<Screen>, strings: &Strings) -> impl IntoElement {
+    let touring = signal(false);
+    view()
+        .gap(|| px(length(Size::GapGroupHeader, 8.0)))
+        .child(body(strings.get(Text::OnboardingReadyHelp)))
+        .child(
+            view()
+                .child(
+                    view().items_start().child(
+                        action(
+                            strings.get(Text::OnboardingTour),
+                            Kind::Secondary,
+                            || false,
+                            move || touring.set(!touring.get_untracked()),
+                        )
+                        .expanded(move || Some(touring.get())),
+                    ),
+                )
+                // The tips are one text, mounted empty and filled on the press: a screen reader is
+                // told of a text that changes in a live region, not of a new one, and of several
+                // polite changes at once it keeps only the last.
+                .child(
+                    view()
+                        .accessibility_live_region(|| LiveRegion::Polite)
+                        .overflow_hidden()
+                        .h(move || {
+                            if touring.get() {
+                                Length::Auto
+                            } else {
+                                px(0.0).into()
+                            }
+                        })
+                        .child(view().pt(|| px(length(Size::GapGroupHeader, 8.0))).child({
+                            let tips = TOUR.map(|tip| strings.get(tip)).join("\n");
+                            body(move || {
+                                if touring.get() {
+                                    tips.clone()
+                                } else {
+                                    String::new()
+                                }
+                            })
+                        })),
+                ),
+        )
+        .child(nsh_core::element::when(
+            move || screen.with(|s| s.welcome.finish_error),
+            || {
+                view()
+                    .accessibility_live_region(|| LiveRegion::Polite)
+                    .child(muted(catalog().get(Text::OnboardingSaveRefused)))
+            },
         ))
 }
 
@@ -208,11 +258,15 @@ fn screen_disclosure(screen: Signal<Screen>, strings: &Rc<Strings>) -> nsh_core:
 
 /// Kumo above the step: on Voice, listening while the microphone check does.
 fn face(step: Welcome, settings: Settings) -> nsh_core::element::View {
-    use crate::ui::kumo::view::{listening_face, welcome_face};
+    use crate::ui::kumo::view::{leaving_face, listening_face, welcome_face};
+    let screen = settings.screen;
+    if step == Welcome::Ready {
+        let leaving = computed(move || screen.with(|s| s.welcome.leaving));
+        return leaving_face(step, move || leaving.get());
+    }
     if step != Welcome::Voice {
         return welcome_face(step);
     }
-    let screen = settings.screen;
     let listening = move || screen.with(|s| s.voice.as_ref().is_some_and(|v| v.check().listening));
     listening_face(listening, settings.heard, settings.appearance.saved)
 }
