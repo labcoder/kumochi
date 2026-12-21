@@ -46,6 +46,7 @@ pub(super) enum ScreenPart {
         lease: LeaseGeneration,
         stop: Arc<AtomicBool>,
         until: Instant,
+        finish_at_seal: bool,
     },
     Ready(ScreenContext),
     Closed(ScreenClass),
@@ -92,8 +93,9 @@ pub(super) enum Outcome {
 #[derive(PartialEq, Eq)]
 pub(super) enum ScreenAcceptance {
     None,
-    ExpiredHeld,
-    Sealed,
+    Held { complete: bool },
+    Sealed { complete: bool },
+    Closed { complete: bool },
 }
 
 impl std::fmt::Debug for ScreenEvent {
@@ -121,6 +123,19 @@ pub(super) struct Aim {
 }
 
 impl super::Holds {
+    pub(super) fn waits_for_seal(&self, key: CaptureKey) -> bool {
+        self.pending.as_ref().is_some_and(|hold| {
+            key == CaptureKey::Hold(hold.key)
+                && matches!(
+                    hold.screen,
+                    ScreenPart::Capturing {
+                        finish_at_seal: true,
+                        ..
+                    }
+                )
+        })
+    }
+
     /// Starts the pending hold `key`'s screen part on `aim` from `Armed`. A hold that isn't
     /// pending, isn't armed, has no worker client, or on a platform that can't capture a display
     /// gets none.
@@ -146,6 +161,7 @@ impl super::Holds {
             lease,
             stop: Arc::clone(&stop),
             until: deadline.until,
+            finish_at_seal: matches!(&aim.ink, ReleaseInk::Visible(ink) if !ink.path.points().is_empty()),
         };
         drop(tokio::spawn(work(
             Arc::clone(client),
@@ -212,28 +228,37 @@ impl super::Holds {
         let ScreenPart::Capturing {
             generation: holder,
             stop,
+            finish_at_seal,
             ..
         } = &mut hold.screen
         else {
             return ScreenAcceptance::None;
         };
+        let complete = *finish_at_seal || holder.is_none();
         let expired = Closed::Refused(Refusal::Expired);
         match outcome {
-            Outcome::Held if holder.is_none() && deadline.is_live(self.screen_time_left) => {
+            Outcome::Held
+                if holder.is_none()
+                    && generation.is_some()
+                    && deadline.is_live(self.screen_time_left) =>
+            {
                 *holder = generation;
+                return ScreenAcceptance::Held {
+                    complete: !*finish_at_seal,
+                };
             }
             Outcome::Held if holder.is_none() => {
                 stop.store(true, Ordering::SeqCst);
                 hold.screen = ScreenPart::Closed(class(expired));
                 retire(self.screen.as_ref(), key, generation);
-                return ScreenAcceptance::ExpiredHeld;
+                return ScreenAcceptance::Closed { complete: true };
             }
-            Outcome::Held => {}
-            _ if *holder != generation => {}
+            Outcome::Held => return ScreenAcceptance::None,
+            _ if *holder != generation => return ScreenAcceptance::None,
             Outcome::Sealed(context) if deadline.is_live(self.screen_time_left) => {
                 tracing::info!("hold screen part sealed");
                 hold.screen = ScreenPart::Ready(context);
-                return ScreenAcceptance::Sealed;
+                return ScreenAcceptance::Sealed { complete };
             }
             Outcome::Sealed(_) | Outcome::Closed(Closed::Refused(Refusal::Expired)) => {
                 tracing::info!(closed = ?expired, "hold screen part closed");
@@ -252,7 +277,7 @@ impl super::Holds {
                 hold.screen = ScreenPart::Closed(ScreenClass::NotReady);
             }
         }
-        ScreenAcceptance::None
+        ScreenAcceptance::Closed { complete }
     }
 
     /// Closes the pending hold's screen part for a hold that ends without a run.
@@ -280,19 +305,24 @@ impl super::Holds {
         }
     }
 
-    /// Closes the pending part when its own lease lapsed before its frame was captured: a frame
-    /// taken later can't be said to exclude our windows. Any other lapse isn't the part's.
-    pub(super) fn lease_lapsed(&mut self, lapsed: LeaseGeneration) -> bool {
-        let ours = self.pending.as_ref().is_some_and(|hold| {
-            matches!(
-                hold.screen,
-                ScreenPart::Capturing { generation: None, lease, .. } if lease == lapsed
-            )
+    /// Closes the matching part while exclusion is still needed. Visible frozen ink additionally
+    /// requires the shell to keep its release proof until sealing.
+    pub(super) fn lease_lapsed(&mut self, lapsed: LeaseGeneration) -> Option<CaptureFor> {
+        let capture_for = self.pending.as_ref().and_then(|hold| match hold.screen {
+            ScreenPart::Capturing {
+                generation,
+                lease,
+                finish_at_seal,
+                ..
+            } if lease == lapsed && (generation.is_none() || finish_at_seal) => {
+                Some(CaptureFor::Gesture(hold.key.gesture))
+            }
+            _ => None,
         });
-        if ours {
+        if capture_for.is_some() {
             self.retire_waiting();
         }
-        ours
+        capture_for
     }
 
     /// What the pending hold's screen part hands its run. A part still capturing closes first, and

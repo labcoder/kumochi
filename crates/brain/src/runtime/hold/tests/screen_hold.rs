@@ -145,6 +145,7 @@ fn capturing(generation: Option<Generation>, until: Instant) -> ScreenPart {
         lease: LEASE,
         stop: Arc::default(),
         until,
+        finish_at_seal: false,
     }
 }
 
@@ -270,6 +271,62 @@ async fn visible_release_preserves_the_hold_gate_and_worker_opacity() {
     );
     brain.holds.lost();
     crate::screen::release_next(&mut rig, KEY).await;
+    brain.close().await;
+}
+
+#[tokio::test]
+async fn a_visible_hold_completes_on_its_own_seal_not_its_raw_frame() {
+    let scratch = Scratch::new("visible-hold-seal");
+    let mut brain = test_support::brain(&scratch, "");
+    let (out, mut output) = mpsc::channel(8);
+    let queue = RefCell::new(DataQueue::new(crate::runtime::window()));
+    let ready_notify = Notify::new();
+    let mut tap = Tap::from_env();
+    let mut link = Link::new(&out, &queue, &ready_notify, &mut tap);
+    let deadline = screen_deadline();
+    held(
+        &mut brain,
+        Kind::Screen,
+        ScreenPart::Capturing {
+            generation: None,
+            lease: LEASE,
+            stop: Arc::default(),
+            until: deadline.until,
+            finish_at_seal: true,
+        },
+    );
+    let answer = |generation, outcome| ScreenEvent {
+        key: CaptureKey::Hold(KEY),
+        generation: Some(Generation(generation)),
+        deadline,
+        outcome,
+    };
+    brain
+        .hold_screen_event(answer(1, Outcome::Held), &mut link)
+        .unwrap();
+    assert_eq!(
+        controls(&mut output),
+        [],
+        "the raw frame does not thaw the trail"
+    );
+    let sealed = || Outcome::Sealed(ScreenContext::fixture(JPEG));
+    brain
+        .hold_screen_event(answer(2, sealed()), &mut link)
+        .unwrap();
+    assert_eq!(
+        controls(&mut output),
+        [],
+        "a stale worker cannot thaw the trail"
+    );
+    brain
+        .hold_screen_event(answer(1, sealed()), &mut link)
+        .unwrap();
+    assert_eq!(
+        controls(&mut output),
+        [ControlToShell::CaptureDone {
+            capture_for: CaptureFor::Gesture(KEY.gesture)
+        }],
+    );
     brain.close().await;
 }
 

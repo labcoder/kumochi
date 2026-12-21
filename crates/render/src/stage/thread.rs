@@ -1062,9 +1062,8 @@ impl Stage {
     }
 
     /// Builds the hold's line `buf` carries into the device's slot once its revision moved, or
-    /// clears the slot for none. It waits while the mesh holds an unfinished geometry, whose
-    /// next batch comes with the next frame.
-    fn prepare_line(&mut self, buf: &FrameBuf, now: Instant) -> Option<u32> {
+    /// clears the slot for none. The analytic mask streams without touching the picture mesh.
+    fn prepare_line(&mut self, buf: &FrameBuf, now: Instant) -> Option<Result<u32, ()>> {
         let gpu = self.gpu.as_mut()?;
         let Some(hold) = buf.line().hold() else {
             gpu.clear_live_hold();
@@ -1073,12 +1072,9 @@ impl Stage {
         };
         self.line = None;
         let surface = self.live.as_ref()?.surface.as_ref()?;
-        gpu.write_live_hold(
-            &mut self.mesh,
-            hold,
-            buf.line().revision(),
-            now,
-            surface.size(),
+        Some(
+            gpu.write_live_hold(hold, buf.line().revision(), now, surface.size())
+                .ok_or(()),
         )
     }
 

@@ -128,7 +128,14 @@ pub struct Painter {
     /// The hold's line, which every frame submitted carries.
     line: LineBuf,
     shown_hold: LineBuf,
-    hold_ms: Option<u32>,
+    hold_receipt: HoldReceipt,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HoldReceipt {
+    Awaiting,
+    Drawn(u32),
+    Refused,
 }
 
 impl Painter {
@@ -163,7 +170,7 @@ impl Painter {
             listed: [None; PICTURES],
             line: LineBuf::with_capacity(ROUND_POINTS),
             shown_hold: LineBuf::with_capacity(ROUND_POINTS),
-            hold_ms: None,
+            hold_receipt: HoldReceipt::Awaiting,
         }
     }
 
@@ -225,7 +232,7 @@ impl Painter {
     /// owed, and the fence moves, so no answer to a frame from before counts after a later show.
     pub fn hidden(&mut self, host: HostId) {
         if self.host == Some(host) {
-            self.hold_ms = None;
+            self.invalidate_hold_receipt();
             self.shown = false;
             self.owed = false;
             self.fence = self.seq;
@@ -234,7 +241,7 @@ impl Painter {
 
     /// A new connection: every answer to a submission of the old one is dropped.
     pub fn reconnect(&mut self) {
-        self.hold_ms = None;
+        self.invalidate_hold_receipt();
         self.connection += 1;
         self.owed = false;
     }
@@ -249,24 +256,63 @@ impl Painter {
     /// Sets the hold's line drawn over every picture, or none. A line past [`ROUND_POINTS`] or
     /// `ROUND_WIDTH`, or with a point not finite, is no line. A change owes a frame.
     pub fn set_line(&mut self, line: Option<Line<'_>>) {
-        self.hold_ms = None;
+        self.hold_receipt = HoldReceipt::Awaiting;
         self.shown_hold.set(None);
         self.owed |= self.line.set(line);
     }
 
     /// Sets the live timed line. An unchanging trail still owes a frame for its clock.
     pub fn set_hold(&mut self, hold: HoldLine<'_>) {
+        if !self.same_hold(hold) {
+            self.hold_receipt = HoldReceipt::Awaiting;
+        }
         let changed = self.line.set_hold(hold);
         self.owed |= changed
-            || self
-                .hold_ms
-                .is_none_or(|at| hold.samples.len() - trail_first(hold.samples, at) >= 2);
+            || match self.hold_receipt {
+                HoldReceipt::Awaiting => true,
+                HoldReceipt::Drawn(at) => hold.samples.len() - trail_first(hold.samples, at) >= 2,
+                HoldReceipt::Refused => false,
+            };
     }
 
-    /// Whether the current host has confirmed a hold presentation.
+    /// Freezes this hold in a new frame, never reusing a moving frame's receipt.
+    pub fn freeze_hold(&mut self, gesture: GestureId, at: Instant) -> bool {
+        if self.hold_receipt == HoldReceipt::Refused || !self.line.freeze(gesture, at) {
+            return false;
+        }
+        self.forget_hold_receipt();
+        self.owed = true;
+        true
+    }
+
+    /// A refused drawing remains ineligible for capture for its whole hold.
     #[must_use]
-    pub const fn hold_receipted(&self) -> bool {
-        self.hold_ms.is_some()
+    pub fn hold_refused(&self) -> bool {
+        self.hold_receipt == HoldReceipt::Refused
+    }
+
+    fn same_hold(&self, hold: HoldLine<'_>) -> bool {
+        self.line
+            .hold()
+            .is_some_and(|current| hold.gesture == current.gesture && hold.start == current.start)
+    }
+
+    fn forget_hold_receipt(&mut self) {
+        if matches!(self.hold_receipt, HoldReceipt::Drawn(_)) {
+            self.hold_receipt = HoldReceipt::Awaiting;
+        }
+    }
+
+    fn invalidate_hold_receipt(&mut self) {
+        if self
+            .line
+            .hold()
+            .is_some_and(|hold| hold.frozen_at.is_some())
+        {
+            self.hold_receipt = HoldReceipt::Refused;
+        } else {
+            self.forget_hold_receipt();
+        }
     }
 
     /// The most recent timed trail requested by the owner.
@@ -275,22 +321,38 @@ impl Painter {
         self.line.hold()
     }
 
-    /// Releases only an acknowledged picture of this hold. A frame still out could already
-    /// have replaced it; in that case nothing older is safe to release.
-    #[must_use]
-    pub fn visible_hold(&self, gesture: GestureId) -> Option<VisibleTrail> {
-        if !self.shown
-            || self.uncertain
-            || self.visibility != Visibility::Visible
-            || self.flights.iter().any(Option::is_some)
-        {
+    fn proved_hold(&self, gesture: GestureId) -> Option<(HoldLine<'_>, u32)> {
+        if !self.shown || self.uncertain || self.visibility != Visibility::Visible {
             return None;
         }
-        let hold = self
-            .shown_hold
-            .hold()
-            .filter(|hold| hold.gesture == gesture)?;
-        let at = self.hold_ms?;
+        let hold = self.shown_hold.hold().filter(|hold| {
+            hold.gesture == gesture
+                && self.same_hold(*hold)
+                && self
+                    .line
+                    .hold()
+                    .is_some_and(|current| current.frozen_at == hold.frozen_at)
+        })?;
+        let HoldReceipt::Drawn(at) = self.hold_receipt else {
+            return None;
+        };
+        if hold.frozen_at.is_none() && self.flights.iter().any(Option::is_some) {
+            return None;
+        }
+        Some((hold, at))
+    }
+
+    /// Whether the matching frozen frame still stands, without projecting its points again.
+    #[must_use]
+    pub fn frozen_hold_valid(&self, gesture: GestureId) -> bool {
+        self.proved_hold(gesture)
+            .is_some_and(|(hold, _)| hold.frozen_at.is_some())
+    }
+
+    /// The matching acknowledged trail, never a superseded moving frame.
+    #[must_use]
+    pub fn visible_hold(&self, gesture: GestureId) -> Option<VisibleTrail> {
+        let (hold, at) = self.proved_hold(gesture)?;
         let samples = &hold.samples[trail_first(hold.samples, at)..];
         let points = if samples.len() < 2 {
             Vec::new()
@@ -353,7 +415,7 @@ impl Painter {
     /// The cut, after the presenter has made it: the fence moves at once, and a barrier keeps
     /// what the frames show now and what the waiting swap names.
     pub fn cut(&mut self, frames: &Frames, now: Instant) {
-        self.hold_ms = None;
+        self.invalidate_hold_receipt();
         let keep = frames.on_screen();
         self.fence = self.seq;
         self.marks = self.marks.map(|mark| {
@@ -475,7 +537,10 @@ impl Painter {
 
     /// Hands the frame buffer the line it lacks.
     fn hand_over(&self, buf: &mut FrameLease) {
-        if buf.line().revision() != self.line.revision() {
+        if buf.line().revision() != self.line.revision()
+            || buf.line().hold().and_then(|hold| hold.frozen_at)
+                != self.line.hold().and_then(|hold| hold.frozen_at)
+        {
             buf.set_line(&self.line);
         }
     }
@@ -534,8 +599,10 @@ impl Painter {
                 }
             }
             Report::Visibility { host } => {
-                if let Some(seen) = seen.filter(|_| self.host == Some(host)) {
-                    self.hold_ms = None;
+                if let Some(seen) =
+                    seen.filter(|&seen| self.host == Some(host) && seen != self.visibility)
+                {
+                    self.invalidate_hold_receipt();
                     self.owed |= self.shown
                         && self.visibility == Visibility::Hidden
                         && seen == Visibility::Visible;
@@ -565,13 +632,25 @@ impl Painter {
         {
             return;
         }
-        self.hold_ms = None;
-        if let (Some((hold, at)), Some(current)) = (event.hold_frame(), self.line.hold())
-            && hold.gesture == current.gesture
-            && hold.start == current.start
-        {
-            self.shown_hold.set_hold(hold);
-            self.hold_ms = Some(at);
+        if self.hold_receipt == HoldReceipt::Refused {
+            return;
+        }
+        let Some((hold, answer)) = event.hold_frame().filter(|(hold, _)| self.same_hold(*hold))
+        else {
+            return;
+        };
+        let Some(current) = self.line.hold() else {
+            return;
+        };
+        match answer {
+            Some(Err(())) => self.hold_receipt = HoldReceipt::Refused,
+            _ if hold.frozen_at != current.frozen_at => {}
+            Some(Ok(at)) => {
+                self.shown_hold.set_hold(hold);
+                self.hold_receipt = HoldReceipt::Drawn(at);
+            }
+            None if current.frozen_at.is_some() => self.hold_receipt = HoldReceipt::Refused,
+            None => self.forget_hold_receipt(),
         }
     }
 
@@ -780,7 +859,7 @@ impl Painter {
 
     /// The host is gone or ended: nothing of it stands.
     fn lose(&mut self) {
-        self.hold_ms = None;
+        self.invalidate_hold_receipt();
         self.host = None;
         self.shown = false;
         self.visibility = Visibility::Visible;

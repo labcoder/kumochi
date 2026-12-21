@@ -62,7 +62,7 @@ use super::backstop::{Backstop, Order};
 use super::capture::{
     Answer, Ask, Capture, Held, Op as CaptureOp, Refusal, Reply, Route as Toward, Stand,
 };
-use crate::drawing::{Anchor, Bound, Drawings, Driver, Events};
+use crate::drawing::{Anchor, Bound, Drawings, Driver, Events, ReleaseTarget};
 use crate::platform::erase::{Page, Press, Screen};
 use crate::platform::shortcut::{
     Event as ShortcutEvent, Lease as ShortcutLease, PairedLease, Section as ShortcutSection,
@@ -588,7 +588,6 @@ pub(crate) enum WindowAsk {
 
 /// Whether the hold a capture is for was admitted as a screen hold, or a typed send's check
 /// asked for the screen.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Admission {
     /// Only the tests ask for a capture no hold admitted.
     #[cfg_attr(
@@ -596,7 +595,7 @@ enum Admission {
         expect(dead_code, reason = "every capture here is a screen hold's release")
     )]
     NoVoiceOwner,
-    Screen(TalkHeld),
+    Screen(TalkHeld, Option<ReleaseTarget>),
     /// A typed send's: no talk key is down through it.
     Typed,
 }
@@ -639,6 +638,7 @@ struct ReleaseWatch {
     display: Changed,
     unchanged: Unchanged,
     phase: WatchPhase,
+    target: Option<ReleaseTarget>,
 }
 
 /// What says the screen hasn't changed since a release, chosen once per release.
@@ -1135,8 +1135,13 @@ impl Shell {
     /// One of the drawing stage's events; its warm, or its stop, may be what the replay's question
     /// waits for.
     pub(crate) fn stage(&mut self, event: StageEvent) {
+        self.stage_at(event, Instant::now());
+    }
+
+    fn stage_at(&mut self, event: StageEvent, now: Instant) {
         self.drive(|driver| driver.stage(event));
-        self.follow_panel_placement(Instant::now());
+        self.settle_picture(now);
+        self.follow_panel_placement(now);
         self.ask_fixture();
     }
 
@@ -1147,12 +1152,14 @@ impl Shell {
             reason = "the method's path fixes the driver's lifetime before the borrow names it"
         )]
         self.drive(|driver| driver.stage_ended());
+        self.settle_picture(Instant::now());
         self.ask_fixture();
     }
 
     /// The drawing's deadline came.
     pub(crate) fn due(&mut self, now: Instant) {
         self.drive(|driver| driver.due(now));
+        self.settle_picture(now);
         self.follow_panel_placement(now);
     }
 
@@ -1168,6 +1175,7 @@ impl Shell {
         at.flatten()
             .into_iter()
             .chain(self.follow_panel_placement(Instant::now()))
+            .chain(self.picture_due())
             .min()
     }
 
@@ -1646,6 +1654,7 @@ impl Shell {
         self.reopen_window(now);
         let post = next.map(|request| self.post(request));
         self.publish_shortcut();
+        self.settle_picture(now);
         self.excluding(now);
         self.hold_settle(now);
         self.tell_kumo(now);
@@ -2109,9 +2118,9 @@ impl Shell {
         admitted: Admission,
         now: Instant,
     ) -> Result<(), Refusal> {
-        let held = match admitted {
-            Admission::Screen(held) => held,
-            Admission::Typed => TalkHeld::default(),
+        let (held, target) = match admitted {
+            Admission::Screen(held, target) => (held, target),
+            Admission::Typed => (TalkHeld::default(), None),
             Admission::NoVoiceOwner => return Err(Refusal::NoAdmission),
         };
         if self.quit || self.peek.is_none() {
@@ -2153,6 +2162,7 @@ impl Shell {
                 Scenes::Refused(_) => Unchanged::Own(Changed::default()),
             },
             phase: WatchPhase::Covering(held, None),
+            target,
         });
         self.excluding(now);
         Ok(())
@@ -2173,6 +2183,9 @@ impl Shell {
             && !self.watch_failed
             && self.keys.heard()
             && !watch.display.is_set()
+            && watch.target.is_none_or(|target| {
+                matches!(&self.scenes, Scenes::Drawn(drawings) if drawings.release_current(target))
+            })
             && match (&watch.unchanged, &self.scenes) {
                 (Unchanged::Own(changed), _) => !changed.is_set(),
                 // Before its release starts the watch there is nothing to read.
@@ -2202,6 +2215,7 @@ impl Shell {
         };
         let live = (watch.phase.gesture()).is_none_or(|gesture| self.hold.state.live(gesture));
         if live
+            && self.watch_holds(&watch)
             && matches!(watch.phase, WatchPhase::Covering(..))
             && self.capture.stand() == Stand::Acquiring
         {
@@ -2214,7 +2228,10 @@ impl Shell {
                 let ticket = match ticket {
                     Some(ticket) => match self.hold_covered(ticket, Ok(watch.lease), now) {
                         Some(ticket) => Some(ticket),
-                        None => return self.capture.revoke(),
+                        None => {
+                            self.fade_picture(watch.input, now);
+                            return self.capture.revoke();
+                        }
                     },
                     None => None,
                 };
@@ -2254,6 +2271,7 @@ impl Shell {
             return;
         }
         let started = !matches!(watch.phase, WatchPhase::Covering(..));
+        self.fade_picture(watch.input, now);
         match watch.phase {
             WatchPhase::Covering(_, Some(ticket)) => {
                 self.hold_covered(ticket, Err(Error::Busy), now);

@@ -131,6 +131,7 @@ fn unread_on(
     let (painter, stage) = fixture::painter();
     let mut drawings = Drawings::new(staged(), painter, Box::new(|_| {}), system_dark);
     drawings.cursor = || None;
+    drawings.display_at = |_| None;
     drawings.primary = || {
         let display = PhysicalRect {
             origin: [0, 0],
@@ -463,6 +464,138 @@ fn a_release_s_screen_goes_once_after_its_last_exclude_and_its_key_up_after_it()
         kumochi_protocol::geometry::VisiblePath::default(),
         "a hold with no drawn line releases no ink"
     );
+}
+
+#[test]
+fn a_drawn_hold_waits_for_its_frozen_frame_and_releases_only_that_faded_ink() {
+    use kumochi_protocol::geometry::VisiblePoint;
+
+    let up = Instant::now();
+    let down = up - Duration::from_millis(1250);
+    let (mut shell, stage, heard) = screen_ready(down);
+    let (join, _) = screen_hold(&mut shell, &stage, down);
+    let Scenes::Drawn(drawings) = &mut shell.scenes else {
+        unreachable!("the shell draws");
+    };
+    drawings.cursor = || Some(ACROSS);
+    shell.stage(stage.tick_at(down, Some(Duration::from_millis(8))));
+    shell.drawn();
+    told(&heard);
+    release(&mut shell, PhysicalPoint([903, 321]), up);
+    assert!(
+        exclusions(&mut shell).is_empty(),
+        "the first frame is still out"
+    );
+    shell.stage_at(stage.hold_answer(1251, None).expect("moving frame"), up);
+    assert!(
+        exclusions(&mut shell).is_empty(),
+        "a moving frame is not the frozen one even if it drew after key-up"
+    );
+    shell.drawn();
+    shell.stage_at(
+        stage
+            .hold_answer(1250, Some(up))
+            .expect("a new frozen frame"),
+        up + Duration::from_nanos(1),
+    );
+    let excludes = snapshots(&mut shell, up);
+    assert_eq!(
+        shell.capture.stand(),
+        Stand::Acquiring,
+        "the frozen frame opens the cover"
+    );
+    land(&mut shell, excludes, up);
+    let exclude = drawing_exclude(&stage);
+    drawing_excluded(&mut shell, &stage, exclude, up);
+    let lease = start(&mut shell).expect("watch starts");
+    receipt(&mut shell, join, up);
+    watch_started(&mut shell, lease, up);
+    let sent = told(&heard);
+    let [
+        ControlToBrain::ScreenReleaseVisible { ink, pointer, .. },
+        ControlToBrain::KeyUp { .. },
+    ] = &sent[..]
+    else {
+        panic!("one release precedes key-up: {sent:?}");
+    };
+    assert_eq!(*pointer, ReleasePointer(PhysicalPoint([903, 321])));
+    assert_eq!(ink.display.0.size, [2560, 1440]);
+    assert_eq!(
+        ink.path.points(),
+        [
+            VisiblePoint {
+                point: ORIGIN,
+                alpha: std::num::NonZeroU8::new(128).unwrap()
+            },
+            VisiblePoint {
+                point: ACROSS,
+                alpha: std::num::NonZeroU8::MAX
+            },
+        ]
+    );
+    let line = |shell: &Shell| {
+        let Scenes::Drawn(drawings) = &shell.scenes else {
+            unreachable!("the shell draws");
+        };
+        let line = drawings.hold_line().expect("the trail still stands");
+        (line.start, line.frozen_at, line.samples.len())
+    };
+    let still = up + Duration::from_millis(500);
+    shell.stage_at(stage.tick_at(still, None), still);
+    assert_eq!(line(&shell), (down, Some(up), 2));
+    for (generation, capture_for) in [(2, CaptureFor::Gesture(G1)), (1, CaptureFor::Turn(1))] {
+        shell.apply(LinkEvent::CaptureDone {
+            generation,
+            capture_for,
+        });
+        shell.exclusion_turn(still);
+        assert_eq!(
+            line(&shell),
+            (down, Some(up), 2),
+            "the wrong completion cannot thaw it"
+        );
+    }
+    let before = Instant::now();
+    shell.apply(LinkEvent::CaptureDone {
+        generation: 1,
+        capture_for: CaptureFor::Gesture(G1),
+    });
+    let after = Instant::now();
+    let (resumed, frozen, points) = line(&shell);
+    assert_eq!((frozen, points), (None, 2));
+    let resumed_at = |at: Instant| down + at.saturating_duration_since(up);
+    assert!((resumed_at(before)..=resumed_at(after)).contains(&resumed));
+}
+
+#[test]
+fn a_drawn_hold_has_two_refresh_intervals_to_freeze_or_releases_voice_only() {
+    let up = Instant::now();
+    let down = up - Duration::from_millis(1250);
+    let (mut shell, stage, heard) = screen_ready(down);
+    let (join, _) = screen_hold(&mut shell, &stage, down);
+    let Scenes::Drawn(drawings) = &mut shell.scenes else {
+        unreachable!("the shell draws");
+    };
+    drawings.cursor = || Some(ACROSS);
+    shell.stage(stage.tick_at(down, Some(Duration::from_millis(8))));
+    shell.drawn();
+    told(&heard);
+    release(&mut shell, ACROSS, up);
+    let bound = up + Duration::from_millis(16);
+    assert_eq!(shell.picture_due(), Some(bound));
+    shell.stage_at(stage.hold_answer(1251, None).expect("moving frame"), up);
+    shell.drawn();
+    let frozen = stage.hold_answer(1250, Some(up)).expect("frozen frame");
+    receipt(&mut shell, join, up);
+    shell.due(bound - Duration::from_nanos(1));
+    assert_eq!(shell.picture_due(), Some(bound));
+    assert_eq!(counts(&told(&heard)), (0, 0));
+    shell.stage_at(frozen, bound);
+    assert_eq!(shell.picture_due(), None);
+    assert!(exclusions(&mut shell).is_empty());
+    assert_eq!(counts(&told(&heard)), (0, 1));
+    shell.due(bound);
+    assert_eq!(counts(&told(&heard)), (0, 0));
 }
 
 /// A screen hold released and covering: its windows' excludes landed and the drawing's still out,
@@ -1859,6 +1992,89 @@ fn a_release_reads_the_primary_display_again() {
 }
 
 #[test]
+fn a_stable_secondary_display_releases_without_the_primary_trail() {
+    let now = Instant::now();
+    let point = PhysicalPoint([-320, 180]);
+    let second = PhysicalRect {
+        origin: [-1920, 0],
+        size: [1920, 1080],
+    };
+    let (mut shell, stage, heard) = screen_ready(now);
+    let (join, _) = screen_hold(&mut shell, &stage, now);
+    let Scenes::Drawn(drawings) = &mut shell.scenes else {
+        unreachable!("the shell draws");
+    };
+    drawings.display_at = |_| {
+        Some((
+            PhysicalRect {
+                origin: [-1920, 0],
+                size: [1920, 1080],
+            },
+            1.25,
+        ))
+    };
+    drawings.cursor = || Some(ACROSS);
+    shell.stage(stage.tick_at(now, None));
+    told(&heard);
+    release(&mut shell, point, now);
+    let excludes = snapshots(&mut shell, now);
+    land(&mut shell, excludes, now);
+    let exclude = drawing_exclude(&stage);
+    drawing_excluded(&mut shell, &stage, exclude, now);
+    let lease = start(&mut shell).expect("watch starts on a known secondary");
+    receipt(&mut shell, join, now);
+    watch_started(&mut shell, lease, now);
+    let sent = told(&heard);
+    let [
+        ControlToBrain::ScreenReleaseVisible { ink, pointer, .. },
+        ControlToBrain::KeyUp { .. },
+    ] = &sent[..]
+    else {
+        panic!("one screen release, then one key-up: {sent:?}");
+    };
+    assert_eq!(
+        (*pointer, ink.display.0, ink.path.points()),
+        (ReleasePointer(point), second, &[][..])
+    );
+}
+
+#[test]
+fn a_display_or_scale_change_after_cover_refuses_the_release() {
+    for scale_only in [false, true] {
+        let now = Instant::now();
+        let (mut shell, heard, join, lease) = starting(now);
+        let Scenes::Drawn(drawings) = &mut shell.scenes else {
+            unreachable!("the shell draws");
+        };
+        drawings.primary = if scale_only {
+            || {
+                Some((
+                    PhysicalRect {
+                        origin: [0, 0],
+                        size: [2560, 1440],
+                    },
+                    1.25,
+                ))
+            }
+        } else {
+            || {
+                Some((
+                    PhysicalRect {
+                        origin: [0, 0],
+                        size: [2400, 1440],
+                    },
+                    1.0,
+                ))
+            }
+        };
+        receipt(&mut shell, join, now);
+        watch_started(&mut shell, lease, now);
+        assert_eq!(counts(&told(&heard)), (0, 1), "voice only after a change");
+        assert!(given_back(&shell));
+    }
+}
+
+#[test]
 fn replacing_the_display_notification_before_key_up_refuses_even_at_the_same_bounds() {
     let now = Instant::now();
     let (mut shell, stage, heard) = screen_ready(now);
@@ -2554,7 +2770,7 @@ fn a_hold_after_a_typed_capture_covers_once_capture_failed_arrives() {
     assert!(!typed.shell.capture.has_published_capture(now));
     ended(&mut typed.shell);
     restored(&mut typed, now);
-    let held = Admission::Screen(TalkHeld::default());
+    let held = Admission::Screen(TalkHeld::default(), None);
     assert_eq!(
         (typed.shell).request_capture(CaptureFor::Gesture(G1), held, now),
         Ok(())

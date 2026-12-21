@@ -11,7 +11,7 @@ use std::{
 };
 
 use kumochi_protocol::{
-    geometry::{DisplayRef, PhysicalPoint, PhysicalRect, TrailSample, WindowRef},
+    geometry::{DisplayRef, PhysicalPoint, PhysicalRect, TrailSample, VisibleTrail, WindowRef},
     message::{
         DataToShell, GestureId, LeaseGeneration, SceneDescriptorV1, SceneId, SceneSnapshotChunk,
     },
@@ -209,6 +209,7 @@ fn a_hold_releases_only_the_ink_of_its_last_confirmed_frame() {
         gesture,
         display,
         start: now,
+        frozen_at: None,
         samples: &samples,
         width: 5.0,
     };
@@ -219,7 +220,7 @@ fn a_hold_releases_only_the_ink_of_its_last_confirmed_frame() {
         None,
         "submission is not a presentation"
     );
-    let receipt = answer(&inbox, Outcome::Presented).with_hold(Some(1500));
+    let receipt = answer(&inbox, Outcome::Presented).with_hold(Some(Ok(1500)));
     painter.take(receipt, &frames.borrow(), now);
     let trail = painter
         .visible_hold(gesture)
@@ -254,7 +255,7 @@ fn a_hold_releases_only_the_ink_of_its_last_confirmed_frame() {
         None,
         "unconfirmed ink may have replaced the old frame"
     );
-    let refused = answer(&inbox, Outcome::Presented);
+    let refused = answer(&inbox, Outcome::Presented).with_hold(Some(Err(())));
     painter.take(refused, &frames.borrow(), now);
     assert_eq!(
         painter.visible_hold(gesture),
@@ -265,13 +266,166 @@ fn a_hold_releases_only_the_ink_of_its_last_confirmed_frame() {
     painter.set_hold(line);
     assert!(painter.paint(&frames.borrow(), now).submitted);
     painter.cut(&frames.borrow(), now);
-    let stale = answer(&inbox, Outcome::Presented).with_hold(Some(1500));
+    let stale = answer(&inbox, Outcome::Presented).with_hold(Some(Ok(1500)));
     painter.take(stale, &frames.borrow(), now);
     assert_eq!(
         painter.visible_hold(gesture),
         None,
         "a cut fences an older receipt"
     );
+}
+
+#[test]
+fn a_stationary_expired_blank_cannot_clear_a_strokes_capture_refusal() {
+    let (_, frames, now) = presenter(&[OTHER]);
+    let (mut painter, inbox) = painter();
+    shown_host(&mut painter, &inbox, &frames, now);
+    let points = [
+        TrailSample {
+            offset: [4, 6],
+            born_ms: 0,
+        },
+        TrailSample {
+            offset: [18, 8],
+            born_ms: 0,
+        },
+    ];
+    let line = HoldLine {
+        gesture: GestureId(1),
+        display: DisplayRef(PhysicalRect {
+            origin: [0, 0],
+            size: [32, 16],
+        }),
+        start: now,
+        frozen_at: None,
+        samples: &points,
+        width: 5.0,
+    };
+    painter.set_hold(line);
+    assert!(painter.paint(&frames.borrow(), now).submitted);
+    let refused = answer(&inbox, Outcome::Presented).with_hold(Some(Err(())));
+    painter.take(refused, &frames.borrow(), now);
+    assert_eq!(painter.visible_hold(line.gesture), None);
+    painter.set_hold(line);
+    assert!(painter.paint(&frames.borrow(), now).submitted);
+    let blank = answer(&inbox, Outcome::Presented).with_hold(Some(Ok(1500)));
+    painter.take(blank, &frames.borrow(), now);
+    assert_eq!(
+        painter.visible_hold(line.gesture),
+        None,
+        "a refused stroke cannot regain capture eligibility by expiring"
+    );
+    assert!(!painter.freeze_hold(line.gesture, now));
+}
+
+fn timed_line(at: Instant) -> HoldLine<'static> {
+    HoldLine {
+        gesture: GestureId(1),
+        display: DisplayRef(PhysicalRect {
+            origin: [0, 0],
+            size: [32, 16],
+        }),
+        start: at,
+        frozen_at: None,
+        width: 5.0,
+        samples: &[
+            TrailSample {
+                offset: [4, 6],
+                born_ms: 0,
+            },
+            TrailSample {
+                offset: [18, 8],
+                born_ms: 0,
+            },
+        ],
+    }
+}
+
+#[test]
+fn an_admitted_stationary_trail_repaints_until_it_can_freeze_as_a_blank() {
+    let (_, frames, now) = presenter(&[OTHER]);
+    let (mut painter, inbox) = painter();
+    shown_host(&mut painter, &inbox, &frames, now);
+    let line = timed_line(now);
+    painter.set_hold(line);
+    assert!(painter.paint(&frames.borrow(), now).submitted);
+    let draw = answer(&inbox, Outcome::Presented).with_hold(Some(Ok(1250)));
+    painter.take(draw, &frames.borrow(), now);
+    assert!(!painter.owed());
+    painter.set_hold(line);
+    assert!(painter.owed(), "stationary ink keeps repainting to fade");
+    let at = now + Duration::from_millis(1500);
+    assert!(painter.freeze_hold(line.gesture, at));
+    assert!(painter.paint(&frames.borrow(), at).submitted);
+    let draw = answer(&inbox, Outcome::Presented).with_hold(Some(Ok(1500)));
+    painter.take(draw, &frames.borrow(), at);
+    assert_eq!(
+        painter.visible_hold(line.gesture),
+        Some(VisibleTrail {
+            display: line.display,
+            path: Default::default()
+        })
+    );
+}
+
+#[test]
+fn a_refusal_from_the_same_gesture_but_a_different_hold_start_cannot_poison_the_new_one() {
+    let (_, frames, now) = presenter(&[OTHER]);
+    let (mut painter, inbox) = painter();
+    shown_host(&mut painter, &inbox, &frames, now);
+    let line = timed_line(now);
+    painter.set_hold(line);
+    assert!(painter.paint(&frames.borrow(), now).submitted);
+    let old = answer(&inbox, Outcome::Presented).with_hold(Some(Err(())));
+    let start = now + Duration::from_millis(1);
+    painter.set_hold(timed_line(start));
+    assert!(painter.freeze_hold(line.gesture, start));
+    painter.take(old, &frames.borrow(), start);
+    assert!(painter.paint(&frames.borrow(), start).submitted);
+    let draw = answer(&inbox, Outcome::Presented).with_hold(Some(Ok(0)));
+    painter.take(draw, &frames.borrow(), start);
+    assert_eq!(
+        painter
+            .visible_hold(line.gesture)
+            .map(|trail| trail.path.points().len()),
+        Some(2),
+    );
+}
+
+#[test]
+fn cut_hide_and_host_loss_permanently_invalidate_the_frozen_ink() {
+    for interruption in ["cut", "hide", "loss"] {
+        let (_, frames, now) = presenter(&[OTHER]);
+        let (mut painter, inbox) = painter();
+        let host = shown_host(&mut painter, &inbox, &frames, now);
+        let line = timed_line(now);
+        painter.set_hold(line);
+        assert!(painter.freeze_hold(line.gesture, now));
+        assert!(painter.paint(&frames.borrow(), now).submitted);
+        let draw = answer(&inbox, Outcome::Presented).with_hold(Some(Ok(0)));
+        painter.take(draw, &frames.borrow(), now);
+        assert!(painter.frozen_hold_valid(line.gesture));
+        match interruption {
+            "cut" => painter.cut(&frames.borrow(), now),
+            "hide" => painter.hidden(host),
+            "loss" => {
+                let ended = Event::report(
+                    &inbox,
+                    Report::Ended {
+                        host,
+                        why: HostEnd::Device,
+                    },
+                );
+                painter.take(ended, &frames.borrow(), now);
+            }
+            _ => unreachable!(),
+        }
+        assert!(
+            painter.hold_refused(),
+            "{interruption} invalidates the release, not just host readiness"
+        );
+        assert_eq!(painter.visible_hold(line.gesture), None, "{interruption}");
+    }
 }
 
 /// The fake stage's answer to the oldest queued frame: each listed picture earns `outcome`, and

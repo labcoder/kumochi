@@ -677,9 +677,15 @@ impl Brain {
                     self.hold_decode(link)?;
                 }
             }
-            ControlToBrain::ExclusionLapsed { lease } if self.holds.lease_lapsed(*lease) => {}
-            // Recorded for typed screen turns; neither is a hold's.
             ControlToBrain::ExclusionLapsed { lease } => {
+                if let Some(capture_for) = self.holds.lease_lapsed(*lease) {
+                    link.control(&ControlToShell::CaptureFailed {
+                        capture_for,
+                        reason: CaptureFailure::Unavailable,
+                    })?;
+                    self.hold_screen_settled(link)?;
+                    return Ok(true);
+                }
                 self.holds.typed_control(Some(*lease), None);
                 return Ok(false);
             }
@@ -1298,39 +1304,57 @@ impl Brain {
         link: &mut Link<'_, '_>,
     ) -> Result<(), Full> {
         let capture_for = event.key.capture_for();
+        let current_epoch = event.key.epoch() == self.epoch;
+        let legacy = if self.holds.waits_for_seal(event.key) {
+            None
+        } else {
+            match event.outcome {
+                Outcome::Held => Some(ControlToShell::CaptureDone { capture_for }),
+                Outcome::Closed(_) | Outcome::Unsupported if event.generation.is_none() => {
+                    Some(ControlToShell::CaptureFailed {
+                        capture_for,
+                        reason: CaptureFailure::Unavailable,
+                    })
+                }
+                _ => None,
+            }
+        };
         let unsupported = matches!(event.outcome, Outcome::Unsupported);
         // Only ever cleared, so nothing later in the session offers screen holds again.
         if unsupported {
             self.holds.display_capture = false;
         }
-        let mut lease = match event.outcome {
-            _ if event.key.epoch() != self.epoch => None,
-            Outcome::Held => Some(ControlToShell::CaptureDone { capture_for }),
-            Outcome::Closed(_) | Outcome::Unsupported if event.generation.is_none() => {
-                Some(ControlToShell::CaptureFailed {
-                    capture_for,
-                    reason: CaptureFailure::Unavailable,
-                })
-            }
-            Outcome::Sealed(_) | Outcome::Closed(_) | Outcome::Unsupported => None,
-        };
         let accepted = self.holds.screen_event(event);
-        if accepted == ScreenAcceptance::ExpiredHeld && lease.is_some() {
-            lease = Some(ControlToShell::CaptureFailed {
-                capture_for,
-                reason: CaptureFailure::Unavailable,
-            });
-        }
         #[cfg(test)]
-        if accepted == ScreenAcceptance::Sealed {
+        if matches!(accepted, ScreenAcceptance::Sealed { .. }) {
             self.observer.send(super::Seen::PictureSealed).ok();
         }
-        if let Some(message) = lease {
-            link.control(&message)?;
+        if current_epoch {
+            match accepted {
+                ScreenAcceptance::Held { complete: true }
+                | ScreenAcceptance::Sealed { complete: true } => {
+                    link.control(&ControlToShell::CaptureDone { capture_for })?;
+                }
+                ScreenAcceptance::Closed { complete: true } => {
+                    link.control(&ControlToShell::CaptureFailed {
+                        capture_for,
+                        reason: CaptureFailure::Unavailable,
+                    })?;
+                }
+                _ => {
+                    if let Some(message) = legacy {
+                        link.control(&message)?;
+                    }
+                }
+            }
         }
         if unsupported {
             self.screen_holds_changed(link)?;
         }
+        self.hold_screen_settled(link)
+    }
+
+    fn hold_screen_settled(&mut self, link: &mut Link<'_, '_>) -> Result<(), Full> {
         let waited = self
             .holds
             .pending

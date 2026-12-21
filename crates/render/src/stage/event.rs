@@ -380,12 +380,12 @@ impl Event {
         &self.report
     }
 
-    pub(crate) fn hold_frame(&self) -> Option<(super::HoldLine<'_>, u32)> {
+    pub(crate) fn hold_frame(&self) -> Option<(super::HoldLine<'_>, Option<Result<u32, ()>>)> {
         let frame = self.frame.as_ref()?;
-        Some((frame.line().hold()?, frame.hold_ms?))
+        Some((frame.line().hold()?, frame.hold_ms))
     }
 
-    pub(crate) fn with_hold(mut self, hold_ms: Option<u32>) -> Self {
+    pub(crate) fn with_hold(mut self, hold_ms: Option<Result<u32, ()>>) -> Self {
         if let Some(frame) = self.frame.as_mut() {
             frame.hold_ms = hold_ms;
         }

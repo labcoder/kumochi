@@ -606,6 +606,7 @@ async fn hold_and_typed_captures_exclude_each_other() {
             lease: LEASE,
             stop: Arc::default(),
             until: far,
+            finish_at_seal: false,
         },
     );
     assert_eq!(desk.turn(desk.typed(1, "words", 1, FRESH)), None);

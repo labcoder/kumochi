@@ -414,13 +414,20 @@ mod tests {
         // A straight run of 300 points and then nothing but turns.
         let place = |index: i32| at(24 + 3 * index, 3 * (index % 2) * i32::from(index >= 300));
         let mut path = recorder(1.0);
+        let start = path.at;
         for index in 0..2_047 {
             assert!(path.sample(place(index)), "{index}");
         }
         assert!(path.points().len() <= 1_536);
-        let mut supplied = std::iter::once(ORIGIN).chain((0..2_047).map(place));
-        for kept in path.points() {
-            assert_eq!(supplied.find(|point| point == kept), Some(*kept));
+        let mut supplied = std::iter::once((ORIGIN, start + Duration::from_secs(1))).chain(
+            (0_u32..2_047).map(|i| {
+                let point = place(i32::try_from(i).unwrap());
+                (point, start + Duration::from_secs(u64::from(i + 1)))
+            }),
+        );
+        assert_eq!(path.path.timed().count(), path.points().len());
+        for kept in path.path.timed() {
+            assert_eq!(supplied.find(|(point, _)| *point == kept.0), Some(kept));
         }
         assert_eq!(path.points().first(), Some(&ORIGIN));
         assert_eq!(path.points().last(), Some(&place(2_046)));

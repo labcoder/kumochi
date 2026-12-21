@@ -3,7 +3,7 @@
 //! before the one `ScreenRelease` goes. Whatever stops it short leaves the hold voice only, and
 //! its line says why (voice.md).
 
-use kumochi_protocol::geometry::{DisplayRef, PhysicalPoint, PointerPath, VisibleTrail};
+use kumochi_protocol::geometry::{PhysicalPoint, PointerPath, VisibleTrail};
 use kumochi_protocol::message::{GestureId, LeaseGeneration};
 
 use super::line::Sampler;
@@ -30,7 +30,7 @@ pub struct Screen<'a> {
     pub offer: Option<Offer>,
 }
 
-/// A screen release waiting for the host to stop the line and cover presence. No `Debug`: it
+/// A screen release waiting for the host to settle the line and cover presence. No `Debug`: it
 /// carries where the pointer was.
 #[must_use]
 pub struct Cover {
@@ -41,8 +41,8 @@ pub struct Cover {
 }
 
 impl Cover {
-    pub const fn released_at(&self) -> (PhysicalPoint, u64) {
-        (self.pointer, self.qpc)
+    pub const fn pointer(&self) -> PhysicalPoint {
+        self.pointer
     }
 }
 
@@ -52,15 +52,6 @@ pub struct Watch {
     pub gesture: GestureId,
     session: Session,
     release: HoldRelease,
-}
-
-impl Watch {
-    pub const fn visible_display(&self) -> Option<DisplayRef> {
-        match &self.release.ink {
-            HoldInk::Opaque(_) => None,
-            HoldInk::Visible(ink) => Some(ink.display),
-        }
-    }
 }
 
 impl Owner<'_> {

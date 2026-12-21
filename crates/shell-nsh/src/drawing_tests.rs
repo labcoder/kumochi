@@ -1471,6 +1471,7 @@ impl Rig {
     fn start_line(&mut self, primary: Primary) {
         self.drawings.cursor = pointer;
         self.drawings.primary = primary;
+        self.drawings.display_at = |_| None;
         self.drawings
             .start_line(GestureId(1), PhysicalPoint([100, 100]), Instant::now());
         drop(self.stage().controls());
@@ -1548,18 +1549,32 @@ fn a_stopped_line_clears_and_retires_its_host() {
     };
     let opened = rig.stage().opened(host, request);
     rig.driver().stage(opened);
-    assert_eq!(
-        rig.drawings
-            .release_line(GestureId(1), PhysicalPoint([200, 100]), u64::MAX),
-        None,
-        "a sampled trail with no presentation receipt cannot go to the release"
-    );
+    rig.drawings.stop_line();
     rig.driver().settle();
     let asked = rig.stage().controls();
     let retires = asked
         .iter()
         .filter(|asked| matches!(asked, Asked::Retire { .. }));
     assert_eq!((rig.line(), retires.count()), (None, 1));
+}
+
+#[test]
+fn an_ended_host_cannot_reopen_from_its_old_hold_line() {
+    let mut rig = Rig::new();
+    rig.start_line(PRIMARY_1440);
+    let asked = rig.tick_at([200, 100], Instant::now());
+    let [(host, request)] = opens(&asked)[..] else {
+        panic!("the line opened a host");
+    };
+    let opened = rig.stage().opened(host, request);
+    rig.driver().stage(opened);
+    let ended = rig.stage().report(Report::Ended {
+        host,
+        why: kumochi_render::HostEnd::Device,
+    });
+    rig.driver().stage(ended);
+    let asked = rig.tick_at([240, 100], Instant::now());
+    assert_eq!((rig.line(), opens(&asked).len()), (None, 0));
 }
 
 /// With no line running, a tick at rest asks for no other. Mutation: keep ticking with no line.
@@ -1579,9 +1594,9 @@ fn a_pointer_off_the_display_leaves_the_release_an_empty_path() {
     let off = [2570, 100];
     rig.tick_at(off, Instant::now());
     assert_eq!(rig.line(), None);
-    assert_eq!(
+    assert!(matches!(
         rig.drawings
-            .release_line(GestureId(1), PhysicalPoint(off), u64::MAX),
-        None
-    );
+            .freeze_line(GestureId(1), PhysicalPoint(off), Instant::now()),
+        Freeze::Refused
+    ));
 }

@@ -2593,6 +2593,72 @@ fn an_upload_the_device_refuses_answers_nothing_presented_and_ends_the_host_afte
 
 #[cfg(windows)]
 #[test]
+fn a_live_hold_rebuilds_its_pruned_suffix_during_a_split_picture_upload() {
+    use crate::{HoldLine, limits::ROUND_POINTS, stage::LineBuf};
+    use kumochi_protocol::{
+        geometry::{DisplayRef, PhysicalRect, TrailSample},
+        message::GestureId,
+    };
+
+    let (mut rig, host, _) = opened();
+    let (one, tall) = (shape(1), long(2));
+    let (batch, from) = half(&rig, &one, &tall);
+    let size = rig.stage.direct().1.size();
+    let start = Instant::now();
+    let mut line = LineBuf::with_capacity(ROUND_POINTS);
+    line.set_hold(HoldLine {
+        gesture: GestureId(1),
+        display: DisplayRef(PhysicalRect {
+            origin: [0, 0],
+            size,
+        }),
+        start,
+        frozen_at: None,
+        samples: &[
+            TrailSample {
+                offset: [4, 4],
+                born_ms: 0,
+            },
+            TrailSample {
+                offset: [10, 10],
+                born_ms: 100,
+            },
+            TrailSample {
+                offset: [20, 10],
+                born_ms: 100,
+            },
+        ],
+        width: 8.0,
+    });
+    let last = rest(&rig, &tall, from);
+    let (yes, later) = (Outcome::Presented, Outcome::Dropped);
+    for (ms, batch, pictures, taken, indices) in [
+        (1499, Some(batch), [yes, later], Some(2), 72),
+        (1500, None, [yes, later], None, 36),
+        (1501, Some(last), [yes, yes], Some(1), 36),
+    ] {
+        let mut frame = rig.lease();
+        for (scene, view) in [(SceneId(1), &one), (SceneId(2), &tall)] {
+            assert_eq!(
+                frame.picture(scene, view.id(), None, None, None, |list| {
+                    list.push(super::filler_for(view, 0))
+                }),
+                Ok(true)
+            );
+        }
+        frame.set_line(&line);
+        rig.queue(host, frame, batch);
+        let at = start + Duration::from_millis(u64::from(ms));
+        rig.stage.turn(&|| at);
+        let event = rig.events.try_recv().expect("a frame receipt");
+        assert_eq!(event.hold_frame().map(|(_, draw)| draw), Some(Some(Ok(ms))));
+        assert_eq!(answers(&[*event.as_report()]), [(earned(&pictures), taken)]);
+        assert_eq!(rig.stage.direct().0.line_len(), indices);
+    }
+}
+
+#[cfg(windows)]
+#[test]
 fn a_long_geometry_whose_last_upload_passes_the_budget_builds_again_only_from_its_start() {
     let (one, tall) = (shape(1), long(2));
     let both = [(1, &one, None), (2, &tall, None)];

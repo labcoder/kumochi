@@ -1239,11 +1239,14 @@ flowchart LR
   the refresh clock however late the pump handles the tick, and hands the painter the timed line
   (`Painter::set_hold`) at the brain's edge width for that display (`2 · EDGE · shrink`). The host
   is wanted while the line has points, past the 24-logical-pixel dead zone, and ticks go on while
-  it runs, so `repaint_line` has nothing to do. A release freezes only the acknowledged visible
-  suffix before clearing the painter's line; the pointer at key-up selects the display but never
-  adds a point. Losing the host or receiving a new display notification invalidates the trail even
-  at the same bounds. An unavailable mask or unconfirmed frame leaves the hold voice only, not
-  an opaque capture. The keys read the pointer at a recognition and at each end
+  it runs, so `repaint_line` has nothing to do. At key-up, sampling stops and the stage draws
+  the exact frozen suffix. The hold has up to two refresh intervals for that frame's receipt,
+  then either covers for capture or settles voice-only. `Watch::display_at` selects the
+  display under key-up, never the nearest one; its bounds and scale are checked through cover
+  and watch. A stable secondary receives a picture without the primary trail. Losing the host
+  or receiving a new display notification invalidates the trail even at the same bounds.
+  A matching capture completion thaws the line so it continues fading without adding a point.
+  The keys read the pointer at a recognition and at each end
   they deliver (`HoldKey`'s `pointer`, a `ReleasePointer` whose `Debug` prints no numbers); an end
   only the fence sees has none. `Begin` shows the screen only under the offer its key-down
   saw, still current: `current_offer` is the brain's `ScreenHolds::On` for exactly the default

@@ -1758,6 +1758,7 @@ fn waiting() -> ScreenPart {
         lease: LEASE,
         stop: Arc::default(),
         until: Instant::now() + crate::screen::MAX_TTL,
+        finish_at_seal: false,
     }
 }
 
@@ -2137,6 +2138,7 @@ async fn only_a_waiting_parts_own_worker_finishes_it() {
             lease: LEASE,
             stop: Arc::default(),
             until: Instant::now() + crate::screen::MAX_TTL,
+            finish_at_seal: false,
         },
     );
     brain.holds.screen_event(event(0, sealed()));
@@ -2234,18 +2236,26 @@ async fn a_lapse_of_the_parts_own_lease_before_its_capture_closes_it() {
     let mut tap = Tap::from_env();
     let mut link = Link::new(&out, &queue, &ready_notify, &mut tap);
     let lapse = |lease| ControlToBrain::ExclusionLapsed { lease };
-    let part = |generation| ScreenPart::Capturing {
+    let part = |generation, finish_at_seal| ScreenPart::Capturing {
         generation,
         lease: LEASE,
         stop: Arc::default(),
         until: Instant::now() + crate::screen::MAX_TTL,
+        finish_at_seal,
     };
-    for (generation, lapsed, closes) in [
-        (None, LEASE, true),
-        (None, LeaseGeneration(5), false),
-        (Some(crate::screen::Generation(0)), LEASE, false),
+    for (generation, finish_at_seal, lapsed, closes) in [
+        (None, false, LEASE, true),
+        (None, false, LeaseGeneration(5), false),
+        (Some(crate::screen::Generation(0)), false, LEASE, false),
+        (
+            Some(crate::screen::Generation(0)),
+            true,
+            LeaseGeneration(5),
+            false,
+        ),
+        (Some(crate::screen::Generation(0)), true, LEASE, true),
     ] {
-        screen_hold(&mut brain, KEY, part(generation));
+        screen_hold(&mut brain, KEY, part(generation, finish_at_seal));
         let handled = brain.hold_control(&lapse(lapsed), &mut link).unwrap();
         let screen = &brain.holds.pending.as_ref().unwrap().screen;
         assert_eq!(handled, closes, "{generation:?} {lapsed:?}");
@@ -2469,6 +2479,7 @@ fn unanswered() -> ScreenPart {
         lease: LEASE,
         stop: Arc::default(),
         until: Instant::now() + crate::screen::MAX_TTL,
+        finish_at_seal: false,
     }
 }
 
@@ -2550,9 +2561,13 @@ async fn each_part_logs_one_line_with_the_cause_that_closed_it() {
             lease: LEASE,
             stop: Arc::default(),
             until: Instant::now() + crate::screen::MAX_TTL,
+            finish_at_seal: false,
         },
     );
-    assert!(brain.holds.lease_lapsed(LEASE));
+    assert_eq!(
+        brain.holds.lease_lapsed(LEASE),
+        Some(CaptureFor::Gesture(KEY.gesture))
+    );
     brain
         .holds
         .screen_event(event(None, screen::ending(Closed::Refused(Refusal::Stale))));

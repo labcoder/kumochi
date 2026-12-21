@@ -1639,8 +1639,8 @@ It is not a picture: it has no scene, ticket or geometry slot.
 ```mermaid
 flowchart LR
   A["Painter::set_hold"] --> B["FrameBuf trail and display"]
-  B -->|"stage clock selects the visible suffix"| C["Gpu::write_live_hold"]
-  C -->|"revision or visible suffix changed"| D["Mesh::hold_mask"]
+  B -->|"stage or frozen clock selects the visible suffix"| C["Gpu::write_live_hold"]
+  C -->|"revision or visible suffix changed"| D["Stream hold geometry into its own slot"]
   C --> E["One clock write on a clock-only frame"]
   D --> F["Mask and composite"]
   E --> F
@@ -1649,20 +1649,26 @@ flowchart LR
 
 - **Owner.** A timed sample packs two display-local coordinates and its millisecond birth in
   eight bytes. The painter and each frame buffer reserve room for `ROUND_POINTS` up front. The
-  painter retains the acknowledged trail separately; a queued, hidden, refused, or fenced frame
-  cannot replace it as release evidence. No older evidence is used while a frame is in flight.
+  painter retains the acknowledged trail separately. At release it submits a frozen clock and
+  waits up to two measured refresh intervals (34 ms before a refresh is known, from 8 to 68 ms
+  with the interval clamped). Presence is covered only after that freeze's matching receipt, not
+  a queued moving frame. Subsequent paints keep the same clock and samples until capture seals
+  or terminates. A cut, hide, host loss or mask refusal invalidates the frozen release.
 - **Stage.** One clock chooses the eligible suffix and the renderer acknowledges that exact
   clock only after the swap chain accepts the frame. This is not a compositor display timestamp:
-  FIFO can retain an accepted frame before the user sees it. A resize, unavailable mesh, or oversized or
-  over-budget mask can draw the pictures without hold ink; that frame cannot release the trail.
-  An empty eligible suffix is a valid blank. A barrier, hidden host or ended host clears the
-  live mask. No unsupported case repaints it as an opaque line.
+  FIFO can retain an accepted frame before the user sees it. An oversized or over-budget mask can
+  draw the pictures without hold ink; that stroke remains ineligible even if it later expires to
+  blank. A stroke that was not refused may freeze as a valid blank. A barrier, hidden or ended
+  host clears the live mask. No unsupported case repaints it as an opaque line.
 - **GPU.** `Gpu::open` makes the slot's vertex, index and piece buffers at the caps of an edge
   and a core, `LINE_VERTICES` and `LINE_INDICES` (2 × `ROUND_VERTICES`, 2 ×
   `ROUND_INDICES`) and 2 pieces, and charges them to the budget: 3,162,176 bytes.
-  The timed line writes geometry only when its revision or visible suffix changes; the draw
-  clock is a separate 16-byte uniform. The old opaque draw still stages the record buffer's
-  second-to-last slot. Points in both cases are in the target's pixels, not world units.
+  The timed line streams one pair at a time into the slot's mapped staging views only when its
+  geometry revision or visible suffix changes. It needs no second packed CPU mesh and uses
+  neither the picture build nor its scratch. The draw clock is a separate 16-byte uniform; only
+  the first transition to a frozen clock may rewind a queued moving frame. A repaint at the
+  same frozen clock writes neither geometry nor clock. The old opaque draw still stages the
+  record buffer's second-to-last slot. Points are in the target's pixels, not world units.
 
 ## The backing cards
 

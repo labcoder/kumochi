@@ -531,7 +531,7 @@ The brain reads it through `ScreenContext::ink`, which returns it only when it i
 lies inside the image, with `focus` inside the rectangle, so a bad worker answer reaches no model
 line.
 
-The dormant `ScreenReleaseVisible` route paints only the path from the presented trail. The
+The NativeShell `ScreenReleaseVisible` route paints only the path from the frozen trail. The
 worker requires the captured display to have the trail's bounds as well as passing its usual
 seal checks; it refuses rather than repainting the old path. The visible path uses per-point
 opacity, max coverage at each of four samples, and only the white rim's alpha above the pink
@@ -735,8 +735,9 @@ line when its prepared route can still answer. No lease ownership changes.
 The task runs `display` and `seal` by the deadline that check set. It never
 touches the part. Each answer comes back as a `ScreenEvent` keyed by the hold and the worker
 generation, on a channel the brain's hold loop selects beside audio and decoding:
-- `Held` fills in the part's generation, and sends `CaptureDone`, which releases the lease. A
-  capture that ends without a frame sends `CaptureFailed` instead.
+- `Held` fills in the part's generation. Empty and opaque releases send `CaptureDone` now.
+  A nonempty `ScreenReleaseVisible` keeps its trail frozen and sends `CaptureDone` only at its
+  matching seal. A failure before its completion sends `CaptureFailed` instead.
 - `Sealed` makes a capturing part with the same generation `Ready`. `Closed` gives it the class
   of the answer that ended it.
 - Anything for a hold that isn't pending, a part that isn't `Capturing` or another generation is
@@ -746,7 +747,8 @@ Every closer sets the part's stop flag. The task checks it before `seal`, and
 retires its frame instead of going on. A refusal after `Held` retires before it's reported, so the
 worker never keeps a frame for a part that has ended. A lapse of the part's own lease before its
 frame is captured closes it as `NotReady`, since a later frame can't be said to exclude Kumochi's
-windows; after `CaptureDone`, or for any other lease, a lapse is ignored.
+windows. With nonempty frozen ink, a lapse also closes the part while it is waiting for the seal.
+After `CaptureDone`, or for any other lease, a lapse is ignored.
 
 | Class | Worker answers |
 |---|---|

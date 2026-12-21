@@ -97,6 +97,8 @@ pub struct HoldLine<'a> {
     pub display: DisplayRef,
     /// The origin of the samples' millisecond clock.
     pub start: Instant,
+    /// The key-up clock, once the owner stops sampling and freezes the ink for capture.
+    pub frozen_at: Option<Instant>,
     /// Display-local samples, oldest first.
     pub samples: &'a [TrailSample],
     /// The edge's full width in physical pixels.
@@ -116,6 +118,7 @@ struct HoldMeta {
     gesture: GestureId,
     display: DisplayRef,
     start: Instant,
+    frozen_at: Option<Instant>,
     width: f32,
 }
 
@@ -183,6 +186,7 @@ impl LineBuf {
             gesture: hold.gesture,
             display: hold.display,
             start: hold.start,
+            frozen_at: hold.frozen_at,
             width: hold.width,
         };
         if self.hold == Some(meta) && self.samples == hold.samples {
@@ -202,9 +206,18 @@ impl LineBuf {
             gesture: meta.gesture,
             display: meta.display,
             start: meta.start,
+            frozen_at: meta.frozen_at,
             width: meta.width,
             samples: &self.samples,
         })
+    }
+
+    pub(crate) fn freeze(&mut self, gesture: GestureId, at: Instant) -> bool {
+        let Some(meta) = self.hold.as_mut().filter(|meta| meta.gesture == gesture) else {
+            return false;
+        };
+        meta.frozen_at = Some(at);
+        true
     }
 
     pub(crate) const SAMPLE_BYTES: usize = size_of::<[f32; 2]>() + size_of::<TrailSample>();
@@ -267,7 +280,7 @@ pub struct FrameBuf {
     records: Vec<Record>,
     swap: Option<Swap>,
     line: LineBuf,
-    pub(crate) hold_ms: Option<u32>,
+    pub(crate) hold_ms: Option<Result<u32, ()>>,
     most: [usize; 2],
 }
 

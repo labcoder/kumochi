@@ -427,6 +427,10 @@ pub(crate) trait Watch {
     /// The primary display, which a drawing's host covers, in physical desktop pixels, and its
     /// scale; none when it can't be read. Any thread.
     fn primary_display() -> Option<(PhysicalRect, f32)>;
+
+    fn display_at(point: PhysicalPoint) -> Option<(PhysicalRect, f32)> {
+        Self::primary_display().filter(|(display, _)| display.contains(point))
+    }
 }
 
 /// The engine's timers, which a paced frame loop waits on between the frames it draws.

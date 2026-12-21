@@ -402,8 +402,9 @@ instead of the opaque `PointerPath`. Each retained point has one nonzero opacity
 is empty for no ink or contains 2–2,048 points, with a maximum control payload of 22,602 bytes.
 The release pointer and its visible samples must be inside the named display. All lease, model,
 notice and deadline checks are shared. Neither release records its ink; the new variant does
-not change tag 30 or the cross-build bootstrap. The current producer still uses tag 30; the
-visible variant is for the matching trail renderer once it can attest what it showed.
+not change tag 30 or the cross-build bootstrap. NativeShell uses the visible variant. A nonempty
+visible path keeps its trail frozen and its exclusion lease outstanding until sealing, failure
+or expiry. Empty and opaque releases still end their lease when the worker holds the frame.
 
 `HeldScreen::Screen` (tag 3) is appended for a turn that carried the screen's picture. The store
 writes it as `screen` ([store](store.md#tables)), so a turn stored as `attached` still reads as

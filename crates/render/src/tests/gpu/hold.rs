@@ -4,7 +4,7 @@ use kumochi_protocol::{
 };
 
 use crate::{
-    Gpu, GpuFailure, HoldLine, Mesh, View,
+    Gpu, GpuFailure, HoldLine, View,
     stage::{Clock, FrameBuf, Hold},
 };
 use std::{
@@ -32,6 +32,7 @@ fn hold(start: Instant, revision: u64, births: &[u32]) -> Hold<'_> {
         width: 8.0,
         first: 0,
         plateau_ms: 0,
+        frozen: false,
     }
 }
 
@@ -64,13 +65,13 @@ fn a_live_hold_prunes_expired_geometry_and_interpolates_the_release_alphas() {
         gesture: GestureId(1),
         display,
         start,
+        frozen_at: None,
         samples: &samples,
         width: 8.0,
     };
-    let mut mesh = Mesh::new();
-    for (ms, middle) in [(1500, 153), (1550, 141)] {
+    for (ms, middle) in [(1499, 153), (1500, 153), (1550, 141)] {
         assert_eq!(
-            gpu.write_live_hold(&mut mesh, line, 1, start + Duration::from_millis(ms), IMAGE),
+            gpu.write_live_hold(line, 1, start + Duration::from_millis(ms), IMAGE),
             Some(u32::try_from(ms).unwrap())
         );
         gpu.draw(
@@ -85,17 +86,21 @@ fn a_live_hold_prunes_expired_geometry_and_interpolates_the_release_alphas() {
         )
         .expect("hold submitted");
         let pixels = gpu.read(&target);
-        assert_eq!(
-            pixels[3 * 24 + 3],
-            CLEAR,
-            "the expired prefix contributes no bridge"
-        );
+        if ms >= 1500 {
+            assert_eq!(
+                pixels[3 * 24 + 3],
+                CLEAR,
+                "the expired prefix contributes no bridge"
+            );
+            assert_eq!(gpu.line_len(), 36, "the new suffix still holds one segment");
+        } else {
+            assert_eq!(gpu.line_len(), 72, "the old suffix held two segments");
+        }
         assert!(
             pixels[8 * 24 + 12][3].abs_diff(middle) <= 2,
             "the midpoint interpolates the endpoint alphas"
         );
         assert_eq!(pixels[8 * 24 + 21], OPAQUE, "the head remains opaque");
-        mesh.begin(crate::GeometryId(1));
     }
     let oversized = [7680, 4320];
     let line = HoldLine {
@@ -105,15 +110,8 @@ fn a_live_hold_prunes_expired_geometry_and_interpolates_the_release_alphas() {
         }),
         ..line
     };
-    mesh.cancel();
     assert_eq!(
-        gpu.write_live_hold(
-            &mut mesh,
-            line,
-            2,
-            start + Duration::from_millis(1551),
-            oversized
-        ),
+        gpu.write_live_hold(line, 2, start + Duration::from_millis(1551), oversized),
         None,
         "the budget refuses the mask, without an opaque fallback"
     );
@@ -132,13 +130,8 @@ fn the_mask_interpolates_between_births_and_keeps_each_cap_at_its_birth() {
         points: &points,
         ..hold(start, 1, &[0, 500])
     };
-    gpu.write_hold_mask(
-        &mut Mesh::new(),
-        stroke,
-        start + Duration::from_millis(500),
-        IMAGE,
-    )
-    .expect("different births");
+    gpu.write_hold_mask(stroke, start + Duration::from_millis(500), IMAGE)
+        .expect("different births");
     gpu.draw(
         &target,
         &FrameBuf::new(),
@@ -192,16 +185,18 @@ fn the_mask_keeps_the_strongest_sample_and_does_not_rebuild_on_the_clock() {
         [[9, 7], [9, 11], [9, 13]].map(|[x, y]| pixels[y * 24 + x])
     };
     let start = Instant::now();
-    let mut mesh = Mesh::new();
-    gpu.write_hold_mask(&mut mesh, hold(start, 1, &[0; 3]), start, IMAGE)
+    gpu.write_hold_mask(hold(start, 1, &[0; 3]), start, IMAGE)
         .expect("mesh and full-target mask fit");
     assert_eq!(draw(&mut gpu), [OPAQUE, [0xff; 4], CLEAR]);
     assert_eq!(gpu.charged(), OPEN_BYTES + 24 * 16 * 20 + COVERAGE_BYTES);
-    let mut unused = Mesh::new();
     let half = start + Duration::from_millis(250);
-    gpu.write_hold_mask(&mut unused, hold(start, 1, &[0; 3]), half, IMAGE)
+    let clock_only = Hold {
+        points: &[],
+        births: &[],
+        ..hold(start, 1, &[0; 3])
+    };
+    gpu.write_hold_mask(clock_only, half, IMAGE)
         .expect("only a new clock");
-    assert!(unused.indices().is_empty(), "clock updates do not rebuild");
     let [core, rim, outside] = draw(&mut gpu);
     assert!(
         [[73, 10, 127, 127], [74, 10, 128, 128]].contains(&core),
@@ -210,17 +205,30 @@ fn the_mask_keeps_the_strongest_sample_and_does_not_rebuild_on_the_clock() {
     assert_eq!(rim, [core[3]; 4]);
     assert_eq!(outside, CLEAR);
     assert_eq!(
-        gpu.write_hold_mask(&mut unused, hold(start, 1, &[0; 3]), start, IMAGE),
+        gpu.write_hold_mask(clock_only, start, IMAGE),
         Err(GpuFailure::Mismatch),
         "an older clock does not replace the admitted one"
     );
     assert_eq!(draw(&mut gpu), [core, rim, outside]);
+    let frozen = Hold {
+        frozen: true,
+        ..clock_only
+    };
+    gpu.write_hold_mask(frozen, start, IMAGE)
+        .expect("key-up can freeze before a later queued moving frame without uploading geometry");
+    assert_eq!(draw(&mut gpu), [OPAQUE, [0xff; 4], CLEAR]);
+    assert_eq!(
+        gpu.write_hold_mask(clock_only, half, IMAGE),
+        Err(GpuFailure::Mismatch)
+    );
+    gpu.write_hold_mask(frozen, start, IMAGE)
+        .expect("the same frozen clock still has its mesh");
     let later = start + Duration::from_millis(500);
-    gpu.write_hold_mask(&mut mesh, hold(start, 2, &[0, 500, 500]), later, IMAGE)
+    gpu.write_hold_mask(hold(start, 2, &[0, 500, 500]), later, IMAGE)
         .expect("a later revision replaces the previous mesh");
     assert_eq!(draw(&mut gpu)[0], OPAQUE, "the new retrace is still opaque");
     assert_eq!(
-        gpu.write_hold_mask(&mut mesh, hold(start, 3, &[0, 500, 501]), later, IMAGE),
+        gpu.write_hold_mask(hold(start, 3, &[0, 500, 501]), later, IMAGE),
         Err(GpuFailure::Mismatch)
     );
     assert_eq!(draw(&mut gpu), [CLEAR; 3], "refusal clears the old mask");
@@ -255,13 +263,8 @@ fn a_new_rim_stays_opaque_where_it_crosses_a_fading_core() {
         points: &points,
         ..hold(start, 1, &[0, 0, 250, 250, 250])
     };
-    gpu.write_hold_mask(
-        &mut Mesh::new(),
-        crossing,
-        start + Duration::from_millis(250),
-        IMAGE,
-    )
-    .expect("an older horizontal core and a fresh vertical rim");
+    gpu.write_hold_mask(crossing, start + Duration::from_millis(250), IMAGE)
+        .expect("an older horizontal core and a fresh vertical rim");
     gpu.draw(
         &target,
         &FrameBuf::new(),
@@ -287,7 +290,7 @@ fn the_mask_refuses_before_allocating_past_its_budget() {
     let mut gpu = Gpu::software(OPEN_BYTES + COVERAGE_BYTES - 1).expect("software adapter");
     let start = Instant::now();
     assert_eq!(
-        gpu.write_hold_mask(&mut Mesh::new(), hold(start, 1, &[0; 3]), start, IMAGE),
+        gpu.write_hold_mask(hold(start, 1, &[0; 3]), start, IMAGE),
         Err(GpuFailure::Budget)
     );
     assert_eq!((gpu.charged(), gpu.line_len()), (OPEN_BYTES, 0));

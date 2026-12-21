@@ -218,6 +218,19 @@ impl Stage {
         Some(Event::frame(&self.inbox, report, frame.buf, frame.input))
     }
 
+    /// The answer to the oldest frame, with the clock its hold actually drew.
+    #[must_use]
+    pub fn hold_answer(&self, elapsed_ms: u32, frozen_at: Option<Instant>) -> Option<Event> {
+        self.answer(Outcome::Presented, None).map(|event| {
+            assert_eq!(
+                event.hold_frame().map(|(line, _)| line.frozen_at),
+                Some(frozen_at),
+                "the frame must carry the expected hold clock"
+            );
+            event.with_hold(Some(Ok(elapsed_ms)))
+        })
+    }
+
     /// The barrier `request` was taken and its cut presented.
     pub fn cleared(&self, request: RequestId) -> Event {
         let report = Report::Barrier {
@@ -234,10 +247,13 @@ impl Stage {
 
     /// A tick due now.
     pub fn tick(&self, interval: Option<Duration>) -> Event {
-        let tick = Tick {
-            at: Instant::now(),
-            interval,
-        };
+        self.tick_at(Instant::now(), interval)
+    }
+
+    /// A tick due on the fixture's clock.
+    #[must_use]
+    pub fn tick_at(&self, at: Instant, interval: Option<Duration>) -> Event {
+        let tick = Tick { at, interval };
         Event::report(&self.inbox, Report::Tick(tick))
     }
 }
