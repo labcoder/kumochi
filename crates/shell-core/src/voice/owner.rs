@@ -558,6 +558,7 @@ impl Owner<'_> {
     /// The brain was lost: unstored words go back through `restore` on the hold's own target.
     pub fn lose(&mut self, cx: &Ctx<'_>, restore: impl FnOnce(Content) -> bool) -> Steps {
         let mut steps = Steps::default();
+        cx.runs.discard_unconfirmed_voice_recovery(self.state);
         let target = (cx.runs.thread(), cx.runs.revision());
         if self
             .state

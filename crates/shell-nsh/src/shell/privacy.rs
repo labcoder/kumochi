@@ -69,10 +69,13 @@ impl Shell {
         thread: ThreadId,
         outcome: ClearChatOutcome,
     ) {
-        let update = self
-            .chat
-            .runs_mut()
-            .main_chat_cleared(generation, request, thread, outcome);
+        let update = self.chat.runs_mut().apply_main_chat_clear(
+            &mut self.hold.state,
+            generation,
+            request,
+            thread,
+            outcome,
+        );
         self.clear_said = match update {
             None | Some(ClearChatUpdate::Complete) => return,
             Some(ClearChatUpdate::Busy) => Some(Text::ClearChatBusy),

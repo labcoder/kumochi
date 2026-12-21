@@ -87,7 +87,7 @@ impl Panel {
         )
     }
 
-    pub(super) fn control_escape(&self, life: u64, key: &KeyEvent) {
+    pub(super) fn control_escape(self: &Rc<Self>, life: u64, key: &KeyEvent) {
         if &*key.key == "Escape"
             && !key.repeat
             && !key.default_prevented

@@ -44,6 +44,7 @@ const OTHER: SceneId = SceneId(10);
 const NEXT: SceneId = SceneId(30);
 
 const OPENED: Result<Opened, OpenFailure> = Ok(Opened {
+    origin: [0, 0],
     scale: 1.0,
     size: [8, 8],
     excluded: None,
@@ -1057,10 +1058,44 @@ fn a_partial_presentation_counts_ink_but_cannot_prove_the_pose() {
     let taken = painter.take(event, &frames.borrow(), now);
     assert!(taken.counted);
     assert_eq!(taken.presented_pose, None);
+    assert_eq!(
+        painter.presented_submission(frames.borrow().placements()),
+        None
+    );
 
     painter.paint(&frames.borrow(), now);
     let taken = painter.take(answer(&inbox, Outcome::Presented), &frames.borrow(), now);
     assert_eq!(taken.presented_pose, Some(frames.borrow().placements()));
+}
+
+#[test]
+fn the_picker_loses_its_exact_submission_even_when_the_next_paint_has_the_same_pose() {
+    let (_presenter, frames, now) = presenter(&[LIVE]);
+    let (mut painter, inbox) = painter();
+    let host = shown_host(&mut painter, &inbox, &frames, now);
+    assert!(painter.paint_pose(&frames.borrow(), now, 13).submitted);
+    painter.take(answer(&inbox, Outcome::Presented), &frames.borrow(), now);
+    assert_eq!(painter.presented_submission(13), Some(0));
+    assert_eq!(painter.presented_submission(14), None);
+
+    assert!(painter.paint_pose(&frames.borrow(), now, 13).submitted);
+    assert_eq!(painter.presented_submission(13), None);
+    painter.take(answer(&inbox, Outcome::Presented), &frames.borrow(), now);
+    assert_eq!(painter.presented_submission(13), Some(1));
+
+    painter.hidden(host);
+    assert_eq!(painter.presented_submission(13), None);
+    painter.shown(host);
+    assert!(painter.paint_pose(&frames.borrow(), now, 13).submitted);
+    painter.take(answer(&inbox, Outcome::Presented), &frames.borrow(), now);
+    assert_eq!(painter.presented_submission(13), Some(2));
+    painter.reconnect();
+    assert_eq!(painter.presented_submission(13), None);
+    assert!(painter.paint_pose(&frames.borrow(), now, 13).submitted);
+    painter.take(answer(&inbox, Outcome::Presented), &frames.borrow(), now);
+    assert_eq!(painter.presented_submission(13), Some(3));
+    painter.cut(&frames.borrow(), now);
+    assert_eq!(painter.presented_submission(13), None);
 }
 
 #[test]

@@ -422,7 +422,8 @@ pub enum ControlToBrain {
         /// Every known visible v1 scene's activated revision and finished objects.
         cuts: SceneCuts,
     },
-    /// The first paint containing a step; ordered before later cuts on this control pipe.
+    /// A step's first paint, or an activated screen step with all its marks dismissed by the user.
+    /// Ordered before later cuts on this control pipe.
     StepShown {
         /// The run that committed the step.
         run: RunId,
@@ -733,6 +734,15 @@ pub enum ControlToBrain {
         ink: Box<VisibleTrail>,
         /// The offer the hold was armed under.
         notice: Option<NoticeRevision>,
+    },
+    /// Dismiss one presented overlay card. It is not a run Stop or a bulk clear. Appended.
+    DismissDrawing {
+        /// The card's scene.
+        scene: SceneId,
+        /// The highest committed revision known at confirmation.
+        revision: u32,
+        /// The revision of the last known effective cut, or zero.
+        cut_revision: u32,
     },
 }
 

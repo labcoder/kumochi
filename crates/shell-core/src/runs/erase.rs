@@ -176,6 +176,10 @@ impl From<EraseState> for EraseUpdate {
 }
 
 impl Erase {
+    pub(super) fn pending(&self) -> bool {
+        self.connection.pending.is_some()
+    }
+
     pub(super) fn connected(&mut self, generation: u64) {
         if self.connection.generation != Some(generation) {
             self.connection = Connection {
@@ -297,7 +301,7 @@ impl Runs {
     /// Turns, holds and retries wait while an erase is pending, or while Clear is unanswered on
     /// the main chat.
     pub(super) fn write_blocked(&self) -> bool {
-        self.erase.connection.pending.is_some() || self.main_chat_write_blocked()
+        self.erase.pending() || self.main_chat_write_blocked()
     }
 
     /// Applies a `ProfileErase` from connection `generation`: an answer to this connection's

@@ -172,6 +172,7 @@ fn moved_reads_the_display_only_after_a_screen_change_main_noted() {
     };
     // No display reads as this, so each read reports a move.
     let elsewhere = window(Opened {
+        origin: [0, 0],
         scale: 7.0,
         size: [1, 1],
         excluded: None,

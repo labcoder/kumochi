@@ -169,6 +169,7 @@ fn display() -> Option<Opened> {
     (width != 0 && height != 0 && points != 0).then(|| Opened {
         scale: f32::from(width) / f32::from(points),
         size: [u32::from(width), u32::from(height)],
+        origin: [0, 0],
         excluded: None,
     })
 }
