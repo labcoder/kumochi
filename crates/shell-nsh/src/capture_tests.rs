@@ -1206,8 +1206,8 @@ fn a_refused_capture_lapse_disarms_the_rest_before_the_pump_waits() {
     let timer = |deadline| {
         let rest = (deadline == at).then(|| Rc::clone(&wait));
         async move {
-            let _rest = rest;
             std::future::pending::<()>().await;
+            drop(rest);
         }
     };
     let mut pump = pin!(run(

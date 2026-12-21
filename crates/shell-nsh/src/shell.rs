@@ -3042,9 +3042,7 @@ pub(crate) async fn run<F: Future<Output = ()>>(
         if shell.recovery == Recovery::Ended {
             break;
         }
-        if let Some((at, true)) = wake.armed
-            && !shell.fine_drawing_wait(at)
-        {
+        if wake.stale_fine(&shell) {
             wake.settle(&mut shell, due.as_mut());
             settle(&mut shell, &mut act, &mut post);
             continue;
@@ -3157,6 +3155,11 @@ struct Wake<'a, T> {
 }
 
 impl<T: Fn(Instant) -> F, F: Future<Output = ()>> Wake<'_, T> {
+    fn stale_fine(&self, shell: &Shell) -> bool {
+        self.armed
+            .is_some_and(|(at, fine)| fine && !shell.fine_drawing_wait(at))
+    }
+
     /// Settles the drawing; rearms only when the deadline or its precision changes.
     fn settle(&mut self, shell: &mut Shell, mut due: Pin<&mut Option<F>>) {
         let next = shell.drawn().map(|at| (at, shell.fine_drawing_wait(at)));
