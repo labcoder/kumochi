@@ -1764,17 +1764,20 @@ sequenceDiagram
 | held images | one, from its submit until its run takes it | a begin meanwhile is busy: its frames are dropped and its submit refused `ImageBusy` |
 | time | `IMAGE_UPLOAD_TIME` (10 s) from the reader taking the begin to the submit | the upload is zeroed and a late chunk dropped |
 | size | the JPEG header's, nonzero, at most 1568 a side, and at most 1280×720 for Claude Code | the submit is refused `ImageUnreadable` |
+| metadata | no APP1 (Exif, XMP), APP2 (ICC, MPF) or APP13 (IPTC) segment before the scan, which a seal strips | the submit is refused `ImageUnreadable` |
 
 The data reader takes each image frame as it arrives, so frames never wait in the turn queue and
 an upload never waits behind a run. It assembles the upload in one dump-excluded buffer of exactly
 `len` bytes in the pair's one slot, which the core shares: `Empty`, `Open` while arriving, `Ready`
-once whole and checked. Any submit closes an upload still arriving. Only the attached submit of the
-upload's own turn, whole, starting and ending as a JPEG, with a frame header whose size fits its
-recipient (read in place, no pixels decoded), makes it `Ready`; the turn queue then carries only
+once whole and checked. Any submit, repeat, replacement or question closes an upload still
+arriving. Only the attached submit of the upload's own turn, whole, starting and ending as a JPEG,
+with no source metadata and a frame header whose size fits its recipient (read in place once its
+segments are checked, no pixels decoded), makes it `Ready`; the turn queue then carries only
 the turn and whether its image is held. The core's timer, which a begin wakes, the next frame and
 the submit each zero an upload past its deadline. A `CancelPictured` covering the turn zeroes the
 slot at once, whether arriving or held, and keeps that turn's later upload from opening; so does
-the pair's end, before its grace. `ImageBytes` prints only its length, `ScreenRecipient` neither its
+the pair's end, before its grace. A `CancelPictured` the control leg reads during that grace still
+stops a run whose picture it covers, as it would with the shell there. `ImageBytes` prints only its length, `ScreenRecipient` neither its
 route nor its model, and the attached turn neither its words nor its recipient; the tap records no
 shell-to-brain data frame after the greeting. An unregistered queued pair refuses the image frames
 as it refuses turns. While `ATTACH_IMAGES` is off the brain drops every image frame, and refuses
@@ -1787,17 +1790,21 @@ sign-in is pinned. Only then does the image move, bytes and dump registration to
 slot to the run as the run's picture (`PictureOrigin::Attached`), with its real size. From there
 it is the typed screen picture's carriage: every build checks the frozen recipient, a send's grant
 waits for the store's `granted_image`, Stop ends the run, and a picture that may no longer go
-before any send fails the run with `ImageUnavailable` (its turn reads `unsent`). Turning showing
+before any send fails the run with `ImageUnavailable` (its turn reads `unsent`), whether its model
+stopped taking pictures, the first build found another sign-in, or the store refused its turn.
+Once a send may have carried it, the run ends with `ImageStopped` instead, which says the image
+may already have reached the model; neither ever names a screenshot. Turning showing
 the screen off withdraws desktop captures only, not an attached image. The request carries the
 `image-attached` developer line, never a screenshot's, and no canvas is ever drawn on it. A later
 Try again sends the words only.
 
 Each refusal answers its turn in place with `TurnRefused { reason }`, appended error keys 61 to
-65: `ImageUnreadable` (no whole upload, not a JPEG, or out of fit), `ImageBusy`,
+65 (66, `ImageStopped`, ends a run only): `ImageUnreadable` (no whole upload, not a sealed JPEG, or
+out of fit), `ImageBusy`,
 `ImageModelChanged` (the read choice isn't the shown kind and slug, or there's none),
 `ImageModelCantSee`, and `ImageUnavailable` (the read failed, nothing is signed in for it, or the
 run's picture can't go). A turn the user stopped, a blank one, or any while dormant has no
-reason. The pin is kind and slug, not the sign-in or the thread the shell showed: before the
+reason, whatever else would have refused it. The pin is kind and slug, not the sign-in or the thread the shell showed: before the
 switch turns on, the shell binds the image to its displayed recipient, pair and thread, drops it
 on a switch or reconnect, and never resends it or sends the words alone in its place.
 

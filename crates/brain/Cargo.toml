@@ -25,7 +25,8 @@ getrandom.workspace = true
 html5ever = "0.27"
 httparse = "1.10"
 image = { version = "0.25", default-features = false, features = ["jpeg"] }
-# An attached JPEG's size from its header, read in place: image's decoder copies its input first.
+# An attached JPEG's size from its header, read in place once its metadata is refused: image's
+# decoder copies its input first.
 zune-jpeg = "0.5"
 intl = { version = "0.6.5", default-features = false, features = ["spellout"] }
 # A task card's line as plain text: the same parser NativeShell renders replies with.

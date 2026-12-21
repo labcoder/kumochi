@@ -163,6 +163,55 @@ fn a_submit_holds_only_its_own_whole_jpeg_within_its_models_fit() {
     }
 }
 
+/// `jpeg` with a segment of `marker` holding `body` right after its start marker.
+fn with_segment(jpeg: &[u8], marker: u8, body: &[u8]) -> Vec<u8> {
+    let declared = u16::try_from(body.len() + 2).expect("a short segment");
+    let mut grown = jpeg[..2].to_vec();
+    grown.extend_from_slice(&[0xFF, marker]);
+    grown.extend_from_slice(&declared.to_be_bytes());
+    grown.extend_from_slice(body);
+    grown.extend_from_slice(&jpeg[2..]);
+    grown
+}
+
+/// A JPEG that carries source metadata isn't sealed: an Exif or XMP (APP1), ICC (APP2) or IPTC
+/// (APP13) segment before its scan is refused, as is one whose segment runs past its end, while
+/// another application segment passes. Mutation: read the header without checking its segments.
+#[test]
+fn a_submit_refuses_an_image_carrying_source_metadata() {
+    let now = Instant::now();
+    let mut uploads = on();
+    let image = jpeg();
+    for (turn, marker, sealed) in [
+        (1, 0xE1, false),
+        (2, 0xE2, false),
+        (3, 0xED, false),
+        (4, 0xE3, true),
+    ] {
+        upload(
+            &mut uploads,
+            turn,
+            &with_segment(&image, marker, b"Exif\0\0location"),
+            now,
+        );
+        let held = uploads.submit(turn, CHAT, now);
+        if sealed {
+            assert_eq!(held, Ok(()), "{marker:#x}");
+            assert_eq!(
+                taken(&mut uploads, turn).map(|(_, size)| size),
+                Some([16, 8])
+            );
+        } else {
+            assert_eq!(held, Err(NoImage::NotJpeg), "{marker:#x}");
+            assert_eq!(uploads.holds(), None);
+        }
+    }
+    let mut overrun = with_segment(&image, 0xFE, b"c");
+    overrun[4..6].copy_from_slice(&u16::MAX.to_be_bytes());
+    upload(&mut uploads, 5, &overrun, now);
+    assert_eq!(uploads.submit(5, CHAT, now), Err(NoImage::NotJpeg));
+}
+
 /// A plain submit closes an upload still arriving. Mutation: only an attached submit closes it.
 #[test]
 fn a_plain_submit_closes_the_arriving_upload() {

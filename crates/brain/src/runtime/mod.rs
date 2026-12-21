@@ -2652,6 +2652,7 @@ async fn read_data<const WATCH_FATAL: bool>(
                 working,
                 text,
             })) => {
+                uploads.lock().close(turn, tokio::time::Instant::now());
                 if let Some(ended) = take(
                     turns,
                     Input::ReplaceTask {
@@ -2671,6 +2672,7 @@ async fn read_data<const WATCH_FATAL: bool>(
                 how,
                 working,
             })) => {
+                uploads.lock().close(turn, tokio::time::Instant::now());
                 if let Some(ended) = take(
                     turns,
                     Input::Repeat {
@@ -2689,6 +2691,7 @@ async fn read_data<const WATCH_FATAL: bool>(
                 scene,
                 element,
             })) => {
+                uploads.lock().close(turn, tokio::time::Instant::now());
                 if let Some(ended) = take(
                     turns,
                     Input::Ask {

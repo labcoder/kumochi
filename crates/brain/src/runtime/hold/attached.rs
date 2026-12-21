@@ -89,12 +89,40 @@ impl Upload {
     }
 }
 
-/// A JPEG's width and height from its frame header, read in place without decoding pixels.
+/// A sealed JPEG's width and height from its frame header, read in place without decoding pixels.
+/// One that carries source metadata isn't sealed, and the header read never sees it.
 fn jpeg_size(bytes: &[u8]) -> Option<[u32; 2]> {
+    if !sealed_segments(bytes) {
+        return None;
+    }
     let mut decoder = zune_jpeg::JpegDecoder::new(std::io::Cursor::new(bytes));
     decoder.decode_headers().ok()?;
     let (width, height) = decoder.dimensions()?;
     Some([u32::try_from(width).ok()?, u32::try_from(height).ok()?])
+}
+
+/// Whether the segments before `bytes`' scan are whole and carry none of the source metadata a
+/// seal strips: APP1 (Exif, XMP), APP2 (ICC, MPF) or APP13 (IPTC), which the header read would
+/// copy out of the upload.
+fn sealed_segments(bytes: &[u8]) -> bool {
+    let mut at = 2;
+    loop {
+        let Some(&[0xFF, marker]) = bytes.get(at..at + 2) else {
+            return false;
+        };
+        match marker {
+            0xDA => return true,
+            0xE1 | 0xE2 | 0xED => return false,
+            0xFF => at += 1,
+            0x01 | 0xD0..=0xD7 => at += 2,
+            _ => {
+                let Some(&[high, low]) = bytes.get(at + 2..at + 4) else {
+                    return false;
+                };
+                at += 2 + usize::from(u16::from_be_bytes([high, low]));
+            }
+        }
+    }
 }
 
 /// Whether `size` fits what the shell seals for `kind`: Claude Code's seed is narrower.
@@ -367,12 +395,17 @@ impl Brain {
         result: Result<TypedSnapshot, ()>,
     ) -> Option<Input> {
         let (_, attached) = *self.holds.attached.take_if(|pending| pending.0 == key)?;
-        let picked = result.map_err(|()| NoImage::NotRead).and_then(|snapshot| {
-            let recipient = self.attached_recipient(&attached, &snapshot)?;
-            let image = self.holds.uploads.lock().take(attached.turn);
-            let image = image.ok_or(NoImage::Stopped)?;
-            Ok((snapshot, recipient, image))
-        });
+        // A stop meanwhile wins over whatever the read says.
+        let picked = if self.holds.uploads.lock().stopped(attached.turn) {
+            Err(NoImage::Stopped)
+        } else {
+            result.map_err(|()| NoImage::NotRead).and_then(|snapshot| {
+                let recipient = self.attached_recipient(&attached, &snapshot)?;
+                let image = self.holds.uploads.lock().take(attached.turn);
+                let image = image.ok_or(NoImage::Stopped)?;
+                Ok((snapshot, recipient, image))
+            })
+        };
         Some(match picked {
             Ok((snapshot, recipient, image)) => {
                 tracing::info!("attached turn admitted");
@@ -388,28 +421,25 @@ impl Brain {
         })
     }
 
-    /// The checks before the read: the image whole, the words, and a stop.
+    /// The checks before the read: a stop, then the words, which both refuse with no reason, then
+    /// the image whole.
     fn attached_checks(&self, attached: &AttachedTurn) -> Result<(), NoImage> {
-        attached.image?;
-        if attached.text.trim().is_empty() {
-            return Err(NoImage::Blank);
-        }
         if self.holds.uploads.lock().stopped(attached.turn) {
             return Err(NoImage::Stopped);
         }
-        Ok(())
+        if attached.text.trim().is_empty() {
+            return Err(NoImage::Blank);
+        }
+        attached.image
     }
 
-    /// After the read: a stop meanwhile, the read choice exactly the recipient the shell showed,
-    /// that model taking images on its route, and its sign-in.
+    /// After the read: the read choice exactly the recipient the shell showed, that model taking
+    /// images on its route, and its sign-in.
     fn attached_recipient(
         &self,
         attached: &AttachedTurn,
         snapshot: &TypedSnapshot,
     ) -> Result<PictureRecipient, NoImage> {
-        if self.holds.uploads.lock().stopped(attached.turn) {
-            return Err(NoImage::Stopped);
-        }
         let choice = snapshot
             .defaults
             .choice

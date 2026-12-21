@@ -274,6 +274,27 @@ async fn image_frames_are_taken_at_once_and_an_attached_turn_keeps_its_place() {
     }
 }
 
+/// A repeat, like any submit, closes an upload still arriving, so it holds nothing for later.
+/// Mutation: only a typed submit closes it.
+#[tokio::test]
+async fn a_repeat_closes_an_upload_still_arriving() {
+    use kumochi_protocol::message::{EventId, RepeatHow};
+    let uploads = Uploads::switched_on();
+    let mut frames = image_frames(&sealed_jpeg(8, 8));
+    frames.truncate(1);
+    let repeat = DataToBrain::Repeat {
+        turn: 2,
+        thread: T,
+        event: EventId(5),
+        how: RepeatHow::TryAgain,
+        working: None,
+    };
+    frames.push(frame::encode(&repeat, Pipe::Data).expect("frame"));
+    let (ended, taken) = read_into(frames, 0, None, &uploads).await;
+    assert_eq!((ended, taken.len()), (Ended::Lost, 1));
+    assert_eq!(uploads.lock().deadline(), None);
+}
+
 /// The largest image, in every chunk, needs only its submit's place among the pending turns: with
 /// one place left it is taken whole, and with none only the submit ends the pair. Mutation: queue
 /// image frames as turns.
