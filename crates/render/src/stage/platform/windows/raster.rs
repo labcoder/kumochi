@@ -30,10 +30,12 @@ use windows::Win32::{
 };
 use windows_numerics::Vector2;
 
-use super::text::Shaper;
+use super::{super::RasterInitError, text::Shaper};
 use crate::limits::{LABEL_HALO, LABEL_TEXT_UNITS, PAGE, label_cell};
 use crate::stage::platform::whole;
-use crate::stage::{BuildInput, Failure, Label, Part, Shape, Sheet, Weight, colour_glyphs, units};
+use crate::stage::{
+    BuildInput, Failure, Label, Part, Shape, Sheet, Weight, colour_glyphs, fixed, unfixed, units,
+};
 
 /// One geometry's labels on the page. Fields drop in this order: the target, brush and page
 /// before the apartment they were made in.
@@ -58,8 +60,18 @@ pub(crate) struct Raster {
 }
 
 impl Raster {
-    /// A raster shaping in `family`; none when the system lacks that family, WIC or Direct2D.
-    pub(crate) fn new(family: &str) -> Option<Self> {
+    /// A raster shaping in `family`, with a confirmed clear page.
+    pub(crate) fn new(family: &str) -> Result<Self, RasterInitError> {
+        let mut raster = Self::allocate(family).ok_or(RasterInitError::Unavailable)?;
+        // WIC doesn't document what a new bitmap holds, so the page is cleared before any label.
+        raster.wipe();
+        if raster.dirty {
+            return Err(RasterInitError::InitialClear);
+        }
+        Ok(raster)
+    }
+
+    fn allocate(family: &str) -> Option<Self> {
         let apartment = Apartment::join();
         let shaper = Shaper::new(family)?;
         // SAFETY: a static class id; no outer object.
@@ -96,7 +108,7 @@ impl Raster {
         let white = OPAQUE;
         // SAFETY: a colour that outlives the call; no brush properties.
         let brush = unsafe { target.CreateSolidColorBrush(&raw const white, None) }.ok()?;
-        let mut raster = Self {
+        Some(Self {
             target,
             brush,
             page,
@@ -104,14 +116,11 @@ impl Raster {
             text16: Vec::with_capacity(LABEL_TEXT_UNITS),
             dirty: true,
             #[cfg(test)]
-            refuse_end: false,
+            refuse_end: REFUSE_INITIAL_END.take(),
             #[cfg(test)]
             refuse_lock: false,
             _apartment: apartment,
-        };
-        // WIC doesn't document what a new bitmap holds, so the page is cleared before any label.
-        raster.wipe();
-        Some(raster)
+        })
     }
 
     /// Places and draws the labels of `part`, which the mesh has just taken, in one pass that is
@@ -125,6 +134,7 @@ impl Raster {
         sheet: &mut Sheet,
         input: &BuildInput,
         part: Part<'_>,
+        scale: f32,
     ) -> Result<(), Failure> {
         let mut drawing = false;
         let placed = sheet.extend(input, part, |sheet, prim, shape| {
@@ -133,22 +143,24 @@ impl Raster {
                 unsafe { self.target.BeginDraw() };
                 (drawing, self.dirty) = (true, true);
             }
-            self.label(sheet, input, prim, shape)
+            self.label(sheet, input, prim, shape, scale)
         });
         let ended = !drawing || self.end();
         placed.and(if ended { Ok(()) } else { Err(Failure::Label) })
     }
 
-    /// Clears the page if anything may be on it.
-    pub(crate) fn wipe(&mut self) {
+    /// Clears the page if anything may be on it, saying whether it is clear: a clear or close
+    /// Direct2D refuses leaves it dirty, and nothing may draw over that ink.
+    pub(crate) fn wipe(&mut self) -> bool {
         if !self.dirty {
-            return;
+            return true;
         }
         // SAFETY: takes nothing; no pass of this target is open.
         unsafe { self.target.BeginDraw() };
         // SAFETY: none clears to transparent black.
         unsafe { self.target.Clear(None) };
         self.dirty = !self.end();
+        !self.dirty
     }
 
     /// Closes the open pass; false when Direct2D refused it.
@@ -168,6 +180,7 @@ impl Raster {
         input: &BuildInput,
         prim: u32,
         shape: Shape,
+        scale: f32,
     ) -> Result<(), Failure> {
         let Shape::Text { text, .. } = shape else {
             return Ok(());
@@ -177,18 +190,23 @@ impl Raster {
             .and_then(|bytes| str::from_utf8(bytes).ok())
             .ok_or(Failure::Build)?;
         units(text, &mut self.text16);
-        let drawn = self.draw(sheet, prim, shape, text);
+        let drawn = self.draw(sheet, prim, shape, text, scale);
         self.text16.fill(0);
         drawn
     }
 
     /// Shapes the copied label, `text`, places its cell and draws it there, clipped to the cell.
+    /// `scale` is how many texels one primitive unit draws at: the label is shaped, rastered and
+    /// stored at it, and a label the page would wrap or cut there is refused so the caller can
+    /// draw the whole part again at 1. The halo is a fixed ring of texels, so a haloed label
+    /// stays at 1 and keeps it exactly.
     fn draw(
         &mut self,
         sheet: &mut Sheet,
         prim: u32,
         shape: Shape,
         text: &str,
+        scale: f32,
     ) -> Result<(), Failure> {
         let Shape::Text {
             origin,
@@ -204,11 +222,24 @@ impl Raster {
             return Ok(());
         };
         let weight = if bold { Weight::Bold } else { Weight::Regular };
+        let halo = halo && sheet.halo().is_some();
+        let scale = if halo { 1.0 } else { scale };
+        let stored = fixed(scale);
+        // The shader decodes the stored value, so the cell is drawn at exactly its size.
+        let scale = unfixed(stored);
         let shaped = self
             .shaper
-            .shaped(&self.text16, size, weight, max_width, align)
+            .shaped(
+                &self.text16,
+                size * scale,
+                weight,
+                max_width.map(|width| width * scale),
+                align,
+            )
             .ok_or(Failure::Label)?;
-        let halo = halo && sheet.halo().is_some();
+        if scale > 1.0 && shaped.limited {
+            return Err(Failure::Label);
+        }
         let cell =
             label_cell(shaped.size, if halo { LABEL_HALO } else { 0 }).ok_or(Failure::Label)?;
         let [left, top] = cell.inset;
@@ -216,10 +247,14 @@ impl Raster {
         let label = Label {
             baseline,
             left,
-            anchor: [origin[0] + shaped.left, origin[1] + shaped.ascent],
+            anchor: [
+                origin[0] + shaped.left / scale,
+                origin[1] + shaped.ascent / scale,
+            ],
             color,
             recolour: !colour_glyphs(text),
             halo,
+            scale: stored,
         };
         let [width, height] = cell.size;
         let [x, y] = sheet.place(prim, cell.size, label)?.map(f32::from);
@@ -371,6 +406,29 @@ impl Raster {
     pub(crate) fn refuse_end(&mut self) {
         self.refuse_end = true;
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    static REFUSE_INITIAL_END: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+#[test]
+fn the_raster_rejects_an_uncleared_initial_page() {
+    const FAMILY: &str = "Segoe UI";
+
+    REFUSE_INITIAL_END.set(true);
+    match Raster::new(FAMILY) {
+        Ok(_) => panic!("raster opened after the initial clear was refused"),
+        Err(RasterInitError::Unavailable) => panic!("raster unavailable before the initial clear"),
+        Err(error @ RasterInitError::InitialClear) => assert!(error.retryable()),
+    }
+    let page = Raster::new(FAMILY)
+        .expect("the next raster opens")
+        .read()
+        .expect("the next raster has a page");
+    assert!(page.iter().all(|byte| *byte == 0));
 }
 
 /// Joins this thread's single-threaded apartment, or the multithreaded one, as another user of

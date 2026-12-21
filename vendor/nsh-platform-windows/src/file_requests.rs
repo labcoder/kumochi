@@ -67,7 +67,7 @@ pub(crate) fn request(surface: &Rc<Surface>, id: u32, request: &FileRequest) {
 /// (Modified for Kumochi).
 fn answer_unstarted<T>(spawned: std::io::Result<T>, id: u32, answer: impl FnOnce(EventPayload)) {
     if let Err(e) = spawned {
-        log::warn!("cannot carry out a file request: {e}");
+        log::warn!("cannot start the file request thread");
         answer(EventPayload::file_failed(id, e.to_string()));
     }
 }
@@ -93,8 +93,8 @@ fn answer(id: u32, owner: HWND, request: &FileRequest) -> EventPayload {
         FileRequest::OpenPath(path) => open(path).map(|()| Vec::new()),
         FileRequest::RevealPath(path) => reveal(path).map(|()| Vec::new()),
         FileRequest::MoveToTrash(path) => trash(path).map(|()| Vec::new()),
-        other => {
-            log::debug!("windows: file request {other:?} is not supported");
+        _ => {
+            log::debug!("windows: file request is not supported");
             return EventPayload::file_failed(id, "not supported");
         }
     };
@@ -105,7 +105,7 @@ fn answer(id: u32, owner: HWND, request: &FileRequest) -> EventPayload {
                 request,
                 FileRequest::OpenDialog(_) | FileRequest::SaveDialog(_)
             ) {
-                log::warn!("the file dialog failed: {e}");
+                log::warn!("the file dialog failed: HRESULT {:#010x}", e.code().0);
             }
             EventPayload::file_failed(id, e.message())
         }

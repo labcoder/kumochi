@@ -1,24 +1,372 @@
 use kumochi_shell_core::presence::wanted::{Effect, Event, Surfaces};
 use kumochi_shell_core::voice::level::VoiceLevel;
 use nsh_core::desktop::{
-    DesktopCommand, Display, DisplayId, OpenWindow, WindowMode, WindowPlacement,
+    DesktopCommand, Display, DisplayId, OpenWindow, WindowEvent as NativeWindowEvent, WindowMode,
+    WindowPlacement, WindowRequest,
 };
-use nsh_core::element::{Component, Environment, NoEvent, Root, Runtime, Scope, computed, point};
+use nsh_core::element::{
+    Component, Environment, NoEvent, Root, Runtime, Scope, computed, point, run_on_main_thread,
+};
 use nsh_core::geometry::Bounds;
 use nsh_core::platform::Os;
 use nsh_core::storage::Storage;
-use nsh_core::{Command, Core, MountItem, Points};
+use nsh_core::{Command, Core, EventKind, EventPayload, MountItem, NodeId, Points};
 
 use super::*;
 use crate::platform::shell::Told;
 
+#[path = "tests/visibility.rs"]
+mod visibility_receipts;
+
 fn generation() -> Generation {
+    ask_generation(&mut Surfaces::default())
+}
+
+fn ask_generation(surfaces: &mut Surfaces) -> Generation {
     let [Some(Effect::ShowWindow { generation, .. }), ..] =
-        Surfaces::default().step(Instant::now(), Event::OpenWindow(Tab::Tasks))
+        surfaces.step(Instant::now(), Event::OpenWindow(Tab::Tasks))
     else {
         panic!("a window was asked");
     };
     generation
+}
+
+fn successor() -> Generation {
+    let mut surfaces = Surfaces::default();
+    let a = ask_generation(&mut surfaces);
+    surfaces.step(Instant::now(), Event::Window(a, WindowReport::Closed));
+    ask_generation(&mut surfaces)
+}
+
+type SlotAction = Box<dyn FnOnce(&Rc<Popout>)>;
+type SlotChannels = (Sender<SlotAction>, async_channel::Receiver<NativeEvent>);
+
+thread_local! {
+    static SLOT_CHANNELS: RefCell<Option<SlotChannels>> = const { RefCell::new(None) };
+}
+
+struct MountedPopout;
+
+impl Component for MountedPopout {
+    type Props = ();
+    type Event = NoEvent;
+
+    fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+        let (natives, reports) = async_channel::unbounded();
+        let (actions, pending) = async_channel::unbounded::<SlotAction>();
+        let popout = Popout::new(
+            Owner::current(),
+            natives,
+            ViewState::new(),
+            signal(Mood::Ready),
+            Settings::new(crate::platform::shortcut_section),
+            HeaderKumo {
+                facts: computed(|| Told::UNLINKED),
+                spoken: VoiceLevel::default(),
+            },
+            Rc::default(),
+        );
+        popout.ask(show_tasks(generation()));
+        SLOT_CHANNELS.replace(Some((actions, reports)));
+        spawn(async move {
+            while let Ok(action) = pending.recv().await {
+                action(&popout);
+            }
+        });
+        view()
+    }
+}
+
+fn show_tasks(generation: Generation) -> WindowAsk {
+    WindowAsk::Show {
+        generation,
+        landing: Landing::Tab(Tab::Tasks),
+    }
+}
+
+fn slot_turn(
+    core: &mut Core<crate::platform::TextEngine>,
+    actions: &Sender<SlotAction>,
+    action: impl FnOnce(&Rc<Popout>) + 'static,
+) {
+    actions.try_send(Box::new(action)).expect("mounted root");
+    core.run_component_tasks();
+}
+
+fn assert_no_open_or_focus(batch: Option<nsh_core::MountBatch>) {
+    for item in batch.into_iter().flat_map(|batch| batch.items) {
+        if let MountItem::Command {
+            command: Command::Desktop(command),
+            ..
+        } = item
+        {
+            assert!(!matches!(
+                *command,
+                DesktopCommand::OpenWindow(_)
+                    | DesktopCommand::Request(WindowRequest::Focus | WindowRequest::Show)
+            ));
+        }
+    }
+}
+
+fn mounted_hiding_popout() -> (
+    Core<crate::platform::TextEngine>,
+    SlotChannels,
+    NodeId,
+    nsh_core::main_thread::MainThreadTask,
+) {
+    let mut core = Core::new(
+        crate::platform::TextEngine::default(),
+        size(px(520.0), px(600.0)),
+    );
+    core.set_environment(Environment {
+        os: Os::Windows,
+        ..Environment::default()
+    });
+    core.set_tokens(crate::ui::theme::tokens().expect("the product theme"));
+    core.mount_root(&Root::of::<MountedPopout>());
+    let id = core
+        .commit()
+        .expect("the imperative open batch")
+        .items
+        .into_iter()
+        .find_map(|item| match item {
+            MountItem::Command {
+                id,
+                command: Command::Desktop(command),
+            } if matches!(command.as_ref(), DesktopCommand::OpenWindow(open) if open.options.id == "popout") =>
+            {
+                Some(id)
+            }
+            _ => None,
+        })
+        .expect("Popout A opened");
+    let (actions, reports) = SLOT_CHANNELS.take().expect("the mounted Popout");
+    let bounds = rect(100.0, 80.0, 920.0, 720.0);
+    let shown = WindowState::new(bounds, WindowPlacement::new(WindowMode::Normal, bounds));
+    core.component_event(
+        id,
+        EventKind::Window,
+        &EventPayload::Window(Box::new(NativeWindowEvent::State(Box::new(shown)))),
+    );
+    core.run_component_tasks();
+    core.commit();
+    let a = generation();
+    assert!(matches!(
+        reports.try_recv(),
+        Ok(NativeEvent::Window(WindowEvent::Report(g, WindowReport::Shown))) if g == a
+    ));
+    slot_turn(&mut core, &actions, move |popout| {
+        popout.ask(WindowAsk::Hide(a));
+    });
+    assert!(core.commit().expect("the hide batch").items.into_iter().any(
+        |item| matches!(item, MountItem::Command { id: target, command: Command::Desktop(command) }
+            if target == id && *command == DesktopCommand::Request(WindowRequest::Hide))
+    ));
+    let [hide_readback] = core
+        .take_main_thread_tasks()
+        .try_into()
+        .expect("one hide readback");
+    assert!(reports.is_empty(), "the hide reply is still held");
+    (core, (actions, reports), id, hide_readback)
+}
+
+#[test]
+fn repeat_show_cannot_settle_a_mounted_popout_hide() {
+    let (mut core, (actions, reports), _, _hide_readback) = mounted_hiding_popout();
+    let a = generation();
+    slot_turn(&mut core, &actions, move |popout| popout.ask(show_tasks(a)));
+    assert_no_open_or_focus(core.commit());
+    assert!(
+        reports.is_empty(),
+        "repeat Show(A) must not report Closed(A) before the hide reply; got {:?}",
+        reports.try_recv().ok().and_then(|event| match event {
+            NativeEvent::Window(event) => Some(event),
+            _ => None,
+        })
+    );
+    let b = successor();
+    slot_turn(&mut core, &actions, move |popout| popout.ask(show_tasks(b)));
+    assert_no_open_or_focus(core.commit());
+    assert!(matches!(
+        reports.try_recv(),
+        Ok(NativeEvent::Window(WindowEvent::Report(g, WindowReport::Closed))) if g == b
+    ));
+    assert!(reports.is_empty(), "only the unstarted B was refused");
+}
+
+#[test]
+fn a_failed_mounted_popout_hide_is_not_native_removal() {
+    let (mut core, (actions, reports), id, _hide_readback) = mounted_hiding_popout();
+    let a = generation();
+    slot_turn(&mut core, &actions, move |popout| {
+        popout.finish_hide(a, false);
+    });
+    assert!(matches!(
+        reports.try_recv(),
+        Ok(NativeEvent::Window(WindowEvent::HideUnconfirmed(g))) if g == a
+    ));
+    assert!(
+        reports.is_empty(),
+        "no Closed(A) before committing A's removal"
+    );
+    let removed = core.commit().expect("the Core removal batch");
+    assert!(
+        removed
+            .items
+            .iter()
+            .any(|item| matches!(item, MountItem::Delete { id: removed } if *removed == id))
+    );
+    assert_no_open_or_focus(Some(removed));
+    assert!(reports.is_empty(), "Core deletion is not native teardown");
+    let ran = Arc::new(AtomicBool::new(false));
+    let task = Arc::clone(&ran);
+    slot_turn(&mut core, &actions, |_| {
+        spawn(async move {
+            run_on_main_thread(move || task.store(true, Ordering::Release))
+                .await
+                .expect("the ordered task ran");
+        });
+    });
+    let [barrier] = core
+        .take_main_thread_tasks()
+        .try_into()
+        .expect("one ordered task");
+    barrier.run();
+    core.run_component_tasks();
+    assert!(ran.load(Ordering::Acquire));
+    assert!(reports.is_empty(), "an ordered task is not native teardown");
+    let b = successor();
+    slot_turn(&mut core, &actions, move |popout| {
+        popout.finish_hide(a, true);
+        popout.ask(show_tasks(a));
+        popout.ask(show_tasks(b));
+    });
+    assert_no_open_or_focus(core.commit());
+    assert!(matches!(
+        reports.try_recv(),
+        Ok(NativeEvent::Window(WindowEvent::Report(g, WindowReport::Closed))) if g == b
+    ));
+    assert!(reports.is_empty(), "A still owns the slot");
+    assert!(
+        core.take_main_thread_tasks().is_empty(),
+        "an ordinary refusal cannot return any menu's foreground"
+    );
+}
+
+#[test]
+fn a_retiring_popout_returns_the_refused_standalone_tray_handoff_immediately() {
+    let (mut core, (actions, reports), _, _hide_readback) = mounted_hiding_popout();
+    let a = generation();
+    slot_turn(&mut core, &actions, move |popout| {
+        popout.finish_hide(a, false);
+    });
+    let Ok(NativeEvent::Window(finish @ WindowEvent::HideUnconfirmed(g))) = reports.try_recv()
+    else {
+        panic!("A ended its intent without release");
+    };
+    assert_eq!(g, a);
+    core.commit().expect("A's Core removal");
+
+    let tray = crate::platform::shell::tray_tests::standalone_popout_pick(finish);
+    slot_turn(&mut core, &actions, move |popout| popout.ask(tray));
+    assert_no_open_or_focus(core.commit());
+    assert!(matches!(
+        reports.try_recv(),
+        Ok(NativeEvent::Window(WindowEvent::Report(g, WindowReport::Closed))) if g == successor()
+    ));
+    assert!(reports.is_empty(), "B's refusal did not release A");
+    assert_eq!(
+        core.take_main_thread_tasks().len(),
+        1,
+        "return the originating tray handoff during refusal, before the pump handles Closed(B)"
+    );
+}
+
+#[test]
+fn a_confirmed_hide_parks_the_same_popout_for_a_fresh_generation() {
+    let (mut core, (actions, reports), id, _hide_readback) = mounted_hiding_popout();
+    let bounds = rect(100.0, 80.0, 920.0, 720.0);
+    let mut hidden = WindowState::new(bounds, WindowPlacement::new(WindowMode::Normal, bounds));
+    hidden.visible = false;
+    core.component_event(
+        id,
+        EventKind::Window,
+        &EventPayload::Window(Box::new(NativeWindowEvent::State(Box::new(hidden)))),
+    );
+    let a = generation();
+    slot_turn(&mut core, &actions, move |popout| {
+        popout.finish_hide(a, true);
+    });
+    let parked = WindowEvent::Report(a, WindowReport::Closed);
+    assert!(matches!(
+        reports.try_recv(),
+        Ok(NativeEvent::Window(event)) if event == parked
+    ));
+    slot_turn(&mut core, &actions, move |popout| popout.ask(show_tasks(a)));
+    assert_no_open_or_focus(core.commit());
+    assert!(reports.is_empty(), "parked A does not replay an old intent");
+
+    let tray = crate::platform::shell::tray_tests::standalone_popout_pick(parked);
+    slot_turn(&mut core, &actions, move |popout| popout.ask(tray));
+    let mut focused = Vec::new();
+    for item in core.commit().expect("the reuse batch").items {
+        if let MountItem::Command {
+            id,
+            command: Command::Desktop(command),
+        } = item
+        {
+            assert!(!matches!(*command, DesktopCommand::OpenWindow(_)));
+            if *command == DesktopCommand::Request(WindowRequest::Focus) {
+                focused.push(id);
+            }
+        }
+    }
+    assert_eq!(focused, [id], "the same mounted host takes B's focus");
+    assert!(
+        core.take_main_thread_tasks().is_empty(),
+        "the accepted menu ask keeps its handoff"
+    );
+    assert!(reports.is_empty(), "B has not been reported visible yet");
+}
+
+#[test]
+fn a_reused_popout_is_not_shown_from_a_parked_hosts_old_visible_state() {
+    let (mut core, (actions, reports), id, _hide_readback) = mounted_hiding_popout();
+    let a = generation();
+    slot_turn(&mut core, &actions, move |popout| {
+        popout.finish_hide(a, true);
+    });
+    let parked = WindowEvent::Report(a, WindowReport::Closed);
+    assert!(matches!(
+        reports.try_recv(),
+        Ok(NativeEvent::Window(event)) if event == parked
+    ));
+
+    let b = successor();
+    slot_turn(&mut core, &actions, move |popout| popout.ask(show_tasks(b)));
+    let mut focused = Vec::new();
+    for item in core.commit().expect("the reuse batch").items {
+        if let MountItem::Command {
+            id,
+            command: Command::Desktop(command),
+        } = item
+        {
+            assert!(!matches!(*command, DesktopCommand::OpenWindow(_)));
+            if *command == DesktopCommand::Request(WindowRequest::Focus) {
+                focused.push(id);
+            }
+        }
+    }
+    assert_eq!(focused, [id], "the same mounted host takes B's focus");
+    assert_eq!(
+        reports.try_recv().ok().and_then(|event| match event {
+            NativeEvent::Window(event) => Some(event),
+            _ => None,
+        }),
+        None,
+        "the hide receipt and B's focus request are not a new native visibility report"
+    );
 }
 
 #[test]
@@ -69,16 +417,22 @@ impl<const REFUSED_SHORTCUT: bool> Component for BackgroundRestore<REFUSED_SHORT
                 facts: computed(|| Told::UNLINKED),
                 spoken: VoiceLevel::default(),
             },
+            Rc::default(),
         );
         let generation = generation();
         popout.life.set(Some(Life {
             generation,
             stage: Stage::Minimized,
         }));
-        let header = Header::mounted(view.selected(Landing::Tab(Tab::Tasks)));
+        let header = Header::mounted(
+            view.selected(Landing::Tab(Tab::Tasks)),
+            Some(popout.focus_landing),
+        );
         popout.mounted.replace(Some(Rc::new(Mounted {
             header,
             field: element_ref(),
+            marker: element_ref(),
+            reused: Cell::default(),
             writer: Cell::default(),
         })));
         if REFUSED_SHORTCUT {
@@ -170,6 +524,7 @@ fn minimized_state_is_not_a_hide_receipt_and_a_late_receipt_cannot_close_a_reope
             facts: computed(|| Told::UNLINKED),
             spoken: VoiceLevel::default(),
         },
+        Rc::default(),
     );
     let generation = generation();
     popout.life.set(Some(Life {
@@ -185,7 +540,7 @@ fn minimized_state_is_not_a_hide_receipt_and_a_late_receipt_cannot_close_a_reope
     );
     popout.finish_hide(generation, false);
     assert!(
-        matches!(reports.try_recv(), Ok(NativeEvent::Window(WindowEvent::Report(current, WindowReport::Closed))) if current == generation)
+        matches!(reports.try_recv(), Ok(NativeEvent::Window(WindowEvent::HideUnconfirmed(current))) if current == generation)
     );
     popout.life.set(Some(Life {
         generation,
@@ -210,9 +565,13 @@ fn an_unconfirmed_hide_closes_the_window_and_a_confirmed_one_keeps_it() {
             facts: computed(|| Told::UNLINKED),
             spoken: VoiceLevel::default(),
         },
+        Rc::default(),
     );
     let generation = generation();
-    for (hidden, kept) in [(true, true), (false, false)] {
+    for (hidden, expected) in [
+        (true, WindowEvent::Report(generation, WindowReport::Closed)),
+        (false, WindowEvent::HideUnconfirmed(generation)),
+    ] {
         // The framework's app-root ref has no platform window and ignores close requests.
         popout
             .window
@@ -222,10 +581,8 @@ fn an_unconfirmed_hide_closes_the_window_and_a_confirmed_one_keeps_it() {
             stage: Stage::Hiding,
         }));
         popout.finish_hide(generation, hidden);
-        assert_eq!(popout.window.borrow().is_some(), kept, "hidden: {hidden}");
-        assert!(
-            matches!(reports.try_recv(), Ok(NativeEvent::Window(WindowEvent::Report(current, WindowReport::Closed))) if current == generation)
-        );
+        assert_eq!(popout.window.borrow().is_some(), hidden, "hidden: {hidden}");
+        assert!(matches!(reports.try_recv(), Ok(NativeEvent::Window(event)) if event == expected));
     }
 }
 
@@ -244,6 +601,7 @@ fn minimizing_a_window_before_its_first_focus_refuses_the_arrival() {
             facts: computed(|| Told::UNLINKED),
             spoken: VoiceLevel::default(),
         },
+        Rc::default(),
     );
     let generation = generation();
     popout.life.set(Some(Life {
@@ -254,9 +612,11 @@ fn minimizing_a_window_before_its_first_focus_refuses_the_arrival() {
     minimized.minimized = true;
     popout.report_state(Some(minimized));
     assert!(
-        matches!(reports.try_recv(), Ok(NativeEvent::Window(WindowEvent::Report(current, WindowReport::Closed))) if current == generation)
+        matches!(reports.try_recv(), Ok(NativeEvent::Window(WindowEvent::HideUnconfirmed(current))) if current == generation)
     );
-    assert!(popout.life.get_untracked().is_none());
+    assert!(
+        matches!(popout.life.get_untracked(), Some(Life { generation: current, stage: Stage::Retiring }) if current == generation)
+    );
 }
 
 struct Remembered<const X: i32>;
@@ -360,17 +720,25 @@ impl Component for OpeningWithoutFocus {
                 facts: computed(|| Told::UNLINKED),
                 spoken: VoiceLevel::default(),
             },
+            Rc::default(),
         );
         let generation = generation();
         popout.life.set(Some(Life {
             generation,
             stage: Stage::Opening,
         }));
-        popout.focus_landing.set(Some(Landing::Tab(Tab::Settings)));
-        let header = Header::mounted(view.selected(Landing::Tab(Tab::Settings)));
+        popout
+            .focus_landing
+            .replace(Some(FieldLanding::OnFocus(Landing::Tab(Tab::Settings))));
+        let header = Header::mounted(
+            view.selected(Landing::Tab(Tab::Settings)),
+            Some(popout.focus_landing),
+        );
         popout.mounted.replace(Some(Rc::new(Mounted {
             header,
             field: element_ref(),
+            marker: element_ref(),
+            reused: Cell::default(),
             writer: Cell::default(),
         })));
         let bounds = rect(100.0, 80.0, 520.0, 760.0);
@@ -390,7 +758,7 @@ impl Component for OpeningWithoutFocus {
             Some(Life { generation: current, stage: Stage::Shown }) if current == generation
         ));
         assert_eq!(
-            popout.focus_landing.get(),
+            popout.focus_landing.get().map(FieldLanding::target),
             Some(Landing::Tab(Tab::Settings)),
             "the tab still waits for focus"
         );
@@ -438,6 +806,7 @@ impl Component for ReusedWithoutFocus {
                 facts: computed(|| Told::UNLINKED),
                 spoken: VoiceLevel::default(),
             },
+            Rc::default(),
         );
         let generation = generation();
         popout.life.set(Some(Life {
@@ -447,18 +816,23 @@ impl Component for ReusedWithoutFocus {
         popout
             .window
             .replace(Some(nsh_core::element::desktop::main_window()));
-        let header = Header::mounted(view.selected(Landing::Tab(Tab::Tasks)));
+        let header = Header::mounted(
+            view.selected(Landing::Tab(Tab::Tasks)),
+            Some(popout.focus_landing),
+        );
         header.admitted.set(true);
         popout.mounted.replace(Some(Rc::new(Mounted {
             header,
             field: element_ref(),
+            marker: element_ref(),
+            reused: Cell::default(),
             writer: Cell::default(),
         })));
         popout.show(generation, Landing::Tab(Tab::Settings));
         assert_eq!(header.navigation.get_untracked().tab(), Tab::Settings);
         assert!(header.admitted.get_untracked(), "the contents stay shown");
         assert_eq!(
-            popout.focus_landing.get(),
+            popout.focus_landing.get().map(FieldLanding::target),
             Some(Landing::Tab(Tab::Settings)),
             "the field still waits for focus"
         );
@@ -492,6 +866,7 @@ impl Component for RefusedLandingThenRestore {
                 facts: computed(|| Told::UNLINKED),
                 spoken: VoiceLevel::default(),
             },
+            Rc::default(),
         );
         let generation = generation();
         popout.life.set(Some(Life {
@@ -501,11 +876,16 @@ impl Component for RefusedLandingThenRestore {
         popout
             .window
             .replace(Some(nsh_core::element::desktop::main_window()));
-        let header = Header::mounted(view.selected(Landing::Tab(Tab::Chat)));
+        let header = Header::mounted(
+            view.selected(Landing::Tab(Tab::Chat)),
+            Some(popout.focus_landing),
+        );
         header.admitted.set(true);
         popout.mounted.replace(Some(Rc::new(Mounted {
             header,
             field: element_ref(),
+            marker: element_ref(),
+            reused: Cell::default(),
             writer: Cell::default(),
         })));
         // The tray asks for a Settings row, but the window never gets focus.
@@ -515,7 +895,7 @@ impl Component for RefusedLandingThenRestore {
         let state = WindowState::new(bounds, WindowPlacement::new(WindowMode::Normal, bounds));
         popout.report_state(Some(state));
         assert_eq!(
-            popout.focus_landing.get(),
+            popout.focus_landing.get().map(FieldLanding::target),
             Some(landing),
             "a refused focus keeps the landing"
         );
@@ -580,6 +960,7 @@ impl Component for SettingsLandingBecomesRow {
                 facts: computed(|| Told::UNLINKED),
                 spoken: VoiceLevel::default(),
             },
+            Rc::default(),
         );
         let generation = generation();
         popout.life.set(Some(Life {
@@ -589,11 +970,16 @@ impl Component for SettingsLandingBecomesRow {
         popout
             .window
             .replace(Some(nsh_core::element::desktop::main_window()));
-        let header = Header::mounted(view.selected(Landing::Tab(Tab::Chat)));
+        let header = Header::mounted(
+            view.selected(Landing::Tab(Tab::Chat)),
+            Some(popout.focus_landing),
+        );
         header.admitted.set(true);
         popout.mounted.replace(Some(Rc::new(Mounted {
             header,
             field: element_ref(),
+            marker: element_ref(),
+            reused: Cell::default(),
             writer: Cell::default(),
         })));
         let landing = Landing::Settings(SettingsTarget::Row(Row::ShowScreen));

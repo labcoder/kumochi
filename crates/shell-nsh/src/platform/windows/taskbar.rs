@@ -19,16 +19,16 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{Error, HSTRING, PCWSTR, w};
 
 use super::binding;
-use crate::platform::shell::{NativeEvent, Pick};
+use crate::platform::shell::{NativeEvent, Pick, TaskbarAttempt, TaskbarRefresh};
 
 thread_local! {
     static BUTTON: Button = Button::default();
 }
 
-#[expect(dead_code, reason = "the taskbar adapter has no pump caller yet")]
-pub(super) fn set(choice: TaskbarChoice) -> Result<(), WindowError> {
+pub(super) fn set(attempt: Option<TaskbarAttempt>) -> Result<(), WindowError> {
+    let choice = attempt.map_or(TaskbarChoice::Hidden, |attempt| attempt.choice);
     BUTTON
-        .try_with(|button| button.apply(Request::Set(choice), |op| button.perform(op)))
+        .try_with(|button| button.apply(Request::Set(choice, attempt), |op| button.perform(op)))
         .map_err(|_| WindowError::NotWin32)?
 }
 
@@ -46,11 +46,12 @@ enum Phase {
 struct Button {
     window: Cell<Option<HWND>>,
     phase: Cell<Phase>,
+    shown: Cell<Option<TaskbarAttempt>>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 enum Request {
-    Set(TaskbarChoice),
+    Set(TaskbarChoice, Option<TaskbarAttempt>),
     Restart,
 }
 
@@ -81,16 +82,17 @@ impl Button {
         if matches!(phase, Phase::Creating | Phase::Busy) {
             return Err(WindowError::NotWin32);
         }
-        if request == Request::Set(TaskbarChoice::Shown)
+        if let Request::Set(TaskbarChoice::Shown, attempt) = request
             && phase == Phase::Shown
             && self.window.get().is_some()
         {
+            self.shown.set(attempt);
             return Ok(());
         }
         self.phase.set(Phase::Busy);
         let result = match request {
-            Request::Set(TaskbarChoice::Hidden) => self.destroy(&mut perform),
-            Request::Set(TaskbarChoice::Shown) => {
+            Request::Set(TaskbarChoice::Hidden, _) => self.destroy(&mut perform),
+            Request::Set(TaskbarChoice::Shown, _) => {
                 let added = self.show(&mut perform);
                 if added.is_err() {
                     self.destroy(&mut perform).and(added)
@@ -100,12 +102,26 @@ impl Button {
             }
             Request::Restart => self.refresh(&mut perform),
         };
+        if let Request::Set(choice, attempt) = request {
+            self.shown
+                .set(attempt.filter(|_| choice == TaskbarChoice::Shown && result.is_ok()));
+        }
         self.phase.set(match (request, &result) {
-            (Request::Set(TaskbarChoice::Shown) | Request::Restart, Ok(())) => Phase::Shown,
+            (Request::Set(TaskbarChoice::Shown, _) | Request::Restart, Ok(())) => Phase::Shown,
             (Request::Restart, Err(_)) if self.window.get().is_some() => Phase::Retry,
             _ => Phase::Idle,
         });
         result
+    }
+
+    fn restarted(&self, perform: impl FnMut(Op) -> Result<(), WindowError>) -> Option<NativeEvent> {
+        let shown = self.shown.get();
+        let refresh = if self.apply(Request::Restart, perform).is_ok() {
+            TaskbarRefresh::Restored
+        } else {
+            TaskbarRefresh::Refused
+        };
+        shown.map(|attempt| NativeEvent::TaskbarRefreshed(attempt, refresh))
     }
 
     fn show(
@@ -169,6 +185,7 @@ impl Button {
             WM_NCDESTROY => {
                 if live {
                     self.window.set(None);
+                    self.shown.set(None);
                 }
                 return Reply::Default;
             }
@@ -205,7 +222,9 @@ impl Button {
             Reply::NoActivate => return Some(LRESULT(isize::try_from(MA_NOACTIVATE).ok()?)),
             Reply::Pick(pick) => binding::tell(NativeEvent::Picked(pick)),
             Reply::Restart => {
-                let _refreshed = self.apply(Request::Restart, |op| self.perform(op));
+                if let Some(outcome) = self.restarted(|op| self.perform(op)) {
+                    binding::tell(outcome);
+                }
             }
         }
         Some(LRESULT(0))

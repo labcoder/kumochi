@@ -8,7 +8,7 @@ use super::{cache, empty_rect, fixture, label};
 use crate::{
     BuildInput, Color, Cursor, Failure, GeometryId, Label, Mesh, RenderCache, Shape, Sheet,
     limits::{BATCH_TEXT_BYTES, MAX_LABELS},
-    stage::{colour_glyphs, ring},
+    stage::{colour_glyphs, fixed, ring, unfixed},
 };
 
 fn ink() -> Label {
@@ -22,11 +22,31 @@ fn ink() -> Label {
         },
         recolour: true,
         halo: false,
+        scale: 256,
     }
 }
 
 fn place(sheet: &mut Sheet, size: [u16; 2]) -> Result<[u16; 2], Failure> {
     sheet.place(0, size, ink())
+}
+
+#[test]
+fn a_raster_scale_is_stored_positive_between_one_and_the_most() {
+    assert_eq!(fixed(1.0), 256);
+    assert_eq!(fixed(1.25), 320);
+    assert_eq!(fixed(2.0), 512);
+    assert_eq!(fixed(4.0), 1_024);
+    assert_eq!(fixed(0.0), 256, "never under 1");
+    assert_eq!(fixed(9.0), 1_024, "nor over the most");
+    assert_eq!(fixed(f32::NAN), 256);
+    // What is stored is what the shader decodes, so the cell and the draw agree.
+    for scale in [1.0, 1.25, 1.6, 2.0, 4.0] {
+        assert!(
+            (unfixed(fixed(scale)) - scale).abs() <= 1.0 / 512.0,
+            "{scale}"
+        );
+    }
+    assert_eq!(unfixed(512), 2.0);
 }
 
 #[test]
@@ -219,6 +239,7 @@ fn a_sheet_and_its_labels_show_no_place_or_colour_in_debug() {
         },
         recolour: false,
         halo: true,
+        scale: 256,
     };
     sheet.place(4321, [1234, 56], label).expect("it fits");
     let shown = format!("{sheet:?} {:?} {label:?}", sheet.placed());

@@ -2,6 +2,7 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::time::Instant;
 
 use async_channel::Sender;
 use kumochi_protocol::message::ThreadId;
@@ -175,6 +176,24 @@ impl ViewState {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum FieldLanding {
+    OnFocus(Landing),
+    AwaitingSample {
+        landing: Landing,
+        serial: u64,
+        due: Instant,
+    },
+}
+
+impl FieldLanding {
+    pub(super) fn target(self) -> Landing {
+        match self {
+            Self::OnFocus(landing) | Self::AwaitingSample { landing, .. } => landing,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Header {
     pub(super) navigation: Signal<Navigation>,
@@ -188,10 +207,14 @@ pub(super) struct Header {
 pub(super) struct HeaderTargets {
     tabs: [ElementRef; 3],
     sections: settings_view::SectionRefs,
+    deferred_landing: Option<Stored<Option<FieldLanding>>>,
 }
 
 impl Header {
-    pub(super) fn mounted(navigation: Navigation) -> Self {
+    pub(super) fn mounted(
+        navigation: Navigation,
+        deferred_landing: Option<Stored<Option<FieldLanding>>>,
+    ) -> Self {
         Self {
             navigation: signal(navigation),
             admitted: signal(false),
@@ -199,6 +222,7 @@ impl Header {
             targets: Some(HeaderTargets {
                 tabs: std::array::from_fn(|_| element_ref()),
                 sections: settings_view::section_refs(),
+                deferred_landing,
             }),
         }
     }
@@ -211,6 +235,9 @@ impl Header {
     ) {
         if !self.admitted.get_untracked() {
             return;
+        }
+        if let Some(landing) = self.targets.and_then(|targets| targets.deferred_landing) {
+            landing.replace(None);
         }
         let mut navigation = self.navigation.get_untracked();
         let focus = change(&mut navigation);

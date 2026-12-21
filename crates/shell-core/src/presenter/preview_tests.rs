@@ -41,6 +41,20 @@ fn stored() -> StoredDrawing {
     }
 }
 
+/// `stored`, with a standalone diagram in it instead of one rectangle.
+fn stored_diagram() -> StoredDrawing {
+    let mut stored = stored();
+    let mut source = (*stored.source).clone();
+    source.log = vec![SceneEvent::Step {
+        revision: 1,
+        step: Arc::new(fixture::step(
+            r#"{"step":{"id":"d","put":[{"diagram":{"id":"d"}},{"node":{"id":"a","in":"d","label":"A"}}]}}"#,
+        )),
+    }];
+    stored.source = Deferred::new(source, 0);
+    stored
+}
+
 /// A live presenter showing the stored drawing's still.
 fn shown() -> (Presenter, Instant) {
     let (mut presenter, now) = fixture::live();
@@ -240,6 +254,30 @@ fn a_shown_preview_moves_onto_the_new_stage() {
     let after = painted_rects(&presenter);
     assert_ne!(after, before, "the still moved off the old stage");
     assert_eq!(after, shown_on(stage, now), "placed as shown there");
+}
+
+/// A still sampled before the host's first stage has no card to resolve; the first stage
+/// resolves the one the sample could not, with the preview's palette. Mutations: keep the
+/// resolved state of the sample; drop the still's re-place.
+#[test]
+fn the_first_stage_backs_a_preview_sampled_without_one() {
+    let (mut presenter, now) = fixture::live();
+    let job = fixture::recovery(presenter.show_preview(stored_diagram()).expect("idle"));
+    presenter
+        .completed(job.run(&mut Shaper), now)
+        .expect("the replay answers");
+    presenter.frames.borrow_mut().shown = true;
+    assert!(visible(&mut presenter, now));
+    assert_eq!(
+        presenter.frames.borrow().backing(STORED),
+        None,
+        "a still on no stage has no card to back"
+    );
+    assert!(presenter.set_stage(next_stage()), "the host's first stage");
+    assert!(
+        presenter.frames.borrow().backing(STORED).is_some(),
+        "the stage resolves the card, without a new activation"
+    );
 }
 
 /// A stage change while the replay still runs lands the still on the latest stage.

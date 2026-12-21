@@ -267,10 +267,11 @@ fn nsh_trial(output: &Path, shell: &Path, stamps: &Path, folders: &Folders) -> R
         .and_then(|metadata| fs::write(&after, metadata).map_err(anyhow::Error::from));
     let result = match found {
         Ok(brain) => stopped.and_then(|()| {
+            let frequency = gate_capture::qpc_frequency()?;
             let shell = Shell::Stamped {
                 paints: &stamps.with_file_name(DRAW_PAINT_STAMPS_FILE),
                 pid,
-                frequency: gate_capture::qpc_frequency()?,
+                frequency,
             };
             evidence::report(output, stamps, brain, shell, None)
         }),

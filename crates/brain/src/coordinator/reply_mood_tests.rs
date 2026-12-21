@@ -38,6 +38,30 @@ fn a_split_reply_chooses_the_same_mood_with_or_without_speech() {
 }
 
 #[test]
+fn a_split_multilingual_opening_uses_the_existing_text_and_speech_seam() {
+    for (mut core, spoken) in [(started(), false), (spoken(), true)] {
+        for part in ["Félici", "tations !"] {
+            let effects = send(&mut core, TurnEvent::TextDelta(part.into()));
+            assert!(!effects.iter().any(is_hint));
+        }
+        let settled = send(&mut core, TurnEvent::TextDelta(" Oui.".into()));
+        assert_eq!(
+            settled
+                .iter()
+                .filter(|effect| is_hint(effect))
+                .collect::<Vec<_>>(),
+            [&hint(ReplyMood::Excited)]
+        );
+        let speaks = settled
+            .iter()
+            .position(|effect| matches!(effect, Effect::Speak { .. }));
+        assert_eq!(speaks.is_some(), spoken);
+        assert!(speaks.is_none_or(|at| settled.iter().position(is_hint).unwrap() < at));
+        assert!(!send(&mut core, TurnEvent::TextClosed).iter().any(is_hint));
+    }
+}
+
+#[test]
 fn a_reply_without_text_close_gets_its_mood_on_successful_finish() {
     let mut core = started();
     assert!(

@@ -1,3 +1,4 @@
+// Modified for Kumochi: bind file selection to the rendering window's lifetime.
 //! Desktop windows and menus for Rust components, using the platform's
 //! native chrome (TS: `nsh/desktop`'s `Window`, `currentWindow()` and
 //! `Menu`).
@@ -162,6 +163,16 @@ struct Early {
     closed: bool,
 }
 
+impl Early {
+    fn is_open(early: Signal<Self>) -> bool {
+        early.is_live() && !early.with_untracked(|e| e.closed)
+    }
+
+    fn retire(early: Signal<Self>) {
+        early.update(|e| e.closed = true);
+    }
+}
+
 impl fmt::Debug for WindowRef {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("WindowRef")
@@ -261,6 +272,26 @@ impl WindowRef {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn pick_observers(&self) -> usize {
+        let (_, picks) = self.pick_origin().expect("live window");
+        super::reactive::cleanup_count(picks.owner)
+            + picks.pending.borrow().as_ref().map_or(0, Vec::len)
+    }
+
+    pub(super) fn pick_origin(&self) -> Option<(crate::NodeId, Rc<WindowPicks>)> {
+        let picks = super::try_global::<LiveWindows>()?.with_untracked(|live| {
+            live.0
+                .iter()
+                .find(|(w, _)| Rc::ptr_eq(&w.id, &self.id))
+                .map(|(_, picks)| picks.clone())
+        })?;
+        if !picks.owner.is_live() || picks.pending.borrow().is_none() {
+            return None;
+        }
+        Some((self.dialog_root()?.node()?, picks))
+    }
+
     fn command(&self, command: DesktopCommand) {
         match self.target {
             Target::Main => {
@@ -281,12 +312,9 @@ impl WindowRef {
             // renders): the attributes join the options it opens with, and
             // the other commands follow its opening, in order.
             Target::Own(element) => match self.early {
+                Some(early) if !Early::is_open(early) => {}
                 Some(early) if element.node().is_none() => {
-                    if !early.is_live() {
-                        return;
-                    }
                     early.update(|e| match command {
-                        _ if e.closed => {}
                         DesktopCommand::SetAttributes(attributes) => {
                             e.attributes.merge(&attributes)
                         }
@@ -471,9 +499,14 @@ impl WindowRef {
         let signal = self
             .close_press
             .unwrap_or_else(super::ambient::main_close_press_signal);
-        let seen = super::stored(signal.with_untracked(|(count, _)| *count));
+        let Some((count, _)) = super::untracked(|| signal.try_get()) else {
+            return;
+        };
+        let seen = super::stored(count);
         super::effect(move || {
-            let (count, reason) = signal.get();
+            let Some((count, reason)) = signal.try_get() else {
+                return;
+            };
             if seen.replace(count) != count {
                 super::untracked(|| f(reason));
             }
@@ -760,20 +793,31 @@ impl IntoElement for Window {
                     ..Early::default()
                 });
             });
-            let close: Rc<dyn Fn(WindowCloseCause)> = {
-                let on_open_change = on_open_change.clone();
-                Rc::new(move |cause: WindowCloseCause| {
-                    closed.set(true);
-                    if let Some(f) = &on_open_change {
-                        f(&OpenChange {
-                            open: false,
-                            reason: cause,
+            let close: Rc<dyn Fn(WindowCloseCause)> = opened
+                .as_ref()
+                .and_then(|w| w.close.clone())
+                .unwrap_or_else(|| {
+                    let on_open_change = on_open_change.clone();
+                    Rc::new(move |cause| {
+                        if !Early::is_open(early) {
+                            return;
+                        }
+                        super::batch(|| {
+                            Early::retire(early);
+                            closed.set(true);
                         });
-                    }
-                })
-            };
+                        if let Some(f) = &on_open_change {
+                            f(&OpenChange {
+                                open: false,
+                                reason: cause,
+                            });
+                        }
+                    })
+                });
             let this = WindowRef {
-                id: Rc::from(options.id.as_str()),
+                id: opened
+                    .as_ref()
+                    .map_or_else(|| Rc::from(options.id.as_str()), |w| w.id.clone()),
                 target: Target::Own(element),
                 state: Some(state),
                 title_bar: Some(title_bar),
@@ -863,28 +907,103 @@ impl IntoElement for Window {
 /// Every window of the app's own that is open now (the app root's ref
 /// aside), however it opened: a [`window`] in the tree or [`open_window`].
 #[derive(Default, Clone)]
-struct LiveWindows(Vec<WindowRef>);
+struct LiveWindows(Vec<(WindowRef, Rc<WindowPicks>)>);
+
+pub(crate) struct WindowPicks {
+    owner: Owner,
+    pending: RefCell<Option<Vec<crate::file_dialog::PickControl>>>,
+}
+
+impl WindowPicks {
+    pub(super) fn watch(&self, control: crate::file_dialog::PickControl) {
+        if let Some(pending) = self.pending.borrow_mut().as_mut() {
+            pending.push(control);
+        }
+    }
+
+    pub(super) fn forget(&self, control: &crate::file_dialog::PickControl) -> bool {
+        let mut pending = self.pending.borrow_mut();
+        let Some(pending) = pending.as_mut() else {
+            return false;
+        };
+        pending.retain(|other| other != control);
+        true
+    }
+
+    /// Hands the choice over only while the window's owner and every owner above it are live:
+    /// disposal marks only the owner it starts at. It runs inside the origin's graph, so with
+    /// none entered, a still-open list already proves the window is mounted.
+    pub(super) fn transfer(self: &Rc<Self>, control: &crate::file_dialog::PickControl) -> bool {
+        let live = super::try_global::<LiveWindows>().is_none_or(|live| {
+            live.with_untracked(|l| l.0.iter().any(|(_, picks)| Rc::ptr_eq(picks, self)))
+                && std::iter::successors(Some(self.owner), Owner::parent).all(|o| o.is_live())
+        });
+        self.forget(control) && live
+    }
+
+    /// Revokes every start right before any close callback can run.
+    fn close(&self) {
+        let pending = self.pending.take().unwrap_or_default();
+        let revoked: Vec<_> = pending
+            .iter()
+            .map(crate::file_dialog::PickControl::revoke)
+            .collect();
+        for revoked in revoked {
+            revoked.run();
+        }
+    }
+}
+
+impl Drop for WindowPicks {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct PickMount(pub(crate) std::rc::Weak<WindowPicks>);
+
+impl Drop for PickMount {
+    fn drop(&mut self) {
+        if let Some(picks) = self.0.upgrade() {
+            picks.close();
+        }
+    }
+}
 
 impl LiveWindows {
     /// Lists `window` until the owner rendering it is disposed (it closes).
     fn add(window: WindowRef) {
         let live = super::global::<Self>();
         let id = window.id.clone();
-        live.update(|l| l.0.push(window));
+        let picks = Rc::new(WindowPicks {
+            owner: Owner::current(),
+            pending: RefCell::new(Some(Vec::new())),
+        });
+        live.update(|l| l.0.push((window, picks.clone())));
         super::cleanup(move || {
+            picks.close();
             if live.is_live() {
-                live.update(|l| l.0.retain(|w| !Rc::ptr_eq(&w.id, &id)));
+                live.update(|l| l.0.retain(|(w, _)| !Rc::ptr_eq(&w.id, &id)));
             }
         });
     }
 
-    /// The open window with `id`.
+    /// The open window with `id`, excluding one awaiting row cleanup.
     fn get(id: &str) -> Option<WindowRef> {
-        super::global::<Self>().with_untracked(|l| l.0.iter().find(|w| &*w.id == id).cloned())
+        super::global::<Self>().with_untracked(|l| {
+            l.0.iter()
+                .find(|(w, _)| &*w.id == id && w.early.is_some_and(Early::is_open))
+                .map(|(w, _)| w.clone())
+        })
     }
 
     fn count() -> usize {
-        super::global::<Self>().with_untracked(|l| l.0.len())
+        super::global::<Self>().with_untracked(|l| {
+            l.0.iter()
+                .filter(|(w, _)| w.early.is_some_and(Early::is_open))
+                .count()
+        })
     }
 }
 
@@ -896,11 +1015,11 @@ pub(crate) struct WindowAccess(pub(crate) Option<std::sync::Arc<crate::access::A
 #[derive(Default, Clone)]
 struct OpenedWindows(Vec<Opened>);
 
-/// A window [`open_window`] opened: its id, its [`Window`] until it
-/// renders, and the owner of its ref's signals (disposed once it closes).
+/// An opening keeps its ref and owns its signals until cancelled or until
+/// its row takes the declaration and assumes responsibility for disposal.
 #[derive(Clone)]
 struct Opened {
-    id: Rc<str>,
+    reference: WindowRef,
     /// One of NSH's own windows ([`open_builtin_window`]).
     builtin: bool,
     window: Rc<RefCell<Option<Window>>>,
@@ -909,7 +1028,7 @@ struct Opened {
 
 impl PartialEq for Opened {
     fn eq(&self, other: &Self) -> bool {
-        Rc::ptr_eq(&self.window, &other.window)
+        self.owner == other.owner
     }
 }
 
@@ -979,8 +1098,8 @@ pub fn open_window(mut window: Window) -> Option<WindowRef> {
     let open = LiveWindows::get(&id).or_else(|| {
         opened.with_untracked(|o| {
             o.0.iter()
-                .find(|w| w.id == id)
-                .and_then(|w| w.window.borrow().as_ref().and_then(|w| w.opened.clone()))
+                .find(|w| w.reference.id == id)
+                .map(|w| w.reference.clone())
         })
     });
     if let Some(open) = open {
@@ -995,7 +1114,7 @@ pub fn open_window(mut window: Window) -> Option<WindowRef> {
         // Opened and not yet rendered count, NSH's own windows do not.
         let (pending, builtin) = opened.with_untracked(|o| {
             o.0.iter().fold((0, 0), |(pending, builtin), w| {
-                match (LiveWindows::get(&w.id).is_some(), w.builtin) {
+                match (LiveWindows::get(&w.reference.id).is_some(), w.builtin) {
                     (false, false) => (pending + 1, builtin),
                     (true, true) => (pending, builtin + 1),
                     _ => (pending, builtin),
@@ -1012,41 +1131,52 @@ pub fn open_window(mut window: Window) -> Option<WindowRef> {
         }
     }
     let builtin = window.options.builtin;
-    let user = window.on_open_change.take();
-    let on_open_change: OpenChangeFn = {
-        let id = id.clone();
-        Rc::new(move |change: &OpenChange| {
-            opened.update(|o| o.0.retain(|w| w.id != id));
-            if let Some(f) = &user {
-                f(change);
-            }
-        })
-    };
-    let (owner, this) = Owner::detached().run(|| {
-        super::create_root(|| WindowRef {
-            id: id.clone(),
-            target: Target::Own(super::element_ref()),
-            state: Some(super::signal(None)),
-            title_bar: Some(super::signal(Edges::default())),
-            close: Some({
-                let on_open_change = on_open_change.clone();
-                Rc::new(move |reason| {
-                    on_open_change(&OpenChange {
-                        open: false,
-                        reason,
-                    })
-                })
-            }),
-            close_press: Some(super::signal((0, CloseReason::default()))),
-            early: Some(super::signal(Early::default())),
+    let (owner, (mut this, early)) = Owner::detached().run(|| {
+        super::create_root(|| {
+            let early = super::signal(Early::default());
+            let this = WindowRef {
+                id: id.clone(),
+                target: Target::Own(super::element_ref()),
+                state: Some(super::signal(None)),
+                title_bar: Some(super::signal(Edges::default())),
+                close: None,
+                close_press: Some(super::signal((0, CloseReason::default()))),
+                early: Some(early),
+            };
+            (this, early)
         })
     });
-    window.on_open_change = Some(on_open_change);
+    let user = window.on_open_change.take();
+    this.close = Some(Rc::new(move |reason| {
+        if !opened.is_live() || !Early::is_open(early) {
+            return;
+        }
+        let Some(record) = opened.with_untracked(|o| {
+            o.0.iter()
+                .find(|w| Rc::ptr_eq(&w.reference.id, &id))
+                .cloned()
+        }) else {
+            return;
+        };
+        super::batch(|| {
+            Early::retire(early);
+            opened.update(|o| o.0.retain(|w| w != &record));
+            if record.window.take().is_some() {
+                record.owner.dispose();
+            }
+        });
+        if let Some(f) = &user {
+            f(&OpenChange {
+                open: false,
+                reason,
+            });
+        }
+    }));
     window.open = None;
     window.opened = Some(this.clone());
     opened.update(|o| {
         o.0.push(Opened {
-            id,
+            reference: this.clone(),
             builtin,
             window: Rc::new(RefCell::new(Some(window))),
             owner,
@@ -1066,32 +1196,13 @@ impl super::Component for OpenedWindowsHost {
     fn view(_: (), _: super::Scope<super::NoEvent>) -> impl IntoElement {
         super::each(
             move || super::global::<OpenedWindows>().get().0,
-            |w: &Opened| w.id.clone(),
+            |w: &Opened| w.owner,
             |w, _| {
                 let w = w.get_untracked();
-                // The ref's signals go once the window closes (its row goes).
+                let window = w.window.take()?;
                 let owner = w.owner;
                 super::cleanup(move || owner.dispose());
-                let window = w.window.borrow().as_ref().map(|w| Window {
-                    options: w.options.clone(),
-                    bound: w.bound.clone(),
-                    reactive: Vec::new(),
-                    open: None,
-                    content: w.content.clone(),
-                    on_open_change: w.on_open_change.clone(),
-                    on_close_press: w.on_close_press.clone(),
-                    opened: w.opened.clone(),
-                });
-                let reactive = w
-                    .window
-                    .borrow_mut()
-                    .as_mut()
-                    .map(|w| std::mem::take(&mut w.reactive))
-                    .unwrap_or_default();
-                window.map(|mut window| {
-                    window.reactive = reactive;
-                    window
-                })
+                Some(window)
             },
         )
     }

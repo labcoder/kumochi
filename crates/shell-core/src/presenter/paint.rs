@@ -10,10 +10,11 @@ use std::{
 };
 
 use kumochi_protocol::message::{MAX_VISIBLE_SCENES, SceneId};
-use kumochi_scene::{Frame, PreparedActivation, SceneView};
+use kumochi_scene::{Frame, PreparedActivation, SceneView, layout::CardRect, theme::Theme};
 
 use super::{
     Broken, Effect, Presenter,
+    placement::Backing,
     scene::{Cut, Out, Scene},
 };
 
@@ -56,6 +57,11 @@ pub(super) struct Slot {
     acknowledged: Option<u32>,
     /// A primitive failed to paint, so the scene paints no more and is cleared.
     pub(super) failed: Cell<bool>,
+    /// The backing of the view this frame sampled, if it shows a standalone diagram.
+    backing: Option<Backing>,
+    /// The card the view placed at its last sample or reposition, backed or not: what an older
+    /// picture's card is compared with.
+    card: Option<CardRect>,
     /// The activation this epoch installed hasn't begun: its first sample with something to
     /// paint is kept until a shown overlay paints it.
     pending: bool,
@@ -167,6 +173,8 @@ impl Frames {
                 acknowledged: None,
                 failed: Cell::new(false),
                 pending: false,
+                backing: None,
+                card: None,
             },
         ));
         self.slots
@@ -238,12 +246,16 @@ impl Frames {
         slot.painted.set(None);
         slot.acknowledged = None;
         slot.pending = false;
+        slot.backing = None;
+        slot.card = None;
         // `failed` stays set: a paint failure is terminal and paint_failed clears the scene.
         Some(slot)
     }
 
-    /// Re-places the last sampled pose without beginning or dropping a pending entrance.
-    pub(super) fn reposition(&mut self, scene: SceneId, view: &SceneView) {
+    /// Re-places the last sampled pose without beginning or dropping a pending entrance. A card
+    /// that only placement made possible is resolved now with the scene's palette, as a sample
+    /// that already ran for this bound would not resolve it again.
+    pub(super) fn reposition(&mut self, scene: SceneId, view: &SceneView, theme: &Theme) {
         let (_, slot) = self
             .slots
             .iter_mut()
@@ -254,6 +266,12 @@ impl Frames {
             view.frame(at, &mut slot.frame)
                 .expect("placement preserves the view generation");
         }
+        slot.card = view.card();
+        slot.backing = match (slot.backing, slot.card) {
+            (Some(backing), Some(card)) => Some(Backing { card, ..backing }),
+            (None, Some(_)) => Backing::of(view, theme),
+            _ => None,
+        };
         self.placements += 1;
         self.invalidated = true;
     }
@@ -292,13 +310,13 @@ impl Frames {
     /// releases the scene, so the frame goes to the dropper rather than being cleared here.
     pub(super) fn sample<'a>(
         &mut self,
-        views: impl Iterator<Item = (SceneId, &'a SceneView, u64)>,
+        views: impl Iterator<Item = (SceneId, &'a SceneView, &'a Theme, u64)>,
     ) -> Result<Sample, SceneId> {
         let mut sample = Sample {
             visible: false,
             changed: false,
         };
-        for (scene, view, now_ms) in views {
+        for (scene, view, theme, now_ms) in views {
             let (_, slot) = self
                 .slots
                 .iter_mut()
@@ -319,6 +337,11 @@ impl Frames {
                 return Err(scene);
             }
             let bound = Some(view.activated());
+            // The layout only moves with the bound, so the backing is resolved once a bound.
+            if slot.sampled != bound {
+                slot.card = view.card();
+                slot.backing = Backing::of(view, theme);
+            }
             let moving = view.animating(now_ms);
             let advanced = slot.sampled_ms.is_some_and(|before| now_ms > before);
             sample.changed |= slot.sampled != bound
@@ -548,6 +571,25 @@ impl Frames {
         live.chain(frozen)
     }
 
+    /// The backing of the picture `scene` paints now, if it shows a standalone diagram. A
+    /// frozen picture keeps the one it sampled, palette and all.
+    #[must_use]
+    pub fn backing(&self, scene: SceneId) -> Option<Backing> {
+        let (_, slot, _) = self.selected_slots().find(|(id, ..)| *id == scene)?;
+        slot.backing
+    }
+
+    /// The card the picture `scene` was placed in, backed or not: the bounds a later plate may
+    /// not draw over. A frozen picture's is its kept frame's.
+    #[must_use]
+    pub fn card(&self, scene: SceneId) -> Option<CardRect> {
+        let (_, slot, picture) = self.selected_slots().find(|(id, ..)| *id == scene)?;
+        match picture {
+            Some(picture) => picture.card_geometry().map(|(card, _)| card),
+            None => slot.card,
+        }
+    }
+
     /// The bound a shown overlay last painted for `scene`, at its current epoch.
     pub(crate) fn painted(&self, scene: SceneId) -> Option<Painted> {
         let (_, slot) = self.slots.iter().flatten().find(|(id, _)| *id == scene)?;
@@ -701,12 +743,12 @@ impl Presenter {
             let preview = self.preview.as_ref().and_then(|preview| {
                 let shown = preview.shown.as_ref()?;
                 // At rest from its first sample, as a recovered scene is.
-                Some((preview.scene, &shown.view, 0))
+                Some((preview.scene, &shown.view, preview.theme.as_ref(), 0))
             });
             let views = self
                 .scenes
                 .iter()
-                .map(|(id, scene)| (*id, &scene.view, at(scene)))
+                .map(|(id, scene)| (*id, &scene.view, scene.theme.as_ref(), at(scene)))
                 .chain(preview);
             let sampled = self.frames.borrow_mut().sample(views);
             match sampled {

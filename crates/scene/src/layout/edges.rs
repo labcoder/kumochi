@@ -5,7 +5,7 @@ use super::{
     state::{LayoutState, Placed},
 };
 use crate::{
-    Handle, Op,
+    Handle, Op, WireId,
     display::{Item, Prim, TextStyle},
     geom::{Affine, Rect, Vec2},
     mermaid::Extra,
@@ -149,10 +149,13 @@ fn curve([a, b]: [Vec2; 2], direction: Direction, bow: f32) -> Arc<[Vec2]> {
     quadratic([a, b], control)
 }
 
+fn curve_pieces() -> u16 {
+    u16::try_from(crate::path::PROCEDURAL_CURVE_PIECES).expect("procedural curve count fits u16")
+}
+
 fn quadratic([a, b]: [Vec2; 2], control: Vec2) -> Arc<[Vec2]> {
     let mut points = Vec::new();
-    let pieces = u16::try_from(crate::path::PROCEDURAL_CURVE_PIECES)
-        .expect("procedural curve count fits u16");
+    let pieces = curve_pieces();
     for n in 0..=pieces {
         let t = f32::from(n) / f32::from(pieces);
         points.push(a * (1.0 - t).powi(2) + control * (2.0 * (1.0 - t) * t) + b * t.powi(2));
@@ -172,36 +175,176 @@ fn heads(points: &[Vec2], head: Head) -> Vec<[Vec2; 3]> {
     heads
 }
 
-pub(super) fn route(state: &mut LayoutState, build: &Build<'_>) -> Result<(), PrepareError> {
-    let mut pairs = BTreeMap::<_, Vec<_>>::new();
-    for (id, object) in &state.objects {
-        if let Op::Edge(edge) = &*object.source
-            && object.item.transform == Affine::default()
-            && state.objects.contains_key(&edge.from)
-            && state.objects.contains_key(&edge.to)
+fn lane_bow(from: Rect, to: Rect, direction: Direction) -> f32 {
+    let extent = match direction {
+        Direction::Right => from.size.y.max(to.size.y),
+        Direction::Down => from.size.x.max(to.size.x),
+    };
+    extent * 0.5 + 12.0
+}
+
+fn chip_size(edge: &Placed) -> Option<Vec2> {
+    edge.item
+        .primitives
+        .iter()
+        .find_map(|primitive| match primitive {
+            Prim::Rect { rect, .. } => Some(rect.size),
+            _ => None,
+        })
+}
+
+fn reciprocal_shift(state: &LayoutState, first: &Placed, second: &Placed) -> Option<f32> {
+    let (Op::Edge(out), Op::Edge(back)) = (&*first.source, &*second.source) else {
+        unreachable!("edge pair")
+    };
+    let [a, b] = first.anchors;
+    if out.from == out.to
+        || out.from != back.to
+        || out.to != back.from
+        || first.edge_direction != second.edge_direction
+        || second.anchors != [b, a]
+    {
+        return None;
+    }
+    let from = &state.objects[&out.from];
+    let to = &state.objects[&out.to];
+    if [first, second, from, to].iter().any(|object| {
+        object.item.parent != first.item.parent
+            || object.item.transform != Affine::default()
+            || object.rest.transform() != Affine::default()
+    }) {
+        return None;
+    }
+    let along_across = |p: Vec2| match first.edge_direction {
+        Direction::Right => p,
+        Direction::Down => Vec2::new(p.y, p.x),
+    };
+    let [a, b] = [a, b].map(along_across);
+    if a.y.to_bits() != b.y.to_bits() {
+        return None;
+    }
+    let side = |node: &Placed, port: Vec2, other: Vec2| {
+        let Prim::Rect {
+            rect,
+            radius,
+            border: Some((_, width)),
+            ..
+        } = node.item.primitives.first()?
+        else {
+            return None;
+        };
+        let face = along_across(if port.x < other.x {
+            rect.max()
+        } else {
+            rect.origin
+        })
+        .x;
+        if !matches!(&*node.source, Op::Node(n) if n.shape == NodeShape::Box)
+            || port.y.to_bits() != along_across(rect.center()).y.to_bits()
+            || !(face.next_down()..=face.next_up()).contains(&port.x)
         {
-            let key = if edge.from <= edge.to {
-                (edge.from.clone(), edge.to.clone())
-            } else {
-                (edge.to.clone(), edge.from.clone())
-            };
-            pairs.entry(key).or_default().push(id.clone());
+            return None;
+        }
+        let span = along_across(rect.size).y - 2.0 * radius;
+        Some((face, span, width * 0.5 + (face - port.x).abs()))
+    };
+    let (face_a, span_a, border_a) = side(from, a, b)?;
+    let (face_b, span_b, border_b) = side(to, b, a)?;
+    let shift = (span_a.min(span_b) * 0.25).min(18.0);
+    if (face_b - face_a).abs() < super::diagram::RANK_GAP || shift < 8.0 {
+        return None;
+    }
+    let gap = (b.x - a.x).abs();
+    let rise = lane_bow(from.item.bounds, to.item.bounds, first.edge_direction) - shift;
+    let tangent = Vec2::new(gap, 4.0 * (1.0 - 1.0 / f32::from(curve_pieces())) * rise);
+    let [_, left, right] = arrow_head(tangent, Vec2::default());
+    if left.x.min(right.x) <= border_a.max(border_b) {
+        return None;
+    }
+    let reach = Vec2::new(left.x.max(right.x), left.y.abs().max(right.y.abs()));
+    let clear = [first, second]
+        .into_iter()
+        .filter_map(chip_size)
+        .all(|size| {
+            let half = along_across(size) * 0.5;
+            reach.x + half.x < gap * 0.5 || reach.y + half.y < rise
+        });
+    clear.then_some(shift)
+}
+
+fn split_curve(edge: &Placed, bow: f32, shift: f32) -> Arc<[Vec2]> {
+    let signed = shift.copysign(bow);
+    let offset = match edge.edge_direction {
+        Direction::Right => Vec2::new(0.0, signed),
+        Direction::Down => Vec2::new(signed, 0.0),
+    };
+    let mut points = curve(edge.anchors, edge.edge_direction, bow);
+    let pieces = curve_pieces();
+    for (point, n) in Arc::make_mut(&mut points).iter_mut().zip(0..=pieces) {
+        let t = f32::from(n) / f32::from(pieces);
+        *point = *point + offset * (1.0 - 2.0 * t).powi(2);
+    }
+    points
+}
+
+pub(super) struct Label {
+    pub id: WireId,
+    pub opposite: Option<Handle>,
+}
+
+pub(super) fn route(
+    state: &mut LayoutState,
+    build: &Build<'_>,
+) -> Result<Vec<Label>, PrepareError> {
+    let mut pairs = BTreeMap::<_, Vec<_>>::new();
+    let mut incident = BTreeMap::new();
+    let mut labels = Vec::new();
+    for (id, object) in &state.objects {
+        let Op::Edge(edge) = &*object.source else {
+            continue;
+        };
+        if edge.label.is_some() {
+            labels.push(Label {
+                id: id.clone(),
+                opposite: None,
+            });
+        }
+        let ends = [&edge.from, &edge.to].map(|id| {
+            let node = state.objects.get(id)?;
+            let id = &state.handles[&node.item.handle];
+            *incident.entry(id).or_insert(0) += 1;
+            Some(id)
+        });
+        if let [Some(a), Some(b)] = ends
+            && object.item.transform == Affine::default()
+        {
+            let key = if a <= b { (a, b) } else { (b, a) };
+            pairs
+                .entry(key)
+                .or_default()
+                .push(&state.handles[&object.item.handle]);
         }
     }
-    for ids in pairs.values() {
+    for ((from, to), ids) in pairs {
         let lane_height = ids
             .iter()
-            .flat_map(|id| state.objects[id].item.primitives.iter())
-            .filter_map(|primitive| match primitive {
-                Prim::Rect { rect, .. } => Some(rect.size.y),
-                _ => None,
-            })
+            .filter_map(|&id| chip_size(&state.objects[id]))
+            .map(|size| size.y)
             .fold(0.0_f32, f32::max);
         let parallel = ids.len() > 1
             && ids.iter().any(
-                |id| matches!(&*state.objects[id].source, Op::Edge(edge) if edge.label.is_some()),
+                |&id| matches!(&*state.objects[id].source, Op::Edge(edge) if edge.label.is_some()),
             );
-        for (index, id) in ids.iter().enumerate() {
+        let shift = if parallel
+            && let [a, b] = ids.as_slice()
+            && incident[from] == 2
+            && incident[to] == 2
+        {
+            reciprocal_shift(state, &state.objects[*a], &state.objects[*b])
+        } else {
+            None
+        };
+        for (index, &id) in ids.iter().enumerate() {
             build.check_cancel()?;
             let object = &state.objects[id];
             let Op::Edge(edge) = &*object.source else {
@@ -210,53 +353,89 @@ pub(super) fn route(state: &mut LayoutState, build: &Build<'_>) -> Result<(), Pr
             let direction = object.edge_direction;
             let from = reference(state, &edge.from, object.item.parent)?;
             let to = reference(state, &edge.to, object.item.parent)?;
-            let extent = if direction == Direction::Right {
-                from.size.y.max(to.size.y)
-            } else {
-                from.size.x.max(to.size.x)
-            };
-            let bow = if parallel && edge.from != edge.to {
+            let is_loop = edge.from == edge.to;
+            let bow = if parallel && !is_loop {
                 let lane = f32::from(u16::try_from(index / 2 + 1).expect("edge cap fits u16"));
-                (extent * 0.5 + 12.0) * lane * if index % 2 == 0 { -1.0 } else { 1.0 }
+                lane_bow(from, to, direction) * lane * if index % 2 == 0 { -1.0 } else { 1.0 }
             } else {
                 skipped_bow(state, object, direction)?
             };
-            let chip_size = object
-                .item
-                .primitives
-                .iter()
-                .find_map(|primitive| match primitive {
-                    Prim::Rect { rect, .. } => Some(rect.size),
-                    _ => None,
-                });
-            let points = if edge.from == edge.to {
+            let chip_size = chip_size(object);
+            let points = if is_loop {
                 // shortcut: the node-only fit can leave long loop labels past the host's right edge; include edge bounds or flip lanes when the native painter proves clipping.
                 self_loop(from, chip_size, lane_height, index)
+            } else if let Some(shift) = shift {
+                if let Ok(i) = labels.binary_search_by(|label| label.id.cmp(id)) {
+                    labels[i].opposite = Some(state.objects[ids[1 - index]].item.handle);
+                }
+                split_curve(object, bow, shift)
             } else {
                 curve(object.anchors, direction, bow)
             };
-            let head = match state.extra(object.item.handle) {
-                Some(Extra::Link { head, .. }) => *head,
-                _ => Head::End,
-            };
-            let heads = heads(&points, head);
-            let mut bounds = point_bounds(&points)?;
-            for head in &heads {
-                bounds = bounds.union(point_bounds(head)?);
-            }
-            if let Some(size) = chip_size {
-                bounds = bounds.union(Rect::centered(points[points.len() / 2], size));
-            }
-            let primitives = repaint_curve(&object.item.primitives, &points, heads);
+            let head = head_style(state, object.item.handle);
             let object = state.objects.get_mut(id).expect("edge exists");
-            if let Some(primitives) = primitives {
-                object.item.primitives = primitives;
+            set_curve(&mut object.item, &points, head, chip_size)?;
+            if is_loop {
+                object.anchors = [points[0], points[points.len() - 1]];
             }
-            object.anchors = [points[0], points[points.len() - 1]];
-            object.item.bounds = bounds;
         }
     }
+    Ok(labels)
+}
+
+fn head_style(state: &LayoutState, handle: Handle) -> Head {
+    match state.extra(handle) {
+        Some(Extra::Link { head, .. }) => *head,
+        _ => Head::End,
+    }
+}
+
+fn set_curve(
+    item: &mut Item,
+    points: &Arc<[Vec2]>,
+    head: Head,
+    size: Option<Vec2>,
+) -> Result<(), PrepareError> {
+    let heads = heads(points, head);
+    let mut bounds = point_bounds(points)?;
+    for head in &heads {
+        bounds = bounds.union(point_bounds(head)?);
+    }
+    if let Some(size) = size {
+        bounds = bounds.union(Rect::centered(points[points.len() / 2], size));
+    }
+    if let Some(primitives) = repaint_curve(&item.primitives, points, heads) {
+        item.primitives = primitives;
+    }
+    item.bounds = bounds;
     Ok(())
+}
+
+pub(super) fn original_arcs(
+    state: &LayoutState,
+    id: &WireId,
+    other: &WireId,
+) -> Result<Option<[Item; 2]>, PrepareError> {
+    let first = &state.objects[id];
+    let second = &state.objects[other];
+    let Op::Edge(edge) = &*first.source else {
+        unreachable!("edge pair")
+    };
+    let from = reference(state, &edge.from, first.item.parent)?;
+    let to = reference(state, &edge.to, first.item.parent)?;
+    let bow = lane_bow(from, to, first.edge_direction) * if id < other { -1.0 } else { 1.0 };
+    let mut pair = [first.item.clone(), second.item.clone()];
+    for ((object, lane), item) in [(first, bow), (second, -bow)].into_iter().zip(&mut pair) {
+        let points = curve(object.anchors, object.edge_direction, lane);
+        set_curve(
+            item,
+            &points,
+            head_style(state, item.handle),
+            chip_size(object),
+        )?;
+    }
+    let envelope = |a: &Item, b: &Item| from.union(to).union(a.bounds).union(b.bounds);
+    Ok((envelope(&first.item, &second.item) == envelope(&pair[0], &pair[1])).then_some(pair))
 }
 
 fn self_loop(from: Rect, chip_size: Option<Vec2>, lane_height: f32, index: usize) -> Arc<[Vec2]> {

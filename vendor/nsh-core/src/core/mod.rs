@@ -4227,6 +4227,12 @@ impl<M: TextEngine> Core<M> {
         let mut ids: Vec<NodeId> = self.windows.keys().copied().collect();
         ids.sort_unstable();
         for id in ids {
+            if self.windows[&id].picks.is_some()
+                && !self.key(id).is_ok_and(|key| self.in_tree(key))
+                && let Some(record) = self.windows.get_mut(&id)
+            {
+                record.picks = None;
+            }
             let Some(diff) = self.windows.get_mut(&id).and_then(|r| r.take_diff()) else {
                 continue;
             };
@@ -8712,7 +8718,8 @@ impl<M: TextEngine> Core<M> {
                     flags |= dirty::NATIVE;
                 }
             }
-            Prop::Value(value) => {
+            // A stamped value's new stamp alone re-sends the prop; the text decides as for `value`.
+            Prop::Value(value) | Prop::StampedValue(crate::StampedValue { text: value, .. }) => {
                 if let Some(input) = node.input.as_mut()
                     && !input.config.sensitive
                 {

@@ -974,7 +974,7 @@ matched”; it does not infer a display time from other surfaces.
 session that has just started, which includes any wait for a drawing device. It is information
 beside the timing of record, not a bar.
 
-`--nsh` times NativeShell's shell, staged as `kumochi.exe`. It has no observer: a Gate
+`--nsh` times NativeShell's shell, staged as `kumochi.exe`. It has no separate observer: a Gate
 build's `--draw-timing` asks the same question once its pair admits turns and the drawing
 stage it woke, as a hold's start would, reports `Warmed`, so step 0 times a stage that is warm
 by then, through the same submission a typed send makes, and the shell quits on its own after 30 seconds.
@@ -985,8 +985,24 @@ answered the presented frame that counted its paint. The report takes the lag of
 `accepted_paint_qpc` and gives `first_step_byte_to_accepted_paint_ms`, the endpoint the GPUI
 observer gives. It is stamped after the present returns; GPUI's observer stamps its paint before presenting.
 Each row must name the brain's exact step and fall between its pipe queue and `StepShown`
-stamps. A NativeShell trial isn't narrated. The narration-time
-field is zero with the current presenter; authored entrances and delays still count.
+stamps. Before publishing a NativeShell trial, the report also requires a `draw-rest.stamps`
+row for each counted paint, in paint order, matching the shell PID, run, scene and index.
+
+```
+rest <pid> <run> <scene> <index> <ready_qpc> <active_qpc> <route> <woke> <due_us> <pump_us> <tick_us> <frame_us>
+```
+
+Readiness and activation are input-counter ticks between the brain's pipe queue and the
+reconstructed stage answer. `route` is `watchdog`, `frame`, or `other`. Ages are microseconds
+before activation: the watchdog deadline and pump wake (`due_us`, `pump_us`), and the scheduled
+tick and frame callback (`tick_us`, `frame_us`). `woke=0` means both watchdog ages are absent
+and stored as zero; with `woke=1`, a watchdog age can still be zero. Frame ages are zero on
+non-frame routes. Watchdog history on a frame route does not establish causality. The shell
+file has no header; the retained copy starts with `frequency <hz>` and then keeps the rows as
+written.
+
+A NativeShell trial isn't narrated. The narration-time field is zero with the current
+presenter; authored entrances and delays still count.
 The report estimates narration overlap only if a narrated predecessor reserves time
 beyond its entrance.
 

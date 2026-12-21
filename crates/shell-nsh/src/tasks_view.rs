@@ -862,7 +862,7 @@ fn reply<S: Fn(TasksInput) + Clone + 'static>(
                         .element_ref(&field)
                         .label(hint.clone())
                         .placeholder(hint)
-                        .value(draft)
+                        .stamped_value(editor.value())
                         // Until custody's takeover lands, the field holds nothing it may change.
                         .readonly(move || !writes())
                         .submit_behavior(SubmitBehavior::Submit)
