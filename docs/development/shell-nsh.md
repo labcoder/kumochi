@@ -1246,15 +1246,18 @@ flowchart LR
   use one text engine and one family.
 - **The hold's line.** A screen hold's `StartLine` gives `Drawings` a `Sampler` over the primary
   display (`Watch::primary_display`: the monitor the host covers, not its work area). Each stage
-  tick samples `Watch::cursor` into it at the tick's own time (`Tick::at`), so the line eases by
-  the refresh clock however late the pump handles the tick, and hands the painter the timed line
+  tick samples `Watch::cursor` into it on the refresh clock (`Tick::at`), and records separately
+  when the cursor read actually completed. It hands the painter the timed line
   (`Painter::set_hold`) at the brain's edge width for that display (`2 · EDGE · shrink`). The host
   is wanted while the line has points, past the 24-logical-pixel dead zone, and ticks go on while
-  it runs, so `repaint_line` has nothing to do. At key-up, sampling stops and the stage draws
-  the exact frozen suffix. The hold has up to two refresh intervals for that frame's receipt,
-  then either covers for capture or settles voice-only. `Watch::display_at` selects the
+  it runs, so `repaint_line` has nothing to do. The native key-up instant sets the frozen clock
+  and starts the two-refresh-interval receipt budget, even if the pump handles a queued tick
+  before the End event. If a cursor read completed at or after that edge, or the budget already
+  ran out, a drawn hold settles voice-only. Otherwise sampling stops and only the matching
+  frozen receipt can start cover. `Watch::display_at` selects the
   display under key-up, never the nearest one; its bounds and scale are checked through cover
-  and watch. A stable secondary receives a picture without the primary trail. Losing the host
+  and watch. A stable secondary receives a picture without the primary trail only if the
+  gesture's mask was not refused. Losing the host
   or receiving a new display notification invalidates the trail even at the same bounds.
   A matching capture completion thaws the line so it continues fading without adding a point.
   The keys read the pointer at a recognition and at each end

@@ -434,6 +434,8 @@ pub(crate) enum HoldKey {
     End {
         gesture: GestureId,
         cancelled: bool,
+        /// The native edge, before this event waited on the pump's route.
+        released_at: Instant,
         qpc: u64,
         /// Where the pointer was as the keys came up; none for an end the keys didn't see.
         pointer: Option<ReleasePointer>,

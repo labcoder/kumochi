@@ -59,7 +59,7 @@ impl VoiceBox {
         if let Branch::Drawn = branch {
             let (painter, _stage) = stage::painter();
             let mut drawings = Drawings::new(staged(), painter, Box::new(|_| {}), system_dark);
-            drawings.cursor = || None;
+            drawings.cursor = Box::new(|| None);
             drawings.primary = || None;
             shell.scenes = Scenes::Drawn(Box::new(drawings));
         }
@@ -251,6 +251,7 @@ fn released(voice: &mut VoiceBox, now: Instant) {
     let end = HoldKey::End {
         gesture: G1,
         cancelled: false,
+        released_at: now,
         qpc: 3,
         pointer: None,
         held: TalkHeld::default(),
@@ -275,6 +276,7 @@ fn finish_cancelled(voice: &mut VoiceBox, now: Instant) {
     let end = HoldKey::End {
         gesture: G1,
         cancelled: false,
+        released_at: now,
         qpc: 3,
         pointer: None,
         held: TalkHeld::default(),
@@ -795,7 +797,7 @@ fn drawn(
         }),
         system_dark,
     );
-    drawings.cursor = || None;
+    drawings.cursor = Box::new(|| None);
     drawings.primary = || None;
     voice.shell.scenes = Scenes::Drawn(Box::new(drawings));
     work

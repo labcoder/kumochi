@@ -234,6 +234,21 @@ impl Stage {
         })
     }
 
+    /// The oldest frame presented without the requested hold mask.
+    ///
+    /// # Panics
+    /// If that frame does not carry a hold.
+    #[must_use]
+    pub fn hold_refused(&self) -> Option<Event> {
+        self.answer(Outcome::Presented, None).map(|event| {
+            assert!(
+                event.hold_frame().is_some(),
+                "a mask refusal must answer a frame carrying a hold"
+            );
+            event.with_hold(Some(Err(())))
+        })
+    }
+
     /// The barrier `request` was taken and its cut presented.
     pub fn cleared(&self, request: RequestId) -> Event {
         let report = Report::Barrier {

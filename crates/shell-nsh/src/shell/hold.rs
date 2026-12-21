@@ -427,6 +427,7 @@ impl Shell {
             HoldKey::End {
                 gesture,
                 cancelled,
+                released_at,
                 qpc,
                 pointer,
                 held,
@@ -466,7 +467,7 @@ impl Shell {
                         )
                     });
                 if let Some(cover) = cover {
-                    self.hold_cover(cover, held, keys, now);
+                    self.hold_cover(cover, held, keys, released_at, now);
                 }
                 steps
             }
@@ -1036,10 +1037,19 @@ impl Shell {
         self.apply_hold(steps, Instant::now());
     }
 
-    fn hold_cover(&mut self, cover: Cover, held: TalkHeld, keys: Option<u64>, now: Instant) {
+    fn hold_cover(
+        &mut self,
+        cover: Cover,
+        held: TalkHeld,
+        keys: Option<u64>,
+        released_at: Instant,
+        now: Instant,
+    ) {
         let pointer = cover.pointer();
         let freeze = match &mut self.scenes {
-            Scenes::Drawn(drawings) => drawings.freeze_line(cover.gesture, pointer, now),
+            Scenes::Drawn(drawings) => {
+                drawings.freeze_line(cover.gesture, pointer, released_at, now)
+            }
             Scenes::Refused(_) => Freeze::Refused,
         };
         match freeze {

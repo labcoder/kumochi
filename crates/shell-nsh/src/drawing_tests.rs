@@ -1456,11 +1456,7 @@ mod place;
 
 thread_local! {
     /// Where this test's pointer is.
-    static POINTER: Cell<Option<PhysicalPoint>> = const { Cell::new(None) };
-}
-
-fn pointer() -> Option<PhysicalPoint> {
-    POINTER.get()
+    static POINTER: Cell<Option<(PhysicalPoint, Instant)>> = const { Cell::new(None) };
 }
 
 /// A 2560 by 1440 primary display, and a 3840 by 2160 one, both at 100%.
@@ -1488,7 +1484,7 @@ type Primary = fn() -> Option<(PhysicalRect, f32)>;
 impl Rig {
     /// A screen hold's line started with the pointer at (100, 100) on `primary`.
     fn start_line(&mut self, primary: Primary) {
-        self.drawings.cursor = pointer;
+        self.drawings.cursor = Box::new(|| POINTER.get());
         self.drawings.primary = primary;
         self.drawings.display_at = |_| None;
         self.drawings
@@ -1499,7 +1495,7 @@ impl Rig {
     /// One tick due `due` with the pointer at `at`, then the settle after it: what the stage was
     /// asked.
     fn tick_at(&mut self, at: [i32; 2], due: Instant) -> Vec<Asked> {
-        POINTER.set(Some(PhysicalPoint(at)));
+        POINTER.set(Some((PhysicalPoint(at), due)));
         let tick = self.stage().report(Report::Tick(Tick {
             at: due,
             interval: None,
@@ -1596,6 +1592,28 @@ fn an_ended_host_cannot_reopen_from_its_old_hold_line() {
     assert_eq!((rig.line(), opens(&asked).len()), (None, 0));
 }
 
+#[test]
+fn key_up_processed_at_its_receipt_deadline_does_not_start_another_wait() {
+    let mut rig = Rig::new();
+    rig.start_line(PRIMARY_1440);
+    let read = Instant::now();
+    rig.tick_at([200, 100], read);
+    let edge = read + Duration::from_nanos(1);
+    let deadline = edge + Duration::from_millis(34);
+    assert!(matches!(
+        rig.drawings
+            .freeze_line(GestureId(1), PhysicalPoint([200, 100]), edge, deadline),
+        Freeze::Refused
+    ));
+    assert_eq!(
+        rig.drawings
+            .hold_line()
+            .expect("the moving trail")
+            .frozen_at,
+        None
+    );
+}
+
 /// With no line running, a tick at rest asks for no other. Mutation: keep ticking with no line.
 #[test]
 fn a_tick_after_the_line_stopped_asks_for_no_other() {
@@ -1613,9 +1631,10 @@ fn a_pointer_off_the_display_leaves_the_release_an_empty_path() {
     let off = [2570, 100];
     rig.tick_at(off, Instant::now());
     assert_eq!(rig.line(), None);
+    let now = Instant::now();
     assert!(matches!(
         rig.drawings
-            .freeze_line(GestureId(1), PhysicalPoint(off), Instant::now()),
+            .freeze_line(GestureId(1), PhysicalPoint(off), now, now),
         Freeze::Refused
     ));
 }

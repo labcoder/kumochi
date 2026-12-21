@@ -268,7 +268,7 @@ pub(crate) struct Drawings {
     /// The line's points as the painter takes them, reserved once.
     points: Vec<TrailSample>,
     /// Where the pointer is, and the primary display the host covers.
-    pub(crate) cursor: fn() -> Option<PhysicalPoint>,
+    pub(crate) cursor: Box<dyn Fn() -> Option<(PhysicalPoint, Instant)>>,
     pub(crate) primary: fn() -> Option<(PhysicalRect, f32)>,
     pub(crate) display_at: fn(PhysicalPoint) -> Option<(PhysicalRect, f32)>,
     /// The presenter's screen sources, as asks for the UI thread.
@@ -335,7 +335,7 @@ impl Drawings {
             line_gesture: None,
             hold_interval: Duration::from_millis(17),
             points: Vec::with_capacity(ROUND_POINTS),
-            cursor: Os::cursor,
+            cursor: Box::new(|| Os::cursor().map(|point| (point, Instant::now()))),
             primary: Os::primary_display,
             display_at: Os::display_at,
             relay,

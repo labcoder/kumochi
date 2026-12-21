@@ -198,7 +198,7 @@ impl<K: ChordKeys> Hold<K> {
             let at = stamped(self.link.choice_revision());
             self.send(NativeEvent::Hold { stamp: at, key });
         };
-        self.fence_input(event, &delivery.intents, hold, K::input_stamp());
+        self.fence_input(event, &delivery.intents, hold, at.instant, K::input_stamp());
         for intent in delivery.intents.into_iter().flatten() {
             let effect = match intent {
                 // A chord that cuts speech takes no inhibit until that speech is quiet.
@@ -247,6 +247,7 @@ impl<K: ChordKeys> Hold<K> {
                     hold(HoldKey::End {
                         gesture,
                         cancelled,
+                        released_at: at.instant,
                         qpc: K::input_stamp(),
                         pointer: K::pointer(),
                         held: at.held,
@@ -283,6 +284,7 @@ impl<K: ChordKeys> Hold<K> {
         event: Event,
         intents: &[Option<Intent>],
         hold: impl Fn(HoldKey),
+        at: Instant,
         qpc: u64,
     ) {
         let ends = || {
@@ -301,6 +303,7 @@ impl<K: ChordKeys> Hold<K> {
             hold(HoldKey::End {
                 gesture,
                 cancelled: true,
+                released_at: at,
                 qpc,
                 pointer: None,
                 held: TalkHeld::default(),
@@ -533,12 +536,16 @@ pub(crate) mod tests {
                         key:
                             HoldKey::End {
                                 gesture,
+                                released_at,
                                 qpc,
                                 pointer,
                                 ..
                             },
                         ..
-                    } => Some(format!("end {gesture:?} {qpc} {pointer:?}")),
+                    } => {
+                        assert_eq!(released_at, due, "the native callback stamps the end");
+                        Some(format!("end {gesture:?} {qpc} {pointer:?}"))
+                    }
                     _ => None,
                 })
                 .collect();

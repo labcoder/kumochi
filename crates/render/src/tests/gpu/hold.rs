@@ -69,10 +69,32 @@ fn a_live_hold_prunes_expired_geometry_and_interpolates_the_release_alphas() {
         samples: &samples,
         width: 8.0,
     };
-    for (ms, middle) in [(1499, 153), (1500, 153), (1550, 141)] {
+    let frozen = HoldLine {
+        frozen_at: Some(start + Duration::from_millis(1499)),
+        ..line
+    };
+    let thawed = HoldLine {
+        start: start + Duration::from_millis(201),
+        ..line
+    };
+    let mut before_expiry = None;
+    for (stroke, revision, stage_ms, elapsed, middle) in [
+        (line, 1, 1499, 1499, 153),
+        (line, 1, 1500, 1500, 153),
+        (line, 1, 1550, 1550, 141),
+        (frozen, 1, 1600, 1499, 153),
+        (frozen, 1, 1700, 1499, 153),
+        (thawed, 2, 1701, 1500, 153),
+    ] {
         assert_eq!(
-            gpu.write_live_hold(line, 1, start + Duration::from_millis(ms), IMAGE),
-            Some(u32::try_from(ms).unwrap())
+            gpu.write_live_hold(
+                stroke,
+                revision,
+                start + Duration::from_millis(stage_ms),
+                IMAGE
+            ),
+            Some(elapsed),
+            "the receipt follows the frozen clock, not its later stage time"
         );
         gpu.draw(
             &target,
@@ -86,7 +108,7 @@ fn a_live_hold_prunes_expired_geometry_and_interpolates_the_release_alphas() {
         )
         .expect("hold submitted");
         let pixels = gpu.read(&target);
-        if ms >= 1500 {
+        if elapsed >= 1500 {
             assert_eq!(
                 pixels[3 * 24 + 3],
                 CLEAR,
@@ -101,6 +123,13 @@ fn a_live_hold_prunes_expired_geometry_and_interpolates_the_release_alphas() {
             "the midpoint interpolates the endpoint alphas"
         );
         assert_eq!(pixels[8 * 24 + 21], OPAQUE, "the head remains opaque");
+        if elapsed == 1499 {
+            if let Some(expected) = &before_expiry {
+                assert_eq!(&pixels, expected, "the frozen frame keeps its exact pixels");
+            } else {
+                before_expiry = Some(pixels);
+            }
+        }
     }
     let oversized = [7680, 4320];
     let line = HoldLine {
@@ -111,7 +140,7 @@ fn a_live_hold_prunes_expired_geometry_and_interpolates_the_release_alphas() {
         ..line
     };
     assert_eq!(
-        gpu.write_live_hold(line, 2, start + Duration::from_millis(1551), oversized),
+        gpu.write_live_hold(line, 3, start + Duration::from_millis(1702), oversized),
         None,
         "the budget refuses the mask, without an opaque fallback"
     );

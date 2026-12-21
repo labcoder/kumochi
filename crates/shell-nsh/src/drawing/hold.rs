@@ -17,6 +17,7 @@ pub(super) struct HeldLine {
     start: Instant,
     scale: f32,
     phase: Phase,
+    last_read: Option<Instant>,
 }
 
 enum Phase {
@@ -74,6 +75,7 @@ impl Drawings {
             start: at,
             scale,
             phase: Phase::Sampling,
+            last_read: None,
         });
         self.painter.want_tick();
     }
@@ -111,14 +113,15 @@ impl Drawings {
         &mut self,
         gesture: GestureId,
         point: PhysicalPoint,
+        released_at: Instant,
         now: Instant,
     ) -> Freeze {
+        if self.line_gesture != Some(gesture) || self.painter.hold_refused() {
+            return Freeze::Refused;
+        }
         let Some((display, scale)) = self.display_at(point) else {
             return Freeze::Refused;
         };
-        if self.line_gesture != Some(gesture) {
-            return Freeze::Refused;
-        }
         let mut target = ReleaseTarget {
             point,
             display,
@@ -129,7 +132,9 @@ impl Drawings {
         let Some(line) = self.line.as_mut() else {
             return Freeze::Empty(target);
         };
-        if !matches!(line.phase, Phase::Sampling) {
+        if !matches!(line.phase, Phase::Sampling)
+            || line.last_read.is_some_and(|at| at >= released_at)
+        {
             return Freeze::Refused;
         }
         let bounds = line.sampler.display_bounds();
@@ -141,12 +146,13 @@ impl Drawings {
         if display.0 != bounds || self.points.is_empty() {
             return Freeze::Empty(target);
         }
-        if !agree || !self.painter.freeze_hold(gesture, now) {
+        let deadline = released_at + 2 * self.hold_interval;
+        if now >= deadline || !agree || !self.painter.freeze_hold(gesture, released_at) {
             return Freeze::Refused;
         }
-        line.phase = Phase::Frozen(now);
+        line.phase = Phase::Frozen(released_at);
         target.frozen = Some(gesture);
-        Freeze::Waiting(target, now + 2 * self.hold_interval)
+        Freeze::Waiting(target, deadline)
     }
 
     pub(crate) fn frozen_ink(&self, target: ReleaseTarget) -> Result<Option<VisibleTrail>, ()> {
@@ -207,11 +213,12 @@ impl Drawings {
                 }
             }
             Phase::Sampling => {
-                let Some(point) = (self.cursor)() else {
+                let Some((point, read_at)) = (self.cursor)() else {
                     self.stop_line();
                     return false;
                 };
-                if line.sampler.sample(point, now)
+                line.last_read = Some(read_at);
+                if line.sampler.sample(point, now.min(read_at))
                     && !line.sampler.timed(line.start, &mut self.points)
                 {
                     self.stop_line();

@@ -536,6 +536,7 @@ pub(in crate::platform::shell) fn cancel(shell: &mut Shell, join: Join, now: Ins
     let end = HoldKey::End {
         gesture,
         cancelled: true,
+        released_at: now,
         qpc: 3,
         pointer: None,
         held: TalkHeld::default(),
@@ -587,6 +588,7 @@ fn a_refused_newer_hold_leaves_the_older_hold_s_tail() {
     let end = HoldKey::End {
         gesture: G1,
         cancelled: false,
+        released_at: now,
         qpc: 3,
         pointer: None,
         held: TalkHeld::default(),
@@ -751,6 +753,7 @@ pub(in crate::platform::shell) fn released_on(
     let end = HoldKey::End {
         gesture: G1,
         cancelled: false,
+        released_at: now,
         qpc: 3,
         pointer: None,
         held: TalkHeld::default(),
@@ -781,6 +784,7 @@ pub(in crate::platform::shell) fn thinking_in_chat(shell: &mut Shell) {
         HoldKey::End {
             gesture: G1,
             cancelled: false,
+            released_at: now,
             qpc: 3,
             pointer: None,
             held: TalkHeld::default(),
@@ -1156,6 +1160,7 @@ fn no_debug_output_carries_a_hold_s_pointer() {
     let end = HoldKey::End {
         gesture: G1,
         cancelled: false,
+        released_at: Instant::now(),
         qpc: 3,
         pointer,
         held: TalkHeld::default(),
@@ -1220,6 +1225,7 @@ fn a_listening_hold_is_cancelled_once_when_its_conversation_is_left() {
     let end = HoldKey::End {
         gesture: G1,
         cancelled: false,
+        released_at: now,
         qpc: 3,
         pointer: None,
         held: TalkHeld::default(),

@@ -130,7 +130,7 @@ fn unread_on(
     let (mut shell, heard) = connected_on(now, link, cuts);
     let (painter, stage) = fixture::painter();
     let mut drawings = Drawings::new(staged(), painter, Box::new(|_| {}), system_dark);
-    drawings.cursor = || None;
+    drawings.cursor = Box::new(|| None);
     drawings.display_at = |_| None;
     drawings.primary = || {
         let display = PhysicalRect {
@@ -267,14 +267,15 @@ fn screen_hold_at(
 /// The keys release the hold at `at`.
 fn release(shell: &mut Shell, at: PhysicalPoint, now: Instant) {
     shell.link.microphone_gate().release(G1);
-    key(shell, end(at), now);
+    key(shell, end(at, now), now);
 }
 
 /// The hold's end at `at`, read continuous.
-fn end(at: PhysicalPoint) -> HoldKey {
+fn end(at: PhysicalPoint, released_at: Instant) -> HoldKey {
     HoldKey::End {
         gesture: G1,
         cancelled: false,
+        released_at,
         qpc: 3,
         pointer: Some(ReleasePointer(at)),
         held: TalkHeld::default(),
@@ -477,7 +478,7 @@ fn a_drawn_hold_waits_for_its_frozen_frame_and_releases_only_that_faded_ink() {
     let Scenes::Drawn(drawings) = &mut shell.scenes else {
         unreachable!("the shell draws");
     };
-    drawings.cursor = || Some(ACROSS);
+    drawings.cursor = Box::new(move || Some((ACROSS, down)));
     shell.stage(stage.tick_at(down, Some(Duration::from_millis(8))));
     shell.drawn();
     told(&heard);
@@ -570,23 +571,28 @@ fn a_drawn_hold_waits_for_its_frozen_frame_and_releases_only_that_faded_ink() {
 #[test]
 fn a_drawn_hold_has_two_refresh_intervals_to_freeze_or_releases_voice_only() {
     let up = Instant::now();
-    let down = up.checked_sub(Duration::from_millis(1250)).unwrap();
+    let down = up.checked_sub(Duration::from_millis(1499)).unwrap();
+    let heard_up = up + Duration::from_millis(1);
     let (mut shell, stage, heard) = screen_ready(down);
     let (join, _) = screen_hold(&mut shell, &stage, down);
     let Scenes::Drawn(drawings) = &mut shell.scenes else {
         unreachable!("the shell draws");
     };
-    drawings.cursor = || Some(ACROSS);
+    drawings.cursor = Box::new(move || Some((ACROSS, down)));
     shell.stage(stage.tick_at(down, Some(Duration::from_millis(8))));
     shell.drawn();
     told(&heard);
-    release(&mut shell, ACROSS, up);
+    shell.link.microphone_gate().release(G1);
+    key(&mut shell, end(ACROSS, up), heard_up);
     let bound = up + Duration::from_millis(16);
     assert_eq!(shell.picture_due(), Some(bound));
-    shell.stage_at(stage.hold_answer(1251, None).expect("moving frame"), up);
+    shell.stage_at(
+        stage.hold_answer(1500, None).expect("moving frame"),
+        heard_up,
+    );
     shell.drawn();
-    let frozen = stage.hold_answer(1250, Some(up)).expect("frozen frame");
-    receipt(&mut shell, join, up);
+    let frozen = stage.hold_answer(1499, Some(up)).expect("frozen frame");
+    receipt(&mut shell, join, heard_up);
     shell.due(bound.checked_sub(Duration::from_nanos(1)).unwrap());
     assert_eq!(shell.picture_due(), Some(bound));
     assert_eq!(counts(&told(&heard)), (0, 0));
@@ -596,6 +602,38 @@ fn a_drawn_hold_has_two_refresh_intervals_to_freeze_or_releases_voice_only() {
     assert_eq!(counts(&told(&heard)), (0, 1));
     shell.due(bound);
     assert_eq!(counts(&told(&heard)), (0, 0));
+}
+
+#[test]
+fn a_tick_read_after_key_up_cannot_supply_release_ink() {
+    let down = Instant::now();
+    let up = down + Duration::from_millis(1499);
+    let later = up + Duration::from_millis(1);
+    let (mut shell, stage, heard) = screen_ready(down);
+    let (join, _) = screen_hold(&mut shell, &stage, down);
+    let Scenes::Drawn(drawings) = &mut shell.scenes else {
+        unreachable!("the shell draws");
+    };
+    drawings.cursor = Box::new(move || Some((ACROSS, down)));
+    shell.stage_at(stage.tick_at(down, Some(Duration::from_millis(8))), down);
+    shell.drawn();
+    shell.stage_at(stage.hold_answer(0, None).expect("moving frame"), down);
+    told(&heard);
+
+    shell.link.microphone_gate().release(G1);
+    let queued_end = end(ACROSS, up);
+    let Scenes::Drawn(drawings) = &mut shell.scenes else {
+        unreachable!("the shell draws");
+    };
+    drawings.cursor = Box::new(move || Some((PhysicalPoint([903, 321]), later)));
+    let due = up.checked_sub(Duration::from_millis(1)).unwrap();
+    shell.stage_at(stage.tick_at(due, None), later);
+    key(&mut shell, queued_end, later);
+    receipt(&mut shell, join, later);
+
+    assert_eq!(shell.picture_due(), None, "the read was after key-up");
+    assert!(exclusions(&mut shell).is_empty(), "no cover was requested");
+    assert_eq!(counts(&told(&heard)), (0, 1), "voice only");
 }
 
 /// A screen hold released and covering: its windows' excludes landed and the drawing's still out,
@@ -691,6 +729,7 @@ fn a_fenced_end_while_starting_stops_the_watch_and_sends_nothing() {
     let fenced = HoldKey::End {
         gesture: G1,
         cancelled: true,
+        released_at: now,
         qpc: 4,
         pointer: None,
         held: TalkHeld::default(),
@@ -1127,7 +1166,7 @@ fn a_notice_that_goes_off_and_back_leaves_the_hold_voice_only() {
     link.microphone_gate().release(G1);
     let released = NativeEvent::Hold {
         stamp: at,
-        key: end(ACROSS),
+        key: end(ACROSS, Instant::now()),
     };
     assert!(natives.try_send(released).is_ok());
     turn();
@@ -1516,6 +1555,7 @@ fn a_release_the_keys_read_discontinuous_sends_no_screen() {
     let discontinuous = HoldKey::End {
         gesture: G1,
         cancelled: false,
+        released_at: now,
         qpc: 3,
         pointer: Some(ReleasePointer(ACROSS)),
         held: TalkHeld::default(),
@@ -2013,9 +2053,10 @@ fn a_stable_secondary_display_releases_without_the_primary_trail() {
             1.25,
         ))
     };
-    drawings.cursor = || Some(ACROSS);
+    drawings.cursor = Box::new(move || Some((ACROSS, now)));
     shell.stage(stage.tick_at(now, None));
     told(&heard);
+    let now = now + Duration::from_nanos(1);
     release(&mut shell, point, now);
     let excludes = snapshots(&mut shell, now);
     land(&mut shell, excludes, now);
@@ -2036,6 +2077,38 @@ fn a_stable_secondary_display_releases_without_the_primary_trail() {
         (*pointer, ink.display.0, ink.path.points()),
         (ReleasePointer(point), second, &[][..])
     );
+}
+
+#[test]
+fn a_refused_primary_stroke_cannot_release_on_a_stable_secondary_display() {
+    let now = Instant::now();
+    let point = PhysicalPoint([-320, 180]);
+    let (mut shell, stage, heard) = screen_ready(now);
+    let (join, _) = screen_hold(&mut shell, &stage, now);
+    let Scenes::Drawn(drawings) = &mut shell.scenes else {
+        unreachable!("the shell draws");
+    };
+    drawings.display_at = |_| {
+        Some((
+            PhysicalRect {
+                origin: [-1920, 0],
+                size: [1920, 1080],
+            },
+            1.25,
+        ))
+    };
+    drawings.cursor = Box::new(move || Some((ACROSS, now)));
+    shell.stage_at(stage.tick_at(now, None), now);
+    shell.drawn();
+    shell.stage_at(stage.hold_refused().expect("the primary was refused"), now);
+    told(&heard);
+    let now = now + Duration::from_nanos(1);
+    release(&mut shell, point, now);
+    receipt(&mut shell, join, now);
+
+    assert!(exclusions(&mut shell).is_empty(), "no cover was requested");
+    assert!(start(&mut shell).is_none(), "no capture watch started");
+    assert_eq!(counts(&told(&heard)), (0, 1), "voice only");
 }
 
 #[test]
@@ -2370,7 +2443,7 @@ fn typed_ready(now: Instant) -> Typed {
     let Scenes::Drawn(drawings) = &mut shell.scenes else {
         unreachable!("the shell draws");
     };
-    drawings.cursor = || Some(ACROSS);
+    drawings.cursor = Box::new(move || Some((ACROSS, now)));
     drawings.open();
     let asked: Vec<_> = (stage.controls().into_iter())
         .filter(|asked| !matches!(asked, Asked::Tick))

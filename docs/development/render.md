@@ -1656,17 +1656,19 @@ flowchart LR
 
 - **Owner.** A timed sample packs two display-local coordinates and its millisecond birth in
   eight bytes. The painter and each frame buffer reserve room for `ROUND_POINTS` up front. The
-  painter retains the acknowledged trail separately. At release it submits a frozen clock and
-  waits up to two measured refresh intervals (34 ms before a refresh is known, from 8 to 68 ms
-  with the interval clamped). Presence is covered only after that freeze's matching receipt, not
-  a queued moving frame. Subsequent paints keep the same clock and samples until capture seals
-  or terminates. A cut, hide, host loss or mask refusal invalidates the frozen release.
+  painter retains the acknowledged trail separately. Native key-up sets the frozen clock and the
+  deadline, up to two measured refresh intervals from that edge (34 ms before a refresh is known,
+  from 8 to 68 ms with the interval clamped). Presence is covered only after that freeze's
+  matching receipt, not a queued moving frame. Subsequent paints keep the same clock and
+  samples until capture seals or terminates. A cut, hide, host loss or mask refusal invalidates
+  the frozen release.
 - **Stage.** One clock chooses the eligible suffix and the renderer acknowledges that exact
   clock only after the swap chain accepts the frame. This is not a compositor display timestamp:
   FIFO can retain an accepted frame before the user sees it. An oversized or over-budget mask can
-  draw the pictures without hold ink; that stroke remains ineligible even if it later expires to
-  blank. A stroke that was not refused may freeze as a valid blank. A barrier, hidden or ended
-  host clears the live mask. No unsupported case repaints it as an opaque line.
+  draw the pictures without hold ink; that gesture remains ineligible even if it later expires
+  to blank or releases on another display. A stroke that was not refused may freeze as a valid
+  blank. A barrier, hidden or ended host clears the live mask. No unsupported case repaints it
+  as an opaque line.
 - **GPU.** `Gpu::open` makes the slot's vertex, index and piece buffers at the caps of an edge
   and a core, `LINE_VERTICES` and `LINE_INDICES` (2 × `ROUND_VERTICES`, 2 ×
   `ROUND_INDICES`) and 2 pieces, and charges them to the budget: 3,162,176 bytes.
