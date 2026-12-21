@@ -715,6 +715,9 @@ fn an_authored_rest_owns_one_fine_timer_until_the_wait_ends() {
             }
             End::Escape => {
                 rig.natives
+                    .try_send(NativeEvent::KeysLost(KeysLoss::Failed))
+                    .expect("the key listener can fall back to the on-screen Esc control");
+                rig.natives
                     .try_send(NativeEvent::Picked(Pick::Escape(Escape::Stop)))
                     .expect("the native route");
             }
@@ -749,7 +752,11 @@ fn an_authored_rest_owns_one_fine_timer_until_the_wait_ends() {
         );
         assert_eq!(fine_held(), 0, "no fine timer after {end:?}");
         if matches!(end, End::Escape) {
-            assert_eq!(rig.heard(), [stopped(A, 1)]);
+            assert!(rig.heard().iter().any(|control| {
+                matches!(control, ControlToBrain::StopScenes { run, cuts }
+                    if *run == RUN && cuts.len() == 1 && cuts[0].scene == A
+                        && cuts[0].cut.activated == 1)
+            }));
         }
     }
 }
