@@ -21,8 +21,8 @@ use super::{cache, empty_rect};
 use crate::stage::{join, leave};
 use crate::{
     BuildInput, Cursor, Failure, Measure, Sheet,
-    limits::{PAGE, label_cell},
-    stage::{Raster, draw_labels_at},
+    limits::{LABEL_LAYOUT_BYTES, MAX_LABELS, PAGE, label_cell},
+    stage::{LabelPage, Raster, draw_labels_at},
 };
 
 /// A family the system ships.
@@ -150,6 +150,18 @@ fn only(sheet: &Sheet) -> [u16; 4] {
 fn a_fresh_raster_s_page_is_clear() {
     let page = raster().read().expect("the page");
     assert!(page.iter().all(|byte| *byte == 0));
+}
+
+#[test]
+fn the_native_layout_reservation_fits_its_fixed_charge() {
+    let mut page = raster();
+    let layouts = page.layouts();
+    assert_eq!(layouts.len(), 0);
+    assert_eq!(layouts.capacity(), MAX_LABELS);
+    assert!(
+        std::mem::size_of_val(layouts.spare_capacity_mut()) <= LABEL_LAYOUT_BYTES,
+        "the actual reserved layout bytes fit their fixed charge"
+    );
 }
 
 #[test]

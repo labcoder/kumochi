@@ -1870,6 +1870,12 @@ impl Fake {
             clear: true,
         }
     }
+
+    fn assert_reused_layouts(&self, allocation: *const u16) {
+        assert_eq!(self.layouts.len(), 0);
+        assert_eq!(self.layouts.capacity(), crate::limits::MAX_LABELS);
+        assert_eq!(self.layouts.as_ptr(), allocation);
+    }
 }
 
 impl LabelPage for Fake {
@@ -1944,6 +1950,7 @@ fn a_page_that_fills_at_twice_the_scale_draws_only_at_its_own_size() {
     let mut sheet = Sheet::new();
     sheet.begin(view.id());
     let mut page = Fake::new();
+    let allocation = page.layouts.as_ptr();
     let part = input.part(view.id()).expect("its part");
     assert_eq!(
         draw_labels(&mut page, &mut sheet, &input, part, 2.0),
@@ -1955,7 +1962,7 @@ fn a_page_that_fills_at_twice_the_scale_draws_only_at_its_own_size() {
         "a scale that cannot fit must not paint any ink"
     );
     assert_eq!(page.painted, vec![256; 100]);
-    assert_eq!(page.layouts.len(), 0);
+    page.assert_reused_layouts(allocation);
     let mut clean_sheet = Sheet::new();
     clean_sheet.begin(view.id());
     let mut clean = Fake::new();
@@ -1973,6 +1980,55 @@ fn a_page_that_fills_at_twice_the_scale_draws_only_at_its_own_size() {
     };
     assert_eq!(cells(&sheet), cells(&clean_sheet));
     assert_eq!(page.ink, clean.ink);
+
+    for (count, scale) in [(80, 320), (81, 256)] {
+        let view = super::cache(1, 1, &labels[..count]);
+        input.wipe();
+        assert_eq!(input.add(&view, Cursor::START), Ok(None));
+        sheet.begin(view.id());
+        let part = input.part(view.id()).expect("its part");
+        let mut fractional = Fake::new();
+        assert_eq!(
+            draw_labels(&mut fractional, &mut sheet, &input, part, 1.25),
+            Ok(())
+        );
+        assert_eq!(fractional.painted, vec![scale; count]);
+    }
+}
+
+#[test]
+fn a_continued_part_keeps_the_prefix_cells_and_primitive_numbers() {
+    let mut prims = vec![super::bordered([4.0, 4.0], 0.0, 1.0)];
+    prims.extend(vec![super::label(&"🙂".repeat(400)); 164]);
+    let view = super::cache(1, 1, &prims);
+    let mut input = BuildInput::new();
+    let next = input
+        .add(&view, Cursor::START)
+        .expect("the first part copies")
+        .expect("the text fills the batch");
+    let mut sheet = Sheet::new();
+    sheet.begin(view.id());
+    let mut page = Fake::new();
+    let part = input.part(view.id()).expect("the first part");
+    assert_eq!(
+        draw_labels(&mut page, &mut sheet, &input, part, 1.0),
+        Ok(())
+    );
+    let prefix = sheet.placed().to_vec();
+    assert_eq!(prefix.len(), 163);
+    assert_eq!(prefix[0].prim, 1, "the border has no label");
+
+    input.wipe();
+    assert_eq!(input.add(&view, next), Ok(None));
+    let part = input.part(view.id()).expect("the continued part");
+    assert_eq!(
+        draw_labels(&mut page, &mut sheet, &input, part, 1.0),
+        Ok(())
+    );
+    let (tail, kept) = sheet.placed().split_last().expect("the continued sheet");
+    assert_eq!(kept, prefix);
+    assert_eq!(tail.prim, 164);
+    assert_eq!(tail.cell, [300, 152, 100, 19]);
 }
 
 #[test]
@@ -2094,6 +2150,7 @@ fn a_failed_paint_is_not_a_fit_refusal() {
         refuse_paint: true,
         ..Fake::new()
     };
+    let allocation = page.layouts.as_ptr();
     let part = input.part(view.id()).expect("its part");
     assert_eq!(
         draw_labels(&mut page, &mut sheet, &input, part, 2.0),
@@ -2105,7 +2162,7 @@ fn a_failed_paint_is_not_a_fit_refusal() {
         "only the admitted scale painted"
     );
     assert_eq!(page.ink, page.painted);
-    assert_eq!(page.layouts.len(), 0);
+    page.assert_reused_layouts(allocation);
     assert_eq!(sheet.placed(), []);
 }
 
@@ -2118,13 +2175,14 @@ fn a_page_that_does_not_fit_at_either_scale_keeps_no_ink_or_placement() {
     let mut sheet = Sheet::new();
     sheet.begin(view.id());
     let mut page = Fake::new();
+    let allocation = page.layouts.as_ptr();
     let part = input.part(view.id()).expect("its part");
     assert_eq!(
         draw_labels(&mut page, &mut sheet, &input, part, 2.0),
         Err(Failure::Label)
     );
     assert_eq!(page.painted.len(), 0);
-    assert_eq!(page.layouts.len(), 0);
+    page.assert_reused_layouts(allocation);
     assert_eq!(sheet.placed(), []);
 }
 

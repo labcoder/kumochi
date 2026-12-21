@@ -15,6 +15,7 @@ use windows::Win32::{
             D2D1_RENDER_TARGET_USAGE_NONE, D2D1CreateFactory, ID2D1Factory, ID2D1RenderTarget,
             ID2D1SolidColorBrush,
         },
+        DirectWrite::IDWriteTextLayout,
         Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM,
         Imaging::{
             CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICBitmap, IWICImagingFactory,
@@ -28,16 +29,16 @@ use windows::Win32::{
 };
 use windows_numerics::Vector2;
 
-use super::{
-    super::RasterInitError,
-    text::{Shaped, Shaper},
-};
-use crate::limits::{LABEL_HALO, LABEL_TEXT_UNITS, MAX_LABELS, PAGE, label_cell};
-use crate::stage::platform::whole;
-use crate::stage::{
-    Color, Failure, Label, LabelHalo, LabelPage, Placed, Shape, Weight, colour_glyphs, fixed,
-    unfixed, units,
-};
+use super::{super::RasterInitError, text::Shaper};
+use crate::limits::{LABEL_LAYOUT_BYTES, LABEL_TEXT_UNITS, MAX_LABELS, PAGE};
+use crate::stage::platform::{NativeLayout, shape_label};
+use crate::stage::{Color, Failure, Label, LabelPage, Placed, Shape};
+
+type PaintLayout = NativeLayout<IDWriteTextLayout>;
+const _: () = assert!(
+    MAX_LABELS * std::mem::size_of::<PaintLayout>() <= LABEL_LAYOUT_BYTES,
+    "DirectWrite paint layout slots must fit their fixed charge"
+);
 
 /// One geometry's labels on the page. Fields drop in this order: the target, brush and page
 /// before the apartment they were made in.
@@ -49,7 +50,7 @@ pub(crate) struct Raster {
     shaper: Shaper,
     /// One label's UTF-16 copy, zeroed after each label.
     text16: Vec<u16>,
-    layouts: Vec<Shaped>,
+    layouts: Vec<PaintLayout>,
     /// Whether anything may have been drawn since the page was last cleared.
     dirty: bool,
     /// A test's refusal of the next pass's end.
@@ -153,9 +154,9 @@ impl Raster {
 }
 
 impl LabelPage for Raster {
-    type Layout = Shaped;
+    type Layout = PaintLayout;
 
-    fn layouts(&mut self) -> &mut Vec<Shaped> {
+    fn layouts(&mut self) -> &mut Vec<PaintLayout> {
         &mut self.layouts
     }
 
@@ -165,58 +166,18 @@ impl LabelPage for Raster {
         shape: Shape,
         page_halo: Option<Color>,
         scale: f32,
-    ) -> Option<([u16; 2], Label, Shaped)> {
-        let Shape::Text {
-            origin,
-            size,
-            bold,
-            color,
-            max_width,
-            align,
-            halo,
-            ..
-        } = shape
-        else {
-            return None;
-        };
-        let weight = if bold { Weight::Bold } else { Weight::Regular };
-        let ring = halo != LabelHalo::Off && page_halo.is_some();
-        let scale = if ring { 1.0 } else { scale };
-        let stored = fixed(scale);
-        // The shader decodes the stored value, so the cell is drawn at exactly its size.
-        let scale = unfixed(stored);
-        units(text, &mut self.text16);
-        let shaped = self.shaper.shaped(
-            &self.text16,
-            size * scale,
-            weight,
-            max_width.map(|width| width * scale),
-            align,
-        );
-        self.text16.fill(0);
-        let shaped = shaped?;
-        if scale > 1.0 && shaped.limited {
-            return None;
-        }
-        let cell = label_cell(shaped.size, if ring { LABEL_HALO } else { 0 })?;
-        let [left, top] = cell.inset;
-        let baseline = whole(shaped.ascent.round() + f32::from(top))?;
-        let label = Label {
-            baseline,
-            left,
-            anchor: [
-                origin[0] + shaped.left / scale,
-                origin[1] + shaped.ascent / scale,
-            ],
-            color,
-            recolour: !colour_glyphs(text),
-            halo,
-            scale: stored,
-        };
-        Some((cell.size, label, shaped))
+    ) -> Option<([u16; 2], Label, PaintLayout)> {
+        shape_label(
+            text,
+            shape,
+            page_halo,
+            scale,
+            &mut self.text16,
+            |text, size, weight, wrap, align| self.shaper.shaped(text, size, weight, wrap, align),
+        )
     }
 
-    fn paint(&mut self, placed: &[Placed], layouts: &[Shaped]) -> Result<(), Failure> {
+    fn paint(&mut self, placed: &[Placed], layouts: &[PaintLayout]) -> Result<(), Failure> {
         // SAFETY: takes nothing; no pass of this target is open.
         unsafe { self.target.BeginDraw() };
         self.dirty = true;
@@ -228,7 +189,7 @@ impl LabelPage for Raster {
 }
 
 impl Raster {
-    fn paint_cell(&self, placed: &Placed, shaped: &Shaped) {
+    fn paint_cell(&self, placed: &Placed, shaped: &PaintLayout) {
         let [x, y, width, height] = placed.cell.map(f32::from);
         let Label {
             baseline,
@@ -264,7 +225,7 @@ impl Raster {
         unsafe {
             self.target.DrawTextLayout(
                 at,
-                &shaped.layout,
+                &shaped.data,
                 &self.brush,
                 D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
             );

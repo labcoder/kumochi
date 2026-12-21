@@ -13,14 +13,17 @@ use objc2_core_graphics::{
 
 use super::{
     super::RasterInitError,
-    text::{Shaped, Shaper},
+    text::{Line, Shaper},
 };
-use crate::limits::{LABEL_HALO, LABEL_TEXT_UNITS, MAX_LABELS, PAGE, label_cell};
-use crate::stage::platform::whole;
-use crate::stage::{
-    Color, Failure, Label, LabelHalo, LabelPage, Placed, Shape, Weight, colour_glyphs, fixed,
-    unfixed, units,
-};
+use crate::limits::{LABEL_LAYOUT_BYTES, LABEL_TEXT_UNITS, MAX_LABELS, PAGE};
+use crate::stage::platform::{NativeLayout, shape_label};
+use crate::stage::{Color, Failure, Label, LabelPage, Placed, Shape};
+
+type PaintLayout = NativeLayout<Box<[Line]>>;
+const _: () = assert!(
+    MAX_LABELS * std::mem::size_of::<PaintLayout>() <= LABEL_LAYOUT_BYTES,
+    "Core Text paint layout slots must fit their fixed charge"
+);
 
 /// One geometry's labels on the page.
 pub(crate) struct Raster {
@@ -30,7 +33,7 @@ pub(crate) struct Raster {
     shaper: Shaper,
     /// One label's UTF-16 copy, zeroed after each label.
     text16: Vec<u16>,
-    layouts: Vec<Shaped>,
+    layouts: Vec<PaintLayout>,
     /// Whether anything may have been drawn since the page was last cleared.
     dirty: bool,
 }
@@ -105,9 +108,9 @@ impl Raster {
 }
 
 impl LabelPage for Raster {
-    type Layout = Shaped;
+    type Layout = PaintLayout;
 
-    fn layouts(&mut self) -> &mut Vec<Shaped> {
+    fn layouts(&mut self) -> &mut Vec<PaintLayout> {
         &mut self.layouts
     }
 
@@ -117,58 +120,27 @@ impl LabelPage for Raster {
         shape: Shape,
         page_halo: Option<Color>,
         scale: f32,
-    ) -> Option<([u16; 2], Label, Shaped)> {
-        let Shape::Text {
-            origin,
+    ) -> Option<([u16; 2], Label, PaintLayout)> {
+        let (size, label, layout) = shape_label(
+            text,
+            shape,
+            page_halo,
+            scale,
+            &mut self.text16,
+            |text, size, weight, wrap, align| self.shaper.shaped(text, size, weight, wrap, align),
+        )?;
+        Some((
             size,
-            bold,
-            color,
-            max_width,
-            align,
-            halo,
-            ..
-        } = shape
-        else {
-            return None;
-        };
-        let weight = if bold { Weight::Bold } else { Weight::Regular };
-        let ring = halo != LabelHalo::Off && page_halo.is_some();
-        let scale = if ring { 1.0 } else { scale };
-        let stored = fixed(scale);
-        // The shader decodes the stored value, so the cell is drawn at exactly its size.
-        let scale = unfixed(stored);
-        units(text, &mut self.text16);
-        let shaped = self.shaper.shaped(
-            &self.text16,
-            size * scale,
-            weight,
-            max_width.map(|width| width * scale),
-            align,
-        );
-        self.text16.fill(0);
-        let shaped = shaped?;
-        if scale > 1.0 && shaped.limited {
-            return None;
-        }
-        let cell = label_cell(shaped.size, if ring { LABEL_HALO } else { 0 })?;
-        let [left, top] = cell.inset;
-        let baseline = whole(shaped.ascent.round() + f32::from(top))?;
-        let label = Label {
-            baseline,
-            left,
-            anchor: [
-                origin[0] + shaped.left / scale,
-                origin[1] + shaped.ascent / scale,
-            ],
-            color,
-            recolour: !colour_glyphs(text),
-            halo,
-            scale: stored,
-        };
-        Some((cell.size, label, shaped))
+            label,
+            NativeLayout {
+                data: layout.data.into_boxed_slice(),
+                left: layout.left,
+                ascent: layout.ascent,
+            },
+        ))
     }
 
-    fn paint(&mut self, placed: &[Placed], layouts: &[Shaped]) -> Result<(), Failure> {
+    fn paint(&mut self, placed: &[Placed], layouts: &[PaintLayout]) -> Result<(), Failure> {
         self.dirty = true;
         for (cell, layout) in placed.iter().zip(layouts) {
             self.paint_cell(cell, layout);
@@ -178,7 +150,7 @@ impl LabelPage for Raster {
 }
 
 impl Raster {
-    fn paint_cell(&self, placed: &Placed, shaped: &Shaped) {
+    fn paint_cell(&self, placed: &Placed, shaped: &PaintLayout) {
         let [x, y, width, height] = placed.cell.map(f32::from);
         let Label {
             baseline,
@@ -198,7 +170,7 @@ impl Raster {
         CGContext::save_g_state(context);
         CGContext::clip_to_rect(context, cell);
         CGContext::set_rgb_fill_color(context, red, green, blue, 1.0);
-        for (line, [across, down]) in &shaped.lines {
+        for (line, [across, down]) in &shaped.data {
             let pen = x + f32::from(left) - shaped.left + across;
             CGContext::set_text_position(context, f64::from(pen), up(top + down));
             // SAFETY: a line and the page's context, which outlive the call.
