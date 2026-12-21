@@ -66,9 +66,9 @@ impl Prim {
             .map(|(_, distance)| *distance)
             .fold(0.0, f32::max);
         let mut uncertain = false;
-        for tri in mesh.indices.chunks_exact(3) {
+        for &[first, second, third] in mesh.indices.as_chunks::<3>().0 {
             let vertex = |n| mesh.vertices[usize::from(n)];
-            let [(a, la), (b, lb), (c, lc)] = [vertex(tri[0]), vertex(tri[1]), vertex(tri[2])];
+            let [(a, la), (b, lb), (c, lc)] = [vertex(first), vertex(second), vertex(third)];
             let ab = b - a;
             let ac = c - a;
             let ap = at - a;
@@ -77,9 +77,9 @@ impl Prim {
             if area.abs() <= f32::EPSILON {
                 continue;
             }
-            let u = cross(ap, ac) / area;
-            let v = cross(ab, ap) / area;
-            if u < 0.0 || v < 0.0 || u + v > 1.0 {
+            let weight_b = cross(ap, ac) / area;
+            let weight_c = cross(ab, ap) / area;
+            if weight_b < 0.0 || weight_c < 0.0 || weight_b + weight_c > 1.0 {
                 continue;
             }
             if !dashed {
@@ -89,7 +89,7 @@ impl Prim {
                 uncertain = true;
                 continue;
             }
-            let distance = la + u * (lb - la) + v * (lc - la);
+            let distance = la + weight_b * (lb - la) + weight_c * (lc - la);
             if (distance + phase).rem_euclid(DASH[0] + DASH[1]) < DASH[0] {
                 return Some(true);
             }
