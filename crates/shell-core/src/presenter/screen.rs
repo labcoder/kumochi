@@ -272,16 +272,19 @@ impl Presenter {
         }
     }
 
-    /// Applies the change and click bits, if either is set.
+    /// Applies the change, foreground and click bits, if any is set. Another app coming to the
+    /// front changes the screen as any change does; only the clear's word says which it was.
     pub(super) fn heed(&mut self, now: Instant, out: &mut Out) -> Result<(), Broken> {
         let mut clear = false;
-        if self.changed.take() {
+        let foreground = self.changed.take_foreground();
+        if self.changed.take() || foreground {
             clear |= self.watch.changed();
             self.hush();
         }
         clear |= self.take_watch_click();
         if clear {
-            self.clear_screens("changed", now, out)?;
+            let reason = if foreground { "foreground" } else { "changed" };
+            self.clear_screens(reason, now, out)?;
         }
         Ok(())
     }

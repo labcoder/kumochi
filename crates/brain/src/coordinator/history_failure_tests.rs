@@ -174,3 +174,32 @@ fn ambiguous_delivery_after_a_grant_never_becomes_not_sent() {
         saved(HistoryFailureCause::ChatGptSignIn, DeliveryProof::NotSent)
     )));
 }
+
+/// A route change that refuses the run saves it as not sent only while no grant could have
+/// carried the turn; after one, the refusal keeps the generic failure, as nothing proves where
+/// the request got.
+#[test]
+fn a_refusal_is_not_sent_only_before_any_grant() {
+    use kumochi_protocol::message::ConnectionKind;
+
+    use crate::coordinator::Availability;
+
+    for granted in [false, true] {
+        let mut core = started();
+        if granted {
+            grant(&mut core);
+        }
+        let effects = core
+            .handle(Input::Engines(
+                ConnectionKind::ChatGpt,
+                Availability::Unavailable(ErrorKey::ModelUnavailable.into()),
+            ))
+            .unwrap();
+        let end = if granted {
+            RunEnd::Failed(Failure::Engine)
+        } else {
+            saved(HistoryFailureCause::Refused, DeliveryProof::NotSent)
+        };
+        assert!(effects.contains(&end_run(None, None, end)), "{granted}");
+    }
+}

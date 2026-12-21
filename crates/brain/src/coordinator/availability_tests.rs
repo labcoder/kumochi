@@ -2,8 +2,9 @@
 //! drawing only from an offered tool (D13-H2).
 
 use kumochi_protocol::message::{
-    Action, AssistantName, ConnectionKind, ControlToShell, Effort, ErrorKey, ModelChoice,
-    ModelInfo, ModelName, ModelSlug, Phase, RunId, ThreadId, UserError,
+    Action, AssistantName, ConnectionKind, ControlToShell, DeliveryProof, Effort, ErrorKey,
+    HistoryFailure, HistoryFailureCause, ModelChoice, ModelInfo, ModelName, ModelSlug, Phase,
+    RunId, ThreadId, UserError,
 };
 
 use super::{BuildKey, ContextBuilt, Coordinator, Effect, Input, R, StoreOp, T, delta, draw_call};
@@ -143,8 +144,16 @@ fn told(reason: Option<UserError>) -> Vec<Effect> {
     ]
 }
 
-/// Run 10's failure is written.
-fn written() -> Vec<Effect> {
+/// Run 10's end, refused before any grant could carry its turn.
+fn not_sent() -> RunEnd {
+    RunEnd::Failed(Failure::Connection(HistoryFailure {
+        cause: HistoryFailureCause::Refused,
+        delivery: DeliveryProof::NotSent,
+    }))
+}
+
+/// Run 10's failure is written as `end`.
+fn written(end: RunEnd) -> Vec<Effect> {
     vec![Effect::Store(StoreOp::EndRun {
         screen: None,
         thread: T,
@@ -152,16 +161,22 @@ fn written() -> Vec<Effect> {
         text: None,
         revealed: None,
         clear: None,
-        end: RunEnd::Failed(Failure::Engine),
+        end,
     })]
 }
 
-/// Run 10 ended after its turn was stored, before it answered, and the shell hears `reason`.
-fn failed(reason: Option<UserError>) -> Vec<Effect> {
+/// Run 10 ended after its turn was stored, before it answered, and the shell hears `reason`;
+/// it's saved as `end`.
+fn failed_as(reason: Option<UserError>, end: RunEnd) -> Vec<Effect> {
     let mut effects = vec![Effect::CancelEngine { run: R }];
     effects.extend(told(reason));
-    effects.extend(written());
+    effects.extend(written(end));
     effects
+}
+
+/// Run 10 refused before any grant, telling the shell `reason`.
+fn failed(reason: Option<UserError>) -> Vec<Effect> {
+    failed_as(reason, not_sent())
 }
 
 fn started(effects: &[Effect]) -> bool {
@@ -310,7 +325,10 @@ fn a_sign_out_before_the_turn_is_stored_ends_the_run_and_a_new_account_never_ans
         Ok(told(Some(sign_in())))
     );
     assert_eq!(core.handle(ready(8, &["m"])), Ok(Vec::new()));
-    assert_eq!(core.handle(Input::TurnStored { run: R }), Ok(written()));
+    assert_eq!(
+        core.handle(Input::TurnStored { run: R }),
+        Ok(written(not_sent()))
+    );
 }
 
 /// M143-1: a turn sent while signed out stays refused when a sign-in lands before its write.
@@ -577,7 +595,10 @@ fn an_access_failure_keeps_the_accounts_own_reason() {
                 key: super::engine_key(&core, R),
                 event: TurnEvent::Finished(finish),
             }),
-            Ok(failed(Some(reason(key, Action::Retry)))),
+            Ok(failed_as(
+                Some(reason(key, Action::Retry)),
+                RunEnd::Failed(Failure::Engine)
+            )),
             "{key:?}"
         );
     }
@@ -731,7 +752,7 @@ async fn discovery_release_admits_a_real_store_read_after_the_original_run_deadl
         if !release {
             assert!(effects.is_empty(), "Ready at the finding deadline is stale");
             let expired = core.handle(Input::Deadline { run: R }).unwrap();
-            assert_eq!(end_of(&expired, R), Some(RunEnd::Failed(Failure::Engine)));
+            assert_eq!(end_of(&expired, R), Some(not_sent()));
             continue;
         }
         let [
@@ -877,8 +898,9 @@ fn a_refused_key_ends_the_run_sending_on_it_with_the_rejected_key_notice() {
 
     let key = kumochi_protocol::message::ConnectionKind::AnthropicKey;
     let gone = || Input::Engines(key, Availability::Unavailable(model_unavailable()));
-    let rejected = || -> Result<Vec<Effect>, super::Stale> {
-        Ok(failed(Some(open(ErrorKey::AnthropicKeyRejected))))
+    // Told first, nothing was granted, so the refusal is saved as not sent.
+    let rejected = |end| -> Result<Vec<Effect>, super::Stale> {
+        Ok(failed_as(Some(open(ErrorKey::AnthropicKeyRejected)), end))
     };
     for engine_first in [false, true] {
         let (mut core, effects) = turn_on(key, vec![chatgpt_signed_out(), kind_ready(key, 5)]);
@@ -894,13 +916,13 @@ fn a_refused_key_ends_the_run_sending_on_it_with_the_rejected_key_notice() {
         let told = Input::KeyRefused(RefusedKey(ConnectionTag(5), None));
         let steps = if engine_first {
             [
-                (post, rejected()),
+                (post, rejected(RunEnd::Failed(Failure::Engine))),
                 (told, Ok(Vec::new())),
                 (gone(), Ok(Vec::new())),
             ]
         } else {
             [
-                (told, rejected()),
+                (told, rejected(not_sent())),
                 (gone(), Ok(Vec::new())),
                 (post, Err(super::Stale)),
             ]

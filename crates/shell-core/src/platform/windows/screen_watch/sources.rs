@@ -490,6 +490,7 @@ impl<N: Native> Sources for ScreenSources<N> {
         }
         self.armed = true;
         super::arm(changed, Arc::clone(&self.wake), held);
+        super::seed();
         Ok(())
     }
 
@@ -517,15 +518,13 @@ impl<N: Native> Drop for ScreenSources<N> {
 unsafe extern "system" fn foreground_changed(
     _hook: HWINEVENTHOOK,
     _event: u32,
-    hwnd: HWND,
+    _hwnd: HWND,
     _object: i32,
     _child: i32,
     _thread: u32,
     _time: u32,
 ) {
-    if super::foreign(hwnd) {
-        super::changed();
-    }
+    super::foreground();
 }
 
 /// The mouse thread: one message-only window, read until it closes.

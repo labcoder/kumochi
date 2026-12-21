@@ -819,10 +819,17 @@ async fn a_refused_post_leaves_the_key_unconfirmed_and_the_next_ask_unsent() {
         assert_eq!(rows[1].kind, kind);
         assert_eq!(
             rows[0].kind,
-            if status == 402 {
-                kind
-            } else {
-                PageEventKind::FailedUser
+            match status {
+                402 => kind,
+                // The rejected key's next ask is refused before any post, so it's saved as not sent.
+                401 => PageEventKind::ConnectionFailed {
+                    failure: HistoryFailure {
+                        cause: HistoryFailureCause::Refused,
+                        delivery: DeliveryProof::NotSent,
+                    },
+                    screen: None,
+                },
+                _ => PageEventKind::FailedUser,
             }
         );
         let script = peer.0.lock().expect("peer");
