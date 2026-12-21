@@ -43,6 +43,16 @@ pub(super) fn holds_keyboard() -> bool {
     SERVING.get().is_some_and(|s| s.held.is_some())
 }
 
+/// Has the typing panel hold the keyboard for `opening`, as a claim that took it does.
+#[cfg(test)]
+pub(crate) fn hold(opening: u64) {
+    assert!(SERVING.with(|slot| serving::serve(slot, opening, || false, ())));
+    assert_eq!(
+        SERVING.with(|slot| serving::claim(slot, opening, || false, || Some(()))),
+        Some(TypingEvent::Activated(opening))
+    );
+}
+
 fn key_panel(opening: u64, window: &NSWindow, mtm: MainThreadMarker) -> bool {
     let claimed = CLAIMED.with_borrow(|claim| {
         let (served, held) = claim.as_ref()?;
@@ -264,7 +274,8 @@ impl crate::platform::Panels for super::Mac {
     // shortcut: the keyboard goes back to the app in front, which a non-activating panel never
     // took it from, only as the panel orders out after its fade; until then keys reach the
     // blurred panel. Order the panel out on a restore hide if first light shows keys lost during
-    // the fade.
+    // the fade. After Back to the dock this app is in front until the release drops it to
+    // Accessory.
     fn hide(ask: &TypingAsk) -> Option<bool> {
         let stopped = SERVING.with(|slot| serving::stop(slot, ask, dock::busy, |()| {}));
         if stopped == Some(true) {
@@ -339,31 +350,28 @@ mod tests {
             true
         }));
         let set = || SET.take();
-        let hold = |opening| {
-            assert!(SERVING.with(|slot| serving::serve(slot, opening, || false, ())));
-            assert_eq!(
-                SERVING.with(|slot| serving::claim(slot, opening, || false, || Some(()))),
-                Some(TypingEvent::Activated(opening))
-            );
+        let waits = |policy| match ask_policy(policy) {
+            Asked::WaitsForPanel(released) => released,
+            Asked::Set | Asked::Refused => panic!("{policy:?} didn't wait"),
         };
 
-        assert!(ask_policy(Policy::Accessory) == Asked::Set);
+        assert!(matches!(ask_policy(Policy::Accessory), Asked::Set));
         assert_eq!(set(), [Policy::Accessory]);
 
         hold(1);
-        assert!(ask_policy(Policy::Accessory) == Asked::WaitsForPanel);
-        assert_eq!(set(), []);
+        let released = waits(Policy::Accessory);
         assert_eq!(<Mac as Panels>::hide(&hide(2)), Some(false));
-        assert_eq!(set(), []);
+        assert!(!released.is_closed());
         assert_eq!(<Mac as Panels>::hide(&hide(1)), Some(true));
-        assert_eq!(set(), [Policy::Accessory]);
-        assert_eq!(<Mac as Panels>::hide(&hide(1)), Some(false));
+        assert!(released.is_closed());
         assert_eq!(set(), []);
+        assert!(matches!(ask_policy(Policy::Accessory), Asked::Set));
+        assert_eq!(set(), [Policy::Accessory]);
 
         hold(3);
-        assert!(ask_policy(Policy::Accessory) == Asked::WaitsForPanel);
-        assert!(ask_policy(Policy::Regular) == Asked::Set);
-        assert_eq!(<Mac as Panels>::hide(&hide(3)), Some(true));
+        let released = waits(Policy::Accessory);
+        assert!(matches!(ask_policy(Policy::Regular), Asked::Set));
+        assert!(released.is_closed());
         assert_eq!(set(), [Policy::Regular]);
     }
 

@@ -235,6 +235,9 @@ fn activation_policy(windows: &NormalWindows) -> NSApplicationActivationPolicy {
 }
 
 #[cfg(test)]
+pub(crate) use typing::hold as hold_keyboard;
+
+#[cfg(test)]
 type PolicySetter = fn(NSApplicationActivationPolicy) -> bool;
 
 #[cfg(test)]
@@ -244,23 +247,25 @@ thread_local! {
 
 thread_local! {
     /// Dropping to Accessory deactivates the app, which takes the keyboard from the
-    /// non-activating typing panel it handed it to, so that waits until the panel lets it go.
-    static WAITING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// non-activating typing panel it handed it to, so that waits until the panel lets it go:
+    /// dropping this sender wakes the request that waits.
+    static WAITING: std::cell::RefCell<Option<async_channel::Sender<()>>> = const { std::cell::RefCell::new(None) };
 }
 
 /// What asking for a policy did.
-#[derive(Clone, Copy, PartialEq, Eq)]
 enum Asked {
     Set,
     Refused,
-    WaitsForPanel,
+    /// Closes when the typing panel lets go of the keyboard or a newer request asks.
+    WaitsForPanel(async_channel::Receiver<()>),
 }
 
 fn ask_policy(policy: NSApplicationActivationPolicy) -> Asked {
-    let waits = policy == NSApplicationActivationPolicy::Accessory && typing::holds_keyboard();
-    WAITING.set(waits);
-    if waits {
-        Asked::WaitsForPanel
+    WAITING.take();
+    if policy == NSApplicationActivationPolicy::Accessory && typing::holds_keyboard() {
+        let (release, released) = async_channel::bounded(1);
+        WAITING.set(Some(release));
+        Asked::WaitsForPanel(released)
     } else if set_policy(policy) {
         Asked::Set
     } else {
@@ -268,12 +273,9 @@ fn ask_policy(policy: NSApplicationActivationPolicy) -> Asked {
     }
 }
 
-/// The typing panel let go of the keyboard: the Accessory policy that waited for it applies now,
-/// or waits for the next release if `AppKit` refuses it.
+/// The typing panel let go of the keyboard: the request that waited for it asks again.
 fn keyboard_released() {
-    if WAITING.take() && !set_policy(NSApplicationActivationPolicy::Accessory) {
-        WAITING.set(true);
-    }
+    WAITING.take();
 }
 
 fn set_policy(policy: NSApplicationActivationPolicy) -> bool {
@@ -294,24 +296,32 @@ fn apply_policy(policy: NSApplicationActivationPolicy) {
         let live = Arc::clone(&live);
         run_on_main_thread(move || live.load(Ordering::Acquire).then(|| ask_policy(policy)))
     };
-    let applied = attempt();
+    let mut applied = attempt();
     spawn(async move {
-        let result = match applied.await {
-            Ok(Some(Asked::Refused)) => attempt().await,
-            other => other,
-        };
         let regular = policy == NSApplicationActivationPolicy::Regular;
-        match result {
-            Err(_) | Ok(Some(Asked::Refused)) => drop(blocking(|| {
-                tracing::warn!("could not update the app's Dock presence");
-            })),
-            Ok(Some(Asked::Set)) => drop(blocking(move || {
-                tracing::debug!(regular, "updated the app's Dock presence");
-            })),
-            Ok(Some(Asked::WaitsForPanel)) => drop(blocking(|| {
-                tracing::debug!("the app's Dock presence waits for the typing panel");
-            })),
-            Ok(None) => {}
+        let mut refused = false;
+        loop {
+            match applied.await {
+                Ok(Some(Asked::Refused)) if !refused => refused = true,
+                Ok(Some(Asked::WaitsForPanel(released))) => {
+                    while released.recv().await.is_ok() {}
+                    refused = false;
+                }
+                Err(_) | Ok(Some(Asked::Refused)) => {
+                    drop(blocking(|| {
+                        tracing::warn!("could not update the app's Dock presence");
+                    }));
+                    break;
+                }
+                Ok(Some(Asked::Set)) => {
+                    drop(blocking(move || {
+                        tracing::debug!(regular, "updated the app's Dock presence");
+                    }));
+                    break;
+                }
+                Ok(None) => break,
+            }
+            applied = attempt();
         }
     });
 }

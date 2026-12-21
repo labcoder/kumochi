@@ -135,8 +135,9 @@ Mac switcher. NativeShell's `taskbar` attribute alone doesn't put the app in the
 the switcher asks AppKit for regular activation policy while either window is open, and accessory
 again when the last one closes or returns to the dock. Dropping to accessory deactivates the app,
 which takes the keyboard from the non-activating typing panel. So while the panel holds a claim
-(Back to the dock keys it before the pop-out hides) the accessory policy waits, and the app stays
-in the Dock until the panel's hide applies it. A close with no claim applies it at once, and the
+(Back to the dock keys it before the pop-out hides) the accessory request waits, and the app stays
+in the Dock until the panel's hide wakes it to ask again, with the same retry; a newer request
+retires it. A close with no claim applies it at once, and the
 app the user was in before Kumochi comes back to the front.
 A refused policy gets one more main-thread
 turn, only while still current; a second refusal logs a warning without blocking the windows.
