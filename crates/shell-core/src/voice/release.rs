@@ -109,7 +109,7 @@ impl Owner<'_> {
         screen: &Screen<'_>,
         live: Option<&L>,
     ) -> Option<PhysicalPoint> {
-        if !live.is_some_and(|live| self.refusal(cx, gesture, None, live).is_none()) {
+        if live.is_none_or(|live| self.refusal(cx, gesture, None, live).is_some()) {
             cx.runs.hold_screen_refused(gesture);
             return None;
         }
