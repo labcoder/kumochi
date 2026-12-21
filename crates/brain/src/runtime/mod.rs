@@ -233,6 +233,9 @@ pub(crate) enum Selected {
     Fixture(Box<dyn Engine>),
     #[cfg(draw_replay)]
     DrawReplay(Box<dyn Engine>),
+    /// The drawing replay that answers a screen hold's generated picture with recorded marks.
+    #[cfg(draw_replay)]
+    DrawMarks(Box<dyn Engine>),
     /// The account's engine answers, so runs need a usable account. Its rounds ask for the
     /// bearer on `asks`.
     Account {
@@ -259,6 +262,11 @@ pub(crate) struct Brain {
     fixture: Option<Ready>,
     #[cfg(debug_assertions)]
     fixture_engine: bool,
+    /// The screen marks replay is selected: the screen worker makes each hold's picture, and every
+    /// hold is answered with its fixed words instead of the speech model's, so an unattended
+    /// lane's hold with no words still starts a run.
+    #[cfg(draw_replay)]
+    pub(crate) marks: bool,
     /// Store replies, never paused.
     inputs_tx: mpsc::UnboundedSender<Input>,
     inputs: mpsc::UnboundedReceiver<Input>,
@@ -415,6 +423,8 @@ impl Brain {
         }
         #[cfg(debug_assertions)]
         let mut fixture_engine = false;
+        #[cfg(draw_replay)]
+        let mut marks = false;
         #[cfg(any(
             test,
             debug_assertions,
@@ -437,6 +447,18 @@ impl Brain {
                 mpsc::unbounded_channel().1,
                 Some(Ready::draw_replay()),
             ),
+            // Its model takes a picture: the worker makes it, never a capture.
+            #[cfg(draw_replay)]
+            Selected::DrawMarks(engine) => {
+                marks = true;
+                let mut ready = Ready::draw_replay();
+                ready.images = ready
+                    .models
+                    .iter()
+                    .map(|model| model.slug.clone())
+                    .collect();
+                (engine, mpsc::unbounded_channel().1, Some(ready))
+            }
             #[cfg(not(feature = "gate-fixture"))]
             Selected::Account { engine, asks } => (engine, asks, None),
             // A Gate build's fixture route replaces the account's engine: ready with no account,
@@ -504,6 +526,8 @@ impl Brain {
             fixture,
             #[cfg(debug_assertions)]
             fixture_engine,
+            #[cfg(draw_replay)]
+            marks,
             inputs_tx,
             inputs,
             engine_tx,
