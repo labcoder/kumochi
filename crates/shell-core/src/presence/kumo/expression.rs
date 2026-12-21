@@ -443,6 +443,7 @@ fn frame(p: &Pose, t: f64, open: f32, level: f32, moving: f32) -> FrameState {
         smile: 0.0,
         lid: p.lid,
         droop: 0.0,
+        lid_bend: 0.0,
         side,
         sparkle: 0.0,
     };

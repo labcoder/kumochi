@@ -94,6 +94,7 @@ token_names! {
         MarkDim = "mark-dim",
         KumoTop = "kumo-top",
         KumoMid = "kumo-mid",
+        KumoGreeting = "kumo-greeting",
         KumoFloor = "kumo-floor",
         KumoEye = "kumo-eye",
         KumoShadow = "kumo-shadow",

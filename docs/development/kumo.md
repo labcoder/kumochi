@@ -27,7 +27,7 @@ thickness, and ambient occlusion. A `Framing` places the cloud in the square; `C
 room for the shadow and gives the edge a soft vapour band about a pixel wide. The bake's cost
 grows with the size squared, so it runs when the size or display scale changes, never per frame
 and never inside GPUI's paint. `kumo_view::still` bakes once and shades the still pose for a window
-that shows Kumo without animating it, such as onboarding's welcome.
+that shows Kumo without animating it, such as GPUI's onboarding welcome.
 
 Tests cover the field's sign inside and outside, the framing's centre and corner, the bake's
 empty corners and covered middle, the soft band against a crisp one, determinism, and the empty
@@ -392,6 +392,21 @@ Kumo's state, its word, its pose and when it next moves all come from `Presenter
 projects the ten states onto the pose table and frame math the GPUI shell drives through
 `Animator::tick`; `ui/kumo.rs` holds what sits between the presenter and the program.
 
+The presenter's resting Quiet accent bows each closed lid down at its center. An Excited reply
+over Quiet reverses the bend into a closed upward arch: the eyes respond without opening into
+Ready or losing Quiet's dimness. Other replies use their usual eyes, and Offline and ordinary
+blinks target an unbent pill. The existing accent ease carries the signed bend and, separately,
+the endpoint bend magnitudes into and out of the reply. Near a reversal, the peek's shader
+packing adds just the missing eye half-height up to half the eased magnitude's stroke
+contribution. This keeps the eyes near their usual weight as the curve passes through flat,
+without changing their lateral shape or the shader. Packing scales the support by
+`travel × (1 − header)` from the current placement. In full motion, `travel` is the published
+visibility and `header` is the panel's share of that visibility (zero before travel starts).
+A retarget continues from the last published picture, not the requested destination. The bar, either
+settled header, direct bar-to-panel travel and the plain fallback get no support. The blend
+does not step the presenter, and support does not drive settling. Reduced motion takes the
+same held expression without a hop.
+
 ```mermaid
 flowchart LR
     P["the pump: Told<br/>facts, and what follows a hop"] --> S["Stage<br/>Presenter"]
@@ -410,9 +425,15 @@ flowchart LR
   settled Kumo writes no uniform. Blush and sparkle have no word: the presenter
   never sets them. The light's strength passes 1 in Needs you's pulse and with a voice; the
   program keeps it whole and clamps only what it covers. The five colours are the theme's
-  `kumo-top`, `kumo-mid`, `kumo-floor`, `kumo-eye` and `kumo-shadow`, with Day's own mid,
-  floor and shadow. The inner light's colour is the presenter's for the state, the same in both
-  looks. After them comes the ground, the theme's background, which a dimmed state fades toward.
+  `kumo-top`, `kumo-mid`, `kumo-floor`, `kumo-eye` and `kumo-shadow`, each look resolving its own.
+  At header size in Day, the material mixes a little of the white top into the lavender for the
+  crown, and a little of the shadow into the lavender mid. This separates the crown from the
+  card while keeping the dome lighter than the body, without drawing an edge. The sky floor,
+  eye, shadow and all of Dusk keep their theme tones. Both header routes use this same material.
+  The same binding mixes toward it in Oklab using `header` from that placement, not the
+  complement of the eye support factor. The peek keeps its theme tones. The inner light's colour
+  is the presenter's for the state, the same in both looks.
+  After them comes the ground, the theme's background, which a dimmed state fades toward.
 - **One uniform.** Every word goes to the program in one uniform, `w`, an array of 19: the
   pose's eight in `Words::packed`'s order, the placement's five in `Place::packed`'s, the
   palette's five and the ground. Each bound uniform is a binding the core resolves again when it changes. Since
@@ -420,11 +441,13 @@ flowchart LR
   each binding still costs requests, so one binding is cheaper than eleven: before 0.9 a warmed
   Working step in the headless test went from 202 to 65 requests for memory with it, and at 0.9
   it measures 61.
-- **Placement.** `place` stands Kumo on the dock's square for it (`Shapes::kumo`,
+- **Placement.** `DockPlacement` stands Kumo on the dock's square for it (`Shapes::kumo`,
   [presence.md](presence.md#dock-shapes)): as wide as the square, on its middle, with its floor
   6 points under the square's foot, in the card, and three still puffs from its crown,
-  or from the card's side nearest the bar, to where the bar was. The program draws in one box
-  around them, clipped to the overlay window, which keeps 78 points above the card for it
+  or from the card's side nearest the bar, to where the bar was. One shader box covers the
+  pill, peek and header journey and the trail, clipped to the overlay window. The body and
+  puffs move inside that box without resizing it: the renderer may still have the previous
+  bitmap when the next pose is due. The overlay keeps 78 points above the card for Kumo
   ([shell-nsh.md](shell-nsh.md#the-dock)). Where the work area leaves less (a top dock, or a side
   dock at its upper end), Kumo sits deeper in the card and its light fades before the window's
   edge, so nothing is cut. A window too small to hold the body at its widest and lowest pose
@@ -442,13 +465,23 @@ flowchart LR
   `Next::Heard` with a clone of `Hold::level` once as a hold becomes pending, or of Welcome's
   microphone check's level as it opens, and a fresh silent level once neither holds the gate, so
   one that ended leaves the light at 0 even before its own level clears. Welcome's Voice page
-  mounts its own 64-point Kumo (`listening_face`) on the same stage and cloud as the peek, with
-  its own shader compile: Ready, or Listening while the check listens; reduced motion holds the
-  still Listening pose. Each mounted view copies the root's level into its stage when
+  mounts an 80-by-64-point Kumo (`listening_face`) on the same stage and cloud as the peek, with
+  its own shader compile: still at Ready once settled, or Listening while the check listens.
+  Its page-arrival cue waits for the first shaded frame or the existing plain fallback, without
+  adding a timer or replaying when the fallback is replaced.
+  Reduced motion holds the still pose for each state. See [Welcome's page motion](onboarding.md#welcome-motion).
+  Each mounted view copies the root's level into its stage when
   it changes, and a frame reads it with one atomic load.
 - **Panel.** The same overlay carries Kumo from the peek's 64-point perch to the
-  40-point header pose. Its three puffs stay between the bar and the panel.
-  A direct open travels from the bar without displaying the peek copy.
+  40-point header pose. `Reveal` seats Kumo before the panel copy can show, so he travels
+  through empty space rather than across a visible tab label. Copy fades in near the end
+  of the reveal and withdraws before Kumo leaves the header. A direct open and dismissal
+  each give the body about 100 ms of the 150 ms reveal to travel. On dismissal he reaches
+  the pill while the overlay is still visible, then fades out and leaves only the resting pill.
+  This sets the body's position
+  without changing how its size, material, or three puffs follow the glass. A direct open
+  travels from the bar without displaying the peek copy.
+  Reversals use the current reveal picture, and reduced motion still only fades the art.
 - **Rate.** Kumo steps on every refresh in focus; Balanced steps it every second refresh or
   fewer, near 30 a second, ambient (including the docked panel), and Uncapped on every refresh
   ([frame-rate.md](frame-rate.md#kumos-rate)).
@@ -456,6 +489,22 @@ flowchart LR
   with the facts that follow it and when (`Told`), and the presenter reads the facts for the
   instant it presents, starting what follows at the hop's end. The pump arms no wake for Kumo. The bar and tray keep the same deadline while
   the peek is closed; the word never passes through Ready on its way to a standing notice.
+- **Plain Greeting.** The first Welcome cloud uses the same four rounded pieces. Each samples
+  the same upper-left to lower-right material, keeping the lavender crown distinct from the
+  Day ground and shading the sky foot toward Kumo's shadow tone. The shared material stays
+  fixed. One soft radial paint sits entirely inside the crown, behind the eyes. Its opacity
+  follows the same expression as the two strokes per eye: the scale, arch and light share
+  the 240 ms settle. After settling, both eyes hold a glance down toward the name field.
+  The responsive slot reserves room for the figure and its float without increasing the
+  row height at minimum size or with large text.
+- **Small plain Welcome art.** The four existing rounded pieces share Greeting's fixed
+  upper-left to lower-right body paint in a wider slot, without the radial light.
+  In Dusk only, the guide keeps the sky tone at the foot so the rim stays clearer.
+  The eyes glance toward the next action after settling. Greeting and the small guide share a
+  visibility-scoped timer and native transform drivers for idle floats, blinks and repeat glances.
+  Hiding, minimizing or enabling reduced motion cancels the work; restoring restarts only
+  the idle wait. Voice, About, and the other Kumo fallback art do not use this motion or paint.
+  See [Welcome motion](onboarding.md#welcome-motion) for sizes and timing.
 - **Without the shader.** Reduced motion shows each state's still pose, and only Done's end
   wakes it. When `shaders_available()` is false, the program doesn't compile (the shell logs
   `Kumo's shader didn't compile; drawing the plain Kumo`), or the device refuses its pipeline
@@ -487,18 +536,21 @@ flowchart LR
   (release Gate builds of 132455a4 and 44339d1e, eleven launches held open on Working, 15
   December 2026), so the chord's head start no longer covers it all. A
   peek opened by the pointer has no earlier intent, since entering the bar opens it at once, so
-  Kumo's body waits for the shader view's first frame (`on_ready`) while the 150 ms reveal
-  runs; the card and word don't. Only if that frame takes longer than 500 ms
-  (`FIRST_FRAME_WITHIN`, about 100 ms over the slowest of those launches) does
-  the plain Kumo stand in under the cloud until it comes, so a first frame in time shows no
-  switch of style (OSC-1729). Once no view has held or taken the device
+  Kumo's shader view stays empty until it has a shaded frame while the 150 ms reveal
+  runs; the card and word don't wait. If neither a frame nor a refusal arrives within
+  500 ms (`FIRST_FRAME_WITHIN`, about 100 ms beyond the slowest cold launch above),
+  the dock chooses the plain body for the rest of that mount. A late frame cannot swap it
+  back. Fixed shader art keeps its existing 500 ms underlay.
+  Once no view has held or taken the device
   across two of the surface's 60-second checks, it is released, so the next peek opens it again.
 - **Mounted tests.** `ui/kumo/mounted_tests.rs` mounts the peek on NativeShell's `Core` with
   no window and no GPU, on a clock that moves a display frame at a time. It shows one new layer
   for the renderer a step while Kumo moves (in focus, one on every 144 Hz refresh at either rate;
   ambient, frame asks that follow a live rate change), nothing mounted beside the peek once it settles, the
-  plain Kumo standing in only past the first frame's bound, a refused pipeline turning it plain, the
-  chord's warm-up point for one second, a
+  shader waiting without mounting a temporary plain body, a refused or timed-out pipeline turning
+  it plain, the body seated while panel copy is visible even after interruption, and visible travel
+  to the header or pill,
+  the chord's warm-up point for one second, a
   still Done turning Ready on its timer, no frame and no timer left once Kumo settles or the
   peek closes, the placement's words at the offsets in the uploaded buffer, and a listening
   Kumo's light following the level the root holds. The test build's
