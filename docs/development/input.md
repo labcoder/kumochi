@@ -1066,6 +1066,31 @@ carried and the output rate. That mark never waits for the receipt's lock. A mar
 it busy is dropped, and a `speech_lost` row counts it; the rows after the first missing
 segment go too.
 
+#### Screen marks replay
+
+With `KUMOCHI_DRAW_MARKS=1` beside the Gate draw fixture on Windows, a screen hold gets a
+picture and the replay answers it with recorded screen marks, so the marks' native rows run with
+no account and no model. Nothing captures the screen: the screen worker's capturer is swapped
+for one that fills the frame with a grey checkerboard the size of the monitor nearest the hold's
+point, with that monitor's bounds and DPI. The rest of the hold is the real one: the shell's
+release starts its watch, the worker seals and shrinks the frame, and the run carries the
+picture. The replay lists its model as taking a picture, answers every first round that carries
+one with `fixtures/responses/draw_screen_marks.json` (a box with its label, an underline and an
+arrow, kept inside 720 by 460 picture pixels, so they land on any 16:9 or 16:10 display's
+picture; a portrait or 32:9 display's picture is smaller and refuses the steps outside it), and
+any other with nothing, so the draw-timing prompt itself draws nothing.
+`KUMOCHI_DRAW_MARKS=overlap` answers with `draw_screen_marks_overlap.json` instead: a rear box
+at picture `[120,120,240,60]` and a later front box at `[240,120,240,60]`, whose top edges share
+the span from 240 to 360, for the rows that pick between overlapping ink. A hold's audio never
+reaches the speech model: its words are the fixed `Mark the fixture's screen.`, so a hold with
+no words starts its run. Its audio also skips the check that ends a quiet hold empty, so a quiet
+room at night still starts one; the hold still needs its microphone audio to arrive, as any hold
+does. The Brain decides marks mode once at start. It refuses any value but `1` or `overlap`, the
+narrated hooks beside it, any OS but Windows, and the variable on a start without the drawing
+replay. Only then does it start its screen worker with `--screen-marks`, which logs that it
+generates pictures and never opens a capture; the plain `--screen` worker never reads the
+variable. A contained worker must not decide this from an inherited environment.
+
 #### Narrated drawing timing
 
 `xtask draw-timing <transcript> --narrated <fps> <models-dir> [--prebuilt] <shell-sha256> <brain-sha256>`

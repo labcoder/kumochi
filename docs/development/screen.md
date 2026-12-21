@@ -637,6 +637,8 @@ a real page is measured.
 
 `screen/client.rs` is the brain's side of the worker's loop, for one hold's frame. The brain
 starts its one screen worker with `HoldClient::start` and gives the client to screen holds. A
+brain serving the screen marks replay starts it with `HoldClient::start_marks` instead, as the
+worker that generates its pictures. A
 worker that can't start doesn't stop the brain: screen holds get no client, so the gate reads
 `Unsupported` for the session, and voice holds go on as before. Only a screen hold's task calls
 the client. It speaks to the worker through the

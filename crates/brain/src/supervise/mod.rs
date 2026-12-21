@@ -462,6 +462,20 @@ pub(crate) fn start<K: Kind>(
     start_with_limit(exe, jobs, container, None)
 }
 
+/// [`start`] with `arg` in place of the kind's own argument, for a worker the brain starts in
+/// another mode.
+///
+/// # Errors
+/// As [`start`].
+#[cfg(draw_replay)]
+pub(crate) fn start_as<K: Kind>(
+    exe: PathBuf,
+    arg: &'static str,
+    jobs: Arc<Job>,
+) -> io::Result<Handle<K>> {
+    supervise(move || Worker::spawn_as(&exe, arg, &jobs, None, None))
+}
+
 pub(crate) fn start_with_limit<K: Kind>(
     exe: PathBuf,
     jobs: Arc<Job>,
@@ -574,6 +588,16 @@ impl<K: Kind> Worker<K> {
         container: Option<&Container>,
         limit: Option<Arc<Job>>,
     ) -> Result<Self, SpawnFailure> {
+        Self::spawn_as(exe, K::ARG, job, container, limit)
+    }
+
+    fn spawn_as(
+        exe: &Path,
+        arg: &str,
+        job: &Job,
+        container: Option<&Container>,
+        limit: Option<Arc<Job>>,
+    ) -> Result<Self, SpawnFailure> {
         let limit = match limit {
             Some(limit) => Some(limit),
             None => K::PROCESS_LIMIT
@@ -584,8 +608,8 @@ impl<K: Kind> Worker<K> {
         };
         let jobs: Vec<&Job> = std::iter::once(job).chain(limit.as_deref()).collect();
         let spawned = match container {
-            Some(container) => Job::spawn_contained(exe, K::ARG, &jobs, container),
-            None => Job::spawn_piped(exe, K::ARG, &jobs),
+            Some(container) => Job::spawn_contained(exe, arg, &jobs, container),
+            None => Job::spawn_piped(exe, arg, &jobs),
         };
         let (mut process, mut pipes) = spawned.map_err(|error| {
             if jobs.iter().any(|job| job.is_shut_down()) {

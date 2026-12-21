@@ -35,11 +35,19 @@ use kumochi_storage::remove_tree;
 /// `HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS)`.
 const ALREADY_EXISTS: HRESULT = 0x8007_00B7_u32.cast_signed();
 /// Held while this process creates, opens or deletes a profile: two threads creating one at once
-/// can find it half made, and the OS refuses with [`HALF_MADE`].
+/// can find it half made, and the OS refuses with one of [`HALF_MADE`].
 static PROFILES: Mutex<()> = Mutex::new(());
-/// `HRESULT_FROM_WIN32(ERROR_BAD_ENVIRONMENT)`, what opening a profile that's still being made
-/// returns.
-const HALF_MADE: HRESULT = 0x8007_000A_u32.cast_signed();
+/// What opening a profile another thread or process is still making answers, as `HRESULT`s, all
+/// seen on Windows CI: `ERROR_FILE_NOT_FOUND`, `ERROR_PATH_NOT_FOUND`, `ERROR_BAD_ENVIRONMENT`,
+/// `ERROR_KEY_DELETED` and `E_UNEXPECTED`. The profile's name is taken before its folder and the
+/// folder's registration exist.
+const HALF_MADE: [HRESULT; 5] = [
+    0x8007_0002_u32.cast_signed(),
+    0x8007_0003_u32.cast_signed(),
+    0x8007_000A_u32.cast_signed(),
+    0x8007_03FA_u32.cast_signed(),
+    0x8000_FFFF_u32.cast_signed(),
+];
 /// How long [`Container::open`] waits for a profile another process is making. Profiles are per
 /// user, not per process: another session's shell, or a delete, can be on the same one.
 const SETTLE: Duration = Duration::from_secs(2);
@@ -65,22 +73,41 @@ impl Container {
     /// # Errors
     /// Returns the OS's refusal.
     pub fn open(name: &str) -> io::Result<Self> {
+        Self::open_with(name, &mut |_, _| {})
+    }
+
+    /// [`Container::open`], telling `retried` the step and code of each half-made answer it
+    /// tried again after.
+    ///
+    /// # Errors
+    /// As [`Container::open`].
+    #[cfg(feature = "test-support")]
+    pub fn open_noting(name: &str, retried: &mut dyn FnMut(&str, HRESULT)) -> io::Result<Self> {
+        Self::open_with(name, retried)
+    }
+
+    fn open_with(name: &str, retried: &mut dyn FnMut(&str, HRESULT)) -> io::Result<Self> {
         let _profiles = profiles();
         let name = wide(OsStr::new(name));
         let settled = Instant::now() + SETTLE;
         loop {
             match Self::open_once(&name) {
-                Err(error)
-                    if error.raw_os_error() == Some(HALF_MADE) && Instant::now() < settled =>
+                Err((step, error))
+                    if error
+                        .raw_os_error()
+                        .is_some_and(|code| HALF_MADE.contains(&code))
+                        && Instant::now() < settled =>
                 {
+                    retried(step, error.raw_os_error().unwrap_or_default());
                     std::thread::sleep(Duration::from_millis(50));
                 }
-                opened => return opened,
+                opened => return opened.map_err(|(_, error)| error),
             }
         }
     }
 
-    fn open_once(name: &[u16]) -> io::Result<Self> {
+    /// One try at [`Container::open`]; a failure names the step that failed.
+    fn open_once(name: &[u16]) -> Result<Self, (&'static str, io::Error)> {
         let mut sid: PSID = null_mut();
         // SAFETY: `name` is NUL-terminated, no capabilities are passed, and `sid` is writable.
         let created = unsafe {
@@ -95,12 +122,13 @@ impl Container {
         };
         if created == ALREADY_EXISTS {
             // SAFETY: as above.
-            ok(unsafe { DeriveAppContainerSidFromAppContainerName(name.as_ptr(), &raw mut sid) })?;
+            ok(unsafe { DeriveAppContainerSidFromAppContainerName(name.as_ptr(), &raw mut sid) })
+                .map_err(|error| ("derive", error))?;
         } else {
-            ok(created)?;
+            ok(created).map_err(|error| ("create", error))?;
         }
-        let sid = copied_sid(&OwnedSid(sid))?;
-        let folder = folder(&sid)?;
+        let sid = copied_sid(&OwnedSid(sid)).map_err(|error| ("copy", error))?;
+        let folder = folder(&sid).map_err(|error| ("folder", error))?;
         Ok(Self { sid, folder })
     }
 
