@@ -1170,6 +1170,14 @@ flowchart LR
   due or the scale wait's. A due already asked about is left out, so a stuck one never wakes the pump again but can't
   hide the watchdog, and a closed painter has none while the watchdog still stands. `due` fires
   the watchdog if its deadline is past and asks after an overdue host if a painter due is.
+  When the pump's next timer ends an authored rest on the shown drawing host, that wait holds
+  the platform's fine-timer guard (1 ms on Windows; macOS assumes ordinary waits are on time,
+  which hasn't been measured). The guard is dropped
+  before dispatching the wake, when the wait is replaced or cancelled, or on pump shutdown or
+  host hide. Before yielding, the pump also rechecks an armed fine wait that the final shell
+  settlement may have invalidated, for example when a refused capture lapse ends the session.
+  Earlier painter, scale, or panel deadlines and ordinary watchdog deadlines keep normal
+  precision; drawing-free idle doesn't acquire a drawing guard.
 - **Placement.** Each `DockPlaced` with a geometry gives the drawings their stage through
   shell-core's shared policy (`presence::stage::machine::settle`, the GPUI shell's too), then
   `Presenter::set_stage`, and a changed stage redraws. The dock's footprint is the pill's corridor
@@ -2641,14 +2649,16 @@ stateDiagram-v2
   untouched since the press, or become that slot's Not sent item (custody.md).
 - **One field per address.** The native field is keyed by what the box addresses
   (`surface_view::seat`, `typing::field_input`): each move to another target makes the field again, so
-  a late edit, input-method commit or Enter from the old field reaches no node and can't write or
-  send the next target's words; custody keeps each address's words apart in its slots. New and the task the pump named from it keep one field, and so
-  does a return through the overview to the same target. The new field takes the focus when the
-  old one had it (`auto_focus`), and a move that asks for the box (activating Chat, New task)
-  focuses it once the update that makes it has rendered (`typing::focus_box`). A switch hands
-  custody the old field's words as its last edit left them (`BoxEditor::leave`); keystrokes in
-  flight that hadn't reached it and an input-method composition not yet committed aren't read back
-  (custody.md, "Not here").
+  no undo or input-method state crosses targets; custody keeps each address's words apart in its
+  slots. The move leaves first (`BoxEditor::hold`): the old field goes read-only while it still
+  listens, and at the next display frame, a turn after that commit, the field is made again and the
+  box enters the new slot, so an edit or input-method commit the old field hears until then is late
+  words for its own draft, and its Enter sends nothing (custody.md, "Late words"). New and the task
+  the pump named from it keep one field, and so does a return through the overview to the same
+  target. The new field takes the focus when the old one had it (`auto_focus`), and a move that asks
+  for the box (activating Chat, New task) focuses it once that frame's update has rendered
+  (`typing::focus_box`). A key the platform delivers only after the field is made again, and an input-method composition not yet committed,
+  aren't read back (custody.md, "Not here").
 - **Done (M5).** A Done task open on the shown tab is acknowledged with
   `Attention::acknowledge_open` as it opens, as the tab returns to it, and when
   `TaskAttention.completed` names it. The check repeats with each overview change while the task

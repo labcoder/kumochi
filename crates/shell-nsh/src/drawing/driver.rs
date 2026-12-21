@@ -10,7 +10,7 @@ use kumochi_scene::text::Bounded;
 use kumochi_shell_core::link::policy::{self, Sent};
 use kumochi_shell_core::link::{LinkHandle, Session};
 use kumochi_shell_core::presence::frame_rate::FrameLoop;
-use kumochi_shell_core::presenter::owner::{self, Port};
+use kumochi_shell_core::presenter::owner::{self, Port, WakeKind};
 use kumochi_shell_core::presenter::{Completion, Presenter, PreviewRefused, Sample};
 use kumochi_shell_core::runs::{Applied, Registration};
 use kumochi_shell_core::settings::Settings;
@@ -291,10 +291,15 @@ impl Port for Driver<'_> {
     }
 
     fn arm(&mut self, deadline: Option<Instant>) {
+        self.arm_watchdog(deadline.map(|at| (at, WakeKind::Ordinary)));
+    }
+
+    fn arm_watchdog(&mut self, wake: Option<(Instant, WakeKind)>) {
         let generation = self.generation();
-        self.drawings.watchdog = deadline.map(|deadline| Watchdog {
+        self.drawings.watchdog = wake.map(|(deadline, kind)| Watchdog {
             deadline,
             generation,
+            kind,
         });
     }
 
