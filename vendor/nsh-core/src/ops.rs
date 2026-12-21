@@ -1,4 +1,4 @@
-// Modified for Kumochi: ordered native reader scroll samples; sensitive inputs (docs/development/shell-nsh.md).
+// Modified for Kumochi: input write stamps; ordered native reader scroll samples; sensitive inputs (docs/development/shell-nsh.md).
 use std::sync::Arc;
 
 use crate::{
@@ -1399,6 +1399,10 @@ pub enum EventPayload {
         /// based on an older edit is stale and must not overwrite newer
         /// typing.
         count: u32,
+        /// The stamp of the last app value the input showed when it reported
+        /// this ([`StampedValue`]); 0 before any stamped value, and for an
+        /// input whose value is plain.
+        stamp: u64,
     },
     /// Touches (`onTouch`).
     Touch(Box<TouchEvent>),
@@ -1514,7 +1518,7 @@ impl std::fmt::Debug for EventPayload {
             Key, Press, FileDrop, FileContents, Paste, TextDrop, TextLayout, Window, Json;
             Pan { origin, translation, velocity_x, velocity_y, value_x, value_y },
             PanCancelled { origin, translation, velocity_x, velocity_y, value_x, value_y },
-            Error { message }, Text { text, count }, FileDropAt { uris, page_position },
+            Error { message }, Text { text, count, stamp }, FileDropAt { uris, page_position },
             Picked { id, files }, Audio { id, event }, CanvasImage { id, result },
             Native { name, data },
         )
@@ -3694,15 +3698,35 @@ pub fn dialog_default_button(buttons: &[DialogButton]) -> Option<usize> {
 }
 
 /// An input's text as a Rust app's writes give it. The core takes it as [`Prop::Value`]; a new
-/// `stamp` (a new write) makes the element send it again though the text did not change, so the
-/// core compares it once more with what the input last reported and replaces an edit the app
-/// never took.
+/// `stamp` (a new write) always reaches the input, with the text the core holds, though the text
+/// did not change. The input shows the stamp's text unless the user typed since the core last saw
+/// it, and each edit it reports carries the stamp it showed then ([`StampedEdit`]), so an app can
+/// tell an edit made on its write from one made on older text. Stamp 0 is "not stamped".
 #[derive(Clone, PartialEq, Eq)]
 pub struct StampedValue {
     /// The text.
     pub text: String,
     /// The write the text is from: a new stamp is a new write.
     pub stamp: u64,
+}
+
+/// An edit of an input bound with [`StampedValue`]: its whole text, and the stamp of the last
+/// value the input showed when the user made it.
+#[derive(Clone, PartialEq, Eq)]
+pub struct StampedEdit {
+    /// The whole text.
+    pub text: String,
+    /// The stamp the input showed.
+    pub stamp: u64,
+}
+
+impl std::fmt::Debug for StampedEdit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StampedEdit")
+            .field("len", &self.text.len())
+            .field("stamp", &self.stamp)
+            .finish()
+    }
 }
 
 impl std::fmt::Debug for StampedValue {

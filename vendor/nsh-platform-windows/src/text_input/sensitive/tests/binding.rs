@@ -531,7 +531,7 @@ fn return_and_accessible_submit_share_one_post_mask_receipt() {
     assert!(masked.filled && !masked.shown && masked.epoch > shown.epoch);
     assert_eq!(owner.submission.get(), Some(ticket(161, masked)));
     assert!(
-        matches!(log.as_slice(), [(161, EventKind::SensitiveChange, _), (161, EventKind::SubmitEditing, EventPayload::Text { text, count: 0 })] if text.is_empty())
+        matches!(log.as_slice(), [(161, EventKind::SensitiveChange, _), (161, EventKind::SubmitEditing, EventPayload::Text { text, count: 0, stamp: 0 })] if text.is_empty())
     );
     assert!(!crate::access::activate(&s, &submit));
     enter();

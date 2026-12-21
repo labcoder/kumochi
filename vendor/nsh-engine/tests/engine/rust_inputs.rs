@@ -1,4 +1,4 @@
-// Modified for Kumochi: sensitive inputs (docs/development/shell-nsh.md).
+// Modified for Kumochi: input write stamps; sensitive inputs (docs/development/shell-nsh.md).
 //! A Rust component's input on the engine: its bar over the keyboard is an
 //! input accessory holding its content, and the selection, keys and text
 //! the platform reports reach the listeners decoded. A rich editor's bar is
@@ -240,6 +240,7 @@ fn a_rust_input_hears_its_selection_keys_and_text() {
         EventPayload::Text {
             text: "Hello".into(),
             count: 1,
+            stamp: 0,
         },
     );
     seen.drain(&rx);
@@ -354,6 +355,7 @@ fn a_sensitive_inputs_text_never_reaches_its_listeners() {
         EventPayload::Text {
             text: "sk-secret".into(),
             count: 1,
+            stamp: 0,
         },
     );
     let state = |fields: &[(&'static str, PayloadValue)]| EventPayload::Map(fields.to_vec());
