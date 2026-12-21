@@ -582,33 +582,8 @@ pub(crate) fn raw_stdout() -> std::io::Result<std::fs::File> {
     Ok(std::io::stdout().as_fd().try_clone_to_owned()?.into())
 }
 
-static SPAWN: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-/// Serializes every process start that can inherit handles. A handle made inheritable for one
-/// child leaks into any other child created while it is, so std `Command` and dependencies that
-/// spawn (the browser launch) take this guard too.
-pub fn spawn_lock() -> std::sync::MutexGuard<'static, ()> {
-    SPAWN
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
-pub(crate) fn spawn_lock_until(
-    remaining: &dyn Fn() -> Option<std::time::Duration>,
-) -> std::io::Result<std::sync::MutexGuard<'static, ()>> {
-    loop {
-        let guard = match SPAWN.try_lock() {
-            Ok(guard) => Some(guard),
-            Err(std::sync::TryLockError::Poisoned(error)) => Some(error.into_inner()),
-            Err(std::sync::TryLockError::WouldBlock) => None,
-        };
-        let left = remaining().ok_or(std::io::ErrorKind::Interrupted)?;
-        if let Some(guard) = guard {
-            return Ok(guard);
-        }
-        std::thread::sleep(left.min(std::time::Duration::from_millis(5)));
-    }
-}
+pub use kumochi_process::spawn_lock;
+pub(crate) use kumochi_process::spawn_lock_until;
 
 #[expect(unsafe_code, reason = "calls into the pinned sherpa-onnx C API")]
 #[cfg_attr(

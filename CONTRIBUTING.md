@@ -29,6 +29,7 @@ crates/session/    the Mac shell-brain session: Noise handshake and records, no 
 crates/audio/      shared signal processing for speech and capture: the streaming resampler
 crates/storage/    protected filesystem operations: the application data roots, the folder check, markers, deletion and model storage
 crates/logging/    the Mac file logger over admitted storage, for either process
+crates/process/    process starts both processes share: the spawn lock, and Windows Job Objects, AppContainer profiles and contained, piped starts
 xtask/             dev tasks in Rust; no scripts in other languages
 docs/development/  how Kumochi works inside
 docs/user/         how people use Kumochi

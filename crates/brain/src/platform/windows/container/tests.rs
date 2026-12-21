@@ -295,8 +295,7 @@ fn a_profiles_delete_never_follows_a_junction_in_its_folder() {
 fn a_profile_reopens_and_its_delete_removes_its_folder() {
     let profile = Profile::new();
     let again = Container::open(&profile.name).expect("reopened");
-    assert_eq!(again.sid, profile.container.sid);
-    assert_eq!(again.folder, profile.container.folder);
+    assert_eq!(again, profile.container, "the same SID and folder");
     assert!(profile.container.folder().is_dir());
     Container::delete(&profile.name).expect("deleted");
     assert!(!profile.container.folder().exists());
