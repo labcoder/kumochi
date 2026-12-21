@@ -26,6 +26,9 @@ use crate::test_support::Scratch;
 const PROBE: &str = "platform::windows::container::tests::contained_probe";
 /// Marks where the probe's own arguments start among the test harness's filters.
 const MARK: &str = "container-probe";
+const OPENER: &str = "platform::windows::container::tests::open_probe";
+/// Marks the profile name [`open_probe`] opens.
+const OPEN_MARK: &str = "open-probe";
 /// The five variables a contained child gets, and nothing else.
 const ENVIRONMENT: [&str; 5] = ["LOCALAPPDATA", "SystemRoot", "TEMP", "TMP", "windir"];
 
@@ -300,6 +303,78 @@ fn a_profile_reopens_and_its_delete_removes_its_folder() {
     Container::delete(&profile.name).expect("deleted");
     assert!(!profile.container.folder().exists());
     Container::delete(&profile.name).expect("deleted twice");
+}
+
+#[test]
+fn a_profile_opened_from_several_threads_at_once_opens_in_each() {
+    let name = format!(
+        "KumochiTest.{}.{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    );
+    let opened: Vec<io::Result<Container>> = std::thread::scope(|scope| {
+        let threads: Vec<_> = (0..8)
+            .map(|_| scope.spawn(|| Container::open(&name)))
+            .collect();
+        threads
+            .into_iter()
+            .map(|thread| thread.join().expect("the open returns"))
+            .collect()
+    });
+    let deleted = Container::delete(&name);
+    let codes: Vec<_> = opened
+        .iter()
+        .map(|open| open.as_ref().map(drop).map_err(io::Error::raw_os_error))
+        .collect();
+    assert_eq!(codes, vec![Ok(()); 8]);
+    assert!(
+        opened
+            .windows(2)
+            .all(|pair| pair[0].as_ref().ok() == pair[1].as_ref().ok())
+    );
+    deleted.expect("deleted");
+}
+
+#[test]
+#[ignore = "only runs as the profile test's child"]
+fn open_probe() {
+    let args: Vec<String> = std::env::args().collect();
+    let Some(at) = args.iter().position(|arg| arg == OPEN_MARK) else {
+        return;
+    };
+    let opened = Container::open(&args[at + 1]).map(drop);
+    println!("OPENED {:?}", opened.map_err(|error| error.raw_os_error()));
+}
+
+#[test]
+fn a_profile_opened_by_several_processes_at_once_opens_in_each() {
+    let name = format!(
+        "KumochiTest.{}.{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    );
+    let job = Job::new().expect("job");
+    let arg =
+        format!("--exact {OPENER} --ignored --nocapture -q --test-threads=1 {OPEN_MARK} {name}");
+    let children: Vec<_> = (0..6)
+        .map(|_| Job::spawn_piped(&exe(), &arg, &[&job]).expect("a start"))
+        .collect();
+    let lines: Vec<String> = children
+        .into_iter()
+        .map(|(_process, pipes)| {
+            drop(pipes.stdin);
+            let mut text = String::new();
+            let mut stdout = pipes.stdout;
+            stdout
+                .read_to_string(&mut text)
+                .expect("the child's report");
+            let line = text.lines().find(|line| line.starts_with("OPENED "));
+            line.unwrap_or("no report").to_owned()
+        })
+        .collect();
+    let deleted = Container::delete(&name);
+    assert_eq!(lines, vec!["OPENED Ok(())".to_owned(); 6]);
+    deleted.expect("deleted");
 }
 
 /// Run by hand on a quiet machine: it touches the network.
