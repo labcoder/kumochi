@@ -50,6 +50,11 @@ pub(crate) enum BoxInput {
         source: Source,
         words: Content,
     },
+    /// The whole field of an editor that left, edited since: for the draft it left.
+    Late {
+        source: Source,
+        words: Content,
+    },
     Answered {
         id: WriteId,
         answer: Answer,
@@ -94,6 +99,11 @@ impl fmt::Debug for BoxInput {
                 .finish(),
             Self::Leave { source, words } => f
                 .debug_struct("Leave")
+                .field("source", source)
+                .field("len", &words.len())
+                .finish(),
+            Self::Late { source, words } => f
+                .debug_struct("Late")
                 .field("source", source)
                 .field("len", &words.len())
                 .finish(),
@@ -680,7 +690,7 @@ pub(crate) fn kept(keep: custody::Keep) -> Text {
 }
 
 impl Shell {
-    /// A box's event. Leaves and write answers count whatever the visit, so no words are lost
+    /// A box's event. Leaves, late words and write answers count whatever the visit, so no words are lost
     /// with it; custody ignores a stale one itself.
     pub(super) fn box_input(&mut self, visit: &Visit, input: BoxInput, route: Route, now: Instant) {
         let current = self.admits_chat(visit.host()) && {
@@ -702,6 +712,10 @@ impl Shell {
             }
             BoxInput::Answered { id, answer } => {
                 let write = custody.answered(id, answer);
+                m.box_write(write);
+            }
+            BoxInput::Late { source, words } => {
+                let write = custody.late(source, words);
                 m.box_write(write);
             }
             // Every entry is answered, so a box never waits on one the pump dropped.
