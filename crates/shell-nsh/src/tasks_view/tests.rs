@@ -2057,8 +2057,8 @@ mod detail {
     /// Task 3's focused field, left for Kumo's chat, delivers an edit and an Enter late: the field
     /// stays until its box has left, so the edit reaches task 3's draft, Kumo's words stay Kumo's
     /// and nothing is sent. Kumo's own field takes the focus, then edits and sends as before.
-    /// Mutation: mount one field for every address, make it without the old one's focus, or make
-    /// it again before its box leaves.
+    /// Mutation: mount one field for every address, make it without the old one's focus, make it
+    /// again before its box leaves, or make it read-only once its box left.
     #[test]
     fn an_old_fields_change_and_submit_touch_only_its_own_draft() {
         let (mut panel, mut core, items, _) = questioned();
@@ -2080,18 +2080,19 @@ mod detail {
             text: "task words, late".into(),
             count: 2,
         };
-        // Queued behind the press in the same turn, before the commit that makes the field
-        // read-only: its box left, so the edit is late words for task 3 and the Enter sends nothing.
+        // Queued behind the press in the same turn: its box left, so the edit is late words for
+        // task 3 and the Enter sends nothing.
         core.input_changed(old, "task words, late", 2);
         assert!(core.component_event(old, EventKind::ChangeText, &late));
         assert!(core.component_event(old, EventKind::SubmitEditing, &late));
-        // Its box left, so this turn's commit makes it read-only and keeps it listening: an edit
-        // the platform delivers before the next frame makes the field again still reaches task 3.
+        // Its box left, so this turn's commit keeps it listening and typable: a native field that
+        // went read-only would refuse the keys queued before the next frame makes it again, and
+        // those keys are late words for task 3.
         let left = turn(&mut core);
         let locked = (left.iter()).any(|item| {
             matches!(item, MountItem::Input { id, config } if *id == old && !config.editable)
         });
-        assert!(locked, "the old field is read-only before it goes");
+        assert!(!locked, "the old field takes keys until it goes");
         let queued = EventPayload::Text {
             text: "task words, late.".into(),
             count: 3,

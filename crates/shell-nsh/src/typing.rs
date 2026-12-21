@@ -305,8 +305,8 @@ pub(crate) struct BoxState {
     pub(crate) composer: Signal<Composer>,
     pub(crate) refusal: Signal<Option<Text>>,
     /// Advances when the box addresses another conversation: the box leaves, and at the next
-    /// display frame the field is made again and the box enters, so the old field is read-only
-    /// before it goes.
+    /// display frame the field is made again and the box enters, so every key the old field hears
+    /// before it goes is late words for the draft it left.
     pub(crate) seat: Memo<u64>,
     /// The box's name and placeholder: who it addresses.
     pub(crate) hint: Memo<String>,
@@ -408,9 +408,10 @@ pub(crate) fn field(
             untracked(|| editor.follow(slot));
         }
     });
-    // The old field hears keys until it goes read-only, so the box leaves first and the field is
-    // made again at the next display frame, a turn after the read-only commit: those keys are
-    // late words for the draft it left (custody.md).
+    // The old field hears keys until it is made again, and a native field drops its listeners at
+    // the render that replaces it, so the box leaves first and the field is made again at the
+    // next display frame: the keys queued until then are late words for the draft it left
+    // (custody.md).
     let keyed = nsh_core::element::signal(state.seat.get_untracked());
     effect(move || {
         let seat = state.seat.get();
@@ -531,8 +532,8 @@ fn field_input(
             .label(move || SharedString::from(hint.get()))
             .placeholder(move || hint.get())
             .stamped_value(editor.value())
-            // Until custody's takeover lands, the field holds nothing it may change.
-            .readonly(move || !admitted.get() || editor.phase.get() != Phase::Writes)
+            // Read-only only while a key would reach no draft (`BoxEditor::hears`).
+            .readonly(move || !editor.hears())
             .multiline(true)
             .submit_behavior(SubmitBehavior::Submit)
             .on_change({
@@ -2776,6 +2777,41 @@ mod tests {
             (hidden, after, shown),
             (vec![Phase::Gone], vec![Phase::Gone], vec![Phase::Waiting])
         );
+    }
+
+    /// Whether the last commit made `input` editable or read-only; `None` when it didn't say.
+    fn editable(core: &mut Core<TextEngine>, input: nsh_core::NodeId) -> Option<bool> {
+        let items = core.commit().map_or_default(|batch| batch.items);
+        items.iter().rev().find_map(|item| match item {
+            MountItem::Input { id, config } if *id == input => Some(config.editable),
+            _ => None,
+        })
+    }
+
+    /// A field whose box left still takes keys, since each is late words for the draft it left: a
+    /// dock that lost its admission to the window and then handed its box over, and a field held
+    /// for its next conversation, both stay editable. Mutations: make the field read-only once its
+    /// box left, or while its host isn't admitted.
+    #[test]
+    fn a_field_whose_box_left_still_takes_keys() {
+        let (mut core, input) = relinking();
+        take_over(&mut core, "kumo ");
+        assert_eq!(editable(&mut core, input), Some(true));
+        step(&mut core, Box::new(|_, _, _| seated().1.set(false)));
+        assert_eq!(
+            editable(&mut core, input),
+            None,
+            "a writing box still writes"
+        );
+        step(&mut core, Box::new(|_, _, editor| editor.leave()));
+        assert_eq!(editable(&mut core, input), None, "its keys are late words");
+        assert_eq!(phases(&mut core, |seen| seen()), [Phase::Gone]);
+
+        let (mut core, input) = relinking();
+        take_over(&mut core, "task ");
+        assert_eq!(editable(&mut core, input), Some(true));
+        step(&mut core, Box::new(|_, _, _| seated().0.set(1)));
+        assert_eq!(editable(&mut core, input), None, "held until made again");
     }
 
     /// The pump's projection that comes during a move waits for the field made again: the box
