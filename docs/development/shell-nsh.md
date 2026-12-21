@@ -1933,7 +1933,8 @@ recorded `HistoryFailureCause` adds Kumo's sentence under the delivery line, wit
 one mends it here: Sign in again (ChatGPT, Claude Code) or Open Connections (an Anthropic key
 refused or out of credit). Both open Settings › Connections through the header's navigation.
 A plan used up says so, and its moves are on the card below; a refusal (`Refused`) and no recorded
-cause add nothing, since a refusal's notice said why when it happened. The cause never offers a resend. A message whose screenshot left
+cause add nothing. A refusal's reason went out on the live `RunState`, which a view may or may not
+have shown; its delivery line still says Not sent. The cause never offers a resend. A message whose screenshot left
 the machine (`Mine::screen`, a picture the page reads as `Attached` or `Screen`) has a small
 monitor mark after its Copy, in a 24-point square that always shows and takes the pointer. Its note, "A screenshot of your screen was sent in
 this message. Kumochi keeps no copy.", is its accessible name and its tooltip, which shows while the

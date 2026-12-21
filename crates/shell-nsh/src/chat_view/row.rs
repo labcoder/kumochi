@@ -392,7 +392,7 @@ fn delivery_line(
 
 /// Kumo's sentence for what a failure's recorded cause was, and the move that fixes it here, if
 /// one does. Both moves lead to Settings › Connections, where each sign-in and key is mended. A
-/// refusal has none: its notice said why when it happened, and "Not sent" says the rest.
+/// refusal has none: its reason went out on the live run state, and "Not sent" says the rest.
 fn cause(cause: HistoryFailureCause) -> Option<(Text, Option<Text>)> {
     Some(match cause {
         HistoryFailureCause::ChatGptSignIn => (

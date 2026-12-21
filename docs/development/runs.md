@@ -532,9 +532,9 @@ after every op and wake; while it's being found that's `Finding`, which reads as
 - **The account's reason is kept.** Signed out, signing in or with a sign-out accepted gives
   `SignInNeeded`; a declined plan `PlanNotEnabled`; an ended session `SessionEnded`; a plan
   the account can't use `PlanUnavailable`; a held credential lock `CredentialsUnavailable`.
-- **A turn while no kind is ready is stored**, so the text is kept, and its run fails
-  `failed(engine)` at its first build, where its choice is known, telling the shell the reason. A
-  sign-in before then doesn't revive it.
+- **A turn while no kind is ready is stored**, so the text is kept, and its run fails at its
+  first build, where its choice is known, telling the shell the reason; it's saved as `Refused`
+  with `NotSent` (below). A sign-in before then doesn't revive it.
 - **A run is bound to a route**: a connection kind and one of its sign-ins (`context::Route`).
   Its turn records the sign-in each kind had ready when it arrived. Its first build binds the
   kind of the run's choice (`ChatGPT` when there is none) under the sign-in that kind had then. A
@@ -558,10 +558,12 @@ after every op and wake; while it's being found that's `Finding`, which reads as
   wasn't accepted. An early response without a completed upload, a stream error without text,
   an expired check, or a refusal belonging to a different
   attempt makes no delivery claim. A usage limit is the account's state whatever became of the
-  request, so with no proof it's saved as `Unproven`: the cause, and no delivery claim. A run
-  the brain refuses with a notice (`fail_with`) before that first grant, such as nothing
+  request, so with no proof it's saved as `Unproven`: the cause, and no delivery claim. A generic
+  `Engine` refusal (`fail_with`) before any grant that could carry this user turn, such as nothing
   connected, a model the route doesn't offer or a screen it can't take, is saved as `Refused`
-  with `NotSent`: nothing could have carried its turn (OSC-1872). After the grant, a refusal
+  with `NotSent` (OSC-1872). That proves only that the current turn wasn't sent: an inline rewrite
+  before it may have sent the previous summary, and a bearer may have been fetched. A specific
+  cause, such as `ChatGptSignIn` with `NotSent`, keeps its own, and after that grant a refusal
   keeps the failure it was given. The
   existing terminal outcome carries these facts to the store with the run's last events, without
   changing notices or starting a retry.
