@@ -1174,9 +1174,11 @@ fn a_refused_capture_lapse_disarms_the_rest_before_the_pump_waits() {
     use kumochi_render::EventSink;
     use kumochi_shell_core::presenter::owner::{Port, WakeKind};
 
+    let wired = Report::wired(&[Role::Surfaces, Role::Keys, Role::Pointer]);
+    let jobs = crate::drawing::tests::Jobs::default();
+    let (mut shell, heard, stage) = super::drawing_tests::presented_with(&jobs, wired);
     let now = Instant::now();
-    let (mut shell, stage, heard) = drawing(now);
-    shown(&mut shell, &stage, now);
+    shell.native(NativeEvent::Display(Changed::default()), now);
     let excludes = excluding(&mut shell, 0, now);
     land(&mut shell, excludes, now);
     let [cover] = covers(&stage)[..] else {
@@ -1213,7 +1215,7 @@ fn a_refused_capture_lapse_disarms_the_rest_before_the_pump_waits() {
         links,
         natives,
         Some(Stage { events, timer }),
-        Report::wired(&[Role::Surfaces, Role::Keys, Role::Pointer]),
+        wired,
         |act| {
             if matches!(act, Act::End(..)) {
                 ends.set(ends.get() + 1);

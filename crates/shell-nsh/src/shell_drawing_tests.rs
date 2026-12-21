@@ -1428,7 +1428,7 @@ pub(super) fn presented(jobs: &Jobs) -> (Shell, Receiver<ControlToBrain>, fixtur
 }
 
 /// [`presented`], its roles `report`'s.
-fn presented_with(
+pub(super) fn presented_with(
     jobs: &Jobs,
     report: Report,
 ) -> (Shell, Receiver<ControlToBrain>, fixture::Stage) {
