@@ -590,13 +590,7 @@ impl Slot {
             && self.sent_in_field.is_none()
             && self.generation == spent;
         if !untouched {
-            self.unsent = Some(match self.unsent.take() {
-                Some(item) => Unsent {
-                    words: join(item.words, &words),
-                    why: item.why,
-                },
-                None => Unsent { words, why },
-            });
+            self.keep(why, words);
             return None;
         }
         let (id, generation) = fresh();
@@ -622,6 +616,60 @@ impl Slot {
             words,
             Content::default(),
         ))
+    }
+
+    /// A lost brain's spoken words. Custody can't see the field, so they go into an idle draft or,
+    /// through a fill its editor applies only to an empty field, into a quiet writer's; otherwise,
+    /// and when the fill is declined, they are the slot's unsent item.
+    pub(super) fn spoken(
+        &mut self,
+        words: Content,
+        fresh: impl FnOnce() -> (WriteId, Gen),
+    ) -> Option<Write> {
+        let quiet = self.unsent.is_none()
+            && self.out.is_none()
+            && self.reserved.is_none()
+            && self.sent_in_field.is_none();
+        match self.writer.filter(|_| quiet) {
+            Some(editor) => {
+                let (id, generation) = fresh();
+                let cond = Source {
+                    editor,
+                    basis: self.generation,
+                    edits: self.seen,
+                };
+                self.keep(Why::NotSent, words.clone());
+                Some(self.offer(
+                    id,
+                    generation,
+                    cond,
+                    Purpose::Carry,
+                    words,
+                    Content::default(),
+                ))
+            }
+            None if quiet && self.writer.is_none() && self.parked.is_empty() => {
+                let (_, generation) = fresh();
+                self.parked = words;
+                self.adopt(generation);
+                None
+            }
+            None => {
+                self.keep(Why::NotSent, words);
+                None
+            }
+        }
+    }
+
+    /// `words` become the unsent item, after any it already holds.
+    fn keep(&mut self, why: Why, words: Content) {
+        self.unsent = Some(match self.unsent.take() {
+            Some(item) => Unsent {
+                words: join(item.words, &words),
+                why: item.why,
+            },
+            None => Unsent { words, why },
+        });
     }
 
     /// Puts the unsent item first in the field, then a blank line, then `field`.

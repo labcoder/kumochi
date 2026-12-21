@@ -2406,6 +2406,10 @@ impl Shell {
             } => self.capture.finished(*generation, *capture_for),
             _ => {}
         }
+        // A lost hold reads the target the box shows before `Runs` forget the pair's main chat.
+        if !self.quit && matches!(event, LinkEvent::State(_)) {
+            self.hold_lost();
+        }
         self.erase_heard(&event);
         if self.quit {
             self.excluding(Instant::now());
@@ -2413,10 +2417,7 @@ impl Shell {
         }
         self.connections_heard(&event);
         match event {
-            LinkEvent::State(_) => {
-                self.hold_lost();
-                self.hold_cancel();
-            }
+            LinkEvent::State(_) => self.hold_cancel(),
             LinkEvent::Connected(ref session) => self.hold_connected(session),
             LinkEvent::RunState {
                 phase: Phase::Thinking | Phase::Answering,
@@ -2467,6 +2468,11 @@ impl Shell {
                 gesture,
                 status,
             } => self.hold_status(generation, gesture, status, Instant::now()),
+            LinkEvent::Data {
+                generation,
+                ref message,
+                ..
+            } => self.hold_data(generation, message),
             _ => {}
         }
         // shortcut: local chat has no Connections state, so a local-only setup shows No model yet

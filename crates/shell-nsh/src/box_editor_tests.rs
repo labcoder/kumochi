@@ -633,3 +633,38 @@ fn only_a_write_that_sets_the_draft_stamps_the_field() {
     assert_eq!(field.draft.get_untracked(), "");
     assert_eq!(stamp(field), took + 1, "a clear that empties the field");
 }
+
+/// A lost brain's spoken words fill a field only while it is empty: one that took parked words,
+/// or was typed in, keeps its own and the spoken words stay the slot's item. Mutation: fill
+/// whatever the field holds.
+#[test]
+fn spoken_words_fill_only_an_empty_field() {
+    for (parked, typed, shown, held) in [
+        (None, None, "spoken", None),
+        (Some("mine"), None, "mine", Some(Why::NotSent)),
+        (None, Some("typed"), "typed", Some(Why::NotSent)),
+    ] {
+        let runtime = Runtime::default();
+        let _entered = runtime.enter();
+        let mut desk = Desk::new();
+        if let Some(parked) = parked {
+            assert_eq!(desk.custody.spoken_home(SlotKey::Kumo, parked.into()), None);
+        }
+        let field = desk.mount();
+        desk.show(field, 0);
+        if let Some(typed) = typed {
+            assert!(field.edited(typed));
+        }
+        let fill = (desk.custody)
+            .spoken_home(SlotKey::Kumo, "spoken".into())
+            .expect("a quiet writer's field is offered the words");
+        assert_eq!(desk.editors.told(BoxTold::Fill(fill)), None);
+        desk.settle();
+        assert_eq!(field.draft.get_untracked(), shown, "{parked:?} {typed:?}");
+        assert_eq!(
+            desk.custody.held(SlotKey::Kumo),
+            held,
+            "{parked:?} {typed:?}"
+        );
+    }
+}

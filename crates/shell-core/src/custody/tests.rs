@@ -2174,3 +2174,63 @@ fn a_late_edit_never_replaces_words_its_field_did_not_hold() {
     assert_eq!(c.late(typed(moved_on, 1), "abcd".into()), None);
     assert_eq!(parked(&c, SlotKey::Kumo), "pic\n\nabc");
 }
+
+/// A lost brain's spoken words come home without replacing a draft: into an idle slot's parked
+/// draft, offered to a quiet writer, and otherwise after the slot's unsent item. Mutations: park
+/// over words already parked; offer while a write is out.
+#[test]
+fn spoken_words_come_home_without_replacing_a_draft() {
+    let mut c = Custody::default();
+    assert_eq!(c.spoken_home(SlotKey::Kumo, "spoken".into()), None);
+    assert_eq!(parked(&c, SlotKey::Kumo), "spoken");
+    assert_eq!(c.held(SlotKey::Kumo), None);
+    assert_eq!(
+        mount(&mut c, 1, PANEL, Field::Box, SlotKey::Kumo).1,
+        "spoken"
+    );
+
+    let mut c = Custody::default();
+    let kumo = boxed(&mut c, 1, SlotKey::Kumo);
+    let fill = c
+        .spoken_home(SlotKey::Kumo, "spoken".into())
+        .expect("offered");
+    assert_eq!((fill.if_at, fill.words.as_str()), (Some(kumo), "spoken"));
+    assert_eq!(
+        c.held(SlotKey::Kumo),
+        None,
+        "no notice while the fill is out"
+    );
+    assert_eq!(c.spoken_home(SlotKey::Kumo, "again".into()), None);
+    assert_eq!(c.answered(fill.id, Answer::Declined(typed(kumo, 1))), None);
+    assert_eq!(c.held(SlotKey::Kumo), Some(Why::NotSent));
+    let restored = c.restore(typed(kumo, 1), "mine").expect("restores");
+    assert_eq!(restored.words, "spoken\n\nagain\n\nmine");
+
+    let mut c = Custody::default();
+    let _ = boxed(&mut c, 1, SlotKey::Kumo);
+    let fill = c
+        .spoken_home(SlotKey::Kumo, "spoken".into())
+        .expect("offered");
+    let filled = apply(&mut c, &fill);
+    assert_eq!(
+        c.held(SlotKey::Kumo),
+        None,
+        "an applied fill spends the item"
+    );
+    assert_eq!(c.leave(filled, "spoken".into()), None);
+    assert_eq!(parked(&c, SlotKey::Kumo), "spoken");
+
+    // A takeover still out: one write at a time, so the words wait as the item.
+    let mut c = Custody::default();
+    let entered = c.enter(EditorId(1), PANEL, Field::Box, SlotKey::Kumo, c.pane());
+    assert!(matches!(entered, Entered::Took { .. }), "{entered:?}");
+    assert_eq!(c.spoken_home(SlotKey::Kumo, "spoken".into()), None);
+    assert_eq!(c.held(SlotKey::Kumo), Some(Why::NotSent));
+
+    let mut c = Custody::default();
+    let kumo = typed(boxed(&mut c, 1, SlotKey::Kumo), 1);
+    assert_eq!(c.leave(kumo, "mine".into()), None);
+    assert_eq!(c.spoken_home(SlotKey::Kumo, "spoken".into()), None);
+    assert_eq!(parked(&c, SlotKey::Kumo), "mine");
+    assert_eq!(c.held(SlotKey::Kumo), Some(Why::NotSent));
+}

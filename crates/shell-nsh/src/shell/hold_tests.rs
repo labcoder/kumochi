@@ -976,7 +976,9 @@ fn an_answered_hold_whose_answer_was_not_all_heard_drops_its_turn() {
         ("done unheard", Some(PLAYING), |shell, _| {
             answer(shell, Phase::Done);
         }),
+        // The brain stores a held turn before it answers; an unstored one's loss says so.
         ("pair lost", Some(PLAYING), |shell, _| {
+            tell(shell, DataToShell::HoldStored { gesture: G1 });
             shell.apply(LinkEvent::State(LinkState::Reconnecting));
         }),
     ];
