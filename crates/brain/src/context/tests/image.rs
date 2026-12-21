@@ -233,3 +233,23 @@ fn a_run_without_a_sent_picture_of_the_first_display_has_no_canvas() {
         );
     }
 }
+
+/// An attached image is a picture but never a canvas: nothing is drawn on it as on the screen, and
+/// its outermost carrier prints no bytes. Mutation: give it the screen's geometry.
+#[test]
+fn an_attached_image_is_a_picture_but_never_a_canvas() {
+    let marker = b"synthetic-image-sentinel";
+    let image = Screen::Image(jpeg(&[&[0xFF, 0xD8, 0xFF][..], marker].concat()));
+    assert!(image.is_picture());
+    assert_eq!(image.held(), kumochi_protocol::message::HeldScreen::Image);
+    assert_eq!(
+        Screen::canvas(Some(&image), true),
+        Err(crate::context::NoCanvas::NoPicture)
+    );
+    let bytes = format!("{:?}", marker.as_slice()).replace(' ', "");
+    for mut shown in [format!("{image:?}"), format!("{image:#?}")] {
+        assert!(!shown.contains("synthetic-image-sentinel"), "{shown}");
+        shown.retain(|c| !c.is_ascii_whitespace());
+        assert!(!shown.contains(bytes.trim_matches(['[', ']'])), "{shown}");
+    }
+}

@@ -442,9 +442,9 @@ impl Coordinator {
                     .flatten()
             })
             .or_else(|| {
-                let screen = self.current.live()?.screen.as_ref()?;
-                (!screen.goes_to(route, choice.as_ref()))
-                    .then(|| kumochi_protocol::message::ErrorKey::ScreenUnavailable.into())
+                let run = self.current.live()?;
+                (!run.screen.as_ref()?.goes_to(route, choice.as_ref()))
+                    .then(|| run.picture_unavailable())
             });
         if let Some(reason) = refused {
             return self.fail_with(key.run, Failure::Engine, reason, effects);
@@ -507,7 +507,9 @@ impl Coordinator {
         if current.screen.as_ref().is_some_and(|screen| {
             let attached = match screen.origin {
                 super::PictureOrigin::Hold(_) => crate::context::Attached::Hold,
-                super::PictureOrigin::Typed(_) => crate::context::Attached::Typed,
+                super::PictureOrigin::Typed(_) | super::PictureOrigin::Attached(_) => {
+                    crate::context::Attached::Typed
+                }
             };
             request
                 .add_screen(&screen.screen, pictured, attached)
@@ -516,7 +518,7 @@ impl Coordinator {
             let reason = if !pictured && current.exposed() {
                 current.picture_stopped()
             } else {
-                kumochi_protocol::message::ErrorKey::ScreenUnavailable.into()
+                current.picture_unavailable()
             };
             return self.fail_with(key.run, Failure::Engine, reason, effects);
         }
@@ -534,8 +536,10 @@ impl Coordinator {
         {
             return self.fail(key.run, Failure::Engine, effects);
         }
-        let image =
-            pictured && matches!(current.screen(), Some(crate::context::Screen::Picture(..)));
+        let image = pictured
+            && current
+                .screen()
+                .is_some_and(crate::context::Screen::is_picture);
         let build = current.build.as_mut().expect("the build was just matched");
         build.offers_draw = offers_draw;
         build.pictured = image;

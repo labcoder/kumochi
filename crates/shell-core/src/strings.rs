@@ -155,7 +155,7 @@ texts! {
     ChatOlderFailed => "chat-older-failed",
     ChatNewerFailed => "chat-newer-failed",
     ChatTryAgain => "chat-try-again",
-    ChatTryAgainWithoutScreenshot => "chat-try-again-without-screenshot",
+    ChatTryAgainWithoutImage => "chat-try-again-without-image",
     ChatAskAgain => "chat-ask-again",
     ChatSending => "chat-sending",
     ChatAskedAgainBelow => "chat-asked-again-below",
@@ -556,6 +556,7 @@ texts! {
     ScreenNotIncludedTurnedOff => "screen-not-included-turned-off",
     ScreenHistoryAttached => "screen-history-attached",
     ShowScreenHistory => "show-screen-history",
+    ImageHistory => "image-history",
     ShowScreen => "show-screen",
     ShowScreenSaveOnly => "show-screen-save-only",
     NshShowScreenHelp => "nsh-show-screen-help",
@@ -994,7 +995,9 @@ impl Text {
             HeldScreen::NotIncluded(ScreenClass::Changed) => Self::ScreenHistoryChanged,
             HeldScreen::NotIncluded(class) => Self::screen_not_included(class),
             HeldScreen::Withdrawn => Self::ScreenNotIncludedTurnedOff,
-            HeldScreen::Attached | HeldScreen::Screen | HeldScreen::Unsent => return None,
+            HeldScreen::Attached | HeldScreen::Screen | HeldScreen::Unsent | HeldScreen::Image => {
+                return None;
+            }
         })
     }
 }
@@ -1054,6 +1057,7 @@ impl Strings {
         let text = match screen {
             HeldScreen::Attached => Text::ScreenHistoryAttached,
             HeldScreen::Screen => Text::ShowScreenHistory,
+            HeldScreen::Image => Text::ImageHistory,
             HeldScreen::NotIncluded(_) | HeldScreen::Withdrawn | HeldScreen::Unsent => {
                 return None;
             }
@@ -1484,6 +1488,12 @@ const fn error_id(key: ErrorKey) -> &'static str {
         ErrorKey::LocalIncomplete => "error-local-incomplete",
         ErrorKey::LocalUnreadable => "error-local-unreadable",
         ErrorKey::LocalMoved => "error-local-moved",
+        ErrorKey::ImageUnreadable => "error-image-unreadable",
+        ErrorKey::ImageBusy => "error-image-busy",
+        ErrorKey::ImageModelChanged => "error-image-model-changed",
+        ErrorKey::ImageModelCantSee => "error-image-model-cant-see",
+        ErrorKey::ImageUnavailable => "error-image-unavailable",
+        ErrorKey::ImageStopped => "error-image-stopped",
         ErrorKey::NotRepeatable => "error-not-repeatable",
         ErrorKey::RenewalUnconfirmed => "error-renewal-unconfirmed",
 

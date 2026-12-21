@@ -153,14 +153,15 @@ impl Coordinator {
         }
     }
 
-    /// A typed turn that asked for the screen, counted, then refused, with `owed`, the answer its
-    /// capture still owes: none once the worker's held frame answered it, so the shell's exclusion
-    /// lease ends once.
+    /// A typed turn that asked for the screen or carried an image, counted, then refused for
+    /// `reason`, with `owed`, the answer its capture still owes: none once the worker's held frame
+    /// answered it, so the shell's exclusion lease ends once.
     pub(super) fn screen_turn(
         &mut self,
         turn: u32,
         thread: Option<ThreadId>,
         owed: Option<CaptureFailure>,
+        reason: Option<kumochi_protocol::message::ErrorKey>,
         effects: &mut Vec<Effect>,
     ) {
         if !self.count(effects) {
@@ -171,7 +172,7 @@ impl Coordinator {
         effects.push(Effect::Control(ControlToShell::TurnRefused {
             turn,
             thread,
-            reason: None,
+            reason: reason.map(Into::into),
         }));
         if let Some(reason) = owed {
             effects.push(Effect::Control(ControlToShell::CaptureFailed {
@@ -195,6 +196,7 @@ impl Coordinator {
             text,
             screen,
             recipient,
+            picked,
         } = picture;
         let (turn, thread) = (snapshot.key.turn, snapshot.thread);
         if !self.count(effects) {
@@ -205,14 +207,16 @@ impl Coordinator {
             || thread.is_some() != snapshot.generation.is_some()
             || !self.answers_on(&snapshot.arrived, &snapshot.defaults)
         {
+            let reason = (picked == super::Picked::File)
+                .then(|| kumochi_protocol::message::ErrorKey::ImageUnavailable.into());
             effects.push(Effect::Control(ControlToShell::TurnRefused {
                 turn,
                 thread,
-                reason: None,
+                reason,
             }));
             return;
         }
-        let screen = super::hold::RunScreen::typed(snapshot.key, screen, recipient);
+        let screen = super::hold::RunScreen::picked(snapshot.key, picked, screen, recipient);
         let start = super::Start {
             hold: None,
             screen: Some(screen),

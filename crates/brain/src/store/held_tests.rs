@@ -423,3 +423,49 @@ fn a_pending_picture_never_reads_as_sent_even_before_its_clear() {
         assert_eq!(screen(&store, run), None);
     }
 }
+
+/// An attached image's turn settles as a screen's does, under its own values: pending, granted,
+/// restored, sent, corrected as unsent, and after a restart recovered as sent only once granted.
+/// Mutation: leave the image's values out of any CASE result or list.
+#[test]
+fn an_attached_images_turn_settles_under_its_own_values() {
+    let scratch = Scratch::new("held-image");
+    let mut store = Store::open(&scratch.db()).expect("store");
+    let (thread, run) = held_run(&mut store, Some(HeldScreen::Image));
+    assert_eq!(screen(&store, run).as_deref(), Some("pending_image"));
+    assert_eq!(kinds(&store, thread), [PageEventKind::User]);
+    assert!(store.grant_screen(run).expect("authorized"));
+    assert_eq!(screen(&store, run).as_deref(), Some("granted_image"));
+    store.restore_screen(run).expect("restored");
+    assert_eq!(screen(&store, run).as_deref(), Some("pending_image"));
+    assert!(store.grant_screen(run).expect("authorized again"));
+    store.sent_screen(run).expect("sent");
+    assert_eq!(screen(&store, run).as_deref(), Some("image"));
+    assert_eq!(
+        kinds(&store, thread),
+        [PageEventKind::HeldTurn {
+            screen: HeldScreen::Image
+        }]
+    );
+
+    let (_, unsent) = held_run(&mut store, Some(HeldScreen::Image));
+    store
+        .unsent_screen(unsent, UnsentScreen::Unsent)
+        .expect("corrected");
+    assert_eq!(screen(&store, unsent).as_deref(), Some("unsent"));
+
+    let (_, pending) = held_run(&mut store, Some(HeldScreen::Image));
+    let (granted_thread, granted) = held_run(&mut store, Some(HeldScreen::Image));
+    assert!(store.grant_screen(granted).expect("authorized"));
+    drop(store);
+    let store = reopened(&scratch);
+    assert_eq!(screen(&store, pending), None);
+    assert_eq!(screen(&store, granted).as_deref(), Some("image"));
+    assert_eq!(screen(&store, run).as_deref(), Some("image"));
+    assert_eq!(
+        kinds(&store, granted_thread),
+        [PageEventKind::FailedHeldTurn {
+            screen: HeldScreen::Image
+        }]
+    );
+}
