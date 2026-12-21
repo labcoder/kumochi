@@ -1769,10 +1769,10 @@ Where no backend runs, the frame answers that no dock is placed, so every openin
 
 `surface_view::Mount` gives the panel and pop-out the same Chat, Tasks and Settings bodies and
 separate focus targets. The hosts still own native placement and admission. Each host's box is its
-own custody editor; the arriving view's box writes once custody hands it the slot and its words, and
-the keys its field takes before then follow those words (custody.md, "The view's duties"). The box
-that hands over keeps its field whatever its host's admission: until it enters again, a key it hears
-is late words for the slot it left. The active view
+own custody editor; the arriving view's box is read-only until custody hands it the slot and its
+words (custody.md, "The view's duties"). The box that hands over keeps an editable field, whatever
+its host's admission, until it enters again: a key it hears meanwhile is late words for the slot it
+left. The active view
 supplies the tab and Settings section when it hands over, and Chat focuses the destination composer.
 A click on Open as window or Back to the dock leaves the keyboard where it was: on Windows a press
 focuses the button it lands on unless a `focusable(false)` view holds it, so the button sits in one,
@@ -2178,7 +2178,7 @@ sequenceDiagram
     participant Custody as shell-core custody
     Box->>Pump: Enter(editor, slot, pane)
     Pump->>Custody: enter
-    Pump-->>Box: Entered(Took(write)), early keys follow its words
+    Pump-->>Box: Entered(Took(write)), read-only until it lands
     Box->>Pump: Answered(write, Applied(source))
     Box->>Pump: Press(source, words)
     Pump->>Custody: press(source, kind, facts)
@@ -2213,7 +2213,7 @@ sequenceDiagram
 - **Writes reach the field.** The field, and a Needs you card's reply field, show
   `BoxEditor::value`: the draft, stamped with how many writes changed it. Each such write sends
   the draft to the core again even when its words didn't change, so a takeover replaces a late
-  edit the field kept out of its draft instead of leaving it shown under a different draft. The core
+  edit the read-only field refused instead of leaving it shown under a different draft. The core
   sends nothing when the field already shows those words. Edits, declined writes and a clear that
   keeps a retyped draft never stamp, and the platform still drops a value the field's newer edit
   count outdates.
@@ -2454,7 +2454,7 @@ Pressing a Needs you card opens a reply field on it; one card's field is open at
 is a custody editor (`BoxEditor::card`, `Field::Card`) on its task's slot (`SlotKey::Task`), so
 its words are that task's one draft: the task's own box shows the same words, and words the card
 or the box sent come home to it. It enters under `Cards::reply_pane`, custody's projection while
-the overview shows, and writes once custody's takeover lands; keys before then follow its words. Everything it does is
+the overview shows, and is read-only until custody's takeover lands. Everything it does is
 `TasksInput::Card(thread, BoxInput)`, which the pump decides as the box's input
 (`Shell::box_input` with `Route::Card`). It routes as the box's events do (`ChatMount::editing`),
 over the Tasks visit: its leave and write answers go with the last visit it showed, and the pump
@@ -2658,15 +2658,15 @@ stateDiagram-v2
 - **One field per address.** The native field is keyed by what the box addresses
   (`surface_view::seat`, `typing::field_input`): each move to another target makes the field again, so
   no undo or input-method state crosses targets; custody keeps each address's words apart in its
-  slots. The move leaves first (`BoxEditor::hold`): the old field still listens and takes keys, and at
-  the next display frame, a turn after that commit, the field is made again and the box enters the
-  new slot. So an edit or input-method commit the old field hears until then is late words for its
-  own draft, a key the new field takes before its takeover lands follows the takeover's words, and
-  neither's Enter sends (custody.md, "Late words"). New and the task the pump named from it keep one
+  slots. The move leaves first (`BoxEditor::hold`): the old field still listens and stays editable
+  (`BoxEditor::hears`), and at the next display frame, a turn after that commit, the field is made
+  again, read-only until its takeover lands, and the box enters the new slot. So an edit or
+  input-method commit the old field hears until then is late words for its own draft, and its Enter
+  sends nothing (custody.md, "Late words"). New and the task the pump named from it keep one
   field, and so does a return through the overview to the same target. The new field takes the focus when the old one had it (`auto_focus`), and a move that asks
   for the box (activating Chat, New task) focuses it once that frame's update has rendered
-  (`typing::focus_box`). An input-method composition not yet committed isn't read back
-  (custody.md, "Not here").
+  (`typing::focus_box`). A key the platform delivers only after the field is made again, and an input-method composition not yet committed,
+  aren't read back (custody.md, "Not here").
 - **Done (M5).** A Done task open on the shown tab is acknowledged with
   `Attention::acknowledge_open` as it opens, as the tab returns to it, and when
   `TaskAttention.completed` names it. The check repeats with each overview change while the task
