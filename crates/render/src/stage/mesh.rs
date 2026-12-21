@@ -31,21 +31,27 @@ use crate::limits::{
 /// these to its `voice::line`.
 pub(crate) const HOLD_LINE: [(u32, f32); 2] = [(0x00FF_FFFF, 1.0), (0x00FF_1493, 0.6)];
 
-/// One mesh vertex in primitive space. A consumer interpolates `along`, `reveal` and `weight`
-/// across a triangle and reads `skip` flat from the triangle's first index.
+/// One mesh vertex in primitive space. The picture pipeline interpolates `along`, `reveal`
+/// and `weight` across a triangle and reads `skip` flat from the first index. The separate
+/// hold mask interpolates `along`, `skip` and `reveal`.
 #[derive(Clone, Copy, PartialEq)]
 pub struct Vertex {
     /// Position.
     pub at: [f32; 2],
     /// Distance along its stroke's kept points in primitive units; 0 off a stroke. A stroke
     /// pixel's source distance, which dashes and reveal walk, is this interpolated plus
-    /// `skip` of its triangle's first vertex.
+    /// `skip` of its triangle's first vertex. In the hold mask this is the signed cap
+    /// offset along the segment, 0 on the strip between its endpoints.
     pub along: f32,
     /// Source length that lyon's merges dropped before this vertex's point, read flat: a stroke
-    /// triangle's first index is the vertex at its earliest point. 0 off a stroke.
+    /// triangle's first index is the vertex at its earliest point. 0 off a picture stroke.
+    /// In the hold mask this is the signed lateral offset from the segment's axis.
     pub skip: f32,
-    /// A border's place in its reveal, 0 to 1, times [`Vertex::weight`]; 0 elsewhere. A
-    /// stroke pixel's reveal is its source distance over its piece's `length`.
+    /// In a picture, a border's place in its reveal, 0 to 1, times [`Vertex::weight`];
+    /// 0 elsewhere. A picture stroke pixel's reveal is its source distance over
+    /// its piece's `length`.
+    /// In the hold mask this is the endpoint birth in milliseconds, constant over each
+    /// cap and interpolated between the two births on the strip.
     pub reveal: f32,
     /// What a border's interpolated reveal is compared through: 1, except on a band's inner
     /// edge, where it is that edge's length over the outer edge's, so the cut stays straight.
@@ -70,7 +76,8 @@ pub struct Piece {
     pub dashed: bool,
     /// Drawn in by the record's reveal: strokes and borders.
     pub revealed: bool,
-    /// A stroke's source length, which its reveal divides; 0 for any other piece.
+    /// A picture stroke's source length, which its reveal divides, or a hold mask layer's
+    /// capsule radius. 0 for other pieces.
     pub length: f32,
     /// The return leg of a closed line of two points, drawn over its outward leg: skip it when
     /// the line is drawn whole and undashed, as main draws that leg once.

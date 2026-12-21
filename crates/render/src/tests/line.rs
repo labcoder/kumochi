@@ -73,8 +73,19 @@ fn a_hold_mask_carries_both_radii_and_births_through_a_turn() {
         assert_eq!(sample(index), (values.map(f32::to_bits), piece));
     }
     assert_eq!(
-        &mesh.indices()[..18],
-        [0, 1, 2, 2, 1, 3, 2, 3, 4, 4, 3, 5, 4, 5, 6, 6, 5, 7]
+        mesh.indices().as_chunks::<18>().0,
+        [
+            [0, 1, 2, 2, 1, 3, 2, 3, 4, 4, 3, 5, 4, 5, 6, 6, 5, 7],
+            [
+                8, 9, 10, 10, 9, 11, 10, 11, 12, 12, 11, 13, 12, 13, 14, 14, 13, 15
+            ],
+            [
+                16, 17, 18, 18, 17, 19, 18, 19, 20, 20, 19, 21, 20, 21, 22, 22, 21, 23
+            ],
+            [
+                24, 25, 26, 26, 25, 27, 26, 27, 28, 28, 27, 29, 28, 29, 30, 30, 29, 31
+            ],
+        ]
     );
     assert_eq!(mesh.geometry(), None);
 }
