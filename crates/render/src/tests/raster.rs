@@ -328,8 +328,8 @@ fn combining_rtl_fallback_and_colour_glyphs_keep_their_logical_cells_at_native_d
             );
             let all = page.read().expect("the page");
             let cell = pixels(&all, placed.cell);
-            if cfg!(target_os = "macos") && matches!(class, "fallback font" | "colour glyph") {
-                // A substituted Core Text face can ink the margin even at 1×. Check the clip.
+            if class == "fallback font" || (cfg!(target_os = "macos") && class == "colour glyph") {
+                // A substituted face can ink the margin even at 1×. Check the clip.
                 assert_eq!([x, y], [0, 0], "one cell on a fresh page");
                 assert!(
                     all.chunks_exact(usize::from(PAGE[0]) * 4)
