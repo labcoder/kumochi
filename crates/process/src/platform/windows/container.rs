@@ -7,6 +7,8 @@ use std::io;
 use std::os::windows::ffi::{OsStrExt as _, OsStringExt as _};
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{CloseHandle, ERROR_SUCCESS, HANDLE, LocalFree};
 use windows_sys::Win32::Security::Authorization::{
@@ -32,6 +34,45 @@ use kumochi_storage::remove_tree;
 
 /// `HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS)`.
 const ALREADY_EXISTS: HRESULT = 0x8007_00B7_u32.cast_signed();
+/// Held while this process creates, opens or deletes a profile: two threads creating one at once
+/// can find it half made.
+static PROFILES: Mutex<()> = Mutex::new(());
+/// The steps a profile another thread or process is still making can fail at. Its name is taken
+/// before its folder and the folder's registration exist, and the OS answers with whatever the
+/// half-made parts give: CI has seen six codes, so any failure at these steps is tried again.
+const HALF_MADE: [&str; 2] = ["create", "folder"];
+/// How long [`Container::open`] waits for a profile another process is making. Profiles are per
+/// user, not per process: another session's shell, or a delete, can be on the same one.
+const SETTLE: Duration = Duration::from_secs(2);
+
+/// Runs `once` until it succeeds or fails at a step outside [`HALF_MADE`], every 50 ms for up to
+/// [`SETTLE`], telling `retried` each failure it tries again after.
+fn settle<T>(
+    mut once: impl FnMut() -> Result<T, (&'static str, io::Error)>,
+    retried: &mut dyn FnMut(&str, HRESULT),
+) -> io::Result<T> {
+    let settled = Instant::now() + SETTLE;
+    loop {
+        match once() {
+            Ok(done) => return Ok(done),
+            Err((step, error)) if HALF_MADE.contains(&step) => {
+                let code = error.raw_os_error().unwrap_or_default();
+                if Instant::now() >= settled {
+                    tracing::warn!(step, code = %format_args!("{code:#010x}"), "a profile never settled");
+                    return Err(error);
+                }
+                retried(step, code);
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Err((_, error)) => return Err(error),
+        }
+    }
+}
+
+fn profiles() -> MutexGuard<'static, ()> {
+    PROFILES.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// What the container may do with what it's granted: read and run it, never change it.
 pub(crate) const GRANTED: u32 = FILE_GENERIC_READ | FILE_GENERIC_EXECUTE;
 
@@ -43,12 +84,33 @@ pub struct Container {
 }
 
 impl Container {
-    /// Creates the profile `name` with no capabilities, or opens it when it already exists.
+    /// Creates the profile `name` with no capabilities, or opens it when it already exists. A
+    /// failure at a [`HALF_MADE`] step is tried again for up to [`SETTLE`].
     ///
     /// # Errors
     /// Returns the OS's refusal.
     pub fn open(name: &str) -> io::Result<Self> {
+        Self::open_with(name, &mut |_, _| {})
+    }
+
+    /// [`Container::open`], telling `retried` the step and code of each failure it tried again
+    /// after.
+    ///
+    /// # Errors
+    /// As [`Container::open`].
+    #[cfg(feature = "test-support")]
+    pub fn open_noting(name: &str, retried: &mut dyn FnMut(&str, HRESULT)) -> io::Result<Self> {
+        Self::open_with(name, retried)
+    }
+
+    fn open_with(name: &str, retried: &mut dyn FnMut(&str, HRESULT)) -> io::Result<Self> {
+        let _profiles = profiles();
         let name = wide(OsStr::new(name));
+        settle(|| Self::open_once(&name), retried)
+    }
+
+    /// One try at [`Container::open`]; a failure names the step that failed.
+    fn open_once(name: &[u16]) -> Result<Self, (&'static str, io::Error)> {
         let mut sid: PSID = null_mut();
         // SAFETY: `name` is NUL-terminated, no capabilities are passed, and `sid` is writable.
         let created = unsafe {
@@ -63,12 +125,13 @@ impl Container {
         };
         if created == ALREADY_EXISTS {
             // SAFETY: as above.
-            ok(unsafe { DeriveAppContainerSidFromAppContainerName(name.as_ptr(), &raw mut sid) })?;
+            ok(unsafe { DeriveAppContainerSidFromAppContainerName(name.as_ptr(), &raw mut sid) })
+                .map_err(|error| ("derive", error))?;
         } else {
-            ok(created)?;
+            ok(created).map_err(|error| ("create", error))?;
         }
-        let sid = copied_sid(&OwnedSid(sid))?;
-        let folder = folder(&sid)?;
+        let sid = copied_sid(&OwnedSid(sid)).map_err(|error| ("copy", error))?;
+        let folder = folder(&sid).map_err(|error| ("folder", error))?;
         Ok(Self { sid, folder })
     }
 
@@ -81,6 +144,7 @@ impl Container {
     /// # Errors
     /// Returns the OS's refusal, or `Other` when the folder couldn't be emptied.
     pub fn delete(name: &str) -> io::Result<()> {
+        let _profiles = profiles();
         let name = wide(OsStr::new(name));
         let mut sid: PSID = null_mut();
         // SAFETY: `name` is NUL-terminated and `sid` is writable.
@@ -305,3 +369,7 @@ fn win32(status: u32) -> io::Result<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "container_tests.rs"]
+mod tests;

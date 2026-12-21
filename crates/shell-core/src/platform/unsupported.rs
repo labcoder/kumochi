@@ -1,5 +1,46 @@
 #[cfg(not(target_os = "macos"))]
 use std::io;
+
+/// No checked open of a picked file here: intake fails closed.
+pub(crate) mod picked {
+    use std::fs::File;
+    use std::path::Path;
+
+    use crate::attach::SealError;
+
+    pub(crate) fn open(_: &Path) -> Result<(File, u64), SealError> {
+        Err(SealError::Unavailable)
+    }
+
+    /// Nothing to cancel: no picked file is ever opened here.
+    pub(crate) fn cancel<T>(_: &std::thread::JoinHandle<T>) {}
+}
+
+/// No contained worker here: sealing fails closed.
+pub(crate) mod seal {
+    use std::io;
+    use std::path::Path;
+    use std::time::Duration;
+
+    use crate::platform::SealChild;
+
+    #[derive(Debug)]
+    pub(crate) enum Ender {}
+
+    impl Ender {
+        pub(crate) fn end(&self) {
+            match *self {}
+        }
+
+        pub(crate) fn ended_within(&self, _: Duration) -> bool {
+            match *self {}
+        }
+    }
+
+    pub(crate) fn start(_: &Path, _: &str, _: &str) -> io::Result<SealChild> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+}
 #[cfg(not(target_os = "macos"))]
 use std::path::Path;
 

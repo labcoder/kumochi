@@ -115,6 +115,20 @@ impl HoldClient {
         )?))
     }
 
+    /// Starts the screen marks replay's worker, which makes each hold's picture and never
+    /// captures.
+    ///
+    /// # Errors
+    /// A process or thread creation failure.
+    #[cfg(draw_replay)]
+    pub(crate) fn start_marks(exe: PathBuf, jobs: Arc<Job>) -> std::io::Result<Self> {
+        Ok(Self::new(crate::supervise::start_as::<Holds>(
+            exe,
+            crate::SCREEN_MARKS_WORKER,
+            jobs,
+        )?))
+    }
+
     pub(crate) fn new(inner: Handle<Holds>) -> Self {
         Self {
             inner,

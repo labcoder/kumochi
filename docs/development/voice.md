@@ -1645,6 +1645,14 @@ lease back. A release with a `Cover` is `releasing`: its `KeyUp` and its `Stoppi
 `covered` refuses it or `watched` answers, so the brain has the `ScreenRelease` before the words.
 GPUI answers both tickets in the same update, so its order is unchanged; NativeShell answers them
 as the cover and the watch land, at most the lease's lifetime later.
+A release refused after its cover logs `held speech input failed` with the guard that refused it:
+the owner's own (`ScreenInputMoved`, `ScreenHoldEnded`, `ScreenTargetMoved`,
+`ScreenLeaseLapsed`, `ScreenOfferChanged`, `ScreenReleaseNotDue`, or `ScreenReleaseSend` for a
+control write that failed), or the one the host passes to `watched` for a watch that didn't start
+or lapsed (`ScreenWatchNotReady` for a start refused only this time, `ScreenWatchNotStarted` once
+its sources are gone, `ScreenWatchChanged`, `ScreenKeysLost`,
+`ScreenDisplayChanged`, `ScreenSessionClosed`, `ScreenQuit`, `ScreenLeaseLapsed`,
+`ScreenHoldEnded`).
 
 ```mermaid
 flowchart LR
@@ -1775,7 +1783,9 @@ sequenceDiagram
 Two limits are known. A brain lost before `HoldWords` reaches the shell still loses the words.
 Between the store's commit and the receipt reaching the shell, the words can be both stored
 and given back with a "Not sent" notice. No hold identity goes into the store, so the shell
-can't tell those apart.
+can't tell those apart. A pair the shell ends itself (NativeShell's `Shell::pair_lost`) leaves
+the brain running, so a turn there is likelier to be stored and also given back than after a
+crash.
 
 The STT owner publishes serving-ready before Loaded in the same mutex-protected
 transition, after checking the current ask and shutdown. The serving loop retains

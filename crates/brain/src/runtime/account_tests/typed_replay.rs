@@ -250,7 +250,10 @@ async fn sign_out_closes_an_active_responses_stream_and_refuses_the_next_turn() 
     brain.close().await;
     assert_eq!(
         outcomes(&scratch),
-        [outcome("failed", "engine"), outcome("failed", "engine")]
+        [
+            outcome("failed", "engine"),
+            outcome("failed", "connection/refused/not_sent")
+        ]
     );
 }
 

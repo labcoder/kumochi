@@ -121,37 +121,6 @@ enum Labels {
     Refused,
 }
 
-/// The page a part's labels draw into: the system's raster, or a test's.
-pub(crate) trait LabelPage {
-    /// Places and draws `part`'s labels at `scale`.
-    fn extend(
-        &mut self,
-        sheet: &mut Sheet,
-        batch: &BuildInput,
-        part: Part<'_>,
-        scale: f32,
-    ) -> Result<(), Failure>;
-
-    /// Clears the page, saying whether it is clear.
-    fn wipe(&mut self) -> bool;
-}
-
-impl LabelPage for Raster {
-    fn extend(
-        &mut self,
-        sheet: &mut Sheet,
-        batch: &BuildInput,
-        part: Part<'_>,
-        scale: f32,
-    ) -> Result<(), Failure> {
-        Raster::extend(self, sheet, batch, part, scale)
-    }
-
-    fn wipe(&mut self) -> bool {
-        Raster::wipe(self)
-    }
-}
-
 /// Everything the stage thread owns. Fields drop in this order: the host and the geometries
 /// before the device, and the route and the queues last.
 pub(crate) struct Stage {
@@ -741,15 +710,8 @@ impl Stage {
     }
 
     /// Places and draws the labels of `part`, which the mesh has just taken, making the raster
-    /// at the first label. Without a raster every label answers `Label`. A page that can't hold
-    /// them at `scale` is wiped and drawn again at 1.
-    fn labels(
-        &mut self,
-        id: GeometryId,
-        batch: &BuildInput,
-        part: Part<'_>,
-        scale: f32,
-    ) -> Result<(), Failure> {
+    /// at the first label. Without a raster every label answers `Label`.
+    fn labels(&mut self, batch: &BuildInput, part: Part<'_>, scale: f32) -> Result<(), Failure> {
         let texts = part
             .objects
             .iter()
@@ -760,9 +722,7 @@ impl Stage {
             self.make_raster();
         }
         match &mut self.raster {
-            Labels::Ready(raster) => {
-                labels_again(&mut **raster, &mut self.sheet, id, batch, part, scale)
-            }
+            Labels::Ready(raster) => raster.extend(&mut self.sheet, batch, part, scale),
             _ => self
                 .sheet
                 .extend(batch, part, |_, _, _| Err(Failure::Label)),
@@ -1102,7 +1062,7 @@ impl Stage {
     /// continue what the mesh holds, one with no slot free, or one that fails, which cancels its
     /// build. A part of a geometry already built is taken and skipped. Labels raster at the
     /// scale `frame` draws the geometry at, up to [`MAX_LABEL_SCALE`], when the part is the
-    /// whole geometry; a page that can't hold them there is drawn again at 1, so the page's
+    /// whole geometry; a page that can't hold them there is drawn only at 1, so the page's
     /// admission at a label's own size is never lost to a larger raster.
     fn build(&mut self, batch: &BuildInput, frame: &FrameBuf, view_scale: f32) -> Took {
         let mut took = Took {
@@ -1136,7 +1096,7 @@ impl Stage {
             let extended = self
                 .mesh
                 .extend_part(batch, current)
-                .and_then(|()| self.labels(id, batch, part, scale));
+                .and_then(|()| self.labels(batch, part, scale));
             let extended = extended.and_then(|()| match part.to {
                 Some(_) => Ok(()),
                 None => self.mesh.finish().map(|()| self.sheet.finish()),
@@ -1190,7 +1150,7 @@ impl Stage {
     }
 
     #[cfg(all(test, not(any(windows, target_os = "macos"))))]
-    pub(crate) fn set_page(&mut self, page: impl LabelPage + 'static) {
+    pub(crate) fn set_page(&mut self, page: impl super::LabelPage<Layout = u16> + 'static) {
         assert!(
             matches!(self.raster, Labels::Unmade),
             "a fresh page must be needed"
@@ -1415,31 +1375,6 @@ fn hook(at: Step, window: &Window) {
     {
         HOOK.set(None);
         change(window);
-    }
-}
-
-/// Draws `part`'s labels at `scale`, and again at 1 when the page can't hold them there: the
-/// page is wiped first, and a wipe that isn't clear fails it, so nothing draws over the first
-/// attempt's ink.
-pub(crate) fn labels_again(
-    page: &mut impl LabelPage,
-    sheet: &mut Sheet,
-    id: GeometryId,
-    batch: &BuildInput,
-    part: Part<'_>,
-    scale: f32,
-) -> Result<(), Failure> {
-    match page.extend(sheet, batch, part, scale) {
-        Err(Failure::Label) if scale > 1.0 => {
-            sheet.wipe();
-            if page.wipe() {
-                sheet.begin(id);
-                page.extend(sheet, batch, part, 1.0)
-            } else {
-                Err(Failure::Label)
-            }
-        }
-        other => other,
     }
 }
 

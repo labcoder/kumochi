@@ -1,3 +1,4 @@
+// Modified for Kumochi: the system's color scheme under the app's appearance (docs/development/shell-nsh.md).
 //! Surface-wide commands and the environment: dialogs, announcements,
 //! the clipboard, exiting; the system's settings followed into
 //! [`Environment`].

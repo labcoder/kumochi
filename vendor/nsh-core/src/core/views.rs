@@ -1,3 +1,4 @@
+// Modified for Kumochi: sensitive inputs keep no text value (docs/development/shell-nsh.md).
 //! Components that run once ([`crate::element::Component::view`]) in the core:
 //! their views are mounted with bindings, and what changes later arrives as
 //! patches.

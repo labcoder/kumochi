@@ -394,7 +394,7 @@ pub(crate) trait Watch {
     /// Why the system's transparency setting isn't followed; the dock stays Solid.
     type Unwatched: Log;
 
-    /// Readies the pointer's screen watch before the dock's snapshot.
+    /// Readies the pointer's screen watch when the app starts, long before any release starts it.
     fn screen_prepare(route: &Sender<NativeEvent>);
 
     /// Carries out the pump's screen-watch `ask`.

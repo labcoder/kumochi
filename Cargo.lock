@@ -4200,12 +4200,14 @@ dependencies = [
  "image",
  "intl",
  "keyring",
+ "kumochi-attach-seal",
  "kumochi-audio",
  "kumochi-logging",
  "kumochi-process",
  "kumochi-protocol",
  "kumochi-scene",
  "kumochi-session",
+ "kumochi-shell-core",
  "kumochi-storage",
  "libc",
  "markdown",
@@ -4266,6 +4268,7 @@ name = "kumochi-process"
 version = "0.1.2"
 dependencies = [
  "kumochi-storage",
+ "tracing",
  "windows-sys 0.61.2",
 ]
 
@@ -4375,6 +4378,7 @@ dependencies = [
  "kumochi-audio",
  "kumochi-brain",
  "kumochi-logging",
+ "kumochi-process",
  "kumochi-protocol",
  "kumochi-scene",
  "kumochi-session",

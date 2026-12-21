@@ -6,10 +6,12 @@ mod folders;
 pub mod foreground;
 pub mod keys;
 pub(super) mod microphone;
+pub(crate) mod picked;
 pub(super) mod pipe;
 pub mod presence;
 mod process;
 pub(super) mod screen_watch;
+pub(crate) mod seal;
 
 #[cfg(test)]
 pub(crate) use credential::assert_offline_native_header;

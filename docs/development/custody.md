@@ -52,6 +52,17 @@ at the leave, or declined, never reached the field, so the leave parks its words
 Such a leave hands back an empty field and changes no draft, so it moves no generation: a refused turn
 from that slot still finds it untouched and refills it.
 
+Shortcut: `Applied` means the box took the write, not that its field shows it. The field gets the words
+at the engine's next mount batch, and NativeShell's input on Windows and macOS drops an app's value as
+stale when the user typed since the engine last saw the field, telling nobody. A key typed in that gap
+leaves the field showing its old text plus the key, and the box, already writing, takes the next edit's
+whole text as its draft: the write's words are lost, whether a takeover's, a late write's or a clear's.
+On the Windows desk a move back to the dock with keys 22 to 39 ms after the click turned a takeover of
+words the window had shown (`kumo abc`) into the dock's stale field plus the keys (`kumo adef`); keys
+from 33 ms on kept them in the one trial run (OSC-939). Upgrade: a field write the platform acknowledges,
+so `Applied` waits for the field to show the words and a stale edit re-sends the write instead of
+replacing it.
+
 ~~~mermaid
 sequenceDiagram
   participant P as Pump (custody)
@@ -164,8 +175,13 @@ sequenceDiagram
   E->>P: enter(new slot)
 ~~~
 
-A key the platform delivers only after the field is made again still reaches no editor (shortcut: such a
-key is lost, never written anywhere; Windows and Mac rows check how often that happens).
+A key the platform delivers only after the field is made again reaches the new field, which is read-only
+until its takeover lands, so it is dropped and never written anywhere. Shortcut: on a tab switch the
+Windows desk lost one only when keys shared an input batch with the click, and none at any delay from
+0 ms up; a move between hosts loses that batch's first key too, and a key that reaches the field
+before its takeover shows can lose the takeover's words ("The write handshake"). Upgrade with a field
+write the platform acknowledges, so a waiting field can take keys and its takeover lands in front of
+them.
 
 ### The view's duties
 

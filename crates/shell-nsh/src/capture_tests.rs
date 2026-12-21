@@ -147,7 +147,7 @@ fn a_watch_denial_is_final_for_screen_release_but_leaves_the_dock_placed() {
     shell.native(
         NativeEvent::WatchStarted {
             lease,
-            started: false,
+            started: Err(Unstarted::Gone),
         },
         now,
     );
@@ -158,7 +158,7 @@ fn a_watch_denial_is_final_for_screen_release_but_leaves_the_dock_placed() {
     shell.native(
         NativeEvent::WatchStarted {
             lease,
-            started: true,
+            started: Ok(()),
         },
         now,
     );
@@ -168,6 +168,37 @@ fn a_watch_denial_is_final_for_screen_release_but_leaves_the_dock_placed() {
         Err(Refusal::NoWatch)
     );
     assert_eq!(shell.placing.shown(), Shown::At(Position::Center));
+    assert_eq!(sent(&heard).len(), 0);
+}
+
+/// A start refused only for now, as when a fresh app's first hold found the mouse worker's window
+/// not yet published, refuses that lease's release alone: the next lease starts and is ready.
+/// Mutation: latch every refused start in `watch_failed`.
+#[test]
+fn a_start_refused_for_now_refuses_only_its_own_release() {
+    let now = Instant::now();
+    let (mut shell, heard) = connected(now);
+    let (lease, _) = starting(&mut shell, 0, now);
+    shell.native(
+        NativeEvent::WatchStarted {
+            lease,
+            started: Err(Unstarted::NotNow),
+        },
+        now,
+    );
+    assert_eq!(shell.capture.stand(), Stand::Restoring);
+    let restore = asks(&mut shell);
+    land(&mut shell, restore, now);
+    assert!(!shell.ready_to_release(lease, now));
+    let (next, _) = starting(&mut shell, 10, now);
+    shell.native(
+        NativeEvent::WatchStarted {
+            lease: next,
+            started: Ok(()),
+        },
+        now,
+    );
+    assert!(shell.ready_to_release(next, now));
     assert_eq!(sent(&heard).len(), 0);
 }
 
@@ -188,7 +219,7 @@ fn a_revoked_start_cannot_acknowledge_a_later_lease() {
     let restore = asks(&mut shell);
     land(&mut shell, restore, now);
     let (new, _) = starting(&mut shell, 10, now);
-    for started in [true, false] {
+    for started in [Ok(()), Err(Unstarted::Gone)] {
         shell.native(
             NativeEvent::WatchStarted {
                 lease: old,
@@ -201,7 +232,7 @@ fn a_revoked_start_cannot_acknowledge_a_later_lease() {
     shell.native(
         NativeEvent::WatchStarted {
             lease: new,
-            started: true,
+            started: Ok(()),
         },
         now,
     );
@@ -238,7 +269,7 @@ fn a_screen_or_display_change_during_start_refuses_even_before_its_wake() {
         shell.native(
             NativeEvent::WatchStarted {
                 lease,
-                started: true,
+                started: Ok(()),
             },
             now,
         );
@@ -257,7 +288,7 @@ fn a_new_display_stops_a_listening_watch_before_restoring_its_surfaces() {
     shell.native(
         NativeEvent::WatchStarted {
             lease,
-            started: true,
+            started: Ok(()),
         },
         now,
     );
@@ -280,7 +311,7 @@ fn a_new_display_cancels_written_capture_without_uncovering_its_windows() {
     shell.native(
         NativeEvent::WatchStarted {
             lease,
-            started: true,
+            started: Ok(()),
         },
         now,
     );

@@ -637,6 +637,8 @@ a real page is measured.
 
 `screen/client.rs` is the brain's side of the worker's loop, for one hold's frame. The brain
 starts its one screen worker with `HoldClient::start` and gives the client to screen holds. A
+brain serving the screen marks replay starts it with `HoldClient::start_marks` instead, as the
+worker that generates its pictures. A
 worker that can't start doesn't stop the brain: screen holds get no client, so the gate reads
 `Unsupported` for the session, and voice holds go on as before. Only a screen hold's task calls
 the client. It speaks to the worker through the
@@ -646,7 +648,10 @@ captures a display, its `DISPLAY_CAPTURE`, so Windows offers screen holds and ev
 platform reads `Unsupported`.
 
 The gate itself is `runtime/screen_gate.rs`, one for every route. It takes a route and a model
-slug, never an effort. `ChatGPT` reads its account's catalog. The direct Anthropic key route ships with its picture switch on, but the
+slug, never an effort. `ChatGPT` reads its account's catalog. Only the Windows Gate screen marks
+replay reads its offline model's image capability from the replay's catalog instead. It still
+needs a screen worker, display capture support and the show-screen setting. The direct Anthropic
+key route ships with its picture switch on, but the
 selected model must still be offered by the current verified key and explicitly report image
 input support in that key's fresh catalog. Claude Code's picture switch is on in every build,
 and every model takes pictures on every version; a CLI that refuses one fails that question.

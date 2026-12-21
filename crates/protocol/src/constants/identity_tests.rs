@@ -83,6 +83,7 @@ fn identities_preserve_stored_names_and_profile_aliases() {
     assert_eq!(SHELL_LOCK, expected.shell_lock);
     assert_eq!(SHELL_APP_ID, expected.shell_app_id);
     assert_eq!(VOICE_CONTAINER, expected.voice_container);
+    assert_eq!(SEAL_CONTAINER, expected.seal_container);
 }
 
 #[test]
@@ -200,6 +201,18 @@ fn each_edition_has_its_own_voice_container() {
             ProductIdentity::GATE.voice_container,
         ],
         ["Kumochi.Voice", "KumochiDev.Voice", "KumochiGate.Voice"]
+    );
+}
+
+#[test]
+fn each_edition_has_its_own_seal_container() {
+    assert_eq!(
+        [
+            ProductIdentity::RELEASE.seal_container,
+            ProductIdentity::DEV.seal_container,
+            ProductIdentity::GATE.seal_container,
+        ],
+        ["Kumochi.Seal", "KumochiDev.Seal", "KumochiGate.Seal"]
     );
 }
 

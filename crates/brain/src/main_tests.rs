@@ -66,6 +66,8 @@ fn only_the_first_flag_selects_a_route() {
             },
         ),
         (&["--voice"], Route::Voice),
+        (&["--seal-worker"], Route::Seal),
+        (&["--seal-worker", "--parent-bound"], Route::BadArguments),
         (&["--mcp-bridge"], Route::Bridge(String::new())),
         (
             &["--mcp-bridge", "--parent-bound"],

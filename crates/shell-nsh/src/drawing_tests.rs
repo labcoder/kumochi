@@ -531,8 +531,7 @@ fn the_draw_timing_fixture_stamps_a_step_once_on_the_counted_paint_that_showed_i
     assert!(rows.borrow().is_empty(), "a step is stamped once");
 }
 
-#[path = "../../../tests/support/scratch.rs"]
-mod scratch;
+use crate::scratch;
 
 #[test]
 fn rest_stamps_follow_the_counted_step_and_its_activation_not_the_last_wake() {

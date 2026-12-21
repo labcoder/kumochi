@@ -113,6 +113,8 @@ pub struct ProductIdentity {
     pub shell_app_id: &'static str,
     /// The GPU voice worker's `AppContainer` profile, which holds its shader cache.
     pub voice_container: &'static str,
+    /// The attachment sealing worker's `AppContainer` profile.
+    pub seal_container: &'static str,
 }
 
 /// Builds one edition's names from its display literal, its lowercase prefix, its shell's app id
@@ -129,6 +131,7 @@ macro_rules! identity {
             shell_lock: concat!($prefix, "-shell"),
             shell_app_id: $app_id,
             voice_container: concat!($container, ".Voice"),
+            seal_container: concat!($container, ".Seal"),
         }
     };
 }
@@ -413,6 +416,14 @@ pub const SHELL_APP_ID: &str = ProductIdentity::ACTIVE.shell_app_id;
 /// ([`ProductIdentity::voice_container`]).
 pub const VOICE_CONTAINER: &str = ProductIdentity::ACTIVE.voice_container;
 
+/// The attachment sealing worker's `AppContainer` profile for this edition
+/// ([`ProductIdentity::seal_container`]).
+pub const SEAL_CONTAINER: &str = ProductIdentity::ACTIVE.seal_container;
+
+/// The brain's argument that runs it as the attachment sealing worker: one picked image in on
+/// stdin, one sealed JPEG or refusal out on stdout, inside [`SEAL_CONTAINER`].
+pub const SEAL_WORKER_ARG: &str = "--seal-worker";
+
 /// The credential store account under [`INSTANCE_SERVICE`] holding the capability. Windows
 /// appends the session id ([`instance_entry`]), since each session runs its own brain; a Gate
 /// harness run appends its run id instead ([`run_instance_entry`]), so its item can never be a
@@ -667,6 +678,12 @@ pub const DRAW_PAINT_STAMPS_FILE: &str = "draw-paint.stamps";
 pub const DRAW_REST_STAMPS_FILE: &str = "draw-rest.stamps";
 /// Gate drawing replay only: `1` makes the replay's three timing steps start with their speech.
 pub const DRAW_NARRATED_ENV: &str = "KUMOCHI_DRAW_NARRATED";
+/// Builds with the drawing replay only: a Windows debug build, a `gate-draw-replay` Gate release or
+/// the macOS first-light debug build. `1` selects the screen marks replay, and `overlap` the same
+/// replay with two overlapping boxes. The brain starts its screen worker to generate each hold's
+/// picture instead of capturing, and answers the run that carries it with recorded screen marks. A
+/// start without the drawing replay refuses it; only Windows makes the picture.
+pub const DRAW_MARKS_ENV: &str = "KUMOCHI_DRAW_MARKS";
 
 /// Dev builds only: the most Claude Code launches the brain may seed. Every seeded launch counts
 /// as one: a run's question, a compaction inside a run, and each title and compaction job. A value

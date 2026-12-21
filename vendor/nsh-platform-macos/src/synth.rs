@@ -1,3 +1,4 @@
+// Modified for Kumochi: synthetic key dispatch (docs/development/shell-nsh.md).
 //! Input as a user's hands give it, made in process: mouse and trackpad
 //! events posted to the app as the system posts them, keys, and pictures
 //! of the window. The agent of `nsh test --target macos` acts with them

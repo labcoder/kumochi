@@ -1,3 +1,4 @@
+// Modified for Kumochi: what a panicking run lets go stays readable until it returns (docs/development/shell-nsh.md).
 //! Components: the [`Component`] trait, its [`Props`] and [`Event`]s
 //! (derived), the [`Registry`] a surface renders from, and the JS glue and
 //! TypeScript declarations generated from them ([`declarations`]).

@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
-use std::io::{self, Read as _, Write as _};
+use std::io::{self, BufRead as _, BufReader, Read as _, Write as _};
 use std::net::{TcpListener, TcpStream, ToSocketAddrs as _};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -26,6 +26,9 @@ use crate::test_support::Scratch;
 const PROBE: &str = "platform::windows::container::tests::contained_probe";
 /// Marks where the probe's own arguments start among the test harness's filters.
 const MARK: &str = "container-probe";
+const OPENER: &str = "platform::windows::container::tests::open_probe";
+/// Marks the profile name [`open_probe`] opens.
+const OPEN_MARK: &str = "open-probe";
 /// The five variables a contained child gets, and nothing else.
 const ENVIRONMENT: [&str; 5] = ["LOCALAPPDATA", "SystemRoot", "TEMP", "TMP", "windir"];
 
@@ -300,6 +303,119 @@ fn a_profile_reopens_and_its_delete_removes_its_folder() {
     Container::delete(&profile.name).expect("deleted");
     assert!(!profile.container.folder().exists());
     Container::delete(&profile.name).expect("deleted twice");
+}
+
+#[test]
+fn a_profile_opened_from_several_threads_at_once_opens_in_each() {
+    let name = format!(
+        "KumochiTest.{}.{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    );
+    let opened: Vec<io::Result<Container>> = std::thread::scope(|scope| {
+        let threads: Vec<_> = (0..8)
+            .map(|_| scope.spawn(|| Container::open(&name)))
+            .collect();
+        threads
+            .into_iter()
+            .map(|thread| thread.join().expect("the open returns"))
+            .collect()
+    });
+    let deleted = Container::delete(&name);
+    let codes: Vec<_> = opened
+        .iter()
+        .map(|open| open.as_ref().map(drop).map_err(io::Error::raw_os_error))
+        .collect();
+    assert_eq!(codes, vec![Ok(()); 8]);
+    assert!(
+        opened
+            .windows(2)
+            .all(|pair| pair[0].as_ref().ok() == pair[1].as_ref().ok())
+    );
+    deleted.expect("deleted");
+}
+
+#[test]
+#[ignore = "only runs as the profile test's child"]
+fn open_probe() {
+    let args: Vec<String> = std::env::args().collect();
+    let Some(at) = args.iter().position(|arg| arg == OPEN_MARK) else {
+        return;
+    };
+    let mut stdout = io::stdout();
+    stdout.write_all(b"READY\n").expect("stdout");
+    stdout.flush().expect("flush");
+    io::stdin().read_exact(&mut [0]).expect("the start signal");
+    let opened = Container::open_noting(&args[at + 1], &mut |step, code| {
+        println!("RETRIED {step} {code:#010x}");
+    });
+    println!(
+        "OPENED {:?}",
+        opened.map(drop).map_err(|error| error.raw_os_error())
+    );
+}
+
+/// Six processes, each ready and then started together by one signal, open one fresh profile at
+/// once, in each of four rounds. Each must open it; the half-made answers they tried again after
+/// go straight to stderr, past the harness's capture, so a passing run shows which ones the OS
+/// gives.
+#[test]
+fn a_profile_opened_by_several_processes_at_once_opens_in_each() {
+    for _ in 0..4 {
+        let name = format!(
+            "KumochiTest.{}.{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        );
+        let job = Job::new().expect("job");
+        let arg = format!(
+            "--exact {OPENER} --ignored --nocapture -q --test-threads=1 {OPEN_MARK} {name}"
+        );
+        let mut children: Vec<_> = (0..6)
+            .map(|_| {
+                let (process, pipes) = Job::spawn_piped(&exe(), &arg, &[&job]).expect("a start");
+                (process, pipes.stdin, BufReader::new(pipes.stdout))
+            })
+            .collect();
+        for (_, _, stdout) in &mut children {
+            let mut line = String::new();
+            while line.trim_end() != "READY" {
+                line.clear();
+                let read = stdout.read_line(&mut line).expect("the child's ready line");
+                assert_ne!(read, 0, "the child ended before it was ready");
+            }
+        }
+        for (_, stdin, _) in &mut children {
+            stdin.write_all(&[1]).expect("the start signal");
+        }
+        let reports: Vec<String> = children
+            .into_iter()
+            .map(|(_process, stdin, mut stdout)| {
+                drop(stdin);
+                let mut text = String::new();
+                stdout
+                    .read_to_string(&mut text)
+                    .expect("the child's report");
+                text
+            })
+            .collect();
+        let deleted = Container::delete(&name);
+        let mut stderr = io::stderr();
+        for retried in reports.iter().flat_map(|text| text.lines()) {
+            if retried.starts_with("RETRIED ") {
+                writeln!(stderr, "{retried}").expect("stderr");
+            }
+        }
+        let opened: Vec<&str> = reports
+            .iter()
+            .map(|text| {
+                let line = text.lines().find(|line| line.starts_with("OPENED "));
+                line.unwrap_or("no report")
+            })
+            .collect();
+        assert_eq!(opened, vec!["OPENED Ok(())"; 6]);
+        deleted.expect("deleted");
+    }
 }
 
 /// Run by hand on a quiet machine: it touches the network.

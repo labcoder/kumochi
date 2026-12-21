@@ -286,6 +286,9 @@ pub enum HistoryFailureCause {
     ClaudeCodeSignedOut,
     /// The session's model request budget ran out.
     LiveBudgetSpent,
+    /// Kumochi refused the turn before any request could carry it: nothing connected, the
+    /// model or the screen unavailable. Its notice said why at the time.
+    Refused,
 }
 
 /// What is known about a saved failure's delivery.
@@ -546,6 +549,16 @@ mod tests {
                     screen: None,
                 },
                 &[9, 5, 3, 0],
+            ),
+            (
+                PageEventKind::ConnectionFailed {
+                    failure: HistoryFailure {
+                        cause: HistoryFailureCause::Refused,
+                        delivery: DeliveryProof::NotSent,
+                    },
+                    screen: None,
+                },
+                &[9, 6, 0, 0],
             ),
         ];
         let events = kinds

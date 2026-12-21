@@ -9,7 +9,7 @@ use std::time::Instant;
 use kumochi_protocol::message::{GestureId, LeaseGeneration, RunId, RunOrigin};
 use kumochi_scene::record::ScreenDisplay;
 use kumochi_shell_core::input::TalkHeld;
-use kumochi_shell_core::platform::screen_watch::{Changed, Sources};
+use kumochi_shell_core::platform::screen_watch::{Changed, Sources, Unstarted};
 use kumochi_shell_core::presenter::owner;
 
 use super::Driver;
@@ -35,17 +35,17 @@ impl Relay {
 
 impl Sources for Relay {
     /// Asks the UI thread to start; whether it did comes back as `WatchStarted`.
-    fn start(&mut self, changed: Changed, held: TalkHeld) -> bool {
+    fn start(&mut self, changed: Changed, held: TalkHeld) -> Result<(), Unstarted> {
         let mut relayed = self.0.borrow_mut();
         let Some(lease) = relayed.lease else {
-            return false;
+            return Err(Unstarted::NotNow);
         };
         relayed.asks.push(WatchAsk::Start {
             lease,
             held,
             changed,
         });
-        true
+        Ok(())
     }
 
     fn stop(&mut self) {

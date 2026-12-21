@@ -447,7 +447,9 @@ distinguishes a request that never left the app, an explicit rejection before an
 effect, an answer that broke off, and, for a usage limit or a spent request budget, a cause with
 no delivery proof (`unproven`). Reasons written before `unproven` read unchanged. An older build
 decodes a reason it doesn't know as no recorded cause, so it reads an `unproven` turn as a generic
-failure that offers Ask again.
+failure that offers Ask again. A turn the brain refused before any grant is saved as
+`connection/refused/not_sent`, so it reads Not sent and offers Try again; an older build reads
+that reason as a generic failure that offers Ask again, as every such refusal read before.
 History projects the typed values only onto that run's user event, keeping its held-screen
 metadata and any partial assistant reply. Older, unknown, and unproven outcomes, including
 crashes, stay generic; neither the generic mark nor the screen metadata proves delivery

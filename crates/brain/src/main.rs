@@ -31,10 +31,14 @@ enum Route {
     BadArguments,
     Bridge(String),
     Screen,
+    /// The screen worker that makes its picture for the screen marks replay.
+    #[cfg(draw_replay)]
+    ScreenMarks,
     Speech,
     #[cfg(speech_leaf_fixture)]
     SpeechLeafCheck(std::path::PathBuf),
     Voice,
+    Seal,
     Diagnostic(DevCheck),
 }
 
@@ -49,6 +53,18 @@ enum DevCheck {
     VoiceFetch,
 }
 
+/// Runs the screen worker on `serve` once its log is open.
+fn serve_screen(serve: fn() -> Result<(), kumochi_protocol::frame::FrameError>) -> ExitCode {
+    if logging::init(constants::SCREEN_LOG).is_err() {
+        return ExitCode::FAILURE;
+    }
+    if serve().is_err() {
+        tracing::error!(code = 1, "screen transport failed");
+        return ExitCode::FAILURE;
+    }
+    ExitCode::SUCCESS
+}
+
 fn route(mut args: impl Iterator<Item = OsString>) -> Route {
     match args.next().as_deref() {
         Some(arg) if arg == PARENT_BOUND => {
@@ -60,6 +76,8 @@ fn route(mut args: impl Iterator<Item = OsString>) -> Route {
                 .unwrap_or_default(),
         ),
         Some(arg) if arg == SCREEN_WORKER => Route::Screen,
+        #[cfg(draw_replay)]
+        Some(arg) if arg == kumochi_brain::SCREEN_MARKS_WORKER => Route::ScreenMarks,
         Some(arg) if arg == SPEECH_WORKER => {
             if cfg!(speech_leaf_fixture) && args.next().is_some() {
                 Route::BadArguments
@@ -75,6 +93,13 @@ fn route(mut args: impl Iterator<Item = OsString>) -> Route {
             }
         }
         Some(arg) if arg == VOICE_WORKER => Route::Voice,
+        Some(arg) if arg == constants::SEAL_WORKER_ARG => {
+            if args.next().is_none() {
+                Route::Seal
+            } else {
+                Route::BadArguments
+            }
+        }
         Some(arg) if arg == constants::IMAGE_CHECK_ARG => Route::Diagnostic(DevCheck::Image),
         Some(arg) if arg == constants::IMAGE_DIAGNOSTIC_ARG => {
             Route::Diagnostic(DevCheck::ImageDiagnostic)
@@ -174,16 +199,9 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
-        Route::Screen => {
-            if logging::init(constants::SCREEN_LOG).is_err() {
-                return ExitCode::FAILURE;
-            }
-            if kumochi_brain::screen::serve().is_err() {
-                tracing::error!(code = 1, "screen transport failed");
-                return ExitCode::FAILURE;
-            }
-            ExitCode::SUCCESS
-        }
+        Route::Screen => serve_screen(kumochi_brain::screen::serve),
+        #[cfg(draw_replay)]
+        Route::ScreenMarks => serve_screen(kumochi_brain::screen::serve_marks),
         #[cfg(not(speech_leaf_fixture))]
         Route::Speech => {
             if logging::init(constants::SPEECH_LOG).is_err() {
@@ -202,6 +220,10 @@ fn main() -> ExitCode {
             }
             ExitCode::SUCCESS
         }
+        Route::Seal => match kumochi_brain::seal_worker::serve() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(_) => ExitCode::FAILURE,
+        },
         Route::Diagnostic(diagnostic) => run_diagnostic(diagnostic),
     }
 }

@@ -60,7 +60,14 @@ pub(crate) use self::windows::{Raster, Shaper, Visual, Watch, removed, surface};
 pub(crate) use self::windows::{Signal, Timer, Window, dispatch, refresh, wait};
 
 #[cfg(any(windows, target_os = "macos"))]
-use crate::limits::{LABEL_HEIGHT, LABEL_LINE, LABEL_WIDTH};
+use crate::limits::{LABEL_HALO, LABEL_HEIGHT, LABEL_LINE, LABEL_WIDTH, label_cell};
+
+#[cfg(any(windows, target_os = "macos"))]
+use super::{
+    Align, Color, Label, LabelHalo, Shape,
+    label::{colour_glyphs, fixed, unfixed},
+    units,
+};
 
 /// What woke the stage thread.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -192,6 +199,81 @@ impl Fit {
     }
 }
 
+#[cfg(any(windows, target_os = "macos"))]
+pub(crate) struct NativeLayout<T> {
+    pub(crate) data: T,
+    pub(crate) left: f32,
+    pub(crate) ascent: f32,
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+pub(crate) struct Shaped<T> {
+    pub(crate) layout: NativeLayout<T>,
+    pub(crate) size: [f32; 2],
+    pub(crate) limited: bool,
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+pub(crate) fn shape_label<T>(
+    text: &str,
+    shape: Shape,
+    page_halo: Option<Color>,
+    scale: f32,
+    text16: &mut Vec<u16>,
+    native: impl FnOnce(&[u16], f32, Weight, Option<f32>, Align) -> Option<Shaped<T>>,
+) -> Option<([u16; 2], Label, NativeLayout<T>)> {
+    let Shape::Text {
+        origin,
+        size,
+        bold,
+        color,
+        max_width,
+        align,
+        halo,
+        ..
+    } = shape
+    else {
+        return None;
+    };
+    let weight = if bold { Weight::Bold } else { Weight::Regular };
+    let ring = halo != LabelHalo::Off && page_halo.is_some();
+    let stored = fixed(if ring { 1.0 } else { scale });
+    // Shape at exactly the size the shader decodes.
+    let scale = unfixed(stored);
+    units(text, text16);
+    let shaped = native(
+        text16,
+        size * scale,
+        weight,
+        max_width.map(|width| width * scale),
+        align,
+    );
+    text16.fill(0);
+    let Shaped {
+        layout,
+        size,
+        limited,
+    } = shaped?;
+    if scale > 1.0 && limited {
+        return None;
+    }
+    let cell = label_cell(size, if ring { LABEL_HALO } else { 0 })?;
+    let [left, top] = cell.inset;
+    let label = Label {
+        baseline: whole(layout.ascent.round() + f32::from(top))?,
+        left,
+        anchor: [
+            origin[0] + layout.left / scale,
+            origin[1] + layout.ascent / scale,
+        ],
+        color,
+        recolour: !colour_glyphs(text),
+        halo,
+        scale: stored,
+    };
+    Some((cell.size, label, layout))
+}
+
 /// A count of pixels the caller has already rounded, as the sheet stores it, if it fits.
 #[cfg(any(windows, target_os = "macos"))]
 #[expect(
@@ -268,7 +350,20 @@ impl RasterInitError {
 #[cfg(not(any(windows, target_os = "macos")))]
 pub(crate) enum Raster {
     #[cfg(test)]
-    Test(Box<dyn super::LabelPage>),
+    Test(Box<dyn super::LabelPage<Layout = u16>>),
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+impl Raster {
+    pub(crate) fn extend(
+        &mut self,
+        sheet: &mut super::Sheet,
+        input: &super::BuildInput,
+        part: super::Part<'_>,
+        scale: f32,
+    ) -> Result<(), super::Failure> {
+        super::draw_labels(self, sheet, input, part, scale)
+    }
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]
@@ -291,7 +386,7 @@ impl Raster {
     ) -> Result<(), super::Failure> {
         match *self {
             #[cfg(test)]
-            Self::Test(ref mut page) => page.extend(sheet, input, part, scale),
+            Self::Test(ref mut page) => super::draw_labels(&mut **page, sheet, input, part, scale),
         }
     }
 

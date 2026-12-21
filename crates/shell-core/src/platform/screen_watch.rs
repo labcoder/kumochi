@@ -15,10 +15,11 @@ use crate::input::TalkHeld;
 
 const CHANGED_BIT: u8 = 1 << 0;
 const CLICKED_BIT: u8 = 1 << 1;
+const FOREGROUND_BIT: u8 = 1 << 2;
 
-/// The watch's change bits: something may have changed the screen, or a mouse button clicked
-/// while `NativeShell` keeps shown marks up. Which key went down, where the pointer was and which
-/// window came forward never reach it.
+/// The watch's change bits: something may have changed the screen, another app came to the
+/// front, or a mouse button clicked while `NativeShell` keeps shown marks up. Which key went
+/// down, where the pointer was and which app came forward never reach it.
 #[derive(Clone, Debug, Default)]
 pub struct Changed(Arc<AtomicU8>);
 
@@ -27,7 +28,7 @@ impl Changed {
     /// once for a change and not for every event after it. A fixed amount of work and no
     /// allocation, so an input handler may call it.
     pub fn set(&self) -> bool {
-        self.0.fetch_or(CHANGED_BIT, Ordering::AcqRel) & CHANGED_BIT == 0
+        self.set_bit(CHANGED_BIT)
     }
 
     /// A mouse button went down in another process's window under
@@ -38,7 +39,24 @@ impl Changed {
         expect(dead_code, reason = "called by Windows mouse source and tests")
     )]
     pub(crate) fn set_click(&self) -> bool {
-        self.0.fetch_or(CLICKED_BIT, Ordering::AcqRel) & CLICKED_BIT == 0
+        self.set_bit(CLICKED_BIT)
+    }
+
+    /// Another app than the one the watch began over came to the front. A change like
+    /// [`Changed::set`]'s, kept apart only so the clear can say why.
+    #[cfg_attr(
+        not(any(windows, test)),
+        expect(
+            dead_code,
+            reason = "called by the Windows foreground source and tests"
+        )
+    )]
+    pub(crate) fn set_foreground(&self) -> bool {
+        self.set_bit(FOREGROUND_BIT)
+    }
+
+    fn set_bit(&self, bit: u8) -> bool {
+        self.0.fetch_or(bit, Ordering::AcqRel) & bit == 0
     }
 
     /// Whether this generation changed (or saw a click), without consuming the evidence.
@@ -46,25 +64,34 @@ impl Changed {
         self.0.load(Ordering::Acquire) != 0
     }
 
-    /// Reads the change bit and clears it without touching the click bit. A clear bit is only
+    /// Reads the change bit and clears it without touching the others. A clear bit is only
     /// read, so the frame that finds nothing changed writes nothing.
     pub(crate) fn take(&self) -> bool {
-        self.0.load(Ordering::Acquire) & CHANGED_BIT != 0
-            && self.0.fetch_and(!CHANGED_BIT, Ordering::AcqRel) & CHANGED_BIT != 0
+        self.take_bit(CHANGED_BIT)
     }
 
-    /// Reads the click bit and clears it without touching the change bit.
+    /// Reads the click bit and clears it without touching the others.
     pub(crate) fn take_click(&self) -> bool {
-        self.0.load(Ordering::Acquire) & CLICKED_BIT != 0
-            && self.0.fetch_and(!CLICKED_BIT, Ordering::AcqRel) & CLICKED_BIT != 0
+        self.take_bit(CLICKED_BIT)
     }
 
-    /// Clears both bits as the presenter's read does, so a source's tests can stand where the
+    /// Reads the foreground bit and clears it without touching the others.
+    pub(crate) fn take_foreground(&self) -> bool {
+        self.take_bit(FOREGROUND_BIT)
+    }
+
+    fn take_bit(&self, bit: u8) -> bool {
+        self.0.load(Ordering::Acquire) & bit != 0
+            && self.0.fetch_and(!bit, Ordering::AcqRel) & bit != 0
+    }
+
+    /// Clears every bit as the presenter's read does, so a source's tests can stand where the
     /// presenter has read it.
     #[cfg(any(test, feature = "test-support"))]
     pub fn clear(&self) {
         self.take();
         self.take_click();
+        self.take_foreground();
     }
 }
 
@@ -85,6 +112,16 @@ pub enum MouseTriggers {
     KeepShownMarksOnClick,
 }
 
+/// Why [`Sources::start`] didn't start the sources.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unstarted {
+    /// Not this time: a source isn't ready yet, another component holds what it needs, a stop
+    /// left something behind, or the change came first. The next release tries again.
+    NotNow,
+    /// Not for the rest of the process: a source ended and is never started again.
+    Gone,
+}
+
 /// The platform's event sources, held only while a watch listens. Between `start` and `stop`
 /// each of these sets the bit, and nothing else does:
 ///
@@ -93,7 +130,8 @@ pub enum MouseTriggers {
 ///   `MouseTriggers::KeepShownMarksOnClick`, button clicks invalidate pending capture without
 ///   dismissing displayed marks; never a pointer move: the user is likely moving towards the
 ///   thing);
-/// - another process's window coming to the front;
+/// - another app coming to the front: neither Kumochi's own windows nor a return to the app
+///   the watch began over count ([`Over`](crate::app_switch::Over));
 /// - the session locking, the desktop switching, or the computer suspending;
 /// - the display's resolution, scaling or arrangement changing.
 ///
@@ -115,13 +153,15 @@ pub enum MouseTriggers {
 pub trait Sources {
     /// Starts every source on `changed`, this watch's own bit. `held` names the talk keys
     /// still down from the hold just released: until each comes up, its repeats are the
-    /// hold's and set nothing. False when one couldn't start; the implementation has then
-    /// stopped the others, and the caller shows no marks.
+    /// hold's and set nothing.
     ///
     /// The sources are stopped when this is called. The shell reports every recognized hold
     /// with `screen_changed` before that hold's release, which stops any that listen, and
     /// `screen_released` stops any still listening before it calls this.
-    fn start(&mut self, changed: Changed, held: TalkHeld) -> bool;
+    /// # Errors
+    /// One couldn't start, and why; the implementation has then stopped the others, and the
+    /// caller shows no marks.
+    fn start(&mut self, changed: Changed, held: TalkHeld) -> Result<(), Unstarted>;
 
     /// Stops every source. Work of theirs that was queued or in flight, or a source's own
     /// end, can still set this watch's own bit afterwards and wake the UI for it; none of it

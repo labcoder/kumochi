@@ -198,6 +198,20 @@ struct Capture {
 /// # Errors
 /// Returns an unsupported-runtime, framing or transport failure, never request contents.
 pub fn serve() -> Result<(), frame::FrameError> {
+    serve_with(open)
+}
+
+/// [`serve`] for the screen marks replay: the worker makes each hold's picture and never
+/// captures.
+///
+/// # Errors
+/// As [`serve`].
+#[cfg(draw_replay)]
+pub fn serve_marks() -> Result<(), frame::FrameError> {
+    serve_with(crate::platform::marks_capturer)
+}
+
+fn serve_with(open: fn() -> Result<Box<dyn Capturer>, Failure>) -> Result<(), frame::FrameError> {
     crate::platform::require_mode(crate::platform::Mode::Detached)?;
     serve_on(
         std::io::stdin(),

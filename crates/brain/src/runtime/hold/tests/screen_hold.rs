@@ -198,6 +198,70 @@ fn answer(generation: Option<Generation>, outcome: Outcome) -> Event {
     })
 }
 
+#[cfg(draw_replay)]
+#[tokio::test]
+async fn only_marks_replay_offers_an_offline_screen_hold() {
+    use kumochi_protocol::constants::{CONFIG_FILE, DRAW_REPLAY_MODEL};
+    use kumochi_protocol::message::{ConnectionKind, ModelName, ModelSlug, ScreenOff};
+
+    use crate::engines::fixture::Fixture;
+    use crate::runtime::Selected;
+
+    let model = ModelSlug::new(DRAW_REPLAY_MODEL).unwrap();
+    let engine = || Box::new(Fixture::parse("").unwrap());
+    for (label, engine, expected) in [
+        (
+            "account",
+            Selected::Account {
+                engine: engine(),
+                asks: mpsc::unbounded_channel().1,
+            },
+            ScreenHolds::Off(ScreenOff::NotReady),
+        ),
+        (
+            "marks",
+            Selected::DrawMarks(engine()),
+            ScreenHolds::On {
+                model: ModelName::new("Drawing replay").unwrap(),
+                connection: ConnectionKind::ChatGpt,
+                slug: model.clone(),
+                revision: NoticeRevision::FIRST,
+            },
+        ),
+    ] {
+        let scratch = Scratch::new(label);
+        std::fs::create_dir(scratch.dir()).unwrap();
+        std::fs::write(
+            scratch.dir().join(CONFIG_FILE),
+            format!(
+                "default_model = {{ connection = \"ChatGpt\", model = \"{DRAW_REPLAY_MODEL}\", effort = \"Low\" }}\nshow_screen = true\n"
+            ),
+        )
+        .unwrap();
+        let mut brain = test_support::brain_on(&scratch, engine, test_support::accounts(&scratch));
+        let rig = crate::supervise::fixture::start::<crate::screen::Holds>();
+        brain.holds.screen = Some(Arc::new(HoldClient::new(rig.handle.clone())));
+        brain.holds.display_capture = true;
+        let (out, mut output) = mpsc::channel(4);
+        let queue = RefCell::new(DataQueue::new(0));
+        let ready = Notify::new();
+        let mut tap = Tap::from_env();
+        let mut link = Link::new(&out, &queue, &ready, &mut tap);
+        brain.screen_holds_changed(&mut link).unwrap();
+        assert_eq!(
+            controls(&mut output),
+            [ControlToShell::ScreenHolds(expected.clone())],
+            "{label}"
+        );
+        if let ScreenHolds::On { revision, .. } = expected {
+            held(&mut brain, Kind::Screen, ScreenPart::None);
+            brain.hold_arm(KEY, Some(revision)).unwrap();
+            assert!(matches!(part(&brain), ScreenPart::Armed));
+        }
+        brain.close().await;
+    }
+}
+
 #[tokio::test]
 async fn a_screen_hold_arms_at_recognition_and_captures_the_display_at_release() {
     let scratch = Scratch::new("screen-hold-release");

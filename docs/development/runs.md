@@ -558,7 +558,11 @@ after every op and wake; while it's being found that's `Finding`, which reads as
   wasn't accepted. An early response without a completed upload, a stream error without text,
   an expired check, or a refusal belonging to a different
   attempt makes no delivery claim. A usage limit is the account's state whatever became of the
-  request, so with no proof it's saved as `Unproven`: the cause, and no delivery claim. The
+  request, so with no proof it's saved as `Unproven`: the cause, and no delivery claim. A run
+  the brain refuses with a notice (`fail_with`) before that first grant, such as nothing
+  connected, a model the route doesn't offer or a screen it can't take, is saved as `Refused`
+  with `NotSent`: nothing could have carried its turn (OSC-1872). After the grant, a refusal
+  keeps the failure it was given. The
   existing terminal outcome carries these facts to the store with the run's last events, without
   changing notices or starting a retry.
 - **A typed turn while Claude Code is being found waits** (OSC-753). A turn that arrives while

@@ -56,6 +56,10 @@ struct Shot {
 /// Whether this platform captures a display for a hold: Windows Graphics Capture does.
 pub(crate) const DISPLAY_CAPTURE: bool = true;
 
+/// Whether the screen worker makes the screen marks replay's generated picture: [`Pattern`].
+#[cfg(draw_replay)]
+pub(crate) const MARKS_PICTURE: bool = true;
+
 /// Opens the worker's capturer on its serve thread.
 ///
 /// # Errors
@@ -66,6 +70,22 @@ pub(crate) fn screen_capturer() -> Result<Box<dyn Capturer>, Failure> {
     Wgc::new()
         .map(|wgc| -> Box<dyn Capturer> { Box::new(wgc) })
         .map_err(|error| Failure::Fault(error.code().0))
+}
+
+/// Opens the screen marks replay's worker capturer, [`Pattern`]: the brain asks for it with the
+/// worker's own argument, never the environment.
+///
+/// # Errors
+/// Never; the signature is [`screen_capturer`]'s.
+#[cfg(draw_replay)]
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "the worker opens either capturer through one signature"
+)]
+pub(crate) fn marks_capturer() -> Result<Box<dyn Capturer>, Failure> {
+    tracing::info!("screen marks fixture: generated pictures, no capture");
+    physical_pixels();
+    Ok(Box::new(Pattern))
 }
 
 /// Only the system's no reads as `Unsupported`; an error asking is a fault like any other, so no
@@ -100,15 +120,66 @@ fn fault(error: &windows::core::Error) -> Failure {
     }
 }
 
+/// Makes this worker's rectangles physical pixels.
+fn physical_pixels() {
+    let awareness =
+        // SAFETY: changes only this worker's DPI awareness, so rectangles are physical pixels.
+        unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+    if let Err(error) = awareness {
+        // Already set is fine; any other mismatch fails the exact geometry check later.
+        tracing::debug!(code = error.code().0, "dpi awareness unchanged");
+    }
+}
+
+/// The screen marks replay's capturer: it captures nothing, and fills the frame with a generated
+/// pattern the size of the monitor nearest the point, with that monitor's bounds and DPI, so
+/// recorded marks are placed as on a real hold's picture.
+#[cfg(draw_replay)]
+struct Pattern;
+
+#[cfg(draw_replay)]
+impl Capturer for Pattern {
+    fn capture_display(
+        &mut self,
+        point: PhysicalPoint,
+        _: u32,
+        excluded: u64,
+        deadline: Deadline,
+        frame: &mut RawFrame,
+    ) -> Result<(Acquired, PhysicalRect), Failure> {
+        if excluded == 0 {
+            return Err(Refusal::Expired.into());
+        }
+        deadline.tighten(Instant::now()).ok_or(Refusal::Expired)?;
+        let [x, y] = point.0;
+        // SAFETY: asks which monitor is nearest a point; no pointers.
+        let monitor = unsafe { MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST) };
+        let (bounds, dpi) = geometry(monitor).ok_or(Refusal::DisplayChanged)?;
+        frame.fill(|frame| checkerboard(frame, bounds.size))?;
+        let arrived = Instant::now();
+        Ok((Acquired { arrived, dpi }, bounds))
+    }
+}
+
+/// A grey checkerboard of `size` in 64-pixel squares.
+#[cfg(draw_replay)]
+fn checkerboard(frame: &mut RawFrame, [width, height]: [u32; 2]) -> Result<(), Refusal> {
+    let row = usize::try_from(width).map_err(|_| Refusal::Invalid)?;
+    let bgra = frame.begin(width, height)?;
+    for (index, pixel) in bgra.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        let shade = if (index % row / 64 + index / row / 64) % 2 == 0 {
+            0x50
+        } else {
+            0x78
+        };
+        *pixel = [shade, shade, shade, 0xff];
+    }
+    Ok(())
+}
+
 impl Wgc {
     fn new() -> windows::core::Result<Self> {
-        let awareness =
-            // SAFETY: changes only this worker's DPI awareness, so rectangles are physical pixels.
-            unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
-        if let Err(error) = awareness {
-            // Already set is fine; any other mismatch fails the exact geometry check later.
-            tracing::debug!(code = error.code().0, "dpi awareness unchanged");
-        }
+        physical_pixels();
         let (mut device, mut context) = (None, None);
         // SAFETY: a null adapter selects the hardware driver; both outputs are writable.
         unsafe {
@@ -852,6 +923,49 @@ mod tests {
             assert_eq!(frame.image(), Some((meta, &packed[..])));
             assert_eq!(copy_rows(&bad, 2, 3, &mut frame), not_implemented);
             assert_eq!(frame.image(), None);
+        }
+    }
+
+    /// The marks picture fills exactly the display's size in 64-pixel squares, opaque, and a side
+    /// the frame can't hold is refused before anything is written.
+    #[cfg(draw_replay)]
+    #[test]
+    fn the_checkerboard_fills_the_display_size_in_64_pixel_squares() {
+        let size = [130, 70];
+        let mut frame = RawFrame::default();
+        assert_eq!(super::checkerboard(&mut frame, size), Ok(()));
+        let meta = FrameMeta {
+            capture: CaptureId(1),
+            display: PhysicalRect {
+                origin: [0, 0],
+                size,
+            },
+            dpi: 96,
+            acquired_after_ms: 0,
+        };
+        frame
+            .commit(meta)
+            .expect("the checkerboard is the display's size");
+        let (_, bgra) = frame.image().expect("committed");
+        assert_eq!(bgra.len(), 130 * 70 * 4);
+        let pixel = |x: usize, y: usize| &bgra[(y * 130 + x) * 4..][..4];
+        for (x, y, shade) in [
+            (0, 0, 0x50),
+            (63, 63, 0x50),
+            (64, 0, 0x78),
+            (0, 64, 0x78),
+            (64, 64, 0x50),
+            (129, 69, 0x78),
+            (128, 0, 0x50),
+        ] {
+            assert_eq!(pixel(x, y), [shade, shade, shade, 0xff], "({x}, {y})");
+        }
+        for side in [[0, 70], [130, 0], [8193, 1]] {
+            assert_eq!(
+                super::checkerboard(&mut frame, side),
+                Err(Refusal::Invalid),
+                "{side:?}"
+            );
         }
     }
 }

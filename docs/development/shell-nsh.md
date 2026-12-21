@@ -1782,19 +1782,32 @@ Where no backend runs, the frame answers that no dock is placed, so every openin
 separate focus targets. The hosts still own native placement and admission. Each host's box is its
 own custody editor; the arriving view's box is read-only until custody hands it the slot and its
 words (custody.md, "The view's duties"). The box that hands over keeps an editable field, whatever
-its host's admission, until it enters again: a key it hears meanwhile is late words for the slot it
-left. The active view
+its host's admission, until it enters again, and its last leave still takes a key already on its
+way after that: each is late words for the slot it left, which custody takes only while the slot
+stands where that leave left it, so they reach a taker that hasn't typed since and are refused
+otherwise (custody.md, "Late words"). The active view
 supplies the tab and Settings section when it hands over, and Chat focuses the destination composer.
+A click on Open as window or Back to the dock leaves the keyboard where it was: on Windows a press
+focuses the button it lands on unless a `focusable(false)` view holds it, so the button sits in one,
+and letters typed as the box moves hosts reach the box, not the button. Tab still stops on it.
 The incoming host restores the shared reading place in its own native list viewport. The admitted
 host takes a stamp that decides only which host is admitted; which box writes the words is
 custody's, so an older editor can't overwrite them after a handover.
 
 Open as window asks `presence::wanted::Surfaces` for a window generation. The native owner
 reports `Shown` and shows the contents once the new window is visible; the reducer then hides the
-old panel. On Windows a tray pick opens it in front: the menu's owner keeps the foreground the
-tray's click gave it until the window takes it. The pump returns it at once if there is no
-window ask; the Popout returns it at dispatch if it refuses that menu's ask without opening
-or focusing a window. Later window reports do not return a menu handoff. Focus still never gates
+old panel. The pop-out takes the keyboard only once admitted. It activates the app only while it is
+the host: it is declared non-activating, a parked window comes back with `show`, and `admit` makes
+it activating and focuses it as a new or reused window becomes the host, before it reports `Shown`,
+while the dock is still in front; a hide makes it non-activating again. Until then keys stay with
+the dock's box, which still writes the draft and hands it over with them. A restore the OS or the
+shortcut makes asks for no focus; a tray or peek reopen of a window that is still the host, shown
+or minimized, focuses it at once, since its box still writes. On Windows a tray pick opens it in
+front: the menu's owner keeps the foreground the tray's click gave it until the window takes it,
+or for at most its own five seconds. The pump returns it at once if there is no window ask; the
+Popout returns it at dispatch if it refuses that menu's ask without opening or showing a window. A
+pick whose window is never admitted hides at its deadline without returning it, so the owner's
+five seconds end it (a shortcut). Later window reports do not return a menu handoff. Focus still never gates
 `Shown`: Windows can refuse it, for example with an elevated app in front, and the requested tab's
 field focus then waits for the first real focus. A tray open that reuses a shown window selects its
 tab at once. On a previously parked host, matching focus proof lands the field; a matching
@@ -1821,7 +1834,7 @@ answer `false`. A restore that's never confirmed grants no tab.
 A withdrawal reserves the pop-out slot for its generation. Repeats for that generation do nothing,
 and a different opening is refused under its own generation, without clearing the old withdrawal.
 A confirmed hide parks the same window and mounted content for reuse by a fresh generation.
-Reusing it sends a read-only command to its mounted marker after `Focus`. Both native bindings
+Reusing it sends a read-only command to its mounted marker after `Show`; `Focus` follows admission. Both native bindings
 check the marker's exact parent and send a serial-matched reply on the same event queue as window
 reports. A visible, non-minimized reply admits that opening once, even if `WindowState` stayed
 equal; neither a cached state nor an earlier report (including one delivered late) can admit it.
@@ -1918,7 +1931,8 @@ read a long answer again. A failed message's fill dims to half, and its words ke
 recorded `HistoryFailureCause` adds Kumo's sentence under the delivery line, with one move where
 one mends it here: Sign in again (ChatGPT, Claude Code) or Open Connections (an Anthropic key
 refused or out of credit). Both open Settings › Connections through the header's navigation.
-A plan used up says so, and its moves are on the card below; no recorded cause adds nothing. The cause never offers a resend. A message whose screenshot left
+A plan used up says so, and its moves are on the card below; a refusal (`Refused`) and no recorded
+cause add nothing, since a refusal's notice said why when it happened. The cause never offers a resend. A message whose screenshot left
 the machine (`Mine::screen`, a picture the page reads as `Attached` or `Screen`) has a small
 monitor mark after its Copy, in a 24-point square that always shows and takes the pointer. Its note, "A screenshot of your screen was sent in
 this message. Kumochi keeps no copy.", is its accessible name and its tooltip, which shows while the
@@ -3165,10 +3179,14 @@ only when they read it in the layout still in front with the talk Esc trusted on
 `NshLive` checks that mark with the keys' stamp, and never reads the Esc trust again: trust lost
 later isn't seen by a release already in flight, since only rebuilt keys move the stamp.
 
-For an admitted request, the first dock snapshot prepares core's mouse worker without
+The UI thread prepares core's mouse worker when the app starts, beside its other watches, without
 registering for input. Only after exclusion is granted does the UI thread synchronously start
 `ScreenSources`: the mouse Raw Input registration and foreground hook supplement the proxy's
-keyboard and lifecycle notifications. A denied start disables screen release, not the dock.
+keyboard and lifecycle notifications. A start refused for good (`Unstarted::Gone`: the worker
+ended, or the platform has no sources) disables screen release for the run, not the dock. One
+refused only for now (`Unstarted::NotNow`: the worker's window isn't published yet, another
+component holds the mouse, a stop left something behind, or the change came first) ends only that
+hold voice only, and the next release starts the sources again.
 No mouse move or hover invalidates the watch.
 
 The acknowledgement names the lease it started. Release readiness also requires an open
@@ -3180,9 +3198,11 @@ covered windows. With the drawing owner the release watch reads the presenter's 
 revocation restores the windows and leaves the sources to it ([Screen marks](#screen-marks)). A
 ready watch alone neither authorizes a hold nor sends a release.
 
-The worker creates its message window asynchronously. The hold owner admits voice only, so no
-production path even prepares it yet. When wiring screen admission, prepare it at recognition:
-if the window isn't ready by release, the synchronous start refuses instead of waiting.
+The worker creates its message window asynchronously, and the synchronous start refuses instead
+of waiting while the window isn't ready. So it is prepared at start, long before any release: when
+the first dock snapshot prepared it, a fresh app's first screen hold started the sources about a
+millisecond after the worker was spawned, often before its window existed. That refusal is
+`NotNow`, so a window still late would cost only that hold its screen.
 
 ### Screen marks
 
@@ -3438,9 +3458,10 @@ applies each call's steps at once.
   same through `Shell::pair_lost`. Words it gives back go through custody (`Custody::spoken_home`,
   custody.md, "The spoken path"): into the box's empty field, its idle draft, or otherwise its
   unsent item with Restore, never over a draft. The peek shows `lost` before the status, so a
-  loss with no live copy (the turn was stored, revoked or dropped) shows no `HoldLost`; a new
-  pair's connect clears `lost` before its refresh, so it doesn't show again then. "Your words
-  are in the box" also stands when the box held words and they wait behind Restore instead.
+  loss with no live copy (the turn was stored, revoked or dropped) shows no `HoldLost`. The
+  refresh that shows `lost` takes it, so a failed reconnect attempt or a new pair's connect
+  doesn't show it again. "Your words are in the box" also stands when the box held words and
+  they wait behind Restore instead.
 - **Peek.** The turn begins at Listening (`PeekEvent::TurnBegan`) and ends with the hold
   (`TurnEnded`, its ending from the last notice). A run that takes the hold over (`Answering`
   or `Done`) still releases its input there, but when its speech is bound on the open pair and
@@ -3853,7 +3874,8 @@ tests on Windows and macOS). `deny.toml` bans its `updater`,
 `websocket`, `dev`, `js`, `zlib` and `crypto`. Unlike the Windows backend, it has no `net`,
 `webview` or `media` features: its URL-loading, web view and media code is always compiled. A
 remote image or web view is refused only by the capabilities the root declares, which grant no
-network host, so keep them that way. It's carried under `vendor/` too (below).
+network host, so keep them that way. It's carried under `vendor/` too (below). Its patch
+runs the backend's four SVG image tests only with the `svg` feature, as the Windows backend's are.
 
 The backend enables `dx12-shader-recovery` for Kumo. It implies `shader` and requires the
 removal-safe wgpu-core used by the drawing renderer (see [render.md](render.md#the-carried-wgpu-core)).
@@ -3957,6 +3979,15 @@ A compositor tick still takes a graph deadline that is due rather than making co
 wait for the next sample or the late fallback timer. The shared graph carries the previous
 sample time through retargets, so repeated starts between samples do not stall a value.
 
+A window's size reaches the core as `Core::set_root_size`, not `set_viewport`. Upstream, only
+`set_viewport` counted as a resize, so a window resized in one step took no resize anchors. A
+scroll view then kept an offset its grown viewport no longer had, because no backend clamps on a
+frame change. Welcome's Ready page showed this on the Mac after its tour scrolled it (OSC-1869).
+The `nsh-core` patch makes a root size change a resize too. One core hosts every window, so the
+layout that follows covers the scrolled plain vertical scroll views of every window, not only the
+resized one. Each one with a visible in-flow view to anchor on keeps that view in place and is
+clamped to its content. A window drag already got this from its second step.
+
 `nsh-core`, `nsh-engine`, `nsh-gpu`, `nsh-platform-windows` and `nsh-platform-macos` are carried under
 `vendor/`. Their published 0.9.0 packages identify source revision `82eb033`, whose sources of these
 five packages are
@@ -4015,6 +4046,15 @@ cargo test --locked --manifest-path "$nsh_src/Cargo.toml" -p nsh-core -p nsh-eng
 cargo test --locked --manifest-path "$nsh_src/Cargo.toml" -p nsh-engine \
     --features websocket --test engine
 ```
+
+The macOS backend activates the app before one of its windows comes front, unless the app is
+already in front: `focus()` takes the keyboard, and `show()` asks macOS for it. Upstream took
+`NSApp.isActive` to mean in front, but it is also true while a panel that does not activate the
+app (the dock card) has the keyboard and another app is in front. So Open as window from the card
+made the pop-out key without ever activating Kumochi, and the keyboard went back to the other app
+as the card hid (OSC-1868). The patch skips activation only when the app is active and also the
+workspace's frontmost app. It applies to `focus()`, to `show()` (which now asks in that state too),
+and to an open or save panel or alert shown alone.
 
 The macOS backend's `tray::under_item` (OSC-1468) places an ordinary unpositioned context menu
 below the status window while the pointer is on it. That is not a deferred tray click: the

@@ -741,24 +741,29 @@ impl State {
         })
     }
 
-    /// Whether `gesture`'s screen release may still go, read fresh at its release, after the
-    /// display shows and after the screen watch is told: continuous, trusted input on its own
+    /// The first guard that refuses `gesture`'s screen release, read fresh at its release, after
+    /// the display shows and after the screen watch is told: continuous, trusted input on its own
     /// fence first, then the live hold and its original stamp, then the capture lease.
-    pub fn permits<'a>(
+    pub fn refusal<'a>(
         &self,
         gesture: GestureId,
         input: impl FnOnce() -> bool,
         current: impl FnOnce() -> (Target, u64, Option<&'a Session>),
         lease: impl FnOnce() -> bool,
-    ) -> bool {
-        input()
-            && self.pending.as_ref().is_some_and(|hold| {
-                if hold.token.gesture() != gesture || hold.terminal.is_some() {
-                    return false;
-                }
-                let (target, choice, session) = current();
-                hold.stamp.current(target, choice, session) && lease()
-            })
+    ) -> Option<FailureReason> {
+        if !input() {
+            return Some(FailureReason::ScreenInputMoved);
+        }
+        let Some(hold) = (self.pending.as_ref())
+            .filter(|hold| hold.token.gesture() == gesture && hold.terminal.is_none())
+        else {
+            return Some(FailureReason::ScreenHoldEnded);
+        };
+        let (target, choice, session) = current();
+        if !hold.stamp.current(target, choice, session) {
+            return Some(FailureReason::ScreenTargetMoved);
+        }
+        (!lease()).then_some(FailureReason::ScreenLeaseLapsed)
     }
 
     /// Samples queued consent before settings, then a stop still owed only if neither refused.

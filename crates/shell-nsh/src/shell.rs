@@ -33,7 +33,7 @@ use kumochi_shell_core::link::{
 };
 use kumochi_shell_core::onboarding::{NameAdvance, ThisRun, Welcome};
 use kumochi_shell_core::platform::clipboard::KeyClipboardResult;
-use kumochi_shell_core::platform::screen_watch::Changed;
+use kumochi_shell_core::platform::screen_watch::{Changed, Unstarted};
 use kumochi_shell_core::presence::dock::{Dock, Shown};
 use kumochi_shell_core::presence::exclusion::machine::{Error, Slot};
 use kumochi_shell_core::presence::geometry::Position;
@@ -56,7 +56,7 @@ use kumochi_shell_core::strings::Text;
 use kumochi_shell_core::threads::chat::Connected;
 use kumochi_shell_core::voice::gates::CutView;
 use kumochi_shell_core::voice::level::VoiceLevel;
-use kumochi_shell_core::voice::{Offer as ScreenOffer, Stamp};
+use kumochi_shell_core::voice::{FailureReason, Offer as ScreenOffer, Stamp};
 
 use super::backstop::{Backstop, Order};
 use super::capture::{
@@ -319,7 +319,7 @@ pub(crate) enum NativeEvent {
     Display(Changed),
     WatchStarted {
         lease: LeaseGeneration,
-        started: bool,
+        started: Result<(), Unstarted>,
     },
     ScreenWoke,
     /// Time passed: something due may now be, from any of the pump's clocks.
@@ -1626,16 +1626,27 @@ impl Shell {
                 {
                     let (ticket, input) = (ticket.take(), watch.input);
                     watch.phase = WatchPhase::Listening;
-                    self.watch_failed |= !started;
-                    let ready = self.ready_to_release(lease, now);
-                    if !ready {
+                    // Only sources gone for good take the screen from later holds.
+                    self.watch_failed |= started == Err(Unstarted::Gone);
+                    let ready = started
+                        .map_err(|unstarted| match unstarted {
+                            Unstarted::NotNow => FailureReason::ScreenWatchNotReady,
+                            Unstarted::Gone => FailureReason::ScreenWatchNotStarted,
+                        })
+                        .and_then(|()| {
+                            (self.watch.as_ref())
+                                .map_or(Err(FailureReason::ScreenWatchNotStarted), |watch| {
+                                    self.watch_current(watch, now)
+                                })
+                        });
+                    if ready.is_err() {
                         self.capture.revoke();
                     }
                     if let Some(ticket) = ticket {
-                        self.hold_watched(ticket, started && ready, now);
+                        self.hold_watched(ticket, ready, now);
                     }
                     if let CaptureFor::Turn(turn) = input {
-                        self.typed_watched(turn, lease, started && ready, now);
+                        self.typed_watched(turn, lease, ready.is_ok(), now);
                     }
                 }
                 None
@@ -2238,41 +2249,62 @@ impl Shell {
         Ok(())
     }
 
-    fn watch_current(&self, watch: &ReleaseWatch, now: Instant) -> bool {
-        self.watch_holds(watch)
-            && self.session.as_ref().is_some_and(|s| {
-                self.capture
-                    .live(s.generation(), watch.input, watch.lease, now)
-            })
+    /// Whether `watch` still holds and its lease still protects capture, or the first reason
+    /// it doesn't.
+    fn watch_current(&self, watch: &ReleaseWatch, now: Instant) -> Result<(), FailureReason> {
+        self.watch_holds(watch)?;
+        let live = self.session.as_ref().is_some_and(|s| {
+            self.capture
+                .live(s.generation(), watch.input, watch.lease, now)
+        });
+        if live {
+            Ok(())
+        } else {
+            Err(FailureReason::ScreenLeaseLapsed)
+        }
     }
 
-    /// Whether nothing but the capture's own end can end `watch`: nothing changed, failed or
-    /// closed.
-    fn watch_holds(&self, watch: &ReleaseWatch) -> bool {
-        !self.quit
-            && !self.watch_failed
-            && self.keys.heard()
-            && !watch.display.is_set()
-            && watch.target.is_none_or(|target| {
-                matches!(&self.scenes, Scenes::Drawn(drawings) if drawings.release_current(target))
-            })
-            && match (&watch.unchanged, &self.scenes) {
-                (Unchanged::Own(changed), _) => !changed.is_set(),
-                // Before its release starts the watch there is nothing to read.
-                _ if matches!(watch.phase, WatchPhase::Covering(..)) => true,
-                (Unchanged::Presenter, Scenes::Drawn(drawings)) => {
-                    drawings.presenter().screen_unchanged()
-                }
-                (Unchanged::Presenter, Scenes::Refused(_)) => false,
+    /// Whether nothing but the capture's own end can end `watch`, or the first thing that
+    /// changed, failed or closed.
+    fn watch_holds(&self, watch: &ReleaseWatch) -> Result<(), FailureReason> {
+        let unchanged = match (&watch.unchanged, &self.scenes) {
+            (Unchanged::Own(changed), _) => !changed.is_set(),
+            // Before its release starts the watch there is nothing to read.
+            _ if matches!(watch.phase, WatchPhase::Covering(..)) => true,
+            (Unchanged::Presenter, Scenes::Drawn(drawings)) => {
+                drawings.presenter().screen_unchanged()
             }
-            && self.session.as_ref().is_some_and(Session::open)
+            (Unchanged::Presenter, Scenes::Refused(_)) => false,
+        };
+        let lapse = [
+            (self.quit, FailureReason::ScreenQuit),
+            (self.watch_failed, FailureReason::ScreenWatchNotStarted),
+            (!self.keys.heard(), FailureReason::ScreenKeysLost),
+            (watch.display.is_set(), FailureReason::ScreenDisplayChanged),
+            (
+                !unchanged
+                    || watch.target.is_some_and(|target| {
+                        !matches!(&self.scenes, Scenes::Drawn(drawings) if drawings.release_current(target))
+                    }),
+                FailureReason::ScreenWatchChanged,
+            ),
+            (
+                !self.session.as_ref().is_some_and(Session::open),
+                FailureReason::ScreenSessionClosed,
+            ),
+        ];
+        lapse
+            .into_iter()
+            .find_map(|(lapsed, reason)| lapsed.then_some(reason))
+            .map_or(Ok(()), Err)
     }
 
+    #[cfg(test)]
     fn ready_to_release(&self, lease: LeaseGeneration, now: Instant) -> bool {
         self.watch.as_ref().is_some_and(|watch| {
             watch.lease == lease
                 && matches!(watch.phase, WatchPhase::Listening)
-                && self.watch_current(watch, now)
+                && self.watch_current(watch, now).is_ok()
         })
     }
 
@@ -2285,15 +2317,19 @@ impl Shell {
         };
         let live = (watch.phase.gesture()).is_none_or(|gesture| self.hold.state.live(gesture));
         if live
-            && self.watch_holds(&watch)
+            && self.watch_holds(&watch).is_ok()
             && matches!(watch.phase, WatchPhase::Covering(..))
             && self.capture.stand() == Stand::Acquiring
         {
             self.watch = Some(watch);
             return;
         }
-        let current = live && self.watch_current(&watch, now);
-        if current {
+        let current = if live {
+            self.watch_current(&watch, now)
+        } else {
+            Err(FailureReason::ScreenHoldEnded)
+        };
+        if current.is_ok() {
             if let WatchPhase::Covering(held, ticket) = watch.phase {
                 let ticket = if let Some(ticket) = ticket {
                     let Some(covered) = self.hold_covered(ticket, Ok(watch.lease), now) else {
@@ -2349,7 +2385,7 @@ impl Shell {
                     self.capture.revoke();
                 }
             }
-            WatchPhase::Starting(Some(ticket)) => self.hold_watched(ticket, false, now),
+            WatchPhase::Starting(Some(ticket)) => self.hold_watched(ticket, current, now),
             _ => {}
         }
         if let CaptureFor::Turn(turn) = watch.input {

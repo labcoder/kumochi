@@ -56,7 +56,6 @@ impl Shell {
         if self.link.is_quitting() || !self.hold_owned(&held, now) {
             return self.drop_held(&held, None, now);
         }
-        self.hold.state.lost = None;
         let (cut, input) = (Some((run, classified)), Input::Hold(held));
         let steps = (self.hold.barge).cut(&self.hold.gates, now, stamp.session, cut, fresh, input);
         self.apply_barge(steps, now);
