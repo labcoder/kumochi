@@ -9,7 +9,7 @@ use std::path::Path;
 
 use windows::Wdk::Storage::FileSystem::{FileFsDeviceInformation, NtQueryVolumeInformationFile};
 use windows::Wdk::System::SystemServices::{FILE_FS_DEVICE_INFORMATION, FILE_REMOTE_DEVICE};
-use windows::Win32::Foundation::HANDLE;
+use windows::Win32::Foundation::{HANDLE, STATUS_SUCCESS};
 use windows::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_DEVICE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_OFFLINE,
     FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS, FILE_ATTRIBUTE_RECALL_ON_OPEN,
@@ -78,8 +78,8 @@ fn check(file: &File) -> io::Result<u64> {
         )
     };
     // The device under the handle marks itself remote, so a share or a mapped drive is refused
-    // however it was named; a failed query is refused too.
-    if asked.is_err() || device.Characteristics & FILE_REMOTE_DEVICE != 0 {
+    // however it was named; any answer but success, a warning included, is refused too.
+    if asked != STATUS_SUCCESS || device.Characteristics & FILE_REMOTE_DEVICE != 0 {
         return Err(io::ErrorKind::InvalidInput.into());
     }
     Ok(metadata.len())

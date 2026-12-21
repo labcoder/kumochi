@@ -359,8 +359,9 @@ It blocks, so it runs off the UI thread:
   below the cap, changed while it was read and is `Unreadable`; more at the cap is
   `InputTooLarge`.
 - The deadline is checked between reads and bounds the seal, but not the open or a read in
-  progress: refusing remote and placeholder files keeps each read a local disk read, not a
-  bounded one.
+  progress. Refusing a handle on a network redirector's device and placeholder files doesn't make
+  every read a fast local one: a cloud-synced folder's file whose content is present, or a disk
+  served by a user-mode driver, still opens and can stall a read.
 - Elsewhere the open fails closed, as `Unavailable`.
 
 ### The sealing worker
