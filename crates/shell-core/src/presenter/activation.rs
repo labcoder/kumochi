@@ -2,7 +2,9 @@
 
 use std::time::{Duration, Instant};
 
-use kumochi_protocol::message::{DataToShell, MAX_VISIBLE_SCENES, RunId, SceneFailure, SceneId};
+use kumochi_protocol::message::{
+    ControlToBrain, DataToShell, MAX_VISIBLE_SCENES, RunId, SceneFailure, SceneId,
+};
 use kumochi_scene::{SceneState, limits::MAX_STEPS, record::Start};
 
 use super::owner::WakeKind;
@@ -32,6 +34,10 @@ pub struct Shown {
 
 impl Activation {
     pub(super) const BYTES: usize = size_of::<Self>();
+
+    pub(super) fn acknowledged(&self) -> bool {
+        self.installed.is_none_or(|step| step.acknowledged)
+    }
 
     pub(super) fn new(state: &SceneState, now: Instant) -> Self {
         let mut ends = [None; MAX_STEPS];
@@ -265,6 +271,9 @@ impl Presenter {
                     scene.activation.halt();
                 }
                 out.effects.extend(effects);
+                if current {
+                    self.acknowledge_dismissed_marks(id, out);
+                }
             }
             Err(ConsumeError::Busy | ConsumeError::Cleared) => {}
             Err(ConsumeError::Broken(broken)) => return Err(broken),
@@ -342,6 +351,21 @@ impl Presenter {
             }
         }
         shown
+    }
+
+    fn acknowledge_dismissed_marks(&mut self, id: SceneId, out: &mut Out) {
+        if self.dismissed_screen() == Some(id)
+            && let Some(scene) = self.scenes.get_mut(&id)
+            && let Some(step) = &mut scene.activation.installed
+            && !step.acknowledged
+        {
+            step.acknowledged = true;
+            out.effects.push(Effect::Control(ControlToBrain::StepShown {
+                run: step.run,
+                scene: id,
+                index: step.index,
+            }));
+        }
     }
 
     pub fn animating(&self, now: Instant) -> bool {

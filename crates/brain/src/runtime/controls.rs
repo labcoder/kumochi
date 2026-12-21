@@ -218,6 +218,15 @@ pub(super) fn control_input(message: ControlToBrain) -> Result<Option<Input>, En
             return Err(Ended::Broken("more scenes cleared than can be visible"));
         }
         ControlToBrain::ClearDrawing { scene_ids } => Some(Input::Clear { scenes: scene_ids }),
+        ControlToBrain::DismissDrawing {
+            scene,
+            revision,
+            cut_revision,
+        } => Some(Input::Drawing(crate::drawing::Input::Dismiss {
+            scene,
+            revision,
+            cut_revision,
+        })),
         ControlToBrain::SceneFailed { scene } => {
             Some(Input::Drawing(crate::drawing::Input::SceneFailed { scene }))
         }

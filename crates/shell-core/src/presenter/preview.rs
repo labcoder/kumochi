@@ -61,7 +61,7 @@ pub(super) fn restage_preview(preview: Option<&mut Preview>, stage: Rect, frames
         return;
     };
     shown.view.set_stage(stage);
-    frames.reposition(preview.scene, &shown.view, &preview.theme);
+    frames.reposition(preview.scene, &shown.view, &preview.theme, None);
 }
 
 impl Presenter {
