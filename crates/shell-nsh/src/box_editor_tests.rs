@@ -360,6 +360,64 @@ fn a_box_that_left_takes_no_late_edit() {
     assert_eq!(again.draft.get_untracked(), "late");
 }
 
+/// A key typed after a pane change's leave and before the field goes read-only reaches the draft
+/// it left, here the same box's once its takeover lands. Mutation: drop the late edit, or keep
+/// the takeover's words over it.
+#[test]
+fn a_keystroke_after_a_pane_changes_leave_reaches_its_draft() {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let mut desk = Desk::new();
+    let field = desk.mount();
+    desk.show(field, 0);
+    assert!(field.edited("draft"));
+    let _ = desk.custody.intent(Shown::Overview);
+    let _ = desk.custody.intent(Shown::Chat);
+    field.follow(Some((SlotKey::Kumo, desk.custody.pane())));
+    assert_eq!(field.phase.get_untracked(), Phase::Waiting);
+    assert!(
+        !field.edited("draft, late"),
+        "the box takes no late edit itself"
+    );
+    desk.settle();
+    assert_eq!(field.phase.get_untracked(), Phase::Writes);
+    assert_eq!(field.draft.get_untracked(), "draft, late");
+    assert!(field.edited("draft, late, on"));
+    let again = desk.mount();
+    desk.show(again, 1);
+    assert_eq!(again.draft.get_untracked(), "draft, late, on");
+}
+
+/// The dock's key typed after its hand-over reaches the window that took its words, while the
+/// window is untouched since; once the window types, the late words go nowhere. Mutation: write
+/// the late words unconditionally, or drop them.
+#[test]
+fn a_late_keystroke_after_a_handover_reaches_only_an_untouched_taker() {
+    for typed in [None, Some("hello again")] {
+        let runtime = Runtime::default();
+        let _entered = runtime.enter();
+        let mut desk = Desk::new();
+        let panel = desk.mount();
+        desk.show(panel, 0);
+        assert!(panel.edited("hello"));
+        let window = desk.mount();
+        desk.show(window, 1);
+        assert_eq!(window.draft.get_untracked(), "hello");
+        if let Some(typed) = typed {
+            assert!(window.edited(typed));
+        }
+        assert!(!panel.edited("hello, late"));
+        desk.settle();
+        let shown = typed.unwrap_or("hello, late");
+        assert_eq!(window.draft.get_untracked(), shown, "{typed:?}");
+        assert_eq!(panel.draft.get_untracked(), "hello", "{typed:?}");
+        assert_eq!(panel.phase.get_untracked(), Phase::Gone);
+        assert_eq!(desk.pressed.len(), 0, "late words press nothing");
+        desk.show(panel, 0);
+        assert_eq!(panel.draft.get_untracked(), shown, "{typed:?}");
+    }
+}
+
 /// A box gone before custody says its source leaves once it does, so it holds no slot: the next
 /// box takes the slot outright. Mutation: let a box that left before its takeover apply it.
 #[test]

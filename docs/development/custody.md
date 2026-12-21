@@ -108,10 +108,32 @@ the source it left at and posts each such edit as `late(source, words)`, its who
 `source.edits` one higher per edit. Its own draft doesn't change, and a late Enter sends nothing.
 
 The slot remembers its last writer's leave and the generation that leave left it at. It takes late words
-only from that source, with more edits than any it took, while it still stands at that generation with no
-writer: they replace the parked words and move the generation. Anything else changes nothing, so late
-words never reach another conversation's draft. Shortcuts: keys typed once another editor took the words,
-or after a leave at a waiting permit's source, are lost; write or split them if that bites.
+only from that source, with more edits than any it took, while it still stands at that generation:
+
+- with no writer, they replace the parked words and move the generation;
+- while the takeover of those words is still out, they replace its words, and once it is applied a
+  write conditional on the taker's fresh source follows;
+- once the taker applied its takeover, that conditional write goes out at once.
+
+Each applied late write moves the generation the next late edit waits on. Anything else changes nothing:
+a taker that typed declines the write, and a send or another leave moves the slot past the leave. So late
+words never reach another conversation's draft and never replace newer typing. Shortcuts: keys typed
+while a late write is out, or after a leave at a waiting permit's source, are lost; queue or split them if
+that bites.
+
+~~~mermaid
+sequenceDiagram
+  participant A as Dock field (left)
+  participant P as Pump (custody)
+  participant B as Window field (took)
+  A->>P: leave(source, "hello")
+  P->>B: Write (takeover, "hello")
+  A->>P: late(source + 1 edit, "hello, late")
+  Note over P: the leave's source, newer, slot still where the leave left it
+  B->>P: answered(Applied(fresh))
+  P->>B: Write { if_at: fresh, "hello, late" }
+  Note over B: applies only while untouched since its takeover
+~~~
 
 A move to another conversation makes NativeShell's box again (`BoxState::seat`), and NativeShell drops
 the old field's listeners at that render, so a key the old field hears before the commit removes it

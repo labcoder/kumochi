@@ -78,6 +78,10 @@ enum Purpose {
     Resync,
     /// A carrying write whose item a veto dropped: applied, it is undone by a resync.
     Withdrawn,
+    /// Late words from the field that left, for the editor that took its words, still untouched.
+    Late,
+    /// A takeover whose words late ones replaced after it went out: applied, a late write follows.
+    Overtaken,
 }
 
 /// The one write in flight to the slot's writer, outstanding until the editor answers it.
@@ -276,12 +280,25 @@ impl Slot {
                             out.words,
                         ));
                     }
-                    Purpose::Take | Purpose::Clear | Purpose::Resync => {}
+                    Purpose::Overtaken => {
+                        let (id, generation) = fresh();
+                        self.late_at(generation);
+                        let words = out.words;
+                        return Some(self.offer(
+                            id,
+                            generation,
+                            source,
+                            Purpose::Late,
+                            words,
+                            out.prior,
+                        ));
+                    }
+                    Purpose::Take | Purpose::Clear | Purpose::Resync | Purpose::Late => {}
                 }
             }
             Answer::Applied(source) | Answer::Declined(source) => {
                 // A takeover stays in flight until applied, so the editor's leave parks its words.
-                if out.purpose == Purpose::Take {
+                if matches!(out.purpose, Purpose::Take | Purpose::Overtaken) {
                     self.out = Some(out);
                 } else if source.basis == self.generation {
                     self.seen = self.seen.max(source.edits);
@@ -321,7 +338,7 @@ impl Slot {
         let mut left = None;
         let words = match self.out.take() {
             // Answers come before a leave, so an unanswered takeover never reached the field.
-            Some(out) if out.purpose == Purpose::Take => {
+            Some(out) if matches!(out.purpose, Purpose::Take | Purpose::Overtaken) => {
                 sent |= self.sent_in_field.is_some();
                 // A field that never had the takeover hands back nothing, so the draft is unchanged.
                 if words.is_empty() {
@@ -391,7 +408,8 @@ impl Slot {
 
     /// The whole field of the writer that left, edited after its leave. Taken only from that
     /// leave's source with more edits than any taken, while the slot stands where the leave left
-    /// it with no editor: as the parked words. Anything else changes nothing.
+    /// it: as the parked words, or for the editor that took them, while it's untouched since.
+    /// Anything else changes nothing.
     pub(super) fn late(
         &mut self,
         source: Source,
@@ -410,7 +428,7 @@ impl Slot {
             return None;
         }
         self.last_leave = Some((source, at));
-        match (self.writer, &self.out) {
+        match (self.writer, self.out.as_mut()) {
             (None, None) => {
                 let (_, generation) = fresh();
                 self.late_at(generation);
@@ -418,8 +436,29 @@ impl Slot {
                 self.adopt(generation);
                 None
             }
-            // shortcut: once an editor took the words, keys typed after the leave are lost; write
-            // them to it while it's untouched if that bites.
+            (Some(_), Some(out)) if matches!(out.purpose, Purpose::Take | Purpose::Overtaken) => {
+                out.purpose = Purpose::Overtaken;
+                out.words = words;
+                None
+            }
+            (Some(editor), None) => {
+                let (id, generation) = fresh();
+                self.late_at(generation);
+                let cond = Source {
+                    editor,
+                    basis: self.generation,
+                    edits: 0,
+                };
+                Some(self.offer(
+                    id,
+                    generation,
+                    cond,
+                    Purpose::Late,
+                    words,
+                    Content::default(),
+                ))
+            }
+            // shortcut: keys typed while a late write is out are lost; queue them if that bites.
             _ => None,
         }
     }

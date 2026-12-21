@@ -2043,3 +2043,74 @@ fn a_late_edit_goes_only_to_the_draft_its_field_left_in_order() {
     let (_, draft) = mount(&mut c, 3, PANEL, Field::Box, SlotKey::Kumo);
     assert_eq!(draft, "draft, later");
 }
+
+/// Late edits after a hand-over go to the editor that took the words, as a write conditional on
+/// its untouched takeover: applied, the next late edit follows; declined or past a send, they
+/// go nowhere. Mutation: write them unconditionally, or to the slot once it moved on.
+#[test]
+fn a_late_edit_reaches_only_the_untouched_editor_that_took_its_words() {
+    let mut c = Custody::default();
+    let first = typed(boxed(&mut c, 1, SlotKey::Kumo), 1);
+    let Entered::Deferred { .. } =
+        c.enter(EditorId(2), WINDOW, Field::Box, SlotKey::Kumo, c.pane())
+    else {
+        panic!("the window waits on the panel");
+    };
+    let take = c
+        .leave(first, "hello".into())
+        .expect("the window takes the words");
+    let window = apply(&mut c, &take);
+    let late = c
+        .late(typed(first, 2), "hello, late".into())
+        .expect("a late write");
+    assert_eq!((late.editor, late.if_at), (EditorId(2), Some(window)));
+    assert_eq!(late.words.as_str(), "hello, late");
+    let window = apply(&mut c, &late);
+    let later = c
+        .late(typed(first, 3), "hello, later".into())
+        .expect("a later write");
+    assert_eq!(later.if_at, Some(window));
+    let typed_on = typed(window, 1);
+    assert_eq!(c.answered(later.id, Answer::Declined(typed_on)), None);
+    let after = send(&mut c, typed_on, 1);
+    assert_eq!(c.late(typed(first, 4), "hello, latest".into()), None);
+    assert_eq!(c.leave(typed(after, 1), "mine".into()), None);
+    assert_eq!(parked(&c, SlotKey::Kumo), "mine");
+}
+
+/// A late edit that comes while the takeover of its words is still out replaces them, then follows
+/// the takeover as a conditional write once applied; an editor that leaves before applying parks
+/// the late words. Mutation: keep the takeover's words over the late ones.
+#[test]
+fn a_late_edit_overtakes_a_takeover_still_out() {
+    for applies in [true, false] {
+        let mut c = Custody::default();
+        let first = typed(boxed(&mut c, 1, SlotKey::Kumo), 1);
+        assert_eq!(c.leave(first, "draft".into()), None);
+        let Entered::Took { write, .. } =
+            c.enter(EditorId(2), PANEL, Field::Box, SlotKey::Kumo, c.pane())
+        else {
+            panic!("the box takes Kumo's slot");
+        };
+        assert_eq!(write.words.as_str(), "draft");
+        assert_eq!(c.late(typed(first, 2), "draft, late".into()), None);
+        if applies {
+            let fresh = at(EditorId(2), &write);
+            let late = c
+                .answered(write.id, Answer::Applied(fresh))
+                .expect("a late write");
+            assert_eq!(
+                (late.if_at, late.words.as_str()),
+                (Some(fresh), "draft, late")
+            );
+        } else {
+            let unwritten = Source {
+                editor: EditorId(2),
+                basis: Gen::UNWRITTEN,
+                edits: 0,
+            };
+            assert_eq!(c.leave(unwritten, Content::default()), None);
+            assert_eq!(parked(&c, SlotKey::Kumo), "draft, late");
+        }
+    }
+}
