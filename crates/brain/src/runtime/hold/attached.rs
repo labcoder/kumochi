@@ -345,7 +345,7 @@ impl Brain {
         else {
             return Ok(Some(self.attached_refused(&attached, NoImage::NotRead)));
         };
-        self.holds.attached = Some((key, attached));
+        self.holds.attached = Some(Box::new((key, attached)));
         self.apply(vec![Effect::Store(op)], Some(link))
             .map_err(|_| Full)?;
         Ok(None)
@@ -356,7 +356,7 @@ impl Brain {
         self.holds
             .attached
             .as_ref()
-            .is_some_and(|(pending, _)| *pending == key)
+            .is_some_and(|pending| pending.0 == key)
     }
 
     /// Takes attached turn `key`'s read: its recipient, then its image for the run. What the core
@@ -366,10 +366,7 @@ impl Brain {
         key: TypedKey,
         result: Result<TypedSnapshot, ()>,
     ) -> Option<Input> {
-        let (_, attached) = self
-            .holds
-            .attached
-            .take_if(|(pending, _)| *pending == key)?;
+        let (_, attached) = *self.holds.attached.take_if(|pending| pending.0 == key)?;
         let picked = result.map_err(|()| NoImage::NotRead).and_then(|snapshot| {
             let recipient = self.attached_recipient(&attached, &snapshot)?;
             let image = self.holds.uploads.lock().take(attached.turn);

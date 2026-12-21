@@ -188,11 +188,14 @@ pub(super) struct Holds {
     typed: Box<typed::Typed>,
     /// The pair's attached image, which its data reader fills.
     uploads: attached::Shared,
-    /// The one attached turn whose thread is being read; later turns wait behind it.
-    attached: Option<(
-        crate::coordinator::TypedKey,
-        crate::coordinator::AttachedTurn,
-    )>,
+    /// The one attached turn whose thread is being read; later turns wait behind it. Boxed, as
+    /// `typed` is, to keep the brain's futures within clippy's `large_futures` bound.
+    attached: Option<
+        Box<(
+            crate::coordinator::TypedKey,
+            crate::coordinator::AttachedTurn,
+        )>,
+    >,
 }
 
 struct Hold {
