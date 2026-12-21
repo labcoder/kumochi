@@ -2768,21 +2768,20 @@ fn tip_a_reader_hears(items: &[MountItem], idle: usize, tip: &str) -> nsh_core::
     welcome_frame_in_window(items, node)
 }
 
-/// Requirement 2.6: Ready's short tour fills three texts a screen reader already knows, in a
-/// polite region that takes no room until then, wrapped inside the page at large text, and its
-/// button says whether they show; only Finish finishes. Mutation: show the tips unasked, mount
-/// them only on the press, drop the live region or the button's expanded state, reorder the tips,
-/// or keep each to one line.
+/// Requirement 2.6: Ready's short tour fills one text a screen reader already knows with its
+/// three tips, a line each, in a polite region that takes no room until then, wrapped inside the
+/// page at large text, and its button says whether they show; only Finish finishes. Mutation:
+/// show the tips unasked, mount them only on the press, give each its own text, drop the live
+/// region or the button's expanded state, reorder the tips, or keep them to one line.
 #[test]
 fn ready_s_short_tour_shows_its_tips_on_the_page_for_readers_and_large_text() {
     use nsh_core::element::Environment;
     use nsh_core::{EventKind, EventPayload, PressEvent};
 
-    const TIPS: [&str; 3] = [
-        "I live in the dock, the short line on your screen. Point at it to see me.",
-        "My card there has Chat, Tasks and Settings.",
-        "You can check or change your shortcut in Settings.",
-    ];
+    // One announcement: several polite changes at once would leave a reader only the last.
+    const TIPS: &str = "I live in the dock, the short line on your screen. Point at it to see me.\n\
+                        My card there has Chat, Tasks and Settings.\n\
+                        You can check or change your shortcut in Settings.";
     for (width, scale) in [(440.0, 1.0), (360.0, 2.25)] {
         let mut core = Core::new(
             crate::platform::TextEngine::default(),
@@ -2798,8 +2797,8 @@ fn ready_s_short_tour_shows_its_tips_on_the_page_for_readers_and_large_text() {
         core.mount_root(&Root::new::<ReadyPage>(|| ()));
         let mut items = core.commit().expect("the Ready page").items;
         assert_eq!(
-            TIPS.map(|tip| ready_text(&items, tip)),
-            [None; 3],
+            ready_text(&items, TIPS),
+            None,
             "no tips before they are asked for"
         );
         let button = |items: &[MountItem], label: &str| {
@@ -2840,26 +2839,20 @@ fn ready_s_short_tour_shows_its_tips_on_the_page_for_readers_and_large_text() {
                 _ => None,
             })
             .expect("the page's scroll content");
-        let mut above = page.origin.y;
-        for tip in TIPS {
-            let bounds = tip_a_reader_hears(&items, idle, tip);
-            assert!(
-                bounds.origin.x >= page.origin.x
-                    && bounds.right() <= page.right()
-                    && bounds.origin.y >= above
-                    && bounds.bottom() <= page.bottom(),
-                "{tip:?} at {width} wide and {scale}x is inside the page, below the one before: \
-                 {bounds:?} in {page:?}"
-            );
-            if scale > 1.0 {
-                // One 20-point line at this scale is 45 points; every tip is wider than the page.
-                assert!(
-                    bounds.size.height >= Points(90.0),
-                    "{tip:?} wraps: {bounds:?}"
-                );
-            }
-            above = bounds.bottom();
-        }
+        let bounds = tip_a_reader_hears(&items, idle, TIPS);
+        assert!(
+            bounds.origin.x >= page.origin.x
+                && bounds.right() <= page.right()
+                && bounds.origin.y >= page.origin.y
+                && bounds.bottom() <= page.bottom(),
+            "the tips at {width} wide and {scale}x are inside the page: {bounds:?} in {page:?}"
+        );
+        // One 20-point line is 45 points at 225%, where each tip is wider than the page.
+        let lines = if scale > 1.0 { 6.0 } else { 3.0 };
+        assert!(
+            bounds.size.height >= Points(lines * 20.0 * scale),
+            "three tips, wrapped: {bounds:?}"
+        );
 
         press(&mut core, button(&items, "Finish"));
         assert_eq!(READY_INPUTS.take(), ["Finish"]);

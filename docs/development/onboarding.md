@@ -107,9 +107,11 @@ this window didn't ask for (another page, or no press) still closes quietly with
 way past it. The tips live in Welcome rather than on the dock because the dock takes no keyboard
 focus and its card has a fixed height: on the page they wrap at any text size and stay for as
 long as they are wanted. For screen readers the button reports expanded or collapsed, and the
-three texts are mounted empty in a polite live region of no height and filled on the press: the
-Windows and macOS backends announce a text that changes in a live region, not one that is newly
-mounted. Focus stays on the button. The choice is the page's own state: the pump isn't told,
+tips are one text, a line each, mounted empty in a polite live region of no height and filled on
+the press. The Windows and macOS backends announce a text that changes in a live region, not one
+that is newly mounted, and Windows asks a reader to keep only the most recent of several polite
+changes, so three texts changing together could lose all but the last.
+Focus stays on the button. The choice is the page's own state: the pump isn't told,
 nothing is timed or saved, and leaving Ready forgets it. A fuller tutorial would replace the
 three tips behind the same button.
 

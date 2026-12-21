@@ -176,8 +176,9 @@ fn ready_page(screen: Signal<Screen>, strings: &Strings) -> impl IntoElement {
                         .expanded(move || Some(touring.get())),
                     ),
                 )
-                // The tips' texts are mounted empty and filled on the press: a screen reader is
-                // told of a text that changes in a live region, not of one that is new.
+                // The tips are one text, mounted empty and filled on the press: a screen reader is
+                // told of a text that changes in a live region, not of a new one, and of several
+                // polite changes at once it keeps only the last.
                 .child(
                     view()
                         .accessibility_live_region(|| LiveRegion::Polite)
@@ -189,21 +190,16 @@ fn ready_page(screen: Signal<Screen>, strings: &Strings) -> impl IntoElement {
                                 px(0.0).into()
                             }
                         })
-                        .child(
-                            view()
-                                .pt(|| px(length(Size::GapGroupHeader, 8.0)))
-                                .gap(|| px(length(Size::GapCard, 6.0)))
-                                .children(TOUR.map(|tip| {
-                                    let tip = catalog().get(tip);
-                                    body(move || {
-                                        if touring.get() {
-                                            tip.clone()
-                                        } else {
-                                            String::new()
-                                        }
-                                    })
-                                })),
-                        ),
+                        .child(view().pt(|| px(length(Size::GapGroupHeader, 8.0))).child({
+                            let tips = TOUR.map(|tip| strings.get(tip)).join("\n");
+                            body(move || {
+                                if touring.get() {
+                                    tips.clone()
+                                } else {
+                                    String::new()
+                                }
+                            })
+                        })),
                 ),
         )
         .child(nsh_core::element::when(
