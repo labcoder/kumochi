@@ -648,7 +648,10 @@ captures a display, its `DISPLAY_CAPTURE`, so Windows offers screen holds and ev
 platform reads `Unsupported`.
 
 The gate itself is `runtime/screen_gate.rs`, one for every route. It takes a route and a model
-slug, never an effort. `ChatGPT` reads its account's catalog. The direct Anthropic key route ships with its picture switch on, but the
+slug, never an effort. `ChatGPT` reads its account's catalog. Only the Windows Gate screen marks
+replay reads its offline model's image capability from the replay's catalog instead. It still
+needs a screen worker, display capture support and the show-screen setting. The direct Anthropic
+key route ships with its picture switch on, but the
 selected model must still be offered by the current verified key and explicitly report image
 input support in that key's fresh catalog. Claude Code's picture switch is on in every build,
 and every model takes pictures on every version; a CLI that refuses one fails that question.

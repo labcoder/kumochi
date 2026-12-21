@@ -3,7 +3,7 @@ use kumochi_protocol::message::{
     ScreenOff, UserError,
 };
 
-use super::claude;
+use super::available_offer;
 use crate::coordinator::{Availability, PictureRoutes, Ready};
 
 fn slug(text: &str) -> ModelSlug {
@@ -77,7 +77,7 @@ fn the_shipped_claude_routes_show_their_picture_capable_models() {
         ),
     ] {
         assert_eq!(
-            claude(
+            available_offer(
                 &ready(images),
                 route(&choice(kind)),
                 PictureRoutes::SHIPPED,
@@ -94,7 +94,8 @@ fn the_shipped_claude_routes_show_their_picture_capable_models() {
 fn each_claude_switch_opens_only_its_own_route() {
     let key = PictureRoutes::new(true, false);
     let code = PictureRoutes::new(false, true);
-    let gate = |kind, routes| claude(&ready(&["seen"]), route(&choice(kind)), routes, true, true);
+    let gate =
+        |kind, routes| available_offer(&ready(&["seen"]), route(&choice(kind)), routes, true, true);
     assert_eq!(
         gate(ConnectionKind::AnthropicKey, key),
         on(ConnectionKind::AnthropicKey)
@@ -169,7 +170,7 @@ fn the_claude_gate_checks_capture_then_the_setting_then_the_route_then_the_model
     ];
     for (index, (availability, capture, enabled, expected)) in cases.into_iter().enumerate() {
         assert_eq!(
-            claude(&availability, route(&choice(kind)), BOTH, capture, enabled),
+            available_offer(&availability, route(&choice(kind)), BOTH, capture, enabled),
             expected,
             "case {index}",
         );
@@ -181,7 +182,7 @@ fn a_picture_fact_for_an_unlisted_model_shows_nothing() {
     let mut chosen = choice(ConnectionKind::ClaudeCode);
     chosen.model = slug("gone");
     assert_eq!(
-        claude(&ready(&["gone"]), route(&chosen), BOTH, true, true),
+        available_offer(&ready(&["gone"]), route(&chosen), BOTH, true, true),
         ScreenHolds::Off(ScreenOff::ModelCantSee),
     );
 }
