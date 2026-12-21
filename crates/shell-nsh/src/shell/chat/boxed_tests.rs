@@ -562,14 +562,7 @@ fn clear_and_erase_leave_no_held_words_to_recover_on_loss() {
         let mut chat = chat_open();
         assert_eq!(chat.mount(1).1, "");
         hold_tests::thinking_in_chat(&mut chat.shell);
-        let _ = chat.shell.apply(LinkEvent::Data {
-            generation: 1,
-            message: DataToShell::HoldWords {
-                gesture: GestureId(1),
-                words: MARK.into(),
-            },
-            bytes: 40,
-        });
+        held_words(&mut chat, MARK);
 
         if erase {
             let asked = chat.shell.chat.runs_mut().confirm_erase(
@@ -612,17 +605,20 @@ fn clear_and_erase_leave_no_held_words_to_recover_on_loss() {
             LinkState::Reconnecting
         };
         let _ = chat.shell.apply(LinkEvent::State(state));
-        let writes = chat.box_told().len();
+        let restored = chat.box_told().into_iter().find_map(|told| match told {
+            BoxTold::Fill(write) => Some(write.words.as_str().to_owned()),
+            _ => None,
+        });
         let held = chat
             .shell
             .chat
             .custody(|custody| custody.held(SlotKey::Kumo));
-        (writes, held)
+        (restored, held)
     });
     assert_eq!(
         observed,
-        [(0, None); 4],
-        "no box writes or held item for (erase, replied) {cases:?}"
+        [const { (None, None) }; 4],
+        "no words filled or held for (erase, replied) {cases:?}"
     );
 }
 
