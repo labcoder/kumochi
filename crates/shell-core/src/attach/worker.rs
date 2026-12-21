@@ -24,10 +24,9 @@ pub enum SealError {
     /// This system can't start a contained worker, or the start failed.
     #[error("the sealing worker couldn't start")]
     Unavailable,
-    /// The picked file isn't one local regular file with its content present, couldn't be read,
-    /// or changed length while it was read.
+    /// The picked file wasn't read, for the reason it carries.
     #[error("the picked file couldn't be read")]
-    Unreadable,
+    Unreadable(Unread),
     /// The image was refused, by the worker or, over the input cap, before one started.
     #[error(transparent)]
     Refused(#[from] Refusal),
@@ -42,6 +41,26 @@ pub enum SealError {
     /// is read at a time.
     #[error("another picked file is still being read")]
     Busy,
+}
+
+/// Why a picked file wasn't read, so the user can be told what would help. It carries no path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unread {
+    /// It isn't there.
+    Missing,
+    /// Its content isn't on this device: a cloud placeholder, an offline file, or a file on a
+    /// network share or mapped drive.
+    NotHere,
+    /// It isn't a regular file: a folder, a link or a device.
+    NotAFile,
+    /// Another app has it open for writing.
+    InUse,
+    /// This user can't read it.
+    Denied,
+    /// It changed length while it was read.
+    Changed,
+    /// Opening or reading it failed for another reason.
+    Failed,
 }
 
 /// Seals `input` to `fit` in a sealing worker started from the brain's `exe`, ending it at

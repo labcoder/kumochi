@@ -4,11 +4,12 @@ use std::io;
 /// No checked open of a picked file here: intake fails closed.
 pub(crate) mod picked {
     use std::fs::File;
-    use std::io;
     use std::path::Path;
 
-    pub(crate) fn open(_: &Path) -> io::Result<(File, u64)> {
-        Err(io::ErrorKind::Unsupported.into())
+    use crate::attach::SealError;
+
+    pub(crate) fn open(_: &Path) -> Result<(File, u64), SealError> {
+        Err(SealError::Unavailable)
     }
 
     /// Nothing to cancel: no picked file is ever opened here.
