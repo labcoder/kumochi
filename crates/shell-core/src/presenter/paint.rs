@@ -10,7 +10,10 @@ use std::{
 };
 
 use kumochi_protocol::message::{MAX_VISIBLE_SCENES, SceneId};
-use kumochi_scene::{Frame, PreparedActivation, SceneView, layout::CardRect, theme::Theme};
+use kumochi_scene::{
+    Frame, Handle, PreparedActivation, SceneView, layout::CardRect, limits::MAX_SCREEN_MARKS,
+    theme::Theme,
+};
 
 use super::{
     Broken, Effect, Presenter,
@@ -42,6 +45,7 @@ enum SlotMotion {
 
 pub(super) struct Slot {
     pub(super) frame: Frame,
+    pub(super) dismissed: [Option<Handle>; MAX_SCREEN_MARKS],
     /// Staged from the view this frame samples; it goes wherever the frame goes.
     cache: RefCell<Box<dyn SceneCache>>,
     /// Changes whenever the scene's view is replaced, so an older paint never counts.
@@ -68,6 +72,12 @@ pub(super) struct Slot {
 }
 
 impl Slot {
+    pub(super) fn hide_dismissed_marks(&mut self) {
+        if self.dismissed[0].is_some() {
+            self.frame.hide_items(&self.dismissed);
+        }
+    }
+
     pub(super) fn draws_ink(&self) -> bool {
         !self.failed.get() && !self.frame.items().is_empty()
     }
@@ -163,6 +173,7 @@ impl Frames {
             scene,
             Slot {
                 frame,
+                dismissed: [None; MAX_SCREEN_MARKS],
                 cache: RefCell::new(cache),
                 epoch,
                 sampled: None,
@@ -265,6 +276,7 @@ impl Frames {
         if let Some(at) = slot.sampled_ms {
             view.frame(at, &mut slot.frame)
                 .expect("placement preserves the view generation");
+            slot.hide_dismissed_marks();
         }
         slot.card = view.card();
         slot.backing = match (slot.backing, slot.card) {
@@ -336,6 +348,7 @@ impl Frames {
             if view.frame(now_ms, &mut slot.frame).is_err() {
                 return Err(scene);
             }
+            slot.hide_dismissed_marks();
             let bound = Some(view.activated());
             // The layout only moves with the bound, so the backing is resolved once a bound.
             if slot.sampled != bound {

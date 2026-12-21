@@ -448,6 +448,25 @@ impl Drawing {
         self.clear_scenes(scenes, out);
     }
 
+    pub(super) fn dismiss(
+        &mut self,
+        scene: SceneId,
+        revision: u32,
+        cut_revision: u32,
+        out: &mut Output,
+    ) {
+        let Some(at) = self.live(scene) else {
+            return;
+        };
+        let state = &self.scenes[at].state;
+        if state.header().surface == Surface::Overlay
+            && state.revision() == revision
+            && state.cut_revision() == cut_revision
+        {
+            self.clear_scenes(&[scene], out);
+        }
+    }
+
     pub(super) fn scene_failed(&mut self, scene: SceneId, out: &mut Output) {
         let Some(at) = self.live(scene) else {
             return;

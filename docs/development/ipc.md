@@ -1921,6 +1921,13 @@ tags and bytes do not change. Mixed builds still fail their build-id handshake.
 | Control, brain to shell | `DrawingNotReturned` | A run whose `done` outcome is stored called `draw`, and the shell refused every step it committed, if any; fixed localized feedback for its thread/run. |
 | Control, shell to brain | `SceneFailed` | A terminal whole-scene refusal, distinct from a user clear; the brain already owns its originating run/thread. |
 | Control, shell to brain | `SceneSkipped { scene }` | The shell skipped a screen scene because the user's screen may have changed since its picture, so nothing of it was shown. Appended as tag 31, after `ScreenRelease`; it carries only the id. |
+| Control, shell to brain | `DismissDrawing { scene, revision, cut_revision }` | Appended. Retires one overlay card only if its commit and cut revisions still match. Success uses `ScenesRemoved`; stale requests do nothing. |
+
+The brain checks a dismissal after older queued drawing work. A newer commit or cut invalidates
+the request. On success the chosen scene leaves, its paint charges are released, and its original
+records stay in history. The run may continue drawing in a new scene with a fresh name; the
+dismissed scene is no longer a continuation target. Other scenes and in-flight newcomers are not
+cleared or interrupted. The shell does not replay a dismissal against a new connection.
 
 `SceneFailed` reports a cause to the brain, including a header refused before the shell knows
 its run. `DrawingReplacementFailed` returns fixed localized feedback to the original conversation

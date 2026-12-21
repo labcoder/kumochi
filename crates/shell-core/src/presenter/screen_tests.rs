@@ -165,6 +165,60 @@ fn shown() -> (Presenter, Instant, Rc<RefCell<Log>>, Vec<Effect>) {
     (presenter, now, log, effects)
 }
 
+#[test]
+fn a_point_dismissal_hides_one_mark_without_resetting_its_peers_or_watch() {
+    use kumochi_scene::Handle;
+
+    use super::super::DismissTarget;
+
+    let (mut presenter, now, log) = watched();
+    release(&mut presenter, AFTER, now);
+    presenter.screen_run(RUN, now);
+    data(&mut presenter, begin_frame(MARKS), now).expect("a screen scene");
+    let source = br#"{"step":{"id":"marks","put":[
+        {"highlight":{"id":"wash","target":{"box":[100,100,100,60]},"style":"marker","enter":"none"}},
+        {"highlight":{"id":"box","target":{"box":[500,100,100,60]},"style":"box","enter":"none"}}
+    ]}}"#;
+    let Record::Step(step) = parse_screen_draw_record(source).expect("two marks") else {
+        panic!("expected the step");
+    };
+    let effects = commit_as(&mut presenter, RUN, MARKS, 0, step, now).expect("mark step");
+    presenter
+        .completed(only_job(effects).run(&mut Shaper), now)
+        .expect("prepared");
+    presenter.advance(GENERATION, now).expect("activated");
+    presenter.sample_at(now).expect("the sampled picture");
+    let frames = presenter.frames();
+    frames.borrow_mut().shown = true;
+    assert!(!frames.borrow().paint(|_, _| Ok::<(), ()>(())));
+    presenter.begin_painted(now);
+    presenter.run_ended(RUN, now);
+    let wash = DismissTarget::Mark(MARKS, Handle::new(1, 0).expect("marker handle"));
+    let outline = DismissTarget::Mark(MARKS, Handle::new(1, 1).expect("outline handle"));
+    assert_eq!(
+        presenter.pick_dismissal(Vec2::new(300.0, 260.0)),
+        Some(wash)
+    );
+    assert_eq!(presenter.pick_dismissal(Vec2::new(1100.0, 260.0)), None);
+    assert_eq!(presenter.dismiss_targets(), [outline, wash]);
+    assert!(
+        presenter
+            .dismiss_presented(wash, ms(now, 500))
+            .expect("dismissal")
+            .is_empty()
+    );
+    assert_eq!(presenter.dismiss_targets(), [outline]);
+    assert_eq!(presenter.pick_dismissal(Vec2::new(300.0, 260.0)), None);
+    let (sample, _) = presenter.sample_at(ms(now, 59_999)).expect("before expiry");
+    assert!(sample.visible);
+    assert_eq!(presenter.dismiss_targets(), [outline]);
+    assert_eq!(counts(&log), (1, 0));
+    let (sample, effects) = presenter.sample_at(ms(now, 60_000)).expect("at expiry");
+    assert!(!sample.visible);
+    assert_eq!(controls(&effects), [&cleared(&[MARKS])]);
+    assert_eq!(counts(&log), (1, 1));
+}
+
 fn cleared(scenes: &[SceneId]) -> ControlToBrain {
     ControlToBrain::ClearDrawing {
         scene_ids: scenes.to_vec(),

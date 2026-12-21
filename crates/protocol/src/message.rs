@@ -721,6 +721,15 @@ pub enum ControlToBrain {
         /// The offer the hold was armed under.
         notice: Option<NoticeRevision>,
     },
+    /// Dismiss one presented overlay card. It is not a run Stop or a bulk clear. Appended.
+    DismissDrawing {
+        /// The card's scene.
+        scene: SceneId,
+        /// The highest committed revision known at confirmation.
+        revision: u32,
+        /// The revision of the last known effective cut, or zero.
+        cut_revision: u32,
+    },
 }
 
 /// The requested change to the local Settings audition.

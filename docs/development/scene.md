@@ -2508,6 +2508,13 @@ connection is ending then anyway. Route B's real presenter replaces the refuser.
 
 ### Screen scenes in the shell
 
+Point dismissal can hide one screen mark in the presenter's frame slot, keyed by its original
+handle. The mask is bounded by the screen scene's lifetime mark cap and leaves with the slot.
+Sampling and re-placement omit that mark from the actual frame, rather than acknowledging an
+empty picture or changing the scene's layout. New handles are still eligible to paint; the watch
+and its existing deadline are unchanged. Picking uses the sampled mark's transform and ink,
+excluding a spotlight's scrim and the hollow center of an outline.
+
 A screen scene's marks point at the screen as it was when a hold was released, so the
 presenter shows one only while its input watch remains valid, and clears it on a qualifying
 input or lifecycle event. Nothing follows a window or detects changed pixels. Windows builds
