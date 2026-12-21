@@ -11,6 +11,7 @@ use kumochi_protocol::geometry::{PhysicalPoint, PhysicalRect};
 use kumochi_protocol::message::GestureId;
 use kumochi_shell_core::input::shortcut::binding::{Action, Route};
 use kumochi_shell_core::link::LinkHandle;
+use kumochi_shell_core::platform::screen_watch::Unstarted;
 use kumochi_shell_core::presence::exclusion::machine::Slot;
 use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::surface::{Failure, Outcome, Receipt, Request};
@@ -127,7 +128,7 @@ impl<T: DormantWatch> Watch for T {
         if let WatchAsk::Start { lease, .. } = ask {
             drop(route.try_send(NativeEvent::WatchStarted {
                 lease,
-                started: false,
+                started: Err(Unstarted::Gone),
             }));
         }
     }
@@ -436,7 +437,7 @@ mod tests {
             heard.try_recv(),
             Ok(NativeEvent::WatchStarted {
                 lease: LeaseGeneration(7),
-                started: false
+                started: Err(Unstarted::Gone)
             })
         ));
         assert!(heard.is_empty(), "a stop is answered by nobody");

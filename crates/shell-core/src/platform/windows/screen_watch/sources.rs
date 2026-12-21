@@ -37,7 +37,7 @@ use windows::core::{HSTRING, PCWSTR};
 use super::super::presence::struct_size;
 use super::Wake;
 use crate::input::TalkHeld;
-use crate::platform::screen_watch::{Changed, MouseTriggers, Sources};
+use crate::platform::screen_watch::{Changed, MouseTriggers, Sources, Unstarted};
 
 /// Posted to the mouse window: arm it for the oldest watch whose bit waits in [`Shared`].
 const ARM: u32 = WM_APP + 1;
@@ -234,6 +234,10 @@ pub trait Native {
     fn registration(&self) -> Registration;
     /// Posts the mouse thread its arm for `changed`. False when it has no window.
     fn arm(&self, changed: Changed) -> bool;
+    /// The mouse thread ended, or never started: no later arm can succeed.
+    fn gone(&self) -> bool {
+        false
+    }
     fn disarm(&self) -> bool;
     fn register(&self) -> bool;
     fn remove(&self) -> bool;
@@ -318,6 +322,10 @@ impl Native for Win32 {
 
     fn disarm(&self) -> bool {
         self.post(DISARM, LPARAM(0))
+    }
+
+    fn gone(&self) -> bool {
+        self.shared.exited.load(Ordering::SeqCst)
     }
 
     fn register(&self) -> bool {
@@ -451,20 +459,25 @@ impl<N: Native> ScreenSources<N> {
 }
 
 impl<N: Native> Sources for ScreenSources<N> {
-    fn start(&mut self, changed: Changed, held: TalkHeld) -> bool {
-        // What a failed stop left goes first, and nothing is armed over it.
-        if !self.release() {
-            return false;
+    fn start(&mut self, changed: Changed, held: TalkHeld) -> Result<(), Unstarted> {
+        // What a failed stop left goes first, here on the UI thread, whether or not the mouse
+        // thread is gone; nothing is armed over it.
+        let released = self.release();
+        if self.native.gone() {
+            return Err(Unstarted::Gone);
+        }
+        if !released {
+            return Err(Unstarted::NotNow);
         }
         // Registering over another component's mouse registration would take it from them,
         // and one that can't be read may be theirs.
         if self.native.registration() != Registration::None {
-            return false;
+            return Err(Unstarted::NotNow);
         }
         // The arm is queued before the registration exists, so no record is handled ahead of
-        // it.
+        // it. Until the mouse thread publishes its window there is nothing to post to.
         if !self.native.arm(changed.clone()) {
-            return false;
+            return Err(Unstarted::NotNow);
         }
         self.registered = self.native.register();
         self.hooked = self.registered && self.native.hook();
@@ -473,11 +486,11 @@ impl<N: Native> Sources for ScreenSources<N> {
             if !self.native.disarm() || left {
                 tracing::warn!(reason = "start", "a screen watch source was left behind");
             }
-            return false;
+            return Err(Unstarted::NotNow);
         }
         self.armed = true;
         super::arm(changed, Arc::clone(&self.wake), held);
-        true
+        Ok(())
     }
 
     fn stop(&mut self) {

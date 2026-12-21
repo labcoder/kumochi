@@ -85,6 +85,16 @@ pub enum MouseTriggers {
     KeepShownMarksOnClick,
 }
 
+/// Why [`Sources::start`] didn't start the sources.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unstarted {
+    /// Not this time: a source isn't ready yet, another component holds what it needs, a stop
+    /// left something behind, or the change came first. The next release tries again.
+    NotNow,
+    /// Not for the rest of the process: a source ended and is never started again.
+    Gone,
+}
+
 /// The platform's event sources, held only while a watch listens. Between `start` and `stop`
 /// each of these sets the bit, and nothing else does:
 ///
@@ -115,13 +125,15 @@ pub enum MouseTriggers {
 pub trait Sources {
     /// Starts every source on `changed`, this watch's own bit. `held` names the talk keys
     /// still down from the hold just released: until each comes up, its repeats are the
-    /// hold's and set nothing. False when one couldn't start; the implementation has then
-    /// stopped the others, and the caller shows no marks.
+    /// hold's and set nothing.
     ///
     /// The sources are stopped when this is called. The shell reports every recognized hold
     /// with `screen_changed` before that hold's release, which stops any that listen, and
     /// `screen_released` stops any still listening before it calls this.
-    fn start(&mut self, changed: Changed, held: TalkHeld) -> bool;
+    /// # Errors
+    /// One couldn't start, and why; the implementation has then stopped the others, and the
+    /// caller shows no marks.
+    fn start(&mut self, changed: Changed, held: TalkHeld) -> Result<(), Unstarted>;
 
     /// Stops every source. Work of theirs that was queued or in flight, or a source's own
     /// end, can still set this watch's own bit afterwards and wake the UI for it; none of it
