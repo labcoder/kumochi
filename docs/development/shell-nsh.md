@@ -730,7 +730,10 @@ Changing it never quits the app or cancels a question already waiting for captur
 A fresh Quit uses the latest confirmed setting.
 
 While a working-task quit question can still be canceled, General replaces Quit with
-**Cancel Quit**. The button belongs to the displayed question ticket and settings generation.
+**Cancel Quit**. The question initially takes the keyboard on Cancel. Once it has received
+focus, it doesn't take it back when the user moves to another window. General's action may
+start below the fold in the Settings scroll view; keyboard traversal should reveal it.
+The button belongs to the displayed question ticket and settings generation.
 The button's root reports Focus and Blur in event order: a press can follow either before
 the next commit. With keyboard as the last input, pressing the focused action queues focus
 for General's selected sidebar tab only in the still-active Settings host whose window reports
