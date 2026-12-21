@@ -96,9 +96,10 @@ keeps the 30 px width limit.
 The stage can exercise the mask without selecting it for the live hold, which still uses
 Lyon, as do picture strokes. The dormant path reuses the hold's upload slot. Its shader
 interpolates capsule offsets and hold-relative age, writing max alpha into the core and rim
-channels of a four-sample RG8 coverage texture. The final draw picks core where its alpha
-is nonzero, and the rim contributes only coverage beyond the core's alpha. This preserves
-a fresh rim crossing a faded core without building up opacity on retraces. The pass blends
+channels of a four-sample RG8 coverage texture. The final draw adds the core's coverage
+and only the part of the rim's coverage above it, with alpha equal to the larger of the
+two channels. This preserves a fresh rim crossing a faded core without building up
+opacity on retraces. The pass blends
 once per sample over the pictures before the existing resolve. The full-target texture
 and 16 bytes of parameters are charged to the existing GPU budget; exceeding it refuses
 the mask rather than allocating beyond it.
