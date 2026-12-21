@@ -352,17 +352,19 @@ It blocks, so it runs off the UI thread:
   and a file on a network share or mapped drive: the device under the handle must not mark itself
   remote, and a failed device query is refused too.
   Attributes are read before the open through a handle with no data access, so the open can't
-  fetch a placeholder's content, and checked again on the handle. The length comes from that
-  handle.
+  fetch a placeholder's content, and checked again on the handle, whose checks also refuse a
+  device. The length comes from that handle.
 - A length over 25 MiB is `InputTooLarge`, and an empty file `UnsupportedFormat`, before anything
   is read. It reads exactly that many bytes, 64 KiB at a time, into a buffer zeroed on drop,
   checking the deadline between reads, then reads once more. A file that ends early, or has more
   below the cap, changed while it was read and is `Unreadable`; more at the cap is
   `InputTooLarge`.
-- The deadline is checked between reads and bounds the seal, but not the open or a read in
-  progress. Refusing a handle on a network redirector's device and placeholder files doesn't make
-  every read a fast local one: a cloud-synced folder's file whose content is present, or a disk
-  served by a user-mode driver, still opens and can stall a read.
+- The open and the reads run on their own thread, which opens nothing once the deadline has
+  passed, and the caller waits for it only until the deadline. Then that thread's blocking open
+  or read is cancelled (`CancelSynchronousIo` on Windows) and the caller gets `TimedOut` at once.
+  An open or read the OS can't cancel, such as a stalled disk served by a user-mode driver, ends
+  on its own later; what it read is zeroed then. Until it ends, another intake is `Busy`
+  and starts no thread, so stalled readers don't pile up. The deadline also bounds the seal.
 - Elsewhere the open fails closed, as `Unavailable`.
 
 ### The sealing worker

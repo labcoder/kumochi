@@ -1,9 +1,13 @@
 use std::io::{self, Cursor, Read};
 use std::path::Path;
+use std::sync::atomic::AtomicBool;
+use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::{CHUNK, INPUT_CAP, Refusal, SealError, read, seal_file};
+use super::{CHUNK, INPUT_CAP, Refusal, SealError, read, seal_file, until};
+use zeroize::Zeroizing;
+
 use crate::attach::Fit;
 
 fn soon() -> Instant {
@@ -135,6 +139,89 @@ fn the_deadline_stops_the_read() {
         started.elapsed() < Duration::from_secs(1),
         "{:?}",
         started.elapsed()
+    );
+}
+
+#[test]
+fn the_deadline_stops_the_check_for_more() {
+    let at = Instant::now() + Duration::from_millis(100);
+    let last = read(Slow(Duration::from_millis(150)), 10, at);
+    assert_eq!(last.map(drop), Err(SealError::TimedOut));
+}
+
+#[test]
+fn the_deadline_bounds_an_intake_that_never_returns() {
+    static READING: AtomicBool = AtomicBool::new(false);
+    let started = Instant::now();
+    let held = until(&READING, started + Duration::from_millis(100), || {
+        thread::sleep(Duration::from_secs(30));
+        Ok(Zeroizing::new(vec![1]))
+    });
+    assert_eq!(held.map(drop), Err(SealError::TimedOut));
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "{:?}",
+        started.elapsed()
+    );
+}
+
+#[test]
+fn an_intake_before_the_deadline_returns_its_own_answer() {
+    static READING: AtomicBool = AtomicBool::new(false);
+    let read = until(&READING, soon(), || Ok(Zeroizing::new(vec![1, 2])));
+    assert_eq!(read.map(|input| input.to_vec()), Ok(vec![1, 2]));
+    let refused = until(&READING, soon(), || Err(SealError::Unreadable));
+    assert_eq!(refused.map(drop), Err(SealError::Unreadable));
+}
+
+#[test]
+fn an_intake_that_panics_is_unavailable() {
+    static READING: AtomicBool = AtomicBool::new(false);
+    let panicked = until(&READING, soon(), || panic!("the intake failed"));
+    assert_eq!(panicked.map(drop), Err(SealError::Unavailable));
+    let after = until(&READING, soon(), || Ok(Zeroizing::new(vec![1])));
+    assert_eq!(after.map(|input| input.to_vec()), Ok(vec![1]));
+}
+
+#[test]
+fn a_new_intake_is_busy_while_a_reader_still_runs() {
+    static READING: AtomicBool = AtomicBool::new(false);
+    let (began, running) = mpsc::channel::<()>();
+    let (release, held) = mpsc::channel::<()>();
+    let first = thread::spawn(move || {
+        until(&READING, soon(), move || {
+            began.send(()).expect("the test listens");
+            held.recv().expect("released");
+            Err(SealError::Unreadable)
+        })
+    });
+    running.recv().expect("the first reader runs");
+    let (ran, started) = mpsc::channel::<()>();
+    let refused = until(&READING, soon(), move || {
+        ran.send(()).expect("the test listens");
+        Ok(Zeroizing::new(vec![1]))
+    });
+    assert_eq!(refused.map(drop), Err(SealError::Busy));
+    assert_eq!(started.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+    release.send(()).expect("the first reader still runs");
+    let answered = first.join().expect("the first intake returned");
+    assert_eq!(answered.map(drop), Err(SealError::Unreadable));
+    let again = until(&READING, soon(), || Ok(Zeroizing::new(vec![2])));
+    assert_eq!(again.map(|input| input.to_vec()), Ok(vec![2]));
+}
+
+#[test]
+fn a_reader_started_after_the_deadline_opens_nothing() {
+    static READING: AtomicBool = AtomicBool::new(false);
+    let (ran, started) = mpsc::channel::<()>();
+    let late = until(&READING, Instant::now(), move || {
+        ran.send(()).expect("the test listens");
+        Ok(Zeroizing::new(vec![1]))
+    });
+    assert_eq!(late.map(drop), Err(SealError::TimedOut));
+    assert_eq!(
+        started.recv_timeout(Duration::from_secs(5)),
+        Err(mpsc::RecvTimeoutError::Disconnected)
     );
 }
 
