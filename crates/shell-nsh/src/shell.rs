@@ -949,6 +949,8 @@ pub(crate) struct Shell {
     page: Page,
     onboarding_run: ThisRun,
     welcome_finish: welcome::FinishOffer,
+    /// The tour after Welcome: when it began, and the end of the line its wake is armed for.
+    tour: Option<(Instant, Instant)>,
     welcome_name_advance: NameAdvance,
     /// Settings › Models' picker, while it's open, and the host and view it was opened from.
     settings_picker: Option<(
@@ -1058,6 +1060,7 @@ impl Shell {
             page: Page::Hidden,
             onboarding_run: ThisRun::Owed,
             welcome_finish: welcome::FinishOffer::Idle,
+            tour: None,
             welcome_name_advance: NameAdvance::default(),
             settings_picker: None,
             screen: Screen::default(),
@@ -1658,6 +1661,7 @@ impl Shell {
         self.capture.tick(now, woke);
         self.surface(SurfaceEvent::Tick, now);
         self.recovery_ticked(now, woke);
+        self.welcome_ticked(now, woke);
     }
 
     /// The peek's line while the answer on screen lost its marks to a changed screen.
@@ -1743,7 +1747,7 @@ impl Shell {
             self.hold.failed(now).map(|(_, text)| text),
             self.attention.working(),
         )
-        .marks(self.marks_line())
+        .marks(self.marks_line().or_else(|| self.tour_line(now)))
         .escape(self.escape_control(now), self.escape_held(now))
         .stops(stops.as_deref());
         let event = match (key.status_word(), view.facts.run) {

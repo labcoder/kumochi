@@ -33,6 +33,8 @@ pub(crate) struct Detail {
     pub(crate) saving: bool,
     pub(crate) error: Option<Error>,
     pub(crate) finish_error: bool,
+    /// Kumo is leaving Ready for the dock, which lies this way: across then down, each -1, 0 or 1.
+    pub(crate) leaving: Option<[i8; 2]>,
 }
 
 pub(crate) enum WelcomeInput {
@@ -41,6 +43,8 @@ pub(crate) enum WelcomeInput {
     Name(String),
     SaveName,
     Finish,
+    /// Finish, then the short tour from the dock.
+    Tour,
     /// A press on a Welcome permission row.
     Grant(GrantPress),
 }
@@ -53,6 +57,7 @@ impl fmt::Debug for WelcomeInput {
             Self::Name(_) => "Name",
             Self::SaveName => "SaveName",
             Self::Finish => "Finish",
+            Self::Tour => "Tour",
             Self::Grant(_) => "Grant",
         })
     }
@@ -138,18 +143,7 @@ pub(super) fn welcome(
                 Welcome::Voice => {
                     voice_page(Rc::clone(&strings), screen, window, voice).into_element()
                 }
-                Welcome::Ready => view()
-                    .gap(|| px(length(Size::GapGroupHeader, 8.0)))
-                    .child(body(strings.get(Text::OnboardingReadyHelp)))
-                    .child(nsh_core::element::when(
-                        move || screen.with(|s| s.welcome.finish_error),
-                        || {
-                            view()
-                                .accessibility_live_region(|| LiveRegion::Polite)
-                                .child(muted(catalog().get(Text::OnboardingSaveRefused)))
-                        },
-                    ))
-                    .into_element(),
+                Welcome::Ready => ready_page(screen, send.clone(), &strings).into_element(),
             }),
         )
         .child(navigation(
@@ -159,6 +153,31 @@ pub(super) fn welcome(
             send,
             finish_later,
             &strings,
+        ))
+}
+
+/// Ready's body: the tour beside the footer's Finish, and a refused finish's line.
+fn ready_page(
+    screen: Signal<Screen>,
+    send: impl Fn(WelcomeInput) + 'static,
+    strings: &Strings,
+) -> impl IntoElement {
+    view()
+        .gap(|| px(length(Size::GapGroupHeader, 8.0)))
+        .child(body(strings.get(Text::OnboardingReadyHelp)))
+        .child(view().items_start().child(action(
+            strings.get(Text::OnboardingTour),
+            Kind::Secondary,
+            move || screen.with(|s| s.welcome.generation.is_none() || s.welcome.saving),
+            move || send(WelcomeInput::Tour),
+        )))
+        .child(nsh_core::element::when(
+            move || screen.with(|s| s.welcome.finish_error),
+            || {
+                view()
+                    .accessibility_live_region(|| LiveRegion::Polite)
+                    .child(muted(catalog().get(Text::OnboardingSaveRefused)))
+            },
         ))
 }
 
@@ -208,11 +227,15 @@ fn screen_disclosure(screen: Signal<Screen>, strings: &Rc<Strings>) -> nsh_core:
 
 /// Kumo above the step: on Voice, listening while the microphone check does.
 fn face(step: Welcome, settings: Settings) -> nsh_core::element::View {
-    use crate::ui::kumo::view::{listening_face, welcome_face};
+    use crate::ui::kumo::view::{leaving_face, listening_face, welcome_face};
+    let screen = settings.screen;
+    if step == Welcome::Ready {
+        let leaving = computed(move || screen.with(|s| s.welcome.leaving));
+        return leaving_face(step, move || leaving.get());
+    }
     if step != Welcome::Voice {
         return welcome_face(step);
     }
-    let screen = settings.screen;
     let listening = move || screen.with(|s| s.voice.as_ref().is_some_and(|v| v.check().listening));
     listening_face(listening, settings.heard, settings.appearance.saved)
 }

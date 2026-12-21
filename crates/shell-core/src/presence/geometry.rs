@@ -63,6 +63,14 @@ impl Position {
         }
     }
 
+    /// Which way the dock lies from the middle of its work area: across then down, each -1, 0
+    /// or 1. `Center` is `[0, 0]`.
+    pub fn toward(self) -> [i8; 2] {
+        let sign = |axis: i32| i8::try_from(axis - 1).unwrap_or(0);
+        let (column, row) = self.standard_axes();
+        [sign(column), sign(row)]
+    }
+
     /// The nearest named position on the same edge, with ties toward the lower permille.
     pub fn standard_index(self) -> usize {
         let (column, row) = self.standard_axes();
@@ -285,6 +293,18 @@ fn contains([x, y, width, height]: [i32; 4], [px, py]: [i32; 2]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{DockEdge, PanelVisibility, Permille, Position};
+
+    #[test]
+    fn toward_names_the_dock_s_side_of_its_work_area() {
+        let right = Position::Along {
+            edge: DockEdge::Right,
+            permille: Permille::ZERO,
+        };
+        assert_eq!(Position::TopCenter.toward(), [0, -1]);
+        assert_eq!(Position::BottomLeft.toward(), [-1, 1]);
+        assert_eq!(Position::Center.toward(), [0, 0]);
+        assert_eq!(right.toward(), [1, 0]);
+    }
 
     #[test]
     fn every_saved_position_maps_to_its_tray_and_geometry_entry() {

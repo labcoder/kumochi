@@ -2678,3 +2678,247 @@ fn the_profile_folder_is_released_at_the_open_s_answer_or_its_bound() {
         "the late answer counts"
     );
 }
+
+thread_local! {
+    static READY_SCREENS: Cell<Option<async_channel::Receiver<Screen>>> = const { Cell::new(None) };
+    static READY_INPUTS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+fn ready_screen(leaving: Option<[i8; 2]>) -> Screen {
+    Screen {
+        page: Page::Welcome(Welcome::Ready),
+        assistant: "Kumo".to_owned(),
+        welcome: super::super::welcome_view::Detail {
+            generation: Some(1),
+            saving: leaving.is_some(),
+            leaving,
+            ..Default::default()
+        },
+        ..Screen::default()
+    }
+}
+
+/// Welcome's Ready page as the app window mounts it; each screen sent replaces the pump's, and
+/// each input it tells the pump lands in `READY_INPUTS` by kind.
+struct ReadyPage;
+
+impl Component for ReadyPage {
+    type Props = ();
+    type Event = NoEvent;
+
+    fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+        let screen = signal(ready_screen(None));
+        if let Some(screens) = READY_SCREENS.take() {
+            spawn(async move {
+                while let Ok(next) = screens.recv().await {
+                    screen.set(next);
+                }
+            });
+        }
+        super::super::welcome_view::welcome(
+            Welcome::Ready,
+            0,
+            Settings {
+                screen,
+                ..Settings::new(super::super::shortcut_section)
+            },
+            |_| {},
+            |_, _, _, input| {
+                READY_INPUTS.with_borrow_mut(|inputs| inputs.push(format!("{input:?}")));
+            },
+            Rc::default(),
+        )
+    }
+}
+
+/// Requirement 2.6: Ready offers the tour beside Finish, each telling the pump its own choice,
+/// and both are disabled while the leave plays. Mutation: send Finish from the tour button, or
+/// leave it enabled while leaving.
+#[test]
+fn ready_offers_a_short_tour_beside_finish_until_kumo_leaves() {
+    use nsh_core::{EventKind, EventPayload, PressEvent};
+
+    let mut core = Core::new(
+        crate::platform::TextEngine::default(),
+        Size::new(Points(440.0), Points(620.0)),
+    );
+    core.set_tokens(theme::tokens().expect("the product theme"));
+    let (post, screens) = async_channel::bounded(1);
+    READY_SCREENS.set(Some(screens));
+    READY_INPUTS.take();
+    core.mount_root(&Root::new::<ReadyPage>(|| ()));
+    let items = core.commit().expect("the Ready page").items;
+    let button = |label: &str| {
+        let text = items
+            .iter()
+            .find_map(|item| match item {
+                MountItem::Text { id, text, .. } if &*text.text == label => Some(*id),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("no {label}"));
+        items
+            .iter()
+            .find_map(|item| match item {
+                MountItem::Insert { parent, child, .. } if *child == text => Some(*parent),
+                _ => None,
+            })
+            .expect("its button")
+    };
+    let [tour, finish] = ["Take a short tour", "Finish"].map(button);
+    let press = |core: &mut Core<_>, button| {
+        core.component_event(
+            button,
+            EventKind::Press,
+            &EventPayload::Press(PressEvent::default()),
+        );
+    };
+    press(&mut core, tour);
+    press(&mut core, finish);
+    assert_eq!(READY_INPUTS.take(), ["Tour", "Finish"]);
+
+    let disabled = |items: &[MountItem], button| {
+        items.iter().rev().find_map(|item| match item {
+            MountItem::ViewProps { id, props } if *id == button => {
+                Some(props.accessibility.state.disabled)
+            }
+            _ => None,
+        })
+    };
+    assert_eq!(
+        [tour, finish].map(|button| disabled(&items, button)),
+        [Some(false); 2]
+    );
+    post.try_send(ready_screen(Some([0, -1])))
+        .expect("room for one screen");
+    core.run_component_tasks();
+    let leaving = core.commit().expect("the leave redraws the page").items;
+    assert_eq!(
+        [tour, finish].map(|button| disabled(&leaving, button)),
+        [Some(true); 2],
+        "no choice is offered twice"
+    );
+}
+
+thread_local! {
+    static READY_LEAVES: Cell<Option<async_channel::Receiver<[i8; 2]>>> = const { Cell::new(None) };
+}
+
+/// Ready's Kumo alone, leaving once the test says which way the dock lies.
+struct ReadyArt;
+
+impl Component for ReadyArt {
+    type Props = ();
+    type Event = NoEvent;
+
+    fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+        let leaving = signal(None);
+        if let Some(leaves) = READY_LEAVES.take() {
+            spawn(async move {
+                while let Ok(toward) = leaves.recv().await {
+                    leaving.set(Some(toward));
+                }
+            });
+        }
+        crate::ui::kumo::view::leaving_face(Welcome::Ready, move || leaving.get())
+    }
+}
+
+/// The one view whose opacity the leave drives: its offset across and down, scale and opacity.
+fn ready_departure(animator: &mut Animator) -> [f32; 4] {
+    let mut poses = Vec::new();
+    animator.write(Some, |_, values, _| {
+        if let Some(opacity) = values.opacity {
+            let [across, down, scale] = [0, 1, 2].map(|at| values.transform[at]);
+            poses.push([across, down, scale, Some(opacity)].map(|value| value.expect("bound")));
+        }
+    });
+    let [pose] = poses[..] else {
+        panic!("one leaving slot, not {poses:?}");
+    };
+    pose
+}
+
+/// Kumo leaves Ready on its own slot's native bindings: 28 points toward the dock on each axis,
+/// to 60% and clear in 240 ms; reduced motion only fades, in 120 ms; a hidden window animates
+/// nothing. Mutation: move under reduced motion, start while hidden, or jump to the end.
+#[test]
+fn ready_kumo_leaves_toward_the_dock_fades_when_reduced_and_waits_out_a_hidden_window() {
+    use std::time::SystemTime;
+
+    use nsh_core::desktop::{WindowPlacement, WindowState};
+    use nsh_core::element::Environment;
+    use nsh_core::platform::{Idiom, Os};
+    use nsh_core::time::Clock;
+
+    const REST: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
+    let size = Size::new(Points(160.0), Points(64.0));
+    let shown = WindowState::new(
+        nsh_core::Bounds::new(nsh_core::Point::default(), size),
+        WindowPlacement::default(),
+    );
+    let mut hidden = shown;
+    hidden.visible = false;
+    for (toward, reduce_motion, window, gone) in [
+        ([0, -1], false, shown, [0.0, -28.0, 0.6, 0.0]),
+        ([1, 1], false, shown, [28.0, 28.0, 0.6, 0.0]),
+        ([-1, 0], true, shown, [0.0, 0.0, 1.0, 0.0]),
+        ([0, -1], false, hidden, REST),
+    ] {
+        let clock = Clock::manual(SystemTime::UNIX_EPOCH);
+        let _time = clock.enter();
+        let mut core = Core::new(nsh_core::ApproxTextEngine, size);
+        core.set_tokens(theme::tokens().expect("the product theme"));
+        core.set_environment(Environment {
+            window_state: Some(window),
+            reduce_motion,
+            os: Os::Windows,
+            idiom: Idiom::Desktop,
+            ..Environment::default()
+        });
+        let (leave, leaves) = async_channel::bounded(1);
+        READY_LEAVES.set(Some(leaves));
+        core.mount_root(&Root::new::<ReadyArt>(|| ()));
+        let mut animator = Animator::default();
+        welcome_commit(&mut core, &mut animator);
+        // Past the 240 ms arrival, so only the leave can be moving.
+        animator.tick(0.0);
+        animator.tick(0.5);
+        assert_eq!(
+            ready_departure(&mut animator),
+            REST,
+            "at rest before Finish"
+        );
+        let resting = animator.animating();
+
+        leave.try_send(toward).expect("room for the leave");
+        core.run_component_tasks();
+        welcome_commit(&mut core, &mut animator);
+        animator.tick(1.0);
+        if window == hidden {
+            assert_eq!(
+                animator.animating(),
+                resting,
+                "a hidden window starts nothing"
+            );
+        } else {
+            animator.tick(1.06);
+            let [across, down, scale, opacity] = ready_departure(&mut animator);
+            if reduce_motion {
+                assert_eq!([across, down, scale], [0.0, 0.0, 1.0]);
+                assert!(
+                    (opacity - 0.5).abs() < 1e-3,
+                    "halfway through a linear fade"
+                );
+            } else {
+                assert!(
+                    scale > gone[2] && scale < 1.0 && opacity > 0.0 && opacity < 1.0,
+                    "the leave takes its time: {scale} {opacity}"
+                );
+                assert_eq!(across.signum(), gone[0].signum());
+                assert_eq!(down.signum(), gone[1].signum());
+            }
+        }
+        animator.tick(1.25);
+        assert_eq!(ready_departure(&mut animator), gone, "toward {toward:?}");
+    }
+}
