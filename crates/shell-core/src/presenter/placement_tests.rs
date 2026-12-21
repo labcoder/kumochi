@@ -1560,8 +1560,8 @@ fn a_card_cannot_be_dismissed_with_a_committed_step_the_user_never_saw() {
     );
     commit(&mut presenter, LIVE, 1, later, now).expect("committed, not activated");
     let refused = presenter.dismiss_presented(target, now).expect("dismissal");
-    assert!(controls(&refused).is_empty());
-    assert!(presenter.dismiss_targets().is_empty());
+    assert_eq!(controls(&refused), Vec::<&ControlToBrain>::new());
+    assert_eq!(presenter.dismiss_targets(), Vec::<DismissTarget>::new());
 }
 
 #[test]
