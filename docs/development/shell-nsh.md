@@ -1774,6 +1774,9 @@ words (custody.md, "The view's duties"). The box that hands over keeps an editab
 its host's admission, until it enters again: a key it hears meanwhile is late words for the slot it
 left. The active view
 supplies the tab and Settings section when it hands over, and Chat focuses the destination composer.
+A click on Open as window or Back to the dock leaves the keyboard where it was: on Windows a press
+focuses the button it lands on unless a `focusable(false)` view holds it, so the button sits in one,
+and letters typed as the box moves hosts reach the box, not the button. Tab still stops on it.
 The incoming host restores the shared reading place in its own native list viewport. The admitted
 host takes a stamp that decides only which host is admitted; which box writes the words is
 custody's, so an older editor can't overwrite them after a handover.
