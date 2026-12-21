@@ -61,24 +61,6 @@ fn sample(batch: Option<MountBatch>, shown: &[NodeId], focused: &[NodeId]) -> (N
     probe.expect("the mounted Popout marker was asked")
 }
 
-/// The window an admitting batch focuses: a pop-out takes the keyboard only once admitted.
-fn focused_at_admission(batch: Option<MountBatch>) -> Vec<NodeId> {
-    let mut focused = Vec::new();
-    for item in batch.expect("the admitting batch").items {
-        if let MountItem::Command {
-            id,
-            command: Command::Desktop(command),
-        } = item
-        {
-            assert_ne!(*command, DesktopCommand::Request(WindowRequest::Show));
-            if *command == DesktopCommand::Request(WindowRequest::Focus) {
-                focused.push(id);
-            }
-        }
-    }
-    focused
-}
-
 fn native_state(core: &mut MountedCore, host: NodeId, update: impl FnOnce(&mut WindowState)) {
     let bounds = rect(100.0, 80.0, 920.0, 720.0);
     let mut state = WindowState::new(bounds, WindowPlacement::new(WindowMode::Normal, bounds));
@@ -139,7 +121,10 @@ fn reused(sight: Sight) -> (MountedCore, SlotChannels, NodeId, NodeId, Generatio
     let (marker, initial) = sample(core.commit(), &[host], &[]);
     reply(&mut core, marker, sight.reply(initial));
     report(&reports, b, WindowReport::Shown);
-    assert_eq!(focused_at_admission(core.commit()), [host]);
+    assert_eq!(
+        asked(core.commit(), host),
+        [Asked::Activating(true), Asked::Focus]
+    );
     (core, (actions, reports), host, marker, b)
 }
 
@@ -444,7 +429,10 @@ fn an_equal_native_state_cannot_admit_but_its_ordered_marker_can() {
     reply(&mut core, marker, Sight::Visible.reply(serial));
     reply(&mut core, marker, Sight::Focused.reply(serial));
     report(&reports, b, WindowReport::Shown);
-    assert_eq!(focused_at_admission(core.commit()), [host]);
+    assert_eq!(
+        asked(core.commit(), host),
+        [Asked::Activating(true), Asked::Focus]
+    );
     let [Some(Effect::HidePanel { opening: from, .. }), None, None] =
         surfaces.step(now, Event::Window(b, WindowReport::Shown))
     else {
@@ -726,7 +714,10 @@ fn a_reused_settings_pick_admitted_unfocused_lands_on_the_later_focus() {
     assert!(!admitting.items.iter().any(
         |item| matches!(item, MountItem::Command { id, command: Command::Focus } if *id == row)
     ));
-    assert_eq!(focused_at_admission(Some(admitting)), [host]);
+    assert_eq!(
+        asked(Some(admitting), host),
+        [Asked::Activating(true), Asked::Focus]
+    );
     assert_eq!(
         window_landing(&mut core, &actions),
         (Tab::Settings, Some(TRAY_SETTINGS)),

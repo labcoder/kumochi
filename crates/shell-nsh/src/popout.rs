@@ -12,7 +12,7 @@ use kumochi_shell_core::presence::navigation::Intent;
 use kumochi_shell_core::presence::wanted::{Generation, Landing, Tab, WindowReport};
 use nsh_base::theme;
 use nsh_core::JsonValue;
-use nsh_core::desktop::{WindowKind, WindowPosition, WindowState};
+use nsh_core::desktop::{WindowAttributes, WindowKind, WindowPosition, WindowState};
 use nsh_core::element::desktop::{
     Window, WindowRef, current_window, displays, open_window, window,
 };
@@ -38,11 +38,18 @@ use visibility::{SAMPLE, Sight};
 
 const RECHECK: Duration = Duration::from_millis(50);
 
+/// Whether showing or focusing the pop-out activates the app: only while it is the host, from its
+/// admission until it hides, so keys typed as it arrives stay with the box that still writes the
+/// draft, and its admitting focus takes the keyboard on every backend.
+fn activating(on: bool) -> WindowAttributes {
+    let mut attributes = WindowAttributes::default();
+    attributes.activate = Some(on);
+    attributes
+}
+
 fn declaration() -> Window {
-    // It takes the keyboard only once admitted (`Popout::admit`), so keys typed as it arrives
-    // stay with the box that still writes the draft.
     let mut attributes = app_window_attributes();
-    attributes.activate = Some(false);
+    attributes.merge(&activating(false));
     let declared = window()
         .id("popout")
         .kind(WindowKind::Normal)
@@ -269,6 +276,9 @@ impl Popout {
             self.root.run(|| {
                 spawn(async move {
                     timer_until(due).await;
+                    // shortcut: a tray pick never admitted hides here without giving the menu's
+                    // foreground back; its owner lets go at its own five seconds. Give it back
+                    // here if that wait bites.
                     if this.life.get_untracked() == Some(Life { generation, stage })
                         && !(matches!(stage, Stage::Reusing(_)) && this.quitting.get())
                     {
@@ -301,7 +311,9 @@ impl Popout {
             }
             mounted.header.navigation.set(self.view.selected(landing));
         }
-        // A parked window comes back without the keyboard; it takes it once admitted.
+        // A parked window comes back without the keyboard and takes it once admitted. Any other
+        // existing window is still the host, shown or minimized (a repeat, or a tray or peek
+        // reopen under a new generation): its box still writes, so it takes the keyboard at once.
         if matches!(stage, Stage::Reusing(_)) {
             window.show();
         } else {
@@ -543,6 +555,7 @@ impl Popout {
         }
         let window = self.window.borrow().clone();
         if let Some(window) = window {
+            window.set(activating(false));
             window.hide();
             let this = Rc::clone(self);
             ask(
@@ -601,6 +614,7 @@ impl Popout {
         if matches!(life.stage, Stage::Opening | Stage::Reusing(_)) {
             mounted.writer.set(Some(self.view.claim()));
             if let Some(window) = self.window.borrow().as_ref() {
+                window.set(activating(true));
                 window.focus();
             }
         }

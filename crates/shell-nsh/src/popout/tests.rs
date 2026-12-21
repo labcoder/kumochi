@@ -161,7 +161,16 @@ fn shown_state(
     core.run_component_tasks();
 }
 
-fn focused_in(batch: Option<nsh_core::MountBatch>) -> Vec<NodeId> {
+/// What a batch asks of window `window` that decides the keyboard, in order.
+#[derive(Debug, PartialEq)]
+enum Asked {
+    Activating(bool),
+    Show,
+    Focus,
+    Hide,
+}
+
+fn asked(batch: Option<nsh_core::MountBatch>, window: NodeId) -> Vec<Asked> {
     batch
         .into_iter()
         .flat_map(|batch| batch.items)
@@ -169,18 +178,28 @@ fn focused_in(batch: Option<nsh_core::MountBatch>) -> Vec<NodeId> {
             MountItem::Command {
                 id,
                 command: Command::Desktop(command),
-            } if *command == DesktopCommand::Request(WindowRequest::Focus) => Some(id),
+            } if id == window => match *command {
+                DesktopCommand::SetAttributes(attributes) => {
+                    attributes.activate.map(Asked::Activating)
+                }
+                DesktopCommand::Request(WindowRequest::Show) => Some(Asked::Show),
+                DesktopCommand::Request(WindowRequest::Focus) => Some(Asked::Focus),
+                DesktopCommand::Request(WindowRequest::Hide) => Some(Asked::Hide),
+                _ => None,
+            },
             _ => None,
         })
         .collect()
 }
 
-/// A pop-out opens without the keyboard and takes it once admitted, so keys typed as it arrives
-/// stay with the box that still writes; a restore from minimized asks for nothing. Mutations:
-/// declare the window activating, or focus it before admission or on a restore.
+/// A pop-out opens without the keyboard and takes it once admitted, activating from then on so
+/// its focus takes the keyboard on every backend; a restore from minimized asks for nothing, and
+/// it hides non-activating again. Mutations: declare the window activating, leave it
+/// non-activating at admission or activating as it hides, or focus it before admission or on a
+/// restore.
 #[test]
 fn a_popout_takes_the_keyboard_only_once_admitted() {
-    let (mut core, (_actions, reports), id, opened) = opened_popout();
+    let (mut core, (actions, reports), id, opened) = opened_popout();
     let mut declared = None;
     for item in &opened.items {
         if let MountItem::Command {
@@ -204,8 +223,8 @@ fn a_popout_takes_the_keyboard_only_once_admitted() {
     );
     shown_state(&mut core, id, |_| {});
     assert_eq!(
-        focused_in(core.commit()),
-        [id],
+        asked(core.commit(), id),
+        [Asked::Activating(true), Asked::Focus],
         "admission takes the keyboard"
     );
     let a = generation();
@@ -223,9 +242,18 @@ fn a_popout_takes_the_keyboard_only_once_admitted() {
         reports.try_recv(),
         Ok(NativeEvent::Window(WindowEvent::Report(g, WindowReport::Shown))) if g == a
     ));
-    assert!(
-        focused_in(core.commit()).is_empty(),
+    assert_eq!(
+        asked(core.commit(), id),
+        [],
         "a restore keeps its own focus"
+    );
+    slot_turn(&mut core, &actions, move |popout| {
+        popout.ask(WindowAsk::Hide(a))
+    });
+    assert_eq!(
+        asked(core.commit(), id),
+        [Asked::Activating(false), Asked::Hide],
+        "a parked window comes back without the keyboard"
     );
 }
 
