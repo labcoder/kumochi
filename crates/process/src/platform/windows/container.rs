@@ -1,5 +1,5 @@
-//! The GPU voice worker's `AppContainer`: a per-user profile with no capabilities, so the OS refuses
-//! every connection the worker makes, loopback and name lookups included. The profile's folder is
+//! A worker's `AppContainer`: a per-user profile with no capabilities, so the OS refuses every
+//! connection the worker makes, loopback and name lookups included. The profile's folder is
 //! the worker's `LOCALAPPDATA`, `TEMP` and `TMP`; deleting the profile deletes it.
 
 use std::ffi::{OsStr, OsString};
@@ -36,7 +36,7 @@ const ALREADY_EXISTS: HRESULT = 0x8007_00B7_u32.cast_signed();
 pub(crate) const GRANTED: u32 = FILE_GENERIC_READ | FILE_GENERIC_EXECUTE;
 
 /// An `AppContainer` profile: its SID and its own folder. Two equal ones name the same profile.
-#[derive(PartialEq, Eq)]
+#[derive(PartialEq)]
 pub struct Container {
     sid: Vec<u8>,
     folder: PathBuf,

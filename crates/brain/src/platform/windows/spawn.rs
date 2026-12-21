@@ -89,7 +89,7 @@ fn spawn_checked(
             cb: size_u32::<STARTUPINFOEXW>(),
             ..Default::default()
         },
-        lpAttributeList: attributes.0.as_ptr().cast_mut().cast(),
+        lpAttributeList: attributes.as_ptr(),
     };
     if let Some(ends) = &child {
         startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;

@@ -2,6 +2,7 @@
 
 use std::ffi::OsString;
 use std::fmt;
+#[cfg(not(target_os = "macos"))]
 use std::fs::File;
 use std::io::{PipeReader, PipeWriter};
 use std::path::Path;

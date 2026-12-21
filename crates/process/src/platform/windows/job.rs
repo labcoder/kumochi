@@ -1,5 +1,5 @@
-//! Job Objects: the brain job that ends every helper when the brain dies, and nested run jobs
-//! that end one run's processes and nothing else.
+//! Job Objects: a job that ends every helper when its owner dies, nested jobs that end one group
+//! of processes and nothing else, and the starts that put a helper in them.
 //! On macOS, use `posix_spawn` file actions for pipes and process-group kill for termination.
 
 use std::ffi::c_void;
@@ -42,8 +42,8 @@ const TERMINATED: u32 = 1;
 /// How long [`Job::terminate`] waits for the job to empty.
 const EMPTY_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// A Job Object that ends its processes when its last handle closes. Only the brain holds the
-/// handle, and it's never inherited, so the brain's death ends everything in it.
+/// A Job Object that ends its processes when its last handle closes. Only the process that made it
+/// holds the handle, and it's never inherited, so that process's death ends everything in it.
 #[derive(Debug)]
 pub struct Job {
     handle: OwnedHandle,
@@ -203,7 +203,7 @@ impl Job {
     /// Starts a helper with piped stdin and stdout; stderr is disconnected.
     /// Only the two child pipe ends are inherited, and their parent copies close before return.
     /// [`crate::spawn_lock`] is held from marking them inheritable until they close.
-    /// It inherits the brain's environment.
+    /// It inherits its parent's environment.
     ///
     /// # Errors
     /// Fails when pipes or the process can't be created or configured, or a job was shut down.
@@ -278,7 +278,7 @@ impl Job {
                 cb: size_u32::<STARTUPINFOEXW>(),
                 ..Default::default()
             },
-            lpAttributeList: attributes.0.as_ptr().cast_mut().cast(),
+            lpAttributeList: attributes.as_ptr(),
         };
         if let Some([stdin, stdout]) = stdio {
             startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
@@ -366,7 +366,7 @@ fn anonymous_pipe() -> io::Result<(File, File)> {
     Ok((read, write))
 }
 
-/// A helper process the brain started.
+/// A helper process started by [`Job`].
 #[derive(Debug)]
 pub struct Helper {
     process: OwnedHandle,
@@ -459,7 +459,7 @@ impl Helper {
 /// A process-creation attribute list holding job and optional inherited-handle lists. The buffer is
 /// `u64`s so it's aligned for the pointers the OS writes into it.
 #[derive(Debug)]
-pub struct AttributeList(pub Vec<u64>);
+pub struct AttributeList(Vec<u64>);
 
 impl AttributeList {
     /// A list holding `jobs`, the `inherited` handles and, for a contained start, `capabilities`.
@@ -547,6 +547,12 @@ impl AttributeList {
 
     fn ptr(&mut self) -> LPPROC_THREAD_ATTRIBUTE_LIST {
         self.0.as_mut_ptr().cast()
+    }
+
+    /// The list for `STARTUPINFOEXW`, valid while `self` is.
+    #[must_use]
+    pub fn as_ptr(&self) -> LPPROC_THREAD_ATTRIBUTE_LIST {
+        self.0.as_ptr().cast_mut().cast()
     }
 }
 

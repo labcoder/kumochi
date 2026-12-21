@@ -1,5 +1,5 @@
-//! A child's environment: the system values a Claude Code child needs, read from the OS rather
-//! than the brain's own environment, and the block `CreateProcessW` takes.
+//! A child's environment: the system values a child needs, read from the OS rather than its
+//! parent's own environment, and the block `CreateProcessW` takes.
 
 use std::ffi::OsString;
 use std::io;
@@ -10,7 +10,7 @@ use windows_sys::Win32::System::SystemInformation::{
 };
 
 /// `SystemRoot`, `SystemDrive` and `PATH` (the system folder, then the Windows folder), from the
-/// OS. Claude Code starts `where.exe` and `reg.exe`, which live there.
+/// OS. Children such as Claude Code start `where.exe` and `reg.exe`, which live there.
 ///
 /// # Errors
 /// When the OS doesn't give the folders, or the Windows folder has no drive letter.
@@ -72,7 +72,7 @@ fn invalid(what: &'static str) -> io::Error {
 
 /// A `CREATE_UNICODE_ENVIRONMENT` block: `NAME=value` entries sorted by ordinal uppercase,
 /// each NUL-terminated, then one more NUL. An empty set is two NULs, never a null pointer, which
-/// would inherit the brain's environment.
+/// would inherit the parent's environment.
 ///
 /// # Errors
 /// `InvalidInput` for a name that's empty, holds `=` or NUL, or repeats another without regard
