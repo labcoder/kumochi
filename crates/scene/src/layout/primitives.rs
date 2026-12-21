@@ -6,8 +6,9 @@ use crate::{
     ErrorCode, Handle, Op, StepError, Text,
     display::{Item, Prim, TextMeasure, TextStyle},
     geom::{Affine, Rect, Vec2},
+    limits::MAX_LABEL_WIDTH,
     path,
-    record::{Align, Anchor, Color, Head, ShapeKind, Target},
+    record::{Align, Anchor, Color, Head, Shape, ShapeKind, Target, Token},
     state::object,
     theme::Theme,
 };
@@ -51,6 +52,43 @@ pub(super) struct Geometry {
     pub bounds: Rect,
     pub anchors: [Vec2; 2],
     pub primitives: Vec<Prim>,
+}
+
+fn shape_radius(shape: &Shape, size: Vec2) -> f32 {
+    shape
+        .radius
+        .map_or(0.0, crate::Finite::get)
+        .min(size.x.min(size.y) * 0.5)
+}
+
+fn label_backing(shape: &Shape, size: Vec2, mut label: Vec2, width: f32) -> Option<Color> {
+    let fill = shape.fill?;
+    if shape.opacity.is_some_and(|opacity| opacity.get() < 1.0) || matches!(fill, Color::Hex(_)) {
+        return None;
+    }
+    if size.x > MAX_LABEL_WIDTH && label.x.ceil() >= MAX_LABEL_WIDTH {
+        label.x = size.x;
+    }
+    let gap = (size - label) * 0.5;
+    if gap.x.min(gap.y) < 0.0 {
+        return None;
+    }
+    match shape.kind {
+        ShapeKind::Rect => {
+            if gap.x.max(gap.y) < shape_radius(shape, size) {
+                return None;
+            }
+            if !shape.dash && width >= size.x.min(size.y) * 0.5 {
+                return Some(shape.color.unwrap_or(Color::Token(Token::Accent)));
+            }
+            (gap.x.min(gap.y) >= width).then_some(fill)
+        }
+        ShapeKind::Circle | ShapeKind::Ellipse => {
+            let inside_diamond = (label.x + width) / size.x + (label.y + width) / size.y <= 1.0;
+            inside_diamond.then_some(fill)
+        }
+        ShapeKind::Polygon => None,
+    }
 }
 
 impl Build<'_> {
@@ -349,7 +387,7 @@ impl Build<'_> {
 
     fn shape(
         &mut self,
-        shape: &crate::record::Shape,
+        shape: &Shape,
         state: &LayoutState,
         parent: Option<Handle>,
         cached: Option<&Placed>,
@@ -386,7 +424,8 @@ impl Build<'_> {
             } else {
                 rect
             };
-            let (mut bounds, outline) = self.shape_outline(shape, rect)?;
+            let width = shape.width.map_or(2.0, crate::Finite::get);
+            let (mut bounds, outline) = self.shape_outline(shape, rect, width)?;
             output = outline;
             if let Some(label) = &shape.label {
                 let style = TextStyle {
@@ -394,6 +433,7 @@ impl Build<'_> {
                     bold: false,
                 };
                 let measured = self.measure(label, style, Some(bounds.size.x))?;
+                let backing = label_backing(shape, bounds.size, measured, width);
                 let origin = bounds.center() - measured * 0.5;
                 output.push(Prim::Text {
                     origin: text_origin(
@@ -406,7 +446,7 @@ impl Build<'_> {
                     ),
                     text: label.clone(),
                     style,
-                    color: self.theme.fg.into(),
+                    color: self.theme.shape_label(backing).into(),
                     max_width: Some(bounds.size.x),
                     align: Align::Center,
                 });
@@ -535,8 +575,9 @@ impl Build<'_> {
 
     fn shape_outline(
         &mut self,
-        shape: &crate::record::Shape,
+        shape: &Shape,
         rect: Rect,
+        width: f32,
     ) -> Result<(Rect, Vec<Prim>), PrepareError> {
         let mut output = Vec::new();
         let color = self.color(shape.color.as_ref());
@@ -544,15 +585,11 @@ impl Build<'_> {
             .fill
             .as_ref()
             .map(|fill| self.theme.resolve(fill).into());
-        let width = shape.width.map_or(2.0, crate::Finite::get);
         let outlined = width > 0.0;
         let mut bounds = rect;
         match shape.kind {
             ShapeKind::Rect => {
-                let radius = shape
-                    .radius
-                    .map_or(0.0, crate::Finite::get)
-                    .min(rect.size.x.min(rect.size.y) * 0.5);
+                let radius = shape_radius(shape, rect.size);
                 output.push(Prim::Rect {
                     rect,
                     radius,
