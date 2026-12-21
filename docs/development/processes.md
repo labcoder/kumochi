@@ -264,6 +264,11 @@ flowchart LR
   Brain -.->|owns| BrainJob
 ```
 
+The job, `AppContainer` and piped-start primitives (`Job`, `Helper`, `Container`, the environment
+block and `spawn_lock`) live in the `kumochi-process` crate, so the shell can start a contained
+worker the same way; the brain's `platform` re-exports them, and the launch policy below stays the
+brain's.
+
 - **The brain job** has `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, and only the brain holds its handle.
   When the brain exits or is killed, Windows ends everything in it.
 - **A run job** nests inside the brain job. A helper is created with

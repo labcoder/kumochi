@@ -23,8 +23,8 @@ use windows_sys::Win32::System::Threading::{
     STARTUPINFOW,
 };
 
-use super::job::{AttributeList, Helper, Job, size_u32};
 use crate::platform::{Launch, Spawned, Stdio};
+use kumochi_process::{AttributeList, Helper, Job, environment_block, size_u32};
 
 /// The longest command line `CreateProcessW` takes, in UTF-16 units including the NUL.
 pub(crate) const MAX_COMMAND_LINE: usize = 32_767;
@@ -34,7 +34,6 @@ const QUOTE: u16 = 0x22;
 const BACKSLASH: u16 = 0x5C;
 const SPACE: u16 = 0x20;
 const TAB: u16 = 0x09;
-const EQUALS: u16 = 0x3D;
 
 /// The child's ends of its standard handles: each distinct handle once, and which one is which.
 struct ChildEnds {
@@ -304,54 +303,6 @@ fn push_quoted(line: &mut Vec<u16>, arg: &OsStr) {
     // Doubled so the closing quote isn't escaped.
     line.extend(iter::repeat_n(BACKSLASH, backslashes * 2));
     line.push(QUOTE);
-}
-
-/// A `CREATE_UNICODE_ENVIRONMENT` block: `NAME=value` entries sorted by ordinal uppercase,
-/// each NUL-terminated, then one more NUL. An empty set is two NULs, never a null pointer, which
-/// would inherit the brain's environment.
-pub(crate) fn environment_block(env: &[(OsString, OsString)]) -> io::Result<Vec<u16>> {
-    let mut vars = Vec::with_capacity(env.len());
-    for (name, value) in env {
-        let name: Vec<u16> = name.encode_wide().collect();
-        let value: Vec<u16> = value.encode_wide().collect();
-        if name.is_empty() || name.contains(&EQUALS) || name.contains(&NUL) {
-            return Err(invalid("bad environment name"));
-        }
-        if value.contains(&NUL) {
-            return Err(invalid("environment value holds NUL"));
-        }
-        let folded: Vec<u16> = name.iter().map(|&unit| upper(unit)).collect();
-        vars.push((folded, name, value));
-    }
-    vars.sort_unstable_by(|a, b| a.0.cmp(&b.0));
-    if vars.windows(2).any(|pair| pair[0].0 == pair[1].0) {
-        return Err(invalid("environment name repeated"));
-    }
-    let mut block = Vec::new();
-    for (_, name, value) in vars {
-        block.extend(name);
-        block.push(EQUALS);
-        block.extend(value);
-        block.push(NUL);
-    }
-    if block.is_empty() {
-        block.push(NUL);
-    }
-    block.push(NUL);
-    Ok(block)
-}
-
-/// One UTF-16 unit in uppercase where it maps to exactly one unit, as Windows compares names.
-fn upper(unit: u16) -> u16 {
-    char::from_u32(u32::from(unit))
-        .and_then(|c| {
-            let mut upper = c.to_uppercase();
-            match (upper.next(), upper.next()) {
-                (Some(u), None) => u16::try_from(u32::from(u)).ok(),
-                _ => None,
-            }
-        })
-        .unwrap_or(unit)
 }
 
 #[cfg(test)]

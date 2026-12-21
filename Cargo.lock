@@ -4202,6 +4202,7 @@ dependencies = [
  "keyring",
  "kumochi-audio",
  "kumochi-logging",
+ "kumochi-process",
  "kumochi-protocol",
  "kumochi-scene",
  "kumochi-session",
@@ -4258,6 +4259,14 @@ dependencies = [
  "time",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "kumochi-process"
+version = "0.1.2"
+dependencies = [
+ "kumochi-storage",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

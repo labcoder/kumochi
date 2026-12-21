@@ -165,14 +165,7 @@ pub fn group_parent_fixture(
     Ok(())
 }
 
-/// The parent's non-inheritable ends of a helper's stdin and stdout pipes.
-#[derive(Debug)]
-pub struct ChildPipes {
-    /// Writes to the child's stdin.
-    pub stdin: File,
-    /// Reads the child's stdout.
-    pub stdout: File,
-}
+pub use kumochi_process::ChildPipes;
 
 /// What to start and how.
 pub struct Launch<'a> {

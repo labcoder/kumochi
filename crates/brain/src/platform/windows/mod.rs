@@ -13,12 +13,10 @@ pub(crate) mod fake_claude;
 mod fault;
 mod folders;
 mod fs;
-mod job;
 mod library;
 #[expect(dead_code, reason = "A6 opens OCR; tests never run native recognition")]
 pub(crate) mod ocr;
 mod pipe;
-mod policy;
 mod process;
 mod protected;
 mod root_store;
@@ -45,8 +43,9 @@ pub(crate) use fs::{
     remove_file,
 };
 #[cfg(target_arch = "x86_64")]
-pub(crate) use job::own_process_limit;
-pub use job::{Helper, Job};
+pub(crate) use kumochi_process::own_process_limit;
+pub use kumochi_process::system_env;
+pub use kumochi_process::{Helper, Job};
 pub(super) use library::{
     Library, RawExport, missing_dependency, modules, open_locked, system_dir,
 };
@@ -59,7 +58,6 @@ pub use pipe::{
     PipeServer, client_image, client_process, create_owner_only, exit_code, has_exited,
     process_image, server_image, session_id,
 };
-pub use policy::system_env;
 pub use process::{detached_command, launch_detached};
 #[cfg(test)]
 pub(super) use protected::final_path_matches;

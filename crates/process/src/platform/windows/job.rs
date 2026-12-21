@@ -34,8 +34,8 @@ use windows_sys::Win32::System::Threading::{
 };
 
 use super::container::Container;
-use super::spawn::environment_block;
-use crate::platform::ChildPipes;
+use super::env::environment_block;
+use crate::ChildPipes;
 
 /// Exit code given to processes a job terminates.
 const TERMINATED: u32 = 1;
@@ -102,13 +102,18 @@ impl Job {
         Ok(job)
     }
 
-    pub(super) fn raw(&self) -> HANDLE {
+    /// The job's handle, open while `self` is.
+    #[must_use]
+    pub fn raw(&self) -> HANDLE {
         self.handle.as_raw_handle()
     }
 
     /// Refuses a start into `jobs` once any of them was shut down. The caller holds
-    /// [`crate::platform::spawn_lock`] until its process exists.
-    pub(super) fn admit(jobs: &[&Self]) -> io::Result<()> {
+    /// [`crate::spawn_lock`] until its process exists.
+    ///
+    /// # Errors
+    /// `Other` when a job was shut down.
+    pub fn admit(jobs: &[&Self]) -> io::Result<()> {
         if jobs.iter().any(|job| job.is_shut_down()) {
             return Err(io::Error::other("the job was shut down"));
         }
@@ -152,19 +157,20 @@ impl Job {
     }
 
     /// Whether [`Job::shut_down`] has begun.
-    pub(crate) fn is_shut_down(&self) -> bool {
+    #[must_use]
+    pub fn is_shut_down(&self) -> bool {
         self.shut.load(Ordering::Relaxed)
     }
 
     /// Refuses new processes from now on, then [`Job::terminate`]s. A start either created its
-    /// process before the refusal, under [`crate::platform::spawn_lock`], and so is ended, or
+    /// process before the refusal, under [`crate::spawn_lock`], and so is ended, or
     /// sees the refusal.
     ///
     /// # Errors
     /// As [`Job::terminate`].
-    pub(crate) fn shut_down(&self) -> io::Result<()> {
+    pub fn shut_down(&self) -> io::Result<()> {
         {
-            let _spawning = crate::platform::spawn_lock();
+            let _spawning = crate::spawn_lock();
             self.shut.store(true, Ordering::Relaxed);
         }
         self.terminate()
@@ -196,7 +202,7 @@ impl Job {
 
     /// Starts a helper with piped stdin and stdout; stderr is disconnected.
     /// Only the two child pipe ends are inherited, and their parent copies close before return.
-    /// [`crate::platform::spawn_lock`] is held from marking them inheritable until they close.
+    /// [`crate::spawn_lock`] is held from marking them inheritable until they close.
     /// It inherits the brain's environment.
     ///
     /// # Errors
@@ -226,7 +232,7 @@ impl Job {
         container: Option<&Container>,
     ) -> io::Result<(Helper, ChildPipes)> {
         // Taken first so it drops last, after the child ends, on every error path too.
-        let spawning = crate::platform::spawn_lock();
+        let spawning = crate::spawn_lock();
         let (child_stdin, stdin) = anonymous_pipe()?;
         let (stdout, child_stdout) = anonymous_pipe()?;
         let inherited = [child_stdin.as_raw_handle(), child_stdout.as_raw_handle()];
@@ -325,7 +331,7 @@ impl Job {
 /// # Errors
 /// Fails when this process is in no job or the OS can't report it.
 #[cfg(target_arch = "x86_64")]
-pub(crate) fn own_process_limit() -> io::Result<Option<u32>> {
+pub fn own_process_limit() -> io::Result<Option<u32>> {
     let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
     // SAFETY: a null job handle names this process's immediate job, and `limits` is the struct
     // this information class expects, with its true size.
@@ -368,29 +374,31 @@ pub struct Helper {
 }
 
 impl Helper {
-    #[expect(
-        clippy::unused_self,
-        clippy::unnecessary_wraps,
-        reason = "the Windows Job already admits its workers"
-    )]
-    pub(crate) const fn admit(&mut self) -> io::Result<()> {
+    /// Admits the helper once its start is complete.
+    ///
+    /// # Errors
+    /// None on Windows; the shared contract lets other platforms refuse.
+    pub const fn admit(&mut self) -> io::Result<()> {
         Ok(())
     }
 
-    pub(super) const fn new(process: OwnedHandle, pid: u32) -> Self {
+    /// The helper for `process`, whose id is `pid`.
+    #[must_use]
+    pub const fn new(process: OwnedHandle, pid: u32) -> Self {
         Self { process, pid }
     }
 
     /// A helper for process `pid` through a handle that can wait on it but not terminate it.
-    #[cfg(test)]
-    pub(crate) fn watching(pid: u32) -> io::Result<Self> {
+    ///
+    /// # Errors
+    /// The OS's refusal to open the process.
+    #[cfg(feature = "test-support")]
+    pub fn watching(pid: u32) -> io::Result<Self> {
         use windows_sys::Win32::System::Threading::{
             PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
         };
-        let process = super::pipe::open_process(
-            pid,
-            PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
-        )?;
+        let process =
+            super::open_process(pid, PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE)?;
         Ok(Self::new(process, pid))
     }
 
@@ -450,10 +458,18 @@ impl Helper {
 
 /// A process-creation attribute list holding job and optional inherited-handle lists. The buffer is
 /// `u64`s so it's aligned for the pointers the OS writes into it.
-pub(super) struct AttributeList(pub(super) Vec<u64>);
+#[derive(Debug)]
+pub struct AttributeList(pub Vec<u64>);
 
 impl AttributeList {
-    pub(super) fn with_jobs(
+    /// A list holding `jobs`, the `inherited` handles and, for a contained start, `capabilities`.
+    ///
+    /// # Errors
+    /// The OS's refusal to size, initialize or fill the list.
+    ///
+    /// # Panics
+    /// Never: attribute ids fit in `usize`.
+    pub fn with_jobs(
         jobs: &[HANDLE],
         inherited: &[HANDLE],
         capabilities: Option<&SECURITY_CAPABILITIES>,
@@ -546,7 +562,7 @@ impl Drop for AttributeList {
 /// `CreateProcessW` needs `LOCALAPPDATA` for a container and points it at the container's folder,
 /// `<it>\Packages\<name>\AC`, with `TEMP` and `TMP` at that folder's `Temp`.
 fn contained_environment(container: &Container) -> io::Result<Vec<u16>> {
-    let root = super::system_env()?
+    let root = super::env::system_env()?
         .into_iter()
         .find_map(|(name, value)| (name == "SystemRoot").then_some(value))
         .ok_or(io::ErrorKind::NotFound)?;
@@ -562,6 +578,11 @@ fn contained_environment(container: &Container) -> io::Result<Vec<u16>> {
     ])
 }
 
-pub(super) fn size_u32<T>() -> u32 {
+/// `T`'s size as the `u32` Win32 structs record.
+///
+/// # Panics
+/// Never for a Win32 struct, which is far smaller than 4 GiB.
+#[must_use]
+pub fn size_u32<T>() -> u32 {
     u32::try_from(size_of::<T>()).expect("Win32 structs are far smaller than 4 GiB")
 }
