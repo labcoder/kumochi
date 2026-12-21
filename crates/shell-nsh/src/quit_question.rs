@@ -403,10 +403,6 @@ mod tests {
             }
         }
 
-        let mut core = Core::new(
-            nsh_core::ApproxTextEngine,
-            Size::new(Points(380.0), Points(272.0)),
-        );
         let environment = |focused| {
             let mut window = WindowState::default();
             window.visible = true;
@@ -416,16 +412,35 @@ mod tests {
                 ..Environment::default()
             }
         };
-        core.set_environment(environment(true));
-        core.mount_root(&Root::of::<ShownQuestion>());
-        core.commit().expect("question shown with native focus");
-        assert!(core.take_main_thread_tasks().is_empty());
+        for initially_focused in [true, false] {
+            let mut core = Core::new(
+                nsh_core::ApproxTextEngine,
+                Size::new(Points(380.0), Points(272.0)),
+            );
+            core.set_environment(environment(initially_focused));
+            core.mount_root(&Root::of::<ShownQuestion>());
+            core.commit().expect("question shown");
+            let claims = core.take_main_thread_tasks();
+            assert_eq!(
+                claims.len(),
+                usize::from(!initially_focused),
+                "only a question shown without focus asks for the foreground"
+            );
+            if !initially_focused {
+                for claim in claims {
+                    claim.run();
+                }
+                core.run_component_tasks();
+                core.set_environment(environment(true));
+                drop(core.commit());
+            }
 
-        core.set_environment(environment(false));
-        drop(core.commit());
-        assert!(
-            core.take_main_thread_tasks().is_empty(),
-            "leaving a shown question must not queue a foreground claim"
-        );
+            core.set_environment(environment(false));
+            drop(core.commit());
+            assert!(
+                core.take_main_thread_tasks().is_empty(),
+                "leaving a shown question must not queue a foreground claim"
+            );
+        }
     }
 }
