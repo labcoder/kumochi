@@ -21,8 +21,8 @@ use super::{cache, empty_rect};
 use crate::stage::{join, leave};
 use crate::{
     BuildInput, Cursor, Failure, Measure, Sheet,
-    limits::{PAGE, label_cell},
-    stage::{LabelPage, Raster, labels_again},
+    limits::{LABEL_LAYOUT_BYTES, MAX_LABELS, PAGE, label_cell},
+    stage::{LabelPage, Raster, draw_labels_at},
 };
 
 /// A family the system ships.
@@ -103,7 +103,7 @@ fn rastered_at(page: &mut Raster, prims: &[Prim], scale: f32) -> (Sheet, Result<
     let part = input.part(labels.id()).expect("its part");
     let mut sheet = Sheet::new();
     sheet.begin(labels.id());
-    let drawn = page.extend(&mut sheet, &input, part, scale);
+    let drawn = draw_labels_at(page, &mut sheet, &input, part, scale);
     input.wipe();
     (sheet, drawn)
 }
@@ -150,6 +150,18 @@ fn only(sheet: &Sheet) -> [u16; 4] {
 fn a_fresh_raster_s_page_is_clear() {
     let page = raster().read().expect("the page");
     assert!(page.iter().all(|byte| *byte == 0));
+}
+
+#[test]
+fn the_native_layout_reservation_fits_its_fixed_charge() {
+    let mut page = raster();
+    let layouts = page.layouts();
+    assert_eq!(layouts.len(), 0);
+    assert_eq!(layouts.capacity(), MAX_LABELS);
+    assert!(
+        std::mem::size_of_val(layouts.spare_capacity_mut()) <= LABEL_LAYOUT_BYTES,
+        "the actual reserved layout bytes fit their fixed charge"
+    );
 }
 
 #[test]
@@ -422,10 +434,21 @@ fn every_refusal_zeroes_the_label_copy_and_closes_the_pass() {
     assert_eq!(good(&mut page).1, Ok(()), "the refused pass was closed");
     #[cfg(windows)]
     {
+        let view = cache(1, 1, &[text("SENTINEL", None, Align::Left)]);
+        let mut input = BuildInput::new();
+        assert_eq!(input.add(&view, Cursor::START), Ok(None));
+        let mut sheet = Sheet::new();
+        sheet.begin(view.id());
+        let part = input.part(view.id()).expect("its part");
         page.refuse_end();
-        let (_, drawn) = rastered(&mut page, &[text("SENTINEL", None, Align::Left)]);
-        assert_eq!(drawn, Err(Failure::Label), "a pass Direct2D won't close");
+        assert_eq!(
+            page.extend(&mut sheet, &input, part, 2.0),
+            Err(Failure::Label),
+            "a refused Direct2D close cannot fall back to 1×"
+        );
+        assert_eq!(sheet.placed(), []);
         assert!(zeroed(&page), "after the end is refused");
+        assert!(page.wipe(), "failed paint still leaves a page to clear");
         let (sheet, drawn) = good(&mut page);
         assert_eq!(drawn, Ok(()), "a refused end opens no pass");
         assert_eq!(sheet.placed().len(), 1);
@@ -450,11 +473,11 @@ fn a_wipe_answers_whether_the_page_is_clear() {
 }
 
 #[test]
-fn a_real_page_that_fills_at_twice_the_scale_draws_the_whole_part_again_at_its_own() {
+fn a_real_page_that_fills_at_twice_the_scale_draws_only_at_its_own_size() {
     // Five hundred and twelve labels of 400 characters at 1 px: about 202 by 4 pixels each
     // with their margin. The repo already draws 700 of them at 1 on this page, so they fit at
     // their own size; at 2 and 4 the cell is about 402 by 6 and 802 by 10, so the page holds
-    // roughly 265 and 64 and the first attempt fills it well before the last label.
+    // roughly 265 and 64 and either scaled plan fills it well before the last label.
     let prims: Vec<Prim> = (0..512)
         .map(|_| sized(&"x".repeat(400), 1.0, None, Align::Left))
         .collect();
@@ -484,41 +507,37 @@ fn a_real_page_that_fills_at_twice_the_scale_draws_the_whole_part_again_at_its_o
         let mut probe_sheet = Sheet::new();
         probe_sheet.begin(labels.id());
         assert_eq!(
-            LabelPage::extend(&mut probe, &mut probe_sheet, &input, part, scale),
+            draw_labels_at(&mut probe, &mut probe_sheet, &input, part, scale),
             Err(Failure::Label),
             "the page fills at {scale}"
         );
+        assert_eq!(probe_sheet.placed(), []);
         assert!(
-            probe_sheet.placed().len() > 1,
-            "it drew before refusing at {scale}, it wasn't refused at the first label"
+            probe
+                .read()
+                .expect("the page")
+                .iter()
+                .all(|&byte| byte == 0),
+            "a plan refused at {scale} leaves the page clear"
         );
-        #[cfg(windows)]
-        {
-            // The seam's wipe answers the page's own clear: a close Direct2D refuses answers
-            // false, and the next clear takes.
-            probe.refuse_end();
-            assert!(!LabelPage::wipe(&mut probe), "a refused close is not clear");
-            assert!(LabelPage::wipe(&mut probe), "the next clear takes");
-        }
         drop(probe);
-        // From a fresh sheet and page, the retry: it wipes this real page, scaled ink
-        // included, and draws the whole part again at 1.
+        // From a fresh sheet and page, admission should choose 1× before painting.
         let mut page = raster();
         let mut sheet = Sheet::new();
         sheet.begin(labels.id());
         assert_eq!(
-            labels_again(&mut page, &mut sheet, labels.id(), &input, part, scale),
+            page.extend(&mut sheet, &input, part, scale),
             Ok(()),
-            "the retry at its own takes every label at {scale}"
+            "the fallback at its own size takes every label for requested {scale}"
         );
         assert_eq!(
             sheet.placed(),
             clean_placed,
-            "the retry packs and rasters as a first draw at 1 at {scale}"
+            "the fallback packs and rasters like 1× for requested {scale}"
         );
         assert!(
             page.read().expect("the page") == own,
-            "the retry's page is a first draw at 1: no ink of the {scale} attempt is left"
+            "the fallback's pixels are the 1× page for requested {scale}"
         );
     }
     input.wipe();
@@ -983,7 +1002,7 @@ mod glass {
     use crate::{
         BuildInput, Cursor, Drawn, FrameBuf, Gpu, LabelHalo, Measure, Mesh, Page, Placed, Shape,
         Sheet, Stager, Target, View, record,
-        stage::{Raster, extent, labels_again, ring},
+        stage::{Raster, extent, ring},
         system_family,
         tests::{fixture, render},
     };
@@ -1034,7 +1053,8 @@ mod glass {
             mesh.begin(cache.id());
             mesh.extend(&input).expect("the mesh takes the part");
             sheet.begin(cache.id());
-            labels_again(&mut raster, &mut sheet, cache.id(), &input, part, 1.0)
+            raster
+                .extend(&mut sheet, &input, part, 1.0)
                 .expect("two real labels");
             mesh.finish().expect("complete geometry");
             sheet.finish();
@@ -1329,7 +1349,7 @@ mod glass {
         use super::{
             Bounds, BuildInput, Cursor, FrameBuf, Gpu, LabelHalo, Measure, Mesh, Raster, SceneId,
             Sheet, Stager, Target, Theme, assert_glass_contacts, cell_bounds, draw_page, fixture,
-            labels_again, record, render, system_family, unbacked_picture,
+            record, render, system_family, unbacked_picture,
         };
 
         const PUT: &str = r##"{"step":{"id":"start","put":[
@@ -1461,7 +1481,8 @@ mod glass {
             mesh.begin(cache.id());
             mesh.extend(&input).expect("the mesh takes the part");
             sheet.begin(cache.id());
-            labels_again(raster, &mut sheet, cache.id(), &input, part, 2.0)
+            raster
+                .extend(&mut sheet, &input, part, 2.0)
                 .expect("the mixed part rasters");
             mesh.finish().expect("complete geometry");
             sheet.finish();

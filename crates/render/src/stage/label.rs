@@ -8,6 +8,51 @@ use std::fmt;
 use super::{BuildInput, Color, Failure, GeometryId, LabelHalo, Part, Shape};
 use crate::limits::{LABEL_HALO, MAX_LABELS, PAGE, Shelf};
 
+/// The native layouts for one part. Only `paint` may touch the bitmap.
+#[cfg(any(windows, target_os = "macos", test))]
+pub(crate) trait LabelPage {
+    type Layout;
+
+    fn layouts(&mut self) -> &mut Vec<Self::Layout>;
+
+    fn shape(
+        &mut self,
+        text: &str,
+        shape: Shape,
+        halo: Option<Color>,
+        scale: f32,
+    ) -> Option<([u16; 2], Label, Self::Layout)>;
+
+    fn paint(&mut self, placed: &[Placed], layouts: &[Self::Layout]) -> Result<(), Failure>;
+
+    #[cfg(all(test, not(any(windows, target_os = "macos"))))]
+    fn wipe(&mut self) -> bool;
+}
+
+/// Plans the requested scale before painting, falling back to 1× only for a fit refusal.
+#[cfg(any(windows, target_os = "macos", test))]
+pub(crate) fn draw_labels<P: LabelPage + ?Sized>(
+    page: &mut P,
+    sheet: &mut Sheet,
+    input: &BuildInput,
+    part: Part<'_>,
+    scale: f32,
+) -> Result<(), Failure> {
+    sheet.raster(page, input, part, scale, (scale > 1.0).then_some(1.0))
+}
+
+/// Probes an exact scale without falling back.
+#[cfg(all(test, any(windows, target_os = "macos")))]
+pub(crate) fn draw_labels_at(
+    page: &mut impl LabelPage,
+    sheet: &mut Sheet,
+    input: &BuildInput,
+    part: Part<'_>,
+    scale: f32,
+) -> Result<(), Failure> {
+    sheet.raster(page, input, part, scale, None)
+}
+
 /// What drawing a label takes besides its cell.
 #[derive(Clone, Copy, PartialEq)]
 pub struct Label {
@@ -46,6 +91,22 @@ pub struct Placed {
     pub cell: [u16; 4],
     /// What drawing it takes.
     pub label: Label,
+}
+
+impl Placed {
+    fn pack(
+        packer: &mut Shelf,
+        prim: u32,
+        [w, h]: [u16; 2],
+        label: Label,
+    ) -> Result<Self, Failure> {
+        let [x, y] = packer.place([w, h]).ok_or(Failure::Label)?;
+        Ok(Self {
+            prim,
+            cell: [x, y, w, h],
+            label,
+        })
+    }
 }
 
 /// Where a label goes is drawing content: nothing.
@@ -335,16 +396,104 @@ impl Sheet {
         mut label: impl FnMut(&mut Self, u32, Shape) -> Result<(), Failure>,
     ) -> Result<(), Failure> {
         self.halo = part.halo;
+        let mut next = self.next_prim;
+        let result = Self::walk(input, part, &mut next, |prim, shape| {
+            label(self, prim, shape)
+        });
+        self.next_prim = next;
+        result
+    }
+
+    fn walk(
+        input: &BuildInput,
+        part: Part<'_>,
+        next: &mut u32,
+        mut visit: impl FnMut(u32, Shape) -> Result<(), Failure>,
+    ) -> Result<(), Failure> {
         for object in part.objects {
             for shape in input.shapes(object).ok_or(Failure::Build)? {
-                let prim = self.next_prim;
-                self.next_prim = prim.checked_add(1).ok_or(Failure::Build)?;
+                let prim = *next;
+                *next = prim.checked_add(1).ok_or(Failure::Build)?;
                 if matches!(shape, Shape::Text { .. }) {
-                    label(self, prim, *shape)?;
+                    visit(prim, *shape)?;
                 }
             }
         }
         Ok(())
+    }
+
+    #[cfg(any(windows, target_os = "macos", test))]
+    fn raster<P: LabelPage + ?Sized>(
+        &mut self,
+        page: &mut P,
+        input: &BuildInput,
+        part: Part<'_>,
+        scale: f32,
+        fallback: Option<f32>,
+    ) -> Result<(), Failure> {
+        let start = self.placed.len();
+        let mut layouts = std::mem::take(page.layouts());
+        let mut fit = self.plan(page, &mut layouts, input, part, scale);
+        if let Some(fallback) = fallback
+            && fit == Err(Failure::Label)
+        {
+            self.discard_from(start);
+            layouts.clear();
+            fit = self.plan(page, &mut layouts, input, part, fallback);
+        }
+        let result = fit.and_then(|(packer, next)| {
+            if !layouts.is_empty() {
+                page.paint(&self.placed[start..], &layouts)?;
+            }
+            self.packer = packer;
+            self.next_prim = next;
+            self.halo = part.halo;
+            Ok(())
+        });
+        layouts.clear();
+        *page.layouts() = layouts;
+        if result.is_err() {
+            self.discard_from(start);
+        }
+        result
+    }
+
+    #[cfg(any(windows, target_os = "macos", test))]
+    fn plan<P: LabelPage + ?Sized>(
+        &mut self,
+        page: &mut P,
+        layouts: &mut Vec<P::Layout>,
+        input: &BuildInput,
+        part: Part<'_>,
+        scale: f32,
+    ) -> Result<(Shelf, u32), Failure> {
+        let (mut packer, mut next) = (self.packer, self.next_prim);
+        Self::walk(input, part, &mut next, |prim, shape| {
+            let Shape::Text { text, .. } = shape else {
+                return Err(Failure::Build);
+            };
+            if self.placed.len() == MAX_LABELS {
+                return Err(Failure::Label);
+            }
+            let text = input
+                .text(text)
+                .and_then(|bytes| std::str::from_utf8(bytes).ok())
+                .ok_or(Failure::Build)?;
+            let (size, label, layout) = page
+                .shape(text, shape, part.halo, scale)
+                .ok_or(Failure::Label)?;
+            self.placed
+                .push(Placed::pack(&mut packer, prim, size, label)?);
+            layouts.push(layout);
+            Ok(())
+        })?;
+        Ok((packer, next))
+    }
+
+    #[cfg(any(windows, target_os = "macos", test))]
+    fn discard_from(&mut self, start: usize) {
+        self.placed[start..].fill(WIPED);
+        self.placed.truncate(start);
     }
 
     /// Places primitive `prim`'s label in a cell of `size`, its margin included, and answers the
@@ -354,13 +503,9 @@ impl Sheet {
     /// [`Failure::Label`] past [`MAX_LABELS`] labels or for a cell the page can't take; nothing
     /// is placed.
     pub fn place(&mut self, prim: u32, size: [u16; 2], label: Label) -> Result<[u16; 2], Failure> {
-        let at = self.packer.place(size).ok_or(Failure::Label)?;
-        self.placed.push(Placed {
-            prim,
-            cell: [at[0], at[1], size[0], size[1]],
-            label,
-        });
-        Ok(at)
+        let placed = Placed::pack(&mut self.packer, prim, size, label)?;
+        self.placed.push(placed);
+        Ok([placed.cell[0], placed.cell[1]])
     }
 
     /// Ends the build with the mesh's; it can't fail. Its labels stay until the next `begin`.

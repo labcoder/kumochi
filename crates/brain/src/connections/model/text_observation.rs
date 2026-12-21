@@ -167,7 +167,7 @@ impl Observation {
             .get_or_init(|| Self::start_mode(io::sink(), 1, Some(drawing::DrawReceipt::default())));
     }
 
-    #[cfg(all(debug_assertions, feature = "test-support"))]
+    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
     pub(crate) fn silent_replay() -> Arc<Self> {
         Self::start_mode(std::io::sink(), 1, None).expect("the offline replay has a clock")
     }

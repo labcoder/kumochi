@@ -213,6 +213,9 @@ pub const MESH_PIECES: usize =
 /// limit, since the page fills first. A 14 px label takes a cell of about 100 by 19 pixels, so
 /// the page holds on the order of 300 of them.
 pub const MAX_LABELS: usize = MAX_PAGE_LABELS;
+/// The charge for the raster's fixed list of native paint layouts. Each adapter checks
+/// that a slot fits this size; the native glyph and line storage lives only during a build.
+pub const LABEL_LAYOUT_BYTES: usize = MAX_LABELS * 24;
 /// The label page, `[width, height]` in pixels: every label of one geometry is rastered into it.
 /// Preparation admits a picture only when its labels fit it, by the same packing.
 pub const PAGE: [u16; 2] = LABEL_PAGE;
@@ -227,7 +230,7 @@ pub const LABEL_HEIGHT: f32 = MAX_LABEL_HEIGHT;
 pub const LABEL_LINE: f32 = MAX_COORD;
 /// The most a label's atlas is rastered past its own size: the scale its picture draws it at,
 /// kept here so the page still holds a geometry's labels. A part that is its whole geometry
-/// rastering past 1 is drawn again at 1 when the page can't hold them, so the page's admission
+/// planned past 1 is planned again at 1 when the page can't hold it, so the page's admission
 /// at a label's own size is never lost to a larger raster.
 pub const MAX_LABEL_SCALE: f32 = 4.0;
 #[expect(
@@ -273,7 +276,7 @@ const _: () = assert!(
 );
 
 /// Everything the renderer holds on the CPU outside the presenter's per-scene charge: its
-/// reserved buffers, the stage's two lists for its one host, the label sheet, page and copy, the
+/// reserved buffers, the stage's two lists for its one host, the label sheet, page, copy and layout slots, the
 /// uploaded geometries' range tables, the painter's hold line and lyon's allowance.
 pub const FIXED_BYTES: usize = FRAME_BUFFERS * FrameBuf::BYTES
     + ROUND_POINTS * size_of::<[f32; 2]>()
@@ -284,6 +287,7 @@ pub const FIXED_BYTES: usize = FRAME_BUFFERS * FrameBuf::BYTES
     + Sheet::BYTES
     + PAGE_BYTES
     + LABEL_TEXT_UNITS * size_of::<u16>()
+    + LABEL_LAYOUT_BYTES
     + UPLOADED * Built::TABLE_BYTES
     + TESSELLATOR_BYTES;
 /// The ceiling on [`FIXED_BYTES`] [proposal], the label page and its copy included.

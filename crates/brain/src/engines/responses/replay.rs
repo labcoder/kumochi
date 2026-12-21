@@ -16,12 +16,38 @@ use crate::connections::model::conn::Connect;
 use crate::connections::model::text_observation::{
     DrawStage, Observation, REPLAY_CALL, REPLAY_STEPS,
 };
+use crate::context::InputItem;
 use crate::coordinator::SendKey;
 use crate::engines::{Engine, EngineFailure, Finish, Round, RunRequest, SendGate, TurnEvent};
 use crate::platform::qpc_now;
 
 pub(crate) const MODEL: &str = kumochi_protocol::constants::DRAW_REPLAY_MODEL;
 const RECORDED: &str = include_str!("../../../fixtures/responses/draw_y_squared_1.json");
+/// Screen marks for a generated picture: three steps inside 720 by 460 picture pixels, so they
+/// land on any 16:9 or 16:10 display's picture. A portrait or 32:9 display's is smaller, and the
+/// steps outside it are refused.
+const SCREEN_MARKS: &str = include_str!("../../../fixtures/responses/draw_screen_marks.json");
+/// Two box highlights whose top edges share the span from 240 to 360: the later one is in front.
+const OVERLAP_MARKS: &str =
+    include_str!("../../../fixtures/responses/draw_screen_marks_overlap.json");
+
+/// The recorded screen marks a marks replay draws.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Marks {
+    /// A box with its label, an underline and an arrow, apart.
+    Apart,
+    /// A rear box and a later front box that overlap it.
+    Overlap,
+}
+
+impl Marks {
+    fn records(self) -> &'static str {
+        match self {
+            Self::Apart => SCREEN_MARKS,
+            Self::Overlap => OVERLAP_MARKS,
+        }
+    }
+}
 const STAGED: [&str; 3] = [
     r#"{"step":{"id":"timing-first","say":"one two three four","put":[{"shape":{"id":"timing-a-now","kind":"rect","box":[92,380,14,35],"enter":"none"}},{"shape":{"id":"timing-a","kind":"rect","box":[120,380,35,35],"enter":"none","delay":150}}]}}"#,
     r#"{"step":{"id":"timing-second","put":[{"shape":{"id":"timing-b","kind":"rect","box":[210,380,35,35],"enter":"none"}}]}}"#,
@@ -33,6 +59,9 @@ const SPOKEN: [&str; 3] = [
     "A second mark joins it.",
     "The third mark ends the row.",
 ];
+/// What every hold says in the screen marks replay, whatever was heard; fixture text, not user
+/// content.
+pub(crate) const MARKS_WORDS: &str = "Mark the fixture's screen.";
 const COMPLETED: &str = "data: {\"type\":\"response.completed\"}\n\n";
 
 #[cfg(feature = "test-support")]
@@ -49,6 +78,9 @@ pub(crate) struct Replay {
     followup: Option<(Arc<Wire>, Arc<Notify>)>,
     receipt: Arc<Observation>,
     run: Option<OnceLock<RunId>>,
+    /// The screen marks replay: a first round whose request carries no picture gets an empty
+    /// answer instead of the recipe.
+    marks: bool,
 }
 
 impl Replay {
@@ -69,6 +101,24 @@ impl Replay {
             followup: None,
             receipt: Arc::clone(receipt),
             run: Some(OnceLock::new()),
+            marks: false,
+        })
+    }
+
+    /// The screen marks replay: every first round whose request carries a picture is answered
+    /// with `marks`, so each screen hold gets its marks, and any other with nothing.
+    ///
+    /// # Errors
+    /// The recorded marks aren't JSON.
+    pub(crate) fn marks(receipt: &Arc<Observation>, marks: Marks) -> io::Result<Self> {
+        Ok(Self {
+            recipe: Arc::new(Wire::marks(marks)?),
+            #[cfg(feature = "test-support")]
+            later: None,
+            followup: None,
+            receipt: Arc::clone(receipt),
+            run: None,
+            marks: true,
         })
     }
 
@@ -128,6 +178,7 @@ impl Replay {
             )),
             receipt: Observation::silent_replay(),
             run: Some(OnceLock::new()),
+            marks: false,
         }
     }
 
@@ -139,6 +190,7 @@ impl Replay {
             followup: None,
             receipt: Observation::silent_replay(),
             run: (recipe != Recipe::Narrated).then(OnceLock::new),
+            marks: false,
         })
     }
 
@@ -162,15 +214,22 @@ impl Replay {
     }
 }
 
-impl fmt::Debug for Replay {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("DrawReplay")
-    }
-}
-
-impl Engine for Replay {
-    fn start(&self, request: RunRequest, events: mpsc::Sender<TurnEvent>, gate: SendGate) -> Round {
-        let (wire, hold) = match request.key {
+impl Replay {
+    /// The wire `request`'s round plays, and the notice a follow-up round waits on; none for a
+    /// round the replay doesn't answer.
+    fn wire(&self, request: &RunRequest) -> (Option<Arc<Wire>>, Option<Arc<Notify>>) {
+        match request.key {
+            SendKey::Build(key)
+                if key.round == 1
+                    && self.marks
+                    && !request
+                        .request
+                        .input
+                        .iter()
+                        .any(|item| matches!(item, InputItem::Image(_))) =>
+            {
+                (Some(Arc::new(Wire::http(COMPLETED, Vec::new()))), None)
+            }
             SendKey::Build(key)
                 if key.round == 1
                     && self
@@ -218,7 +277,19 @@ impl Engine for Replay {
                 (Some(Arc::new(Wire::http(COMPLETED, Vec::new()))), None)
             }
             _ => (None, None),
-        };
+        }
+    }
+}
+
+impl fmt::Debug for Replay {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("DrawReplay")
+    }
+}
+
+impl Engine for Replay {
+    fn start(&self, request: RunRequest, events: mpsc::Sender<TurnEvent>, gate: SendGate) -> Round {
+        let (wire, hold) = self.wire(&request);
         let receipt = Arc::clone(&self.receipt);
         Box::pin(async move {
             if let Some(hold) = hold {
@@ -343,6 +414,15 @@ impl Wire {
         }
         sse.push_str(COMPLETED);
         Ok(Self::http(&sse, marks))
+    }
+
+    /// One `draw` call of `marks`, then the round's end.
+    fn marks(marks: Marks) -> io::Result<Self> {
+        let args: Value = serde_json::from_str(marks.records())?;
+        let mut sse = String::new();
+        append_call(&mut sse, 0, "fixture-marks", "draw", &args.to_string());
+        sse.push_str(COMPLETED);
+        Ok(Self::http(&sse, Vec::new()))
     }
 
     fn http(sse: &str, mut marks: Vec<(usize, DrawStage<'static>)>) -> Self {
@@ -591,6 +671,124 @@ mod tests {
                 (REPLAY_STEPS[3], speech, Some(SPOKEN[2])),
             ]
         );
+    }
+
+    /// Each set of recorded marks reaches the brain as one draw call, and every step is admitted
+    /// in order on a 720 by 460 picture, the bound the docs name: the overlap's front box after
+    /// its rear one. One pixel less either way refuses the arrow.
+    #[test]
+    fn the_screen_marks_replay_draws_every_step_inside_its_bound() {
+        let arrow_out = &["box", "underline", "arrow: OutOfRange"][..];
+        for (marks, picture, expected) in [
+            (
+                super::Marks::Apart,
+                [720, 460],
+                &["box", "underline", "arrow"][..],
+            ),
+            (super::Marks::Apart, [719, 460], arrow_out),
+            (super::Marks::Apart, [720, 459], arrow_out),
+            (super::Marks::Overlap, [720, 460], &["rear", "front"][..]),
+        ] {
+            let wire = Wire::marks(marks).unwrap();
+            assert_eq!(admitted_steps(&wire, picture), expected, "{picture:?}");
+        }
+    }
+
+    /// Each step of `wire`'s one draw call on a `picture` of a display twice its size: its id
+    /// when admitted, else its id and refusal.
+    fn admitted_steps(wire: &Wire, picture: [u32; 2]) -> Vec<String> {
+        use kumochi_scene::record::ScreenDisplay;
+        use kumochi_scene::{
+            Admission, GlobalBudget, Record, SceneState, parse_screen_draw_record, screen,
+        };
+
+        let end = wire
+            .bytes
+            .windows(4)
+            .position(|span| span == b"\r\n\r\n")
+            .unwrap();
+        let mut reader = crate::connections::model::sse::Reader::default();
+        let mut round = crate::engines::responses::Round::default();
+        reader
+            .feed(&wire.bytes[end + 4..], &mut |event| round.event(event))
+            .unwrap();
+        let args = round
+            .take()
+            .into_iter()
+            .find_map(|event| match event {
+                crate::engines::TurnEvent::ToolCallReady { args, .. } => Some(args),
+                _ => None,
+            })
+            .expect("replay maps to one complete draw");
+        let records: serde_json::Value = serde_json::from_str(&args).unwrap();
+        let display = ScreenDisplay {
+            origin: [0, 0],
+            size: picture.map(|side| side * 2),
+            dpi: 96,
+        };
+        let (mut scene, mut budget, mut steps) = (None, GlobalBudget::default(), Vec::new());
+        for record in records["records"].as_array().unwrap() {
+            match parse_screen_draw_record(record.to_string().as_bytes()).unwrap() {
+                Record::Begin(mut begin) => {
+                    screen::stamp(&mut begin, picture, display).unwrap();
+                    scene = Some(SceneState::begin(begin).unwrap());
+                }
+                Record::Step(step) => {
+                    let scene = scene.as_mut().expect("the begin comes first");
+                    let id = step.id.as_str();
+                    match scene.admit(&step, &budget) {
+                        Ok(Admission::New(admitted)) => {
+                            scene.commit(admitted, &mut budget).unwrap();
+                            steps.push(id.to_owned());
+                        }
+                        Ok(_) => panic!("each recorded step is new"),
+                        Err(refusal) => steps.push(format!("{id}: {:?}", refusal.code)),
+                    }
+                }
+                Record::End(_) => {}
+            }
+        }
+        steps
+    }
+
+    /// Each hold's first round, from any run, plays the marks; a first round with no picture and
+    /// a pictured run's second round play only the round's end.
+    #[test]
+    fn the_marks_replay_draws_only_on_a_pictured_first_round() {
+        use std::sync::Arc;
+
+        use kumochi_protocol::message::{RunId, ThreadId};
+
+        use crate::coordinator::{BuildKey, SendKey};
+        use crate::engines::RunRequest;
+
+        let replay = super::Replay::marks(
+            &crate::connections::model::text_observation::Observation::silent_replay(),
+            super::Marks::Apart,
+        )
+        .unwrap();
+        let request = |run, round, pictured| {
+            let mut request = RunRequest::for_tests(RunId(run), ThreadId(1), "");
+            request.key = SendKey::Build(BuildKey {
+                run: RunId(run),
+                round,
+                attempt: u64::from(round),
+            });
+            if pictured {
+                let image = crate::context::Jpeg::new(vec![0xFF, 0xD8, 0xFF]).unwrap();
+                request
+                    .request
+                    .input
+                    .push(crate::context::InputItem::Image(image));
+            }
+            request
+        };
+        let played = |request: RunRequest| replay.wire(&request).0.unwrap();
+        let end = Wire::http(super::COMPLETED, Vec::new()).bytes;
+        assert!(Arc::ptr_eq(&played(request(1, 1, true)), &replay.recipe));
+        assert!(Arc::ptr_eq(&played(request(2, 1, true)), &replay.recipe));
+        assert_eq!(played(request(3, 1, false)).bytes, end);
+        assert_eq!(played(request(1, 2, true)).bytes, end);
     }
 
     #[test]
