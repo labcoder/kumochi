@@ -253,9 +253,10 @@ impl Presenter {
         self.scenes
             .get(&id)?
             .view
-            .layout()
-            .handles()
-            .all(|handle| dismissed.binary_search(&handle).is_ok())
+            .paint_sources()
+            .all(|(handle, primitives)| {
+                primitives.is_empty() || dismissed.binary_search(&handle).is_ok()
+            })
             .then_some(id)
     }
 

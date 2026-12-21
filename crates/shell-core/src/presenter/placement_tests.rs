@@ -1565,10 +1565,112 @@ fn a_card_cannot_be_dismissed_with_a_committed_step_the_user_never_saw() {
 }
 
 #[test]
+fn the_plate_alone_can_pick_a_standalone_diagram() {
+    use crate::presenter::DismissTarget;
+
+    let (mut presenter, now) = live();
+    presenter.set_stage(at(0.0, 0.0, 1000.0, 400.0));
+    draw_diagram(&mut presenter, LIVE, Others::Clear, now);
+    shown_cards(&mut presenter);
+    let point = {
+        let frames = presenter.frames.borrow();
+        let backing = frames.backing(LIVE).expect("diagram plate");
+        backing.card.0.max() - Vec2::new(backing.radius, backing.radius)
+    };
+    assert_eq!(
+        presenter.pick_dismissal(point),
+        Some(DismissTarget::Card(LIVE))
+    );
+}
+
+#[test]
 fn a_dashed_foreground_card_does_not_win_through_a_gap() {
     use crate::presenter::DismissTarget;
     use kumochi_scene::display::Prim;
 
+    let (presenter, front) = overlapping_pick_cards(step(
+        r#"{"step":{"id":"edge","put":[{"line":{"id":"dash","from":[0,0],"to":[100,0],"width":4,"dash":true}}]}}"#,
+    ));
+    let (gap, ink) = {
+        let frames = presenter.frames.borrow();
+        let (_, slot) = frames
+            .slots
+            .iter()
+            .flatten()
+            .find(|(id, _)| *id == front)
+            .expect("front slot");
+        let [item] = slot.frame.items() else {
+            panic!("one foreground stroke")
+        };
+        let [
+            Prim::Line {
+                points,
+                dashed: true,
+                ..
+            },
+        ] = item.primitives.as_ref()
+        else {
+            panic!("one dashed line");
+        };
+        let along = |x| item.transform.point(points[0] + Vec2::new(x, 0.0));
+        (along(48.0), along(43.0))
+    };
+    assert_eq!(
+        presenter.pick_dismissal(ink),
+        Some(DismissTarget::Card(front))
+    );
+    assert_eq!(
+        presenter.pick_dismissal(gap),
+        Some(DismissTarget::Card(LIVE))
+    );
+}
+
+#[test]
+fn a_foreground_strokes_painted_join_wins_over_the_rear_card() {
+    use crate::presenter::DismissTarget;
+    use kumochi_scene::display::Prim;
+
+    let (presenter, front) = overlapping_pick_cards(step(
+        r#"{"step":{"id":"edge","put":[{"path":{"id":"corner","d":"M10 40 L50 40 L50 80","width":8}}]}}"#,
+    ));
+    let (join, beyond) = {
+        let frames = presenter.frames.borrow();
+        let (_, slot) = frames
+            .slots
+            .iter()
+            .flatten()
+            .find(|(id, _)| *id == front)
+            .expect("front slot");
+        let [item] = slot.frame.items() else {
+            panic!("one foreground stroke")
+        };
+        let [Prim::Line { points, .. }] = item.primitives.as_ref() else {
+            panic!("one joined stroke");
+        };
+        assert_eq!(
+            points.as_ref(),
+            [
+                Vec2::new(10.0, 40.0),
+                Vec2::new(50.0, 40.0),
+                Vec2::new(50.0, 80.0)
+            ]
+        );
+        (
+            item.transform.point(Vec2::new(51.0, 39.0)),
+            item.transform.point(Vec2::new(55.0, 35.0)),
+        )
+    };
+    assert_eq!(
+        presenter.pick_dismissal(beyond),
+        Some(DismissTarget::Card(LIVE))
+    );
+    assert_eq!(
+        presenter.pick_dismissal(join),
+        Some(DismissTarget::Card(front))
+    );
+}
+
+fn overlapping_pick_cards(foreground: kumochi_scene::Step) -> (Presenter, SceneId) {
     let (mut presenter, now) = live();
     presenter.set_stage(at(0.0, 0.0, 240.0, 140.0));
     let mut rear_header = header();
@@ -1604,51 +1706,12 @@ fn a_dashed_foreground_card_does_not_win_through_a_gap() {
         now,
     )
     .expect("begin foreground");
-    activate_step(
-        &mut presenter,
-        front,
-        0,
-        step(
-            r#"{"step":{"id":"edge","put":[{"line":{"id":"dash","from":[0,0],"to":[100,0],"width":4,"dash":true}}]}}"#,
-        ),
-        now,
-    );
+    activate_step(&mut presenter, front, 0, foreground, now);
     let [Some(rear), Some(front_bounds), None, None] = shown_cards(&mut presenter) else {
         panic!("two shown cards");
     };
     assert!(rear.0.intersects(front_bounds.0));
-    let (gap, ink) = {
-        let frames = presenter.frames.borrow();
-        let (_, slot) = frames
-            .slots
-            .iter()
-            .flatten()
-            .find(|(id, _)| *id == front)
-            .expect("front slot");
-        let [item] = slot.frame.items() else {
-            panic!("one foreground stroke")
-        };
-        let [
-            Prim::Line {
-                points,
-                dashed: true,
-                ..
-            },
-        ] = item.primitives.as_ref()
-        else {
-            panic!("one dashed line");
-        };
-        let along = |x| item.transform.point(points[0] + Vec2::new(x, 0.0));
-        (along(48.0), along(43.0))
-    };
-    assert_eq!(
-        presenter.pick_dismissal(ink),
-        Some(DismissTarget::Card(front))
-    );
-    assert_eq!(
-        presenter.pick_dismissal(gap),
-        Some(DismissTarget::Card(LIVE))
-    );
+    (presenter, front)
 }
 
 #[test]

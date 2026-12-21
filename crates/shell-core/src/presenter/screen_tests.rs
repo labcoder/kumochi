@@ -238,6 +238,82 @@ fn a_terminal_watch_with_no_remaining_mark_releases_the_scene_before_expiry() {
 }
 
 #[test]
+fn a_callout_that_sits_out_does_not_keep_a_dismissed_terminal_watch() {
+    use super::super::DismissTarget;
+    use kumochi_scene::Handle;
+
+    let (mut presenter, now, log) = watched();
+    assert!(release(&mut presenter, AFTER, now).is_empty());
+    presenter.screen_run(RUN, now);
+    data(&mut presenter, begin_frame(MARKS), now).expect("screen scene");
+    let frames = presenter.frames();
+    let callout = br#"{"step":{"id":"callout","put":[
+        {"callout":{"id":"c","target":{"box":[600,300,80,40]},"text":"Save","enter":"none"}}
+    ]}}"#;
+    let fence = br#"{"step":{"id":"fence","put":[
+        {"highlight":{"id":"t","target":{"box":[550,270,180,26]},"enter":"none"}},
+        {"highlight":{"id":"b","target":{"box":[550,344,180,26]},"enter":"none"}},
+        {"highlight":{"id":"l","target":{"box":[560,301,36,38]},"enter":"none"}},
+        {"highlight":{"id":"r","target":{"box":[684,301,36,38]},"enter":"none"}}
+    ]}}"#;
+    for (index, source, when) in [
+        (0, callout.as_slice(), now),
+        (1, fence.as_slice(), ms(now, 1_000)),
+    ] {
+        let Record::Step(step) = parse_screen_draw_record(source).expect("screen step") else {
+            panic!("step");
+        };
+        let effects = commit_as(&mut presenter, RUN, MARKS, index, step, when).expect("committed");
+        presenter
+            .completed(only_job(effects).run(&mut Shaper), when)
+            .expect("prepared");
+        presenter.advance(GENERATION, when).expect("activated");
+        let sample = ms(when, 500);
+        presenter.sample_at(sample).expect("sampled");
+        frames.borrow_mut().shown = true;
+        assert!(!frames.borrow().paint(|_, _| Ok::<_, ()>(())));
+        assert_eq!(
+            presenter.take_shown(GENERATION)[0].expect("painted").index,
+            index
+        );
+        presenter.begin_painted(sample);
+    }
+    let hidden = Handle::new(1, 0).expect("callout");
+    let view = &presenter.scenes[&MARKS].view;
+    assert_eq!(
+        view.paint_sources()
+            .find(|(id, _)| *id == hidden)
+            .map(|(_, prims)| prims.len()),
+        Some(0)
+    );
+    let now = ms(now, 1_600);
+    presenter.run_ended(RUN, now);
+    let targets = presenter.dismiss_targets();
+    assert_eq!(
+        targets,
+        [3, 2, 1, 0].map(|index| {
+            DismissTarget::Mark(MARKS, Handle::new(2, index).expect("visible fence"))
+        })
+    );
+    for target in &targets[..3] {
+        let effects = presenter
+            .dismiss_presented(*target, now)
+            .expect("dismiss fence");
+        assert_eq!(controls(&effects), Vec::<&ControlToBrain>::new());
+    }
+    let effects = presenter
+        .dismiss_presented(targets[3], now)
+        .expect("dismiss last mark");
+    assert!(
+        !presenter.holds_scenes(),
+        "invisible callout must not own Esc or history"
+    );
+    assert_eq!(presenter.marks_owner(), None);
+    assert_eq!(counts(&log), (1, 1));
+    assert_eq!(controls(&effects), [&cleared(&[MARKS])]);
+}
+
+#[test]
 fn a_later_step_in_a_dismissed_screen_scene_is_acknowledged_without_showing_ink() {
     use super::super::DismissTarget;
     use kumochi_scene::Handle;

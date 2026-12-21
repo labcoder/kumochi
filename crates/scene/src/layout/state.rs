@@ -263,10 +263,6 @@ impl LayoutState {
                     if mark.style == crate::record::HighlightStyle::Spotlight)
             })
     }
-    /// Every handle in this layout, including items not yet visible in a sample.
-    pub fn handles(&self) -> impl Iterator<Item = Handle> + '_ {
-        self.handles.keys().copied()
-    }
     /// Last prepared or fenced commit revision, including gaps after a cut.
     pub fn revision(&self) -> u32 {
         self.revision

@@ -95,7 +95,7 @@ impl Presenter {
                 };
                 let layout = scene.view.layout();
                 for item in slot.frame.items().iter().rev() {
-                    if mark_hit(item, mark_primitives(item, layout), point) {
+                    if mark_hit(item, mark_primitives(item, layout), point)? {
                         return complete_mark(item)
                             .then_some(DismissTarget::Mark(*id, item.handle));
                     }
@@ -119,14 +119,13 @@ impl Presenter {
                                     .is_some_and(|older| older.0.intersects(card.0))
                         })
                 });
-                if plate
-                    || slot
-                        .frame
-                        .items()
-                        .iter()
-                        .any(|item| complete_mark(item) && mark_hit(item, &item.primitives, point))
-                {
+                if plate {
                     return self.card_dismissal(*id).map(|_| DismissTarget::Card(*id));
+                }
+                for item in slot.frame.items().iter().filter(|item| complete_mark(item)) {
+                    if mark_hit(item, &item.primitives, point)? {
+                        return self.card_dismissal(*id).map(|_| DismissTarget::Card(*id));
+                    }
                 }
                 if within(card.0, 0.0, point)
                     && (!slot.frame.views().is_empty()
@@ -229,78 +228,55 @@ fn mark_primitives<'a>(item: &'a FrameItem, layout: &LayoutState) -> &'a [Prim] 
     &item.primitives[start..]
 }
 
-fn mark_hit(item: &FrameItem, primitives: &[Prim], point: Vec2) -> bool {
+fn mark_hit(item: &FrameItem, primitives: &[Prim], point: Vec2) -> Option<bool> {
     let Some(inverse) = item
         .transform
         .inverse()
         .filter(|_| item.opacity > 0.0 && item.color.is_none_or(|color| color.opacity > 0.0))
     else {
-        return false;
+        return Some(false);
     };
     let point = inverse.point(point);
-    primitives.iter().any(|primitive| match primitive {
-        Prim::Rect {
-            rect,
-            radius,
-            fill,
-            border,
-        } => {
-            within(*rect, *radius, point)
-                && (fill.is_some_and(|fill| fill.opacity > 0.0)
-                    || border.is_some_and(|(color, width)| {
-                        let width = width.min(rect.size.x.min(rect.size.y) * 0.5);
-                        let inset = Vec2::new(width, width);
-                        color.opacity > 0.0
-                            && width > 0.0
-                            && !within(
-                                Rect {
-                                    origin: rect.origin + inset,
-                                    size: rect.size - inset * 2.0,
-                                },
-                                (*radius - width).max(0.0),
-                                point,
-                            )
-                    }))
+    let mut unknown = false;
+    for primitive in primitives {
+        let hit = match primitive {
+            Prim::Rect {
+                rect,
+                radius,
+                fill,
+                border,
+            } => Some(
+                within(*rect, *radius, point)
+                    && (fill.is_some_and(|fill| fill.opacity > 0.0)
+                        || border.is_some_and(|(color, width)| {
+                            let width = width.min(rect.size.x.min(rect.size.y) * 0.5);
+                            let inset = Vec2::new(width, width);
+                            color.opacity > 0.0
+                                && width > 0.0
+                                && !within(
+                                    Rect {
+                                        origin: rect.origin + inset,
+                                        size: rect.size - inset * 2.0,
+                                    },
+                                    (*radius - width).max(0.0),
+                                    point,
+                                )
+                        })),
+            ),
+            Prim::Fill { points, color } => Some(color.opacity > 0.0 && polygon(points, point)),
+            Prim::Line { color, .. } if color.opacity > 0.0 => {
+                let phase = (1.0 - item.flow.rem_euclid(1.0)) * (DASH[0] + DASH[1]);
+                primitive.stroke_at(point, phase)
+            }
+            _ => Some(false),
+        };
+        match hit {
+            Some(true) => return Some(true),
+            Some(false) => {}
+            None => unknown = true,
         }
-        Prim::Fill { points, color } => color.opacity > 0.0 && polygon(points, point),
-        Prim::Line {
-            points,
-            closed,
-            width,
-            color,
-            dashed,
-        } => {
-            let period = DASH[0] + DASH[1];
-            let phase = (1.0 - item.flow.rem_euclid(1.0)) * period;
-            let mut along = 0.0;
-            color.opacity > 0.0
-                && points
-                    .iter()
-                    .zip(points.iter().cycle().skip(1))
-                    .take(points.len().saturating_sub(usize::from(!closed)))
-                    .any(|(&from, &to)| {
-                        let d = to - from;
-                        let at = point - from;
-                        let len_sq = dot(d, d);
-                        if len_sq <= 0.0 {
-                            return false;
-                        }
-                        let t = dot(at, d) / len_sq;
-                        let length = len_sq.sqrt();
-                        let distance = along + t * length;
-                        along += length;
-                        let offset = at - d * t;
-                        (0.0..=1.0).contains(&t)
-                            && dot(offset, offset) <= (*width * 0.5).powi(2)
-                            && (!dashed || (distance + phase).rem_euclid(period) < DASH[0])
-                    })
-        }
-        Prim::Text { .. } => false,
-    })
-}
-
-fn dot(a: Vec2, b: Vec2) -> f32 {
-    a.x * b.x + a.y * b.y
+    }
+    (!unknown).then_some(false)
 }
 
 fn within(rect: Rect, radius: f32, point: Vec2) -> bool {
