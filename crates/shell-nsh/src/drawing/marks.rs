@@ -138,9 +138,12 @@ impl Driver<'_> {
     /// `run`'s terminal state and `RunEnd` are both in: its shown marks go 60 seconds from `now`,
     /// and the watchdog is armed for that limit.
     pub(crate) fn marks_ended(&mut self, run: RunId, now: Instant) {
-        self.drawings.presenter.run_ended(run, now);
-        let moving = self.drawings.presenter.animating(now);
-        owner::watchdog(self, now, moving);
+        if self.drawings.presenter.run_ended(run, now) {
+            owner::draw_changed_at(self, now);
+        } else {
+            let moving = self.drawings.presenter.animating(now);
+            owner::watchdog(self, now, moving);
+        }
     }
 
     /// Screen holds were switched off: marks that are up go, and none shows for a hold already

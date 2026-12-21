@@ -10,6 +10,7 @@ pub(super) mod pipe;
 pub mod presence;
 mod process;
 pub(super) mod screen_watch;
+pub(crate) mod seal;
 
 #[cfg(test)]
 pub(crate) use credential::assert_offline_native_header;

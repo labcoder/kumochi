@@ -161,7 +161,7 @@ impl LayoutState {
     pub fn new(scene: &SceneState) -> Self {
         Self {
             owner: scene.preparation_owner(),
-            cut_revision: scene.preparation_cut(),
+            cut_revision: scene.cut_revision(),
             revision: 0,
             version: Arc::new(()),
             objects: BTreeMap::new(),
@@ -251,6 +251,17 @@ impl LayoutState {
                     && matches!(&*object.source, Op::Text(text) if text.color.is_some()),
             )
         })
+    }
+
+    /// Whether a placed mark has draw-only scrim primitives before its two outline primitives.
+    pub fn is_spotlight(&self, handle: Handle) -> bool {
+        self.handles
+            .get(&handle)
+            .and_then(|id| self.objects.get(id))
+            .is_some_and(|placed| {
+                matches!(&*placed.source, Op::Highlight(mark)
+                    if mark.style == crate::record::HighlightStyle::Spotlight)
+            })
     }
     /// Last prepared or fenced commit revision, including gaps after a cut.
     pub fn revision(&self) -> u32 {
@@ -498,7 +509,7 @@ impl LayoutState {
         }
         let mut after = retained.map(|objects| Self {
             owner: Arc::clone(&self.owner),
-            cut_revision: scene.preparation_cut(),
+            cut_revision: scene.cut_revision(),
             revision: scene.revision(),
             version: Arc::new(()),
             handles: objects

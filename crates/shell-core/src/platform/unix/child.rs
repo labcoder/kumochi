@@ -647,6 +647,10 @@ mod tests {
 
         // A real, live target for kqueue, held by the fixture so it can release and reap it
         // even if the owner's simulated ECHILD leaves the watch stuck.
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "Rust opens descriptors close-on-exec, so this start inherits only its own stdio"
+        )]
         let mut process = Command::new("/bin/cat")
             .stdin(Stdio::piped())
             .stdout(Stdio::null())

@@ -406,10 +406,11 @@ GPUI; the shell is the crate that does. `cargo xtask check-core` holds that in C
 direct dependencies are a list in `xtask/src/check_core.rs`, so a new one is a reviewed line,
 and the whole tree is searched for a framework's name.
 
-`kumochi-attach-seal` is the file-to-JPEG boundary for chat attachments, and
-`shell-core::attach` re-exports it. It has no shell runtime, accounts or UI, so the shell and a
-future minimal shell-owned child can share it. It takes bytes, not paths, and belongs on a
-worker, never the UI thread. It admits PNG, JPEG, GIF and WebP by
+`kumochi-attach-seal` is the file-to-JPEG boundary for chat attachments. It has no shell
+runtime, accounts or UI, and the shell never runs it in its own process:
+`shell-core::attach::seal_in_worker` hands the bytes to the sealing worker (see
+[processes.md](processes.md#the-sealing-worker)) and re-exports only what its reply carries.
+It takes bytes, not paths, and the call blocks, so it never runs on the UI thread. It admits PNG, JPEG, GIF and WebP by
 content, checks the 25 MiB input limit, then the 8192-pixel side limit and the 16-million-pixel
 area limit on the canvas the header declares, before decoding pixels, and takes only the first
 frame. It composites transparency onto white, applies orientation and fits within 1568 pixels
@@ -419,15 +420,15 @@ source metadata (EXIF, GPS, XMP, comments) and decoder diagnostics do not leave 
 and an embedded ICC profile is dropped, so the pixels are read as sRGB. No composer or
 transport calls it yet.
 
-What this layer does not guarantee. It is in-process decoding with best-effort limits, not
-isolation:
+What this layer does not guarantee on its own, which is why it runs only in the sealing worker:
 
 - **WebP lossless is not bounded by our limits.** `image-webp` builds every Huffman group an
   entropy image names, and the allocation limit does not reach it. A small file can allocate
   far beyond the limits above (an estimate from reading the source, not a measurement: about
   10 MiB of input for several GB). The same decoder runs for lossy WebP alpha. The WebP
   preflight checks only the coded VP8 sizes against the frame.
-- **A codec panic or failed allocation ends the shell.** Release builds use `panic = "abort"`,
+- **A codec panic or failed allocation ends the process that runs it**, so the worker, never
+  the shell. Release builds use `panic = "abort"`,
   so `catch_unwind` cannot contain a panic in the codecs, and an allocation that fails aborts
   the process. Memory safety rests on the codecs, including `zune-jpeg`'s `unsafe` SIMD code.
 - **Only the output is zeroized.** The decoder's copy of the input (with its EXIF), the decoded
@@ -443,9 +444,10 @@ isolation:
 - **A truncated JPEG is sealed as a partial picture.** The decoder runs in non-strict mode, so
   a file cut short comes out with the missing part gray instead of being refused.
 
-Before OSC-857's activation PR (part 4) turns sealing on, it must run in a memory-capped,
-killable worker, so a codec abort or a memory bomb takes down only that worker. The
-`shortcut:` comment on `seal_to_fit` names this gate.
+The sealing worker is that memory-capped, killable process, so a codec abort or a memory bomb
+takes down only the worker. Its 512 MiB commit cap is a trial bound above the estimated peak,
+to be measured before OSC-857's activation PR (part 4) turns attachments on; nothing calls the
+worker yet. The `shortcut:` comment on `seal_to_fit` names the WebP gap the cap covers.
 
 `kumochi-storage` groups its non-Windows code by OS family. `platform/unix/` holds POSIX
 helpers the macOS adapter shares: descriptor-relative opens and looks that never follow links,
@@ -638,6 +640,10 @@ presentation owners for up to 250 ms while preparing the successor, then select 
 nonempty sample on the same shown host. Capacity pressure releases this visual hold instead
 of refusing an otherwise-fitting successor. Expiry and late failure do not restore old scenes;
 fixed original-thread feedback reports when a replacement failed after removing them.
+
+Single-card dismissal ends that overlay scene, not its run. The brain checks the selected
+scene's commit and cut revisions before retiring it and releasing its paint charges. History keeps
+the original drawing; further work can start a visible card with a fresh scene name.
 
 **3D** uses a CPU depth-buffered raster; the planned shell host paints its BGRA image because
 GPUI on Windows has no depth buffer for element content. Opaque solids write per-sample depth;

@@ -1861,9 +1861,9 @@ impl LinkHandle {
     }
 
     /// Queues a control message for `session`'s brain. False when the connection ended or the
-    /// mailbox refused. Stop, drawing clears and scene refusals don't take the outbox lock. Once an
-    /// erase is sent or reported, the connection takes only `Quitting` and `EraseProfile`, and
-    /// no `EraseProfile` while the one it sent is unsettled.
+    /// mailbox refused. Stop, drawing clears, dismissals and scene refusals don't take the outbox
+    /// lock. Once an erase is sent or reported, the connection takes only `Quitting` and
+    /// `EraseProfile`, and no `EraseProfile` while the one it sent is unsettled.
     /// shortcut: control Debug prints physical points for assertions; use only redacted kinds if adding diagnostics here.
     #[expect(
         clippy::too_many_lines,
@@ -1901,6 +1901,7 @@ impl LinkHandle {
             ControlToBrain::Stop { .. }
                 | ControlToBrain::StopScenes { .. }
                 | ControlToBrain::ClearDrawing { .. }
+                | ControlToBrain::DismissDrawing { .. }
                 | ControlToBrain::SceneFailed { .. }
         ) {
             #[cfg(any(test, feature = "test-support"))]

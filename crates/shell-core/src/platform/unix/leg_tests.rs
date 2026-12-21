@@ -1249,6 +1249,10 @@ fn core_dumps_entry() {
 fn the_item_is_read_only_after_core_dumps_are_off() {
     use std::process::{Command, Stdio};
 
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "Rust opens descriptors close-on-exec, so this start inherits only its own stdio"
+    )]
     let mut child = Command::new(std::env::current_exe().expect("the test binary"))
         .args(CORE_DUMPS_ARGS)
         .stdin(Stdio::null())
