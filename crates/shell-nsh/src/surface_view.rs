@@ -354,11 +354,11 @@ impl ChatMount {
         Self::editing(mount, |m| m.tasks, editors, boxed, card)
     }
 
-    /// A custody editor's asks for the visit this host shows. A leave and a write's answer go
-    /// with the last visit it showed when none shows now: custody counts them whatever the visit
-    /// (B3). That visit is plain memory, so an editor leaving after its host's content went still
-    /// reaches it. An entry with no visit to go with is answered as a stale one, so its editor
-    /// asks again once the visit's next projection reaches it.
+    /// A custody editor's asks for the visit this host shows. A leave, late words and a write's
+    /// answer go with the last visit it showed when none shows now: custody counts them whatever
+    /// the visit (B3). That visit is plain memory, so an editor leaving after its host's content
+    /// went still reaches it. An entry with no visit to go with is answered as a stale one, so its
+    /// editor asks again once the visit's next projection reaches it.
     fn editing<T: 'static>(
         mount: Option<&Self>,
         visit: fn(&Self) -> Signal<Option<chat::Visit>>,
@@ -377,7 +377,7 @@ impl ChatMount {
             }
             let any = matches!(
                 boxed(&input),
-                Some(BoxInput::Leave { .. } | BoxInput::Answered { .. })
+                Some(BoxInput::Leave { .. } | BoxInput::Late { .. } | BoxInput::Answered { .. })
             );
             match now.or_else(|| any.then(|| last.borrow().clone())?) {
                 Some(visit) => drop(natives.try_send(event(visit, input))),

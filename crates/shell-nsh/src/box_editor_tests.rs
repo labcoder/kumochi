@@ -93,6 +93,10 @@ impl Desk {
                         let write = self.custody.answered(id, answer);
                         self.write(write);
                     }
+                    BoxInput::Late { source, words } => {
+                        let write = self.custody.late(source, words);
+                        self.write(write);
+                    }
                     pressed => self.pressed.push(pressed),
                 }
             }
@@ -337,8 +341,8 @@ fn a_resume_goes_only_to_the_box_that_pressed() {
     assert_eq!((source.edits, words.as_str()), (1, "hello"));
 }
 
-/// A box that left takes no late edit, so a discarded field's callbacks write nobody's draft.
-/// Mutation: let a box that left take edits.
+/// A box that left takes no late edit itself: its field's late words go to the draft it left,
+/// whose next box writes them. Mutation: let a box that left take edits, or drop its late edit.
 #[test]
 fn a_box_that_left_takes_no_late_edit() {
     let runtime = Runtime::default();
@@ -350,9 +354,10 @@ fn a_box_that_left_takes_no_late_edit() {
     field.leave();
     desk.settle();
     assert!(!field.edited("late"));
+    assert_eq!(field.draft.get_untracked(), "draft");
     let again = desk.mount();
     desk.show(again, 0);
-    assert_eq!(again.draft.get_untracked(), "draft");
+    assert_eq!(again.draft.get_untracked(), "late");
 }
 
 /// A box gone before custody says its source leaves once it does, so it holds no slot: the next

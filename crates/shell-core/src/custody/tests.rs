@@ -2014,3 +2014,32 @@ fn a_stop_takes_back_only_the_wait_it_saw() {
         [Told::Resume(Ticket(newer))]
     );
 }
+
+/// A field's late edits reach only the draft it left, newest first and never an older one; an
+/// editor that never left there changes nothing. Mutation: take a late edit from any editor, or
+/// one no newer than the last taken.
+#[test]
+fn a_late_edit_goes_only_to_the_draft_its_field_left_in_order() {
+    let mut c = Custody::default();
+    let first = typed(boxed(&mut c, 1, SlotKey::Kumo), 1);
+    assert_eq!(c.leave(first, "draft".into()), None);
+    let unknown = Source {
+        editor: EditorId(9),
+        ..typed(first, 1)
+    };
+    assert_eq!(c.late(unknown, "other".into()), None);
+    assert_eq!(parked(&c, SlotKey::Kumo), "draft");
+    assert_eq!(c.late(typed(first, 2), "draft, late".into()), None);
+    assert_eq!(c.late(typed(first, 1), "draft, l".into()), None);
+    assert_eq!(c.late(typed(first, 2), "draft, lat".into()), None);
+    assert_eq!(parked(&c, SlotKey::Kumo), "draft, late");
+    show(&mut c, Shown::Detail(SlotKey::Task(B)));
+    let b = typed(boxed(&mut c, 2, SlotKey::Task(B)), 1);
+    assert_eq!(c.leave(b, "b words".into()), None);
+    assert_eq!(c.late(typed(first, 3), "draft, later".into()), None);
+    assert_eq!(parked(&c, SlotKey::Kumo), "draft, later");
+    assert_eq!(parked(&c, SlotKey::Task(B)), "b words");
+    show(&mut c, Shown::Chat);
+    let (_, draft) = mount(&mut c, 3, PANEL, Field::Box, SlotKey::Kumo);
+    assert_eq!(draft, "draft, later");
+}

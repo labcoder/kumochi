@@ -122,6 +122,9 @@ pub(super) struct Slot {
     reserved: Option<Reserved>,
     /// Sent words still in the field: the generation and edit count a declined clear left it at.
     sent_in_field: Option<(Gen, u32)>,
+    /// The last writer's leave, counting the late edits taken since, and the generation it left:
+    /// late words are taken only while the slot still stands there.
+    last_leave: Option<(Source, Gen)>,
 }
 
 impl fmt::Debug for Slot {
@@ -165,6 +168,7 @@ impl Slot {
             out: None,
             reserved: None,
             sent_in_field: None,
+            last_leave: None,
         }
     }
 
@@ -373,9 +377,58 @@ impl Slot {
         self.seen = 0;
         self.parked = words;
         self.sent_in_field = (sent && !self.parked.is_empty()).then_some((self.generation, 0));
+        self.last_leave = Some((source, self.generation));
         let next = self.waiting.pop()?;
         let (id, _) = fresh();
         Some(self.take(next, id))
+    }
+
+    /// Whether `editor` was the last writer to leave.
+    pub(super) fn left_by(&self, editor: EditorId) -> bool {
+        self.last_leave
+            .is_some_and(|(left, _)| left.editor == editor)
+    }
+
+    /// The whole field of the writer that left, edited after its leave. Taken only from that
+    /// leave's source with more edits than any taken, while the slot stands where the leave left
+    /// it with no editor: as the parked words. Anything else changes nothing.
+    pub(super) fn late(
+        &mut self,
+        source: Source,
+        words: Content,
+        fresh: impl FnOnce() -> (WriteId, Gen),
+    ) -> Option<Write> {
+        let (left, at) = self.last_leave?;
+        // shortcut: a field that left at a press's source and then typed on can't split the
+        // pressed words from the late ones, so those keys are lost; split them if that bites.
+        let pressed = (self.reserved.as_ref()).is_some_and(|reserved| reserved.left.is_some());
+        if left.basis != source.basis
+            || source.edits <= left.edits
+            || at != self.generation
+            || pressed
+        {
+            return None;
+        }
+        self.last_leave = Some((source, at));
+        match (self.writer, &self.out) {
+            (None, None) => {
+                let (_, generation) = fresh();
+                self.late_at(generation);
+                self.parked = words;
+                self.adopt(generation);
+                None
+            }
+            // shortcut: once an editor took the words, keys typed after the leave are lost; write
+            // them to it while it's untouched if that bites.
+            _ => None,
+        }
+    }
+
+    /// Late words wait on `generation` now: taken there, they let the next late edit in too.
+    fn late_at(&mut self, generation: Gen) {
+        if let Some((_, at)) = &mut self.last_leave {
+            *at = generation;
+        }
     }
 
     /// Reserves the slot for a permit made at `source`.

@@ -35,6 +35,7 @@ One holder at a time:
 | parked → editor | `enter` returns `Entered::Took { write, source }`, the takeover with the parked words |
 | editor → parked | `leave(source, words)`: the field's final snapshot, always kept; with `source.edits > 0` the generation moves, even for an empty snapshot |
 | editor → editor | `enter` while another editor writes returns `Deferred { writer, source }`; that editor's `leave` returns the takeover `Write` |
+| left field → parked or taker | `late(source, words)`: the whole field of an editor that left, edited since; see "Late words" below |
 | editor → claim | `press` returns a `Permit`; `sent(permit, turn, words)` once Link accepted the frame returns the clear |
 | claim → home | `heard` and `lost`, through the home rule below |
 
@@ -99,6 +100,24 @@ stateDiagram-v2
   Item --> [*]: delete, main clear, erase
 ~~~
 
+### Late words
+
+A field that stays mounted can still hear a key after its editor leaves and before it goes read-only: a
+pane change that enters the same slot again, a hand-over to another host, a card's pane. The editor keeps
+the source it left at and posts each such edit as `late(source, words)`, its whole field with
+`source.edits` one higher per edit. Its own draft doesn't change, and a late Enter sends nothing.
+
+The slot remembers its last writer's leave and the generation that leave left it at. It takes late words
+only from that source, with more edits than any it took, while it still stands at that generation with no
+writer: they replace the parked words and move the generation. Anything else changes nothing, so late
+words never reach another conversation's draft. Shortcuts: keys typed once another editor took the words,
+or after a leave at a waiting permit's source, are lost; write or split them if that bites.
+
+A move to another conversation makes NativeShell's box again (`BoxState::seat`), and NativeShell drops
+the old field's listeners at that render, so a key the old field hears before the commit removes it
+reaches no editor (shortcut: such a key is lost, never written anywhere; keep a made-again field's change
+listener until its node goes if that bites).
+
 ### The view's duties
 
 - Answer every write a mounted editor gets once, in order, before any later event from that editor.
@@ -114,6 +133,8 @@ stateDiagram-v2
 - After erase or a delete, mount again: those vetoes forget every editor on what they cleared.
 - Show every write that sets the field's words, even when they are empty or unchanged: an editor
   that took over must not leave a late edit it refused on screen under its own draft.
+- Post an edit a field hears after its editor left as `late`, from the source it left at with one more
+  edit each time, until a write lands; change nothing of the field's own draft.
 - Apply a conditional write only while the field is still at its source. A box's clear also lands on a
   field typed on since the press: one emptied after that source and retyped keeps the new draft whole;
   otherwise, while it still begins with the sent words, the clear takes those off and keeps the rest.
