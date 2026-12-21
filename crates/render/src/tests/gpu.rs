@@ -23,6 +23,7 @@ use crate::{
     stage::Visual,
 };
 
+mod hold;
 mod labels;
 pub(super) mod surface;
 
