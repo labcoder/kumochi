@@ -49,6 +49,7 @@ struct Fake {
     repaints: bool,
     runs: Result<(), &'static str>,
     overdue: bool,
+    refuse_control: bool,
     refuse_stop: bool,
     log: Vec<Event>,
 }
@@ -64,6 +65,7 @@ impl Fake {
             repaints: false,
             runs: Ok(()),
             overdue: false,
+            refuse_control: false,
             refuse_stop: false,
             log: Vec::new(),
         }
@@ -117,7 +119,7 @@ impl Port for Fake {
 
     fn send_control(&mut self, control: ControlToBrain) -> bool {
         self.log.push(Event::Sent(control));
-        true
+        !self.refuse_control
     }
 
     fn send_stop(&mut self, message: ControlToBrain) -> bool {
@@ -466,6 +468,27 @@ fn every_path_that_clears_stops_or_fails_a_shown_scene_cuts_once() {
         run(&mut fake, now);
         assert_eq!(fake.count(&Event::Cut), 1, "{case}: {:?}", fake.log);
     }
+}
+
+#[test]
+fn a_dismissal_the_queue_refuses_leaves_the_current_picture_and_pair_alone() {
+    let (presenter, now) = shown();
+    let mut fake = Fake::new(presenter);
+    fake.refuse_control = true;
+    fake.refuse_stop = true;
+    let dismiss = ControlToBrain::DismissDrawing {
+        scene: LIVE,
+        revision: 1,
+        cut_revision: 0,
+    };
+    scene_effects_at(&mut fake, Ok(vec![Effect::Control(dismiss.clone())]), now);
+    assert_eq!(fake.count(&Event::Sent(dismiss)), 1);
+    assert_eq!(fake.count(&Event::Cut), 0);
+    assert!(fake.connected());
+    assert_eq!(
+        fake.presenter.frames().borrow().on_screen(),
+        [Some(LIVE), None, None, None]
+    );
 }
 
 #[test]

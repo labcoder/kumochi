@@ -183,7 +183,7 @@ pub fn scene_effects<P: Port>(p: &mut P, result: Result<Vec<Effect>, Broken>) {
 
 /// Applies the presenter's effects in order, cuts once if one cleared, stopped or failed a scene,
 /// then reconciles narration and redraws; true when the drawing moves. A broken stream or a
-/// refused control ends the connection.
+/// refused required control ends the connection.
 pub fn scene_effects_at<P: Port>(
     p: &mut P,
     result: Result<Vec<Effect>, Broken>,
@@ -201,6 +201,11 @@ pub fn scene_effects_at<P: Port>(
     for effect in effects {
         match effect {
             Effect::Credit(bytes) => p.grant(bytes),
+            Effect::Control(message @ ControlToBrain::DismissDrawing { .. }) => {
+                if !p.quitting() && !p.send_control(message) {
+                    tracing::debug!("drawing dismissal was not queued");
+                }
+            }
             Effect::Control(message) => {
                 if p.quitting() && matches!(&message, ControlToBrain::SceneFailed { .. }) {
                     // The quit ends its scenes with the session: whatever failed, the brain
