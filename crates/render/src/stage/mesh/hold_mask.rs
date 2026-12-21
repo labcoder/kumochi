@@ -1,10 +1,7 @@
 //! Analytic hold-mask geometry in the stage's reserved mesh buffers.
 
-use super::{HOLD_LINE, Layer, Mesh, Piece, Vertex};
-use crate::{
-    limits::{LINE_INDICES, LINE_PIECES, LINE_VERTICES, ROUND_POINTS, ROUND_WIDTH},
-    stage::{Color, Failure, GeometryId, index},
-};
+use super::{Color, Failure, GeometryId, HOLD_LINE, Layer, Mesh, Piece, Vertex, index};
+use crate::limits::{LINE_INDICES, LINE_PIECES, LINE_VERTICES, ROUND_POINTS, ROUND_WIDTH};
 
 const VERTICES_PER_PAIR: usize = 16;
 const INDICES_PER_PAIR: usize = 36;
