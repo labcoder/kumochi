@@ -1186,9 +1186,15 @@ fn a_refused_capture_lapse_disarms_the_rest_before_the_pump_waits() {
     assert_eq!(shell.capture.stand(), Stand::Granted);
     shell.capture.publish(LeaseGeneration(1), 1, HOLD);
 
+    shell.drawn();
+    while let Some(frame) = stage.answer(Outcome::Presented, None) {
+        report(&mut shell, frame, now);
+        shell.drawn();
+    }
     let at = now + Duration::from_secs(30);
     shell.drive(|driver| driver.arm_watchdog(Some((at, WakeKind::AuthoredRest))));
     assert!(shell.fine_drawing_wait(at));
+    assert_eq!(shell.drawn(), Some(at), "no earlier painter deadline");
     let session = shell.session.clone().expect("connected");
     let (_links, links) = async_channel::unbounded();
     let (_natives, natives) = async_channel::unbounded();
