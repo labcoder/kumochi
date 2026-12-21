@@ -195,6 +195,8 @@ fn each_failed_open_says_why() {
     for (code, why) in [
         (2, Unread::Missing),
         (3, Unread::Missing),
+        (53, Unread::Missing),
+        (67, Unread::Missing),
         (5, Unread::Denied),
         (32, Unread::InUse),
         (33, Unread::InUse),
