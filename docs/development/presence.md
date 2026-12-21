@@ -818,7 +818,8 @@ changed, so the window in front is resolved when it is delivered, never from the
 window, which may since have closed or been recycled. The Mac adapter observes
 `NSWorkspaceDidActivateApplicationNotification` on the main thread and reports the frontmost
 application's process, re-sampled on each notice, refusing to start on any other thread. This is
-not the screen watch's bit, which also folds in mouse and key events. A failed unhook leaves an
+not the screen watch's hook, which feeds the same comparison (`app_switch::Over`) into its own
+foreground bit ([The screen watch's sources](#the-screen-watchs-sources)). A failed unhook leaves an
 inert handle: the next stop or start retries removal, and no second hook can start over it.
 
 `front` compares known foreign processes, not windows. Neither an unknown owner (0) nor
@@ -1102,14 +1103,16 @@ wheel wake per arm under NativeShell's `KeepShownMarksOnClick`, however often it
 and set again, and a queued wake can arrive after the watch has stopped. The event loop
 answers with `Presenter::source_woke`. Which key it was, where the pointer was and which
 window came forward stay inside the module and are never logged. An answer a source can't get
-counts as a change: a record that can't be read, a window that can't be named.
+counts as a change: a record that can't be read, a window under the pointer or in front for a
+key that can't be named. The app in front is the exception: an unknown owner is the moment
+between two activations, and the next notice names the app.
 
 | Source | Heard by | Registered | Counts when |
 |---|---|---|---|
 | Keys | The proxy's keyboard Raw Input, as `Keys::on_message` reduced it | Always; inert unless a watch is armed | A key goes down while another process's window is in front, unless it repeats a talk key the released hold still had down |
 | Lock, desktop switch, suspend, lost keys | The same adapter's `Reset` | Always; inert unless armed | Always |
 | Display and scaling | `WM_DISPLAYCHANGE` on the proxy, `WM_DPICHANGED` on the overlay's subclass | Always; inert unless armed | Always |
-| Window in front | One `EVENT_SYSTEM_FOREGROUND` hook, out of context, so on the UI thread | `start` to `stop` | The window is another process's |
+| App in front | One `EVENT_SYSTEM_FOREGROUND` hook, out of context, so on the UI thread; `start` also reads what is in front once | `start` to `stop` | The process in front when the notice is delivered (never the notice's own window) is another app than the one in front at `start`, under `app_switch::Over`; sets the foreground bit |
 | Mouse | Raw Input to a message-only window on the `screen-watch` thread | `start` to `stop` | The wheel turns or a button goes down while the window under the pointer is another process's; under NativeShell's `MouseTriggers::KeepShownMarksOnClick`, button clicks still invalidate pending capture without dismissing marks that are already shown. A move ends after one read and one mask |
 
 - **The mouse thread** (`screen_watch/sources.rs`) is spawned once with the sources and lives

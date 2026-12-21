@@ -2,8 +2,7 @@
 //! release. Each sets the watch's bit and wakes the UI for it: at most once from this
 //! thread's half while the watch listens, and at most once per trigger class (one in GPUI, or
 //! one click and one wheel under `KeepShownMarksOnClick`) from the mouse thread for each arm.
-//! Which key it was, where the pointer was and which window came forward stay in this
-//! module.
+//! Which key it was, where the pointer was and which app came forward stay in this module.
 //!
 //! Keys, the window in front, the session and the display are heard on the UI thread: by the
 //! proxy's keyboard and message arms, which call in here, and by one foreground hook. The mouse
@@ -18,6 +17,7 @@ use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 
 use super::presence::focus::process_of;
+use crate::app_switch::Over;
 use crate::input::{Edge, Event, PhysicalKey, TalkHeld};
 use crate::platform::screen_watch::{Changed, Wake};
 
@@ -37,6 +37,8 @@ struct Ui {
     armed: Option<(Changed, Wake)>,
     /// The talk keys still down from the hold that was released.
     held: TalkHeld,
+    /// The app the running watch began over.
+    over: Over,
 }
 
 impl Ui {
@@ -45,6 +47,18 @@ impl Ui {
     fn change(&self) {
         if let Some((changed, wake)) = &self.armed
             && changed.set()
+        {
+            wake();
+        }
+    }
+
+    /// `process`'s window is in front now. Another app than the one the watch began over sets
+    /// the foreground bit; Kumochi's own windows, an unknown owner and a return to that app
+    /// don't. A stopped watch hears nothing, so a stale notice can't move a newer baseline.
+    fn front(&mut self, process: u32) {
+        if let Some((changed, wake)) = &self.armed
+            && self.over.front(process)
+            && changed.set_foreground()
         {
             wake();
         }
@@ -108,6 +122,15 @@ pub fn changed() {
     UI.with_borrow(Ui::change);
 }
 
+/// Another window may have come to the front, or a watch has just been armed. What is in front
+/// now is read, never a notice's own window, which may since have closed or been recycled. Like
+/// [`heard`], it acts on the calling thread's watch.
+pub(super) fn foreground() {
+    // SAFETY: a plain query with no arguments.
+    let process = process_of(unsafe { GetForegroundWindow() });
+    UI.try_with(|ui| ui.borrow_mut().front(process)).ok();
+}
+
 /// Whether `window` is another process's. One that can't be named counts as another's.
 fn foreign(window: HWND) -> bool {
     // SAFETY: a plain query with no arguments.
@@ -123,6 +146,8 @@ pub fn arm(changed: Changed, wake: Wake, held: TalkHeld) {
     UI.with_borrow_mut(|ui| {
         ui.armed = Some((changed, wake));
         ui.held = held;
+        // SAFETY: a plain query with no arguments.
+        ui.over = Over::new(unsafe { GetCurrentProcessId() });
     });
 }
 
@@ -294,6 +319,38 @@ mod tests {
             lifecycle(event);
             assert_eq!(seen(&bit, &wakes), expected, "{event:?}");
         }
+        disarm();
+    }
+
+    #[test]
+    fn only_another_app_than_the_one_the_watch_began_over_sets_the_foreground_bit() {
+        // SAFETY: a plain query with no arguments.
+        let ours = unsafe { windows::Win32::System::Threading::GetCurrentProcessId() };
+        // Process ids are multiples of four, so neither is this test's.
+        let (editor, browser) = (ours.wrapping_add(4), ours.wrapping_add(8));
+        let front = |process| UI.with_borrow_mut(|ui| ui.front(process));
+
+        let (bit, wakes) = watch(TalkHeld::default());
+        front(editor);
+        // The panel or its picker takes the front and hands it back; an unknown owner between.
+        for process in [ours, 0, editor] {
+            front(process);
+        }
+        assert_eq!((bit.is_set(), wakes.len()), (false, 0));
+        front(browser);
+        front(editor);
+        assert_eq!(wakes.len(), 1, "one wake for the watch");
+        assert!(!bit.take(), "not the plain change bit");
+        assert!(bit.take_foreground());
+
+        // A stopped watch hears nothing, and the next one starts with no app.
+        disarm();
+        front(browser);
+        let (bit, wakes) = watch(TalkHeld::default());
+        front(editor);
+        assert_eq!((bit.is_set(), wakes.len()), (false, 0));
+        front(browser);
+        assert_eq!((bit.take_foreground(), wakes.len()), (true, 1));
         disarm();
     }
 

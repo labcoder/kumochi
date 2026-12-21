@@ -2633,6 +2633,44 @@ fn an_unplaceable_first_mark_is_skipped_while_the_marks_that_were_up_are_cleared
 }
 
 #[test]
+fn another_app_in_front_clears_shown_marks_under_its_own_word_and_skips_expected_ones() {
+    let (mut presenter, now, log, _) = shown();
+    let bit = log.borrow().bit.clone().expect("started sources");
+    assert!(bit.set_foreground());
+    let mut effects = Vec::new();
+    let lines = logged(|| effects = presenter.source_woke(now).expect("a wake"));
+    assert_eq!(controls(&effects), [&cleared(&[MARKS])]);
+    assert_eq!(
+        lines
+            .matches("screen marks cleared reason=\"foreground\"")
+            .count(),
+        1
+    );
+    assert_eq!(lines.matches("screen marks").count(), 1);
+    assert_eq!(scene_ids(&presenter), []);
+    assert_eq!(counts(&log), (1, 1));
+    assert!(!bit.is_set(), "the wake read the bit");
+
+    // Before the first mark the switch is kept, and the mark it would have stood on is skipped.
+    let (mut presenter, now, log) = watched();
+    release(&mut presenter, AFTER, now);
+    presenter.screen_run(RUN, now);
+    log.borrow()
+        .bit
+        .as_ref()
+        .expect("started sources")
+        .set_foreground();
+    assert!(
+        !presenter.screen_unchanged(),
+        "a pending capture is invalidated"
+    );
+    let effects = marked(&mut presenter, RUN, MARKS, now);
+    assert_eq!(controls(&effects), [&skipped(MARKS)]);
+    assert_eq!(presenter.marks_skipped(), Some(RUN));
+    assert_eq!(counts(&log), (1, 1));
+}
+
+#[test]
 fn a_shown_scene_whose_display_changes_is_cleared_under_the_word_display() {
     for display in [None, Some(ELSEWHERE)] {
         let (mut presenter, now, log, _) = shown();
