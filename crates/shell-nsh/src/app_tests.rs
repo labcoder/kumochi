@@ -3052,30 +3052,32 @@ fn hiding_ready_s_short_tour_leaves_the_page_where_it_is() {
     use nsh_core::geometry::point;
     use nsh_core::{EventKind, EventPayload};
 
-    // Narrow, at 225%, and short enough that the page scrolls without its tips too.
+    // Narrow, at 225%, and then short enough that the page scrolls 80 points without its tips
+    // too, whatever the platform's text measures.
     let environment = nsh_core::element::Environment {
         font_scale: 2.25,
         ..Default::default()
     };
     let (mut core, mut items) = ready_mounted(360.0, &environment);
-    core.set_viewport(Size::new(Points(360.0), Points(480.0)));
     ready_settled(&mut core, &mut items);
     let (tour, body) = (
         ready_button(&items, "Take a short tour"),
         ready_body(&items),
     );
-    // How far the page scrolls, as it was last laid out.
-    let range = |items: &[MountItem]| {
+    // How far the page's content runs past what shows of it, as it was last laid out.
+    let past = |items: &[MountItem]| {
         let content = items.iter().rev().find_map(|item| match item {
             MountItem::ScrollContent { id, size } if *id == body => Some(size.height),
             _ => None,
         });
-        let shown = welcome_frame_in_window(items, body).size.height;
-        Points((content.expect("the page's content") - shown).0.max(0.0))
+        content.expect("the page's content") - welcome_frame_in_window(items, body).size.height
     };
-    let short = range(&items);
+    let height = Points(620.0) + past(&items) - Points(80.0);
+    core.set_viewport(Size::new(Points(360.0), height));
+    ready_settled(&mut core, &mut items);
+    let short = past(&items);
     assert!(
-        short > Points(20.0),
+        short > Points(40.0),
         "the page scrolls without its tips: {short:?}"
     );
 
@@ -3084,7 +3086,7 @@ fn hiding_ready_s_short_tour_leaves_the_page_where_it_is() {
     for read_to in [None, Some(Points(20.0)), Some(Points(f32::INFINITY))] {
         ready_press(&mut core, tour);
         ready_settled(&mut core, &mut items);
-        let long = range(&items);
+        let long = past(&items);
         assert!(long > short, "the tips make the page longer: {long:?}");
         let at = read_to.map_or(Points(0.0), |to| Points(to.0.min(long.0)));
         if read_to.is_some() {
@@ -3118,7 +3120,7 @@ fn hiding_ready_s_short_tour_leaves_the_page_where_it_is() {
             .iter()
             .position(|item| matches!(item, MountItem::Command { id, .. } if *id == body));
         assert!(
-            shrunk.is_some() && shrunk < told && range(&items) == short,
+            shrunk.is_some() && shrunk < told && past(&items) == short,
             "told after the page is its shorter self: {shrunk:?} then {told:?}"
         );
     }
