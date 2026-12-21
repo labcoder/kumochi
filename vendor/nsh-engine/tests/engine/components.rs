@@ -1,3 +1,4 @@
+// Modified for Kumochi: input write stamps (docs/development/shell-nsh.md).
 //! Rust components through the generated JS glue (the tests' own set,
 //! `test/ui`): props, events, children, named slots, children placed one by
 //! one, and a list of the app's rows; the runtime's modules (`Alert`), the
@@ -636,6 +637,7 @@ fn a_rust_text_field_clears_after_typing_on((engine, rx): (Engine, Receiver<Moun
             EventPayload::Text {
                 text: text.into(),
                 count,
+                stamp: 0,
             },
         );
     }
@@ -654,7 +656,7 @@ fn a_rust_text_field_clears_after_typing_on((engine, rx): (Engine, Receiver<Moun
     control.dispatch_event(clear, EventKind::Press, EventPayload::None);
     let after = until(&rx, |b| shows(b, "name "));
     let value = after.iter().flat_map(|b| &b.items).find_map(|i| match i {
-        MountItem::InputValue { id, text, count } if *id == input => Some((text.clone(), *count)),
+        MountItem::InputValue { id, text, count, .. } if *id == input => Some((text.clone(), *count)),
         _ => None,
     });
     assert_eq!(value, Some((String::new(), 2)));
@@ -695,6 +697,7 @@ fn a_sibling_coming_back_does_not_move_a_rust_input_on(
         EventPayload::Text {
             text: "x".into(),
             count: 1,
+            stamp: 0,
         },
     );
     let after = until(&rx, |b| shows(b, "name x"));
@@ -7433,7 +7436,7 @@ fn a_base_number_input_steps_its_field_and_refuses_text_that_is_no_number() {
             .iter()
             .flat_map(|b| &b.items)
             .filter_map(|i| match i {
-                MountItem::InputValue { id, text, count } if *id == field => {
+                MountItem::InputValue { id, text, count, .. } if *id == field => {
                     Some((text.clone(), *count))
                 }
                 _ => None,
@@ -7463,6 +7466,7 @@ fn a_base_number_input_steps_its_field_and_refuses_text_that_is_no_number() {
         EventPayload::Text {
             text: "2.5a".into(),
             count: 1,
+            stamp: 0,
         },
     );
     let after = until(&rx, |b| text_of(std::slice::from_ref(b)).is_some());
@@ -7474,6 +7478,7 @@ fn a_base_number_input_steps_its_field_and_refuses_text_that_is_no_number() {
         EventPayload::Text {
             text: "7".into(),
             count: 2,
+            stamp: 0,
         },
     );
     let after = until(&rx, |b| shows(b, "Quantity 7"));
@@ -7660,6 +7665,7 @@ fn a_base_otp_input_types_into_one_field_over_its_cells() {
             EventPayload::Text {
                 text: text.into(),
                 count,
+                stamp: 0,
             },
         )
     };

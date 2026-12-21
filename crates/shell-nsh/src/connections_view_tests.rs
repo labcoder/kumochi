@@ -125,7 +125,7 @@ fn reconnect_remounts_an_empty_editor_on_the_same_connections_visit() {
         assert!(!core.listens(old, EventKind::SubmitEditing));
         let new = field(&items);
         assert_ne!(old, new);
-        assert!(items.iter().any(|item| matches!(item, MountItem::InputValue {id, text, count: 0} if *id == new && text.is_empty())));
+        assert!(items.iter().any(|item| matches!(item, MountItem::InputValue {id, text, count: 0, .. } if *id == new && text.is_empty())));
         old = new;
     }
 }
@@ -172,9 +172,9 @@ fn inline_entry_replaces_only_the_key_actions_and_never_prefills_a_saved_key() {
             let values = items
                 .iter()
                 .filter_map(|item| match item {
-                    MountItem::InputValue { id, text, count } if id == node => {
-                        Some((text.as_str(), *count))
-                    }
+                    MountItem::InputValue {
+                        id, text, count, ..
+                    } if id == node => Some((text.as_str(), *count)),
                     _ => None,
                 })
                 .collect::<Vec<_>>();

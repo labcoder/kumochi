@@ -1,4 +1,4 @@
-// Modified for Kumochi: ordered native reader scroll samples; sensitive inputs; window resize anchoring (docs/development/shell-nsh.md).
+// Modified for Kumochi: input write stamps; ordered native reader scroll samples; sensitive inputs; window resize anchoring (docs/development/shell-nsh.md).
 mod append_text;
 mod canvas_render;
 mod classes;
@@ -514,6 +514,8 @@ struct InputState {
     value_set: bool,
     /// Edits reported by the platform.
     count: u32,
+    /// The app's stamp for `value` ([`crate::StampedValue`]); 0 when plain.
+    stamp: u64,
     /// What the input shows while an input method composes in it: its
     /// value with the composition at the caret, as the platform reports
     /// it ([`Core::input_composing`]). Measured in place of the value, so
@@ -3546,6 +3548,15 @@ impl<M: TextEngine> Core<M> {
             input.value.push_str(text);
             self.measure_input(key);
         }
+    }
+
+    /// The stamp of the app value the core last set on input `id` ([`crate::StampedValue`]):
+    /// what the input reports with an edit once it showed that value. 0 when plain or unknown.
+    pub fn input_stamp(&self, id: NodeId) -> u64 {
+        self.key(id)
+            .ok()
+            .and_then(|key| self.nodes[key as usize].input.as_ref())
+            .map_or(0, |input| input.stamp)
     }
 
     /// An input method composes in input `id`: `shown` is what the input
@@ -7635,6 +7646,10 @@ impl<M: TextEngine> Core<M> {
         let mut rebuild_span = false;
         let mut copy_text_changed = false;
         let mut slop_moved = false;
+        let stamp = match &prop {
+            Prop::StampedValue(value) => Some(value.stamp),
+            _ => None,
+        };
         match prop {
             Prop::Source(source) => {
                 if let Some(image) = node.rare.as_deref_mut().and_then(|r| r.image.as_mut()) {
@@ -8720,12 +8735,19 @@ impl<M: TextEngine> Core<M> {
                     flags |= dirty::NATIVE;
                 }
             }
-            // A stamped value's new stamp alone re-sends the prop; the text decides as for `value`.
+            // A stamped value's new stamp reaches the input though the text did not change, so the
+            // input can report the stamp it shows (`StampedEdit`); the text decides as for `value`.
             Prop::Value(value) | Prop::StampedValue(crate::StampedValue { text: value, .. }) => {
                 if let Some(input) = node.input.as_mut()
                     && !input.config.sensitive
                 {
                     input.value_set = true;
+                    if let Some(stamp) = stamp
+                        && input.stamp != stamp
+                    {
+                        input.stamp = stamp;
+                        flags |= dirty::INPUT_VALUE;
+                    }
                     if input.value != value {
                         input.value = value;
                         flags |= dirty::INPUT_VALUE;
@@ -11359,7 +11381,8 @@ impl<M: TextEngine> Core<M> {
         if let Some(input) = node.input.as_mut() {
             input.content = None;
             flags |= dirty::INPUT;
-            if !input.value.is_empty() {
+            // A new input shows a stamped value's stamp even while its text is empty.
+            if !input.value.is_empty() || input.stamp != 0 {
                 flags |= dirty::INPUT_VALUE;
             }
         }
@@ -11774,6 +11797,7 @@ impl<M: TextEngine> Core<M> {
                         id,
                         text: input.value.clone(),
                         count: input.count,
+                        stamp: input.stamp,
                     });
                 }
             }

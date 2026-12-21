@@ -32,7 +32,7 @@ use nsh_core::element::{
     text, untracked, view, when,
 };
 use nsh_core::overlay::Placement;
-use nsh_core::{LiveRegion, PressEvent, SubmitBehavior};
+use nsh_core::{LiveRegion, PressEvent, StampedEdit, SubmitBehavior};
 
 /// The overlay owns the one glass. The text window contributes no backdrop, shadow or chrome.
 pub(crate) fn panel_window_attributes() -> WindowAttributes {
@@ -536,11 +536,11 @@ fn field_input(
             .readonly(move || !editor.hears())
             .multiline(true)
             .submit_behavior(SubmitBehavior::Submit)
-            .on_change({
+            .on_stamped_change({
                 let changed = Rc::clone(&changed);
-                move |text: &str| {
-                    if editor.edited(text) {
-                        changed(text);
+                move |edit: &StampedEdit| {
+                    if editor.edited_at(&edit.text, edit.stamp) {
+                        changed(&edit.text);
                     }
                 }
             })
@@ -2120,6 +2120,7 @@ mod tests {
             let typed = EventPayload::Text {
                 text: "hello there".into(),
                 count: 1,
+                stamp: core.input_stamp(input),
             };
             core.component_event(input, EventKind::ChangeText, &typed);
             assert_eq!(ASKED.with_borrow(Clone::clone), closed);
@@ -2141,6 +2142,7 @@ mod tests {
         let submit = EventPayload::Text {
             text: "hello".into(),
             count: 1,
+            stamp: core.input_stamp(input),
         };
         core.component_event(input, EventKind::SubmitEditing, &submit);
         assert_eq!(ASKED.with_borrow(Clone::clone), ["Send(hello)"]);
@@ -2162,6 +2164,7 @@ mod tests {
             let submit = EventPayload::Text {
                 text: words.into(),
                 count: 1,
+                stamp: core.input_stamp(input),
             };
             core.component_event(input, EventKind::SubmitEditing, &submit);
         }
@@ -2588,20 +2591,21 @@ mod tests {
         );
         (batch.items.iter())
             .filter_map(|i| match i {
-                MountItem::InputValue { id, text, count } if *id == input => {
-                    Some((text.clone(), *count))
-                }
+                MountItem::InputValue {
+                    id, text, count, ..
+                } if *id == input => Some((text.clone(), *count)),
                 _ => None,
             })
             .collect()
     }
 
     /// Custody moves the box to Task 3's slot; then, before its takeover lands, the read-only
-    /// field reports an edit that was already on its way, which the box refuses.
+    /// field reports an edit that was already on its way, made on the words it showed before.
     fn relink_past(core: &mut Core<TextEngine>, input: nsh_core::NodeId, late: &str) {
         use kumochi_shell_core::custody::SlotKey;
         use nsh_core::{EventKind, EventPayload};
 
+        let shown = core.input_stamp(input);
         step(
             core,
             Box::new(|_, composer, _| {
@@ -2616,6 +2620,7 @@ mod tests {
         let typed = EventPayload::Text {
             text: late.into(),
             count: 1,
+            stamp: shown,
         };
         core.component_event(input, EventKind::ChangeText, &typed);
     }
@@ -2628,15 +2633,25 @@ mod tests {
     }
 
     /// An empty draft taking over the same field is a write of its own: the field is sent the
-    /// empty words once, replacing the late edit it showed, with the edit count it is based on.
-    /// Mutation: bind the draft as a plain value, which isn't sent again while it stays empty.
+    /// empty words once, with the edit count it is based on. Each write's stamp reaches the field
+    /// though it already shows the words, and the late edit made on the words the field showed
+    /// before the move is replaced at once by the waiting box's empty field. Mutation: bind the
+    /// draft as a plain value, which isn't sent again while it stays empty.
     #[test]
     fn an_empty_takeover_on_the_same_field_sends_its_empty_words_once() {
         let (mut core, input) = relinking();
         take_over(&mut core, "");
-        assert_eq!(values(&mut core, input), [], "the field already shows it");
+        assert_eq!(
+            values(&mut core, input),
+            [(String::new(), 0)],
+            "the field already shows it, and takes the stamp"
+        );
         relink_past(&mut core, input, "x");
-        assert_eq!(values(&mut core, input), [], "no write yet");
+        assert_eq!(
+            values(&mut core, input),
+            [(String::new(), 1)],
+            "the edit made on older words is replaced"
+        );
         take_over(&mut core, "");
         assert_eq!(
             values(&mut core, input),
@@ -2663,6 +2678,7 @@ mod tests {
         let typed = EventPayload::Text {
             text: "ab".into(),
             count: 1,
+            stamp: core.input_stamp(input),
         };
         core.component_event(input, EventKind::ChangeText, &typed);
         assert_eq!(

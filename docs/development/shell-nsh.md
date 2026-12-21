@@ -133,7 +133,13 @@ with NativeShell's image cache off and the dock's, the typing panel's and the po
 The shared root supplies the app window (including Welcome) and the Chat/Settings pop-out to the
 Mac switcher. NativeShell's `taskbar` attribute alone doesn't put the app in the macOS Dock:
 the switcher asks AppKit for regular activation policy while either window is open, and accessory
-again when the last one closes or returns to the dock. A refused policy gets one more main-thread
+again when the last one closes or returns to the dock. Dropping to accessory deactivates the app,
+which takes the keyboard from the non-activating typing panel. So while the panel holds a claim
+(Back to the dock keys it before the pop-out hides) the accessory request waits, and the app stays
+in the Dock until the panel's hide wakes it to ask again, with the same retry; a newer request
+retires it. A close with no claim applies it at once, and the
+app the user was in before Kumochi comes back to the front.
+A refused policy gets one more main-thread
 turn, only while still current; a second refusal logs a warning without blocking the windows.
 NativeShell can report a hidden app window
 before its first frame. Only its first shown or minimized state admits that opening to the switcher;
@@ -4359,11 +4365,19 @@ limit doesn't truncate a draft or block deletions. CI runs
 `text_input::sensitive` and focused ordinary RichEdit checks with the pinned gallery fonts.
 
 The `nsh-core` patch adds `Input::stamped_value` (`Prop::StampedValue`, `nsh_core::StampedValue`),
-for the message box's writes. The core takes it as `value`; the stamp only makes the element send
-it again when the text did not change, so the core compares it once more with what the input last
-reported. No backend changes. A sensitive input refuses it like `value`, and its Debug prints
-only the length and stamp. Its tests, `stamp` in the core's library tests, run in the pinned
-source tree with the patches applied, as above.
+for the message box's writes, and `Input::on_stamped_change` (`nsh_core::StampedEdit`). The core
+takes the value as `value`, and a new stamp always reaches the input, with the text the core holds,
+in `MountItem::InputValue`'s `stamp`; a new input gets a non-zero stamp with its first value even
+while its text is empty. The Windows and macOS backends keep the stamp of the last value the field
+shows and report it in `EventPayload::Text`'s `stamp` with every edit and Enter: a value they apply,
+or whose text the field already shows, sets it, and one they drop as stale (the user typed since the
+engine saw the field, or an input method's commit changed the text) leaves it. A stale drop on
+Windows no longer makes the field report its text again. So the message box can tell an edit made on
+its newest write from one made on older text (custody.md, "The write handshake"). Plain values,
+JS and sensitive inputs carry stamp 0. A sensitive input refuses it like `value`, and the Debug of
+both types prints only the length and stamp. The core's tests, `stamp` in its library tests, run in
+the pinned source tree with the patches applied, as above; the backends' run in CI's Windows text
+input step.
 
 The `nsh-core` patch finishes a computation that a read earlier in its own run disposed, such as a
 list letting a row go while one of the row's memos catches up (OSC-1727). Upstream stops that run

@@ -358,7 +358,7 @@ pub(super) fn configure(
         let focused = old.focused();
         *input.config.borrow_mut() = config.clone();
         drop(SensitiveText::new(input.known.take()));
-        if let Some((text, _)) = input.pending_value.take() {
+        if let Some((text, _, _)) = input.pending_value.take() {
             drop(SensitiveText::new(text));
         }
         if let Some(text) = input.composition.take() {

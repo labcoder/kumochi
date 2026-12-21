@@ -14,7 +14,7 @@ use nsh_core::element::{
     cleanup, computed, each, effect, element_ref, provide_context, px, request_animation_frame,
     scroll, signal, stored, text, untracked, use_context, view, when,
 };
-use nsh_core::{LiveRegion, SubmitBehavior};
+use nsh_core::{LiveRegion, StampedEdit, SubmitBehavior};
 
 use crate::platform::box_editor::{BoxEditor, Editors, Phase as Writing};
 use crate::platform::shell::chat::TasksInput;
@@ -866,8 +866,8 @@ fn reply<S: Fn(TasksInput) + Clone + 'static>(
                         // Read-only only while a key would reach no draft (`BoxEditor::hears`).
                         .readonly(move || !editor.hears())
                         .submit_behavior(SubmitBehavior::Submit)
-                        .on_change(move |words: &str| {
-                            if !editor.edited(words) {
+                        .on_stamped_change(move |edit: &StampedEdit| {
+                            if !editor.edited_at(&edit.text, edit.stamp) {
                                 return;
                             }
                             state.unsay(thread);

@@ -101,7 +101,7 @@ impl InputState {
         if let Some(text) = self.composed.take() {
             wipe(&mut text.into_bytes());
         }
-        if let Some((text, _)) = self.pending.take() {
+        if let Some((text, _, _)) = self.pending.take() {
             wipe(&mut text.into_bytes());
         }
         self.count.set(0);

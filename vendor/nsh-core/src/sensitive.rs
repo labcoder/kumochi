@@ -200,10 +200,13 @@ pub(crate) fn seal(kind: EventKind, payload: &EventPayload) -> Option<EventPaylo
             SensitiveState::from_payload(payload).map(SensitiveState::to_payload)
         }
         (EventKind::PasteRequest, _) => Some(EventPayload::None),
-        (EventKind::SubmitEditing, EventPayload::Text { count, .. }) => Some(EventPayload::Text {
-            text: String::new(),
-            count: *count,
-        }),
+        (EventKind::SubmitEditing, EventPayload::Text { count, stamp, .. }) => {
+            Some(EventPayload::Text {
+                text: String::new(),
+                count: *count,
+                stamp: *stamp,
+            })
+        }
         (EventKind::KeyPress, EventPayload::Map(entries)) => match entries.as_slice() {
             [("key", PayloadValue::Str(key)), ..] => NAMED_KEYS
                 .iter()
@@ -781,6 +784,7 @@ mod tests {
         let text = EventPayload::Text {
             text: MARKER.into(),
             count: 3,
+            stamp: 5,
         };
         for kind in [
             EventKind::ChangeText,
@@ -794,7 +798,8 @@ mod tests {
             seal(EventKind::SubmitEditing, &text),
             Some(EventPayload::Text {
                 text: String::new(),
-                count: 3
+                count: 3,
+                stamp: 5,
             })
         );
         let press = |key: &str| EventPayload::Map(vec![("key", PayloadValue::Str(key.into()))]);
@@ -877,6 +882,7 @@ mod tests {
         let pasted = EventPayload::Text {
             text: MARKER.into(),
             count: 1,
+            stamp: 0,
         };
         assert_eq!(
             seal(EventKind::PasteRequest, &pasted),

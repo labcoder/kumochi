@@ -312,6 +312,7 @@ fn new_task_hands_the_box_the_focus_once_it_shows() {
     let edit = EventPayload::Text {
         text: "on".into(),
         count: 1,
+        stamp: core.input_stamp(labelled(&items, "pump")),
     };
     core.component_event(labelled(&items, "pump"), EventKind::ChangeText, &edit);
     let mut shown = turn(&mut core);
@@ -366,6 +367,7 @@ fn a_new_task_press_that_never_reached_new_does_not_focus_a_later_new() {
     let edit = EventPayload::Text {
         text: "on".into(),
         count: 1,
+        stamp: core.input_stamp(labelled(&items, "pump")),
     };
     core.component_event(labelled(&items, "pump"), EventKind::ChangeText, &edit);
     let shown = core.commit().expect("New shown").items;
@@ -1822,6 +1824,7 @@ fn switching_tabs_keeps_the_edited_field_mounted() {
         &EventPayload::Text {
             text: draft.into(),
             count: 1,
+            stamp: core.input_stamp(input),
         }
     ));
     for tab in ["Tasks", "Settings", "Chat"] {
@@ -3292,6 +3295,7 @@ fn general_sends_its_presses_under_their_settings_view() {
         &EventPayload::Text {
             text: "Momo".into(),
             count: 1,
+            stamp: core.input_stamp(kumo),
         }
     ));
     let quit = catalog().with_app(Text::QuitApp);
