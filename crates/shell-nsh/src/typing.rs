@@ -540,7 +540,7 @@ fn field_input(
                 let changed = Rc::clone(&changed);
                 move |edit: &StampedEdit| {
                     if editor.edited_at(&edit.text, edit.stamp) {
-                        changed(&edit.text);
+                        changed(&editor.draft.get_untracked());
                     }
                 }
             })
@@ -548,9 +548,9 @@ fn field_input(
                 let focused = Rc::clone(&focused);
                 move || focused()
             })
-            .on_submit(move |_: &str| {
+            .on_stamped_submit(move |edit: &StampedEdit| {
                 if admitted.get_untracked() {
-                    editor.press();
+                    editor.submitted(edit.stamp);
                 }
             })
             .on_key_press({

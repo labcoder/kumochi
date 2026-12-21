@@ -73,7 +73,7 @@ use std::{
 use block2::RcBlock;
 use nsh_core::{
     Bounds, Color, EventKind, EventPayload, InputConfig, PayloadValue, Points, SubmitBehavior,
-    TextAlign, ViewKind,
+    TextAlign, ValueFate, ViewKind,
     geometry::{Point, Size, px},
     tailwind::state,
     text_edit::{char_len, clip_chars},
@@ -3220,13 +3220,13 @@ impl InputState {
     /// JS's text, unless the user typed since JS saw `count`. The field
     /// reports `stamp` with its edits once it shows the text.
     fn apply_value(&self, text: &str, count: u32, stamp: u64) {
-        match fate(count, self.count.get(), self.editor.borrow().text() == text) {
-            Fate::Shown => self.shown_stamp.set(stamp),
-            Fate::Apply => {
+        match ValueFate::of(count, self.count.get(), self.editor.borrow().text() == text) {
+            ValueFate::Shown => self.shown_stamp.set(stamp),
+            ValueFate::Apply => {
                 self.replace_text(text);
                 self.shown_stamp.set(stamp);
             }
-            Fate::Stale => {}
+            ValueFate::Stale => {}
         }
     }
 
@@ -5330,28 +5330,6 @@ pub(crate) fn value(view: &NshView, text: &str, count: u32, stamp: u64) -> bool 
     stale
 }
 
-/// What an app value does to the field.
-#[derive(Debug, PartialEq, Eq)]
-enum Fate {
-    /// The field already shows the text: it takes the stamp and nothing else.
-    Shown,
-    /// The field shows the text from now on.
-    Apply,
-    /// The user typed since the app saw `count`: the field keeps its text and
-    /// its stamp.
-    Stale,
-}
-
-fn fate(count: u32, typed: u32, equal: bool) -> Fate {
-    if equal {
-        Fate::Shown
-    } else if count < typed {
-        Fate::Stale
-    } else {
-        Fate::Apply
-    }
-}
-
 /// The view's animated values changed (a frame of a native animation):
 /// applies an animated text color to the editor.
 pub(crate) fn animated(view: &NshView) {
@@ -5695,17 +5673,6 @@ fn input_text(string: &NSString, range: NSRange) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// An app value the field already shows only takes its stamp, even when it is stale; one the
-    /// user typed past is dropped; any other is shown.
-    #[test]
-    fn an_app_values_fate_follows_its_text_then_its_count() {
-        assert_eq!(fate(0, 1, true), Fate::Shown);
-        assert_eq!(fate(1, 1, true), Fate::Shown);
-        assert_eq!(fate(0, 1, false), Fate::Stale);
-        assert_eq!(fate(1, 1, false), Fate::Apply);
-        assert_eq!(fate(2, 1, false), Fate::Apply);
-    }
 
     #[test]
     fn input_text_preserves_unicode_and_replaces_incomplete_surrogates() {

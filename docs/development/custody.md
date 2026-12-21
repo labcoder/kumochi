@@ -57,16 +57,27 @@ engine's next mount batch, and NativeShell's input on Windows and macOS drops an
 when the user typed since the engine last saw the field, so a key typed in that gap leaves the field
 showing its older text plus the key. So the field says which write it shows: each value carries the
 box's stamp (`StampedValue`), a new stamp reaches the field even with unchanged words, and every edit
-reports the stamp the field showed when it was made (`StampedEdit`). An edit made on an older stamp
-changes no draft and counts no edit; the box sends its draft again under a new stamp, so the field
-shows the write's words and the next key is made on them. The key in the gap is lost, never the
-write's words, whether a takeover's, a late write's, a clear's or a fill's. Without it a move back to
-the dock on the Windows desk, with keys 22 to 39 ms after the click, turned a takeover of words the
-window had shown (`kumo abc`) into the dock's older field plus the keys (`kumo adef`) (OSC-939).
+reports the stamp the field showed when it was made (`StampedEdit`). The box remembers the words each
+stamp showed, a write's until the field reports an edit under it and that edit's text after, so an
+edit made on an older stamp is merged: the field's change to those words goes onto the draft as one
+edit, and the box sends the draft again under a new stamp. The write's words and the keys both stay,
+once each and in order, whether a takeover's, a late write's, a clear's or a fill's: where both
+changed the same place the write's words come first, and elsewhere each keeps its place. A box still
+waiting for its takeover holds such edits and merges them onto the takeover's words when it lands.
+Enter made on an older stamp sends nothing, since the field doesn't show the draft yet. Without the
+stamp a move back to the dock on the Windows desk, with keys 22 to 39 ms after the click, turned a
+takeover of words the window had shown (`kumo abc`) into the dock's older field plus the keys
+(`kumo adef`); with a drop and re-send in its place, keys typed at once kept only the first
+(`kumo abcd`) (OSC-939).
 
-The same edit from a box that doesn't write, made on the stamp it left with, is still late words for
-the draft it left (below), and is sent the box's own field again too: a pane change empties the field
-under a new stamp while a key made on the words it left with is already on its way. A field is made
+Shortcut: when the field and a write changed the same words, the write's stand and the field's
+change is lost; merge within the words if that bites. The box remembers its last eight writes'
+words the field hasn't reported on, and an edit on an older one is sent the draft again unmerged.
+
+An edit made on the words a box left with, while it is gone or writes another conversation, is late
+words for the draft it left (below), never the new conversation's, and the box's own field is sent
+its words again: a box can enter another slot while a key made on the words it left with is already
+on its way. A field is made
 again for each conversation, and a new field gets the box's stamp with its first value even while its
 words are empty, so its first key is made on the newest write; a box's stamps start at 1, and 0 is a
 plain value's.
@@ -151,9 +162,8 @@ at that generation:
 Each applied late write moves the generation the next late edit waits on. Anything else changes nothing:
 a taker that typed declines the write, and a later send, write or leave moves the slot past the leave. So
 late words never reach another conversation's draft, never replace newer typing, and never bring back
-sent words or replace words coming home. One exception, a key either way: a key the taker typed before
-the late write showed in its field is made on an older stamp, so the late words stand and that key is
-lost ("The write handshake"). Shortcuts: keys typed while a late write is out, or after a leave that
+sent words or replace words coming home. A key the taker typed before the late write showed
+in its field is made on an older stamp, so it joins the late words ("The write handshake"). Shortcuts: keys typed while a late write is out, or after a leave that
 kept no record, are lost; queue or merge them if that bites.
 
 ~~~mermaid
@@ -194,9 +204,9 @@ sequenceDiagram
 A key the platform delivers only after the field is made again reaches the new field, which is read-only
 until its takeover lands, so it is dropped and never written anywhere. Shortcut: on a tab switch the
 Windows desk lost one only when keys shared an input batch with the click, and none at any delay from
-0 ms up; a move between hosts loses that batch's first key too, and a key that reaches the field
-before its takeover shows is lost rather than the takeover's words ("The write handshake"). Upgrade:
-with the field's stamps a waiting field could take keys and its takeover land in front of them.
+0 ms up. A key that reaches the field before it turns read-only is held and merged onto the
+takeover's words ("The write handshake"). Upgrade: let a waiting field take keys, which the box
+already merges.
 
 ### The view's duties
 
@@ -213,8 +223,8 @@ with the field's stamps a waiting field could take keys and its takeover land in
 - After erase or a delete, mount again: those vetoes forget every editor on what they cleared.
 - Show every write that sets the field's words, even when they are empty or unchanged: an editor
   that took over must not leave a late edit it refused on screen under its own draft. Send each write
-  with its stamp, and take an edit only when it was made on the newest one; send the draft again over
-  any other.
+  with its stamp, take an edit made on the newest one, merge one made on an older one from the words
+  that stamp showed, and send the draft again over it. Take Enter only on the newest stamp.
 - Post an edit a field hears after its editor left as `late`, from the source it left at with one more
   edit each time, until a write lands; change nothing of the field's own draft.
 - Apply a conditional write only while the field is still at its source. A box's clear also lands on a

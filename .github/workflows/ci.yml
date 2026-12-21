@@ -242,7 +242,6 @@ jobs:
             system::tests::the_environment_keeps_the_systems_scheme_under_the_apps_appearance \
             text_input::sensitive text_input::tests::rich_text_ \
             text_input::tests::a_scale_change_reaches_explicitly_formatted_text \
-            text_input::tests::an_app_values_fate_follows_its_text_then_its_count \
             text_input::tests::an_edit_reports_the_stamp_of_the_value_the_field_shows \
             text_input::tests::a_value_held_by_a_composition_is_dropped_once_the_commit_changed_the_text \
             richedit::tests::try_selection_and_try_set_selection keymap::tests:: \

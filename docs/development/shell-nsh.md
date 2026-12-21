@@ -2226,9 +2226,10 @@ sequenceDiagram
   `BoxEditor::value`: the draft, stamped with how many writes changed it. Each such write sends
   the draft to the core again even when its words didn't change, so a takeover replaces a late
   edit the read-only field refused instead of leaving it shown under a different draft. The core
-  sends nothing when the field already shows those words. Edits, declined writes and a clear that
-  keeps a retyped draft never stamp, and the platform still drops a value the field's newer edit
-  count outdates.
+  sends nothing when the field already shows those words. An edit on the newest stamp, declined
+  writes and a clear that keeps a retyped draft never stamp; an edit merged from an older stamp
+  does, so the field shows the merged words. The platform still drops a value the field's newer
+  edit count outdates.
 - **Over speech.** A press only queued speech keeps out cuts it, as a hold does (the hold owner's
   "Hold over speech"), and waits on that run's drain as a `DrainSend`, which carries its permit
   and the pressed words, so those words go when the pair takes turns even after an edit; only the
@@ -4356,15 +4357,18 @@ limit doesn't truncate a draft or block deletions. CI runs
 `text_input::sensitive` and focused ordinary RichEdit checks with the pinned gallery fonts.
 
 The `nsh-core` patch adds `Input::stamped_value` (`Prop::StampedValue`, `nsh_core::StampedValue`),
-for the message box's writes, and `Input::on_stamped_change` (`nsh_core::StampedEdit`). The core
+for the message box's writes, and `Input::on_stamped_change` and `Input::on_stamped_submit`
+(`nsh_core::StampedEdit`). The core
 takes the value as `value`, and a new stamp always reaches the input, with the text the core holds,
 in `MountItem::InputValue`'s `stamp`; a new input gets a non-zero stamp with its first value even
 while its text is empty. The Windows and macOS backends keep the stamp of the last value the field
-shows and report it in `EventPayload::Text`'s `stamp` with every edit and Enter: a value they apply,
-or whose text the field already shows, sets it, and one they drop as stale (the user typed since the
-engine saw the field, or an input method's commit changed the text) leaves it. A stale drop on
+shows and report it in `EventPayload::Text`'s `stamp` with every edit and Enter. Both decide a value
+by `nsh_core::ValueFate`: a value they apply, or whose text the field already shows, sets it, and one
+they drop as stale (the user typed since the engine saw the field, or an input method's commit
+changed the text) leaves it. A stale drop on
 Windows no longer makes the field report its text again. So the message box can tell an edit made on
-its newest write from one made on older text (custody.md, "The write handshake"). Plain values,
+its newest write from one made on older text, and merge the older one (custody.md, "The write
+handshake"). Plain values,
 JS and sensitive inputs carry stamp 0. A sensitive input refuses it like `value`, and the Debug of
 both types prints only the length and stamp. The core's tests, `stamp` in its library tests, run in
 the pinned source tree with the patches applied, as above; the backends' run in CI's Windows text
