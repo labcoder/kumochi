@@ -3167,7 +3167,7 @@ only when they read it in the layout still in front with the talk Esc trusted on
 `NshLive` checks that mark with the keys' stamp, and never reads the Esc trust again: trust lost
 later isn't seen by a release already in flight, since only rebuilt keys move the stamp.
 
-For an admitted request, the first dock snapshot prepares core's mouse worker without
+The UI thread prepares core's mouse worker when the app starts, beside its other watches, without
 registering for input. Only after exclusion is granted does the UI thread synchronously start
 `ScreenSources`: the mouse Raw Input registration and foreground hook supplement the proxy's
 keyboard and lifecycle notifications. A denied start disables screen release, not the dock.
@@ -3182,9 +3182,11 @@ covered windows. With the drawing owner the release watch reads the presenter's 
 revocation restores the windows and leaves the sources to it ([Screen marks](#screen-marks)). A
 ready watch alone neither authorizes a hold nor sends a release.
 
-The worker creates its message window asynchronously. The hold owner admits voice only, so no
-production path even prepares it yet. When wiring screen admission, prepare it at recognition:
-if the window isn't ready by release, the synchronous start refuses instead of waiting.
+The worker creates its message window asynchronously, and the synchronous start refuses instead
+of waiting while the window isn't ready. So it is prepared at start, long before any release: when
+the first dock snapshot prepared it, a fresh app's first screen hold started the sources about a
+millisecond after the worker was spawned, often before its window existed. That refused start
+latched the watch as failed, so the app had no screen holds until it restarted.
 
 ### Screen marks
 

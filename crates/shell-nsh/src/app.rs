@@ -21,7 +21,6 @@ use kumochi_shell_core::grants::Effect;
 use kumochi_shell_core::input::shortcut::binding::Action;
 use kumochi_shell_core::link::LinkHandle;
 use kumochi_shell_core::platform::clipboard::KeyClipboardRead;
-use kumochi_shell_core::presence::exclusion::machine::Slot;
 use kumochi_shell_core::presence::kumo::Mood;
 use kumochi_shell_core::presence::surface::{Failure, Outcome};
 use kumochi_shell_core::presence::wanted::PeekEvent;
@@ -46,7 +45,7 @@ use nsh_core::storage::Storage;
 use crate::drawing::{Drawings, text_profiles};
 use crate::launch::Launch;
 use crate::platform::backstop::{Backstop, Order};
-use crate::platform::capture::{Answer, Ask, Held, Op, Reply};
+use crate::platform::capture::{Answer, Ask, Held, Reply};
 use crate::platform::chat_view::LINK_SCHEMES;
 use crate::platform::erase::{self as erase_view, Page, Press, Screen};
 use crate::platform::grant_helper::Helper as GrantHelper;
@@ -807,6 +806,8 @@ fn watch_platform(
         Os::watch_cleanup(reports);
         let backdrop = Os::backdrop_start(route.clone());
         Os::fullscreen_start();
+        // The mouse worker makes its window on its own thread, and a start before that refuses.
+        Os::screen_prepare(&route);
         if let Some(link) = link {
             <Os as Keys>::watch(link, route, cuts);
         }
@@ -857,14 +858,8 @@ fn post(next: &Post, natives: &Sender<NativeEvent>, root: Owner, marker: Element
 /// `Lost` if it never comes back.
 fn exclude(asked: Ask, held: Option<Held>, natives: &Sender<NativeEvent>, root: Owner) {
     let natives = natives.clone();
-    let route = natives.clone();
     ask(
-        move || {
-            if asked.slot == Slot::Dock && asked.op == Op::Snapshot {
-                Os::screen_prepare(&route);
-            }
-            Some(Os::exclude(asked.slot, asked.op, held))
-        },
+        move || Some(Os::exclude(asked.slot, asked.op, held)),
         None,
         root,
         move |answered| {
