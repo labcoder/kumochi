@@ -1,4 +1,4 @@
-// Modified for Kumochi: ordered native reader scroll samples; test hooks kept out of release builds;
+// Modified for Kumochi: input write stamps; ordered native reader scroll samples; test hooks kept out of release builds;
 // sensitive inputs (docs/development/shell-nsh.md).
 //! The engine thread of one surface.
 //!
@@ -5251,7 +5251,7 @@ fn handle<M: TextEngine>(script: Option<&Script>, state: &mut State<M>, message:
             }
             // The core tracks input text for layout and to recognize stale
             // values (from JS and from Rust components alike).
-            if let (EventKind::ChangeText, EventPayload::Text { text, count }) = (event, &payload) {
+            if let (EventKind::ChangeText, EventPayload::Text { text, count, .. }) = (event, &payload) {
                 state.core.input_changed(id, text, *count);
             }
             // The platform knows the caret in the input, the core where

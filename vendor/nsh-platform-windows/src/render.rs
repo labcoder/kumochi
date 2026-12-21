@@ -1,4 +1,4 @@
-// Modified for Kumochi: partial frames of composing windows, dropped projected items and shader views on visuals (docs/development/shell-nsh.md).
+// Modified for Kumochi: input write stamps; partial frames of composing windows, dropped projected items and shader views on visuals (docs/development/shell-nsh.md).
 //! Drawing a surface's view tree with Direct2D.
 //!
 //! [`frame`] draws the whole tree of a surface into its window's swap
@@ -6275,7 +6275,7 @@ pub(crate) mod tests {
         cfg.editable = true;
         cfg.caret_hidden = false;
         crate::text_input::config(&surface, &field, &cfg);
-        crate::text_input::value(&field, "Hello", 1);
+        crate::text_input::value(&field, "Hello", 1, 0);
         crate::text_input::focus(&field);
         crate::text_input::window_focus(&surface, true);
 
