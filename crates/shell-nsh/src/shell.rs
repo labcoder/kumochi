@@ -1680,6 +1680,7 @@ impl Shell {
         self.capture.tick(now, woke);
         self.surface(SurfaceEvent::Tick, now);
         self.recovery_ticked(now, woke);
+        self.welcome_ticked(now, woke);
     }
 
     /// The peek's line while the answer on screen lost its marks to a changed screen.

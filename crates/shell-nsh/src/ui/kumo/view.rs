@@ -31,7 +31,9 @@ use crate::platform::shell::{DockGeometry, PeekCopy, Told};
 use crate::platform::{Os, Timers};
 use crate::ui::card;
 use crate::ui::control::inked;
-use crate::ui::motion::{Reveal, greeting_expression, welcome_arrival, welcome_idle};
+use crate::ui::motion::{
+    Reveal, greeting_expression, welcome_arrival, welcome_departure, welcome_idle,
+};
 use crate::ui::theme::Tone;
 
 const SOURCE: &str = include_str!("../kumo.wgsl");
@@ -444,11 +446,27 @@ fn plain(place: Memo<Option<Place>>, words: Signal<Words>) -> View {
         .children([0, 1].map(|eye| blob(place, words, Tone::KumoEye, move |words| words.eyes[eye])))
 }
 
-pub(crate) fn welcome_face(step: Welcome) -> View {
-    let visible = computed(|| match window_state() {
+/// Welcome's own window shows: shown and not minimized, or a mount with no window to report.
+fn welcome_visible() -> Memo<bool> {
+    computed(|| match window_state() {
         Some(state) => state.visible && !state.minimized,
         None => !os().is_desktop() || idiom() == Idiom::Terminal,
-    });
+    })
+}
+
+/// Ready's Kumo, which leaves toward the dock once `leaving` says which way it lies.
+pub(crate) fn leaving_face(step: Welcome, leaving: impl Fn() -> Option<[i8; 2]> + 'static) -> View {
+    let [across, down, scale, opacity] = welcome_departure(leaving, welcome_visible());
+    view()
+        .bind_translate_x(&across)
+        .bind_translate_y(&down)
+        .bind_scale(&scale)
+        .bind_opacity(&opacity)
+        .child(welcome_face(step))
+}
+
+pub(crate) fn welcome_face(step: Welcome) -> View {
+    let visible = welcome_visible();
     let arrival = welcome_arrival(move || visible.get());
     let (float, blink, look) = welcome_idle(visible);
     let place = computed(move || Some(guide_place(step)));
