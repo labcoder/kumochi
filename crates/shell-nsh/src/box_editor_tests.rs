@@ -118,8 +118,8 @@ impl Desk {
     }
 }
 
-/// A box is read-only from the moment it enters until custody's takeover lands. Mutation: let a
-/// waiting box take edits.
+/// A box writes nothing from the moment it enters until custody's takeover lands. Mutation: let a
+/// waiting box count edits.
 #[test]
 fn a_box_writes_only_once_its_takeover_lands() {
     let runtime = Runtime::default();
@@ -128,7 +128,10 @@ fn a_box_writes_only_once_its_takeover_lands() {
     let field = desk.mount();
     field.follow(Some((SlotKey::Kumo, desk.custody.pane())));
     assert_eq!(field.phase.get_untracked(), Phase::Waiting);
-    assert!(!field.edited("early"), "read-only before the takeover");
+    assert!(
+        !field.edited("early"),
+        "nothing for custody before the takeover"
+    );
     desk.settle();
     assert_eq!(field.phase.get_untracked(), Phase::Writes);
     assert!(field.edited("hello"));
@@ -360,9 +363,9 @@ fn a_box_that_left_takes_no_late_edit() {
     assert_eq!(again.draft.get_untracked(), "late");
 }
 
-/// A key typed after a pane change's leave and before the field goes read-only reaches the draft
-/// it left, here the same box's once its takeover lands. Mutation: drop the late edit, or keep
-/// the takeover's words over it.
+/// A key typed after a pane change into the same slot, before the takeover lands, reaches the
+/// draft: the field emptied as it entered again reports only the new keys, which follow the
+/// takeover's words. Mutation: drop the key, or keep the takeover's words over it.
 #[test]
 fn a_keystroke_after_a_pane_changes_leave_reaches_its_draft() {
     let runtime = Runtime::default();
@@ -376,8 +379,8 @@ fn a_keystroke_after_a_pane_changes_leave_reaches_its_draft() {
     field.follow(Some((SlotKey::Kumo, desk.custody.pane())));
     assert_eq!(field.phase.get_untracked(), Phase::Waiting);
     assert!(
-        !field.edited("draft, late"),
-        "the box takes no late edit itself"
+        !field.edited(", late"),
+        "nothing for custody before the takeover"
     );
     desk.settle();
     assert_eq!(field.phase.get_untracked(), Phase::Writes);
@@ -418,50 +421,104 @@ fn a_late_keystroke_after_a_handover_reaches_only_an_untouched_taker() {
     }
 }
 
-/// A box's field takes keys only while they reach a draft: while it writes, and after a leave while
-/// it still shows the words it left with. Once it enters again its field is emptied, so a key there
-/// would replace the draft it left: never entered, a pane change into the same slot, the dock
-/// entering again after a hand-over, and a stale entry all stay read-only until the takeover.
-/// Mutations: let a box that left hear while it waits, or once it is stale.
+/// Keys a box's field hears before its takeover lands come after the takeover's words, as if typed
+/// once it landed: a window box never entered and then taking the dock's words, the dock taking
+/// them back, a pane change into the same slot, and a box entering again after a stale entry. The
+/// left draft is never replaced. Mutations: drop the keys a box hears before it writes; let them
+/// replace the takeover's words; empty a field that never wrote when it enters.
 #[test]
-fn a_box_hears_keys_only_while_they_reach_a_draft() {
+fn keys_before_a_takeover_lands_follow_its_words() {
     let runtime = Runtime::default();
     let _entered = runtime.enter();
     let mut desk = Desk::new();
     let panel = desk.mount();
-    assert!(!panel.hears(), "never entered");
     desk.show(panel, 0);
-    assert!(panel.hears());
-    assert!(panel.edited("draft"));
-    let stale = desk.custody.pane();
+    assert!(panel.edited("kumo "));
 
+    let window = desk.mount();
+    assert!(!window.edited("a"), "never entered");
+    desk.host = Host(1);
+    window.follow(Some((SlotKey::Kumo, desk.custody.pane())));
+    assert!(!window.edited("abc"), "nothing for custody yet");
+    desk.settle();
+    assert_eq!(window.phase.get_untracked(), Phase::Writes);
+    assert_eq!(window.draft.get_untracked(), "kumo abc");
+
+    desk.host = Host(0);
+    panel.follow(Some((SlotKey::Kumo, desk.custody.pane())));
+    assert!(!panel.edited("def"));
+    desk.settle();
+    assert_eq!(panel.draft.get_untracked(), "kumo abcdef");
+
+    let stale = desk.custody.pane();
     let _ = desk.custody.intent(Shown::Overview);
     let _ = desk.custody.intent(Shown::Chat);
     panel.follow(Some((SlotKey::Kumo, desk.custody.pane())));
-    assert_eq!(panel.phase.get_untracked(), Phase::Waiting);
-    assert!(!panel.hears(), "a pane change into the same slot");
+    assert!(!panel.edited("e"), "a pane change into the same slot");
     desk.settle();
-    assert_eq!(panel.draft.get_untracked(), "draft");
-    assert!(panel.hears());
-
-    let window = desk.mount();
-    desk.show(window, 1);
-    assert!(
-        panel.hears(),
-        "handed over, it still shows the words it left with"
-    );
-    desk.host = Host(0);
-    panel.follow(Some((SlotKey::Kumo, desk.custody.pane())));
-    assert!(!panel.hears(), "the dock entering again");
-    desk.settle();
-    assert_eq!(panel.draft.get_untracked(), "draft");
+    assert_eq!(panel.draft.get_untracked(), "kumo abcdefe");
+    assert!(panel.edited("kumo abcdef"));
 
     panel.follow(Some((SlotKey::Kumo, stale)));
+    assert!(!panel.edited("g"));
     desk.settle();
-    assert_eq!(panel.phase.get_untracked(), Phase::Gone);
-    assert!(!panel.hears(), "a stale entry");
+    assert_eq!(panel.phase.get_untracked(), Phase::Gone, "a stale entry");
+    assert!(!panel.edited("gh"));
+    desk.show(panel, 0);
+    assert_eq!(panel.draft.get_untracked(), "kumo abcdefgh");
+    assert!(panel.edited("kumo abcdefghi"), "it writes on from there");
+
     desk.show(window, 1);
-    assert_eq!(window.draft.get_untracked(), "draft");
+    assert_eq!(window.draft.get_untracked(), "kumo abcdefghi");
+}
+
+/// Late words that reach custody while a takeover is out never replace keys the taker took before
+/// it landed: those count as an edit past the takeover, so the late write declines. Mutation: count
+/// no edit for the early keys.
+#[test]
+fn late_words_never_replace_keys_taken_before_the_takeover() {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let mut desk = Desk::new();
+    let panel = desk.mount();
+    desk.show(panel, 0);
+    assert!(panel.edited("hello"));
+    let window = desk.mount();
+    desk.host = Host(1);
+    window.follow(Some((SlotKey::Kumo, desk.custody.pane())));
+    assert!(!window.edited("X"));
+    let Some(BoxInput::Enter { editor, slot, pane }) = desk.posted.borrow_mut().pop() else {
+        panic!("the window entered");
+    };
+    let entered = desk
+        .custody
+        .enter(editor, desk.host, Field::Box, slot, pane);
+    assert_eq!(
+        desk.editors.told(BoxTold::Entered { editor, entered }),
+        None
+    );
+    assert!(!panel.edited("hello, late"));
+    let posted = std::mem::take(&mut *desk.posted.borrow_mut());
+    let [
+        BoxInput::Leave { source, words },
+        BoxInput::Late {
+            source: late,
+            words: late_words,
+        },
+    ] = <[BoxInput; 2]>::try_from(posted).expect("the leave, then the late words")
+    else {
+        panic!("the dock left, then heard a key");
+    };
+    let takeover = desk.custody.leave(source, words);
+    assert_eq!(
+        desk.custody.late(late, late_words),
+        None,
+        "the takeover is out"
+    );
+    desk.write(takeover);
+    desk.settle();
+    assert_eq!(window.draft.get_untracked(), "helloX");
+    assert_eq!(window.phase.get_untracked(), Phase::Writes);
 }
 
 /// A box gone before custody says its source leaves once it does, so it holds no slot: the next
@@ -505,7 +562,7 @@ fn a_box_gone_before_its_deferral_takes_nothing_from_the_writer() {
     assert_eq!(panel.phase.get_untracked(), Phase::Gone);
 }
 
-/// A box that enters under a pane custody has moved past is told it is stale: it is read-only,
+/// A box that enters under a pane custody has moved past is told it is stale: it writes nothing,
 /// and the next projection enters it afresh. Mutation: leave a stale box waiting.
 #[test]
 fn a_stale_entry_leaves_the_box_read_only_until_the_next_projection() {
@@ -547,7 +604,7 @@ fn a_box_torn_down_with_its_content_leaves_its_words_to_the_next() {
     assert_eq!(again.draft.get_untracked(), "draft");
 }
 
-/// An entry no route could carry is answered as stale: the box is read-only, and the next
+/// An entry no route could carry is answered as stale: the box writes nothing, and the next
 /// projection of the same slot enters it again. Mutation: leave an unrouted entry unanswered.
 #[test]
 fn an_unrouted_entry_is_answered_and_the_box_enters_again() {

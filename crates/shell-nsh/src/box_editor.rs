@@ -17,14 +17,15 @@ use crate::platform::shell::chat::compose;
 
 type Post = Rc<dyn Fn(compose::Input)>;
 
-/// Whether a box's field may be typed in.
+/// Whether a box writes its slot. A field takes keys in every phase: before its box writes, they
+/// wait in the field and follow the takeover's words; after a leave, they are late words for the
+/// draft it left (`BoxEditor::edited`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Phase {
-    /// Entered, until custody's takeover lands: read-only.
+    /// Entered, until custody's takeover lands.
     Waiting,
     Writes,
-    /// Handed over, refused, or not entered: read-only until it enters again, unless its field
-    /// still shows the words it left with (`BoxEditor::hears`).
+    /// Handed over, refused, or not entered, until it enters again.
     Gone,
 }
 
@@ -44,12 +45,12 @@ pub(crate) struct BoxEditor {
     erased: Stored<Option<Source>>,
     /// The slot and pane the current editor entered with.
     entered: Stored<Option<(SlotKey, Pane)>>,
-    /// The source the field last left at, counting the edits made since, until a write lands: a
-    /// field still shown hears keys until it goes read-only, and those go to the draft it left.
+    /// The source the field last left at, counting the edits made since, until a write lands: keys
+    /// the field hears while it still shows the words it left with go to the draft it left.
     left: Stored<Option<Source>>,
     /// The field still shows the words it left with, from a leave until it enters again or a write
     /// lands: its keys are late words for the draft it left.
-    shows_left: Signal<bool>,
+    shows_left: Stored<bool>,
     /// Its field is about to be made again for another conversation: it enters nothing until then.
     held: Stored<bool>,
     post: Stored<Option<Post>>,
@@ -264,7 +265,7 @@ impl BoxEditor {
                 stored(None),
                 stored(None),
                 stored(false),
-                signal(false),
+                stored(false),
             )
         });
         let (draft, phase, written, id, at, erased, entered, left, post, held, shows_left) = make;
@@ -351,8 +352,10 @@ impl BoxEditor {
         self.id.replace(Some(id));
         self.at.replace(None);
         self.erased.replace(None);
-        self.shows_left.set(false);
-        self.draft.set(String::new());
+        // The words it left with go; keys it heard before ever writing wait for the takeover.
+        if self.shows_left.replace(false) {
+            self.draft.set(String::new());
+        }
         self.phase.set(Phase::Waiting);
         let post = self.post.with(|post| post.clone());
         self.editors.mounted.with(|all| {
@@ -417,7 +420,7 @@ impl BoxEditor {
     fn leave_as(self, id: EditorId, source: Source, words: Content) {
         self.editors.forget(id);
         self.left.replace(Some(source));
-        self.shows_left.set(true);
+        self.shows_left.replace(true);
         self.post(BoxInput::Leave { source, words });
     }
 
@@ -438,6 +441,7 @@ impl BoxEditor {
             basis: write.generation,
             edits: 0,
         };
+        let mut typed = 0;
         let answer = match (write.if_at, sent) {
             (Some(cond), Some(sent)) if cond != at => {
                 if self.rewritten_since(cond) {
@@ -463,29 +467,32 @@ impl BoxEditor {
             }
             (Some(cond), None) if cond != at => Answer::Declined(at),
             _ => {
-                self.draft.set(write.words.as_str().to_owned());
+                // Keys heard while it waited come after the takeover's words, as if typed once it
+                // landed, so a late write for the untouched taker declines.
+                let early = if self.phase.get_untracked() == Phase::Waiting {
+                    self.draft.get_untracked()
+                } else {
+                    String::new()
+                };
+                typed = u32::from(!early.is_empty());
+                self.draft.set(format!("{}{early}", write.words.as_str()));
                 self.written.update(|n| *n += 1);
                 Answer::Applied(fresh)
             }
         };
         if let Answer::Applied(source) = answer {
             self.left.replace(None);
-            self.shows_left.set(false);
-            self.at.replace(Some(source));
+            self.shows_left.replace(false);
+            self.at.replace(Some(Source {
+                edits: source.edits + typed,
+                ..source
+            }));
             self.phase.set(Phase::Writes);
         }
         self.post(BoxInput::Answered {
             id: write.id,
             answer,
         });
-    }
-
-    /// Whether the field takes keys: while it writes, and after a leave while it still shows the
-    /// words it left with, when each is late words for that draft. Once it enters again its field
-    /// is emptied, and a key there would replace the draft it left, so it is read-only until its
-    /// takeover lands.
-    pub(crate) fn hears(self) -> bool {
-        self.phase.get() == Phase::Writes || self.shows_left.get()
     }
 
     /// Custody's fill: it lands only on a field still empty at its source, else it is declined and
@@ -504,10 +511,15 @@ impl BoxEditor {
         }
     }
 
-    /// The field's words changed; false when it can't be typed in or nothing changed. A field that
-    /// left and still hears a key sends its whole text to the draft it left, and keeps its own.
+    /// The field's words changed; false when its box doesn't write or nothing changed. A field
+    /// that still shows the words it left with sends its whole text to the draft it left; one that
+    /// hasn't written since keeps the keys until its takeover lands (`apply`).
     pub(crate) fn edited(self, text: &str) -> bool {
         if self.phase.get_untracked() != Phase::Writes {
+            if !self.shows_left.get() {
+                self.draft.set(text.to_owned());
+                return false;
+            }
             let left = self.left.with(|left| {
                 if let Some(left) = left {
                     left.edits += 1;

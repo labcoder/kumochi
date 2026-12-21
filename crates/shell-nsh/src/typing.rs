@@ -532,8 +532,6 @@ fn field_input(
             .label(move || SharedString::from(hint.get()))
             .placeholder(move || hint.get())
             .stamped_value(editor.value())
-            // Read-only only while a key would reach no draft (`BoxEditor::hears`).
-            .readonly(move || !editor.hears())
             .multiline(true)
             .submit_behavior(SubmitBehavior::Submit)
             .on_change({
@@ -2596,22 +2594,11 @@ mod tests {
             .collect()
     }
 
-    /// Custody moves the box to Task 3's slot; then, before its takeover lands, the read-only
-    /// field reports an edit that was already on its way, which the box refuses.
-    fn relink_past(core: &mut Core<TextEngine>, input: nsh_core::NodeId, late: &str) {
-        use kumochi_shell_core::custody::SlotKey;
+    /// The box leaves, and its field then reports a late edit, which the box keeps out of its draft.
+    fn left_with_late(core: &mut Core<TextEngine>, input: nsh_core::NodeId, late: &str) {
         use nsh_core::{EventKind, EventPayload};
 
-        step(
-            core,
-            Box::new(|_, composer, _| {
-                composer.update(|c| {
-                    let pane = c.slot.map(|(_, pane)| pane);
-                    c.slot = pane
-                        .map(|pane| (SlotKey::Task(kumochi_protocol::message::ThreadId(3)), pane));
-                });
-            }),
-        );
+        step(core, Box::new(|_, _, editor| editor.leave()));
         core.input_changed(input, late, 1);
         let typed = EventPayload::Text {
             text: late.into(),
@@ -2635,9 +2622,18 @@ mod tests {
         let (mut core, input) = relinking();
         take_over(&mut core, "");
         assert_eq!(values(&mut core, input), [], "the field already shows it");
-        relink_past(&mut core, input, "x");
+        left_with_late(&mut core, input, "x");
         assert_eq!(values(&mut core, input), [], "no write yet");
-        take_over(&mut core, "");
+        step(
+            &mut core,
+            Box::new(|editors, composer, editor| {
+                let slot = composer.with_untracked(|c| c.slot);
+                nsh_core::element::batch(|| {
+                    editor.follow(slot);
+                    editors.took_for_tests("");
+                });
+            }),
+        );
         assert_eq!(
             values(&mut core, input),
             [(String::new(), 1)],
@@ -2800,17 +2796,18 @@ mod tests {
         })
     }
 
-    /// A field whose box left takes keys while it still shows the words it left with, since each is
-    /// late words for that draft: a dock that lost its admission to the window and then handed its
-    /// box over, and a field held for its next conversation. The field made again for that
-    /// conversation is emptied, so it is read-only until its takeover lands. Mutations: make the
-    /// field read-only once its box left, or while its host isn't admitted; let the field made
-    /// again take keys before its takeover.
+    /// A box's field takes keys whatever its box does: a dock that lost its admission and then
+    /// handed its box over, and a field held for its next conversation, stay editable, and so does
+    /// the field made again for that conversation; a key it takes before its takeover lands follows
+    /// the takeover's words. Mutations: make the field read-only once its box left, while its host
+    /// isn't admitted, or until its takeover lands; drop the made-again field's early key.
     #[test]
-    fn a_left_field_takes_keys_only_while_it_shows_the_words_it_left_with() {
+    fn a_box_field_takes_keys_and_an_early_key_follows_its_takeover() {
+        use nsh_core::{EventKind, EventPayload};
+
         let (mut core, input) = relinking();
         take_over(&mut core, "kumo ");
-        assert_eq!(editable(&mut core, input), Some(true));
+        assert_ne!(editable(&mut core, input), Some(false));
         step(&mut core, Box::new(|_, _, _| seated().1.set(false)));
         assert_ne!(
             editable(&mut core, input),
@@ -2827,7 +2824,6 @@ mod tests {
 
         let (mut core, input) = relinking();
         take_over(&mut core, "task ");
-        assert_eq!(editable(&mut core, input), Some(true));
         step(&mut core, Box::new(|_, _, _| seated().0.set(1)));
         assert_ne!(
             editable(&mut core, input),
@@ -2836,9 +2832,15 @@ mod tests {
         );
         frame(&mut core);
         let (field, open) = made_again(&mut core, input).expect("the field made again");
-        assert!(!open, "the emptied field waits for its takeover");
+        assert!(open, "the field made again takes keys before its takeover");
+        core.input_changed(field, "x", 1);
+        let typed = EventPayload::Text {
+            text: "x".into(),
+            count: 1,
+        };
+        core.component_event(field, EventKind::ChangeText, &typed);
         take_over(&mut core, "kumo ");
-        assert_eq!(editable(&mut core, field), Some(true));
+        assert_eq!(values(&mut core, field), [("kumo x".to_owned(), 1)]);
     }
 
     /// The pump's projection that comes during a move waits for the field made again: the box

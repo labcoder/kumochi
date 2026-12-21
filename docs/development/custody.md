@@ -103,12 +103,13 @@ stateDiagram-v2
 ### Late words
 
 A field that stays mounted can still hear a key after its editor leaves: a pane change that enters the
-same slot again, a hand-over to another host, a card's pane, a field about to be made again. So while
-the field still shows the words it left with, it stays editable (`BoxEditor::hears`): a native field
-made read-only would drop those keys before anyone saw them. Once the editor enters again its field is
-emptied, so it is read-only until its takeover lands; a key typed there would replace the draft it
-left. A key the platform queued before that read-only landed still arrives. The editor keeps the
-source it left at and posts each such edit as `late(source, words)`, its whole field with
+same slot again, a hand-over to another host, a card's pane, a field about to be made again. So a
+box's field is never made read-only: a native read-only field would drop those keys before anyone saw
+them. While the field still shows the words it left with, each key is late words for that draft. Once
+the editor enters again its field is emptied, and a key there is the user's typing on the slot it now
+shows: the box keeps it in the field and puts it after the takeover's words when the takeover lands,
+as if typed then (`BoxEditor::apply`). A field that never wrote, such as the window's box before the
+dock hands it the words, does the same. The editor keeps the source it left at and posts each such edit as `late(source, words)`, its whole field with
 `source.edits` one higher per edit. Its own draft doesn't change, and a late Enter sends nothing.
 
 The slot remembers its last writer's leave and the generation that leave left it at, but only when the
@@ -164,8 +165,10 @@ sequenceDiagram
   E->>P: enter(new slot)
 ~~~
 
-A key the platform delivers only after the field is made again still reaches no editor (shortcut: such a
-key is lost, never written anywhere; Windows and Mac rows check how often that happens).
+A key the platform delivers after the field is made again lands in the new field and follows its
+takeover's words. Shortcut: a box that leaves while it is deferred, before its takeover lands, loses the
+keys it took meanwhile; and late words that arrive while a takeover is out lose to keys the taker took
+before it landed, since the late write then finds the field typed in.
 
 ### The view's duties
 
@@ -174,8 +177,9 @@ key is lost, never written anywhere; Windows and Mac rows check how often that h
   to hand over. NativeShell disposes what a view made before its cleanups run, so the box keeps its editor's
   state under its own owner and lets it go only after leaving (`BoxEditor::unmount`). `Entered::Deferred { writer, source }` names the editor to ask; if it stays mounted it
   enters again and waits behind the newer one. Several waiting editors take over newest first, so none is
-  orphaned. An editor that just took a slot, or waits for one, is read-only until its takeover write
-  arrives, and leaves with its `Entered` source if it unmounts first.
+  orphaned. An editor that just took a slot, or waits for one, keeps the keys its field takes until its
+  takeover write arrives and puts them after its words, counting them as one edit past it; it leaves
+  with its `Entered` source if it unmounts first.
 - Return every `Permit` through `sent` (Link took the frame) or `unsent` (Link refused it); the slot can't
   start another send until then. A lost pair releases its permits as refused, and a later `sent` or
   `unsent` for one changes nothing.
