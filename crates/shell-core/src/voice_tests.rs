@@ -10,8 +10,8 @@ use std::time::Instant;
 
 use kumochi_protocol::geometry::PhysicalPoint;
 use kumochi_protocol::message::{
-    AudioSession, Content, ControlToBrain, GestureId, HoldFailure, HoldStatus, Incarnation,
-    NoticeRevision, Phase, RunId, ThreadId,
+    AudioSession, ClearChatOutcome, Content, ControlToBrain, GestureId, HoldFailure, HoldStatus,
+    Incarnation, NoticeRevision, Phase, RunId, ThreadId,
 };
 
 use super::{
@@ -21,7 +21,7 @@ use super::{
 use crate::link::Session;
 use crate::link::output::Denied;
 use crate::platform::microphone::{CollectionGate, Finalization, MicError};
-use crate::runs::{Applied, HoldState, Refused as RunRefused};
+use crate::runs::{Applied, HoldState, Refused as RunRefused, Runs};
 use crate::strings::Text;
 
 const STAMP: Stamp = Stamp {
@@ -65,6 +65,45 @@ fn clear_discards_only_that_threads_held_words() {
     state.discard_thread_recovery(ThreadId(7));
     state.words(STAMP.session, GestureId(1), "late".into());
     assert!(!state.lose(|_| false, STAMP.target, |_| panic!("cleared words")));
+}
+
+#[test]
+fn only_a_committed_or_unanswered_clear_prevents_main_voice_recovery() {
+    let committed = ClearChatOutcome::CleanupPending {
+        last_run: Some(RunId(1)),
+    };
+    for (main, outcome, expected) in [
+        (ThreadId(7), Some(committed), None),
+        (ThreadId(7), None, None),
+        (ThreadId(8), Some(committed), Some("held")),
+        (ThreadId(8), None, Some("held")),
+        (ThreadId(7), Some(ClearChatOutcome::Busy), Some("held")),
+    ] {
+        let (mut voice, _gate) = holding(Source::Sent);
+        voice.words(STAMP.session, GestureId(1), "held".into());
+        let mut runs = Runs::default();
+        runs.connected(STAMP.session);
+        runs.settings(main);
+        runs.confirm_clear_main_chat(|_| true).unwrap();
+        if let Some(outcome) = outcome {
+            let _update = runs.apply_main_chat_clear(&mut voice, STAMP.session, 1, main, outcome);
+        }
+        runs.discard_unconfirmed_voice_recovery(&mut voice);
+        let mut restored = None;
+        voice.lose(
+            |_| false,
+            STAMP.target,
+            |words| {
+                restored = Some(words);
+                true
+            },
+        );
+        assert_eq!(
+            restored.as_ref().map(Content::as_str),
+            expected,
+            "{main:?} {outcome:?}"
+        );
+    }
 }
 
 #[test]
