@@ -60,6 +60,16 @@ impl Audio {
         }
     }
 
+    /// Audio for the screen marks replay's hold, which counts as heard however quiet it is: its
+    /// fixed words never come from it, so an unattended lane's quiet room still starts a run.
+    #[cfg(draw_replay)]
+    pub(super) fn heard() -> Self {
+        Self {
+            signal: Signal::Audible,
+            ..Self::new()
+        }
+    }
+
     pub(super) fn push(&mut self, chunk: &MicPcm) -> Result<(), HoldFailure> {
         if self.signal == Signal::Sealed
             || chunk.check().is_err()

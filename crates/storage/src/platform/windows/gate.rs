@@ -81,6 +81,7 @@ impl GateRun {
                 constants::SCREEN_FAULT_ENV,
                 constants::LIVE_CHATGPT_TEXT_ENV,
                 constants::DRAW_NARRATED_ENV,
+                constants::DRAW_MARKS_ENV,
                 constants::LIVE_BUDGET_ENV,
                 constants::LIVE_KEY_CATALOG_BUDGET_ENV,
                 constants::LIVE_KEY_MESSAGES_BUDGET_ENV,
