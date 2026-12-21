@@ -1,7 +1,7 @@
 //! The image gate on every route: whether a hold shows its model the screen now, or why not.
-//! `ChatGPT` reads its account's catalog; a Claude route or the local server reads its own
-//! availability, so its switch and its fresh fact for the chosen model decide (docs/development/screen.md, "The
-//! brain's hold client").
+//! `ChatGPT` reads its account's catalog except in the offline marks replay. Other routes and
+//! the marks replay read their own availability (docs/development/screen.md, "The brain's hold
+//! client").
 
 use kumochi_protocol::message::{
     ConnectionKind, ModelSlug, NoticeRevision, ScreenHolds, ScreenOff,
@@ -22,27 +22,33 @@ impl super::Brain {
         capture: bool,
         enabled: bool,
     ) -> ScreenHolds {
+        #[cfg(draw_replay)]
+        let offline_marks = self.marks;
+        #[cfg(not(draw_replay))]
+        let offline_marks = false;
         match recipient {
-            Some(recipient) if recipient.0 != ConnectionKind::ChatGpt => claude(
-                self.coordinator.availability_of(recipient.0),
-                recipient,
-                self.coordinator.pictures(),
-                capture,
-                enabled,
-            ),
+            Some(recipient) if recipient.0 != ConnectionKind::ChatGpt || offline_marks => {
+                available_offer(
+                    self.coordinator.availability_of(recipient.0),
+                    recipient,
+                    self.coordinator.pictures(),
+                    capture,
+                    enabled,
+                )
+            }
             _ => self.account.screen_holds(recipient, capture, enabled),
         }
     }
 }
 
-/// The gate on a Claude route or the local server, checked in `Accounts::screen_holds`' order:
+/// A gate backed by route availability, checked in `Accounts::screen_holds`' order:
 /// capture, the user's switch, a ready route, then the chosen model listed there with the route's
 /// switch on and the route's fresh fact that it takes pictures.
 #[expect(
     clippy::fn_params_excessive_bools,
     reason = "the caller supplies the platform's capture and the user's switch"
 )]
-pub(super) fn claude(
+fn available_offer(
     availability: &Availability,
     (connection, slug): (ConnectionKind, &ModelSlug),
     pictures: PictureRoutes,
