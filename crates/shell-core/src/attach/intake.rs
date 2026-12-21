@@ -4,6 +4,7 @@
 
 use std::io::{ErrorKind, Read};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::Instant;
@@ -17,6 +18,8 @@ use crate::platform::picked;
 
 /// How much one read takes, so the deadline is checked between reads.
 const CHUNK: usize = 64 * 1024;
+/// Set while a picked reader runs, so a reader the OS couldn't cancel isn't joined by another.
+static READING: AtomicBool = AtomicBool::new(false);
 
 /// Reads the file at `path`, as the user picked it, and seals it to `fit` in a sealing worker
 /// started from the brain's `exe`, ending at `deadline`: during the open, a read or the seal.
@@ -31,7 +34,7 @@ pub fn seal_file(
     deadline: Instant,
 ) -> Result<Sealed, SealError> {
     let path = path.to_owned();
-    let input = until(deadline, move || {
+    let input = until(&READING, deadline, move || {
         let (file, len) = picked::open(&path).map_err(|error| {
             tracing::warn!(kind = ?error.kind(), "a picked file wasn't opened");
             if error.kind() == ErrorKind::Unsupported {
@@ -45,18 +48,37 @@ pub fn seal_file(
     seal_in_worker(exe, fit, &input, deadline)
 }
 
-/// Runs `intake` on its own thread and waits for it until `deadline`. Then that thread's blocking
-/// open or read is cancelled and this returns `TimedOut` without waiting for it: an open or read
-/// the OS can't cancel ends on its own, and what it read is zeroed when it does.
+/// Runs `intake` on its own thread, unless the deadline has passed by the time it starts, and
+/// waits for it until `deadline`. Then that thread's blocking open or read is cancelled and this
+/// returns `TimedOut` without waiting for it: an open or read the OS can't cancel ends on its own,
+/// and what it read is zeroed when it does. While `reading` shows a reader still running, this is
+/// `Unavailable` and starts none.
 fn until(
+    reading: &'static AtomicBool,
     deadline: Instant,
     intake: impl FnOnce() -> Result<Zeroizing<Vec<u8>>, SealError> + Send + 'static,
 ) -> Result<Zeroizing<Vec<u8>>, SealError> {
+    if reading.swap(true, Ordering::AcqRel) {
+        return Err(SealError::Unavailable);
+    }
     let (sent, got) = mpsc::sync_channel(1);
     let reader = thread::Builder::new()
         .name("picked reader".into())
-        .spawn(move || drop(sent.send(intake())))
-        .map_err(|_| SealError::Unavailable)?;
+        .spawn(move || {
+            let read = {
+                let _running = Running(reading);
+                if Instant::now() >= deadline {
+                    Err(SealError::TimedOut)
+                } else {
+                    intake()
+                }
+            };
+            drop(sent.send(read));
+        })
+        .map_err(|_| {
+            reading.store(false, Ordering::Release);
+            SealError::Unavailable
+        })?;
     match got.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
         Ok(read) => read,
         Err(RecvTimeoutError::Timeout) => {
@@ -64,6 +86,15 @@ fn until(
             Err(SealError::TimedOut)
         }
         Err(RecvTimeoutError::Disconnected) => Err(SealError::Unavailable),
+    }
+}
+
+/// Clears its flag when its reader ends, by returning or by a panic.
+struct Running(&'static AtomicBool);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
     }
 }
 

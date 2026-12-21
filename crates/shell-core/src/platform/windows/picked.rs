@@ -36,8 +36,7 @@ const REFUSED: u32 = FILE_ATTRIBUTE_DIRECTORY.0
 pub(crate) fn open(path: &Path) -> io::Result<(File, u64)> {
     // Read through a handle with no data access, so a placeholder is refused before an open for
     // reading could fetch its content. The handle's own checks below are the ones that hold.
-    let metadata = std::fs::symlink_metadata(path)?;
-    if metadata.file_attributes() & REFUSED != 0 || !metadata.is_file() {
+    if std::fs::symlink_metadata(path)?.file_attributes() & REFUSED != 0 {
         return Err(io::ErrorKind::InvalidInput.into());
     }
     let file = options().open(path)?;

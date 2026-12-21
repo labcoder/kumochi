@@ -167,22 +167,22 @@ fn a_blocked_read_is_cancelled() {
 fn a_synced_file_opens_only_when_its_content_is_here() {
     let named = |name| PathBuf::from(std::env::var_os(name).expect(name));
     let (here, away) = (named("SYNCED_HERE"), named("SYNCED_AWAY"));
-    let (mut file, len) = open(&here).expect("a file on the device opens");
-    let mut read = Vec::new();
-    file.read_to_end(&mut read).expect("read");
-    assert_eq!((len, read.as_slice()), (3, &b"abc"[..]));
     let attributes = |path| {
         std::fs::symlink_metadata(path)
             .expect("listed")
             .file_attributes()
     };
     let before = attributes(&away);
-    let (here_has, away_has) = (attributes(&here), before);
+    let here_has = attributes(&here);
     writeln!(
         std::io::stderr(),
-        "attributes: here {here_has:#010x}, away {away_has:#010x}"
+        "attributes: here {here_has:#010x}, away {before:#010x}"
     )
     .expect("stderr");
+    let (mut file, len) = open(&here).expect("a file on the device opens");
+    let mut read = Vec::new();
+    file.read_to_end(&mut read).expect("read");
+    assert_eq!((len, read.as_slice()), (3, &b"abc"[..]));
     refused(open(&away), "an online-only file");
     assert_eq!(
         attributes(&away),
