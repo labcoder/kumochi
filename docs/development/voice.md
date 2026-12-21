@@ -1767,6 +1767,8 @@ sequenceDiagram
 - A hold whose input was revoked after recognition (Esc, a choice change, or a Show Screen change
   on a queued pair) never gives its words back: the link remembers whether the copy's own gesture
   was revoked, and a loss then drops the copy without a notice. Legacy and queued holds share this.
+- A [privacy clear or erase](runs.md#clearing-kumos-chat) drops the copy for what was cleared
+  before the shell can recover it, including when the brain may have committed without replying.
 - Nothing is resubmitted. The words wait in the composer. The copy's lifetime is bounded by
   events, not time, and a failed or interrupted held run drops it.
 

@@ -551,6 +551,77 @@ fn an_erase_that_restarts_ends_the_claim_so_a_refusal_brings_nothing_home() {
     assert_eq!(composer.and_then(|c| c.held), None);
 }
 
+#[test]
+fn clear_and_erase_leave_no_held_words_to_recover_on_loss() {
+    use kumochi_protocol::message::{ClearChatOutcome, EraseState};
+    use kumochi_shell_core::key_paste::KeyPaste;
+    use kumochi_shell_core::runs::Models;
+
+    let cases = [(false, false), (false, true), (true, false), (true, true)];
+    let observed = cases.map(|(erase, replied)| {
+        let mut chat = chat_open();
+        assert_eq!(chat.mount(1).1, "");
+        hold_tests::thinking_in_chat(&mut chat.shell);
+        held_words(&mut chat, MARK);
+
+        if erase {
+            let asked = chat.shell.chat.runs_mut().confirm_erase(
+                Models::Keep,
+                &KeyPaste::default(),
+                |message| matches!(message, ControlToBrain::EraseProfile { request: 1, .. }),
+            );
+            assert_eq!(asked, Ok(()));
+            if replied {
+                let _ = chat.shell.apply(LinkEvent::ProfileErase {
+                    generation: 1,
+                    request: Some(1),
+                    state: EraseState::Restarting,
+                    maintenance: false,
+                });
+            }
+        } else {
+            let asked = chat
+                .shell
+                .chat
+                .runs_mut()
+                .confirm_clear_main_chat(|message| {
+                    matches!(message, ControlToBrain::ClearMainChat { request: 1, .. })
+                });
+            assert_eq!(asked, Ok(()));
+            if replied {
+                let _ = chat.shell.apply(LinkEvent::MainChatCleared {
+                    generation: 1,
+                    request: 1,
+                    thread: ThreadId(1),
+                    outcome: ClearChatOutcome::CleanupPending {
+                        last_run: Some(RunId(5)),
+                    },
+                });
+            }
+        }
+        let state = if erase {
+            LinkState::Restarting
+        } else {
+            LinkState::Reconnecting
+        };
+        let _ = chat.shell.apply(LinkEvent::State(state));
+        let restored = chat.box_told().into_iter().find_map(|told| match told {
+            BoxTold::Fill(write) => Some(write.words.as_str().to_owned()),
+            _ => None,
+        });
+        let held = chat
+            .shell
+            .chat
+            .custody(|custody| custody.held(SlotKey::Kumo));
+        (restored, held)
+    });
+    assert_eq!(
+        observed,
+        [const { (None, None) }; 4],
+        "no words filled or held for (erase, replied) {cases:?}"
+    );
+}
+
 /// A task works, so a press of `words` at the field's first edit asks; returns that source.
 fn asking(chat: &mut Opened, words: &str) -> Source {
     let (field, _) = chat.mount(1);
