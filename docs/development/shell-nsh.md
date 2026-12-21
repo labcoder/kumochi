@@ -3176,7 +3176,9 @@ sources depends on the build:
 `ReleaseWatch` picks its arm, `Unchanged::Own` or `Unchanged::Presenter`, once per release; the
 `Own` arm is a `shortcut:` that goes when drawings are on in every build (OSC-956). Reading the
 presenter's watch rather than its bit matters: the presenter takes the bit on every data frame, so
-a click during the capture that a frame read first would otherwise never revoke the lease.
+a click during the capture that a frame read first would otherwise never revoke the lease. The
+capture stays invalidated for that release even if the presenter keeps listening to clear
+already committed marks on a later event.
 
 `drawing/marks.rs` holds the rest. `Relay` is the presenter's `Sources`: each start and stop is a
 `WatchAsk` for the UI thread under the release's lease, which the pump hands on after every drive,

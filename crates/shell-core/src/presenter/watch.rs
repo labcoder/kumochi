@@ -46,6 +46,8 @@ pub(super) struct Watch {
     /// Whether any screen scene in this watch lifetime has committed its first activation.
     /// Preserved across successor handoff (`Passing`) and reset on a new arm (`released`).
     activated: bool,
+    /// A click invalidated capture but left the marks' watch listening.
+    capture_clicked: bool,
     /// The run whose marks were skipped because the screen changed first, until the next
     /// release.
     skipped: Option<RunId>,
@@ -62,6 +64,7 @@ impl Watch {
             until: now + UNNAMED_KEPT,
         };
         self.activated = false;
+        self.capture_clicked = false;
         self.skipped = None;
     }
 
@@ -126,6 +129,7 @@ impl Watch {
     /// commits, then keeps activated marks and their successor handoff up across clicks.
     pub(super) fn clicked(&mut self) -> bool {
         if self.activated {
+            self.capture_clicked = true;
             false
         } else {
             self.changed()
@@ -273,6 +277,10 @@ impl Watch {
             self.state,
             State::Expecting { changed: false, .. } | State::Showing { .. } | State::Passing { .. }
         )
+    }
+
+    pub(super) fn capture_unchanged(&self) -> bool {
+        !self.capture_clicked && self.listening()
     }
 
     pub(super) fn shows(&self, scene: SceneId) -> bool {
