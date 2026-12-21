@@ -320,8 +320,8 @@ fn status_lines(
     let Row::Mine(mine) = row else {
         return content;
     };
-    if let Some(cause) = mine.cause {
-        content = content.child(cause_line(list, strings, cause));
+    if let Some(said) = mine.cause.and_then(cause) {
+        content = content.child(cause_line(list, strings, said));
     }
     if mine.asked_below {
         content = content.child(caption(strings.get(Text::ChatAskedAgainBelow)));
@@ -391,9 +391,10 @@ fn delivery_line(
 }
 
 /// Kumo's sentence for what a failure's recorded cause was, and the move that fixes it here, if
-/// one does. Both moves lead to Settings › Connections, where each sign-in and key is mended.
-fn cause(cause: HistoryFailureCause) -> (Text, Option<Text>) {
-    match cause {
+/// one does. Both moves lead to Settings › Connections, where each sign-in and key is mended. A
+/// refusal has none: its notice said why when it happened, and "Not sent" says the rest.
+fn cause(cause: HistoryFailureCause) -> Option<(Text, Option<Text>)> {
+    Some(match cause {
         HistoryFailureCause::ChatGptSignIn => (
             Text::ChatCauseChatGptSignedOut,
             Some(Text::AccountSignInAgain),
@@ -412,7 +413,8 @@ fn cause(cause: HistoryFailureCause) -> (Text, Option<Text>) {
             Some(Text::AccountSignInAgain),
         ),
         HistoryFailureCause::LiveBudgetSpent => (Text::ChatCauseLiveBudgetSpent, None),
-    }
+        HistoryFailureCause::Refused => return None,
+    })
 }
 
 /// Kumo's note that the user's turn stopped a task, and while the task still waits on that stop,
@@ -567,8 +569,7 @@ fn issue(list: List, event: EventId, draft: DraftId) -> View {
         )
 }
 
-fn cause_line(list: List, strings: &Strings, failure: HistoryFailureCause) -> View {
-    let (sentence, fix) = cause(failure);
+fn cause_line(list: List, strings: &Strings, (sentence, fix): (Text, Option<Text>)) -> View {
     let visit = list.visit.get();
     view()
         .flex_row()

@@ -1744,3 +1744,38 @@ fn a_local_rounds_calls_are_answered_and_its_round_stored() {
     );
     assert_eq!(failure(&effects), None);
 }
+
+/// What run 10's end saves, when `effects` end it.
+fn saved_end(effects: &[Effect]) -> Option<crate::store::RunEnd> {
+    effects.iter().find_map(|effect| match effect {
+        Effect::Store(StoreOp::EndRun { run: R, end, .. }) => Some(*end),
+        _ => None,
+    })
+}
+
+/// A first build refused before any grant saves its turn as not sent, whatever refused it:
+/// nothing connected at arrival, or a model the route's catalog doesn't list.
+#[test]
+fn a_first_build_refused_before_any_grant_saves_the_turn_as_not_sent() {
+    use crate::store::{Failure, RunEnd};
+    use kumochi_protocol::message::{DeliveryProof, HistoryFailure, HistoryFailureCause};
+
+    let not_sent = RunEnd::Failed(Failure::Connection(HistoryFailure {
+        cause: HistoryFailureCause::Refused,
+        delivery: DeliveryProof::NotSent,
+    }));
+    let mut unconnected = typed(vec![unavailable(CHATGPT, sign_in())]);
+    let unconnected = unconnected.handle(built(None)).expect("current");
+    let mut unlisted = typed(vec![ready(CHATGPT, 7, &["m"])]);
+    let unlisted = unlisted
+        .handle(built(Some(choice(CHATGPT, "gone"))))
+        .expect("current");
+    for (case, effects, reason) in [
+        ("unconnected", unconnected, sign_in()),
+        ("unlisted", unlisted, model_unavailable()),
+    ] {
+        assert_eq!(failure(&effects), Some(reason), "{case}");
+        assert!(!started(&effects), "{case}");
+        assert_eq!(saved_end(&effects), Some(not_sent), "{case}");
+    }
+}
