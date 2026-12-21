@@ -1374,8 +1374,9 @@ from the first placement. Hovering, opening Chat and withdrawing never move or r
 window; a previously presented peek stays at the same screen coordinates while the next frame
 is drawn. The view converts rectangles and radii to points relative to the overlay, not the proxy.
 
-The resting pill takes the theme's background. Its soft state light follows Kumo's mood;
-Ready has none. Needs you adds a ring in Day. A standing task notice changes the light
+The resting pill takes the theme's background immediately, including its first visible
+frame. Only its separate state light and ring ease with a mood change. Ready has no light.
+Needs you adds a ring in Day. A standing task notice changes the light
 and the tray's status word without opening the peek. A new failure opens it briefly.
 
 At rest, only the 96 × 24 band against the edge takes input. Hover opens the peek; its
@@ -1533,9 +1534,10 @@ wording; only an offered link Retry is actionable. Task titles and model names a
 
 One 150 ms path moves the card between the pill and its settled bounds. Growth uses
 NativeShell's `EaseOut`; shrinking uses `EaseIn`. Kumo follows the card, and his light touches
-the edge on the way out and back. The text fades in at full size. Reduced motion keeps the
-geometry still and fades the card linearly over 120 ms. Neither mode uploads a new hit mask on
-an animation frame.
+the edge on the way out and back. For the docked panel, `Reveal` gives Kumo about 100 ms to
+travel. The tabs fade in at full size once he is seated and clear before he returns to the pill.
+Reduced motion keeps the geometry still and fades the card linearly over 120 ms. Neither mode
+uploads a new hit mask on an animation frame.
 
 An opening mounts and first lays out what it shows in the turn that asks for it, before the card
 moves: Kumo's view (`kumo::place` stands him on the bar's centre at no travel), the card's first
@@ -3884,6 +3886,20 @@ and the frame then copies nothing, so the next frame tries again. Only what chan
 since the last frame is copied, and a program that reads no clock (`Shader::animated`, which sees
 only a direct `nsh.time` read) sees `nsh.time` as 0, so Kumo's built-ins are copied only when its
 size or scale changes.
+
+The Windows compositor still supplies ticks via `DwmFlush`. When only the animation
+graph needs a frame and all its drivers request a frame rate, the surface samples the graph
+at the highest requested rate instead of stepping and writing it on every compositor tick.
+A tick can sample slightly early (up to half the observed tick spacing, capped at 3 ms)
+so dispatch jitter does not turn a 24 Hz float on a 144 Hz display into alternating
+short and long gaps. Late ticks do not trigger catch-up frames and pausing clears the phase.
+Uncapped drivers, native frame clients, explicit frame requests, FPS diagnostics and the
+test agent still take every tick; engine batches and deadline timers bypass the gate.
+Windows treats every native frame client as uncapped. The macOS display link can also honor
+rate requests from keyframe frame callbacks and treats queued batches as uncapped.
+A compositor tick still takes a graph deadline that is due rather than making completion
+wait for the next sample or the late fallback timer. The shared graph carries the previous
+sample time through retargets, so repeated starts between samples do not stall a value.
 
 `nsh-core`, `nsh-engine`, `nsh-gpu`, `nsh-platform-windows` and `nsh-platform-macos` are carried under
 `vendor/`. Their published 0.9.0 packages identify source revision `82eb033`, whose sources of these

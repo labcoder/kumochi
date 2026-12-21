@@ -174,6 +174,8 @@ pub struct Presentation {
     pub state: Mood,
     pub pose: FrameState,
     pub next_wake: Wake,
+    /// Extra eye half-height during a bend reversal, in cloud units.
+    pub lid_support: f32,
 }
 
 impl Presentation {
@@ -196,6 +198,8 @@ struct Accent {
     lean: f32,
     smile: f32,
     droop: f32,
+    lid_bend: f32,
+    lid_weight: f32,
     /// How much further the right lid comes down: Thinking's asymmetry.
     skew: f32,
     /// How much further both lids come down: a sad reply's heavy eyes.
@@ -217,6 +221,8 @@ impl Accent {
         lean: 0.0,
         smile: 0.0,
         droop: 0.0,
+        lid_bend: 0.0,
+        lid_weight: 0.0,
         skew: 0.0,
         lid: 0.0,
         wide: 0.0,
@@ -229,23 +235,34 @@ impl Accent {
     /// What a reply's mood adds to the state it shows over, which shell-core's precedence
     /// keeps to Ready, Quiet or Kumo speaking that reply.
     const fn with_reply(self, mood: ReplyMood) -> Self {
+        let expressive = Self {
+            lid_bend: 0.0,
+            lid_weight: 0.0,
+            ..self
+        };
         match mood {
             ReplyMood::Neutral => self,
             ReplyMood::Happy => Self {
                 smile: 1.0,
                 lift: self.lift + 0.04,
-                ..self
+                ..expressive
             },
             ReplyMood::Sad => Self {
                 droop: 1.0,
                 lid: 0.45,
                 lift: self.lift - 0.035,
-                ..self
+                ..expressive
             },
             ReplyMood::Excited => Self {
                 wide: 1.0,
                 lift: self.lift + EXCITED_LIFT,
-                ..self
+                lid_bend: if self.lid_bend > 0.0 {
+                    -self.lid_bend
+                } else {
+                    0.0
+                },
+                lid_weight: self.lid_weight,
+                ..expressive
             },
         }
     }
@@ -287,14 +304,19 @@ impl Accent {
                 saturation: 0.0,
                 ..plain
             },
-            Mood::Quiet => Self {
-                opacity: 0.8,
-                ..plain
-            },
+            Mood::Quiet => {
+                let lid_bend = 0.055;
+                Self {
+                    opacity: 0.8,
+                    lid_bend,
+                    lid_weight: lid_bend,
+                    ..plain
+                }
+            }
         }
     }
 
-    fn channels(self) -> [f32; 13] {
+    fn channels(self) -> [f32; 14] {
         [
             self.light,
             self.glow,
@@ -302,6 +324,7 @@ impl Accent {
             self.lean,
             self.smile,
             self.droop,
+            self.lid_bend,
             self.skew,
             self.lid,
             self.wide,
@@ -323,6 +346,7 @@ impl Accent {
             eye.lid += self.lid;
             eye.smile = self.smile;
             eye.droop = self.droop;
+            eye.lid_bend = self.lid_bend;
         }
         pose.eyes[1].lid += self.skew;
         pose.mouth = self.mouth * (1.0 + 3.0 * level);
@@ -341,6 +365,7 @@ impl Accent {
             lean,
             smile,
             droop,
+            lid_bend,
             skew,
             lid,
             wide,
@@ -356,6 +381,8 @@ impl Accent {
             lean,
             smile,
             droop,
+            lid_bend,
+            lid_weight: math::mix(self.lid_weight, to.lid_weight, k),
             skew,
             lid,
             wide,
@@ -600,6 +627,7 @@ impl Presenter {
             state,
             pose,
             next_wake,
+            lid_support: 0.25 * (0.5 * accent.lid_weight - accent.lid_bend.abs()).max(0.0),
         }
     }
 

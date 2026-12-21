@@ -210,7 +210,7 @@ fn screen_disclosure(screen: Signal<Screen>, strings: &Rc<Strings>) -> nsh_core:
 fn face(step: Welcome, settings: Settings) -> nsh_core::element::View {
     use crate::ui::kumo::view::{listening_face, welcome_face};
     if step != Welcome::Voice {
-        return welcome_face();
+        return welcome_face(step);
     }
     let screen = settings.screen;
     let listening = move || screen.with(|s| s.voice.as_ref().is_some_and(|v| v.check().listening));

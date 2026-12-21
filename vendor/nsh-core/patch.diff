@@ -25,6 +25,101 @@ index f228a06..147bb73 100644
  version = "0.9.0"
  optional = true
  
+diff --git a/src/animation/driver.rs b/src/animation/driver.rs
+index 4c671e9..2916fc5 100644
+--- a/src/animation/driver.rs
++++ b/src/animation/driver.rs
+@@ -1,3 +1,4 @@
++// Modified for Kumochi: preserve the last animation sample across retargets (docs/development/shell-nsh.md).
+ //! Animation drivers. All are closed-form functions of elapsed time, so the
+ //! result does not depend on frame rate or dropped frames.
+
+@@ -46,7 +47,7 @@ pub(crate) struct Running {
+     velocity: f32,
+     /// First frame time (seconds); set on the first step.
+     start: Option<f64>,
+-    /// The frame time (seconds) of the last step.
++    /// The time of the last sample, including one inherited on retarget.
+     last: Option<f64>,
+     /// Its start came from its own first step, and no display frame has
+     /// followed it yet ([`Running::commit_first_frame`]).
+@@ -61,7 +62,12 @@ impl Running {
+         self
+     }
+
+-    /// The frame time (seconds) of its last step: where an animation that
++    pub(crate) fn retargeted_at(mut self, sample: f64) -> Self {
++        self.last = Some(sample);
++        self.starting_at(sample)
++    }
++
++    /// The time (seconds) of its last sample: where an animation that
+     /// replaces it starts, holding the value and velocity of that frame.
+     pub(crate) fn last_step(&self) -> Option<f64> {
+         self.last
+diff --git a/src/animation/graph.rs b/src/animation/graph.rs
+index debc769..ce9bf69 100644
+--- a/src/animation/graph.rs
++++ b/src/animation/graph.rs
+@@ -1,3 +1,4 @@
++// Modified for Kumochi: preserve the last animation sample across retargets (docs/development/shell-nsh.md).
+ use std::cell::Cell;
+
+ use rustc_hash::FxHashMap;
+@@ -1360,10 +1361,11 @@ impl Graph {
+         let mut new = Running::new(animation, driver, *value, *velocity);
+         // Replacing one in motion, it goes on from that one's last frame,
+         // where `value` and `velocity` were taken: started on the next
+-        // frame instead, a value retargeted on every frame (one following
+-        // the pointer) would never move.
+-        if let Some(start) = start.or_else(|| running.as_ref().and_then(Running::last_step)) {
++        // frame instead, a value retargeted between samples would never move.
++        if let Some(start) = start {
+             new = new.starting_at(start);
++        } else if let Some(sample) = running.as_ref().and_then(Running::last_step) {
++            new = new.retargeted_at(sample);
+         }
+         if let Some(old) = running.replace(new) {
+             finished.push(Finished {
+@@ -2863,6 +2865,38 @@ mod tests {
+         }
+     }
+
++    #[test]
++    fn a_timing_retargeted_twice_between_samples_keeps_moving() {
++        let mut g = Graph::default();
++        let mut finished = Vec::new();
++        values(&mut g, &mut finished, &[1]);
++        let driver = Driver::Timing {
++            to: 1.0,
++            duration_ms: 1000.0,
++            easing: Easing::Linear,
++            delay_ms: 0.0,
++            frame_rate: Some(24.0),
++        };
++        let begin = |g: &mut Graph, finished: &mut Vec<Finished>, animation| {
++            g.apply(
++                AnimationOp::Start {
++                    node: 1,
++                    animation,
++                    driver,
++                },
++                finished,
++            );
++        };
++        begin(&mut g, &mut finished, 1);
++        g.tick_frame(0.0, &mut finished);
++        for (first, at, want) in [(2, 0.050, 0.05), (4, 0.100, 0.0975)] {
++            begin(&mut g, &mut finished, first);
++            begin(&mut g, &mut finished, first + 1);
++            g.tick_frame(at, &mut finished);
++            assert_eq!(g.value(1), Some(want), "progress at {at} s");
++        }
++    }
++
+     fn timing(to: f32, ms: f32) -> Driver {
+         Driver::Timing {
+             to,
 diff --git a/src/core/append_text.rs b/src/core/append_text.rs
 new file mode 100644
 index 0000000..2d8c569
@@ -5291,10 +5386,15 @@ index 63aed7a..566b3ab 100644
                  end: true,
              },
 diff --git a/src/text.rs b/src/text.rs
-index f07061d..0d9c11c 100644
+index f07061d..ec9d2c4 100644
 --- a/src/text.rs
 +++ b/src/text.rs
-@@ -1528,6 +1528,22 @@ pub trait TextEngine {
+@@ -1,3 +1,4 @@
++// Modified for Kumochi: retained text preparation for appends (docs/development/shell-nsh.md).
+ use std::{
+     any::Any,
+     fmt,
+@@ -1528,6 +1529,22 @@ pub trait TextEngine {
          self.prepare_aligned(text, alignments)
      }
  
@@ -5317,7 +5417,7 @@ index f07061d..0d9c11c 100644
      /// Size of the prepared text with an optional maximum width.
      fn measure(&self, prepared: &Self::Prepared, max_width: Option<Points>) -> Size<Points>;
  
-@@ -1642,6 +1658,7 @@ pub trait TextEngine {
+@@ -1642,6 +1659,7 @@ pub trait TextEngine {
  
  /// A shared engine, e.g. one the core lays text out with and canvas
  /// `measureText` measures with.
@@ -5325,7 +5425,7 @@ index f07061d..0d9c11c 100644
  impl<T: TextEngine> TextEngine for std::rc::Rc<T> {
      type Prepared = T::Prepared;
  
-@@ -1666,6 +1683,17 @@ impl<T: TextEngine> TextEngine for std::rc::Rc<T> {
+@@ -1666,6 +1684,17 @@ impl<T: TextEngine> TextEngine for std::rc::Rc<T> {
          (**self).prepare_with(text, alignments, options)
      }
  

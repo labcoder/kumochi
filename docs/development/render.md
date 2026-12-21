@@ -91,8 +91,26 @@ and `skip` (the signed offset across the axis), rejecting coverage outside the r
 `Piece::length`. It also interpolates `reveal`, the endpoint birth in milliseconds:
 the strip blends the two births, and each cap keeps its endpoint's birth. Coincident
 endpoints use the first birth for the whole disc. The builder reuses the reserved mesh and
-keeps the 30 px width limit. Nothing uploads or draws this mask yet; both the current hold
-and picture strokes still use Lyon.
+keeps the 30 px width limit.
+
+The stage can exercise the mask without selecting it for the live hold, which still uses
+Lyon, as do picture strokes. The dormant path reuses the hold's upload slot. Its shader
+interpolates capsule offsets and hold-relative age, writing max alpha into the core and rim
+channels of a four-sample RG8 coverage texture. The final draw adds the core's coverage
+and only the part of the rim's coverage above it, with alpha equal to the larger of the
+two channels. This preserves a fresh rim crossing a faded core without building up
+opacity on retraces. The pass blends
+once per sample over the pictures before the existing resolve. The full-target texture
+and 16 bytes of parameters are charged to the existing GPU budget; exceeding it refuses
+the mask rather than allocating beyond it.
+
+Births and the draw clock are whole milliseconds from the same monotonic hold start, through
+2^24 ms inclusive. A new revision validates the births and rebuilds the mesh; changing only
+the clock stages new parameters, not geometry. This stages a small transient write in
+wgpu, so live activation must coalesce ticks that cannot submit. The pipelines stay on the
+device; a clear removes the ink but leaves a same-size texture available for reuse. A size
+change or budget pressure on the idle texture retires its charge under the same
+tracked-submission accounting as other GPU resources.
 
 A picture draw-in or dash phase changes per frame without a rebuild. The picture pipeline
 interpolates `along`, `reveal` and `weight` across a triangle and reads `skip` flat from the
