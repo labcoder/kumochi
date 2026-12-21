@@ -3175,7 +3175,8 @@ ready watch alone neither authorizes a hold nor sends a release.
 The worker creates its message window asynchronously, and the synchronous start refuses instead
 of waiting while the window isn't ready. So it is prepared at start, long before any release: when
 the first dock snapshot prepared it, a fresh app's first screen hold started the sources about a
-millisecond after the worker was spawned, often before its window existed, and went voice only.
+millisecond after the worker was spawned, often before its window existed. That refused start
+latched the watch as failed, so the app had no screen holds until it restarted.
 
 ### Screen marks
 
