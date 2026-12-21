@@ -38,6 +38,10 @@ pub enum SealError {
     /// The deadline passed first, and the worker was ended.
     #[error("the sealing worker ran out of time")]
     TimedOut,
+    /// Another picked file is still being read, perhaps by a reader the OS couldn't cancel; one
+    /// is read at a time.
+    #[error("another picked file is still being read")]
+    Busy,
 }
 
 /// Seals `input` to `fit` in a sealing worker started from the brain's `exe`, ending it at
