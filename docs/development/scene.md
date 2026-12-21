@@ -2517,13 +2517,18 @@ connection is ending then anyway. Route B's real presenter replaces the refuser.
 Point dismissal can hide one screen mark by its original handle. The single screen watch owns the
 sorted mask, which allocates only on a user's dismissal and is bounded by the scene's lifetime
 step and mark caps. A replacement scene starts with an empty mask. Sampling and re-placement omit
-the marked ink without changing the layout. An activated step whose remaining handles are all
-dismissed sends one `StepShown` for the resulting state, without a synthetic paint or paint-timing
-observation. New handles still paint; the original deadline stays in force while a mark remains.
-An exhausted terminal scene with no pending
-work retires immediately, so an invisible mark cannot own Esc or block a history preview. Picking
-uses sampled ink and a drawing's visible backing, not its empty placement bounds. Dash gaps,
-spotlight scrims and hollow outline centers do not count as ink; unsupported coverage can miss.
+the marked ink without changing the layout. An activated step whose drawable marks are all
+dismissed sends one `StepShown` without synthetic paint or a paint-timing observation.
+An exhausted terminal scene with no pending work retires immediately. The check uses prepared
+paint sources: a callout with no room to paint cannot own Esc or block a history preview, but a
+drawable mark not yet visible in the current sample still counts. New handles can still paint;
+the original deadline stays in force while a mark remains.
+
+Picking uses sampled ink and a drawing's visible backing, not its empty placement bounds. A point
+pick tessellates strokes with the painter's joins and caps so an outside corner cannot fall through
+to a card behind it. Dash gaps, spotlight scrims and hollow outline centers do not count as ink.
+The picker declines ambiguous dash distances at merged points and across a closed seam instead
+of falling through to another target.
 
 A screen scene's marks point at the screen as it was when a hold was released, so the
 presenter shows one only while its input watch remains valid, and clears it on a qualifying
