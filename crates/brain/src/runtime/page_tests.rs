@@ -484,8 +484,9 @@ async fn staged_issue_data_is_dropped_without_blocking_credit() {
     let (turns_tx, mut turns) = mpsc::channel(1);
     let (pages_tx, mut pages) = mpsc::channel(1);
     let (mut input, mut shell) = tokio::io::duplex(DUPLEX_BUFFER);
+    let uploads = crate::runtime::hold::Uploads::default();
     let reader = super::super::read_data::<false>(
-        &mut input, &turns_tx, &pages_tx, &queue, &ready, 0, None, None, None,
+        &mut input, &turns_tx, &pages_tx, &queue, &ready, 0, None, &uploads, None, None,
     );
     let writer = async {
         for message in [
@@ -524,8 +525,9 @@ async fn uncorrelated_cards_are_a_protocol_error_not_an_ignored_read() {
     let (turns, _turns) = mpsc::channel(1);
     let (pages, mut requests) = mpsc::channel(1);
     let (mut input, mut shell) = tokio::io::duplex(DUPLEX_BUFFER);
+    let uploads = crate::runtime::hold::Uploads::default();
     let reader = super::super::read_data::<false>(
-        &mut input, &turns, &pages, &queue, &ready, 1, None, None, None,
+        &mut input, &turns, &pages, &queue, &ready, 1, None, &uploads, None, None,
     );
     let writer = async {
         let bytes = frame::encode(
@@ -553,8 +555,9 @@ async fn correlated_card_admission_never_holds_up_credit() {
     let (turns, _turns) = mpsc::channel(1);
     let (pages, mut requests) = mpsc::channel(1);
     let (mut input, mut shell) = tokio::io::duplex(DUPLEX_BUFFER);
+    let uploads = crate::runtime::hold::Uploads::default();
     let reader = super::super::read_data::<false>(
-        &mut input, &turns, &pages, &queue, &ready, 3, None, None, None,
+        &mut input, &turns, &pages, &queue, &ready, 3, None, &uploads, None, None,
     );
     let writer = async {
         for message in [
@@ -677,8 +680,9 @@ async fn a_repeated_active_page_id_breaks_before_a_second_read_is_forwarded() {
     let (turns_tx, _turns) = mpsc::channel(1);
     let (pages_tx, mut pages) = mpsc::channel(MAX_PENDING_PAGES);
     let (mut input, mut client) = tokio::io::duplex(DUPLEX_BUFFER);
+    let uploads = crate::runtime::hold::Uploads::default();
     let reader = super::super::read_data::<false>(
-        &mut input, &turns_tx, &pages_tx, &queue, &ready, 9, None, None, None,
+        &mut input, &turns_tx, &pages_tx, &queue, &ready, 9, None, &uploads, None, None,
     );
     let send = async {
         let request = DataToBrain::PageRequest {
@@ -726,8 +730,9 @@ async fn a_fifth_unanswered_page_breaks_the_connection_even_after_reads_finish()
         None,
         None::<std::pin::Pin<&mut std::future::Pending<()>>>,
     );
+    let uploads = crate::runtime::hold::Uploads::default();
     let reader = super::super::read_data::<false>(
-        &mut input, &turns_tx, &pages_tx, &queue, &ready, 0, None, None, None,
+        &mut input, &turns_tx, &pages_tx, &queue, &ready, 0, None, &uploads, None, None,
     );
     let client = async {
         for request in 0..u32::try_from(MAX_PENDING_PAGES).expect("small") {

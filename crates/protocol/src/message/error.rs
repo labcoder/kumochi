@@ -141,6 +141,16 @@ pub enum ErrorKey {
     /// The task is bound to a local server that was replaced or removed, and a task never moves
     /// to another one.
     LocalMoved,
+    /// The attached image couldn't be read as a whole picture that fits its model. Appended.
+    ImageUnreadable,
+    /// Another attached image was still on its way. Appended.
+    ImageBusy,
+    /// The chat's model changed after the image was attached to go to another. Appended.
+    ImageModelChanged,
+    /// The chat's model can't take images. Appended.
+    ImageModelCantSee,
+    /// The attached image couldn't go with its message, so the message was stopped. Appended.
+    ImageUnavailable,
 }
 
 macro_rules! catalog {
@@ -228,6 +238,13 @@ impl ErrorKey {
         NotRepeatable,
         // This computer's newest: the tag order is append-only, so it sits after Chat's.
         LocalMoved,
+
+        // Attached images
+        ImageUnreadable,
+        ImageBusy,
+        ImageModelChanged,
+        ImageModelCantSee,
+        ImageUnavailable,
     }
 }
 

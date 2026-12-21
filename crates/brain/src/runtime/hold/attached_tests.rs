@@ -1,14 +1,19 @@
-//! An attached image's upload: its bounds at the exact limit and one over, its order, its deadline,
-//! a stop, and what its submit takes.
+//! An attached image's upload and its slot: bounds at the exact limit and one over, order, the
+//! deadline, a stop, the busy rule, and what a submit holds for its run.
 
 use std::time::Duration;
 
-use kumochi_protocol::message::{IMAGE_UPLOAD_TIME, ImageBytes, MAX_IMAGE_BYTES, MAX_IMAGE_CHUNK};
+use kumochi_protocol::message::{
+    ConnectionKind, IMAGE_UPLOAD_TIME, ImageBytes, MAX_IMAGE_BYTES, MAX_IMAGE_CHUNK,
+};
 use tokio::time::Instant;
 use zeroize::Zeroizing;
 
 use super::{NoImage, Uploads};
 use crate::coordinator::ImageFrame;
+use crate::test_support::{padded_jpeg, sealed_jpeg};
+
+const CHAT: ConnectionKind = ConnectionKind::ChatGpt;
 
 fn on() -> Uploads {
     Uploads {
@@ -31,12 +36,9 @@ fn chunk(turn: u32, bytes: &[u8]) -> ImageFrame {
     }
 }
 
-/// A whole JPEG of `len` bytes: SOI, filler, EOI.
-fn jpeg(len: usize) -> Vec<u8> {
-    let mut bytes = vec![0x5A; len];
-    bytes[..3].copy_from_slice(&[0xFF, 0xD8, 0xFF]);
-    bytes[len - 2..].copy_from_slice(&[0xFF, 0xD9]);
-    bytes
+/// A small real JPEG.
+fn jpeg() -> Vec<u8> {
+    sealed_jpeg(16, 8)
 }
 
 /// Uploads `image` as turn `turn`'s in chunks of `MAX_IMAGE_CHUNK`, at `now`.
@@ -47,20 +49,22 @@ fn upload(uploads: &mut Uploads, turn: u32, image: &[u8], now: Instant) {
     }
 }
 
-fn taken(uploads: &mut Uploads, turn: u32, now: Instant) -> Result<Vec<u8>, NoImage> {
-    uploads
-        .take(turn, now)
-        .map(|upload| upload.bytes.as_slice().to_vec())
+/// Turn `turn`'s held image's bytes and size, taken for its run.
+fn taken(uploads: &mut Uploads, turn: u32) -> Option<(Vec<u8>, [u32; 2])> {
+    let image = uploads.take(turn)?;
+    let (bytes, size) = image.capture().expect("a sized image");
+    Some((bytes.to_vec(), size))
 }
 
 #[test]
-fn the_largest_image_is_taken_whole_and_one_byte_more_breaks_the_upload() {
+fn the_largest_image_is_held_whole_and_one_byte_more_breaks_the_upload() {
     let now = Instant::now();
     let mut uploads = on();
-    let image = jpeg(MAX_IMAGE_BYTES);
+    let image = padded_jpeg(&jpeg(), MAX_IMAGE_BYTES);
     upload(&mut uploads, 1, &image, now);
-    assert_eq!(taken(&mut uploads, 1, now), Ok(image));
-    assert_eq!(uploads.deadline(), None);
+    assert_eq!(uploads.submit(1, CHAT, now), Ok(()));
+    assert_eq!(uploads.deadline(), None, "a held image has no upload clock");
+    assert_eq!(taken(&mut uploads, 1), Some((image, [16, 8])));
     assert_eq!(
         uploads.frame(begin(2, MAX_IMAGE_BYTES + 1), now),
         Err("an image upload's length is out of bounds")
@@ -107,78 +111,167 @@ fn an_upload_out_of_order_breaks_the_connection() {
     );
 }
 
+/// Mutation: hold an image without checking its markers, its header, or its fit.
 #[test]
-fn a_submit_takes_only_its_own_whole_jpeg_and_closes_any_other_upload() {
+fn a_submit_holds_only_its_own_whole_jpeg_within_its_models_fit() {
     let now = Instant::now();
     let mut uploads = on();
-    let image = jpeg(10);
-    uploads.frame(begin(2, 10), now).unwrap();
-    uploads.frame(chunk(2, &image[..9]), now).unwrap();
-    assert_eq!(taken(&mut uploads, 2, now), Err(NoImage::Missing));
+    let image = jpeg();
+    let cut = image.len() - 1;
+    uploads.frame(begin(2, image.len()), now).unwrap();
+    uploads.frame(chunk(2, &image[..cut]), now).unwrap();
+    assert_eq!(uploads.submit(2, CHAT, now), Err(NoImage::Missing));
     upload(&mut uploads, 3, &image, now);
-    assert_eq!(taken(&mut uploads, 4, now), Err(NoImage::Missing));
+    assert_eq!(uploads.submit(4, CHAT, now), Err(NoImage::Missing));
     assert_eq!(uploads.deadline(), None, "the other turn's upload closed");
-    assert_eq!(taken(&mut uploads, 3, now), Err(NoImage::Missing));
+    assert_eq!(uploads.submit(3, CHAT, now), Err(NoImage::Missing));
+
     let mut png = image.clone();
     png[1] = 0x50;
-    upload(&mut uploads, 5, &png, now);
-    assert_eq!(taken(&mut uploads, 5, now), Err(NoImage::NotJpeg));
-    let mut cut = image.clone();
-    cut[9] = 0;
-    upload(&mut uploads, 6, &cut, now);
-    assert_eq!(taken(&mut uploads, 6, now), Err(NoImage::NotJpeg));
-    upload(&mut uploads, 7, &image, now);
-    assert_eq!(taken(&mut uploads, 7, now), Ok(image));
+    let mut unended = image.clone();
+    unended[cut] = 0;
+    // SOI, filler, EOI: the markers alone, with no frame header to read a size from.
+    let mut filler = vec![0x5A; 64];
+    filler[..3].copy_from_slice(&[0xFF, 0xD8, 0xFF]);
+    filler[62..].copy_from_slice(&[0xFF, 0xD9]);
+    for (turn, bad) in [(5, png), (6, unended), (7, filler)] {
+        upload(&mut uploads, turn, &bad, now);
+        assert_eq!(uploads.submit(turn, CHAT, now), Err(NoImage::NotJpeg));
+        assert_eq!(uploads.holds(), None);
+    }
+
+    for (turn, (width, height), kind, fits) in [
+        (10, (1568, 1568), CHAT, true),
+        (11, (1569, 4), CHAT, false),
+        (12, (4, 1569), CHAT, false),
+        (13, (1280, 720), ConnectionKind::ClaudeCode, true),
+        (14, (1281, 720), ConnectionKind::ClaudeCode, false),
+        (15, (1280, 721), ConnectionKind::ClaudeCode, false),
+    ] {
+        upload(&mut uploads, turn, &sealed_jpeg(width, height), now);
+        let held = uploads.submit(turn, kind, now);
+        if fits {
+            assert_eq!(held, Ok(()), "{width}x{height}");
+            assert_eq!(taken(&mut uploads, turn).map(|(_, size)| size), Some([width, height]));
+        } else {
+            assert_eq!(held, Err(NoImage::Unfit), "{width}x{height}");
+            assert_eq!(uploads.holds(), None);
+        }
+    }
+}
+
+/// A plain submit closes an upload still arriving. Mutation: only an attached submit closes it.
+#[test]
+fn a_plain_submit_closes_the_arriving_upload() {
+    let now = Instant::now();
+    let mut uploads = on();
+    uploads.frame(begin(1, 10), now).unwrap();
+    uploads.close(1, now);
+    assert_eq!(uploads.deadline(), None);
+}
+
+/// Only the turn the image is held for takes it, and the bytes move: the slot is empty after.
+#[test]
+fn only_its_own_turn_takes_or_releases_a_held_image() {
+    let now = Instant::now();
+    let mut uploads = on();
+    let image = jpeg();
+    upload(&mut uploads, 1, &image, now);
+    uploads.submit(1, CHAT, now).unwrap();
+    assert_eq!(taken(&mut uploads, 2), None);
+    uploads.release(2);
+    assert_eq!(uploads.holds(), Some(1));
+    assert_eq!(taken(&mut uploads, 1), Some((image, [16, 8])));
+    assert_eq!(uploads.holds(), None);
+    assert_eq!(taken(&mut uploads, 1), None);
 }
 
 #[test]
 fn an_upload_lasts_until_its_deadline_and_a_late_chunk_is_dropped() {
     let now = Instant::now();
     let mut uploads = on();
-    let image = jpeg(10);
-    uploads.frame(begin(1, 10), now).unwrap();
+    let image = jpeg();
+    uploads.frame(begin(1, image.len()), now).unwrap();
     assert_eq!(uploads.deadline(), Some(now + IMAGE_UPLOAD_TIME));
     let last = now + IMAGE_UPLOAD_TIME - Duration::from_millis(1);
     uploads.frame(chunk(1, &image), last).unwrap();
-    assert_eq!(taken(&mut uploads, 1, last), Ok(image.clone()));
+    assert_eq!(uploads.submit(1, CHAT, last), Ok(()));
+    uploads.release(1);
 
-    uploads.frame(begin(2, 10), now).unwrap();
+    uploads.frame(begin(2, image.len()), now).unwrap();
     uploads.frame(chunk(2, &image[..5]), now).unwrap();
     uploads.expire(now + IMAGE_UPLOAD_TIME);
     assert_eq!(uploads.deadline(), None);
     let late = now + IMAGE_UPLOAD_TIME;
     uploads.frame(chunk(2, &image[5..]), late).unwrap();
-    assert_eq!(taken(&mut uploads, 2, late), Err(NoImage::Missing));
+    assert_eq!(uploads.submit(2, CHAT, late), Err(NoImage::Missing));
 
+    // Whole but submitted at its deadline, with no timer having fired.
     upload(&mut uploads, 3, &image, now);
-    assert_eq!(taken(&mut uploads, 3, late), Err(NoImage::Missing));
+    assert_eq!(uploads.submit(3, CHAT, late), Err(NoImage::Missing));
 }
 
+/// Mutation: a stop keeps a held image, or stops the turn after its own.
 #[test]
-fn a_stop_drops_its_turns_uploads_for_good_and_an_abort_its_own() {
+fn a_stop_drops_its_turns_images_at_once_and_for_good() {
     let now = Instant::now();
     let mut uploads = on();
-    let image = jpeg(10);
-    uploads.frame(begin(3, 10), now).unwrap();
+    let image = jpeg();
+    upload(&mut uploads, 1, &image, now);
+    uploads.submit(1, CHAT, now).unwrap();
+    uploads.stop(0);
+    assert_eq!(uploads.holds(), Some(1), "an earlier turn's stop");
+    uploads.stop(1);
+    assert_eq!(uploads.holds(), None, "the held image is dropped at the stop");
+
+    uploads.frame(begin(3, image.len()), now).unwrap();
     uploads.stop(3);
     assert_eq!(uploads.deadline(), None);
     uploads.frame(chunk(3, &image), now).unwrap();
-    assert_eq!(taken(&mut uploads, 3, now), Err(NoImage::Stopped));
+    assert_eq!(uploads.submit(3, CHAT, now), Err(NoImage::Stopped));
     upload(&mut uploads, 2, &image, now);
-    assert_eq!(
-        uploads.deadline(),
-        None,
-        "a stopped turn's upload never opens"
-    );
-    assert_eq!(taken(&mut uploads, 2, now), Err(NoImage::Stopped));
-    uploads.frame(begin(4, 10), now).unwrap();
+    assert_eq!(uploads.deadline(), None, "a stopped turn's upload never opens");
+    assert_eq!(uploads.submit(2, CHAT, now), Err(NoImage::Stopped));
+
+    uploads.frame(begin(4, image.len()), now).unwrap();
     uploads.frame(ImageFrame::Abort { turn: 3 }, now).unwrap();
     assert!(uploads.deadline().is_some(), "another turn's abort");
     uploads.frame(ImageFrame::Abort { turn: 4 }, now).unwrap();
     uploads.frame(chunk(4, &image), now).unwrap();
-    assert_eq!(taken(&mut uploads, 4, now), Err(NoImage::Missing));
+    assert_eq!(uploads.submit(4, CHAT, now), Err(NoImage::Missing));
     upload(&mut uploads, 5, &image, now);
-    assert_eq!(taken(&mut uploads, 5, now), Ok(image));
+    assert_eq!(uploads.submit(5, CHAT, now), Ok(()));
+}
+
+/// An upload that begins while another image waits for its run is busy through its submit, even
+/// once the first is taken, and its late refusal frees no one else's image. Mutations: refuse a
+/// busy Begin's turn by `Missing`; release any held image on a refusal.
+#[test]
+fn an_upload_begun_while_an_image_waits_is_busy_through_its_submit() {
+    let now = Instant::now();
+    let mut uploads = on();
+    let image = jpeg();
+    upload(&mut uploads, 1, &image, now);
+    uploads.submit(1, CHAT, now).unwrap();
+    upload(&mut uploads, 2, &image, now);
+    assert_eq!(uploads.deadline(), None, "a busy upload holds nothing");
+    assert_eq!(
+        uploads.frame(begin(3, 4), now),
+        Err("an image upload began over another")
+    );
+    assert!(uploads.take(1).is_some());
+    assert_eq!(uploads.submit(2, CHAT, now), Err(NoImage::Busy));
+    upload(&mut uploads, 3, &image, now);
+    assert_eq!(uploads.submit(3, CHAT, now), Ok(()));
+    uploads.release(2);
+    assert_eq!(uploads.holds(), Some(3));
+
+    // An abort ends a busy upload too.
+    upload(&mut uploads, 4, &image, now);
+    uploads.frame(ImageFrame::Abort { turn: 4 }, now).unwrap();
+    uploads.release(3);
+    upload(&mut uploads, 5, &image, now);
+    assert_eq!(uploads.submit(5, CHAT, now), Ok(()));
 }
 
 #[test]
@@ -194,22 +287,29 @@ fn while_dormant_nothing_is_held_and_every_turn_is_refused() {
         assert_eq!(uploads.frame(frame, now), Ok(()));
     }
     assert_eq!(uploads.deadline(), None);
-    assert_eq!(taken(&mut uploads, 1, now), Err(NoImage::Dormant));
+    assert_eq!(uploads.submit(1, CHAT, now), Err(NoImage::Dormant));
 }
 
 #[test]
-fn an_upload_prints_no_image_bytes() {
+fn the_slot_prints_no_image_bytes() {
     let now = Instant::now();
-    let mut uploads = on();
     let marker = b"synthetic-image-sentinel";
-    uploads.frame(begin(1, 64), now).unwrap();
-    uploads.frame(chunk(1, marker), now).unwrap();
+    let mut open = on();
+    open.frame(begin(1, 64), now).unwrap();
+    open.frame(chunk(1, marker), now).unwrap();
+    let image = padded_jpeg(&jpeg(), 2048);
+    let mut held = on();
+    upload(&mut held, 1, &image, now);
+    held.submit(1, CHAT, now).unwrap();
     let bytes = format!("{:?}", marker.as_slice()).replace(' ', "");
     let byte_list = bytes.trim_matches(['[', ']']);
-    for mut shown in [format!("{uploads:?}"), format!("{uploads:#?}")] {
-        assert!(!shown.contains("synthetic-image-sentinel"));
-        shown.retain(|c| !c.is_ascii_whitespace());
-        assert!(!shown.contains(byte_list));
-        assert!(shown.contains("arrived:24"));
+    for (uploads, arrived) in [(&open, "arrived:24"), (&held, "arrived:2048")] {
+        for mut shown in [format!("{uploads:?}"), format!("{uploads:#?}")] {
+            assert!(!shown.contains("synthetic-image-sentinel"));
+            shown.retain(|c| !c.is_ascii_whitespace());
+            assert!(!shown.contains(byte_list));
+            assert!(!shown.contains("99,99,99,99"), "padding bytes: {shown}");
+            assert!(shown.contains(arrived), "{shown}");
+        }
     }
 }

@@ -664,6 +664,7 @@ screen-access-granted = macOS allows Screen Recording for this app.
 # task copies it as is.
 mac-microphone-usage = Kumo hears you through the microphone while you hold to talk.
 show-screen-history = A screenshot of your screen may have been sent with this message. { $app } does not save the image in chat history.
+image-history = An image you attached may have been sent with this message. { $app } does not save the image in chat history.
 voice-restart-required = Speech input unavailable. Restart the app.
 voice-installed-failed = Installed · speech input unavailable
 voice-not-installed-failed = Not installed · speech input unavailable
@@ -1034,6 +1035,11 @@ error-local-unfinished = The request to the model on this computer didn't finish
 error-local-refused = The model on this computer didn't accept that request.
 error-local-incomplete = The answer stopped at the model's length limit.
 error-local-unreadable = The answer from the model on this computer couldn't be read.
+error-image-unreadable = I couldn't read the image as a picture this model can take. Attach it again.
+error-image-busy = Another image is still on its way. Send this one once it's done.
+error-image-model-changed = This chat's model changed after you attached the image, so I didn't send it. Check the model, then send it again.
+error-image-model-cant-see = This chat's model can't take images. Choose one that can, then send it again.
+error-image-unavailable = The image couldn't go with your message, so I stopped it.
 error-local-moved = The model on this computer that this conversation started with isn't available to me now. I can only continue it with that model.
 error-not-repeatable = That message can't be sent again.
 

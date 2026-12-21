@@ -348,3 +348,37 @@ fn in_child(name: &str, case: &str) -> bool {
     );
     true
 }
+
+/// A real JPEG of `width` by `height`, encoded as the shell's seal encodes one.
+pub(crate) fn sealed_jpeg(width: u32, height: u32) -> Vec<u8> {
+    let pixels = image::RgbImage::from_fn(width, height, |x, y| {
+        image::Rgb([(x % 251) as u8, (y % 241) as u8, 90])
+    });
+    let mut jpeg = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 85)
+        .encode_image(&pixels)
+        .expect("encodes");
+    jpeg
+}
+
+/// `jpeg` grown to exactly `len` bytes by comment segments after its start marker, so it stays a
+/// valid JPEG of the same size.
+pub(crate) fn padded_jpeg(jpeg: &[u8], len: usize) -> Vec<u8> {
+    let mut grown = jpeg[..2].to_vec();
+    let mut left = len - jpeg.len();
+    while left > 0 {
+        // A segment is its marker, then a two-byte length counting itself, then its text.
+        let mut segment = left.min(65_537);
+        if (1..4).contains(&(left - segment)) {
+            segment = left - 4;
+        }
+        let declared = u16::try_from(segment - 2).expect("a segment's length fits");
+        grown.extend_from_slice(&[0xFF, 0xFE]);
+        grown.extend_from_slice(&declared.to_be_bytes());
+        grown.resize(grown.len() + segment - 4, b'c');
+        left -= segment;
+    }
+    grown.extend_from_slice(&jpeg[2..]);
+    assert_eq!(grown.len(), len);
+    grown
+}

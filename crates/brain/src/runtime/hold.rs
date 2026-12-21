@@ -28,6 +28,7 @@ use crate::coordinator::{CaptureKey, HoldKey, HoldSnapshot};
 use crate::screen::HoldClient;
 use crate::shell_process::ShellProcess;
 use crate::voice::stt::{Decode, SttHandle, SttResult};
+pub(super) use attached::Shared as Uploads;
 use screen::{Outcome, ScreenAcceptance, ScreenEvent, ScreenPart, capturing};
 
 #[derive(Clone, Copy)]
@@ -185,8 +186,10 @@ pub(super) struct Holds {
     screen_answers: mpsc::Receiver<ScreenEvent>,
     /// Boxed: inline, it pushes the brain's futures past clippy's `large_futures` bound.
     typed: Box<typed::Typed>,
-    /// This connection's attached image upload.
-    uploads: attached::Uploads,
+    /// The pair's attached image, which its data reader fills.
+    uploads: attached::Shared,
+    /// The one attached turn whose thread is being read; later turns wait behind it.
+    attached: Option<(crate::coordinator::TypedKey, crate::coordinator::AttachedTurn)>,
 }
 
 struct Hold {
@@ -275,7 +278,8 @@ impl Default for Holds {
             screen_events,
             screen_answers,
             typed: Box::default(),
-            uploads: attached::Uploads::default(),
+            uploads: attached::Shared::default(),
+            attached: None,
         }
     }
 }
@@ -336,7 +340,8 @@ impl Holds {
         self.invalidate(HoldStatus::Cancelled);
         drop(self.take());
         self.typed_lost();
-        self.uploads.opened();
+        self.uploads.lock().opened();
+        self.attached = None;
     }
 
     fn take(&mut self) -> Option<Hold> {
@@ -352,28 +357,39 @@ impl Holds {
         self.notice = None;
         self.asked = None;
         self.typed.opened();
-        self.uploads.opened();
+        self.uploads.lock().opened();
+        self.attached = None;
     }
 
-    /// When the open image upload runs out of time.
+    /// The pair's attached image, for its data reader.
+    pub(super) fn uploads(&self) -> attached::Shared {
+        self.uploads.clone()
+    }
+
+    /// What wakes the core when an image upload opens.
+    pub(super) fn upload_opened(&self) -> Arc<Notify> {
+        self.uploads.lock().woken()
+    }
+
+    /// When the arriving image upload runs out of time.
     pub(super) fn upload_deadline(&self) -> Option<Instant> {
-        self.uploads.deadline()
+        self.uploads.lock().deadline()
     }
 
-    /// Zeroes the open image upload once its time is up.
+    /// Zeroes the arriving image upload once its time is up.
     pub(super) fn expire_upload(&mut self) {
-        self.uploads.expire(Instant::now());
+        self.uploads.lock().expire(Instant::now());
     }
 
     /// Lets this brain take attached images, as `ATTACH_IMAGES` will.
     #[cfg(test)]
     pub(super) fn attach_images(&mut self) {
-        self.uploads.on = true;
+        self.uploads.lock().on = true;
     }
 
-    /// Whether a typed screen turn waits for its read, so later turns wait behind it.
+    /// Whether a typed screen or attached turn waits for its read, so later turns wait behind it.
     pub(super) fn typed_waiting(&self) -> bool {
-        self.typed.waiting()
+        self.typed.waiting() || self.attached.is_some()
     }
 
     /// None when the shell process could not be checked, so the receipt stays unacknowledged
@@ -707,7 +723,7 @@ impl Brain {
             }
             ControlToBrain::CancelPictured { through } => {
                 self.holds.typed_control(None, Some(*through));
-                self.holds.uploads.stop(*through);
+                self.holds.uploads.lock().stop(*through);
                 // Stopped before its run was known: the run ends before a grant can take its picture.
                 if let Some(run) = self.coordinator.typed_picture_run(self.epoch, *through)
                     && let Some(effects) = self.handle(Input::Stop {

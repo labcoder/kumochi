@@ -1,10 +1,254 @@
-//! An attached image's upload closed by the user's stop, through the brain's control handling.
+//! An attached turn through the brain: its upload's slot under a stop, its thread's read pinning
+//! the recipient the shell showed, its image moved to its run, and each refusal in its place.
 
-use kumochi_protocol::message::ImageBytes;
-use zeroize::Zeroizing;
+use kumochi_protocol::message::{ConnectionKind, ErrorKey, ModelSlug, ScreenRecipient};
 
 use super::*;
-use crate::coordinator::ImageFrame;
+use crate::context::Screen;
+use crate::coordinator::{AttachedTurn, ImageFrame, NoImage, TypedKey, TypedSnapshot};
+use crate::test_support::sealed_jpeg;
+
+/// A brain whose default model, `gpt-6-sol`, takes images and whose `gpt-6.1-sol` doesn't, with
+/// attached images switched on, and a link whose shell output the test owns.
+struct Desk {
+    brain: Brain,
+    out: mpsc::Sender<Vec<u8>>,
+    _output: mpsc::Receiver<Vec<u8>>,
+    queue: RefCell<DataQueue>,
+    ready: Notify,
+    tap: Tap,
+}
+
+impl Desk {
+    fn new(scratch: &Scratch) -> Self {
+        let mut brain = test_support::brain(scratch, "0 text selected answer");
+        let (sol, _) = screen_hold::image_recipients(&mut brain);
+        let Availability::Ready(mut ready) = brain
+            .coordinator
+            .availability_of(ConnectionKind::ChatGpt)
+            .clone()
+        else {
+            panic!("ChatGPT is signed in");
+        };
+        ready.images = vec![sol.model];
+        let images = Input::Engines(ConnectionKind::ChatGpt, Availability::Ready(ready));
+        brain.coordinator.handle(images).unwrap();
+        brain.holds.attach_images();
+        let (out, output) = mpsc::channel(64);
+        Self {
+            brain,
+            out,
+            _output: output,
+            queue: RefCell::new(DataQueue::new(crate::runtime::window())),
+            ready: Notify::new(),
+            tap: Tap::from_env(),
+        }
+    }
+
+    /// Turn `turn`'s image of `size`, uploaded whole and held, as its data reader would.
+    fn upload(&mut self, turn: u32, size: [u32; 2]) {
+        let image = sealed_jpeg(size[0], size[1]);
+        let now = tokio::time::Instant::now();
+        let len = u32::try_from(image.len()).unwrap();
+        let mut uploads = self.brain.holds.uploads.lock();
+        uploads.frame(ImageFrame::Begin { turn, len }, now).unwrap();
+        let bytes = kumochi_protocol::message::ImageBytes(zeroize::Zeroizing::new(image));
+        uploads.frame(ImageFrame::Chunk { turn, bytes }, now).unwrap();
+        uploads.submit(turn, ConnectionKind::ChatGpt, now).unwrap();
+    }
+
+    fn held(&self) -> Option<u32> {
+        self.brain.holds.uploads.lock().holds()
+    }
+
+    /// Takes attached turn `turn` for `to`: what the core then handles, if anything yet.
+    fn turn(&mut self, turn: u32, to: &str, image: Result<(), NoImage>) -> Option<Input> {
+        let attached = AttachedTurn {
+            turn,
+            thread: None,
+            text: "what is this".into(),
+            to: recipient(ConnectionKind::ChatGpt, to),
+            image,
+        };
+        let mut link = Link::new(&self.out, &self.queue, &self.ready, &mut self.tap);
+        self.brain.attached_turn(attached, &mut link).unwrap()
+    }
+
+    /// Answers turn `turn`'s read with its thread on `choice`, or a failed read, as the store would.
+    fn read(&mut self, turn: u32, choice: Option<Option<ModelChoice>>) -> Option<Input> {
+        let key = TypedKey { epoch: 0, turn };
+        let Some(StoreOp::ReadTyped(read)) =
+            self.brain
+                .coordinator
+                .prepare_typed(key, None, self.brain.snapshot(Origin::Kumo))
+        else {
+            panic!("no typed read");
+        };
+        let mut snapshot: TypedSnapshot = read.snapshot;
+        let result = choice.ok_or(()).map(|choice| {
+            snapshot.defaults.choice = choice;
+            snapshot
+        });
+        assert!(self.brain.reads_attached(key));
+        self.brain.attached_prepared(key, result)
+    }
+
+    fn admits_turn(&mut self) -> bool {
+        let mut link = Link::new(&self.out, &self.queue, &self.ready, &mut self.tap);
+        link.recovery = Some(crate::runtime::Recovery::new(&[], 1024));
+        self.brain.admits_turn(&link)
+    }
+}
+
+fn recipient(connection: ConnectionKind, slug: &str) -> ScreenRecipient {
+    ScreenRecipient {
+        connection,
+        slug: ModelSlug::new(slug).unwrap(),
+    }
+}
+
+fn choice(connection: ConnectionKind, slug: &str) -> Option<ModelChoice> {
+    Some(ModelChoice {
+        model: ModelSlug::new(slug).unwrap(),
+        effort: kumochi_protocol::message::Effort::Low,
+        connection,
+    })
+}
+
+fn refused(turn: u32, reason: Option<ErrorKey>) -> Option<Input> {
+    Some(Input::TypedRefused {
+        turn,
+        thread: None,
+        reason,
+    })
+}
+
+const SOL: &str = "gpt-6-sol";
+
+/// A read on the very model the shell showed hands the turn its image, moved out of the slot with
+/// its real size, for the recipient the read pinned; later turns waited behind the read.
+/// Mutation: hand over without the image, or with a stand-in size.
+#[tokio::test]
+async fn an_attached_turn_on_the_shown_model_gets_its_image() {
+    let scratch = Scratch::new("attached-admitted");
+    let mut desk = Desk::new(&scratch);
+    desk.upload(1, [40, 30]);
+    assert!(desk.admits_turn());
+    assert_eq!(desk.turn(1, SOL, Ok(())), None);
+    assert!(!desk.admits_turn(), "later turns wait behind the read");
+    let Some(Input::TypedPicture(picture)) =
+        desk.read(1, Some(choice(ConnectionKind::ChatGpt, SOL)))
+    else {
+        panic!("no picture");
+    };
+    assert!(desk.admits_turn());
+    assert_eq!(desk.held(), None, "the image moved to its turn");
+    assert_eq!(picture.picked, crate::coordinator::Picked::File);
+    assert_eq!(picture.recipient.model.as_str(), SOL);
+    assert_eq!(picture.recipient.route.kind, ConnectionKind::ChatGpt);
+    let Screen::Image(image) = &picture.screen else {
+        panic!("not an attached image: {:?}", picture.screen);
+    };
+    assert_eq!(image.capture().map(|(_, size)| size), Some([40, 30]));
+    desk.brain.close().await;
+}
+
+/// Only the exact kind and slug the shell showed pass: each differing alone refuses the turn as
+/// changed, as does a thread with no choice, and a model that can't take images is refused as
+/// such. Each refusal zeroes the image. Mutations: drop either comparison, fall back to the default
+/// on no choice, skip the capability check.
+#[tokio::test]
+async fn an_attached_turn_goes_only_to_the_model_the_shell_showed() {
+    let scratch = Scratch::new("attached-pinned");
+    let mut desk = Desk::new(&scratch);
+    let cases = [
+        (choice(ConnectionKind::ChatGpt, "gpt-6.1-sol"), SOL, ErrorKey::ImageModelChanged),
+        (choice(ConnectionKind::AnthropicKey, SOL), SOL, ErrorKey::ImageModelChanged),
+        (None, SOL, ErrorKey::ImageModelChanged),
+        (
+            choice(ConnectionKind::ChatGpt, "gpt-6.1-sol"),
+            "gpt-6.1-sol",
+            ErrorKey::ImageModelCantSee,
+        ),
+    ];
+    for (turn, (read, shown, reason)) in (1..).zip(cases) {
+        desk.upload(turn, [8, 8]);
+        assert_eq!(desk.turn(turn, shown, Ok(())), None);
+        assert_eq!(desk.read(turn, Some(read)), refused(turn, Some(reason)));
+        assert_eq!(desk.held(), None, "case {turn} zeroed its image");
+    }
+    desk.brain.close().await;
+}
+
+/// A failed read refuses the turn as unavailable, and a turn whose upload wasn't held is refused
+/// before any read with its upload's reason. Mutation: map a failed read to no reason.
+#[tokio::test]
+async fn an_attached_turn_without_a_read_or_an_image_is_refused_in_its_place() {
+    let scratch = Scratch::new("attached-unread");
+    let mut desk = Desk::new(&scratch);
+    desk.upload(1, [8, 8]);
+    assert_eq!(desk.turn(1, SOL, Ok(())), None);
+    assert_eq!(desk.read(1, None), refused(1, Some(ErrorKey::ImageUnavailable)));
+    assert_eq!(desk.held(), None);
+    for (turn, no) in [
+        (2, NoImage::Missing),
+        (3, NoImage::Busy),
+        (4, NoImage::Unfit),
+        (5, NoImage::Dormant),
+    ] {
+        assert_eq!(desk.turn(turn, SOL, Err(no)), refused(turn, no.reason()));
+        assert!(desk.admits_turn(), "no read waits");
+    }
+    desk.brain.close().await;
+}
+
+/// A stop while the read is out drops the image at once, and the read's late answer refuses the
+/// turn in its place with no reason. A read answer for another pair's turn takes nothing.
+/// Mutations: drop the slot's stop; let the read take a stopped turn.
+#[tokio::test]
+async fn a_stop_during_the_read_drops_the_image_before_the_answer() {
+    let scratch = Scratch::new("attached-stopped");
+    let mut desk = Desk::new(&scratch);
+    desk.upload(1, [8, 8]);
+    assert_eq!(desk.turn(1, SOL, Ok(())), None);
+    let stale = TypedKey { epoch: 9, turn: 1 };
+    assert!(!desk.brain.reads_attached(stale));
+    assert_eq!(desk.brain.attached_prepared(stale, Err(())), None);
+    let mut link = Link::new(&desk.out, &desk.queue, &desk.ready, &mut desk.tap);
+    let cancel = ControlToBrain::CancelPictured { through: 1 };
+    assert!(!desk.brain.hold_control(&cancel, &mut link).unwrap());
+    drop(link);
+    assert_eq!(desk.held(), None, "dropped at the stop");
+    assert_eq!(
+        desk.read(1, Some(choice(ConnectionKind::ChatGpt, SOL))),
+        refused(1, None)
+    );
+    desk.brain.close().await;
+}
+
+/// Stopping an attached turn after its run started stops that run. Mutation: `typed_picture_run`
+/// matches typed screen pictures only.
+#[tokio::test]
+async fn stopping_an_attached_turn_stops_the_run_its_image_started() {
+    let scratch = Scratch::new("attached-stop-run");
+    let mut desk = Desk::new(&scratch);
+    desk.upload(1, [8, 8]);
+    assert_eq!(desk.turn(1, SOL, Ok(())), None);
+    let picture = desk
+        .read(1, Some(choice(ConnectionKind::ChatGpt, SOL)))
+        .expect("the picture");
+    let effects = desk.brain.handle(picture).expect("effects");
+    let mut link = Link::new(&desk.out, &desk.queue, &desk.ready, &mut desk.tap);
+    desk.brain.apply(effects, Some(&mut link)).unwrap();
+    let run = desk.brain.coordinator.typed_picture_run(0, 1);
+    assert!(run.is_some());
+    assert_eq!(desk.brain.coordinator.current_run(), run);
+    let cancel = ControlToBrain::CancelPictured { through: 1 };
+    assert!(!desk.brain.hold_control(&cancel, &mut link).unwrap());
+    assert_eq!(desk.brain.coordinator.current_run(), None);
+    drop(link);
+    desk.brain.close().await;
+}
 
 /// A stop covering an open upload's turn zeroes it, and that turn's next upload never opens.
 /// Mutation: `CancelPictured` no longer stops uploads, or stops the turn before its own.
@@ -12,7 +256,7 @@ use crate::coordinator::ImageFrame;
 async fn a_stop_closes_its_turns_upload_for_good() {
     let scratch = Scratch::new("attached-stop");
     let mut brain = test_support::brain(&scratch, "0 text a");
-    brain.holds.uploads.on = true;
+    brain.holds.attach_images();
     let (out, _output) = mpsc::channel(8);
     let queue = RefCell::new(DataQueue::new(0));
     let ready = Notify::new();
@@ -22,7 +266,9 @@ async fn a_stop_closes_its_turns_upload_for_good() {
     brain
         .image_frame(ImageFrame::Chunk {
             turn: 2,
-            bytes: ImageBytes(Zeroizing::new(vec![0xFF, 0xD8])),
+            bytes: kumochi_protocol::message::ImageBytes(zeroize::Zeroizing::new(vec![
+                0xFF, 0xD8,
+            ])),
         })
         .unwrap();
     assert!(brain.holds.upload_deadline().is_some());

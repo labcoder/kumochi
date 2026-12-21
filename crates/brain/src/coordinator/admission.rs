@@ -507,7 +507,9 @@ impl Coordinator {
         if current.screen.as_ref().is_some_and(|screen| {
             let attached = match screen.origin {
                 super::PictureOrigin::Hold(_) => crate::context::Attached::Hold,
-                super::PictureOrigin::Typed(_) => crate::context::Attached::Typed,
+                super::PictureOrigin::Typed(_) | super::PictureOrigin::Attached(_) => {
+                    crate::context::Attached::Typed
+                }
             };
             request
                 .add_screen(&screen.screen, pictured, attached)
@@ -534,8 +536,7 @@ impl Coordinator {
         {
             return self.fail(key.run, Failure::Engine, effects);
         }
-        let image =
-            pictured && matches!(current.screen(), Some(crate::context::Screen::Picture(..)));
+        let image = pictured && current.screen().is_some_and(crate::context::Screen::is_picture);
         let build = current.build.as_mut().expect("the build was just matched");
         build.offers_draw = offers_draw;
         build.pictured = image;

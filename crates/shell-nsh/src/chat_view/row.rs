@@ -666,7 +666,8 @@ fn actions(
         return copy(strings, body, Some(assistant), current);
     };
     let copy = copy(strings, body, None, current);
-    if !screen.is_some_and(HeldScreen::is_picture) {
+    // shortcut: an attached image's turn shows no mark yet; its own mark comes with the picker.
+    if !matches!(screen, Some(HeldScreen::Attached | HeldScreen::Screen)) {
         return copy;
     }
     view()

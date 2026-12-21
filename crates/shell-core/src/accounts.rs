@@ -150,7 +150,12 @@ impl Accounts {
             | ErrorKey::LocalRefused
             | ErrorKey::LocalIncomplete
             | ErrorKey::LocalUnreadable
-            | ErrorKey::LocalMoved => {}
+            | ErrorKey::LocalMoved
+            | ErrorKey::ImageUnreadable
+            | ErrorKey::ImageBusy
+            | ErrorKey::ImageModelChanged
+            | ErrorKey::ImageModelCantSee
+            | ErrorKey::ImageUnavailable => {}
             ErrorKey::SignInTimedOut
             | ErrorKey::SignInFailed
             | ErrorKey::SignInOtherAccount
