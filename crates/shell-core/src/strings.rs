@@ -155,7 +155,7 @@ texts! {
     ChatOlderFailed => "chat-older-failed",
     ChatNewerFailed => "chat-newer-failed",
     ChatTryAgain => "chat-try-again",
-    ChatTryAgainWithoutScreenshot => "chat-try-again-without-screenshot",
+    ChatTryAgainWithoutImage => "chat-try-again-without-image",
     ChatAskAgain => "chat-ask-again",
     ChatSending => "chat-sending",
     ChatAskedAgainBelow => "chat-asked-again-below",

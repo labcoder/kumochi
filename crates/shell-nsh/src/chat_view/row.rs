@@ -367,7 +367,7 @@ fn delivery_line(
     let label = strings.get(match mine.repeat {
         _ if sending => Text::ChatSending,
         Some(RepeatHow::TryAgain) if mine.screen == Some(HeldScreen::Unsent) => {
-            Text::ChatTryAgainWithoutScreenshot
+            Text::ChatTryAgainWithoutImage
         }
         Some(RepeatHow::AskAgain) => Text::ChatAskAgain,
         _ => Text::ChatTryAgain,
