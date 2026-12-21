@@ -2568,7 +2568,8 @@ async fn read_data<const WATCH_FATAL: bool>(
             }
             // In order with the turns, so a submit follows its image's chunks.
             // shortcut: image frames share the turns' bound and wait behind them, so a full queue
-            // breaks an upload or lets it expire; give uploads their own room before ATTACH_IMAGES.
+            // breaks an upload or lets it expire, and queued chunks have no clock; give uploads their
+            // own room, and start the clock and check the bounds here, before ATTACH_IMAGES.
             Ok(Some(DataToBrain::ImageBegin { turn, len })) => {
                 if let Some(ended) = take(turns, Input::Image(ImageFrame::Begin { turn, len })) {
                     return ended;

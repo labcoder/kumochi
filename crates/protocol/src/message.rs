@@ -133,13 +133,19 @@ pub struct ThreadId(pub u64);
 )]
 pub struct RunId(pub u64);
 
-/// Who a hold's picture goes to: a model on a route, at any effort.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// Who a hold's picture goes to: a model on a route, at any effort. `Debug` prints neither.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScreenRecipient {
     /// The route.
     pub connection: ConnectionKind,
     /// The model.
     pub slug: ModelSlug,
+}
+
+impl std::fmt::Debug for ScreenRecipient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ScreenRecipient").finish_non_exhaustive()
+    }
 }
 
 /// A hold gesture, counted up by the shell on each connection.

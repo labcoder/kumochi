@@ -46,3 +46,36 @@ impl fmt::Debug for AttachedTurn {
             .finish_non_exhaustive()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use kumochi_protocol::message::{ConnectionKind, ModelSlug, ScreenRecipient};
+
+    use super::AttachedTurn;
+    use crate::coordinator::Input;
+
+    /// Mutation: `AttachedTurn` derives `Debug`.
+    #[test]
+    fn an_attached_turn_prints_neither_its_words_nor_its_recipient() {
+        let words = "synthetic-words-sentinel";
+        let input = Input::Attached(AttachedTurn {
+            turn: 1,
+            thread: None,
+            text: words.into(),
+            to: ScreenRecipient {
+                connection: ConnectionKind::AnthropicKey,
+                slug: ModelSlug::new("synthetic-model").expect("a slug"),
+            },
+        });
+        let bytes = format!("{:?}", words.as_bytes()).replace(' ', "");
+        let byte_list = bytes.trim_matches(['[', ']']);
+        for mut shown in [format!("{input:?}"), format!("{input:#?}")] {
+            for hidden in [words, "synthetic-model", "AnthropicKey", "ScreenRecipient"] {
+                assert!(!shown.contains(hidden), "{shown}");
+            }
+            shown.retain(|c| !c.is_ascii_whitespace());
+            assert!(!shown.contains(byte_list));
+            assert!(shown.contains("turn:1"), "{shown}");
+        }
+    }
+}

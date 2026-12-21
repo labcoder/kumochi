@@ -5,7 +5,8 @@
 use std::fmt;
 use std::time::Duration;
 
-use serde::{Deserialize, Serialize};
+use serde::de::{self, Visitor};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use zeroize::Zeroizing;
 
 /// The largest attached image, a sealed JPEG, in bytes: the brain's picture cap.
@@ -15,9 +16,39 @@ pub const MAX_IMAGE_CHUNK: usize = 192 * 1024;
 /// From an upload's begin to its submit: the brain zeroes an upload still open after this.
 pub const IMAGE_UPLOAD_TIME: Duration = Duration::from_secs(10);
 
-/// Part of an attached image, zeroed when dropped.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Part of an attached image, zeroed when dropped. On the wire it is one byte string, the same
+/// bytes postcard writes for a list of bytes, decoded in one copy so no growing buffer is left
+/// behind when a frame is cut short.
+#[derive(Clone, PartialEq, Eq)]
 pub struct ImageBytes(pub Zeroizing<Vec<u8>>);
+
+impl Serialize for ImageBytes {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_bytes(&self.0)
+    }
+}
+
+impl<'de> Deserialize<'de> for ImageBytes {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Exact;
+
+        impl Visitor<'_> for Exact {
+            type Value = ImageBytes;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("an image's bytes")
+            }
+
+            fn visit_bytes<E: de::Error>(self, bytes: &[u8]) -> Result<Self::Value, E> {
+                let mut image = Zeroizing::new(Vec::with_capacity(bytes.len()));
+                image.extend_from_slice(bytes);
+                Ok(ImageBytes(image))
+            }
+        }
+
+        deserializer.deserialize_bytes(Exact)
+    }
+}
 
 impl fmt::Debug for ImageBytes {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -42,6 +73,79 @@ mod tests {
             frame::decode::<DataToBrain>(&encoded[4..]).expect("decodes"),
             chunk
         );
+    }
+
+    /// The image frames take data tags 14 to 16 and the attached choice tag 3, appended; every
+    /// frame cut short is malformed. Mutation: swap two of the frames' declarations.
+    #[test]
+    fn the_image_frames_append_data_tags_and_an_attached_choice_tag() {
+        use crate::message::{ConnectionKind, ModelSlug, ScreenChoice, ScreenRecipient};
+        let attached = DataToBrain::TextSubmit {
+            turn: 1,
+            screen: ScreenChoice::Attached(ScreenRecipient {
+                connection: ConnectionKind::AnthropicKey,
+                slug: ModelSlug::new("a").expect("a slug"),
+            }),
+            thread: None,
+            text: "x".into(),
+        };
+        for (message, bytes) in [
+            (DataToBrain::ImageBegin { turn: 1, len: 2 }, &[14, 1, 2][..]),
+            (
+                DataToBrain::ImageChunk {
+                    turn: 1,
+                    bytes: ImageBytes(Zeroizing::new(vec![0xAA])),
+                },
+                &[15, 1, 1, 0xAA],
+            ),
+            (DataToBrain::ImageAbort { turn: 1 }, &[16, 1]),
+            (attached, &[1, 1, 3, 1, 1, b'a', 0, 1, b'x']),
+        ] {
+            assert_eq!(postcard::to_allocvec(&message).expect("encodes"), bytes);
+            assert_eq!(
+                frame::decode::<DataToBrain>(bytes).expect("decodes"),
+                message
+            );
+            for end in 0..bytes.len() {
+                assert!(
+                    matches!(
+                        frame::decode::<DataToBrain>(&bytes[..end]),
+                        Err(frame::FrameError::Malformed(_))
+                    ),
+                    "{bytes:?} cut at {end}"
+                );
+            }
+        }
+    }
+
+    /// A chunk whose length runs past its frame is malformed, not a shorter chunk.
+    #[test]
+    fn a_chunk_longer_than_its_frame_is_malformed() {
+        assert!(matches!(
+            frame::decode::<DataToBrain>(&[15, 1, 3, 0xAA, 0xBB]),
+            Err(frame::FrameError::Malformed(_))
+        ));
+    }
+
+    /// Mutation: `ScreenRecipient` derives `Debug`.
+    #[test]
+    fn an_attached_submit_prints_no_recipient() {
+        use crate::message::{ConnectionKind, ModelSlug, ScreenChoice, ScreenRecipient};
+        let submit = DataToBrain::TextSubmit {
+            turn: 1,
+            screen: ScreenChoice::Attached(ScreenRecipient {
+                connection: ConnectionKind::AnthropicKey,
+                slug: ModelSlug::new("synthetic-model").expect("a slug"),
+            }),
+            thread: None,
+            text: "x".into(),
+        };
+        for mut shown in [format!("{submit:?}"), format!("{submit:#?}")] {
+            assert!(!shown.contains("AnthropicKey"), "{shown}");
+            assert!(!shown.contains("synthetic-model"), "{shown}");
+            shown.retain(|c| !c.is_ascii_whitespace());
+            assert!(shown.contains("Attached(ScreenRecipient{..}"), "{shown}");
+        }
     }
 
     #[test]

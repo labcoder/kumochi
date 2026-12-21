@@ -364,6 +364,12 @@ impl Holds {
         self.uploads.expire(Instant::now());
     }
 
+    /// Lets this brain take attached images, as `ATTACH_IMAGES` will.
+    #[cfg(test)]
+    pub(super) fn attach_images(&mut self) {
+        self.uploads.on = true;
+    }
+
     /// Whether a typed screen turn waits for its read, so later turns wait behind it.
     pub(super) fn typed_waiting(&self) -> bool {
         self.typed.waiting()

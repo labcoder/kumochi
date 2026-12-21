@@ -31,6 +31,8 @@ mod accounts;
 mod anthropic;
 #[path = "ask_tests.rs"]
 mod asks;
+#[path = "attached_tests.rs"]
+mod attached;
 #[cfg(windows)]
 #[path = "claude_publish_tests.rs"]
 mod claude_publish;
@@ -1475,59 +1477,6 @@ async fn measure_first_step_latency() {
             samples.len()
         );
     }
-}
-
-/// While attached images are dormant, an attached submit is refused in its place, after the
-/// turn before it, and its upload's frames are dropped without breaking the connection.
-/// Mutation: the loop drops an attached turn.
-#[tokio::test]
-async fn a_dormant_attached_turn_is_refused_in_order() {
-    use kumochi_protocol::message::{
-        ConnectionKind, ImageBytes, ModelSlug, ScreenChoice, ScreenRecipient,
-    };
-    let scratch = Scratch::new("attached-dormant");
-    let mut brain = test_support::brain(&scratch, "0 text a");
-    let ((control, data), mut shell) = duplex();
-    let mut tap = Tap::from_env();
-    let client = async {
-        assert_eq!(shell.scenes().await, []);
-        let image = [0xFF, 0xD8, 0xFF, 0x00, 0xFF, 0xD9];
-        for message in [
-            DataToBrain::ImageBegin { turn: 1, len: 6 },
-            DataToBrain::ImageChunk {
-                turn: 1,
-                bytes: ImageBytes(image.to_vec().into()),
-            },
-            DataToBrain::ImageChunk {
-                turn: 1,
-                bytes: ImageBytes(image.to_vec().into()),
-            },
-            DataToBrain::TextSubmit {
-                turn: 1,
-                screen: ScreenChoice::Attached(ScreenRecipient {
-                    connection: ConnectionKind::ChatGpt,
-                    slug: ModelSlug::new("synthetic-model").expect("a slug"),
-                }),
-                thread: None,
-                text: "look".into(),
-            },
-        ] {
-            let frame = frame::encode(&message, Pipe::Data).expect("encodes");
-            shell.data_out.write_all(&frame).await.expect("sent");
-        }
-        assert_eq!(
-            shell.control().await,
-            Some(ControlToShell::TurnRefused {
-                turn: 1,
-                thread: None,
-                reason: None,
-            })
-        );
-        drop(shell);
-    };
-    let (ended, ()) = tokio::join!(brain.serve(control, data, &mut tap), client);
-    assert_eq!(ended, Ended::Lost);
-    brain.close().await;
 }
 
 /// While typed screen turns are dormant, a pictured submit is refused in its place and its

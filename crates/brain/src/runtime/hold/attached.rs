@@ -97,7 +97,9 @@ impl Uploads {
 
     /// Zeroes the open upload once its time is up at `now`.
     pub(super) fn expire(&mut self, now: Instant) {
-        self.open.take_if(|upload| upload.deadline <= now);
+        if self.open.take_if(|upload| upload.deadline <= now).is_some() {
+            tracing::info!("an image upload ran out of time");
+        }
     }
 
     /// The user stopped every turn up to `through`: their uploads are zeroed and never begin.

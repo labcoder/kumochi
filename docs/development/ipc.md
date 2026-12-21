@@ -1719,8 +1719,7 @@ still settles pending turns in FIFO order; B2a replaces that with keyed correlat
 Slice 7 appended `t_qpc`, `chunks`, `KeyDown`, `MicPcm` and `Transcribing` without renaming these
 types or allocating another run.
 
-An ask about a clicked part, `DataToBrain::AskAbout { turn, scene, element }`, is the last data
-tag before the image upload's. It carries only its turn count, a `SceneId` and a `Handle`, all varints, so at most 19 bytes
+An ask about a clicked part, `DataToBrain::AskAbout { turn, scene, element }`, is data tag 7. It carries only its turn count, a `SceneId` and a `Handle`, all varints, so at most 19 bytes
 with the tag. It counts as a turn like `TextSubmit`, shares its 64-turn bound, and is answered by
 `TurnRefused` or the run's first `RunState`, and then a `Focus` (see
 [runs](runs.md#asking-about-a-part)). A queued pair admits it once registered, as it admits
@@ -1730,10 +1729,11 @@ with the tag. It counts as a turn like `TextSubmit`, shares its 64-turn bound, a
 
 A typed turn may carry one image the user attached (OSC-857), dormant behind the shared
 `ATTACH_IMAGES` switch. The shell uploads it on the data pipe, in order with the turns, before
-the `TextSubmit` naming it: `ImageBegin { turn, len }`, then `ImageChunk { turn, bytes }` until
-`len` bytes arrived, or `ImageAbort { turn }` to drop it. The submit's appended
-`ScreenChoice::Attached(ScreenRecipient)` names the model the shell showed the image going to;
-its words leave room for that at its longest encoding (87 bytes).
+the `TextSubmit` naming it: `ImageBegin { turn, len }` (data tag 14), then
+`ImageChunk { turn, bytes }` (15) until `len` bytes arrived, or `ImageAbort { turn }` (16) to drop
+it. A chunk's bytes are one byte string, decoded in one copy. The submit's appended
+`ScreenChoice::Attached(ScreenRecipient)` (choice tag 3) names the model the shell showed the
+image going to; its words leave room for that at its longest encoding (87 bytes).
 
 ```mermaid
 sequenceDiagram
@@ -1751,19 +1751,22 @@ sequenceDiagram
 | --- | --- | --- |
 | `len` | 1 to `MAX_IMAGE_BYTES` (2 MiB, the picture cap) | ends the connection |
 | a chunk | 1 to `MAX_IMAGE_CHUNK` (192 KiB), within the upload's `len` | ends the connection |
-| open uploads | one; a chunk names its turn | another begin or turn ends the connection |
-| time | `IMAGE_UPLOAD_TIME` (10 s) from the begin to the submit | the upload is zeroed and a late chunk dropped |
+| open uploads | one at a time | a begin while one is open, or a chunk naming another turn, ends the connection |
+| time | `IMAGE_UPLOAD_TIME` (10 s) from the core taking the begin to the submit | the upload is zeroed and a late chunk dropped |
 
-The brain assembles the upload in one dump-excluded buffer of exactly `len` bytes and zeroes it
+The brain assembles the upload in one dump-excluded buffer of exactly `len` bytes. It zeroes it
 when the submit takes it, on an abort, at its deadline, on a `CancelPictured` covering its turn
-(which also drops that turn's later upload), and when the connection ends. The submit takes only
-its own turn's whole upload that starts and ends as a JPEG; any other open upload closes with it.
-The data reader zeroes the payload of an image chunk, and of any frame that fails to decode,
-once read. `ImageBytes` prints only its length, `ScreenRecipient`'s slug only its length, and
-the attached turn neither its words nor its recipient; the tap records only the frames'
-operations and lengths. An unregistered pair refuses the image frames. While `ATTACH_IMAGES` is
-off the brain drops every image frame, and refuses every attached turn in its place with
-`TurnRefused`; no attached image reaches a run yet.
+(which also keeps that turn's later upload from opening), and when the connection ends. The
+submit takes only its own turn's whole upload that starts and ends as a JPEG; any other open
+upload closes with it. Every data frame is read into a buffer zeroed when dropped, so one cut
+short or failing to decode leaves nothing behind; a decoded frame other than a chunk is freed
+plainly. Until then, a chunk also passes through the turn queue in a zeroing buffer that isn't
+dump-excluded, and queued chunks have no clock until the core takes them (a `shortcut:` to close
+before the switch turns on). `ImageBytes` prints only its length, `ScreenRecipient` neither its
+route nor its model, and the attached turn neither its words nor its recipient; the tap records no
+shell-to-brain data frame after the greeting. An unregistered queued pair refuses the image frames
+as it refuses turns. While `ATTACH_IMAGES` is off the brain drops every image frame, and refuses
+every attached turn in its place with `TurnRefused`; no attached image reaches a run yet.
 
 ## Voice wire contract
 
