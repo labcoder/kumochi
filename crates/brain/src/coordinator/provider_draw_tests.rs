@@ -3945,6 +3945,92 @@ fn a_claude_code_digest_send_is_granted_and_screen_off_ends_its_run() {
     assert!(send.admit().is_none());
 }
 
+/// An attached image's Claude Code turn whose first send carried both the image and a private
+/// overlay's digest ends, when showing the screen turns off, with a notice that the image may
+/// already have reached the model, not the screen's alone. Mutation: end it with
+/// `ScreenUnavailable`.
+#[test]
+fn screen_off_ends_an_attached_claude_code_run_saying_its_image_may_have_gone() {
+    use crate::connections::model::Lease as _;
+    use crate::coordinator::SendKey;
+    use kumochi_protocol::message::{ConnectionKind::ClaudeCode, ErrorKey, RunId};
+
+    let scratch = Scratch::new("code-digest-attached-screen-off");
+    let (mut core, mut store, snapshot, recipient, _) =
+        seed_private_overlay_only(&scratch, ClaudeCode);
+    let next = RunId(R.0 + 1);
+    let image = crate::context::Screen::Image(crate::context::Jpeg::sealed(
+        zeroize::Zeroizing::new(crate::test_support::sealed_jpeg(8, 8)),
+        [8, 8],
+        None,
+    ));
+    core.submit_typed_picture(2, Some(T), image, recipient.clone());
+    store.begin_turn(T, None, next, "words").unwrap();
+    let key = core
+        .handle(Input::TurnStored { run: next })
+        .unwrap()
+        .into_iter()
+        .find_map(|effect| match effect {
+            Effect::Store(StoreOp::BuildContext(build)) => Some(build.key),
+            _ => None,
+        })
+        .expect("the attached turn's build");
+    let mut request = built_key(
+        &store,
+        &snapshot,
+        next,
+        Some(&recipient),
+        &[],
+        core.drawing.digest(T),
+    );
+    request.tools = crate::context::tools(snapshot.origin);
+    let model = super::super::routes::choice(ClaudeCode, "m");
+    let Input::ContextBuilt(mut built) = super::super::routes::built_for(key, &model) else {
+        unreachable!()
+    };
+    built.snapshot = Some(snapshot);
+    built.result.as_mut().unwrap().request = request;
+    core.handle(Input::ContextBuilt(built)).unwrap();
+    let asked = core
+        .handle(Input::SendReady {
+            key: SendKey::Build(key),
+            hold: None,
+        })
+        .unwrap();
+    let Some(Effect::Store(StoreOp::GrantScreen { lease })) = asked.first() else {
+        panic!("the image's grant is stored first: {asked:?}")
+    };
+    let lease = core
+        .handle(Input::ScreenGrantStored {
+            lease: *lease,
+            result: Ok(()),
+        })
+        .unwrap()
+        .into_iter()
+        .find_map(|effect| match effect {
+            Effect::Grant(lease) => Some(lease),
+            _ => None,
+        })
+        .expect("the send's grant");
+    let grant = core.picture_grant(lease).expect("a revocable grant");
+    let (inputs, _settled) = tokio::sync::mpsc::unbounded_channel();
+    let mut send = crate::engines::SendLease::new(lease, inputs).with_picture(Some(grant));
+    drop(send.admit().expect("an open grant admits"));
+    send.wrote();
+    let effects = core.handle(Input::ShowScreenOff).unwrap();
+    assert_eq!(
+        failure_of(&effects, next),
+        Some(ErrorKey::ImageScreenOff.into()),
+        "{effects:?}"
+    );
+    assert!(
+        effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::CancelEngine { run } if *run == next)),
+        "the launch is cancelled"
+    );
+}
+
 /// The page reader builds a typed Claude Code turn from the coordinator's own build job: the
 /// private drawings line reaches the model and sign-in that drew it, and neither another
 /// picture-capable model on that route nor another sign-in.

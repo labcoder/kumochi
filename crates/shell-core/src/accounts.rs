@@ -156,7 +156,8 @@ impl Accounts {
             | ErrorKey::ImageModelChanged
             | ErrorKey::ImageModelCantSee
             | ErrorKey::ImageUnavailable
-            | ErrorKey::ImageStopped => {}
+            | ErrorKey::ImageStopped
+            | ErrorKey::ImageScreenOff => {}
             ErrorKey::SignInTimedOut
             | ErrorKey::SignInFailed
             | ErrorKey::SignInOtherAccount

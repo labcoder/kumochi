@@ -154,6 +154,9 @@ pub enum ErrorKey {
     /// The answer was stopped once its attached image could no longer go to its model, after a
     /// send may already have carried it. Appended.
     ImageStopped,
+    /// The answer was stopped because showing the screen turned off under it, after a send may
+    /// already have carried its attached image. Appended.
+    ImageScreenOff,
 }
 
 macro_rules! catalog {
@@ -249,6 +252,7 @@ impl ErrorKey {
         ImageModelCantSee,
         ImageUnavailable,
         ImageStopped,
+        ImageScreenOff,
     }
 }
 
