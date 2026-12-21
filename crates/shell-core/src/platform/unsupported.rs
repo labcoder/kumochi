@@ -10,6 +10,9 @@ pub(crate) mod picked {
     pub(crate) fn open(_: &Path) -> io::Result<(File, u64)> {
         Err(io::ErrorKind::Unsupported.into())
     }
+
+    /// Nothing to cancel: no picked file is ever opened here.
+    pub(crate) fn cancel<T>(_: &std::thread::JoinHandle<T>) {}
 }
 
 /// No contained worker here: sealing fails closed.
