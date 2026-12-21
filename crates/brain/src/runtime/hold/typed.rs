@@ -211,7 +211,7 @@ impl super::Holds {
         let aim = Aim {
             point: typed.release.pointer.0,
             excluded: typed.release.excluded_qpc,
-            ink: PointerPath(Vec::new()),
+            ink: PointerPath(Vec::new()).into(),
         };
         drop(tokio::spawn(work(
             Arc::clone(client),
