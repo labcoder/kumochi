@@ -3216,6 +3216,25 @@ fn the_newest_failed_message_offers_its_repeat_named_for_its_words() {
             "Ask again",
             RepeatHow::AskAgain,
         ),
+        (
+            not_sent(Some(HeldScreen::Image)),
+            "Try again without the image",
+            RepeatHow::TryAgain,
+        ),
+        (
+            PageEventKind::FailedHeldTurn {
+                screen: HeldScreen::Image,
+            },
+            "Ask again without the image",
+            RepeatHow::AskAgain,
+        ),
+        (
+            PageEventKind::FailedHeldTurn {
+                screen: HeldScreen::Screen,
+            },
+            "Ask again",
+            RepeatHow::AskAgain,
+        ),
     ] {
         let mut m = stored(&[(not_sent(None), "Older"), (kind, MINE)]);
         let button = m.control(&format!("{label}: {MINE}")).expect(label);
@@ -3327,15 +3346,22 @@ fn a_repeated_message_keeps_its_line_says_it_was_asked_again_below_and_offers_no
 const SCREEN_SENT: &str =
     "A screenshot of your screen was sent in this message. Kumochi keeps no copy.";
 
+const IMAGE_SENT: &str = "An image you attached may have been sent with this message. Kumochi does not save the image in chat history.";
+
 /// Each mounted screen mark, named by its note, with the opacity it shows at through its
 /// ancestors and whether they all take the pointer.
 fn screen_marks(m: &Mounted) -> Vec<(NodeId, f32, bool)> {
+    marks_named(m, SCREEN_SENT)
+}
+
+/// [`screen_marks`], for the mark whose note is `note`.
+fn marks_named(m: &Mounted, note: &str) -> Vec<(NodeId, f32, bool)> {
     let mut marks: Vec<_> = m
         .props
         .iter()
         .filter(|(id, p)| {
             p.accessibility.role == AccessibilityRole::Image
-                && p.accessibility.label.as_deref() == Some(SCREEN_SENT)
+                && p.accessibility.label.as_deref() == Some(note)
                 && m.core.measure(**id).is_some()
         })
         .map(|(&id, _)| {
@@ -3387,6 +3413,42 @@ fn a_message_whose_screenshot_left_has_a_mark_always_shown_and_named_by_its_note
             "Tab from the list reaches the cursor's Copy and mark"
         );
         assert_eq!(screen_marks(&m)[0].1, 1.0, "the cursor doesn't fade it");
+    }
+}
+
+/// An attached image's mark carries its own note, never a screenshot's, on a sent message and on
+/// one that failed after the image may have gone. Mutations: mark an image as a screenshot; leave
+/// an image unmarked.
+#[test]
+fn a_message_whose_attached_image_may_have_left_has_its_own_mark() {
+    for kind in [
+        PageEventKind::HeldTurn {
+            screen: HeldScreen::Image,
+        },
+        PageEventKind::FailedHeldTurn {
+            screen: HeldScreen::Image,
+        },
+    ] {
+        let mut m = stored(&[(kind, MINE)]);
+        assert_eq!(
+            marks_named(&m, IMAGE_SENT)
+                .iter()
+                .map(|&(_, o, p)| (o, p))
+                .collect::<Vec<_>>(),
+            [(1.0, true)],
+            "one mark, shown at rest and pointable for its note"
+        );
+        assert_eq!(screen_marks(&m), [], "it names no screenshot");
+        let mark = marks_named(&m, IMAGE_SENT)[0].0;
+        assert!(!m.focus_stops().contains(&mark), "no Tab stop at rest");
+
+        m.key("ArrowUp");
+        assert_eq!(m.selected_message(), format!("You: {MINE}"));
+        let mark = marks_named(&m, IMAGE_SENT)[0].0;
+        assert!(
+            m.focus_stops().contains(&mark),
+            "Tab from the list reaches the cursor's mark"
+        );
     }
 }
 

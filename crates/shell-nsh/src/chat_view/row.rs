@@ -1,5 +1,6 @@
 //! A mounted conversation row. Only the text and the message cursor change in place.
 
+use std::f32::consts::TAU;
 use std::time::Duration;
 
 use kumochi_protocol::message::{
@@ -366,8 +367,13 @@ fn delivery_line(
     let sending = mine.asking == Asking::Sending;
     let label = strings.get(match mine.repeat {
         _ if sending => Text::ChatSending,
-        Some(RepeatHow::TryAgain) if mine.screen == Some(HeldScreen::Unsent) => {
+        Some(RepeatHow::TryAgain)
+            if matches!(mine.screen, Some(HeldScreen::Unsent | HeldScreen::Image)) =>
+        {
             Text::ChatTryAgainWithoutImage
+        }
+        Some(RepeatHow::AskAgain) if mine.screen == Some(HeldScreen::Image) => {
+            Text::ChatAskAgainWithoutImage
         }
         Some(RepeatHow::AskAgain) => Text::ChatAskAgain,
         _ => Text::ChatTryAgain,
@@ -655,7 +661,7 @@ fn copy(
         )
 }
 
-/// What a settled message has under it: Copy, then the screen mark when its screenshot left.
+/// What a settled message has under it: Copy, then its picture's mark when the picture left.
 fn actions(
     strings: &Rc<Strings>,
     body: Memo<(SharedString, bool)>,
@@ -667,42 +673,72 @@ fn actions(
         return copy(strings, body, Some(assistant), current);
     };
     let copy = copy(strings, body, None, current);
-    // shortcut: an attached image's turn shows no mark yet; its own mark comes with the picker.
-    if !matches!(screen, Some(HeldScreen::Attached | HeldScreen::Screen)) {
-        return copy;
-    }
+    let (note, glyph): (Text, fn() -> Painter) = match screen {
+        Some(HeldScreen::Attached | HeldScreen::Screen) => (Text::ChatScreenSent, monitor),
+        Some(HeldScreen::Image) => (Text::ImageHistory, picture),
+        Some(HeldScreen::NotIncluded(_) | HeldScreen::Withdrawn | HeldScreen::Unsent) | None => {
+            return copy;
+        }
+    };
     view()
         .flex_row()
         .items_center()
         .gap(px(4.0))
         .child(copy)
-        .child(screen_mark(strings, current))
+        .child(picture_mark(strings.with_app(note), glyph, current))
 }
 
-/// The mark under a message whose screenshot left the machine. It always shows; its note is its
-/// name and shows while the pointer rests on it or the keyboard focuses it. The keyboard reaches it
-/// from the message cursor, as it does Copy.
-fn screen_mark(strings: &Strings, current: Memo<bool>) -> View {
-    let note = SharedString::from(strings.with_app(Text::ChatScreenSent));
-    let monitor = canvas(|| {
-        let pen = Painter::new()
-            .stroke_style(color(theme().muted_foreground))
-            .line_width(1.2)
-            .line_cap(LineCap::Round)
-            .line_join(LineJoin::Round);
-        pen.begin_path()
-            .round_rect(
-                bounds(point(px(1.5), px(2.0)), size(px(11.0), px(7.5))),
-                px(1.5),
-            )
-            .stroke()
-            .begin_path()
-            .move_to(7.0, 9.5)
-            .line_to(7.0, 12.0)
-            .move_to(4.5, 12.0)
-            .line_to(9.5, 12.0)
-            .stroke()
-    });
+fn mark_pen() -> Painter {
+    Painter::new()
+        .stroke_style(color(theme().muted_foreground))
+        .line_width(1.2)
+        .line_cap(LineCap::Round)
+        .line_join(LineJoin::Round)
+}
+
+/// A screenshot's mark: a monitor on its stand.
+fn monitor() -> Painter {
+    mark_pen()
+        .begin_path()
+        .round_rect(
+            bounds(point(px(1.5), px(2.0)), size(px(11.0), px(7.5))),
+            px(1.5),
+        )
+        .stroke()
+        .begin_path()
+        .move_to(7.0, 9.5)
+        .line_to(7.0, 12.0)
+        .move_to(4.5, 12.0)
+        .line_to(9.5, 12.0)
+        .stroke()
+}
+
+/// An attached image's mark: a framed sun over hills.
+fn picture() -> Painter {
+    mark_pen()
+        .begin_path()
+        .round_rect(
+            bounds(point(px(1.5), px(2.5)), size(px(11.0), px(9.0))),
+            px(1.5),
+        )
+        .stroke()
+        .begin_path()
+        .arc(4.7, 5.4, 0.9, 0.0, TAU)
+        .stroke()
+        .begin_path()
+        .move_to(2.0, 10.0)
+        .line_to(5.7, 7.4)
+        .line_to(7.8, 9.0)
+        .line_to(9.8, 7.5)
+        .line_to(12.0, 9.4)
+        .stroke()
+}
+
+/// The mark under a message whose picture may have left the machine. It always shows; its note is
+/// its name and shows while the pointer rests on it or the keyboard focuses it. The keyboard
+/// reaches it from the message cursor, as it does Copy.
+fn picture_mark(note: String, glyph: fn() -> Painter, current: Memo<bool>) -> View {
+    let note = SharedString::from(note);
     view()
         .size(px(24.0))
         .items_center()
@@ -731,7 +767,7 @@ fn screen_mark(strings: &Strings, current: Memo<bool>) -> View {
                 )
                 .into_element(),
         )
-        .child(monitor.size(px(14.0)))
+        .child(canvas(glyph).size(px(14.0)))
 }
 
 /// The message's own text: the live answer while it writes as plain appended text, and the person's

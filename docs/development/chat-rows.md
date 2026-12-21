@@ -101,13 +101,14 @@ flowchart LR
 Delivery, cause and the held screen come from the stored event. `Mine::screen` is what a hold
 carried into the turn, as the page reads it: a picture read as `Attached` or `Screen` is the
 receipt that a request carrying it may have been written, which the page shows only once sent;
+`Image` is the same receipt for an image the user attached;
 `Unsent` says no request carried it; a picture that wasn't included or was withdrawn is its own
 value; and a text-only turn has none (a typed turn with a captured picture reads as any held one
 does). The module also decides the repeat a message offers from its
 page alone, and only for the thread's newest message read at the newest end, as the store repeats
-only that one: a NotSent failure is tried again whatever its hold held (a repeat carries no
-screenshot, and one whose hold reads `Unsent` says so in its label), a broken-off answer, an
-Unproven delivery or a failure with no recorded delivery is asked again, and NotAccepted offers
+only that one: a NotSent failure is tried again whatever its hold held, a broken-off answer, an
+Unproven delivery or a failure with no recorded delivery is asked again (a repeat carries no
+picture, and one whose hold reads `Unsent` or `Image` says so in its label), and NotAccepted offers
 nothing.
 A `Repeated` original keeps its stored line, offers nothing and sets `asked_below`. The caller
 supplies only what a press is doing (`MineFacts::asking`, from `Runs::asking`), and
