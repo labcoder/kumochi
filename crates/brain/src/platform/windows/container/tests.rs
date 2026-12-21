@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
-use std::io::{self, Read as _, Write as _};
+use std::io::{self, BufRead as _, BufReader, Read as _, Write as _};
 use std::net::{TcpListener, TcpStream, ToSocketAddrs as _};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -342,6 +342,9 @@ fn open_probe() {
     let Some(at) = args.iter().position(|arg| arg == OPEN_MARK) else {
         return;
     };
+    let mut stdout = io::stdout();
+    stdout.write_all(b"READY\n").expect("stdout");
+    stdout.flush().expect("flush");
     io::stdin().read_exact(&mut [0]).expect("the start signal");
     let opened = Container::open_noting(&args[at + 1], &mut |step, code| {
         println!("RETRIED {step} {code:#010x}");
@@ -352,9 +355,10 @@ fn open_probe() {
     );
 }
 
-/// Six processes, started together by one signal, open one fresh profile at once, in each of
-/// four rounds. Each must open it; the half-made answers they tried again after are printed, so a
-/// run shows which ones the OS gives.
+/// Six processes, each ready and then started together by one signal, open one fresh profile at
+/// once, in each of four rounds. Each must open it; the half-made answers they tried again after
+/// go straight to stderr, past the harness's capture, so a passing run shows which ones the OS
+/// gives.
 #[test]
 fn a_profile_opened_by_several_processes_at_once_opens_in_each() {
     for _ in 0..4 {
@@ -368,17 +372,27 @@ fn a_profile_opened_by_several_processes_at_once_opens_in_each() {
             "--exact {OPENER} --ignored --nocapture -q --test-threads=1 {OPEN_MARK} {name}"
         );
         let mut children: Vec<_> = (0..6)
-            .map(|_| Job::spawn_piped(&exe(), &arg, &[&job]).expect("a start"))
+            .map(|_| {
+                let (process, pipes) = Job::spawn_piped(&exe(), &arg, &[&job]).expect("a start");
+                (process, pipes.stdin, BufReader::new(pipes.stdout))
+            })
             .collect();
-        for (_, pipes) in &mut children {
-            pipes.stdin.write_all(&[1]).expect("the start signal");
+        for (_, _, stdout) in &mut children {
+            let mut line = String::new();
+            while line.trim_end() != "READY" {
+                line.clear();
+                let read = stdout.read_line(&mut line).expect("the child's ready line");
+                assert_ne!(read, 0, "the child ended before it was ready");
+            }
+        }
+        for (_, stdin, _) in &mut children {
+            stdin.write_all(&[1]).expect("the start signal");
         }
         let reports: Vec<String> = children
             .into_iter()
-            .map(|(_process, pipes)| {
-                drop(pipes.stdin);
+            .map(|(_process, stdin, mut stdout)| {
+                drop(stdin);
                 let mut text = String::new();
-                let mut stdout = pipes.stdout;
                 stdout
                     .read_to_string(&mut text)
                     .expect("the child's report");
@@ -386,9 +400,10 @@ fn a_profile_opened_by_several_processes_at_once_opens_in_each() {
             })
             .collect();
         let deleted = Container::delete(&name);
+        let mut stderr = io::stderr();
         for retried in reports.iter().flat_map(|text| text.lines()) {
             if retried.starts_with("RETRIED ") {
-                eprintln!("{retried}");
+                writeln!(stderr, "{retried}").expect("stderr");
             }
         }
         let opened: Vec<&str> = reports

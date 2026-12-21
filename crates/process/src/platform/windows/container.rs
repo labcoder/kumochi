@@ -38,8 +38,9 @@ const ALREADY_EXISTS: HRESULT = 0x8007_00B7_u32.cast_signed();
 /// can find it half made, and the OS refuses with one of [`HALF_MADE`].
 static PROFILES: Mutex<()> = Mutex::new(());
 /// What opening a profile another thread or process is still making answers, as `HRESULT`s:
-/// `ERROR_FILE_NOT_FOUND`, `ERROR_PATH_NOT_FOUND` and `ERROR_BAD_ENVIRONMENT`. The profile's name
-/// is taken before its folder and the folder's registration exist.
+/// `ERROR_PATH_NOT_FOUND` and `ERROR_BAD_ENVIRONMENT` were seen; `ERROR_FILE_NOT_FOUND` is
+/// inferred, not seen. The profile's name is taken before its folder and the folder's registration
+/// exist.
 const HALF_MADE: [HRESULT; 3] = [
     0x8007_0002_u32.cast_signed(),
     0x8007_0003_u32.cast_signed(),
