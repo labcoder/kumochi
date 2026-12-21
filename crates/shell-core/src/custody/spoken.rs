@@ -2,9 +2,9 @@
 //! value retiring it returns. A hold is named by its gesture and pair: the shell never reuses a
 //! gesture id, but a late event from an earlier pair must not move a hold on the next.
 
-use kumochi_protocol::message::{GestureId, HoldStatus, RunId};
+use kumochi_protocol::message::{Content, GestureId, HoldStatus, RunId};
 
-use super::{Custody, Provisional, SlotKey, Told};
+use super::{Custody, Provisional, SlotKey, Told, Write};
 use crate::runs::RunTail;
 
 #[derive(Clone, Copy, Debug)]
@@ -219,6 +219,15 @@ impl Custody {
     /// The user deleted the task `slot` is: a hold for it is retired at the press.
     pub fn retire_on(&mut self, slot: SlotKey) -> Retirement {
         self.retire(|hold| hold.slot == slot)
+    }
+
+    /// A lost brain gave back a hold's words for `key`: they come home by `Slot::spoken`. The
+    /// write is a fill, which its editor applies only to an empty field.
+    #[must_use]
+    pub fn spoken_home(&mut self, key: SlotKey, words: Content) -> Option<Write> {
+        self.make(key);
+        let (slot, mint) = self.minting(key)?;
+        slot.spoken(words, || mint.write())
     }
 
     /// An adopted hold's run answered or ended: the run owns it now.
