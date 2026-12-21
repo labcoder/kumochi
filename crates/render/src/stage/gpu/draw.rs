@@ -12,8 +12,6 @@ use crate::stage::{FrameBuf, Picture, Record};
 const RECORD_WORDS: usize = 16;
 /// Bytes per encoded record.
 pub(super) const RECORD_BYTES: usize = RECORD_WORDS * 4;
-/// The vertex stride: `VERTEX_WORDS` of four bytes.
-const VERTEX_STRIDE: u64 = 28;
 /// The hold line's record slot, past every slot a frame's pictures use.
 #[expect(
     clippy::as_conversions,
@@ -205,6 +203,9 @@ impl Gpu {
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        if let Some((mask, pipelines)) = self.active_hold() {
+            mask.cover(&mut encoder, &self.line, pipelines, done);
+        }
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: None,
@@ -290,14 +291,23 @@ impl Gpu {
                     drawn.empty += 1;
                 }
             }
-            if self.line.len > 0 {
-                pass.set_bind_group(0, &self.line.bind, &[]);
-                pass.set_vertex_buffer(0, self.line.vertices.slice(..));
-                pass.set_index_buffer(self.line.indices.slice(..), wgpu::IndexFormat::Uint32);
-                pass.draw_indexed(0..self.line.len, 0, LINE_AT..LINE_AT + 1);
-            }
+            self.draw_line(&mut pass);
         }
         (encoder, drawn)
+    }
+
+    fn draw_line(&self, pass: &mut wgpu::RenderPass<'_>) {
+        if self.line.len == 0 {
+            return;
+        }
+        if let Some((mask, pipelines)) = self.active_hold() {
+            mask.composite(pass, pipelines);
+        } else {
+            pass.set_bind_group(0, &self.line.bind, &[]);
+            pass.set_vertex_buffer(0, self.line.vertices.slice(..));
+            pass.set_index_buffer(self.line.indices.slice(..), wgpu::IndexFormat::Uint32);
+            pass.draw_indexed(0..self.line.len, 0, LINE_AT..LINE_AT + 1);
+        }
     }
 
     /// Stages `pictures`' records, the hold line's record and the backing's for an image of
@@ -310,9 +320,15 @@ impl Gpu {
         view: View,
         image: [u32; 2],
     ) -> Result<(), GpuFailure> {
+        let mask = self.active_hold().map(|(mask, _)| mask);
+        if mask.is_some_and(|mask| mask.image != image) {
+            return Err(GpuFailure::Mismatch);
+        }
         let (first, records) = frame.span(pictures);
         self.stage_records(first, records, view, image)?;
-        self.stage_line(image)?;
+        if mask.is_none() {
+            self.stage_line(image)?;
+        }
         self.stage_backing(image, view)
     }
 
@@ -456,9 +472,6 @@ pub(super) fn pipeline(
         constants: &constants,
         zero_initialize_workgroup_memory: false,
     };
-    let attributes = wgpu::vertex_attr_array![
-        0 => Float32x2, 1 => Float32, 2 => Float32, 3 => Float32, 4 => Float32, 5 => Uint32
-    ];
     let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: None,
         layout: Some(&pipeline_layout),
@@ -466,11 +479,7 @@ pub(super) fn pipeline(
             module: &shader,
             entry_point: Some("vertex"),
             compilation_options: options(),
-            buffers: &[wgpu::VertexBufferLayout {
-                array_stride: VERTEX_STRIDE,
-                step_mode: wgpu::VertexStepMode::Vertex,
-                attributes: &attributes,
-            }],
+            buffers: &[super::VERTEX_LAYOUT],
         },
         primitive: wgpu::PrimitiveState::default(),
         depth_stencil: None,

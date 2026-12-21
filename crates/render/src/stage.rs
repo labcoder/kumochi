@@ -54,6 +54,9 @@ pub(crate) use thread::{HIDDEN, HOOK, NO_IMAGE, Step, TRACE, count};
 #[cfg(test)]
 pub(crate) use thread::{LabelPage, Stage, Turn, labels_again};
 
+#[cfg(all(test, windows))]
+pub(crate) use gpu::{Clock, Hold};
+
 /// One staged view's geometry, numbered by the stager that staged it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GeometryId(pub(crate) u64);
