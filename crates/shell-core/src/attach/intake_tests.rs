@@ -39,6 +39,22 @@ impl Read for Failing {
     }
 }
 
+/// A source whose every other read is interrupted before it gives anything.
+struct Interrupting<R> {
+    inner: R,
+    next: bool,
+}
+
+impl<R: Read> Read for Interrupting<R> {
+    fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
+        self.next = !self.next;
+        if self.next {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        self.inner.read(into)
+    }
+}
+
 #[test]
 fn a_file_is_read_whole_across_chunks() {
     let bytes: Vec<u8> = (0..3 * CHUNK + 5)
@@ -47,6 +63,17 @@ fn a_file_is_read_whole_across_chunks() {
     let len = u64::try_from(bytes.len()).unwrap();
     let input = read(Cursor::new(bytes.clone()), len, soon()).unwrap();
     assert_eq!(*input, bytes);
+}
+
+#[test]
+fn an_interrupted_read_is_read_again() {
+    let bytes = vec![3; 2 * CHUNK];
+    let len = u64::try_from(bytes.len()).unwrap();
+    let source = Interrupting {
+        inner: Cursor::new(bytes.clone()),
+        next: false,
+    };
+    assert_eq!(*read(source, len, soon()).unwrap(), bytes);
 }
 
 #[test]
@@ -111,13 +138,26 @@ fn the_deadline_stops_the_read() {
     );
 }
 
-#[test]
-fn a_missing_file_is_unreadable() {
-    let sealed = seal_file(
+/// Seals the missing file `missing.png` in a fresh folder.
+fn seal_missing() -> Result<(), SealError> {
+    let dir = crate::scratch::dir("intake-missing");
+    seal_file(
         Path::new("kumochid"),
-        Path::new("no such picture.png"),
+        &dir.join("missing.png"),
         Fit::Default,
         soon(),
-    );
-    assert_eq!(sealed.map(drop), Err(SealError::Unreadable));
+    )
+    .map(drop)
+}
+
+#[cfg(windows)]
+#[test]
+fn a_missing_file_is_unreadable() {
+    assert_eq!(seal_missing(), Err(SealError::Unreadable));
+}
+
+#[cfg(not(windows))]
+#[test]
+fn intake_fails_closed_off_windows() {
+    assert_eq!(seal_missing(), Err(SealError::Unavailable));
 }

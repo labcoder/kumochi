@@ -1,7 +1,8 @@
 //! Reading a picked file for sealing: one checked handle, its length bounded before anything is
-//! read, then exactly that many bytes and nothing more, before the deadline.
+//! read, then exactly that many bytes and nothing more. The deadline is checked between reads; the
+//! open and a read in progress aren't bounded by it.
 
-use std::io::Read;
+use std::io::{ErrorKind, Read};
 use std::path::Path;
 use std::time::Instant;
 
@@ -16,7 +17,8 @@ use crate::platform::picked;
 const CHUNK: usize = 64 * 1024;
 
 /// Reads the file at `path`, as the user picked it, and seals it to `fit` in a sealing worker
-/// started from the brain's `exe`, all before `deadline`. Blocking, so never on the UI thread.
+/// started from the brain's `exe`, ending at `deadline` between reads and during the seal.
+/// Blocking, so never on the UI thread.
 ///
 /// # Errors
 /// [`SealError`].
@@ -28,7 +30,11 @@ pub fn seal_file(
 ) -> Result<Sealed, SealError> {
     let (file, len) = picked::open(path).map_err(|error| {
         tracing::warn!(kind = ?error.kind(), "a picked file wasn't opened");
-        SealError::Unreadable
+        if error.kind() == ErrorKind::Unsupported {
+            SealError::Unavailable
+        } else {
+            SealError::Unreadable
+        }
     })?;
     let input = read(file, len, deadline)?;
     seal_in_worker(exe, fit, &input, deadline)
@@ -56,14 +62,19 @@ fn read(mut from: impl Read, len: u64, deadline: Instant) -> Result<Zeroizing<Ve
         }
         let end = len.min(at + CHUNK);
         match from.read(&mut input[at..end]) {
-            Ok(0) | Err(_) => return Err(SealError::Unreadable),
+            Ok(0) => return Err(SealError::Unreadable),
             Ok(read) => at += read,
+            Err(error) if error.kind() == ErrorKind::Interrupted => {}
+            Err(_) => return Err(SealError::Unreadable),
         }
     }
-    match from.read(&mut [0]) {
-        Ok(0) => Ok(input),
-        Ok(_) if len == INPUT_CAP => Err(Refusal::InputTooLarge.into()),
-        _ => Err(SealError::Unreadable),
+    loop {
+        return match from.read(&mut [0]) {
+            Ok(0) => Ok(input),
+            Ok(_) if len == INPUT_CAP => Err(Refusal::InputTooLarge.into()),
+            Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+            _ => Err(SealError::Unreadable),
+        };
     }
 }
 
