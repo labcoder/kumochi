@@ -2204,7 +2204,8 @@ fn spoken_words_come_home_without_replacing_a_draft() {
     assert_eq!(c.answered(fill.id, Answer::Declined(typed(kumo, 1))), None);
     assert_eq!(c.held(SlotKey::Kumo), Some(Why::NotSent));
     let restored = c.restore(typed(kumo, 1), "mine").expect("restores");
-    assert_eq!(restored.words, "spoken\n\nagain\n\nmine");
+    // The fill's words join the item only when declined, after what came home meanwhile.
+    assert_eq!(restored.words, "again\n\nspoken\n\nmine");
 
     let mut c = Custody::default();
     let _ = boxed(&mut c, 1, SlotKey::Kumo);
@@ -2232,5 +2233,156 @@ fn spoken_words_come_home_without_replacing_a_draft() {
     assert_eq!(c.leave(kumo, "mine".into()), None);
     assert_eq!(c.spoken_home(SlotKey::Kumo, "spoken".into()), None);
     assert_eq!(parked(&c, SlotKey::Kumo), "mine");
+    assert_eq!(c.held(SlotKey::Kumo), Some(Why::NotSent));
+}
+
+/// A box that leaves before it answers a fill keeps its own draft, and the spoken words wait as the
+/// item: custody can't see the field, so the fill would have been declined. Mutation: treat the
+/// fill as a carry, whose leave at its source parks its words.
+#[test]
+fn a_leave_before_a_fills_answer_keeps_the_fields_own_draft() {
+    let mut c = Custody::default();
+    let first = typed(boxed(&mut c, 1, SlotKey::Kumo), 1);
+    assert_eq!(c.leave(first, "mine".into()), None);
+    let (kumo, words) = mount(&mut c, 2, PANEL, Field::Box, SlotKey::Kumo);
+    assert_eq!(words, "mine");
+    let fill = c
+        .spoken_home(SlotKey::Kumo, "spoken".into())
+        .expect("offered");
+    assert_eq!(fill.if_at, Some(kumo));
+    assert_eq!(c.leave(kumo, "mine".into()), None);
+    assert_eq!(parked(&c, SlotKey::Kumo), "mine");
+    assert_eq!(c.held(SlotKey::Kumo), Some(Why::NotSent));
+    let (kumo, words) = mount(&mut c, 3, PANEL, Field::Box, SlotKey::Kumo);
+    assert_eq!(words, "mine");
+    let restored = c.restore(kumo, "mine").expect("restores");
+    assert_eq!(restored.words, "spoken\n\nmine");
+
+    // An empty field at the fill's source would have taken it: its leave parks the spoken words.
+    let mut c = Custody::default();
+    let kumo = boxed(&mut c, 1, SlotKey::Kumo);
+    let _ = c
+        .spoken_home(SlotKey::Kumo, "spoken".into())
+        .expect("offered");
+    assert_eq!(c.leave(kumo, Content::default()), None);
+    assert_eq!(parked(&c, SlotKey::Kumo), "spoken");
+    assert_eq!(c.held(SlotKey::Kumo), None);
+
+    // A field typed past the fill's source leaves its own words; the spoken ones wait as the item.
+    let mut c = Custody::default();
+    let kumo = boxed(&mut c, 1, SlotKey::Kumo);
+    let _ = c
+        .spoken_home(SlotKey::Kumo, "spoken".into())
+        .expect("offered");
+    assert_eq!(c.leave(typed(kumo, 1), "x".into()), None);
+    assert_eq!(parked(&c, SlotKey::Kumo), "x");
+    assert_eq!(c.held(SlotKey::Kumo), Some(Why::NotSent));
+}
+
+/// Words that come home while a fill is out are the item, and the fill applied to the field doesn't
+/// spend them. Mutation: put the spoken words in the item while the fill is out.
+#[test]
+fn words_that_come_home_while_a_fill_is_out_outlive_it() {
+    let mut c = Custody::default();
+    let kumo = boxed(&mut c, 1, SlotKey::Kumo);
+    let _ = send_words(&mut c, typed(kumo, 1), 1, "typed".into());
+    let fill = c
+        .spoken_home(SlotKey::Kumo, "spoken".into())
+        .expect("offered");
+    let _ = c.paired(None);
+    let filled = apply(&mut c, &fill);
+    assert_eq!(c.held(SlotKey::Kumo), Some(Why::DeliveryUnknown));
+    let restored = c.restore(filled, "spoken").expect("restores");
+    assert_eq!(restored.words, "typed\n\nspoken");
+}
+
+/// A fill goes only to a quiet writer, at the edits custody counted: with an item held, a permit
+/// out or sent words still in the field, the spoken words join the item instead. Mutations: drop
+/// any of `spoken`'s quiet checks; condition the fill on no edits.
+#[test]
+fn a_fill_goes_only_to_a_quiet_writer_at_its_counted_edits() {
+    let waits = Facts {
+        admission: Admission::Wait,
+        ..facts()
+    };
+    let mut c = Custody::default();
+    let kumo = typed(boxed(&mut c, 1, SlotKey::Kumo), 3);
+    assert_eq!(c.press(kumo, Kind::Plain, &waits), Pressed::Waiting);
+    let fill = c
+        .spoken_home(SlotKey::Kumo, "spoken".into())
+        .expect("offered");
+    assert_eq!(fill.if_at, Some(kumo));
+
+    // An item held: the words join it, after it.
+    let mut c = Custody::default();
+    let entered = c.enter(EditorId(1), PANEL, Field::Box, SlotKey::Kumo, c.pane());
+    let Entered::Took { write, .. } = entered else {
+        panic!("{entered:?}");
+    };
+    assert_eq!(c.spoken_home(SlotKey::Kumo, "first".into()), None);
+    let kumo = apply(&mut c, &write);
+    assert_eq!(c.spoken_home(SlotKey::Kumo, "second".into()), None);
+    let restored = c.restore(kumo, "").expect("restores");
+    assert_eq!(restored.words, "first\n\nsecond");
+
+    // A permit out: the words wait as the item.
+    let mut c = Custody::default();
+    let kumo = typed(boxed(&mut c, 1, SlotKey::Kumo), 1);
+    let _permit = permit(c.press(kumo, Kind::Plain, &facts()));
+    assert_eq!(c.spoken_home(SlotKey::Kumo, "spoken".into()), None);
+    assert_eq!(c.held(SlotKey::Kumo), Some(Why::NotSent));
+
+    // Sent words still in the field, its clear declined: the words wait as the item.
+    let mut c = Custody::default();
+    let kumo = typed(boxed(&mut c, 1, SlotKey::Kumo), 1);
+    let pressed = permit(c.press(kumo, Kind::Plain, &facts()));
+    let sent = c.sent(pressed, 1, said(1));
+    let clear = sent.clear.expect("a plain send clears its field");
+    assert_eq!(c.answered(clear.id, Answer::Declined(typed(kumo, 1))), None);
+    assert_eq!(c.spoken_home(SlotKey::Kumo, "spoken".into()), None);
+    assert_eq!(c.held(SlotKey::Kumo), Some(Why::NotSent));
+}
+
+/// Spoken words parked in an idle slot move its generation, so a late edit from the field that left
+/// empty can't replace them. Mutation: park them at the leave's generation.
+#[test]
+fn a_late_edit_never_replaces_parked_spoken_words() {
+    let mut c = Custody::default();
+    let kumo = typed(boxed(&mut c, 1, SlotKey::Kumo), 1);
+    assert_eq!(c.leave(kumo, Content::default()), None);
+    assert_eq!(c.spoken_home(SlotKey::Kumo, "spoken".into()), None);
+    assert_eq!(c.late(typed(kumo, 1), "x".into()), None);
+    assert_eq!(parked(&c, SlotKey::Kumo), "spoken");
+}
+
+/// A carry spends only the item it carried: words that joined the item while it was out stay
+/// held, whether the field applies it or leaves where it would have. Mutation: clear the whole
+/// item when a carry lands or its field leaves at its source.
+#[test]
+fn words_that_join_an_item_while_a_carry_is_out_outlive_it() {
+    let carrying = || {
+        let mut c = Custody::default();
+        let entered = c.enter(EditorId(1), PANEL, Field::Box, SlotKey::Kumo, c.pane());
+        let Entered::Took { write, .. } = entered else {
+            panic!("{entered:?}");
+        };
+        assert_eq!(c.spoken_home(SlotKey::Kumo, "first".into()), None);
+        let kumo = apply(&mut c, &write);
+        let carry = c.restore(kumo, "").expect("restores");
+        assert_eq!(c.spoken_home(SlotKey::Kumo, "second".into()), None);
+        (c, kumo, carry)
+    };
+
+    let (mut c, _, carry) = carrying();
+    let filled = apply(&mut c, &carry);
+    assert_eq!(c.held(SlotKey::Kumo), Some(Why::NotSent));
+    assert_eq!(
+        c.restore(filled, "first").expect("restores").words,
+        "second\n\nfirst"
+    );
+
+    let (mut c, kumo, _) = carrying();
+    assert_eq!(c.leave(kumo, Content::default()), None);
+    assert_eq!(parked(&c, SlotKey::Kumo), "first");
     assert_eq!(c.held(SlotKey::Kumo), Some(Why::NotSent));
 }

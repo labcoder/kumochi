@@ -25,7 +25,7 @@ use kumochi_shell_core::platform::microphone::{
 use kumochi_shell_core::presence::exclusion::machine::Error;
 use kumochi_shell_core::presence::wanted::{Ending, FAILED_LINGER, PeekEvent};
 use kumochi_shell_core::presenter::owner::{Port, scene_effects};
-use kumochi_shell_core::runs::{Applied, HoldState, RunTail, ScreenNotice, ScreenTarget, Target};
+use kumochi_shell_core::runs::{Applied, HoldState, RunTail, ScreenNotice, ScreenTarget};
 use kumochi_shell_core::strings::Text;
 use kumochi_shell_core::voice::barge::Barge;
 use kumochi_shell_core::voice::gates::{After, CutView, Gates, RECHECK};
@@ -597,10 +597,11 @@ impl Shell {
         self.apply_barge(dropped, Instant::now());
         let target = self.chat.runs().target();
         let mut kept = None;
+        // `lose` gives back only a hold made on a thread, which New hasn't.
         let steps = self.owner(|mut owner, cx| {
             owner.lose(&cx, |words| {
                 kept = Some(words);
-                target != Target::New
+                true
             })
         });
         if let Some(words) = kept {

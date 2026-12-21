@@ -300,10 +300,16 @@ the turn, shell-core's voice state gives back its copy for the box's slot, and `
 brings it home. Custody can't see a field's text, so these words never replace a draft:
 - with no editor, no item, no write or permit out and nothing parked, they are parked at a fresh
   generation;
-- with a quiet writer, they become the item, carried by a fill conditioned on the writer's counted source.
-  NativeShell's editor applies a fill only to a field that is empty at that source; applied, it spends the
-  item; declined, the item stays, shown with Restore;
+- with a quiet writer (no item, write, permit or sent words in its field), a fill conditioned on the
+  writer's counted source carries them. NativeShell's editor applies a fill only to a field that is empty
+  at that source. The fill is a write purpose of its own: its words stay out of the item while it is out,
+  so words that come home meanwhile are never spent with it. Declined, or left at by a field that
+  wouldn't have taken it, its words join the item, shown with Restore, and the field's own snapshot is
+  what parks; an empty field leaving at its source parks the spoken words;
 - otherwise they join the item.
+
+A carry (a refill or a Restore) spends only the item it went out with: words that joined the item while
+it was out stay held.
 
 ## The pump
 

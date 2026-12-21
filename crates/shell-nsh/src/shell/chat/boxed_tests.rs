@@ -1723,15 +1723,15 @@ fn a_brain_lost_after_it_stored_the_held_turn_gives_nothing_back() {
     let told = chat.box_told();
     assert!(told.is_empty(), "{told:?}");
     assert_eq!(chat.shell.hold.state.lost, None);
-    assert_ne!(hold_says(&chat), Some(Text::HoldLost));
-    assert_ne!(hold_says(&chat), Some(Text::HoldLostRestored));
+    assert_eq!(hold_says(&chat), None);
 }
 
-/// Words from an older pair, or for another hold, are not kept for this one's loss.
+/// Words from an older pair, or for another hold, are not kept for this one's loss; its own words,
+/// told after them, are. Mutations: drop the `HoldWords` route; ignore the frame's pair or gesture.
 #[test]
 fn held_words_from_another_pair_or_hold_are_not_kept() {
     let mut chat = chat_open();
-    let _ = chat.mount(1);
+    let (field, _) = chat.mount(1);
     hold_tests::thinking_in_chat(&mut chat.shell);
     for (generation, gesture) in [(2, 1), (1, 2)] {
         let _ = chat.shell.apply(LinkEvent::Data {
@@ -1743,8 +1743,88 @@ fn held_words_from_another_pair_or_hold_are_not_kept() {
             bytes: 40,
         });
     }
+    held_words(&mut chat, "its own words");
     let _ = chat.shell.apply(LinkEvent::State(LinkState::Reconnecting));
     let told = chat.box_told();
-    assert!(told.is_empty(), "{told:?}");
-    assert_eq!(chat.shell.hold.state.lost, Some(Text::HoldLost));
+    let [BoxTold::Fill(write)] = told.as_slice() else {
+        panic!("only the hold's own words come home: {told:?}");
+    };
+    assert_eq!(
+        (write.if_at, write.words.as_str()),
+        (Some(field), "its own words")
+    );
+}
+
+/// A task's hold gives its words back to that task's box, and to nobody once the box shows
+/// another conversation. Mutation: send every hold's words to Kumo's slot.
+#[test]
+fn a_lost_task_holds_words_go_only_to_that_tasks_box() {
+    let task = ThreadId(9);
+    let mut chat = chat_open();
+    assert!(chat.shell.chat.runs_mut().select_thread(Some(task)));
+    let (field, _) = chat.mount(1);
+    assert_eq!(
+        chat.shell.box_slot_for_tests().map(|(slot, _)| slot),
+        Some(SlotKey::Task(task))
+    );
+    hold_tests::thinking_in(&mut chat.shell, task);
+    held_words(&mut chat, MARK);
+    let _ = chat.shell.apply(LinkEvent::State(LinkState::Reconnecting));
+    let told = chat.box_told();
+    let [BoxTold::Fill(write)] = told.as_slice() else {
+        panic!("the words come home to the task's box: {told:?}");
+    };
+    assert_eq!((write.if_at, write.words.as_str()), (Some(field), MARK));
+    assert_eq!(chat.shell.chat.custody(|c| c.held(SlotKey::Kumo)), None);
+    assert_eq!(chat.shell.hold.state.lost, Some(Text::HoldLostRestored));
+
+    let mut chat = chat_open();
+    assert!(chat.shell.chat.runs_mut().select_thread(Some(task)));
+    let _ = chat.mount(1);
+    hold_tests::thinking_in(&mut chat.shell, task);
+    held_words(&mut chat, MARK);
+    // Moving the box ends the hold, and the words kept for its loss with it.
+    assert!(chat.shell.chat.runs_mut().select_thread(Some(ThreadId(1))));
+    drop(chat.step());
+    let _ = chat.shell.apply(LinkEvent::State(LinkState::Reconnecting));
+    let told = chat.box_told();
+    assert!(told.is_empty(), "a moved box gets nothing: {told:?}");
+    for slot in [SlotKey::Kumo, SlotKey::Task(task)] {
+        assert_eq!(chat.shell.chat.custody(|c| c.held(slot)), None, "{slot:?}");
+    }
+    assert_eq!(chat.shell.hold.state.lost, None);
+}
+
+/// A pair the shell ends itself still gives the hold's words back, before the chat forgets it.
+/// Mutation: forget the pair's chat before the hold's loss.
+#[test]
+fn a_pair_the_shell_ends_still_gives_the_held_words_back() {
+    let mut chat = chat_open();
+    let (field, _) = chat.mount(1);
+    hold_tests::thinking_in_chat(&mut chat.shell);
+    held_words(&mut chat, MARK);
+    assert!(chat.shell.end_session().is_some());
+    let _ = chat.shell.apply(LinkEvent::State(LinkState::Reconnecting));
+    let told = chat.box_told();
+    let [BoxTold::Fill(write)] = told.as_slice() else {
+        panic!("the words come home as one fill: {told:?}");
+    };
+    assert_eq!((write.if_at, write.words.as_str()), (Some(field), MARK));
+    assert_eq!(chat.shell.hold.state.lost, Some(Text::HoldLostRestored));
+}
+
+/// The lost notice shows once: a new pair's connect doesn't show it again. Mutation: keep the
+/// loss through the cancel that clears a standing notice.
+#[test]
+fn a_new_pair_does_not_show_the_lost_notice_again() {
+    let mut chat = chat_open();
+    let _ = chat.mount(1);
+    hold_tests::thinking_in_chat(&mut chat.shell);
+    held_words(&mut chat, MARK);
+    let _ = chat.shell.apply(LinkEvent::State(LinkState::Reconnecting));
+    let shown = chat.shell.hold.failed(Instant::now());
+    assert_eq!(shown.map(|(_, text)| text), Some(Text::HoldLostRestored));
+    let _ = chat.shell.apply(LinkEvent::Connected(session(2)));
+    assert_eq!(chat.shell.hold.failed(Instant::now()), shown);
+    assert_eq!(chat.shell.hold.state.lost, None);
 }

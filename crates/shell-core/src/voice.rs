@@ -403,7 +403,8 @@ pub struct State {
     /// native Esc press is applied: the press that revoked that hold's input acts on that hold
     /// and that run only.
     pub ended: Option<(GestureId, Option<RunTail>)>,
-    /// What a lost brain did with the held words; reconnecting doesn't clear it.
+    /// What a lost brain did with the held words, until a cancel clears the standing notice or a
+    /// new hold begins.
     pub lost: Option<Text>,
 }
 
@@ -450,6 +451,8 @@ impl State {
         let action = if self.pending.is_some() {
             Cancel::End
         } else if self.status.take().is_some() {
+            // The loss's notice stands with the rest, so a later refresh doesn't show it again.
+            self.lost = None;
             Cancel::Refresh
         } else {
             Cancel::Idle

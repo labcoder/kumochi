@@ -3391,10 +3391,14 @@ applies each call's steps at once.
   `voice::State` (`Shell::hold_data`), which keeps an accepted hold's words until its turn is
   stored (voice.md, "Held words after a lost brain"). A lost link runs `hold_lost` before
   `Runs::disconnected` forgets the pair's main chat, so `lose` can still match the hold's target
-  with the box's. Words it gives back go through custody (`Custody::spoken_home`, custody.md,
-  "The spoken path"): into the box's empty field, its idle draft, or otherwise its unsent item
-  with Restore, never over a draft. The peek shows `lost` before the status, so a loss with no
-  live copy (the turn was stored, revoked or dropped) shows no `HoldLost`.
+  with the box's; a pair the shell ends itself (`end_session`, the drawing owner's seal) does the
+  same through `Shell::pair_lost`. Words it gives back go through custody (`Custody::spoken_home`,
+  custody.md, "The spoken path"): into the box's empty field, its idle draft, or otherwise its
+  unsent item with Restore, never over a draft. The peek shows `lost` before the status, so a
+  loss with no live copy (the turn was stored, revoked or dropped) shows no `HoldLost`; the
+  cancel that clears a standing notice (Esc, a new pair's connect) clears `lost` too, so it shows
+  once. "Your words are in the box" also stands when the box held words and they wait behind
+  Restore instead.
 - **Peek.** The turn begins at Listening (`PeekEvent::TurnBegan`) and ends with the hold
   (`TurnEnded`, its ending from the last notice). A run that takes the hold over (`Answering`
   or `Done`) still releases its input there, but when its speech is bound on the open pair and
