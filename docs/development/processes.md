@@ -339,6 +339,25 @@ as it can while another process makes or deletes the same one.
 - **The shell** isn't in any job, so a brain crash doesn't take the window with it. Each process
   starts the other detached and, where the starting job allows it, outside that job.
 
+### Reading a picked file
+
+`shell-core::attach::seal_file` reads the file the user picked and seals it in the worker below,
+under one deadline. It blocks, so it runs off the UI thread:
+
+- On Windows it opens one handle, read-only and sharing only reading, so nobody writes the file
+  while it's open, and never follows a link at the path's end. It refuses a directory, a link or
+  other reparse point, a device, an offline or cloud placeholder, anything that isn't on a disk,
+  and a file on a network share. Attributes are checked before the open, so the open can't fetch
+  a placeholder's content, and again on the handle. The length comes from that handle.
+- A length over 25 MiB is `InputTooLarge`, and an empty file `UnsupportedFormat`, before anything
+  is read. It reads exactly that many bytes, 64 KiB at a time, into a buffer zeroed on drop,
+  checking the deadline between reads, then reads once more. A file that ends early, or has more
+  below the cap, changed while it was read and is `Unreadable`; more at the cap is
+  `InputTooLarge`.
+- A read in progress isn't interrupted; refusing remote and placeholder files keeps each one a
+  local disk read.
+- Elsewhere the open fails closed, as `Unreadable`.
+
 ### The sealing worker
 
 The shell seals a picked image in `kumochid --seal-worker`, its own child and never the brain's,
