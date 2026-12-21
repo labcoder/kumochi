@@ -995,10 +995,9 @@ impl Text {
             HeldScreen::NotIncluded(ScreenClass::Changed) => Self::ScreenHistoryChanged,
             HeldScreen::NotIncluded(class) => Self::screen_not_included(class),
             HeldScreen::Withdrawn => Self::ScreenNotIncludedTurnedOff,
-            HeldScreen::Attached
-            | HeldScreen::Screen
-            | HeldScreen::Unsent
-            | HeldScreen::Image => return None,
+            HeldScreen::Attached | HeldScreen::Screen | HeldScreen::Unsent | HeldScreen::Image => {
+                return None;
+            }
         })
     }
 }

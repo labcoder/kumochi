@@ -53,7 +53,9 @@ impl Desk {
         let mut uploads = self.brain.holds.uploads.lock();
         uploads.frame(ImageFrame::Begin { turn, len }, now).unwrap();
         let bytes = kumochi_protocol::message::ImageBytes(zeroize::Zeroizing::new(image));
-        uploads.frame(ImageFrame::Chunk { turn, bytes }, now).unwrap();
+        uploads
+            .frame(ImageFrame::Chunk { turn, bytes }, now)
+            .unwrap();
         uploads.submit(turn, ConnectionKind::ChatGpt, now).unwrap();
     }
 
@@ -162,8 +164,16 @@ async fn an_attached_turn_goes_only_to_the_model_the_shell_showed() {
     let scratch = Scratch::new("attached-pinned");
     let mut desk = Desk::new(&scratch);
     let cases = [
-        (choice(ConnectionKind::ChatGpt, "gpt-6.1-sol"), SOL, ErrorKey::ImageModelChanged),
-        (choice(ConnectionKind::AnthropicKey, SOL), SOL, ErrorKey::ImageModelChanged),
+        (
+            choice(ConnectionKind::ChatGpt, "gpt-6.1-sol"),
+            SOL,
+            ErrorKey::ImageModelChanged,
+        ),
+        (
+            choice(ConnectionKind::AnthropicKey, SOL),
+            SOL,
+            ErrorKey::ImageModelChanged,
+        ),
         (None, SOL, ErrorKey::ImageModelChanged),
         (
             choice(ConnectionKind::ChatGpt, "gpt-6.1-sol"),
@@ -188,7 +198,10 @@ async fn an_attached_turn_without_a_read_or_an_image_is_refused_in_its_place() {
     let mut desk = Desk::new(&scratch);
     desk.upload(1, [8, 8]);
     assert_eq!(desk.turn(1, SOL, Ok(())), None);
-    assert_eq!(desk.read(1, None), refused(1, Some(ErrorKey::ImageUnavailable)));
+    assert_eq!(
+        desk.read(1, None),
+        refused(1, Some(ErrorKey::ImageUnavailable))
+    );
     assert_eq!(desk.held(), None);
     for (turn, no) in [
         (2, NoImage::Missing),
@@ -266,9 +279,7 @@ async fn a_stop_closes_its_turns_upload_for_good() {
     brain
         .image_frame(ImageFrame::Chunk {
             turn: 2,
-            bytes: kumochi_protocol::message::ImageBytes(zeroize::Zeroizing::new(vec![
-                0xFF, 0xD8,
-            ])),
+            bytes: kumochi_protocol::message::ImageBytes(zeroize::Zeroizing::new(vec![0xFF, 0xD8])),
         })
         .unwrap();
     assert!(brain.holds.upload_deadline().is_some());

@@ -189,7 +189,10 @@ pub(super) struct Holds {
     /// The pair's attached image, which its data reader fills.
     uploads: attached::Shared,
     /// The one attached turn whose thread is being read; later turns wait behind it.
-    attached: Option<(crate::coordinator::TypedKey, crate::coordinator::AttachedTurn)>,
+    attached: Option<(
+        crate::coordinator::TypedKey,
+        crate::coordinator::AttachedTurn,
+    )>,
 }
 
 struct Hold {

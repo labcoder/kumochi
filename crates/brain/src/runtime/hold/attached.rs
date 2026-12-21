@@ -17,8 +17,7 @@ use zeroize::{Zeroize as _, Zeroizing};
 
 use crate::context::{Jpeg, PictureRecipient, Screen};
 use crate::coordinator::{
-    AttachedTurn, Effect, ImageFrame, Input, NoImage, Picked, TypedKey, TypedPicture,
-    TypedSnapshot,
+    AttachedTurn, Effect, ImageFrame, Input, NoImage, Picked, TypedKey, TypedPicture, TypedSnapshot,
 };
 use crate::runtime::{Brain, Full, Link, Origin};
 
@@ -354,7 +353,10 @@ impl Brain {
 
     /// Whether turn `key`'s read is an attached turn's.
     pub(in crate::runtime) fn reads_attached(&self, key: TypedKey) -> bool {
-        self.holds.attached.as_ref().is_some_and(|(pending, _)| *pending == key)
+        self.holds
+            .attached
+            .as_ref()
+            .is_some_and(|(pending, _)| *pending == key)
     }
 
     /// Takes attached turn `key`'s read: its recipient, then its image for the run. What the core
@@ -419,7 +421,10 @@ impl Brain {
                 choice.connection == attached.to.connection && choice.model == attached.to.slug
             })
             .ok_or(NoImage::ModelChanged)?;
-        if !self.coordinator.takes_pictures(choice.connection, &choice.model) {
+        if !self
+            .coordinator
+            .takes_pictures(choice.connection, &choice.model)
+        {
             return Err(NoImage::ModelCantSee);
         }
         self.coordinator

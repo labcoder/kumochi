@@ -152,7 +152,10 @@ fn a_submit_holds_only_its_own_whole_jpeg_within_its_models_fit() {
         let held = uploads.submit(turn, kind, now);
         if fits {
             assert_eq!(held, Ok(()), "{width}x{height}");
-            assert_eq!(taken(&mut uploads, turn).map(|(_, size)| size), Some([width, height]));
+            assert_eq!(
+                taken(&mut uploads, turn).map(|(_, size)| size),
+                Some([width, height])
+            );
         } else {
             assert_eq!(held, Err(NoImage::Unfit), "{width}x{height}");
             assert_eq!(uploads.holds(), None);
@@ -222,7 +225,11 @@ fn a_stop_drops_its_turns_images_at_once_and_for_good() {
     uploads.stop(0);
     assert_eq!(uploads.holds(), Some(1), "an earlier turn's stop");
     uploads.stop(1);
-    assert_eq!(uploads.holds(), None, "the held image is dropped at the stop");
+    assert_eq!(
+        uploads.holds(),
+        None,
+        "the held image is dropped at the stop"
+    );
 
     uploads.frame(begin(3, image.len()), now).unwrap();
     uploads.stop(3);
@@ -230,7 +237,11 @@ fn a_stop_drops_its_turns_images_at_once_and_for_good() {
     uploads.frame(chunk(3, &image), now).unwrap();
     assert_eq!(uploads.submit(3, CHAT, now), Err(NoImage::Stopped));
     upload(&mut uploads, 2, &image, now);
-    assert_eq!(uploads.deadline(), None, "a stopped turn's upload never opens");
+    assert_eq!(
+        uploads.deadline(),
+        None,
+        "a stopped turn's upload never opens"
+    );
     assert_eq!(uploads.submit(2, CHAT, now), Err(NoImage::Stopped));
 
     uploads.frame(begin(4, image.len()), now).unwrap();

@@ -1753,30 +1753,53 @@ sequenceDiagram
         S->>B: ImageChunk { turn, bytes }
     end
     S->>B: TextSubmit { turn, screen: Attached(recipient) }
-    B-->>S: TurnRefused { turn } (while dormant)
+    B-->>S: Thinking, or TurnRefused { turn, reason }
 ```
 
 | Bound | Value | Breaking it |
 | --- | --- | --- |
 | `len` | 1 to `MAX_IMAGE_BYTES` (2 MiB, the picture cap) | ends the connection |
 | a chunk | 1 to `MAX_IMAGE_CHUNK` (192 KiB), within the upload's `len` | ends the connection |
-| open uploads | one at a time | a begin while one is open, or a chunk naming another turn, ends the connection |
-| time | `IMAGE_UPLOAD_TIME` (10 s) from the core taking the begin to the submit | the upload is zeroed and a late chunk dropped |
+| open uploads | one at a time | a begin while one is open or busy, or a chunk naming another turn, ends the connection |
+| held images | one, from its submit until its run takes it | a begin meanwhile is busy: its frames are dropped and its submit refused `ImageBusy` |
+| time | `IMAGE_UPLOAD_TIME` (10 s) from the reader taking the begin to the submit | the upload is zeroed and a late chunk dropped |
+| size | the JPEG header's, nonzero, at most 1568 a side, and at most 1280×720 for Claude Code | the submit is refused `ImageUnreadable` |
 
-The brain assembles the upload in one dump-excluded buffer of exactly `len` bytes. It zeroes it
-when the submit takes it, on an abort, at its deadline, on a `CancelPictured` covering its turn
-(which also keeps that turn's later upload from opening), and when the connection ends. The
-submit takes only its own turn's whole upload that starts and ends as a JPEG; any other open
-upload closes with it. Every data frame is read into a buffer zeroed when dropped, so the payload
-of one cut short or failing to decode is zeroed, and so are image bytes it decoded; values a failed
-decode already built from another frame, such as its words, are freed as before. A decoded frame
-other than a chunk is freed plainly. Before the core takes a chunk, it waits in the turn queue in
-a zeroing buffer that isn't dump-excluded, with no clock yet (a `shortcut:` to close before the
-switch turns on). `ImageBytes` prints only its length, `ScreenRecipient` neither its
+The data reader takes each image frame as it arrives, so frames never wait in the turn queue and
+an upload never waits behind a run. It assembles the upload in one dump-excluded buffer of exactly
+`len` bytes in the pair's one slot, which the core shares: `Empty`, `Open` while arriving, `Ready`
+once whole and checked. Any submit closes an upload still arriving. Only the attached submit of the
+upload's own turn, whole, starting and ending as a JPEG, with a frame header whose size fits its
+recipient (read in place, no pixels decoded), makes it `Ready`; the turn queue then carries only
+the turn and whether its image is held. The core's timer, which a begin wakes, the next frame and
+the submit each zero an upload past its deadline. A `CancelPictured` covering the turn zeroes the
+slot at once, whether arriving or held, and keeps that turn's later upload from opening; so does
+the pair's end, before its grace. `ImageBytes` prints only its length, `ScreenRecipient` neither its
 route nor its model, and the attached turn neither its words nor its recipient; the tap records no
 shell-to-brain data frame after the greeting. An unregistered queued pair refuses the image frames
 as it refuses turns. While `ATTACH_IMAGES` is off the brain drops every image frame, and refuses
-every attached turn in its place with `TurnRefused`; no attached image reaches a run yet.
+every attached turn in its place with `TurnRefused` and no reason.
+
+An attached turn is admitted as a typed screen turn is, with the upload in place of a capture.
+Its thread is read first, and later turns wait behind the read. The read choice must be exactly
+the kind and slug the shell showed, and that model must take images on its route; then its
+sign-in is pinned. Only then does the image move, bytes and dump registration together, from the
+slot to the run as the run's picture (`PictureOrigin::Attached`), with its real size. From there
+it is the typed screen picture's carriage: every build checks the frozen recipient, a send's grant
+waits for the store's `granted_image`, Stop ends the run, and a picture that may no longer go
+before any send fails the run with `ImageUnavailable` (its turn reads `unsent`). Turning showing
+the screen off withdraws desktop captures only, not an attached image. The request carries the
+`image-attached` developer line, never a screenshot's, and no canvas is ever drawn on it. A later
+Try again sends the words only.
+
+Each refusal answers its turn in place with `TurnRefused { reason }`, appended error keys 61 to
+65: `ImageUnreadable` (no whole upload, not a JPEG, or out of fit), `ImageBusy`,
+`ImageModelChanged` (the read choice isn't the shown kind and slug, or there's none),
+`ImageModelCantSee`, and `ImageUnavailable` (the read failed, nothing is signed in for it, or the
+run's picture can't go). A turn the user stopped, a blank one, or any while dormant has no
+reason. The pin is kind and slug, not the sign-in or the thread the shell showed: before the
+switch turns on, the shell binds the image to its displayed recipient, pair and thread, drops it
+on a switch or reconnect, and never resends it or sends the words alone in its place.
 
 ## Voice wire contract
 

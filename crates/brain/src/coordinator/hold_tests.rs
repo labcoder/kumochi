@@ -2279,14 +2279,32 @@ fn an_attached_image_goes_with_its_own_line_and_waits_for_its_grant() {
         })
         .collect();
     assert!(lines.contains(&line.as_str()), "{lines:?}");
-    assert!(!lines.iter().any(|text| text.contains("screenshot of the user's screen")));
+    assert!(
+        !lines
+            .iter()
+            .any(|text| text.contains("screenshot of the user's screen"))
+    );
     assert_eq!(
-        input.iter().filter(|item| matches!(item, InputItem::Image(_))).count(),
+        input
+            .iter()
+            .filter(|item| matches!(item, InputItem::Image(_)))
+            .count(),
         1
     );
-    let carried = core.current.live().unwrap().carried().expect("still to be granted");
-    assert_eq!(carried.outcome, kumochi_protocol::message::HeldScreen::Image);
-    assert!(matches!(carried.origin, super::super::PictureOrigin::Attached(_)));
+    let carried = core
+        .current
+        .live()
+        .unwrap()
+        .carried()
+        .expect("still to be granted");
+    assert_eq!(
+        carried.outcome,
+        kumochi_protocol::message::HeldScreen::Image
+    );
+    assert!(matches!(
+        carried.origin,
+        super::super::PictureOrigin::Attached(_)
+    ));
 
     let effects = core.handle(Input::ShowScreenOff).unwrap();
     assert!(!image_unavailable(&effects) && !screen_unavailable(&effects));
@@ -2324,11 +2342,14 @@ fn an_attached_image_lost_before_any_send_fails_its_run() {
     assert!(image_unavailable(&effects));
     assert!(!screen_unavailable(&effects));
     assert_eq!(core.current_run(), None);
-    assert!(effects.iter().any(|effect| matches!(
-        effect,
-        Effect::Store(StoreOp::EndRun {
-            screen: Some(UnsentScreen::Unsent),
-            ..
-        })
-    )), "{effects:?}");
+    assert!(
+        effects.iter().any(|effect| matches!(
+            effect,
+            Effect::Store(StoreOp::EndRun {
+                screen: Some(UnsentScreen::Unsent),
+                ..
+            })
+        )),
+        "{effects:?}"
+    );
 }

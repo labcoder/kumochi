@@ -8,8 +8,8 @@ use kumochi_protocol::frame::{self, HEADER_LEN, Pipe};
 use kumochi_protocol::geometry::{PhysicalPoint, ReleasePointer};
 use kumochi_protocol::message::{
     ConnectionKind, DataToBrain, ImageBytes, LeaseGeneration, MAX_IMAGE_BYTES, MAX_IMAGE_CHUNK,
-    MAX_PENDING_TURNS, ModelSlug,
-    NoticeRevision, OutputGeneration, ScreenChoice, ScreenRecipient, ThreadId, TypedRelease,
+    MAX_PENDING_TURNS, ModelSlug, NoticeRevision, OutputGeneration, ScreenChoice, ScreenRecipient,
+    ThreadId, TypedRelease,
 };
 use tokio::io::AsyncWriteExt as _;
 use tokio::sync::{Notify, mpsc};
@@ -224,10 +224,14 @@ fn recipient() -> ScreenRecipient {
 fn image_frames(image: &[u8]) -> Vec<Vec<u8>> {
     let len = u32::try_from(image.len()).expect("small");
     let mut frames = vec![DataToBrain::ImageBegin { turn: 2, len }];
-    frames.extend(image.chunks(MAX_IMAGE_CHUNK).map(|part| DataToBrain::ImageChunk {
-        turn: 2,
-        bytes: ImageBytes(Zeroizing::new(part.to_vec())),
-    }));
+    frames.extend(
+        image
+            .chunks(MAX_IMAGE_CHUNK)
+            .map(|part| DataToBrain::ImageChunk {
+                turn: 2,
+                bytes: ImageBytes(Zeroizing::new(part.to_vec())),
+            }),
+    );
     frames
         .iter()
         .map(|message| frame::encode(message, Pipe::Data).expect("frame"))
