@@ -531,6 +531,15 @@ The brain reads it through `ScreenContext::ink`, which returns it only when it i
 lies inside the image, with `focus` inside the rectangle, so a bad worker answer reaches no model
 line.
 
+The dormant `ScreenReleaseVisible` route paints only the path from the presented trail. The
+worker requires the captured display to have the trail's bounds as well as passing its usual
+seal checks; it refuses rather than repainting the old path. The visible path uses per-point
+opacity, max coverage at each of four samples, and only the white rim's alpha above the pink
+core's. A repeated stroke does not stack opacity, and an empty path adds neither pixels nor
+focus. This changes neither desktop capture nor the opaque legacy path. Live fade and its
+visible-frame proof must be enabled together; a later capture must never reconstruct a line
+that the user did not see.
+
 ### Slice 6 release-capture gate
 
 The hold takes one picture of the display under the pointer at release and paints the pointer

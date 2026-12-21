@@ -103,6 +103,60 @@ fn a_two_point_path_colours_exactly_its_line_and_edge() {
 }
 
 #[test]
+fn visible_ink_keeps_one_faded_core_under_a_fresh_crossing_rim() {
+    use kumochi_protocol::geometry::{VisiblePath, VisiblePoint};
+
+    let size = [28, 18];
+    let (mut rgb, region) = blank(size);
+    for pixel in rgb.as_chunks_mut::<3>().0 {
+        *pixel = [24, 40, 64];
+    }
+    let path = [
+        ([3, 8], 128),
+        ([22, 8], 128),
+        ([3, 8], 128),
+        ([22, 8], 128),
+        ([22, 14], 255),
+        ([14, 14], 255),
+        ([14, 2], 255),
+    ];
+    let path = VisiblePath::try_from(
+        path.into_iter()
+            .map(|(point, alpha)| VisiblePoint {
+                point: PhysicalPoint(point),
+                alpha: std::num::NonZeroU8::new(alpha).unwrap(),
+            })
+            .collect::<Vec<_>>(),
+    )
+    .unwrap();
+    assert_eq!(
+        super::paint_visible(&mut rgb, size, region, &VisiblePath::default()),
+        None
+    );
+    assert!(
+        rgb.as_chunks::<3>()
+            .0
+            .iter()
+            .all(|pixel| *pixel == [24, 40, 64])
+    );
+    let bounds = super::paint_visible(&mut rgb, size, region, &path).unwrap();
+    assert_eq!(bounds.right, 25);
+    let pixels = rgb.as_chunks::<3>().0;
+    assert_eq!(
+        pixels[8 * 28 + 9],
+        [140, 30, 106],
+        "the retrace does not accumulate alpha"
+    );
+    assert_eq!(
+        pixels[8 * 28 + 12],
+        [255, 137, 201],
+        "the fresher rim fills the core's deficit"
+    );
+    assert_eq!(pixels[8 * 28 + 14], PINK);
+    assert_eq!(pixels[8 * 28 + 27], [24, 40, 64]);
+}
+
+#[test]
 fn an_empty_or_one_point_path_paints_nothing() {
     for path in [vec![], points(&[[5, 5]])] {
         let (mut rgb, region) = blank([16, 16]);

@@ -386,7 +386,7 @@ picks the display, the pointer's path over the hold, and the recognition's `noti
   empty when the pointer never moved. `PointerPath::check` refuses a longer one, and whoever
   receives a path calls it before using the points.
 - A point is two varints of up to five bytes each, so the largest `ScreenRelease` is 20,534
-  payload bytes. It's the largest control, and inside the 64 KiB control cap.
+  payload bytes, inside the 64 KiB control cap.
 - Where the user pointed is theirs. `PointerPath`'s `Debug` prints only its count and
   `ReleasePointer`'s prints no numbers. Neither message is on the tap's content-free list, so a
   recording holds only their op and length.
@@ -395,6 +395,14 @@ picks the display, the pointer's path over the hold, and the recognition's `noti
   answered `CaptureFailed` with `Unavailable`, which ends its lease. One for
   a screen hold whose capture is running is dropped unanswered instead, because that answer
   would end the running capture's lease.
+
+`ScreenReleaseVisible` (tag 48) appends the same release with a display and a visible path
+instead of the opaque `PointerPath`. Each retained point has one nonzero opacity byte. The path
+is empty for no ink or contains 2–2,048 points, with a maximum control payload of 22,602 bytes.
+The release pointer and its visible samples must be inside the named display. All lease, model,
+notice and deadline checks are shared. Neither release records its ink; the new variant does
+not change tag 30 or the cross-build bootstrap. The current producer still uses tag 30; the
+visible variant is for the matching trail renderer once it can attest what it showed.
 
 `HeldScreen::Screen` (tag 3) is appended for a turn that carried the screen's picture. The store
 writes it as `screen` ([store](store.md#tables)), so a turn stored as `attached` still reads as

@@ -16,6 +16,32 @@ fn recorder(size: [u32; 2]) -> PathRecorder {
 }
 
 #[test]
+fn only_nonexpired_points_of_the_presented_trail_can_be_released() {
+    let before = Instant::now();
+    let after = |ms| before + Duration::from_millis(ms);
+    let samples = [500, 501, 750, 1000, 1001]
+        .map(|ms| (PhysicalPoint([i32::try_from(ms).unwrap(), 6]), after(ms)));
+    let shown = after(2000);
+    let path = visible_path(&samples, shown).unwrap();
+    let ink: Vec<_> = path
+        .points()
+        .iter()
+        .map(|sample| (sample.point.0[0], sample.alpha.get()))
+        .collect();
+    assert_eq!(ink, [(501, 1), (750, 128), (1000, 255), (1001, 255)]);
+    assert_eq!(
+        visible_path(&samples[..2], shown).unwrap(),
+        VisiblePath::default()
+    );
+    assert_eq!(visible_path(&samples, after(1000)), None);
+    assert_eq!(visible_path(&[samples[1], samples[0]], shown), None);
+    assert_eq!(
+        visible_path(&vec![samples[0]; MAX_PATH_POINTS + 1], shown),
+        None
+    );
+}
+
+#[test]
 fn the_line_is_the_recorder_s_points_and_then_the_pointer_as_pixel_centres() {
     let start = Instant::now();
     let after = |millis: u64| start + Duration::from_millis(millis);
