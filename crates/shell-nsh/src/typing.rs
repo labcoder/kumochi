@@ -2586,17 +2586,12 @@ mod tests {
 
     /// An empty draft taking over the same field is a write of its own: the field is sent the
     /// empty words once, replacing the late edit it showed, with the edit count it is based on.
-    /// Mutation: bind the draft as a plain value, which the core sends only when it differs from
-    /// the field's last report.
+    /// Mutation: bind the draft as a plain value, which isn't sent again while it stays empty.
     #[test]
     fn an_empty_takeover_on_the_same_field_sends_its_empty_words_once() {
         let (mut core, input) = relinking();
         take_over(&mut core, "");
-        assert_eq!(
-            values(&mut core, input),
-            [(String::new(), 0)],
-            "the first takeover"
-        );
+        assert_eq!(values(&mut core, input), [], "the field already shows it");
         relink_past(&mut core, input, "x");
         assert_eq!(values(&mut core, input), [], "no write yet");
         take_over(&mut core, "");

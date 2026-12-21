@@ -7117,57 +7117,6 @@ fn input_values_from_js_and_native_edits() {
     assert!(c.commit().is_none());
 }
 
-/// After the first, each new stamp sends its text once, even when it equals the input's last
-/// report or is empty; the first, the same stamp again, or a native edit sends nothing. Mutation:
-/// dirty the value only when the text differs.
-#[test]
-fn a_stamped_value_reaches_the_platform_once_per_write() {
-    let values = |c: &mut Core<FakeEngine>| -> Vec<(String, u32)> {
-        c.commit().map_or_else(Vec::new, |batch| {
-            (batch.items.iter())
-                .filter_map(|i| match i {
-                    MountItem::InputValue { id: 2, text, count } => Some((text.clone(), *count)),
-                    _ => None,
-                })
-                .collect()
-        })
-    };
-    let write = |c: &mut Core<FakeEngine>, text: &str, stamp| {
-        c.apply(Op::SetProp {
-            id: 2,
-            prop: Prop::StampedValue(crate::StampedValue {
-                text: text.into(),
-                stamp,
-            }),
-        })
-        .unwrap();
-    };
-    let mut c = input_core();
-    write(&mut c, "", 1);
-    assert_eq!(values(&mut c), [], "the first is the text it is made with");
-    write(&mut c, "", 2);
-    assert_eq!(values(&mut c), [(String::new(), 0)], "an empty write");
-    c.input_changed(2, "x", 1);
-    write(&mut c, "", 3);
-    assert_eq!(
-        values(&mut c),
-        [(String::new(), 1)],
-        "replaces a reported edit"
-    );
-    c.input_changed(2, "ab", 2);
-    write(&mut c, "ab", 3);
-    assert_eq!(
-        values(&mut c),
-        [],
-        "the same write follows the text as a value does"
-    );
-    write(&mut c, "ab", 4);
-    assert_eq!(values(&mut c), [("ab".into(), 2)], "an equal new write");
-    write(&mut c, "ab", 4);
-    c.input_changed(2, "abc", 3);
-    assert_eq!(values(&mut c), [], "a native edit is no write");
-}
-
 /// An input with `style`, in a row with `flex: 1` when `flex`, or alone, in a
 /// view its content sizes.
 fn hugged_input(style: &[(&str, StyleValue<'_>)], flex: bool) -> Core<FakeEngine> {
@@ -21610,6 +21559,111 @@ mod components {
                 (input, Command::SetSelection { start: 3, end: 3 }),
                 (input, Command::InsertText("!".into()))
             ]
+        );
+    }
+
+    /// An input showing an app's empty text, its stamp advanced by a press.
+    #[component]
+    fn Stamped() -> impl IntoElement {
+        let stamp = signal(0_u64);
+        view()
+            .child(input().stamped_value(move || crate::StampedValue {
+                text: String::new(),
+                stamp: stamp.get(),
+            }))
+            .child(view().on_press(move |_: &()| stamp.update(|s| *s += 1)))
+    }
+
+    /// A new stamp sends the text again though it did not change, so the core compares it with the
+    /// input's last report once more: an edit the app never took is replaced, and with nothing to
+    /// replace nothing goes out. Mutation: bind the text as a plain `value`.
+    #[test]
+    fn a_new_stamp_replaces_an_edit_the_app_never_took() {
+        let mut c = core();
+        let mut registry = Registry::new();
+        registry.register::<Stamped>();
+        c.set_components(registry);
+        apply(
+            &mut c,
+            vec![
+                Op::Create {
+                    id: 2,
+                    tag: Tag::View,
+                },
+                Op::SetProp {
+                    id: 2,
+                    prop: Prop::Component(std::any::type_name::<Stamped>().into()),
+                },
+                Op::Insert {
+                    parent: ROOT_ID,
+                    child: 2,
+                    before: None,
+                },
+            ],
+        );
+        let batch = c.commit().unwrap();
+        let find = |kind: ViewKind| {
+            batch.items.iter().find_map(|i| match i {
+                MountItem::Create { id, kind: k } if *k == kind => Some(*id),
+                _ => None,
+            })
+        };
+        let input = find(ViewKind::Input).expect("an input");
+        let button = (batch.items.iter())
+            .find_map(|i| match i {
+                MountItem::Events { id, events } if events.contains(EventKind::Press) => Some(*id),
+                _ => None,
+            })
+            .expect("the button listens to presses");
+        let pressed = |c: &mut Core<FakeEngine>| {
+            assert!(c.component_event(button, EventKind::Press, &EventPayload::None));
+            c.commit().map_or_else(Vec::new, |batch| {
+                (batch.items.iter())
+                    .filter_map(|i| match i {
+                        MountItem::InputValue { id, text, count } if *id == input => {
+                            Some((text.clone(), *count))
+                        }
+                        _ => None,
+                    })
+                    .collect()
+            })
+        };
+        c.input_changed(input, "x", 1);
+        assert_eq!(pressed(&mut c), [(String::new(), 1)]);
+        assert_eq!(pressed(&mut c), [], "nothing to replace");
+    }
+
+    /// A stamped value's Debug shows no text, and a sensitive input keeps none.
+    #[test]
+    fn a_stamped_value_hides_its_text_and_a_sensitive_input_refuses_it() {
+        let value = crate::StampedValue {
+            text: "SENTINEL-7".into(),
+            stamp: 3,
+        };
+        let shown = format!("{:?}", Prop::StampedValue(value.clone()));
+        assert_eq!(shown, "StampedValue(StampedValue { len: 10, stamp: 3 })");
+        assert!(!shown.as_bytes().windows(10).any(|w| w == b"SENTINEL-7"));
+        let mut c = input_core();
+        apply(
+            &mut c,
+            vec![Op::SetProp {
+                id: 2,
+                prop: Prop::Sensitive(true),
+            }],
+        );
+        c.commit();
+        apply(
+            &mut c,
+            vec![Op::SetProp {
+                id: 2,
+                prop: Prop::StampedValue(value),
+            }],
+        );
+        assert!(
+            !(c.commit().into_iter())
+                .flat_map(|batch| batch.items)
+                .any(|i| matches!(i, MountItem::InputValue { .. })),
+            "no value"
         );
     }
 

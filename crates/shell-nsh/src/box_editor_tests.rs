@@ -503,3 +503,70 @@ fn a_refill_declines_a_field_typed_on_since_its_clear() {
     desk.settle();
     assert_eq!(desk.custody.held(SlotKey::Kumo), Some(Why::NotSent));
 }
+
+/// Only a write that sets the draft stamps it for the field: a clear that takes the sent words off
+/// does; edits, a clear that keeps a retyped draft and a declined refill don't. Mutation: stamp
+/// every applied answer, or every answer.
+#[test]
+fn only_a_write_that_sets_the_draft_stamps_the_field() {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let stamp = |field: BoxEditor| field.value()().stamp;
+    let sent = |desk: &mut Desk, field: BoxEditor, words: &str| {
+        assert!(field.edited(words));
+        field.press();
+        desk.settle();
+        let Pressed::Send(permit) = desk.decide(Admission::Proceed) else {
+            panic!("the press sends");
+        };
+        permit
+    };
+
+    let mut desk = Desk::new();
+    let field = desk.mount();
+    desk.show(field, 0);
+    let took = stamp(field);
+    let permit = sent(&mut desk, field, "a");
+    assert!(field.edited(""));
+    assert!(field.edited("apple"));
+    assert_eq!(stamp(field), took, "edits");
+    let clear = desk.custody.sent(permit, 1, "a".into()).clear;
+    let told = BoxTold::Clear {
+        write: clear.expect("the field is cleared"),
+        sent: "a".into(),
+    };
+    assert_eq!(desk.editors.told(told), None);
+    assert_eq!(field.draft.get_untracked(), "apple");
+    assert_eq!(stamp(field), took, "a clear that keeps the retyped draft");
+    desk.settle();
+    let home = desk.custody.heard(Heard::Refused {
+        pair: PAIR,
+        turn: 1,
+        target: Some(ThreadId(1)),
+    });
+    let [
+        Told::Home {
+            write: Some(write), ..
+        },
+    ] = home.as_slice()
+    else {
+        panic!("the words come home through the field: {home:?}");
+    };
+    assert_eq!(desk.editors.told(BoxTold::Write(write.clone())), None);
+    assert_eq!(field.draft.get_untracked(), "apple");
+    assert_eq!(stamp(field), took, "a declined refill");
+
+    let mut desk = Desk::new();
+    let field = desk.mount();
+    desk.show(field, 0);
+    let took = stamp(field);
+    let permit = sent(&mut desk, field, "hello");
+    let clear = desk.custody.sent(permit, 1, "hello".into()).clear;
+    let told = BoxTold::Clear {
+        write: clear.expect("the field is cleared"),
+        sent: "hello".into(),
+    };
+    assert_eq!(desk.editors.told(told), None);
+    assert_eq!(field.draft.get_untracked(), "");
+    assert_eq!(stamp(field), took + 1, "a clear that empties the field");
+}

@@ -3662,14 +3662,15 @@ pub fn dialog_default_button(buttons: &[DialogButton]) -> Option<usize> {
         .rposition(|b| b.style == DialogButtonStyle::Default)
 }
 
-/// An input's text as a Rust app's writes give it: it follows the text as [`Prop::Value`] does,
-/// and a new `stamp` (a new write) also reaches the platform once, even when the text equals
-/// what the input shows or is empty, so a write never depends on the input's last reported text.
+/// An input's text as a Rust app's writes give it. The core takes it as [`Prop::Value`]; a new
+/// `stamp` (a new write) makes the element send it again though the text did not change, so the
+/// core compares it once more with what the input last reported and replaces an edit the app
+/// never took.
 #[derive(Clone, PartialEq, Eq)]
 pub struct StampedValue {
     /// The text.
     pub text: String,
-    /// The write the text is from: a stamp the input has not had is a new write.
+    /// The write the text is from: a new stamp is a new write.
     pub stamp: u64,
 }
 

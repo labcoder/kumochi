@@ -2193,11 +2193,12 @@ sequenceDiagram
   otherwise it takes only the sent words off a field that still begins with them. Words that
   come home show in an untouched box, or else as the slot's "Not sent" item with Restore.
 - **Writes reach the field.** The field, and a Needs you card's reply field, show
-  `BoxEditor::value`: the draft, stamped with how many writes the box applied. Each applied write
-  reaches the native field once as an ordinary value, even when its words are empty or equal what
-  the field last reported, so a takeover replaces a late edit the read-only field refused instead
-  of leaving it shown under a different draft. Edits never stamp, and a value the field's newer
-  edit count outdates is still dropped by the platform.
+  `BoxEditor::value`: the draft, stamped with how many writes changed it. Each such write sends
+  the draft to the core again even when its words didn't change, so a takeover replaces a late
+  edit the read-only field refused instead of leaving it shown under a different draft. The core
+  sends nothing when the field already shows those words. Edits, declined writes and a clear that
+  keeps a retyped draft never stamp, and the platform still drops a value the field's newer edit
+  count outdates.
 - **Over speech.** A press only queued speech keeps out cuts it, as a hold does (the hold owner's
   "Hold over speech"), and waits on that run's drain as a `DrainSend`, which carries its permit
   and the pressed words, so those words go when the pair takes turns even after an edit; only the
@@ -4224,13 +4225,11 @@ limit doesn't truncate a draft or block deletions. CI runs
 `text_input::sensitive` and focused ordinary RichEdit checks with the pinned gallery fonts.
 
 The `nsh-core` patch adds `Input::stamped_value` (`Prop::StampedValue`, `nsh_core::StampedValue`),
-for the message box's writes. It follows the text as `value` does. The input's first stamp is
-the text it is made with; each later new stamp also marks its value to go out at the next flush,
-as the ordinary `MountItem::InputValue` with the input's current edit count, even when the text
-equals the core's copy of the native text or is empty. So no backend changes, and each takes an
-equal value as a no-op. A sensitive input
-refuses it like `value`, and its Debug prints only the length and stamp. `cargo test -p nsh-core
---features nsh-core/shader --lib stamped_value` checks it.
+for the message box's writes. The core takes it as `value`; the stamp only makes the element send
+it again when the text did not change, so the core compares it once more with what the input last
+reported. No backend changes. A sensitive input refuses it like `value`, and its Debug prints
+only the length and stamp. Its tests, `stamp` in the core's library tests, run in the pinned
+source tree with the patches applied, as above.
 
 The `nsh-core` patch finishes a computation that a read earlier in its own run disposed, such as a
 list letting a row go while one of the row's memos catches up (OSC-1727). Upstream stops that run

@@ -33,7 +33,7 @@ pub(crate) enum Phase {
 pub(crate) struct BoxEditor {
     pub(crate) draft: Signal<String>,
     pub(crate) phase: Signal<Phase>,
-    /// How many writes the box applied: the stamp that sends each one to its field.
+    /// How many writes set the draft: the stamp that sends each one to its field.
     written: Signal<u64>,
     id: Stored<Option<EditorId>>,
     /// Custody's source for the field, once `Entered` said it.
@@ -277,8 +277,8 @@ impl BoxEditor {
         editor
     }
 
-    /// What the field shows: the draft, stamped with the write it last applied, so each write
-    /// reaches the field once even when its words equal what the field shows or are empty.
+    /// What the field shows: the draft, stamped with the last write that set it, so each such
+    /// write reaches the field even when its words are unchanged or empty.
     pub(crate) fn value(self) -> impl Fn() -> StampedValue + Copy + 'static {
         move || StampedValue {
             text: self.draft.get(),
@@ -414,6 +414,7 @@ impl BoxEditor {
                             let rest = rest.trim_start().to_owned();
                             let edits = u32::from(!rest.is_empty());
                             self.draft.set(rest);
+                            self.written.update(|n| *n += 1);
                             Answer::Applied(Source { edits, ..fresh })
                         }
                         None => Answer::Declined(at),
@@ -423,12 +424,12 @@ impl BoxEditor {
             (Some(cond), None) if cond != at => Answer::Declined(at),
             _ => {
                 self.draft.set(write.words.as_str().to_owned());
+                self.written.update(|n| *n += 1);
                 Answer::Applied(fresh)
             }
         };
         if let Answer::Applied(source) = answer {
             self.at.replace(Some(source));
-            self.written.update(|n| *n += 1);
             self.phase.set(Phase::Writes);
         }
         self.post(BoxInput::Answered {

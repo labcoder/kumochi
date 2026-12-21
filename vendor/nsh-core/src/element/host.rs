@@ -767,7 +767,7 @@ impl Input {
     }
 
     /// The text, when the component controls it and writes it: as [`Self::value`], and each
-    /// new stamp also reaches the platform once ([`crate::StampedValue`]).
+    /// new stamp sends it again though it did not change ([`crate::StampedValue`]).
     pub fn stamped_value(self, value: impl IntoReactive<crate::StampedValue>) -> Self {
         self.bind_prop(value, Prop::StampedValue)
     }
