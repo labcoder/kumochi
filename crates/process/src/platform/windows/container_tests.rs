@@ -21,6 +21,7 @@ fn a_create_failure_is_tried_again_until_the_bound_and_then_returned() {
             Err(failing("create"))
         },
         &mut |step, code| retried.push((step.to_owned(), code)),
+        &|| Some(Duration::MAX),
     )
     .expect_err("never settles");
     let took = started.elapsed();
@@ -49,6 +50,7 @@ fn a_folder_failure_is_tried_again_until_it_opens() {
             }
         },
         &mut |step, _| retried.push(step.to_owned()),
+        &|| Some(Duration::MAX),
     );
     assert_eq!(opened.expect("opened"), 3);
     assert_eq!(retried, ["folder", "folder"]);
@@ -64,8 +66,32 @@ fn a_failure_at_another_step_returns_at_once() {
                 Err(failing(step))
             },
             &mut |_, _| panic!("{step} is never tried again"),
+            &|| Some(Duration::MAX),
         )
         .expect_err("refused");
         assert_eq!((tries, error.raw_os_error()), (1, Some(SIXTH)));
     }
+}
+
+#[test]
+fn a_half_made_profile_is_waited_for_only_while_time_is_left() {
+    let mut tries = 0_u32;
+    let left = std::cell::Cell::new(2_u32);
+    let started = Instant::now();
+    let error = settle(
+        || -> Result<(), _> {
+            tries += 1;
+            Err(failing("create"))
+        },
+        &mut |_, _| {},
+        &|| {
+            let now = left.get();
+            left.set(now.saturating_sub(1));
+            (now > 0).then_some(Duration::from_secs(1))
+        },
+    )
+    .expect_err("out of time");
+    assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+    assert_eq!(tries, 3);
+    assert!(started.elapsed() < SETTLE, "{:?}", started.elapsed());
 }
