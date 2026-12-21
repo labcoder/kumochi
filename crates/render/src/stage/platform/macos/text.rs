@@ -16,6 +16,7 @@ use objc2_core_text::{
 };
 
 use crate::stage::platform::Fit;
+use crate::stage::platform::{NativeLayout, Shaped};
 use crate::stage::{Align, Weight};
 
 /// The face Core Text draws a character in when no font on the system has it.
@@ -24,22 +25,9 @@ const LAST_RESORT: &str = "LastResort";
 /// The ellipsis a cut label's last line ends in.
 const ELLIPSIS: [u16; 1] = [0x2026];
 
-/// One label laid out as it was measured. The lines keep the label's text.
-pub(crate) struct Shaped {
-    /// The kept lines, top to bottom, each with where its pen starts in the box: across from the
-    /// box's left edge, aligned in it, and down from its top to the line's baseline. A cut label's
-    /// last line is followed by the ellipsis on the same baseline.
-    pub(crate) lines: Vec<(CFRetained<CTLine>, [f32; 2])>,
-    /// The measure's size.
-    pub(crate) size: [f32; 2],
-    /// Where the leftmost line starts in the box, after alignment.
-    pub(crate) left: f32,
-    /// The face's ascent at this size: where each line's baseline sits below its top.
-    pub(crate) ascent: f32,
-    /// Whether the page's width or height limited it: wrapped narrower than asked, cut, or
-    /// taller than it.
-    pub(crate) limited: bool,
-}
+/// A kept line and its aligned pen: across from the box's left, down to its baseline.
+/// The ellipsis after a cut line shares its baseline.
+pub(super) type Line = (CFRetained<CTLine>, [f32; 2]);
 
 /// One line of a label, as the wrap breaks it.
 struct Row {
@@ -131,7 +119,7 @@ impl Shaper {
         weight: Weight,
         wrap: Option<f32>,
         align: Align,
-    ) -> Option<Shaped> {
+    ) -> Option<Shaped<Vec<Line>>> {
         let line = self.line(weight, size);
         if !Fit::admits(line) {
             return None;
@@ -197,13 +185,15 @@ impl Shaper {
             }
         }
         Some(Shaped {
-            left: lines
-                .iter()
-                .map(|(_, [across, _])| *across)
-                .fold(room * flush, f32::min),
-            lines,
+            layout: NativeLayout {
+                left: lines
+                    .iter()
+                    .map(|(_, [across, _])| *across)
+                    .fold(room * flush, f32::min),
+                data: lines,
+                ascent,
+            },
             size: kept.size,
-            ascent,
             limited,
         })
     }
