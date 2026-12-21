@@ -23,6 +23,7 @@ use windows::{
 
 use super::source::Source;
 use crate::stage::platform::{Fit, whole};
+use crate::stage::platform::{NativeLayout, Shaped};
 use crate::stage::{Align, Weight};
 
 /// The sign a cut label's last kept line ends in.
@@ -33,22 +34,6 @@ const BREAK: u16 = 0x000A;
 
 /// The one locale every format and text source names.
 pub(super) const LOCALE: PCWSTR = w!("en-us");
-
-/// One label laid out as it was measured. The layout keeps the label's text.
-pub(crate) struct Shaped {
-    /// Wrapped where the measure wraps, in a box as wide as the wrap or, unwrapped, as the text,
-    /// aligned in it, each line spaced at the face's line.
-    pub(crate) layout: IDWriteTextLayout,
-    /// The measure's size.
-    pub(crate) size: [f32; 2],
-    /// Where the leftmost ink starts in the layout's box, after alignment.
-    pub(crate) left: f32,
-    /// The face's ascent at this size: where each line's baseline sits below its top.
-    pub(crate) ascent: f32,
-    /// Whether the page's width or height limited it: wrapped narrower than asked, cut, or
-    /// taller than it.
-    pub(crate) limited: bool,
-}
 
 /// One family's shaping for the measure, on this thread.
 pub(crate) struct Shaper {
@@ -153,7 +138,7 @@ impl Shaper {
         weight: Weight,
         wrap: Option<f32>,
         align: Align,
-    ) -> Option<Shaped> {
+    ) -> Option<Shaped<IDWriteTextLayout>> {
         let at = index(weight);
         let line = self.line(weight, size);
         if !Fit::admits(line) {
@@ -213,9 +198,11 @@ impl Shaper {
         let metrics = metrics(&layout)?;
         Some(Shaped {
             size: kept.size,
-            left: metrics.left,
-            layout,
-            ascent,
+            layout: NativeLayout {
+                data: layout,
+                left: metrics.left,
+                ascent,
+            },
             limited,
         })
     }
@@ -360,7 +347,7 @@ impl Shaper {
 }
 
 #[cfg(test)]
-impl Shaped {
+impl Shaped<IDWriteTextLayout> {
     /// Whether the kept layout's line spacing is uniform, the spacing and baseline it holds, then
     /// its own height and its first line's baseline, as DirectWrite lays them.
     pub(crate) fn spacing(&self) -> Option<(bool, [f32; 4])> {
@@ -370,17 +357,23 @@ impl Shaped {
         // SAFETY: three writable answers.
         unsafe {
             self.layout
+                .data
                 .GetLineSpacing(&raw mut method, &raw mut line, &raw mut baseline)
         }
         .ok()?;
-        let metrics = metrics(&self.layout)?;
+        let metrics = metrics(&self.layout.data)?;
         let mut lines = vec![
             windows::Win32::Graphics::DirectWrite::DWRITE_LINE_METRICS::default();
             usize::try_from(metrics.lineCount).ok()?
         ];
         let mut count = 0;
         // SAFETY: room for every line the metrics counted, and a writable count.
-        unsafe { self.layout.GetLineMetrics(Some(&mut lines), &raw mut count) }.ok()?;
+        unsafe {
+            self.layout
+                .data
+                .GetLineMetrics(Some(&mut lines), &raw mut count)
+        }
+        .ok()?;
         Some((
             method == DWRITE_LINE_SPACING_METHOD_UNIFORM,
             [line, baseline, metrics.height, lines.first()?.baseline],
