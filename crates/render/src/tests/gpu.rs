@@ -23,15 +23,18 @@ use crate::{
     stage::Visual,
 };
 
+mod hold;
 mod labels;
 pub(super) mod surface;
 
 /// Room for every test's resources on the shared device.
 const BUDGET: u64 = 64 * 1024 * 1024;
-/// What every device charges at open: its record buffer, 6,000 records and the hold line's one
-/// of 64 bytes, and the line's slot: 77,824 vertices of 28 bytes, 245,760 indices of 4 and 2
-/// pieces of 32.
-const OPEN_BYTES: u64 = 6_001 * 64 + 77_824 * 28 + 245_760 * 4 + 2 * 32;
+/// What every device charges at open, worked by hand: its record buffer, 6,000 records and the
+/// hold line's and the backing's one of 64 bytes each, the line's slot of 77,824 vertices of 28
+/// bytes, 245,760 indices of 4 and 2 pieces of 32, and the backing's slot of 256 vertices of 28
+/// bytes, 768 indices of 4 and 4 pieces of 32.
+pub(super) const OPEN_BYTES: u64 =
+    6_002 * 64 + 77_824 * 28 + 245_760 * 4 + 2 * 32 + 256 * 28 + 768 * 4 + 4 * 32;
 /// An 8 by 8 target: four samples and the resolved pixel, four bytes each.
 const TARGET_8_BYTES: u64 = 8 * 8 * 4 * 5;
 /// A 1 by 1 target.
@@ -118,7 +121,7 @@ fn posed(object: u32, first: u32, count: u32, at: [f32; 2]) -> Record {
 fn frame(pictures: &[(GeometryId, &[Record])]) -> FrameBuf {
     let mut buf = FrameBuf::new();
     for (scene, (geometry, records)) in (1..).zip(pictures) {
-        buf.picture(SceneId(scene), *geometry, None, |list| {
+        buf.picture(SceneId(scene), *geometry, None, None, None, |list| {
             records.iter().try_for_each(|record| list.push(*record))
         })
         .expect("the frame fits");
@@ -686,6 +689,51 @@ fn a_halo_goes_two_units_out_under_all_its_object_s_ink_and_a_colour_track_only_
         "a colour track doesn't recolour the halo"
     );
     assert_eq!(at(19, 3), [0x00, 0x80, 0x00, 255], "it recolours the ink");
+    gpu.release_target(target).expect("its own target");
+    gpu.release_built(built).expect("its own geometry");
+}
+
+#[test]
+fn a_later_objects_halo_stays_under_an_earlier_objects_border() {
+    let mut gpu = shared();
+    let mut mesh = Mesh::new();
+    let body = square(
+        [2.0, 2.0],
+        8.0,
+        paint(0x33_66_99, 1.0),
+        Some((paint(0x99_33_66, 1.0), 1.0)),
+    );
+    let prims: Arc<[Prim]> = Arc::from(vec![body]);
+    let sources = (0..2)
+        .map(|slot| (handle(slot), 1.0, Arc::clone(&prims), true))
+        .collect();
+    let cache = RenderCache::of(15, Some(paint(0xFF_FF_FF, 1.0)), sources);
+    build(&mut BuildInput::new(), &mut mesh, &cache).expect("it builds");
+    let built = gpu.upload(&mesh, None).expect("it uploads");
+    let target = gpu.target(32, 12).expect("a target");
+    // The second node's halo reaches x = 8..20, over the first node's right border at x = 9..10.
+    let buf = frame(&[(
+        built.geometry(),
+        &[posed(0, 0, 1, [0.0, 0.0]), posed(1, 0, 1, [8.0, 0.0])],
+    )]);
+    gpu.draw(&target, &buf, None, &[&built], ORIGIN)
+        .expect("it draws");
+    let pixels = gpu.read(&target);
+    assert_eq!(
+        pixel(&pixels, 32, [9, 5]),
+        [0x99, 0x33, 0x66, 255],
+        "the earlier object's border is over the later object's halo"
+    );
+    assert_eq!(
+        pixel(&pixels, 32, [8, 0]),
+        [255; 4],
+        "the later object's halo still shows where no earlier ink covers it"
+    );
+    assert_eq!(
+        pixel(&pixels, 32, [10, 5]),
+        [0x99, 0x33, 0x66, 255],
+        "the later object's border is over its own halo"
+    );
     gpu.release_target(target).expect("its own target");
     gpu.release_built(built).expect("its own geometry");
 }

@@ -457,6 +457,19 @@ impl Shell {
                 }
                 return None;
             }
+            WindowEvent::HideUnconfirmed(generation) => {
+                if let Some(peek) = &mut self.peek
+                    && peek
+                        .surfaces
+                        .window()
+                        .is_some_and(|window| window.generation == generation)
+                {
+                    peek.window_hiding = Some(generation);
+                }
+                self.grant_host_dismissed(SettingsHost::Window(generation));
+                self.surface(Event::Window(generation, WindowReport::Closed), now);
+                return None;
+            }
             WindowEvent::Report(generation, report) => {
                 if report == WindowReport::Closed {
                     self.grant_host_dismissed(SettingsHost::Window(generation));

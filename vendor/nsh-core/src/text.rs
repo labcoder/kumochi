@@ -1,3 +1,4 @@
+// Modified for Kumochi: retained text preparation for appends (docs/development/shell-nsh.md).
 use std::{
     any::Any,
     fmt,

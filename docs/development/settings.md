@@ -341,8 +341,11 @@ keyboard behavior remains unverified.
 Taskbar choices use the existing answer FIFO, with a distinct slot kind. The newest unfailed
 pending choice wins until an answer supplies the saved value. The checkbox is unavailable
 without an authoritative view. Failed admission leaves the selection unchanged and General
-explains the failure; no taskbar intent is replayed after disconnect. A successful taskbar
-answer clears only a taskbar refusal, not a name, frame-rate or dock-position refusal.
+explains the failure; no taskbar intent is replayed after disconnect. A taskbar refusal keeps
+its own reason for the connection and saved choice. Another row's refusal or retry doesn't
+replace it, and a taskbar answer leaves that row's warning alone. A taskbar refusal replaces
+an older general notice that belongs to no failed setting, without clearing the account row.
+The dock's global status includes taskbar failures; Bar position reports only its own failed save.
 
 On Windows, `platform/windows/taskbar.rs` owns a separate unowned zero-area window at the
 primary monitor origin. It uses `WS_POPUP | WS_SYSMENU` and exactly

@@ -109,14 +109,15 @@ fn fragment(s: Sample) -> @location(0) vec4<f32> {
 
 // cell: x and y, then width and height, as u16 pairs; anchor: the first baseline's leftmost ink
 // in primitive space; origin: that ink's column and the baseline's row in the cell, a u16 pair;
-// alpha: the label's opacity; recolour: 1 when an override recolours it; ink: its 0xRRGGBB;
-// halo, halo_alpha: its halo's 0xRRGGBB and opacity, zero without one.
+// alpha: the label's opacity; flags: the low bit 1 when an override recolours it, the high half
+// its raster scale in 8.8 fixed; ink: its 0xRRGGBB; halo, halo_alpha: its halo's 0xRRGGBB and
+// opacity, zero without one.
 struct Label {
     cell: vec2<u32>,
     anchor: vec2<f32>,
     origin: u32,
     alpha: f32,
-    recolour: u32,
+    flags: u32,
     ink: u32,
     halo: u32,
     halo_alpha: f32,
@@ -135,7 +136,8 @@ struct Texel {
 
 // Six vertices a label: corners (0, 0), (1, 0), (0, 1), then (0, 1), (1, 0), (1, 1). The anchor
 // goes through the record's pose and is rounded to a whole pixel, half up; the cell hangs from it
-// upright, scaled by the pose's area, so a mirror or a turn moves a label and never flips it.
+// upright, scaled by the pose's area over its raster scale, so a mirror or a turn moves a label
+// and never flips it, and a cell rastered at the scale it draws at lands one texel a pixel.
 @vertex
 fn label_vertex(@builtin(vertex_index) at: u32, @builtin(instance_index) record: u32) -> Texel {
     let r = records[record];
@@ -148,13 +150,12 @@ fn label_vertex(@builtin(vertex_index) at: u32, @builtin(instance_index) record:
         r.pose.y * l.anchor.x + r.pose.w * l.anchor.y + r.place.y,
     );
     let snapped = floor(vec2(clip.x + 1.0, 1.0 - clip.y) * half + 0.5);
-    // shortcut: the atlas is rastered at 96 dpi, so any zoom but 1, a display scale's included,
-    // stretches it bilinearly; raster at the display scale if that loses to GPUI's text there.
     let zoom = sqrt(abs(r.pose.x * r.pose.w - r.pose.z * r.pose.y) * half.x * half.y);
+    let scale = f32(l.flags >> 16u) / 256.0;
     let packed = vec4(l.cell.x & 0xFFFFu, l.cell.x >> 16u, l.cell.y & 0xFFFFu, l.cell.y >> 16u);
     let cell = vec4<f32>(packed);
     let origin = vec2(f32(l.origin & 0xFFFFu), f32(l.origin >> 16u));
-    let pixel = snapped + zoom * (corner * cell.zw - origin);
+    let pixel = snapped + zoom * (corner * cell.zw - origin) / scale;
     let uv = (cell.xy + corner * cell.zw) / vec2<f32>(textureDimensions(atlas));
     return Texel(vec4(pixel.x / half.x - 1.0, 1.0 - pixel.y / half.y, 0.0, 1.0), uv, index, record);
 }
@@ -176,7 +177,7 @@ fn label_fragment(t: Texel) -> @location(0) vec4<f32> {
     if overridden {
         k = k * r.over.w;
     }
-    if l.recolour != 0u {
+    if (l.flags & 1u) != 0u {
         if l.halo_alpha > 0.0 {
             let ink = select(unpack4x8unorm(l.ink).zyx, r.over.xyz, overridden);
             let under = l.halo_alpha * texel.x;

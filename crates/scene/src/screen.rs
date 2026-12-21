@@ -6,6 +6,7 @@ use crate::{
     record::{Anchor, HighlightStyle, ScreenDisplay, Surface, Target},
     text::{Bounded, Finite},
 };
+use std::num::NonZeroU16;
 
 /// The box every stored screen mark carries in place of the model's: one the format accepts.
 pub const PLACEHOLDER_BOX: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
@@ -246,14 +247,12 @@ pub fn without_boxes(step: &Step) -> Step {
     }
 }
 
-/// Canvas units per logical pixel of a stamped screen scene, which sizes its chrome; `None` for
-/// any other scene.
-pub(crate) fn unit(header: &Begin) -> Option<f32> {
+/// Both logical placement scales and the stamped DPI, for physical clearances on screen.
+pub(crate) fn scales(header: &Begin) -> Option<([f32; 2], NonZeroU16)> {
     let display = header
         .display
         .filter(|_| header.surface == Surface::Screen)?;
-    let [x, y] = logical_per_unit(display, header.size?.map(Finite::get))?;
-    Some(1.0 / x.min(y))
+    logical_per_unit(display, header.size?.map(Finite::get))
 }
 
 /// Puts a screen canvas of `size` picture pixels on an overlay covering `overlay`, in the
@@ -263,21 +262,24 @@ pub fn placement(display: ScreenDisplay, size: [f32; 2], overlay: ScreenDisplay)
     if display != overlay {
         return None;
     }
-    let [x, y] = logical_per_unit(display, size)?;
+    let ([x, y], _) = logical_per_unit(display, size)?;
     Some(Affine([x, 0.0, 0.0, y, 0.0, 0.0]))
 }
 
-/// Logical pixels of `display` per canvas unit on each axis, when that is positive and no larger
-/// than a screen scene is prepared for.
-pub(crate) fn logical_per_unit(display: ScreenDisplay, size: [f32; 2]) -> Option<[f32; 2]> {
-    let dpi = f32::from(u16::try_from(display.dpi).ok().filter(|dpi| *dpi > 0)?);
+/// Logical pixels of `display` per canvas unit on each axis and the validated DPI.
+pub(crate) fn logical_per_unit(
+    display: ScreenDisplay,
+    size: [f32; 2],
+) -> Option<([f32; 2], NonZeroU16)> {
+    let dpi = NonZeroU16::new(display.dpi.try_into().ok()?)?;
     let axis = |physical: u32, units: f32| {
         let physical = f32::from(u16::try_from(physical).ok()?);
-        let scale = physical / units * 96.0 / dpi;
+        let scale = physical / units * 96.0 / f32::from(dpi.get());
         (units > 0.0 && scale > 0.0 && scale <= MAX_SCREEN_SCALE).then_some(scale)
     };
-    Some([
+    let scale = [
         axis(display.size[0], size[0])?,
         axis(display.size[1], size[1])?,
-    ])
+    ];
+    Some((scale, dpi))
 }

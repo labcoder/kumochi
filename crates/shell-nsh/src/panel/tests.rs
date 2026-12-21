@@ -21,8 +21,8 @@ use super::*;
 use crate::platform::TextEngine;
 use crate::platform::erase::Screen;
 use crate::platform::settings_view::{
-    Document, GeneralDisplay, GeneralPress, LoginDisplay, NameDisplay, NameInput, Preference,
-    PrivacyDisplay, PrivacyPress,
+    self, Document, GeneralDisplay, GeneralPress, LoginDisplay, NameDisplay, NameInput, Preference,
+    PreferencePress, PrivacyDisplay, PrivacyPress, TaskbarDisplay,
 };
 use crate::platform::shell::tray::QuitAction;
 use crate::words::catalog;
@@ -618,6 +618,7 @@ struct BareSettings<
     const WARNING: bool = false,
     const CUSTOM_POSITION: bool = false,
     const LOGIN: bool = false,
+    const TASKBAR: bool = false,
 >;
 
 type PositionUpdate = Box<dyn FnOnce(&mut Prefs)>;
@@ -687,20 +688,45 @@ fn drive_bare_position(screen: Signal<Screen>, mut prefs: Prefs) {
     }
 }
 
+fn taskbar_display_fixture<const OFFLINE: bool>() -> TaskbarDisplay {
+    TaskbarDisplay {
+        choice: (!OFFLINE).then_some(kumochi_shell_core::settings::TaskbarChoice::Hidden),
+        notice: OFFLINE.then_some(kumochi_shell_core::strings::Text::SettingsTaskbarUnavailable),
+        save_notice: None,
+    }
+}
+
+fn bare_general_press<const WARNING: bool>(screen: Signal<Screen>, press: &GeneralPress) {
+    match press {
+        GeneralPress::WarnOnWorkingQuit(_) if WARNING => screen.update(|s| {
+            std::sync::Arc::make_mut(&mut s.general)
+                .quit_warning
+                .pending = true;
+        }),
+        GeneralPress::Taskbar(_) => screen.update(|s| {
+            let general = std::sync::Arc::make_mut(&mut s.general);
+            general.taskbar.as_mut().expect("capable").save_notice =
+                Some(settings_view::TaskbarSaveNotice::Unsent(
+                    kumochi_shell_core::strings::Text::SettingsUnavailable,
+                ));
+        }),
+        _ => {}
+    }
+}
+
 impl<
     const OFFLINE: bool,
     const GENERAL: bool,
     const WARNING: bool,
     const CUSTOM_POSITION: bool,
     const LOGIN: bool,
-> Component for BareSettings<OFFLINE, GENERAL, WARNING, CUSTOM_POSITION, LOGIN>
+    const TASKBAR: bool,
+> Component for BareSettings<OFFLINE, GENERAL, WARNING, CUSTOM_POSITION, LOGIN, TASKBAR>
 {
     type Props = ();
     type Event = NoEvent;
 
     fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
-        use crate::platform::settings_view::{self, PreferencePress};
-
         let prefs = bare_position_prefs::<CUSTOM_POSITION>();
         let screen = signal(Screen {
             opening: Some(1),
@@ -724,6 +750,7 @@ impl<
                     },
                     ..Default::default()
                 },
+                taskbar: TASKBAR.then(taskbar_display_fixture::<OFFLINE>),
                 login: LoginDisplay {
                     offered: LOGIN,
                     ..LoginDisplay::default()
@@ -771,13 +798,7 @@ impl<
             move |generation, press| {
                 if let PreferencePress::General(press) = &press {
                     GENERAL_PRESSES.with(|all| all.borrow_mut().push((generation, press.clone())));
-                    if WARNING && matches!(press, GeneralPress::WarnOnWorkingQuit(_)) {
-                        screen.update(|s| {
-                            std::sync::Arc::make_mut(&mut s.general)
-                                .quit_warning
-                                .pending = true;
-                        });
-                    }
+                    bare_general_press::<WARNING>(screen, press);
                 }
                 if let PreferencePress::Grant(press) = &press {
                     GRANT_PRESSES.with_borrow_mut(|all| all.push((generation, press.clone())));
@@ -3122,6 +3143,105 @@ fn a_refused_preset_save_restores_the_custom_projection() {
     assert_eq!(restored.position, None);
 }
 
+#[test]
+fn supported_general_has_a_named_taskbar_switch_between_position_and_rate() {
+    let (mut core, items) = mount::<BareSettings<false, true, false, false, false, true>>();
+    let (switch, described_by, disabled) = taskbar_switch(&items).expect("supported taskbar");
+    let described_by = described_by.expect("the switch is described by its notes");
+    assert!(!disabled, "a resolved choice is editable");
+    let label = items_text(&items, "Show in the taskbar");
+    let hint = items_text(&items, "This setting doesn’t change the tray icon");
+    assert!(path_from_root(&items, hint).contains(&described_by));
+    assert!(top(&items, items_text(&items, "Bar position")) < top(&items, label));
+    assert!(top(&items, label) < top(&items, items_text(&items, "Kumo’s frame rate")));
+    GENERAL_PRESSES.with(|all| all.borrow_mut().clear());
+    assert!(core.component_event(
+        switch,
+        EventKind::Press,
+        &EventPayload::Press(PressEvent {
+            clicks: 1,
+            ..PressEvent::default()
+        })
+    ));
+    assert_eq!(
+        GENERAL_PRESSES.take(),
+        [(
+            1,
+            GeneralPress::Taskbar(kumochi_shell_core::settings::TaskbarChoice::Shown)
+        )]
+    );
+}
+
+fn taskbar_switch(items: &[MountItem]) -> Option<(NodeId, Option<NodeId>, bool)> {
+    items.iter().rev().find_map(|item| match item {
+        MountItem::ViewProps { id, props }
+            if props.accessibility.role == AccessibilityRole::Switch
+                && props.accessibility.label.as_deref() == Some("Show in the taskbar") =>
+        {
+            Some((
+                *id,
+                props.accessibility.described_by,
+                props.accessibility.state.disabled,
+            ))
+        }
+        _ => None,
+    })
+}
+
+#[test]
+fn the_first_taskbar_refusal_updates_its_described_live_text_without_moving_focus() {
+    use nsh_core::tailwind::state::FOCUSED;
+
+    let (mut core, mut idle) = mount::<BareSettings<false, true, false, false, false, true>>();
+    let (switch, notes, disabled) = taskbar_switch(&idle).expect("taskbar switch");
+    let notes = notes.expect("described switch");
+    assert!(!disabled);
+    core.set_states(switch, FOCUSED);
+    GENERAL_PRESSES.take();
+    activate_tab(&mut core, switch);
+    let refused = core.commit().expect("first refusal").items;
+    let path = first_live_status_path(
+        &idle,
+        &refused,
+        "Couldn't send that change. Try again in a moment.",
+    );
+    assert!(path.contains(&notes));
+    assert!(!refused.iter().any(|item| match item {
+        MountItem::Remove { id } | MountItem::Delete { id } => *id == switch || path.contains(id),
+        MountItem::Command {
+            command: Command::Focus,
+            ..
+        } => true,
+        _ => false,
+    }));
+    idle.extend(refused);
+    assert_eq!(taskbar_switch(&idle), Some((switch, Some(notes), false)));
+    assert_eq!(
+        idle.iter().rev().find_map(|item| match item {
+            MountItem::ViewProps { id, props } if *id == switch => Some(props.focus_stop(true)),
+            _ => None,
+        }),
+        Some(true)
+    );
+    activate_tab(&mut core, switch);
+    let show = GeneralPress::Taskbar(kumochi_shell_core::settings::TaskbarChoice::Shown);
+    assert_eq!(GENERAL_PRESSES.take(), [(1, show.clone()), (1, show)]);
+}
+
+#[test]
+fn general_omits_unsupported_taskbar_and_disables_unresolved_choice() {
+    let (_, unsupported) = mount::<BareSettings<false, true>>();
+    assert_eq!(taskbar_switch(&unsupported), None);
+    let (_, offline) = mount::<BareSettings<true, true, false, false, false, true>>();
+    let (_, notes, disabled) = taskbar_switch(&offline).expect("offline capable switch");
+    assert!(disabled, "an unresolved choice cannot be changed");
+    let reason = items_text(&offline, "This setting is unavailable right now.");
+    assert!(
+        path_from_root(&offline, reason)
+            .contains(&notes.expect("the disabled reason is described"))
+    );
+}
+
 /// Typing in a name and pressing Quit each send their press under the settings view it was made
 /// on.
 #[test]
@@ -3325,14 +3445,19 @@ fn the_first_quit_warning_refusal_updates_the_text_already_in_its_live_region() 
     });
     core.run_component_tasks();
     let refused = core.commit().expect("the first visible status").items;
-    let status = items_text(&refused, "Couldn't save that setting. Try again.");
+    first_live_status_path(&idle, &refused, "Couldn't save that setting. Try again.");
+    drop(WARNING_REPLIES.take());
+}
+
+fn first_live_status_path(idle: &[MountItem], refused: &[MountItem], message: &str) -> Vec<NodeId> {
+    let status = items_text(refused, message);
     assert!(
         idle.iter().any(|item| matches!(
             item, MountItem::Text { id, text, .. } if *id == status && text.text.is_empty()
         )),
         "the first refusal changes a text the host already knows"
     );
-    let path = path_from_root(&idle, status);
+    let path = path_from_root(idle, status);
     let region = idle
         .iter()
         .find_map(|item| match item {
@@ -3360,7 +3485,7 @@ fn the_first_quit_warning_refusal_updates_the_text_already_in_its_live_region() 
         )),
         "the refusal makes that same region visible"
     );
-    drop(WARNING_REPLIES.take());
+    path
 }
 
 #[test]

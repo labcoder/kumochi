@@ -284,16 +284,28 @@ impl Shell {
         }
     }
 
-    /// Applies a menu's pick. The Windows tray menu kept the foreground for a pick that may open
-    /// a window; unless this one asked for the window or started Quit's question, it goes back
-    /// first.
+    /// Carries the menu's foreground handoff to the exact window ask. If nothing was asked for
+    /// and Quit's question did not start, the foreground goes back first.
     fn picked_from_menu(&mut self, pick: Option<Pick>, now: Instant) -> Option<Request> {
         let from = self.owed.len();
         let request = pick.and_then(|pick| self.picked(pick, now));
-        let window = |owed: &Owed| matches!(owed, Owed::Next(Next::Window(WindowAsk::Show { .. })));
-        if !self.owed[from..].iter().any(window)
-            && !matches!(self.tray.pending, Some((_, Flow::Quit(_))))
-        {
+        for owed in &mut self.owed[from..] {
+            if let Owed::Next(Next::Window(ask)) = owed
+                && let WindowAsk::Show {
+                    generation,
+                    landing,
+                } = *ask
+            {
+                if matches!(pick, Some(Pick::Window(_) | Pick::Settings(_))) {
+                    *ask = WindowAsk::ShowFromMenu {
+                        generation,
+                        landing,
+                    };
+                }
+                return request;
+            }
+        }
+        if !matches!(self.tray.pending, Some((_, Flow::Quit(_)))) {
             self.owed.insert(from, Owed::Next(Next::TrayGiveBack));
         }
         request

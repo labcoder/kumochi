@@ -102,7 +102,10 @@ pub(crate) fn set_in(props: &mut Vec<Prop>, prop: Prop) {
 
 /// A prop that holds an input's text: a sensitive input keeps none ([`crate::sensitive`]).
 pub(crate) fn is_text_value(prop: &Prop) -> bool {
-    matches!(prop, Prop::Value(_) | Prop::DefaultValue(_))
+    matches!(
+        prop,
+        Prop::Value(_) | Prop::StampedValue(_) | Prop::DefaultValue(_)
+    )
 }
 
 /// Sets the prop `prop` makes of `value`: now when it is static, else as a
@@ -761,6 +764,12 @@ impl Input {
     /// [`Self::on_change`]).
     pub fn value(self, text: impl IntoReactive<String>) -> Self {
         self.bind_prop(text, |text: String| Prop::Value(text))
+    }
+
+    /// The text, when the component controls it and writes it: as [`Self::value`], and each
+    /// new stamp sends it again though it did not change ([`crate::StampedValue`]).
+    pub fn stamped_value(self, value: impl IntoReactive<crate::StampedValue>) -> Self {
+        self.bind_prop(value, Prop::StampedValue)
     }
 
     /// The first text, when the input keeps its own.

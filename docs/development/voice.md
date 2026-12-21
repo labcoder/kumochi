@@ -913,8 +913,9 @@ flowchart LR
   surrounding nouns. It preserves
   precision by reading fractional digits, leading zeroes and numbers too large for the
   spell-out rules one digit at a time. It handles localized decimal and grouping marks,
-  percentages and 24-hour clock notation. It leaves alphanumeric identifiers, ISO dates,
-  and dotted tokens that don't fit the selected locale's number notation unchanged.
+  percentages and 24-hour clock notation. It preserves a trailing ellipsis (`…`) as punctuation
+  when spelling a number. It leaves alphanumeric identifiers, ISO dates, and dotted tokens
+  that don't fit the selected locale's number notation unchanged.
   The worker still only accepts English. The reply route spells once, then splits its spoken copy
   at clause or word boundaries when possible, or on a character boundary for a long token.
   Each request fits the escaped byte limit. The original segment still has one sample count

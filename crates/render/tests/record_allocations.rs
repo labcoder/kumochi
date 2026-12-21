@@ -37,7 +37,7 @@ fn writing_four_views_records_allocates_and_frees_nothing() {
         buf.clear();
         for (scene, (frame, cache)) in (0..).zip(frames.iter().zip(&mut caches)) {
             assert_eq!(
-                record(buf, SceneId(scene), None, frame, &mut **cache),
+                record(buf, SceneId(scene), None, None, None, frame, &mut **cache),
                 Ok(true)
             );
         }

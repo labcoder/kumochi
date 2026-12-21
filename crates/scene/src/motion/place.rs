@@ -130,6 +130,23 @@ impl SceneView {
     }
 }
 
+impl Placement {
+    /// The scale a placed screen scene draws at, before the window's own: its placement's area
+    /// square root. Entrance motion scales an object about its pivot, so a frame sampled
+    /// mid-entrance draws smaller, but the placement is where it settles. None for any other
+    /// scene, or one not placed on its overlay.
+    pub(super) fn screen_scale(self) -> Option<f32> {
+        match self.fit {
+            Fit::Screen { placed: true } => {
+                let [a, b, c, d, ..] = self.transform.0;
+                let scale = (a * d - b * c).abs().sqrt();
+                scale.is_finite().then_some(scale)
+            }
+            _ => None,
+        }
+    }
+}
+
 impl PreparedActivation {
     /// Places the candidate before installation, without changing its source view.
     pub fn set_stage(&mut self, stage: Rect) {

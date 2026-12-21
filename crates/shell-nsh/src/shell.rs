@@ -6,6 +6,7 @@ use std::cell::Cell;
 use std::fmt;
 use std::future::{Future, Pending, poll_fn};
 use std::pin::{Pin, pin};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant, SystemTime};
@@ -156,6 +157,7 @@ mod erase;
 mod escape;
 #[path = "shell/general.rs"]
 mod general;
+pub(crate) use general::{TaskbarAttempt, TaskbarRefresh};
 #[path = "shell/grants.rs"]
 mod grants;
 pub(crate) use grants::{GrantPress, Visit};
@@ -225,6 +227,11 @@ pub(crate) enum NativeEvent {
     TrayLost(&'static str),
     /// The tray's menu failed: its fixed line to log.
     Noted(&'static str),
+    Taskbar(
+        TaskbarAttempt,
+        kumochi_shell_core::settings::TaskbarApplication,
+    ),
+    TaskbarRefreshed(TaskbarAttempt, TaskbarRefresh),
     /// The one explicit request to type: the typing panel opens, if it can.
     OpenTyping,
     /// The last run left the window open and this start brings it back, once it can open.
@@ -336,6 +343,8 @@ impl fmt::Debug for NativeEvent {
             Self::Offered { .. } => "Offered",
             Self::TrayLost(_) => "TrayLost",
             Self::Noted(_) => "Noted",
+            Self::Taskbar(..) => "Taskbar",
+            Self::TaskbarRefreshed(..) => "TaskbarRefreshed",
             Self::OpenTyping => "OpenTyping",
             Self::ReopenWindow => "ReopenWindow",
             Self::Erase(_) => "Erase",
@@ -552,14 +561,20 @@ pub(crate) enum WindowEvent {
     Back(Generation, Tab),
     Settings(Generation, SettingsPress),
     Escape(Generation),
-    /// The user pressed the window's close; its `Closed` report follows once the hide is proved.
+    /// The user pressed the window's close; the hide result follows separately.
     Close(Generation),
+    /// The generation's intent has ended, but withdrawal of its host is not proved.
+    HideUnconfirmed(Generation),
     Report(Generation, WindowReport),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum WindowAsk {
     Show {
+        generation: Generation,
+        landing: Landing,
+    },
+    ShowFromMenu {
         generation: Generation,
         landing: Landing,
     },
@@ -787,6 +802,8 @@ pub(crate) enum Next {
     Check(crate::platform::check_source::CheckAsk),
     /// The current brain's confirmed appearance choices.
     Appearance(AppearanceSettings),
+    /// Apply the confirmed taskbar choice on the UI thread, answering this attempt.
+    Taskbar(TaskbarAttempt, Session),
 }
 
 /// What an event owes the root beyond its one answer, in order.
@@ -877,6 +894,7 @@ pub(crate) struct Shell {
     ended: bool,
     /// The brain's settings as the shell last heard them, and the position saves it sent.
     prefs: Settings,
+    taskbar: general::Taskbar,
     shortcut: ShortcutSection,
     /// `VoiceOver` is running, as the Mac last said.
     voice_over: bool,
@@ -1010,6 +1028,7 @@ impl Shell {
             copy: copy::Key::default(),
             voice: announce::PeekVoice::default(),
             voice_models: Os::VOICE_MODELS,
+            taskbar: general::Taskbar::with_setter(Os::SET_TASKBAR),
             devices: voice_settings::Devices::for_host(),
             sample: voice_settings::Sample::default(),
             check: check::CheckOwner::default(),
@@ -1269,6 +1288,14 @@ impl Shell {
             }
             NativeEvent::ProfileFolderFailed => {
                 self.folder_failed = true;
+                None
+            }
+            NativeEvent::Taskbar(attempt, result) => {
+                self.taskbar_answered(attempt, result);
+                None
+            }
+            NativeEvent::TaskbarRefreshed(attempt, refresh) => {
+                self.taskbar_refreshed(attempt, refresh);
                 None
             }
             NativeEvent::PreviewSubmitted(receipt) => {
@@ -2062,6 +2089,7 @@ impl Shell {
             if let Some(answer) = self.prefs.take_quit_warning_answer() {
                 self.quit_warning_answered(generation, answer, now);
             }
+            self.sync_taskbar();
         }
     }
 
@@ -3336,7 +3364,7 @@ pub(crate) fn started(
 pub(crate) struct Quit {
     backstop: Backstop,
     link: Option<LinkHandle>,
-    asked: Cell<bool>,
+    asked: Rc<Cell<bool>>,
 }
 
 /// What a begun quit waits for before `NativeShell`'s `quit()`.
@@ -3356,8 +3384,16 @@ impl Quit {
         Self {
             backstop,
             link,
-            asked: Cell::new(false),
+            asked: Rc::default(),
         }
+    }
+
+    pub(super) fn asked(&self) -> Rc<Cell<bool>> {
+        Rc::clone(&self.asked)
+    }
+
+    pub(crate) fn begun(&self) -> bool {
+        self.asked.get()
     }
 
     /// The first ask arms the backstop's grace, then marks Quit on the link; later asks get
@@ -3403,7 +3439,7 @@ mod native_tests;
 
 #[cfg(test)]
 #[path = "shell_tray_tests.rs"]
-mod tray_tests;
+pub(super) mod tray_tests;
 
 #[cfg(test)]
 #[path = "shell_drawing_tests.rs"]

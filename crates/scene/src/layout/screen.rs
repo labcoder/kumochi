@@ -11,7 +11,7 @@ use crate::{
     ErrorCode, FieldPath, Handle, Op, StepError, WireId,
     display::{Item, Paint, Prim, TextStyle},
     geom::{Affine, Rect, Vec2},
-    limits::{MAX_MARKER_OPACITY, MAX_SPOTLIGHT_DIM},
+    limits::{MAX_MARKER_OPACITY, MAX_SCREEN_SCALE, MAX_SPOTLIGHT_DIM},
     record::{Align, Anchor, Callout, Highlight, HighlightStyle, Rgb, Side, Target},
     screen::{
         ARROW_HEAD, ARROW_LENGTH, LABEL_GAP, LABEL_PAD, LEADER_STROKE, MARK_EDGE, MARK_EDGE_RGB,
@@ -31,6 +31,10 @@ pub(super) struct Screen {
     pub step: WireId,
     /// Canvas units per logical pixel, which sizes the chrome.
     pub unit: f32,
+    /// Canvas units per physical pixel on the less magnified axis.
+    pub pixel: f32,
+    /// Physical pixels per canvas unit at rest, before rounding to the display grid.
+    pub physical: Vec2,
     /// The boxes the step's marks point at, so a label laid out before a later mark of the same
     /// step still keeps off its target.
     pub marked: Vec<Rect>,
@@ -58,7 +62,7 @@ fn grow(rect: Rect, by: f32) -> Rect {
     }
 }
 
-/// Lays out a highlight on the screen surface, where `unit` is canvas units per logical pixel.
+/// Lays out a highlight on the screen surface.
 /// Its box, ring, spotlight, underline and arrow lie wholly outside the target's padded box: a
 /// rounded outline's inner edge is grown by `r(1 - 1/√2)` so its corner arc of radius `r` clears
 /// the padded corner. A marker's wash is the one mark over its thing.
@@ -69,8 +73,9 @@ pub(super) fn highlight(
     state: &LayoutState,
     parent: Option<Handle>,
     cached: Option<&Placed>,
-    unit: f32,
+    screen: &Screen,
 ) -> Result<Geometry, PrepareError> {
+    let unit = screen.unit;
     let target = match cached {
         Some(old) => Rect {
             origin: old.anchors[0],
@@ -87,8 +92,6 @@ pub(super) fn highlight(
         _ => MARK_PAD,
     };
     let pad = highlight.pad.map_or(pad * unit, crate::Finite::get);
-    let (stroke, edge) = (MARK_STROKE * unit, MARK_EDGE * unit);
-    let outline = stroke + edge * 2.0;
     let color = paint(MARK_RGB);
     let padded = grow(target, pad);
     let (long, short) = (
@@ -103,16 +106,10 @@ pub(super) fn highlight(
         _ if long >= short * 3.0 => looped,
         _ => MARK_RADIUS * unit,
     };
-    let (pad, radius) = capped_chrome(
-        build,
-        state,
-        handle,
-        target,
-        highlight.style,
-        pad,
-        radius,
-        outline,
-    );
+    let (pad, radius, edge) =
+        capped_chrome(screen, state, handle, target, highlight.style, pad, radius);
+    let stroke = MARK_STROKE * unit;
+    let outline = stroke + edge * 2.0;
     let padded = grow(target, pad);
     let outer = grow(grow(padded, radius * (1.0 - FRAC_1_SQRT_2)), outline);
     let mut primitives = Vec::with_capacity(6);
@@ -319,36 +316,34 @@ pub(super) fn callout(
             && !rect.intersects(keep_out)
             && taken.iter().all(|other| !rect.intersects(*other))
     };
-    // The leader runs from the label's rounded border to the target's visible border. A side
-    // whose leader crosses another mark, or whose label would cover an earlier leader, is taken
-    // only when no fitting side gives a clear one.
     let end = leader_end(state, &callout.target, own, unit)?;
-    let leader = |rect: Rect| leader_for(rect, &end, unit).0;
-    // The painted segment decides every side: one that had to stop at its field's edge, crosses
-    // another mark or would cover an earlier leader is taken only when none is clear.
-    let clear = |rect: Rect| {
-        let ((from, to), stopped) = leader_for(rect, &end, unit);
-        !stopped
-            && taken
-                .iter()
-                .all(|other| surrounds(*other, own) || !meets(from, to, *other))
-            && !covers(&leaders, rect)
+    let screen = build.screen.as_ref().expect("screen callout");
+    let route = |rect: Rect, previous: Option<&Placed>| {
+        let (line, stopped) = leader_for(rect, &end, unit);
+        if stopped || covers(&leaders, rect, unit) {
+            return (line, false);
+        }
+        let clear = taken
+            .iter()
+            .all(|other| surrounds(*other, own) || !meets(line.0, line.1, *other));
+        let prior = if clear {
+            None
+        } else if let Some(old) = previous.and_then(drawn_leader) {
+            Some(old)
+        } else {
+            return (line, false);
+        };
+        let aligned = physical_leader(rect, &end, screen, line, own, &taken, prior);
+        (aligned.unwrap_or(line), clear || aligned.is_some())
     };
     let named = callout.side.filter(|side| *side != Side::Center);
     let order = named
         .into_iter()
         .chain(SIDES.into_iter().filter(|side| Some(*side) != named));
-    let shown = label_rect(
-        cached.map(|old| Rect::centered(old.anchors[1], size)),
-        order,
-        keep_out,
-        size,
-        &fits,
-        &clear,
-    );
+    let shown = label_rect(cached, order, keep_out, size, &fits, &route);
     // An earlier label with no side left sits out this step and is tried again on the next.
     let (center, rect) = match (shown, cached) {
-        (Some(rect), _) => (rect.center(), rect),
+        (Some((rect, _)), _) => (rect.center(), rect),
         (None, Some(old)) => (
             old.anchors[1],
             Rect::centered(old.anchors[1], Vec2::default()),
@@ -356,10 +351,7 @@ pub(super) fn callout(
         (None, None) => return Err(no_room(build, handle, "callout")),
     };
     let color = paint(MARK_RGB);
-    let primitives: Arc<[Prim]> = if shown.is_none() {
-        Arc::from([])
-    } else {
-        let (from, to) = leader(rect);
+    let primitives: Arc<[Prim]> = if let Some((_, (from, to))) = shown {
         let mut primitives = Vec::with_capacity(3);
         if from != to {
             primitives.push(Prim::Line {
@@ -385,6 +377,8 @@ pub(super) fn callout(
             align: Align::Left,
         });
         Arc::from(primitives)
+    } else {
+        Arc::from([])
     };
     let mut placed = Placed::new(
         Item {
@@ -435,7 +429,19 @@ fn outlined(
 
 /// What a label keeps out of: its target grown by the leader's reach and any object around it,
 /// every mark or object it may not sit on, and the leaders already drawn.
-type Room = (Rect, Vec<Rect>, Vec<(Vec2, Vec2)>);
+type Room = (Rect, Vec<Rect>, Vec<Leader>);
+type Leader = (Vec2, Vec2);
+
+fn drawn_leader(object: &Placed) -> Option<Leader> {
+    object
+        .item
+        .primitives
+        .iter()
+        .find_map(|primitive| match primitive {
+            Prim::Line { points, .. } if points.len() == 2 => Some((points[0], points[1])),
+            _ => None,
+        })
+}
 
 /// The room around a label's target, and the marks and leaders in it.
 fn label_room(
@@ -459,18 +465,7 @@ fn label_room(
     {
         taken.extend(marked(&object.source));
         if matches!(&*object.source, Op::Callout(_)) {
-            leaders.extend(
-                object
-                    .item
-                    .primitives
-                    .iter()
-                    .filter_map(|primitive| match primitive {
-                        Prim::Line { points, .. } if points.len() == 2 => {
-                            Some((points[0], points[1]))
-                        }
-                        _ => None,
-                    }),
-            );
+            leaders.extend(drawn_leader(object));
         }
         if object.item.primitives.is_empty() {
             continue;
@@ -488,12 +483,17 @@ fn label_room(
     Ok((keep_out, taken, leaders))
 }
 
-/// The visible border a leader stops at: its painted rectangle and corner radius, and the
-/// field a hanging mark points at, which the leader must not cross.
+/// The visible border a leader stops at, or the padding around a bare field.
 struct Border {
     rect: Rect,
     radius: f32,
-    field: Option<Rect>,
+    kind: BorderKind,
+}
+
+enum BorderKind {
+    Painted,
+    Hanging(Rect),
+    Padded,
 }
 
 /// The border a leader stops at: the bounds of a mark enclosing the target, or of a referenced
@@ -518,7 +518,7 @@ fn leader_end(
                     return Ok(Border {
                         rect: own,
                         radius,
-                        field: Some(field),
+                        kind: BorderKind::Hanging(field),
                     });
                 }
                 HighlightStyle::Arrow => {
@@ -527,7 +527,7 @@ fn leader_end(
                     return Ok(Border {
                         rect,
                         radius,
-                        field: Some(field),
+                        kind: BorderKind::Hanging(field),
                     });
                 }
                 _ => {}
@@ -536,7 +536,7 @@ fn leader_end(
         return Ok(Border {
             rect: own,
             radius,
-            field: None,
+            kind: BorderKind::Painted,
         });
     }
     let mut end: Option<(Rect, f32)> = None;
@@ -556,11 +556,17 @@ fn leader_end(
             _ => (bounds, radius),
         });
     }
-    let (rect, radius) = end.unwrap_or_else(|| (grow(own, MARK_PAD * unit), 0.0));
-    Ok(Border {
-        rect,
-        radius,
-        field: None,
+    Ok(match end {
+        Some((rect, radius)) => Border {
+            rect,
+            radius,
+            kind: BorderKind::Painted,
+        },
+        None => Border {
+            rect: grow(own, MARK_PAD * unit),
+            radius: 0.0,
+            kind: BorderKind::Padded,
+        },
     })
 }
 
@@ -595,17 +601,236 @@ fn painted_shaft(object: &Placed) -> Option<(Rect, f32)> {
         })
 }
 
-/// The leader a label at `rect` paints, from its rounded border to the target's rounded border,
-/// and whether it had to stop at the near edge of the field its target hangs off. One segment
-/// serves the side checks, the fallback and the painting.
-fn leader_for(rect: Rect, end: &Border, unit: f32) -> ((Vec2, Vec2), bool) {
+fn endpoints(rect: Rect, end: &Border, unit: f32) -> (Vec2, Vec2) {
     let (_, to) = nearest(rect, end.rect);
     let from = rounded(rect, MARK_RADIUS * unit, to);
     let to = rounded(end.rect, end.radius, from);
-    match end.field {
-        Some(field) if meets(from, to, field) => ((from, nearest_point(field, from)), true),
-        _ => ((from, to), false),
+    (from, to)
+}
+
+/// The side choice and its fallback, before improving coverage on a clear side.
+fn leader_for(rect: Rect, end: &Border, unit: f32) -> ((Vec2, Vec2), bool) {
+    let (from, to) = endpoints(rect, end, unit);
+    let line = centred_on_a_logical_pixel(from, to, rect, end, unit);
+    if let BorderKind::Hanging(field) = end.kind {
+        if meets(from, to, field) {
+            return ((from, nearest_point(field, from)), true);
+        }
+        if line != (from, to) && ink_meets(line, unit, field) {
+            return ((from, to), false);
+        }
     }
+    (line, false)
+}
+
+/// A butt-ended axis-aligned stroke extends half its width across, not past, its endpoints.
+#[expect(clippy::float_cmp, reason = "a vertical segment shares its x exactly")]
+fn ink_meets((from, to): (Vec2, Vec2), unit: f32, rect: Rect) -> bool {
+    let half = LEADER_STROKE * unit * 0.5;
+    let (x, y) = if from.x == to.x {
+        (half, 0.0)
+    } else {
+        (0.0, half)
+    };
+    from.x.min(to.x) - x < rect.max().x
+        && from.x.max(to.x) + x > rect.origin.x
+        && from.y.min(to.y) - y < rect.max().y
+        && from.y.max(to.y) + y > rect.origin.y
+}
+
+/// The straight part of a rect's horizontal edges, between its corner arcs.
+fn straight_x(rect: Rect, radius: f32) -> (f32, f32) {
+    let radius = radius.max(0.0).min(rect.size.x.min(rect.size.y) * 0.5);
+    (rect.origin.x + radius, rect.max().x - radius)
+}
+
+/// The straight part of a rect's vertical edges, between its corner arcs.
+fn straight_y(rect: Rect, radius: f32) -> (f32, f32) {
+    let radius = radius.max(0.0).min(rect.size.x.min(rect.size.y) * 0.5);
+    (rect.origin.y + radius, rect.max().y - radius)
+}
+
+struct StraightRun {
+    vertical: bool,
+    at: f32,
+    low: f32,
+    high: f32,
+}
+
+impl StraightRun {
+    fn across(&self, point: Vec2) -> f32 {
+        if self.vertical { point.x } else { point.y }
+    }
+
+    fn moved(&self, (from, to): (Vec2, Vec2), at: f32) -> (Vec2, Vec2) {
+        if self.vertical {
+            (Vec2::new(at, from.y), Vec2::new(at, to.y))
+        } else {
+            (Vec2::new(from.x, at), Vec2::new(to.x, at))
+        }
+    }
+
+    /// A full row must contain its centre. Obstacles alongside that centre limit
+    /// how far the stroke can extend on either side without moving its butt ends.
+    fn clear_slot(
+        &self,
+        (from, to): (Vec2, Vec2),
+        center: f32,
+        half: f32,
+        obstacles: impl Iterator<Item = Rect>,
+    ) -> Option<f32> {
+        let along = |p: Vec2| if self.vertical { p.y } else { p.x };
+        let (a, b) = (along(from), along(to));
+        let mut low = self.low;
+        let mut high = self.high;
+        for rect in obstacles {
+            if along(rect.origin) >= a.max(b) || along(rect.max()) <= a.min(b) {
+                continue;
+            }
+            let (near, far) = (self.across(rect.origin), self.across(rect.max()));
+            if far <= center {
+                low = low.max(far + half);
+            } else if near >= center {
+                high = high.min(near - half);
+            } else {
+                return None;
+            }
+        }
+        (low <= high).then(|| center.clamp(low, high))
+    }
+}
+
+/// Only the straight spans common to both borders can accept a shifted endpoint.
+#[expect(
+    clippy::float_cmp,
+    reason = "a square leader shares its coordinate exactly"
+)]
+fn straight_run(from: Vec2, to: Vec2, rect: Rect, end: &Border, unit: f32) -> Option<StraightRun> {
+    if from == to || !(unit > 0.0 && unit.is_finite()) {
+        return None;
+    }
+    let vertical = from.x == to.x;
+    let (at, label, target) = if vertical {
+        (
+            from.x,
+            straight_x(rect, MARK_RADIUS * unit),
+            straight_x(end.rect, end.radius),
+        )
+    } else if from.y == to.y {
+        (
+            from.y,
+            straight_y(rect, MARK_RADIUS * unit),
+            straight_y(end.rect, end.radius),
+        )
+    } else {
+        return None;
+    };
+    let (low, high) = (label.0.max(target.0), label.1.min(target.1));
+    (low..=high).contains(&at).then_some(StraightRun {
+        vertical,
+        at,
+        low,
+        high,
+    })
+}
+
+fn centred_on_a_logical_pixel(
+    from: Vec2,
+    to: Vec2,
+    rect: Rect,
+    end: &Border,
+    unit: f32,
+) -> (Vec2, Vec2) {
+    let Some(run) = straight_run(from, to, rect, end, unit) else {
+        return (from, to);
+    };
+    let at = ((run.at / unit - 0.5).round() + 0.5) * unit;
+    run.moved((from, to), at.clamp(run.low, run.high))
+}
+
+/// Validate just the prior line if the cached side's logical route is blocked. Otherwise
+/// refine the first clear side within half a logical pixel of the unsnapped run.
+fn physical_leader(
+    rect: Rect,
+    end: &Border,
+    screen: &Screen,
+    line: Leader,
+    own: Rect,
+    taken: &[Rect],
+    prior: Option<Leader>,
+) -> Option<Leader> {
+    let unit = screen.unit;
+    let (from, to) = endpoints(rect, end, unit);
+    let mut run = straight_run(from, to, rect, end, unit)?;
+    let axis = run.across(screen.physical);
+    let old = run.across(line.0);
+    let width = LEADER_STROKE * unit;
+    let half = width * 0.5;
+    let full = |at: f32| ((at - half) * axis).ceil() + 1.0 <= (at + half) * axis;
+    if !(1.0..2.0).contains(&(width * axis)) || full(old) {
+        return None;
+    }
+    run.low = run.low.max(run.at - unit * 0.5);
+    run.high = run.high.min(run.at + unit * 0.5);
+    let hanging = match end.kind {
+        BorderKind::Hanging(field) => Some(field),
+        _ => None,
+    };
+    let obstacles = taken
+        .iter()
+        .copied()
+        .filter(|other| !surrounds(*other, own))
+        .chain(hanging);
+    let safe = |candidate: Leader| {
+        let at = run.across(candidate.0);
+        if (at - run.at).abs() > unit * 0.5 {
+            return false;
+        }
+        let gap = if matches!(end.kind, BorderKind::Padded) {
+            if at <= run.across(own.origin) || at >= run.across(own.max()) {
+                return false;
+            }
+            Some(nearest_point(own, candidate.1))
+        } else {
+            None
+        };
+        !obstacles.clone().any(|other| {
+            ink_meets(candidate, unit, other)
+                || gap.is_some_and(|face| meets(candidate.1, face, other))
+        })
+    };
+    if let Some(previous) = prior {
+        let at = run.across(previous.0);
+        return ((run.low..=run.high).contains(&at)
+            && run.moved(line, at) == previous
+            && full(at)
+            && safe(previous))
+        .then_some(previous);
+    }
+    let origin = run.at * axis;
+    let cell = origin.floor();
+    let mut best = None;
+    for row in [cell, cell - 1.0, cell + 1.0] {
+        if (run.low - half) * axis > row || (run.high + half) * axis < row + 1.0 {
+            continue;
+        }
+        let center = (row + 0.5) / axis;
+        let Some(at) = run.clear_slot(line, center, half, obstacles.clone()) else {
+            continue;
+        };
+        if (at - half) * axis > row || (at + half) * axis < row + 1.0 {
+            continue;
+        }
+        let candidate = run.moved(line, at);
+        if !safe(candidate) {
+            continue;
+        }
+        let key = ((row + 0.5 - origin).abs(), (at - old).abs());
+        if best.is_none_or(|(distance, _)| key < distance) {
+            best = Some((key, candidate));
+        }
+    }
+    best.map(|(_, candidate)| candidate)
 }
 
 /// The point of `rect` nearest `point`.
@@ -616,10 +841,16 @@ fn nearest_point(rect: Rect, point: Vec2) -> Vec2 {
     )
 }
 
-/// Whether any of the segments `from`..`to` passes through `rect`: a later label may not paint
-/// over a leader placed before it.
-fn covers(segments: &[(Vec2, Vec2)], rect: Rect) -> bool {
-    segments.iter().any(|(from, to)| meets(*from, *to, rect))
+/// Straight leaders reserve the same butt-ended ink for a later chip as for an earlier one.
+fn covers(segments: &[(Vec2, Vec2)], rect: Rect, unit: f32) -> bool {
+    segments.iter().any(|&(from, to)| {
+        let delta = to - from;
+        if delta.x == 0.0 || delta.y == 0.0 {
+            ink_meets((from, to), unit, rect)
+        } else {
+            meets(from, to, rect)
+        }
+    })
 }
 
 /// Whether `outer` holds every point of `inner`.
@@ -662,34 +893,27 @@ fn rounded(rect: Rect, radius: f32, toward: Vec2) -> Vec2 {
     core + toward * (radius / length)
 }
 
-/// The mark's padding and corner radius, shortened so its outline stays within half the gap to
-/// the nearest other marked box: the padding first, then the corner growth. The two-tone stroke
-/// is the floor, so marks nearer than it still meet. Only an outlined style shrinks.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "one mark's geometry, each part named at the call"
-)]
+/// Leave a physical pixel of page each side of the midpoint. As space runs out, keep up to half
+/// a pixel of corner growth beyond a 1× outline, so tight corners shrink smoothly. The coloured
+/// stroke and one physical pixel of each white edge take priority over the gap. Allow a third
+/// of the inner radius for the corner: even a three-piece arc's middle chord clears the field.
 fn capped_chrome(
-    build: &Build<'_>,
+    screen: &Screen,
     state: &LayoutState,
     handle: Handle,
     target: Rect,
     style: HighlightStyle,
     pad: f32,
     radius: f32,
-    outline: f32,
-) -> (f32, f32) {
+) -> (f32, f32, f32) {
+    let edge = MARK_EDGE * screen.unit;
     if !matches!(
         style,
         HighlightStyle::Box | HighlightStyle::Ring | HighlightStyle::Spotlight
     ) {
-        return (pad, radius);
+        return (pad, radius, edge);
     }
-    let step = build
-        .screen
-        .as_ref()
-        .map_or(&[][..], |screen| screen.marked.as_slice());
-    let others = step.iter().copied().chain(
+    let others = screen.marked.iter().copied().chain(
         state
             .objects
             .values()
@@ -701,36 +925,48 @@ fn capped_chrome(
         .fold(f32::INFINITY, |nearest, other| {
             nearest.min(separation(target, other))
         });
-    let budget = (nearest * 0.5 - outline).max(0.0);
+    let half = nearest * 0.5;
+    let pixel = screen.pixel;
+    let compact = (MARK_STROKE + 2.0 * MARK_EDGE + 0.5) * pixel;
+    let reach = (half - pixel).max(compact.min(half));
+    let stroke = MARK_STROKE * screen.unit;
+    let edge = edge.min(((reach - stroke) * 0.5).max(pixel));
+    let budget = (reach - (stroke + edge * 2.0)).max(0.0);
+    let radius = radius.min(3.0 * budget);
     let growth = radius * (1.0 - FRAC_1_SQRT_2);
-    if pad + growth <= budget {
-        return (pad, radius);
-    }
-    if growth <= budget {
-        return ((budget - growth).min(pad), radius);
-    }
-    // No room for the corner's growth: the padding is already gone, so the corner keeps the
-    // rest. Never give the padding back as the gap shrinks.
-    (0.0, (budget / (1.0 - FRAC_1_SQRT_2)).min(radius))
+    #[expect(
+        clippy::as_conversions,
+        clippy::cast_possible_truncation,
+        reason = "the quarter-pixel flattening tolerance is exact in f32"
+    )]
+    let flatness = crate::path::TOLERANCE as f32 / MAX_SCREEN_SCALE;
+    let pad = pad.max(flatness).min((budget - growth).max(0.0));
+    (pad, radius, edge)
 }
 
-/// The label's box: the cached place if it still fits, then each side in turn, preferring one
-/// whose leader crosses no mark; the first that fits when none is clear.
+/// Keep the checked leader with its label. Try the cached place first, then each side in
+/// turn, preferring a clear route; keep the first fit when none is clear.
 fn label_rect(
-    cached: Option<Rect>,
+    cached: Option<&Placed>,
     order: impl Iterator<Item = Side>,
     keep_out: Rect,
     size: Vec2,
     fits: &impl Fn(&Rect) -> bool,
-    clear: &impl Fn(Rect) -> bool,
-) -> Option<Rect> {
-    let mut candidates: Vec<Rect> = cached.filter(fits).into_iter().collect();
-    candidates.extend(order.map(|side| beside(keep_out, size, side)).filter(fits));
-    candidates
-        .iter()
-        .copied()
-        .find(|rect| clear(*rect))
-        .or_else(|| candidates.first().copied())
+    route: &impl Fn(Rect, Option<&Placed>) -> (Leader, bool),
+) -> Option<(Rect, Leader)> {
+    let previous = cached.map(|old| (Rect::centered(old.anchors[1], size), Some(old)));
+    let sides = order.map(|side| (beside(keep_out, size, side), None));
+    let mut first = None;
+    for (rect, old) in previous.into_iter().chain(sides) {
+        if fits(&rect) {
+            let (line, clear) = route(rect, old);
+            if clear {
+                return Some((rect, line));
+            }
+            first.get_or_insert((rect, line));
+        }
+    }
+    first
 }
 
 /// The distance between two rects: zero when they meet. An outline grows on both axes, so the
@@ -819,7 +1055,9 @@ fn beside(keep_out: Rect, label: Vec2, side: Side) -> Rect {
 
 #[cfg(test)]
 mod tests {
-    use super::{covers, meets, nearest, separation};
+    use super::{
+        Border, BorderKind, centred_on_a_logical_pixel, covers, meets, nearest, separation,
+    };
     use crate::geom::{Rect, Vec2};
 
     fn rect(x: f32, y: f32, width: f32, height: f32) -> Rect {
@@ -847,23 +1085,106 @@ mod tests {
     }
 
     #[test]
+    fn a_horizontal_leader_centres_on_a_logical_pixel() {
+        let label = rect(0.0, 0.0, 20.0, 10.0);
+        let end = Border {
+            rect: rect(30.0, -5.0, 10.0, 30.0),
+            radius: 0.0,
+            kind: BorderKind::Painted,
+        };
+        let (from, to) = centred_on_a_logical_pixel(
+            Vec2::new(20.0, 5.0),
+            Vec2::new(30.0, 5.0),
+            label,
+            &end,
+            0.5,
+        );
+        assert_eq!((from.x, to.x), (20.0, 30.0), "the ends stay put");
+        assert_eq!(from.y * 2.0, 10.5, "centred on a target pixel");
+        assert_eq!(to.y * 2.0, 10.5, "centred on a target pixel");
+    }
+
+    #[test]
+    fn a_leader_centres_within_a_narrow_straight_edge() {
+        let label = rect(0.0, 0.0, 20.0, 10.0);
+        let end = Border {
+            rect: rect(10.1, 20.0, 0.1, 10.0),
+            radius: 0.0,
+            kind: BorderKind::Painted,
+        };
+        let (from, to) = centred_on_a_logical_pixel(
+            Vec2::new(10.15, 10.0),
+            Vec2::new(10.15, 20.0),
+            label,
+            &end,
+            0.5,
+        );
+        let clamped = end.rect.max().x;
+        assert!(clamped < 10.25, "the pixel centre is past the narrow edge");
+        assert_eq!((from.x, to.x), (clamped, clamped), "clamped to the edge");
+        assert_eq!((from.y, to.y), (10.0, 20.0), "the ends stay put");
+    }
+
+    #[test]
+    fn snapping_does_not_move_a_leader_into_its_hanging_field() {
+        let label = rect(0.0, 304.0, 12.0, 10.0);
+        let end = Border {
+            rect: rect(20.0, 300.0, 12.0, 18.0),
+            radius: 0.0,
+            kind: BorderKind::Hanging(rect(14.0, 309.34375, 2.0, 2.0)),
+        };
+        let ((from, to), stopped) = super::leader_for(label, &end, 0.625);
+        assert!(!stopped);
+        assert_eq!(from, Vec2::new(12.0, 309.0));
+        assert_eq!(to, Vec2::new(20.0, 309.0));
+    }
+
+    #[test]
+    fn an_edge_clamp_must_still_leave_a_full_row_or_keep_the_original_line() {
+        let screen = super::Screen {
+            step: "s".to_owned().try_into().expect("step"),
+            unit: 0.625,
+            pixel: 0.5,
+            physical: Vec2::new(2.0, 2.0),
+            marked: Vec::new(),
+        };
+        let label = rect(0.0, 304.0, 12.0, 10.0);
+        for (low, expected) in [(308.75, 308.75), (308.875, 309.0625)] {
+            let end = Border {
+                rect: rect(20.0, low, 12.0, 309.125 - low),
+                radius: 0.0,
+                kind: BorderKind::Painted,
+            };
+            let (line, stopped) = super::leader_for(label, &end, screen.unit);
+            assert!(!stopped);
+            let (from, to) =
+                super::physical_leader(label, &end, &screen, line, end.rect, &[], None)
+                    .unwrap_or(line);
+            assert_eq!(from, Vec2::new(12.0, expected));
+            assert_eq!(to, Vec2::new(20.0, expected));
+        }
+    }
+
+    #[test]
     fn a_later_chip_may_not_cover_an_earlier_leader() {
         // A leader from a chip's corner into its target, and the chip that would hide its end.
         let earlier = [(Vec2::new(167.0, 93.0), Vec2::new(162.0, 98.0))];
-        assert!(covers(&earlier, rect(161.0, 93.5, 16.0, 15.0)));
+        assert!(covers(&earlier, rect(161.0, 93.5, 16.0, 15.0), 1.0));
         // Beside it, on a free side, the chip keeps the leader whole.
-        assert!(!covers(&earlier, rect(184.0, 93.5, 16.0, 15.0)));
+        assert!(!covers(&earlier, rect(184.0, 93.5, 16.0, 15.0), 1.0));
     }
 
     #[test]
     fn a_chip_flush_with_a_leader_covers_no_ink() {
         let leader = [(Vec2::new(100.0, 100.0), Vec2::new(100.0, 50.0))];
         // Flush with the leader's end: it hides nothing beyond the cap.
-        assert!(!covers(&leader, rect(80.0, 100.0, 40.0, 20.0)));
-        // Beside it: only the boundary is shared.
-        assert!(!covers(&leader, rect(100.0, 60.0, 40.0, 20.0)));
+        assert!(!covers(&leader, rect(80.0, 100.0, 40.0, 20.0), 1.0));
+        let beside = rect(100.0, 60.0, 40.0, 20.0);
+        assert!(!covers(&leader, beside, 0.0));
+        assert!(covers(&leader, beside, 1.0));
+        assert!(!covers(&leader, rect(100.5, 60.0, 40.0, 20.0), 1.0));
         // Across it: the leader runs into the chip's interior.
-        assert!(covers(&leader, rect(80.0, 70.0, 40.0, 40.0)));
+        assert!(covers(&leader, rect(80.0, 70.0, 40.0, 40.0), 1.0));
     }
 
     #[test]
@@ -873,15 +1194,24 @@ mod tests {
         let size = Vec2::new(10.0, 10.0);
         let fits = |_: &Rect| true;
         let order = [Side::Top, Side::Bottom];
-        let below = |rect: Rect| rect.origin.y >= keep_out.max().y;
+        let line = (Vec2::default(), Vec2::default());
         assert_eq!(
-            label_rect(None, order.into_iter(), keep_out, size, &fits, &below),
-            Some(beside(keep_out, size, Side::Bottom))
+            label_rect(
+                None,
+                order.into_iter(),
+                keep_out,
+                size,
+                &fits,
+                &|rect, _| { (line, rect.origin.y >= keep_out.max().y) }
+            ),
+            Some((beside(keep_out, size, Side::Bottom), line))
         );
         // With no clear side, the first that fits is kept.
         assert_eq!(
-            label_rect(None, order.into_iter(), keep_out, size, &fits, &|_| false),
-            Some(beside(keep_out, size, Side::Top))
+            label_rect(None, order.into_iter(), keep_out, size, &fits, &|_, _| (
+                line, false
+            )),
+            Some((beside(keep_out, size, Side::Top), line))
         );
     }
 

@@ -37,16 +37,6 @@ thread_local! {
     static POPOUT_SEEN: Cell<Option<PopoutSeen>> = const { Cell::new(None) };
 }
 
-/// Whether the pop-out's window is visible and whether it's minimized; `None` without one.
-fn popout_seen() -> Option<(bool, bool)> {
-    #[cfg(test)]
-    if let Some(seen) = POPOUT_SEEN.get() {
-        return seen();
-    }
-    let window = MainThreadMarker::new().and_then(binding::popout)?;
-    Some((window.isVisible(), window.isMiniaturized()))
-}
-
 fn key_panel(opening: u64, window: &NSWindow, mtm: MainThreadMarker) -> bool {
     let claimed = CLAIMED.with_borrow(|claim| {
         let (served, held) = claim.as_ref()?;
@@ -140,7 +130,11 @@ impl crate::platform::Panels for super::Mac {
     }
 
     fn popout_hidden() -> bool {
-        popout_seen().is_some_and(|(visible, minimized)| binding::hidden(visible, minimized))
+        #[cfg(test)]
+        if let Some(seen) = POPOUT_SEEN.get() {
+            return seen().is_some_and(|(visible, minimized)| binding::hidden(visible, minimized));
+        }
+        MainThreadMarker::new().is_some_and(binding::popout_hidden)
     }
 
     fn popout_restore(_current: impl Fn() -> bool) -> bool {

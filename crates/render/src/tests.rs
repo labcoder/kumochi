@@ -10,6 +10,7 @@
 mod allocation;
 #[cfg(windows)]
 mod atlas;
+mod backing;
 mod event;
 mod fixture;
 // Direct3D 12 exists on Windows only; elsewhere `Gpu::open` has its own test.
@@ -59,14 +60,14 @@ use kumochi_shell_core::presenter::{
 };
 
 use crate::{
-    BuildInput, Built, Cursor, Failure, FrameBuf, Layer, Mesh, Record, RenderCache, Shape, Sheet,
-    Stager,
+    BuildInput, Built, Color, Cursor, Failure, FrameBuf, GeometryId, Layer, Mesh, Record,
+    RenderCache, Shape, Sheet, Stager,
     limits::{
         BATCH_TEXT_BYTES, INPUT_OBJECTS, INPUT_POINTS, INPUT_PRIMS, LABEL_TEXT_UNITS, PAGE_BYTES,
         RECORDS, ROUND_POINTS, TESSELLATOR_BYTES, UPLOADED,
     },
     record,
-    stage::{LineBuf, Show},
+    stage::{LineBuf, Show, ink_ranges},
 };
 
 /// The family the stage thread shapes labels in, as the measure's tests make theirs.
@@ -240,6 +241,7 @@ fn fixed_bytes_is_what_the_buffers_reserve_the_label_page_and_lyons_allowance() 
         + Show::new().reserved()
         + BuildInput::new().reserved()
         + Mesh::new().reserved()
+        + Mesh::cards().reserved()
         + Sheet::new().reserved()
         + PAGE_BYTES
         + LABEL_TEXT_UNITS * size_of::<u16>()
@@ -658,6 +660,8 @@ fn no_debug_output_carries_a_label() {
         &mut buf,
         SceneId(1),
         None,
+        None,
+        None,
         &fixture::sample(&view),
         &mut *cache,
     )
@@ -727,7 +731,7 @@ fn records_follow_paint_items_range_for_range() {
     let frame = fixture::sample(&view);
     let mut buf = FrameBuf::new();
     assert_eq!(
-        record(&mut buf, SceneId(7), None, &frame, &mut *boxed),
+        record(&mut buf, SceneId(7), None, None, None, &frame, &mut *boxed),
         Ok(true)
     );
     let [picture] = buf.pictures() else {
@@ -810,6 +814,8 @@ fn an_empty_frame_lists_nothing_and_a_foreign_cache_is_stale() {
             &mut buf,
             SceneId(1),
             None,
+            None,
+            None,
             &fixture::sample(&empty),
             &mut *boxed
         ),
@@ -818,12 +824,12 @@ fn an_empty_frame_lists_nothing_and_a_foreign_cache_is_stale() {
     let view = fixture::view("s", &labelled("go"), &mut GlobalBudget::default());
     let frame = fixture::sample(&view);
     assert_eq!(
-        record(&mut buf, SceneId(1), None, &frame, &mut *boxed),
+        record(&mut buf, SceneId(1), None, None, None, &frame, &mut *boxed),
         Err(Failure::Stale)
     );
     let mut other = cache(0, 1, &[]);
     assert_eq!(
-        record(&mut buf, SceneId(1), None, &frame, &mut other),
+        record(&mut buf, SceneId(1), None, None, None, &frame, &mut other),
         Err(Failure::Stale)
     );
     assert!(buf.pictures().is_empty(), "nothing was listed");
@@ -839,7 +845,7 @@ fn records_fill_their_reservation_exactly_and_refuse_past_it() {
     buf.fill_records(filler(0, 0, 0), RECORDS - items);
     let reservation = buf.reservation();
     assert_eq!(
-        record(&mut buf, SceneId(1), None, &frame, &mut *boxed),
+        record(&mut buf, SceneId(1), None, None, None, &frame, &mut *boxed),
         Ok(true)
     );
     assert_eq!(
@@ -850,7 +856,7 @@ fn records_fill_their_reservation_exactly_and_refuse_past_it() {
     let mut buf = FrameBuf::new();
     buf.fill_records(filler(0, 0, 0), RECORDS - items + 1);
     assert_eq!(
-        record(&mut buf, SceneId(1), None, &frame, &mut *boxed),
+        record(&mut buf, SceneId(1), None, None, None, &frame, &mut *boxed),
         Err(Failure::Build)
     );
     assert!(
@@ -860,7 +866,15 @@ fn records_fill_their_reservation_exactly_and_refuse_past_it() {
     let mut buf = FrameBuf::new();
     for scene in 0..4 {
         assert_eq!(
-            record(&mut buf, SceneId(scene), None, &frame, &mut *boxed),
+            record(
+                &mut buf,
+                SceneId(scene),
+                None,
+                None,
+                None,
+                &frame,
+                &mut *boxed
+            ),
             Ok(true)
         );
     }
@@ -871,7 +885,7 @@ fn records_fill_their_reservation_exactly_and_refuse_past_it() {
         .collect();
     let reservation = buf.reservation();
     assert_eq!(
-        record(&mut buf, SceneId(4), None, &frame, &mut *boxed),
+        record(&mut buf, SceneId(4), None, None, None, &frame, &mut *boxed),
         Err(Failure::Build)
     );
     assert_eq!(buf.pictures(), listed, "a fifth picture is refused");
@@ -883,12 +897,19 @@ fn records_fill_their_reservation_exactly_and_refuse_past_it() {
         );
     }
     assert_eq!(buf.reservation(), reservation);
+    assert_eq!(
+        buf.record_count(),
+        written.iter().map(Vec::len).sum::<usize>(),
+        "no record of the refused picture stays"
+    );
     let empty = fixture::view("e", &[], &mut GlobalBudget::default());
     let mut cache = Stager::new().stage(&empty);
     assert_eq!(
         record(
             &mut buf,
             SceneId(5),
+            None,
+            None,
             None,
             &fixture::sample(&empty),
             &mut *cache
@@ -924,7 +945,7 @@ fn a_rect_builds_its_corners_at_the_scale_it_was_charged() {
     let mut boxed = Stager::new().stage(&view);
     let mut buf = FrameBuf::new();
     assert_eq!(
-        record(&mut buf, SceneId(1), None, &frame, &mut *boxed),
+        record(&mut buf, SceneId(1), None, None, None, &frame, &mut *boxed),
         Ok(true)
     );
     let (mut input, mut mesh) = (BuildInput::new(), Mesh::new());
@@ -1480,4 +1501,127 @@ fn of_piece(mesh: &Mesh, piece: u32) -> impl Iterator<Item = &crate::Vertex> {
     mesh.vertices()
         .iter()
         .filter(move |vertex| vertex.piece == piece)
+}
+
+#[test]
+fn ink_ranges_skip_halo_prefixes_and_coalesce_plain_primitives() {
+    let starts = [0, 5, 9, 14, 20];
+    let halos = [2, 0, 3, 0];
+    assert_eq!(
+        ink_ranges(&starts, &halos, 0..4).collect::<Vec<_>>(),
+        vec![2..9, 12..20],
+        "the first two primitives' ink joins, then the third's halo splits it"
+    );
+    assert_eq!(
+        ink_ranges(&starts, &halos, 1..3).collect::<Vec<_>>(),
+        vec![5..9, 12..14],
+        "a span starting past a halo"
+    );
+    assert_eq!(
+        ink_ranges(&starts, &halos, 4..4).count(),
+        0,
+        "an empty span"
+    );
+}
+
+#[test]
+fn a_split_objects_ink_ranges_leave_out_each_parts_halo() {
+    let id = GeometryId(77);
+    let halo = Some(Color {
+        rgb: 0xFF_FF_FF,
+        opacity: 1.0,
+    });
+    let shape = |x: f32| Shape::Rect {
+        rect: [x, 0.0, 8.0, 8.0],
+        radius: 0.0,
+        segments: 0,
+        fill: Some(Color {
+            rgb: 0x33_66_99,
+            opacity: 1.0,
+        }),
+        border: Some((
+            Color {
+                rgb: 0x99_33_66,
+                opacity: 1.0,
+            },
+            1.0,
+            true,
+        )),
+    };
+    let (mut input, mut mesh) = (BuildInput::new(), Mesh::new());
+    input.begin(id, Cursor::START, halo).expect("first part");
+    input.object().expect("object");
+    input.shape(shape(0.0)).expect("first shape");
+    input
+        .end(Some(Cursor { object: 0, prim: 1 }))
+        .expect("continues");
+    mesh.begin(id);
+    mesh.extend(&input).expect("the first batch builds");
+    input.wipe();
+    input
+        .begin(id, Cursor { object: 0, prim: 1 }, halo)
+        .expect("second part");
+    input.object().expect("the same object continues");
+    input.shape(shape(12.0)).expect("second shape");
+    input.end(None).expect("last part");
+    mesh.extend(&input).expect("the second batch builds");
+    input.wipe();
+    mesh.finish().expect("finished");
+    let record = filler(0, 0, 2);
+    let full = mesh.range(&record).expect("the object's range");
+    let first_halo = mesh.halo_range(0);
+    let second_halo = mesh.halo_range(1);
+    assert!(!first_halo.is_empty(), "the first part's halo");
+    assert!(!second_halo.is_empty(), "the continuation's halo");
+    assert_eq!(
+        mesh.ink_ranges(&record),
+        Some(vec![
+            first_halo.end..second_halo.start,
+            second_halo.end..full.end,
+        ]),
+        "each part's ink starts after its own halo"
+    );
+}
+
+#[test]
+fn a_parts_halos_are_recorded_under_its_first_primitive() {
+    let under = Prim::Rect {
+        rect: Rect {
+            origin: Vec2::new(0.0, 0.0),
+            size: Vec2::new(8.0, 8.0),
+        },
+        radius: 0.0,
+        fill: Some(paint()),
+        border: Some((paint(), 1.0)),
+    };
+    let over = Prim::Rect {
+        rect: Rect {
+            origin: Vec2::new(6.0, 0.0),
+            size: Vec2::new(8.0, 8.0),
+        },
+        radius: 0.0,
+        fill: None,
+        border: Some((paint(), 1.0)),
+    };
+    let prims: Arc<[Prim]> = Arc::from(vec![under, over]);
+    let sources = vec![
+        (handle(0), 1.0, Arc::clone(&prims), true),
+        (handle(1), 1.0, prims, true),
+    ];
+    let cache = RenderCache::of(1, Some(paint()), sources);
+    let (mut input, mut mesh) = (BuildInput::new(), Mesh::new());
+    build(&mut input, &mut mesh, &cache).expect("it builds");
+
+    assert!(!mesh.halo_range(0).is_empty(), "the first object's halo");
+    assert!(mesh.halo_range(1).is_empty(), "its second primitive");
+    assert!(!mesh.halo_range(2).is_empty(), "the second object's halo");
+    assert!(mesh.halo_range(3).is_empty(), "its second primitive");
+    for prim in [0, 2] {
+        for at in mesh.halo_range(prim) {
+            let index = mesh.indices()[usize::try_from(at).expect("an index position")];
+            let vertex = &mesh.vertices()[usize::try_from(index).expect("a vertex index")];
+            let piece = mesh.pieces()[usize::try_from(vertex.piece).expect("a piece index")];
+            assert_eq!(piece.layer, Layer::Halo, "primitive {prim}'s halo");
+        }
+    }
 }
