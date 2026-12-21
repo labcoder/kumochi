@@ -7,14 +7,16 @@ use std::os::windows::fs::{MetadataExt as _, OpenOptionsExt as _};
 use std::os::windows::io::AsRawHandle as _;
 use std::path::Path;
 
+use windows::Wdk::Storage::FileSystem::{FileFsDeviceInformation, NtQueryVolumeInformationFile};
+use windows::Wdk::System::SystemServices::{FILE_FS_DEVICE_INFORMATION, FILE_REMOTE_DEVICE};
 use windows::Win32::Foundation::HANDLE;
 use windows::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_DEVICE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_OFFLINE,
     FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS, FILE_ATTRIBUTE_RECALL_ON_OPEN,
     FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, FILE_FLAG_SEQUENTIAL_SCAN,
-    FILE_REMOTE_PROTOCOL_INFO, FILE_SHARE_READ, FILE_TYPE_DISK, FileRemoteProtocolInfo,
-    GetFileInformationByHandleEx, GetFileType,
+    FILE_SHARE_READ, FILE_TYPE_DISK, GetFileType,
 };
+use windows::Win32::System::IO::IO_STATUS_BLOCK;
 
 /// A directory, a link or other reparse point, a device, or a file whose content isn't here:
 /// reading one would follow it, reach a device, or fetch the content from elsewhere.
@@ -61,20 +63,23 @@ fn check(file: &File) -> io::Result<u64> {
     if metadata.file_attributes() & REFUSED != 0 || !metadata.is_file() {
         return Err(io::ErrorKind::InvalidInput.into());
     }
-    let mut remote = FILE_REMOTE_PROTOCOL_INFO::default();
-    let size = u32::try_from(size_of::<FILE_REMOTE_PROTOCOL_INFO>()).expect("a small struct");
-    // SAFETY: `remote` is the struct this class fills, with its true size; `handle` is borrowed.
+    let mut device = FILE_FS_DEVICE_INFORMATION::default();
+    let mut status = IO_STATUS_BLOCK::default();
+    let size = u32::try_from(size_of::<FILE_FS_DEVICE_INFORMATION>()).expect("a small struct");
+    // SAFETY: `device` is the struct this class fills, with its true size, and `status` the block
+    // the call writes; `handle` is borrowed.
     let asked = unsafe {
-        GetFileInformationByHandleEx(
+        NtQueryVolumeInformationFile(
             handle,
-            FileRemoteProtocolInfo,
-            (&raw mut remote).cast(),
+            &raw mut status,
+            (&raw mut device).cast(),
             size,
+            FileFsDeviceInformation,
         )
     };
-    // Only a remote file answers. A local one fails the query, and not with one code to match:
-    // Windows CI's local temp file didn't answer `ERROR_INVALID_PARAMETER`.
-    if asked.is_ok() {
+    // The device under the handle marks itself remote, so a share or a mapped drive is refused
+    // however it was named; a failed query is refused too.
+    if asked.is_err() || device.Characteristics & FILE_REMOTE_DEVICE != 0 {
         return Err(io::ErrorKind::InvalidInput.into());
     }
     Ok(metadata.len())
