@@ -8,7 +8,8 @@ const TRIANGLES: [u32; 18] = [0, 1, 2, 2, 1, 3, 2, 3, 4, 4, 3, 5, 4, 5, 6, 6, 5,
 const _: () = assert!(
     HOLD_LINE.len() * VERTICES_PER_LAYER_PAIR * (ROUND_POINTS - 1) <= LINE_VERTICES
         && HOLD_LINE.len() * TRIANGLES.len() * (ROUND_POINTS - 1) <= LINE_INDICES
-        && HOLD_LINE.len() == LINE_PIECES
+        && HOLD_LINE.len() == LINE_PIECES,
+    "the analytic core and edge fit the reserved hold slot"
 );
 
 pub(crate) struct HoldMesh<'a> {

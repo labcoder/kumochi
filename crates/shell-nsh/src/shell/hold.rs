@@ -1117,12 +1117,11 @@ impl Shell {
         // Its watch may have left the wait as it was asked; the ticket is answered either way.
         let waiting = (self.watch.as_mut())
             .filter(|watch| asked && matches!(watch.phase, WatchPhase::Covering(_, None)));
-        match waiting {
-            Some(watch) => watch.phase = WatchPhase::Covering(held, Some(ticket)),
-            None => {
-                self.fade_picture(input, now);
-                self.hold_covered(ticket, Err(Error::Busy), now);
-            }
+        if let Some(watch) = waiting {
+            watch.phase = WatchPhase::Covering(held, Some(ticket));
+        } else {
+            self.fade_picture(input, now);
+            self.hold_covered(ticket, Err(Error::Busy), now);
         }
     }
 

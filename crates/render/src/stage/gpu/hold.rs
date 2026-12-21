@@ -282,25 +282,7 @@ impl Gpu {
             );
         }
         if let Some(mesh) = mesh {
-            self.line.len = 0;
-            let [vertices, indices, pieces] = mesh.counts();
-            let staged = scoped(&self.device, || {
-                stage::<VERTEX_WORDS>(
-                    &self.queue,
-                    &self.line.vertices,
-                    vertices,
-                    mesh.vertices().flat_map(|vertex| vertex_words(&vertex)),
-                )?;
-                stage::<1>(&self.queue, &self.line.indices, indices, mesh.indices())?;
-                stage::<PIECE_WORDS>(
-                    &self.queue,
-                    &self.line.pieces,
-                    pieces,
-                    mesh.pieces().flat_map(|piece| piece_words(&piece)),
-                )
-            });
-            self.staged(staged)?;
-            self.line.len = u32::try_from(indices).map_err(|_| GpuFailure::Budget)?;
+            self.upload_hold_mesh(&mesh)?;
         }
         let mask = self.hold.as_mut().ok_or(GpuFailure::Mismatch)?;
         let clock_changed = mask
@@ -316,6 +298,29 @@ impl Gpu {
             });
             self.staged(staged)?;
         }
+        Ok(())
+    }
+
+    fn upload_hold_mesh(&mut self, mesh: &HoldMesh<'_>) -> Result<(), GpuFailure> {
+        self.line.len = 0;
+        let [vertices, indices, pieces] = mesh.counts();
+        let staged = scoped(&self.device, || {
+            stage::<VERTEX_WORDS>(
+                &self.queue,
+                &self.line.vertices,
+                vertices,
+                mesh.vertices().flat_map(|vertex| vertex_words(&vertex)),
+            )?;
+            stage::<1>(&self.queue, &self.line.indices, indices, mesh.indices())?;
+            stage::<PIECE_WORDS>(
+                &self.queue,
+                &self.line.pieces,
+                pieces,
+                mesh.pieces().flat_map(|piece| piece_words(&piece)),
+            )
+        });
+        self.staged(staged)?;
+        self.line.len = u32::try_from(indices).map_err(|_| GpuFailure::Budget)?;
         Ok(())
     }
 }

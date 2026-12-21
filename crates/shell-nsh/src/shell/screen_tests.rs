@@ -471,7 +471,7 @@ fn a_drawn_hold_waits_for_its_frozen_frame_and_releases_only_that_faded_ink() {
     use kumochi_protocol::geometry::VisiblePoint;
 
     let up = Instant::now();
-    let down = up - Duration::from_millis(1250);
+    let down = up.checked_sub(Duration::from_millis(1250)).unwrap();
     let (mut shell, stage, heard) = screen_ready(down);
     let (join, _) = screen_hold(&mut shell, &stage, down);
     let Scenes::Drawn(drawings) = &mut shell.scenes else {
@@ -570,7 +570,7 @@ fn a_drawn_hold_waits_for_its_frozen_frame_and_releases_only_that_faded_ink() {
 #[test]
 fn a_drawn_hold_has_two_refresh_intervals_to_freeze_or_releases_voice_only() {
     let up = Instant::now();
-    let down = up - Duration::from_millis(1250);
+    let down = up.checked_sub(Duration::from_millis(1250)).unwrap();
     let (mut shell, stage, heard) = screen_ready(down);
     let (join, _) = screen_hold(&mut shell, &stage, down);
     let Scenes::Drawn(drawings) = &mut shell.scenes else {
@@ -587,12 +587,12 @@ fn a_drawn_hold_has_two_refresh_intervals_to_freeze_or_releases_voice_only() {
     shell.drawn();
     let frozen = stage.hold_answer(1250, Some(up)).expect("frozen frame");
     receipt(&mut shell, join, up);
-    shell.due(bound - Duration::from_nanos(1));
+    shell.due(bound.checked_sub(Duration::from_nanos(1)).unwrap());
     assert_eq!(shell.picture_due(), Some(bound));
     assert_eq!(counts(&told(&heard)), (0, 0));
     shell.stage_at(frozen, bound);
     assert_eq!(shell.picture_due(), None);
-    assert!(exclusions(&mut shell).is_empty());
+    assert_eq!(exclusions(&mut shell), []);
     assert_eq!(counts(&told(&heard)), (0, 1));
     shell.due(bound);
     assert_eq!(counts(&told(&heard)), (0, 0));

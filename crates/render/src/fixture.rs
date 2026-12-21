@@ -219,6 +219,9 @@ impl Stage {
     }
 
     /// The answer to the oldest frame, with the clock its hold actually drew.
+    ///
+    /// # Panics
+    /// If that frame carries no hold or did not use the requested frozen clock.
     #[must_use]
     pub fn hold_answer(&self, elapsed_ms: u32, frozen_at: Option<Instant>) -> Option<Event> {
         self.answer(Outcome::Presented, None).map(|event| {
@@ -251,7 +254,6 @@ impl Stage {
     }
 
     /// A tick due on the fixture's clock.
-    #[must_use]
     pub fn tick_at(&self, at: Instant, interval: Option<Duration>) -> Event {
         let tick = Tick { at, interval };
         Event::report(&self.inbox, Report::Tick(tick))

@@ -2,7 +2,9 @@
 
 use std::time::Instant;
 
-use kumochi_protocol::geometry::{DisplayRef, PhysicalPoint, VisibleTrail, trail_first};
+use kumochi_protocol::geometry::{
+    DisplayRef, PhysicalPoint, VisiblePath, VisibleTrail, trail_first,
+};
 use kumochi_protocol::message::GestureId;
 use kumochi_render::HoldLine;
 use kumochi_shell_core::input::path::PathRecorder;
@@ -35,7 +37,7 @@ impl ReleaseTarget {
     pub(crate) fn empty(self) -> VisibleTrail {
         VisibleTrail {
             display: self.display,
-            path: Default::default(),
+            path: VisiblePath::default(),
         }
     }
 }

@@ -588,6 +588,7 @@ pub(crate) enum WindowAsk {
 
 /// Whether the hold a capture is for was admitted as a screen hold, or a typed send's check
 /// asked for the screen.
+#[derive(Clone, Copy)]
 enum Admission {
     /// Only the tests ask for a capture no hold admitted.
     #[cfg_attr(
@@ -2225,15 +2226,14 @@ impl Shell {
         let current = live && self.watch_current(&watch, now);
         if current {
             if let WatchPhase::Covering(held, ticket) = watch.phase {
-                let ticket = match ticket {
-                    Some(ticket) => match self.hold_covered(ticket, Ok(watch.lease), now) {
-                        Some(ticket) => Some(ticket),
-                        None => {
-                            self.fade_picture(watch.input, now);
-                            return self.capture.revoke();
-                        }
-                    },
-                    None => None,
+                let ticket = if let Some(ticket) = ticket {
+                    let Some(covered) = self.hold_covered(ticket, Ok(watch.lease), now) else {
+                        self.fade_picture(watch.input, now);
+                        return self.capture.revoke();
+                    };
+                    Some(covered)
+                } else {
+                    None
                 };
                 if let CaptureFor::Turn(turn) = watch.input
                     && !self.typed_covered(turn)

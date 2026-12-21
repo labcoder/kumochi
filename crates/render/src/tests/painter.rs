@@ -11,7 +11,9 @@ use std::{
 };
 
 use kumochi_protocol::{
-    geometry::{DisplayRef, PhysicalPoint, PhysicalRect, TrailSample, VisibleTrail, WindowRef},
+    geometry::{
+        DisplayRef, PhysicalPoint, PhysicalRect, TrailSample, VisiblePath, VisibleTrail, WindowRef,
+    },
     message::{
         DataToShell, GestureId, LeaseGeneration, SceneDescriptorV1, SceneId, SceneSnapshotChunk,
     },
@@ -363,7 +365,7 @@ fn an_admitted_stationary_trail_repaints_until_it_can_freeze_as_a_blank() {
         painter.visible_hold(line.gesture),
         Some(VisibleTrail {
             display: line.display,
-            path: Default::default()
+            path: VisiblePath::default()
         })
     );
 }
