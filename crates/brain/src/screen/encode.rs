@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use super::capture::Failure;
-use super::ink::{InkBounds, paint};
+use super::ink::{InkBounds, ReleaseInk, paint, paint_visible};
 use super::mask::Completeness;
 use super::sanitize::{SanitizedFrame, intersection};
 use super::wire::{CaptureId, Refusal};
@@ -121,7 +121,7 @@ pub(crate) fn overview(frame: &SanitizedFrame<'_>) -> Result<Encoded, Failure> {
 
 /// [`overview`] under a cap of `cap` JPEG bytes.
 pub(crate) fn overview_within(frame: &SanitizedFrame<'_>, cap: usize) -> Result<Encoded, Failure> {
-    overview_inked(frame, cap, &[]).map(|(encoded, _)| encoded)
+    overview_inked(frame, cap, &ReleaseInk::default()).map(|(encoded, _)| encoded)
 }
 
 /// [`overview_within`] with `ink`, a pointer's path in physical pixels, painted on the scaled
@@ -129,7 +129,7 @@ pub(crate) fn overview_within(frame: &SanitizedFrame<'_>, cap: usize) -> Result<
 pub(crate) fn overview_inked(
     frame: &SanitizedFrame<'_>,
     cap: usize,
-    ink: &[PhysicalPoint],
+    ink: &ReleaseInk,
 ) -> Result<(Encoded, Option<InkBounds>), Failure> {
     let (meta, _) = frame.image();
     let size = overview_size(meta.display.size);
@@ -144,7 +144,15 @@ pub(crate) fn overview_inked(
 pub(crate) fn crop(frame: &SanitizedFrame<'_>, region: PhysicalRect) -> Result<Encoded, Failure> {
     let (meta, _) = frame.image();
     let region = crop_rect(region, meta.display).ok_or(Refusal::Invalid)?;
-    encode(frame, region, region.size, Some(region), JPEG_CAP, &[]).map(|(encoded, _)| encoded)
+    encode(
+        frame,
+        region,
+        region.size,
+        Some(region),
+        JPEG_CAP,
+        &ReleaseInk::default(),
+    )
+    .map(|(encoded, _)| encoded)
 }
 
 fn overview_size(size: [u32; 2]) -> [u32; 2] {
@@ -201,10 +209,13 @@ fn encode(
     size: [u32; 2],
     crop: Option<PhysicalRect>,
     cap: usize,
-    ink: &[PhysicalPoint],
+    ink: &ReleaseInk,
 ) -> Result<(Encoded, Option<InkBounds>), Failure> {
     let mut rgb = Zeroizing::new(resample(frame, region, size));
-    let inked = paint(&mut rgb, size, region, ink);
+    let inked = match ink {
+        ReleaseInk::Opaque(path) => paint(&mut rgb, size, region, &path.0),
+        ReleaseInk::Visible(ink) => paint_visible(&mut rgb, size, region, &ink.path),
+    };
     let mut jpeg = Zeroizing::new(Vec::with_capacity(cap));
     let mut out = Capped {
         bytes: &mut jpeg,

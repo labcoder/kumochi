@@ -1,4 +1,8 @@
-use kumochi_protocol::geometry::PointerPath;
+use std::num::NonZeroU8;
+
+use kumochi_protocol::geometry::{
+    DisplayRef, PointerPath, VisiblePath, VisiblePoint, VisibleTrail,
+};
 
 use super::*;
 
@@ -10,6 +14,71 @@ fn display(id: u64, point: PhysicalPoint, ink: Vec<PhysicalPoint>) -> Request {
         excluded: 5,
         ink: PointerPath(ink),
     }
+}
+
+fn visible_display(id: u64, end: i32) -> Request {
+    let path = VisiblePath::try_from(
+        [-4, end]
+            .map(|x| VisiblePoint {
+                point: PhysicalPoint([x, 1]),
+                alpha: NonZeroU8::new(128).unwrap(),
+            })
+            .to_vec(),
+    )
+    .unwrap();
+    Request::DisplayVisible {
+        key: key(id),
+        ticket: TicketWire::new(CaptureId(id), id, [91; 16], 30_000, FAR),
+        point: PhysicalPoint([-3, 1]),
+        excluded: 5,
+        ink: VisibleTrail {
+            display: DisplayRef(DISPLAY),
+            path,
+        },
+    }
+}
+
+#[test]
+fn visible_display_uses_the_same_wire_tag_in_debug_as_in_release() {
+    assert_eq!(
+        postcard::to_allocvec(&visible_display(1, -1)).unwrap()[0],
+        6
+    );
+}
+
+#[test]
+fn the_worker_refuses_out_of_display_ink_and_seals_valid_ink_at_its_original_opacity() {
+    let rig = Rig::start(None, None, None);
+    rig.send(1, &visible_display(1, 0));
+    assert_eq!(
+        rig.reply(),
+        (1, Reply::Refused(Refusal::Invalid)),
+        "a sample outside the named display must be refused before capture"
+    );
+    rig.send(2, &visible_display(1, -1));
+    assert_eq!(rig.reply(), (2, Reply::Refused(Refusal::Reused)));
+
+    rig.send(3, &visible_display(3, -1));
+    rig.acquired(3);
+    rig.send(4, &Request::Seal(key(3)));
+    let (id, reply) = rig.reply();
+    let Reply::Sealed(sealed, context) = reply else {
+        panic!("not sealed: {reply:?}")
+    };
+    assert_eq!((id, sealed), (4, key(3)));
+    let jpeg = image::load_from_memory_with_format(context.jpeg(), image::ImageFormat::Jpeg)
+        .unwrap()
+        .to_rgb8();
+    let pixel = jpeg.get_pixel(1, 1).0;
+    assert!(
+        pixel
+            .into_iter()
+            .zip([173, 55, 119])
+            .all(|(actual, expected)| actual.abs_diff(expected) < 12),
+        "half-opacity pink over gray, allowing for JPEG: {pixel:?}"
+    );
+    rig.scrubbed();
+    rig.finish();
 }
 
 #[test]
