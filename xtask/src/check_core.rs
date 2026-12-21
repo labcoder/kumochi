@@ -19,7 +19,7 @@ use anyhow::{Context as _, Result, ensure};
 
 /// The crates the core may depend on directly, dev-dependencies included. A change that gives
 /// the core a dependency adds it here, so the new line is reviewed.
-const DEPENDENCIES: [&str; 32] = [
+const DEPENDENCIES: [&str; 33] = [
     "arc-swap",
     "async-channel",
     "block2",
@@ -31,6 +31,7 @@ const DEPENDENCIES: [&str; 32] = [
     "kumochi-audio",
     "kumochi-brain",
     "kumochi-logging",
+    "kumochi-process",
     "kumochi-protocol",
     "kumochi-scene",
     "kumochi-session",
