@@ -148,7 +148,7 @@ pub(super) fn popout_hidden(mtm: MainThreadMarker) -> bool {
     if !hidden(window.isVisible(), window.isMiniaturized())
         || !view
             .window()
-            .is_some_and(|current| std::ptr::eq(&*current, &*window))
+            .is_some_and(|current| std::ptr::eq(&raw const *current, &raw const *window))
     {
         return false;
     }
@@ -156,7 +156,7 @@ pub(super) fn popout_hidden(mtm: MainThreadMarker) -> bool {
     POPOUT.with_borrow_mut(|held| {
         let Some(held) = held
             .as_mut()
-            .filter(|held| std::ptr::eq(&*held.view, &*view))
+            .filter(|held| std::ptr::eq(&raw const *held.view, &raw const *view))
         else {
             return false;
         };
@@ -335,14 +335,14 @@ impl NamingMarker {
     fn parked(&self) -> Option<Retained<NSWindow>> {
         let parked = POPOUT.with_borrow(|held| {
             let held = held.as_ref()?;
-            std::ptr::eq(&*held.view, &*self.view)
+            std::ptr::eq(&raw const *held.view, &raw const *self.view)
                 .then(|| held.parked.clone())
                 .flatten()
         })?;
         let window = parked.load()?;
         self.view
             .window()
-            .is_some_and(|parent| std::ptr::eq(&*parent, &*window))
+            .is_some_and(|parent| std::ptr::eq(&raw const *parent, &raw const *window))
             .then_some(window)
     }
 
@@ -359,7 +359,7 @@ impl NamingMarker {
             Sight::Visible
         };
         self.parked()
-            .is_some_and(|current| std::ptr::eq(&*current, &*window))
+            .is_some_and(|current| std::ptr::eq(&raw const *current, &raw const *window))
             .then_some(sight)
     }
 }
