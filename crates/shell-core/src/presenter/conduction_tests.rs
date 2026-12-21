@@ -1063,7 +1063,7 @@ fn onset_installs_once_and_only_accepted_paint_reports_shown() {
     assert_eq!(p.next_wake(ms(now, 3)), Some(onset));
     assert_eq!(
         p.timed_wake(ms(now, 3)),
-        Some((onset, super::owner::WakeKind::Ordinary))
+        Some((onset, crate::presenter::owner::WakeKind::Ordinary))
     );
     p.advance(GENERATION, ms(now, 50)).expect("before onset");
     assert_eq!(bound(&p, LIVE), 0);

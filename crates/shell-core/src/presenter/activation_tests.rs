@@ -754,7 +754,7 @@ fn a_wake_whose_head_is_no_longer_due_drops_its_request_and_drains() {
     assert_eq!(wake, ms(now, 250));
     assert_eq!(
         presenter.timed_wake(painted),
-        Some((wake, super::owner::WakeKind::AuthoredRest))
+        Some((wake, crate::presenter::owner::WakeKind::AuthoredRest))
     );
     let dispatched = presenter.completed(held.run(), painted).expect("admitted");
     assert_eq!(super::credit(&dispatched), super::FRAME);
