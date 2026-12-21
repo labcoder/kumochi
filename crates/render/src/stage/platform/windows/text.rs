@@ -45,6 +45,9 @@ pub(crate) struct Shaped {
     pub(crate) left: f32,
     /// The face's ascent at this size: where each line's baseline sits below its top.
     pub(crate) ascent: f32,
+    /// Whether the page's width or height limited it: wrapped narrower than asked, cut, or
+    /// taller than it.
+    pub(crate) limited: bool,
 }
 
 /// One family's shaping for the measure, on this thread.
@@ -188,6 +191,7 @@ impl Shaper {
             unwrapped
         };
         let kept = fit.kept(metrics(&layout)?.lineCount)?;
+        let limited = kept.cut || kept.capped || kept.clipped;
         if kept.cut {
             let shown = self.cut(text, &format, &layout, kept.lines, kept.size[0])?;
             layout = self.laid(&shown, &format, fit.wrap)?;
@@ -212,6 +216,7 @@ impl Shaper {
             left: metrics.left,
             layout,
             ascent,
+            limited,
         })
     }
 

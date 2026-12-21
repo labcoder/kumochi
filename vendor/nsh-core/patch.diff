@@ -25,6 +25,101 @@ index f228a06..147bb73 100644
  version = "0.9.0"
  optional = true
  
+diff --git a/src/animation/driver.rs b/src/animation/driver.rs
+index 4c671e9..2916fc5 100644
+--- a/src/animation/driver.rs
++++ b/src/animation/driver.rs
+@@ -1,3 +1,4 @@
++// Modified for Kumochi: preserve the last animation sample across retargets (docs/development/shell-nsh.md).
+ //! Animation drivers. All are closed-form functions of elapsed time, so the
+ //! result does not depend on frame rate or dropped frames.
+
+@@ -46,7 +47,7 @@ pub(crate) struct Running {
+     velocity: f32,
+     /// First frame time (seconds); set on the first step.
+     start: Option<f64>,
+-    /// The frame time (seconds) of the last step.
++    /// The time of the last sample, including one inherited on retarget.
+     last: Option<f64>,
+     /// Its start came from its own first step, and no display frame has
+     /// followed it yet ([`Running::commit_first_frame`]).
+@@ -61,7 +62,12 @@ impl Running {
+         self
+     }
+
+-    /// The frame time (seconds) of its last step: where an animation that
++    pub(crate) fn retargeted_at(mut self, sample: f64) -> Self {
++        self.last = Some(sample);
++        self.starting_at(sample)
++    }
++
++    /// The time (seconds) of its last sample: where an animation that
+     /// replaces it starts, holding the value and velocity of that frame.
+     pub(crate) fn last_step(&self) -> Option<f64> {
+         self.last
+diff --git a/src/animation/graph.rs b/src/animation/graph.rs
+index debc769..ce9bf69 100644
+--- a/src/animation/graph.rs
++++ b/src/animation/graph.rs
+@@ -1,3 +1,4 @@
++// Modified for Kumochi: preserve the last animation sample across retargets (docs/development/shell-nsh.md).
+ use std::cell::Cell;
+
+ use rustc_hash::FxHashMap;
+@@ -1360,10 +1361,11 @@ impl Graph {
+         let mut new = Running::new(animation, driver, *value, *velocity);
+         // Replacing one in motion, it goes on from that one's last frame,
+         // where `value` and `velocity` were taken: started on the next
+-        // frame instead, a value retargeted on every frame (one following
+-        // the pointer) would never move.
+-        if let Some(start) = start.or_else(|| running.as_ref().and_then(Running::last_step)) {
++        // frame instead, a value retargeted between samples would never move.
++        if let Some(start) = start {
+             new = new.starting_at(start);
++        } else if let Some(sample) = running.as_ref().and_then(Running::last_step) {
++            new = new.retargeted_at(sample);
+         }
+         if let Some(old) = running.replace(new) {
+             finished.push(Finished {
+@@ -2863,6 +2865,38 @@ mod tests {
+         }
+     }
+
++    #[test]
++    fn a_timing_retargeted_twice_between_samples_keeps_moving() {
++        let mut g = Graph::default();
++        let mut finished = Vec::new();
++        values(&mut g, &mut finished, &[1]);
++        let driver = Driver::Timing {
++            to: 1.0,
++            duration_ms: 1000.0,
++            easing: Easing::Linear,
++            delay_ms: 0.0,
++            frame_rate: Some(24.0),
++        };
++        let begin = |g: &mut Graph, finished: &mut Vec<Finished>, animation| {
++            g.apply(
++                AnimationOp::Start {
++                    node: 1,
++                    animation,
++                    driver,
++                },
++                finished,
++            );
++        };
++        begin(&mut g, &mut finished, 1);
++        g.tick_frame(0.0, &mut finished);
++        for (first, at, want) in [(2, 0.050, 0.05), (4, 0.100, 0.0975)] {
++            begin(&mut g, &mut finished, first);
++            begin(&mut g, &mut finished, first + 1);
++            g.tick_frame(at, &mut finished);
++            assert_eq!(g.value(1), Some(want), "progress at {at} s");
++        }
++    }
++
+     fn timing(to: f32, ms: f32) -> Driver {
+         Driver::Timing {
+             to,
 diff --git a/src/core/append_text.rs b/src/core/append_text.rs
 new file mode 100644
 index 0000000..2d8c569
@@ -398,7 +493,7 @@ index 37f94db..4b4d2e8 100644
  
      /// Puts `FOCUS_VISIBLE` on the focus while it shows and takes it off
 diff --git a/src/core/components.rs b/src/core/components.rs
-index 3f98e58..4a7aea3 100644
+index 3f98e58..b7adbe2 100644
 --- a/src/core/components.rs
 +++ b/src/core/components.rs
 @@ -1,3 +1,4 @@
@@ -406,7 +501,27 @@ index 3f98e58..4a7aea3 100644
  //! Rust components in the core ([`crate::element`]): creating instances,
  //! expanding their views into nodes (once: what changes later comes as
  //! patches, [`super::views`]), placing JS children and slots, and routing
-@@ -4012,7 +4013,7 @@ impl<M: TextEngine> Core<M> {
+@@ -1480,8 +1481,9 @@ pub(super) struct Components {
+     next_screen_color: u32,
+     /// Requests on local paths (`pick_paths`, `open_path`, ...), by
+     /// request id: their answers.
+-    file_requests: FxHashMap<u32, FileAnswer>,
+-    next_file_request: u32,
++    pub(super) file_requests: FxHashMap<u32, FileAnswer>,
++    pub(super) pick_backend: Option<crate::file_dialog::PickBackend>,
++    pub(super) next_file_request: u32,
+     /// HTTP requests of tasks (`ui::fetch`), by request id: what arrived
+     /// so far and the answer.
+     fetches: FxHashMap<u32, PendingFetch>,
+@@ -1656,6 +1658,7 @@ impl Default for Components {
+             screen_colors: FxHashMap::default(),
+             next_screen_color: 1,
+             file_requests: FxHashMap::default(),
++            pick_backend: None,
+             next_file_request: 1,
+             next_clipboard_read: 1,
+             picks: FxHashMap::default(),
+@@ -4012,7 +4015,7 @@ impl<M: TextEngine> Core<M> {
      ) -> Option<(SharedString, NodeId)> {
          match (new, old) {
              (Some(content), Some((old, raw))) => {
@@ -415,7 +530,7 @@ index 3f98e58..4a7aea3 100644
                      let _ = self.apply_op(Op::SetText {
                          id: raw,
                          text: content.as_str().to_owned(),
-@@ -4081,9 +4082,8 @@ impl<M: TextEngine> Core<M> {
+@@ -4081,9 +4084,8 @@ impl<M: TextEngine> Core<M> {
          } else {
              None
          };
@@ -427,7 +542,7 @@ index 3f98e58..4a7aea3 100644
          inst.handlers.clear();
          inst.event_handlers.clear();
          inst.responders.clear();
-@@ -4157,7 +4157,10 @@ impl<M: TextEngine> Core<M> {
+@@ -4157,7 +4159,10 @@ impl<M: TextEngine> Core<M> {
              user,
          );
          let text = self.reconcile_text(host, host, el.text.take(), old_text);
@@ -439,7 +554,7 @@ index 3f98e58..4a7aea3 100644
              Self::keep_bound(
                  inst,
                  host,
-@@ -4165,6 +4168,7 @@ impl<M: TextEngine> Core<M> {
+@@ -4165,6 +4170,7 @@ impl<M: TextEngine> Core<M> {
                  &el.style,
                  classes.clone(),
                  text.clone(),
@@ -447,7 +562,7 @@ index 3f98e58..4a7aea3 100644
              );
          }
          // The host listens to its component's events, JS's and those the
-@@ -6207,7 +6211,7 @@ impl<M: TextEngine> Core<M> {
+@@ -6207,7 +6213,7 @@ impl<M: TextEngine> Core<M> {
              (Some(p), None) => (p.attrs, p.style, p.classes),
              (None, _) => (Attrs::default(), StyleRefinement::default(), (None, None)),
          };
@@ -456,7 +571,7 @@ index 3f98e58..4a7aea3 100644
          self.apply_slot_attrs(node, host, &el.attrs, &old_attrs, Some(&mut *inst));
          let classes = self.apply_el_styles(
              node,
-@@ -6218,7 +6222,15 @@ impl<M: TextEngine> Core<M> {
+@@ -6218,7 +6224,15 @@ impl<M: TextEngine> Core<M> {
              None,
          );
          if bound.is_some() {
@@ -473,7 +588,7 @@ index 3f98e58..4a7aea3 100644
          }
          // Its events are the component's first (`component_event` finds it
          // by its host); the node stays JS's or the placing view's.
-@@ -6370,7 +6382,7 @@ impl<M: TextEngine> Core<M> {
+@@ -6370,7 +6384,7 @@ impl<M: TextEngine> Core<M> {
          } else {
              old_list
          };
@@ -482,7 +597,7 @@ index 3f98e58..4a7aea3 100644
          let (component, virtual_list) = match std::mem::replace(&mut el.kind, ElKind::Plain) {
              ElKind::Component(c) => (Some(c), None),
              ElKind::VirtualList(list) => (None, Some(list)),
-@@ -6501,7 +6513,10 @@ impl<M: TextEngine> Core<M> {
+@@ -6501,7 +6515,10 @@ impl<M: TextEngine> Core<M> {
              None,
          );
          let text = self.reconcile_text(id, host, el.text.take(), old_text);
@@ -494,7 +609,7 @@ index 3f98e58..4a7aea3 100644
              Self::keep_bound(
                  inst,
                  id,
-@@ -6509,6 +6524,7 @@ impl<M: TextEngine> Core<M> {
+@@ -6509,6 +6526,7 @@ impl<M: TextEngine> Core<M> {
                  &el.style,
                  classes.clone(),
                  text.clone(),
@@ -502,7 +617,7 @@ index 3f98e58..4a7aea3 100644
              );
          }
          let events = self.apply_handlers(host, id, &el, old_events, EventMask::default(), inst);
-@@ -7320,6 +7336,11 @@ impl<M: TextEngine> Core<M> {
+@@ -7320,6 +7338,11 @@ impl<M: TextEngine> Core<M> {
      /// A native event on node `id`: true when a component handled it (its
      /// own parts' events never reach JS, which does not know them).
      pub fn component_event(&mut self, id: NodeId, kind: EventKind, payload: &EventPayload) -> bool {
@@ -514,7 +629,7 @@ index 3f98e58..4a7aea3 100644
          let _entered = self.components.runtime.enter();
          self.flush_js_children();
          // A Rust text block's final layout, for its `on_text_layout`.
-@@ -7388,6 +7409,48 @@ impl<M: TextEngine> Core<M> {
+@@ -7388,6 +7411,48 @@ impl<M: TextEngine> Core<M> {
          (id, payload)
      }
  
@@ -563,7 +678,73 @@ index 3f98e58..4a7aea3 100644
      /// Whether node `id` has a listener for `event` (a JS handler or a Rust
      /// component's), as the platform sees it mounted. The engine skips
      /// nodes without one when it fans a key notification out.
-@@ -9309,7 +9372,17 @@ impl<M: TextEngine> Core<M> {
+@@ -8646,16 +8711,57 @@ impl<M: TextEngine> Core<M> {
+                     answer.deliver(Vec::new(), Some(refused));
+                     return;
+                 }
+-                let id = self.components.next_file_request;
++                let mut id = self.components.next_file_request;
++                while self.components.file_requests.contains_key(&id) {
++                    id = id.wrapping_add(1);
++                }
++                if let FileRequest::OwnedOpen(ticket) = &request {
++                    let owner = ticket.owner();
++                    let mounted = owner != ROOT_ID
++                        && self.id_in_tree(owner)
++                        && self.window_ids.values().any(|(node, _)| *node == owner);
++                    let (Some(backend), Some(window), FileAnswer::Owned(origin, _, _)) = (
++                        self.components.pick_backend.clone().filter(|_| mounted),
++                        self.windows.get_mut(&owner),
++                        &answer,
++                    ) else {
++                        answer.deliver(
++                            Vec::new(),
++                            Some("owned file selection is unavailable".into()),
++                        );
++                        return;
++                    };
++                    let mount = window.picks.get_or_insert_with(|| {
++                        Rc::new(crate::element::desktop::PickMount(origin.clone()))
++                    });
++                    if !mount.0.ptr_eq(origin) {
++                        answer.deliver(
++                            Vec::new(),
++                            Some("file selection needs a mounted window".into()),
++                        );
++                        return;
++                    }
++                    if !ticket.bind(backend, id) {
++                        answer.deliver(Vec::new(), None);
++                        return;
++                    }
++                }
+                 self.components.next_file_request = id.wrapping_add(1);
+                 self.components.file_requests.insert(id, answer);
+-                let _ = self.apply_op(Op::Command {
+-                    id: crate::ROOT_ID,
+-                    command: Command::FileRequest {
+-                        id,
+-                        request: Box::new(request),
+-                    },
+-                });
++                if self
++                    .apply_op(Op::Command {
++                        id: crate::ROOT_ID,
++                        command: Command::FileRequest {
++                            id,
++                            request: Box::new(request),
++                        },
++                    })
++                    .is_err()
++                    && let Some(FileAnswer::Owned(_, control, _)) =
++                        self.components.file_requests.get(&id)
++                {
++                    control.refuse("file request submission failed");
++                }
+             }
+         }
+     }
+@@ -9309,7 +9415,17 @@ impl<M: TextEngine> Core<M> {
                          }),
                          _ => None,
                      };
@@ -582,7 +763,26 @@ index 3f98e58..4a7aea3 100644
                      self.apply_actions();
                      if let Err(message) = result {
                          log::error!(target: "js", "the tray's click failed: {message}");
-@@ -10268,3 +10341,48 @@ fn page_content(url: &str) -> bool {
+@@ -9557,7 +9673,17 @@ impl<M: TextEngine> Core<M> {
+                 else {
+                     return false;
+                 };
+-                if let Some(answer) = self.components.file_requests.remove(request) {
++                if let Some(FileAnswer::Owned(_, control, _)) =
++                    self.components.file_requests.get(request)
++                {
++                    if control.ready()
++                        && paths.is_empty()
++                        && error.is_none()
++                        && let Some(answer) = self.components.file_requests.remove(request)
++                    {
++                        answer.deliver(Vec::new(), None);
++                    }
++                } else if let Some(answer) = self.components.file_requests.remove(request) {
+                     answer.deliver(paths.clone(), error.clone());
+                 }
+                 true
+@@ -10268,3 +10394,48 @@ fn page_content(url: &str) -> bool {
      url.contains(':')
          && (scheme.eq_ignore_ascii_case("data") || scheme.eq_ignore_ascii_case("blob"))
  }
@@ -786,7 +986,7 @@ index ae5519b..12c67e7 100644
      fn bottom_aligned_list_preserves_native_bottom_bounce() {
          let mut l = list(20, 50.0, 400.0);
 diff --git a/src/core/mod.rs b/src/core/mod.rs
-index 6c63e63..d563c5f 100644
+index 6c63e63..bbfc815 100644
 --- a/src/core/mod.rs
 +++ b/src/core/mod.rs
 @@ -1,3 +1,5 @@
@@ -915,7 +1115,20 @@ index 6c63e63..d563c5f 100644
                  Ok(())
              }
          }
-@@ -4800,6 +4854,10 @@ impl<M: TextEngine> Core<M> {
+@@ -4173,6 +4227,12 @@ impl<M: TextEngine> Core<M> {
+         let mut ids: Vec<NodeId> = self.windows.keys().copied().collect();
+         ids.sort_unstable();
+         for id in ids {
++            if self.windows[&id].picks.is_some()
++                && !self.key(id).is_ok_and(|key| self.in_tree(key))
++                && let Some(record) = self.windows.get_mut(&id)
++            {
++                record.picks = None;
++            }
+             let Some(diff) = self.windows.get_mut(&id).and_then(|r| r.take_diff()) else {
+                 continue;
+             };
+@@ -4800,6 +4860,10 @@ impl<M: TextEngine> Core<M> {
                  // silence as the writer having stopped.
                  continue;
              };
@@ -926,7 +1139,7 @@ index 6c63e63..d563c5f 100644
              // A culled view is made for it.
              if !self.nodes[key as usize].created && !self.uncull(key) {
                  continue;
-@@ -6678,6 +6736,10 @@ impl<M: TextEngine> Core<M> {
+@@ -6678,6 +6742,10 @@ impl<M: TextEngine> Core<M> {
              DesktopCommand::SetMenu(Some(items)) | DesktopCommand::PopupMenu { items, .. } => {
                  *items = checked(items, &mut check);
              }
@@ -937,7 +1150,7 @@ index 6c63e63..d563c5f 100644
              DesktopCommand::SetTray(Some(tray)) => {
                  check(&mut tray.icon);
                  tray.menu = checked(&tray.menu, &mut check);
-@@ -7643,6 +7705,7 @@ impl<M: TextEngine> Core<M> {
+@@ -7643,6 +7711,7 @@ impl<M: TextEngine> Core<M> {
                      let b = &mut scroll.behavior;
                      match prop {
                          ScrollProp::Paging(on) => b.paging = on,
@@ -945,18 +1158,21 @@ index 6c63e63..d563c5f 100644
                          ScrollProp::SnapInterval(v) => b.snap_interval = v.max(Points::ZERO),
                          ScrollProp::SnapOffsets(v) => b.snap_offsets = v,
                          ScrollProp::SnapAlignment(a) => b.snap_alignment = a,
-@@ -8650,7 +8713,9 @@ impl<M: TextEngine> Core<M> {
+@@ -8649,8 +8718,11 @@ impl<M: TextEngine> Core<M> {
+                     flags |= dirty::NATIVE;
                  }
              }
-             Prop::Value(value) => {
+-            Prop::Value(value) => {
 -                if let Some(input) = node.input.as_mut() {
++            // A stamped value's new stamp alone re-sends the prop; the text decides as for `value`.
++            Prop::Value(value) | Prop::StampedValue(crate::StampedValue { text: value, .. }) => {
 +                if let Some(input) = node.input.as_mut()
 +                    && !input.config.sensitive
 +                {
                      input.value_set = true;
                      if input.value != value {
                          input.value = value;
-@@ -8662,6 +8727,7 @@ impl<M: TextEngine> Core<M> {
+@@ -8662,6 +8734,7 @@ impl<M: TextEngine> Core<M> {
              Prop::DefaultValue(value) => {
                  if let Some(input) = node.input.as_mut()
                      && !input.value_set
@@ -964,7 +1180,7 @@ index 6c63e63..d563c5f 100644
                  {
                      input.value_set = true;
                      input.value = value;
-@@ -8669,6 +8735,22 @@ impl<M: TextEngine> Core<M> {
+@@ -8669,6 +8742,22 @@ impl<M: TextEngine> Core<M> {
                      self.measure_input(key);
                  }
              }
@@ -987,7 +1203,7 @@ index 6c63e63..d563c5f 100644
              prop => {
                  let Some(input) = node.input.as_mut() else {
                      return Ok(());
-@@ -8689,6 +8771,8 @@ impl<M: TextEngine> Core<M> {
+@@ -8689,6 +8778,8 @@ impl<M: TextEngine> Core<M> {
                          c.placeholder_color = color;
                          false
                      }
@@ -996,7 +1212,7 @@ index 6c63e63..d563c5f 100644
                      Prop::Secure(secure) => {
                          c.secure = secure;
                          false
-@@ -11367,8 +11451,13 @@ impl<M: TextEngine> Core<M> {
+@@ -11367,8 +11458,13 @@ impl<M: TextEngine> Core<M> {
              };
              let mut flags = std::mem::take(&mut node.dirty);
              node.queued = false;
@@ -1012,7 +1228,7 @@ index 6c63e63..d563c5f 100644
                      flags |= dirty::TEXT_MOUNT;
                  }
                  // Whether it shows characters (`terminal_layout::Role`).
-@@ -12165,7 +12254,28 @@ impl<M: TextEngine> Core<M> {
+@@ -12165,7 +12261,28 @@ impl<M: TextEngine> Core<M> {
              .layout
              .expect("text block has layout");
          let colors_at_draw = self.text_engine.draws_colors_from_text();
@@ -1041,7 +1257,7 @@ index 6c63e63..d563c5f 100644
          cx.deferred = deferred;
          cx.spacers = spacers;
          let pretty_changed = cx.pretty.is_some() != pretty;
-@@ -12173,14 +12283,15 @@ impl<M: TextEngine> Core<M> {
+@@ -12173,14 +12290,15 @@ impl<M: TextEngine> Core<M> {
              cx.pretty = pretty.then(|| Box::new(Pretty::new()));
              cx.laid_out = None;
          }
@@ -1059,7 +1275,7 @@ index 6c63e63..d563c5f 100644
              && !inserted
              && cx.alignments == alignments
              && cx.options == options
-@@ -12194,7 +12305,8 @@ impl<M: TextEngine> Core<M> {
+@@ -12194,7 +12312,8 @@ impl<M: TextEngine> Core<M> {
          // from the text: its typesetting, measurements and final layout all
          // stand; the new text is mounted with the layout drawn (a fitted
          // text has a layout of its own text, made again).
@@ -1069,7 +1285,7 @@ index 6c63e63..d563c5f 100644
              && cx.alignments == alignments
              && cx.options == options
              && colors_at_draw
-@@ -12213,11 +12325,16 @@ impl<M: TextEngine> Core<M> {
+@@ -12213,11 +12332,16 @@ impl<M: TextEngine> Core<M> {
              return true;
          }
          cx.metadata_changed = false;
@@ -1088,7 +1304,7 @@ index 6c63e63..d563c5f 100644
          // Platform typesetting state embeds colors too (unless it draws
          // them from the text, above): rebuild it.
          cx.prepared = None;
-@@ -12227,7 +12344,9 @@ impl<M: TextEngine> Core<M> {
+@@ -12227,7 +12351,9 @@ impl<M: TextEngine> Core<M> {
              p.reset();
          }
          if !same_layout {
@@ -1099,7 +1315,7 @@ index 6c63e63..d563c5f 100644
              cx.cache = None;
              cx.baseline = None;
              cx.same_lines = None;
-@@ -13684,9 +13803,7 @@ impl<M: TextEngine> Core<M> {
+@@ -13684,9 +13810,7 @@ impl<M: TextEngine> Core<M> {
                      // a window's resize does to most text, typeset for nothing.
                      Some(l) if keeps_lines(cx, l, size) => (l.layout.clone(), false),
                      _ => {
@@ -1110,7 +1326,7 @@ index 6c63e63..d563c5f 100644
                          let layout =
                              engine.layout(prepared, Size::new(typeset(size.width), size.height));
                          (layout, true)
-@@ -13712,8 +13829,9 @@ impl<M: TextEngine> Core<M> {
+@@ -13712,8 +13836,9 @@ impl<M: TextEngine> Core<M> {
              // Release the platform typesetting state (CTFramesetter, PangoLayout,
              // IDWriteTextLayout) once final layout is produced. Live window
              // resizes keep it until `set_resizing(false)` to avoid re-preparing
@@ -1122,7 +1338,7 @@ index 6c63e63..d563c5f 100644
                  cx.prepared = None;
              }
          }
-@@ -13726,7 +13844,9 @@ impl<M: TextEngine> Core<M> {
+@@ -13726,7 +13851,9 @@ impl<M: TextEngine> Core<M> {
          {
              let mut prepared = std::mem::take(&mut self.measure_cache.prepared_layouts);
              for layout in prepared.drain(..) {
@@ -1133,7 +1349,7 @@ index 6c63e63..d563c5f 100644
                      cx.prepared = None;
                  }
              }
-@@ -15447,9 +15567,7 @@ fn lines_in_box<M: TextEngine>(
+@@ -15447,9 +15574,7 @@ fn lines_in_box<M: TextEngine>(
      if measured.height.0 <= height.0 + SLACK {
          return None;
      }
@@ -1144,7 +1360,7 @@ index 6c63e63..d563c5f 100644
      let layout = engine.layout(prepared, Size::new(width, measured.height));
      let lines = engine.lines(&layout);
      let (fit, total) = match lines.as_slice() {
-@@ -15812,9 +15930,7 @@ fn text_baseline<M: TextEngine>(
+@@ -15812,9 +15937,7 @@ fn text_baseline<M: TextEngine>(
      {
          return baseline;
      }
@@ -1155,7 +1371,7 @@ index 6c63e63..d563c5f 100644
      let baseline = engine.first_baseline(prepared, Points(width));
      cx.baseline = Some((width, baseline));
      baseline
-@@ -16023,10 +16139,11 @@ fn measure_text<M: TextEngine>(
+@@ -16023,10 +16146,11 @@ fn measure_text<M: TextEngine>(
          return size;
      }
      let typed = max_width.map(Points);
@@ -1168,7 +1384,7 @@ index 6c63e63..d563c5f 100644
              Some(size) => size,
              None => {
                  cx.estimated = true;
-@@ -16045,7 +16162,7 @@ fn measure_text<M: TextEngine>(
+@@ -16045,7 +16169,7 @@ fn measure_text<M: TextEngine>(
      }
      // A limit on lines cuts the last one to the width.
      let greedy = engine.breaks_lines_greedily() && cx.text.max_lines == 0;
@@ -1177,7 +1393,7 @@ index 6c63e63..d563c5f 100644
          Some(size) => size,
          None => {
              // Far from the screen during a resize: it keeps its height for
-@@ -16059,9 +16176,10 @@ fn measure_text<M: TextEngine>(
+@@ -16059,9 +16183,10 @@ fn measure_text<M: TextEngine>(
                      last.height,
                  );
              }
@@ -1191,7 +1407,7 @@ index 6c63e63..d563c5f 100644
              // Round the width up to a device pixel so the text is never
              // laid out narrower than it measured (and wraps).
              let ratio = cache.pixel_ratio();
-@@ -16099,7 +16217,9 @@ fn measure_text<M: TextEngine>(
+@@ -16099,7 +16224,9 @@ fn measure_text<M: TextEngine>(
                  }
              };
              cache.measures += measures;
@@ -1203,7 +1419,7 @@ index 6c63e63..d563c5f 100644
                  cx.same_lines = Some(SameLines {
                      narrowest: size.width.0,
 diff --git a/src/core/tests.rs b/src/core/tests.rs
-index f7b1e56..13c4a98 100644
+index f7b1e56..829d69d 100644
 --- a/src/core/tests.rs
 +++ b/src/core/tests.rs
 @@ -1,3 +1,4 @@
@@ -1316,7 +1532,1112 @@ index f7b1e56..13c4a98 100644
      c.set_input_modality(InputModality::Pointer);
      c.set_states(2, FOCUSED);
      c.commit();
-@@ -43503,11 +43561,12 @@ fn a_click_into_a_field_shows_its_focus_but_leaves_its_tooltip_to_the_pointer()
+@@ -21504,6 +21562,111 @@ mod components {
+         );
+     }
+ 
++    /// An input showing an app's empty text, its stamp advanced by a press.
++    #[component]
++    fn Stamped() -> impl IntoElement {
++        let stamp = signal(0_u64);
++        view()
++            .child(input().stamped_value(move || crate::StampedValue {
++                text: String::new(),
++                stamp: stamp.get(),
++            }))
++            .child(view().on_press(move |_: &()| stamp.update(|s| *s += 1)))
++    }
++
++    /// A new stamp sends the text again though it did not change, so the core compares it with the
++    /// input's last report once more: an edit the app never took is replaced, and with nothing to
++    /// replace nothing goes out. Mutation: bind the text as a plain `value`.
++    #[test]
++    fn a_new_stamp_replaces_an_edit_the_app_never_took() {
++        let mut c = core();
++        let mut registry = Registry::new();
++        registry.register::<Stamped>();
++        c.set_components(registry);
++        apply(
++            &mut c,
++            vec![
++                Op::Create {
++                    id: 2,
++                    tag: Tag::View,
++                },
++                Op::SetProp {
++                    id: 2,
++                    prop: Prop::Component(std::any::type_name::<Stamped>().into()),
++                },
++                Op::Insert {
++                    parent: ROOT_ID,
++                    child: 2,
++                    before: None,
++                },
++            ],
++        );
++        let batch = c.commit().unwrap();
++        let find = |kind: ViewKind| {
++            batch.items.iter().find_map(|i| match i {
++                MountItem::Create { id, kind: k } if *k == kind => Some(*id),
++                _ => None,
++            })
++        };
++        let input = find(ViewKind::Input).expect("an input");
++        let button = (batch.items.iter())
++            .find_map(|i| match i {
++                MountItem::Events { id, events } if events.contains(EventKind::Press) => Some(*id),
++                _ => None,
++            })
++            .expect("the button listens to presses");
++        let pressed = |c: &mut Core<FakeEngine>| {
++            assert!(c.component_event(button, EventKind::Press, &EventPayload::None));
++            c.commit().map_or_else(Vec::new, |batch| {
++                (batch.items.iter())
++                    .filter_map(|i| match i {
++                        MountItem::InputValue { id, text, count } if *id == input => {
++                            Some((text.clone(), *count))
++                        }
++                        _ => None,
++                    })
++                    .collect()
++            })
++        };
++        c.input_changed(input, "x", 1);
++        assert_eq!(pressed(&mut c), [(String::new(), 1)]);
++        assert_eq!(pressed(&mut c), [], "nothing to replace");
++    }
++
++    /// A stamped value's Debug shows no text, and a sensitive input keeps none.
++    #[test]
++    fn a_stamped_value_hides_its_text_and_a_sensitive_input_refuses_it() {
++        let value = crate::StampedValue {
++            text: "SENTINEL-7".into(),
++            stamp: 3,
++        };
++        let shown = format!("{:?}", Prop::StampedValue(value.clone()));
++        assert_eq!(shown, "StampedValue(StampedValue { len: 10, stamp: 3 })");
++        assert!(!shown.as_bytes().windows(10).any(|w| w == b"SENTINEL-7"));
++        let mut c = input_core();
++        apply(
++            &mut c,
++            vec![Op::SetProp {
++                id: 2,
++                prop: Prop::Sensitive(true),
++            }],
++        );
++        c.commit();
++        apply(
++            &mut c,
++            vec![Op::SetProp {
++                id: 2,
++                prop: Prop::StampedValue(value),
++            }],
++        );
++        assert!(
++            !(c.commit().into_iter())
++                .flat_map(|batch| batch.items)
++                .any(|i| matches!(i, MountItem::InputValue { .. })),
++            "no value"
++        );
++    }
++
+     /// Measures its box when pressed (and a ref no element carries).
+     #[component]
+     fn Ruler() -> impl IntoElement {
+@@ -25598,6 +25761,769 @@ mod components {
+             .collect()
+     }
+ 
++    #[test]
++    fn file_request_wrap_keeps_the_first_live_answer() {
++        let mut c = core();
++        c.set_environment(crate::element::Environment {
++            file_requests: true,
++            ..Default::default()
++        });
++        let first = {
++            let _entered = c.components.runtime.enter();
++            pick_paths(crate::file_dialog::OpenDialog::files())
++        };
++        c.apply_actions();
++        c.components.next_file_request = u32::MAX;
++        let _entered = c.components.runtime.enter();
++        let others = [(); 3].map(|_| pick_paths(crate::file_dialog::OpenDialog::files()));
++        c.apply_actions();
++        let ids: Vec<_> = file_requests(c.commit().unwrap().items)
++            .into_iter()
++            .map(|(id, _)| id)
++            .collect();
++        assert_eq!(ids.len(), 4);
++        for (index, id) in ids.into_iter().enumerate() {
++            c.component_event(
++                ROOT_ID,
++                EventKind::FileRequest,
++                &EventPayload::file_answer(id, vec![note_path(&index.to_string())]),
++            );
++        }
++        for (index, mut answer) in std::iter::once(first).chain(others).enumerate() {
++            assert_eq!(
++                poll_once(&mut answer),
++                std::task::Poll::Ready(Ok(Some(vec![note_path(&index.to_string())])))
++            );
++        }
++    }
++
++    fn poll_once<F: std::future::Future + Unpin>(future: &mut F) -> std::task::Poll<F::Output> {
++        std::pin::Pin::new(future)
++            .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
++    }
++
++    mod owned_pick {
++        use super::*;
++        use crate::{
++            element::{
++                OwnedPath, Root,
++                desktop::{WindowRef, current_window, main_window, window},
++                pick_path_for,
++            },
++            file_dialog::{FileRequest, PickBackend, PickTicket},
++        };
++        use std::{
++            sync::{Arc, mpsc},
++            task::Poll,
++        };
++
++        thread_local! {
++            static WINDOW: Cell<Option<WindowRef>> = const { Cell::new(None) };
++        }
++
++        #[component]
++        fn PickerWindow() -> impl IntoElement {
++            view().child(window().id("picker").content(|| {
++                WINDOW.set(Some(current_window()));
++                text("Picker")
++            }))
++        }
++
++        fn mounted() -> (Core<FakeEngine>, WindowRef) {
++            let mut c = core();
++            c.set_environment(crate::element::Environment {
++                os: crate::platform::Os::MacOs,
++                file_requests: true,
++                ..Default::default()
++            });
++            c.mount_root(&Root::of::<PickerWindow>());
++            c.commit().unwrap();
++            (c, WINDOW.take().unwrap())
++        }
++
++        fn enable(c: &mut Core<FakeEngine>) -> (PickBackend, mpsc::Receiver<EventPayload>) {
++            let (tx, rx) = mpsc::channel();
++            let backend: PickBackend = Arc::new(move |event| drop(tx.send(event)));
++            c.components.pick_backend = Some(backend.clone());
++            (backend, rx)
++        }
++
++        fn ask(c: &mut Core<FakeEngine>, window: &WindowRef) -> (OwnedPath, u32, PickTicket) {
++            let _entered = c.components.runtime.enter();
++            let pick = pick_path_for(window);
++            c.apply_actions();
++            let mut items = file_requests(c.commit().unwrap().items);
++            assert_eq!(items.len(), 1);
++            let (id, FileRequest::OwnedOpen(ticket)) = items.pop().unwrap() else {
++                panic!()
++            };
++            assert_eq!(ticket.control(), pick.control());
++            assert_eq!(Some(ticket.owner()), window.dialog_root().unwrap().node());
++            (pick, id, ticket)
++        }
++
++        fn deliver(c: &mut Core<FakeEngine>, rx: &mpsc::Receiver<EventPayload>, id: u32) {
++            let event = rx.try_recv().unwrap();
++            assert_eq!(event, EventPayload::file_answer(id, Vec::new()));
++            assert!(c.component_event(ROOT_ID, EventKind::FileRequest, &event));
++            assert!(!c.components.file_requests.contains_key(&id));
++            assert!(rx.try_iter().next().is_none());
++        }
++
++        #[test]
++        fn refuses_without_a_backend_or_the_original_mounted_window() {
++            let (mut c, window) = mounted();
++            let _entered = c.components.runtime.enter();
++            let mut unsupported = pick_path_for(&window);
++            c.apply_actions();
++            assert_eq!(
++                poll_once(&mut unsupported),
++                Poll::Ready(Err("owned file selection is unavailable".into()))
++            );
++            assert!(unsupported.control().retired());
++            let (_backend, _rx) = enable(&mut c);
++            let (_other, foreign) = mounted();
++            let refuse = |invalid: WindowRef| {
++                let mut choice = pick_path_for(&invalid);
++                assert_eq!(
++                    poll_once(&mut choice),
++                    Poll::Ready(Err("file selection needs a mounted window".into()))
++                );
++                assert!(choice.control().retired());
++            };
++            refuse(main_window());
++            refuse(foreign);
++            window.close();
++            assert!(file_requests(c.commit().map(|b| b.items).unwrap_or_default()).is_empty());
++            refuse(window);
++            c.apply_actions();
++            assert!(file_requests(c.commit().map(|b| b.items).unwrap_or_default()).is_empty());
++        }
++
++        #[test]
++        fn dropped_unpolled_pick_cannot_reach_the_platform() {
++            let (mut c, window) = mounted();
++            let (backend, rx) = enable(&mut c);
++            {
++                let _entered = c.components.runtime.enter();
++                drop(pick_path_for(&window));
++            }
++            c.apply_actions();
++            assert!(file_requests(c.commit().map(|b| b.items).unwrap_or_default()).is_empty());
++            let (pick, id, ticket) = ask(&mut c, &window);
++            let held = ticket.clone();
++            drop(ticket);
++            assert!(!held.control().retired());
++            drop(pick);
++            assert!(held.control().revoked() && held.control().retired());
++            assert!(held.start(&backend, || panic!()).is_none());
++            drop(held);
++            deliver(&mut c, &rx, id);
++        }
++
++        #[test]
++        fn lost_batch_fails_but_lost_running_work_never_certifies_cleanup() {
++            let (mut c, window) = mounted();
++            let (backend, rx) = enable(&mut c);
++            let (mut pick, id, ticket) = ask(&mut c, &window);
++            drop(ticket);
++            deliver(&mut c, &rx, id);
++            assert_eq!(
++                poll_once(&mut pick),
++                Poll::Ready(Err("file request was not started".into()))
++            );
++            assert!(pick.control().retired());
++            let (mut pick, id, ticket) = ask(&mut c, &window);
++            let (tx, closed) = mpsc::channel();
++            drop(
++                ticket
++                    .start(&backend, move || tx.send(()).unwrap())
++                    .unwrap(),
++            );
++            closed.try_recv().unwrap();
++            drop(ticket);
++            deliver(&mut c, &rx, id);
++            assert_eq!(
++                poll_once(&mut pick),
++                Poll::Ready(Err("file request lost its completion".into()))
++            );
++            assert!(pick.control().revoked() && !pick.control().retired());
++        }
++
++        #[test]
++        fn only_dismissal_is_an_empty_success() {
++            let (mut c, window) = mounted();
++            let (backend, rx) = enable(&mut c);
++            for (reply, expected) in [
++                (Ok(None), Ok(None)),
++                (
++                    Err("setup failed".into()),
++                    Err("file selection failed".into()),
++                ),
++                (
++                    Ok(Some("relative".into())),
++                    Err("invalid file selection".into()),
++                ),
++            ] {
++                let (mut pick, id, ticket) = ask(&mut c, &window);
++                ticket.start(&backend, || panic!()).unwrap().finish(reply);
++                deliver(&mut c, &rx, id);
++                assert_eq!(poll_once(&mut pick), Poll::Ready(expected));
++            }
++        }
++
++        #[test]
++        fn revoke_discards_success_on_either_side_of_the_wake() {
++            let (mut c, window) = mounted();
++            let (backend, rx) = enable(&mut c);
++            for before in [true, false] {
++                let (mut pick, id, ticket) = ask(&mut c, &window);
++                let control = pick.control();
++                let running = ticket.start(&backend, || panic!()).unwrap();
++                assert!(ticket.clone().start(&backend, || panic!()).is_none());
++                running.finish(Ok(Some(note_path("secret.md"))));
++                assert!(control.retired());
++                let mut shown = format!("{ticket:?} {control:?}");
++                assert!(!shown.contains("secret.md"));
++                shown.retain(|c| !c.is_ascii_whitespace());
++                assert!(!shown.contains("115,101,99,114,101,116"));
++                if before {
++                    control.cancel();
++                }
++                deliver(&mut c, &rx, id);
++                if !before {
++                    control.cancel();
++                }
++                assert_eq!(poll_once(&mut pick), Poll::Ready(Ok(None)));
++                assert!(rx.try_iter().next().is_none());
++            }
++        }
++
++        #[test]
++        fn cancel_the_task_not_the_handle_and_isolate_reused_ids() {
++            let (mut a, window_a) = mounted();
++            let (origin_a, rx_a) = enable(&mut a);
++            let (pick, id, old) = ask(&mut a, &window_a);
++            let control = pick.control();
++            let (tx, closed) = mpsc::channel();
++            let running = old.start(&origin_a, move || tx.send(()).unwrap()).unwrap();
++            let task = {
++                let _entered = a.components.runtime.enter();
++                spawn(pick)
++            };
++            a.run_component_tasks();
++            task.cancel();
++            closed.try_recv().unwrap();
++            assert!(control.revoked() && !control.retired());
++            drop(a);
++
++            let (mut b, window_b) = mounted();
++            let (origin_b, rx_b) = enable(&mut b);
++            let (choice, again, new) = ask(&mut b, &window_b);
++            assert_eq!(again, id);
++            assert_eq!(new.owner(), old.owner());
++            assert_ne!(old, new);
++            assert!(new.start(&origin_a, || {}).is_none());
++            let second = new.start(&origin_b, || panic!()).unwrap();
++            let (tx, selected) = mpsc::channel();
++            {
++                let _entered = b.components.runtime.enter();
++                drop(spawn(async move { tx.send(choice.await).unwrap() }));
++            }
++            b.run_component_tasks();
++            running.finish(Ok(Some(note_path("late.md"))));
++            control.cancel();
++            assert!(control.retired());
++            assert_eq!(
++                rx_a.try_recv().unwrap(),
++                EventPayload::file_answer(id, Vec::new())
++            );
++            assert!(rx_b.try_iter().next().is_none());
++            for paths in [Vec::new(), vec![note_path("forged.md")]] {
++                b.component_event(
++                    ROOT_ID,
++                    EventKind::FileRequest,
++                    &EventPayload::file_answer(id, paths),
++                );
++            }
++            b.run_component_tasks();
++            assert_eq!(selected.try_recv(), Err(mpsc::TryRecvError::Empty));
++            assert!(!new.control().revoked());
++            second.finish(Ok(Some(note_path("chosen.md"))));
++            deliver(&mut b, &rx_b, again);
++            b.run_component_tasks();
++            assert_eq!(
++                selected.try_recv().unwrap(),
++                Ok(Some(note_path("chosen.md")))
++            );
++            assert!(!new.control().revoked());
++        }
++
++        #[test]
++        fn revoke_while_running_does_not_retire_or_authorize_late_success() {
++            let (mut c, window) = mounted();
++            let (backend, rx) = enable(&mut c);
++            let (mut pick, id, ticket) = ask(&mut c, &window);
++            let control = pick.control();
++            let other = control.clone();
++            let running = ticket
++                .start(&backend, move || {
++                    assert!(other.revoked());
++                    other.cancel();
++                })
++                .unwrap();
++            std::thread::spawn(move || control.cancel()).join().unwrap();
++            assert!(!ticket.control().retired());
++            assert_eq!(poll_once(&mut pick), Poll::Pending);
++            running.finish(Ok(Some(note_path("late.md"))));
++            deliver(&mut c, &rx, id);
++            assert!(ticket.control().retired());
++            assert_eq!(poll_once(&mut pick), Poll::Ready(Ok(None)));
++        }
++
++        #[test]
++        fn a_first_ask_under_a_retained_detached_host_is_refused() {
++            let (mut c, window) = mounted();
++            let (_backend, _rx) = enable(&mut c);
++            let _entered = c.components.runtime.enter();
++            let key = c
++                .key(window.dialog_root().unwrap().node().unwrap())
++                .unwrap();
++            let host = c.nodes[key as usize].parent;
++            c.detach_id(c.nodes[host as usize].id);
++            c.commit();
++            assert!(!c.in_tree(key));
++            let mut pick = pick_path_for(&window);
++            c.apply_actions();
++            assert_eq!(
++                poll_once(&mut pick),
++                Poll::Ready(Err("owned file selection is unavailable".into()))
++            );
++            assert!(file_requests(c.commit().map(|b| b.items).unwrap_or_default()).is_empty());
++        }
++
++        #[test]
++        fn a_retained_ancestor_cannot_keep_or_admit_a_pick() {
++            let (mut c, window) = mounted();
++            let (backend, rx) = enable(&mut c);
++            let (mut held, id, ticket) = ask(&mut c, &window);
++            let key = c.key(ticket.owner()).unwrap();
++            let host = c.nodes[key as usize].parent;
++            assert_ne!(host, c.root);
++            c.detach_id(c.nodes[host as usize].id);
++            c.commit();
++            assert!(!c.in_tree(key));
++            assert!(ticket.start(&backend, || {}).is_none());
++            deliver(&mut c, &rx, id);
++            assert_eq!(poll_once(&mut held), Poll::Ready(Ok(None)));
++            let _entered = c.components.runtime.enter();
++            let mut fresh = pick_path_for(&window);
++            c.apply_actions();
++            assert_eq!(
++                poll_once(&mut fresh),
++                Poll::Ready(Err("file selection needs a mounted window".into()))
++            );
++            assert!(fresh.control().retired());
++            assert!(file_requests(c.commit().map(|b| b.items).unwrap_or_default()).is_empty());
++        }
++
++        #[test]
++        fn shutdown_requests_close_before_freeing_the_graph() {
++            let (mut c, window) = mounted();
++            let (backend, rx) = enable(&mut c);
++            let (pick, id, ticket) = ask(&mut c, &window);
++            let (tx, close) = mpsc::channel();
++            let running = ticket
++                .start(&backend, move || {
++                    tx.send(crate::element::engine_id()).unwrap()
++                })
++                .unwrap();
++            drop(c);
++            assert_eq!(close.try_recv(), Ok(None));
++            assert!(pick.control().revoked() && !pick.control().retired());
++            running.finish(Ok(None));
++            assert!(pick.control().retired());
++            assert_eq!(
++                rx.try_recv().unwrap(),
++                EventPayload::file_answer(id, Vec::new())
++            );
++        }
++
++        #[test]
++        fn a_waker_can_take_the_choice_synchronously() {
++            thread_local! {
++                static WAITING: Cell<Option<OwnedPath>> = const { Cell::new(None) };
++            }
++            struct Repoll;
++            impl std::task::Wake for Repoll {
++                fn wake(self: Arc<Self>) {
++                    let mut choice = WAITING.take().unwrap();
++                    assert_eq!(
++                        poll_once(&mut choice),
++                        Poll::Ready(Ok(Some(note_path("chosen.md"))))
++                    );
++                }
++            }
++            let (mut c, window) = mounted();
++            let (backend, rx) = enable(&mut c);
++            let (mut pick, id, ticket) = ask(&mut c, &window);
++            let waker = std::task::Waker::from(Arc::new(Repoll));
++            let mut cx = std::task::Context::from_waker(&waker);
++            assert_eq!(
++                std::future::Future::poll(std::pin::Pin::new(&mut pick), &mut cx),
++                Poll::Pending
++            );
++            WAITING.set(Some(pick));
++            ticket
++                .start(&backend, || {})
++                .unwrap()
++                .finish(Ok(Some(note_path("chosen.md"))));
++            deliver(&mut c, &rx, id);
++            assert!(WAITING.take().is_none());
++        }
++
++        #[test]
++        fn backend_failure_text_never_reaches_the_waiter() {
++            let (mut c, window) = mounted();
++            let (backend, rx) = enable(&mut c);
++            for cancel in [Some(true), Some(false), None] {
++                let (mut pick, id, ticket) = ask(&mut c, &window);
++                ticket
++                    .start(&backend, || {})
++                    .unwrap()
++                    .finish(Err("/notes/synthetic-private.md".into()));
++                if cancel == Some(true) {
++                    pick.control().cancel();
++                }
++                deliver(&mut c, &rx, id);
++                if cancel == Some(false) {
++                    pick.control().cancel();
++                }
++                assert_eq!(
++                    poll_once(&mut pick),
++                    Poll::Ready(Err("file selection failed".into()))
++                );
++            }
++        }
++
++        #[test]
++        fn a_retained_window_loses_its_unclaimed_choice_on_detach() {
++            let (mut c, window) = mounted();
++            let (backend, rx) = enable(&mut c);
++            let (mut first, id, ticket) = ask(&mut c, &window);
++            ticket
++                .start(&backend, || panic!())
++                .unwrap()
++                .finish(Ok(Some(note_path("first.md"))));
++            deliver(&mut c, &rx, id);
++            assert_eq!(
++                poll_once(&mut first),
++                Poll::Ready(Ok(Some(note_path("first.md"))))
++            );
++            let (mut second, id, ticket) = ask(&mut c, &window);
++            ticket
++                .start(&backend, || panic!())
++                .unwrap()
++                .finish(Ok(Some(note_path("stale.md"))));
++            deliver(&mut c, &rx, id);
++            c.detach_id(ticket.owner());
++            c.commit();
++            assert!(c.key(ticket.owner()).is_ok());
++            assert!(!c.windows.contains_key(&ticket.owner()));
++            assert!(!first.control().revoked());
++            assert_eq!(poll_once(&mut second), Poll::Ready(Ok(None)));
++            assert!(second.control().revoked());
++        }
++
++        #[test]
++        fn dropped_waiters_do_not_accumulate_window_observers() {
++            let (mut c, window) = mounted();
++            let (backend, rx) = enable(&mut c);
++            let count = |c: &Core<FakeEngine>| {
++                let _entered = c.components.runtime.enter();
++                window.pick_observers()
++            };
++            let before = count(&c);
++            for _ in 0..16 {
++                let (pick, id, ticket) = ask(&mut c, &window);
++                drop(pick);
++                assert!(ticket.start(&backend, || {}).is_none());
++                deliver(&mut c, &rx, id);
++            }
++            assert_eq!(count(&c), before);
++        }
++
++        #[test]
++        fn an_earlier_graph_slot_can_drop_the_waiter_during_teardown() {
++            let mut c = core();
++            c.set_environment(crate::element::Environment {
++                os: crate::platform::Os::MacOs,
++                file_requests: true,
++                ..Default::default()
++            });
++            let waiter = {
++                let _entered = c.components.runtime.enter();
++                crate::element::stored(None::<OwnedPath>)
++            };
++            c.mount_root(&Root::of::<PickerWindow>());
++            c.commit().unwrap();
++            let control = {
++                let _entered = c.components.runtime.enter();
++                let pick = pick_path_for(&WINDOW.take().unwrap());
++                let control = pick.control();
++                waiter.replace(Some(pick));
++                control
++            };
++            assert!(!control.revoked());
++            drop(c);
++            assert!(control.revoked() && control.retired());
++        }
++
++        #[test]
++        fn failed_submission_retires_and_wakes_the_waiter_once() {
++            let (mut c, window) = mounted();
++            let (_backend, rx) = enable(&mut c);
++            let mut pick = {
++                let _entered = c.components.runtime.enter();
++                pick_path_for(&window)
++            };
++            let id = c.components.next_file_request;
++            let root = c.slots.remove(ROOT_ID as usize).unwrap();
++            c.apply_actions();
++            c.slots.insert(ROOT_ID as usize, root);
++            assert!(pick.control().retired());
++            deliver(&mut c, &rx, id);
++            assert_eq!(
++                poll_once(&mut pick),
++                Poll::Ready(Err("file request was not started".into()))
++            );
++            assert!(file_requests(c.commit().map(|b| b.items).unwrap_or_default()).is_empty());
++        }
++
++        #[test]
++        fn a_window_disposed_after_the_wake_reclaims_the_choice() {
++            let (mut c, window) = mounted();
++            let (backend, rx) = enable(&mut c);
++            let (mut pick, id, ticket) = ask(&mut c, &window);
++            ticket
++                .start(&backend, || panic!())
++                .unwrap()
++                .finish(Ok(Some(note_path("stale.md"))));
++            deliver(&mut c, &rx, id);
++            {
++                let _entered = c.components.runtime.enter();
++                window.close();
++            }
++            c.commit();
++            assert_eq!(poll_once(&mut pick), Poll::Ready(Ok(None)));
++        }
++
++        #[test]
++        fn disposal_revokes_held_commands_even_with_a_live_waiter() {
++            let (mut c, window) = mounted();
++            let (backend, rx) = enable(&mut c);
++            let (mut pick, id, ticket) = ask(&mut c, &window);
++            {
++                let _entered = c.components.runtime.enter();
++                window.close();
++            }
++            c.commit();
++            assert!(ticket.start(&backend, || panic!()).is_none());
++            deliver(&mut c, &rx, id);
++            assert_eq!(poll_once(&mut pick), Poll::Ready(Ok(None)));
++            let (mut c, window) = mounted();
++            let (backend, _rx) = enable(&mut c);
++            let (pick, _, ticket) = ask(&mut c, &window);
++            drop(c);
++            assert!(pick.control().revoked() && pick.control().retired());
++            assert!(ticket.start(&backend, || panic!()).is_none());
++        }
++
++        type Picked = Poll<Result<Option<std::path::PathBuf>, String>>;
++
++        thread_local! {
++            static HELD: std::cell::RefCell<Option<OwnedPath>> = const { std::cell::RefCell::new(None) };
++            static SEEN: std::cell::RefCell<Option<Picked>> = const { std::cell::RefCell::new(None) };
++        }
++
++        #[component]
++        fn PollingPickerWindow() -> impl IntoElement {
++            view().child(window().id("picker").content(|| {
++                WINDOW.set(Some(current_window()));
++                crate::element::cleanup(|| {
++                    if let Some(mut pick) = HELD.take() {
++                        SEEN.set(Some(poll_once(&mut pick)));
++                    }
++                });
++                text("Picker")
++            }))
++        }
++
++        #[test]
++        fn a_disposing_window_yields_no_choice_to_its_own_cleanup() {
++            let mut c = core();
++            c.set_environment(crate::element::Environment {
++                os: crate::platform::Os::MacOs,
++                file_requests: true,
++                ..Default::default()
++            });
++            c.mount_root(&Root::of::<PollingPickerWindow>());
++            c.commit().unwrap();
++            let window = WINDOW.take().unwrap();
++            let (backend, rx) = enable(&mut c);
++            let (pick, id, ticket) = ask(&mut c, &window);
++            let control = pick.control();
++            ticket
++                .start(&backend, || panic!())
++                .unwrap()
++                .finish(Ok(Some(note_path("secret.md"))));
++            deliver(&mut c, &rx, id);
++            HELD.set(Some(pick));
++            {
++                let _entered = c.components.runtime.enter();
++                window.close();
++            }
++            c.commit();
++            assert_eq!(SEEN.take(), Some(Poll::Ready(Ok(None))));
++            assert!(control.revoked() && control.retired());
++        }
++
++        thread_local! {
++            static SHOWN: Cell<Option<crate::element::Signal<bool>>> = const { Cell::new(None) };
++            static SIBLING_FIRST: Cell<bool> = const { Cell::new(false) };
++        }
++
++        #[component]
++        fn PollingSibling() -> impl IntoElement {
++            crate::element::cleanup(|| {
++                if let Some(mut pick) = HELD.take() {
++                    SEEN.set(Some(poll_once(&mut pick)));
++                }
++            });
++            text("Sibling")
++        }
++
++        #[component]
++        fn NestedPickerWindow() -> impl IntoElement {
++            let shown = signal(true);
++            SHOWN.set(Some(shown));
++            view().child(when(shown, || {
++                let picker = window().id("picker").content(|| {
++                    WINDOW.set(Some(current_window()));
++                    text("Picker")
++                });
++                if SIBLING_FIRST.get() {
++                    view().child(polling_sibling()).child(picker)
++                } else {
++                    view().child(picker).child(polling_sibling())
++                }
++            }))
++        }
++
++        #[test]
++        fn a_disposing_ancestor_yields_no_choice_to_a_sibling_cleanup() {
++            for first in [false, true] {
++                SIBLING_FIRST.set(first);
++                let mut c = core();
++                c.set_environment(crate::element::Environment {
++                    os: crate::platform::Os::MacOs,
++                    file_requests: true,
++                    ..Default::default()
++                });
++                c.mount_root(&Root::of::<NestedPickerWindow>());
++                c.commit().unwrap();
++                let window = WINDOW.take().unwrap();
++                let (backend, rx) = enable(&mut c);
++                let (pick, id, ticket) = ask(&mut c, &window);
++                let control = pick.control();
++                ticket
++                    .start(&backend, || panic!())
++                    .unwrap()
++                    .finish(Ok(Some(note_path("secret.md"))));
++                deliver(&mut c, &rx, id);
++                HELD.set(Some(pick));
++                {
++                    let _entered = c.components.runtime.enter();
++                    SHOWN.take().unwrap().set(false);
++                }
++                c.commit();
++                assert_eq!(
++                    SEEN.take(),
++                    Some(Poll::Ready(Ok(None))),
++                    "sibling first: {first}"
++                );
++                assert!(control.revoked() && control.retired());
++            }
++        }
++
++        #[test]
++        fn a_panicking_close_still_wakes_a_queued_sibling() {
++            let (mut c, window) = mounted();
++            let (backend, rx) = enable(&mut c);
++            let (_a, _, a) = ask(&mut c, &window);
++            let (mut b, b_id, _b_ticket) = ask(&mut c, &window);
++            let _running = a.start(&backend, || panic!("close failed")).unwrap();
++            {
++                let _entered = c.components.runtime.enter();
++                window.close();
++            }
++            c.commit();
++            deliver(&mut c, &rx, b_id);
++            assert_eq!(poll_once(&mut b), Poll::Ready(Ok(None)));
++        }
++
++        #[test]
++        fn a_close_callback_cannot_start_a_sibling_pick() {
++            let (mut c, window) = mounted();
++            let (backend, _rx) = enable(&mut c);
++            let (_a, _, a) = ask(&mut c, &window);
++            let (_b, _, b) = ask(&mut c, &window);
++            let (tx, started) = mpsc::channel();
++            let sibling = backend.clone();
++            let _running = a
++                .start(&backend, move || {
++                    tx.send(b.start(&sibling, || ()).is_some()).unwrap();
++                })
++                .unwrap();
++            {
++                let _entered = c.components.runtime.enter();
++                window.close();
++            }
++            c.commit();
++            assert_eq!(started.try_iter().collect::<Vec<_>>(), [false]);
++        }
++
++        #[test]
++        fn an_unwinding_notifier_leaves_no_startable_request() {
++            let (mut c, window) = mounted();
++            let (_backend, _rx) = enable(&mut c);
++            let count = |c: &Core<FakeEngine>| {
++                let _entered = c.components.runtime.enter();
++                window.pick_observers()
++            };
++            let observers = count(&c);
++            let armed = Arc::new(std::sync::atomic::AtomicBool::new(true));
++            let once = armed.clone();
++            c.set_task_notify(Arc::new(move || {
++                assert!(
++                    !once.swap(false, std::sync::atomic::Ordering::SeqCst),
++                    "notifier failed"
++                );
++            }));
++            {
++                let _entered = c.components.runtime.enter();
++                let asked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
++                    drop(pick_path_for(&window));
++                }));
++                assert!(asked.is_err());
++            }
++            assert!(!armed.load(std::sync::atomic::Ordering::SeqCst));
++            c.apply_actions();
++            assert!(file_requests(c.commit().map(|b| b.items).unwrap_or_default()).is_empty());
++            assert_eq!(count(&c), observers);
++        }
++    }
++
+     #[test]
+     fn the_platform_answers_file_requests() {
+         use crate::file_dialog::{FileFilter, FileRequest, OpenDialog};
+@@ -35533,6 +36459,222 @@ mod rust_windows {
+         ));
+     }
+ 
++    #[test]
++    fn stale_open_window_ref_cannot_close_a_mounted_successor() {
++        use crate::element::desktop::open_window;
++        let mut c = core();
++        c.set_environment(crate::element::Environment {
++            os: crate::platform::Os::MacOs,
++            ..Default::default()
++        });
++        c.mount_root(&Root::of::<Empty>());
++        let _ = c.commit().unwrap();
++        let closes = Rc::new(RefCell::new(Vec::new()));
++        let open = |title| {
++            let closes = closes.clone();
++            open_window(
++                window()
++                    .id("doc")
++                    .title(title)
++                    .on_open_change(move |change| closes.borrow_mut().push((title, change.reason))),
++            )
++            .unwrap()
++        };
++        let old = {
++            let _entered = c.components.runtime.enter();
++            open("First")
++        };
++        assert_eq!(opened_title(&mut c).as_deref(), Some("First"));
++        {
++            let _entered = c.components.runtime.enter();
++            old.close();
++        }
++        assert_eq!(opened_title(&mut c), None);
++        let next = {
++            let _entered = c.components.runtime.enter();
++            open("Second")
++        };
++        assert_eq!(opened_title(&mut c).as_deref(), Some("Second"));
++        let next_node = {
++            let _entered = c.components.runtime.enter();
++            let node = next.dialog_root().unwrap().node().unwrap();
++            old.close();
++            node
++        };
++        let _ = c.commit();
++        {
++            let _entered = c.components.runtime.enter();
++            assert_eq!(next.dialog_root().unwrap().node(), Some(next_node));
++            assert_eq!(*closes.borrow(), [("First", WindowCloseCause::Close)]);
++            next.close();
++        }
++        let batch = c.commit().unwrap();
++        assert!(batch.items.iter().any(|item| matches!(
++            item,
++            MountItem::Remove { id } | MountItem::Delete { id } if *id == next_node
++        )));
++        assert_eq!(
++            *closes.borrow(),
++            [
++                ("First", WindowCloseCause::Close),
++                ("Second", WindowCloseCause::Close)
++            ]
++        );
++    }
++
++    #[test]
++    fn cancel_open_window_before_mount_retires_only_that_opening() {
++        use std::cell::Cell;
++
++        use crate::element::desktop::open_window;
++        let mut c = core();
++        c.set_environment(crate::element::Environment {
++            os: crate::platform::Os::MacOs,
++            ..Default::default()
++        });
++        c.mount_root(&Root::of::<Empty>());
++        let _ = c.commit().unwrap();
++        let cancelled_renders = Rc::new(Cell::new(0));
++        let next = {
++            let _entered = c.components.runtime.enter();
++            let (old, element, next) = batch(|| {
++                let renders = cancelled_renders.clone();
++                let old = open_window(window().id("doc").content(move || {
++                    renders.set(renders.get() + 1);
++                    text("Cancelled")
++                }))
++                .unwrap();
++                let element = old.dialog_root().unwrap();
++                assert_eq!(element.node(), None);
++                assert!(element.target().is_some());
++                old.focus();
++                old.on_close_press(|_| {});
++                old.close();
++                let next = open_window(window().id("doc").title("Second")).unwrap();
++                open_window(window().id("doc").title("Not used")).unwrap();
++                (old, element, next)
++            });
++            let failures = c.components.runtime.take_failures();
++            assert!(failures.is_empty(), "{failures:?}");
++            assert!(element.target().is_none(), "the unmounted ref must retire");
++            old.on_close_press(|_| {});
++            old.close();
++            next
++        };
++        let commands = c.commit().map(|b| window_commands(&b)).unwrap_or_default();
++        assert_eq!(cancelled_renders.get(), 0);
++        let [
++            (id, DesktopCommand::OpenWindow(open)),
++            (focus, DesktopCommand::Request(WindowRequest::Focus)),
++        ] = &commands[..]
++        else {
++            panic!("only the successor opens and receives focus: {commands:?}");
++        };
++        assert_eq!(id, focus);
++        assert_eq!(open.options.attributes.title.as_deref(), Some("Second"));
++        let _entered = c.components.runtime.enter();
++        assert_eq!(next.dialog_root().unwrap().node(), Some(*id));
++    }
++
++    #[test]
++    fn close_and_reopen_the_same_id_before_the_next_commit() {
++        use crate::element::desktop::open_window;
++        let mut c = core();
++        c.set_environment(crate::element::Environment {
++            os: crate::platform::Os::MacOs,
++            ..Default::default()
++        });
++        let mut access = crate::access::Access::all();
++        access.declared.windows = Some(crate::access::WindowsGrant {
++            max: Some(1),
++            ..Default::default()
++        });
++        c.set_access(std::sync::Arc::new(access));
++        c.mount_root(&Root::of::<Empty>());
++        let _ = c.commit().unwrap();
++        let old = {
++            let _entered = c.components.runtime.enter();
++            open_window(window().id("doc").title("First")).unwrap()
++        };
++        let commands = window_commands(&c.commit().unwrap());
++        let [(old_node, DesktopCommand::OpenWindow(_))] = &commands[..] else {
++            panic!("first opening: {commands:?}");
++        };
++        {
++            let _entered = c.components.runtime.enter();
++            batch(|| {
++                old.close();
++                open_window(window().id("doc").title("Second")).unwrap();
++            });
++        }
++        let batch = c.commit().unwrap();
++        let commands = window_commands(&batch);
++        let [(next_node, DesktopCommand::OpenWindow(open))] = &commands[..] else {
++            panic!("replacement opens without focusing the old window: {commands:?}");
++        };
++        assert_ne!(next_node, old_node);
++        assert_eq!(open.options.attributes.title.as_deref(), Some("Second"));
++        assert!(batch.items.iter().any(|item| matches!(
++            item,
++            MountItem::Remove { id } | MountItem::Delete { id } if id == old_node
++        )));
++    }
++
++    #[test]
++    fn stale_current_window_ref_cannot_close_a_reopened_declaration() {
++        use std::cell::Cell;
++
++        use crate::element::desktop::WindowRef;
++
++        thread_local! {
++            static TOGGLE: Cell<Option<Signal<bool>>> = const { Cell::new(None) };
++            static REFS: RefCell<Vec<WindowRef>> = const { RefCell::new(Vec::new()) };
++        }
++
++        #[component]
++        fn Reopened() -> impl IntoElement {
++            let open = signal(true);
++            TOGGLE.set(Some(open));
++            window()
++                .id("doc")
++                .open(open)
++                .on_open_change(move |change| open.set(change.open))
++                .content(|| {
++                    REFS.with(|refs| refs.borrow_mut().push(current_window()));
++                    text("doc")
++                })
++        }
++
++        let mut c = core();
++        c.set_environment(crate::element::Environment {
++            os: crate::platform::Os::MacOs,
++            ..Default::default()
++        });
++        c.mount_root(&Root::of::<Reopened>());
++        let _ = c.commit().unwrap();
++        let old = REFS.with(|refs| refs.borrow_mut().pop().unwrap());
++        {
++            let _entered = c.components.runtime.enter();
++            old.close();
++        }
++        let _ = c.commit().unwrap();
++        {
++            let _entered = c.components.runtime.enter();
++            TOGGLE.get().unwrap().set(true);
++        }
++        let _ = c.commit().unwrap();
++        let next = REFS.with(|refs| refs.borrow_mut().pop().unwrap());
++        let node = {
++            let _entered = c.components.runtime.enter();
++            let node = next.dialog_root().unwrap().node().unwrap();
++            old.close();
++            node
++        };
++        let _ = c.commit();
++        let _entered = c.components.runtime.enter();
++        assert_eq!(next.dialog_root().unwrap().node(), Some(node));
++    }
++
+     #[component]
+     fn SetsOwnTitle() -> impl IntoElement {
+         view().child(window().id("settings").title("Static title").content(|| {
+@@ -43503,11 +44645,12 @@ fn a_click_into_a_field_shows_its_focus_but_leaves_its_tooltip_to_the_pointer()
  }
  
  #[test]
@@ -1332,7 +2653,7 @@ index f7b1e56..13c4a98 100644
      for os in [crate::platform::Os::Windows, crate::platform::Os::Linux] {
          let mut c = core_on(os);
          add(
-@@ -43521,11 +43580,47 @@ fn a_focus_before_any_input_shows_its_ring_but_no_tooltip() {
+@@ -43521,11 +44664,47 @@ fn a_focus_before_any_input_shows_its_ring_but_no_tooltip() {
          c.commit();
          c.set_states(2, FOCUSED);
          c.commit();
@@ -1381,7 +2702,7 @@ index f7b1e56..13c4a98 100644
  #[test]
  fn the_keyboard_focus_shows_no_tooltip_on_macos_and_ios() {
      use StyleValue::Number;
-@@ -76545,3 +76640,309 @@ fn canvas_current_color_paints_with_the_text_color() {
+@@ -76545,3 +77724,309 @@ fn canvas_current_color_paints_with_the_text_color() {
          CanvasOp::FillStyle(Paint::Color(Color(0xff00_00ff)))
      );
  }
@@ -2868,7 +4189,7 @@ index d7eb1a0..e8f5f58 100644
              keyboard_appearance: KeyboardAppearance::Default,
              return_key: ReturnKeyType::Default,
 diff --git a/src/ops.rs b/src/ops.rs
-index c1d8952..27a5ab8 100644
+index c1d8952..78ad612 100644
 --- a/src/ops.rs
 +++ b/src/ops.rs
 @@ -1,3 +1,4 @@
@@ -2885,7 +4206,54 @@ index c1d8952..27a5ab8 100644
  }
  
  /// What an input holds, for the system's autofill and suggestions
-@@ -1841,6 +1844,9 @@ pub enum PasteBehavior {
+@@ -1339,7 +1342,7 @@ impl FileContents {
+ }
+ 
+ /// Data delivered with an event.
+-#[derive(Debug, Clone, PartialEq)]
++#[derive(Clone, PartialEq)]
+ pub enum EventPayload {
+     /// No data.
+     None,
+@@ -1487,6 +1490,37 @@ pub enum EventPayload {
+     Json(crate::JsonValue),
+ }
+ 
++impl std::fmt::Debug for EventPayload {
++    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        macro_rules! debug_payload {
++            ($($tuple:ident),+; $($named:ident { $($field:ident),+ }),+ $(,)?) => {
++                match self {
++                    Self::None => f.write_str("None"),
++                    Self::FileRequest { id, paths, error } => f
++                        .debug_struct("FileRequest")
++                        .field("id", id)
++                        .field("path_count", &paths.len())
++                        .field("failed", &error.is_some())
++                        .finish(),
++                    $(Self::$tuple(value) => f.debug_tuple(stringify!($tuple)).field(value).finish(),)+
++                    $(Self::$named { $($field),+ } => f.debug_struct(stringify!($named))
++                        $(.field(stringify!($field), $field))+.finish(),)+
++                }
++            };
++        }
++
++        debug_payload!(
++            Value, Map, Layout, Scroll, Image, Touch, Mouse, ContextMenu, Wheel, Pinch,
++            Key, Press, FileDrop, FileContents, Paste, TextDrop, TextLayout, Window, Json;
++            Pan { origin, translation, velocity_x, velocity_y, value_x, value_y },
++            PanCancelled { origin, translation, velocity_x, velocity_y, value_x, value_y },
++            Error { message }, Text { text, count }, FileDropAt { uris, page_position },
++            Picked { id, files }, Audio { id, event }, CanvasImage { id, result },
++            Native { name, data },
++        )
++    }
++}
++
+ impl EventPayload {
+     /// An input's `onCaretMove`: the caret's `bounds` in the input's
+     /// coordinates (its border box, the input's own scrolling applied), as
+@@ -1841,6 +1875,9 @@ pub enum PasteBehavior {
      /// Inserts nothing: the app does what it wants with `onPaste`'s text,
      /// images and files.
      Report,
@@ -2895,7 +4263,7 @@ index c1d8952..27a5ab8 100644
  }
  
  /// A bar button UIKit draws itself, with the system's look, symbol or
-@@ -2130,6 +2136,9 @@ pub enum ScrollProp {
+@@ -2130,6 +2167,9 @@ pub enum ScrollProp {
      /// `pagingEnabled`: stops at multiples of the viewport.
      #[prop(js = "pagingEnabled", on = SCROLLING)]
      Paging(bool),
@@ -2905,7 +4273,44 @@ index c1d8952..27a5ab8 100644
      /// `snapToInterval`: stops at multiples of this length (0: off).
      #[prop(js = "snapToInterval", on = SCROLLING)]
      SnapInterval(Points),
-@@ -3888,6 +3897,10 @@ pub enum Prop {
+@@ -3653,6 +3693,27 @@ pub fn dialog_default_button(buttons: &[DialogButton]) -> Option<usize> {
+         .rposition(|b| b.style == DialogButtonStyle::Default)
+ }
+ 
++/// An input's text as a Rust app's writes give it. The core takes it as [`Prop::Value`]; a new
++/// `stamp` (a new write) makes the element send it again though the text did not change, so the
++/// core compares it once more with what the input last reported and replaces an edit the app
++/// never took.
++#[derive(Clone, PartialEq, Eq)]
++pub struct StampedValue {
++    /// The text.
++    pub text: String,
++    /// The write the text is from: a new stamp is a new write.
++    pub stamp: u64,
++}
++
++impl std::fmt::Debug for StampedValue {
++    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        f.debug_struct("StampedValue")
++            .field("len", &self.text.len())
++            .field("stamp", &self.stamp)
++            .finish()
++    }
++}
++
+ /// A non-style property of a host node.
+ #[derive(Debug, Clone, PartialEq, HostProps)]
+ pub enum Prop {
+@@ -3876,6 +3937,8 @@ pub enum Prop {
+     /// `value`: the text, controlled by JS.
+     #[prop(js = "value", on = INPUT, shared)]
+     Value(String),
++    /// The text as a Rust app's writes give it ([`StampedValue`]).
++    StampedValue(StampedValue),
+     /// `defaultValue`: the initial text.
+     #[prop(js = "defaultValue", once, on = INPUT)]
+     DefaultValue(String),
+@@ -3888,6 +3951,10 @@ pub enum Prop {
      /// `masked`: the text is hidden (passwords).
      #[prop(js = "masked", on = INPUT)]
      Secure(bool),
@@ -2916,7 +4321,7 @@ index c1d8952..27a5ab8 100644
      /// `keyboardType`: the keyboard layout.
      #[prop(js = "keyboardType", on = INPUT)]
      KeyboardType(KeyboardType),
-@@ -4645,7 +4658,12 @@ mod tests {
+@@ -4645,7 +4712,12 @@ mod tests {
                  Some((name, value.parse().ok()?))
              })
              .collect();
@@ -2929,7 +4334,7 @@ index c1d8952..27a5ab8 100644
              let prop = kind.prop_name().trim_start_matches("on");
              let mut name = String::new();
              for (i, c) in prop.chars().enumerate() {
-@@ -4662,7 +4680,7 @@ mod tests {
+@@ -4662,7 +4734,7 @@ mod tests {
          }
          assert_eq!(
              codes.len(),
@@ -3981,10 +5386,15 @@ index 63aed7a..566b3ab 100644
                  end: true,
              },
 diff --git a/src/text.rs b/src/text.rs
-index f07061d..0d9c11c 100644
+index f07061d..ec9d2c4 100644
 --- a/src/text.rs
 +++ b/src/text.rs
-@@ -1528,6 +1528,22 @@ pub trait TextEngine {
+@@ -1,3 +1,4 @@
++// Modified for Kumochi: retained text preparation for appends (docs/development/shell-nsh.md).
+ use std::{
+     any::Any,
+     fmt,
+@@ -1528,6 +1529,22 @@ pub trait TextEngine {
          self.prepare_aligned(text, alignments)
      }
  
@@ -4007,7 +5417,7 @@ index f07061d..0d9c11c 100644
      /// Size of the prepared text with an optional maximum width.
      fn measure(&self, prepared: &Self::Prepared, max_width: Option<Points>) -> Size<Points>;
  
-@@ -1642,6 +1658,7 @@ pub trait TextEngine {
+@@ -1642,6 +1659,7 @@ pub trait TextEngine {
  
  /// A shared engine, e.g. one the core lays text out with and canvas
  /// `measureText` measures with.
@@ -4015,7 +5425,7 @@ index f07061d..0d9c11c 100644
  impl<T: TextEngine> TextEngine for std::rc::Rc<T> {
      type Prepared = T::Prepared;
  
-@@ -1666,6 +1683,17 @@ impl<T: TextEngine> TextEngine for std::rc::Rc<T> {
+@@ -1666,6 +1684,17 @@ impl<T: TextEngine> TextEngine for std::rc::Rc<T> {
          (**self).prepare_with(text, alignments, options)
      }
  
@@ -4046,7 +5456,7 @@ index 9b89f8f..14b09ec 100644
  scroll::ScrollHost::now ->                                       # time
  scroll::ScrollState.zoom                                         # a zoom scale factor
 diff --git a/src/element/host.rs b/src/element/host.rs
-index 564ac85..f61a690 100644
+index 564ac85..cf25922 100644
 --- a/src/element/host.rs
 +++ b/src/element/host.rs
 @@ -1,3 +1,4 @@
@@ -4054,7 +5464,7 @@ index 564ac85..f61a690 100644
  //! The host elements beyond views, texts and images: inputs, scroll views,
  //! navigation stacks and their screens, modals, canvases, web views, videos
  //! and the embedder's native components, with their props and typed events. Their props are the
-@@ -84,14 +85,26 @@ crate::static_reactive!(StatusBarSetting: StatusBarSetting, crate::StatusBarStyl
+@@ -84,14 +85,29 @@ crate::static_reactive!(StatusBarSetting: StatusBarSetting, crate::StatusBarStyl
  crate::static_reactive!(Placement: Placement);
  crate::static_reactive!(Align: Align);
  
@@ -4076,13 +5486,29 @@ index 564ac85..f61a690 100644
  
 +/// A prop that holds an input's text: a sensitive input keeps none ([`crate::sensitive`]).
 +pub(crate) fn is_text_value(prop: &Prop) -> bool {
-+    matches!(prop, Prop::Value(_) | Prop::DefaultValue(_))
++    matches!(
++        prop,
++        Prop::Value(_) | Prop::StampedValue(_) | Prop::DefaultValue(_)
++    )
 +}
 +
  /// Sets the prop `prop` makes of `value`: now when it is static, else as a
  /// bound part.
  pub(crate) fn bind_prop<T: 'static>(
-@@ -855,6 +868,34 @@ impl Input {
+@@ -750,6 +766,12 @@ impl Input {
+         self.bind_prop(text, |text: String| Prop::Value(text))
+     }
+ 
++    /// The text, when the component controls it and writes it: as [`Self::value`], and each
++    /// new stamp sends it again though it did not change ([`crate::StampedValue`]).
++    pub fn stamped_value(self, value: impl IntoReactive<crate::StampedValue>) -> Self {
++        self.bind_prop(value, Prop::StampedValue)
++    }
++
+     /// The first text, when the input keeps its own.
+     pub fn default_value(self, text: impl IntoReactive<String>) -> Self {
+         self.bind_prop(text, |text: String| Prop::DefaultValue(text))
+@@ -855,6 +877,34 @@ impl Input {
          })
      }
  
@@ -4137,7 +5563,7 @@ index ac9686d..97aaea0 100644
  
  /// The interfaces of the host props, by the elements their props apply
 diff --git a/src/lib.rs b/src/lib.rs
-index 2452ff3..2df91ec 100644
+index 2452ff3..abab56c 100644
 --- a/src/lib.rs
 +++ b/src/lib.rs
 @@ -1,3 +1,4 @@
@@ -4153,6 +5579,15 @@ index 2452ff3..2df91ec 100644
  pub mod shader;
  pub mod shape;
  pub mod single_instance;
+@@ -160,7 +162,7 @@ pub use crate::{
+         MouseEvent, NativeProp, NodeId, Op, OverlayProp, PasteBehavior, PasteEvent, PastedFile,
+         PayloadValue, PinchEvent, PinchPhase, PointerType, PressEvent, Prop, ROOT_ID, ResizeMode,
+         ReturnKeyType, RevealOptions, ScreenAnimation, ScreenProp, ScrollAlignment, ScrollProp,
+-        ScrollbarSetting, SheetDetent, SnapAlignment, StatusBarConfig, StatusBarSetting,
++        ScrollbarSetting, SheetDetent, SnapAlignment, StampedValue, StatusBarConfig, StatusBarSetting,
+         StatusBarStyle, SubmitBehavior, Tag, TextDrop, TouchEvent, TouchPhase, TouchPoint,
+         TransitionFallback, Viewability, WebElement, WebInput, WebKey, WebLoad, WebSource,
+         WheelDelta, WheelEvent, dialog_default_button,
 diff --git a/src/sensitive.rs b/src/sensitive.rs
 new file mode 100644
 index 0000000..ebd9a04
@@ -5236,10 +6671,15 @@ index b42a664..9c2ac53 100644
      pub tooltip: String,
      /// Text beside the icon, in runs each of its own color: what the app
 diff --git a/src/element/desktop.rs b/src/element/desktop.rs
-index 9ec4f2b..9ba0e1f 100644
+index 9ec4f2b..559bd81 100644
 --- a/src/element/desktop.rs
 +++ b/src/element/desktop.rs
-@@ -53,7 +53,7 @@ use super::{
+@@ -1,3 +1,4 @@
++// Modified for Kumochi: bind file selection to the rendering window's lifetime.
+ //! Desktop windows and menus for Rust components, using the platform's
+ //! native chrome (TS: `nsh/desktop`'s `Window`, `currentWindow()` and
+ //! `Menu`).
+@@ -53,7 +54,7 @@ use super::{
      ParentElement, Signal, cleanup, menus::MenuHandler, task::Answer,
  };
  use crate::{
@@ -5248,10 +6688,68 @@ index 9ec4f2b..9ba0e1f 100644
      desktop::{
          self, CloseReason, DesktopCommand, Display, DisplayId, LaunchAtLoginError, MenuAction,
          MenuBarMode, MenuRole, Shortcut, TrayTitlePlacement, TrayTitleRun, WindowAttributes,
-@@ -342,6 +342,12 @@ impl WindowRef {
+@@ -162,6 +163,16 @@ struct Early {
+     closed: bool,
+ }
+
++impl Early {
++    fn is_open(early: Signal<Self>) -> bool {
++        early.is_live() && !early.with_untracked(|e| e.closed)
++    }
++
++    fn retire(early: Signal<Self>) {
++        early.update(|e| e.closed = true);
++    }
++}
++
+ impl fmt::Debug for WindowRef {
+     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+         f.debug_struct("WindowRef")
+@@ -261,6 +272,26 @@ impl WindowRef {
+         }
+     }
+
++    #[cfg(test)]
++    pub(crate) fn pick_observers(&self) -> usize {
++        let (_, picks) = self.pick_origin().expect("live window");
++        super::reactive::cleanup_count(picks.owner)
++            + picks.pending.borrow().as_ref().map_or(0, Vec::len)
++    }
++
++    pub(super) fn pick_origin(&self) -> Option<(crate::NodeId, Rc<WindowPicks>)> {
++        let picks = super::try_global::<LiveWindows>()?.with_untracked(|live| {
++            live.0
++                .iter()
++                .find(|(w, _)| Rc::ptr_eq(&w.id, &self.id))
++                .map(|(_, picks)| picks.clone())
++        })?;
++        if !picks.owner.is_live() || picks.pending.borrow().is_none() {
++            return None;
++        }
++        Some((self.dialog_root()?.node()?, picks))
++    }
++
+     fn command(&self, command: DesktopCommand) {
+         match self.target {
+             Target::Main => {
+@@ -281,12 +312,9 @@ impl WindowRef {
+             // renders): the attributes join the options it opens with, and
+             // the other commands follow its opening, in order.
+             Target::Own(element) => match self.early {
++                Some(early) if !Early::is_open(early) => {}
+                 Some(early) if element.node().is_none() => {
+-                    if !early.is_live() {
+-                        return;
+-                    }
+                     early.update(|e| match command {
+-                        _ if e.closed => {}
+                         DesktopCommand::SetAttributes(attributes) => {
+                             e.attributes.merge(&attributes)
+                         }
+@@ -342,6 +370,12 @@ impl WindowRef {
          self.command(DesktopCommand::Request(WindowRequest::Focus));
      }
- 
+
 +    /// Answers a Dock or Finder reopen while the app still has activation.
 +    #[cfg(target_os = "macos")]
 +    pub fn reopen(&self) {
@@ -5261,16 +6759,349 @@ index 9ec4f2b..9ba0e1f 100644
      /// Closes it, whatever `close_on_press` says. A [`window`] reports it
      /// to [`Window::on_open_change`] with [`WindowCloseCause::Close`], so
      /// the app's `open` state follows. Only this window closes; the app's
-@@ -1730,7 +1736,7 @@ pub fn set_application_menu(items: impl Into<Option<Vec<MenuItem>>>) {
+@@ -465,9 +499,14 @@ impl WindowRef {
+         let signal = self
+             .close_press
+             .unwrap_or_else(super::ambient::main_close_press_signal);
+-        let seen = super::stored(signal.with_untracked(|(count, _)| *count));
++        let Some((count, _)) = super::untracked(|| signal.try_get()) else {
++            return;
++        };
++        let seen = super::stored(count);
+         super::effect(move || {
+-            let (count, reason) = signal.get();
++            let Some((count, reason)) = signal.try_get() else {
++                return;
++            };
+             if seen.replace(count) != count {
+                 super::untracked(|| f(reason));
+             }
+@@ -754,20 +793,31 @@ impl IntoElement for Window {
+                     ..Early::default()
+                 });
+             });
+-            let close: Rc<dyn Fn(WindowCloseCause)> = {
+-                let on_open_change = on_open_change.clone();
+-                Rc::new(move |cause: WindowCloseCause| {
+-                    closed.set(true);
+-                    if let Some(f) = &on_open_change {
+-                        f(&OpenChange {
+-                            open: false,
+-                            reason: cause,
++            let close: Rc<dyn Fn(WindowCloseCause)> = opened
++                .as_ref()
++                .and_then(|w| w.close.clone())
++                .unwrap_or_else(|| {
++                    let on_open_change = on_open_change.clone();
++                    Rc::new(move |cause| {
++                        if !Early::is_open(early) {
++                            return;
++                        }
++                        super::batch(|| {
++                            Early::retire(early);
++                            closed.set(true);
+                         });
+-                    }
+-                })
+-            };
++                        if let Some(f) = &on_open_change {
++                            f(&OpenChange {
++                                open: false,
++                                reason: cause,
++                            });
++                        }
++                    })
++                });
+             let this = WindowRef {
+-                id: Rc::from(options.id.as_str()),
++                id: opened
++                    .as_ref()
++                    .map_or_else(|| Rc::from(options.id.as_str()), |w| w.id.clone()),
+                 target: Target::Own(element),
+                 state: Some(state),
+                 title_bar: Some(title_bar),
+@@ -857,28 +907,103 @@ impl IntoElement for Window {
+ /// Every window of the app's own that is open now (the app root's ref
+ /// aside), however it opened: a [`window`] in the tree or [`open_window`].
+ #[derive(Default, Clone)]
+-struct LiveWindows(Vec<WindowRef>);
++struct LiveWindows(Vec<(WindowRef, Rc<WindowPicks>)>);
++
++pub(crate) struct WindowPicks {
++    owner: Owner,
++    pending: RefCell<Option<Vec<crate::file_dialog::PickControl>>>,
++}
++
++impl WindowPicks {
++    pub(super) fn watch(&self, control: crate::file_dialog::PickControl) {
++        if let Some(pending) = self.pending.borrow_mut().as_mut() {
++            pending.push(control);
++        }
++    }
++
++    pub(super) fn forget(&self, control: &crate::file_dialog::PickControl) -> bool {
++        let mut pending = self.pending.borrow_mut();
++        let Some(pending) = pending.as_mut() else {
++            return false;
++        };
++        pending.retain(|other| other != control);
++        true
++    }
++
++    /// Hands the choice over only while the window's owner and every owner above it are live:
++    /// disposal marks only the owner it starts at. It runs inside the origin's graph, so with
++    /// none entered, a still-open list already proves the window is mounted.
++    pub(super) fn transfer(self: &Rc<Self>, control: &crate::file_dialog::PickControl) -> bool {
++        let live = super::try_global::<LiveWindows>().is_none_or(|live| {
++            live.with_untracked(|l| l.0.iter().any(|(_, picks)| Rc::ptr_eq(picks, self)))
++                && std::iter::successors(Some(self.owner), Owner::parent).all(|o| o.is_live())
++        });
++        self.forget(control) && live
++    }
++
++    /// Revokes every start right before any close callback can run.
++    fn close(&self) {
++        let pending = self.pending.take().unwrap_or_default();
++        let revoked: Vec<_> = pending
++            .iter()
++            .map(crate::file_dialog::PickControl::revoke)
++            .collect();
++        for revoked in revoked {
++            revoked.run();
++        }
++    }
++}
++
++impl Drop for WindowPicks {
++    fn drop(&mut self) {
++        self.close();
++    }
++}
++
++#[derive(Debug)]
++pub(crate) struct PickMount(pub(crate) std::rc::Weak<WindowPicks>);
++
++impl Drop for PickMount {
++    fn drop(&mut self) {
++        if let Some(picks) = self.0.upgrade() {
++            picks.close();
++        }
++    }
++}
+
+ impl LiveWindows {
+     /// Lists `window` until the owner rendering it is disposed (it closes).
+     fn add(window: WindowRef) {
+         let live = super::global::<Self>();
+         let id = window.id.clone();
+-        live.update(|l| l.0.push(window));
++        let picks = Rc::new(WindowPicks {
++            owner: Owner::current(),
++            pending: RefCell::new(Some(Vec::new())),
++        });
++        live.update(|l| l.0.push((window, picks.clone())));
+         super::cleanup(move || {
++            picks.close();
+             if live.is_live() {
+-                live.update(|l| l.0.retain(|w| !Rc::ptr_eq(&w.id, &id)));
++                live.update(|l| l.0.retain(|(w, _)| !Rc::ptr_eq(&w.id, &id)));
+             }
+         });
+     }
+
+-    /// The open window with `id`.
++    /// The open window with `id`, excluding one awaiting row cleanup.
+     fn get(id: &str) -> Option<WindowRef> {
+-        super::global::<Self>().with_untracked(|l| l.0.iter().find(|w| &*w.id == id).cloned())
++        super::global::<Self>().with_untracked(|l| {
++            l.0.iter()
++                .find(|(w, _)| &*w.id == id && w.early.is_some_and(Early::is_open))
++                .map(|(w, _)| w.clone())
++        })
+     }
+
+     fn count() -> usize {
+-        super::global::<Self>().with_untracked(|l| l.0.len())
++        super::global::<Self>().with_untracked(|l| {
++            l.0.iter()
++                .filter(|(w, _)| w.early.is_some_and(Early::is_open))
++                .count()
++        })
+     }
+ }
+
+@@ -890,11 +1015,11 @@ pub(crate) struct WindowAccess(pub(crate) Option<std::sync::Arc<crate::access::A
+ #[derive(Default, Clone)]
+ struct OpenedWindows(Vec<Opened>);
+
+-/// A window [`open_window`] opened: its id, its [`Window`] until it
+-/// renders, and the owner of its ref's signals (disposed once it closes).
++/// An opening keeps its ref and owns its signals until cancelled or until
++/// its row takes the declaration and assumes responsibility for disposal.
+ #[derive(Clone)]
+ struct Opened {
+-    id: Rc<str>,
++    reference: WindowRef,
+     /// One of NSH's own windows ([`open_builtin_window`]).
+     builtin: bool,
+     window: Rc<RefCell<Option<Window>>>,
+@@ -903,7 +1028,7 @@ struct Opened {
+
+ impl PartialEq for Opened {
+     fn eq(&self, other: &Self) -> bool {
+-        Rc::ptr_eq(&self.window, &other.window)
++        self.owner == other.owner
+     }
+ }
+
+@@ -973,8 +1098,8 @@ pub fn open_window(mut window: Window) -> Option<WindowRef> {
+     let open = LiveWindows::get(&id).or_else(|| {
+         opened.with_untracked(|o| {
+             o.0.iter()
+-                .find(|w| w.id == id)
+-                .and_then(|w| w.window.borrow().as_ref().and_then(|w| w.opened.clone()))
++                .find(|w| w.reference.id == id)
++                .map(|w| w.reference.clone())
+         })
+     });
+     if let Some(open) = open {
+@@ -989,7 +1114,7 @@ pub fn open_window(mut window: Window) -> Option<WindowRef> {
+         // Opened and not yet rendered count, NSH's own windows do not.
+         let (pending, builtin) = opened.with_untracked(|o| {
+             o.0.iter().fold((0, 0), |(pending, builtin), w| {
+-                match (LiveWindows::get(&w.id).is_some(), w.builtin) {
++                match (LiveWindows::get(&w.reference.id).is_some(), w.builtin) {
+                     (false, false) => (pending + 1, builtin),
+                     (true, true) => (pending, builtin + 1),
+                     _ => (pending, builtin),
+@@ -1006,41 +1131,52 @@ pub fn open_window(mut window: Window) -> Option<WindowRef> {
+         }
+     }
+     let builtin = window.options.builtin;
+-    let user = window.on_open_change.take();
+-    let on_open_change: OpenChangeFn = {
+-        let id = id.clone();
+-        Rc::new(move |change: &OpenChange| {
+-            opened.update(|o| o.0.retain(|w| w.id != id));
+-            if let Some(f) = &user {
+-                f(change);
+-            }
+-        })
+-    };
+-    let (owner, this) = Owner::detached().run(|| {
+-        super::create_root(|| WindowRef {
+-            id: id.clone(),
+-            target: Target::Own(super::element_ref()),
+-            state: Some(super::signal(None)),
+-            title_bar: Some(super::signal(Edges::default())),
+-            close: Some({
+-                let on_open_change = on_open_change.clone();
+-                Rc::new(move |reason| {
+-                    on_open_change(&OpenChange {
+-                        open: false,
+-                        reason,
+-                    })
+-                })
+-            }),
+-            close_press: Some(super::signal((0, CloseReason::default()))),
+-            early: Some(super::signal(Early::default())),
++    let (owner, (mut this, early)) = Owner::detached().run(|| {
++        super::create_root(|| {
++            let early = super::signal(Early::default());
++            let this = WindowRef {
++                id: id.clone(),
++                target: Target::Own(super::element_ref()),
++                state: Some(super::signal(None)),
++                title_bar: Some(super::signal(Edges::default())),
++                close: None,
++                close_press: Some(super::signal((0, CloseReason::default()))),
++                early: Some(early),
++            };
++            (this, early)
+         })
+     });
+-    window.on_open_change = Some(on_open_change);
++    let user = window.on_open_change.take();
++    this.close = Some(Rc::new(move |reason| {
++        if !opened.is_live() || !Early::is_open(early) {
++            return;
++        }
++        let Some(record) = opened.with_untracked(|o| {
++            o.0.iter()
++                .find(|w| Rc::ptr_eq(&w.reference.id, &id))
++                .cloned()
++        }) else {
++            return;
++        };
++        super::batch(|| {
++            Early::retire(early);
++            opened.update(|o| o.0.retain(|w| w != &record));
++            if record.window.take().is_some() {
++                record.owner.dispose();
++            }
++        });
++        if let Some(f) = &user {
++            f(&OpenChange {
++                open: false,
++                reason,
++            });
++        }
++    }));
+     window.open = None;
+     window.opened = Some(this.clone());
+     opened.update(|o| {
+         o.0.push(Opened {
+-            id,
++            reference: this.clone(),
+             builtin,
+             window: Rc::new(RefCell::new(Some(window))),
+             owner,
+@@ -1060,32 +1196,13 @@ impl super::Component for OpenedWindowsHost {
+     fn view(_: (), _: super::Scope<super::NoEvent>) -> impl IntoElement {
+         super::each(
+             move || super::global::<OpenedWindows>().get().0,
+-            |w: &Opened| w.id.clone(),
++            |w: &Opened| w.owner,
+             |w, _| {
+                 let w = w.get_untracked();
+-                // The ref's signals go once the window closes (its row goes).
++                let window = w.window.take()?;
+                 let owner = w.owner;
+                 super::cleanup(move || owner.dispose());
+-                let window = w.window.borrow().as_ref().map(|w| Window {
+-                    options: w.options.clone(),
+-                    bound: w.bound.clone(),
+-                    reactive: Vec::new(),
+-                    open: None,
+-                    content: w.content.clone(),
+-                    on_open_change: w.on_open_change.clone(),
+-                    on_close_press: w.on_close_press.clone(),
+-                    opened: w.opened.clone(),
+-                });
+-                let reactive = w
+-                    .window
+-                    .borrow_mut()
+-                    .as_mut()
+-                    .map(|w| std::mem::take(&mut w.reactive))
+-                    .unwrap_or_default();
+-                window.map(|mut window| {
+-                    window.reactive = reactive;
+-                    window
+-                })
++                Some(window)
+             },
+         )
+     }
+@@ -1730,7 +1847,7 @@ pub fn set_application_menu(items: impl Into<Option<Vec<MenuItem>>>) {
  /// (at once off desktops), so a button that opened it can look pressed
  /// until then; it need not be awaited.
  pub fn popup_menu(items: Vec<MenuItem>) -> Answer<()> {
 -    popup(items, None)
 +    popup(items, |items| DesktopCommand::PopupMenu { items, at: None })
  }
- 
+
  /// As [`popup_menu`], with the menu's top left corner at `at` (the
-@@ -1738,10 +1744,31 @@ pub fn popup_menu(items: Vec<MenuItem>) -> Answer<()> {
+@@ -1738,10 +1855,31 @@ pub fn popup_menu(items: Vec<MenuItem>) -> Answer<()> {
  /// [`on_context_menu`](super::Interactive::on_context_menu)'s
  /// `page_position`; TS: `Menu.popup(items, at)`).
  pub fn popup_menu_at(items: Vec<MenuItem>, at: Point<Points>) -> Answer<()> {
@@ -5279,8 +7110,9 @@ index 9ec4f2b..9ba0e1f 100644
 +        items,
 +        at: Some(at),
 +    })
-+}
-+
+ }
+
+-fn popup(items: Vec<MenuItem>, at: Option<Point<Points>>) -> Answer<()> {
 +/// As [`popup_menu`], but attached to the clicked status item
 +/// ([`TrayClickEvent::anchor`]). Dismissed if it is gone.
 +#[cfg(target_os = "macos")]
@@ -5294,9 +7126,8 @@ index 9ec4f2b..9ba0e1f 100644
 +        items,
 +        anchor,
 +    })
- }
- 
--fn popup(items: Vec<MenuItem>, at: Option<Point<Points>>) -> Answer<()> {
++}
++
 +fn popup(
 +    items: Vec<MenuItem>,
 +    command: impl FnOnce(std::sync::Arc<[desktop::MenuItem]>) -> DesktopCommand,
@@ -5304,7 +7135,7 @@ index 9ec4f2b..9ba0e1f 100644
      let (answer, slot) = Answer::new();
      if !desktop_os() {
          slot.borrow_mut().deliver(());
-@@ -1789,10 +1816,7 @@ fn popup(items: Vec<MenuItem>, at: Option<Point<Points>>) -> Answer<()> {
+@@ -1789,10 +1927,7 @@ fn popup(items: Vec<MenuItem>, at: Option<Point<Points>>) -> Answer<()> {
              }
          }
      });
@@ -5315,8 +7146,8 @@ index 9ec4f2b..9ba0e1f 100644
 +    super::desktop_command(command(items.into()));
      answer
  }
- 
-@@ -1805,6 +1829,9 @@ pub struct TrayClickEvent {
+
+@@ -1805,6 +1940,9 @@ pub struct TrayClickEvent {
      /// beside it. `None` when the system does not say where the icon is
      /// (always on Linux).
      pub bounds: Option<Bounds<Points>>,
@@ -5324,9 +7155,9 @@ index 9ec4f2b..9ba0e1f 100644
 +    #[cfg(target_os = "macos")]
 +    pub anchor: Option<desktop::TrayAnchor>,
  }
- 
+
  /// The app's icon in the system tray, for [`set_tray`] (TS:
-@@ -1813,7 +1840,7 @@ pub struct TrayClickEvent {
+@@ -1813,7 +1951,7 @@ pub struct TrayClickEvent {
  #[derive(Default)]
  #[must_use = "a tray shows nothing until given to set_tray"]
  pub struct Tray {
@@ -5335,10 +7166,10 @@ index 9ec4f2b..9ba0e1f 100644
      tooltip: String,
      title: Vec<TrayTitleRun>,
      title_placement: TrayTitlePlacement,
-@@ -1821,7 +1848,12 @@ pub struct Tray {
+@@ -1821,7 +1959,12 @@ pub struct Tray {
      on_click: Option<TrayClick>,
  }
- 
+
 -type TrayClick = Rc<dyn Fn(&TrayClickEvent)>;
 +enum TrayIcon {
 +    Image(ImageSrc),
@@ -5346,10 +7177,10 @@ index 9ec4f2b..9ba0e1f 100644
 +}
 +
 +pub(crate) type TrayClick = Rc<dyn Fn(&TrayClickEvent)>;
- 
+
  /// A tray icon to give to [`set_tray`]: the app's icon, its name as the
  /// tooltip, no menu.
-@@ -1835,7 +1867,14 @@ impl Tray {
+@@ -1835,7 +1978,14 @@ impl Tray {
      /// macOS, drawn in the menu bar's text color; elsewhere it keeps its
      /// colors. Without one, the app's icon where the system has one.
      pub fn icon(mut self, src: impl Into<ImageSrc>) -> Self {
@@ -5364,8 +7195,8 @@ index 9ec4f2b..9ba0e1f 100644
 +        self.icon = Some(TrayIcon::Template(src));
          self
      }
- 
-@@ -1933,12 +1972,17 @@ pub fn set_tray(tray: impl Into<Option<Tray>>) {
+
+@@ -1933,12 +2083,17 @@ pub fn set_tray(tray: impl Into<Option<Tray>>) {
      let items = decode(tray.menu, super::os() == Os::MacOs, &owner, &mut handlers);
      let click = tray.on_click.map(|f| {
          let id = menus.borrow_mut().next_id();
@@ -5433,10 +7264,15 @@ index ebc42bf..b18b424 100644
              .as_ref()
              .filter(|(i, _)| *i == id)
 diff --git a/src/desktop/window.rs b/src/desktop/window.rs
-index 91abf29..b47d472 100644
+index 91abf29..c9c421a 100644
 --- a/src/desktop/window.rs
 +++ b/src/desktop/window.rs
-@@ -1047,6 +1047,9 @@ pub enum WindowRequest {
+@@ -1,3 +1,4 @@
++// Modified for Kumochi: retain revocation through the window mount.
+ //! An app's windows (TS `nsh/desktop`'s `Window`, `WindowRef` and
+ //! `currentWindow()`; Rust [`crate::element::desktop::window`]).
+ //!
+@@ -1047,6 +1048,9 @@ pub enum WindowRequest {
      /// Shows it, brings it to the front of its level and focuses it (the
      /// app activates).
      Focus,
@@ -5446,6 +7282,22 @@ index 91abf29..b47d472 100644
      /// Closes it, whatever `closeOnPress` says (the main window: as the
      /// user closing it, the app ends with its last window).
      Close,
+@@ -1128,6 +1132,7 @@ pub enum WindowEvent {
+ /// the platform, and what was set since.
+ #[derive(Debug, Clone, Default)]
+ pub(crate) struct WindowRecord {
++    pub(crate) picks: Option<std::rc::Rc<crate::element::desktop::PickMount>>,
+     /// What the platform has.
+     pub(crate) sent: WindowAttributes,
+     /// Set since the last commit (merged over `sent`).
+@@ -1154,6 +1159,7 @@ impl WindowRecord {
+         builtin: bool,
+     ) -> WindowRecord {
+         WindowRecord {
++            picks: None,
+             sent: attributes,
+             pending: WindowAttributes::default(),
+             fitted: None,
 diff --git a/src/svg/mod.rs b/src/svg/mod.rs
 index 35417b6..0e18b2e 100644
 --- a/src/svg/mod.rs
@@ -5522,3 +7374,483 @@ index 6c8dc15..37fdca3 100644
  /// `cargo test --release -p nsh-core --features svg bench_svg_icon -- --ignored --nocapture`
  #[test]
  #[ignore]
+diff --git a/src/file_dialog.rs b/src/file_dialog.rs
+index 37ec9a9..91dc2ae 100644
+--- a/src/file_dialog.rs
++++ b/src/file_dialog.rs
+@@ -1,3 +1,4 @@
++// Modified for Kumochi: test file-request answer redaction (docs/development/shell-nsh.md).
+ //! The system's file dialogs and file manager for local paths: the open
+ //! and save dialogs ([`OpenDialog`], [`SaveDialog`]; shown with
+ //! [`crate::element::pick_paths`] and [`crate::element::pick_save_path`]),
+@@ -36,6 +37,9 @@ use std::path::{Path, PathBuf};
+
+ use crate::EventPayload;
+
++mod owned;
++pub use owned::{PickBackend, PickControl, PickTicket, RunningPick};
++
+ /// What the open dialog lets the user pick ([`OpenDialog::kind`]).
+ #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+ #[non_exhaustive]
+@@ -282,6 +286,8 @@ pub enum FileRequest {
+     /// Move the item to the trash: answer with where it went when the
+     /// platform says (none otherwise), or the error.
+     MoveToTrash(PathBuf),
++    /// One file for a specific mounted window. Only the ticket may answer.
++    OwnedOpen(PickTicket),
+ }
+
+ /// Adds `filter` unless it has no extensions left.
+@@ -338,6 +344,48 @@ impl EventPayload {
+ mod tests {
+     use super::*;
+
++    #[test]
++    fn file_request_debug_omits_paths_and_error_text() {
++        let marker = "synthetic-file-sentinel";
++        let bytes = format!("{:?}", marker.as_bytes()).replace(' ', "");
++        let byte_sequence = bytes.trim_matches(['[', ']']);
++        let path = Path::new("/notes").join(marker);
++        let picked = EventPayload::file_answer(17, vec![path.clone()]);
++        let failed = EventPayload::file_failed(18, marker);
++        for answer in [&picked, &failed] {
++            let js = crate::element::JsEvent::Event(
++                crate::ROOT_ID,
++                crate::EventKind::FileRequest,
++                answer.clone(),
++            );
++            for mut shown in [
++                format!("{answer:?}"),
++                format!("{answer:#?}"),
++                format!("{js:?}"),
++            ] {
++                assert!(!shown.contains(marker));
++                shown.retain(|c| !c.is_ascii_whitespace());
++                assert!(!shown.contains(byte_sequence));
++            }
++        }
++        assert_eq!(
++            picked,
++            EventPayload::FileRequest {
++                id: 17,
++                paths: vec![path],
++                error: None
++            }
++        );
++        assert_eq!(
++            failed,
++            EventPayload::FileRequest {
++                id: 18,
++                paths: vec![],
++                error: Some(marker.into())
++            }
++        );
++    }
++
+     #[test]
+     fn filters_lose_dots_case_and_empty_extensions() {
+         let filter = FileFilter::new("Markdown", [".MD", "*.markdown", "", "md", " txt "]);
+diff --git a/src/element/ambient.rs b/src/element/ambient.rs
+index f27865e..20e2d00 100644
+--- a/src/element/ambient.rs
++++ b/src/element/ambient.rs
+@@ -1,3 +1,4 @@
++// Modified for Kumochi: revocable, single-consumer file selection.
+ //! What components that run once read of the surface and ask of the
+ //! platform, as free functions (TS: `nsh`'s accessors and modules).
+ //!
+@@ -17,6 +18,7 @@ use std::{
+     time::Duration,
+ };
+
++use crate::file_dialog::{FileRequest, PickControl, PickTicket};
+ use rustc_hash::FxHashMap;
+
+ use super::{
+@@ -997,6 +999,82 @@ pub fn pick_paths(
+     )
+ }
+
++/// A single file choice. Dropping the future before transfer revokes the request.
++#[must_use]
++pub struct OwnedPath {
++    control: PickControl,
++    wake: Answer<()>,
++    origin: Option<std::rc::Weak<super::desktop::WindowPicks>>,
++}
++
++impl OwnedPath {
++    /// Keep this outside the waiting task to revoke and observe retirement.
++    pub fn control(&self) -> PickControl {
++        self.control.clone()
++    }
++
++    fn unwatch(&mut self) -> bool {
++        self.origin
++            .take()
++            .and_then(|weak| weak.upgrade())
++            .is_some_and(|origin| origin.forget(&self.control))
++    }
++}
++
++impl Drop for OwnedPath {
++    fn drop(&mut self) {
++        if self.origin.is_some() {
++            self.unwatch();
++            self.control.cancel();
++        }
++    }
++}
++
++impl Future for OwnedPath {
++    type Output = Result<Option<PathBuf>, String>;
++
++    fn poll(
++        mut self: std::pin::Pin<&mut Self>,
++        cx: &mut std::task::Context<'_>,
++    ) -> std::task::Poll<Self::Output> {
++        std::task::ready!(std::pin::Pin::new(&mut self.wake).poll(cx));
++        let origin = self.origin.take().and_then(|weak| weak.upgrade());
++        if !origin.is_some_and(|origin| origin.transfer(&self.control)) {
++            self.control.cancel();
++        }
++        std::task::Poll::Ready(self.control.take())
++    }
++}
++
++/// Request one file from the live window captured by `current_window` during render.
++/// Ordinary file-dialog support does not opt a platform into this operation.
++pub fn pick_path_for(window: &super::desktop::WindowRef) -> OwnedPath {
++    let control = PickControl::new();
++    let (wake, slot) = Answer::new();
++    let Some((node, picks)) = window.pick_origin() else {
++        control.refuse("file selection needs a mounted window");
++        slot.borrow_mut().deliver(());
++        return OwnedPath {
++            control,
++            wake,
++            origin: None,
++        };
++    };
++    picks.watch(control.clone());
++    let origin = Rc::downgrade(&picks);
++    // Armed before the host is notified, so an unwinding notifier still revokes the request.
++    let pick = OwnedPath {
++        control: control.clone(),
++        wake,
++        origin: Some(origin.clone()),
++    };
++    act(Action::FileRequest(
++        FileRequest::OwnedOpen(PickTicket::new(node, control.clone())),
++        FileAnswer::Owned(origin, control, slot),
++    ));
++    pick
++}
++
+ /// Shows the system's save dialog and gives the path the user chose to
+ /// save to, to await in a task: `None` when cancelled, the error when the
+ /// dialog could not show ([`pick_paths`]). The file is not created. GPUI's
+diff --git a/src/element/task.rs b/src/element/task.rs
+index 49e4d2d..e619847 100644
+--- a/src/element/task.rs
++++ b/src/element/task.rs
+@@ -1,3 +1,4 @@
++// Modified for Kumochi: wake owned file choices without copying paths.
+ //! Async tasks ([`super::spawn`]): futures run on the engine thread (they
+ //! may hold signals and other `!Send` handles) by a small executor of the
+ //! core, polled inside a tokio runtime's context, so the tokio ecosystem
+@@ -339,6 +340,11 @@ pub(crate) enum NotificationAction {
+ /// A request on local paths waiting for the platform's answer
+ /// ([`Action::FileRequest`]).
+ pub(crate) enum FileAnswer {
++    Owned(
++        std::rc::Weak<super::desktop::WindowPicks>,
++        crate::file_dialog::PickControl,
++        AnswerSlot<()>,
++    ),
+     /// The paths picked in the open dialog, none when cancelled.
+     OpenDialog(AnswerSlot<Result<Option<Vec<std::path::PathBuf>>, String>>),
+     /// The path chosen in the save dialog, none when cancelled.
+@@ -354,6 +360,15 @@ impl FileAnswer {
+     /// `error`.
+     pub(crate) fn deliver(self, mut paths: Vec<std::path::PathBuf>, error: Option<String>) {
+         match self {
++            FileAnswer::Owned(_, control, slot) => {
++                if error.is_some() {
++                    control.refuse("owned file selection is unavailable");
++                }
++                let waker = slot.borrow_mut().set_value(());
++                if let Some(waker) = waker {
++                    waker.wake();
++                }
++            }
+             FileAnswer::OpenDialog(slot) => slot.borrow_mut().deliver(match error {
+                 Some(error) => Err(error),
+                 None => Ok((!paths.is_empty()).then_some(paths)),
+diff --git a/src/file_dialog/owned.rs b/src/file_dialog/owned.rs
+new file mode 100644
+index 0000000..a57871c
+--- /dev/null
++++ b/src/file_dialog/owned.rs
+@@ -0,0 +1,260 @@
++use std::{
++    fmt,
++    path::PathBuf,
++    sync::{Arc, Mutex, MutexGuard},
++};
++
++use crate::{EventPayload, NodeId};
++
++/// One engine's opt-in route back to its root, never the surface's current engine.
++pub type PickBackend = Arc<dyn Fn(EventPayload) + Send + Sync>;
++
++type Reply = Result<Option<PathBuf>, String>;
++type Close = Box<dyn FnOnce() + Send>;
++
++enum Phase {
++    Queued,
++    Running(Option<Close>),
++    Lost,
++    Retired,
++}
++
++struct State {
++    phase: Phase,
++    revoked: bool,
++    wake: Option<(PickBackend, u32)>,
++    reply: Option<Result<Option<PathBuf>, &'static str>>,
++}
++
++/// Revokes the choice, independently of whether the presentation has retired.
++#[derive(Clone)]
++pub struct PickControl(Arc<Mutex<State>>);
++
++impl fmt::Debug for PickControl {
++    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
++        f.write_str("PickControl")
++    }
++}
++
++impl PartialEq for PickControl {
++    fn eq(&self, other: &Self) -> bool {
++        Arc::ptr_eq(&self.0, &other.0)
++    }
++}
++
++impl Eq for PickControl {}
++
++impl PickControl {
++    pub(crate) fn new() -> Self {
++        Self(Arc::new(Mutex::new(State {
++            phase: Phase::Queued,
++            revoked: false,
++            wake: None,
++            reply: None,
++        })))
++    }
++
++    fn state(&self) -> MutexGuard<'_, State> {
++        self.0
++            .lock()
++            .unwrap_or_else(std::sync::PoisonError::into_inner)
++    }
++
++    /// Whether use of this choice has been revoked.
++    pub fn revoked(&self) -> bool {
++        self.state().revoked
++    }
++
++    /// No native work can start or remains. A result may still await consumption.
++    pub fn retired(&self) -> bool {
++        matches!(self.state().phase, Phase::Retired)
++    }
++
++    /// Forbid a later start or request closure, and discard any unclaimed selection.
++    pub fn cancel(&self) {
++        self.revoke().run();
++    }
++
++    /// Revoke at once; the returned step requests closure and wakes outside every lock.
++    pub(crate) fn revoke(&self) -> Revoked {
++        let mut state = self.state();
++        if state.revoked {
++            return Revoked(None, None);
++        }
++        state.revoked = true;
++        match &mut state.phase {
++            Phase::Queued => {
++                state.phase = Phase::Retired;
++                state.reply = Some(Ok(None));
++                Revoked(None, state.wake.take())
++            }
++            Phase::Running(close) => Revoked(close.take(), None),
++            Phase::Retired | Phase::Lost => {
++                if matches!(state.reply, Some(Ok(Some(_)))) {
++                    state.reply = Some(Ok(None));
++                }
++                Revoked(None, None)
++            }
++        }
++    }
++
++    pub(crate) fn refuse(&self, message: &'static str) {
++        let mut state = self.state();
++        if !matches!(state.phase, Phase::Queued) {
++            return;
++        }
++        state.phase = Phase::Retired;
++        state.reply = Some(Err(message));
++        let wake = state.wake.take();
++        drop(state);
++        notify(wake);
++    }
++
++    pub(crate) fn ready(&self) -> bool {
++        self.state().reply.is_some()
++    }
++
++    pub(crate) fn take(&self) -> Reply {
++        let reply = self
++            .state()
++            .reply
++            .take()
++            .expect("one terminal wake per choice");
++        reply.map_err(str::to_owned)
++    }
++}
++
++/// The callbacks a revocation still owes. Dropped unrun, as when an earlier close panics,
++/// it still wakes its waiter but requests no closure.
++#[must_use]
++pub(crate) struct Revoked(Option<Close>, Option<(PickBackend, u32)>);
++
++impl Revoked {
++    pub(crate) fn run(mut self) {
++        if let Some(close) = self.0.take() {
++            close();
++        }
++    }
++}
++
++impl Drop for Revoked {
++    fn drop(&mut self) {
++        notify(self.1.take());
++    }
++}
++
++fn notify(wake: Option<(PickBackend, u32)>) {
++    if let Some((post, id)) = wake {
++        post(EventPayload::file_answer(id, Vec::new()));
++    }
++}
++
++struct Queued {
++    owner: NodeId,
++    control: PickControl,
++}
++
++impl Drop for Queued {
++    fn drop(&mut self) {
++        self.control.refuse("file request was not started");
++    }
++}
++
++/// All copies of a command share one start right.
++#[derive(Clone)]
++pub struct PickTicket(Arc<Queued>);
++
++impl fmt::Debug for PickTicket {
++    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
++        f.write_str("PickTicket")
++    }
++}
++
++impl PartialEq for PickTicket {
++    fn eq(&self, other: &Self) -> bool {
++        Arc::ptr_eq(&self.0, &other.0)
++    }
++}
++
++impl Eq for PickTicket {}
++
++impl PickTicket {
++    pub(crate) fn new(owner: NodeId, control: PickControl) -> Self {
++        Self(Arc::new(Queued { owner, control }))
++    }
++
++    /// The root of the originating window, not the focused window.
++    pub fn owner(&self) -> NodeId {
++        self.0.owner
++    }
++
++    /// The identity to retain for delayed cancellation and cleanup.
++    pub fn control(&self) -> PickControl {
++        self.0.control.clone()
++    }
++
++    pub(crate) fn bind(&self, backend: PickBackend, id: u32) -> bool {
++        let mut state = self.0.control.state();
++        if !matches!(state.phase, Phase::Queued) || state.wake.is_some() {
++            return false;
++        }
++        state.wake = Some((backend, id));
++        true
++    }
++
++    /// Register a targeted close before starting work. Neither callback may block.
++    pub fn start(
++        &self,
++        backend: &PickBackend,
++        close: impl FnOnce() + Send + 'static,
++    ) -> Option<RunningPick> {
++        let mut state = self.0.control.state();
++        if !matches!(state.phase, Phase::Queued) || !Arc::ptr_eq(&state.wake.as_ref()?.0, backend) {
++            return None;
++        }
++        state.phase = Phase::Running(Some(Box::new(close)));
++        Some(RunningPick(Some(self.control())))
++    }
++}
++
++/// The unique cleanup acknowledgement. Losing it never certifies retirement.
++pub struct RunningPick(Option<PickControl>);
++
++impl RunningPick {
++    /// Call only after native cleanup. Dismissal is `Ok(None)`, not a failed conversion.
++    pub fn finish(mut self, result: Reply) {
++        let result = match result {
++            Ok(Some(path)) if !path.is_absolute() => Err("invalid file selection"),
++            other => other.map_err(|_| "file selection failed"),
++        };
++        let control = self.0.take().expect("one completion right");
++        let mut state = control.state();
++        state.reply = Some(if state.revoked {
++            drop(result);
++            Ok(None)
++        } else {
++            result
++        });
++        let wake = state.wake.take();
++        let running = std::mem::replace(&mut state.phase, Phase::Retired);
++        drop(state);
++        drop(running);
++        notify(wake);
++    }
++}
++
++impl Drop for RunningPick {
++    fn drop(&mut self) {
++        let Some(control) = self.0.take() else { return };
++        let mut state = control.state();
++        state.revoked = true;
++        state.reply = Some(Err("file request lost its completion"));
++        let wake = state.wake.take();
++        let running = std::mem::replace(&mut state.phase, Phase::Lost);
++        drop(state);
++        if let Phase::Running(Some(close)) = running {
++            close();
++        }
++        notify(wake);
++    }
++}

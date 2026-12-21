@@ -1,5 +1,5 @@
 use super::{
-    PrepareError,
+    PrepareError, screen,
     state::{LayoutState, Placed},
 };
 use crate::{
@@ -45,7 +45,7 @@ pub(super) struct Build<'a> {
     pub cancel: &'a AtomicBool,
     pub scales: &'a BTreeMap<Handle, f32>,
     /// On the screen surface: the unit that sizes its chrome and the step's marked boxes.
-    pub screen: Option<super::screen::Screen>,
+    pub screen: Option<screen::Screen>,
 }
 pub(super) struct Geometry {
     pub bounds: Rect,
@@ -111,9 +111,7 @@ impl Build<'_> {
             Op::Highlight(value) => self.highlight(value, handle, state, parent, cached)?,
             Op::Callout(value) => {
                 if let Some(unit) = self.screen.as_ref().map(|screen| screen.unit) {
-                    return super::screen::callout(
-                        self, source, value, handle, state, cached, unit,
-                    );
+                    return screen::callout(self, source, value, handle, state, cached, unit);
                 }
                 return super::callout::build(self, source, value, handle, parent, state, cached);
             }
@@ -434,8 +432,8 @@ impl Build<'_> {
         parent: Option<Handle>,
         cached: Option<&Placed>,
     ) -> Result<Geometry, PrepareError> {
-        if let Some(unit) = self.screen.as_ref().map(|screen| screen.unit) {
-            return super::screen::highlight(self, highlight, handle, state, parent, cached, unit);
+        if let Some(surface) = &self.screen {
+            return screen::highlight(self, highlight, handle, state, parent, cached, surface);
         }
         let anchors;
         let mut output = Vec::new();
@@ -510,7 +508,7 @@ impl Build<'_> {
                 crate::record::HighlightStyle::Arrow => {
                     let length = crate::screen::ARROW_LENGTH;
                     let [tail, tip] = aim(bounds, 0.0, length, 8.0, self.viewport, &[])
-                        .ok_or_else(|| super::screen::no_room(self, handle, "highlight"))?;
+                        .ok_or_else(|| screen::no_room(self, handle, "highlight"))?;
                     let head = arrow_head(tail, tip);
                     extent = point_bounds(&head)?.union(point_bounds(&[tail, tip])?);
                     output.push(Prim::Fill {

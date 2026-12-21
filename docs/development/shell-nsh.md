@@ -453,16 +453,22 @@ under the same names. The Mac's app icon comes from its bundle (`CFBundleIconFil
 [mac-dev-bundle.md](mac-dev-bundle.md)), and its menu bar image is the tray's
 ([the tray](#the-tray)).
 
-**Optional taskbar button (not wired).** `platform/windows/taskbar.rs` owns a separate, unowned
+**Optional taskbar button.** `platform/windows/taskbar.rs` owns a separate, unowned
 zero-area popup with the app title and shared icon 1. NativeShell gives a zero-size declaration
 a normal window size. The adapter instead uses Win32 directly, without changing the dock, its
-proxy, the hidden host or the normal setup and pop-out windows. Nothing calls `set` yet.
+proxy, the hidden host or the normal setup and pop-out windows.
 
 Only the UI thread handles the popup. A show, Explorer restart or removal can deliver window
 messages before it returns. `WM_NCDESTROY` clears the matching handle without releasing the turn;
 failed removal retains a handle for cleanup, not for input. Activation and Close use the tray's
 Open and Quit requests, so the pump decides whether to restore Chat or ask before quitting.
-Window visibility alone doesn't prove that Explorer shows a button.
+The app queues a final removal on quit or restart, outside the optional retire barrier.
+A surviving popup handles Explorer's restart notice. The adapter reports the actual refresh
+failure or recovery under the show that owns that popup; General accepts it only for the matching
+attempt and confirmed choice on the current connection. An unconfirmed apply retries on the
+next accepted Settings snapshot, not immediately. A native refusal without a popup retries on
+the next confirmed change or new settings connection. Window visibility alone doesn't prove
+that Explorer shows a button.
 
 **Version resource.** `build.rs` also writes the executable's version resource: its
 `FileDescription` and `ProductName` are the edition's display name from the protocol's
@@ -655,7 +661,23 @@ tray's quit with its working-task question. The shared Settings picker projectio
 points. A custom point shows **Custom position** and describes its nearest preset without
 selecting it; only an explicit pick requests a save. The projection follows pending and refused
 saves through the existing Settings state. A `GeneralPress` carries a name's or the help box's
-text, so Settings presses aren't `Copy`, and its Debug prints only lengths. Show in the taskbar isn't drawn: NativeShell has no taskbar entry to show.
+text, so Settings presses aren't `Copy`, and its Debug prints only lengths.
+
+**Show in the taskbar** appears only on Windows, after Bar position.
+The switch displays the newest selection while saving, but the pump takes its native intent
+only from the current connection's confirmed setting. A UI-thread receipt settles only a still
+current attempt; a superseded receipt frees the slot for reconciliation, including a hide if the
+old show may have created a button. An Explorer refresh matching the waiting or settled show
+uses the same ownership check. A superseded show can't count as settled if the choice returns
+while erase blocks new work. On erase refusal the pump reconciles the confirmed choice; it
+doesn't retry an unchanged current refusal. A brain refusal belongs to that connection
+and confirmed choice. A change that could not be sent leaves the switch where it was and its
+warning stays with that displayed choice, even when an older save confirms it. An applicable save
+error and native failure can both show without rewriting preferences. General localizes these
+typed notices in the mounted row, not in the pump's screen projection. As for the quit warning,
+the switch's description keeps a polite caption mounted even when empty, so the first failure
+changes text the Windows backend already knows. The tray is independent.
+
 **Open when Windows starts**, **Open at login** on a Mac, is a switch over the system's own
 sign-in entry, its only record: nothing is saved beside it, so a choice the user made in Task
 Manager or System Settings is what the row reads. The row's label and its three lines are the
@@ -1239,8 +1261,11 @@ flowchart LR
   does but with no box to answer ([offline drawing timing](input.md#offline-drawing-timing)).
   On the input counter, `drawing/paint_stamps.rs` stamps each step the presenter accepts as
   shown into `draw-paint.stamps` beside the brain's receipt. Each stamp comes with the wait
-  since the stage answered the presented frame that counted the step. No other launch opens
-  the file.
+  since the stage answered the presented frame that counted the step. The same observer
+  records readiness, activation, the activation route, and watchdog and frame ages in
+  `draw-rest.stamps`. A watchdog wake from a stale generation is not recorded, and a step's
+  timing is retained only when its matching paint counts as shown. No other launch opens
+  these files.
 
 ### A stored drawing from history
 
@@ -1741,11 +1766,18 @@ custody's, so an older editor can't overwrite them after a handover.
 Open as window asks `presence::wanted::Surfaces` for a window generation. The native owner
 reports `Shown` and shows the contents once the new window is visible; the reducer then hides the
 old panel. On Windows a tray pick opens it in front: the menu's owner keeps the foreground the
-tray's click gave it until the window takes it, and the pump's `Next::TrayGiveBack` returns it at
-once for a pick that opens nothing (presence.md, the tray). Focus still never gates `Shown`:
-Windows can refuse it, for example with an elevated app in front, and the requested tab's field
-focus then waits for the first real focus. A tray open that
-reuses a shown window selects its tab at once, with the same wait for the field. Back to the dock asks for a panel on the current tab and keeps the window until
+tray's click gave it until the window takes it. The pump returns it at once if there is no
+window ask; the Popout returns it at dispatch if it refuses that menu's ask without opening
+or focusing a window. Later window reports do not return a menu handoff. Focus still never gates
+`Shown`: Windows can refuse it, for example with an elevated app in front, and the requested tab's
+field focus then waits for the first real focus. A tray open that reuses a shown window selects its
+tab at once. On a previously parked host, matching focus proof lands the field; a matching
+visible-only sample lets a later focused State land it instead. Before the sample, State can still
+report minimize and restore but cannot spend or cancel the field request. After proof, a later
+minimize cancels a field still waiting for focus. Missing or late proof at five seconds drops only
+the field request. Navigation in the admitted header supersedes a pending field request even if
+the user returns to the same tab.
+Back to the dock asks for a panel on the current tab and keeps the window until
 the panel reports `Activated`. A refused panel leaves the window open. Close hides the pop-out
 without quitting; close confirms the native window is hidden, not just minimized. Minimize leaves
 the dock at rest, and the shortcut, peek or tray open restores the existing window on the requested
@@ -1753,19 +1785,31 @@ tab. A shortcut restore rechecks the paired session and binding at the native fo
 Only confirmed native focus grants its tab request; a refusal leaves later manual focus alone.
 An OS restore keeps its current tab and shows its contents even without foreground focus.
 
-The pop-out (`popout.rs`) is shared code. It reaches the system only through `platform::Panels`.
-`popout_hidden` confirms a hide, and `popout_restore` confirms a shortcut restore that is shown and
-in front. On Windows both read the window that `WINDOW_MARKER` binds. On the Mac `popout_hidden`
-reads the window its `WINDOW_MARKER` sits in (`platform::macos::binding::popout`, never the
-host's, the dock's or the typing panel's): hidden is neither visible nor minimized, since AppKit
-calls a minimized window not visible. The Mac's `popout_restore` still answers `false`. Where no
-backend runs, both answer `false`. A hide that's never confirmed takes the close path, and a
-restore that's never confirmed grants no tab.
+The pop-out (`popout.rs`) owns the shared lifetime. `platform::Panels::popout_hidden` confirms
+a hide, and `popout_restore` confirms a shortcut restore that is shown and in front. On Windows
+both read the window that `WINDOW_MARKER` binds. On the Mac the hide readback excludes the host,
+dock and typing panel, then weakly pins the exact window in the marker when neither visible nor
+minimized. The Mac's shortcut restore still answers `false`. Where no backend runs, both
+answer `false`. A restore that's never confirmed grants no tab.
 
-A confirmed hide keeps the window and its mounted content, and the next Open as window shows that
-window again instead of opening a new one, so only the first open of a run mounts the content.
-The kept window is ordered out. It has no part in the Mac's switcher, Dock or Reopen, which read
-`Popout::switchable`: a pop-out that isn't `Shown` or `Minimized` isn't offered.
+A withdrawal reserves the pop-out slot for its generation. Repeats for that generation do nothing,
+and a different opening is refused under its own generation, without clearing the old withdrawal.
+A confirmed hide parks the same window and mounted content for reuse by a fresh generation.
+Reusing it sends a read-only command to its mounted marker after `Focus`. Both native bindings
+check the marker's exact parent and send a serial-matched reply on the same event queue as window
+reports. A visible, non-minimized reply admits that opening once, even if `WindowState` stayed
+equal; neither a cached state nor an earlier report (including one delivered late) can admit it.
+Visibility doesn't imply foreground or a key window. A separately observed focus can land the
+selected field; a repeat while opening replaces the sample, not the deadline. A read of a still
+hidden host permits one delayed recheck without another Focus. A minimized host, missing proof at
+five seconds, or a reply at or after the deadline takes the existing withdrawal path. Quit or
+removal disqualifies outstanding replies. This is a visibility sample, not proof of paint,
+activation, or settled AppKit presentation.
+
+If the hide is unconfirmed, the app requests Core close and ends the logical intent separately,
+keeping the withdrawal hold. Core removal is not native teardown: the slot stays reserved until
+app teardown, with no automatic replacement. Pending, parked, hiding and retiring windows
+aren't offered by `Popout::switchable` for the Mac's switcher, Dock or Reopen.
 
 The normal opaque window starts with a 920 × 720-point content area and a 520 × 480-point
 minimum. Under 720 points (`shell-core::tasks::wide`) it uses the panel's margins, 136-point Settings
@@ -2148,6 +2192,13 @@ sequenceDiagram
   at its `if_at`. A sent press's clear keeps a draft retyped after an observed erase whole;
   otherwise it takes only the sent words off a field that still begins with them. Words that
   come home show in an untouched box, or else as the slot's "Not sent" item with Restore.
+- **Writes reach the field.** The field, and a Needs you card's reply field, show
+  `BoxEditor::value`: the draft, stamped with how many writes changed it. Each such write sends
+  the draft to the core again even when its words didn't change, so a takeover replaces a late
+  edit the read-only field refused instead of leaving it shown under a different draft. The core
+  sends nothing when the field already shows those words. Edits, declined writes and a clear that
+  keeps a retyped draft never stamp, and the platform still drops a value the field's newer edit
+  count outdates.
 - **Over speech.** A press only queued speech keeps out cuts it, as a hold does (the hold owner's
   "Hold over speech"), and waits on that run's drain as a `DrainSend`, which carries its permit
   and the pressed words, so those words go when the pair takes turns even after an edit; only the
@@ -3727,6 +3778,16 @@ in the root `Cargo.toml`, `nsh-core`, the Windows backend `nsh-platform-windows`
 same revision; the backend's and `nsh-base`'s default features are off, and the update and
 network features are banned (above). `deny.toml` allows that one git source.
 
+The shared vendored Core tracks each Rust window opening separately from its public ID.
+`open_window` still focuses an existing opening with that ID. Closing retires only the
+opening that issued the ref, so a repeat close cannot remove its replacement. An imperative
+opening cancelled before its row is made releases its detached owner without mounting content;
+after the row is made, row cleanup releases that owner. A later opening can reuse the public
+ID without reusing that row or its queued requests. A close-press subscription belongs to the
+caller and stops receiving presses when the opening's signals are disposed. These are Core
+lifecycle guarantees on Windows and macOS, not proof that either native host has finished
+tearing down its window.
+
 A fourth entry, the macOS backend `nsh-platform-macos`, is at the same revision with its default
 features off and `shader` on. It's a macOS dependency: the Mac backend runs its `run_app`, and the
 Mac's tests lay out text with Core Text (`platform::TextEngine`, the platform's engine in headless
@@ -3824,6 +3885,20 @@ since the last frame is copied, and a program that reads no clock (`Shader::anim
 only a direct `nsh.time` read) sees `nsh.time` as 0, so Kumo's built-ins are copied only when its
 size or scale changes.
 
+The Windows compositor still supplies ticks via `DwmFlush`. When only the animation
+graph needs a frame and all its drivers request a frame rate, the surface samples the graph
+at the highest requested rate instead of stepping and writing it on every compositor tick.
+A tick can sample slightly early (up to half the observed tick spacing, capped at 3 ms)
+so dispatch jitter does not turn a 24 Hz float on a 144 Hz display into alternating
+short and long gaps. Late ticks do not trigger catch-up frames and pausing clears the phase.
+Uncapped drivers, native frame clients, explicit frame requests, FPS diagnostics and the
+test agent still take every tick; engine batches and deadline timers bypass the gate.
+Windows treats every native frame client as uncapped. The macOS display link can also honor
+rate requests from keyframe frame callbacks and treats queued batches as uncapped.
+A compositor tick still takes a graph deadline that is due rather than making completion
+wait for the next sample or the late fallback timer. The shared graph carries the previous
+sample time through retargets, so repeated starts between samples do not stall a value.
+
 `nsh-core`, `nsh-engine`, `nsh-gpu`, `nsh-platform-windows` and `nsh-platform-macos` are carried under
 `vendor/`. Their published 0.9.0 packages identify source revision `82eb033`, whose sources of these
 five packages are
@@ -3832,6 +3907,35 @@ changes from that package, including restoring its NativeShell sibling dependenc
 same git revision. The root patches the existing `longbridge/nsh` source rather than adding
 a fork. `cargo xtask check-vendor` checks the resolved paths and patch records. On an
 upgrade, re-vendor the packages and their Apache licence, then reapply or retire the patches.
+
+For path-only file requests, the shared `EventPayload::FileRequest` formatter shows the request
+ID, path count and failure status, never the paths or error text. `JsEvent` forwards to that
+formatter; the waiting task still receives the original paths or error. Unsupported requests
+have fixed messages on both desktops. Windows reports thread-start failure with a fixed warning
+and logs only the HRESULT for open/save dialog failures.
+This hardens diagnostics before delivery; it does not enable a picker or change `pick_files`.
+
+`nsh-core` also has a dormant, single-file `element::pick_path_for` request. It requires
+the render-captured window and a separate, per-engine backend. Neither desktop registers
+one. Ordinary file-dialog support does not opt in, and refusal never opens a fallback.
+Copies of `FileRequest::OwnedOpen` share one start right. Cancellation before claim rules
+out a start even if a batch is lost. After claim it requests closure; only the running
+owner can acknowledge cleanup. Losing that owner leaves the request unretired.
+
+An empty root file event wakes the waiter. The path stays on the ticket until the unique
+future takes it or cancellation discards it, even after native retirement. The ticket keeps
+only fixed errors, never backend diagnostics. The mounted window tracks choices through
+transfer, independently of the wake slot. Detaching it or an ancestor, disposing the render
+owner or dropping the waiter revokes an unclaimed choice. A choice transfers only while the
+window's render owner and every owner above it are live, so no cleanup can take one while the
+window or an enclosing branch is being disposed. Closing a window revokes every pending choice
+before it runs any close callback, so one callback cannot start a sibling; if one panics, the
+remaining closes are skipped but every waiter is still woken. The waiter is armed before the
+host is notified, so an unwinding notifier still revokes the request. A detached window stays
+closed to new requests even if it is attached again. Window records drop before the
+reactive graph, so shutdown requests closure outside graph teardown. A caller must keep the same
+control through cleanup and result disposal or transfer: retirement alone does not prove
+disposal. No file is read and no attachment is authorized by this request.
 
 Ordinary workspace tests don't run the vendored core and engine tests. CI runs their library
 tests only for changes under `vendor/`, in a disposable NativeShell source tree at the pin.
@@ -4162,6 +4266,13 @@ selection. Multiline fills accept LF, not CR, so the text round-trips. The adapt
 the whole native write and restores the prior draft and selection on failure. Lowering the
 limit doesn't truncate a draft or block deletions. CI runs
 `text_input::sensitive` and focused ordinary RichEdit checks with the pinned gallery fonts.
+
+The `nsh-core` patch adds `Input::stamped_value` (`Prop::StampedValue`, `nsh_core::StampedValue`),
+for the message box's writes. The core takes it as `value`; the stamp only makes the element send
+it again when the text did not change, so the core compares it once more with what the input last
+reported. No backend changes. A sensitive input refuses it like `value`, and its Debug prints
+only the length and stamp. Its tests, `stamp` in the core's library tests, run in the pinned
+source tree with the patches applied, as above.
 
 The `nsh-core` patch finishes a computation that a read earlier in its own run disposed, such as a
 list letting a row go while one of the row's memos catches up (OSC-1727). Upstream stops that run

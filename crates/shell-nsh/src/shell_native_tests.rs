@@ -121,6 +121,7 @@ fn next_name(next: &Next) -> &'static str {
         Next::Listen(_) => "listen",
         Next::Join(_) => "join",
         Next::Check(_) => "check",
+        Next::Taskbar(..) => "taskbar",
     }
 }
 

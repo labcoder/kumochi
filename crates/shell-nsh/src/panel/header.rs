@@ -18,7 +18,7 @@ impl Panel {
         life: u64,
         field: ElementRef,
     ) -> impl IntoElement + use<> {
-        let header = super::Header::mounted(Navigation::default());
+        let header = super::Header::mounted(Navigation::default(), None);
         if self.window_life.get() == Some(life) {
             self.header.set(Some(header));
         }

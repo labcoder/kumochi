@@ -111,7 +111,7 @@ fn drawn(
     while let Some(at) = from {
         let copied = input.add(cache, at).and_then(|to| {
             let part = input.part(cache.id()).ok_or(Failure::Build)?;
-            raster.extend(sheet, input, part).map(|()| to)
+            raster.extend(sheet, input, part, 1.0).map(|()| to)
         });
         input.wipe();
         from = copied?;
@@ -219,7 +219,7 @@ fn inked(
         sheet.begin(one.id());
         let part = input.part(one.id()).expect("its part");
         let start = Instant::now();
-        let drew = raster.extend(&mut sheet, &input, part);
+        let drew = raster.extend(&mut sheet, &input, part, 1.0);
         if drew.is_ok() {
             spent.push(start.elapsed());
         }
