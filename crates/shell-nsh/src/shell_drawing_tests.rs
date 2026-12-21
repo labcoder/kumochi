@@ -764,12 +764,7 @@ fn an_authored_rest_owns_one_fine_timer_until_the_wait_ends() {
 fn firing_an_already_due_authored_rest_releases_its_fine_timer() {
     use crate::platform::fine_held;
 
-    let jobs = Jobs::default();
-    let (mut shell, _, stage) = escapable(&jobs);
-    shell.apply(drawing_started());
-    shell.apply(scene(1, begin(A), 10));
-    shell.apply(scene(1, commit_frame(A, 0, step(STILL_A)), 20));
-    show(&mut shell, &jobs, &stage);
+    let (mut shell, _heard, _stage) = presented(&Jobs::default());
     let at = Instant::now();
     shell.drive(|driver| driver.arm_watchdog(Some((at, owner::WakeKind::AuthoredRest))));
     let (_links, links) = async_channel::unbounded();
