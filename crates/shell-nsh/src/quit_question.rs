@@ -207,17 +207,20 @@ impl QuitQuestion {
         // Windows may refuse the question the foreground; a shown question still answers.
         let (asked, keyboard) = (Rc::new(Cell::new(false)), Cell::new(false));
         effect(move || {
+            if keyboard.get() {
+                return;
+            }
             let Some(state) = window.state().filter(|state| state.visible) else {
                 return;
             };
             if this.current(ticket) == Some(Status::Opening) {
                 this.set(ticket, Status::Ready);
             }
-            if !state.focused {
-                this.front(ticket, &asked);
-            }
-            if state.focused && !keyboard.replace(true) {
+            if state.focused {
+                keyboard.set(true);
                 cancel.focus();
+            } else {
+                this.front(ticket, &asked);
             }
         });
     }
@@ -376,6 +379,53 @@ mod tests {
         assert!(
             !ASKED.with(|asked| asked.get()),
             "no question was there, so the next change asks again"
+        );
+    }
+
+    #[test]
+    fn a_question_shown_with_focus_does_not_take_it_back_when_the_user_leaves() {
+        use nsh_core::desktop::WindowState;
+        use nsh_core::element::Environment;
+
+        struct ShownQuestion;
+        impl Component for ShownQuestion {
+            type Props = ();
+            type Event = NoEvent;
+
+            fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+                let (natives, _) = async_channel::unbounded();
+                let question = QuitQuestion::new(Owner::current(), natives);
+                let ticket = Ticket::new(3);
+                question.status.set(Some((ticket, Status::Opening)));
+                let cancel = element_ref();
+                question.take_keyboard(ticket, current_window(), cancel);
+                view().element_ref(&cancel)
+            }
+        }
+
+        let mut core = Core::new(
+            nsh_core::ApproxTextEngine,
+            Size::new(Points(380.0), Points(272.0)),
+        );
+        let environment = |focused| {
+            let mut window = WindowState::default();
+            window.visible = true;
+            window.focused = focused;
+            Environment {
+                window_state: Some(window),
+                ..Environment::default()
+            }
+        };
+        core.set_environment(environment(true));
+        core.mount_root(&Root::of::<ShownQuestion>());
+        core.commit().expect("question shown with native focus");
+        assert!(core.take_main_thread_tasks().is_empty());
+
+        core.set_environment(environment(false));
+        drop(core.commit());
+        assert!(
+            core.take_main_thread_tasks().is_empty(),
+            "leaving a shown question must not queue a foreground claim"
         );
     }
 }
