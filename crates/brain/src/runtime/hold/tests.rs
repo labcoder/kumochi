@@ -1534,6 +1534,7 @@ async fn saturated_audio_still_reads_credit_behind_a_full_turn_queue() {
     assert_eq!(queue.borrow_mut().pop(std::time::Instant::now()), None);
     let ready = Notify::new();
     let (mut reader, mut writer) = tokio::io::duplex(32);
+    let uploads = crate::runtime::hold::Uploads::default();
     let read = super::super::read_data::<false>(
         &mut reader,
         &turns,
@@ -1542,6 +1543,7 @@ async fn saturated_audio_still_reads_credit_behind_a_full_turn_queue() {
         &ready,
         0,
         Some(&ingress),
+        &uploads,
         None,
         None,
     );

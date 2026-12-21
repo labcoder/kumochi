@@ -4250,6 +4250,7 @@ dependencies = [
  "yasna",
  "zeroize",
  "zip",
+ "zune-jpeg 0.5.15",
 ]
 
 [[package]]

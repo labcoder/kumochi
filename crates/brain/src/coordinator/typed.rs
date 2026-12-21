@@ -56,14 +56,25 @@ impl fmt::Debug for TypedSnapshot {
     }
 }
 
-/// A typed screen turn whose picture sealed: its read, its words, the picture and the recipient
-/// the read pinned. `Debug` prints neither the words nor the picture, only what it holds.
+/// Where a typed turn's picture came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Picked {
+    /// The screen, captured when the user sent the turn.
+    Screen,
+    /// A file the user attached to the turn.
+    File,
+}
+
+/// A typed turn whose picture is ready: its read, its words, the picture, where it came from, and
+/// the recipient the read pinned. `Debug` prints neither the words nor the picture, only what it
+/// holds.
 #[derive(Clone)]
 pub struct TypedPicture {
     pub(crate) snapshot: TypedSnapshot,
     pub(crate) text: Content,
     pub(crate) screen: Screen,
     pub(crate) recipient: PictureRecipient,
+    pub(crate) picked: Picked,
 }
 
 impl fmt::Debug for TypedPicture {
@@ -71,6 +82,7 @@ impl fmt::Debug for TypedPicture {
         f.debug_struct("TypedPicture")
             .field("snapshot", &self.snapshot)
             .field("screen", &self.screen.held())
+            .field("picked", &self.picked)
             .finish_non_exhaustive()
     }
 }
@@ -81,6 +93,7 @@ impl PartialEq for TypedPicture {
         self.snapshot == other.snapshot
             && self.text == other.text
             && self.recipient == other.recipient
+            && self.picked == other.picked
             && self.screen.held() == other.screen.held()
     }
 }
@@ -99,12 +112,32 @@ impl PartialEq for TypedRead {
 }
 impl Eq for TypedRead {}
 
+#[cfg(test)]
+impl Picked {
+    /// Where a test's `screen` came from, by its kind.
+    pub(super) fn of(screen: &Screen) -> Self {
+        if matches!(screen, Screen::Image(_)) {
+            Self::File
+        } else {
+            Self::Screen
+        }
+    }
+}
+
 impl RunScreen {
-    /// A typed turn's picture, for the recipient its read pinned.
-    pub(super) fn typed(key: TypedKey, screen: Screen, recipient: PictureRecipient) -> Self {
+    /// A typed turn's picture from where it was `picked`, for the recipient its read pinned.
+    pub(super) fn picked(
+        key: TypedKey,
+        picked: Picked,
+        screen: Screen,
+        recipient: PictureRecipient,
+    ) -> Self {
         Self {
             screen,
-            origin: PictureOrigin::Typed(key),
+            origin: match picked {
+                Picked::Screen => PictureOrigin::Typed(key),
+                Picked::File => PictureOrigin::Attached(key),
+            },
             route: recipient.route,
             model: Some(recipient.model),
             told: false,

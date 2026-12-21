@@ -347,6 +347,7 @@ async fn fatal_rejects_pcm_and_credit_on_first_and_resumed_reads() {
             let (pages, _pages) = mpsc::channel(1);
             let ingress = brain.holds.ingress();
             let (mut input, mut shell) = tokio::io::duplex(4096);
+            let uploads = crate::runtime::hold::Uploads::default();
             let mut reader = pin!(read_data::<true>(
                 &mut input,
                 &turns,
@@ -355,6 +356,7 @@ async fn fatal_rejects_pcm_and_credit_on_first_and_resumed_reads() {
                 &ready,
                 1,
                 Some(&ingress),
+                &uploads,
                 None,
                 Some(&fence),
             ));
@@ -390,6 +392,7 @@ async fn both_readers_prioritize_refusal_at_eof() {
     );
     let (turns, _turns) = mpsc::channel(1);
     let (pages, _pages) = mpsc::channel(1);
+    let uploads = crate::runtime::hold::Uploads::default();
     assert_eq!(
         read_data::<true>(
             &mut tokio::io::empty(),
@@ -399,6 +402,7 @@ async fn both_readers_prioritize_refusal_at_eof() {
             &Notify::new(),
             1,
             None,
+            &uploads,
             None,
             Some(&fence),
         )

@@ -7,6 +7,15 @@
 //! replaces the file with a clean copy, so no copy of the deleted text survives in page gaps or
 //! FTS index keys (architecture v1 §6.4).
 
+/// Every `runs.screen` value whose picture may still go or may have gone: a pending or granted
+/// one, of each origin, as an SQL list.
+macro_rules! unsettled {
+    () => {
+        "('pending_attached', 'pending_screen', 'pending_image',
+          'granted_attached', 'granted_screen', 'granted_image')"
+    };
+}
+
 mod actions;
 #[cfg(test)]
 mod actions_tests;
@@ -721,11 +730,13 @@ impl Store {
             insert_events(&tx, thread, run, events, now)?;
         }
         let ended = tx.execute(
-            "UPDATE runs SET state = ?3, reason = ?4, ended_ms = ?5,
-             screen = CASE WHEN ?6 AND screen IN (
-                 'pending_attached', 'pending_screen', 'granted_attached', 'granted_screen'
-             ) THEN ?7 ELSE screen END
-             WHERE id = ?1 AND thread = ?2 AND state = 'active'",
+            concat!(
+                "UPDATE runs SET state = ?3, reason = ?4, ended_ms = ?5,
+                 screen = CASE WHEN ?6 AND screen IN ",
+                unsettled!(),
+                " THEN ?7 ELSE screen END
+                 WHERE id = ?1 AND thread = ?2 AND state = 'active'"
+            ),
             params![
                 run,
                 thread,

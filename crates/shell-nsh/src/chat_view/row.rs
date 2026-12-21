@@ -367,7 +367,7 @@ fn delivery_line(
     let label = strings.get(match mine.repeat {
         _ if sending => Text::ChatSending,
         Some(RepeatHow::TryAgain) if mine.screen == Some(HeldScreen::Unsent) => {
-            Text::ChatTryAgainWithoutScreenshot
+            Text::ChatTryAgainWithoutImage
         }
         Some(RepeatHow::AskAgain) => Text::ChatAskAgain,
         _ => Text::ChatTryAgain,
@@ -667,7 +667,8 @@ fn actions(
         return copy(strings, body, Some(assistant), current);
     };
     let copy = copy(strings, body, None, current);
-    if !screen.is_some_and(HeldScreen::is_picture) {
+    // shortcut: an attached image's turn shows no mark yet; its own mark comes with the picker.
+    if !matches!(screen, Some(HeldScreen::Attached | HeldScreen::Screen)) {
         return copy;
     }
     view()

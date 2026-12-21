@@ -1230,6 +1230,7 @@ impl Brain {
         let room = Notify::new();
         let quit = Cell::new(None);
         let pcm = self.holds.ingress();
+        let uploads = self.holds.uploads();
         let registration =
             (audio == AudioSession::QueuedRequired).then_some(Cell::new(Registration::Awaiting));
         let registration = registration.as_ref();
@@ -1264,6 +1265,7 @@ impl Brain {
                 &ready,
                 self.epoch,
                 Some(&pcm),
+                &uploads,
                 registration,
                 fence,
             );
@@ -1482,6 +1484,7 @@ impl Brain {
         }
         let mut history_cleanup = self.store.as_ref().map(StoreThread::history_cleanup);
         let mut reported_cleanup = None;
+        let upload_opened = self.holds.upload_opened();
         loop {
             if self.hold_voice_changed(&mut link).is_err() {
                 return Ended::Lost;
@@ -1508,6 +1511,8 @@ impl Brain {
             let first_pcm = self.pump.as_ref().and_then(Pump::first_pcm_deadline);
             let first_pcm_due = first_pcm.is_some_and(|due| due.at <= Instant::now());
             let send_due = self.next_send_deadline();
+            // Here too, since a biased select can leave the timer's arm unpolled.
+            self.holds.expire_upload();
             let upload_due = self.holds.upload_deadline();
             let take_engine = link.queue.borrow().bytes() < DATA_CAP;
             let owes_preview = take_engine && link.queue.borrow().owes_preview();
@@ -1671,6 +1676,7 @@ impl Brain {
                     self.holds.expire_upload();
                     continue;
                 }
+                () = upload_opened.notified() => continue,
                 () = sleep_until(self.model_reads_at) => {
                     self.model_reads_at = None;
                     Input::ModelReadsDue
@@ -1709,15 +1715,21 @@ impl Brain {
                     Ok(None) => continue,
                     Err(Full) => return Ended::Lost,
                 },
+                Input::TypedPrepared { key, result } if self.reads_attached(key) => {
+                    match self.attached_prepared(key, result) {
+                        Some(input) => input,
+                        None => continue,
+                    }
+                }
                 Input::TypedPrepared { key, result } => match self.typed_prepared(key, result) {
                     Some(input) => input,
                     None => continue,
                 },
-                Input::Image(frame) => match self.image_frame(frame) {
-                    Ok(()) => continue,
-                    Err(ended) => return ended,
+                Input::Attached(attached) => match self.attached_turn(attached, &mut link) {
+                    Ok(Some(input)) => input,
+                    Ok(None) => continue,
+                    Err(Full) => return Ended::Lost,
                 },
-                Input::Attached(attached) => self.attached_turn(&attached),
                 input => input,
             };
             let Some(input) = self.admit_page(input, &mut link) else {
@@ -2429,6 +2441,7 @@ async fn read_data<const WATCH_FATAL: bool>(
     ready: &Notify,
     epoch: u64,
     pcm: Option<&hold::Ingress>,
+    uploads: &hold::Uploads,
     registration: Option<&Cell<Registration>>,
     fence: Option<&Fence>,
 ) -> Ended {
@@ -2556,6 +2569,7 @@ async fn read_data<const WATCH_FATAL: bool>(
                 thread,
                 ..
             })) => {
+                uploads.lock().close(turn, tokio::time::Instant::now());
                 if let Some(ended) = take(turns, Input::ScreenTurn { turn, thread }) {
                     return ended;
                 }
@@ -2566,6 +2580,7 @@ async fn read_data<const WATCH_FATAL: bool>(
                 thread,
                 text,
             })) => {
+                uploads.lock().close(turn, tokio::time::Instant::now());
                 let typed = crate::coordinator::TypedTurn {
                     turn,
                     thread,
@@ -2582,33 +2597,44 @@ async fn read_data<const WATCH_FATAL: bool>(
                 thread,
                 text,
             })) => {
+                let image = uploads
+                    .lock()
+                    .submit(turn, to.connection, tokio::time::Instant::now());
                 let attached = crate::coordinator::AttachedTurn {
                     turn,
                     thread,
                     text,
                     to,
+                    image,
                 };
                 if let Some(ended) = take(turns, Input::Attached(attached)) {
                     return ended;
                 }
             }
-            // In order with the turns, so a submit follows its image's chunks.
-            // shortcut: image frames share the turns' bound and wait behind them, so a full queue
-            // breaks an upload or lets it expire, and queued chunks have no clock; give uploads their
-            // own room, and start the clock and check the bounds here, before ATTACH_IMAGES.
+            // Taken here, never queued, so an upload waits behind no turn and a submit holds only
+            // what arrived before it.
             Ok(Some(DataToBrain::ImageBegin { turn, len })) => {
-                if let Some(ended) = take(turns, Input::Image(ImageFrame::Begin { turn, len })) {
-                    return ended;
+                if let Err(broken) = uploads
+                    .lock()
+                    .frame(ImageFrame::Begin { turn, len }, tokio::time::Instant::now())
+                {
+                    return Ended::Broken(broken);
                 }
             }
             Ok(Some(DataToBrain::ImageChunk { turn, bytes })) => {
-                if let Some(ended) = take(turns, Input::Image(ImageFrame::Chunk { turn, bytes })) {
-                    return ended;
+                if let Err(broken) = uploads.lock().frame(
+                    ImageFrame::Chunk { turn, bytes },
+                    tokio::time::Instant::now(),
+                ) {
+                    return Ended::Broken(broken);
                 }
             }
             Ok(Some(DataToBrain::ImageAbort { turn })) => {
-                if let Some(ended) = take(turns, Input::Image(ImageFrame::Abort { turn })) {
-                    return ended;
+                if let Err(broken) = uploads
+                    .lock()
+                    .frame(ImageFrame::Abort { turn }, tokio::time::Instant::now())
+                {
+                    return Ended::Broken(broken);
                 }
             }
             Ok(Some(DataToBrain::TextSubmit {
@@ -2617,6 +2643,7 @@ async fn read_data<const WATCH_FATAL: bool>(
                 thread,
                 text,
             })) => {
+                uploads.lock().close(turn, tokio::time::Instant::now());
                 if let Some(ended) = take(turns, Input::Turn { turn, thread, text }) {
                     return ended;
                 }
@@ -2627,6 +2654,7 @@ async fn read_data<const WATCH_FATAL: bool>(
                 working,
                 text,
             })) => {
+                uploads.lock().close(turn, tokio::time::Instant::now());
                 if let Some(ended) = take(
                     turns,
                     Input::ReplaceTask {
@@ -2646,6 +2674,7 @@ async fn read_data<const WATCH_FATAL: bool>(
                 how,
                 working,
             })) => {
+                uploads.lock().close(turn, tokio::time::Instant::now());
                 if let Some(ended) = take(
                     turns,
                     Input::Repeat {
@@ -2664,6 +2693,7 @@ async fn read_data<const WATCH_FATAL: bool>(
                 scene,
                 element,
             })) => {
+                uploads.lock().close(turn, tokio::time::Instant::now());
                 if let Some(ended) = take(
                     turns,
                     Input::Ask {

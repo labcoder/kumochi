@@ -30,6 +30,10 @@ const JPEG_QUALITY: u8 = 85;
 const RETRY_QUALITY: u8 = 65;
 /// The longest side a sealed image has, under either fit.
 const SEALED_SIDE: u32 = 1568;
+/// The widest and tallest a sealed image is.
+pub const FIT: [u32; 2] = [SEALED_SIDE, SEALED_SIDE];
+/// The widest and tallest an image sealed for Claude Code is: its seed's bounds.
+pub const CLAUDE_CODE_FIT: [u32; 2] = [1280, 720];
 
 /// Newly encoded JPEG pixels, with neither source metadata nor source bytes.
 pub struct Sealed {
@@ -87,7 +91,7 @@ pub enum Refusal {
 /// Returns [`Refusal`] when the input is too large, unsupported, out of bounds, undecodable or
 /// unencodable within the output limit.
 pub fn seal(bytes: &[u8]) -> Result<Sealed, Refusal> {
-    seal_to_fit(bytes, [SEALED_SIDE, SEALED_SIDE])
+    seal_to_fit(bytes, FIT)
 }
 
 /// Seal with Claude Code's narrower 1280×720 seed bounds. Run on a worker.
@@ -95,7 +99,7 @@ pub fn seal(bytes: &[u8]) -> Result<Sealed, Refusal> {
 /// # Errors
 /// Returns [`Refusal`] under the same conditions as [`seal`].
 pub fn seal_for_claude_code(bytes: &[u8]) -> Result<Sealed, Refusal> {
-    seal_to_fit(bytes, [1280, 720])
+    seal_to_fit(bytes, CLAUDE_CODE_FIT)
 }
 
 // shortcut: the WebP lossless decoder ignores our allocation limit, so only the sealing worker's

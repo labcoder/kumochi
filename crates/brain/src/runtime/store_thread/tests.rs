@@ -1884,7 +1884,8 @@ fn a_held_turns_screen_is_stored_with_its_turn() {
 }
 
 /// A typed screen turn is written only while its thread keeps the generation its read saw; one
-/// that moved since refuses it, and writes nothing. Mutation: drop the generation's check.
+/// that moved since refuses it, an attached image's with its own line, and writes nothing.
+/// Mutations: drop the generation's check; refuse an image with the screen's line.
 #[test]
 fn a_typed_screen_turn_is_written_only_at_its_reads_generation() {
     let scratch = Scratch::new("typed-generation-op");
@@ -1895,21 +1896,23 @@ fn a_typed_screen_turn_is_written_only_at_its_reads_generation() {
     let (acks, mut replies) = mpsc::unbounded_channel();
     let custody = crate::test_support::custody(&store);
     let store = StoreThread::spawn(store, custody, acks, Schedule::default()).expect("thread");
-    let turn = |run, title: Option<&str>, generation| StoreOp::BeginTurn {
+    let turn = |run, title: Option<&str>, generation, screen| StoreOp::BeginTurn {
         thread,
         title: title.map(Into::into),
         run,
         text: "hi".into(),
-        screen: None,
+        screen,
         local_default: crate::config::DefaultIntent::Other,
         local: None,
         replaced: None,
         generation,
     };
     let moved = crate::store::Generation(read.0 + 1);
-    assert!(store.send(turn(RunId(1), Some("t"), None)));
-    assert!(store.send(turn(RunId(2), None, Some(moved))));
-    assert!(store.send(turn(RunId(3), None, Some(read))));
+    let image = Some(kumochi_protocol::message::HeldScreen::Image);
+    assert!(store.send(turn(RunId(1), Some("t"), None, None)));
+    assert!(store.send(turn(RunId(2), None, Some(moved), None)));
+    assert!(store.send(turn(RunId(3), None, Some(read), None)));
+    assert!(store.send(turn(RunId(4), None, Some(moved), image)));
     store.close().blocking_recv().expect("closed");
     let mut got = Vec::new();
     while let Ok(reply) = replies.try_recv() {
@@ -1924,6 +1927,10 @@ fn a_typed_screen_turn_is_written_only_at_its_reads_generation() {
                 reason: kumochi_protocol::message::ErrorKey::ScreenUnavailable.into(),
             },
             Input::TurnStored { run: RunId(3) },
+            Input::TurnRefused {
+                run: RunId(4),
+                reason: kumochi_protocol::message::ErrorKey::ImageUnavailable.into(),
+            },
         ]
     );
     let conn = rusqlite::Connection::open(scratch.db()).expect("raw open");
@@ -2771,6 +2778,16 @@ async fn a_local_turn_is_stored_only_bound_to_its_server() {
             RunId(7),
             None,
         ),
+        (
+            turn(
+                RunId(8),
+                "refusedimage",
+                Some((7, false)),
+                Some(HeldScreen::Image),
+            ),
+            RunId(8),
+            Some(ErrorKey::ImageUnavailable.into()),
+        ),
     ] {
         assert!(thread.send(op));
         let expected = match refused {
@@ -2789,6 +2806,7 @@ async fn a_local_turn_is_stored_only_bound_to_its_server() {
         ("refusedscreen", Vec::new()),
         ("storedscreen", vec![ThreadId(2)]),
         ("storednotincluded", vec![ThreadId(2)]),
+        ("refusedimage", Vec::new()),
     ] {
         assert_eq!(
             store.pages().search_ids(marker).expect("search"),

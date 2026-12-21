@@ -13,6 +13,7 @@ use tokio::time::timeout;
 use zeroize::Zeroizing;
 
 use super::{Shell, duplex};
+use crate::coordinator::ImageFrame;
 use crate::runtime::Ended;
 use crate::tap::Tap;
 use crate::test_support::{self, Captured, Scratch};
@@ -107,26 +108,32 @@ async fn an_upload_left_waiting_is_zeroed_at_its_deadline() {
     brain.close().await;
 }
 
-/// An open upload is zeroed when its pair ends. Mutation: losing the pair keeps the upload.
+/// The pair's end zeroes both an arriving upload and a held image, before the loss's grace.
+/// Mutation: losing the pair keeps the slot.
 #[tokio::test]
-async fn an_open_upload_is_zeroed_when_the_pair_ends() {
+async fn the_pairs_end_zeroes_its_upload_and_held_image() {
     let scratch = Scratch::new("attached-lost");
     let mut brain = test_support::brain(&scratch, "0 text a");
     brain.holds.attach_images();
-    let ((control, data), mut shell) = duplex();
-    let mut tap = Tap::from_env();
-    let client = async {
-        assert_eq!(shell.scenes().await, []);
-        send(&mut shell, half_upload()).await;
-        shell.submit("after the upload").await;
-        assert!(matches!(
-            shell.control().await,
-            Some(ControlToShell::RunState { .. })
-        ));
-        drop(shell);
-    };
-    let (ended, ()) = tokio::join!(brain.serve(control, data, &mut tap), client);
-    assert_eq!(ended, Ended::Lost);
-    assert_eq!(brain.holds.upload_deadline(), None);
+    let image = test_support::sealed_jpeg(8, 8);
+    let now = tokio::time::Instant::now();
+    let len = u32::try_from(image.len()).unwrap();
+    for (turn, whole) in [(1, true), (2, false)] {
+        let uploads = brain.holds.uploads();
+        let mut slot = uploads.lock();
+        slot.frame(ImageFrame::Begin { turn, len }, now).unwrap();
+        let bytes = ImageBytes(Zeroizing::new(image.clone()));
+        slot.frame(ImageFrame::Chunk { turn, bytes }, now).unwrap();
+        if whole {
+            slot.submit(turn, ConnectionKind::ChatGpt, now).unwrap();
+            assert_eq!(slot.holds(), Some(1));
+        } else {
+            assert!(slot.deadline().is_some());
+        }
+        drop(slot);
+        brain.holds.lost();
+        let slot = uploads.lock();
+        assert_eq!((slot.holds(), slot.deadline()), (None, None));
+    }
     brain.close().await;
 }

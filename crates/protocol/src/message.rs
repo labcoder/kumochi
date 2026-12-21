@@ -1137,6 +1137,9 @@ pub enum HeldScreen {
     /// A picture was held for the turn, but no request carrying it was ever written, so it
     /// never left. History only, like [`HeldScreen::Withdrawn`]. Appended.
     Unsent,
+    /// An image the user attached to a typed message, not their screen. History only, like
+    /// [`HeldScreen::Unsent`]. Appended.
+    Image,
 }
 
 impl HeldScreen {
@@ -1145,7 +1148,7 @@ impl HeldScreen {
     #[must_use]
     pub const fn is_picture(self) -> bool {
         match self {
-            Self::Attached | Self::Screen => true,
+            Self::Attached | Self::Screen | Self::Image => true,
             Self::NotIncluded(_) | Self::Withdrawn | Self::Unsent => false,
         }
     }

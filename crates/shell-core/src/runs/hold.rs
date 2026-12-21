@@ -271,7 +271,8 @@ impl Runs {
             HeldScreen::Attached
             | HeldScreen::Withdrawn
             | HeldScreen::Screen
-            | HeldScreen::Unsent => None,
+            | HeldScreen::Unsent
+            | HeldScreen::Image => None,
         };
         true
     }
