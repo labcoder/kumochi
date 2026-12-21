@@ -583,6 +583,8 @@ impl Component for EmptyApp {
                 Next::Post(next) => post(&next, &poster, root, marker),
                 Next::Offer(id) => offer(id, &poster, root),
                 Next::Typing(ask) => panel.ask(ask),
+                Next::DismissOffer(serial, offer) => panel.dismiss_offer(serial, offer),
+                Next::DismissEscape(serial) => panel.dismiss_escape(serial),
                 Next::TypingPlaced(ask, permit) => panel.ask_placed(ask, Some(permit)),
                 Next::Window(ask) => popout.ask(ask),
                 Next::ReadKeptWindow => reopen_left_window(&poster),

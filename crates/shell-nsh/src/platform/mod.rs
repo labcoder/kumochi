@@ -140,7 +140,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
 
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::sync::{Arc, Weak};
 
 use async_channel::Sender;
@@ -621,6 +621,15 @@ pub(crate) const WINDOW_MARKER: &str = "shell/window-marker";
 
 /// The typing panel's marker, which its content mounts.
 pub(crate) const PANEL_MARKER: &str = "shell/panel-marker";
+
+/// The open picker serial, or zero. Native keys also check the panel owns the foreground.
+pub(crate) static DISMISS_ESCAPE: AtomicU64 = AtomicU64::new(0);
+
+#[cfg(any(windows, target_os = "macos"))]
+fn dismiss_escape_owner() -> Option<u64> {
+    let serial = DISMISS_ESCAPE.load(std::sync::atomic::Ordering::Relaxed);
+    (serial != 0).then_some(serial)
+}
 
 /// The dock's marker, which the root's dock window mounts.
 pub(crate) const DOCK_MARKER: &str = "shell/marker";

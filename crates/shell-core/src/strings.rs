@@ -272,6 +272,14 @@ texts! {
     ThreadDrawingShow => "thread-drawing-show",
     ThreadDrawingAsking => "thread-drawing-asking",
     ThreadDrawingCancel => "thread-drawing-cancel",
+    DismissOne => "dismiss-one",
+    DismissInstructions => "dismiss-instructions",
+    DismissPoint => "dismiss-point",
+    DismissCard => "dismiss-card",
+    DismissMark => "dismiss-mark",
+    DismissCancel => "dismiss-cancel",
+    DismissChecking => "dismiss-checking",
+    DismissUnavailable => "dismiss-unavailable",
     ThreadDrawingHide => "thread-drawing-hide",
     ThreadDrawingUnavailable => "thread-drawing-unavailable",
     ThreadsOffline => "threads-offline",
@@ -1364,6 +1372,17 @@ impl Strings {
         let mut args = FluentArgs::new();
         args.set("words", words);
         self.format(text.id(), Some(&args))
+    }
+
+    pub fn dismiss_target(&self, text: Text, index: usize, position: Option<Text>) -> String {
+        let choice = self.with_words(text, &index.to_string());
+        let Some(position) = position else {
+            return choice;
+        };
+        let mut args = FluentArgs::new();
+        args.set("choice", choice);
+        args.set("position", self.get(position));
+        self.format("dismiss-choice-position", Some(&args))
     }
 
     /// A screen-hold line that names the model the window goes to, as the picker shows it.

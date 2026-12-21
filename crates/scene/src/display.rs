@@ -21,6 +21,7 @@ use std::{
 
 mod metrics;
 mod page;
+mod stroke;
 mod wide;
 pub use metrics::TextMetricsV1;
 pub use page::{LABEL_HALO, LabelCell, Shelf, backs_its_labels, label_cell};
@@ -128,6 +129,7 @@ pub enum Prim {
         align: Align,
     },
 }
+
 /// Prepared geometry belonging to one deterministic object identity.
 #[derive(Clone, PartialEq)]
 pub struct Item {

@@ -104,6 +104,7 @@ impl Tapped for ControlToBrain {
             Self::ScreenOfferFor(_) => "ScreenOfferFor",
             Self::LinkPreview { .. } => "LinkPreview",
             Self::CancelLinkPreview { .. } => "CancelLinkPreview",
+            Self::DismissDrawing { .. } => "DismissDrawing",
         }
     }
 

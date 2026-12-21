@@ -641,6 +641,10 @@ nonempty sample on the same shown host. Capacity pressure releases this visual h
 of refusing an otherwise-fitting successor. Expiry and late failure do not restore old scenes;
 fixed original-thread feedback reports when a replacement failed after removing them.
 
+Single-card dismissal ends that overlay scene, not its run. The brain checks the selected
+scene's commit and cut revisions before retiring it and releasing its paint charges. History keeps
+the original drawing; further work can start a visible card with a fresh scene name.
+
 **3D** uses a CPU depth-buffered raster; the planned shell host paints its BGRA image because
 GPUI on Windows has no depth buffer for element content. Opaque solids write per-sample depth;
 translucent polygons follow in centroid order without writing depth, which can blend intersecting

@@ -268,9 +268,6 @@ impl SceneState {
     pub(crate) fn preparation_owner(&self) -> Arc<()> {
         Arc::clone(&self.identity)
     }
-    pub(crate) fn preparation_cut(&self) -> u32 {
-        self.last_cut_revision
-    }
     pub(crate) fn preparation_is_current(&self, ticket: &Preparation) -> bool {
         !self.cleared
             && Arc::ptr_eq(&self.identity, &ticket.owner)
@@ -364,6 +361,10 @@ impl SceneState {
     /// Returns the highest committed revision, including dropped steps.
     pub fn revision(&self) -> u32 {
         self.revision
+    }
+    /// The lifetime revision at the last effective cut, or zero before the first cut.
+    pub fn cut_revision(&self) -> u32 {
+        self.last_cut_revision
     }
     /// Returns the activated prefix, excluding steps dropped by a cut.
     /// Recovery treats every retained step as activated and at rest.

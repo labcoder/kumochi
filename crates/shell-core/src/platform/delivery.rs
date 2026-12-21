@@ -58,6 +58,8 @@ pub struct EventTime {
     pub queued_press: Option<u64>,
     /// Which surface owns a plain Esc.
     pub speech_escape_owner: crate::escape::SpeechEscapeOwner,
+    /// A focused drawing picker that took this plain Esc before any other owner.
+    pub dismiss_escape: Option<u64>,
     /// The exact key-state read a re-arm runs, when the event came with one.
     pub(crate) read_chord: Option<fn(Instant) -> Result<Instant, Refusal>>,
     /// The keyboard layout the event was read in, when the platform reads one.
@@ -81,6 +83,7 @@ impl EventTime {
             defer_terminal: false,
             queued_press: None,
             speech_escape_owner: crate::escape::SpeechEscapeOwner::Outside,
+            dismiss_escape: None,
             read_chord: None,
             layout: None,
         }
