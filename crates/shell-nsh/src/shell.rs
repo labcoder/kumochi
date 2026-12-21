@@ -3042,6 +3042,13 @@ pub(crate) async fn run<F: Future<Output = ()>>(
         if shell.recovery == Recovery::Ended {
             break;
         }
+        if let Some((at, true)) = wake.armed
+            && !shell.fine_drawing_wait(at)
+        {
+            wake.settle(&mut shell, due.as_mut());
+            settle(&mut shell, &mut act, &mut post);
+            continue;
+        }
         let heard = heard(
             linked.then_some(&links),
             natives.as_ref(),

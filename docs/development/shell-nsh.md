@@ -1174,8 +1174,10 @@ flowchart LR
   the platform's fine-timer guard (1 ms on Windows; macOS assumes ordinary waits are on time,
   which hasn't been measured). The guard is dropped
   before dispatching the wake, when the wait is replaced or cancelled, or on pump shutdown or
-  host hide. Earlier painter, scale, or panel deadlines and ordinary watchdog deadlines keep
-  normal precision; drawing-free idle doesn't acquire a drawing guard.
+  host hide. Before yielding, the pump also rechecks an armed fine wait that the final shell
+  settlement may have invalidated, for example when a refused capture lapse ends the session.
+  Earlier painter, scale, or panel deadlines and ordinary watchdog deadlines keep normal
+  precision; drawing-free idle doesn't acquire a drawing guard.
 - **Placement.** Each `DockPlaced` with a geometry gives the drawings their stage through
   shell-core's shared policy (`presence::stage::machine::settle`, the GPUI shell's too), then
   `Presenter::set_stage`, and a changed stage redraws. The dock's footprint is the pill's corridor

@@ -1226,6 +1226,8 @@ fn a_refused_capture_lapse_disarms_the_rest_before_the_pump_waits() {
     let mut cx = Context::from_waker(Waker::noop());
     assert!(pump.as_mut().poll(&mut cx).is_pending());
     assert_eq!(Rc::strong_count(&wait), 2, "the authored wait is pending");
+    #[cfg(windows)]
+    assert_eq!(crate::platform::fine_held(), 1);
     assert_eq!(ends.get(), 0);
 
     session.close();
@@ -1234,6 +1236,8 @@ fn a_refused_capture_lapse_disarms_the_rest_before_the_pump_waits() {
     assert_eq!(ends.get(), 1, "the lapse's refusal ended the session");
     assert_eq!(sent(&heard), []);
     assert_eq!(Rc::strong_count(&wait), 1, "the rest ended in the same turn");
+    #[cfg(windows)]
+    assert_eq!(crate::platform::fine_held(), 0);
 }
 
 /// `connected`'s shell with the drawing owner over a fake stage in place of the refuser.
