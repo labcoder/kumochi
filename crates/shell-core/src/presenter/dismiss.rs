@@ -5,6 +5,7 @@ use kumochi_scene::{
     FrameItem, Handle,
     display::{DASH, Prim},
     geom::{Rect, Vec2},
+    layout::LayoutState,
 };
 
 use super::{Broken, Cut, Effect, Out, Presenter};
@@ -62,8 +63,8 @@ impl Presenter {
                     .items()
                     .iter()
                     .find(|item| item.handle == handle)?;
-                let spotlit = self.scenes.get(&id)?.view.layout().is_spotlight(handle);
-                let origin = mark_primitives(item, spotlit)
+                let layout = self.scenes.get(&id)?.view.layout();
+                let origin = mark_primitives(item, layout)
                     .iter()
                     .find_map(|prim| match prim {
                         Prim::Rect { rect, .. } => Some(rect.center()),
@@ -94,11 +95,7 @@ impl Presenter {
                 };
                 let layout = scene.view.layout();
                 for item in slot.frame.items().iter().rev() {
-                    if mark_hit(
-                        item,
-                        mark_primitives(item, layout.is_spotlight(item.handle)),
-                        point,
-                    ) {
+                    if mark_hit(item, mark_primitives(item, layout), point) {
                         return complete_mark(item)
                             .then_some(DismissTarget::Mark(*id, item.handle));
                     }
@@ -223,8 +220,8 @@ fn complete_mark(item: &FrameItem) -> bool {
     item.opacity > 0.0 && item.draw >= 1.0 && !item.primitives.is_empty()
 }
 
-fn mark_primitives(item: &FrameItem, spotlit: bool) -> &[Prim] {
-    let start = if spotlit {
+fn mark_primitives<'a>(item: &'a FrameItem, layout: &LayoutState) -> &'a [Prim] {
+    let start = if layout.is_spotlight(item.handle) {
         item.primitives.len().saturating_sub(2)
     } else {
         0
