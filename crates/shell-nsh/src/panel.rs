@@ -18,7 +18,7 @@ use nsh_core::desktop::{
 };
 use nsh_core::element::desktop::{WindowRef, current_window, open_window, window};
 use nsh_core::element::{
-    ElementRef, Interactive, IntoElement, Owner, ParentElement, Signal, Styled, effect,
+    ElementRef, Interactive, IntoElement, Owner, ParentElement, Signal, Styled, blocking, effect,
     element_ref, native, point, px, run_on_main_thread, signal, size, spawn, stored, timer,
     timer_until, view,
 };
@@ -966,6 +966,12 @@ impl Panel {
                     match found {
                         Ok(Some(Location::Elsewhere(front))) if previous == Some(front) => {
                             if panel.opening.get() == Some(opening) {
+                                drop(blocking(move || {
+                                    tracing::debug!(
+                                        opening,
+                                        "the typing panel lost the keyboard to another app"
+                                    );
+                                }));
                                 panel.tell(TypingEvent::Deactivated(opening, Front::Other));
                             }
                             break;
