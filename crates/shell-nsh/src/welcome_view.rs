@@ -7,12 +7,13 @@ use kumochi_shell_core::runs::Notice;
 use kumochi_shell_core::settings::Error;
 use kumochi_shell_core::strings::{Strings, Text};
 use nsh_base::{SelectEvent, theme};
-use nsh_core::LiveRegion;
 use nsh_core::element::{
     AccessibilityRole, Accessible, ComponentBuilder, Element, Interactive, IntoElement,
-    ParentElement, Signal, Styled, computed, dynamic, element_ref, px, scroll, signal, view,
+    ParentElement, ScrollEvent, Scrollable, Signal, Styled, computed, dynamic, element_ref, px,
+    reduce_motion, scroll, signal, view,
 };
-use nsh_core::geometry::{Bounds, Length, Points};
+use nsh_core::geometry::{Bounds, Length, Points, point};
+use nsh_core::{LiveRegion, RevealOptions, ScrollAlignment};
 
 use super::erase::{Press, Screen};
 use super::settings_view::Settings;
@@ -87,6 +88,17 @@ pub(super) fn welcome(
     let finish_later = move || tell(Press::FinishLater { window });
     let field_escape = move || escape_tell(Press::WelcomeEscape { window });
     let notice = computed(move || screen.with(|s| s.welcome.notice)).get();
+    let page = element_ref();
+    // Where the page last said it was. A scroll sent back there without a glide stops it in
+    // place: the scroller has no other way to end a glide, and clamps a place it no longer has.
+    let at = Rc::new(Cell::new(Points::ZERO));
+    let said = Rc::clone(&at);
+    let stay = move || page.scroll_to(point(Points::ZERO, at.get()), false);
+    let scroller = scroll()
+        .element_ref(&page)
+        .on_scroll(move |event: &ScrollEvent| said.set(event.offset.y))
+        .flex_1()
+        .min_h(px(0.0));
     view()
         .flex_1()
         .min_h(px(0.0))
@@ -95,7 +107,7 @@ pub(super) fn welcome(
         .children((step != Welcome::Language).then(|| face(step, settings)))
         .child(title(step, screen, Rc::clone(&strings)))
         .child(
-            scroll().flex_1().min_h(px(0.0)).child(match step {
+            scroller.child(match step {
                 Welcome::Language => language(&strings, notice, list_open).into_element(),
                 Welcome::Greeting | Welcome::YourName => {
                     name_field(&strings, screen, step, send.clone(), field_escape).into_element()
@@ -140,7 +152,7 @@ pub(super) fn welcome(
                 Welcome::Voice => {
                     voice_page(Rc::clone(&strings), screen, window, voice).into_element()
                 }
-                Welcome::Ready => ready_page(screen, &strings).into_element(),
+                Welcome::Ready => ready_page(screen, stay, &strings).into_element(),
             }),
         )
         .child(navigation(
@@ -157,21 +169,48 @@ pub(super) fn welcome(
 const TOUR: [Text; 3] = [Text::TourHome, Text::TourMore, Text::TourShortcut];
 
 /// Ready's body: the short tour, which stays on the page for as long as it is wanted, and a
-/// refused finish's line. The footer's Finish is the way past the tour.
-fn ready_page(screen: Signal<Screen>, strings: &Strings) -> impl IntoElement {
+/// refused finish's line. The footer's Finish is the way past the tour. `stay` stops the page
+/// where it is.
+fn ready_page(
+    screen: Signal<Screen>,
+    stay: impl Fn() + 'static,
+    strings: &Strings,
+) -> impl IntoElement {
     let touring = signal(false);
+    let tour = element_ref();
+    let gap = || px(length(Size::GapGroupHeader, 8.0));
     view()
-        .gap(|| px(length(Size::GapGroupHeader, 8.0)))
         .child(body(strings.get(Text::OnboardingReadyHelp)))
         .child(
+            // The tour's own gap above it: revealed with the button, it keeps the focus ring
+            // in view.
             view()
+                .element_ref(&tour)
+                .pt(gap)
                 .child(
                     view().items_start().child(
                         action(
                             strings.get(Text::OnboardingTour),
                             Kind::Secondary,
                             || false,
-                            move || touring.set(!touring.get_untracked()),
+                            move || {
+                                let open = !touring.get_untracked();
+                                touring.set(open);
+                                if open {
+                                    // At large text the tips open below what shows of the page.
+                                    // The button keeps the focus, so it stays in view with as
+                                    // much of them as fits below it.
+                                    tour.reveal(
+                                        RevealOptions::default()
+                                            .vertical(ScrollAlignment::Nearest)
+                                            .animated(!reduce_motion()),
+                                    );
+                                } else {
+                                    // A glide still on its way to them would run on past the
+                                    // shorter page's end.
+                                    stay();
+                                }
+                            },
                         )
                         .expanded(move || Some(touring.get())),
                     ),
@@ -190,7 +229,7 @@ fn ready_page(screen: Signal<Screen>, strings: &Strings) -> impl IntoElement {
                                 px(0.0).into()
                             }
                         })
-                        .child(view().pt(|| px(length(Size::GapGroupHeader, 8.0))).child({
+                        .child(view().pt(gap).child({
                             let tips = TOUR.map(|tip| strings.get(tip)).join("\n");
                             body(move || {
                                 if touring.get() {
@@ -204,8 +243,9 @@ fn ready_page(screen: Signal<Screen>, strings: &Strings) -> impl IntoElement {
         )
         .child(nsh_core::element::when(
             move || screen.with(|s| s.welcome.finish_error),
-            || {
+            move || {
                 view()
+                    .pt(gap)
                     .accessibility_live_region(|| LiveRegion::Polite)
                     .child(muted(catalog().get(Text::OnboardingSaveRefused)))
             },
