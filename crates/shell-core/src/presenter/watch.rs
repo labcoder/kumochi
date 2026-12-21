@@ -1,6 +1,7 @@
 //! The screen watch: when a screen scene may be shown, and when it must go. Plain state with
 //! no clock and no operating-system call: the presenter owns one, feeds it events and does what
-//! it answers. It keeps one bit about the screen and nothing about what set it.
+//! it answers. An ordinary screen change ends the watch or marks its expected scene stale.
+//! A click can instead invalidate the capture for this release while keeping activated marks.
 
 use std::time::{Duration, Instant};
 
@@ -125,8 +126,9 @@ impl Watch {
     }
 
     /// A mouse button clicked in another window under `KeepShownMarksOnClick`: invalidates
-    /// the watch (including unactivated `Showing` and `Passing`) until the first activation
-    /// commits, then keeps activated marks and their successor handoff up across clicks.
+    /// capture for this release. Until the first activation commits, this also invalidates the
+    /// watch, including unactivated `Showing` and `Passing`; after that it keeps the marks and
+    /// their successor handoff up.
     pub(super) fn clicked(&mut self) -> bool {
         if self.activated {
             self.capture_clicked = true;
@@ -279,6 +281,7 @@ impl Watch {
         )
     }
 
+    /// Whether the release still listens and no click has invalidated its capture.
     pub(super) fn capture_unchanged(&self) -> bool {
         !self.capture_clicked && self.listening()
     }
