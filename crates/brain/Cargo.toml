@@ -15,6 +15,7 @@ path = "src/main.rs"
 base64 = "0.22"
 fluent-bundle.workspace = true
 kumochi-audio.workspace = true
+kumochi-process.workspace = true
 kumochi-protocol.workspace = true
 kumochi-scene.workspace = true
 kumochi-storage = { path = "../storage" }
@@ -133,14 +134,11 @@ windows-sys = { version = "0.61", features = [
     "Win32_Security_Authorization",
     "Win32_Security_Credentials",
     "Win32_Security_Cryptography",
-    "Win32_Security_Isolation",
     "Win32_Storage_FileSystem",
-    "Win32_System_Com",
     "Win32_System_Diagnostics_Debug",
     "Win32_System_ErrorReporting",
     "Win32_System_IO",
     "Win32_System_Ioctl",
-    "Win32_System_JobObjects",
     "Win32_System_LibraryLoader",
     "Win32_System_Performance",
     "Win32_System_Pipes",
@@ -178,6 +176,7 @@ kumochi-storage = { path = "../storage", features = ["test-support"] }
 yasna = { version = "0.6", features = ["time"] }
 
 [target.'cfg(windows)'.dev-dependencies]
+kumochi-process = { workspace = true, features = ["test-support"] }
 # Lets tests read the access a handle was granted.
 windows-sys = { version = "0.61", features = ["Wdk_Foundation"] }
 kumochi-storage = { path = "../storage", features = ["test-support"] }

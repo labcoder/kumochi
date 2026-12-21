@@ -773,6 +773,11 @@ pub(in crate::platform::shell) fn released_on(
 /// A hold in the shown box is released and its run named Thinking: Voice still owns it, its run
 /// moves, and its input is tracked.
 pub(in crate::platform::shell) fn thinking_in_chat(shell: &mut Shell) {
+    thinking_in(shell, ThreadId(1));
+}
+
+/// As `thinking_in_chat`, with the hold's run named on `thread`.
+pub(in crate::platform::shell) fn thinking_in(shell: &mut Shell, thread: ThreadId) {
     let now = Instant::now();
     let Join { mut mic, token, .. } = listening(shell, G1, now);
     shell.link.microphone_gate().release(G1);
@@ -802,7 +807,7 @@ pub(in crate::platform::shell) fn thinking_in_chat(shell: &mut Shell) {
     shell.apply(LinkEvent::RunState {
         generation: 1,
         run: RunId(5),
-        thread: ThreadId(1),
+        thread,
         phase: Phase::Thinking,
         error: None,
         origin: Some(RunOrigin::Hold { gesture: G1 }),
@@ -976,7 +981,9 @@ fn an_answered_hold_whose_answer_was_not_all_heard_drops_its_turn() {
         ("done unheard", Some(PLAYING), |shell, _| {
             answer(shell, Phase::Done);
         }),
+        // The brain stores a held turn before it answers; an unstored one's loss says so.
         ("pair lost", Some(PLAYING), |shell, _| {
+            tell(shell, DataToShell::HoldStored { gesture: G1 });
             shell.apply(LinkEvent::State(LinkState::Reconnecting));
         }),
     ];

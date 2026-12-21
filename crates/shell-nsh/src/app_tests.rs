@@ -2678,3 +2678,307 @@ fn the_profile_folder_is_released_at_the_open_s_answer_or_its_bound() {
         "the late answer counts"
     );
 }
+
+thread_local! {
+    static READY_INPUTS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Welcome's Ready page as the app window mounts it; each input it tells the pump lands in
+/// `READY_INPUTS` by kind.
+struct ReadyPage;
+
+impl Component for ReadyPage {
+    type Props = ();
+    type Event = NoEvent;
+
+    fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+        let screen = signal(Screen {
+            page: Page::Welcome(Welcome::Ready),
+            assistant: "Kumo".to_owned(),
+            welcome: super::super::welcome_view::Detail {
+                generation: Some(1),
+                ..Default::default()
+            },
+            ..Screen::default()
+        });
+        super::super::welcome_view::welcome(
+            Welcome::Ready,
+            0,
+            Settings {
+                screen,
+                ..Settings::new(super::super::shortcut_section)
+            },
+            |_| {},
+            |_, _, _, input| {
+                READY_INPUTS.with_borrow_mut(|inputs| inputs.push(format!("{input:?}")));
+            },
+            Rc::default(),
+        )
+    }
+}
+
+fn ready_text(items: &[MountItem], label: &str) -> Option<nsh_core::NodeId> {
+    items.iter().find_map(|item| match item {
+        MountItem::Text { id, text, .. } if &*text.text == label => Some(*id),
+        _ => None,
+    })
+}
+
+fn ready_parent(items: &[MountItem], node: nsh_core::NodeId) -> Option<nsh_core::NodeId> {
+    items.iter().find_map(|item| match item {
+        MountItem::Insert { parent, child, .. } if *child == node => Some(*parent),
+        _ => None,
+    })
+}
+
+/// Where `tip` shows in the window, once it is known that a screen reader hears it: the press
+/// filled a text that the first `idle` items had mounted empty, in a polite region that took no
+/// room until then.
+fn tip_a_reader_hears(items: &[MountItem], idle: usize, tip: &str) -> nsh_core::Bounds<Points> {
+    let node = ready_text(items, tip).unwrap_or_else(|| panic!("no tip {tip:?}"));
+    assert!(
+        items[..idle].iter().any(|item| matches!(
+            item, MountItem::Text { id, text, .. } if *id == node && text.text.is_empty()
+        )),
+        "{tip:?} fills a text the reader already knows"
+    );
+    let polite = |id: &nsh_core::NodeId| {
+        items[..idle].iter().any(|item| {
+            matches!(
+                item, MountItem::ViewProps { id: view, props } if view == id
+                    && props.accessibility.live_region == nsh_core::LiveRegion::Polite
+            )
+        })
+    };
+    let region = std::iter::successors(ready_parent(items, node), |&id| ready_parent(items, id))
+        .find(polite)
+        .unwrap_or_else(|| panic!("{tip:?} is in no polite region"));
+    let height = |items: &[MountItem]| {
+        items.iter().rev().find_map(|item| match item {
+            MountItem::Frame { id, frame } if *id == region => Some(frame.size.height),
+            _ => None,
+        })
+    };
+    assert_eq!(
+        height(&items[..idle]),
+        Some(Points(0.0)),
+        "its polite region takes no room before the tour"
+    );
+    assert!(height(items).is_some_and(|height| height > Points(0.0)));
+    welcome_frame_in_window(items, node)
+}
+
+/// Requirement 2.6: Ready's short tour fills one text a screen reader already knows with its
+/// three tips, a line each, in a polite region that takes no room until then, wrapped inside the
+/// page at large text, and its button says whether they show; only Finish finishes. Mutation:
+/// show the tips unasked, mount them only on the press, give each its own text, drop the live
+/// region or the button's expanded state, reorder the tips, or keep them to one line.
+#[test]
+fn ready_s_short_tour_shows_its_tips_on_the_page_for_readers_and_large_text() {
+    use nsh_core::element::Environment;
+    use nsh_core::{EventKind, EventPayload, PressEvent};
+
+    // One announcement: several polite changes at once would leave a reader only the last.
+    const TIPS: &str = "I live in the dock, the short line on your screen. Point at it to see me.\n\
+                        My card there has Chat, Tasks and Settings.\n\
+                        You can check or change your shortcut in Settings.";
+    for (width, scale) in [(440.0, 1.0), (360.0, 2.25)] {
+        let mut core = Core::new(
+            crate::platform::TextEngine::default(),
+            Size::new(Points(width), Points(620.0)),
+        );
+        core.set_tokens(theme::tokens().expect("the product theme"));
+        core.set_font_scale(scale);
+        core.set_environment(Environment {
+            font_scale: scale,
+            ..Environment::default()
+        });
+        READY_INPUTS.take();
+        core.mount_root(&Root::new::<ReadyPage>(|| ()));
+        let mut items = core.commit().expect("the Ready page").items;
+        assert_eq!(
+            ready_text(&items, TIPS),
+            None,
+            "no tips before they are asked for"
+        );
+        let button = |items: &[MountItem], label: &str| {
+            ready_text(items, label)
+                .and_then(|text| ready_parent(items, text))
+                .unwrap_or_else(|| panic!("no {label}"))
+        };
+        let press = |core: &mut Core<_>, button| {
+            core.component_event(
+                button,
+                EventKind::Press,
+                &EventPayload::Press(PressEvent::default()),
+            );
+        };
+        let tour = button(&items, "Take a short tour");
+        let expanded = |items: &[MountItem]| {
+            items.iter().rev().find_map(|item| match item {
+                MountItem::ViewProps { id, props } if *id == tour => {
+                    Some(props.accessibility.state.expanded)
+                }
+                _ => None,
+            })
+        };
+        assert_eq!(expanded(&items), Some(Some(false)), "collapsed at first");
+        let idle = items.len();
+        press(&mut core, tour);
+        items.extend(core.commit().expect("the tips redraw the page").items);
+        assert_eq!(READY_INPUTS.take(), [""; 0], "the tour finishes nothing");
+        assert_eq!(expanded(&items), Some(Some(true)), "expanded with its tips");
+        let page = items
+            .iter()
+            .rev()
+            .find_map(|item| match item {
+                MountItem::ScrollContent { id, size } => {
+                    let shown = welcome_frame_in_window(&items, *id);
+                    Some(nsh_core::Bounds::new(shown.origin, *size))
+                }
+                _ => None,
+            })
+            .expect("the page's scroll content");
+        let bounds = tip_a_reader_hears(&items, idle, TIPS);
+        assert!(
+            bounds.origin.x >= page.origin.x
+                && bounds.right() <= page.right()
+                && bounds.origin.y >= page.origin.y
+                && bounds.bottom() <= page.bottom(),
+            "the tips at {width} wide and {scale}x are inside the page: {bounds:?} in {page:?}"
+        );
+        // One 20-point line is 45 points at 225%, where each tip is wider than the page.
+        let lines = if scale > 1.0 { 6.0 } else { 3.0 };
+        assert!(
+            bounds.size.height >= Points(lines * 20.0 * scale),
+            "three tips, wrapped: {bounds:?}"
+        );
+
+        press(&mut core, button(&items, "Finish"));
+        assert_eq!(READY_INPUTS.take(), ["Finish"]);
+    }
+}
+
+thread_local! {
+    static READY_LEAVES: Cell<Option<async_channel::Receiver<[i8; 2]>>> = const { Cell::new(None) };
+}
+
+/// Ready's Kumo alone, leaving once the test says which way the dock lies.
+struct ReadyArt;
+
+impl Component for ReadyArt {
+    type Props = ();
+    type Event = NoEvent;
+
+    fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+        let leaving = signal(None);
+        if let Some(leaves) = READY_LEAVES.take() {
+            spawn(async move {
+                while let Ok(toward) = leaves.recv().await {
+                    leaving.set(Some(toward));
+                }
+            });
+        }
+        crate::ui::kumo::view::leaving_face(Welcome::Ready, move || leaving.get())
+    }
+}
+
+/// The one view whose opacity the leave drives: its offset across and down, scale and opacity.
+fn ready_departure(animator: &mut Animator) -> [f32; 4] {
+    let mut poses = Vec::new();
+    animator.write(Some, |_, values, _| {
+        if let Some(opacity) = values.opacity {
+            let [across, down, scale] = [0, 1, 2].map(|at| values.transform[at]);
+            poses.push([across, down, scale, Some(opacity)].map(|value| value.expect("bound")));
+        }
+    });
+    let [pose] = poses[..] else {
+        panic!("one leaving slot, not {poses:?}");
+    };
+    pose
+}
+
+/// Kumo leaves Ready on its own slot's native bindings: 28 points toward the dock on each axis,
+/// to 60% and clear in 240 ms; reduced motion only fades, in 120 ms; a hidden window animates
+/// nothing. Mutation: move under reduced motion, start while hidden, or jump to the end.
+#[test]
+fn ready_kumo_leaves_toward_the_dock_fades_when_reduced_and_waits_out_a_hidden_window() {
+    use std::time::SystemTime;
+
+    use nsh_core::desktop::{WindowPlacement, WindowState};
+    use nsh_core::element::Environment;
+    use nsh_core::platform::{Idiom, Os};
+    use nsh_core::time::Clock;
+
+    const REST: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
+    let size = Size::new(Points(160.0), Points(64.0));
+    let shown = WindowState::new(
+        nsh_core::Bounds::new(nsh_core::Point::default(), size),
+        WindowPlacement::default(),
+    );
+    let mut hidden = shown;
+    hidden.visible = false;
+    for (toward, reduce_motion, window, gone) in [
+        ([0, -1], false, shown, [0.0, -28.0, 0.6, 0.0]),
+        ([1, 1], false, shown, [28.0, 28.0, 0.6, 0.0]),
+        ([-1, 0], true, shown, [0.0, 0.0, 1.0, 0.0]),
+        ([0, -1], false, hidden, REST),
+    ] {
+        let clock = Clock::manual(SystemTime::UNIX_EPOCH);
+        let _time = clock.enter();
+        let mut core = Core::new(nsh_core::ApproxTextEngine, size);
+        core.set_tokens(theme::tokens().expect("the product theme"));
+        core.set_environment(Environment {
+            window_state: Some(window),
+            reduce_motion,
+            os: Os::Windows,
+            idiom: Idiom::Desktop,
+            ..Environment::default()
+        });
+        let (leave, leaves) = async_channel::bounded(1);
+        READY_LEAVES.set(Some(leaves));
+        core.mount_root(&Root::new::<ReadyArt>(|| ()));
+        let mut animator = Animator::default();
+        welcome_commit(&mut core, &mut animator);
+        // Past the 240 ms arrival, so only the leave can be moving.
+        animator.tick(0.0);
+        animator.tick(0.5);
+        assert_eq!(
+            ready_departure(&mut animator),
+            REST,
+            "at rest before Finish"
+        );
+        let resting = animator.animating();
+
+        leave.try_send(toward).expect("room for the leave");
+        core.run_component_tasks();
+        welcome_commit(&mut core, &mut animator);
+        animator.tick(1.0);
+        if window == hidden {
+            assert_eq!(
+                animator.animating(),
+                resting,
+                "a hidden window starts nothing"
+            );
+        } else {
+            animator.tick(1.06);
+            let [across, down, scale, opacity] = ready_departure(&mut animator);
+            if reduce_motion {
+                assert_eq!([across, down, scale], [0.0, 0.0, 1.0]);
+                assert!(
+                    (opacity - 0.5).abs() < 1e-3,
+                    "halfway through a linear fade"
+                );
+            } else {
+                assert!(
+                    scale > gone[2] && scale < 1.0 && opacity > 0.0 && opacity < 1.0,
+                    "the leave takes its time: {scale} {opacity}"
+                );
+                assert_eq!(across.signum(), gone[0].signum());
+                assert_eq!(down.signum(), gone[1].signum());
+            }
+        }
+        animator.tick(1.25);
+        assert_eq!(ready_departure(&mut animator), gone, "toward {toward:?}");
+    }
+}

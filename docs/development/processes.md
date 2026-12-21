@@ -215,6 +215,8 @@ unavailable, not that a leaf is alive.
   the same lock, so it frees only when the last holder closes it. Nothing ever unlocks it, since
   an unlock by any holder would free it for all of them. So it stays held while a brain with a
   job, or any of its leaves, exists: running or stopped, with the brain gone.
+  The crash fixtures record the leaf PID in their private scratch directory, independently of
+  the Rust test harness's stdout, and check the leaf and lock after the stand-in exits.
 - **The gate.** Under ParentBound, when the mode's tier holds Group, the brain opens a
   `HelpersGate` (`startup/parent_bound/gate.rs`) after its stages start. Its own thread runs
   inside the brain's Tokio runtime, tries the lock at once and then every two seconds while it's
@@ -263,6 +265,11 @@ flowchart LR
   Shell <-->|pipes| Brain
   Brain -.->|owns| BrainJob
 ```
+
+The job, `AppContainer` and piped-start primitives (`Job`, `Helper`, `Container`, the environment
+block and `spawn_lock`) live in the `kumochi-process` crate, so the shell can start a contained
+worker the same way; the brain's `platform` re-exports them, and the launch policy below stays the
+brain's.
 
 - **The brain job** has `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, and only the brain holds its handle.
   When the brain exits or is killed, Windows ends everything in it.

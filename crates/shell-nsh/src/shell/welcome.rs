@@ -1,17 +1,30 @@
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use kumochi_protocol::message::{ControlToBrain, SettingsOp};
 use kumochi_shell_core::onboarding::{Exit, Landing, Leave, ThisRun, Welcome, WelcomePages};
+use kumochi_shell_core::presence::geometry::Position;
+use kumochi_shell_core::presence::wanted::{Event, PeekEvent};
 use kumochi_shell_core::settings::Field;
 
-use super::Shell;
+use super::{Next, Owed, Shell};
 use crate::platform::erase::Page;
 use crate::platform::welcome_view::{Detail, WelcomeInput};
+
+/// How long Kumo takes to leave Welcome before its window closes.
+pub(super) const DEPARTURE: Duration = Duration::from_millis(280);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum FinishOffer {
     Idle,
     Unsent,
+    /// This window's finish is queued. A link drop keeps it, so a finish the brain took before
+    /// the drop still lands.
+    Asked,
+    /// The brain finished what this window asked: Kumo leaves until `until`, then the window
+    /// closes and the peek opens.
+    Leaving {
+        until: Instant,
+    },
 }
 
 impl Shell {
@@ -36,7 +49,12 @@ impl Shell {
             detail.notice = self.chat.runs().erase_notice();
         }
         if step == Welcome::Ready {
-            detail.saving = self.prefs.finishing();
+            let leaving = matches!(self.welcome_finish, FinishOffer::Leaving { .. });
+            detail.saving = self.prefs.finishing() || leaving;
+            detail.leaving = leaving.then(|| {
+                let saved = self.prefs.dock_position_choice().map(Position::from);
+                saved.unwrap_or_default().toward()
+            });
             detail.finish_error =
                 self.welcome_finish == FinishOffer::Unsent || self.prefs.finish_refusal().is_some();
         }
@@ -54,8 +72,17 @@ impl Shell {
             return;
         };
         if let Page::Welcome(step) = self.page {
-            if view.onboarded {
-                self.leave_welcome(Exit::Close(Landing::Quiet));
+            if matches!(self.welcome_finish, FinishOffer::Leaving { .. }) {
+                // Kumo is leaving: the wake closes the window.
+            } else if view.onboarded {
+                match self.welcome_finish {
+                    FinishOffer::Asked if step == Welcome::Ready => {
+                        let until = now + DEPARTURE;
+                        self.welcome_finish = FinishOffer::Leaving { until };
+                        self.owed.push(Owed::Next(Next::Wake(until)));
+                    }
+                    _ => self.leave_welcome(Exit::Close(Landing::Quiet), now),
+                }
             } else if self.welcome_name_advance.settled(&self.prefs) {
                 self.advance_welcome(step);
             }
@@ -79,6 +106,7 @@ impl Shell {
             || self.page != Page::Welcome(step)
             || self.prefs.view_generation() != Some(generation)
             || self.prefs.finishing()
+            || matches!(self.welcome_finish, FinishOffer::Leaving { .. })
         {
             return;
         }
@@ -123,7 +151,7 @@ impl Shell {
             WelcomeInput::Finish if step == Welcome::Ready => {
                 if let Some(send) = sender(&self.link, self.session.as_ref()) {
                     self.welcome_finish = if self.prefs.finish_onboarding(send) {
-                        FinishOffer::Idle
+                        FinishOffer::Asked
                     } else {
                         FinishOffer::Unsent
                     };
@@ -156,11 +184,37 @@ impl Shell {
         self.show(Page::Welcome(next));
     }
 
-    pub(super) fn dismiss_welcome(&mut self) {
-        self.leave_welcome(Exit::Dismiss);
+    pub(super) fn dismiss_welcome(&mut self, now: Instant) {
+        if matches!(self.welcome_finish, FinishOffer::Leaving { .. }) {
+            // Onboarding is finished already: closing early only skips the rest of the leave.
+            self.land_welcome(now);
+        } else {
+            self.leave_welcome(Exit::Dismiss, now);
+        }
     }
 
-    fn leave_welcome(&mut self, exit: Exit) {
+    /// A tick at `now`, from the timer armed for `woke` if it is one: a leave whose time has
+    /// come closes Welcome and lands. A wake told before its time is asked for again.
+    pub(super) fn welcome_ticked(&mut self, now: Instant, woke: Option<Instant>) {
+        if let FinishOffer::Leaving { until } = self.welcome_finish {
+            if now >= until {
+                self.land_welcome(now);
+            } else if woke == Some(until) {
+                self.owed.push(Owed::Next(Next::Wake(until)));
+            }
+        }
+    }
+
+    /// Kumo has left: Welcome closes and the peek opens. An erase that took the window since
+    /// lands nothing.
+    fn land_welcome(&mut self, now: Instant) {
+        let leaving = std::mem::replace(&mut self.welcome_finish, FinishOffer::Idle);
+        if matches!(leaving, FinishOffer::Leaving { .. }) {
+            self.leave_welcome(Exit::Close(Landing::Peek), now);
+        }
+    }
+
+    fn leave_welcome(&mut self, exit: Exit, now: Instant) {
         let Page::Welcome(step) = self.page else {
             return;
         };
@@ -179,6 +233,10 @@ impl Shell {
                 Leave::PutOff => self.onboarding_run = ThisRun::PutOff,
                 Leave::Close => self.show(Page::Hidden),
                 Leave::CancelSignIns | Leave::HandOverSignIns => self.connections_welcome(action),
+                // The landing shows the peek as a tap on the bar does, for as long.
+                Leave::Land(Landing::Peek) if !self.inert() => {
+                    self.surface(Event::Peek(PeekEvent::BarTapped), now);
+                }
                 Leave::Land(_) => {}
             }
         }

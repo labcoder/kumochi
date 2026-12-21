@@ -10,8 +10,8 @@ use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use kumochi_protocol::message::{
-    CaptureFor, ControlToBrain, GestureId, HoldStatus, LeaseGeneration, Phase, RunId, RunOrigin,
-    ScreenHolds,
+    CaptureFor, ControlToBrain, DataToShell, GestureId, HoldStatus, LeaseGeneration, Phase, RunId,
+    RunOrigin, ScreenHolds,
 };
 use kumochi_shell_core::custody::{Enqueued, Follow, Retirement};
 use kumochi_shell_core::input::TalkHeld;
@@ -589,20 +589,43 @@ impl Shell {
         self.owner(|_, mut cx| owner::drain(&mut cx, queued.as_ref()));
     }
 
-    /// The brain was lost: a pending hold says so.
+    /// The brain was lost: a pending hold says so, and words of a turn it never stored go back
+    /// to the box through custody when it still shows the hold's target.
     pub(super) fn hold_lost(&mut self) {
-        // shortcut: no HoldWords or HoldStored reach this owner yet, so a lost brain's unstored
-        // words aren't kept to go back; route them and restore (OSC-1504).
         self.hold.gates.present(None);
         let dropped = self.hold.barge.drop_hold(&self.hold.gates, None);
         self.apply_barge(dropped, Instant::now());
-        let steps = self.owner(|mut owner, cx| owner.lose(&cx, |_| false));
+        let target = self.chat.runs().target();
+        let mut kept = None;
+        // `lose` gives back only a hold made on a thread, which New hasn't.
+        let steps = self.owner(|mut owner, cx| {
+            owner.lose(&cx, |words| {
+                kept = Some(words);
+                true
+            })
+        });
+        if let Some(words) = kept {
+            self.chat.hold_home(target, words);
+        }
         self.apply_hold(steps, Instant::now());
+    }
+
+    /// An accepted hold's words, kept for a lost brain until the brain says it stored the turn.
+    pub(super) fn hold_data(&mut self, generation: u64, message: &DataToShell) {
+        match message {
+            DataToShell::HoldWords { gesture, words } => {
+                self.hold.state.words(generation, *gesture, words.clone());
+            }
+            DataToShell::HoldStored { gesture } => self.hold.state.stored(generation, *gesture),
+            _ => {}
+        }
     }
 
     /// A pair connected: the keys read its presentation for speech a hold may cut.
     pub(super) fn hold_connected(&mut self, session: &Session) {
         self.hold.gates.present(Some(session.presentation()));
+        // The loss was shown when it happened; the connect's refresh mustn't show it again.
+        self.hold.state.lost = None;
         self.hold_cancel();
     }
 
@@ -1191,7 +1214,7 @@ impl Shell {
                     }
                 }
                 Step::Refresh => {
-                    if let Some(text) = self.hold.state.status {
+                    if let Some(text) = self.hold.state.lost.or(self.hold.state.status) {
                         self.hold_failed(text, now);
                     }
                 }
