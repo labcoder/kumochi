@@ -78,9 +78,9 @@ pub(crate) struct Replay {
     followup: Option<(Arc<Wire>, Arc<Notify>)>,
     receipt: Arc<Observation>,
     run: Option<OnceLock<RunId>>,
-    /// The screen marks replay: a first round whose request carries no picture gets an empty
-    /// answer instead of the recipe.
-    marks: bool,
+    /// The screen marks replay's recorded draw: a first round whose request carries a picture
+    /// draws it, and one with none gets an empty answer instead of the recipe.
+    marks: Option<Value>,
 }
 
 impl Replay {
@@ -101,7 +101,7 @@ impl Replay {
             followup: None,
             receipt: Arc::clone(receipt),
             run: Some(OnceLock::new()),
-            marks: false,
+            marks: None,
         })
     }
 
@@ -109,16 +109,20 @@ impl Replay {
     /// with `marks`, so each screen hold gets its marks, and any other with nothing.
     ///
     /// # Errors
-    /// The recorded marks aren't JSON.
+    /// The recorded marks aren't JSON or don't begin a named scene.
     pub(crate) fn marks(receipt: &Arc<Observation>, marks: Marks) -> io::Result<Self> {
+        let recorded: Value = serde_json::from_str(marks.records())?;
+        if !recorded["records"][0]["begin"]["scene"].is_string() {
+            return Err(io::Error::other("recorded marks don't begin a named scene"));
+        }
         Ok(Self {
-            recipe: Arc::new(Wire::marks(marks)?),
+            recipe: Arc::new(Wire::http(COMPLETED, Vec::new())),
             #[cfg(feature = "test-support")]
             later: None,
             followup: None,
             receipt: Arc::clone(receipt),
             run: None,
-            marks: true,
+            marks: Some(recorded),
         })
     }
 
@@ -178,7 +182,7 @@ impl Replay {
             )),
             receipt: Observation::silent_replay(),
             run: Some(OnceLock::new()),
-            marks: false,
+            marks: None,
         }
     }
 
@@ -190,7 +194,7 @@ impl Replay {
             followup: None,
             receipt: Observation::silent_replay(),
             run: (recipe != Recipe::Narrated).then(OnceLock::new),
-            marks: false,
+            marks: None,
         })
     }
 
@@ -219,16 +223,17 @@ impl Replay {
     /// round the replay doesn't answer.
     fn wire(&self, request: &RunRequest) -> (Option<Arc<Wire>>, Option<Arc<Notify>>) {
         match request.key {
-            SendKey::Build(key)
-                if key.round == 1
-                    && self.marks
-                    && !request
-                        .request
-                        .input
-                        .iter()
-                        .any(|item| matches!(item, InputItem::Image(_))) =>
-            {
-                (Some(Arc::new(Wire::http(COMPLETED, Vec::new()))), None)
+            SendKey::Build(key) if key.round == 1 && self.marks.is_some() => {
+                let pictured = request
+                    .request
+                    .input
+                    .iter()
+                    .any(|item| matches!(item, InputItem::Image(_)));
+                let wire = match &self.marks {
+                    Some(marks) if pictured => Wire::marks(marks, request.run),
+                    _ => Wire::http(COMPLETED, Vec::new()),
+                };
+                (Some(Arc::new(wire)), None)
             }
             SendKey::Build(key)
                 if key.round == 1
@@ -416,13 +421,19 @@ impl Wire {
         Ok(Self::http(&sse, marks))
     }
 
-    /// One `draw` call of `marks`, then the round's end.
-    fn marks(marks: Marks) -> io::Result<Self> {
-        let args: Value = serde_json::from_str(marks.records())?;
+    /// One `draw` call of the `recorded` marks, then the round's end. The scene is named for
+    /// `run`: each hold clears the last one's marks, and a cleared scene name never begins again.
+    fn marks(recorded: &Value, run: RunId) -> Self {
+        let mut args = recorded.clone();
+        let scene = &mut args["records"][0]["begin"]["scene"];
+        let name = scene
+            .as_str()
+            .expect("Replay::marks checked that the recorded marks name their scene");
+        *scene = Value::String(format!("{name}-{}", run.0));
         let mut sse = String::new();
         append_call(&mut sse, 0, "fixture-marks", "draw", &args.to_string());
         sse.push_str(COMPLETED);
-        Ok(Self::http(&sse, Vec::new()))
+        Self::http(&sse, Vec::new())
     }
 
     fn http(sse: &str, mut marks: Vec<(usize, DrawStage<'static>)>) -> Self {
@@ -689,7 +700,8 @@ mod tests {
             (super::Marks::Apart, [720, 459], arrow_out),
             (super::Marks::Overlap, [720, 460], &["rear", "front"][..]),
         ] {
-            let wire = Wire::marks(marks).unwrap();
+            let recorded = serde_json::from_str(marks.records()).unwrap();
+            let wire = Wire::marks(&recorded, kumochi_protocol::message::RunId(1));
             assert_eq!(admitted_steps(&wire, picture), expected, "{picture:?}");
         }
     }
@@ -702,25 +714,7 @@ mod tests {
             Admission, GlobalBudget, Record, SceneState, parse_screen_draw_record, screen,
         };
 
-        let end = wire
-            .bytes
-            .windows(4)
-            .position(|span| span == b"\r\n\r\n")
-            .unwrap();
-        let mut reader = crate::connections::model::sse::Reader::default();
-        let mut round = crate::engines::responses::Round::default();
-        reader
-            .feed(&wire.bytes[end + 4..], &mut |event| round.event(event))
-            .unwrap();
-        let args = round
-            .take()
-            .into_iter()
-            .find_map(|event| match event {
-                crate::engines::TurnEvent::ToolCallReady { args, .. } => Some(args),
-                _ => None,
-            })
-            .expect("replay maps to one complete draw");
-        let records: serde_json::Value = serde_json::from_str(&args).unwrap();
+        let records = drawn(wire);
         let display = ScreenDisplay {
             origin: [0, 0],
             size: picture.map(|side| side * 2),
@@ -751,12 +745,34 @@ mod tests {
         steps
     }
 
-    /// Each hold's first round, from any run, plays the marks; a first round with no picture and
-    /// a pictured run's second round play only the round's end.
+    /// The records of `wire`'s one draw call.
+    fn drawn(wire: &Wire) -> serde_json::Value {
+        let end = wire
+            .bytes
+            .windows(4)
+            .position(|span| span == b"\r\n\r\n")
+            .unwrap();
+        let mut reader = crate::connections::model::sse::Reader::default();
+        let mut round = crate::engines::responses::Round::default();
+        reader
+            .feed(&wire.bytes[end + 4..], &mut |event| round.event(event))
+            .unwrap();
+        let args = round
+            .take()
+            .into_iter()
+            .find_map(|event| match event {
+                crate::engines::TurnEvent::ToolCallReady { args, .. } => Some(args),
+                _ => None,
+            })
+            .expect("replay maps to one complete draw");
+        serde_json::from_str(&args).unwrap()
+    }
+
+    /// Each hold's first round, from any run, plays the marks under a scene named for its run,
+    /// since a hold clears the last one's marks and a cleared name never begins again; a first
+    /// round with no picture and a pictured run's second round play only the round's end.
     #[test]
     fn the_marks_replay_draws_only_on_a_pictured_first_round() {
-        use std::sync::Arc;
-
         use kumochi_protocol::message::{RunId, ThreadId};
 
         use crate::coordinator::{BuildKey, SendKey};
@@ -785,8 +801,11 @@ mod tests {
         };
         let played = |request: RunRequest| replay.wire(&request).0.unwrap();
         let end = Wire::http(super::COMPLETED, Vec::new()).bytes;
-        assert!(Arc::ptr_eq(&played(request(1, 1, true)), &replay.recipe));
-        assert!(Arc::ptr_eq(&played(request(2, 1, true)), &replay.recipe));
+        let scene =
+            |run| drawn(&played(request(run, 1, true)))["records"][0]["begin"]["scene"].clone();
+        assert_eq!(scene(1), "fixture-marks-1");
+        assert_eq!(scene(2), "fixture-marks-2");
+        assert_eq!(scene(u64::MAX), "fixture-marks-18446744073709551615");
         assert_eq!(played(request(3, 1, false)).bytes, end);
         assert_eq!(played(request(1, 2, true)).bytes, end);
     }
