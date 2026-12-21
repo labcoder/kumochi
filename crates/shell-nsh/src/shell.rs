@@ -70,7 +70,7 @@ use crate::platform::shortcut::{
 };
 use crate::platform::welcome_view::WelcomeInput;
 use crate::platform::{
-    EscapeSource, Grants as _, Host as _, Keys as _, Login as _, LoginState, Os, Watch as _,
+    EscapeSource, Grants as _, Host as _, Keys as _, Login as _, LoginState, Os, Timers, Watch as _,
 };
 use crate::ui::theme::Backdrop;
 
@@ -1169,6 +1169,15 @@ impl Shell {
             .into_iter()
             .chain(self.follow_panel_placement(Instant::now()))
             .min()
+    }
+
+    fn fine_drawing_wait(&self, at: Instant) -> bool {
+        match &self.scenes {
+            Scenes::Drawn(drawings) => {
+                drawings.fine_deadline(self.session.as_ref().map(Session::generation)) == Some(at)
+            }
+            Scenes::Refused(_) => false,
+        }
     }
 
     /// Settles the stage's events the pump took but won't apply.
@@ -3019,7 +3028,8 @@ pub(crate) async fn run<F: Future<Output = ()>>(
         (Some(stage.events), Some(stage.timer))
     });
     let mut wake = Wake {
-        at: None,
+        armed: None,
+        fine: None,
         timer: timer.as_ref(),
     };
     let mut due = pin!(None::<F>);
@@ -3032,6 +3042,11 @@ pub(crate) async fn run<F: Future<Output = ()>>(
     loop {
         if shell.recovery == Recovery::Ended {
             break;
+        }
+        if wake.stale_fine(&shell) {
+            wake.settle(&mut shell, due.as_mut());
+            settle(&mut shell, &mut act, &mut post);
+            continue;
         }
         let heard = heard(
             linked.then_some(&links),
@@ -3089,8 +3104,7 @@ pub(crate) async fn run<F: Future<Output = ()>>(
                 settle(&mut shell, &mut act, &mut post);
             }
             Heard::Due => {
-                wake.at = None;
-                due.set(None);
+                wake.clear(due.as_mut());
                 shell.due(Instant::now());
                 wake.settle(&mut shell, due.as_mut());
                 settle(&mut shell, &mut act, &mut post);
@@ -3100,6 +3114,7 @@ pub(crate) async fn run<F: Future<Output = ()>>(
             post(Next::ChatChanged);
         }
     }
+    wake.clear(due.as_mut());
     close(shell, events.as_ref(), act, post);
 }
 
@@ -3135,20 +3150,35 @@ fn close(
 
 /// The drawing's one timer: the deadline it is set for, and how to make one.
 struct Wake<'a, T> {
-    at: Option<Instant>,
+    armed: Option<(Instant, bool)>,
+    fine: Option<<Os as Timers>::Fine>,
     timer: Option<&'a T>,
 }
 
 impl<T: Fn(Instant) -> F, F: Future<Output = ()>> Wake<'_, T> {
-    /// Settles the drawing after an event, and sets the timer again only if its deadline moved,
-    /// dropping the one it replaces.
+    fn stale_fine(&self, shell: &Shell) -> bool {
+        self.armed
+            .is_some_and(|(at, fine)| fine && !shell.fine_drawing_wait(at))
+    }
+
+    /// Settles the drawing; rearms only when the deadline or its precision changes.
     fn settle(&mut self, shell: &mut Shell, mut due: Pin<&mut Option<F>>) {
-        let at = shell.drawn();
-        let Some(timer) = self.timer.filter(|_| at != self.at) else {
+        let next = shell.drawn().map(|at| (at, shell.fine_drawing_wait(at)));
+        let Some(timer) = self.timer.filter(|_| next != self.armed) else {
             return;
         };
-        self.at = at;
-        due.set(at.map(timer));
+        self.clear(due.as_mut());
+        self.armed = next;
+        if let Some((at, fine)) = next {
+            self.fine = fine.then(Os::fine);
+            due.set(Some(timer(at)));
+        }
+    }
+
+    fn clear(&mut self, mut due: Pin<&mut Option<F>>) {
+        due.set(None);
+        self.fine = None;
+        self.armed = None;
     }
 }
 
