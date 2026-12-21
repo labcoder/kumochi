@@ -3,7 +3,9 @@ use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::{CHUNK, INPUT_CAP, Refusal, SealError, read, seal_file};
+use super::{CHUNK, INPUT_CAP, Refusal, SealError, read, seal_file, until};
+use zeroize::Zeroizing;
+
 use crate::attach::Fit;
 
 fn soon() -> Instant {
@@ -136,6 +138,42 @@ fn the_deadline_stops_the_read() {
         "{:?}",
         started.elapsed()
     );
+}
+
+#[test]
+fn the_deadline_stops_the_check_for_more() {
+    let at = Instant::now() + Duration::from_millis(100);
+    let last = read(Slow(Duration::from_millis(150)), 10, at);
+    assert_eq!(last.map(drop), Err(SealError::TimedOut));
+}
+
+#[test]
+fn the_deadline_bounds_an_intake_that_never_returns() {
+    let started = Instant::now();
+    let held = until(started + Duration::from_millis(100), || {
+        thread::sleep(Duration::from_secs(30));
+        Ok(Zeroizing::new(vec![1]))
+    });
+    assert_eq!(held.map(drop), Err(SealError::TimedOut));
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "{:?}",
+        started.elapsed()
+    );
+}
+
+#[test]
+fn an_intake_before_the_deadline_returns_its_own_answer() {
+    let read = until(soon(), || Ok(Zeroizing::new(vec![1, 2])));
+    assert_eq!(read.map(|input| input.to_vec()), Ok(vec![1, 2]));
+    let refused = until(soon(), || Err(SealError::Unreadable));
+    assert_eq!(refused.map(drop), Err(SealError::Unreadable));
+}
+
+#[test]
+fn an_intake_that_panics_is_unavailable() {
+    let panicked = until(soon(), || panic!("the intake failed"));
+    assert_eq!(panicked.map(drop), Err(SealError::Unavailable));
 }
 
 /// Seals the missing file `missing.png` in a fresh folder.

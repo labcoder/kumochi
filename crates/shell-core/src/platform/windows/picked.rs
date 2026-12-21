@@ -6,6 +6,7 @@ use std::io;
 use std::os::windows::fs::{MetadataExt as _, OpenOptionsExt as _};
 use std::os::windows::io::AsRawHandle as _;
 use std::path::Path;
+use std::thread::JoinHandle;
 
 use windows::Wdk::Storage::FileSystem::{FileFsDeviceInformation, NtQueryVolumeInformationFile};
 use windows::Wdk::System::SystemServices::{FILE_FS_DEVICE_INFORMATION, FILE_REMOTE_DEVICE};
@@ -16,10 +17,12 @@ use windows::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, FILE_FLAG_SEQUENTIAL_SCAN,
     FILE_SHARE_READ, FILE_TYPE_DISK, GetFileType,
 };
-use windows::Win32::System::IO::IO_STATUS_BLOCK;
+use windows::Win32::System::IO::{CancelSynchronousIo, IO_STATUS_BLOCK};
 
 /// A directory, a link or other reparse point, a device, or a file whose content isn't here:
 /// reading one would follow it, reach a device, or fetch the content from elsewhere.
+/// `RECALL_ON_OPEN` is documented to show only in a directory listing, so neither check below may
+/// ever see it; `RECALL_ON_DATA_ACCESS` and `OFFLINE` are the ones that refuse a placeholder.
 const REFUSED: u32 = FILE_ATTRIBUTE_DIRECTORY.0
     | FILE_ATTRIBUTE_REPARSE_POINT.0
     | FILE_ATTRIBUTE_DEVICE.0
@@ -33,12 +36,22 @@ const REFUSED: u32 = FILE_ATTRIBUTE_DIRECTORY.0
 pub(crate) fn open(path: &Path) -> io::Result<(File, u64)> {
     // Read through a handle with no data access, so a placeholder is refused before an open for
     // reading could fetch its content. The handle's own checks below are the ones that hold.
-    if std::fs::symlink_metadata(path)?.file_attributes() & REFUSED != 0 {
+    let metadata = std::fs::symlink_metadata(path)?;
+    if metadata.file_attributes() & REFUSED != 0 || !metadata.is_file() {
         return Err(io::ErrorKind::InvalidInput.into());
     }
     let file = options().open(path)?;
     let len = check(&file)?;
     Ok((file, len))
+}
+
+/// Cancels the blocking open or read `reader` is in, which then fails; one it isn't in is left
+/// alone.
+pub(crate) fn cancel<T>(reader: &JoinHandle<T>) {
+    // SAFETY: the thread's handle is borrowed from `reader`, which keeps it open for the call.
+    // An error means nothing was in progress, or the open or read can't be cancelled; either way
+    // the caller has stopped waiting.
+    drop(unsafe { CancelSynchronousIo(HANDLE(reader.as_raw_handle())) });
 }
 
 /// How [`open`] opens: reading, sharing only reading, and a link at the path's end as itself.

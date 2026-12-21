@@ -1,20 +1,32 @@
 use std::fs::File;
-use std::io::{ErrorKind, Read as _};
-use std::os::windows::fs::OpenOptionsExt as _;
+use std::io::{ErrorKind, Read as _, Write as _};
+use std::os::windows::fs::{MetadataExt as _, OpenOptionsExt as _};
 use std::path::{Component, Path, PathBuf, Prefix};
+use std::sync::mpsc;
+use std::time::Duration;
 
 use windows::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_OFFLINE, FILE_FLAG_BACKUP_SEMANTICS, SetFileAttributesW,
 };
 use windows::core::HSTRING;
 
-use super::{check, open, options};
+use super::{cancel, check, open, options};
 use crate::scratch;
 
 /// `ERROR_SHARING_VIOLATION`.
 const SHARED: i32 = 32;
 /// `ERROR_PRIVILEGE_NOT_HELD`: making a symbolic link needs admin or Developer Mode.
 const NO_LINK_PRIVILEGE: i32 = 1314;
+/// `ERROR_ACCESS_DENIED`, `ERROR_BAD_NETPATH` and `ERROR_BAD_NET_NAME`: the administrative share
+/// needs admin and the Server service.
+const NO_SHARE: [i32; 3] = [5, 53, 67];
+/// `ERROR_OPERATION_ABORTED`: a cancelled read.
+const ABORTED: i32 = 995;
+
+/// Says a test skipped on the stderr handle, past the harness's capture, so a passing run shows it.
+fn skipped(why: &str) {
+    writeln!(std::io::stderr(), "skipped: {why}").expect("stderr");
+}
 
 fn refused(result: std::io::Result<impl Sized>, what: &str) {
     let error = result.map(drop).expect_err(what);
@@ -90,9 +102,17 @@ fn a_file_reached_through_a_share_is_refused() {
     let remote: PathBuf = std::iter::once(Path::new(&share))
         .chain(components.map(|part| Path::new(part.as_os_str())))
         .collect();
-    let file = options()
-        .open(&remote)
-        .expect("the drive's administrative share opens it");
+    let file = match options().open(&remote) {
+        Err(error)
+            if error
+                .raw_os_error()
+                .is_some_and(|code| NO_SHARE.contains(&code)) =>
+        {
+            skipped("the drive's administrative share needs admin and the Server service");
+            return;
+        }
+        opened => opened.expect("the drive's administrative share opens it"),
+    };
     refused(check(&file), "a file on a share");
 }
 
@@ -104,10 +124,69 @@ fn a_link_is_refused_on_its_path_and_its_handle() {
     let link = dir.join("link.png");
     if let Err(error) = std::os::windows::fs::symlink_file(&target, &link) {
         assert_eq!(error.raw_os_error(), Some(NO_LINK_PRIVILEGE), "{error:?}");
-        eprintln!("skipped: making a symbolic link needs admin or Developer Mode");
+        skipped("making a symbolic link needs admin or Developer Mode");
         return;
     }
     refused(open(&link), "a link's path");
     let handle = options().open(&link).expect("the link itself opens");
     refused(check(&handle), "a link opened as itself");
+}
+
+#[test]
+fn a_blocked_read_is_cancelled() {
+    let (mut from, writer) = std::io::pipe().expect("a pipe");
+    let (sent, got) = mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        sent.send(()).expect("started");
+        from.read(&mut [0; 8])
+    });
+    got.recv().expect("the reader started");
+    // Until the read starts there's nothing to cancel, so cancel again until it ends.
+    for _ in 0..500 {
+        cancel(&reader);
+        if reader.is_finished() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(reader.is_finished(), "the read wasn't cancelled within 5 s");
+    let ended = reader.join().expect("the reader returned");
+    assert_eq!(
+        ended.map_err(|error| error.raw_os_error()),
+        Err(Some(ABORTED))
+    );
+    drop(writer);
+}
+
+/// Run by hand in a cloud-synced folder, with two files holding `abc`: `SYNCED_HERE` names one
+/// whose content is on the device, and `SYNCED_AWAY` one that is online only.
+#[test]
+#[ignore = "needs a cloud-synced folder: SYNCED_HERE=<file> SYNCED_AWAY=<file> cargo test -p \
+            kumochi-shell-core -- --ignored --exact \
+            platform::windows::picked::tests::a_synced_file_opens_only_when_its_content_is_here"]
+fn a_synced_file_opens_only_when_its_content_is_here() {
+    let named = |name| PathBuf::from(std::env::var_os(name).expect(name));
+    let (here, away) = (named("SYNCED_HERE"), named("SYNCED_AWAY"));
+    let (mut file, len) = open(&here).expect("a file on the device opens");
+    let mut read = Vec::new();
+    file.read_to_end(&mut read).expect("read");
+    assert_eq!((len, read.as_slice()), (3, &b"abc"[..]));
+    let attributes = |path| {
+        std::fs::symlink_metadata(path)
+            .expect("listed")
+            .file_attributes()
+    };
+    let before = attributes(&away);
+    let (here_has, away_has) = (attributes(&here), before);
+    writeln!(
+        std::io::stderr(),
+        "attributes: here {here_has:#010x}, away {away_has:#010x}"
+    )
+    .expect("stderr");
+    refused(open(&away), "an online-only file");
+    assert_eq!(
+        attributes(&away),
+        before,
+        "the online-only file was fetched"
+    );
 }

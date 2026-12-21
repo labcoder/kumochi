@@ -1,9 +1,11 @@
 //! Reading a picked file for sealing: one checked handle, its length bounded before anything is
-//! read, then exactly that many bytes and nothing more. The deadline is checked between reads; the
-//! open and a read in progress aren't bounded by it.
+//! read, then exactly that many bytes and nothing more. The open and the reads run on their own
+//! thread, so the deadline bounds them too.
 
 use std::io::{ErrorKind, Read};
 use std::path::Path;
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::thread;
 use std::time::Instant;
 
 use kumochi_attach_seal::worker::Fit;
@@ -17,7 +19,7 @@ use crate::platform::picked;
 const CHUNK: usize = 64 * 1024;
 
 /// Reads the file at `path`, as the user picked it, and seals it to `fit` in a sealing worker
-/// started from the brain's `exe`, ending at `deadline` between reads and during the seal.
+/// started from the brain's `exe`, ending at `deadline`: during the open, a read or the seal.
 /// Blocking, so never on the UI thread.
 ///
 /// # Errors
@@ -28,16 +30,41 @@ pub fn seal_file(
     fit: Fit,
     deadline: Instant,
 ) -> Result<Sealed, SealError> {
-    let (file, len) = picked::open(path).map_err(|error| {
-        tracing::warn!(kind = ?error.kind(), "a picked file wasn't opened");
-        if error.kind() == ErrorKind::Unsupported {
-            SealError::Unavailable
-        } else {
-            SealError::Unreadable
-        }
+    let path = path.to_owned();
+    let input = until(deadline, move || {
+        let (file, len) = picked::open(&path).map_err(|error| {
+            tracing::warn!(kind = ?error.kind(), "a picked file wasn't opened");
+            if error.kind() == ErrorKind::Unsupported {
+                SealError::Unavailable
+            } else {
+                SealError::Unreadable
+            }
+        })?;
+        read(file, len, deadline)
     })?;
-    let input = read(file, len, deadline)?;
     seal_in_worker(exe, fit, &input, deadline)
+}
+
+/// Runs `intake` on its own thread and waits for it until `deadline`. Then that thread's blocking
+/// open or read is cancelled and this returns `TimedOut` without waiting for it: an open or read
+/// the OS can't cancel ends on its own, and what it read is zeroed when it does.
+fn until(
+    deadline: Instant,
+    intake: impl FnOnce() -> Result<Zeroizing<Vec<u8>>, SealError> + Send + 'static,
+) -> Result<Zeroizing<Vec<u8>>, SealError> {
+    let (sent, got) = mpsc::sync_channel(1);
+    let reader = thread::Builder::new()
+        .name("picked reader".into())
+        .spawn(move || drop(sent.send(intake())))
+        .map_err(|_| SealError::Unavailable)?;
+    match got.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+        Ok(read) => read,
+        Err(RecvTimeoutError::Timeout) => {
+            picked::cancel(&reader);
+            Err(SealError::TimedOut)
+        }
+        Err(RecvTimeoutError::Disconnected) => Err(SealError::Unavailable),
+    }
 }
 
 /// Reads exactly `len` bytes from `from`, then checks that nothing follows. A length over the
@@ -69,6 +96,9 @@ fn read(mut from: impl Read, len: u64, deadline: Instant) -> Result<Zeroizing<Ve
         }
     }
     loop {
+        if Instant::now() >= deadline {
+            return Err(SealError::TimedOut);
+        }
         return match from.read(&mut [0]) {
             Ok(0) => Ok(input),
             Ok(_) if len == INPUT_CAP => Err(Refusal::InputTooLarge.into()),
