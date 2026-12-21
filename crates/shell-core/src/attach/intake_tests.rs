@@ -5,7 +5,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::{CHUNK, INPUT_CAP, Refusal, SealError, read, seal_file, until};
+use super::{CHUNK, INPUT_CAP, Refusal, SealError, Unread, read, seal_file, until};
 use zeroize::Zeroizing;
 
 use crate::attach::Fit;
@@ -84,15 +84,15 @@ fn an_interrupted_read_is_read_again() {
 fn a_file_shorter_or_longer_than_its_length_is_unreadable() {
     assert_eq!(
         read(Cursor::new([1; 10]), 11, soon()).map(drop),
-        Err(SealError::Unreadable)
+        Err(SealError::Unreadable(Unread::Changed))
     );
     assert_eq!(
         read(Cursor::new([1; 11]), 10, soon()).map(drop),
-        Err(SealError::Unreadable)
+        Err(SealError::Unreadable(Unread::Changed))
     );
     assert_eq!(
         read(Failing, 10, soon()).map(drop),
-        Err(SealError::Unreadable)
+        Err(SealError::Unreadable(Unread::Failed))
     );
 }
 
@@ -170,8 +170,13 @@ fn an_intake_before_the_deadline_returns_its_own_answer() {
     static READING: AtomicBool = AtomicBool::new(false);
     let read = until(&READING, soon(), || Ok(Zeroizing::new(vec![1, 2])));
     assert_eq!(read.map(|input| input.to_vec()), Ok(vec![1, 2]));
-    let refused = until(&READING, soon(), || Err(SealError::Unreadable));
-    assert_eq!(refused.map(drop), Err(SealError::Unreadable));
+    let refused = until(&READING, soon(), || {
+        Err(SealError::Unreadable(Unread::Failed))
+    });
+    assert_eq!(
+        refused.map(drop),
+        Err(SealError::Unreadable(Unread::Failed))
+    );
 }
 
 #[test]
@@ -192,7 +197,7 @@ fn a_new_intake_is_busy_while_a_reader_still_runs() {
         until(&READING, soon(), move || {
             began.send(()).expect("the test listens");
             held.recv().expect("released");
-            Err(SealError::Unreadable)
+            Err(SealError::Unreadable(Unread::Failed))
         })
     });
     running.recv().expect("the first reader runs");
@@ -205,7 +210,10 @@ fn a_new_intake_is_busy_while_a_reader_still_runs() {
     assert_eq!(started.try_recv(), Err(mpsc::TryRecvError::Disconnected));
     release.send(()).expect("the first reader still runs");
     let answered = first.join().expect("the first intake returned");
-    assert_eq!(answered.map(drop), Err(SealError::Unreadable));
+    assert_eq!(
+        answered.map(drop),
+        Err(SealError::Unreadable(Unread::Failed))
+    );
     let again = until(&READING, soon(), || Ok(Zeroizing::new(vec![2])));
     assert_eq!(again.map(|input| input.to_vec()), Ok(vec![2]));
 }
@@ -240,7 +248,7 @@ fn seal_missing() -> Result<(), SealError> {
 #[cfg(windows)]
 #[test]
 fn a_missing_file_is_unreadable() {
-    assert_eq!(seal_missing(), Err(SealError::Unreadable));
+    assert_eq!(seal_missing(), Err(SealError::Unreadable(Unread::Missing)));
 }
 
 #[cfg(not(windows))]
