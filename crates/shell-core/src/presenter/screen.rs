@@ -90,7 +90,7 @@ impl Presenter {
             if listening {
                 sources.stop();
             }
-            sources.start(changed, held)
+            sources.start(changed, held).is_ok()
         });
         if !self.listening {
             self.watch.changed();

@@ -15,7 +15,7 @@ use kumochi_scene::{
     Record, StopCut, deferred::Deferred, parse_record, parse_screen_draw_record,
     record::ScreenDisplay, screen, text::Bounded,
 };
-use kumochi_shell_core::platform::screen_watch::{Changed, Sources};
+use kumochi_shell_core::platform::screen_watch::{Changed, Sources, Unstarted};
 use kumochi_shell_core::speaker::{Command, Snapshot};
 
 use super::super::Presence;
@@ -86,10 +86,14 @@ impl Scripted {
 }
 
 impl Sources for Scripted {
-    fn start(&mut self, changed: Changed, held: TalkHeld) -> bool {
+    fn start(&mut self, changed: Changed, held: TalkHeld) -> Result<(), Unstarted> {
         self.tell(Told::Start(held.0[0].is_some(), held.0[1].is_some()));
         self.bit.replace(Some(changed));
-        self.starts
+        if self.starts {
+            Ok(())
+        } else {
+            Err(Unstarted::NotNow)
+        }
     }
 
     fn stop(&mut self) {
