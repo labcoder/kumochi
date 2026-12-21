@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 use kumochi_protocol::message::{DataToShell, MAX_VISIBLE_SCENES, RunId, SceneFailure, SceneId};
 use kumochi_scene::{SceneState, limits::MAX_STEPS, record::Start};
 
+use super::owner::WakeKind;
 use super::{Broken, Cut, DrawKey, DrawTiming, Effect, Out, Presenter, window::ConsumeError};
 
 pub(super) struct Activation {
@@ -352,6 +353,10 @@ impl Presenter {
     }
 
     pub fn next_wake(&self, now: Instant) -> Option<Instant> {
+        self.timed_wake(now).map(|(at, _)| at)
+    }
+
+    pub(super) fn timed_wake(&self, now: Instant) -> Option<(Instant, WakeKind)> {
         let frames = self.frames.borrow();
         self.scenes
             .iter()
@@ -365,10 +370,8 @@ impl Presenter {
                         scene.pending_consumption.is_none() && !frames.guards_successor(*id)
                     })
                     .and_then(|head| {
-                        let due = scene
-                            .activation
-                            .due(scene.state.view(), head.step.index)
-                            .ok()?;
+                        let state = scene.state.view();
+                        let due = scene.activation.due(state, head.step.index).ok()?;
                         let authored = scene
                             .activation
                             .origin
@@ -378,10 +381,18 @@ impl Presenter {
                             scene: *id,
                             index: head.step.index,
                         };
+                        let kind = if state
+                            .step(head.step.index)
+                            .is_some_and(|step| matches!(step.start, Start::After { .. }))
+                        {
+                            WakeKind::AuthoredRest
+                        } else {
+                            WakeKind::Ordinary
+                        };
                         match self.conducted_onset(key) {
-                            Ok(Some(at)) => Some(authored.max(at)),
-                            Ok(None) => Some(authored),
-                            Err(()) => (authored > now).then_some(authored),
+                            Ok(Some(at)) if at > authored => Some((at, WakeKind::Ordinary)),
+                            Ok(_) => Some((authored, kind)),
+                            Err(()) => (authored > now).then_some((authored, WakeKind::Ordinary)),
                         }
                     });
                 head.into_iter()
@@ -390,6 +401,7 @@ impl Presenter {
                             .activation
                             .origin
                             .checked_add(Duration::from_millis(at))
+                            .map(|at| (at, WakeKind::AuthoredRest))
                     }))
                     .min()
             })

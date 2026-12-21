@@ -54,6 +54,14 @@ struct Timers {
     fired: Cell<Option<Instant>>,
 }
 
+fn timer(timers: &Rc<Timers>, at: Instant) -> Timer {
+    timers.set.borrow_mut().push(at);
+    Timer {
+        at,
+        timers: Rc::clone(timers),
+    }
+}
+
 /// One of the pump's timers: ready once the test fires its deadline, noted when dropped.
 struct Timer {
     at: Instant,
@@ -174,13 +182,7 @@ fn rigged(host: Host, admitted_at: Option<Instant>) -> (Rig, impl Future<Output 
     let acts = Rc::new(RefCell::new(Vec::new()));
     let timers = Rc::new(Timers::default());
     let (done, set) = (Rc::clone(&acts), Rc::clone(&timers));
-    let timer = move |at| {
-        set.set.borrow_mut().push(at);
-        Timer {
-            at,
-            timers: Rc::clone(&set),
-        }
-    };
+    let timer = move |at| timer(&set, at);
     let running = run(
         shell,
         link_events,
@@ -672,6 +674,168 @@ fn the_pump_with_the_stage_attached_never_wakes_itself_at_rest() {
     let settled = (0..4).any(|_| quiet());
     assert!(settled && quiet(), "no wake of its own at rest");
     assert_eq!((rig.acts.borrow().len(), rig.sink_len()), (0, 0));
+}
+
+#[cfg(windows)]
+#[test]
+fn an_authored_rest_owns_one_fine_timer_until_the_wait_ends() {
+    use crate::platform::fine_held;
+
+    #[derive(Debug, Clone, Copy)]
+    enum End {
+        Link,
+        Removed,
+        Escape,
+        Replaced,
+        Hidden,
+    }
+
+    for end in [
+        End::Link,
+        End::Removed,
+        End::Escape,
+        End::Replaced,
+        End::Hidden,
+    ] {
+        let (rig, running) = closed();
+        let mut running = pin!(running);
+        let (host, armed) = authored_rest(&rig, running.as_mut());
+        assert_eq!(fine_held(), 1, "exactly one fine timer before {end:?}");
+        let (set, dropped) = (rig.set(), rig.dropped());
+        drain(running.as_mut());
+        assert_eq!(fine_held(), 1, "an unchanged rest still holds one guard");
+        assert_eq!(rig.set(), set, "the same wait wasn't rearmed");
+        assert_eq!(rig.dropped(), dropped, "the same wait wasn't dropped");
+
+        match end {
+            End::Link => {
+                rig.links.close();
+                assert_eq!(poll(running.as_mut()), Poll::Ready(()));
+            }
+            End::Removed => {
+                rig.send([scene(1, DataToShell::ScenesRemoved { scenes: vec![A] }, 10)]);
+            }
+            End::Escape => {
+                rig.natives
+                    .try_send(NativeEvent::KeysLost(KeysLoss::Failed))
+                    .expect("the key listener can fall back to the on-screen Esc control");
+                rig.natives
+                    .try_send(NativeEvent::Picked(Pick::Escape(Escape::Stop)))
+                    .expect("the native route");
+            }
+            End::Replaced => {
+                rig.send([scene(
+                    1,
+                    DataToShell::ScenesReplaced {
+                        scenes: vec![A],
+                        successor: B,
+                    },
+                    10,
+                )]);
+            }
+            End::Hidden => {
+                let ended = rig.stage().report(StageReport::Ended {
+                    host,
+                    why: kumochi_render::HostEnd::Display,
+                });
+                assert!(rig.sink.post(ended).is_ok());
+            }
+        }
+        if !matches!(end, End::Link) {
+            drain(running.as_mut());
+        }
+        assert!(
+            rig.dropped()[dropped.len()..].contains(&armed),
+            "the old wait ended: {end:?}"
+        );
+        assert_eq!(fine_held(), 0, "no fine timer after {end:?}");
+        if matches!(end, End::Escape) {
+            assert!(rig.heard().iter().any(|control| {
+                matches!(control, ControlToBrain::StopScenes { run, cuts }
+                    if *run == RUN && cuts.len() == 1 && cuts[0].scene == A
+                        && cuts[0].cut.activated == 1)
+            }));
+        }
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn firing_an_already_due_authored_rest_releases_its_fine_timer() {
+    use crate::platform::fine_held;
+
+    let (mut shell, _heard, _stage) = presented(&Jobs::default());
+    let at = Instant::now();
+    shell.drive(|driver| driver.arm_watchdog(Some((at, owner::WakeKind::AuthoredRest))));
+    let (_links, links) = async_channel::unbounded();
+    let (_natives, natives) = async_channel::unbounded();
+    let (_sink, events) = route();
+    let timers = Rc::new(Timers::default());
+    let mut running = pin!(run(
+        shell,
+        links,
+        natives,
+        Some(Stage {
+            events,
+            timer: |at| timer(&timers, at),
+        }),
+        WIRED,
+        |_| {},
+        |_| {},
+    ));
+    assert!(poll(running.as_mut()).is_pending());
+    assert_eq!(timers.set.borrow().as_slice(), &[at]);
+    assert_eq!(fine_held(), 1);
+    timers.fired.set(Some(at));
+    assert!(poll(running.as_mut()).is_pending());
+    assert_eq!(timers.dropped.borrow().as_slice(), &[at]);
+    assert_eq!(fine_held(), 0);
+}
+
+#[cfg(windows)]
+fn authored_rest<F: Future<Output = ()>>(rig: &Rig, mut running: Pin<&mut F>) -> (HostId, Instant) {
+    use crate::platform::fine_held;
+
+    let (_, open) = connected(1);
+    rig.send(open);
+    drain(running.as_mut());
+    assert_eq!(fine_held(), 0, "no fine timer before a rest");
+
+    let delayed = step(
+        r#"{"step":{"id":"first","put":[{"shape":{"id":"now","kind":"rect","box":[0,0,10,10],"enter":"none"}},{"shape":{"id":"later","kind":"rect","box":[20,0,10,10],"enter":"none","delay":1500}}]}}"#,
+    );
+    let started = Instant::now();
+    rig.send([
+        drawing_started(),
+        scene(1, begin(A), 10),
+        scene(1, commit_frame(A, 0, delayed), 20),
+    ]);
+    drain(running.as_mut());
+    let &[(host, request)] = opens(rig.stage()).as_slice() else {
+        panic!("one drawing host");
+    };
+    assert_eq!(fine_held(), 0, "the unopened host has no fine timer");
+    assert!(rig.sink.post(rig.stage().opened(host, request)).is_ok());
+    drain(running.as_mut());
+    for _ in 0..16 {
+        let Some(frame) = rig.stage().answer(Outcome::Presented, None) else {
+            break;
+        };
+        assert!(rig.sink.post(frame).is_ok());
+        drain(running.as_mut());
+    }
+    assert!(rig.heard().contains(&ControlToBrain::StepShown {
+        run: RUN,
+        scene: A,
+        index: 0,
+    }));
+    let rest = Duration::from_millis(1500);
+    let (set, dropped) = (rig.set(), rig.dropped());
+    let &[armed] = &set[dropped.len()..] else {
+        panic!("one nondropped timer for the authored rest");
+    };
+    assert!((started + rest..=Instant::now() + rest).contains(&armed));
+    (host, armed)
 }
 
 /// Polls once: true when the pump waited without waking itself.
@@ -1259,7 +1423,7 @@ pub(super) fn presented(jobs: &Jobs) -> (Shell, Receiver<ControlToBrain>, fixtur
 }
 
 /// [`presented`], its roles `report`'s.
-fn presented_with(
+pub(super) fn presented_with(
     jobs: &Jobs,
     report: Report,
 ) -> (Shell, Receiver<ControlToBrain>, fixture::Stage) {

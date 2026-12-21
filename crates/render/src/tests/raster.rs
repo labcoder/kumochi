@@ -972,3 +972,629 @@ fn a_haloed_label_keeps_its_ink_two_pixels_further_in_and_rings_it_in_red_covera
         "the plain label's red is its ink's, never past its alpha"
     );
 }
+
+mod glass {
+    use std::ops::Range;
+
+    use kumochi_protocol::message::SceneId;
+    use kumochi_scene::theme::Theme;
+    use kumochi_shell_core::presenter::Stage;
+
+    use crate::{
+        BuildInput, Cursor, Drawn, FrameBuf, Gpu, LabelHalo, Measure, Mesh, Page, Placed, Shape,
+        Sheet, Stager, Target, View, record,
+        stage::{Raster, extent, labels_again, ring},
+        system_family,
+        tests::{fixture, render},
+    };
+
+    const GLASS: &str = r##"{"step":{"id":"a","start":"now","put":[
+    {"text":{"id":"t","at":[130,90],"text":"Brick","color":"#654321","size":22,"bold":true}},
+    {"text":{"id":"u","at":[350,90],"text":"Plain"}}
+]}}"##;
+    const WIDTH: usize = 600;
+    const HEIGHT: usize = 180;
+
+    #[test]
+    #[ignore = "needs Metal or locked WARP: cargo test --locked --offline -p kumochi-render --lib -- --ignored --exact tests::raster::glass::unbacked_overlay_text_at_one_to_one"]
+    fn unbacked_overlay_text_at_one_to_one() {
+        let family = system_family().expect("the system UI family");
+        #[cfg(windows)]
+        let mut gpu = {
+            assert_eq!(family, crate::tests::FAMILY, "glass uses Segoe UI");
+            let gpu = crate::tests::gpu::shared();
+            gpu.assert_windows_warp();
+            gpu
+        };
+        #[cfg(target_os = "macos")]
+        let mut gpu = Gpu::open(crate::limits::GPU_BUDGET).expect("a Metal device");
+        check_unbacked_overlay(&mut gpu, family);
+    }
+
+    fn check_unbacked_overlay(gpu: &mut Gpu, family: &str) {
+        let target = gpu.target(600, 180).expect("an offscreen target");
+        let mut raster = Raster::new(family).expect("a native label raster");
+        let mut measure = Measure::new(family).expect("the system family measures");
+        for (palette, theme) in [("Day", Theme::light()), ("Dusk", Theme::default())] {
+            let (fg, surface) = (theme.fg.get(), theme.surface.get());
+            let scene = fixture::measured_overlay(theme, &[GLASS], [600.0, 180.0], &mut measure);
+            let frame = fixture::sample(&scene);
+            let mut staged = Stager::new().stage(&scene);
+            let mut buf = FrameBuf::new();
+            assert_eq!(
+                record(&mut buf, SceneId(1), None, None, None, &frame, &mut *staged),
+                Ok(true)
+            );
+            let records = unbacked_records(&buf);
+
+            let cache = render(&*staged);
+            let (mut input, mut mesh, mut sheet) = (BuildInput::new(), Mesh::new(), Sheet::new());
+            assert_eq!(input.add(cache, Cursor::START), Ok(None));
+            let part = input.part(cache.id()).expect("one part");
+            mesh.begin(cache.id());
+            mesh.extend(&input).expect("the mesh takes the part");
+            sheet.begin(cache.id());
+            labels_again(&mut raster, &mut sheet, cache.id(), &input, part, 1.0)
+                .expect("two real labels");
+            mesh.finish().expect("complete geometry");
+            sheet.finish();
+            let placed = sheet.placed();
+            assert_eq!(placed.len(), 2, "two raster cells");
+            let resolved = draw_page(gpu, &target, &mut raster, &mesh, &sheet, (&buf, 1.0));
+            assert_eq!(resolved.len(), WIDTH * HEIGHT);
+            let brick = (
+                0x65_43_21,
+                Theme::light().surface.get(),
+                LabelHalo::Contrast,
+                3,
+            );
+            let plain = (fg, surface, LabelHalo::Page, 1);
+            for (name, (ink, halo_rgb, role, minimum)) in [("Brick", brick), ("Plain", plain)] {
+                let (record, cell) = records
+                    .iter()
+                    .find_map(|record| {
+                        let object = part.objects.get(usize::try_from(record.object).ok()?)?;
+                        let [Shape::Text { text, .. }] = input.shapes(object)? else {
+                            return None;
+                        };
+                        if input.text(*text)? != name.as_bytes() {
+                            return None;
+                        }
+                        Some((
+                            record,
+                            placed.iter().find(|cell| cell.prim == object.first)?,
+                        ))
+                    })
+                    .expect("a verified raster cell and record for each word");
+                assert_eq!(cell.label.halo, role, "{palette} {name}: halo role");
+                assert_eq!(cell.label.scale, 256, "{palette} {name}: 1:1 raster");
+                let [.., dx, dy] = record.transform;
+                assert_eq!(record.transform[..4], [1.0, 0.0, 0.0, 1.0], "1:1 placement");
+                let bounds = cell_bounds(cell, [dx, dy], [600, 180], [1, 1]);
+                assert_glass_contacts(
+                    (&resolved, WIDTH),
+                    bounds,
+                    ink,
+                    halo_rgb,
+                    (palette, name, minimum),
+                    (1, true),
+                );
+            }
+            input.wipe();
+        }
+        gpu.release_target(target)
+            .expect("the offscreen target retires");
+    }
+
+    fn draw_page(
+        gpu: &mut Gpu,
+        target: &Target,
+        raster: &mut Raster,
+        mesh: &Mesh,
+        sheet: &Sheet,
+        (buf, scale): (&FrameBuf, f32),
+    ) -> Vec<[u8; 4]> {
+        let (placed, halo) = (sheet.placed(), sheet.halo());
+        let built = raster
+            .page(extent(placed)[1], |pixels, stride| {
+                ring(placed, halo, pixels, stride);
+                gpu.upload(
+                    mesh,
+                    Some(Page {
+                        placed,
+                        pixels,
+                        stride,
+                        halo,
+                    }),
+                )
+            })
+            .expect("the raster page")
+            .expect("label upload");
+        assert!(raster.wipe(), "the raster clears between draws");
+        let view = View {
+            origin: [0.0; 2],
+            scale,
+        };
+        assert_eq!(
+            gpu.draw(target, buf, None, &[&built], view),
+            Ok(Drawn {
+                drawn: 1,
+                empty: 0,
+                unbuilt: 0
+            })
+        );
+        let resolved = gpu.read(target);
+        gpu.release_built(built)
+            .expect("the uploaded geometry retires");
+        resolved
+    }
+
+    fn unbacked_picture(buf: &FrameBuf) -> &[crate::Record] {
+        let [picture] = buf.pictures() else {
+            panic!("one overlay picture");
+        };
+        assert!(
+            picture.backing.is_none() && picture.card.is_none(),
+            "no backing or card on the overlay"
+        );
+        buf.records(picture)
+    }
+
+    fn unbacked_records(buf: &FrameBuf) -> &[crate::Record] {
+        let records = unbacked_picture(buf);
+        assert_eq!(records.len(), 2, "one record per word");
+        assert!(
+            records.iter().all(|record| record.color.is_none()),
+            "no record overrides the prepared ink"
+        );
+        records
+    }
+
+    type Bounds = (Range<usize>, Range<usize>);
+
+    #[expect(
+        clippy::as_conversions,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "the rounded anchor is checked inside this small offscreen target"
+    )]
+    fn cell_bounds(
+        placed: &Placed,
+        [dx, dy]: [f32; 2],
+        [width, height]: [u16; 2],
+        [zoom, texels]: [u16; 2],
+    ) -> Bounds {
+        let [x, y] = placed.label.anchor;
+        let pixel = zoom / texels;
+        assert_eq!(zoom % texels, 0, "integral physical pixel coverage");
+        let origin = |value: f32, margin: u16, size: u16, limit: u16| {
+            let start = (value * f32::from(zoom) + 0.5).floor() - f32::from(margin * pixel);
+            let size = size * pixel;
+            assert!(
+                size > 0 && start >= 0.0 && start + f32::from(size) <= f32::from(limit),
+                "whole cell inside the physical target"
+            );
+            let start = start as usize;
+            start..start + usize::from(size)
+        };
+        (
+            origin(x + dx, placed.label.left, placed.cell[2], width),
+            origin(y + dy, placed.label.baseline, placed.cell[3], height),
+        )
+    }
+
+    fn assert_glass_contacts(
+        (pixels, width): (&[[u8; 4]], usize),
+        (xs, ys): Bounds,
+        ink: u32,
+        ring: u32,
+        (palette, name, minimum): (&str, &str, usize),
+        (zoom, require_aa): (usize, bool),
+    ) {
+        let [_, ir, ig, ib] = ink.to_be_bytes();
+        let [_, rr, rg, rb] = ring.to_be_bytes();
+        let pixel = |x: usize, y: usize| pixels[y * width + x];
+        assert!(
+            xs.clone()
+                .any(|x| ys.clone().any(|y| pixel(x, y) == [0; 4])),
+            "transparent space within the resolved cell"
+        );
+        let over = |[b, g, r, alpha]: [u8; 4], ground: u8| {
+            [r, g, b].map(|channel| channel.saturating_add(ground.min(255 - alpha)))
+        };
+        let luminance = |rgb: [u8; 3]| {
+            let [r, g, b] = rgb.map(|byte| {
+                let c = f64::from(byte) / 255.0;
+                if c <= 0.04045 {
+                    c / 12.92
+                } else {
+                    ((c + 0.055) / 1.055).powf(2.4)
+                }
+            });
+            0.2126 * r + 0.7152 * g + 0.0722 * b
+        };
+        let grounds = [0, 255];
+        let boundary = |third: usize| xs.start + xs.len() * third / 3;
+        let columns = [0, 1, 2].map(|third| {
+            let mut columns = [0; 4];
+            for x in boundary(third)..boundary(third + 1) {
+                let mut seen = [false; 3];
+                let mut has_ink = false;
+                for y in ys.clone() {
+                    let stem = pixel(x, y);
+                    if !grounds.into_iter().all(|ground| {
+                        over(stem, ground)
+                            .into_iter()
+                            .zip([ir, ig, ib])
+                            .all(|(a, b)| a.abs_diff(b) <= 12)
+                    }) {
+                        continue;
+                    }
+                    has_ink = true;
+                    let mut contacts = [0; 3];
+                    let reach = 2 * zoom;
+                    for col in xs.start.max(x.saturating_sub(reach))..xs.end.min(x + reach + 1) {
+                        for row in ys.start.max(y.saturating_sub(reach))..ys.end.min(y + reach + 1)
+                        {
+                            let [b, g, r, alpha] = pixel(col, row);
+                            let distance = col.abs_diff(x).pow(2) + row.abs_diff(y).pow(2);
+                            if !(1..=5 * zoom * zoom).contains(&distance)
+                                || !(192..=232).contains(&alpha)
+                            {
+                                continue;
+                            }
+                            contacts[0] += 1;
+                            let paint =
+                                [r, g, b]
+                                    .into_iter()
+                                    .zip([rr, rg, rb])
+                                    .all(|(actual, channel)| {
+                                        u32::from(actual).abs_diff(
+                                            (u32::from(channel) * u32::from(alpha) + 127) / 255,
+                                        ) <= 8
+                                    });
+                            contacts[1] += usize::from(paint);
+                            contacts[2] += usize::from(
+                                paint
+                                    && grounds.into_iter().all(|ground| {
+                                        let a = luminance(over(stem, ground));
+                                        let b = luminance(over([b, g, r, alpha], ground));
+                                        a.max(b) + 0.05 >= 4.5 * (a.min(b) + 0.05)
+                                    }),
+                            );
+                        }
+                    }
+                    seen = [0, 1, 2].map(|i| seen[i] || contacts[i] >= 2);
+                }
+                for (count, passed) in columns.iter_mut().zip([has_ink, seen[0], seen[1], seen[2]])
+                {
+                    *count += usize::from(passed);
+                }
+            }
+            columns
+        });
+        for [ink_columns, covered, painted, clear] in columns {
+            assert!(
+                covered >= minimum,
+                "{palette} {name}: too few adjacent contacts {columns:?}"
+            );
+            assert!(
+                painted >= minimum,
+                "{palette} {name}: insufficient ring-colour contacts {columns:?}"
+            );
+            if require_aa {
+                assert!(
+                    clear >= minimum && 2 * clear > ink_columns,
+                    "{palette} {name}: insufficient 4.5:1 contrast on both grounds {columns:?}"
+                );
+            } else {
+                assert_eq!(clear, 0, "{palette} {name}: retained Page is not AA");
+            }
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "insufficient 4.5:1 contrast on both grounds")]
+    fn glass_rejects_mostly_missing_contacts_even_when_surviving_contacts_pass() {
+        const THIRD: usize = 12;
+        const WIDTH: usize = 3 * THIRD;
+        let mut pixels = [[0; 4]; WIDTH * 5];
+        for start in [0, THIRD, 2 * THIRD] {
+            pixels[2 * WIDTH + start..2 * WIDTH + start + 10].fill([33, 67, 101, 255]);
+            for row in [1, 3] {
+                pixels[row * WIDTH + start + 1] = [230; 4];
+            }
+        }
+        assert_glass_contacts(
+            (&pixels, WIDTH),
+            (0..WIDTH, 0..5),
+            0x65_43_21,
+            0xff_ff_ff,
+            ("Dusk", "synthetic", 3),
+            (1, true),
+        );
+    }
+
+    mod twice {
+        use std::sync::Arc;
+
+        use kumochi_scene::{
+            Frame, GlobalBudget, SceneState, SceneView, StopCut,
+            layout::{LayoutState, SurfaceGeometry},
+            parse_draw_record,
+            text::Bounded,
+        };
+        use kumochi_shell_core::presenter::Stage;
+
+        use super::{
+            Bounds, BuildInput, Cursor, FrameBuf, Gpu, LabelHalo, Measure, Mesh, Raster, SceneId,
+            Sheet, Stager, Target, Theme, assert_glass_contacts, cell_bounds, draw_page, fixture,
+            labels_again, record, render, system_family, unbacked_picture,
+        };
+
+        const PUT: &str = r##"{"step":{"id":"start","put":[
+            {"text":{"id":"a","at":[110,90],"text":"Brick","color":"#654321","size":22,"bold":true,"enter":"none"}},
+            {"text":{"id":"b","at":[300,90],"text":"Brick","color":"#654321","size":22,"bold":true,"enter":"none"}},
+            {"shape":{"id":"c","kind":"rect","box":[215,145,140,80],"fill":"blue","width":0,"label":"C","enter":"none"}}
+        ]}}"##;
+        const TRACK: &str = r##"{"step":{"id":"tint","put":[{"anim":{"target":"b","track":"color","keys":[[0,"#654321"],[100,"white"],[200,"#654321"]]}}]}}"##;
+        const RESET: &str = r##"{"step":{"id":"reset","set":[{"target":"b","color":"#654321"}]}}"##;
+        const BROWN: u32 = 0x65_43_21;
+        const WHITE: u32 = 0xf3_f1_f8;
+        const PAGE_RING: u32 = 0x1d_1b_26;
+        const LIGHT_RING: u32 = 0xfa_f9_ff;
+        const WIDTH: u16 = 1024;
+        const HEIGHT: u16 = 512;
+        const STRIDE: usize = 1024;
+
+        #[test]
+        #[ignore = "needs Metal or locked WARP: cargo test --locked --offline -p kumochi-render --lib -- --ignored --exact tests::raster::glass::twice::dusk_brown_ink_survives_cut_and_reset"]
+        fn dusk_brown_ink_survives_cut_and_reset() {
+            let family = system_family().expect("the system UI family");
+            #[cfg(windows)]
+            let mut gpu = {
+                assert_eq!(family, crate::tests::FAMILY, "glass uses Segoe UI");
+                let gpu = crate::tests::gpu::shared();
+                gpu.assert_windows_warp();
+                gpu
+            };
+            #[cfg(target_os = "macos")]
+            let mut gpu = Gpu::open(crate::limits::GPU_BUDGET).expect("a Metal device");
+            let target = gpu
+                .target(u32::from(WIDTH), u32::from(HEIGHT))
+                .expect("a 2× target");
+            let mut raster = Raster::new(family).expect("a native label raster");
+            let mut measure = Measure::new(family).expect("the system family measures");
+            let kumochi_scene::Record::Begin(header) = fixture::overlay_header() else {
+                panic!("overlay header");
+            };
+            let mut scene = SceneState::begin(header).expect("scene");
+            let mut budget = GlobalBudget::default();
+            let mut view = SceneView::new(&LayoutState::new(&scene), 0);
+            let theme = Arc::new(Theme::default());
+            let mut activate = |scene: &mut SceneState,
+                                budget: &mut GlobalBudget,
+                                view: &mut SceneView,
+                                json: &str| {
+                fixture::activate(
+                    scene,
+                    budget,
+                    view,
+                    parse_draw_record(json.as_bytes()).expect("step"),
+                    &mut measure,
+                    SurfaceGeometry::Overlay {
+                        default_canvas: [512.0, 256.0],
+                    },
+                    &theme,
+                );
+            };
+            activate(&mut scene, &mut budget, &mut view, PUT);
+            activate(&mut scene, &mut budget, &mut view, TRACK);
+
+            let mut draw =
+                |view: &SceneView, sample| draw_dusk(&mut gpu, &target, &mut raster, view, sample);
+            let brown = draw(&view, ("same brown, live", 0, Some(BROWN)));
+            let white = draw(&view, ("white, live", 100, Some(WHITE)));
+            assert!(brown != white, "the color track paints new ink");
+
+            let revealed = Bounded::new(view.stop(200)).expect("bounded cut");
+            assert_eq!(revealed.len(), 3, "all three items survive the cut");
+            scene
+                .stop(
+                    &StopCut {
+                        activated: view.activated(),
+                        revealed,
+                    },
+                    &mut budget,
+                )
+                .expect("stop the scene");
+            let kept = view.layout().cut(&scene).expect("cut layout");
+            let mut cut = SceneView::new(&kept, scene.activated());
+            let retained = draw(&cut, ("same brown, cut", 0, Some(BROWN)));
+            assert!(
+                retained == brown,
+                "the cut leaves no white ink or moved edges"
+            );
+
+            activate(&mut scene, &mut budget, &mut cut, RESET);
+            let reset = draw(&cut, ("same brown, reset", fixture::SETTLED, None));
+            for (index, (prior, pixel)) in retained.iter().zip(&reset).enumerate() {
+                if index % STRIDE < 420 || index / STRIDE >= 290 {
+                    assert_eq!(
+                        prior, pixel,
+                        "reset leaves the static and filled controls unchanged"
+                    );
+                }
+            }
+            gpu.release_target(target)
+                .expect("the offscreen target retires");
+        }
+
+        fn draw_dusk(
+            gpu: &mut Gpu,
+            target: &Target,
+            raster: &mut Raster,
+            scene: &SceneView,
+            (phase, now, tracked): (&str, u64, Option<u32>),
+        ) -> Vec<[u8; 4]> {
+            let mut frame = Frame::new();
+            scene.frame(now, &mut frame).expect("sample the overlay");
+            let mut staged = Stager::new().stage(scene);
+            let mut buf = FrameBuf::new();
+            assert_eq!(
+                record(&mut buf, SceneId(1), None, None, None, &frame, &mut *staged),
+                Ok(true)
+            );
+            let [still, changed, filled] = unbacked_picture(&buf) else {
+                panic!("{phase}: two bare labels and one painted shape");
+            };
+            assert_eq!([still.object, changed.object, filled.object], [0, 1, 2]);
+            assert_eq!(
+                [still, changed, filled].map(|item| item.color.map(|color| color.rgb)),
+                [None, tracked, None],
+                "{phase}: ownership of the same brown"
+            );
+            let cache = render(&*staged);
+            let (mut input, mut mesh, mut sheet) = (BuildInput::new(), Mesh::new(), Sheet::new());
+            assert_eq!(input.add(cache, Cursor::START), Ok(None));
+            let part = input.part(cache.id()).expect("one complete part");
+            mesh.begin(cache.id());
+            mesh.extend(&input).expect("the mesh takes the part");
+            sheet.begin(cache.id());
+            labels_again(raster, &mut sheet, cache.id(), &input, part, 2.0)
+                .expect("the mixed part rasters");
+            mesh.finish().expect("complete geometry");
+            sheet.finish();
+            let [still_cell, changed_cell, filled_cell] = sheet.placed() else {
+                panic!("{phase}: three native raster cells");
+            };
+            assert_eq!(
+                filled_cell.label.color.rgb,
+                fixture::DUSK_FOREGROUND,
+                "{phase}: the filled shape label keeps the Dusk foreground"
+            );
+            let atlas = raster.read().expect("unringed native ink");
+            let bounds = [
+                (still, still_cell, LabelHalo::Contrast, 1),
+                (
+                    changed,
+                    changed_cell,
+                    if tracked.is_some() {
+                        LabelHalo::Page
+                    } else {
+                        LabelHalo::Contrast
+                    },
+                    1,
+                ),
+                (filled, filled_cell, LabelHalo::Off, 2),
+            ]
+            .map(|(item, cell, role, texels)| {
+                let object = &part.objects[usize::try_from(item.object).expect("object index")];
+                assert!(
+                    (object.first..object.first + object.count).contains(&cell.prim),
+                    "{phase}: each record owns its native cell"
+                );
+                assert_eq!(cell.label.halo, role, "{phase}: label halo role");
+                assert_eq!(
+                    cell.label.scale,
+                    256 * texels,
+                    "{phase}: admitted mixed scale, not fallback"
+                );
+                assert!(
+                    super::super::ring_empty(&super::super::pixels(&atlas, cell.cell)),
+                    "{phase}: native ink did not reach the cell's clipping edge"
+                );
+                let [.., dx, dy] = item.transform;
+                assert_eq!(
+                    item.transform[..4],
+                    [1.0, 0.0, 0.0, 1.0],
+                    "{phase}: placement"
+                );
+                cell_bounds(cell, [dx, dy], [WIDTH, HEIGHT], [2, texels])
+            });
+            let pixels = draw_page(gpu, target, raster, &mesh, &sheet, (&buf, 2.0));
+            input.wipe();
+            assert_dusk_pixels(&pixels, bounds, (phase, tracked));
+            pixels
+        }
+
+        fn assert_dusk_pixels(
+            pixels: &[[u8; 4]],
+            [still, changed, filled]: [Bounds; 3],
+            (phase, tracked): (&str, Option<u32>),
+        ) {
+            assert_eq!(pixels.len(), STRIDE * usize::from(HEIGHT));
+            assert_eq!(
+                changed,
+                (still.0.start + 380..still.0.end + 380, still.1.clone()),
+                "{phase}: both bare words have the same whole cell and baseline"
+            );
+            assert!(
+                still.0.end < 420 && changed.0.start >= 420 && still.1.end <= 290,
+                "{phase}: separate bare-label and fill regions"
+            );
+            let expected_ring = if tracked.is_some() {
+                PAGE_RING
+            } else {
+                LIGHT_RING
+            };
+            let ink = tracked.unwrap_or(BROWN);
+            for (bounds, word, ink, ring, aa) in [
+                (still.clone(), "static", BROWN, LIGHT_RING, true),
+                (
+                    changed.clone(),
+                    "tracked",
+                    ink,
+                    expected_ring,
+                    tracked != Some(BROWN),
+                ),
+            ] {
+                assert_glass_contacts(
+                    (pixels, STRIDE),
+                    bounds,
+                    ink,
+                    ring,
+                    (phase, word, 3),
+                    (2, aa),
+                );
+            }
+            let at = |x, y| pixels[y * STRIDE + x];
+            let (fill_x, fill_y) = (430..710, 290..450);
+            assert!(
+                filled.0.start > fill_x.start
+                    && filled.0.end < fill_x.end
+                    && filled.1.start > fill_y.start
+                    && filled.1.end < fill_y.end,
+                "{phase}: the unringed label fits wholly inside its own fill"
+            );
+            assert_eq!(at(450, 370), [0xff, 0xa2, 0x7a, 255], "{phase}: blue fill");
+            assert!(
+                filled.0.into_iter().any(|x| filled
+                    .1
+                    .clone()
+                    .any(|y| fixture::dusk_foreground_pixel(at(x, y)))),
+                "{phase}: the unringed 2× label actually draws the Dusk foreground over blue"
+            );
+            for (index, pixel) in pixels.iter().enumerate() {
+                let (x, y) = (index % STRIDE, index / STRIDE);
+                assert!(
+                    *pixel == [0; 4]
+                        || [&still, &changed]
+                            .into_iter()
+                            .any(|(xs, ys)| xs.contains(&x) && ys.contains(&y))
+                        || (fill_x.contains(&x) && fill_y.contains(&y)),
+                    "{phase}: unexpected paint outside the three items at ({x}, {y})"
+                );
+                if tracked.is_none() && changed.0.contains(&x) && changed.1.contains(&y) {
+                    assert!(
+                        pixel
+                            .iter()
+                            .zip(at(x - 380, y))
+                            .all(|(&a, b)| a.abs_diff(b) <= 1),
+                        "{phase}: the reset must match the translated static glyph and ring without old ink"
+                    );
+                }
+            }
+        }
+    }
+}

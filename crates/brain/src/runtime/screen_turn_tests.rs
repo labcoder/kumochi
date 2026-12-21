@@ -7,8 +7,8 @@ use std::time::Duration;
 use kumochi_protocol::frame::{self, HEADER_LEN, Pipe};
 use kumochi_protocol::geometry::{PhysicalPoint, ReleasePointer};
 use kumochi_protocol::message::{
-    DataToBrain, LeaseGeneration, MAX_PENDING_TURNS, NoticeRevision, OutputGeneration,
-    ScreenChoice, ThreadId, TypedRelease,
+    ConnectionKind, DataToBrain, ImageBytes, LeaseGeneration, MAX_PENDING_TURNS, ModelSlug,
+    NoticeRevision, OutputGeneration, ScreenChoice, ScreenRecipient, ThreadId, TypedRelease,
 };
 use tokio::io::AsyncWriteExt as _;
 use tokio::sync::{Notify, mpsc};
@@ -16,7 +16,8 @@ use tokio::sync::{Notify, mpsc};
 use super::controls::Registration;
 use super::data::DataQueue;
 use super::{Ended, read_data};
-use crate::coordinator::Input;
+use crate::coordinator::{AttachedTurn, ImageFrame, Input};
+use zeroize::Zeroizing;
 
 const T: ThreadId = ThreadId(4);
 
@@ -196,6 +197,80 @@ async fn a_screen_turn_before_queued_registration_ends_the_pair() {
             vec![]
         )
     );
+}
+
+fn recipient() -> ScreenRecipient {
+    ScreenRecipient {
+        connection: ConnectionKind::ChatGpt,
+        slug: ModelSlug::new("synthetic-model").expect("a slug"),
+    }
+}
+
+fn image_frames() -> [(Vec<u8>, ImageFrame); 3] {
+    let bytes = || ImageBytes(Zeroizing::new(vec![0xFF, 0xD8]));
+    [
+        (
+            frame::encode(&DataToBrain::ImageBegin { turn: 2, len: 2 }, Pipe::Data),
+            ImageFrame::Begin { turn: 2, len: 2 },
+        ),
+        (
+            frame::encode(
+                &DataToBrain::ImageChunk {
+                    turn: 2,
+                    bytes: bytes(),
+                },
+                Pipe::Data,
+            ),
+            ImageFrame::Chunk {
+                turn: 2,
+                bytes: bytes(),
+            },
+        ),
+        (
+            frame::encode(&DataToBrain::ImageAbort { turn: 2 }, Pipe::Data),
+            ImageFrame::Abort { turn: 2 },
+        ),
+    ]
+    .map(|(encoded, frame)| (encoded.expect("frame"), frame))
+}
+
+/// Image frames and an attached submit keep their place between plain turns on either pair.
+/// Mutation: route an image frame or an attached submit out of order, or as a plain turn.
+#[tokio::test]
+async fn image_frames_and_an_attached_turn_keep_their_place() {
+    for registration in [None, Some(Registration::Applied(OutputGeneration(1)))] {
+        let mut frames = vec![submit(1, ScreenChoice::None)];
+        let mut taken = vec![plain(1)];
+        for (encoded, frame) in image_frames() {
+            frames.push(encoded);
+            taken.push(Input::Image(frame));
+        }
+        frames.push(submit(2, ScreenChoice::Attached(recipient())));
+        taken.push(Input::Attached(AttachedTurn {
+            turn: 2,
+            thread: Some(T),
+            text: "words".into(),
+            to: recipient(),
+        }));
+        frames.push(submit(3, ScreenChoice::None));
+        taken.push(plain(3));
+        assert_eq!(read(frames, 0, registration).await, (Ended::Lost, taken));
+    }
+}
+
+/// An image frame on a queued pair before its audio registration ends the pair as a turn would.
+/// Mutation: take image frames before the registration check.
+#[tokio::test]
+async fn an_image_frame_before_queued_registration_ends_the_pair() {
+    for (encoded, _) in image_frames() {
+        assert_eq!(
+            read(vec![encoded], 0, Some(Registration::Awaiting)).await,
+            (
+                Ended::Broken("turn before queued audio registration"),
+                vec![]
+            )
+        );
+    }
 }
 
 /// Stopping pictured turns is taken and ignored while every screen turn is refused: it neither

@@ -1173,6 +1173,14 @@ flowchart LR
   due or the scale wait's. A due already asked about is left out, so a stuck one never wakes the pump again but can't
   hide the watchdog, and a closed painter has none while the watchdog still stands. `due` fires
   the watchdog if its deadline is past and asks after an overdue host if a painter due is.
+  When the pump's next timer ends an authored rest on the shown drawing host, that wait holds
+  the platform's fine-timer guard (1 ms on Windows; macOS assumes ordinary waits are on time,
+  which hasn't been measured). The guard is dropped
+  before dispatching the wake, when the wait is replaced or cancelled, or on pump shutdown or
+  host hide. Before yielding, the pump also rechecks an armed fine wait that the final shell
+  settlement may have invalidated, for example when a refused capture lapse ends the session.
+  Earlier painter, scale, or panel deadlines and ordinary watchdog deadlines keep normal
+  precision; drawing-free idle doesn't acquire a drawing guard.
 - **Placement.** Each `DockPlaced` with a geometry gives the drawings their stage through
   shell-core's shared policy (`presence::stage::machine::settle`, the GPUI shell's too), then
   `Presenter::set_stage`, and a changed stage redraws. The dock's footprint is the pill's corridor
@@ -3181,7 +3189,9 @@ sources depends on the build:
 `ReleaseWatch` picks its arm, `Unchanged::Own` or `Unchanged::Presenter`, once per release; the
 `Own` arm is a `shortcut:` that goes when drawings are on in every build (OSC-956). Reading the
 presenter's watch rather than its bit matters: the presenter takes the bit on every data frame, so
-a click during the capture that a frame read first would otherwise never revoke the lease.
+a click during the capture that a frame read first would otherwise never revoke the lease. The
+capture stays invalidated for that release even if the presenter keeps listening to clear
+already committed marks on a later event.
 
 `drawing/marks.rs` holds the rest. `Relay` is the presenter's `Sources`: each start and stop is a
 `WatchAsk` for the UI thread under the release's lease, which the pump hands on after every drive,
