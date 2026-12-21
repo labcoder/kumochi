@@ -418,6 +418,52 @@ fn a_late_keystroke_after_a_handover_reaches_only_an_untouched_taker() {
     }
 }
 
+/// A box's field takes keys only while they reach a draft: while it writes, and after a leave while
+/// it still shows the words it left with. Once it enters again its field is emptied, so a key there
+/// would replace the draft it left: never entered, a pane change into the same slot, the dock
+/// entering again after a hand-over, and a stale entry all stay read-only until the takeover.
+/// Mutations: let a box that left hear while it waits, or once it is stale.
+#[test]
+fn a_box_hears_keys_only_while_they_reach_a_draft() {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let mut desk = Desk::new();
+    let panel = desk.mount();
+    assert!(!panel.hears(), "never entered");
+    desk.show(panel, 0);
+    assert!(panel.hears());
+    assert!(panel.edited("draft"));
+    let stale = desk.custody.pane();
+
+    let _ = desk.custody.intent(Shown::Overview);
+    let _ = desk.custody.intent(Shown::Chat);
+    panel.follow(Some((SlotKey::Kumo, desk.custody.pane())));
+    assert_eq!(panel.phase.get_untracked(), Phase::Waiting);
+    assert!(!panel.hears(), "a pane change into the same slot");
+    desk.settle();
+    assert_eq!(panel.draft.get_untracked(), "draft");
+    assert!(panel.hears());
+
+    let window = desk.mount();
+    desk.show(window, 1);
+    assert!(
+        panel.hears(),
+        "handed over, it still shows the words it left with"
+    );
+    desk.host = Host(0);
+    panel.follow(Some((SlotKey::Kumo, desk.custody.pane())));
+    assert!(!panel.hears(), "the dock entering again");
+    desk.settle();
+    assert_eq!(panel.draft.get_untracked(), "draft");
+
+    panel.follow(Some((SlotKey::Kumo, stale)));
+    desk.settle();
+    assert_eq!(panel.phase.get_untracked(), Phase::Gone);
+    assert!(!panel.hears(), "a stale entry");
+    desk.show(window, 1);
+    assert_eq!(window.draft.get_untracked(), "draft");
+}
+
 /// A box gone before custody says its source leaves once it does, so it holds no slot: the next
 /// box takes the slot outright. Mutation: let a box that left before its takeover apply it.
 #[test]
