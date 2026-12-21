@@ -63,8 +63,9 @@ use crate::{
     BuildInput, Built, Color, Cursor, Failure, FrameBuf, GeometryId, Layer, Mesh, Record,
     RenderCache, Shape, Sheet, Stager,
     limits::{
-        BATCH_TEXT_BYTES, INPUT_OBJECTS, INPUT_POINTS, INPUT_PRIMS, LABEL_TEXT_UNITS, PAGE_BYTES,
-        RECORDS, ROUND_POINTS, TESSELLATOR_BYTES, UPLOADED,
+        BATCH_TEXT_BYTES, FIXED_CEILING_BYTES, INPUT_OBJECTS, INPUT_POINTS, INPUT_PRIMS,
+        LABEL_LAYOUT_BYTES, LABEL_TEXT_UNITS, PAGE_BYTES, RECORDS, ROUND_POINTS, TESSELLATOR_BYTES,
+        UPLOADED,
     },
     record,
     stage::{LineBuf, Show, ink_ranges},
@@ -245,11 +246,16 @@ fn fixed_bytes_is_what_the_buffers_reserve_the_label_page_and_lyons_allowance() 
         + Sheet::new().reserved()
         + PAGE_BYTES
         + LABEL_TEXT_UNITS * size_of::<u16>()
+        + LABEL_LAYOUT_BYTES
         + UPLOADED * Built::reserved_tables();
     assert_eq!(
         Stager::new().fixed_bytes() - TESSELLATOR_BYTES,
         reserved,
         "past lyon's allowance, the charge is what the buffers reserve"
+    );
+    assert!(
+        Stager::new().fixed_bytes() <= FIXED_CEILING_BYTES,
+        "the presenter charge stays within the fixed renderer budget"
     );
 }
 

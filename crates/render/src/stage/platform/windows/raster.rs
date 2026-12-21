@@ -3,8 +3,6 @@
 //! on the stage thread's first label, or at the warm, and lives on that thread, in a single-threaded apartment of
 //! its own unless the thread already has one.
 
-use std::str;
-
 #[cfg(test)]
 use windows::Win32::System::Com::COINIT;
 use windows::Win32::{
@@ -17,6 +15,7 @@ use windows::Win32::{
             D2D1_RENDER_TARGET_USAGE_NONE, D2D1CreateFactory, ID2D1Factory, ID2D1RenderTarget,
             ID2D1SolidColorBrush,
         },
+        DirectWrite::IDWriteTextLayout,
         Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM,
         Imaging::{
             CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICBitmap, IWICImagingFactory,
@@ -31,12 +30,15 @@ use windows::Win32::{
 use windows_numerics::Vector2;
 
 use super::{super::RasterInitError, text::Shaper};
-use crate::limits::{LABEL_HALO, LABEL_TEXT_UNITS, PAGE, label_cell};
-use crate::stage::platform::whole;
-use crate::stage::{
-    BuildInput, Failure, Label, LabelHalo, Part, Shape, Sheet, Weight, colour_glyphs, fixed,
-    unfixed, units,
-};
+use crate::limits::{LABEL_LAYOUT_BYTES, LABEL_TEXT_UNITS, MAX_LABELS, PAGE};
+use crate::stage::platform::{NativeLayout, shape_label};
+use crate::stage::{Color, Failure, Label, LabelPage, Placed, Shape};
+
+type PaintLayout = NativeLayout<IDWriteTextLayout>;
+const _: () = assert!(
+    MAX_LABELS * std::mem::size_of::<PaintLayout>() <= LABEL_LAYOUT_BYTES,
+    "DirectWrite paint layout slots must fit their fixed charge"
+);
 
 /// One geometry's labels on the page. Fields drop in this order: the target, brush and page
 /// before the apartment they were made in.
@@ -48,6 +50,7 @@ pub(crate) struct Raster {
     shaper: Shaper,
     /// One label's UTF-16 copy, zeroed after each label.
     text16: Vec<u16>,
+    layouts: Vec<PaintLayout>,
     /// Whether anything may have been drawn since the page was last cleared.
     dirty: bool,
     /// A test's refusal of the next pass's end.
@@ -115,6 +118,7 @@ impl Raster {
             page,
             shaper,
             text16: Vec::with_capacity(LABEL_TEXT_UNITS),
+            layouts: Vec::with_capacity(MAX_LABELS),
             dirty: true,
             #[cfg(test)]
             refuse_end: REFUSE_INITIAL_END.take(),
@@ -122,32 +126,6 @@ impl Raster {
             refuse_lock: false,
             _apartment: apartment,
         })
-    }
-
-    /// Places and draws the labels of `part`, which the mesh has just taken, in one pass that is
-    /// closed however the part ends.
-    ///
-    /// # Errors
-    /// [`Failure::Label`] for a label that can't be shaped or placed, or a pass Direct2D refuses
-    /// to close; the sheet's own failures otherwise.
-    pub(crate) fn extend(
-        &mut self,
-        sheet: &mut Sheet,
-        input: &BuildInput,
-        part: Part<'_>,
-        scale: f32,
-    ) -> Result<(), Failure> {
-        let mut drawing = false;
-        let placed = sheet.extend(input, part, |sheet, prim, shape| {
-            if !drawing {
-                // SAFETY: takes nothing; no pass of this target is open.
-                unsafe { self.target.BeginDraw() };
-                (drawing, self.dirty) = (true, true);
-            }
-            self.label(sheet, input, prim, shape, scale)
-        });
-        let ended = !drawing || self.end();
-        placed.and(if ended { Ok(()) } else { Err(Failure::Label) })
     }
 
     /// Clears the page if anything may be on it, saying whether it is clear: a clear or close
@@ -173,92 +151,52 @@ impl Raster {
         // SAFETY: closes the pass this raster opened; no tags asked for.
         unsafe { self.target.EndDraw(None, None) }.is_ok() && !refused
     }
+}
 
-    /// Copies a text shape's label and draws it, zeroing the copy on every path.
-    fn label(
-        &mut self,
-        sheet: &mut Sheet,
-        input: &BuildInput,
-        prim: u32,
-        shape: Shape,
-        scale: f32,
-    ) -> Result<(), Failure> {
-        let Shape::Text { text, .. } = shape else {
-            return Ok(());
-        };
-        let text = input
-            .text(text)
-            .and_then(|bytes| str::from_utf8(bytes).ok())
-            .ok_or(Failure::Build)?;
-        units(text, &mut self.text16);
-        let drawn = self.draw(sheet, prim, shape, text, scale);
-        self.text16.fill(0);
-        drawn
+impl LabelPage for Raster {
+    type Layout = PaintLayout;
+
+    fn layouts(&mut self) -> &mut Vec<PaintLayout> {
+        &mut self.layouts
     }
 
-    /// Shapes the copied label, `text`, places its cell and draws it there, clipped to the cell.
-    /// `scale` is how many texels one primitive unit draws at: the label is shaped, rastered and
-    /// stored at it, and a label the page would wrap or cut there is refused so the caller can
-    /// draw the whole part again at 1. The halo is a fixed ring of texels, so a haloed label
-    /// stays at 1 and keeps it exactly.
-    fn draw(
+    fn shape(
         &mut self,
-        sheet: &mut Sheet,
-        prim: u32,
-        shape: Shape,
         text: &str,
+        shape: Shape,
+        page_halo: Option<Color>,
         scale: f32,
-    ) -> Result<(), Failure> {
-        let Shape::Text {
-            origin,
-            size,
-            bold,
-            color,
-            max_width,
-            align,
-            halo,
-            ..
-        } = shape
-        else {
-            return Ok(());
-        };
-        let weight = if bold { Weight::Bold } else { Weight::Regular };
-        let ring = halo != LabelHalo::Off && sheet.halo().is_some();
-        let scale = if ring { 1.0 } else { scale };
-        let stored = fixed(scale);
-        // The shader decodes the stored value, so the cell is drawn at exactly its size.
-        let scale = unfixed(stored);
-        let shaped = self
-            .shaper
-            .shaped(
-                &self.text16,
-                size * scale,
-                weight,
-                max_width.map(|width| width * scale),
-                align,
-            )
-            .ok_or(Failure::Label)?;
-        if scale > 1.0 && shaped.limited {
-            return Err(Failure::Label);
+    ) -> Option<([u16; 2], Label, PaintLayout)> {
+        shape_label(
+            text,
+            shape,
+            page_halo,
+            scale,
+            &mut self.text16,
+            |text, size, weight, wrap, align| self.shaper.shaped(text, size, weight, wrap, align),
+        )
+    }
+
+    fn paint(&mut self, placed: &[Placed], layouts: &[PaintLayout]) -> Result<(), Failure> {
+        // SAFETY: takes nothing; no pass of this target is open.
+        unsafe { self.target.BeginDraw() };
+        self.dirty = true;
+        for (cell, layout) in placed.iter().zip(layouts) {
+            self.paint_cell(cell, layout);
         }
-        let cell =
-            label_cell(shaped.size, if ring { LABEL_HALO } else { 0 }).ok_or(Failure::Label)?;
-        let [left, top] = cell.inset;
-        let baseline = whole(shaped.ascent.round() + f32::from(top)).ok_or(Failure::Label)?;
-        let label = Label {
+        self.end().then_some(()).ok_or(Failure::Label)
+    }
+}
+
+impl Raster {
+    fn paint_cell(&self, placed: &Placed, shaped: &PaintLayout) {
+        let [x, y, width, height] = placed.cell.map(f32::from);
+        let Label {
             baseline,
             left,
-            anchor: [
-                origin[0] + shaped.left / scale,
-                origin[1] + shaped.ascent / scale,
-            ],
             color,
-            recolour: !colour_glyphs(text),
-            halo,
-            scale: stored,
-        };
-        let [width, height] = cell.size;
-        let [x, y] = sheet.place(prim, cell.size, label)?.map(f32::from);
+            ..
+        } = placed.label;
         let [red, green, blue] = [1, 2, 3].map(|at| f32::from(color.rgb.to_be_bytes()[at]) / 255.0);
         let colour = D2D1_COLOR_F {
             r: red,
@@ -269,8 +207,8 @@ impl Raster {
         let clip = D2D_RECT_F {
             left: x,
             top: y,
-            right: x + f32::from(width),
-            bottom: y + f32::from(height),
+            right: x + width,
+            bottom: y + height,
         };
         let at = Vector2 {
             X: x + f32::from(left) - shaped.left,
@@ -287,14 +225,13 @@ impl Raster {
         unsafe {
             self.target.DrawTextLayout(
                 at,
-                &shaped.layout,
+                &shaped.data,
                 &self.brush,
                 D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
             );
         };
         // SAFETY: pops the clip just pushed.
         unsafe { self.target.PopAxisAlignedClip() };
-        Ok(())
     }
 }
 
