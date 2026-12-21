@@ -1,5 +1,6 @@
 //! One bounded pre-run voice owner; device debt survives connection loss.
 
+mod attached;
 mod audio;
 #[cfg(test)]
 mod reconnect_tests;
@@ -183,6 +184,8 @@ pub(super) struct Holds {
     screen_answers: mpsc::Receiver<ScreenEvent>,
     /// Boxed: inline, it pushes the brain's futures past clippy's `large_futures` bound.
     typed: Box<typed::Typed>,
+    /// This connection's attached image upload.
+    uploads: attached::Uploads,
 }
 
 struct Hold {
@@ -271,6 +274,7 @@ impl Default for Holds {
             screen_events,
             screen_answers,
             typed: Box::default(),
+            uploads: attached::Uploads::default(),
         }
     }
 }
@@ -331,6 +335,7 @@ impl Holds {
         self.invalidate(HoldStatus::Cancelled);
         drop(self.take());
         self.typed_lost();
+        self.uploads.opened();
     }
 
     fn take(&mut self) -> Option<Hold> {
@@ -346,6 +351,17 @@ impl Holds {
         self.notice = None;
         self.asked = None;
         self.typed.opened();
+        self.uploads.opened();
+    }
+
+    /// When the open image upload runs out of time.
+    pub(super) fn upload_deadline(&self) -> Option<Instant> {
+        self.uploads.deadline()
+    }
+
+    /// Zeroes the open image upload once its time is up.
+    pub(super) fn expire_upload(&mut self) {
+        self.uploads.expire(Instant::now());
     }
 
     /// Whether a typed screen turn waits for its read, so later turns wait behind it.
@@ -683,6 +699,7 @@ impl Brain {
             }
             ControlToBrain::CancelPictured { through } => {
                 self.holds.typed_control(None, Some(*through));
+                self.holds.uploads.stop(*through);
                 // Stopped before its run was known: the run ends before a grant can take its picture.
                 if let Some(run) = self.coordinator.typed_picture_run(self.epoch, *through)
                     && let Some(effects) = self.handle(Input::Stop {

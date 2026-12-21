@@ -61,8 +61,8 @@ use crate::connections::account::Input as AccountInput;
 use crate::context::{ConnectionTag, Origin, RunSnapshot};
 use crate::coordinator::{Availability, Ready};
 use crate::coordinator::{
-    BuildContext, BuildKey, Coordinator, Effect, Input, JobKey, JobKind, LeaseId, MainChatStored,
-    SendKey, StoreOp, Synthesized,
+    BuildContext, BuildKey, Coordinator, Effect, ImageFrame, Input, JobKey, JobKind, LeaseId,
+    MainChatStored, SendKey, StoreOp, Synthesized,
 };
 use crate::engines::responses::AccessAsk;
 use crate::engines::{self, Answer, Asks, Cancel, Engine, SendGate, SendLease};
@@ -1482,6 +1482,7 @@ impl Brain {
             let first_pcm = self.pump.as_ref().and_then(Pump::first_pcm_deadline);
             let first_pcm_due = first_pcm.is_some_and(|due| due.at <= Instant::now());
             let send_due = self.next_send_deadline();
+            let upload_due = self.holds.upload_deadline();
             let take_engine = link.queue.borrow().bytes() < DATA_CAP;
             let owes_preview = take_engine && link.queue.borrow().owes_preview();
             let streams_preview = link.queue.borrow().streams_preview();
@@ -1640,6 +1641,10 @@ impl Brain {
                     let at = first.map(|(at, _)| at).expect("a quiet timer fired");
                     Input::QuietTimeout { run: self.quiet.swap_remove(at).0 }
                 }
+                () = sleep_until(upload_due) => {
+                    self.holds.expire_upload();
+                    continue;
+                }
                 () = sleep_until(self.model_reads_at) => {
                     self.model_reads_at = None;
                     Input::ModelReadsDue
@@ -1682,6 +1687,11 @@ impl Brain {
                     Some(input) => input,
                     None => continue,
                 },
+                Input::Image(frame) => match self.image_frame(frame) {
+                    Ok(()) => continue,
+                    Err(ended) => return ended,
+                },
+                Input::Attached(attached) => self.attached_turn(&attached),
                 input => input,
             };
             let Some(input) = self.admit_page(input, &mut link) else {
@@ -2399,7 +2409,7 @@ async fn read_data<const WATCH_FATAL: bool>(
     #[cfg(all(windows, debug_assertions, feature = "test-support"))]
     let probe = audio_fixture::probe();
     loop {
-        let message = ipc::read::<DataToBrain>(pipe, Pipe::Data).await;
+        let message = ipc::read_data(pipe).await;
         if kumochi_protocol::constants::SCOPED_GATE
             && let Ok(Some(frame)) = &message
             && !matches!(
@@ -2507,7 +2517,10 @@ async fn read_data<const WATCH_FATAL: bool>(
                 DataToBrain::TextSubmit { .. }
                 | DataToBrain::ReplaceTask { .. }
                 | DataToBrain::Repeat { .. }
-                | DataToBrain::AskAbout { .. },
+                | DataToBrain::AskAbout { .. }
+                | DataToBrain::ImageBegin { .. }
+                | DataToBrain::ImageChunk { .. }
+                | DataToBrain::ImageAbort { .. },
             )) if !Registration::admits(registration) => {
                 return Ended::Broken("turn before queued audio registration");
             }
@@ -2534,6 +2547,40 @@ async fn read_data<const WATCH_FATAL: bool>(
                     release,
                 };
                 if let Some(ended) = take(turns, Input::TypedScreen(typed)) {
+                    return ended;
+                }
+            }
+            Ok(Some(DataToBrain::TextSubmit {
+                turn,
+                screen: ScreenChoice::Attached(to),
+                thread,
+                text,
+            })) => {
+                let attached = crate::coordinator::AttachedTurn {
+                    turn,
+                    thread,
+                    text,
+                    to,
+                };
+                if let Some(ended) = take(turns, Input::Attached(attached)) {
+                    return ended;
+                }
+            }
+            // In order with the turns, so a submit follows its image's chunks.
+            // shortcut: image frames share the turns' bound and wait behind them, so a full queue
+            // breaks an upload or lets it expire; give uploads their own room before ATTACH_IMAGES.
+            Ok(Some(DataToBrain::ImageBegin { turn, len })) => {
+                if let Some(ended) = take(turns, Input::Image(ImageFrame::Begin { turn, len })) {
+                    return ended;
+                }
+            }
+            Ok(Some(DataToBrain::ImageChunk { turn, bytes })) => {
+                if let Some(ended) = take(turns, Input::Image(ImageFrame::Chunk { turn, bytes })) {
+                    return ended;
+                }
+            }
+            Ok(Some(DataToBrain::ImageAbort { turn })) => {
+                if let Some(ended) = take(turns, Input::Image(ImageFrame::Abort { turn })) {
                     return ended;
                 }
             }

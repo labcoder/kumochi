@@ -727,10 +727,39 @@ async fn read_text_metrics(
     Ok(metrics)
 }
 
+/// Reads one data-pipe frame, zeroing the payload of one that may hold image bytes once decoded.
+pub(crate) async fn read_data(
+    pipe: &mut (impl AsyncRead + Unpin),
+) -> Result<Option<DataToBrain>, FrameError> {
+    let Some(mut payload) = read_payload(pipe, Pipe::Data.max_payload()).await? else {
+        return Ok(None);
+    };
+    let message = frame::decode::<DataToBrain>(&payload);
+    // An image chunk, or a frame that didn't decode, leaves no copy of its bytes behind.
+    let plain = message
+        .as_ref()
+        .is_ok_and(|frame| !matches!(frame, DataToBrain::ImageChunk { .. }));
+    if !plain {
+        zeroize::Zeroize::zeroize(&mut payload);
+    }
+    message.map(Some)
+}
+
 async fn read_capped<T: DeserializeOwned>(
     pipe: &mut (impl AsyncRead + Unpin),
     max: usize,
 ) -> Result<Option<(T, usize)>, FrameError> {
+    let Some(payload) = read_payload(pipe, max).await? else {
+        return Ok(None);
+    };
+    frame::decode(&payload).map(|message| Some((message, payload.len())))
+}
+
+/// One frame's payload, at most `max` bytes.
+async fn read_payload(
+    pipe: &mut (impl AsyncRead + Unpin),
+    max: usize,
+) -> Result<Option<Vec<u8>>, FrameError> {
     let closed = |e: &io::Error| {
         matches!(
             e.kind(),
@@ -760,7 +789,7 @@ async fn read_capped<T: DeserializeOwned>(
     }
     let mut payload = vec![0; len];
     pipe.read_exact(&mut payload).await.map_err(truncated)?;
-    frame::decode(&payload).map(|message| Some((message, len)))
+    Ok(Some(payload))
 }
 
 #[cfg(test)]
