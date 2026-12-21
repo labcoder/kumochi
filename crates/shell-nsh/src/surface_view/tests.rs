@@ -760,3 +760,45 @@ fn a_long_status_is_cut_to_one_line_and_the_host_button_stays_inside() {
         assert_eq!((lines, cut), (1, nsh_core::EllipsizeMode::Tail), "{label}");
     }
 }
+
+/// B2: a click on the host's button (Open as window, Back to the dock) leaves the keyboard where it
+/// is, so letters typed as the box moves hosts stay in the box; a press in a `focusable(false)` view
+/// keeps the focus, while the button itself stays a Tab stop. Mutation: drop the wrapper.
+#[test]
+fn a_click_on_the_host_button_leaves_the_keyboard_in_the_box() {
+    use nsh_core::{Core, MountItem, Points, Size as Extent};
+    for (window, label) in [(false, "Open as window"), (true, "Back to the dock")] {
+        let mut core = Core::new(
+            crate::platform::TextEngine::default(),
+            Extent::new(Points(400.0), Points(60.0)),
+        );
+        core.set_tokens(crate::ui::theme::tokens().expect("the product theme"));
+        core.mount_root(&if window {
+            nsh_core::element::Root::new::<Worded<true>>(|| ())
+        } else {
+            nsh_core::element::Root::new::<Worded<false>>(|| ())
+        });
+        let items = core.commit().expect("the header").items;
+        let label_id = items
+            .iter()
+            .find_map(|item| match item {
+                MountItem::Text { id, text, .. } if text.text == label => Some(*id),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("no text reads {label:?}"));
+        let button = parent(&items, label_id).expect("the label's button");
+        let wrapper = parent(&items, button).expect("the button's wrapper");
+        let focusable = |node| {
+            items.iter().rev().find_map(|item| match item {
+                MountItem::ViewProps { id, props } if *id == node => Some(props.focusable),
+                _ => None,
+            })
+        };
+        assert_eq!(focusable(wrapper), Some(Some(false)), "{label}");
+        assert_ne!(
+            focusable(button),
+            Some(Some(false)),
+            "{label}: still a Tab stop"
+        );
+    }
+}

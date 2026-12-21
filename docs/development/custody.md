@@ -164,8 +164,11 @@ sequenceDiagram
   E->>P: enter(new slot)
 ~~~
 
-A key the platform delivers only after the field is made again still reaches no editor (shortcut: such a
-key is lost, never written anywhere; Windows and Mac rows check how often that happens).
+A key the platform delivers only after the field is made again reaches the new field, which is read-only
+until its takeover lands, so it is dropped and never written anywhere. Shortcut: the Windows desk loses
+one only when keys share an input batch with the click; every delay from 0 ms up lost none. Upgrade
+with a field write the platform acknowledges, so a waiting field can take keys and its takeover lands in
+front of them.
 
 ### The view's duties
 
