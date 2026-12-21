@@ -674,20 +674,29 @@ mod tests {
     }
 
     /// Each set of recorded marks reaches the brain as one draw call, and every step is admitted
-    /// on the reference display's picture, in order: the overlap's front box after its rear one.
+    /// in order on a 720 by 460 picture, the bound the docs name: the overlap's front box after
+    /// its rear one. One pixel less either way refuses the arrow.
     #[test]
-    fn the_screen_marks_replay_draws_every_step_on_its_smallest_picture() {
-        for (marks, expected) in [
-            (super::Marks::Apart, &["box", "underline", "arrow"][..]),
-            (super::Marks::Overlap, &["rear", "front"][..]),
+    fn the_screen_marks_replay_draws_every_step_inside_its_bound() {
+        let arrow_out = &["box", "underline", "arrow: OutOfRange"][..];
+        for (marks, picture, expected) in [
+            (
+                super::Marks::Apart,
+                [720, 460],
+                &["box", "underline", "arrow"][..],
+            ),
+            (super::Marks::Apart, [719, 460], arrow_out),
+            (super::Marks::Apart, [720, 459], arrow_out),
+            (super::Marks::Overlap, [720, 460], &["rear", "front"][..]),
         ] {
-            assert_eq!(admitted_steps(&Wire::marks(marks).unwrap()), expected);
+            let wire = Wire::marks(marks).unwrap();
+            assert_eq!(admitted_steps(&wire, picture), expected, "{picture:?}");
         }
     }
 
-    /// The ids of each step of `wire`'s one draw call, admitted on the reference display's
-    /// picture: 1280 by 720 of 2560 by 1440.
-    fn admitted_steps(wire: &Wire) -> Vec<String> {
+    /// Each step of `wire`'s one draw call on a `picture` of a display twice its size: its id
+    /// when admitted, else its id and refusal.
+    fn admitted_steps(wire: &Wire, picture: [u32; 2]) -> Vec<String> {
         use kumochi_scene::record::ScreenDisplay;
         use kumochi_scene::{
             Admission, GlobalBudget, Record, SceneState, parse_screen_draw_record, screen,
@@ -714,23 +723,27 @@ mod tests {
         let records: serde_json::Value = serde_json::from_str(&args).unwrap();
         let display = ScreenDisplay {
             origin: [0, 0],
-            size: [2560, 1440],
+            size: picture.map(|side| side * 2),
             dpi: 96,
         };
         let (mut scene, mut budget, mut steps) = (None, GlobalBudget::default(), Vec::new());
         for record in records["records"].as_array().unwrap() {
             match parse_screen_draw_record(record.to_string().as_bytes()).unwrap() {
                 Record::Begin(mut begin) => {
-                    screen::stamp(&mut begin, [1280, 720], display).unwrap();
+                    screen::stamp(&mut begin, picture, display).unwrap();
                     scene = Some(SceneState::begin(begin).unwrap());
                 }
                 Record::Step(step) => {
                     let scene = scene.as_mut().expect("the begin comes first");
-                    let Admission::New(admitted) = scene.admit(&step, &budget).unwrap() else {
-                        panic!("each recorded step is new");
-                    };
-                    scene.commit(admitted, &mut budget).unwrap();
-                    steps.push(step.id.as_str().to_owned());
+                    let id = step.id.as_str();
+                    match scene.admit(&step, &budget) {
+                        Ok(Admission::New(admitted)) => {
+                            scene.commit(admitted, &mut budget).unwrap();
+                            steps.push(id.to_owned());
+                        }
+                        Ok(_) => panic!("each recorded step is new"),
+                        Err(refusal) => steps.push(format!("{id}: {:?}", refusal.code)),
+                    }
                 }
                 Record::End(_) => {}
             }
