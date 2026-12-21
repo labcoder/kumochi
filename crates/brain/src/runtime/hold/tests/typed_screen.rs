@@ -603,16 +603,14 @@ async fn hold_and_typed_captures_exclude_each_other() {
         KEY,
         ScreenPart::Capturing {
             generation: None,
-            lease: LEASE,
             stop: Arc::default(),
             until: far,
-            finish_at_seal: false,
         },
     );
     assert_eq!(desk.turn(desk.typed(1, "words", 1, FRESH)), None);
     assert_eq!(desk.read(1, Some(sol())), Some(refused(1)));
     assert_eq!(desk.last(), Some(Err(NoScreen::Busy)));
-    drop(desk.brain.holds.take());
+    desk.brain.holds.lost();
 
     desk.capturing(2);
     screen_hold(&mut desk.brain, KEY, ScreenPart::Armed);

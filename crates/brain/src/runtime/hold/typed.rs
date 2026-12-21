@@ -348,7 +348,7 @@ impl Brain {
                 retire(self.holds.screen.as_ref(), key, generation);
                 NoScreen::Uncaptured
             }
-            Outcome::Held => return Ok(None),
+            Outcome::Held | Outcome::Retired => return Ok(None),
             _ if capture.generation != generation => return Ok(None),
             Outcome::Sealed(context) if live => {
                 let capture = self.holds.typed.capture.take().expect("the live capture");

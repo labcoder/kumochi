@@ -735,20 +735,24 @@ line when its prepared route can still answer. No lease ownership changes.
 The task runs `display` and `seal` by the deadline that check set. It never
 touches the part. Each answer comes back as a `ScreenEvent` keyed by the hold and the worker
 generation, on a channel the brain's hold loop selects beside audio and decoding:
-- `Held` fills in the part's generation. Empty and opaque releases send `CaptureDone` now.
+- The hold loop owes one terminal for each admitted release, independently of the voice part.
+  `Held` fills in that part's generation and sends `CaptureDone` for empty and opaque releases.
   A nonempty `ScreenReleaseVisible` keeps its trail frozen and sends `CaptureDone` only at its
-  matching seal. A failure before its completion sends `CaptureFailed` instead.
+  matching seal. If that part closes after `Held`, the raw capture has already ended, so
+  `CaptureFailed` discharges the lease without waiting for the seal.
 - `Sealed` makes a capturing part with the same generation `Ready`. `Closed` gives it the class
   of the answer that ended it.
 - Anything for a hold that isn't pending, a part that isn't `Capturing` or another generation is
   dropped: an image zeroes, and a `Held` is retired on the worker that holds it.
 
-Every closer sets the part's stop flag. The task checks it before `seal`, and
-retires its frame instead of going on. A refusal after `Held` retires before it's reported, so the
-worker never keeps a frame for a part that has ended. A lapse of the part's own lease before its
-frame is captured closes it as `NotReady`, since a later frame can't be said to exclude Kumochi's
-windows. With nonempty frozen ink, a lapse also closes the part while it is waiting for the seal.
-After `CaptureDone`, or for any other lease, a lapse is ignored.
+Closing a capturing part sets its stop flag and asks the worker to release the frame. The task
+checks the flag before `seal` and retires the frame instead if set. A lapse of the part's own lease before its
+frame is captured closes it as `NotReady` and lets the words go, since a later frame can't be said
+to exclude Kumochi's windows. It does not send a terminal to the shell until the worker answers
+the raw capture, retirement is confirmed, or three seconds have elapsed since the brain took
+the release (the lease was already granted by then). A worker loss alone is not proof of
+retirement. With nonempty frozen ink, a lapse also closes the part while it waits for the seal.
+After the terminal, or for any other lease, a lapse is ignored.
 
 | Class | Worker answers |
 |---|---|
