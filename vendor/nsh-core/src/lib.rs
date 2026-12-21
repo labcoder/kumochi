@@ -1,4 +1,4 @@
-// Modified for Kumochi: sensitive inputs (docs/development/shell-nsh.md).
+// Modified for Kumochi: input write stamps; sensitive inputs (docs/development/shell-nsh.md).
 //! Platform-independent core of nsh.
 //!
 //! The core receives [`Op`]s from the JS renderer, maintains the shadow tree,
@@ -162,7 +162,7 @@ pub use crate::{
         MouseEvent, NativeProp, NodeId, Op, OverlayProp, PasteBehavior, PasteEvent, PastedFile,
         PayloadValue, PinchEvent, PinchPhase, PointerType, PressEvent, Prop, ROOT_ID, ResizeMode,
         ReturnKeyType, RevealOptions, ScreenAnimation, ScreenProp, ScrollAlignment, ScrollProp,
-        ScrollbarSetting, SheetDetent, SnapAlignment, StampedValue, StatusBarConfig, StatusBarSetting,
+        ScrollbarSetting, SheetDetent, SnapAlignment, StampedEdit, StampedValue, StatusBarConfig, StatusBarSetting,
         StatusBarStyle, SubmitBehavior, Tag, TextDrop, TouchEvent, TouchPhase, TouchPoint,
         TransitionFallback, Viewability, WebElement, WebInput, WebKey, WebLoad, WebSource,
         WheelDelta, WheelEvent, dialog_default_button,

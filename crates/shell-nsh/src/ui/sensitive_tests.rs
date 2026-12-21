@@ -60,6 +60,7 @@ fn no_text_goes_into_or_out_of_a_sensitive_input() {
     let text = EventPayload::Text {
         text: MARKER.into(),
         count: 1,
+        stamp: core.input_stamp(field),
     };
     let paste = EventPayload::Paste(Box::new(PasteEvent::new(MARKER)));
     core.component_event(field, EventKind::ChangeText, &text);

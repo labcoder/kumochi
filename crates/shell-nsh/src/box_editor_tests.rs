@@ -714,3 +714,164 @@ fn spoken_words_fill_only_an_empty_field() {
         );
     }
 }
+
+/// The dock and the window hand the words back and forth: the dock writes "kumo a", the window
+/// takes it and types "kumo abc", and the dock takes "kumo abc" back. Returns both boxes and the
+/// stamp the dock's field showed before that last takeover.
+fn handed_back(desk: &mut Desk) -> (BoxEditor, BoxEditor, u64) {
+    let panel = desk.mount();
+    desk.show(panel, 0);
+    assert!(panel.edited("kumo a"));
+    let window = desk.mount();
+    desk.show(window, 1);
+    assert!(window.edited("kumo abc"));
+    let shown = panel.stamp();
+    desk.show(panel, 0);
+    assert_eq!(panel.draft.get_untracked(), "kumo abc");
+    (panel, window, shown)
+}
+
+/// OSC-939 B2: a key reaches the dock's field before the takeover of the window's words shows
+/// there, so its edit is made on the words the field showed before. The takeover's words stay the
+/// draft, the edit counts for nothing and posts nothing, and the field is sent the draft again
+/// under a new stamp. Mutation: take an edit whatever its stamp.
+#[test]
+fn a_key_typed_before_a_takeover_shows_keeps_the_takeovers_words() {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let mut desk = Desk::new();
+    let (panel, _, shown) = handed_back(&mut desk);
+    let took = panel.stamp();
+    assert!(!panel.edited_at("kumo ad", shown));
+    assert_eq!(panel.draft.get_untracked(), "kumo abc");
+    assert_eq!(panel.stamp(), took + 1, "the draft is sent again");
+    assert!(desk.posted.borrow().is_empty(), "nothing goes to custody");
+    assert!(panel.edited_at("kumo abcd", took + 1));
+    assert_eq!(panel.draft.get_untracked(), "kumo abcd");
+}
+
+/// An edit made on older words is sent the draft again even when its text equals the draft, so
+/// the field ends on the newest stamp. Mutation: check the text before the stamp.
+#[test]
+fn an_old_stamp_edit_equal_to_the_draft_is_sent_again() {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let mut desk = Desk::new();
+    let (panel, _, shown) = handed_back(&mut desk);
+    let took = panel.stamp();
+    assert!(!panel.edited_at("kumo abc", shown));
+    assert_eq!(panel.stamp(), took + 1);
+}
+
+/// The same holds for a late write and for a clear: a key the field took before either showed
+/// leaves the write's words as the draft. Mutation: take an edit whatever its stamp.
+#[test]
+fn a_key_typed_before_a_late_write_or_a_clear_shows_keeps_its_words() {
+    // A late write: the dock's late words reach the untouched window.
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let mut desk = Desk::new();
+    let panel = desk.mount();
+    desk.show(panel, 0);
+    assert!(panel.edited("hello"));
+    let window = desk.mount();
+    desk.show(window, 1);
+    let shown = window.stamp();
+    assert!(!panel.edited("hello, late"));
+    desk.settle();
+    assert_eq!(window.draft.get_untracked(), "hello, late");
+    assert!(!window.edited_at("hellox", shown));
+    assert_eq!(window.draft.get_untracked(), "hello, late", "a late write");
+    drop(runtime);
+
+    // A clear that keeps what was typed after the sent words.
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let mut desk = Desk::new();
+    let field = desk.mount();
+    desk.show(field, 0);
+    assert!(field.edited("hello"));
+    field.press();
+    desk.settle();
+    let Pressed::Send(permit) = desk.decide(Admission::Proceed) else {
+        panic!("the press sends");
+    };
+    assert!(field.edited("hello there"));
+    let shown = field.stamp();
+    let clear = desk.custody.sent(permit, 1, "hello".into()).clear;
+    let told = BoxTold::Clear {
+        write: clear.expect("the field is cleared"),
+        sent: "hello".into(),
+    };
+    assert_eq!(desk.editors.told(told), None);
+    assert_eq!(field.draft.get_untracked(), "there");
+    assert!(!field.edited_at("hello there!", shown));
+    assert_eq!(field.draft.get_untracked(), "there", "a clear");
+}
+
+/// M1: a pane change empties the field under a new stamp, and a key already on its way carries
+/// the stamp the field showed as the box left. It is late words for the draft it left, as on a
+/// field that never re-entered, and the field is sent its emptying again. Mutation: drop an old-
+/// stamp edit in a box that doesn't write.
+#[test]
+fn a_key_made_on_the_words_a_box_left_with_is_late_words() {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let mut desk = Desk::new();
+    let field = desk.mount();
+    desk.show(field, 0);
+    assert!(field.edited("draft"));
+    let shown = field.stamp();
+    let _ = desk.custody.intent(Shown::Overview);
+    let _ = desk.custody.intent(Shown::Chat);
+    field.follow(Some((SlotKey::Kumo, desk.custody.pane())));
+    let emptied = field.stamp();
+    assert!(!field.edited_at("draft, late", shown));
+    assert_eq!(field.stamp(), emptied + 1, "the emptying is sent again");
+    desk.settle();
+    assert_eq!(field.phase.get_untracked(), Phase::Writes);
+    assert_eq!(field.draft.get_untracked(), "draft, late");
+}
+
+/// M2: the dock takes the window's words back, a key reaches its field before they show, and
+/// the dock hands over again before that edit arrives. The edit is sent the draft again, so the
+/// field shows the words it left with and the next key is late words on them, reaching the
+/// untouched window. Mutation: send nothing again for a box that left.
+#[test]
+fn a_box_that_left_is_sent_its_words_again_over_an_old_edit() {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let mut desk = Desk::new();
+    let (panel, window, shown) = handed_back(&mut desk);
+    desk.show(window, 1);
+    assert_eq!(window.draft.get_untracked(), "kumo abc");
+    let left = panel.stamp();
+    for text in ["kumo ad", "kumo ade"] {
+        assert!(!panel.edited_at(text, shown));
+        desk.settle();
+    }
+    assert_eq!(
+        panel.stamp(),
+        left + 2,
+        "each old edit sends the words again"
+    );
+    assert_eq!(
+        window.draft.get_untracked(),
+        "kumo abc",
+        "nothing reached the window"
+    );
+    assert!(!panel.edited_at("kumo abcx", panel.stamp()));
+    desk.settle();
+    assert_eq!(window.draft.get_untracked(), "kumo abcx");
+}
+
+/// A box made for a new field starts at stamp 1, so its first value always carries a stamp the
+/// new field takes before any key (M4). Mutation: start at 0, the stamp of a plain value.
+#[test]
+fn a_box_starts_on_a_stamp() {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let desk = Desk::new();
+    let field = desk.mount();
+    assert_eq!(field.value()().stamp, 1);
+}

@@ -1,4 +1,4 @@
-// Modified for Kumochi: ordered native reader scroll samples; sensitive inputs (docs/development/shell-nsh.md).
+// Modified for Kumochi: input write stamps; ordered native reader scroll samples; sensitive inputs (docs/development/shell-nsh.md).
 use std::sync::Arc;
 
 use nsh_macros::PropEnum;
@@ -1125,6 +1125,9 @@ pub enum MountItem {
         /// The input's edit count this value is based on: the platform drops
         /// it if the user typed since (see [`crate::EventPayload::Text`]).
         count: u32,
+        /// The app's stamp for this value ([`crate::StampedValue`]), 0 when
+        /// plain: the input reports it with its edits once it shows the text.
+        stamp: u64,
     },
     /// Where the text of an input goes (inside padding and border).
     InputContent {

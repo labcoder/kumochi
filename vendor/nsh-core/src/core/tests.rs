@@ -1,4 +1,4 @@
-// Modified for Kumochi: sensitive inputs; window resize anchoring (docs/development/shell-nsh.md).
+// Modified for Kumochi: input write stamps; sensitive inputs; window resize anchoring (docs/development/shell-nsh.md).
 use std::cell::Cell;
 
 use super::*;
@@ -7107,7 +7107,7 @@ fn input_values_from_js_and_native_edits() {
     .unwrap();
     let batch = c.commit().unwrap();
     assert!(batch.items.iter().any(|i| matches!(i,
-        MountItem::InputValue { id: 2, text, count: 2 } if text == "AB")));
+        MountItem::InputValue { id: 2, text, count: 2, .. } if text == "AB")));
     // `defaultValue` no longer applies once a value was set.
     c.apply(Op::SetProp {
         id: 2,
@@ -21520,7 +21520,8 @@ mod components {
             EventKind::ChangeText,
             &EventPayload::Text {
                 text: "Ada".into(),
-                count: 1
+                count: 1,
+                stamp: 0,
             }
         ));
         assert!(c.component_event(input, EventKind::Focus, &EventPayload::None));
@@ -21576,7 +21577,8 @@ mod components {
 
     /// A new stamp sends the text again though it did not change, so the core compares it with the
     /// input's last report once more: an edit the app never took is replaced, and with nothing to
-    /// replace nothing goes out. Mutation: bind the text as a plain `value`.
+    /// replace the stamp still goes out, so the input can report the stamp it shows. Mutation:
+    /// bind the text as a plain `value`, or send a stamp only with a text change.
     #[test]
     fn a_new_stamp_replaces_an_edit_the_app_never_took() {
         let mut c = core();
@@ -21620,17 +21622,118 @@ mod components {
             c.commit().map_or_else(Vec::new, |batch| {
                 (batch.items.iter())
                     .filter_map(|i| match i {
-                        MountItem::InputValue { id, text, count } if *id == input => {
-                            Some((text.clone(), *count))
-                        }
+                        MountItem::InputValue {
+                            id,
+                            text,
+                            count,
+                            stamp,
+                        } if *id == input => Some((text.clone(), *count, *stamp)),
                         _ => None,
                     })
                     .collect()
             })
         };
         c.input_changed(input, "x", 1);
-        assert_eq!(pressed(&mut c), [(String::new(), 1)]);
-        assert_eq!(pressed(&mut c), [], "nothing to replace");
+        assert_eq!(pressed(&mut c), [(String::new(), 1, 1)]);
+        assert_eq!(
+            pressed(&mut c),
+            [(String::new(), 1, 2)],
+            "nothing to replace, and the stamp still goes out"
+        );
+    }
+
+    thread_local! {
+        /// The edits `Restamped`'s input reported.
+        static RESTAMPED: std::cell::RefCell<Vec<crate::StampedEdit>> =
+            const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    /// An input showing an app's empty text at stamp 7, made again under a new key by a press.
+    #[component]
+    fn Restamped() -> impl IntoElement {
+        let seat = signal(0_u64);
+        view()
+            .child(crate::element::dynamic(move || {
+                input()
+                    .key(seat.get().to_string())
+                    .stamped_value(|| crate::StampedValue {
+                        text: String::new(),
+                        stamp: 7,
+                    })
+                    .on_stamped_change(|edit: &crate::StampedEdit| {
+                        RESTAMPED.with_borrow_mut(|all| all.push(edit.clone()));
+                    })
+            }))
+            .child(view().on_press(move |_: &()| seat.update(|s| *s += 1)))
+    }
+
+    /// A new input made for a stamped value gets the stamp with its first value, even with empty
+    /// text, so the first key typed there is made on the app's newest write; the stamp a change
+    /// reports reaches the listener. Mutation: send a new input's value only for non-empty text.
+    #[test]
+    fn a_new_input_gets_its_stamp_though_its_text_is_empty() {
+        let mut c = core();
+        let mut registry = Registry::new();
+        registry.register::<Restamped>();
+        c.set_components(registry);
+        apply(
+            &mut c,
+            vec![
+                Op::Create {
+                    id: 2,
+                    tag: Tag::View,
+                },
+                Op::SetProp {
+                    id: 2,
+                    prop: Prop::Component(std::any::type_name::<Restamped>().into()),
+                },
+                Op::Insert {
+                    parent: ROOT_ID,
+                    child: 2,
+                    before: None,
+                },
+            ],
+        );
+        let values = |items: &[MountItem]| -> Vec<(NodeId, String, u64)> {
+            (items.iter())
+                .filter_map(|i| match i {
+                    MountItem::InputValue {
+                        id, text, stamp, ..
+                    } => Some((*id, text.clone(), *stamp)),
+                    _ => None,
+                })
+                .collect()
+        };
+        let batch = c.commit().unwrap();
+        let first = values(&batch.items);
+        assert_eq!(first.len(), 1, "{first:?}");
+        assert_eq!((first[0].1.as_str(), first[0].2), ("", 7));
+        let button = (batch.items.iter())
+            .find_map(|i| match i {
+                MountItem::Events { id, events } if events.contains(EventKind::Press) => Some(*id),
+                _ => None,
+            })
+            .expect("the button listens to presses");
+        assert!(c.component_event(button, EventKind::Press, &EventPayload::None));
+        let made = values(&c.commit().unwrap().items);
+        assert_eq!(made.len(), 1, "{made:?}");
+        let (input, text, stamp) = made[0].clone();
+        assert_ne!(input, first[0].0, "the input is made again");
+        assert_eq!((text.as_str(), stamp), ("", 7));
+        c.input_changed(input, "a", 1);
+        let typed = EventPayload::Text {
+            text: "a".into(),
+            count: 1,
+            stamp: 7,
+        };
+        assert!(c.component_event(input, EventKind::ChangeText, &typed));
+        assert_eq!(
+            RESTAMPED.with_borrow(Clone::clone),
+            [crate::StampedEdit {
+                text: "a".into(),
+                stamp: 7
+            }]
+        );
     }
 
     /// A stamped value's Debug shows no text, and a sensitive input keeps none.
@@ -77872,6 +77975,7 @@ fn a_sensitive_input_is_sealed_and_an_ordinary_one_is_not() {
     let text = EventPayload::Text {
         text: "sk-secret".into(),
         count: 3,
+        stamp: 0,
     };
     assert_eq!(c.seal_sensitive(2, EventKind::ChangeText, &text), None);
     assert_eq!(
@@ -77879,7 +77983,8 @@ fn a_sensitive_input_is_sealed_and_an_ordinary_one_is_not() {
             .map(std::borrow::Cow::into_owned),
         Some(EventPayload::Text {
             text: String::new(),
-            count: 3
+            count: 3,
+            stamp: 0,
         })
     );
     // An ordinary input's events pass as they are, without a copy.
@@ -77973,6 +78078,7 @@ mod sensitive_components {
         let changed = EventPayload::Text {
             text: "sk-marker".into(),
             count: 1,
+            stamp: 0,
         };
         assert!(c.component_event(input, EventKind::ChangeText, &changed));
         for key in ["k", "Enter"] {

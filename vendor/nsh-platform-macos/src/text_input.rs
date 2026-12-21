@@ -1,4 +1,4 @@
-// Modified for Kumochi: sensitive inputs (docs/development/shell-nsh.md).
+// Modified for Kumochi: input write stamps; sensitive inputs (docs/development/shell-nsh.md).
 //! Text inputs: an `NSTextField` (single line; `NSSecureTextField` for
 //! `secureTextEntry`) or an `NSTextView` in an `NSScrollView`
 //! (`multiline`) at the content box the core laid out (inside padding and
@@ -469,9 +469,12 @@ pub(crate) struct InputState {
     /// The text an input method is composing, while a composition is in
     /// progress.
     composition: RefCell<Option<String>>,
-    /// A value from JS (text, count) that came during a composition,
+    /// A value from JS (text, count, stamp) that came during a composition,
     /// applied when it ends.
-    pending_value: RefCell<Option<(String, u32)>>,
+    pending_value: RefCell<Option<(String, u32, u64)>>,
+    /// The stamp of the last app value the field shows (`MountItem::InputValue`), reported with
+    /// each edit so the app can tell an edit made on its newest write; 0 before any.
+    shown_stamp: Cell<u64>,
     /// A locale or kern update arrived during an IME composition and is deferred until
     /// the composition ends so storage/typing attributes are not rewritten over
     /// marked text.
@@ -594,10 +597,11 @@ impl Ctx {
         }
         // Always reported: the engine keeps the text for layout and for
         // dropping stale values, whether JS listens or not.
+        let stamp = input.shown_stamp.get();
         surface.event(
             view.id(),
             EventKind::ChangeText,
-            EventPayload::Text { text, count },
+            EventPayload::Text { text, count, stamp },
         );
         if !composing {
             self.composition_changed();
@@ -646,12 +650,12 @@ impl Ctx {
         let composing = marked.is_some();
         *input.composition.borrow_mut() = marked;
         if !composing {
-            if let Some((value, count)) = input.pending_value.take() {
+            if let Some((value, count, stamp)) = input.pending_value.take() {
                 // Only if JS saw every edit (a commit that changed the text was
                 // reported before).
                 let seen = input.editor.borrow().text() == *input.known.borrow();
                 if seen {
-                    input.apply_value(&value, count);
+                    input.apply_value(&value, count, stamp);
                 }
             }
             if input.pending_locale.replace(false) {
@@ -943,14 +947,17 @@ impl Ctx {
             self.send(EventKind::SubmitEditing, || EventPayload::Text {
                 text: String::new(),
                 count: 0,
+                stamp: 0,
             });
             return true;
         }
         let text = input.editor.borrow().text();
         let count = input.count.get();
+        let stamp = input.shown_stamp.get();
         self.send(EventKind::SubmitEditing, || EventPayload::Text {
             text,
             count,
+            stamp,
         });
         if blur {
             self.unfocus();
@@ -3210,12 +3217,17 @@ impl InputState {
         self.cx.caret_later();
     }
 
-    /// JS's text, unless the user typed since JS saw `count`.
-    fn apply_value(&self, text: &str, count: u32) {
-        if count < self.count.get() || self.editor.borrow().text() == text {
-            return;
+    /// JS's text, unless the user typed since JS saw `count`. The field
+    /// reports `stamp` with its edits once it shows the text.
+    fn apply_value(&self, text: &str, count: u32, stamp: u64) {
+        match fate(count, self.count.get(), self.editor.borrow().text() == text) {
+            Fate::Shown => self.shown_stamp.set(stamp),
+            Fate::Apply => {
+                self.replace_text(text);
+                self.shown_stamp.set(stamp);
+            }
+            Fate::Stale => {}
         }
-        self.replace_text(text);
     }
 
     /// The text color: an animated one over the config's.
@@ -3388,6 +3400,7 @@ pub(crate) fn create(surface: &Rc<Surface>, view: &NshView) {
             lift: RefCell::new(None),
             clips: RefCell::new(Vec::new()),
             count: Cell::new(0),
+            shown_stamp: Cell::new(0),
             applying: Cell::new(false),
             clipping: Cell::new(false),
             marking: Cell::new(false),
@@ -5299,7 +5312,7 @@ pub(crate) fn current_text(view: &NshView) -> Option<String> {
 /// `InputValue`: JS's text, unless the user typed since JS saw `count`;
 /// during a composition it waits for the composition to end. True when it
 /// is dropped as stale now: a selection JS set with it is stale too.
-pub(crate) fn value(view: &NshView, text: &str, count: u32) -> bool {
+pub(crate) fn value(view: &NshView, text: &str, count: u32, stamp: u64) -> bool {
     let Some(input) = view.state().input.clone() else {
         return false;
     };
@@ -5308,13 +5321,35 @@ pub(crate) fn value(view: &NshView, text: &str, count: u32) -> bool {
         return true;
     }
     if input.composition.borrow().is_some() || editor.marked_text().is_some() {
-        *input.pending_value.borrow_mut() = Some((text.to_owned(), count));
+        *input.pending_value.borrow_mut() = Some((text.to_owned(), count, stamp));
         return false;
     }
     *input.pending_value.borrow_mut() = None;
     let stale = count < input.count.get();
-    input.apply_value(text, count);
+    input.apply_value(text, count, stamp);
     stale
+}
+
+/// What an app value does to the field.
+#[derive(Debug, PartialEq, Eq)]
+enum Fate {
+    /// The field already shows the text: it takes the stamp and nothing else.
+    Shown,
+    /// The field shows the text from now on.
+    Apply,
+    /// The user typed since the app saw `count`: the field keeps its text and
+    /// its stamp.
+    Stale,
+}
+
+fn fate(count: u32, typed: u32, equal: bool) -> Fate {
+    if equal {
+        Fate::Shown
+    } else if count < typed {
+        Fate::Stale
+    } else {
+        Fate::Apply
+    }
 }
 
 /// The view's animated values changed (a frame of a native animation):
@@ -5660,6 +5695,17 @@ fn input_text(string: &NSString, range: NSRange) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An app value the field already shows only takes its stamp, even when it is stale; one the
+    /// user typed past is dropped; any other is shown.
+    #[test]
+    fn an_app_values_fate_follows_its_text_then_its_count() {
+        assert_eq!(fate(0, 1, true), Fate::Shown);
+        assert_eq!(fate(1, 1, true), Fate::Shown);
+        assert_eq!(fate(0, 1, false), Fate::Stale);
+        assert_eq!(fate(1, 1, false), Fate::Apply);
+        assert_eq!(fate(2, 1, false), Fate::Apply);
+    }
 
     #[test]
     fn input_text_preserves_unicode_and_replaces_incomplete_surrogates() {

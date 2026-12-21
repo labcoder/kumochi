@@ -516,7 +516,9 @@ fn fresh_welcome_editor(items: &[MountItem]) -> nsh_core::NodeId {
         item, MountItem::Create {id, kind: nsh_core::ViewKind::Input} if *id == node
     )));
     for item in items {
-        if let MountItem::InputValue { id, text, count } = item
+        if let MountItem::InputValue {
+            id, text, count, ..
+        } = item
             && *id == node
         {
             assert!(text.is_empty() && *count == 0);

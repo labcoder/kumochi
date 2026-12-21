@@ -361,7 +361,8 @@ fn sensitive_only_plain_return_and_keypad_enter_submit() {
                     EventKind::SubmitEditing,
                     EventPayload::Text {
                         text: String::new(),
-                        count: 0
+                        count: 0,
+                        stamp: 0,
                     }
                 ),
             ]
@@ -859,7 +860,8 @@ fn sensitive_held_return_submits_only_the_initial_press() {
             EventKind::SubmitEditing,
             EventPayload::Text {
                 text: String::new(),
-                count: 0
+                count: 0,
+                stamp: 0,
             }
         )]
     );
