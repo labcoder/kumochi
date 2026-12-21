@@ -2092,6 +2092,23 @@ fn a_typed_picture_lost_at_its_send_fails_the_run() {
         )),
         "{effects:?}"
     );
+    assert!(
+        effects.iter().any(|effect| matches!(
+            effect,
+            Effect::Store(StoreOp::EndRun {
+                run: R,
+                end: crate::store::RunEnd::Failed(crate::store::Failure::Connection(
+                    kumochi_protocol::message::HistoryFailure {
+                        cause: kumochi_protocol::message::HistoryFailureCause::Refused,
+                        delivery: kumochi_protocol::message::DeliveryProof::NotSent,
+                    }
+                )),
+                screen: Some(crate::store::UnsentScreen::Unsent),
+                ..
+            })
+        )),
+        "saved as not sent, with its picture unsent: {effects:?}"
+    );
     assert_eq!(core.current_run(), None);
 }
 
