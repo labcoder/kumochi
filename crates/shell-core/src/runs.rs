@@ -43,6 +43,7 @@ use crate::drawing::Scene;
 use crate::drawing::{Broken, Chunk, Drawing, Effect};
 use crate::link::SendDenied;
 use crate::speaker::Frontier;
+use crate::voice;
 
 /// The most streamed answer text kept until history replaces it, from the end [guess].
 const TEXT_KEPT: usize = 4096;
@@ -1514,6 +1515,15 @@ impl Runs {
         self.reset_screen_offer();
         self.turns_sent = 0;
         self.drawing.connected(generation);
+    }
+
+    /// An unanswered privacy request may have committed before its receipt was lost.
+    pub(crate) fn discard_unconfirmed_voice_recovery(&self, voice: &mut voice::State) {
+        if self.erase.pending() {
+            voice.forget_recovery();
+        } else if let Some(thread) = self.unconfirmed_main_chat_clear() {
+            voice.discard_thread_recovery(thread);
+        }
     }
 
     /// The link lost the brain: nothing of the runs it knew can arrive any more, and the turns

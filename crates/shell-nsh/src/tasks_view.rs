@@ -863,8 +863,8 @@ fn reply<S: Fn(TasksInput) + Clone + 'static>(
                         .label(hint.clone())
                         .placeholder(hint)
                         .stamped_value(editor.value())
-                        // Until custody's takeover lands, the field holds nothing it may change.
-                        .readonly(move || !writes())
+                        // Read-only only while a key would reach no draft (`BoxEditor::hears`).
+                        .readonly(move || !editor.hears())
                         .submit_behavior(SubmitBehavior::Submit)
                         .on_change(move |words: &str| {
                             if !editor.edited(words) {

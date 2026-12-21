@@ -102,9 +102,13 @@ stateDiagram-v2
 
 ### Late words
 
-A field that stays mounted can still hear a key after its editor leaves and before it goes read-only: a
-pane change that enters the same slot again, a hand-over to another host, a card's pane. The editor keeps
-the source it left at and posts each such edit as `late(source, words)`, its whole field with
+A field that stays mounted can still hear a key after its editor leaves: a pane change that enters the
+same slot again, a hand-over to another host, a card's pane, a field about to be made again. So while
+the field still shows the words it left with, it stays editable (`BoxEditor::hears`): a native field
+made read-only would drop those keys before anyone saw them. Once the editor enters again its field is
+emptied, so it is read-only until its takeover lands; a key typed there would replace the draft it
+left. A key the platform queued before that read-only landed still arrives. The editor keeps the
+source it left at and posts each such edit as `late(source, words)`, its whole field with
 `source.edits` one higher per edit. Its own draft doesn't change, and a late Enter sends nothing.
 
 The slot remembers its last writer's leave and the generation that leave left it at, but only when the
@@ -141,7 +145,7 @@ sequenceDiagram
 
 A move to another conversation makes NativeShell's field again (`BoxState::seat`), and NativeShell
 drops a field's listeners at the render that replaces it. So the box leaves first: in the update that
-moves, its editor leaves and the old field goes read-only while it still listens, and only at the
+moves, its editor leaves while the old field still listens and still takes keys, and only at the
 next display frame, a turn of the engine after that commit, is the field made again, with the
 editor entering the new slot and taking the focus (`typing::field`, `typing::focus_box`). A key the
 old field hears until then is late words for the draft it left.
@@ -153,8 +157,8 @@ sequenceDiagram
   participant P as Pump (custody)
   Note over F,E: update 1: the move
   E->>P: leave(source, words)
-  Note over F: read-only from this commit, still listening
-  F->>E: key typed before the read-only landed
+  Note over F: still listening and editable
+  F->>E: key queued before the next frame
   E->>P: late(source + 1 edit, words)
   Note over F,E: next display frame (a later turn): field made again
   E->>P: enter(new slot)
@@ -294,6 +298,22 @@ cancel.
 
 `adopted` from a New box promotes the box to the run's task as a typed name does: provisionally, reported
 as `Told::Moved`, and rolled back by the same rule.
+
+A hold's words never pass through custody while the brain has them. If the brain is lost before it stores
+the turn, shell-core's voice state gives back its copy for the box's slot, and `spoken_home(slot, words)`
+brings it home. Custody can't see a field's text, so these words never replace a draft:
+- with no editor, no item, no write or permit out and nothing parked, they are parked at a fresh
+  generation;
+- with a quiet writer (no item, write, permit or sent words in its field), a fill conditioned on the
+  writer's counted source carries them. NativeShell's editor applies a fill only to a field that is empty
+  at that source. The fill is a write purpose of its own: its words stay out of the item while it is out,
+  so words that come home meanwhile are never spent with it. Declined, or left at by a field that
+  wouldn't have taken it, its words join the item, shown with Restore, and the field's own snapshot is
+  what parks; an empty field leaving at its source parks the spoken words;
+- otherwise they join the item.
+
+A carry (a refill or a Restore) spends only the item it went out with: words that joined the item while
+it was out stay held.
 
 ## The pump
 

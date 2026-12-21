@@ -1097,17 +1097,19 @@ impl Shell {
             prefs: &self.prefs,
             drawings,
         });
-        for ask in drawings.take_watch_asks() {
+        let asks = drawings.take_watch_asks();
+        let acts: Vec<Act> = drawings.take_acts().collect();
+        let told: Vec<_> = drawings.take_told().collect();
+        for ask in asks {
             self.owed.push(Owed::Next(Next::Watch(ask)));
         }
-        for act in drawings.take_acts() {
+        for act in acts {
             if matches!(act, Act::End(..)) {
-                self.attention.disconnected();
-                self.chat.disconnected();
+                self.pair_lost();
             }
             self.owed.push(Owed::Act(act));
         }
-        for (session, sent) in drawings.take_told() {
+        for (session, sent) in told {
             self.hold.sent(session, sent);
         }
         Some(out)
@@ -2416,6 +2418,10 @@ impl Shell {
             } => self.capture.finished(*generation, *capture_for),
             _ => {}
         }
+        // A lost hold reads the target the box shows before `Runs` forget the pair's main chat.
+        if !self.quit && matches!(event, LinkEvent::State(_)) {
+            self.hold_lost();
+        }
         self.erase_heard(&event);
         if self.quit {
             self.excluding(Instant::now());
@@ -2423,10 +2429,7 @@ impl Shell {
         }
         self.connections_heard(&event);
         match event {
-            LinkEvent::State(_) => {
-                self.hold_lost();
-                self.hold_cancel();
-            }
+            LinkEvent::State(_) => self.hold_cancel(),
             LinkEvent::Connected(ref session) => self.hold_connected(session),
             LinkEvent::RunState {
                 phase: Phase::Thinking | Phase::Answering,
@@ -2477,6 +2480,11 @@ impl Shell {
                 gesture,
                 status,
             } => self.hold_status(generation, gesture, status, Instant::now()),
+            LinkEvent::Data {
+                generation,
+                ref message,
+                ..
+            } => self.hold_data(generation, message),
             _ => {}
         }
         // shortcut: local chat has no Connections state, so a local-only setup shows No model yet
@@ -2883,9 +2891,16 @@ impl Shell {
         let session = self.session.take()?;
         session.close();
         self.forget_scenes();
+        self.pair_lost();
+        Some(Act::End(self.link.clone(), session))
+    }
+
+    /// The shell ends the pair itself: a lost hold's words go home while `Runs` still know the
+    /// pair's main chat, then the chat forgets the pair.
+    fn pair_lost(&mut self) {
+        self.hold_lost();
         self.attention.disconnected();
         self.chat.disconnected();
-        Some(Act::End(self.link.clone(), session))
     }
 }
 

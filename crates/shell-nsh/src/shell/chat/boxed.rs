@@ -158,6 +158,8 @@ pub(crate) enum BoxTold {
         entered: Entered,
     },
     Write(Write),
+    /// A lost brain's spoken words, for a field still empty at the write's source.
+    Fill(Write),
     /// Empties the field that sent `sent`, or only those words once the user typed on.
     Clear {
         write: Write,
@@ -186,6 +188,7 @@ impl fmt::Debug for BoxTold {
                 .field("entered", entered)
                 .finish(),
             Self::Write(write) => f.debug_tuple("Write").field(write).finish(),
+            Self::Fill(write) => f.debug_tuple("Fill").field(write).finish(),
             Self::Clear { write, sent } => f
                 .debug_struct("Clear")
                 .field("write", write)
@@ -306,6 +309,21 @@ enum How {
 impl super::Chat {
     pub(in crate::platform::shell) fn custody<T>(&self, call: impl FnOnce(&mut Custody) -> T) -> T {
         call(&mut self.0.borrow_mut().compose.boxes.custody)
+    }
+
+    /// A lost brain gave back a hold's words for `target`, the box's target now: they come home
+    /// through custody, and a fill goes to its box.
+    pub(in crate::platform::shell) fn hold_home(&self, target: Target, words: Content) {
+        let slot = match target {
+            Target::Kumo => SlotKey::Kumo,
+            Target::Task(thread) => SlotKey::Task(thread),
+            Target::New => return,
+        };
+        let mut m = self.0.borrow_mut();
+        if let Some(fill) = m.compose.boxes.custody.spoken_home(slot, words) {
+            m.tell(BoxTold::Fill(fill));
+        }
+        m.refresh();
     }
 
     /// Custody follows the box before a hold is admitted for it.
