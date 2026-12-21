@@ -72,6 +72,118 @@ fn a_first_step_past_the_caps_writes_nothing_and_keeps_earlier_drawings() {
 }
 
 #[test]
+fn dismissing_a_card_releases_its_charge_without_interrupting_an_unrelated_new_card() {
+    let mut drawing = Drawing::default();
+    let mut store = Store::default();
+    let card = SceneId(1);
+    store.run(
+        &mut drawing,
+        call(1, "first", args("old", &[circles("one", 0, 30)])),
+    );
+    let pending = drawing
+        .handle(call(1, "second", args("peer", &[circles("one", 0, 10)])))
+        .expect("a separate new drawing");
+    let mut output = reply(
+        &mut drawing,
+        &pending,
+        Ok(store.answer(&sent(&pending).expect("lookup").1)),
+    );
+    assert_eq!(trace(&output), ["write step 1"]);
+    let dismissal = drawing
+        .handle(Input::Dismiss {
+            scene: card,
+            revision: 1,
+            cut_revision: 0,
+        })
+        .expect("dismiss one card");
+    merge(&mut output, dismissal);
+    let output = store.settle(&mut drawing, output);
+    assert_eq!(store.cleared, [card]);
+    assert_eq!(
+        trace(&output),
+        [
+            "write step 1",
+            "begin 2",
+            "step 2#0",
+            "removed 1",
+            "clear 1",
+            "end 2 true",
+        ]
+    );
+    assert_eq!(fills(&drawing), [Some(10 * 48)]);
+    assert_eq!(store.log(card).len(), 1, "history still has the step");
+    let output = store.run(
+        &mut drawing,
+        call(1, "third", args("fresh", &[circles("one", 0, 30)])),
+    );
+    assert_eq!(output.calls[0].error, None);
+    assert_eq!(fills(&drawing), [Some(10 * 48), Some(30 * 48)]);
+    assert_eq!(
+        store
+            .visible()
+            .iter()
+            .map(|row| row.scene)
+            .collect::<Vec<_>>(),
+        [SceneId(2), SceneId(3)]
+    );
+}
+
+#[test]
+fn a_dismissal_waiting_behind_a_later_commit_cannot_clear_it() {
+    let mut drawing = Drawing::default();
+    let mut store = Store::default();
+    let card = SceneId(1);
+    store.run(
+        &mut drawing,
+        call(1, "first", args("card", &[circles("one", 0, 10)])),
+    );
+    let mut pending = drawing
+        .handle(call(1, "second", args("card", &[circles("two", 10, 10)])))
+        .expect("a continuation");
+    assert_eq!(trace(&pending), ["write step 2"]);
+    let dismissal = drawing
+        .handle(Input::Dismiss {
+            scene: card,
+            revision: 1,
+            cut_revision: 0,
+        })
+        .expect("a dismissal of the preceding revision");
+    merge(&mut pending, dismissal);
+    let output = store.settle(&mut drawing, pending);
+    assert_eq!(store.cleared, []);
+    assert_eq!(trace(&output), ["write step 2", "step 1#1", "end 1 true"]);
+    assert_eq!(fills(&drawing), [Some(20 * 48)]);
+}
+
+#[test]
+fn a_dismissal_before_a_cut_cannot_clear_the_cut_picture_at_the_same_revision() {
+    let mut drawing = Drawing::default();
+    let mut store = Store::default();
+    let card = SceneId(1);
+    store.run(
+        &mut drawing,
+        call(1, "first", args("card", &[circles("one", 0, 2)])),
+    );
+    let kept = handle(&drawing, card.0, "c0");
+    store.run(&mut drawing, stop(1, card.0, cut(1, vec![kept])));
+    assert_eq!(fills(&drawing), [Some(48)]);
+    let dismiss = |cut_revision| Input::Dismiss {
+        scene: card,
+        revision: 1,
+        cut_revision,
+    };
+    assert_eq!(
+        trace(&store.run(&mut drawing, dismiss(0))),
+        Vec::<String>::new()
+    );
+    assert_eq!(fills(&drawing), [Some(48)]);
+    assert_eq!(
+        trace(&store.run(&mut drawing, dismiss(1))),
+        ["removed 1", "clear 1"]
+    );
+}
+
+#[test]
 fn a_replacement_is_counted_without_its_victims_and_a_refused_one_keeps_them() {
     let mut drawing = Drawing::default();
     let mut store = Store::default();

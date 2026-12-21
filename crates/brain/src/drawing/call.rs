@@ -1182,6 +1182,7 @@ impl Drawing {
             Job::Cut { .. }
             | Job::Shown { .. }
             | Job::Ready { .. }
+            | Job::Dismiss { .. }
             | Job::Unseen { .. }
             | Job::ClearVisible => true,
         });

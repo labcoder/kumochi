@@ -170,6 +170,15 @@ pub enum Input {
         /// The scenes.
         scenes: Vec<SceneId>,
     },
+    /// The user dismissed one presented card.
+    Dismiss {
+        /// The card's scene.
+        scene: SceneId,
+        /// The last committed revision the shell knew about.
+        revision: u32,
+        /// The last effective cut the shell knew about.
+        cut_revision: u32,
+    },
     /// A terminal whole-scene refusal, including a header rejected before its run was known.
     SceneFailed {
         /// The committed scene.
@@ -351,6 +360,11 @@ enum Job {
     Ready {
         scene: SceneId,
         index: u32,
+    },
+    Dismiss {
+        scene: SceneId,
+        revision: u32,
+        cut_revision: u32,
     },
     /// After a Stop's cuts: the stopped run's scenes the shell named no cut for.
     Unseen {
@@ -568,6 +582,7 @@ impl Drawing {
     /// # Errors
     /// [`Stale`] when the input names a closed run, repeats a call or record already taken,
     /// or answers no pending write; nothing changed.
+    #[expect(clippy::too_many_lines, reason = "one dispatch arm per drawing input")]
     pub fn handle(&mut self, input: Input) -> Result<Output, Stale> {
         let mut out = Output::default();
         match input {
@@ -649,6 +664,18 @@ impl Drawing {
                 }
             }
             Input::Clear { scenes } => self.clear(&scenes, &mut out),
+            Input::Dismiss {
+                scene,
+                revision,
+                cut_revision,
+            } => self.enqueue(
+                Job::Dismiss {
+                    scene,
+                    revision,
+                    cut_revision,
+                },
+                &mut out,
+            ),
             Input::SceneFailed { scene } => self.scene_failed(scene, &mut out),
             Input::SceneSkipped { scene } => self.scene_skipped(scene, &mut out),
             Input::ScreenOff => self.screen_off(&mut out),
@@ -909,6 +936,11 @@ impl Drawing {
                 Job::Cut { scene, cut, kind } => self.cut(scene, cut, kind, out),
                 Job::Shown { scene, index } => self.shown(scene, index, out),
                 Job::Ready { scene, index } => self.answered(scene, index, out),
+                Job::Dismiss {
+                    scene,
+                    revision,
+                    cut_revision,
+                } => self.dismiss(scene, revision, cut_revision, out),
                 Job::Unseen { run, named } => self.unseen(run, named, out),
                 Job::ClearVisible => self.clear_visible(out),
             }
@@ -1012,6 +1044,7 @@ impl fmt::Debug for Input {
             Self::ReadyWait => "ReadyWait",
             Self::StepFailed { .. } => "StepFailed",
             Self::Clear { .. } => "Clear",
+            Self::Dismiss { .. } => "Dismiss",
             Self::SceneFailed { .. } => "SceneFailed",
             Self::SceneSkipped { .. } => "SceneSkipped",
             Self::ClearVisible => "ClearVisible",

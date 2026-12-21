@@ -2,10 +2,12 @@
 //! no clock and no operating-system call: the presenter owns one, feeds it events and does what
 //! it answers. An ordinary screen change ends the watch or marks its expected scene stale.
 //! A click can instead invalidate the capture for this release while keeping activated marks.
+//! The same watch owns the bounded set of dismissed handles for its shown screen scene.
 
 use std::time::{Duration, Instant};
 
 use kumochi_protocol::message::{RunId, SceneId};
+use kumochi_scene::Handle;
 
 /// How long screen marks stay up after their answer ends.
 pub(super) const MARKS_KEPT: Duration = Duration::from_secs(60);
@@ -44,6 +46,7 @@ enum State {
 #[derive(Debug, Default)]
 pub(super) struct Watch {
     state: State,
+    dismissed: Vec<Handle>,
     /// Whether any screen scene in this watch lifetime has committed its first activation.
     /// Preserved across successor handoff (`Passing`) and reset on a new arm (`released`).
     activated: bool,
@@ -182,8 +185,25 @@ impl Watch {
             | State::Showing { .. }
             | State::Passing { .. } => return false,
         };
+        if !self.shows(scene) {
+            self.dismissed.clear();
+        }
         self.state = State::Showing { scene, run, ends };
         true
+    }
+
+    pub(super) fn dismiss_mark(&mut self, scene: SceneId, handle: Handle) -> Option<&[Handle]> {
+        if !self.shows(scene) {
+            return None;
+        }
+        if let Err(index) = self.dismissed.binary_search(&handle) {
+            self.dismissed.insert(index, handle);
+        }
+        Some(&self.dismissed)
+    }
+
+    pub(super) fn dismissed_marks(&self, scene: SceneId) -> Option<&[Handle]> {
+        (!self.dismissed.is_empty() && self.shows(scene)).then_some(&self.dismissed)
     }
 
     /// A run ended: its terminal state and its `RunEnd` are both in. A watch expecting that
