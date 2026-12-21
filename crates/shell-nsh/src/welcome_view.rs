@@ -7,12 +7,13 @@ use kumochi_shell_core::runs::Notice;
 use kumochi_shell_core::settings::Error;
 use kumochi_shell_core::strings::{Strings, Text};
 use nsh_base::{SelectEvent, theme};
-use nsh_core::LiveRegion;
 use nsh_core::element::{
     AccessibilityRole, Accessible, ComponentBuilder, Element, Interactive, IntoElement,
-    ParentElement, Signal, Styled, computed, dynamic, element_ref, px, scroll, signal, view,
+    ParentElement, Signal, Styled, computed, dynamic, element_ref, px, reduce_motion, scroll,
+    signal, view,
 };
 use nsh_core::geometry::{Bounds, Length, Points};
+use nsh_core::{LiveRegion, RevealOptions, ScrollAlignment};
 
 use super::erase::{Press, Screen};
 use super::settings_view::Settings;
@@ -160,6 +161,7 @@ const TOUR: [Text; 3] = [Text::TourHome, Text::TourMore, Text::TourShortcut];
 /// refused finish's line. The footer's Finish is the way past the tour.
 fn ready_page(screen: Signal<Screen>, strings: &Strings) -> impl IntoElement {
     let touring = signal(false);
+    let tips = element_ref();
     view()
         .gap(|| px(length(Size::GapGroupHeader, 8.0)))
         .child(body(strings.get(Text::OnboardingReadyHelp)))
@@ -171,7 +173,18 @@ fn ready_page(screen: Signal<Screen>, strings: &Strings) -> impl IntoElement {
                             strings.get(Text::OnboardingTour),
                             Kind::Secondary,
                             || false,
-                            move || touring.set(!touring.get_untracked()),
+                            move || {
+                                let open = !touring.get_untracked();
+                                touring.set(open);
+                                if open {
+                                    // At large text the tips open below what shows of the page.
+                                    tips.reveal(
+                                        RevealOptions::default()
+                                            .vertical(ScrollAlignment::Nearest)
+                                            .animated(!reduce_motion()),
+                                    );
+                                }
+                            },
                         )
                         .expanded(move || Some(touring.get())),
                     ),
@@ -181,6 +194,7 @@ fn ready_page(screen: Signal<Screen>, strings: &Strings) -> impl IntoElement {
                 // polite changes at once it keeps only the last.
                 .child(
                     view()
+                        .element_ref(&tips)
                         .accessibility_live_region(|| LiveRegion::Polite)
                         .overflow_hidden()
                         .h(move || {

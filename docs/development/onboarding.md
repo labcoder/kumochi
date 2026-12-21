@@ -111,9 +111,12 @@ tips are one text, a line each, mounted empty in a polite live region of no heig
 the press. The Windows and macOS backends announce a text that changes in a live region, not one
 that is newly mounted, and Windows asks a reader to keep only the most recent of several polite
 changes, so three texts changing together could lose all but the last.
-Focus stays on the button. The choice is the page's own state: the pump isn't told,
-nothing is timed or saved, and leaving Ready forgets it. A fuller tutorial would replace the
-three tips behind the same button.
+Focus stays on the button. The press that opens the tips also scrolls the page to them
+(`reveal`, nearest): at large text they open below what shows, so the page moves as little as
+shows them all, or puts their start at the top where they are taller than that. It glides there,
+or jumps when the user asked for less motion. Hiding them scrolls nothing. The choice is the
+page's own state: the pump isn't told, nothing is timed or saved, and leaving Ready forgets it.
+A fuller tutorial would replace the three tips behind the same button.
 
 While Welcome owns the window, the peek, typing and Settings don't open over it. The dock can
 open the peek and Chat again after deferral. A stopped link still offers tray Retry but cannot
