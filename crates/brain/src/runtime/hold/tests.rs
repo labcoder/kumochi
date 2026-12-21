@@ -8,6 +8,7 @@ use crate::tap::Tap;
 use crate::test_support::{self, Scratch};
 use kumochi_protocol::message::GestureId;
 
+mod attached;
 pub(in crate::runtime) mod screen_hold;
 mod typed_screen;
 
