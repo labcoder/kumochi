@@ -636,18 +636,17 @@ impl Painter {
         let Report::Frame { submission, .. } = *event.as_report() else {
             return;
         };
-        if !self.renderer.owns_event(event)
-            || !self
-                .flights
-                .iter()
-                .flatten()
-                .any(|flight| flight.id == submission && self.counts(flight))
-        {
+        if !self.renderer.owns_event(event) || self.hold_receipt == HoldReceipt::Refused {
             return;
         }
-        if self.hold_receipt == HoldReceipt::Refused {
+        let Some(flight) = self
+            .flights
+            .iter()
+            .flatten()
+            .find(|flight| flight.id == submission && self.owns_flight(flight))
+        else {
             return;
-        }
+        };
         let Some((hold, answer)) = event.hold_frame().filter(|(hold, _)| self.same_hold(*hold))
         else {
             return;
@@ -657,7 +656,7 @@ impl Painter {
         };
         match answer {
             Some(Err(())) => self.hold_receipt = HoldReceipt::Refused,
-            _ if hold.frozen_at != current.frozen_at => {}
+            _ if !self.counts(flight) || hold.frozen_at != current.frozen_at => {}
             Some(Ok(at)) => {
                 self.shown_hold.set_hold(hold);
                 self.hold_receipt = HoldReceipt::Drawn(at);
@@ -667,12 +666,12 @@ impl Painter {
         }
     }
 
+    fn owns_flight(&self, flight: &Flight) -> bool {
+        flight.connection == self.connection && self.host == Some(flight.host)
+    }
+
     fn counts(&self, flight: &Flight) -> bool {
-        flight.connection == self.connection
-            && self.host == Some(flight.host)
-            && self.shown
-            && !self.uncertain
-            && flight.seq >= self.fence
+        self.owns_flight(flight) && self.shown && !self.uncertain && flight.seq >= self.fence
     }
 
     /// The host the owner must retire, refusing what it showed: a receipt of it is past its

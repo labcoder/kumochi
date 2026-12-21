@@ -1666,11 +1666,13 @@ flowchart LR
   clock only after the swap chain accepts the frame. This is not a compositor display timestamp:
   FIFO can retain an accepted frame before the user sees it. An oversized or over-budget mask can
   draw the pictures without hold ink; that gesture remains ineligible even if it later expires
-  to blank or releases on another display. A secondary release with a primary frame in flight
-  keeps its trail and waits for the primary mask decision before asking for cover, using the
-  same key-up deadline. A refusal or unresolved deadline is voice only; a successful answer does
-  not send primary ink to the secondary. A stroke that was not refused may freeze as a valid blank.
-  A barrier, hidden or ended host clears the live mask. No unsupported case repaints it as an opaque line.
+  to blank or releases on another display. A picture cut fences older presentation receipts but
+  not a mask refusal for the same hold, host, and connection. A secondary release with a primary
+  frame in flight keeps its trail and waits for the primary mask decision before asking for cover,
+  using the same key-up deadline. A refusal or unresolved deadline is voice only; a successful
+  answer does not send primary ink to the secondary. A stroke that was not refused may freeze as a
+  valid blank. A barrier, hidden or ended host clears the live mask. No unsupported case repaints
+  it as an opaque line.
 - **GPU.** `Gpu::open` makes the slot's vertex, index and piece buffers at the caps of an edge
   and a core, `LINE_VERTICES` and `LINE_INDICES` (2 × `ROUND_VERTICES`, 2 ×
   `ROUND_INDICES`) and 2 pieces, and charges them to the budget: 3,162,176 bytes.

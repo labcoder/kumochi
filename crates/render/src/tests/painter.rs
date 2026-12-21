@@ -395,6 +395,39 @@ fn a_refusal_from_the_same_gesture_but_a_different_hold_start_cannot_poison_the_
 }
 
 #[test]
+fn a_picture_cut_fences_admission_but_not_the_current_strokes_refusal() {
+    for (reconnect, mask, refused) in [
+        (false, Ok(0), false),
+        (false, Err(()), true),
+        (true, Err(()), false),
+    ] {
+        let (_, frames, now) = presenter(&[OTHER]);
+        let (mut painter, inbox) = painter();
+        shown_host(&mut painter, &inbox, &frames, now);
+        let line = timed_line(now);
+        painter.set_hold(line);
+        assert!(painter.paint(&frames.borrow(), now).submitted);
+        let queued = answer(&inbox, Outcome::Presented).with_hold(Some(mask));
+
+        painter.cut(&frames.borrow(), now);
+        if reconnect {
+            painter.reconnect();
+        }
+        painter.take(queued, &frames.borrow(), now);
+
+        assert!(
+            !painter.moving_hold_admitted(line.gesture),
+            "a cut still fences positive evidence"
+        );
+        assert_eq!(
+            painter.hold_refused(),
+            refused,
+            "only a current gesture's denial survives the picture fence"
+        );
+    }
+}
+
+#[test]
 fn cut_hide_and_host_loss_permanently_invalidate_the_frozen_ink() {
     for interruption in ["cut", "hide", "loss"] {
         let (_, frames, now) = presenter(&[OTHER]);

@@ -2092,7 +2092,7 @@ fn a_stable_secondary_display_releases_without_the_primary_trail() {
 
 #[test]
 fn a_refused_primary_stroke_cannot_release_on_a_stable_secondary_display() {
-    for key_first in [false, true] {
+    for (key_first, cut) in [(false, false), (true, false), (false, true)] {
         let now = Instant::now();
         let point = PhysicalPoint([-320, 180]);
         let (mut shell, stage, heard) = screen_ready(now);
@@ -2115,6 +2115,10 @@ fn a_refused_primary_stroke_cannot_release_on_a_stable_secondary_display() {
         let refused = stage.hold_refused().expect("the primary was refused");
         told(&heard);
         let now = now + Duration::from_nanos(1);
+        if cut {
+            shell.drive(|driver| kumochi_shell_core::presenter::owner::Port::cut(driver));
+            shell.drawn();
+        }
         if key_first {
             release(&mut shell, point, now);
             assert!(
