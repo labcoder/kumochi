@@ -64,7 +64,8 @@ const ATTACH_SEAL_DEPENDENCIES: [&str; 3] = ["image", "thiserror", "zeroize"];
 /// for them, because a listed dependency could bring one in.
 const FRAMEWORKS: [&str; 2] = ["gpui", "nsh"];
 
-/// The crates the renderer may depend on directly, dev-dependencies included. `windows` is the
+/// The crates the renderer may depend on directly, dev-dependencies included. `bytemuck` lets the
+/// two mutually exclusive line formats share a fixed scratch reservation. `windows` is the
 /// stage side's platform module's: the compositor visual, and the Direct3D calls wgpu doesn't wrap;
 /// `windows-core` is what its `#[implement]` expands to; `windows-numerics` holds the point
 /// Direct2D draws text at; `objc2-core-foundation`, `objc2-core-text` and `objc2-core-graphics`
@@ -73,8 +74,9 @@ const FRAMEWORKS: [&str; 2] = ["gpui", "nsh"];
 /// their completion handler and the stage thread's one semaphore; `objc2-app-kit`,
 /// `objc2-foundation` and `objc2-quartz-core` are the Mac's host panel, owned on main, and the
 /// layers it hosts.
-const RENDER_DEPENDENCIES: [&str; 21] = [
+const RENDER_DEPENDENCIES: [&str; 22] = [
     "block2",
+    "bytemuck",
     "dispatch2",
     "kumochi-protocol",
     "kumochi-render",
