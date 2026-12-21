@@ -32996,7 +32996,7 @@ mod views {
     struct OptionalItemPageProps {}
 
     thread_local! {
-        static SHOWN: Cell<Option<crate::element::Signal<bool>>> = const { Cell::new(None) };
+        static SHOWN: Cell<Option<Signal<bool>>> = const { Cell::new(None) };
     }
 
     impl Component for OptionalItemPage {
@@ -63228,7 +63228,7 @@ mod each_updates {
 
     thread_local! {
         /// Whether [`Vanishing`] shows its [`GoneTip`].
-        static SHOWN: Cell<Option<crate::element::Signal<bool>>> = const { Cell::new(None) };
+        static SHOWN: Cell<Option<Signal<bool>>> = const { Cell::new(None) };
     }
 
     /// A tip that, as it renders, has the view holding it drop it: its
