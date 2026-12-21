@@ -141,9 +141,10 @@ sequenceDiagram
 
 A move to another conversation makes NativeShell's field again (`BoxState::seat`), and NativeShell
 drops a field's listeners at the render that replaces it. So the box leaves first: in the update that
-moves, its editor leaves and the old field goes read-only while it still listens, and only a commit
-later is the field made again, with the editor entering the new slot and taking the focus
-(`typing::field`). A key the old field hears until then is late words for the draft it left.
+moves, its editor leaves and the old field goes read-only while it still listens, and only at the
+next display frame, a turn of the engine after that commit, is the field made again, with the
+editor entering the new slot and taking the focus (`typing::field`, `typing::focus_box`). A key the
+old field hears until then is late words for the draft it left.
 
 ~~~mermaid
 sequenceDiagram
@@ -155,7 +156,7 @@ sequenceDiagram
   Note over F: read-only from this commit, still listening
   F->>E: key typed before the read-only landed
   E->>P: late(source + 1 edit, words)
-  Note over F,E: a commit later: field made again
+  Note over F,E: next display frame (a later turn): field made again
   E->>P: enter(new slot)
 ~~~
 

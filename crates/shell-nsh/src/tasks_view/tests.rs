@@ -1709,6 +1709,10 @@ mod detail {
             core: &mut Core<TextEngine>,
             events: Vec<NativeEvent>,
         ) -> Vec<MountItem> {
+            // A later turn of the engine: the display frame the last commit asked for came first.
+            if core.wants_frame() {
+                core.run_frame(nsh_core::time::now());
+            }
             for event in events {
                 let (tasks, composer, _) = self.shell.chat.card_route();
                 match &event {
@@ -1739,6 +1743,18 @@ mod detail {
                 .filter(|frame| !matches!(frame, DataToBrain::PageRequest { .. }))
                 .collect()
         }
+    }
+
+    /// The rest of the engine's turn after an event: its component tasks, then its one commit.
+    fn turn(core: &mut Core<TextEngine>) -> Vec<MountItem> {
+        core.run_component_tasks();
+        core.commit().map_or_else(Vec::new, |batch| batch.items)
+    }
+
+    /// The engine's next turn, a display frame later.
+    fn next_frame(core: &mut Core<TextEngine>) -> Vec<MountItem> {
+        core.run_frame(nsh_core::time::now());
+        turn(core)
     }
 
     fn press(core: &mut Core<TextEngine>, id: NodeId) {
@@ -1961,11 +1977,10 @@ mod detail {
         drop(panel.pump(&mut core));
         assert_eq!(words(), ("card words".into(), "Kumo words".into(), None));
         press(&mut core, labelled_input(&items, "Tasks"));
-        core.commit().expect("the pane shows first");
-        core.run_component_tasks();
-        let returned = core.commit().expect("New's own field");
+        drop(turn(&mut core));
+        let returned = next_frame(&mut core);
         assert_ne!(
-            labelled_input(&returned.items, "Start a task"),
+            labelled_input(&returned, "Start a task"),
             labelled_input(&items, "Message Kumo"),
             "New has a field of its own"
         );
@@ -2021,9 +2036,12 @@ mod detail {
         assert_eq!(words(), (String::new(), "task words".into(), None));
         press(&mut core, labelled_input(&items, "Chat"));
         drop(panel.pump(&mut core));
+        // The box enters Kumo's slot at the next frame, once the task's field went read-only.
+        drop(panel.pump(&mut core));
         assert!(chat.card_route() == (None, Some(current.clone()), Open::Task(CARD)));
         assert_eq!(words(), (String::new(), "Kumo words".into(), None));
         press(&mut core, labelled_input(&items, "Tasks"));
+        drop(panel.pump(&mut core));
         drop(panel.pump(&mut core));
         assert!(
             matches!(chat.card_route(), (Some(entered), Some(visit), Open::Task(CARD))
@@ -2067,12 +2085,9 @@ mod detail {
         core.input_changed(old, "task words, late", 2);
         assert!(core.component_event(old, EventKind::ChangeText, &late));
         assert!(core.component_event(old, EventKind::SubmitEditing, &late));
-        // Its box left, so this commit makes it read-only and keeps it listening: an edit the
-        // platform delivers before the field is made again still reaches task 3.
-        let left = core
-            .commit()
-            .expect("the task's field goes read-only")
-            .items;
+        // Its box left, so this turn's commit makes it read-only and keeps it listening: an edit
+        // the platform delivers before the next frame makes the field again still reaches task 3.
+        let left = turn(&mut core);
         let locked = (left.iter()).any(|item| {
             matches!(item, MountItem::Input { id, config } if *id == old && !config.editable)
         });

@@ -314,9 +314,8 @@ fn new_task_hands_the_box_the_focus_once_it_shows() {
         count: 1,
     };
     core.component_event(labelled(&items, "pump"), EventKind::ChangeText, &edit);
-    let mut shown = core.commit().expect("New shown").items;
-    core.run_component_tasks();
-    let made = core.commit().map_or_else(Vec::new, |batch| batch.items);
+    let mut shown = turn(&mut core);
+    let made = next_frame(&mut core);
     assert_eq!(
         focused(&shown),
         Vec::<NodeId>::new(),
@@ -326,9 +325,8 @@ fn new_task_hands_the_box_the_focus_once_it_shows() {
     shown.extend(made);
     items.extend(shown);
     click_tab(&mut core, &items, "Chat");
-    let chat = core.commit().expect("Chat selected").items;
-    core.run_component_tasks();
-    let made = core.commit().expect("Kumo's field made").items;
+    let chat = turn(&mut core);
+    let made = next_frame(&mut core);
     assert_eq!(
         focused(&chat),
         Vec::<NodeId>::new(),
@@ -425,9 +423,8 @@ fn clicking_chat_from_an_open_task_focuses_kumos_box() {
     activate_tab(&mut core, tab_node(&items, "Tasks"));
     items.extend(core.commit().expect("Tasks selected").items);
     click_tab(&mut core, &items, "Chat");
-    let chat = core.commit().expect("Chat selected").items;
-    core.run_component_tasks();
-    let made = core.commit().expect("Kumo's field made").items;
+    let chat = turn(&mut core);
+    let made = next_frame(&mut core);
     let focused = |batch: &[MountItem]| {
         batch
             .iter()
@@ -1393,6 +1390,18 @@ fn tab_node(items: &[MountItem], label: &str) -> NodeId {
 }
 
 /// A click lands on the tab's label view, which activates the tab.
+/// The rest of the engine's turn after an event: its component tasks, then its one commit.
+fn turn(core: &mut Core<TextEngine>) -> Vec<MountItem> {
+    core.run_component_tasks();
+    core.commit().map_or_else(Vec::new, |batch| batch.items)
+}
+
+/// The engine's next turn, a display frame later.
+fn next_frame(core: &mut Core<TextEngine>) -> Vec<MountItem> {
+    core.run_frame(nsh_core::time::now());
+    turn(core)
+}
+
 fn click_tab(core: &mut Core<TextEngine>, items: &[MountItem], name: &str) {
     let tab = tab_node(items, name);
     let label = items

@@ -2643,13 +2643,13 @@ stateDiagram-v2
   (`surface_view::seat`, `typing::field_input`): each move to another target makes the field again, so
   no undo or input-method state crosses targets; custody keeps each address's words apart in its
   slots. The move leaves first (`BoxEditor::hold`): the old field goes read-only while it still
-  listens, and a commit later the field is made again and the box enters the new slot, so an edit
-  or input-method commit the old field hears until then is late words for its own draft, and its
-  Enter sends nothing (custody.md, "Late words"). New and the task the pump named from it keep one
-  field, and so does a return through the overview to the same target. The new field takes the
-  focus when the old one had it (`auto_focus`), and a move that asks for the box (activating Chat,
-  New task) focuses it once the next update has rendered (`typing::focus_box`). A key the platform
-  delivers only after the field is made again, and an input-method composition not yet committed,
+  listens, and at the next display frame, a turn after that commit, the field is made again and the
+  box enters the new slot, so an edit or input-method commit the old field hears until then is late
+  words for its own draft, and its Enter sends nothing (custody.md, "Late words"). New and the task
+  the pump named from it keep one field, and so does a return through the overview to the same
+  target. The new field takes the focus when the old one had it (`auto_focus`), and a move that asks
+  for the box (activating Chat, New task) focuses it once that frame's update has rendered
+  (`typing::focus_box`). A key the platform delivers only after the field is made again, and an input-method composition not yet committed,
   aren't read back (custody.md, "Not here").
 - **Done (M5).** A Done task open on the shown tab is acknowledged with
   `Attention::acknowledge_open` as it opens, as the tab returns to it, and when

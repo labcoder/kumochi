@@ -281,11 +281,11 @@ pub(crate) fn tab_ref(refs: [ElementRef; 3], tab: Tab) -> Option<ElementRef> {
         .map(|(_, control)| control)
 }
 
-/// Focuses the message box once the next update has rendered: a move to another address makes the
-/// field again a commit later (`field`), and a focus asked of the field it takes down would go
-/// with it.
+/// Focuses the message box once the next display frame's update has rendered: a move to another
+/// address makes the field again then (`field`), and a focus asked of the field it takes down
+/// would go with it.
 pub(crate) fn focus_box(field: ElementRef) {
-    drop(nsh_core::element::spawn(async move {
+    drop(request_animation_frame(move |_| {
         after_render(move || field.focus());
     }));
 }
@@ -304,8 +304,9 @@ pub(crate) struct BoxState {
     pub(crate) admitted: Signal<bool>,
     pub(crate) composer: Signal<Composer>,
     pub(crate) refusal: Signal<Option<Text>>,
-    /// Advances when the box addresses another conversation: the box leaves, and a turn later the
-    /// field is made again and the box enters, so the old field is read-only before it goes.
+    /// Advances when the box addresses another conversation: the box leaves, and at the next
+    /// display frame the field is made again and the box enters, so the old field is read-only
+    /// before it goes.
     pub(crate) seat: Memo<u64>,
     /// The box's name and placeholder: who it addresses.
     pub(crate) hint: Memo<String>,
@@ -408,13 +409,14 @@ pub(crate) fn field(
         }
     });
     // The old field hears keys until it goes read-only, so the box leaves first and the field is
-    // made again a turn later: those keys are late words for the draft it left (custody.md).
+    // made again at the next display frame, a turn after the read-only commit: those keys are
+    // late words for the draft it left (custody.md).
     let keyed = nsh_core::element::signal(state.seat.get_untracked());
     effect(move || {
         let seat = state.seat.get();
         untracked(|| {
             if seat == keyed.get() {
-                // Back before its field was made again, whose task this run cancelled.
+                // Back before its field was made again, whose frame this run cancelled.
                 if editor.release() && admitted.get() {
                     editor.follow(composer.with(|c| c.slot));
                 }
@@ -425,7 +427,7 @@ pub(crate) fn field(
                 return;
             }
             editor.hold();
-            drop(nsh_core::element::spawn(async move {
+            drop(request_animation_frame(move |_| {
                 keyed.set(state.seat.get_untracked());
                 editor.release();
                 if admitted.get_untracked() {
@@ -2685,6 +2687,12 @@ mod tests {
         assert_eq!(values(&mut core, input), [], "once");
     }
 
+    /// The next display frame, and the component tasks waiting for it.
+    fn frame(core: &mut Core<TextEngine>) {
+        core.run_frame(nsh_core::time::now());
+        core.run_component_tasks();
+    }
+
     fn seated() -> (Signal<u64>, Signal<bool>) {
         SEATED.get().expect("mounted")
     }
@@ -2758,6 +2766,7 @@ mod tests {
             admitted.set(false);
             seen();
         });
+        frame(&mut core);
         let after = phases(&mut core, |seen| seen());
         let shown = phases(&mut core, |seen| {
             seated().1.set(true);
@@ -2791,6 +2800,7 @@ mod tests {
                 seen.set(Some(editor.phase.get_untracked()));
             }),
         );
+        frame(&mut core);
         let after = phases(&mut core, |seen| seen());
         assert_eq!(
             (during.get(), after),
