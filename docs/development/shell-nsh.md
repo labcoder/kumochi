@@ -2192,6 +2192,13 @@ sequenceDiagram
   at its `if_at`. A sent press's clear keeps a draft retyped after an observed erase whole;
   otherwise it takes only the sent words off a field that still begins with them. Words that
   come home show in an untouched box, or else as the slot's "Not sent" item with Restore.
+- **Writes reach the field.** The field, and a Needs you card's reply field, show
+  `BoxEditor::value`: the draft, stamped with how many writes changed it. Each such write sends
+  the draft to the core again even when its words didn't change, so a takeover replaces a late
+  edit the read-only field refused instead of leaving it shown under a different draft. The core
+  sends nothing when the field already shows those words. Edits, declined writes and a clear that
+  keeps a retyped draft never stamp, and the platform still drops a value the field's newer edit
+  count outdates.
 - **Over speech.** A press only queued speech keeps out cuts it, as a hold does (the hold owner's
   "Hold over speech"), and waits on that run's drain as a `DrainSend`, which carries its permit
   and the pressed words, so those words go when the pair takes turns even after an edit; only the
@@ -3887,6 +3894,35 @@ same git revision. The root patches the existing `longbridge/nsh` source rather 
 a fork. `cargo xtask check-vendor` checks the resolved paths and patch records. On an
 upgrade, re-vendor the packages and their Apache licence, then reapply or retire the patches.
 
+For path-only file requests, the shared `EventPayload::FileRequest` formatter shows the request
+ID, path count and failure status, never the paths or error text. `JsEvent` forwards to that
+formatter; the waiting task still receives the original paths or error. Unsupported requests
+have fixed messages on both desktops. Windows reports thread-start failure with a fixed warning
+and logs only the HRESULT for open/save dialog failures.
+This hardens diagnostics before delivery; it does not enable a picker or change `pick_files`.
+
+`nsh-core` also has a dormant, single-file `element::pick_path_for` request. It requires
+the render-captured window and a separate, per-engine backend. Neither desktop registers
+one. Ordinary file-dialog support does not opt in, and refusal never opens a fallback.
+Copies of `FileRequest::OwnedOpen` share one start right. Cancellation before claim rules
+out a start even if a batch is lost. After claim it requests closure; only the running
+owner can acknowledge cleanup. Losing that owner leaves the request unretired.
+
+An empty root file event wakes the waiter. The path stays on the ticket until the unique
+future takes it or cancellation discards it, even after native retirement. The ticket keeps
+only fixed errors, never backend diagnostics. The mounted window tracks choices through
+transfer, independently of the wake slot. Detaching it or an ancestor, disposing the render
+owner or dropping the waiter revokes an unclaimed choice. A choice transfers only while the
+window's render owner and every owner above it are live, so no cleanup can take one while the
+window or an enclosing branch is being disposed. Closing a window revokes every pending choice
+before it runs any close callback, so one callback cannot start a sibling; if one panics, the
+remaining closes are skipped but every waiter is still woken. The waiter is armed before the
+host is notified, so an unwinding notifier still revokes the request. A detached window stays
+closed to new requests even if it is attached again. Window records drop before the
+reactive graph, so shutdown requests closure outside graph teardown. A caller must keep the same
+control through cleanup and result disposal or transfer: retirement alone does not prove
+disposal. No file is read and no attachment is authorized by this request.
+
 Ordinary workspace tests don't run the vendored core and engine tests. CI runs their library
 tests only for changes under `vendor/`, in a disposable NativeShell source tree at the pin.
 It verifies that the recorded patches reproduce the vendored source and unit ledgers.
@@ -4216,6 +4252,13 @@ selection. Multiline fills accept LF, not CR, so the text round-trips. The adapt
 the whole native write and restores the prior draft and selection on failure. Lowering the
 limit doesn't truncate a draft or block deletions. CI runs
 `text_input::sensitive` and focused ordinary RichEdit checks with the pinned gallery fonts.
+
+The `nsh-core` patch adds `Input::stamped_value` (`Prop::StampedValue`, `nsh_core::StampedValue`),
+for the message box's writes. The core takes it as `value`; the stamp only makes the element send
+it again when the text did not change, so the core compares it once more with what the input last
+reported. No backend changes. A sensitive input refuses it like `value`, and its Debug prints
+only the length and stamp. Its tests, `stamp` in the core's library tests, run in the pinned
+source tree with the patches applied, as above.
 
 The `nsh-core` patch finishes a computation that a read earlier in its own run disposed, such as a
 list letting a row go while one of the row's memos catches up (OSC-1727). Upstream stops that run

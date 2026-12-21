@@ -494,7 +494,7 @@ fn field_input(
             // The name a screen reader says as Chat opens and focuses it.
             .label(move || SharedString::from(hint.get()))
             .placeholder(move || hint.get())
-            .value(editor.draft)
+            .stamped_value(editor.value())
             // Until custody's takeover lands, the field holds nothing it may change.
             .readonly(move || !admitted.get() || editor.phase.get() != Phase::Writes)
             .multiline(true)
@@ -2462,5 +2462,186 @@ mod tests {
         );
         assert_eq!(enter, "Enter");
         assert_eq!(asked(false), Vec::<String>::new(), "hiding changes nothing");
+    }
+
+    type Step =
+        Box<dyn FnOnce(crate::platform::box_editor::Editors, Signal<compose::Composer>, BoxEditor)>;
+
+    thread_local! {
+        static STEPS: std::cell::Cell<Option<async_channel::Sender<Step>>> = const { std::cell::Cell::new(None) };
+    }
+
+    /// A box on Kumo's slot whose field stays mounted while custody moves it between slots; the
+    /// test runs each step inside the view.
+    struct Relinking;
+
+    impl Component for Relinking {
+        type Props = ();
+        type Event = NoEvent;
+
+        fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+            use crate::platform::box_editor::Editors;
+            use kumochi_shell_core::custody::{Custody, SlotKey};
+
+            let editors = Editors::new();
+            let composer = signal(compose::Composer {
+                online: true,
+                slot: Some((SlotKey::Kumo, Custody::default().pane())),
+                ..compose::Composer::default()
+            });
+            let editor = BoxEditor::new(editors);
+            let (step, steps) = async_channel::unbounded::<Step>();
+            STEPS.set(Some(step));
+            drop(nsh_core::element::spawn(async move {
+                while let Ok(step) = steps.recv().await {
+                    step(editors, composer, editor);
+                }
+            }));
+            let state = BoxState {
+                editor,
+                composer,
+                ..BoxState::fixture("", signal(true))
+            };
+            field(element_ref(), state, || false, (), quiet())
+        }
+    }
+
+    /// The mounted relinking box, its field, and a runner of steps that answers with the values
+    /// the field was sent and whether the field was made again.
+    fn relinking() -> (Core<TextEngine>, nsh_core::NodeId) {
+        let mut core = Core::new(
+            TextEngine::default(),
+            Extent::new(Points(520.0), Points(600.0)),
+        );
+        core.set_tokens(palette::tokens().expect("the product theme"));
+        core.mount_root(&Root::new::<Relinking>(|| ()));
+        let items = core.commit().expect("the box mounted").items;
+        let input = items
+            .iter()
+            .find_map(|i| match i {
+                MountItem::Input { id, .. } => Some(*id),
+                _ => None,
+            })
+            .expect("one editor");
+        (core, input)
+    }
+
+    fn step(core: &mut Core<TextEngine>, step: Step) {
+        let steps = STEPS.take().expect("mounted");
+        steps.try_send(step).expect("the view runs steps");
+        STEPS.set(Some(steps));
+        core.run_component_tasks();
+    }
+
+    /// The values sent to `input` since the last commit, failing if the field was made again.
+    fn values(core: &mut Core<TextEngine>, input: nsh_core::NodeId) -> Vec<(String, u32)> {
+        let Some(batch) = core.commit() else {
+            return Vec::new();
+        };
+        assert!(
+            !batch.items.iter().any(|i| matches!(i,
+                MountItem::Delete { id } | MountItem::Remove { id } if *id == input)),
+            "the field stays"
+        );
+        (batch.items.iter())
+            .filter_map(|i| match i {
+                MountItem::InputValue { id, text, count } if *id == input => {
+                    Some((text.clone(), *count))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Custody moves the box to Task 3's slot; then, before its takeover lands, the read-only
+    /// field reports an edit that was already on its way, which the box refuses.
+    fn relink_past(core: &mut Core<TextEngine>, input: nsh_core::NodeId, late: &str) {
+        use kumochi_shell_core::custody::SlotKey;
+        use nsh_core::{EventKind, EventPayload};
+
+        step(
+            core,
+            Box::new(|_, composer, _| {
+                composer.update(|c| {
+                    let pane = c.slot.map(|(_, pane)| pane);
+                    c.slot = pane
+                        .map(|pane| (SlotKey::Task(kumochi_protocol::message::ThreadId(3)), pane));
+                });
+            }),
+        );
+        core.input_changed(input, late, 1);
+        let typed = EventPayload::Text {
+            text: late.into(),
+            count: 1,
+        };
+        core.component_event(input, EventKind::ChangeText, &typed);
+    }
+
+    fn take_over(core: &mut Core<TextEngine>, words: &'static str) {
+        step(
+            core,
+            Box::new(move |editors, _, _| editors.took_for_tests(words)),
+        );
+    }
+
+    /// An empty draft taking over the same field is a write of its own: the field is sent the
+    /// empty words once, replacing the late edit it showed, with the edit count it is based on.
+    /// Mutation: bind the draft as a plain value, which isn't sent again while it stays empty.
+    #[test]
+    fn an_empty_takeover_on_the_same_field_sends_its_empty_words_once() {
+        let (mut core, input) = relinking();
+        take_over(&mut core, "");
+        assert_eq!(values(&mut core, input), [], "the field already shows it");
+        relink_past(&mut core, input, "x");
+        assert_eq!(values(&mut core, input), [], "no write yet");
+        take_over(&mut core, "");
+        assert_eq!(
+            values(&mut core, input),
+            [(String::new(), 1)],
+            "the relinked empty draft"
+        );
+        assert_eq!(values(&mut core, input), [], "once");
+    }
+
+    /// The box hands its field over with "a" and refuses a late edit, "ab", that was already on
+    /// its way; when it takes the slot back with "a" in one reactive turn, the equal words still
+    /// reach the field and replace the refused edit, rather than leaving "ab" shown under a draft
+    /// of "a". Mutation: as above.
+    #[test]
+    fn an_equal_takeover_replaces_a_refused_late_edit() {
+        use kumochi_shell_core::custody::SlotKey;
+        use nsh_core::{EventKind, EventPayload};
+
+        let (mut core, input) = relinking();
+        take_over(&mut core, "a");
+        assert_eq!(values(&mut core, input), [("a".to_owned(), 0)]);
+        step(&mut core, Box::new(|_, _, editor| editor.leave()));
+        core.input_changed(input, "ab", 1);
+        let typed = EventPayload::Text {
+            text: "ab".into(),
+            count: 1,
+        };
+        core.component_event(input, EventKind::ChangeText, &typed);
+        assert_eq!(
+            values(&mut core, input),
+            [],
+            "the refused edit stays native"
+        );
+        step(
+            &mut core,
+            Box::new(|editors, composer, editor| {
+                let slot = composer.with_untracked(|c| c.slot);
+                nsh_core::element::batch(|| {
+                    editor.follow(slot.map(|(_, pane)| (SlotKey::Kumo, pane)));
+                    editors.took_for_tests("a");
+                });
+            }),
+        );
+        assert_eq!(
+            values(&mut core, input),
+            [("a".to_owned(), 1)],
+            "the equal draft replaces the refused edit"
+        );
+        assert_eq!(values(&mut core, input), [], "once");
     }
 }
