@@ -22,6 +22,7 @@ use kumochi_protocol::message::{
     RunOrigin, ScreenHolds, ScreenOff, SettingsView, ThreadId, UserError,
 };
 use kumochi_scene::deferred::Deferred;
+use kumochi_shell_core::runs::{ClearChatUpdate, PrivacyUpdate};
 use std::time::Instant;
 
 /// How long a narrated drawing fixture waits for its session's Conducted voice.
@@ -55,6 +56,9 @@ impl Presence {
                     self.show_error(&error, Source::Drawing { thread, run }, cx);
                 }
                 LinkEvent::State(state) => {
+                    let _update = self
+                        .runs
+                        .apply_privacy(&mut self.voice.state, &LinkEvent::State(state));
                     self.recover_hold(cx);
                     self.cancel_voice(cx);
                     self.retire_issue_review(cx);
@@ -238,21 +242,21 @@ impl Presence {
                     last_run,
                     ..
                 } => self.thread_deleted(thread, outcome, last_run, cx),
-                LinkEvent::ProfileErase {
-                    generation,
-                    request,
-                    state,
-                    maintenance,
-                } => {
-                    if let Some(update) =
-                        self.runs
-                            .profile_erased(generation, request, state, maintenance)
-                    {
-                        tracing::info!(?update, "profile erase");
+                event @ (LinkEvent::ProfileErase { .. } | LinkEvent::MainChatCleared { .. }) => {
+                    match self.runs.apply_privacy(&mut self.voice.state, &event) {
+                        Some(PrivacyUpdate::Erase(update)) => {
+                            tracing::info!(?update, "profile erase");
+                        }
+                        Some(PrivacyUpdate::Clear(ClearChatUpdate::CleanupPending {
+                            credit,
+                            ..
+                        })) => {
+                            self.grant(credit);
+                        }
+                        _ => {}
                     }
                 }
-                LinkEvent::MainChatCleared { .. }
-                | LinkEvent::ScreenOfferAnswered { .. }
+                LinkEvent::ScreenOfferAnswered { .. }
                 | LinkEvent::HistoryCleanupPending { .. }
                 | LinkEvent::LinkPreview { .. }
                 | LinkEvent::VoicePreview { .. }

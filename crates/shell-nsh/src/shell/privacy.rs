@@ -2,8 +2,8 @@
 
 use std::time::Instant;
 
-use kumochi_protocol::message::{ClearChatOutcome, ThreadId};
-use kumochi_shell_core::runs::{ClearChatUpdate, Refused};
+use kumochi_shell_core::link::LinkEvent;
+use kumochi_shell_core::runs::{ClearChatUpdate, PrivacyUpdate, Refused};
 use kumochi_shell_core::settings::Save;
 use kumochi_shell_core::strings::Text;
 
@@ -62,23 +62,20 @@ impl Shell {
         };
     }
 
-    pub(super) fn main_chat_cleared(
-        &mut self,
-        generation: u64,
-        request: u32,
-        thread: ThreadId,
-        outcome: ClearChatOutcome,
-    ) {
+    pub(super) fn main_chat_cleared(&mut self, event: &LinkEvent) {
         let update = self
             .chat
             .runs_mut()
-            .main_chat_cleared(generation, request, thread, outcome);
+            .apply_privacy(&mut self.hold.state, event);
+        let Some(PrivacyUpdate::Clear(update)) = update else {
+            return;
+        };
         self.clear_said = match update {
-            None | Some(ClearChatUpdate::Complete) => return,
-            Some(ClearChatUpdate::Busy) => Some(Text::ClearChatBusy),
-            Some(ClearChatUpdate::Failed) => Some(Text::ClearChatFailed),
-            Some(ClearChatUpdate::CleanupUnsupported) => Some(Text::ClearChatRemnantsStay),
-            Some(ClearChatUpdate::CleanupPending { thread, credit }) => {
+            ClearChatUpdate::Complete => return,
+            ClearChatUpdate::Busy => Some(Text::ClearChatBusy),
+            ClearChatUpdate::Failed => Some(Text::ClearChatFailed),
+            ClearChatUpdate::CleanupUnsupported => Some(Text::ClearChatRemnantsStay),
+            ClearChatUpdate::CleanupPending { thread, credit } => {
                 if credit != 0
                     && let Some(session) = &self.session
                 {

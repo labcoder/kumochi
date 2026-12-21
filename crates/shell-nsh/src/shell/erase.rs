@@ -8,7 +8,7 @@ use kumochi_shell_core::custody::Veto;
 use kumochi_shell_core::escape::Panel as EscapePanel;
 use kumochi_shell_core::link::LinkEvent;
 use kumochi_shell_core::onboarding::{Leave, NameAdvance, Welcome};
-use kumochi_shell_core::runs::{EraseStatus, EraseUpdate, Models};
+use kumochi_shell_core::runs::{EraseStatus, EraseUpdate, Models, PrivacyUpdate};
 use kumochi_shell_core::settings::{AppearanceChange, Field, Save, VoiceHost};
 
 use super::{Act, Next, Offer, Owed, Scenes, Shell};
@@ -29,24 +29,25 @@ impl Shell {
             }
             LinkEvent::State(_) => {
                 self.opening = None;
-                self.chat.runs_mut().disconnected();
+                let mut runs = self.chat.runs_mut();
+                let _update = runs.apply_privacy(&mut self.hold.state, event);
+                runs.disconnected();
             }
-            &LinkEvent::ProfileErase {
-                generation,
-                request,
-                state,
-                maintenance,
-            } => {
+            LinkEvent::ProfileErase { .. } => {
                 // `Runs` keeps what the answer changed; the page reads it from there. A refusal
                 // reads in the host that asked, or in the app window once that host has closed.
                 let requesting = self.erase_status() == EraseStatus::Requesting;
-                let update =
-                    (self.chat.runs_mut()).profile_erased(generation, request, state, maintenance);
-                if matches!(update, Some(EraseUpdate::Restarting)) {
+                let update = self
+                    .chat
+                    .runs_mut()
+                    .apply_privacy(&mut self.hold.state, event);
+                let Some(PrivacyUpdate::Erase(update)) = update else {
+                    return;
+                };
+                if update == EraseUpdate::Restarting {
                     self.chat.veto(Veto::Erase);
                 }
-                let answered = update.is_some();
-                if answered && matches!(self.erase_status(), EraseStatus::Refused(_)) {
+                if matches!(self.erase_status(), EraseStatus::Refused(_)) {
                     if requesting {
                         self.sync_taskbar();
                     }

@@ -10,18 +10,18 @@ use std::time::Instant;
 
 use kumochi_protocol::geometry::PhysicalPoint;
 use kumochi_protocol::message::{
-    AudioSession, Content, ControlToBrain, GestureId, HoldFailure, HoldStatus, Incarnation,
-    NoticeRevision, Phase, RunId, ThreadId,
+    AudioSession, ClearChatOutcome, Content, ControlToBrain, GestureId, HoldFailure, HoldStatus,
+    Incarnation, NoticeRevision, Phase, RunId, ThreadId,
 };
 
 use super::{
     Cancel, Collection, Discard, Hold, Offer, ReceiptStep, Recognition, Refused, Release, RunStep,
     Source, Stamp, State, StatusStep, Unsent, VoiceOnly, discard,
 };
-use crate::link::Session;
 use crate::link::output::Denied;
+use crate::link::{LinkEvent, LinkState, Session};
 use crate::platform::microphone::{CollectionGate, Finalization, MicError};
-use crate::runs::{Applied, HoldState, Refused as RunRefused};
+use crate::runs::{Applied, HoldState, Refused as RunRefused, Runs};
 use crate::strings::Text;
 
 const STAMP: Stamp = Stamp {
@@ -65,6 +65,53 @@ fn clear_discards_only_that_threads_held_words() {
     state.discard_thread_recovery(ThreadId(7));
     state.words(STAMP.session, GestureId(1), "late".into());
     assert!(!state.lose(|_| false, STAMP.target, |_| panic!("cleared words")));
+}
+
+#[test]
+fn only_a_committed_or_unanswered_clear_prevents_main_voice_recovery() {
+    let committed = ClearChatOutcome::CleanupPending {
+        last_run: Some(RunId(1)),
+    };
+    for (main, outcome, expected) in [
+        (ThreadId(7), Some(committed), None),
+        (ThreadId(7), None, None),
+        (ThreadId(8), Some(committed), Some("held")),
+        (ThreadId(8), None, Some("held")),
+        (ThreadId(7), Some(ClearChatOutcome::Busy), Some("held")),
+    ] {
+        let (mut voice, _gate) = holding(Source::Sent);
+        voice.words(STAMP.session, GestureId(1), "held".into());
+        let mut runs = Runs::default();
+        runs.connected(STAMP.session);
+        runs.settings(main);
+        runs.confirm_clear_main_chat(|_| true).unwrap();
+        if let Some(outcome) = outcome {
+            let _update = runs.apply_privacy(
+                &mut voice,
+                &LinkEvent::MainChatCleared {
+                    generation: STAMP.session,
+                    request: 1,
+                    thread: main,
+                    outcome,
+                },
+            );
+        }
+        let _update = runs.apply_privacy(&mut voice, &LinkEvent::State(LinkState::Reconnecting));
+        let mut restored = None;
+        voice.lose(
+            |_| false,
+            STAMP.target,
+            |words| {
+                restored = Some(words);
+                true
+            },
+        );
+        assert_eq!(
+            restored.as_ref().map(Content::as_str),
+            expected,
+            "{main:?} {outcome:?}"
+        );
+    }
 }
 
 #[test]

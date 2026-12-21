@@ -112,7 +112,7 @@ impl Runs {
 
     /// Applies each phase once, only to the request and connection that confirmed it.
     #[must_use = "a committed Clear may require cache invalidation and returned credit"]
-    pub fn main_chat_cleared(
+    pub(super) fn main_chat_cleared(
         &mut self,
         generation: u64,
         request: u32,

@@ -22,6 +22,8 @@ pub use erase::{EraseStatus, EraseUpdate, Maintenance, Models, NotSent, Notice, 
 mod hold;
 mod offer;
 pub mod pacing;
+mod privacy;
+pub use privacy::PrivacyUpdate;
 mod repeat;
 mod reply_mood;
 pub mod turn;

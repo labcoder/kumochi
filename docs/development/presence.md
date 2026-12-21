@@ -1176,9 +1176,12 @@ selection revision, whether the hold asked for a picture, and the words once a m
 - A held run's `Failed` or `Interrupted` drops it too, matched by the hold's gesture or by the
   run its Thinking named, so a run that wasn't stored never gives its words back, even after
   Answering ended the microphone hold. Another run's failure leaves a newer hold's slot alone.
+- `Runs::apply_privacy` drops the main thread's slot on a main-chat Clear and every slot on
+  a profile erase, before recovery. A request that may have committed before the link ended
+  suppresses the same recovery; a refused request does not.
 - Its lifetime is bounded by events, not time: a receipt that never comes keeps the one
-  bounded copy until the next accepted hold, Esc, cancel, quit, a failed or stopped run, or the
-  first loss.
+  bounded copy until the next accepted hold, Esc, cancel, quit, a privacy clear, a failed or
+  stopped run, or the first loss.
 - At the first `LinkEvent::State` loss, `recover_hold` runs before `cancel_voice`, the session
   is cleared and `Runs::disconnected` drops the main thread. It puts the words into the
   composer only when the target is the same thread (not `None`) and selection revision, a
