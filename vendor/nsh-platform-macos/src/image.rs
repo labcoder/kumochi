@@ -1,4 +1,4 @@
-// Modified for Kumochi: template status icons (docs/development/shell-nsh.md).
+// Modified for Kumochi: template status icons and SVG tests gated on `svg` (docs/development/shell-nsh.md).
 //! `<Image>`: loading (`asset:/`, files, HTTP, `data:` URIs and `blob:`
 //! URLs, whose bytes the source carries), decoding with
 //! ImageIO off the main thread, and showing the result in an image sublayer
@@ -2190,7 +2190,9 @@ mod tests {
 
     use super::*;
 
+    #[cfg(feature = "svg")]
     const SVG_ICON: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" fill="#000"/></svg>"##;
+    #[cfg(feature = "svg")]
     const SVG_LOGO: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="48" height="24"><rect width="24" height="24" fill="#f00"/><rect x="24" width="24" height="24" fill="#00f"/></svg>"##;
 
     /// `bytes` decoded with its longest side `longest` pixels (0: its own).
@@ -2404,6 +2406,7 @@ mod tests {
         assert_eq!(animated.cost(), cg_picture.cost() * 3);
     }
 
+    #[cfg(feature = "svg")]
     #[test]
     fn svg_decodes_at_the_size_shown() {
         let icon = decoded(SVG_ICON, 54).unwrap();
@@ -2442,6 +2445,7 @@ mod tests {
         assert!(decoded(b"<svg xmlns=\"http://www.w3.org/2000/svg\"><rect", 24).is_err());
     }
 
+    #[cfg(feature = "svg")]
     #[test]
     fn svg_info_reports_points() {
         let reported = |bytes: &[u8]| {
@@ -2690,6 +2694,7 @@ mod tests {
         assert_eq!(info_size(&icon), Some(Natural::Pixels(48, 48)));
     }
 
+    #[cfg(feature = "svg")]
     #[test]
     fn svg_is_a_canvas_image() {
         let logo = decoded(SVG_LOGO, 48).unwrap();
@@ -2701,6 +2706,7 @@ mod tests {
         assert!(bitmap("asset:/a.png", png).is_ok());
     }
 
+    #[cfg(feature = "svg")]
     #[test]
     fn svg_tints_through_alpha() {
         // `tintColor` shows a color through the image's alpha (a mask): the

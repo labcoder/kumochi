@@ -486,9 +486,11 @@ impl BoxEditor {
     /// takeover lands.
     // shortcut: a key that reaches a field between its entry and its takeover is dropped; on a
     // tab switch the desk lost one only when keys shared an input batch with the click, and a
-    // move between hosts loses that batch's first key too (OSC-939). Upgrade: a
-    // NativeShell write the field acknowledges, so a waiting field can take keys and the takeover
-    // lands in front of them.
+    // move between hosts loses that batch's first key too, and a key that reaches the field
+    // before the takeover shows there makes NativeShell drop the takeover as stale, so the next
+    // edit replaces its words (OSC-939, custody.md "The write handshake"). Upgrade: a NativeShell
+    // write the field acknowledges, so a waiting field can take keys and the takeover lands in
+    // front of them.
     pub(crate) fn hears(self) -> bool {
         self.phase.get() == Phase::Writes || self.shows_left.get()
     }
