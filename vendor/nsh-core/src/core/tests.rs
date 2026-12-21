@@ -26285,6 +26285,17 @@ mod components {
 
         thread_local! {
             static SHOWN: Cell<Option<crate::element::Signal<bool>>> = const { Cell::new(None) };
+            static SIBLING_FIRST: Cell<bool> = const { Cell::new(false) };
+        }
+
+        #[component]
+        fn PollingSibling() -> impl IntoElement {
+            crate::element::cleanup(|| {
+                if let Some(mut pick) = HELD.take() {
+                    SEEN.set(Some(poll_once(&mut pick)));
+                }
+            });
+            text("Sibling")
         }
 
         #[component]
@@ -26292,49 +26303,52 @@ mod components {
             let shown = signal(true);
             SHOWN.set(Some(shown));
             view().child(when(shown, || {
-                view()
-                    .child(window().id("picker").content(|| {
-                        WINDOW.set(Some(current_window()));
-                        text("Picker")
-                    }))
-                    .child(when(true, || {
-                        crate::element::cleanup(|| {
-                            if let Some(mut pick) = HELD.take() {
-                                SEEN.set(Some(poll_once(&mut pick)));
-                            }
-                        });
-                        text("Sibling")
-                    }))
+                let picker = window().id("picker").content(|| {
+                    WINDOW.set(Some(current_window()));
+                    text("Picker")
+                });
+                if SIBLING_FIRST.get() {
+                    view().child(polling_sibling()).child(picker)
+                } else {
+                    view().child(picker).child(polling_sibling())
+                }
             }))
         }
 
         #[test]
         fn a_disposing_ancestor_yields_no_choice_to_a_sibling_cleanup() {
-            let mut c = core();
-            c.set_environment(crate::element::Environment {
-                os: crate::platform::Os::MacOs,
-                file_requests: true,
-                ..Default::default()
-            });
-            c.mount_root(&Root::of::<NestedPickerWindow>());
-            c.commit().unwrap();
-            let window = WINDOW.take().unwrap();
-            let (backend, rx) = enable(&mut c);
-            let (pick, id, ticket) = ask(&mut c, &window);
-            let control = pick.control();
-            ticket
-                .start(&backend, || panic!())
-                .unwrap()
-                .finish(Ok(Some(note_path("secret.md"))));
-            deliver(&mut c, &rx, id);
-            HELD.set(Some(pick));
-            {
-                let _entered = c.components.runtime.enter();
-                SHOWN.take().unwrap().set(false);
+            for first in [false, true] {
+                SIBLING_FIRST.set(first);
+                let mut c = core();
+                c.set_environment(crate::element::Environment {
+                    os: crate::platform::Os::MacOs,
+                    file_requests: true,
+                    ..Default::default()
+                });
+                c.mount_root(&Root::of::<NestedPickerWindow>());
+                c.commit().unwrap();
+                let window = WINDOW.take().unwrap();
+                let (backend, rx) = enable(&mut c);
+                let (pick, id, ticket) = ask(&mut c, &window);
+                let control = pick.control();
+                ticket
+                    .start(&backend, || panic!())
+                    .unwrap()
+                    .finish(Ok(Some(note_path("secret.md"))));
+                deliver(&mut c, &rx, id);
+                HELD.set(Some(pick));
+                {
+                    let _entered = c.components.runtime.enter();
+                    SHOWN.take().unwrap().set(false);
+                }
+                c.commit();
+                assert_eq!(
+                    SEEN.take(),
+                    Some(Poll::Ready(Ok(None))),
+                    "sibling first: {first}"
+                );
+                assert!(control.revoked() && control.retired());
             }
-            c.commit();
-            assert_eq!(SEEN.take(), Some(Poll::Ready(Ok(None))));
-            assert!(control.revoked() && control.retired());
         }
 
         #[test]
