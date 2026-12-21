@@ -82,6 +82,9 @@ enum Purpose {
     Late,
     /// A takeover whose words late ones replaced after it went out: applied, a late write follows.
     Overtaken,
+    /// A lost brain's spoken words, for a field still empty at its source. They join the item
+    /// only once the field didn't take them, so nothing that comes home meanwhile is spent with them.
+    Fill,
 }
 
 /// The one write in flight to the slot's writer, outstanding until the editor answers it.
@@ -95,6 +98,8 @@ struct Out {
     words: Content,
     /// What the field held before.
     prior: Content,
+    /// A carry's item as it went out: only those words are spent with it.
+    carried: Content,
 }
 
 /// A permit out for this slot: no other send may start until Link takes or refuses it.
@@ -192,6 +197,7 @@ impl Slot {
             purpose: Purpose::Take,
             words: words.clone(),
             prior: Content::default(),
+            carried: Content::default(),
         });
         Write {
             id,
@@ -268,7 +274,7 @@ impl Slot {
                 self.adopt(out.generation);
                 self.seen = source.edits;
                 match out.purpose {
-                    Purpose::Carry => self.unsent = None,
+                    Purpose::Carry => self.spent_carry(&out.carried),
                     Purpose::Withdrawn => {
                         let (id, generation) = fresh();
                         return Some(self.offer(
@@ -293,14 +299,23 @@ impl Slot {
                             out.prior,
                         ));
                     }
-                    Purpose::Take | Purpose::Clear | Purpose::Resync | Purpose::Late => {}
+                    Purpose::Take
+                    | Purpose::Clear
+                    | Purpose::Resync
+                    | Purpose::Late
+                    | Purpose::Fill => {}
                 }
             }
             Answer::Applied(source) | Answer::Declined(source) => {
                 // A takeover stays in flight until applied, so the editor's leave parks its words.
                 if matches!(out.purpose, Purpose::Take | Purpose::Overtaken) {
                     self.out = Some(out);
-                } else if source.basis == self.generation {
+                    return None;
+                }
+                if out.purpose == Purpose::Fill {
+                    self.keep(Why::NotSent, out.words.clone());
+                }
+                if source.basis == self.generation {
                     self.seen = self.seen.max(source.edits);
                     if out.purpose == Purpose::Clear {
                         // shortcut: this blocks only an immediate resend; the field still shows the
@@ -352,6 +367,17 @@ impl Slot {
                 }
                 join(out.words, &words)
             }
+            // A fill the field never took, and wouldn't have unless empty at its source: the
+            // field keeps its own words and the spoken ones wait as the item.
+            Some(out)
+                if out.purpose == Purpose::Fill
+                    && source.basis != out.generation
+                    && !(source == out.cond && words.is_empty()) =>
+            {
+                self.keep(Why::NotSent, out.words);
+                own = true;
+                words
+            }
             Some(out) if source.basis == out.generation || source == out.cond => {
                 let applied = source.basis == out.generation;
                 if !applied {
@@ -362,7 +388,7 @@ impl Slot {
                     };
                 }
                 if out.purpose == Purpose::Carry {
-                    self.unsent = None;
+                    self.spent_carry(&out.carried);
                 }
                 self.generation = out.generation;
                 match out.purpose {
@@ -564,6 +590,9 @@ impl Slot {
             if_at: Some(cond),
             words: words.clone(),
         };
+        let carried = (self.unsent.as_ref())
+            .filter(|_| purpose == Purpose::Carry)
+            .map_or_default(|item| item.words.clone());
         self.out = Some(Out {
             id,
             generation,
@@ -571,8 +600,24 @@ impl Slot {
             purpose,
             words,
             prior,
+            carried,
         });
         write
+    }
+
+    /// A carry landed, or its field left where it would have: the item loses the words it carried
+    /// and keeps any that joined it since.
+    fn spent_carry(&mut self, carried: &str) {
+        self.unsent = self.unsent.take().and_then(|item| {
+            let Some(rest) = item.words.as_str().strip_prefix(carried) else {
+                return Some(item);
+            };
+            let rest = rest.strip_prefix("\n\n").unwrap_or(rest);
+            (!rest.is_empty()).then(|| Unsent {
+                words: rest.into(),
+                why: item.why,
+            })
+        });
     }
 
     /// Words come home: into the field only at the untouched spent generation, else as the
@@ -590,13 +635,7 @@ impl Slot {
             && self.sent_in_field.is_none()
             && self.generation == spent;
         if !untouched {
-            self.unsent = Some(match self.unsent.take() {
-                Some(item) => Unsent {
-                    words: join(item.words, &words),
-                    why: item.why,
-                },
-                None => Unsent { words, why },
-            });
+            self.keep(why, words);
             return None;
         }
         let (id, generation) = fresh();
@@ -624,6 +663,59 @@ impl Slot {
         ))
     }
 
+    /// A lost brain's spoken words. Custody can't see the field, so they go into an idle draft or,
+    /// through a fill its editor applies only to an empty field, into a quiet writer's; otherwise,
+    /// and when the fill isn't taken, they join the slot's unsent item.
+    pub(super) fn spoken(
+        &mut self,
+        words: Content,
+        fresh: impl FnOnce() -> (WriteId, Gen),
+    ) -> Option<Write> {
+        let quiet = self.unsent.is_none()
+            && self.out.is_none()
+            && self.reserved.is_none()
+            && self.sent_in_field.is_none();
+        match self.writer.filter(|_| quiet) {
+            Some(editor) => {
+                let (id, generation) = fresh();
+                let cond = Source {
+                    editor,
+                    basis: self.generation,
+                    edits: self.seen,
+                };
+                Some(self.offer(
+                    id,
+                    generation,
+                    cond,
+                    Purpose::Fill,
+                    words,
+                    Content::default(),
+                ))
+            }
+            None if quiet && self.writer.is_none() && self.parked.is_empty() => {
+                let (_, generation) = fresh();
+                self.parked = words;
+                self.adopt(generation);
+                None
+            }
+            None => {
+                self.keep(Why::NotSent, words);
+                None
+            }
+        }
+    }
+
+    /// `words` become the unsent item, after any it already holds.
+    fn keep(&mut self, why: Why, words: Content) {
+        self.unsent = Some(match self.unsent.take() {
+            Some(item) => Unsent {
+                words: join(item.words, &words),
+                why: item.why,
+            },
+            None => Unsent { words, why },
+        });
+    }
+
     /// Puts the unsent item first in the field, then a blank line, then `field`.
     pub(super) fn restore(
         &mut self,
@@ -639,13 +731,12 @@ impl Slot {
         Some(self.offer(id, generation, source, Purpose::Carry, words, field.into()))
     }
 
-    /// A clear or erase: the item is gone, and a write carrying it is undone if it lands.
+    /// A clear or erase: the item is gone, and a write carrying it, or spoken words, is undone if it
+    /// lands.
     pub(super) fn drop_unsent(&mut self) {
         self.unsent = None;
-        if let Some(out) = self
-            .out
-            .as_mut()
-            .filter(|out| out.purpose == Purpose::Carry)
+        if let Some(out) =
+            (self.out.as_mut()).filter(|out| matches!(out.purpose, Purpose::Carry | Purpose::Fill))
         {
             out.purpose = Purpose::Withdrawn;
         }
