@@ -28,7 +28,7 @@ use crate::platform::settings_view::Settings;
 use crate::platform::shell::{ANSWER, DockGeometry, NativeEvent, TypingAsk, TypingEvent, before};
 use crate::platform::shortcut::PairedLease;
 use crate::platform::surface_view::{Header, ViewState};
-use crate::platform::{ADOPTED, Os, PANEL_MARKER, Panels as _, typing_view};
+use crate::platform::{ADOPTED, Os, PANEL_MARKER, Panels as _, Watch as _, typing_view};
 use crate::ui::motion::Reveal;
 
 #[path = "panel/dismiss.rs"]

@@ -3547,7 +3547,6 @@ shortcut step read the same disclosure from `PrivacyDisplay`.
 The pump checks for an admitted drawing owner and a counter for an implemented screen release,
 not merely a wired keyboard, paint clock or live screen offer. Windows uses its input counter;
 Mac retains its paint clock but has no release counter until its screen watch is implemented.
-
 Without both, no shortcut screenshot can be taken or sent in
 this session; the saved choice may apply after a restart. With both, the copy describes what an
 eligible default hold may send and notes that the local Claude Code process may keep a copy.

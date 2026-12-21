@@ -6,8 +6,8 @@ use kumochi_protocol::geometry::PhysicalPoint;
 use kumochi_shell_core::presenter::DismissTarget;
 use kumochi_shell_core::strings::Text;
 use nsh_core::element::{
-    Accessible, Element, Interactive, IntoElement, ParentElement, Styled, dynamic, effect,
-    element_ref, px, request_animation_frame, scroll, view, when,
+    Accessible, Element, IntoElement, ParentElement, Styled, dynamic, effect, element_ref, px,
+    request_animation_frame, scroll, view, when,
 };
 
 use super::Panel;
@@ -95,13 +95,16 @@ impl Panel {
         self.close_dismissal();
         if let (Some(opening), Some(focus)) = (self.opening.get(), self.dismiss_button.get()) {
             let panel = Rc::downgrade(self);
-            drop(request_animation_frame(move |_| {
-                if panel.upgrade().is_some_and(|panel| {
-                    panel.opening.get() == Some(opening) && panel.dismissal.try_get() == Some(None)
-                }) {
-                    focus.focus();
-                }
-            }));
+            self.root.run(|| {
+                drop(request_animation_frame(move |_| {
+                    if panel.upgrade().is_some_and(|panel| {
+                        panel.opening.get() == Some(opening)
+                            && panel.dismissal.try_get() == Some(None)
+                    }) {
+                        focus.focus();
+                    }
+                }));
+            });
         }
     }
 
@@ -282,7 +285,10 @@ mod tests {
             let panel = Panel::new(send, Owner::current());
             panel.begin(1, Instant::now());
             panel.window_life.set(Some(1));
-            let header = super::super::Header::mounted(Default::default(), None);
+            let header = super::super::Header::mounted(
+                kumochi_shell_core::presence::navigation::Navigation::default(),
+                None,
+            );
             header.admitted.set(true);
             panel.header.set(Some(header));
             panel.arm_dismissal(1);
@@ -331,6 +337,7 @@ mod tests {
                 .unwrap_or_else(|| panic!("picker button present: {label}"))
         };
         let (trigger, point) = (button(Text::DismissOne), button(Text::DismissPoint));
+        core.run_component_tasks();
         core.run_frame(Instant::now());
         core.run_component_tasks();
         drop(core.commit());
@@ -349,6 +356,11 @@ mod tests {
         }
         assert!(reports.is_empty());
         drop(core.commit());
+        core.run_component_tasks();
+        assert!(
+            core.wants_frame(),
+            "focus survives removal of the pressed button"
+        );
         core.run_frame(Instant::now());
         core.run_component_tasks();
         let next = core.commit().expect("focus return").items;

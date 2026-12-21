@@ -1678,7 +1678,7 @@ fn picker_confirm(
 fn the_picker_only_selects_a_screen_mark_outside_the_panel() {
     use crate::drawing::DismissChoice;
     use kumochi_protocol::geometry::{PhysicalPoint, PhysicalRect};
-    use kumochi_protocol::message::SceneHeader;
+    use kumochi_protocol::message::{RunId, SceneHeader};
     use kumochi_scene::geom::Vec2;
     use kumochi_scene::record::ScreenDisplay;
     use kumochi_scene::{Handle, Record, parse_screen_draw_record, screen};
@@ -1701,14 +1701,20 @@ fn the_picker_only_selects_a_screen_mark_outside_the_panel() {
     open(&mut shell);
     shell.native(NativeEvent::Typing(TypingEvent::Shown(1)), now);
     shell.native(NativeEvent::Typing(TypingEvent::Activated(1)), now);
-    shell.apply(drawing_started());
     shell.drive(|driver| {
-        driver
-            .presenter()
-            .screen_released(RunId(0), TalkHeld::default(), now)
-            .expect("released");
-        driver.presenter().screen_run(RUN, now);
+        driver.marks_released(
+            Some(RunOrigin::Typed { turn: 9 }),
+            LeaseGeneration(9),
+            RunId(0),
+            TalkHeld::default(),
+            now,
+        );
+        assert!(
+            driver.presenter().screen_unchanged(),
+            "the fixture watch listens"
+        );
     });
+    shell.apply(drawing_started());
     let Record::Begin(mut begin) =
         parse_screen_draw_record(br#"{"begin":{"scene":"marks","surface":"screen","alt":""}}"#)
             .expect("begin")
