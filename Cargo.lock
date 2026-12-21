@@ -4268,6 +4268,7 @@ name = "kumochi-process"
 version = "0.1.2"
 dependencies = [
  "kumochi-storage",
+ "tracing",
  "windows-sys 0.61.2",
 ]
 

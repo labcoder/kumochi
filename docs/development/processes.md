@@ -270,9 +270,10 @@ The job, `AppContainer` and piped-start primitives (`Job`, `Helper`, `Container`
 block and `spawn_lock`) live in the `kumochi-process` crate, so the shell can start a contained
 worker the same way; the brain's `platform` re-exports them, and the launch policy below stays the
 brain's. A profile is per user, so `Container::open` serializes a process's own opens and deletes,
-and tries again for up to 2 s when the OS reports the profile half made (`ERROR_FILE_NOT_FOUND`,
-`ERROR_PATH_NOT_FOUND`, `ERROR_BAD_ENVIRONMENT`, `ERROR_KEY_DELETED` or `E_UNEXPECTED`), as it
-can while another process makes or deletes the same one.
+and tries again every 50 ms for up to 2 s when creating the profile or finding its folder fails,
+as it can while another process makes or deletes the same one. A half-made profile has answered
+with at least six codes, so any failure at those two steps counts; one that outlasts the 2 s logs
+the step and code, and nothing else.
 
 - **The brain job** has `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, and only the brain holds its handle.
   When the brain exits or is killed, Windows ends everything in it.
