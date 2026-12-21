@@ -550,15 +550,34 @@ fn draw_engine() -> Result<Selected, BrainError> {
             "drawing replay needs a fresh drawing receipt",
         ))
     })?;
-    let spoken = match std::env::var(kumochi_protocol::constants::DRAW_NARRATED_ENV) {
-        Err(std::env::VarError::NotPresent) => false,
-        Ok(value) if value == "1" => true,
-        _ => {
+    let switch = |name, refusal| match std::env::var(name) {
+        Err(std::env::VarError::NotPresent) => Ok(false),
+        Ok(value) if value == "1" => Ok(true),
+        _ => Err(BrainError::Fixture(io::Error::other(refusal))),
+    };
+    let spoken = switch(
+        kumochi_protocol::constants::DRAW_NARRATED_ENV,
+        "the narrated drawing replay accepts only 1",
+    )?;
+    let marks = switch(
+        kumochi_protocol::constants::DRAW_MARKS_ENV,
+        "the screen marks replay accepts only 1",
+    )?;
+    if marks {
+        if spoken {
             return Err(BrainError::Fixture(io::Error::other(
-                "the narrated drawing replay accepts only 1",
+                "the screen marks replay isn't narrated",
             )));
         }
-    };
+        if !platform::MARKS_PICTURE {
+            return Err(BrainError::Fixture(io::Error::other(
+                "this platform's screen worker can't make the marks picture",
+            )));
+        }
+        return engines::responses::replay::Replay::marks(observation)
+            .map(|replay| Selected::DrawMarks(Box::new(replay)))
+            .map_err(BrainError::Fixture);
+    }
     let replay = if spoken {
         engines::responses::replay::Replay::spoken(observation)
     } else {

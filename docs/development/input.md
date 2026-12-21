@@ -1066,6 +1066,22 @@ carried and the output rate. That mark never waits for the receipt's lock. A mar
 it busy is dropped, and a `speech_lost` row counts it; the rows after the first missing
 segment go too.
 
+#### Screen marks replay
+
+With `KUMOCHI_DRAW_MARKS=1` beside the Gate draw fixture on Windows, a screen hold gets a
+picture and the replay answers it with recorded screen marks, so the marks' native rows run
+with no account and no model. Nothing captures the screen: the screen worker's capturer is
+swapped for one that fills the frame with a grey checkerboard the size of the monitor nearest
+the hold's point, with that monitor's bounds and DPI. The rest of the hold is the real one:
+the shell's release starts its watch, the worker seals and shrinks the frame, and the run
+carries the picture. The replay lists its model as taking a picture, answers every first round
+that carries one with `fixtures/responses/draw_screen_marks.json` (a box with its label, an
+underline and an arrow, kept inside 960 by 540 picture pixels), and any other with nothing, so
+the draw-timing prompt itself draws nothing. The hold still needs words from the voice model.
+The Brain refuses any value but `1`, the narrated hooks beside it, and any OS but Windows,
+where the worker would capture; the worker, which inherits the Brain's environment, makes the
+pattern only for `1`.
+
 #### Narrated drawing timing
 
 `xtask draw-timing <transcript> --narrated <fps> <models-dir> [--prebuilt] <shell-sha256> <brain-sha256>`

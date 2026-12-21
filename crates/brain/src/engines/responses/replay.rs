@@ -16,12 +16,16 @@ use crate::connections::model::conn::Connect;
 use crate::connections::model::text_observation::{
     DrawStage, Observation, REPLAY_CALL, REPLAY_STEPS,
 };
+use crate::context::InputItem;
 use crate::coordinator::SendKey;
 use crate::engines::{Engine, EngineFailure, Finish, Round, RunRequest, SendGate, TurnEvent};
 use crate::platform::qpc_now;
 
 pub(crate) const MODEL: &str = kumochi_protocol::constants::DRAW_REPLAY_MODEL;
 const RECORDED: &str = include_str!("../../../fixtures/responses/draw_y_squared_1.json");
+/// Screen marks for a generated picture: three steps inside 960 by 540 picture pixels, so they
+/// land on any display the overview shrinks to that size or more.
+const SCREEN_MARKS: &str = include_str!("../../../fixtures/responses/draw_screen_marks.json");
 const STAGED: [&str; 3] = [
     r#"{"step":{"id":"timing-first","say":"one two three four","put":[{"shape":{"id":"timing-a-now","kind":"rect","box":[92,380,14,35],"enter":"none"}},{"shape":{"id":"timing-a","kind":"rect","box":[120,380,35,35],"enter":"none","delay":150}}]}}"#,
     r#"{"step":{"id":"timing-second","put":[{"shape":{"id":"timing-b","kind":"rect","box":[210,380,35,35],"enter":"none"}}]}}"#,
@@ -49,6 +53,9 @@ pub(crate) struct Replay {
     followup: Option<(Arc<Wire>, Arc<Notify>)>,
     receipt: Arc<Observation>,
     run: Option<OnceLock<RunId>>,
+    /// The screen marks replay: a first round whose request carries no picture gets an empty
+    /// answer instead of the recipe.
+    marks: bool,
 }
 
 impl Replay {
@@ -69,6 +76,24 @@ impl Replay {
             followup: None,
             receipt: Arc::clone(receipt),
             run: Some(OnceLock::new()),
+            marks: false,
+        })
+    }
+
+    /// The screen marks replay: every first round whose request carries a picture is answered
+    /// with [`SCREEN_MARKS`], so each screen hold gets its marks, and any other with nothing.
+    ///
+    /// # Errors
+    /// The recorded marks aren't JSON.
+    pub(crate) fn marks(receipt: &Arc<Observation>) -> io::Result<Self> {
+        Ok(Self {
+            recipe: Arc::new(Wire::marks()?),
+            #[cfg(feature = "test-support")]
+            later: None,
+            followup: None,
+            receipt: Arc::clone(receipt),
+            run: None,
+            marks: true,
         })
     }
 
@@ -128,6 +153,7 @@ impl Replay {
             )),
             receipt: Observation::silent_replay(),
             run: Some(OnceLock::new()),
+            marks: false,
         }
     }
 
@@ -139,6 +165,7 @@ impl Replay {
             followup: None,
             receipt: Observation::silent_replay(),
             run: (recipe != Recipe::Narrated).then(OnceLock::new),
+            marks: false,
         })
     }
 
@@ -171,6 +198,17 @@ impl fmt::Debug for Replay {
 impl Engine for Replay {
     fn start(&self, request: RunRequest, events: mpsc::Sender<TurnEvent>, gate: SendGate) -> Round {
         let (wire, hold) = match request.key {
+            SendKey::Build(key)
+                if key.round == 1
+                    && self.marks
+                    && !request
+                        .request
+                        .input
+                        .iter()
+                        .any(|item| matches!(item, InputItem::Image(_))) =>
+            {
+                (Some(Arc::new(Wire::http(COMPLETED, Vec::new()))), None)
+            }
             SendKey::Build(key)
                 if key.round == 1
                     && self
@@ -343,6 +381,15 @@ impl Wire {
         }
         sse.push_str(COMPLETED);
         Ok(Self::http(&sse, marks))
+    }
+
+    /// One `draw` call of [`SCREEN_MARKS`], then the round's end.
+    fn marks() -> io::Result<Self> {
+        let args: Value = serde_json::from_str(SCREEN_MARKS)?;
+        let mut sse = String::new();
+        append_call(&mut sse, 0, "fixture-marks", "draw", &args.to_string());
+        sse.push_str(COMPLETED);
+        Ok(Self::http(&sse, Vec::new()))
     }
 
     fn http(sse: &str, mut marks: Vec<(usize, DrawStage<'static>)>) -> Self {
@@ -591,6 +638,61 @@ mod tests {
                 (REPLAY_STEPS[3], speech, Some(SPOKEN[2])),
             ]
         );
+    }
+
+    /// The recorded marks reach the brain as one draw call, and every step is admitted on the
+    /// smallest picture they're kept inside: 960 by 540 of a 1920 by 1080 display.
+    #[test]
+    fn the_screen_marks_replay_draws_every_step_on_its_smallest_picture() {
+        use kumochi_scene::record::ScreenDisplay;
+        use kumochi_scene::{
+            Admission, GlobalBudget, Record, SceneState, parse_screen_draw_record, screen,
+        };
+
+        let wire = Wire::marks().unwrap();
+        let end = wire
+            .bytes
+            .windows(4)
+            .position(|span| span == b"\r\n\r\n")
+            .unwrap();
+        let mut reader = crate::connections::model::sse::Reader::default();
+        let mut round = crate::engines::responses::Round::default();
+        reader
+            .feed(&wire.bytes[end + 4..], &mut |event| round.event(event))
+            .unwrap();
+        let args = round
+            .take()
+            .into_iter()
+            .find_map(|event| match event {
+                crate::engines::TurnEvent::ToolCallReady { args, .. } => Some(args),
+                _ => None,
+            })
+            .expect("replay maps to one complete draw");
+        let records: serde_json::Value = serde_json::from_str(&args).unwrap();
+        let display = ScreenDisplay {
+            origin: [0, 0],
+            size: [1920, 1080],
+            dpi: 96,
+        };
+        let (mut scene, mut budget, mut steps) = (None, GlobalBudget::default(), Vec::new());
+        for record in records["records"].as_array().unwrap() {
+            match parse_screen_draw_record(record.to_string().as_bytes()).unwrap() {
+                Record::Begin(mut begin) => {
+                    screen::stamp(&mut begin, [960, 540], display).unwrap();
+                    scene = Some(SceneState::begin(begin).unwrap());
+                }
+                Record::Step(step) => {
+                    let scene = scene.as_mut().expect("the begin comes first");
+                    let Admission::New(admitted) = scene.admit(&step, &budget).unwrap() else {
+                        panic!("each recorded step is new");
+                    };
+                    scene.commit(admitted, &mut budget).unwrap();
+                    steps.push(step.id.as_str().to_owned());
+                }
+                Record::End(_) => {}
+            }
+        }
+        assert_eq!(steps, ["box", "underline", "arrow"]);
     }
 
     #[test]

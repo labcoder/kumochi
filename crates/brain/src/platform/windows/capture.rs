@@ -56,12 +56,21 @@ struct Shot {
 /// Whether this platform captures a display for a hold: Windows Graphics Capture does.
 pub(crate) const DISPLAY_CAPTURE: bool = true;
 
+/// Whether the screen worker makes the screen marks replay's generated picture: [`Pattern`].
+#[cfg(draw_replay)]
+pub(crate) const MARKS_PICTURE: bool = true;
+
 /// Opens the worker's capturer on its serve thread.
 ///
 /// # Errors
 /// `Unsupported` when the system says it can't capture, else the platform's HRESULT
 /// as a fault.
 pub(crate) fn screen_capturer() -> Result<Box<dyn Capturer>, Failure> {
+    #[cfg(draw_replay)]
+    if std::env::var_os(kumochi_protocol::constants::DRAW_MARKS_ENV).is_some_and(|on| on == "1") {
+        physical_pixels();
+        return Ok(Box::new(Pattern));
+    }
     supported(GraphicsCaptureSession::IsSupported())?;
     Wgc::new()
         .map(|wgc| -> Box<dyn Capturer> { Box::new(wgc) })
@@ -100,15 +109,62 @@ fn fault(error: &windows::core::Error) -> Failure {
     }
 }
 
+/// Makes this worker's rectangles physical pixels.
+fn physical_pixels() {
+    let awareness =
+        // SAFETY: changes only this worker's DPI awareness, so rectangles are physical pixels.
+        unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+    if let Err(error) = awareness {
+        // Already set is fine; any other mismatch fails the exact geometry check later.
+        tracing::debug!(code = error.code().0, "dpi awareness unchanged");
+    }
+}
+
+/// The screen marks replay's capturer: it captures nothing, and fills the frame with a generated
+/// pattern the size of the monitor nearest the point, with that monitor's bounds and DPI, so
+/// recorded marks are placed as on a real hold's picture.
+#[cfg(draw_replay)]
+struct Pattern;
+
+#[cfg(draw_replay)]
+impl Capturer for Pattern {
+    fn capture_display(
+        &mut self,
+        point: PhysicalPoint,
+        _: u32,
+        _: u64,
+        _: Deadline,
+        frame: &mut RawFrame,
+    ) -> Result<(Acquired, PhysicalRect), Failure> {
+        let [x, y] = point.0;
+        // SAFETY: asks which monitor is nearest a point; no pointers.
+        let monitor = unsafe { MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST) };
+        let (bounds, dpi) = geometry(monitor).ok_or(Refusal::DisplayChanged)?;
+        frame.fill(|frame| checkerboard(frame, bounds.size))?;
+        let arrived = Instant::now();
+        Ok((Acquired { arrived, dpi }, bounds))
+    }
+}
+
+/// A grey checkerboard of `size` in 64-pixel squares.
+#[cfg(draw_replay)]
+fn checkerboard(frame: &mut RawFrame, [width, height]: [u32; 2]) -> Result<(), Refusal> {
+    let row = usize::try_from(width).map_err(|_| Refusal::Invalid)?;
+    let bgra = frame.begin(width, height)?;
+    for (index, pixel) in bgra.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        let shade = if (index % row / 64 + index / row / 64) % 2 == 0 {
+            0x50
+        } else {
+            0x78
+        };
+        *pixel = [shade, shade, shade, 0xff];
+    }
+    Ok(())
+}
+
 impl Wgc {
     fn new() -> windows::core::Result<Self> {
-        let awareness =
-            // SAFETY: changes only this worker's DPI awareness, so rectangles are physical pixels.
-            unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
-        if let Err(error) = awareness {
-            // Already set is fine; any other mismatch fails the exact geometry check later.
-            tracing::debug!(code = error.code().0, "dpi awareness unchanged");
-        }
+        physical_pixels();
         let (mut device, mut context) = (None, None);
         // SAFETY: a null adapter selects the hardware driver; both outputs are writable.
         unsafe {

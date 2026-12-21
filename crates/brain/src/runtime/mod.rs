@@ -233,6 +233,9 @@ pub(crate) enum Selected {
     Fixture(Box<dyn Engine>),
     #[cfg(draw_replay)]
     DrawReplay(Box<dyn Engine>),
+    /// The drawing replay that answers a screen hold's generated picture with recorded marks.
+    #[cfg(draw_replay)]
+    DrawMarks(Box<dyn Engine>),
     /// The account's engine answers, so runs need a usable account. Its rounds ask for the
     /// bearer on `asks`.
     Account {
@@ -437,6 +440,17 @@ impl Brain {
                 mpsc::unbounded_channel().1,
                 Some(Ready::draw_replay()),
             ),
+            // Its model takes a picture: the worker makes it, never a capture.
+            #[cfg(draw_replay)]
+            Selected::DrawMarks(engine) => {
+                let mut ready = Ready::draw_replay();
+                ready.images = ready
+                    .models
+                    .iter()
+                    .map(|model| model.slug.clone())
+                    .collect();
+                (engine, mpsc::unbounded_channel().1, Some(ready))
+            }
             #[cfg(not(feature = "gate-fixture"))]
             Selected::Account { engine, asks } => (engine, asks, None),
             // A Gate build's fixture route replaces the account's engine: ready with no account,

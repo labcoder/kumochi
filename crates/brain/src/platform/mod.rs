@@ -605,6 +605,8 @@ pub(crate) mod llama;
 pub(crate) use kumochi_storage::{pause_after_check, paused};
 #[cfg(all(target_os = "macos", draw_replay))]
 pub(crate) use macos::clock::qpc_now;
+#[cfg(all(windows, draw_replay))]
+pub(crate) use windows::MARKS_PICTURE;
 #[cfg(all(windows, debug_assertions))]
 pub(crate) use windows::call_throwing_export;
 #[cfg(all(test, windows))]
@@ -641,6 +643,11 @@ pub(crate) use windows::{profile_dir, user_folders};
 // shortcut: macOS will capture with ScreenCaptureKit; true once that adapter lands.
 #[cfg(not(windows))]
 pub(crate) const DISPLAY_CAPTURE: bool = false;
+
+/// Whether the screen worker makes the screen marks replay's generated picture. Only Windows has
+/// that capturer; anywhere else a marks hold would capture the screen, so the replay refuses.
+#[cfg(all(not(windows), draw_replay))]
+pub(crate) const MARKS_PICTURE: bool = false;
 
 /// No shared clock for shell input stamps is implemented here.
 #[cfg(not(any(windows, target_os = "macos")))]
