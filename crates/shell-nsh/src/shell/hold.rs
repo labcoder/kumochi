@@ -1092,19 +1092,23 @@ impl Shell {
         let holds = self.owner_live(gesture, keys, now, |owner, cx, live, _| {
             owner.holds(&cx, &watch, live)
         });
-        if holds {
-            return Some(HoldWatch { watch, keys });
+        match holds {
+            Ok(()) => Some(HoldWatch { watch, keys }),
+            Err(reason) => {
+                self.hold_watched(HoldWatch { watch, keys }, Err(reason), now);
+                None
+            }
         }
-        self.hold_watched(HoldWatch { watch, keys }, false, now);
-        None
     }
 
-    /// The screen watch started when `started`: the release goes, or is refused, and settles.
-    #[expect(
-        clippy::fn_params_excessive_bools,
-        reason = "whether the host started the watch"
-    )]
-    pub(super) fn hold_watched(&mut self, ticket: HoldWatch, started: bool, now: Instant) {
+    /// The screen watch started, or the reason it didn't or lapsed: the release goes, or is
+    /// refused, and settles.
+    pub(super) fn hold_watched(
+        &mut self,
+        ticket: HoldWatch,
+        started: Result<(), FailureReason>,
+        now: Instant,
+    ) {
         let HoldWatch { watch, keys } = ticket;
         let steps = self.owner_live(
             watch.gesture,

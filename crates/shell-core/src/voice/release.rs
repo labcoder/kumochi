@@ -109,7 +109,7 @@ impl Owner<'_> {
         screen: &Screen<'_>,
         live: Option<&L>,
     ) -> Option<PhysicalPoint> {
-        if !live.is_some_and(|live| self.permits(cx, gesture, None, live)) {
+        if live.is_none_or(|live| self.refusal(cx, gesture, None, live).is_some()) {
             cx.runs.hold_screen_refused(gesture);
             return None;
         }
@@ -202,7 +202,11 @@ impl Owner<'_> {
             excluded_qpc,
         };
         if !cx.runs.releases_screen(gesture, target) {
-            steps.push(release_failed(gesture, lease));
+            steps.push(release_failed(
+                gesture,
+                lease,
+                FailureReason::ScreenNoticeOff,
+            ));
             self.settled(gesture, &mut steps);
             return (steps, None);
         }
@@ -214,39 +218,47 @@ impl Owner<'_> {
         (steps, Some(watch))
     }
 
-    /// Whether `watch`'s release may still go; the host starts the screen watch only if so.
-    pub fn holds(&self, cx: &Ctx<'_>, watch: &Watch, live: &impl Live) -> bool {
-        self.permits(cx, watch.gesture, Some(watch.release.lease), live)
+    /// Whether `watch`'s release may still go, or the guard that refuses it; the host starts the
+    /// screen watch only if it may.
+    /// # Errors
+    /// The first guard that refuses the release.
+    pub fn holds(
+        &self,
+        cx: &Ctx<'_>,
+        watch: &Watch,
+        live: &impl Live,
+    ) -> Result<(), FailureReason> {
+        self.refusal(cx, watch.gesture, Some(watch.release.lease), live)
+            .map_or(Ok(()), Err)
     }
 
-    /// The host started the screen watch when `started`. The watch starts before the message is
-    /// written: the brain takes the picture only once it reads it, so the sources are listening
-    /// before the picture exists. Either way the release settles.
-    #[expect(
-        clippy::fn_params_excessive_bools,
-        reason = "whether the host started the watch"
-    )]
+    /// The host started the screen watch, or says why it didn't or why the watch lapsed. The
+    /// watch starts before the message is written: the brain takes the picture only once it reads
+    /// it, so the sources are listening before the picture exists. Either way the release settles.
     pub fn watched(
         &mut self,
         cx: &mut Ctx<'_>,
         watch: Watch,
-        started: bool,
+        started: Result<(), FailureReason>,
         live: &impl Live,
         target: ScreenTarget<'_>,
     ) -> Steps {
         let mut steps = Steps::default();
-        let permitted = started && self.holds(cx, &watch, live);
+        let permitted = started.and_then(|()| self.holds(cx, &watch, live));
         let lease = watch.release.lease;
         let message = cx.runs.screen_release(watch.gesture, target, watch.release);
-        if permitted
-            && let Some(original) = self.state.pending.as_ref().and_then(super::Hold::offer)
-            && self.gates.offer_now() == Some(original)
-            && let Some(message) = message
-            && cx.link.send_control(&watch.session, message)
-        {
-            steps.push(Step::Leased(lease));
-        } else {
-            steps.push(release_failed(watch.gesture, lease));
+        let original = self.state.pending.as_ref().and_then(super::Hold::offer);
+        let offered = original.is_some() && self.gates.offer_now() == original;
+        let sent = permitted
+            .and_then(|()| guard(offered, FailureReason::ScreenOfferChanged))
+            .and_then(|()| message.ok_or(FailureReason::ScreenNoticeOff))
+            .and_then(|message| {
+                let sent = cx.link.send_control(&watch.session, message);
+                guard(sent, FailureReason::ScreenReleaseSend)
+            });
+        match sent {
+            Ok(()) => steps.push(Step::Leased(lease)),
+            Err(reason) => steps.push(release_failed(watch.gesture, lease, reason)),
         }
         self.settled(watch.gesture, &mut steps);
         steps
@@ -258,14 +270,14 @@ impl Owner<'_> {
         steps.push(Step::Stopping(gesture));
     }
 
-    fn permits(
+    fn refusal(
         &self,
         cx: &Ctx<'_>,
         gesture: GestureId,
         lease: Option<LeaseGeneration>,
         live: &impl Live,
-    ) -> bool {
-        self.state.permits(
+    ) -> Option<FailureReason> {
+        self.state.refusal(
             gesture,
             || live.input_continuous() && cx.link.input_is(gesture),
             || {
@@ -280,8 +292,13 @@ impl Owner<'_> {
     }
 }
 
-fn release_failed(gesture: GestureId, lease: LeaseGeneration) -> Step {
-    tracing::warn!(stage = ?FailureStage::Release, reason = ?FailureReason::ScreenReleaseSend, "held speech input failed");
+#[expect(clippy::fn_params_excessive_bools, reason = "the guard's own reading")]
+fn guard(holds: bool, reason: FailureReason) -> Result<(), FailureReason> {
+    if holds { Ok(()) } else { Err(reason) }
+}
+
+fn release_failed(gesture: GestureId, lease: LeaseGeneration, reason: FailureReason) -> Step {
+    tracing::warn!(stage = ?FailureStage::Release, ?reason, "held speech input failed");
     Step::ReleaseFailed(gesture, lease)
 }
 
