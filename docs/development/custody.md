@@ -165,8 +165,9 @@ sequenceDiagram
 ~~~
 
 A key the platform delivers only after the field is made again reaches the new field, which is read-only
-until its takeover lands, so it is dropped and never written anywhere. Shortcut: the Windows desk loses
-one only when keys share an input batch with the click; every delay from 0 ms up lost none. Upgrade
+until its takeover lands, so it is dropped and never written anywhere. Shortcut: on a tab switch the
+Windows desk lost one only when keys shared an input batch with the click, and none at any delay from
+0 ms up; a move between hosts loses that batch's first key too, and its delays are unmeasured. Upgrade
 with a field write the platform acknowledges, so a waiting field can take keys and its takeover lands in
 front of them.
 

@@ -22,8 +22,10 @@ fn park() -> (MountedCore, SlotChannels, NodeId) {
     (core, (actions, reports), id)
 }
 
-fn sample(batch: Option<MountBatch>, expected_focus: &[NodeId]) -> (NodeId, u64) {
-    let mut focused = Vec::new();
+/// The marker read in `batch`, and the windows it asked to show without the keyboard (`shown`)
+/// and to focus (`focused`), both before that read.
+fn sample(batch: Option<MountBatch>, shown: &[NodeId], focused: &[NodeId]) -> (NodeId, u64) {
+    let mut asked = (Vec::new(), Vec::new());
     let mut probe = None;
     for item in batch.expect("mounted commands").items {
         match item {
@@ -32,10 +34,15 @@ fn sample(batch: Option<MountBatch>, expected_focus: &[NodeId]) -> (NodeId, u64)
                 command: Command::Desktop(command),
             } => {
                 assert!(!matches!(*command, DesktopCommand::OpenWindow(_)));
-                if *command == DesktopCommand::Request(WindowRequest::Focus) {
-                    assert!(probe.is_none(), "Focus must precede the marker read");
-                    focused.push(id);
+                match *command {
+                    DesktopCommand::Request(WindowRequest::Show) => asked.0.push(id),
+                    DesktopCommand::Request(WindowRequest::Focus) => asked.1.push(id),
+                    _ => continue,
                 }
+                assert!(
+                    probe.is_none(),
+                    "the window request must precede the marker read"
+                );
             }
             MountItem::Command {
                 id,
@@ -50,7 +57,7 @@ fn sample(batch: Option<MountBatch>, expected_focus: &[NodeId]) -> (NodeId, u64)
             _ => {}
         }
     }
-    assert_eq!(focused, expected_focus);
+    assert_eq!((asked.0.as_slice(), asked.1.as_slice()), (shown, focused));
     probe.expect("the mounted Popout marker was asked")
 }
 
@@ -111,9 +118,13 @@ fn reused(sight: Sight) -> (MountedCore, SlotChannels, NodeId, NodeId, Generatio
     let (mut core, (actions, reports), host) = park();
     let b = successor();
     slot_turn(&mut core, &actions, move |popout| popout.ask(show_tasks(b)));
-    let (marker, initial) = sample(core.commit(), &[host]);
+    let (marker, initial) = sample(core.commit(), &[host], &[]);
     reply(&mut core, marker, sight.reply(initial));
     report(&reports, b, WindowReport::Shown);
+    assert_eq!(
+        asked(core.commit(), host),
+        [Asked::Activating(true), Asked::Focus]
+    );
     (core, (actions, reports), host, marker, b)
 }
 
@@ -179,7 +190,7 @@ fn a_repeat_focus_receipt_cannot_undo_an_admitted_tab_press() {
     let tasks = labelled(&batch, "Tasks");
     let settings = labelled(&batch, "Settings");
     let row = labelled(&batch, "Kumo can see what you see");
-    let (same, serial) = sample(Some(batch), &[host]);
+    let (same, serial) = sample(Some(batch), &[], &[host]);
     assert_eq!(same, marker);
     press(&mut core, tasks);
     assert_eq!(window_landing(&mut core, &actions).0, Tab::Tasks);
@@ -193,7 +204,7 @@ fn a_repeat_focus_receipt_cannot_undo_an_admitted_tab_press() {
     assert_eq!(row_focus(&mut core, row), 0);
 
     tray_settings(&mut core, &actions, b);
-    let (_, serial) = sample(core.commit(), &[host]);
+    let (_, serial) = sample(core.commit(), &[], &[host]);
     press(&mut core, tasks);
     press(&mut core, settings);
     assert_eq!(
@@ -215,7 +226,7 @@ fn a_repeat_ignores_old_focus_until_its_ordered_sample() {
     tray_settings(&mut core, &actions, b);
     let batch = core.commit().expect("repeat selects Settings");
     let row = labelled(&batch, "Kumo can see what you see");
-    let (_, serial) = sample(Some(batch), &[host]);
+    let (_, serial) = sample(Some(batch), &[], &[host]);
     native_state(&mut core, host, |state| state.focused = true);
     native_state(&mut core, host, |_| {});
     assert_eq!(
@@ -245,7 +256,7 @@ fn a_queued_minimize_cannot_discard_a_newer_repeat_landing() {
         tray_settings(&mut core, &actions, b);
         let batch = core.commit().expect("repeat selects Settings");
         let row = labelled(&batch, "Kumo can see what you see");
-        let (_, serial) = sample(Some(batch), &[host]);
+        let (_, serial) = sample(Some(batch), &[], &[host]);
 
         native_state(&mut core, host, |state| {
             state.minimized = true;
@@ -282,11 +293,11 @@ fn only_the_latest_repeat_receipt_can_focus_the_mounted_row() {
     let (mut core, (actions, reports), host, marker, b) = reused(Sight::Focused);
 
     slot_turn(&mut core, &actions, move |popout| popout.ask(show_tasks(b)));
-    let (_, first) = sample(core.commit(), &[host]);
+    let (_, first) = sample(core.commit(), &[], &[host]);
     tray_settings(&mut core, &actions, b);
     let batch = core.commit().expect("the latest repeat selects Settings");
     let row = labelled(&batch, "Kumo can see what you see");
-    let (_, latest) = sample(Some(batch), &[host]);
+    let (_, latest) = sample(Some(batch), &[], &[host]);
     reply(&mut core, marker, Sight::Focused.reply(first));
     native_state(&mut core, host, |state| state.focused = true);
     assert_eq!(
@@ -325,7 +336,7 @@ fn a_repeat_landing_waits_only_until_its_proof_deadline() {
         tray_settings(&mut core, &actions, b);
         let batch = core.commit().expect("repeat selects Settings");
         let row = labelled(&batch, "Kumo can see what you see");
-        let (_, serial) = sample(Some(batch), &[host]);
+        let (_, serial) = sample(Some(batch), &[], &[host]);
         core.run_component_tasks();
         clock.advance_to(started + at);
         if let Some(sight) = proof {
@@ -359,7 +370,7 @@ fn minimize_or_hide_discards_a_repeat_waiting_for_focus() {
         tray_settings(&mut core, &actions, b);
         let batch = core.commit().expect("repeat selects Settings");
         let row = labelled(&batch, "Kumo can see what you see");
-        let (_, serial) = sample(Some(batch), &[host]);
+        let (_, serial) = sample(Some(batch), &[], &[host]);
         reply(&mut core, marker, Sight::Visible.reply(serial));
         if minimize {
             native_state(&mut core, host, |state| state.minimized = true);
@@ -396,7 +407,7 @@ fn an_equal_native_state_cannot_admit_but_its_ordered_marker_can() {
     surfaces.step(now, Event::Panel(opening, PanelReport::Activated));
     let b = ask_generation(&mut surfaces);
     slot_turn(&mut core, &actions, move |popout| popout.ask(show_tasks(b)));
-    let (marker, serial) = sample(core.commit(), &[host]);
+    let (marker, serial) = sample(core.commit(), &[host], &[]);
     native_state(&mut core, host, |_| {});
     reply(&mut core, host, Sight::Focused.reply(serial));
     reply(&mut core, marker, Sight::Focused.reply(serial + 1));
@@ -418,6 +429,10 @@ fn an_equal_native_state_cannot_admit_but_its_ordered_marker_can() {
     reply(&mut core, marker, Sight::Visible.reply(serial));
     reply(&mut core, marker, Sight::Focused.reply(serial));
     report(&reports, b, WindowReport::Shown);
+    assert_eq!(
+        asked(core.commit(), host),
+        [Asked::Activating(true), Asked::Focus]
+    );
     let [Some(Effect::HidePanel { opening: from, .. }), None, None] =
         surfaces.step(now, Event::Window(b, WindowReport::Shown))
     else {
@@ -456,7 +471,7 @@ fn an_equal_native_state_cannot_admit_but_its_ordered_marker_can() {
             "old focus is not proof"
         );
     });
-    let (_, repeated) = sample(core.commit(), &[host]);
+    let (_, repeated) = sample(core.commit(), &[], &[host]);
     reply(&mut core, marker, Sight::Focused.reply(repeated));
     slot_turn(&mut core, &actions, |popout| {
         assert_eq!(popout.focus_landing.get(), None);
@@ -471,7 +486,7 @@ fn a_repeat_supersedes_the_receipt_and_ignores_delayed_native_state() {
     let (mut core, (actions, reports), host) = park();
     let b = successor();
     slot_turn(&mut core, &actions, move |popout| popout.ask(show_tasks(b)));
-    let (marker, first) = sample(core.commit(), &[host]);
+    let (marker, first) = sample(core.commit(), &[host], &[]);
     reply(&mut core, marker, Sight::Hidden.reply(first));
     core.run_component_tasks();
     let first_retry = clock.now() + RECHECK;
@@ -483,7 +498,7 @@ fn a_repeat_supersedes_the_receipt_and_ignores_delayed_native_state() {
             landing,
         });
     });
-    let (same, repeated) = sample(core.commit(), &[host]);
+    let (same, repeated) = sample(core.commit(), &[host], &[]);
     assert_eq!(same, marker);
     native_state(&mut core, host, |state| state.focused = true);
     native_state(&mut core, host, |state| {
@@ -533,7 +548,7 @@ fn canceling_b_cannot_let_its_marker_reply_admit_c() {
     surfaces.step(now, Event::Window(a, WindowReport::Closed));
     let b = ask_generation(&mut surfaces);
     slot_turn(&mut core, &actions, move |popout| popout.ask(show_tasks(b)));
-    let (marker, old) = sample(core.commit(), &[host]);
+    let (marker, old) = sample(core.commit(), &[host], &[]);
     slot_turn(&mut core, &actions, move |popout| {
         popout.ask(WindowAsk::Hide(b));
     });
@@ -545,7 +560,7 @@ fn canceling_b_cannot_let_its_marker_reply_admit_c() {
     surfaces.step(now, Event::Window(b, WindowReport::Closed));
     let c = ask_generation(&mut surfaces);
     slot_turn(&mut core, &actions, move |popout| popout.ask(show_tasks(c)));
-    let (same, current) = sample(core.commit(), &[host]);
+    let (same, current) = sample(core.commit(), &[host], &[]);
     assert_eq!(same, marker);
     reply(&mut core, marker, Sight::Focused.reply(old));
     assert!(reports.is_empty());
@@ -562,14 +577,14 @@ fn a_hidden_sample_allows_one_recheck_without_an_edge_or_another_focus() {
         let b = successor();
         let started = clock.now();
         slot_turn(&mut core, &actions, move |popout| popout.ask(show_tasks(b)));
-        let (marker, serial) = sample(core.commit(), &[host]);
+        let (marker, serial) = sample(core.commit(), &[host], &[]);
         reply(&mut core, marker, Sight::Hidden.reply(serial));
         core.run_component_tasks();
         assert!(reports.is_empty());
         assert_no_open_or_focus(core.commit());
         clock.advance_to(started + RECHECK);
         core.run_component_tasks();
-        let (same, again) = sample(core.commit(), &[]);
+        let (same, again) = sample(core.commit(), &[], &[]);
         assert_eq!(marker, same);
         reply(&mut core, marker, Sight::Focused.reply(serial));
         assert!(reports.is_empty());
@@ -611,10 +626,10 @@ fn silence_minimize_and_expiry_withdraw_once_without_shown() {
         let b = successor();
         let started = clock.now();
         slot_turn(&mut core, &actions, move |popout| popout.ask(show_tasks(b)));
-        let (_, first) = sample(core.commit(), &[host]);
+        let (_, first) = sample(core.commit(), &[host], &[]);
         clock.advance_to(started + RECHECK);
         slot_turn(&mut core, &actions, move |popout| popout.ask(show_tasks(b)));
-        let (marker, repeated) = sample(core.commit(), &[host]);
+        let (marker, repeated) = sample(core.commit(), &[host], &[]);
         clock.advance_to(started + offset);
         if let Some(sight) = observed {
             reply(&mut core, marker, sight.reply(repeated));
@@ -664,7 +679,7 @@ fn a_receipt_cannot_cross_quit_or_a_removed_mount() {
         let (mut core, (actions, reports), host) = park();
         let b = successor();
         slot_turn(&mut core, &actions, move |popout| popout.ask(show_tasks(b)));
-        let (marker, serial) = sample(core.commit(), &[host]);
+        let (marker, serial) = sample(core.commit(), &[host], &[]);
         if quitting {
             slot_turn(&mut core, &actions, |popout| popout.quitting.set(true));
         } else {
@@ -680,4 +695,35 @@ fn a_receipt_cannot_cross_quit_or_a_removed_mount() {
         reply(&mut core, marker, Sight::Focused.reply(serial));
         assert!(reports.is_empty());
     }
+}
+
+/// A tray Settings pick that reuses the parked window admits it on a visible sample, takes the
+/// keyboard then, and lands its row on the window's later focus. Mutation: land on admission, or
+/// drop the landing a visible sample leaves waiting.
+#[test]
+fn a_reused_settings_pick_admitted_unfocused_lands_on_the_later_focus() {
+    let (mut core, (actions, reports), host) = park();
+    let b = successor();
+    tray_settings(&mut core, &actions, b);
+    let batch = core.commit().expect("the reuse batch selects Settings");
+    let row = labelled(&batch, "Kumo can see what you see");
+    let (marker, serial) = sample(Some(batch), &[host], &[]);
+    reply(&mut core, marker, Sight::Visible.reply(serial));
+    report(&reports, b, WindowReport::Shown);
+    let admitting = core.commit().expect("the admitting batch");
+    assert!(!admitting.items.iter().any(
+        |item| matches!(item, MountItem::Command { id, command: Command::Focus } if *id == row)
+    ));
+    assert_eq!(
+        asked(Some(admitting), host),
+        [Asked::Activating(true), Asked::Focus]
+    );
+    assert_eq!(
+        window_landing(&mut core, &actions),
+        (Tab::Settings, Some(TRAY_SETTINGS)),
+    );
+    native_state(&mut core, host, |state| state.focused = true);
+    assert_eq!(window_landing(&mut core, &actions), (Tab::Settings, None));
+    assert_eq!(row_focus(&mut core, row), 1);
+    assert!(reports.is_empty());
 }
