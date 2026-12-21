@@ -98,6 +98,10 @@ impl Component for Ground {
 /// The open peek on a placed dock, as the dock's view mounts it.
 struct Peek;
 
+thread_local! {
+    static QUIET_REPLY_FRAME: Cell<Option<u32>> = const { Cell::new(None) };
+}
+
 impl Component for Peek {
     type Props = ();
     type Event = NoEvent;
@@ -124,6 +128,20 @@ impl Component for Peek {
                     kumo_rate,
                     ..AppearanceSettings::default()
                 });
+            });
+        }
+        if let Some(frame) = QUIET_REPLY_FRAME.take() {
+            let quiet = Facts {
+                voice: kumochi_shell_core::presence::kumo::Voice::Off,
+                ..Facts::READY
+            };
+            live.set(Told::only(quiet));
+            spawn(async move {
+                timer(FRAME * frame).await;
+                live.set(Told::only(Facts {
+                    reply_expression: Some(kumochi_protocol::message::ReplyMood::Excited),
+                    ..quiet
+                }));
             });
         }
         let heard = signal_with(VoiceLevel::default(), SignalEquals::Never);
@@ -486,6 +504,32 @@ fn layers(items: &[MountItem]) -> Vec<Option<Vec<u32>>> {
             _ => None,
         })
         .collect()
+}
+
+#[test]
+fn the_mounted_lid_reversal_adds_weight_on_the_peek_not_the_docked_header() {
+    let peek = open();
+    let panel = DockGeometry {
+        panel: Some(19),
+        ..peek
+    };
+    for (geometry, width, height) in [
+        (peek, 64.0_f32, 0x3ca2_a1a1),
+        (panel, 40.0_f32, 0x3c46_9b67),
+    ] {
+        QUIET_REPLY_FRAME.set(Some(150));
+        RATES.set(vec![(1, KumoRate::Uncapped)]);
+        let (mut mounted, _) = mount_placed("", vec![(0, Some(geometry))]);
+        for _ in 0..156 {
+            mounted.step();
+        }
+        let [Some(words)] = &layers(&mounted.step())[..] else {
+            panic!("one shader binding at the bend reversal");
+        };
+        assert_eq!(words[34], (width / 1.82).to_bits(), "placed width");
+        assert_eq!([words[11], words[19]], [0xb9e0_8087; 2], "same bend");
+        assert_eq!([words[7], words[15]], [height; 2], "{width} pt eye heights");
+    }
 }
 
 /// The full hint at rest, word by word as its row lays it out, then the glance row it carries.

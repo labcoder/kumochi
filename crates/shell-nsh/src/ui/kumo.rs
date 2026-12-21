@@ -51,7 +51,7 @@ pub(crate) struct Words {
     pub(crate) pose: [f32; 4],
     /// Each eye's centre, half width and half height, left then right.
     pub(crate) eyes: [[f32; 4]; 2],
-    /// Each eye's lid, smile and droop.
+    /// Each eye's lid, smile, droop and signed bend (positive down).
     pub(crate) lids: [[f32; 4]; 2],
     /// The inner light's colour and strength.
     pub(crate) light: [f32; 4],
@@ -59,12 +59,16 @@ pub(crate) struct Words {
     pub(crate) glow: [f32; 4],
     /// Grey mix, the mouth's opening, the rain and the rain's seconds.
     pub(crate) fx: [f32; 4],
+    lid_support: f32,
 }
 
 impl Words {
     /// The words in the order `kumo.wgsl` indexes them, first in its one uniform.
-    pub(crate) fn packed(self) -> [[f32; 4]; 8] {
-        let ([left, right], [left_lid, right_lid]) = (self.eyes, self.lids);
+    pub(crate) fn packed(self, peek_share: f32) -> [[f32; 4]; 8] {
+        let ([mut left, mut right], [left_lid, right_lid]) = (self.eyes, self.lids);
+        let support = self.lid_support * peek_share;
+        left[3] += support;
+        right[3] += support;
         [
             self.pose, left, left_lid, right, right_lid, self.light, self.glow, self.fx,
         ]
@@ -95,7 +99,9 @@ pub(crate) fn words(pose: &FrameState) -> Words {
             pose.opacity,
         ],
         eyes,
-        lids: pose.eyes.map(|eye| [eye.lid, eye.smile, eye.droop, 0.0]),
+        lids: pose
+            .eyes
+            .map(|eye| [eye.lid, eye.smile, eye.droop, eye.lid_bend * RATIO]),
         light: [red, green, blue, pose.glow_k],
         glow: [
             LIGHT[0] + (pose.glow_pos.x - idle.glow_pos.x) * RATIO,
@@ -104,6 +110,7 @@ pub(crate) fn words(pose: &FrameState) -> Words {
             pose.rim_k,
         ],
         fx: [1.0 - pose.saturation, pose.mouth, pose.rain, pose.rain_secs],
+        lid_support: 0.0,
     }
 }
 
@@ -136,6 +143,8 @@ pub(crate) struct Place {
     pub(crate) puffs: [[f32; 4]; 3],
     /// The card: left, top and width.
     pub(crate) card: [f32; 3],
+    peek_share: f32,
+    header: f32,
 }
 
 impl Place {
@@ -190,6 +199,7 @@ pub(crate) fn place(
     if perch_x < across || perch_x + across > window_width || perch_y + sag > window_height {
         return Some(Place {
             card: [left, top, card_width],
+            header,
             ..Place::default()
         });
     }
@@ -246,6 +256,8 @@ pub(crate) fn place(
         reach: reach / unit,
         puffs,
         card: [left, top, card_width],
+        peek_share: travel * (1.0 - header),
+        header,
     })
 }
 
@@ -439,9 +451,11 @@ impl Stage {
         self.presenter.set_idle_blink(idle_blink);
         let level = voice_level(input.told.at(now).mood(now), &self.heard, &self.spoken);
         let shown = self.presenter.present(input.told, now, motion, level);
+        let mut words = words(&shown.pose);
+        words.lid_support = shown.lid_support * RATIO;
         Shown {
             state: shown.state,
-            words: words(&shown.pose),
+            words,
             wake: shown.next_wake,
         }
     }
