@@ -131,9 +131,6 @@ pub(crate) enum Request {
     Seal(Key),
     Drop(Key),
     Retire(Owner),
-    /// Trigger one failure without modifying the parent's environment.
-    #[cfg(debug_assertions)]
-    Fault(WorkerFault),
     DisplayVisible {
         key: Key,
         ticket: TicketWire,
@@ -141,6 +138,9 @@ pub(crate) enum Request {
         excluded: u64,
         ink: VisibleTrail,
     },
+    /// Trigger one failure without modifying the parent's environment.
+    #[cfg(debug_assertions)]
+    Fault(WorkerFault),
 }
 
 #[derive(PartialEq, Eq, Serialize, Deserialize)]

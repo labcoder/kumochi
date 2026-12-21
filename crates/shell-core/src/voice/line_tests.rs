@@ -42,6 +42,25 @@ fn only_nonexpired_points_of_the_presented_trail_can_be_released() {
 }
 
 #[test]
+fn the_presented_trail_head_stays_opaque_even_when_old_enough_to_fade() {
+    let before = Instant::now();
+    let path = visible_path(
+        &[
+            (PhysicalPoint([0, 6]), before),
+            (PhysicalPoint([1, 6]), before + Duration::from_millis(100)),
+        ],
+        before + Duration::from_millis(1350),
+    )
+    .unwrap();
+    let alphas: Vec<_> = path
+        .points()
+        .iter()
+        .map(|point| point.alpha.get())
+        .collect();
+    assert_eq!(alphas, [77, 255]);
+}
+
+#[test]
 fn the_line_is_the_recorder_s_points_and_then_the_pointer_as_pixel_centres() {
     let start = Instant::now();
     let after = |millis: u64| start + Duration::from_millis(millis);
