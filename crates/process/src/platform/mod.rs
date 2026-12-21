@@ -1,0 +1,55 @@
+//! The operating system's process primitives: the spawn lock everywhere, the rest only on Windows
+//! yet.
+
+use std::fs::File;
+use std::sync::{Mutex, MutexGuard, PoisonError, TryLockError};
+use std::time::Duration;
+
+static SPAWN: Mutex<()> = Mutex::new(());
+
+/// Serializes every process start that can inherit handles. A handle made inheritable for one
+/// child leaks into any other child created while it is, so std `Command` and dependencies that
+/// spawn (the browser launch) take this guard too.
+pub fn spawn_lock() -> MutexGuard<'static, ()> {
+    SPAWN.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// [`spawn_lock`], waiting only while `remaining` gives time left.
+///
+/// # Errors
+/// `Interrupted` once `remaining` gives none before the lock is free.
+pub fn spawn_lock_until(
+    remaining: &dyn Fn() -> Option<Duration>,
+) -> std::io::Result<MutexGuard<'static, ()>> {
+    loop {
+        let guard = match SPAWN.try_lock() {
+            Ok(guard) => Some(guard),
+            Err(TryLockError::Poisoned(error)) => Some(error.into_inner()),
+            Err(TryLockError::WouldBlock) => None,
+        };
+        let left = remaining().ok_or(std::io::ErrorKind::Interrupted)?;
+        if let Some(guard) = guard {
+            return Ok(guard);
+        }
+        std::thread::sleep(left.min(Duration::from_millis(5)));
+    }
+}
+
+/// The parent's non-inheritable ends of a helper's stdin and stdout pipes.
+#[derive(Debug)]
+pub struct ChildPipes {
+    /// Writes to the child's stdin.
+    pub stdin: File,
+    /// Reads the child's stdout.
+    pub stdout: File,
+}
+
+#[cfg(windows)]
+#[expect(
+    unsafe_code,
+    reason = "Win32 process, job and security APIs stay in platform"
+)]
+mod windows;
+
+#[cfg(windows)]
+pub use windows::*;

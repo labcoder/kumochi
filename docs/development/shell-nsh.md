@@ -730,7 +730,10 @@ Changing it never quits the app or cancels a question already waiting for captur
 A fresh Quit uses the latest confirmed setting.
 
 While a working-task quit question can still be canceled, General replaces Quit with
-**Cancel Quit**. The button belongs to the displayed question ticket and settings generation.
+**Cancel Quit**. The question initially takes the keyboard on Cancel. Once it has received
+focus, it doesn't take it back when the user moves to another window. General's action may
+start below the fold in the Settings scroll view; keyboard traversal should reveal it.
+The button belongs to the displayed question ticket and settings generation.
 The button's root reports Focus and Blur in event order: a press can follow either before
 the next commit. With keyboard as the last input, pressing the focused action queues focus
 for General's selected sidebar tab only in the still-active Settings host whose window reports
@@ -3188,7 +3191,9 @@ sources depends on the build:
 `ReleaseWatch` picks its arm, `Unchanged::Own` or `Unchanged::Presenter`, once per release; the
 `Own` arm is a `shortcut:` that goes when drawings are on in every build (OSC-956). Reading the
 presenter's watch rather than its bit matters: the presenter takes the bit on every data frame, so
-a click during the capture that a frame read first would otherwise never revoke the lease.
+a click during the capture that a frame read first would otherwise never revoke the lease. The
+capture stays invalidated for that release even if the presenter keeps listening to clear
+already committed marks on a later event.
 
 `drawing/marks.rs` holds the rest. `Relay` is the presenter's `Sources`: each start and stop is a
 `WatchAsk` for the UI thread under the release's lease, which the pump hands on after every drive,
@@ -3397,6 +3402,17 @@ applies each call's steps at once.
   pump tracks a hold's input only once it passes the owner's refusals (`Step::Dismiss`), or a cut
   hold's at its recognition, so a newer hold refused at recognition leaves an older hold's tail to
   cross.
+- **Held words after a lost brain.** `HoldWords` and `HoldStored` go to shell-core's
+  `voice::State` (`Shell::hold_data`), which keeps an accepted hold's words until its turn is
+  stored (voice.md, "Held words after a lost brain"). A lost link runs `hold_lost` before
+  `Runs::disconnected` forgets the pair's main chat, so `lose` can still match the hold's target
+  with the box's; a pair the shell ends itself (`end_session`, the drawing owner's seal) does the
+  same through `Shell::pair_lost`. Words it gives back go through custody (`Custody::spoken_home`,
+  custody.md, "The spoken path"): into the box's empty field, its idle draft, or otherwise its
+  unsent item with Restore, never over a draft. The peek shows `lost` before the status, so a
+  loss with no live copy (the turn was stored, revoked or dropped) shows no `HoldLost`; a new
+  pair's connect clears `lost` before its refresh, so it doesn't show again then. "Your words
+  are in the box" also stands when the box held words and they wait behind Restore instead.
 - **Peek.** The turn begins at Listening (`PeekEvent::TurnBegan`) and ends with the hold
   (`TurnEnded`, its ending from the last notice). A run that takes the hold over (`Answering`
   or `Done`) still releases its input there, but when its speech is bound on the open pair and

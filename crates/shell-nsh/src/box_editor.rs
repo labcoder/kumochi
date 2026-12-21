@@ -99,7 +99,9 @@ impl Editors {
     pub(crate) fn field(self, told: &BoxTold) -> Field {
         let editor = match told {
             BoxTold::Entered { editor, .. } => Some(*editor),
-            BoxTold::Write(write) | BoxTold::Clear { write, .. } => Some(write.editor),
+            BoxTold::Write(write) | BoxTold::Fill(write) | BoxTold::Clear { write, .. } => {
+                Some(write.editor)
+            }
             BoxTold::Resume(_) => self.pressed.get(),
             BoxTold::Kept { .. } => return Field::Box,
             BoxTold::Unsent { .. } => return Field::Card,
@@ -124,6 +126,11 @@ impl Editors {
             BoxTold::Write(write) => {
                 if let Some(editor) = self.find(write.editor) {
                     editor.apply(&write, None);
+                }
+            }
+            BoxTold::Fill(write) => {
+                if let Some(editor) = self.find(write.editor) {
+                    editor.fill(&write);
                 }
             }
             BoxTold::Clear { write, sent } => {
@@ -479,6 +486,22 @@ impl BoxEditor {
     /// takeover lands.
     pub(crate) fn hears(self) -> bool {
         self.phase.get() == Phase::Writes || self.shows_left.get()
+    }
+
+    /// Custody's fill: it lands only on a field still empty at its source, else it is declined and
+    /// the words stay the slot's item.
+    fn fill(self, write: &Write) {
+        let Some(at) = self.at.get() else {
+            return;
+        };
+        if self.draft.with_untracked(String::is_empty) {
+            self.apply(write, None);
+        } else {
+            self.post(BoxInput::Answered {
+                id: write.id,
+                answer: Answer::Declined(at),
+            });
+        }
     }
 
     /// The field's words changed; false when it can't be typed in or nothing changed. A field that
