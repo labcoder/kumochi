@@ -5,8 +5,8 @@ use std::{num::NonZeroU32, time::Instant};
 use kumochi_protocol::geometry::{TRAIL_FADE_MS, TRAIL_SOLID_MS, trail_first};
 
 use super::{
-    FORMAT, Gpu, GpuFailure, Held, PIECE_WORDS, SAMPLES, StageSlot, VERTEX_LAYOUT, VERTEX_WORDS,
-    piece_words, scoped, stage, vertex_words,
+    FORMAT, Gpu, GpuFailure, Held, PIECE_WORDS, SAMPLES, StageSlot, Surface, VERTEX_LAYOUT,
+    VERTEX_WORDS, piece_words, scoped, stage, surface::surface_bytes, vertex_words,
 };
 use crate::limits::{ROUND_POINTS, ROUND_WIDTH};
 use crate::stage::HoldLine;
@@ -214,9 +214,7 @@ impl Gpu {
             first: hold.first,
             frozen: hold.frozen,
         };
-        let old = self.hold.as_ref();
         let rebuild = !self.has_hold_mesh(hold.revision, hold.first);
-        let resize = old.is_none_or(|mask| mask.image != image);
         let mut adjusted = [0; ROUND_POINTS];
         let mesh = if rebuild {
             if hold.points.len() > ROUND_POINTS
@@ -248,39 +246,7 @@ impl Gpu {
         } else {
             None
         };
-        if resize {
-            self.release_hold();
-            let [width, height] = image;
-            let most = self.device.limits().max_texture_dimension_2d;
-            if width == 0 || height == 0 || width > most || height > most {
-                return Err(GpuFailure::Size);
-            }
-            let bytes = u64::from(width)
-                .checked_mul(u64::from(height))
-                .and_then(|pixels| pixels.checked_mul(2 * u64::from(SAMPLES)))
-                .and_then(|coverage| coverage.checked_add(PARAMS_BYTES))
-                .ok_or(GpuFailure::Budget)?;
-            self.reserve(bytes)?;
-            if self.hold_pipelines.is_none() {
-                let made = scoped(&self.device, || Pipelines::new(&self.device));
-                self.hold_pipelines = Some(
-                    self.live()
-                        .and(made)
-                        .inspect_err(|_| self.budget.refund(bytes))?,
-                );
-            }
-            let made = scoped(&self.device, || {
-                self.hold_pipelines
-                    .as_ref()
-                    .map(|pipelines| Mask::new(&self.device, &self.line, image, bytes, pipelines))
-            });
-            self.hold = Some(
-                self.live()
-                    .and(made)
-                    .and_then(|mask| mask.ok_or(GpuFailure::Refused))
-                    .inspect_err(|_| self.budget.refund(bytes))?,
-            );
-        }
+        self.ensure_hold_mask(image, 0)?;
         if let Some(mesh) = mesh {
             self.upload_hold_mesh(&mesh)?;
         }
@@ -298,6 +264,65 @@ impl Gpu {
             });
             self.staged(staged)?;
         }
+        Ok(())
+    }
+
+    /// Prepares resources without replacing a live trail or taking space its surface needs.
+    pub(crate) fn prepare_hold_mask(
+        &mut self,
+        image: [u32; 2],
+        surface: Option<&Surface>,
+    ) -> Result<(), GpuFailure> {
+        self.usable()?;
+        if surface.is_some_and(|surface| surface.size() != image)
+            || self.hold.as_ref().is_some_and(Mask::active)
+        {
+            return Ok(());
+        }
+        let headroom = if surface.is_none() {
+            surface_bytes(image)?
+        } else {
+            0
+        };
+        self.ensure_hold_mask(image, headroom)
+    }
+
+    fn ensure_hold_mask(&mut self, image: [u32; 2], headroom: u64) -> Result<(), GpuFailure> {
+        if self.hold.as_ref().is_some_and(|mask| mask.image == image) {
+            return Ok(());
+        }
+        let [width, height] = image;
+        let most = self.device.limits().max_texture_dimension_2d;
+        if width == 0 || height == 0 || width > most || height > most {
+            return Err(GpuFailure::Size);
+        }
+        self.release_hold();
+        let bytes = u64::from(width)
+            .checked_mul(u64::from(height))
+            .and_then(|pixels| pixels.checked_mul(2 * u64::from(SAMPLES)))
+            .and_then(|coverage| coverage.checked_add(PARAMS_BYTES))
+            .ok_or(GpuFailure::Budget)?;
+        self.reserve(bytes.checked_add(headroom).ok_or(GpuFailure::Budget)?)?;
+        self.budget.refund(headroom);
+        if self.hold_pipelines.is_none() {
+            let made = scoped(&self.device, || Pipelines::new(&self.device));
+            self.hold_pipelines = Some(
+                self.live()
+                    .and(made)
+                    .inspect_err(|_| self.budget.refund(bytes))?,
+            );
+        }
+        let made = scoped(&self.device, || {
+            self.hold_pipelines
+                .as_ref()
+                .map(|pipelines| Mask::new(&self.device, &self.line, image, bytes, pipelines))
+        });
+        self.hold = Some(
+            self.live()
+                .and(made)
+                .and_then(|mask| mask.ok_or(GpuFailure::Refused))
+                .inspect_err(|_| self.budget.refund(bytes))?,
+        );
         Ok(())
     }
 

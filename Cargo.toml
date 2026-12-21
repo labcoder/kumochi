@@ -14,6 +14,7 @@ license = "AGPL-3.0-only"
 publish = false
 
 [workspace.dependencies]
+bytemuck = "=1.25.2"
 kumochi-attach-seal = { path = "crates/attach-seal" }
 kumochi-audio = { path = "crates/audio" }
 kumochi-process = { path = "crates/process" }

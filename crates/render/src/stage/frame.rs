@@ -122,9 +122,8 @@ struct HoldMeta {
     width: f32,
 }
 
-/// A hold's line in a buffer reserved once, and the revision each change moves.
+/// One reservation for the mutually exclusive line formats, and the revision each change moves.
 pub(crate) struct LineBuf {
-    points: Vec<[f32; 2]>,
     /// None while there is no line.
     width: Option<f32>,
     revision: u64,
@@ -142,9 +141,15 @@ impl fmt::Debug for Line<'_> {
 }
 
 impl LineBuf {
+    const SAME_LAYOUT: () = assert!(
+        size_of::<TrailSample>() == size_of::<[f32; 2]>()
+            && align_of::<TrailSample>() == align_of::<[f32; 2]>(),
+        "both line formats must fit the same reservation"
+    );
+
     pub(crate) fn with_capacity(points: usize) -> Self {
+        let () = Self::SAME_LAYOUT;
         Self {
-            points: Vec::with_capacity(points),
             width: None,
             revision: 0,
             hold: None,
@@ -165,9 +170,9 @@ impl LineBuf {
         }
         self.hold = None;
         self.samples.clear();
-        self.points.clear();
-        self.points
-            .extend_from_slice(line.map_or(&[][..], |line| line.points));
+        self.samples.extend_from_slice(bytemuck::cast_slice(
+            line.map_or(&[][..], |line| line.points),
+        ));
         self.width = line.map(|line| line.width);
         self.revision += 1;
         true
@@ -175,7 +180,8 @@ impl LineBuf {
 
     /// The line's points and width; none without one.
     pub(crate) fn get(&self) -> Option<(&[[f32; 2]], f32)> {
-        self.width.map(|width| (&self.points[..], width))
+        self.width
+            .map(|width| (bytemuck::cast_slice(&self.samples), width))
     }
 
     pub(crate) fn set_hold(&mut self, hold: HoldLine<'_>) -> bool {
@@ -193,7 +199,6 @@ impl LineBuf {
             return false;
         }
         self.width = None;
-        self.points.clear();
         self.hold = Some(meta);
         self.samples.clear();
         self.samples.extend_from_slice(hold.samples);
@@ -220,7 +225,7 @@ impl LineBuf {
         true
     }
 
-    pub(crate) const SAMPLE_BYTES: usize = size_of::<[f32; 2]>() + size_of::<TrailSample>();
+    pub(crate) const SAMPLE_BYTES: usize = size_of::<TrailSample>();
 
     pub(crate) fn revision(&self) -> u64 {
         self.revision
@@ -229,8 +234,7 @@ impl LineBuf {
     /// The bytes its points really reserve.
     #[cfg(test)]
     pub(crate) fn reserved(&self) -> usize {
-        self.points.capacity() * size_of::<[f32; 2]>()
-            + self.samples.capacity() * size_of::<TrailSample>()
+        self.samples.capacity() * Self::SAMPLE_BYTES
     }
 }
 
@@ -238,7 +242,7 @@ impl LineBuf {
 impl fmt::Debug for LineBuf {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("LineBuf")
-            .field("points", &self.points.len())
+            .field("points", &self.samples.len())
             .field("revision", &self.revision)
             .finish_non_exhaustive()
     }
@@ -330,8 +334,6 @@ impl FrameBuf {
 
     /// Carries `line`, its revision included, in the room this buffer reserved.
     pub(crate) fn set_line(&mut self, line: &LineBuf) {
-        self.line.points.clear();
-        self.line.points.extend_from_slice(&line.points);
         self.line.width = line.width;
         self.line.revision = line.revision;
         self.line.hold = line.hold;

@@ -18,7 +18,9 @@ pub use event::{
     BatchLease, Event, EventSink, FrameLease, HostEnd, HostFailure, HostId, Open, OpenFailure,
     Opened, Report, RequestId, Stack, SubmissionId, Tick,
 };
-pub(crate) use event::{Control, Inbox, Sight, Submission, Visibility, fresh, queues};
+pub(crate) use event::{
+    Control, Inbox, Sight, Submission, Visibility, Warm, Warmth, fresh, queues,
+};
 pub(crate) use frame::LineBuf;
 /// The stage's overlap test, re-exported so a test can pin it to the scene's own.
 #[cfg(test)]

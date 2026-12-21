@@ -51,7 +51,8 @@ pub struct WindowRef(pub u64);
 pub const MAX_PATH_POINTS: usize = 2_048;
 
 /// A live hold's millisecond clock, relative to its own start. This is not a wire sample.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(C)]
+#[derive(Clone, Copy, PartialEq, Eq, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct TrailSample {
     /// Display-local physical pixel in the fixed frame reservation.
     pub offset: [u16; 2],

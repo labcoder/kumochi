@@ -1246,8 +1246,9 @@ flowchart LR
   nothing. The handshake takes the snapshot as a value. So the profile, the preparation and the label raster
   use one text engine and one family.
 - **The hold's line.** A screen hold's `StartLine` gives `Drawings` a `Sampler` over the primary
-  display (`Watch::primary_display`: the monitor the host covers, not its work area). Each stage
-  tick samples `Watch::cursor` into it on the refresh clock (`Tick::at`), and records separately
+  display (`Watch::primary_display`: the monitor the host covers, not its work area). It also
+  requests mask preparation at that display's size; the stage does this without opening a host.
+  Each stage tick samples `Watch::cursor` into it on the refresh clock (`Tick::at`), and records separately
   when the cursor read actually completed. It hands the painter the timed line
   (`Painter::set_hold`) at the brain's edge width for that display (`2 · EDGE · shrink`). The host
   is wanted while the line has points, past the 24-logical-pixel dead zone, and ticks go on while

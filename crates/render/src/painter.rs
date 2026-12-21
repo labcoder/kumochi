@@ -433,6 +433,11 @@ impl Painter {
         self.renderer.warm();
     }
 
+    /// Prepares a recognized screen hold's mask on the stage, without showing ink.
+    pub fn warm_hold(&mut self, image: [u32; 2]) {
+        self.renderer.warm_hold(image);
+    }
+
     /// Whether nothing more can be drawn: the queues are closed, as a lost lease also closes them.
     #[must_use]
     pub fn closed(&self) -> bool {

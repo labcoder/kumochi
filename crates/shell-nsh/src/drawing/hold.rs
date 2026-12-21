@@ -82,6 +82,7 @@ impl Drawings {
             phase: Phase::Sampling,
             last_read: None,
         });
+        self.painter.warm_hold(display.size);
         self.painter.want_tick();
     }
 

@@ -6,7 +6,6 @@ use std::{
     fmt, io,
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
         mpsc::{SyncSender, TrySendError},
     },
     thread::{self, JoinHandle},
@@ -22,7 +21,8 @@ use crate::{
     limits::{FRAME_BUFFERS, PICTURES},
     stage::{
         BatchLease, Control, Event, EventSink, FrameLease, HostId, Inbox, Open, Report, RequestId,
-        Sight, Signal, Submission, SubmissionId, Swap, Visibility, fresh, queues, run,
+        Sight, Signal, Submission, SubmissionId, Swap, Visibility, Warm, Warmth, fresh, queues,
+        run,
     },
 };
 
@@ -107,7 +107,7 @@ pub struct Renderer {
     excluding: Option<RequestId>,
     restoring: Option<RequestId>,
     tick: bool,
-    warm: Arc<AtomicBool>,
+    warm: Arc<Warmth>,
     sight: Arc<Sight>,
     start: Option<Start>,
     thread: Option<JoinHandle<()>>,
@@ -358,7 +358,15 @@ impl Renderer {
     /// the stage thread, so as with an open, warm a replacement only once the earlier renderer's
     /// `Shutdown` is finished, or the two stages' devices share the process.
     pub fn warm(&mut self) {
-        if !self.warm.swap(true, Ordering::AcqRel) && self.started() {
+        self.request_warm(Warm::Stage);
+    }
+
+    pub(crate) fn warm_hold(&mut self, image: [u32; 2]) {
+        self.request_warm(Warm::Hold(image));
+    }
+
+    fn request_warm(&mut self, warm: Warm) {
+        if self.warm.request(warm) && self.started() {
             (self.wake)();
         }
     }

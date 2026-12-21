@@ -30,6 +30,13 @@ const LATENCY: u32 = 1;
 const PIXEL_BYTES: u64 = 4 * 4 + 2 * 4;
 const _: () = assert!(SAMPLES == 4, "the pixel charge counts four samples");
 
+pub(super) fn surface_bytes([width, height]: [u32; 2]) -> Result<u64, GpuFailure> {
+    u64::from(width)
+        .checked_mul(u64::from(height))
+        .and_then(|pixels| pixels.checked_mul(PIXEL_BYTES))
+        .ok_or(GpuFailure::Budget)
+}
+
 /// One device's pin, shared by the `Gpu` and whatever can leave its work in doubt. Set once and
 /// never cleared: every call on that device refuses from then on, and its device and queue are
 /// retained for the process, so wgpu-core's destructors for them never run, whatever is
@@ -142,10 +149,7 @@ impl Gpu {
     ) -> Result<Surface, GpuFailure> {
         self.usable()?;
         let [width, height] = size;
-        let bytes = u64::from(width)
-            .checked_mul(u64::from(height))
-            .and_then(|pixels| pixels.checked_mul(PIXEL_BYTES))
-            .ok_or(GpuFailure::Budget)?;
+        let bytes = surface_bytes(size)?;
         let surface = platform::surface(&self.instance, visual).ok_or(GpuFailure::Refused)?;
         let can = surface.get_capabilities(&self.adapter);
         if !can.formats.contains(&FORMAT)

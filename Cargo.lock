@@ -4276,6 +4276,7 @@ dependencies = [
 name = "kumochi-protocol"
 version = "0.1.2"
 dependencies = [
+ "bytemuck",
  "kumochi-scene",
  "postcard",
  "serde",
@@ -4289,6 +4290,7 @@ name = "kumochi-render"
 version = "0.1.2"
 dependencies = [
  "block2 0.6.2",
+ "bytemuck",
  "dispatch2",
  "kumochi-protocol",
  "kumochi-render",

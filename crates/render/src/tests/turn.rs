@@ -44,7 +44,7 @@ use crate::{
 use crate::{
     Drawn, FrameBuf, Gpu, HostEnd, Mesh, Swap, View,
     limits::{GPU_BUDGET, MAX_IN_FLIGHT, UPLOADED},
-    stage::{Raster, Sight, Step, TRACE, Woke, dispatch, probe},
+    stage::{Raster, Sight, Step, TRACE, Warmth, Woke, dispatch, probe},
 };
 
 /// None in a copy of the test binary that runs one case alone: the lock is a device of its own
@@ -101,7 +101,7 @@ pub(super) struct Rig {
     signal: Arc<Signal>,
     /// The owner's end of the warm wish.
     #[cfg(windows)]
-    pub(super) warm: Arc<AtomicBool>,
+    pub(super) warm: Arc<Warmth>,
     /// The owner's end of the host's visibility.
     #[cfg(windows)]
     pub(super) sight: Arc<Sight>,

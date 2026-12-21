@@ -14,7 +14,7 @@ use super::{
     BuildInput, Built, Card, Control, Cursor, Event, EventSink, Failure, FrameBuf, GeometryId, Gpu,
     GpuFailure, HostEnd, HostFailure, HostId, Inbox, Mesh, Open, OpenFailure, Opened, Outcome,
     Page, Part, Raster, Record, Report, RequestId, Shape, Sheet, Show, Stack, Submission, Surface,
-    Swap, Tick, View, Visibility, extent,
+    Swap, Tick, View, Visibility, Warm, extent,
     platform::{Signal, Timer, Window, Woke, dispatch, refresh, wait},
     ring,
     show::Geometry,
@@ -232,8 +232,8 @@ impl Stage {
     /// frame to ride, then one read of the device before the wait.
     pub(crate) fn turn(&mut self, clock: &impl Fn() -> Instant) -> Turn {
         self.messages();
-        if self.inbox.take_warm() {
-            self.warm(clock());
+        if let Some(wish) = self.inbox.take_warm() {
+            self.warm(clock(), wish);
         }
         if self.warm.is_some() {
             self.cool(clock());
@@ -511,7 +511,7 @@ impl Stage {
     /// or the last host. Every warm makes a device the stage lacks, one lost or never made; only a
     /// warm from cold makes the raster and reports. A device that can't be made now is left to the
     /// next warm or open, which makes a new one or reports why.
-    fn warm(&mut self, now: Instant) {
+    fn warm(&mut self, now: Instant, wish: Warm) {
         let cold = self.warm.replace(now + WARM_IDLE).is_none();
         self.shed();
         if self.gpu.is_none() {
@@ -520,6 +520,16 @@ impl Stage {
         if cold {
             self.make_raster();
             self.post(Report::Warmed);
+        }
+        if let Warm::Hold(image) = wish
+            && let Some(gpu) = &mut self.gpu
+        {
+            let surface = self.live.as_ref().and_then(|live| live.surface.as_ref());
+            if let Err(GpuFailure::Lost | GpuFailure::Poisoned) =
+                gpu.prepare_hold_mask(image, surface)
+            {
+                self.shed();
+            }
         }
     }
 
