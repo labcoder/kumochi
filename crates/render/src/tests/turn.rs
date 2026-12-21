@@ -31,12 +31,12 @@ use windows::Win32::Foundation::HWND;
 use super::{FAMILY, filler};
 use crate::{
     BatchLease, BuildInput, Color, Cursor, Event, EventSink, Exit, Failure, FrameLease, GeometryId,
-    HostId, Label, LabelHalo, Open, Opened, Outcome, Part, Refusal, RenderCache, Renderer, Report,
+    HostId, Label, LabelHalo, Open, Opened, Outcome, Refusal, RenderCache, Renderer, Report,
     RequestId, Sheet, Shutdown, SubmissionId, Tick,
     handle::REFUSE_SPAWN,
     limits::PICTURES,
     stage::{
-        Control, LabelPage, Signal, Stage, Submission, Timer, Turn, fixed, fresh, labels_again,
+        Control, LabelPage, Signal, Stage, Submission, Timer, Turn, draw_labels, fixed, fresh,
         queues,
     },
 };
@@ -1849,62 +1849,67 @@ fn a_label_the_page_cannot_hold_fails_its_picture_and_its_restart_the_same_way()
     );
 }
 
-/// A page for the retry: the real sheet packing, one cell size a label, and the scales its
-/// page holds, cleared only by a wipe that answers the page is clear.
+/// A page that remembers all ink, even after a wipe.
 struct Fake {
+    layouts: Vec<u16>,
     ink: Vec<u16>,
-    results: Vec<Result<(), Failure>>,
+    painted: Vec<u16>,
+    refuse_paint: bool,
+    #[cfg(not(any(windows, target_os = "macos")))]
     clear: bool,
-    wipes: u32,
 }
 
 impl Fake {
     fn new() -> Self {
         Self {
+            layouts: Vec::with_capacity(crate::limits::MAX_LABELS),
             ink: Vec::new(),
-            results: Vec::new(),
+            painted: Vec::new(),
+            refuse_paint: false,
+            #[cfg(not(any(windows, target_os = "macos")))]
             clear: true,
-            wipes: 0,
         }
-    }
-
-    /// Places every label of `part` at `scale`'s cell size, recording what the page took.
-    fn draw(
-        &mut self,
-        sheet: &mut Sheet,
-        batch: &BuildInput,
-        part: Part<'_>,
-        scale: f32,
-    ) -> Result<(), Failure> {
-        let stored = fixed(scale);
-        let size = if scale > 1.0 { [200, 38] } else { [100, 19] };
-        let ink = &mut self.ink;
-        let result = sheet.extend(batch, part, |sheet, prim, _| {
-            sheet.place(prim, size, ink_label(stored))?;
-            ink.push(stored);
-            Ok(())
-        });
-        self.results.push(result);
-        result
     }
 }
 
 impl LabelPage for Fake {
-    fn extend(
-        &mut self,
-        sheet: &mut Sheet,
-        batch: &BuildInput,
-        part: Part<'_>,
-        scale: f32,
-    ) -> Result<(), Failure> {
-        self.draw(sheet, batch, part, scale)
+    type Layout = u16;
+
+    fn layouts(&mut self) -> &mut Vec<u16> {
+        &mut self.layouts
     }
 
+    fn shape(
+        &mut self,
+        _: &str,
+        _: crate::stage::Shape,
+        _: Option<Color>,
+        scale: f32,
+    ) -> Option<([u16; 2], Label, u16)> {
+        let stored = fixed(scale);
+        let size = if scale > 1.0 { [200, 38] } else { [100, 19] };
+        Some((size, ink_label(stored), stored))
+    }
+
+    fn paint(&mut self, placed: &[crate::stage::Placed], layouts: &[u16]) -> Result<(), Failure> {
+        if placed.len() != layouts.len()
+            || placed
+                .iter()
+                .zip(layouts)
+                .any(|(cell, scale)| cell.label.scale != *scale)
+        {
+            return Err(Failure::Build);
+        }
+        self.ink.extend_from_slice(layouts);
+        self.painted.extend_from_slice(layouts);
+        (!self.refuse_paint).then_some(()).ok_or(Failure::Label)
+    }
+
+    #[cfg(not(any(windows, target_os = "macos")))]
     fn wipe(&mut self) -> bool {
         if self.ink.is_empty() {
             return true;
         }
-        self.wipes += 1;
         if self.clear {
             self.ink.clear();
         }
@@ -1929,7 +1934,7 @@ fn ink_label(scale: u16) -> Label {
 }
 
 #[test]
-fn a_page_that_fills_at_twice_the_scale_draws_the_whole_geometry_again_at_its_own() {
+fn a_page_that_fills_at_twice_the_scale_draws_only_at_its_own_size() {
     // A hundred 14 px labels: the page holds 80 at twice their size and all of them at their
     // own.
     let labels: Vec<Prim> = (0..100).map(|_| super::label("a")).collect();
@@ -1941,26 +1946,24 @@ fn a_page_that_fills_at_twice_the_scale_draws_the_whole_geometry_again_at_its_ow
     let mut page = Fake::new();
     let part = input.part(view.id()).expect("its part");
     assert_eq!(
-        labels_again(&mut page, &mut sheet, view.id(), &input, part, 2.0),
-        Ok(()),
-        "the retry at its own draws the whole geometry"
+        draw_labels(&mut page, &mut sheet, &input, part, 2.0),
+        Ok(())
     );
     assert_eq!(
-        page.results,
-        [Err(Failure::Label), Ok(())],
-        "the page filled at twice the scale, then took every label once"
+        page.painted.iter().filter(|&&scale| scale != 256).count(),
+        0,
+        "a scale that cannot fit must not paint any ink"
     );
-    assert_eq!(page.wipes, 1, "the page was cleared once, before the retry");
-    assert!(
-        page.ink.iter().all(|scale| *scale == 256),
-        "nothing of the first attempt stays on the page"
-    );
-    // The retry packs exactly as a first draw at 1 does.
+    assert_eq!(page.painted, vec![256; 100]);
+    assert_eq!(page.layouts.len(), 0);
     let mut clean_sheet = Sheet::new();
     clean_sheet.begin(view.id());
     let mut clean = Fake::new();
     let part = input.part(view.id()).expect("its part");
-    assert_eq!(clean.draw(&mut clean_sheet, &input, part, 1.0), Ok(()));
+    assert_eq!(
+        draw_labels(&mut clean, &mut clean_sheet, &input, part, 1.0),
+        Ok(())
+    );
     let cells = |sheet: &Sheet| -> Vec<(u32, [u16; 4], u16)> {
         sheet
             .placed()
@@ -2080,34 +2083,49 @@ fn a_stale_tail_cannot_borrow_the_current_tail_later_in_the_same_batch() {
 }
 
 #[test]
-fn a_page_that_cannot_be_cleared_is_not_drawn_over() {
-    let labels: Vec<Prim> = (0..100).map(|_| super::label("a")).collect();
+fn a_failed_paint_is_not_a_fit_refusal() {
+    let labels: Vec<Prim> = (0..3).map(|_| super::label("a")).collect();
     let view = super::cache(1, 1, &labels);
     let mut input = BuildInput::new();
     assert_eq!(input.add(&view, Cursor::START), Ok(None));
     let mut sheet = Sheet::new();
     sheet.begin(view.id());
     let mut page = Fake {
-        clear: false,
+        refuse_paint: true,
         ..Fake::new()
     };
     let part = input.part(view.id()).expect("its part");
     assert_eq!(
-        labels_again(&mut page, &mut sheet, view.id(), &input, part, 2.0),
+        draw_labels(&mut page, &mut sheet, &input, part, 2.0),
         Err(Failure::Label)
     );
     assert_eq!(
-        page.results,
-        [Err(Failure::Label)],
-        "nothing is drawn again over a page that isn't clear"
+        page.painted,
+        vec![512; 3],
+        "only the admitted scale painted"
     );
-    assert_eq!(page.wipes, 1);
+    assert_eq!(page.ink, page.painted);
+    assert_eq!(page.layouts.len(), 0);
+    assert_eq!(sheet.placed(), []);
+}
+
+#[test]
+fn a_page_that_does_not_fit_at_either_scale_keeps_no_ink_or_placement() {
+    let labels = vec![super::label("a"); 321];
+    let view = super::cache(1, 1, &labels);
+    let mut input = BuildInput::new();
+    assert_eq!(input.add(&view, Cursor::START), Ok(None));
+    let mut sheet = Sheet::new();
+    sheet.begin(view.id());
+    let mut page = Fake::new();
+    let part = input.part(view.id()).expect("its part");
     assert_eq!(
-        page.ink.len(),
-        80,
-        "the first attempt's ink is still on the page"
+        draw_labels(&mut page, &mut sheet, &input, part, 2.0),
+        Err(Failure::Label)
     );
-    assert!(sheet.placed().is_empty(), "the sheet was wiped");
+    assert_eq!(page.painted.len(), 0);
+    assert_eq!(page.layouts.len(), 0);
+    assert_eq!(sheet.placed(), []);
 }
 
 #[cfg(windows)]

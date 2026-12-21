@@ -1517,8 +1517,8 @@ cell's top goes.
 `Debug` on the sheet and on `Placed` prints no place and no colour.
 
 A page WIC won't lock for the upload fails the picture with `Label` too, with nothing uploaded.
-The painter treats a reported `Failed(Label)` as final for that picture. Any redraw at 1×
-happens inside the stage before it reports the outcome.
+The painter treats a reported `Failed(Label)` as final for that picture. Only a fit refusal
+while planning a larger scale can choose 1×; upload failures don't.
 
 ## The label raster
 
@@ -1535,12 +1535,12 @@ has its own, below; on any other system there is no raster, so every label fails
 - **Initial clear (Windows).** The raster isn't ready until Direct2D completes its first clear.
   If `EndDraw` fails, the page is dropped and the raster stays unmade. The current labeled build,
   if any, fails with `Label`; a later labeled build or a warm from cold can make a fresh page.
-- **A part.** Each attempt opens one Direct2D pass at the part's first label and calls
-  `EndDraw` even on failure. A refused close fails the pass, not necessarily the picture:
-  on a ready page, a `Label` failure above 1× lets the stage clear the page and redraw the whole
-  geometry's labels once at 1×. If the clear or redraw fails, the build fails.
-  Each label is copied through `stage::units` into the raster's UTF-16 copy, shaped by
-  `Shaper::shaped`, placed and drawn, and the copy is zeroed on every path.
+- **A part.** `Sheet` plans placements on a copy of its shelf before any ink is drawn. If
+  a label doesn't fit at the requested scale, it discards that plan and tries the part at 1×.
+  It keeps at most `MAX_LABELS` native layouts in a list reserved once by the raster, then
+  draws just the admitted plan and releases the layouts. Each label's UTF-16 scratch copy
+  is zeroed as soon as shaping returns. On Windows the admitted labels share a single Direct2D
+  pass. A refused `EndDraw` fails the picture; it cannot cause a different scale to be painted.
 - **A cell.** The raster scales the font size and requested wrap width together. Rounding
   and native shaping can still change line breaks. The scale is capped at `MAX_LABEL_SCALE`;
   a haloed label stays at 1× since its ring is a fixed number of texels.
@@ -1584,8 +1584,7 @@ has its own, below; on any other system there is no raster, so every label fails
   fails, the stage drops the raster; drop tries the clear once more. This doesn't undo an
   upload or block geometry without text. The next label needs a freshly cleared page.
   A replacement starts both mesh and sheet even after failed cleanup, so the discarded
-  geometry's tail can't finish without its earlier labels. A failed clear before a 1×
-  retry still fails that build rather than drawing over ink.
+  geometry's tail can't finish without its earlier labels.
 
 The Mac's raster, `stage/platform/macos/raster.rs`, draws the same page with Core Graphics and
 Core Text and keeps every rule above but COM and the pass, which Core Graphics doesn't have.
@@ -1602,8 +1601,8 @@ Core Text and keeps every rule above but COM and the pass, which Core Graphics d
   alpha; Apple Color Emoji draws in its own. An emoji reaches the face's full ascent, which the
   baseline row rounds, so it may shade the cell's top margin row by under a pixel; it stays in
   the cell. Segoe UI's ascent rounds the same way on Windows.
-- **Label text.** Copied through `stage::units` and zeroed on every path, as on Windows; the
-  string, typesetter and lines made from it are let go when the label is drawn. Wipe and drop
+- **Label text.** Copied through `stage::units` and zeroed on every path, as on Windows. The
+  shaped lines are released when the plan is refused or its paint completes. Wipe and drop
   clear the page with `CGContextClearRect`.
 
 Not checked: where the drawn ink falls against GPUI's text for the same label.
@@ -1632,7 +1631,7 @@ vertices a label:
   with text count, so a shape at another pose doesn't make the labels beside it bigger, and a
   screen scene is floored by its stable placement, since an entrance scales its first frames
   down (Grow starts at a tenth of it). Split geometries stay at 1×. At a larger scale, a
-  full page or a page limit on wrapping or height triggers the 1× retry described above.
+  full page or a page limit on wrapping or height selects a 1× plan before painting.
   Drawing divides each cell and its ink's origin by the stored scale. At matching zoom a
   texel covers one pixel. Later poses resample the cached atlas without shaping text again.
 - **Colour.** The texel is premultiplied, so the label's and the record's opacity scale it once,

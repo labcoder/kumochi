@@ -268,7 +268,20 @@ impl RasterInitError {
 #[cfg(not(any(windows, target_os = "macos")))]
 pub(crate) enum Raster {
     #[cfg(test)]
-    Test(Box<dyn super::LabelPage>),
+    Test(Box<dyn super::LabelPage<Layout = u16>>),
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+impl Raster {
+    pub(crate) fn extend(
+        &mut self,
+        sheet: &mut super::Sheet,
+        input: &super::BuildInput,
+        part: super::Part<'_>,
+        scale: f32,
+    ) -> Result<(), super::Failure> {
+        super::draw_labels(self, sheet, input, part, scale)
+    }
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]
@@ -291,7 +304,7 @@ impl Raster {
     ) -> Result<(), super::Failure> {
         match *self {
             #[cfg(test)]
-            Self::Test(ref mut page) => page.extend(sheet, input, part, scale),
+            Self::Test(ref mut page) => super::draw_labels(&mut **page, sheet, input, part, scale),
         }
     }
 
