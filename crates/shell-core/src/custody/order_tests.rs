@@ -69,6 +69,8 @@ enum Step {
     Show(Shown),
     Veto(Veto),
     Lose,
+    /// A lost brain gives back a hold's words for Kumo's slot.
+    Spoken,
 }
 
 #[derive(Clone, Debug)]
@@ -142,6 +144,10 @@ struct World {
     shown_twice: Vec<u32>,
     /// Words a veto dropped that a write already on its way may still put in a field.
     withdrawn: Vec<u32>,
+    /// The fill custody has out, its editor and the spoken words only it holds until settled.
+    fill: Option<(WriteId, EditorId, Vec<u32>)>,
+    /// Every fill custody issued: the view applies one only to an empty field.
+    fills: Vec<WriteId>,
     typed: u32,
     writes: Vec<Write>,
     /// The ids of every clear custody issued.
@@ -228,6 +234,7 @@ impl World {
 
     fn answer(&mut self) {
         let answered = self.answers.remove(0);
+        self.fill.take_if(|(id, ..)| *id == answered.id);
         if let Some(write) = self.c.answered(answered.id, answered.answer) {
             self.writes.push(write);
         }
@@ -250,11 +257,16 @@ impl World {
             return;
         };
         let clear = self.clears.contains(&write.id);
+        let fill = (self.fill.as_ref())
+            .filter(|(id, ..)| *id == write.id)
+            .map(|(.., words)| words.clone());
         let slot = self.editors[i].slot;
         let took_sent = write.if_at.is_none() && self.unpark_sent(slot);
         let (_, item) = self.slot_words(slot);
         let editor = &mut self.editors[i];
-        if write.if_at.is_some_and(|at| at != editor.source) {
+        // A fill lands only on an empty field.
+        let refused = self.fills.contains(&write.id) && !editor.field.is_empty();
+        if refused || write.if_at.is_some_and(|at| at != editor.source) {
             editor.kept_sent |= clear;
             self.answers.push(Answered {
                 id: write.id,
@@ -276,7 +288,7 @@ impl World {
             .field
             .iter()
             .copied()
-            .filter(|w| item.contains(w))
+            .filter(|w| item.contains(w) || fill.as_ref().is_some_and(|f| f.contains(w)))
             .collect();
         let source = editor.source;
         // A write replaces the field: what it held and the write doesn't bring back is gone.
@@ -303,6 +315,8 @@ impl World {
         self.flush();
         let editor = self.editors[i].clone();
         let source = editor.source;
+        // Custody settles its fill at the leave: parked, or the item.
+        self.fill.take_if(|(_, to, _)| *to == editor.id);
         let clear_missed = self.writes.iter().any(|w| {
             w.editor == editor.id && self.clears.contains(&w.id) && w.if_at != Some(source)
         });
@@ -864,6 +878,17 @@ impl World {
             Step::Show(shown) => assert_eq!(self.c.intent(shown).gesture(), None),
             Step::Veto(veto) => self.veto(veto),
             Step::Lose => self.lose(),
+            Step::Spoken => {
+                self.flush();
+                self.typed += 1;
+                let words = vec![self.typed];
+                if let Some(write) = self.c.spoken_home(SlotKey::Kumo, text(&words)) {
+                    assert!(self.fill.is_none(), "one fill at a time");
+                    self.fill = Some((write.id, write.editor, words));
+                    self.fills.push(write.id);
+                    self.writes.push(write);
+                }
+            }
         }
     }
 
@@ -939,12 +964,16 @@ impl World {
             }
             Veto::ClearMain => {
                 self.dispose(|entry| entry.home == SlotKey::Kumo);
-                let (_, item) = self.slot_words(SlotKey::Kumo);
+                let (_, mut item) = self.slot_words(SlotKey::Kumo);
+                item.extend(self.fill.take().map_or_default(|(.., words)| words));
                 self.withdrawn.extend(&item);
                 self.disposed.extend(item);
             }
             Veto::Erase => {
                 self.dispose(|_| true);
+                if let Some((.., words)) = self.fill.take() {
+                    self.disposed.extend(words);
+                }
                 for key in self.keys.clone() {
                     let (parked, item) = self.slot_words(key);
                     self.disposed.extend(parked);
@@ -1044,6 +1073,7 @@ impl World {
         for entry in &self.ledger {
             held.extend(&entry.words);
         }
+        held.extend(self.fill.iter().flat_map(|(.., words)| words));
         // A field that left at its permit's source handed its words to the permit.
         for waiting in self.waiting.iter().filter(|w| {
             self.index(w.editor).is_none()
@@ -1231,6 +1261,37 @@ fn a_held_item_survives_every_short_order() {
         Step::Lose,
     ];
     explore(&world, &alphabet, 5, &mut Vec::new());
+}
+
+/// A lost brain's spoken words reach a box that writes words it took over, with a sent turn's
+/// claim still alive: a fill, a leave before its answer and words coming home meanwhile.
+#[test]
+fn spoken_words_survive_every_short_order() {
+    let mut prefix = TYPED_KUMO.to_vec();
+    prefix.extend([
+        Step::Deliver,
+        Step::Answer,
+        Step::Type(Ed::First),
+        Step::Leave(Ed::First),
+        Step::Enter(SlotKey::Kumo),
+        Step::Deliver,
+    ]);
+    let alphabet = [
+        Step::Spoken,
+        Step::Deliver,
+        Step::Answer,
+        Step::Type(Ed::Latest),
+        Step::Clear(Ed::Latest),
+        Step::Press(Ed::Latest),
+        Step::Leave(Ed::Latest),
+        Step::Late,
+        Step::Enter(SlotKey::Kumo),
+        Step::Restore(Ed::Latest),
+        Step::Refuse,
+        Step::Veto(Veto::ClearMain),
+        Step::Lose,
+    ];
+    explore(&seeded(&prefix), &alphabet, 5, &mut Vec::new());
 }
 
 #[test]

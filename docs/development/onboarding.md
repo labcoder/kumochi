@@ -39,6 +39,7 @@ plain guide grows from 96 to 112 points wide within the existing 64-point row.
 | Kumo guides the next action | After settling, Greeting holds a downward glance toward the name field, and the smaller plain guide looks toward the name field or down and right toward the primary footer button. Only the eyes move for the glance, holding for about 720 ms. Every third idle blink is followed by another glance. | No glance or arch. |
 | Greeting and the small plain guide are idle | Kumo rises up to three points and eases back in short bursts. The eyes blink for 160 ms, at varied intervals of three to six seconds. One timer waits for the next cue; native animation bindings move the art without running the component each frame. The float requests 24 frames per second on backends that honor a rate hint. | No float or blink. |
 | The microphone check starts or stops | The existing Kumo presenter shows Listening or Ready. Listening follows the check’s level; Ready has no repeating idle blink here. | Still Listening or Ready pose, without level animation. |
+| The brain accepts a finish Ready asked for | Ready's Kumo drifts 28 points toward the dock's saved place on each axis, shrinks to 60% and fades out in 240 ms, ease-in. The page and the window stay where they are. | Kumo fades in place over 120 ms. |
 | Controls, progress dots, copy, popups, scroll and window lifetime | Existing feedback, selection, content, layout, placement and dismissal; no new animation. There is no drag or throw. | Unchanged. |
 
 Both sizes of plain Welcome art hold their opening pose until NativeShell reports that
@@ -62,6 +63,57 @@ later, Escape and window Close defer this process only, without marking onboardi
 Only Ready sends Finish. Its footer waits for the save, reports refusals, and ends onboarding
 only on an accepted `onboarded: true` view. Closing the window cannot cancel an already sent save.
 An existing installation with `onboarded: true` bypasses it.
+
+### Finishing: Kumo goes home
+
+Ready's **Finish** sends `FinishOnboarding`. The pump remembers that this window asked
+(`FinishOffer::Asked`) and keeps that across a link drop, so a finish the brain took before the
+drop still lands.
+
+```mermaid
+sequenceDiagram
+    participant R as Ready (Welcome window)
+    participant P as pump
+    participant B as brain
+    participant D as dock overlay
+    R->>P: Finish
+    P->>B: FinishOnboarding
+    B-->>P: SettingsView, onboarded
+    P->>R: leaving, toward the dock (buttons off)
+    Note over R: Kumo drifts, shrinks and fades, 240 ms
+    P->>P: one wake, 280 ms after the view
+    P->>R: close
+    P->>D: open the peek, as a tap on the bar does
+```
+
+No native window moves, resizes or fades for this. Kumo leaves on bindings of his own slot in the
+Welcome window (`motion::welcome_departure`, wrapped around the art by `kumo::view::leaving_face`),
+and arrives by the peek's ordinary opening in the dock's overlay. The direction is
+`Position::toward` of the dock's saved place: up for the default top centre, in place for Center.
+It is right for a Welcome window near the middle of the dock's display and approximate elsewhere.
+
+The pump alone decides when the window closes. `sync_welcome` turns the accepted view into
+`FinishOffer::Leaving { until }` and asks for one wake; the pump takes no input from the page meanwhile.
+At the wake `land_welcome` closes the window and tells the surfaces `PeekEvent::BarTapped`, so
+the landing follows the bar tap's rules: a placed dock, nothing over a fullscreen app, six
+seconds, never shortening another hold. Close or Esc during the leave lands at once. A hidden or
+minimized Welcome starts no animation and closes at the same wake. An `onboarded: true` view
+this window didn't ask for (another page, or no press) still closes quietly with no peek.
+
+### The short tour
+
+**Take a short tour**, under Ready's help line, shows `TOUR`'s three tips (`tour-home`,
+`tour-more`, `tour-shortcut`) on the page itself, and a second press hides them. Finish is the
+way past it. The tips live in Welcome rather than on the dock because the dock takes no keyboard
+focus and its card has a fixed height: on the page they wrap at any text size and stay for as
+long as they are wanted. For screen readers the button reports expanded or collapsed, and the
+tips are one text, a line each, mounted empty in a polite live region of no height and filled on
+the press. The Windows and macOS backends announce a text that changes in a live region, not one
+that is newly mounted, and Windows asks a reader to keep only the most recent of several polite
+changes, so three texts changing together could lose all but the last.
+Focus stays on the button. The choice is the page's own state: the pump isn't told,
+nothing is timed or saved, and leaving Ready forgets it. A fuller tutorial would replace the
+three tips behind the same button.
 
 While Welcome owns the window, the peek, typing and Settings don't open over it. The dock can
 open the peek and Chat again after deferral. A stopped link still offers tray Retry but cannot
