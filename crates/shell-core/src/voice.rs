@@ -741,17 +741,6 @@ impl State {
         })
     }
 
-    /// Whether `gesture`'s screen release may still go: [`Self::refusal`] finds nothing.
-    pub fn permits<'a>(
-        &self,
-        gesture: GestureId,
-        input: impl FnOnce() -> bool,
-        current: impl FnOnce() -> (Target, u64, Option<&'a Session>),
-        lease: impl FnOnce() -> bool,
-    ) -> bool {
-        self.refusal(gesture, input, current, lease).is_none()
-    }
-
     /// The first guard that refuses `gesture`'s screen release, read fresh at its release, after
     /// the display shows and after the screen watch is told: continuous, trusted input on its own
     /// fence first, then the live hold and its original stamp, then the capture lease.

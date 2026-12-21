@@ -33,7 +33,7 @@ use kumochi_shell_core::link::{
 };
 use kumochi_shell_core::onboarding::{NameAdvance, ThisRun, Welcome};
 use kumochi_shell_core::platform::clipboard::KeyClipboardResult;
-use kumochi_shell_core::platform::screen_watch::Changed;
+use kumochi_shell_core::platform::screen_watch::{Changed, Unstarted};
 use kumochi_shell_core::presence::dock::{Dock, Shown};
 use kumochi_shell_core::presence::exclusion::machine::{Error, Slot};
 use kumochi_shell_core::presence::geometry::Position;
@@ -317,7 +317,7 @@ pub(crate) enum NativeEvent {
     Display(Changed),
     WatchStarted {
         lease: LeaseGeneration,
-        started: bool,
+        started: Result<(), Unstarted>,
     },
     ScreenWoke,
     /// Time passed: something due may now be, from any of the pump's clocks.
@@ -1610,10 +1610,15 @@ impl Shell {
                 {
                     let (ticket, input) = (ticket.take(), watch.input);
                     watch.phase = WatchPhase::Listening;
-                    self.watch_failed |= !started;
-                    let ready = (self.watch.as_ref())
-                        .map_or(Err(FailureReason::ScreenWatchNotStarted), |watch| {
-                            self.watch_current(watch, now)
+                    // Only sources gone for good take the screen from later holds.
+                    self.watch_failed |= started == Err(Unstarted::Gone);
+                    let ready = started
+                        .map_err(|_| FailureReason::ScreenWatchNotStarted)
+                        .and_then(|()| {
+                            (self.watch.as_ref())
+                                .map_or(Err(FailureReason::ScreenWatchNotStarted), |watch| {
+                                    self.watch_current(watch, now)
+                                })
                         });
                     if ready.is_err() {
                         self.capture.revoke();

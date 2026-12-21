@@ -6,7 +6,9 @@ use std::sync::Arc;
 use async_channel::Sender;
 use kumochi_protocol::geometry::{PhysicalPoint, PhysicalRect};
 use kumochi_shell_core::platform::presence;
-use kumochi_shell_core::platform::screen_watch::{Changed, MouseTriggers, ScreenSources, Sources};
+use kumochi_shell_core::platform::screen_watch::{
+    Changed, MouseTriggers, ScreenSources, Sources, Unstarted,
+};
 use windows::Win32::UI::WindowsAndMessaging::{WM_DISPLAYCHANGE, WM_DPICHANGED, WM_NCDESTROY};
 
 use super::binding;
@@ -75,10 +77,13 @@ fn answer(ask: WatchAsk, mut sources: Option<&mut impl Sources>, route: &Sender<
             held,
             changed,
         } => {
-            let started = !changed.is_set()
-                && sources
+            let started = if changed.is_set() {
+                Err(Unstarted::NotNow)
+            } else {
+                sources
                     .as_deref_mut()
-                    .is_some_and(|s| s.start(changed, held));
+                    .map_or(Err(Unstarted::NotNow), |s| s.start(changed, held))
+            };
             Some(NativeEvent::WatchStarted { lease, started })
         }
         WatchAsk::Stop => None,
@@ -157,12 +162,12 @@ mod tests {
     #[test]
     fn the_ui_acknowledges_the_synchronous_source_result_and_stops_if_the_pump_is_gone() {
         struct Source {
-            grant: bool,
+            grant: Result<(), Unstarted>,
             listening: bool,
         }
         impl Sources for Source {
-            fn start(&mut self, _: Changed, _: TalkHeld) -> bool {
-                self.listening = self.grant;
+            fn start(&mut self, _: Changed, _: TalkHeld) -> Result<(), Unstarted> {
+                self.listening = self.grant.is_ok();
                 self.grant
             }
             fn stop(&mut self) {
@@ -172,9 +177,10 @@ mod tests {
         let (route, events) = async_channel::unbounded();
         let lease = LeaseGeneration(7);
         for (grant, cancelled, expected) in [
-            (false, false, false),
-            (true, false, true),
-            (true, true, false),
+            (Err(Unstarted::NotNow), false, Err(Unstarted::NotNow)),
+            (Err(Unstarted::Gone), false, Err(Unstarted::Gone)),
+            (Ok(()), false, Ok(())),
+            (Ok(()), true, Err(Unstarted::NotNow)),
         ] {
             let mut source = Source {
                 grant,
@@ -199,14 +205,27 @@ mod tests {
             };
             assert_eq!(
                 (ack, started, source.listening),
-                (lease, expected, expected)
+                (lease, expected, expected.is_ok())
             );
             answer(WatchAsk::Stop, Some(&mut source), &route);
             assert!(!source.listening);
         }
+        let unprepared = WatchAsk::Start {
+            lease,
+            changed: Changed::default(),
+            held: TalkHeld::default(),
+        };
+        answer(unprepared, None::<&mut Source>, &route);
+        assert!(matches!(
+            events.try_recv(),
+            Ok(NativeEvent::WatchStarted {
+                started: Err(Unstarted::NotNow),
+                ..
+            })
+        ));
         drop(events);
         let mut source = Source {
-            grant: true,
+            grant: Ok(()),
             listening: false,
         };
         let start = WatchAsk::Start {

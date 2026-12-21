@@ -1647,7 +1647,7 @@ GPUI answers both tickets in the same update, so its order is unchanged; NativeS
 as the cover and the watch land, at most the lease's lifetime later.
 A release refused after its cover logs `held speech input failed` with the guard that refused it:
 the owner's own (`ScreenInputMoved`, `ScreenHoldEnded`, `ScreenTargetMoved`,
-`ScreenLeaseLapsed`, `ScreenOfferChanged`, `ScreenNoticeOff`, or `ScreenReleaseSend` for a
+`ScreenLeaseLapsed`, `ScreenOfferChanged`, `ScreenReleaseNotDue`, or `ScreenReleaseSend` for a
 control write that failed), or the one the host passes to `watched` for a watch that didn't start
 or lapsed (`ScreenWatchNotStarted`, `ScreenWatchChanged`, `ScreenKeysLost`,
 `ScreenDisplayChanged`, `ScreenSessionClosed`, `ScreenQuit`, `ScreenLeaseLapsed`,

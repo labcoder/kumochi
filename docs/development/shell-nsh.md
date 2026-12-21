@@ -3160,7 +3160,11 @@ later isn't seen by a release already in flight, since only rebuilt keys move th
 The UI thread prepares core's mouse worker when the app starts, beside its other watches, without
 registering for input. Only after exclusion is granted does the UI thread synchronously start
 `ScreenSources`: the mouse Raw Input registration and foreground hook supplement the proxy's
-keyboard and lifecycle notifications. A denied start disables screen release, not the dock.
+keyboard and lifecycle notifications. A start refused for good (`Unstarted::Gone`: the worker
+ended, or the platform has no sources) disables screen release for the run, not the dock. One
+refused only for now (`Unstarted::NotNow`: the worker's window isn't published yet, another
+component holds the mouse, a stop left something behind, or the change came first) ends only that
+hold voice only, and the next release starts the sources again.
 No mouse move or hover invalidates the watch.
 
 The acknowledgement names the lease it started. Release readiness also requires an open
@@ -3175,8 +3179,8 @@ ready watch alone neither authorizes a hold nor sends a release.
 The worker creates its message window asynchronously, and the synchronous start refuses instead
 of waiting while the window isn't ready. So it is prepared at start, long before any release: when
 the first dock snapshot prepared it, a fresh app's first screen hold started the sources about a
-millisecond after the worker was spawned, often before its window existed. That refused start
-latched the watch as failed, so the app had no screen holds until it restarted.
+millisecond after the worker was spawned, often before its window existed. That refusal is
+`NotNow`, so a window still late would cost only that hold its screen.
 
 ### Screen marks
 
