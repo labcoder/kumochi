@@ -2717,6 +2717,57 @@ impl Component for ReadyPage {
     }
 }
 
+fn ready_text(items: &[MountItem], label: &str) -> Option<nsh_core::NodeId> {
+    items.iter().find_map(|item| match item {
+        MountItem::Text { id, text, .. } if &*text.text == label => Some(*id),
+        _ => None,
+    })
+}
+
+fn ready_parent(items: &[MountItem], node: nsh_core::NodeId) -> Option<nsh_core::NodeId> {
+    items.iter().find_map(|item| match item {
+        MountItem::Insert { parent, child, .. } if *child == node => Some(*parent),
+        _ => None,
+    })
+}
+
+/// Where `tip` shows in the window, once it is known that a screen reader hears it: the press
+/// filled a text that the first `idle` items had mounted empty, in a polite region that took no
+/// room until then.
+fn tip_a_reader_hears(items: &[MountItem], idle: usize, tip: &str) -> nsh_core::Bounds<Points> {
+    let node = ready_text(items, tip).unwrap_or_else(|| panic!("no tip {tip:?}"));
+    assert!(
+        items[..idle].iter().any(|item| matches!(
+            item, MountItem::Text { id, text, .. } if *id == node && text.text.is_empty()
+        )),
+        "{tip:?} fills a text the reader already knows"
+    );
+    let polite = |id: &nsh_core::NodeId| {
+        items[..idle].iter().any(|item| {
+            matches!(
+                item, MountItem::ViewProps { id: view, props } if view == id
+                    && props.accessibility.live_region == nsh_core::LiveRegion::Polite
+            )
+        })
+    };
+    let region = std::iter::successors(ready_parent(items, node), |&id| ready_parent(items, id))
+        .find(polite)
+        .unwrap_or_else(|| panic!("{tip:?} is in no polite region"));
+    let height = |items: &[MountItem]| {
+        items.iter().rev().find_map(|item| match item {
+            MountItem::Frame { id, frame } if *id == region => Some(frame.size.height),
+            _ => None,
+        })
+    };
+    assert_eq!(
+        height(&items[..idle]),
+        Some(Points(0.0)),
+        "its polite region takes no room before the tour"
+    );
+    assert!(height(items).is_some_and(|height| height > Points(0.0)));
+    welcome_frame_in_window(items, node)
+}
+
 /// Requirement 2.6: Ready's short tour fills three texts a screen reader already knows, in a
 /// polite region that takes no room until then, wrapped inside the page at large text, and its
 /// button says whether they show; only Finish finishes. Mutation: show the tips unasked, mount
@@ -2725,7 +2776,7 @@ impl Component for ReadyPage {
 #[test]
 fn ready_s_short_tour_shows_its_tips_on_the_page_for_readers_and_large_text() {
     use nsh_core::element::Environment;
-    use nsh_core::{EventKind, EventPayload, LiveRegion, PressEvent};
+    use nsh_core::{EventKind, EventPayload, PressEvent};
 
     const TIPS: [&str; 3] = [
         "I live in the dock, the short line on your screen. Point at it to see me.",
@@ -2746,47 +2797,27 @@ fn ready_s_short_tour_shows_its_tips_on_the_page_for_readers_and_large_text() {
         READY_INPUTS.take();
         core.mount_root(&Root::new::<ReadyPage>(|| ()));
         let mut items = core.commit().expect("the Ready page").items;
-        let text = |items: &[MountItem], label: &str| {
-            items.iter().find_map(|item| match item {
-                MountItem::Text { id, text, .. } if &*text.text == label => Some(*id),
-                _ => None,
-            })
-        };
-        let parent = |items: &[MountItem], node| {
-            items.iter().find_map(|item| match item {
-                MountItem::Insert { parent, child, .. } if *child == node => Some(*parent),
-                _ => None,
-            })
-        };
         assert_eq!(
-            TIPS.map(|tip| text(&items, tip)),
+            TIPS.map(|tip| ready_text(&items, tip)),
             [None; 3],
             "no tips before they are asked for"
         );
-        let regions: Vec<_> = items
-            .iter()
-            .filter_map(|item| match item {
-                MountItem::ViewProps { id, props }
-                    if props.accessibility.live_region == LiveRegion::Polite =>
-                {
-                    Some(*id)
-                }
-                _ => None,
-            })
-            .collect();
-        let press = |core: &mut Core<_>, label: &str, items: &[MountItem]| {
-            let button = text(items, label).and_then(|text| parent(items, text));
+        let button = |items: &[MountItem], label: &str| {
+            ready_text(items, label)
+                .and_then(|text| ready_parent(items, text))
+                .unwrap_or_else(|| panic!("no {label}"))
+        };
+        let press = |core: &mut Core<_>, button| {
             core.component_event(
-                button.unwrap_or_else(|| panic!("no {label}")),
+                button,
                 EventKind::Press,
                 &EventPayload::Press(PressEvent::default()),
             );
         };
-
+        let tour = button(&items, "Take a short tour");
         let expanded = |items: &[MountItem]| {
-            let button = text(items, "Take a short tour").and_then(|text| parent(items, text));
             items.iter().rev().find_map(|item| match item {
-                MountItem::ViewProps { id, props } if Some(*id) == button => {
+                MountItem::ViewProps { id, props } if *id == tour => {
                     Some(props.accessibility.state.expanded)
                 }
                 _ => None,
@@ -2794,7 +2825,7 @@ fn ready_s_short_tour_shows_its_tips_on_the_page_for_readers_and_large_text() {
         };
         assert_eq!(expanded(&items), Some(Some(false)), "collapsed at first");
         let idle = items.len();
-        press(&mut core, "Take a short tour", &items);
+        press(&mut core, tour);
         items.extend(core.commit().expect("the tips redraw the page").items);
         assert_eq!(READY_INPUTS.take(), [""; 0], "the tour finishes nothing");
         assert_eq!(expanded(&items), Some(Some(true)), "expanded with its tips");
@@ -2811,31 +2842,7 @@ fn ready_s_short_tour_shows_its_tips_on_the_page_for_readers_and_large_text() {
             .expect("the page's scroll content");
         let mut above = page.origin.y;
         for tip in TIPS {
-            let node = text(&items, tip).unwrap_or_else(|| panic!("no tip {tip:?}"));
-            assert!(
-                items[..idle].iter().any(|item| matches!(
-                    item, MountItem::Text { id, text, .. } if *id == node && text.text.is_empty()
-                )),
-                "{tip:?} fills a text the reader already knows"
-            );
-            let region = std::iter::successors(parent(&items, node), |&id| parent(&items, id))
-                .find(|id| regions.contains(id));
-            assert!(region.is_some(), "{tip:?} is in a polite region");
-            let height = |items: &[MountItem]| {
-                items.iter().rev().find_map(|item| match item {
-                    MountItem::Frame { id, frame } if Some(*id) == region => {
-                        Some(frame.size.height)
-                    }
-                    _ => None,
-                })
-            };
-            assert_eq!(
-                height(&items[..idle]),
-                Some(Points(0.0)),
-                "its polite region takes no room before the tour"
-            );
-            assert!(height(&items).is_some_and(|height| height > Points(0.0)));
-            let bounds = welcome_frame_in_window(&items, node);
+            let bounds = tip_a_reader_hears(&items, idle, tip);
             assert!(
                 bounds.origin.x >= page.origin.x
                     && bounds.right() <= page.right()
@@ -2854,7 +2861,7 @@ fn ready_s_short_tour_shows_its_tips_on_the_page_for_readers_and_large_text() {
             above = bounds.bottom();
         }
 
-        press(&mut core, "Finish", &items);
+        press(&mut core, button(&items, "Finish"));
         assert_eq!(READY_INPUTS.take(), ["Finish"]);
     }
 }
