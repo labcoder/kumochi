@@ -12,7 +12,7 @@ use nsh_core::element::{
     AccessibilityRole, Accessible, ComponentBuilder, Element, Interactive, IntoElement,
     ParentElement, Signal, Styled, computed, dynamic, element_ref, px, scroll, signal, view,
 };
-use nsh_core::geometry::{Bounds, Points};
+use nsh_core::geometry::{Bounds, Length, Points};
 
 use super::erase::{Press, Screen};
 use super::settings_view::Settings;
@@ -165,25 +165,45 @@ fn ready_page(screen: Signal<Screen>, strings: &Strings) -> impl IntoElement {
         .child(body(strings.get(Text::OnboardingReadyHelp)))
         .child(
             view()
-                .child(view().items_start().child(action(
-                    strings.get(Text::OnboardingTour),
-                    Kind::Secondary,
-                    || false,
-                    move || touring.set(!touring.get_untracked()),
-                )))
-                // The region is there before the tips, so a screen reader reads them as they come.
+                .child(
+                    view().items_start().child(
+                        action(
+                            strings.get(Text::OnboardingTour),
+                            Kind::Secondary,
+                            || false,
+                            move || touring.set(!touring.get_untracked()),
+                        )
+                        .expanded(move || Some(touring.get())),
+                    ),
+                )
+                // The tips' texts are mounted empty and filled on the press: a screen reader is
+                // told of a text that changes in a live region, not of one that is new.
                 .child(
                     view()
                         .accessibility_live_region(|| LiveRegion::Polite)
-                        .child(nsh_core::element::when(
-                            move || touring.get(),
-                            || {
-                                view()
-                                    .pt(|| px(length(Size::GapGroupHeader, 8.0)))
-                                    .gap(|| px(length(Size::GapCard, 6.0)))
-                                    .children(TOUR.map(|tip| body(catalog().get(tip))))
-                            },
-                        )),
+                        .overflow_hidden()
+                        .h(move || {
+                            if touring.get() {
+                                Length::Auto
+                            } else {
+                                px(0.0).into()
+                            }
+                        })
+                        .child(
+                            view()
+                                .pt(|| px(length(Size::GapGroupHeader, 8.0)))
+                                .gap(|| px(length(Size::GapCard, 6.0)))
+                                .children(TOUR.map(|tip| {
+                                    let tip = catalog().get(tip);
+                                    body(move || {
+                                        if touring.get() {
+                                            tip.clone()
+                                        } else {
+                                            String::new()
+                                        }
+                                    })
+                                })),
+                        ),
                 ),
         )
         .child(nsh_core::element::when(

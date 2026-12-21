@@ -2717,9 +2717,11 @@ impl Component for ReadyPage {
     }
 }
 
-/// Requirement 2.6: Ready's short tour puts its three tips on the page, in a region a screen
-/// reader hears, wrapped inside the page at large text; only Finish finishes. Mutation: show the
-/// tips unasked, drop the live region, reorder them, or keep each to one line.
+/// Requirement 2.6: Ready's short tour fills three texts a screen reader already knows, in a
+/// polite region that takes no room until then, wrapped inside the page at large text, and its
+/// button says whether they show; only Finish finishes. Mutation: show the tips unasked, mount
+/// them only on the press, drop the live region or the button's expanded state, reorder the tips,
+/// or keep each to one line.
 #[test]
 fn ready_s_short_tour_shows_its_tips_on_the_page_for_readers_and_large_text() {
     use nsh_core::element::Environment;
@@ -2781,9 +2783,21 @@ fn ready_s_short_tour_shows_its_tips_on_the_page_for_readers_and_large_text() {
             );
         };
 
+        let expanded = |items: &[MountItem]| {
+            let button = text(items, "Take a short tour").and_then(|text| parent(items, text));
+            items.iter().rev().find_map(|item| match item {
+                MountItem::ViewProps { id, props } if Some(*id) == button => {
+                    Some(props.accessibility.state.expanded)
+                }
+                _ => None,
+            })
+        };
+        assert_eq!(expanded(&items), Some(Some(false)), "collapsed at first");
+        let idle = items.len();
         press(&mut core, "Take a short tour", &items);
         items.extend(core.commit().expect("the tips redraw the page").items);
         assert_eq!(READY_INPUTS.take(), [""; 0], "the tour finishes nothing");
+        assert_eq!(expanded(&items), Some(Some(true)), "expanded with its tips");
         let page = items
             .iter()
             .rev()
@@ -2799,10 +2813,28 @@ fn ready_s_short_tour_shows_its_tips_on_the_page_for_readers_and_large_text() {
         for tip in TIPS {
             let node = text(&items, tip).unwrap_or_else(|| panic!("no tip {tip:?}"));
             assert!(
-                std::iter::successors(parent(&items, node), |&id| parent(&items, id))
-                    .any(|id| regions.contains(&id)),
-                "a live region that was there before the tip reads it"
+                items[..idle].iter().any(|item| matches!(
+                    item, MountItem::Text { id, text, .. } if *id == node && text.text.is_empty()
+                )),
+                "{tip:?} fills a text the reader already knows"
             );
+            let region = std::iter::successors(parent(&items, node), |&id| parent(&items, id))
+                .find(|id| regions.contains(id));
+            assert!(region.is_some(), "{tip:?} is in a polite region");
+            let height = |items: &[MountItem]| {
+                items.iter().rev().find_map(|item| match item {
+                    MountItem::Frame { id, frame } if Some(*id) == region => {
+                        Some(frame.size.height)
+                    }
+                    _ => None,
+                })
+            };
+            assert_eq!(
+                height(&items[..idle]),
+                Some(Points(0.0)),
+                "its polite region takes no room before the tour"
+            );
+            assert!(height(&items).is_some_and(|height| height > Points(0.0)));
             let bounds = welcome_frame_in_window(&items, node);
             assert!(
                 bounds.origin.x >= page.origin.x

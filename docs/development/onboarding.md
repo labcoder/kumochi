@@ -105,11 +105,13 @@ this window didn't ask for (another page, or no press) still closes quietly with
 **Take a short tour**, under Ready's help line, shows `TOUR`'s three tips (`tour-home`,
 `tour-more`, `tour-shortcut`) on the page itself, and a second press hides them. Finish is the
 way past it. The tips live in Welcome rather than on the dock because the dock takes no keyboard
-focus and its card has a fixed height: on the page they wrap at any text size, stay for as long
-as they are wanted, and sit in a polite live region that is mounted before them, so a screen
-reader reads them as they appear while focus stays on the button. The choice is the page's own
-state: the pump isn't told, nothing is timed or saved, and leaving Ready forgets it. A fuller
-tutorial would replace the three tips behind the same button.
+focus and its card has a fixed height: on the page they wrap at any text size and stay for as
+long as they are wanted. For screen readers the button reports expanded or collapsed, and the
+three texts are mounted empty in a polite live region of no height and filled on the press: the
+Windows and macOS backends announce a text that changes in a live region, not one that is newly
+mounted. Focus stays on the button. The choice is the page's own state: the pump isn't told,
+nothing is timed or saved, and leaving Ready forgets it. A fuller tutorial would replace the
+three tips behind the same button.
 
 While Welcome owns the window, the peek, typing and Settings don't open over it. The dock can
 open the peek and Chat again after deferral. A stopped link still offers tray Retry but cannot
