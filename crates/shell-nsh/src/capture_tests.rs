@@ -1235,7 +1235,11 @@ fn a_refused_capture_lapse_disarms_the_rest_before_the_pump_waits() {
     assert!(pump.as_mut().poll(&mut cx).is_pending());
     assert_eq!(ends.get(), 1, "the lapse's refusal ended the session");
     assert_eq!(sent(&heard), []);
-    assert_eq!(Rc::strong_count(&wait), 1, "the rest ended in the same turn");
+    assert_eq!(
+        Rc::strong_count(&wait),
+        1,
+        "the rest ended in the same turn"
+    );
     #[cfg(windows)]
     assert_eq!(crate::platform::fine_held(), 0);
 }
