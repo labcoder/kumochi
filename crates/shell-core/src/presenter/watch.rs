@@ -1,10 +1,12 @@
 //! The screen watch: when a screen scene may be shown, and when it must go. Plain state with
 //! no clock and no operating-system call: the presenter owns one, feeds it events and does what
-//! it answers. It keeps one bit about the screen and nothing about what set it.
+//! it answers. It keeps one bit about the screen and nothing about what set it, plus a
+//! bounded set of dismissed handles for the single shown screen scene.
 
 use std::time::{Duration, Instant};
 
 use kumochi_protocol::message::{RunId, SceneId};
+use kumochi_scene::{Handle, limits::MAX_SCREEN_MARKS};
 
 /// How long screen marks stay up after their answer ends.
 pub(super) const MARKS_KEPT: Duration = Duration::from_secs(60);
@@ -43,6 +45,7 @@ enum State {
 #[derive(Debug, Default)]
 pub(super) struct Watch {
     state: State,
+    dismissed: [Option<Handle>; MAX_SCREEN_MARKS],
     /// Whether any screen scene in this watch lifetime has committed its first activation.
     /// Preserved across successor handoff (`Passing`) and reset on a new arm (`released`).
     activated: bool,
@@ -176,8 +179,27 @@ impl Watch {
             | State::Showing { .. }
             | State::Passing { .. } => return false,
         };
+        if !self.shows(scene) {
+            self.dismissed.fill(None);
+        }
         self.state = State::Showing { scene, run, ends };
         true
+    }
+
+    pub(super) fn dismiss_mark(
+        &mut self,
+        scene: SceneId,
+        handle: Handle,
+    ) -> Option<&[Option<Handle>]> {
+        if !self.shows(scene) {
+            return None;
+        }
+        *self.dismissed.iter_mut().find(|slot| slot.is_none())? = Some(handle);
+        Some(&self.dismissed)
+    }
+
+    pub(super) fn dismissed_marks(&self, scene: SceneId) -> Option<&[Option<Handle>]> {
+        (self.dismissed[0].is_some() && self.shows(scene)).then_some(&self.dismissed)
     }
 
     /// A run ended: its terminal state and its `RunEnd` are both in. A watch expecting that

@@ -143,19 +143,16 @@ impl Presenter {
                 }
             }
             DismissTarget::Mark(id, handle) => {
-                if self.watch.shows(id)
-                    && let Some((_, slot)) =
-                        frames.slots.iter_mut().flatten().find(|(s, _)| *s == id)
+                if let Some((_, slot)) = frames.slots.iter_mut().flatten().find(|(s, _)| *s == id)
                     && slot.draws_ink()
                     && slot
                         .frame
                         .items()
                         .iter()
                         .any(|item| item.handle == handle && complete_mark(item))
-                    && let Some(empty) = slot.dismissed.iter_mut().find(|entry| entry.is_none())
+                    && let Some(dismissed) = self.watch.dismiss_mark(id, handle)
                 {
-                    *empty = Some(handle);
-                    slot.hide_dismissed_marks();
+                    slot.frame.hide_items(dismissed);
                     frames.invalidated = true;
                 }
             }
