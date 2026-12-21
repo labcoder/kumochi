@@ -5,7 +5,7 @@
 
 use std::fmt;
 
-use super::{BuildInput, Color, Failure, GeometryId, Part, Shape};
+use super::{BuildInput, Color, Failure, GeometryId, LabelHalo, Part, Shape};
 use crate::limits::{LABEL_HALO, MAX_LABELS, PAGE, Shelf};
 
 /// What drawing a label takes besides its cell.
@@ -23,8 +23,8 @@ pub struct Label {
     pub color: Color,
     /// Whether a record's colour override recolours it: false for a label with colour glyphs.
     pub recolour: bool,
-    /// Whether the sheet's halo rings its glyphs.
-    pub halo: bool,
+    /// How the sheet's halo rings its glyphs.
+    pub halo: LabelHalo,
     /// Texels per primitive unit of its raster, 8.8 fixed: the shader divides its cell and
     /// origin by it, so the label draws at its own size however large it was rastered.
     pub scale: u16,
@@ -68,7 +68,7 @@ const WIPED: Placed = Placed {
             opacity: 0.0,
         },
         recolour: false,
-        halo: false,
+        halo: LabelHalo::Off,
         scale: 256,
     },
 };
@@ -142,7 +142,10 @@ pub(crate) fn ring(placed: &[Placed], halo: Option<Color>, pixels: &mut [u8], st
         return;
     };
     let mut planes = Planes::new();
-    for label in placed.iter().filter(|label| label.label.halo) {
+    for label in placed
+        .iter()
+        .filter(|label| label.label.halo != LabelHalo::Off)
+    {
         ring_one(label, halo, pixels, stride, &mut planes);
     }
 }

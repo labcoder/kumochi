@@ -2,13 +2,17 @@
 //! mesh's primitive numbers across parts, nothing kept past a cancel or into the next geometry,
 //! and no place or colour in debug output.
 
-use kumochi_scene::{GlobalBudget, display::Prim};
+use kumochi_protocol::message::SceneId;
+use kumochi_scene::{Frame, GlobalBudget, SceneView, display::Prim, theme::Theme};
+use kumochi_shell_core::presenter::Stage;
 
 use super::{cache, empty_rect, fixture, label};
 use crate::{
-    BuildInput, Color, Cursor, Failure, GeometryId, Label, Mesh, RenderCache, Shape, Sheet,
+    BuildInput, Color, Cursor, Failure, FrameBuf, GeometryId, Label, LabelHalo, Mesh, RenderCache,
+    Shape, Sheet, Stager,
     limits::{BATCH_TEXT_BYTES, MAX_LABELS},
-    stage::{colour_glyphs, fixed, ring, unfixed},
+    record,
+    stage::{colour_glyphs, fixed, label_words, ring, unfixed},
 };
 
 fn ink() -> Label {
@@ -21,9 +25,156 @@ fn ink() -> Label {
             opacity: 1.0,
         },
         recolour: true,
-        halo: false,
+        halo: LabelHalo::Off,
         scale: 256,
     }
+}
+
+fn text_paints(view: &SceneView, samples: &[(u64, Option<u32>)]) -> Vec<(u32, u32)> {
+    let mut staged = Stager::new().stage(view);
+    let cache = super::render(&*staged);
+    let mut input = BuildInput::new();
+    assert_eq!(input.add(cache, Cursor::START), Ok(None));
+    let mut sheet = Sheet::new();
+    sheet.begin(cache.id());
+    sheet
+        .extend(
+            &input,
+            input.part(cache.id()).expect("part"),
+            |sheet, prim, shape| {
+                let Shape::Text {
+                    color, halo, text, ..
+                } = shape
+                else {
+                    panic!("label")
+                };
+                let text = str::from_utf8(input.text(text).expect("label bytes")).expect("UTF-8");
+                sheet.place(
+                    prim,
+                    [5, 5],
+                    Label {
+                        color,
+                        halo,
+                        recolour: !colour_glyphs(text),
+                        ..ink()
+                    },
+                )?;
+                Ok(())
+            },
+        )
+        .expect("placed");
+    let paints = sheet
+        .placed()
+        .iter()
+        .map(|placed| {
+            let words = label_words(placed, sheet.halo());
+            assert_eq!(words[5], 1.0_f32.to_bits());
+            assert_eq!(words[9], 0.9_f32.to_bits());
+            (words[7], words[8])
+        })
+        .collect();
+    let handles: Vec<_> = cache.sources().iter().map(|source| source.0).collect();
+    for &(now, expected) in samples {
+        let mut frame = Frame::new();
+        view.frame(now, &mut frame).expect("sample");
+        let mut buf = FrameBuf::new();
+        assert_eq!(
+            record(&mut buf, SceneId(7), None, None, None, &frame, &mut *staged),
+            Ok(true)
+        );
+        let records = buf.records(&buf.pictures()[0]);
+        assert_eq!(records.len(), handles.len());
+        for record in records {
+            let tracked =
+                handles[usize::try_from(record.object).expect("index")] == super::handle(1);
+            assert_eq!(
+                record.color.map(|color| color.rgb),
+                if tracked { expected } else { None }
+            );
+        }
+    }
+    paints
+}
+
+#[test]
+fn only_static_overlay_text_can_switch_its_ring_even_after_a_colour_track_retires() {
+    let put = r##"{"step":{"id":"start","put":[
+        {"text":{"id":"a","at":[50,90],"text":"A","color":"#654321","enter":"none"}},
+        {"text":{"id":"b","at":[150,90],"text":"B","color":"#654321","enter":"none"}},
+        {"text":{"id":"c","at":[250,90],"text":"C","enter":"none"}},
+        {"text":{"id":"d","at":[350,90],"text":"A★","color":"#654321","enter":"none"}}]}}"##;
+    let track = r##"{"step":{"id":"tint","put":[{"anim":{"target":"b","track":"color","keys":[[0,"#654321"],[100,"white"],[200,"white"]]}}]}}"##;
+    let reset = r##"{"step":{"id":"reset","set":[{"target":"b","color":"#654321"}]}}"##;
+    let brown = 0x65_43_21;
+    let white = 0xf3_f1_f8;
+    let dark = 0x1d_1b_26;
+    let light = 0xfa_f9_ff;
+    let both = [(brown, light), (brown, light), (white, dark), (brown, dark)];
+    let one = [(brown, light), (brown, dark), (white, dark), (brown, dark)];
+    let view = fixture::overlay(Theme::default(), &[put, track]);
+    assert_eq!(
+        text_paints(
+            &view,
+            &[
+                (0, Some(brown)),
+                (100, Some(white)),
+                (fixture::SETTLED, Some(white))
+            ]
+        ),
+        one
+    );
+    let successor = SceneView::new(view.layout(), view.activated());
+    assert_eq!(
+        text_paints(&successor, &[(fixture::SETTLED, Some(white))]),
+        one
+    );
+    for steps in [&[put][..], &[put, track, reset]] {
+        assert_eq!(
+            text_paints(
+                &fixture::overlay(Theme::default(), steps),
+                &[(fixture::SETTLED, None)]
+            ),
+            both
+        );
+    }
+}
+
+#[test]
+fn the_inverse_ring_is_only_for_a_built_in_pair_that_passes_on_both_grounds() {
+    let put = r##"{"step":{"id":"start","put":[
+        {"text":{"id":"a","at":[50,90],"text":"A","color":"white"}},
+        {"text":{"id":"b","at":[150,90],"text":"B","color":"#777777"}},
+        {"text":{"id":"c","at":[250,90],"text":"C"}},
+        {"text":{"id":"d","at":[350,90],"text":"D","color":"#9a9a9c"}},
+        {"text":{"id":"e","at":[420,90],"text":"E","color":"#5d6666"}}]}}"##;
+    let light = 0xfa_f9_ff;
+    let custom = Theme {
+        accent: Theme::default().accent,
+        ..Theme::light()
+    };
+    for (theme, ring) in [(Theme::light(), 0x1d_1b_26), (custom, light)] {
+        assert_eq!(
+            text_paints(&fixture::overlay(theme, &[put]), &[]),
+            [
+                (0xf3_f1_f8, ring),
+                (0x77_77_77, light),
+                (0x1b_1a_2b, light),
+                (0x9a_9a_9c, light),
+                (0x5d_66_66, light)
+            ]
+        );
+    }
+    let dark = 0x1d_1b_26;
+    assert_eq!(
+        text_paints(&fixture::overlay(Theme::default(), &[put]), &[]),
+        [
+            (0xf3_f1_f8, dark),
+            (0x77_77_77, dark),
+            (0xf3_f1_f8, dark),
+            (0x9a_9a_9c, dark),
+            (0x5d_66_66, dark)
+        ]
+    );
 }
 
 fn place(sheet: &mut Sheet, size: [u16; 2]) -> Result<[u16; 2], Failure> {
@@ -238,7 +389,7 @@ fn a_sheet_and_its_labels_show_no_place_or_colour_in_debug() {
             opacity: 0.5,
         },
         recolour: false,
-        halo: true,
+        halo: LabelHalo::Page,
         scale: 256,
     };
     sheet.place(4321, [1234, 56], label).expect("it fits");
@@ -392,7 +543,11 @@ fn ringed(halo: Option<Color>, (recolour, flagged): (bool, bool), [x, y]: [usize
     sheet.begin(GeometryId(1));
     let label = Label {
         recolour,
-        halo: flagged,
+        halo: if flagged {
+            LabelHalo::Page
+        } else {
+            LabelHalo::Off
+        },
         ..ink()
     };
     sheet.place(0, [9, 9], label).expect("it fits");
@@ -494,7 +649,7 @@ fn text_is_haloed(prims: Vec<Prim>, item: Item) -> bool {
     part.objects
         .iter()
         .flat_map(|object| input.shapes(object).expect("shapes"))
-        .any(|shape| matches!(shape, Shape::Text { halo: true, .. }))
+        .any(|shape| matches!(shape, Shape::Text { halo, .. } if *halo != LabelHalo::Off))
 }
 
 #[test]
@@ -539,7 +694,7 @@ fn a_whole_cell_of_scattered_ink_is_ringed_as_a_pixel_by_pixel_reading_of_the_di
     let mut sheet = Sheet::new();
     sheet.begin(GeometryId(1));
     let label = Label {
-        halo: true,
+        halo: LabelHalo::Page,
         ..ink()
     };
     sheet.place(0, [13, 11], label).expect("it fits");
