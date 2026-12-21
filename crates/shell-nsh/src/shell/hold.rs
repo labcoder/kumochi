@@ -401,7 +401,6 @@ impl Shell {
                     }
                     (_, generation) => generation,
                 };
-                self.hold.state.lost = None;
                 let facts = Facts {
                     hold_to_talk: self.prefs.hold_to_talk_notice(self.voice_models),
                     view: self.prefs.view().is_some(),
@@ -624,8 +623,6 @@ impl Shell {
     /// A pair connected: the keys read its presentation for speech a hold may cut.
     pub(super) fn hold_connected(&mut self, session: &Session) {
         self.hold.gates.present(Some(session.presentation()));
-        // The loss was shown when it happened; the connect's refresh mustn't show it again.
-        self.hold.state.lost = None;
         self.hold_cancel();
     }
 
@@ -1213,8 +1210,9 @@ impl Shell {
                         self.surface(SurfaceEvent::Peek(ended), now);
                     }
                 }
+                // The loss shows once, at the refresh it asked for; a later one shows the status.
                 Step::Refresh => {
-                    if let Some(text) = self.hold.state.lost.or(self.hold.state.status) {
+                    if let Some(text) = self.hold.state.lost.take().or(self.hold.state.status) {
                         self.hold_failed(text, now);
                     }
                 }
