@@ -7,6 +7,8 @@ use std::io;
 use std::os::windows::ffi::{OsStrExt as _, OsStringExt as _};
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{CloseHandle, ERROR_SUCCESS, HANDLE, LocalFree};
 use windows_sys::Win32::Security::Authorization::{
@@ -32,6 +34,28 @@ use kumochi_storage::remove_tree;
 
 /// `HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS)`.
 const ALREADY_EXISTS: HRESULT = 0x8007_00B7_u32.cast_signed();
+/// Held while this process creates, opens or deletes a profile: two threads creating one at once
+/// can find it half made, and the OS refuses with one of [`HALF_MADE`].
+static PROFILES: Mutex<()> = Mutex::new(());
+/// What opening a profile another thread or process is still making answers, as `HRESULT`s, all
+/// seen on Windows CI: `ERROR_FILE_NOT_FOUND`, `ERROR_PATH_NOT_FOUND`, `ERROR_BAD_ENVIRONMENT`,
+/// `ERROR_KEY_DELETED` and `E_UNEXPECTED`. The profile's name is taken before its folder and the
+/// folder's registration exist.
+const HALF_MADE: [HRESULT; 5] = [
+    0x8007_0002_u32.cast_signed(),
+    0x8007_0003_u32.cast_signed(),
+    0x8007_000A_u32.cast_signed(),
+    0x8007_03FA_u32.cast_signed(),
+    0x8000_FFFF_u32.cast_signed(),
+];
+/// How long [`Container::open`] waits for a profile another process is making. Profiles are per
+/// user, not per process: another session's shell, or a delete, can be on the same one.
+const SETTLE: Duration = Duration::from_secs(2);
+
+fn profiles() -> MutexGuard<'static, ()> {
+    PROFILES.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// What the container may do with what it's granted: read and run it, never change it.
 pub(crate) const GRANTED: u32 = FILE_GENERIC_READ | FILE_GENERIC_EXECUTE;
 
@@ -43,12 +67,47 @@ pub struct Container {
 }
 
 impl Container {
-    /// Creates the profile `name` with no capabilities, or opens it when it already exists.
+    /// Creates the profile `name` with no capabilities, or opens it when it already exists. One
+    /// another process is still making is tried again for up to [`SETTLE`].
     ///
     /// # Errors
     /// Returns the OS's refusal.
     pub fn open(name: &str) -> io::Result<Self> {
+        Self::open_with(name, &mut |_, _| {})
+    }
+
+    /// [`Container::open`], telling `retried` the step and code of each half-made answer it
+    /// tried again after.
+    ///
+    /// # Errors
+    /// As [`Container::open`].
+    #[cfg(feature = "test-support")]
+    pub fn open_noting(name: &str, retried: &mut dyn FnMut(&str, HRESULT)) -> io::Result<Self> {
+        Self::open_with(name, retried)
+    }
+
+    fn open_with(name: &str, retried: &mut dyn FnMut(&str, HRESULT)) -> io::Result<Self> {
+        let _profiles = profiles();
         let name = wide(OsStr::new(name));
+        let settled = Instant::now() + SETTLE;
+        loop {
+            match Self::open_once(&name) {
+                Err((step, error))
+                    if error
+                        .raw_os_error()
+                        .is_some_and(|code| HALF_MADE.contains(&code))
+                        && Instant::now() < settled =>
+                {
+                    retried(step, error.raw_os_error().unwrap_or_default());
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                opened => return opened.map_err(|(_, error)| error),
+            }
+        }
+    }
+
+    /// One try at [`Container::open`]; a failure names the step that failed.
+    fn open_once(name: &[u16]) -> Result<Self, (&'static str, io::Error)> {
         let mut sid: PSID = null_mut();
         // SAFETY: `name` is NUL-terminated, no capabilities are passed, and `sid` is writable.
         let created = unsafe {
@@ -63,12 +122,13 @@ impl Container {
         };
         if created == ALREADY_EXISTS {
             // SAFETY: as above.
-            ok(unsafe { DeriveAppContainerSidFromAppContainerName(name.as_ptr(), &raw mut sid) })?;
+            ok(unsafe { DeriveAppContainerSidFromAppContainerName(name.as_ptr(), &raw mut sid) })
+                .map_err(|error| ("derive", error))?;
         } else {
-            ok(created)?;
+            ok(created).map_err(|error| ("create", error))?;
         }
-        let sid = copied_sid(&OwnedSid(sid))?;
-        let folder = folder(&sid)?;
+        let sid = copied_sid(&OwnedSid(sid)).map_err(|error| ("copy", error))?;
+        let folder = folder(&sid).map_err(|error| ("folder", error))?;
         Ok(Self { sid, folder })
     }
 
@@ -81,6 +141,7 @@ impl Container {
     /// # Errors
     /// Returns the OS's refusal, or `Other` when the folder couldn't be emptied.
     pub fn delete(name: &str) -> io::Result<()> {
+        let _profiles = profiles();
         let name = wide(OsStr::new(name));
         let mut sid: PSID = null_mut();
         // SAFETY: `name` is NUL-terminated and `sid` is writable.

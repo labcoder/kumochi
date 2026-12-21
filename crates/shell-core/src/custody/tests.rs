@@ -1045,6 +1045,30 @@ fn an_applied_withdrawn_write_is_put_back_and_a_declined_one_changes_nothing() {
     }
 }
 
+/// A clear while a fill is out withdraws it: the spoken words it lands are taken back out, and a
+/// declined one keeps nothing. Mutation: let a clear withdraw only a carry.
+#[test]
+fn a_clear_withdraws_a_fill_that_is_out() {
+    for applies in [true, false] {
+        let mut c = Custody::default();
+        let kumo = boxed(&mut c, 1, SlotKey::Kumo);
+        let fill = c
+            .spoken_home(SlotKey::Kumo, "spoken".into())
+            .expect("offered");
+        assert_eq!(c.veto(Veto::ClearMain).0, NOTHING);
+        if applies {
+            let landed = at(EditorId(1), &fill);
+            let resync = c
+                .answered(fill.id, Answer::Applied(landed))
+                .expect("the cleared words are taken back out");
+            assert_eq!((resync.if_at, resync.words.as_str()), (Some(landed), ""));
+        } else {
+            assert_eq!(c.answered(fill.id, Answer::Declined(typed(kumo, 1))), None);
+        }
+        assert_eq!(c.held(SlotKey::Kumo), None, "applies: {applies}");
+    }
+}
+
 #[test]
 fn custody_debug_prints_no_words() {
     const MARK: &str = "sentinel-c7f2";
