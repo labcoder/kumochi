@@ -1175,12 +1175,13 @@ flowchart LR
   the watchdog if its deadline is past and asks after an overdue host if a painter due is.
   When the pump's next timer ends an authored rest on the shown drawing host, that wait holds
   the platform's fine-timer guard (1 ms on Windows; macOS assumes ordinary waits are on time,
-  which hasn't been measured). The guard is dropped
-  before dispatching the wake, when the wait is replaced or cancelled, or on pump shutdown or
-  host hide. Before yielding, the pump also rechecks an armed fine wait that the final shell
-  settlement may have invalidated, for example when a refused capture lapse ends the session.
-  Earlier painter, scale, or panel deadlines and ordinary watchdog deadlines keep normal
-  precision; drawing-free idle doesn't acquire a drawing guard.
+  which hasn't been measured). Waiting for the frozen key-up frame also holds that guard,
+  for at most the two-refresh admission window, even when an earlier deadline fires or rearms.
+  The guard is released when settling the wake or another event leaves no fine wait, and on pump
+  shutdown. Before yielding, the pump rechecks an armed fine wait that the final shell settlement
+  may have invalidated, for example when a refused capture lapse ends the session. Ordinary
+  deadlines, including a secondary release waiting on primary admission without frozen ink,
+  don't acquire a guard by themselves.
 - **Placement.** Each `DockPlaced` with a geometry gives the drawings their stage through
   shell-core's shared policy (`presence::stage::machine::settle`, the GPUI shell's too), then
   `Presenter::set_stage`, and a changed stage redraws. The dock's footprint is the pill's corridor

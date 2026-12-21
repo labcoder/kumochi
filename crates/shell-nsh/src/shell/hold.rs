@@ -1100,6 +1100,13 @@ impl Shell {
         self.hold.picture.as_ref().map(|waiting| waiting.deadline)
     }
 
+    pub(super) fn frozen_picture_pending(&self) -> bool {
+        self.hold
+            .picture
+            .as_ref()
+            .is_some_and(|waiting| waiting.target.has_frozen_ink())
+    }
+
     pub(super) fn settle_picture(&mut self, now: Instant) {
         let Some(waiting) = self.hold.picture.take() else {
             return;

@@ -36,6 +36,10 @@ pub(crate) struct ReleaseTarget {
 }
 
 impl ReleaseTarget {
+    pub(crate) fn has_frozen_ink(self) -> bool {
+        self.frozen.is_some()
+    }
+
     pub(crate) fn empty(self) -> VisibleTrail {
         VisibleTrail {
             display: self.display,

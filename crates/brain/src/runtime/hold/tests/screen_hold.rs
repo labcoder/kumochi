@@ -314,6 +314,52 @@ async fn visible_release_preserves_the_hold_gate_and_worker_opacity() {
 }
 
 #[tokio::test]
+async fn a_visible_release_waits_for_seal_only_when_it_carries_ink() {
+    type Reply = <crate::screen::Holds as crate::supervise::Kind>::Reply;
+
+    for points in [0, 2] {
+        let scratch = Scratch::new("screen-hold-visible-completion");
+        let (mut brain, mut rig, _keep) = desk(&scratch).await;
+        let (out, mut output) = mpsc::channel(16);
+        let queue = RefCell::new(DataQueue::new(crate::runtime::window()));
+        let ready_notify = Notify::new();
+        let mut tap = Tap::from_env();
+        let mut link = Link::new(&out, &queue, &ready_notify, &mut tap);
+        brain
+            .hold_control(&recognized(KEY.gesture), &mut link)
+            .unwrap();
+        prepared(&mut brain);
+        brain
+            .hold_control(&visible_release(points), &mut link)
+            .unwrap();
+        let (id, display) = rig.next().await;
+        crate::screen::hold_frame(&rig, id, display).await;
+
+        let done = [ControlToShell::CaptureDone {
+            capture_for: CaptureFor::Gesture(KEY.gesture),
+        }];
+        let (at_raw, at_seal): (&[_], &[_]) = if points == 0 {
+            (&done, &[])
+        } else {
+            (&[], &done)
+        };
+        let raw = next(&mut brain.holds).await;
+        brain.hold_event(raw, &mut link).unwrap();
+        assert_eq!(capture_terminals(&mut output), at_raw, "raw acquisition");
+
+        let (id, Request::Seal(key)) = rig.next().await else {
+            panic!("the acquired frame gets sealed");
+        };
+        rig.reply(id, &Reply::Sealed(key, ScreenContext::fixture(JPEG)))
+            .await;
+        let sealed = next(&mut brain.holds).await;
+        brain.hold_event(sealed, &mut link).unwrap();
+        assert_eq!(capture_terminals(&mut output), at_seal, "matching seal");
+        brain.close().await;
+    }
+}
+
+#[tokio::test]
 async fn a_visible_hold_completes_on_its_own_seal_not_its_raw_frame() {
     let scratch = Scratch::new("visible-hold-seal");
     let mut brain = test_support::brain(&scratch, "");

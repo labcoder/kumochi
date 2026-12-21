@@ -1187,7 +1187,9 @@ impl Shell {
     fn fine_drawing_wait(&self, at: Instant) -> bool {
         match &self.scenes {
             Scenes::Drawn(drawings) => {
-                drawings.fine_deadline(self.session.as_ref().map(Session::generation)) == Some(at)
+                self.frozen_picture_pending()
+                    || drawings.fine_deadline(self.session.as_ref().map(Session::generation))
+                        == Some(at)
             }
             Scenes::Refused(_) => false,
         }
@@ -3140,7 +3142,7 @@ pub(crate) async fn run<F: Future<Output = ()>>(
                 settle(&mut shell, &mut act, &mut post);
             }
             Heard::Due => {
-                wake.clear(due.as_mut());
+                wake.disarm(due.as_mut());
                 shell.due(Instant::now());
                 wake.settle(&mut shell, due.as_mut());
                 settle(&mut shell, &mut act, &mut post);
@@ -3200,21 +3202,27 @@ impl<T: Fn(Instant) -> F, F: Future<Output = ()>> Wake<'_, T> {
     /// Settles the drawing; rearms only when the deadline or its precision changes.
     fn settle(&mut self, shell: &mut Shell, mut due: Pin<&mut Option<F>>) {
         let next = shell.drawn().map(|at| (at, shell.fine_drawing_wait(at)));
-        let Some(timer) = self.timer.filter(|_| next != self.armed) else {
+        let Some(timer) = self.timer else {
             return;
         };
-        self.clear(due.as_mut());
-        self.armed = next;
-        if let Some((at, fine)) = next {
+        let fine = next.is_some_and(|(_, fine)| fine);
+        if fine != self.fine.is_some() {
             self.fine = fine.then(Os::fine);
-            due.set(Some(timer(at)));
+        }
+        if next != self.armed {
+            self.armed = next;
+            due.set(next.map(|(at, _)| timer(at)));
         }
     }
 
-    fn clear(&mut self, mut due: Pin<&mut Option<F>>) {
+    fn disarm(&mut self, mut due: Pin<&mut Option<F>>) {
         due.set(None);
-        self.fine = None;
         self.armed = None;
+    }
+
+    fn clear(&mut self, due: Pin<&mut Option<F>>) {
+        self.disarm(due);
+        self.fine = None;
     }
 }
 

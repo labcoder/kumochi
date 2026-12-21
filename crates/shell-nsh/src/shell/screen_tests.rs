@@ -586,6 +586,11 @@ fn a_drawn_hold_has_two_refresh_intervals_to_freeze_or_releases_voice_only() {
     key(&mut shell, end(ACROSS, up), heard_up);
     let bound = up + Duration::from_millis(16);
     assert_eq!(shell.picture_due(), Some(bound));
+    assert!(shell.fine_drawing_wait(bound), "the freeze wait is fine");
+    assert!(
+        shell.fine_drawing_wait(heard_up),
+        "an earlier wake keeps the fine period while the freeze is pending"
+    );
     shell.stage_at(
         stage.hold_answer(1500, None).expect("moving frame"),
         heard_up,
@@ -598,6 +603,10 @@ fn a_drawn_hold_has_two_refresh_intervals_to_freeze_or_releases_voice_only() {
     assert_eq!(counts(&told(&heard)), (0, 0));
     shell.stage_at(frozen, bound);
     assert_eq!(shell.picture_due(), None);
+    assert!(
+        !shell.fine_drawing_wait(bound),
+        "settling drops the fine period"
+    );
     assert_eq!(exclusions(&mut shell), []);
     assert_eq!(counts(&told(&heard)), (0, 1));
     shell.due(bound);
@@ -2167,6 +2176,7 @@ fn a_secondary_release_does_not_wait_past_the_primary_mask_deadline() {
     release(&mut shell, point, released_at);
     let deadline = released_at + 2 * interval;
     assert_eq!(shell.picture_due(), Some(deadline));
+    assert!(!shell.fine_drawing_wait(deadline), "no frozen primary ink");
     assert!(exclusions(&mut shell).is_empty(), "no cover while waiting");
     receipt(&mut shell, join, released_at);
     assert_eq!(counts(&told(&heard)), (0, 0), "no early release");
