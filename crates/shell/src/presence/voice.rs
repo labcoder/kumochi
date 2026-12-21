@@ -478,7 +478,7 @@ impl Presence {
         let live = live!(self, input);
         let (owner, ctx) = owner!(self);
         let holds = owner.holds(&ctx, &watch, &live);
-        if holds {
+        if holds.is_ok() {
             self.marks_released(watch.gesture, input.held(), cx);
         }
         let inputs = self.screen_inputs(cx);
