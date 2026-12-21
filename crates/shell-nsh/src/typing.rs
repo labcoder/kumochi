@@ -414,6 +414,10 @@ pub(crate) fn field(
         let seat = state.seat.get();
         untracked(|| {
             if seat == keyed.get() {
+                // Back before its field was made again, whose task this run cancelled.
+                if editor.release() && admitted.get() {
+                    editor.follow(composer.with(|c| c.slot));
+                }
                 return;
             }
             if !admitted.get() {
@@ -2499,6 +2503,8 @@ mod tests {
 
     thread_local! {
         static STEPS: std::cell::Cell<Option<async_channel::Sender<Step>>> = const { std::cell::Cell::new(None) };
+        /// The relinking box's seat and whether its host shows.
+        static SEATED: std::cell::Cell<Option<(Signal<u64>, Signal<bool>)>> = const { std::cell::Cell::new(None) };
     }
 
     /// A box on Kumo's slot whose field stays mounted while custody moves it between slots; the
@@ -2527,9 +2533,13 @@ mod tests {
                     step(editors, composer, editor);
                 }
             }));
+            let (seat, admitted) = (signal(0), signal(true));
+            SEATED.set(Some((seat, admitted)));
             let state = BoxState {
                 editor,
                 composer,
+                admitted,
+                seat: computed(move || seat.get()),
                 ..BoxState::fixture("", signal(true))
             };
             field(element_ref(), state, || false, (), quiet())
@@ -2673,5 +2683,118 @@ mod tests {
             "the equal draft replaces the refused edit"
         );
         assert_eq!(values(&mut core, input), [], "once");
+    }
+
+    fn seated() -> (Signal<u64>, Signal<bool>) {
+        SEATED.get().expect("mounted")
+    }
+
+    /// A move to another conversation and straight back within one turn leaves the box where it
+    /// was: it enters its slot again and takes its words, with no field made again. Mutation:
+    /// leave the box held when the seat comes back before its field was made again.
+    #[test]
+    fn a_move_away_and_back_in_one_turn_enters_again() {
+        let (mut core, input) = relinking();
+        take_over(&mut core, "a");
+        assert_eq!(values(&mut core, input), [("a".to_owned(), 0)]);
+        let phases = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let seen = std::rc::Rc::clone(&phases);
+        step(
+            &mut core,
+            Box::new(move |_, _, editor| {
+                let (seat, _) = seated();
+                seat.set(1);
+                seen.borrow_mut().push(editor.phase.get_untracked());
+                seat.set(0);
+                seen.borrow_mut().push(editor.phase.get_untracked());
+            }),
+        );
+        assert_eq!(*phases.borrow(), [Phase::Gone, Phase::Waiting]);
+        take_over(&mut core, "a");
+        assert_eq!(
+            values(&mut core, input),
+            [("a".to_owned(), 0)],
+            "the same field"
+        );
+    }
+
+    /// The phase the box is in, read inside the view after each of `turn`'s steps.
+    fn phases(core: &mut Core<TextEngine>, turn: impl FnOnce(&dyn Fn()) + 'static) -> Vec<Phase> {
+        let phases = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let seen = std::rc::Rc::clone(&phases);
+        step(
+            core,
+            Box::new(move |_, _, editor| {
+                turn(&|| seen.borrow_mut().push(editor.phase.get_untracked()));
+            }),
+        );
+        phases.take()
+    }
+
+    /// A hidden box enters nothing (B2): a move while hidden makes its field again at once and the
+    /// box keeps its slot, and a box hidden before its field is made again enters only once shown.
+    /// Mutation: hold a hidden box, or let the made-again field's box enter while hidden.
+    #[test]
+    fn a_hidden_box_enters_nothing_on_a_move() {
+        let (mut core, input) = relinking();
+        take_over(&mut core, "a");
+        drop(values(&mut core, input));
+        let moved = phases(&mut core, |seen| {
+            let (seat, admitted) = seated();
+            admitted.set(false);
+            seat.set(1);
+            seen();
+        });
+        assert_eq!(moved, [Phase::Writes]);
+        let made = core.commit().expect("the field made again").items;
+        assert!(made.iter().any(|item| matches!(item,
+            MountItem::Delete { id } | MountItem::Remove { id } if *id == input)));
+
+        let (mut core, _) = relinking();
+        take_over(&mut core, "a");
+        let hidden = phases(&mut core, |seen| {
+            let (seat, admitted) = seated();
+            seat.set(1);
+            admitted.set(false);
+            seen();
+        });
+        let after = phases(&mut core, |seen| seen());
+        let shown = phases(&mut core, |seen| {
+            seated().1.set(true);
+            seen();
+        });
+        assert_eq!(
+            (hidden, after, shown),
+            (vec![Phase::Gone], vec![Phase::Gone], vec![Phase::Waiting])
+        );
+    }
+
+    /// The pump's projection that comes during a move waits for the field made again: the box
+    /// enters nothing until then, and the new slot after. Mutation: let a held box follow.
+    #[test]
+    fn a_projection_during_a_move_waits_for_the_new_field() {
+        use kumochi_shell_core::custody::SlotKey;
+
+        let (mut core, _) = relinking();
+        take_over(&mut core, "a");
+        let during = std::rc::Rc::new(std::cell::Cell::new(None));
+        let seen = std::rc::Rc::clone(&during);
+        step(
+            &mut core,
+            Box::new(move |_, composer, editor| {
+                seated().0.set(1);
+                composer.update(|c| {
+                    c.slot = c.slot.map(|(_, pane)| {
+                        (SlotKey::Task(kumochi_protocol::message::ThreadId(3)), pane)
+                    });
+                });
+                seen.set(Some(editor.phase.get_untracked()));
+            }),
+        );
+        let after = phases(&mut core, |seen| seen());
+        assert_eq!(
+            (during.get(), after),
+            (Some(Phase::Gone), vec![Phase::Waiting])
+        );
     }
 }

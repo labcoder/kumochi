@@ -388,9 +388,10 @@ impl BoxEditor {
         self.held.replace(true);
     }
 
-    /// The field was made again: the box follows the pump's projection again.
-    pub(crate) fn release(self) {
-        self.held.replace(false);
+    /// The field was made again, or the move undone: the box follows the pump's projection again.
+    /// Whether it was held.
+    pub(crate) fn release(self) -> bool {
+        self.held.replace(false)
     }
 
     /// The field that shows the box is torn down: it leaves while its state still lives, then
