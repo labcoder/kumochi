@@ -789,6 +789,198 @@ fn mounted_general_button(shell: &mut Shell, label: &str) -> SettingsPress {
     press_general_button(&mut core, &items, label).1
 }
 
+fn taskbar_switch(items: &[nsh_core::MountItem]) -> (nsh_core::NodeId, nsh_core::Checked) {
+    use nsh_core::{AccessibilityRole, MountItem};
+
+    items
+        .iter()
+        .rev()
+        .find_map(|item| match item {
+            MountItem::ViewProps { id, props }
+                if props.accessibility.role == AccessibilityRole::Switch
+                    && props.accessibility.label.as_deref() == Some("Show in the taskbar")
+                    && !props.accessibility.state.disabled =>
+            {
+                Some((
+                    *id,
+                    props.accessibility.state.checked.expect("checked state"),
+                ))
+            }
+            _ => None,
+        })
+        .expect("enabled taskbar switch")
+}
+
+fn press_taskbar_switch(
+    shell: &mut Shell,
+    core: &mut nsh_core::Core<nsh_core::ApproxTextEngine>,
+    switch: nsh_core::NodeId,
+    now: Instant,
+) {
+    use nsh_core::{EventKind, EventPayload, PressEvent};
+
+    assert!(core.component_event(
+        switch,
+        EventKind::Press,
+        &EventPayload::Press(PressEvent {
+            clicks: 1,
+            ..PressEvent::default()
+        })
+    ));
+    let [press]: [SettingsPress; 1] = GENERAL_PRESSES.take().try_into().expect("one switch press");
+    shell.native(NativeEvent::Typing(TypingEvent::Settings(1, press)), now);
+}
+
+#[test]
+fn a_restarted_general_mount_uses_the_saved_taskbar_choice() {
+    use super::DockGeometry;
+    use super::erase_tests::sent;
+    use kumochi_shell_core::presence::geometry::{Position, peek::Visibility};
+    use kumochi_shell_core::settings::TaskbarChoice;
+    use nsh_core::Checked;
+
+    let now = Instant::now();
+    let (mut shell, heard) = active_panel(now);
+    shell.taskbar.available = true;
+    let (mut core, _screens) = mounted_general(&mut shell);
+    let initial = core.commit().expect("mounted General");
+    let (switch, checked) = taskbar_switch(&initial.items);
+    assert_eq!(checked, Checked::False);
+    press_taskbar_switch(&mut shell, &mut core, switch, now);
+    assert!(
+        !shell
+            .owed
+            .iter()
+            .any(|owed| matches!(owed, Owed::Next(Next::Taskbar(..))))
+    );
+
+    let [ControlToBrain::Settings(SettingsOp::SetTaskbar(shown))] = sent(&heard)[..] else {
+        panic!("the mounted switch sends one save for Shown");
+    };
+    assert!(shown);
+    let LinkEvent::Settings { mut view, .. } = settings_at(1, DockPosition::Center) else {
+        unreachable!("settings view");
+    };
+    view.show_in_taskbar = shown;
+    shell.apply(LinkEvent::Settings {
+        generation: 1,
+        view,
+        answer: true,
+    });
+    assert_eq!(
+        shell.prefs.saved_taskbar_choice(),
+        Some(TaskbarChoice::Shown)
+    );
+    let saved = shell.prefs.view().expect("accepted settings").clone();
+    drop(core);
+    drop(shell);
+
+    let (mut restarted, heard) = connected(now);
+    restarted.taskbar.available = true;
+    restarted.apply(LinkEvent::Settings {
+        generation: 1,
+        view: saved,
+        answer: false,
+    });
+    assert_eq!(
+        restarted
+            .owed
+            .iter()
+            .filter_map(|owed| match owed {
+                Owed::Next(Next::Taskbar(attempt, _)) => Some(attempt.choice),
+                _ => None,
+            })
+            .collect::<Vec<_>>(),
+        [TaskbarChoice::Shown]
+    );
+    let geometry = DockGeometry::new(
+        Position::Center,
+        [0, 0, 1440, 900],
+        1.0,
+        Some(Visibility::Rest),
+    )
+    .expect("desktop fits");
+    for event in [
+        NativeEvent::DockPlaced(Some(geometry)),
+        NativeEvent::OpenTyping,
+        NativeEvent::Typing(TypingEvent::Shown(1)),
+        NativeEvent::Typing(TypingEvent::Activated(1)),
+    ] {
+        restarted.native(event, now);
+    }
+    let (mut core, _screens) = mounted_general(&mut restarted);
+    let initial = core.commit().expect("General remounts after restart");
+    assert_eq!(taskbar_switch(&initial.items).1, Checked::True);
+    assert_eq!(
+        sent(&heard)
+            .into_iter()
+            .filter(|message| matches!(
+                message,
+                ControlToBrain::Settings(SettingsOp::SetTaskbar(_))
+            ))
+            .collect::<Vec<_>>(),
+        [],
+        "restarting does not save the choice again"
+    );
+}
+
+#[test]
+fn a_refused_taskbar_save_rolls_back_the_mounted_switch_and_shows_why() {
+    use super::erase_tests::sent;
+    use nsh_core::{Checked, MountItem};
+
+    let now = Instant::now();
+    let (mut shell, heard) = active_panel(now);
+    shell.taskbar.available = true;
+    let (mut core, screens) = mounted_general(&mut shell);
+    let mut items = core.commit().expect("mounted General").items;
+    let (switch, checked) = taskbar_switch(&items);
+    assert_eq!(checked, Checked::False);
+    press_taskbar_switch(&mut shell, &mut core, switch, now);
+    assert_eq!(
+        sent(&heard),
+        [ControlToBrain::Settings(SettingsOp::SetTaskbar(true))]
+    );
+    let refresh = |shell: &mut Shell, core: &mut nsh_core::Core<nsh_core::ApproxTextEngine>| {
+        super::settle(shell, &mut |_| {}, &mut |next| match next {
+            Next::Screen(screen) => screens.try_send(screen).expect("General is still mounted"),
+            Next::Taskbar(..) => panic!("the unconfirmed save may not change the taskbar"),
+            _ => {}
+        });
+        core.run_component_tasks();
+        core.commit().expect("mounted switch changed").items
+    };
+    items.extend(refresh(&mut shell, &mut core));
+    assert_eq!(taskbar_switch(&items), (switch, Checked::True));
+    assert_eq!(
+        sent(&heard),
+        [ControlToBrain::ReadModel {
+            request: 1,
+            thread: ThreadId(1),
+        }]
+    );
+
+    shell.apply(LinkEvent::Error {
+        generation: 1,
+        error: UserError::from(ErrorKey::SettingsRefused),
+    });
+    let LinkEvent::Settings { view, .. } = settings_at(1, DockPosition::Center) else {
+        unreachable!("settings view");
+    };
+    shell.apply(LinkEvent::Settings {
+        generation: 1,
+        view,
+        answer: true,
+    });
+    let refused = refresh(&mut shell, &mut core);
+    assert!(refused.iter().any(|item| matches!(
+        item, MountItem::Text { text, .. } if text.text == "Couldn't save that setting. Try again."
+    )));
+    items.extend(refused);
+    assert_eq!(taskbar_switch(&items), (switch, Checked::False));
+    assert_eq!(sent(&heard), [], "rollback must not send another save");
+}
+
 #[test]
 fn general_cancels_only_the_quit_ticket_its_current_host_showed() {
     use kumochi_shell_core::strings::Text;
