@@ -1,3 +1,4 @@
+// Modified for Kumochi: template status icons (docs/development/shell-nsh.md).
 //! `<Image>`: loading (`asset:/`, files, HTTP, `data:` URIs and `blob:`
 //! URLs, whose bytes the source carries), decoding with
 //! ImageIO off the main thread, and showing the result in an image sublayer

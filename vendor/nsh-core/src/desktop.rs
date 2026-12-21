@@ -1,3 +1,4 @@
+// Modified for Kumochi: deferred tray clicks (docs/development/shell-nsh.md).
 //! What only desktops have: windows ([`window`]), the application menu,
 //! context menus and keyboard shortcuts (TS `nsh/desktop`). The platforms
 //! get them as [`DesktopCommand`]s on a window's root node (the main

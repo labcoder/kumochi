@@ -1,4 +1,4 @@
-// Modified for Kumochi: sensitive inputs (docs/development/shell-nsh.md).
+// Modified for Kumochi: sensitive inputs; window resize anchoring (docs/development/shell-nsh.md).
 use std::cell::Cell;
 
 use super::*;
@@ -60281,6 +60281,63 @@ fn a_scroll_view_keeps_what_it_shows_through_a_resize() {
     c.set_viewport(size_pt(90.0, 100.0));
     let batch = c.commit().unwrap();
     assert_eq!(scrolled(&batch), 0.0);
+}
+
+/// A window grown past its scrolled content shows the content from its
+/// start: a root's reported size is a viewport change, as the app's is.
+#[test]
+fn a_scroll_view_in_a_grown_root_goes_back_to_its_start() {
+    let mut c = core();
+    apply(
+        &mut c,
+        vec![
+            Op::Create {
+                id: 2,
+                tag: Tag::Modal,
+            },
+            Op::Create {
+                id: 3,
+                tag: Tag::Scroll,
+            },
+            style_op(3, &[("flex", StyleValue::Number(1.0))]),
+            Op::Create {
+                id: 4,
+                tag: Tag::View,
+            },
+            style_op(4, &[("height", StyleValue::Number(150.0))]),
+            Op::Insert {
+                parent: 3,
+                child: 4,
+                before: None,
+            },
+            Op::Insert {
+                parent: 2,
+                child: 3,
+                before: None,
+            },
+            Op::Insert {
+                parent: 1,
+                child: 2,
+                before: None,
+            },
+        ],
+    );
+    c.set_root_size(2, size_pt(320.0, 100.0), crate::EdgeInsets::default());
+    c.commit().unwrap();
+    c.set_scroll_offset(3, point(Points::ZERO, Points(50.0)), 0);
+
+    c.set_root_size(2, size_pt(320.0, 400.0), crate::EdgeInsets::default());
+    let batch = c.commit().unwrap();
+    assert_eq!(frame_of(&batch, 3).map(|f| f.size.height.0), Some(400.0));
+    let scrolled: Vec<f32> = batch
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            MountItem::ScrollBy { id: 3, dy, .. } => Some(dy.0),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(scrolled, vec![-50.0]);
 }
 
 /// A text whose lines change just ahead of its width stops being measured
