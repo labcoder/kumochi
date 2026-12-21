@@ -526,6 +526,12 @@ fn watched(left: Left) -> bool {
 /// Plain Esc was pressed: it ends the bar's drag that holds it, and the dock shows at its place
 /// again; else it is the shown drawing's, the typing panel's own while that has the keyboard.
 fn escape_pressed() {
+    if native::owner() == kumochi_shell_core::escape::SpeechEscapeOwner::Panel
+        && let Some(serial) = crate::platform::dismiss_escape_owner()
+    {
+        binding::tell(NativeEvent::DismissEscape(serial));
+        return;
+    }
     let (dragged, moved) =
         POINTER.with_borrow_mut(|pointer| (pointer.held.is_some(), pointer.interrupt()));
     if moved {

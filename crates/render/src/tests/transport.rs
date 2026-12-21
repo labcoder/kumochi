@@ -36,6 +36,7 @@ fn woken(wakes: &AtomicUsize) -> usize {
 }
 
 const OPENED: Result<Opened, OpenFailure> = Ok(Opened {
+    origin: [0, 0],
     scale: 1.0,
     size: [8, 8],
     excluded: None,
