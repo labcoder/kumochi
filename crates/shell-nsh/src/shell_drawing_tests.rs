@@ -701,9 +701,11 @@ fn an_authored_rest_owns_one_fine_timer_until_the_wait_ends() {
         let mut running = pin!(running);
         let (host, armed) = authored_rest(&rig, running.as_mut());
         assert_eq!(fine_held(), 1, "exactly one fine timer before {end:?}");
+        let (set, dropped) = (rig.set(), rig.dropped());
         drain(running.as_mut());
         assert_eq!(fine_held(), 1, "an unchanged rest still holds one guard");
-        assert!(!rig.dropped().contains(&armed));
+        assert_eq!(rig.set(), set, "the same wait wasn't rearmed");
+        assert_eq!(rig.dropped(), dropped, "the same wait wasn't dropped");
 
         match end {
             End::Link => {
@@ -747,7 +749,7 @@ fn an_authored_rest_owns_one_fine_timer_until_the_wait_ends() {
             drain(running.as_mut());
         }
         assert!(
-            rig.dropped().contains(&armed),
+            rig.dropped()[dropped.len()..].contains(&armed),
             "the old wait ended: {end:?}"
         );
         assert_eq!(fine_held(), 0, "no fine timer after {end:?}");
@@ -799,9 +801,11 @@ fn authored_rest<F: Future<Output = ()>>(rig: &Rig, mut running: Pin<&mut F>) ->
         index: 0,
     }));
     let rest = Duration::from_millis(1500);
-    let armed = *rig.set().last().expect("an authored rest is armed");
+    let (set, dropped) = (rig.set(), rig.dropped());
+    let &[armed] = &set[dropped.len()..] else {
+        panic!("one nondropped timer for the authored rest");
+    };
     assert!((started + rest..=Instant::now() + rest).contains(&armed));
-    assert!(!rig.dropped().contains(&armed));
     (host, armed)
 }
 
