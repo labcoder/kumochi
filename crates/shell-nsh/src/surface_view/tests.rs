@@ -404,9 +404,10 @@ fn a_sent_press_clears_the_last_refusal() {
 }
 
 /// The box's route outlives the host content it was made under: an entry made while no visit
-/// shows is answered as stale, the box enters again once the visit begins, and its leave after the
-/// content went still reaches the pump with that visit. Mutation: keep the last visit in the
-/// content's own state, or drop an entry with no visit unanswered.
+/// shows is answered as stale, the box enters again once the visit begins, and its leave and late
+/// words after the content went still reach the pump with that visit. Mutation: keep the last
+/// visit in the content's own state, drop an entry with no visit unanswered, or route late words
+/// only while a visit shows.
 #[test]
 fn the_boxs_route_answers_every_entry_and_outlives_its_content() {
     use kumochi_shell_core::custody::{Custody, Entered, Field, Host, SlotKey};
@@ -477,11 +478,18 @@ fn the_boxs_route_answers_every_entry_and_outlives_its_content() {
         reports.try_recv(),
         Ok(NativeEvent::Chat(left, chat::Input::Leave)) if left == visit
     ));
-    editor.unmount();
+    editor.leave();
     assert!(matches!(
         reports.try_recv(),
         Ok(NativeEvent::Compose(left, compose::Input::Box(BoxInput::Leave { .. }))) if left == visit
     ));
+    assert!(!editor.edited("late"));
+    assert!(matches!(
+        reports.try_recv(),
+        Ok(NativeEvent::Compose(late, compose::Input::Box(BoxInput::Late { .. }))) if late == visit
+    ));
+    editor.unmount();
+    assert!(reports.is_empty(), "a box that left leaves once");
 }
 
 /// A card's reply field routes as the box does, over the Tasks visit: an entry made while no

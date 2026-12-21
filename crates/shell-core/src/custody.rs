@@ -530,6 +530,19 @@ impl Custody {
         slot.leave(source, words, || mint.write())
     }
 
+    /// The whole field of an editor that left, edited since its leave: it goes only to the draft
+    /// that leave left (`Slot::late`), so never to another conversation's.
+    #[must_use]
+    pub fn late(&mut self, source: Source, words: Content) -> Option<Write> {
+        let key = self
+            .slots
+            .iter()
+            .find(|slot| slot.left_by(source.editor))?
+            .key;
+        let (slot, mint) = self.minting(key)?;
+        slot.late(source, words, || mint.write())
+    }
+
     /// The editor's answer to write `id`. An applied write that a veto withdrew is answered with
     /// a write that puts back what it replaced.
     #[must_use]
