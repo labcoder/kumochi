@@ -235,11 +235,47 @@ fn activation_policy(windows: &NormalWindows) -> NSApplicationActivationPolicy {
 }
 
 #[cfg(test)]
+pub(crate) use typing::hold as hold_keyboard;
+
+#[cfg(test)]
 type PolicySetter = fn(NSApplicationActivationPolicy) -> bool;
 
 #[cfg(test)]
 thread_local! {
     pub(super) static POLICY_SETTER: std::cell::Cell<Option<PolicySetter>> = const { std::cell::Cell::new(None) };
+}
+
+thread_local! {
+    /// Dropping to Accessory deactivates the app, which takes the keyboard from the
+    /// non-activating typing panel it handed it to, so that waits until the panel lets it go:
+    /// dropping this sender wakes the request that waits.
+    static WAITING: std::cell::RefCell<Option<async_channel::Sender<()>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// What asking for a policy did.
+enum Asked {
+    Set,
+    Refused,
+    /// Closes when the typing panel lets go of the keyboard or a newer request asks.
+    WaitsForPanel(async_channel::Receiver<()>),
+}
+
+fn ask_policy(policy: NSApplicationActivationPolicy) -> Asked {
+    WAITING.take();
+    if policy == NSApplicationActivationPolicy::Accessory && typing::holds_keyboard() {
+        let (release, released) = async_channel::bounded(1);
+        WAITING.set(Some(release));
+        Asked::WaitsForPanel(released)
+    } else if set_policy(policy) {
+        Asked::Set
+    } else {
+        Asked::Refused
+    }
+}
+
+/// The typing panel let go of the keyboard: the request that waited for it asks again.
+fn keyboard_released() {
+    WAITING.take();
 }
 
 fn set_policy(policy: NSApplicationActivationPolicy) -> bool {
@@ -258,18 +294,34 @@ fn apply_policy(policy: NSApplicationActivationPolicy) {
     cleanup(move || retire.store(false, Ordering::Release));
     let attempt = move || {
         let live = Arc::clone(&live);
-        run_on_main_thread(move || live.load(Ordering::Acquire).then(|| set_policy(policy)))
+        run_on_main_thread(move || live.load(Ordering::Acquire).then(|| ask_policy(policy)))
     };
-    let applied = attempt();
+    let mut applied = attempt();
     spawn(async move {
-        let result = match applied.await {
-            Ok(Some(false)) => attempt().await,
-            other => other,
-        };
-        if matches!(result, Err(_) | Ok(Some(false))) {
-            drop(blocking(|| {
-                tracing::warn!("could not update the app's Dock presence");
-            }));
+        let regular = policy == NSApplicationActivationPolicy::Regular;
+        let mut refused = false;
+        loop {
+            match applied.await {
+                Ok(Some(Asked::Refused)) if !refused => refused = true,
+                Ok(Some(Asked::WaitsForPanel(released))) => {
+                    while released.recv().await.is_ok() {}
+                    refused = false;
+                }
+                Err(_) | Ok(Some(Asked::Refused)) => {
+                    drop(blocking(|| {
+                        tracing::warn!("could not update the app's Dock presence");
+                    }));
+                    break;
+                }
+                Ok(Some(Asked::Set)) => {
+                    drop(blocking(move || {
+                        tracing::debug!(regular, "updated the app's Dock presence");
+                    }));
+                    break;
+                }
+                Ok(None) => break,
+            }
+            applied = attempt();
         }
     });
 }

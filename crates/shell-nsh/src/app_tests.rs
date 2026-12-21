@@ -15,8 +15,10 @@ use super::*;
 #[cfg(target_os = "macos")]
 mod mac_switcher {
     use super::*;
+    use crate::platform::Panels;
     use crate::platform::TextEngine;
-    use crate::platform::macos::POLICY_SETTER;
+    use crate::platform::macos::{Mac, POLICY_SETTER, hold_keyboard};
+    use crate::platform::shell::TypingAsk;
     use kumochi_shell_core::onboarding::Welcome;
     use kumochi_shell_core::presence::wanted::{Effect, Event, Surfaces, Tab};
     use kumochi_shell_core::voice::level::VoiceLevel;
@@ -26,7 +28,7 @@ mod mac_switcher {
 
     thread_local! {
         static POLICIES: RefCell<Vec<Policy>> = const { RefCell::new(Vec::new()) };
-        static REFUSE: Cell<bool> = const { Cell::new(false) };
+        static REFUSE: Cell<u8> = const { Cell::new(0) };
     }
 
     fn applied(core: &mut Core<TextEngine>) -> Vec<Policy> {
@@ -131,7 +133,9 @@ mod mac_switcher {
     fn mounted() -> (Core<TextEngine>, NodeId, NodeId) {
         POLICY_SETTER.set(Some(|policy| {
             POLICIES.with_borrow_mut(|policies| policies.push(policy));
-            !REFUSE.replace(false)
+            let refusals = REFUSE.get();
+            REFUSE.set(refusals.saturating_sub(1));
+            refusals == 0
         }));
         let mut core = Core::new(
             TextEngine::default(),
@@ -229,16 +233,77 @@ mod mac_switcher {
             (close.clone(), Policy::Accessory),
         ] {
             notify(&mut core, welcome, event);
-            REFUSE.set(true);
+            REFUSE.set(1);
             assert_eq!(applied(&mut core), [policy]);
             assert_eq!(applied(&mut core), [policy]);
             assert_eq!(applied(&mut core), Vec::<Policy>::new());
         }
         notify(&mut core, popout, shown);
-        REFUSE.set(true);
+        REFUSE.set(1);
         assert_eq!(applied(&mut core), [Policy::Regular]);
         notify(&mut core, popout, close);
         assert_eq!(applied(&mut core), [Policy::Accessory]);
+    }
+
+    /// The typing panel lets go of the keyboard `opening` held; what the policy requests then
+    /// ask `AppKit` until they settle.
+    fn released(core: &mut Core<TextEngine>, opening: u64) -> Vec<Policy> {
+        let hide = TypingAsk::Hide {
+            opening,
+            restore: true,
+        };
+        assert_eq!(<Mac as Panels>::hide(&hide), Some(true));
+        (0..4).flat_map(|_| applied(core)).collect()
+    }
+
+    /// The Accessory drop that waited for the typing panel (OSC-1874) gets the same one fresh turn
+    /// as any refused policy once the panel lets go, with no other opening; a second refusal ends
+    /// it with the immediate path's warning.
+    #[test]
+    fn a_policy_waiting_for_the_panel_gets_one_fresh_turn_when_released() {
+        let (mut core, welcome, popout) = mounted();
+        let mut state = WindowState::default();
+        state.visible = true;
+        let shown = WindowEvent::State(Box::new(state));
+        let close = WindowEvent::ClosePress {
+            reason: CloseReason::default(),
+        };
+        for (opening, window, refusals) in [(1, welcome, 1), (2, popout, 2)] {
+            notify(&mut core, window, shown.clone());
+            assert_eq!(applied(&mut core), [Policy::Regular]);
+            hold_keyboard(opening);
+            notify(&mut core, window, close.clone());
+            assert_eq!(applied(&mut core), Vec::<Policy>::new());
+            REFUSE.set(refusals);
+            assert_eq!(
+                released(&mut core, opening),
+                [Policy::Accessory, Policy::Accessory]
+            );
+            assert_eq!(REFUSE.get(), 0);
+        }
+    }
+
+    /// A newer request retires the one waiting for the panel, even when the panel lets go before
+    /// the newer one reaches the main thread.
+    #[test]
+    fn a_newer_policy_wins_over_one_waiting_for_the_panel() {
+        let (mut core, welcome, popout) = mounted();
+        let mut state = WindowState::default();
+        state.visible = true;
+        let shown = WindowEvent::State(Box::new(state));
+        notify(&mut core, welcome, shown.clone());
+        assert_eq!(applied(&mut core), [Policy::Regular]);
+        hold_keyboard(1);
+        notify(
+            &mut core,
+            welcome,
+            WindowEvent::ClosePress {
+                reason: CloseReason::default(),
+            },
+        );
+        assert_eq!(applied(&mut core), Vec::<Policy>::new());
+        notify(&mut core, popout, shown);
+        assert_eq!(released(&mut core, 1), [Policy::Regular]);
     }
 }
 
