@@ -1,3 +1,4 @@
+// Modified for Kumochi: nodes let go during a run keep their last values until it returns (docs/development/shell-nsh.md).
 //! Signals for Rust components: the reactive graph of
 //! [`crate::reactive`] with Rust values and closures, as TSX has it
 //! (`signal`, `computed`, `effect`, `batch`, `untracked`, `cleanup`, context).

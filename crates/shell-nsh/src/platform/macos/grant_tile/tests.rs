@@ -8,8 +8,7 @@ use rustix::fs::CWD;
 
 use super::*;
 
-#[path = "../../../../../../tests/support/scratch.rs"]
-mod scratch;
+use crate::scratch;
 
 #[test]
 fn the_tile_only_offers_copy_to_another_application() {

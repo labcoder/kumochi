@@ -1,3 +1,4 @@
+// Modified for Kumochi: hidden() for the window module (docs/development/shell-nsh.md).
 //! A window's state (`WindowRef.state()`, the main window's in the
 //! environment's `window_state`), the displays (`displays()`) and the
 //! requests that change the mode and the bounds, on AppKit.

@@ -602,10 +602,15 @@ index e3ad235..35479ca 100644
      fn controller_for_returns_the_direct_row_providers() {
          use nsh_core::{AccessibilityRole as Role, MountItem, ViewProps};
 diff --git a/src/access.rs b/src/access.rs
-index af2d434..45be36c 100644
+index af2d434..98c5153 100644
 --- a/src/access.rs
 +++ b/src/access.rs
-@@ -53,7 +53,7 @@ use std::{cell::RefCell, rc::Rc, sync::Arc};
+@@ -1,3 +1,4 @@
++// Modified for Kumochi: text links as accessible elements (docs/development/shell-nsh.md).
+ //! Accessibility: a UI Automation provider tree over the views, with
+ //! control types, names and states from the views' `ViewProps` and text.
+ //!
+@@ -53,7 +54,7 @@ use std::{cell::RefCell, rc::Rc, sync::Arc};
  
  use nsh_core::{
      Accessibility, AccessibilityRole as Role, AttributedText, Checked, EventKind, EventMask,
@@ -614,7 +619,7 @@ index af2d434..45be36c 100644
  };
  use rustc_hash::FxHashMap;
  use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
-@@ -441,6 +441,46 @@ pub(crate) fn exposed(view: &NshView) -> Result<Option<NshView>, ()> {
+@@ -441,6 +442,46 @@ pub(crate) fn exposed(view: &NshView) -> Result<Option<NshView>, ()> {
      Ok(found)
  }
  
@@ -661,7 +666,7 @@ index af2d434..45be36c 100644
  /// The parent element of the exposed element `view`, `None` for the root.
  pub(crate) fn parent_element(view: &NshView) -> Option<NshView> {
      let mut at = view.parent_view();
-@@ -675,27 +715,31 @@ pub(crate) fn batch_applied(surface: &Rc<Surface>) {
+@@ -675,27 +716,31 @@ pub(crate) fn batch_applied(surface: &Rc<Surface>) {
  /// Compares what `view` exposes with what it exposed last and raises the
  /// changes; true when the tree's structure changed.
  fn update(surface: &Rc<Surface>, view: &NshView) -> bool {
@@ -699,7 +704,7 @@ index af2d434..45be36c 100644
      };
      let Some(old) = old else {
          return false;
-@@ -703,7 +747,7 @@ fn update(surface: &Rc<Surface>, view: &NshView) -> bool {
+@@ -703,7 +748,7 @@ fn update(surface: &Rc<Surface>, view: &NshView) -> bool {
      let Ok(element) = exposed(view) else {
          return old.part != spec.part;
      };
@@ -708,7 +713,7 @@ index af2d434..45be36c 100644
      match element {
          Some(e) if e == *view => uia::changed(surface, view, &exposed_of(&old), &exposed_of(&spec)),
          // Folded into an element: its name follows this one's text.
-@@ -844,6 +888,15 @@ pub(crate) fn focus_changed(surface: &Rc<Surface>, view: &NshView) {
+@@ -844,6 +889,15 @@ pub(crate) fn focus_changed(surface: &Rc<Surface>, view: &NshView) {
      }
  }
  
@@ -724,7 +729,7 @@ index af2d434..45be36c 100644
  /// The element with the accessibility focus.
  pub(crate) fn focused(surface: &Surface) -> Option<NshView> {
      if let Some(field) = crate::text_input::focused(surface) {
-@@ -944,8 +997,15 @@ fn action_or_press(surface: &Surface, view: &NshView, name: &str, press: bool) -
+@@ -944,8 +998,15 @@ fn action_or_press(surface: &Surface, view: &NshView, name: &str, press: bool) -
          );
          true
      } else if press && pressable {
@@ -742,7 +747,7 @@ index af2d434..45be36c 100644
      } else {
          false
      }
-@@ -1224,6 +1284,82 @@ mod tests {
+@@ -1224,6 +1285,82 @@ mod tests {
          assert_eq!(exposed(&lone), Err(()));
      }
  
@@ -2447,10 +2452,15 @@ index 0000000..aab0268
 +    assert_eq!(seen, 0, "pixels of {} not the backdrop", kept_out.len());
 +}
 diff --git a/src/chrome.rs b/src/chrome.rs
-index 23028ed..5d07d80 100644
+index 23028ed..35494f4 100644
 --- a/src/chrome.rs
 +++ b/src/chrome.rs
-@@ -91,9 +91,10 @@ use windows::{
+@@ -1,3 +1,4 @@
++// Modified for Kumochi: local menu choices and the pending paste (docs/development/shell-nsh.md).
+ //! The window's chrome (`nsh/desktop`): its title, the hidden title bar,
+ //! full screen, the menu bar and context menus.
+ //!
+@@ -91,9 +92,10 @@ use windows::{
  use windows_numerics::Vector2;
  
  use crate::{
@@ -2462,7 +2472,7 @@ index 23028ed..5d07d80 100644
      view::NshView,
  };
  
-@@ -156,6 +157,7 @@ pub(crate) struct Popup {
+@@ -156,6 +158,7 @@ pub(crate) struct Popup {
      /// What the items of a menu of the platform's own do, by id - 1 (the
      /// app's menus report their ids instead).
      actions: Vec<Action>,
@@ -2470,7 +2480,7 @@ index 23028ed..5d07d80 100644
      /// The selectable area this popup was requested on, if any.
      area: Option<NshView>,
      /// The app's `Menu.popup` waits for it to close (the tray's menu is
-@@ -169,6 +171,34 @@ pub(crate) struct Popup {
+@@ -169,6 +172,34 @@ pub(crate) struct Popup {
  /// What an item of a menu of the platform's own does.
  pub(crate) type Action = Rc<dyn Fn(&Rc<Surface>)>;
  
@@ -2505,7 +2515,7 @@ index 23028ed..5d07d80 100644
  /// A surface's chrome.
  #[derive(Default)]
  pub(crate) struct Chrome {
-@@ -186,6 +216,7 @@ pub(crate) struct Chrome {
+@@ -186,6 +217,7 @@ pub(crate) struct Chrome {
      bars: RefCell<Vec<Bar>>,
      /// The context menu to show once the batch is applied.
      popup: RefCell<Option<Popup>>,
@@ -2513,7 +2523,7 @@ index 23028ed..5d07d80 100644
      /// The last context-menu request, consumed by the app's next popup.
      pub(crate) context_area: RefCell<Option<NshView>>,
      /// The loads of its icons, which it opens once it has or after
-@@ -223,6 +254,7 @@ impl Chrome {
+@@ -223,6 +255,7 @@ impl Chrome {
              at,
              end: false,
              actions: Vec::new(),
@@ -2521,7 +2531,7 @@ index 23028ed..5d07d80 100644
              area: self.context_area.take(),
              awaited: true,
              edit_menu: false,
-@@ -540,9 +572,16 @@ pub(crate) fn command(surface: &Rc<Surface>, command: &DesktopCommand) {
+@@ -540,9 +573,16 @@ pub(crate) fn command(surface: &Rc<Surface>, command: &DesktopCommand) {
  
  /// Asks the message loop to show the context menu waiting; it takes the
  /// menu, so a second ask does nothing.
@@ -2540,7 +2550,7 @@ index 23028ed..5d07d80 100644
  }
  
  /// Shows `menu` from the message loop: `TrackPopupMenuEx` runs one of its
-@@ -552,9 +591,11 @@ fn post_popup(hwnd: HWND) {
+@@ -552,9 +592,11 @@ fn post_popup(hwnd: HWND) {
  pub(crate) fn popup(surface: &Surface, hwnd: HWND, menu: Popup) {
      let mut sources = Vec::new();
      MenuItem::each_icon(&menu.items, &mut |icon| sources.push(icon.clone()));
@@ -2553,7 +2563,7 @@ index 23028ed..5d07d80 100644
          return;
      }
      let (_, scale) = icon_size(hwnd);
-@@ -566,13 +607,13 @@ pub(crate) fn popup(surface: &Surface, hwnd: HWND, menu: Popup) {
+@@ -566,13 +608,13 @@ pub(crate) fn popup(surface: &Surface, hwnd: HWND, menu: Popup) {
              crate::image::load_menu_icon(surface, source, scale, move |_| {
                  waiting.set(waiting.get() - 1);
                  if waiting.get() == 0 {
@@ -2569,7 +2579,7 @@ index 23028ed..5d07d80 100644
  }
  
  /// The owner that showed the app's context menu went
-@@ -615,7 +656,7 @@ pub(crate) enum LocalItem {
+@@ -615,7 +657,7 @@ pub(crate) enum LocalItem {
  /// Shows a context menu of the platform's own (a text field's) at the
  /// pointer.
  pub(crate) fn popup_actions(surface: &Surface, items: Vec<LocalItem>) {
@@ -2578,7 +2588,7 @@ index 23028ed..5d07d80 100644
  }
  
  /// Shows a context menu of the platform's own at `at` (in the window's
-@@ -626,14 +667,20 @@ pub(crate) fn popup_actions_at(
+@@ -626,14 +668,20 @@ pub(crate) fn popup_actions_at(
      items: Vec<LocalItem>,
      at: Option<(f32, f32)>,
      end: bool,
@@ -2602,7 +2612,7 @@ index 23028ed..5d07d80 100644
  }
  
  /// Closes the edit menu an input opened (`Command::CloseEditMenu`): one
-@@ -659,6 +706,7 @@ fn popup_local(
+@@ -659,6 +707,7 @@ fn popup_local(
      at: Option<(f32, f32)>,
      end: bool,
      edit_menu: bool,
@@ -2610,7 +2620,7 @@ index 23028ed..5d07d80 100644
  ) {
      let mut actions = Vec::new();
      let items: Vec<MenuItem> = items
-@@ -694,12 +742,13 @@ fn popup_local(
+@@ -694,12 +743,13 @@ fn popup_local(
          .collect();
      popup(
          surface,
@@ -2625,7 +2635,7 @@ index 23028ed..5d07d80 100644
              area: None,
              awaited: false,
              edit_menu,
-@@ -719,6 +768,7 @@ pub(crate) fn popup_tray(surface: &Surface, items: Arc<[MenuItem]>, at: (f32, f3
+@@ -719,6 +769,7 @@ pub(crate) fn popup_tray(surface: &Surface, items: Arc<[MenuItem]>, at: (f32, f3
              at: Some(at),
              end: false,
              actions: Vec::new(),
@@ -2633,7 +2643,7 @@ index 23028ed..5d07d80 100644
              area: None,
              awaited: false,
              edit_menu: false,
-@@ -2598,7 +2648,7 @@ pub(crate) fn menu_command(surface: &Rc<Surface>, hwnd: HWND, command: u16) {
+@@ -2598,7 +2649,7 @@ pub(crate) fn menu_command(surface: &Rc<Surface>, hwnd: HWND, command: u16) {
          .find(|b| b.hwnd == hwnd)
          .and_then(|b| b.entries.get((command as usize).wrapping_sub(1)).copied());
      if let Some(entry) = entry {
@@ -2642,7 +2652,7 @@ index 23028ed..5d07d80 100644
      }
  }
  
-@@ -2611,6 +2661,17 @@ fn choose(
+@@ -2611,6 +2662,17 @@ fn choose(
      id: u32,
      role: Option<MenuRole>,
      area: Option<&NshView>,
@@ -2660,7 +2670,7 @@ index 23028ed..5d07d80 100644
  ) {
      let host = surface.hwnd();
      match role {
-@@ -2639,8 +2700,9 @@ fn choose(
+@@ -2639,8 +2701,9 @@ fn choose(
              if area.is_some_and(|area| crate::selectable_view::menu_role(surface, area, role)) => {}
          Some(role) if role.edits_text() => {
              // The focused field's own keys, in the window's own tree.
@@ -2672,7 +2682,7 @@ index 23028ed..5d07d80 100644
              let (vk, shift) = match role {
                  MenuRole::Undo => (0x5A, false),
                  MenuRole::Redo => (0x59, false),
-@@ -2649,7 +2711,7 @@ fn choose(
+@@ -2649,7 +2712,7 @@ fn choose(
                  MenuRole::Paste => (0x56, false),
                  _ => (0x41, false),
              };
@@ -2681,7 +2691,7 @@ index 23028ed..5d07d80 100644
                  surface,
                  KeyEvent {
                      vk,
-@@ -2666,6 +2728,7 @@ fn choose(
+@@ -2666,6 +2729,7 @@ fn choose(
                      translated: false,
                      time: None,
                  },
@@ -2689,7 +2699,7 @@ index 23028ed..5d07d80 100644
              );
          }
          _ => {}
-@@ -2689,20 +2752,42 @@ fn close_by_menu(hwnd: HWND) {
+@@ -2689,20 +2753,42 @@ fn close_by_menu(hwnd: HWND) {
      let _ = unsafe { PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)) };
  }
  
@@ -2734,7 +2744,7 @@ index 23028ed..5d07d80 100644
      let mut entries = Vec::new();
      let mut icons = Vec::new();
      let bitmaps: Rc<RefCell<IconBitmaps>> = Rc::default();
-@@ -2740,6 +2825,11 @@ pub(crate) fn show_popup(surface: &Rc<Surface>, hwnd: HWND) {
+@@ -2740,6 +2826,11 @@ pub(crate) fn show_popup(surface: &Rc<Surface>, hwnd: HWND) {
          if !crate::window::in_background() {
              let _ = SetForegroundWindow(hwnd);
          }
@@ -2746,7 +2756,7 @@ index 23028ed..5d07d80 100644
          #[cfg(feature = "dev")]
          if actions.is_empty() {
              *surface.chrome.tracked_popup.borrow_mut() = Some(items.clone());
-@@ -2774,8 +2864,19 @@ pub(crate) fn show_popup(surface: &Rc<Surface>, hwnd: HWND) {
+@@ -2774,8 +2865,19 @@ pub(crate) fn show_popup(surface: &Rc<Surface>, hwnd: HWND) {
      }
      if let Some(entry) = entries.get(chosen.wrapping_sub(1)).copied() {
          match actions.get((entry.id as usize).wrapping_sub(1)) {
@@ -2768,7 +2778,7 @@ index 23028ed..5d07d80 100644
          }
      }
      // The app's `Menu.popup` promise settles, unless the core closed it.
-@@ -2833,7 +2934,7 @@ pub(crate) fn shortcut_key(vk: u16) -> Option<Key> {
+@@ -2833,7 +2935,7 @@ pub(crate) fn shortcut_key(vk: u16) -> Option<Key> {
  /// chosen (true), before the app gets the key; its role acts on the window
  /// the key was pressed in. Full screen's, in a window that cannot go full
  /// screen, chooses nothing: the key goes on to the app.
@@ -2777,7 +2787,7 @@ index 23028ed..5d07d80 100644
      let Some(key) = shortcut_key(event.vk) else {
          return false;
      };
-@@ -2863,7 +2964,7 @@ pub(crate) fn shortcut(surface: &Rc<Surface>, event: &KeyEvent) -> bool {
+@@ -2863,7 +2965,7 @@ pub(crate) fn shortcut(surface: &Rc<Surface>, event: &KeyEvent) -> bool {
              {
                  return false;
              }
@@ -2898,10 +2908,15 @@ index 7f4d9f7..d5d1491 100644
      /// is drawn again (the next arrangement leaves it out).
      pub(crate) fn hidden(&self) {
 diff --git a/src/dev.rs b/src/dev.rs
-index 0016a9c..1b5dd9f 100644
+index 0016a9c..0fdd690 100644
 --- a/src/dev.rs
 +++ b/src/dev.rs
-@@ -1405,10 +1405,13 @@ impl Hosted for ErrorOverlay {
+@@ -1,3 +1,4 @@
++// Modified for Kumochi: the dev window's clipboard copy (docs/development/shell-nsh.md).
+ //! Development host support: connects to the `nsh` dev server, loads every
+ //! pushed bundle, forwards logs to the developer's terminal and shows build
+ //! and runtime errors on screen.
+@@ -1405,10 +1406,13 @@ impl Hosted for ErrorOverlay {
                  let (x, y, w, h) = copy_rect(size);
                  if (x..=x + w).contains(&event.x) && (y..=y + h).contains(&event.y) {
                      let error = format!("{}\n\n{}", self.title, self.message);
@@ -2918,10 +2933,15 @@ index 0016a9c..1b5dd9f 100644
                      ui.invoke(move || {
                          if let Some(ui) = session(key) {
 diff --git a/src/image.rs b/src/image.rs
-index 0227bf3..bd08a6b 100644
+index 0227bf3..5f14fee 100644
 --- a/src/image.rs
 +++ b/src/image.rs
-@@ -1972,6 +1972,7 @@ mod tests {
+@@ -1,3 +1,4 @@
++// Modified for Kumochi: SVG behind the svg feature (docs/development/shell-nsh.md).
+ //! Image views: loading (`asset:/`, files, HTTP; `data:` URIs and `blob:`
+ //! URLs, whose bytes the source carries), decoding into
+ //! Direct2D bitmaps, drawing with the resize mode, tint, blur and
+@@ -1972,6 +1973,7 @@ mod tests {
  
      use super::*;
  
@@ -2929,7 +2949,7 @@ index 0227bf3..bd08a6b 100644
      #[test]
      fn deferred_source_change_and_placeholder_epoch_races() {
          use nsh_core::{
-@@ -2282,8 +2283,10 @@ mod tests {
+@@ -2282,8 +2284,10 @@ mod tests {
          assert_eq!(small.cost(), (w * h * 4) as usize);
      }
  
@@ -2940,7 +2960,7 @@ index 0227bf3..bd08a6b 100644
      #[test]
      fn svg_decodes_at_the_size_shown() {
          let picture = decoded(SVG_LOGO, 192).unwrap();
-@@ -2307,6 +2310,7 @@ mod tests {
+@@ -2307,6 +2311,7 @@ mod tests {
          assert!(decoded(b"<svg xmlns=\"http://www.w3.org/2000/svg\"><rect", 64).is_err());
      }
  
@@ -2948,7 +2968,7 @@ index 0227bf3..bd08a6b 100644
      #[test]
      fn svg_size_is_in_points() {
          let source = ImageSource {
-@@ -2325,6 +2329,7 @@ mod tests {
+@@ -2325,6 +2330,7 @@ mod tests {
          assert_eq!(natural(odd.natural, None), (10.5, 10.0));
      }
  
@@ -7408,10 +7428,15 @@ index ad903ef..5e99be2 100644
          /// The root a test window's `WM_SIZE` looks under, and the opacity
          /// its view 2 had at each one ([`observe_sizes`]).
 diff --git a/src/system.rs b/src/system.rs
-index 0d6d907..b9da3a1 100644
+index 0d6d907..9aaede6 100644
 --- a/src/system.rs
 +++ b/src/system.rs
-@@ -14,9 +14,10 @@
+@@ -1,3 +1,4 @@
++// Modified for Kumochi: focus cues from the system setting; a clipboard owned by a window; the system scheme under the app appearance (docs/development/shell-nsh.md).
+ //! Surface-wide commands and the environment: dialogs, the clipboard,
+ //! exiting; the system's settings followed into
+ //! [`Environment`].
+@@ -14,9 +15,10 @@
  //!
  //! The environment follows, re-read on every `WM_SETTINGCHANGE` (and
  //! theme, color and DWM colorization changes, [`settings_changed`]):
@@ -7425,7 +7450,7 @@ index 0d6d907..b9da3a1 100644
  //! - the locale (`Intl`'s default): the user's regional format
  //!   (`GetUserDefaultLocaleName`), what number and date formats follow on
  //!   Windows. POSIX variables (`LANG`, `LC_*`) are not looked at: Windows
-@@ -38,6 +39,8 @@
+@@ -38,6 +40,8 @@
  //!   shell's own layout follows);
  //! - the screen reader: `SPI_GETSCREENREADER` (Narrator, NVDA and JAWS set
  //!   it);
@@ -7434,7 +7459,7 @@ index 0d6d907..b9da3a1 100644
  //! - the pixel ratio: the window's DPI over 96;
  //! - the OS version: `RtlGetVersion`'s major and minor version (10.0 on
  //!   Windows 10 and 11 alike: Windows 11 kept the version number);
-@@ -123,9 +126,9 @@ use windows::{
+@@ -123,9 +127,9 @@ use windows::{
              Shell::{SetCurrentProcessExplicitAppUserModelID, ShellExecuteW},
              WindowsAndMessaging::{
                  GA_ROOT, GetAncestor, GetForegroundWindow, GetWindowThreadProcessId, IsIconic,
@@ -7447,7 +7472,7 @@ index 0d6d907..b9da3a1 100644
              },
          },
      },
-@@ -179,6 +182,7 @@ struct Settings {
+@@ -179,6 +183,7 @@ struct Settings {
      reduce_motion: bool,
      rtl: bool,
      screen_reader: bool,
@@ -7455,7 +7480,7 @@ index 0d6d907..b9da3a1 100644
      locale: Locale,
      /// All but the time zone, which [`update`] reads ([`time_zone`]).
      locale_settings: LocaleSettings,
-@@ -214,10 +218,15 @@ pub(crate) fn taskbar_dark() -> bool {
+@@ -214,10 +219,15 @@ pub(crate) fn taskbar_dark() -> bool {
      ) != Some(1)
  }
  
@@ -7474,7 +7499,7 @@ index 0d6d907..b9da3a1 100644
  }
  
  /// The color behind the app's views (the default theme's background).
-@@ -266,10 +275,11 @@ pub(crate) fn environment_applied(surface: &Surface) {
+@@ -266,10 +276,11 @@ pub(crate) fn environment_applied(surface: &Surface) {
  }
  
  /// `MountItem::Appearance`: the app forces light or dark (or follows the
@@ -7488,7 +7513,7 @@ index 0d6d907..b9da3a1 100644
      }
  }
  
-@@ -294,6 +304,8 @@ fn settings() -> Settings {
+@@ -294,6 +305,8 @@ fn settings() -> Settings {
          reduce_motion: spi_bool(SPI_GETCLIENTAREAANIMATION) == Some(false),
          rtl: ui_language_rtl(),
          screen_reader: spi_bool(SPI_GETSCREENREADER) == Some(true),
@@ -7497,7 +7522,7 @@ index 0d6d907..b9da3a1 100644
          locale,
          locale_settings: locale_settings(locale, name.as_deref()),
      }
-@@ -485,7 +497,7 @@ fn update(surface: &Surface, settings: Settings) {
+@@ -485,7 +498,7 @@ fn update(surface: &Surface, settings: Settings) {
      } else {
          ColorScheme::Light
      };
@@ -7506,7 +7531,7 @@ index 0d6d907..b9da3a1 100644
      env.locale = settings.locale;
      env.locale_settings = settings.locale_settings;
      env.locale_settings.time_zone = time_zone();
-@@ -493,6 +505,7 @@ fn update(surface: &Surface, settings: Settings) {
+@@ -493,6 +506,7 @@ fn update(surface: &Surface, settings: Settings) {
      env.reduce_motion = settings.reduce_motion;
      env.rtl = settings.rtl;
      env.screen_reader = settings.screen_reader;
@@ -7514,7 +7539,7 @@ index 0d6d907..b9da3a1 100644
      if !surface.hwnd().is_invalid() {
          env.pixel_ratio = surface.scale();
      }
-@@ -810,7 +823,7 @@ pub(crate) fn command(surface: &Rc<Surface>, _id: NodeId, command: &Command) {
+@@ -810,7 +824,7 @@ pub(crate) fn command(surface: &Rc<Surface>, _id: NodeId, command: &Command) {
      match command {
          Command::CloseDialog(dialog) => close_dialog(surface, *dialog),
          Command::SetClipboard(text) => {
@@ -7523,7 +7548,7 @@ index 0d6d907..b9da3a1 100644
              if !written {
                  log::debug!("windows: cannot set the clipboard");
              }
-@@ -1114,8 +1127,13 @@ pub(crate) fn window_resized(surface: &Surface, id: NodeId, width: f32, height:
+@@ -1114,8 +1128,13 @@ pub(crate) fn window_resized(surface: &Surface, id: NodeId, width: f32, height:
  
  /// Hosts a new overlay over `surface`'s views and fades it in.
  fn add_overlay(surface: &Rc<Surface>, serial: u64, kind: OverlayKind) {
@@ -7538,7 +7563,7 @@ index 0d6d907..b9da3a1 100644
          crate::native::take_keyboard(surface);
      }
      let env = surface.environment.get();
-@@ -2245,13 +2263,18 @@ pub(crate) fn dialog_point(
+@@ -2245,13 +2264,18 @@ pub(crate) fn dialog_point(
  pub(crate) fn dialog_shown(surface: &Surface) -> bool {
      // The dialog is modal over the window that showed it, not the app:
      // another window's keyboard is its own.
@@ -7560,7 +7585,7 @@ index 0d6d907..b9da3a1 100644
      })
  }
  
-@@ -2275,6 +2298,9 @@ pub(crate) fn key(surface: &Rc<Surface>, event: &KeyEvent) -> bool {
+@@ -2275,6 +2299,9 @@ pub(crate) fn key(surface: &Rc<Surface>, event: &KeyEvent) -> bool {
      });
      match top {
          Some(dialog) => {
@@ -7570,7 +7595,7 @@ index 0d6d907..b9da3a1 100644
              dialog.key(event);
              true
          }
-@@ -2305,36 +2331,41 @@ pub(crate) fn set_clipboard_item(text: &str, html: Option<&str>) -> bool {
+@@ -2305,36 +2332,41 @@ pub(crate) fn set_clipboard_item(text: &str, html: Option<&str>) -> bool {
  }
  
  /// Puts `text` on the clipboard (Unicode text).
@@ -7631,7 +7656,7 @@ index 0d6d907..b9da3a1 100644
          }
          let _ = CloseClipboard();
          ok
-@@ -2608,6 +2639,26 @@ pub(crate) fn clipboard_has_text() -> bool {
+@@ -2608,6 +2640,26 @@ pub(crate) fn clipboard_has_text() -> bool {
  mod tests {
      use super::*;
  
@@ -7659,10 +7684,15 @@ index 0d6d907..b9da3a1 100644
      fn an_ending_session_puts_the_app_in_the_background() {
          assert_eq!(lifecycle_of(true, true, false, || true), Lifecycle::Active);
 diff --git a/src/text.rs b/src/text.rs
-index 6a2f9f8..8433615 100644
+index 6a2f9f8..64ba5a9 100644
 --- a/src/text.rs
 +++ b/src/text.rs
-@@ -97,6 +97,10 @@ use crate::{
+@@ -1,3 +1,4 @@
++// Modified for Kumochi: retained text preparation for appends (docs/development/shell-nsh.md).
+ //! DirectWrite text engine (engine thread) and text drawing (main thread).
+ //!
+ //! Text is typeset once, on the engine thread, with DirectWrite's shared
+@@ -97,6 +98,10 @@ use crate::{
      view::{NshView, ViewState},
  };
  
@@ -7673,7 +7703,7 @@ index 6a2f9f8..8433615 100644
  /// The line pitch DirectWrite lays lines out on, and the baseline in each
  /// line: any constant works, since lines are stacked again from their
  /// spans; a fixed pitch makes `numberOfLines` lines exactly
-@@ -686,10 +690,20 @@ impl Run {
+@@ -686,10 +691,20 @@ impl Run {
  }
  
  /// One line of a final layout.
@@ -7695,7 +7725,7 @@ index 6a2f9f8..8433615 100644
  }
  
  /// An attachment as placed in a final layout.
-@@ -701,6 +715,9 @@ struct Inline {
+@@ -701,6 +716,9 @@ struct Inline {
      width: f32,
  }
  
@@ -7705,7 +7735,7 @@ index 6a2f9f8..8433615 100644
  /// A box on a line a caret sits next to: a glyph, or an attachment.
  struct Stop {
      /// Left edge (content coordinates).
-@@ -717,7 +734,9 @@ struct Stop {
+@@ -717,7 +735,9 @@ struct Stop {
  /// A final layout: plain data, drawn on the main thread.
  #[derive(Default)]
  pub(crate) struct WinLayout {
@@ -7716,7 +7746,7 @@ index 6a2f9f8..8433615 100644
      lines: Vec<Line>,
      attachments: Vec<Option<(f32, f32)>>,
      /// The attachments placed, to hit test lines that hold them (the text
-@@ -1263,6 +1282,7 @@ struct PreparedTransient {
+@@ -1263,6 +1283,7 @@ struct PreparedTransient {
      dwrite: RefCell<Option<DWriteState>>,
      /// Line metrics of the last configuration (a reused buffer).
      lines: RefCell<Vec<DWRITE_LINE_METRICS>>,
@@ -7724,7 +7754,7 @@ index 6a2f9f8..8433615 100644
      /// Latest sequence token registered in [`HotReflowCache`], or `0` when
      /// not tracked there.
      hot_seq: Cell<u64>,
-@@ -1273,6 +1293,7 @@ impl PreparedTransient {
+@@ -1273,6 +1294,7 @@ impl PreparedTransient {
          Rc::new(Self {
              dwrite: RefCell::new(None),
              lines: RefCell::new(Vec::new()),
@@ -7732,7 +7762,7 @@ index 6a2f9f8..8433615 100644
              hot_seq: Cell::new(0),
          })
      }
-@@ -1282,6 +1303,7 @@ impl PreparedTransient {
+@@ -1282,6 +1304,7 @@ impl PreparedTransient {
          let mut lines = self.lines.borrow_mut();
          lines.clear();
          lines.shrink_to_fit();
@@ -7740,7 +7770,7 @@ index 6a2f9f8..8433615 100644
          self.hot_seq.set(0);
      }
  }
-@@ -1389,7 +1411,7 @@ fn width_bits(w: f32) -> u32 {
+@@ -1389,7 +1412,7 @@ fn width_bits(w: f32) -> u32 {
  }
  
  /// What [`DWriteTextEngine::prepare`] makes.
@@ -7749,7 +7779,7 @@ index 6a2f9f8..8433615 100644
      text: Vec<u16>,
      /// The text a layout is made of: the block's own, with a leading margin
      /// in front of every non-empty paragraph when it has a `textIndent`.
-@@ -1428,7 +1450,7 @@ pub struct Prepared {
+@@ -1428,7 +1451,7 @@ pub struct Prepared {
      base_size: f32,
  }
  
@@ -7758,7 +7788,7 @@ index 6a2f9f8..8433615 100644
      /// The text its layout is made of.
      fn laid(&self) -> &[u16] {
          self.indented.laid(&self.text)
-@@ -1884,7 +1906,7 @@ impl DWriteTextEngine {
+@@ -1884,7 +1907,7 @@ impl DWriteTextEngine {
  
      /// Builds `p`'s DirectWrite layout and format on demand if not currently
      /// resident; false when DirectWrite cannot create them.
@@ -7767,7 +7797,7 @@ index 6a2f9f8..8433615 100644
          if p.transient.dwrite.borrow().is_some() {
              return true;
          }
-@@ -1922,6 +1944,7 @@ impl DWriteTextEngine {
+@@ -1922,6 +1945,7 @@ impl DWriteTextEngine {
          } else {
              0.0
          };
@@ -7775,7 +7805,7 @@ index 6a2f9f8..8433615 100644
          *p.transient.dwrite.borrow_mut() = Some(DWriteState {
              layout,
              format,
-@@ -1936,20 +1959,24 @@ impl DWriteTextEngine {
+@@ -1936,20 +1960,24 @@ impl DWriteTextEngine {
      /// how many of its lines show; their metrics are in `p.transient.lines`.
      fn configure_layout(
          &self,
@@ -7809,7 +7839,7 @@ index 6a2f9f8..8433615 100644
          match p.max_lines {
              0 => lines.len(),
              n => lines.len().min(n as usize),
-@@ -1957,7 +1984,7 @@ impl DWriteTextEngine {
+@@ -1957,7 +1985,7 @@ impl DWriteTextEngine {
      }
  
      #[cfg(test)]
@@ -7818,7 +7848,7 @@ index 6a2f9f8..8433615 100644
          if !self.ensure_dwrite(p) {
              return 0;
          }
-@@ -1987,7 +2014,7 @@ impl DWriteTextEngine {
+@@ -1987,7 +2015,7 @@ impl DWriteTextEngine {
      /// True when the last of `shown` configured lines of `p` ends a
      /// paragraph that lines after it continue: it gets an ellipsis of its
      /// own ([`DWriteTextEngine::paragraph_cut`]).
@@ -7827,7 +7857,7 @@ index 6a2f9f8..8433615 100644
          let lines = p.transient.lines.borrow();
          ellipsis_width > 0.0
              && lines.len() > shown
-@@ -1999,7 +2026,7 @@ impl DWriteTextEngine {
+@@ -1999,7 +2027,7 @@ impl DWriteTextEngine {
      /// The extents above and below the baseline of the line of `p` from
      /// `start` to `end` (UTF-16): those of the spans in it (spans that only
      /// hold attachments there aside) and of its attachments.
@@ -7836,7 +7866,7 @@ index 6a2f9f8..8433615 100644
          let (mut ascent, mut descent) = p.strut.unwrap_or((f32::NEG_INFINITY, f32::NEG_INFINITY));
          let placeholders = |a: u32, b: u32| {
              p.attachments
-@@ -2045,7 +2072,7 @@ impl DWriteTextEngine {
+@@ -2045,7 +2073,7 @@ impl DWriteTextEngine {
  
      /// The width of the first `shown` lines of `p`'s configured layout,
      /// the last one `extra` wider.
@@ -7845,7 +7875,7 @@ index 6a2f9f8..8433615 100644
          let lines = p.transient.lines.borrow();
          let mut buf = [DWRITE_HIT_TEST_METRICS::default(); 16];
          let mut width = 0.0f32;
-@@ -2219,7 +2246,7 @@ impl DWriteTextEngine {
+@@ -2219,7 +2247,7 @@ impl DWriteTextEngine {
      /// last shown line ends) with an ellipsis, `shown` lines high.
      fn paragraph_cut(
          &self,
@@ -7854,7 +7884,7 @@ index 6a2f9f8..8433615 100644
          dw: &DWriteState,
          end: u32,
          width: f32,
-@@ -2290,7 +2317,7 @@ impl DWriteTextEngine {
+@@ -2290,7 +2318,7 @@ impl DWriteTextEngine {
  
      /// A layout of `p`'s single line with its middle or head cut out for
      /// an ellipsis, as wide as fits in `width`; the pieces it is made of.
@@ -7863,7 +7893,7 @@ index 6a2f9f8..8433615 100644
          let t = &p.attributed;
          let format = &dw.format;
          let head = t.ellipsize == EllipsizeMode::Head;
-@@ -2402,23 +2429,28 @@ impl DWriteTextEngine {
+@@ -2402,23 +2430,28 @@ impl DWriteTextEngine {
          make(lo).map(|(cut, _)| cut)
      }
  
@@ -7896,7 +7926,7 @@ index 6a2f9f8..8433615 100644
                      .flatten()
              } else if Self::ends_paragraph(p, dw.ellipsis_width, shown) {
                  // DirectWrite (as Pango) only trims a line its paragraph goes
-@@ -2426,7 +2458,7 @@ impl DWriteTextEngine {
+@@ -2426,7 +2459,7 @@ impl DWriteTextEngine {
                  // of the line break.
                  let laid_end = metrics.iter().map(|l| l.length).sum::<u32>()
                      - metrics.last().map_or(0, |l| l.newlineLength);
@@ -7905,7 +7935,7 @@ index 6a2f9f8..8433615 100644
              } else {
                  None
              };
-@@ -2453,8 +2485,13 @@ impl DWriteTextEngine {
+@@ -2453,8 +2486,13 @@ impl DWriteTextEngine {
              let drawn_orig = |laid: u32| drawn_map.get(laid as usize).copied().unwrap_or(laid);
              // Where each line's trailing whitespace and line break start, in
              // the drawn layout's text (a cut one has its own).
@@ -7921,7 +7951,7 @@ index 6a2f9f8..8433615 100644
              let mut at = 0;
              let ends: Vec<(u32, u32)> = ends
                  .iter()
-@@ -2678,16 +2715,21 @@ impl DWriteTextEngine {
+@@ -2678,16 +2716,21 @@ impl DWriteTextEngine {
                  let mut right = f32::NEG_INFINITY;
                  let mut em = 0.0f32;
                  let mut cap_x = None;
@@ -7944,7 +7974,7 @@ index 6a2f9f8..8433615 100644
                  }
                  for (i, o) in objects.iter().enumerate() {
                      if let Some((line, x)) = o
-@@ -2724,6 +2766,7 @@ impl DWriteTextEngine {
+@@ -2724,6 +2767,7 @@ impl DWriteTextEngine {
                          x_height: Points(x_height),
                      },
                      runs: first..out.runs.len(),
@@ -7952,7 +7982,7 @@ index 6a2f9f8..8433615 100644
                  });
              }
              out
-@@ -2731,7 +2774,7 @@ impl DWriteTextEngine {
+@@ -2731,7 +2775,7 @@ impl DWriteTextEngine {
          match policy {
              ReleasePolicy::Keep => {}
              ReleasePolicy::Adaptive => {
@@ -7961,7 +7991,7 @@ index 6a2f9f8..8433615 100644
                  let prev = p.last_layout_key.replace(Some(key));
                  if prev.is_some_and(|old| old != key) {
                      // Either the laid-out width or the container's measure
-@@ -2752,7 +2795,7 @@ impl DWriteTextEngine {
+@@ -2752,7 +2796,7 @@ impl DWriteTextEngine {
                  }
              }
          }
@@ -7970,7 +8000,7 @@ index 6a2f9f8..8433615 100644
      }
  }
  
-@@ -2772,7 +2815,7 @@ impl DWriteTextEngine {
+@@ -2772,7 +2816,7 @@ impl DWriteTextEngine {
          t: &AttributedText,
          alignments: &nsh_core::AttachmentAlignments,
          indent: Option<Points>,
@@ -7979,7 +8009,7 @@ index 6a2f9f8..8433615 100644
          let text: Vec<u16> = t.text.encode_utf16().collect();
          let rtl = t
              .writing_direction
-@@ -2822,7 +2865,7 @@ impl DWriteTextEngine {
+@@ -2822,7 +2866,7 @@ impl DWriteTextEngine {
              && (t.max_lines == 1 || t.no_wrap)
              && !paragraphs;
          self.sweep_hot_reflow();
@@ -7988,7 +8018,7 @@ index 6a2f9f8..8433615 100644
              text,
              indented,
              rtl,
-@@ -2872,41 +2915,13 @@ impl DWriteTextEngine {
+@@ -2872,41 +2916,13 @@ impl DWriteTextEngine {
      }
  }
  
@@ -8036,7 +8066,7 @@ index 6a2f9f8..8433615 100644
          let max_width = max_width.map(|m| m.0);
          p.pending_measure_width.set(max_width.map(width_bits));
          if !self.ensure_dwrite(p) {
-@@ -2918,7 +2933,7 @@ impl TextEngine for DWriteTextEngine {
+@@ -2918,7 +2934,7 @@ impl TextEngine for DWriteTextEngine {
          };
          let layout = &dw.layout;
          let shown = self.configure_layout(p, layout, max_width);
@@ -8045,7 +8075,7 @@ index 6a2f9f8..8433615 100644
          let mut start = 0;
          let total = {
              let lines = p.transient.lines.borrow();
-@@ -2955,6 +2970,56 @@ impl TextEngine for DWriteTextEngine {
+@@ -2955,6 +2971,56 @@ impl TextEngine for DWriteTextEngine {
          // 0.25 pt per line, #4717).
          Size::new(Points(width.ceil()), Points(height))
      }
@@ -8102,7 +8132,7 @@ index 6a2f9f8..8433615 100644
  
      fn first_baseline(&self, p: &Prepared, width: Points) -> Option<Points> {
          // Typeset at the size it measures `width` wide, as the text is laid
-@@ -2962,19 +3027,18 @@ impl TextEngine for DWriteTextEngine {
+@@ -2962,19 +3028,18 @@ impl TextEngine for DWriteTextEngine {
          // ascent`; the line, as a line of only a break or an attachment has
          // no runs). Keep DirectWrite state alive for the subsequent `layout`.
          let measured = self.measure(p, Some(width));
@@ -8126,7 +8156,7 @@ index 6a2f9f8..8433615 100644
          })
      }
  
-@@ -3038,6 +3102,8 @@ pub(crate) struct DrawnText {
+@@ -3038,6 +3103,8 @@ pub(crate) struct DrawnText {
      pub(crate) content: Bounds<Points>,
      /// The selection of selectable text, kept across new content.
      selection: Option<Rc<Selection>>,
@@ -8135,7 +8165,7 @@ index 6a2f9f8..8433615 100644
      /// The part of a selectable view's selection in this text (UTF-16,
      /// `start < end`), which [`crate::selectable_view`] sets.
      pub(crate) area_range: Cell<Option<(u32, u32)>>,
-@@ -3060,17 +3126,31 @@ pub(crate) fn set(
+@@ -3060,17 +3127,31 @@ pub(crate) fn set(
      content: Bounds<Points>,
  ) {
      let old = view.state_mut().text.take();
@@ -8175,7 +8205,7 @@ index 6a2f9f8..8433615 100644
              }
              Some(s)
          }
-@@ -3086,6 +3166,7 @@ pub(crate) fn set(
+@@ -3086,6 +3167,7 @@ pub(crate) fn set(
          layout: layout.clone(),
          content,
          selection,
@@ -8183,7 +8213,7 @@ index 6a2f9f8..8433615 100644
          area_range: Cell::new(area_range),
          shadow: RefCell::new(None),
      });
-@@ -3403,6 +3484,7 @@ impl Painter<'_> {
+@@ -3403,6 +3485,7 @@ impl Painter<'_> {
          ox: f32,
          oy: f32,
          over: Option<Color>,
@@ -8191,7 +8221,7 @@ index 6a2f9f8..8433615 100644
      ) {
          let default = ResolvedTextStyle::default();
          let style = |index: u32| {
-@@ -3410,7 +3492,30 @@ impl Painter<'_> {
+@@ -3410,7 +3493,30 @@ impl Painter<'_> {
                  .get(span_at(&text.spans, index))
                  .map_or(&default, |s| &s.style)
          };
@@ -8223,7 +8253,7 @@ index 6a2f9f8..8433615 100644
              let baseline = self.snap_y(oy + run.baseline);
              let rtl = run.rtl();
              let n = run.glyphs.len();
-@@ -3651,7 +3756,7 @@ pub(crate) fn draw(cx: &mut DrawCx<'_>, state: &ViewState) {
+@@ -3651,7 +3757,7 @@ pub(crate) fn draw(cx: &mut DrawCx<'_>, state: &ViewState) {
              });
          }
      }
@@ -8232,7 +8262,7 @@ index 6a2f9f8..8433615 100644
          return;
      }
      let Some(res) = resources(cx.gfx) else { return };
-@@ -3665,6 +3770,7 @@ pub(crate) fn draw(cx: &mut DrawCx<'_>, state: &ViewState) {
+@@ -3665,6 +3771,7 @@ pub(crate) fn draw(cx: &mut DrawCx<'_>, state: &ViewState) {
          scale,
          px: 1.0 / scale,
      };
@@ -8240,7 +8270,7 @@ index 6a2f9f8..8433615 100644
      if let Some(shadow) = drawn.text.shadow
          && !shadow.color.is_transparent()
      {
-@@ -3675,6 +3781,7 @@ pub(crate) fn draw(cx: &mut DrawCx<'_>, state: &ViewState) {
+@@ -3675,6 +3782,7 @@ pub(crate) fn draw(cx: &mut DrawCx<'_>, state: &ViewState) {
                  ox + shadow.offset_x.0,
                  oy + shadow.offset_y.0,
                  Some(shadow.color),
@@ -8248,7 +8278,7 @@ index 6a2f9f8..8433615 100644
              );
          } else {
              draw_shadow(cx, &res, drawn, layout, shadow);
-@@ -3686,7 +3793,17 @@ pub(crate) fn draw(cx: &mut DrawCx<'_>, state: &ViewState) {
+@@ -3686,7 +3794,17 @@ pub(crate) fn draw(cx: &mut DrawCx<'_>, state: &ViewState) {
          .anim
          .color
          .or_else(|| state.live.as_ref()?.text_color());
@@ -8267,7 +8297,7 @@ index 6a2f9f8..8433615 100644
  }
  
  /// Draws a blurred text shadow from a cached glyph recording through
-@@ -3729,6 +3846,7 @@ fn draw_shadow(
+@@ -3729,6 +3847,7 @@ fn draw_shadow(
                      drawn.content.origin.x.0,
                      drawn.content.origin.y.0,
                      Some(Color::BLACK),
@@ -8275,7 +8305,7 @@ index 6a2f9f8..8433615 100644
                  );
                  let ended = res.recorder.EndDraw(None, None);
                  res.recorder.SetTarget(None);
-@@ -3845,6 +3963,31 @@ const SELECT_SLOP: f32 = 3.0;
+@@ -3845,6 +3964,31 @@ const SELECT_SLOP: f32 = 3.0;
  /// The same over a press target.
  const SELECT_SLOP_PRESS: f32 = 10.0;
  
@@ -8307,7 +8337,7 @@ index 6a2f9f8..8433615 100644
  /// What a drag extends the selection by.
  #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
  enum Unit {
-@@ -3875,6 +4018,57 @@ pub(crate) struct Selection {
+@@ -3875,6 +4019,57 @@ pub(crate) struct Selection {
      over_press: Cell<bool>,
  }
  
@@ -8365,7 +8395,7 @@ index 6a2f9f8..8433615 100644
  thread_local! {
      /// The view whose text has a selection, with its surface's key: one
      /// at a time, as on desktops.
-@@ -3900,7 +4094,7 @@ fn select(surface: u64, view: &NshView, range: Option<(u32, u32)>) {
+@@ -3900,7 +4095,7 @@ fn select(surface: u64, view: &NshView, range: Option<(u32, u32)>) {
      let Some(s) = view_selection(view) else {
          return;
      };
@@ -8374,7 +8404,7 @@ index 6a2f9f8..8433615 100644
      if s.range.replace(range) == range {
          return;
      }
-@@ -3996,6 +4190,9 @@ pub(crate) fn pointer(
+@@ -3996,6 +4191,9 @@ pub(crate) fn pointer(
      event: &crate::view::ItemPointer,
  ) -> bool {
      use crate::input::PointerKind;
@@ -8384,7 +8414,7 @@ index 6a2f9f8..8433615 100644
      let Some(s) = view_selection(view) else {
          return false;
      };
-@@ -4129,7 +4326,7 @@ pub(crate) fn context_menu(surface: &Rc<crate::surface::Surface>, view: &NshView
+@@ -4129,7 +4327,7 @@ pub(crate) fn context_menu(surface: &Rc<crate::surface::Surface>, view: &NshView
      use nsh_core::desktop::MenuRole;
  
      use crate::chrome::LocalItem;
@@ -8393,7 +8423,7 @@ index 6a2f9f8..8433615 100644
      let (copy, all) = (view.clone(), view.clone());
      crate::chrome::popup_actions(
          surface,
-@@ -4138,9 +4335,12 @@ pub(crate) fn context_menu(surface: &Rc<crate::surface::Surface>, view: &NshView
+@@ -4138,9 +4336,12 @@ pub(crate) fn context_menu(surface: &Rc<crate::surface::Surface>, view: &NshView
                  role: Some(MenuRole::Copy),
                  label: String::new(),
                  enabled: selected,
@@ -8409,7 +8439,7 @@ index 6a2f9f8..8433615 100644
                      }
                  }),
              },
-@@ -4149,6 +4349,9 @@ pub(crate) fn context_menu(surface: &Rc<crate::surface::Surface>, view: &NshView
+@@ -4149,6 +4350,9 @@ pub(crate) fn context_menu(surface: &Rc<crate::surface::Surface>, view: &NshView
                  label: String::new(),
                  enabled: true,
                  action: Rc::new(move |s| {
@@ -8419,7 +8449,7 @@ index 6a2f9f8..8433615 100644
                      let len = all.state().text.as_ref().map_or(0, |t| t.text.len_utf16());
                      select(s.key(), &all, Some((0, len)));
                  }),
-@@ -4159,7 +4362,10 @@ pub(crate) fn context_menu(surface: &Rc<crate::surface::Surface>, view: &NshView
+@@ -4159,7 +4363,10 @@ pub(crate) fn context_menu(surface: &Rc<crate::surface::Surface>, view: &NshView
  
  /// The selected text of `view` as a copy gives it
  /// ([`nsh_core::AttributedText::copied_text`]).
@@ -8431,7 +8461,7 @@ index 6a2f9f8..8433615 100644
      let (a, b) = view_selection(view)?.range.get()?;
      let state = view.state();
      Some(state.text.as_ref()?.text.copied_text(a..b)).filter(|t| !t.is_empty())
-@@ -4167,9 +4373,25 @@ fn selected_text(view: &NshView) -> Option<String> {
+@@ -4167,9 +4374,25 @@ fn selected_text(view: &NshView) -> Option<String> {
  
  /// True when a text of `surface` has a selection, which [`key`] copies.
  pub(crate) fn has_selection(surface: &crate::surface::Surface) -> bool {
@@ -8458,7 +8488,7 @@ index 6a2f9f8..8433615 100644
      })
  }
  
-@@ -4178,6 +4400,17 @@ pub(crate) fn has_selection(surface: &crate::surface::Surface) -> bool {
+@@ -4178,6 +4401,17 @@ pub(crate) fn has_selection(surface: &crate::surface::Surface) -> bool {
  pub(crate) fn key(
      surface: &std::rc::Rc<crate::surface::Surface>,
      event: &crate::input::KeyEvent,
@@ -8476,7 +8506,7 @@ index 6a2f9f8..8433615 100644
  ) -> bool {
      const VK_A: u16 = 0x41;
      const VK_C: u16 = 0x43;
-@@ -4186,18 +4419,14 @@ pub(crate) fn key(
+@@ -4186,18 +4420,14 @@ pub(crate) fn key(
      if !event.down {
          return false;
      }
@@ -8498,7 +8528,7 @@ index 6a2f9f8..8433615 100644
              }
          }
          VK_A if ctrl => {
-@@ -4299,28 +4528,44 @@ fn unit_at(text: &str, index: u32, unit: Unit) -> (u32, u32) {
+@@ -4299,28 +4529,44 @@ fn unit_at(text: &str, index: u32, unit: Unit) -> (u32, u32) {
  }
  
  impl WinLayout {
@@ -8560,7 +8590,7 @@ index 6a2f9f8..8433615 100644
          let (start, end) = (line.info.start, line.info.end);
          let objects = self
              .inline
-@@ -4333,21 +4578,20 @@ impl WinLayout {
+@@ -4333,21 +4579,20 @@ impl WinLayout {
                  rtl: false,
                  sign: false,
              });
@@ -8588,7 +8618,7 @@ index 6a2f9f8..8433615 100644
              .find(|s| x >= s.x && x < s.x + s.width)
              .map(|s| s.index)
      }
-@@ -4357,20 +4601,20 @@ impl WinLayout {
+@@ -4357,20 +4602,20 @@ impl WinLayout {
      /// the last below it), at the cluster edge nearest x. A hit that ends
      /// a soft-wrapped line is its end, [`Affinity::Upstream`].
      fn hit_test(&self, x: f32, y: f32) -> TextPosition {
@@ -8619,7 +8649,7 @@ index 6a2f9f8..8433615 100644
              for (edge, right) in [(s.x, false), (s.x + s.width, true)] {
                  let d = (x - edge).abs();
                  if best.is_none_or(|b| d < b.0) {
-@@ -4382,7 +4626,7 @@ impl WinLayout {
+@@ -4382,7 +4627,7 @@ impl WinLayout {
              None => line.info.start,
              Some((_, index, false)) => index,
              Some((_, index, true)) => self
@@ -8628,7 +8658,7 @@ index 6a2f9f8..8433615 100644
                  .map(|s| s.index)
                  .filter(|&i| i > index)
                  .min()
-@@ -4390,11 +4634,8 @@ impl WinLayout {
+@@ -4390,11 +4635,8 @@ impl WinLayout {
          };
          // A hard break leaves a gap before the next line's start: only a
          // soft wrap has the offset on both lines.
@@ -8642,7 +8672,7 @@ index 6a2f9f8..8433615 100644
          let affinity = if wrapped {
              Affinity::Upstream
          } else {
-@@ -4405,28 +4646,28 @@ impl WinLayout {
+@@ -4405,28 +4647,28 @@ impl WinLayout {
  
      /// The line a caret at `position` is on (the rule of
      /// [`TextPosition::line`], without copying the lines out).
@@ -8678,7 +8708,7 @@ index 6a2f9f8..8433615 100644
              let right = trailing != s.rtl;
              let e = if right { s.x + s.width } else { s.x };
              edge = Some(edge.map_or(e, |p| if right { p.max(e) } else { p.min(e) }));
-@@ -4437,9 +4678,9 @@ impl WinLayout {
+@@ -4437,9 +4679,9 @@ impl WinLayout {
      /// The caret at `position` (content coordinates): zero wide, as high as
      /// its line. `None` when there are no lines.
      fn caret_rect(&self, position: TextPosition) -> Option<Bounds<Points>> {
@@ -8690,7 +8720,7 @@ index 6a2f9f8..8433615 100644
              nsh_core::geometry::size(Points(0.0), line.info.height),
          ))
      }
-@@ -4452,8 +4693,7 @@ impl WinLayout {
+@@ -4452,8 +4694,7 @@ impl WinLayout {
          mut f: impl FnMut(f32, f32, f32, f32, f32, Color),
      ) {
          let mut pieces = Vec::new();
@@ -8700,7 +8730,7 @@ index 6a2f9f8..8433615 100644
              let Some(baseline) = runs.first().map(|r| r.baseline) else {
                  continue;
              };
-@@ -4504,10 +4744,10 @@ impl WinLayout {
+@@ -4504,10 +4745,10 @@ impl WinLayout {
      /// trimming ellipsis is never selected.
      fn range_rects(&self, (a, b): (u32, u32), mut f: impl FnMut(f32, f32, f32, f32)) {
          let mut spans: Vec<(f32, f32)> = Vec::new();
@@ -8713,7 +8743,7 @@ index 6a2f9f8..8433615 100644
                  if !s.sign && s.index >= a && s.index < b {
                      spans.push((s.x, s.x + s.width));
                  }
-@@ -4560,7 +4800,7 @@ fn font_family_names<'a>(font: &skrifa::FontRef<'a>) -> impl Iterator<Item = Str
+@@ -4560,7 +4801,7 @@ fn font_family_names<'a>(font: &skrifa::FontRef<'a>) -> impl Iterator<Item = Str
  }
  
  #[cfg(test)]
@@ -8722,7 +8752,7 @@ index 6a2f9f8..8433615 100644
      use super::*;
  
      fn text(parts: &[(&str, ResolvedTextStyle)]) -> AttributedText {
-@@ -4777,7 +5017,7 @@ mod tests {
+@@ -4777,7 +5018,7 @@ mod tests {
              );
              for width in (40..400).step_by(7) {
                  let size = engine.measure(&prepared, Some(px(width as f32)));
@@ -8731,7 +8761,7 @@ index 6a2f9f8..8433615 100644
                  let lines = engine.lines(&engine.layout(&prepared, size));
                  assert_eq!(lines.len(), measured_lines, "{:?} at {width}", t.text);
                  let bottom = lines.last().map_or(0.0, |l| (l.y + l.height).0);
-@@ -5372,8 +5612,14 @@ mod tests {
+@@ -5372,8 +5613,14 @@ mod tests {
          assert!(size.width.0 > 0.0);
      }
  
@@ -8746,7 +8776,7 @@ index 6a2f9f8..8433615 100644
          let engine = engine();
          let data = include_bytes!("../../../examples/gallery/fonts/Pacifico-Regular.ttf");
          let style = ResolvedTextStyle {
-@@ -5537,6 +5783,8 @@ mod tests {
+@@ -5537,6 +5784,8 @@ mod tests {
              Arc::new(t)
          };
          let view = NshView::new(7, nsh_core::ViewKind::Text);
@@ -8755,7 +8785,7 @@ index 6a2f9f8..8433615 100644
          let show = |t: &Arc<AttributedText>| {
              let (size, layout) = layout_of(&engine, t, None);
              set(
-@@ -5565,6 +5813,248 @@ mod tests {
+@@ -5565,6 +5814,248 @@ mod tests {
          assert!(selected().is_none());
      }
  
@@ -9004,7 +9034,7 @@ index 6a2f9f8..8433615 100644
      #[test]
      fn carets_and_highlights() {
          let engine = engine();
-@@ -5584,7 +6074,9 @@ mod tests {
+@@ -5584,7 +6075,9 @@ mod tests {
          let mid = at((size.width / 2.0).0, 2.0);
          assert!(mid > 3 && mid < 12, "{mid}");
          // Nearest glyph edge: just right of a glyph's start is before it.
@@ -9015,7 +9045,7 @@ index 6a2f9f8..8433615 100644
          assert_eq!(at(g.x + g.width * 0.2, 2.0), g.index);
          assert_eq!(at(g.x + g.width * 0.8, 2.0), g.index + 1);
          assert_eq!(l.char_at(g.x + g.width * 0.5, 2.0), Some(g.index));
-@@ -5702,6 +6194,107 @@ mod tests {
+@@ -5702,6 +6195,107 @@ mod tests {
          assert_ne!(params.as_raw(), rebuilt.as_raw());
      }
  
@@ -9123,7 +9153,7 @@ index 6a2f9f8..8433615 100644
      #[test]
      fn baseline_snap_aligns_device_rows_across_fractional_offsets() {
          let Ok(gfx) = crate::gfx::get() else {
-@@ -5825,7 +6418,7 @@ mod tests {
+@@ -5825,7 +6419,7 @@ mod tests {
                          scale,
                          px: 1.0 / scale,
                      };
@@ -9132,7 +9162,7 @@ index 6a2f9f8..8433615 100644
                      gfx.dc.EndDraw(None, None).unwrap();
                      gfx.dc.SetTarget(None);
                      let read = gfx
-@@ -6188,6 +6781,9 @@ mod tests {
+@@ -6188,6 +6782,9 @@ mod tests {
  
              let make_text = |id| {
                  let view = NshView::new(id, nsh_core::ViewKind::Text);
@@ -11608,10 +11638,15 @@ index f51d4f2..597029e 100644
          || state.style.blend_mode != BlendMode::Normal
          || has_backdrop_filter(&state)
 diff --git a/src/file_requests.rs b/src/file_requests.rs
-index 59b6821..9daed29 100644
+index 59b6821..dead91e 100644
 --- a/src/file_requests.rs
 +++ b/src/file_requests.rs
-@@ -57,8 +57,18 @@ pub(crate) fn request(surface: &Rc<Surface>, id: u32, request: &FileRequest) {
+@@ -1,3 +1,4 @@
++// Modified for Kumochi: a file request's worker answers when its thread can't start (docs/development/shell-nsh.md).
+ //! Local paths ([`nsh_core::file_dialog`]): the shell's file dialogs
+ //! (`IFileOpenDialog`, with `FOS_PICKFOLDERS` for folders, and
+ //! `IFileSaveDialog`) owned by the surface's window, opening a file in its
+@@ -57,8 +58,18 @@ pub(crate) fn request(surface: &Rc<Surface>, id: u32, request: &FileRequest) {
                  .unwrap_or_else(|e| EventPayload::file_failed(id, e.message()));
              control.dispatch_event(ROOT_ID, EventKind::FileRequest, answer);
          });
@@ -11630,8 +11665,8 @@ index 59b6821..9daed29 100644
 +        answer(EventPayload::file_failed(id, e.to_string()));
      }
  }
-
-@@ -83,8 +93,8 @@ fn answer(id: u32, owner: HWND, request: &FileRequest) -> EventPayload {
+ 
+@@ -83,8 +94,8 @@ fn answer(id: u32, owner: HWND, request: &FileRequest) -> EventPayload {
          FileRequest::OpenPath(path) => open(path).map(|()| Vec::new()),
          FileRequest::RevealPath(path) => reveal(path).map(|()| Vec::new()),
          FileRequest::MoveToTrash(path) => trash(path).map(|()| Vec::new()),
@@ -11642,7 +11677,7 @@ index 59b6821..9daed29 100644
              return EventPayload::file_failed(id, "not supported");
          }
      };
-@@ -95,7 +105,7 @@ fn answer(id: u32, owner: HWND, request: &FileRequest) -> EventPayload {
+@@ -95,7 +106,7 @@ fn answer(id: u32, owner: HWND, request: &FileRequest) -> EventPayload {
                  request,
                  FileRequest::OpenDialog(_) | FileRequest::SaveDialog(_)
              ) {
@@ -11651,7 +11686,7 @@ index 59b6821..9daed29 100644
              }
              EventPayload::file_failed(id, e.message())
          }
-@@ -334,3 +344,26 @@ fn trash(path: &Path) -> windows::core::Result<()> {
+@@ -334,3 +345,26 @@ fn trash(path: &Path) -> windows::core::Result<()> {
      }
      Ok(())
  }
@@ -11783,10 +11818,15 @@ index 6ec08f4..ab45cc8 100644
  const VK_PROCESSKEY: u16 = 0xE5;
  
 diff --git a/src/presenting.rs b/src/presenting.rs
-index d546ac2..aeb1fe3 100644
+index d546ac2..164d140 100644
 --- a/src/presenting.rs
 +++ b/src/presenting.rs
-@@ -138,7 +138,7 @@ pub(crate) fn window_for(surface: &Surface) -> Option<HWND> {
+@@ -1,3 +1,4 @@
++// Modified for Kumochi: current() for the crate (docs/development/shell-nsh.md).
+ //! What a module's main-thread function shows system UI from: the surface
+ //! that ran it. Modules outside NSH (nshm) run Win32 code with
+ //! `run_on_main_thread`; while such a function runs, its surface is
+@@ -138,7 +139,7 @@ pub(crate) fn window_for(surface: &Surface) -> Option<HWND> {
  }
  
  /// The surface whose main-thread function runs now, while it lives.
