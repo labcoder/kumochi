@@ -32,6 +32,7 @@ const NOT_HERE: u32 = FILE_ATTRIBUTE_OFFLINE.0
     | FILE_ATTRIBUTE_RECALL_ON_OPEN.0
     | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS.0;
 /// `ERROR_SHARING_VIOLATION` and `ERROR_LOCK_VIOLATION`: another app holds the file for writing.
+/// An open only meets the first; the second comes from reading a range another app has locked.
 const IN_USE: [i32; 2] = [32, 33];
 
 /// Opens `path` for reading, sharing only reading, so no one writes it while it's open, and never
@@ -50,6 +51,7 @@ pub(crate) fn open(path: &Path) -> Result<(File, u64), SealError> {
 /// Why a failed open or query left the file unread.
 fn unread(error: &io::Error) -> SealError {
     SealError::Unreadable(match error.kind() {
+        // An unreachable server or unknown share (53, 67) reads as missing too.
         io::ErrorKind::NotFound => Unread::Missing,
         io::ErrorKind::PermissionDenied => Unread::Denied,
         _ if error
