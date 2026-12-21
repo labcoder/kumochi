@@ -401,7 +401,6 @@ impl Shell {
                     }
                     (_, generation) => generation,
                 };
-                self.hold.state.lost = None;
                 let facts = Facts {
                     hold_to_talk: self.prefs.hold_to_talk_notice(self.voice_models),
                     view: self.prefs.view().is_some(),
