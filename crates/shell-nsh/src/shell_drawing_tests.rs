@@ -1600,7 +1600,7 @@ fn the_picker_refuses_an_off_display_point_and_an_offer_from_before_a_move() {
 
     picker_confirm(
         &mut shell,
-        offer.clone(),
+        Arc::clone(&offer),
         DismissChoice::Point(PhysicalPoint([1280, 0])),
         now,
     );
@@ -1628,6 +1628,7 @@ fn the_picker_refuses_an_off_display_point_and_an_offer_from_before_a_move() {
         Some(DismissTarget::Card(A)),
     );
     #[expect(
+        clippy::as_conversions,
         clippy::cast_possible_truncation,
         reason = "the 1280×800 fixture bounds its center"
     )]
@@ -1678,10 +1679,9 @@ fn picker_confirm(
 fn the_picker_only_selects_a_screen_mark_outside_the_panel() {
     use crate::drawing::DismissChoice;
     use kumochi_protocol::geometry::{PhysicalPoint, PhysicalRect};
-    use kumochi_protocol::message::{RunId, SceneHeader};
+    use kumochi_protocol::message::RunId;
+    use kumochi_scene::Handle;
     use kumochi_scene::geom::Vec2;
-    use kumochi_scene::record::ScreenDisplay;
-    use kumochi_scene::{Handle, Record, parse_screen_draw_record, screen};
     use kumochi_shell_core::presence::geometry::Position;
     use kumochi_shell_core::presenter::DismissTarget;
 
@@ -1715,45 +1715,7 @@ fn the_picker_only_selects_a_screen_mark_outside_the_panel() {
         );
     });
     shell.apply(drawing_started());
-    let Record::Begin(mut begin) =
-        parse_screen_draw_record(br#"{"begin":{"scene":"marks","surface":"screen","alt":""}}"#)
-            .expect("begin")
-    else {
-        panic!("screen scene")
-    };
-    screen::stamp(
-        &mut begin,
-        AREA.size,
-        ScreenDisplay {
-            origin: AREA.origin,
-            size: AREA.size,
-            dpi: 96,
-        },
-    )
-    .expect("same display");
-    shell.apply(scene(
-        1,
-        DataToShell::SceneBegin {
-            scene: A,
-            header: SceneHeader {
-                begin,
-                layout_version: header().layout_version,
-            },
-        },
-        10,
-    ));
-    let marks = format!(
-        r#"{{"step":{{"id":"marks","put":[
-        {{"highlight":{{"id":"inside","style":"marker","target":{{"box":[{}, {}, 30, 30]}},"enter":"none"}}}},
-        {{"highlight":{{"id":"outside","style":"marker","target":{{"box":[40, 40, 30, 30]}},"enter":"none"}}}}
-    ]}}}}"#,
-        x + 64,
-        y + 64
-    );
-    let Record::Step(marks) = parse_screen_draw_record(marks.as_bytes()).expect("marks") else {
-        panic!("mark step")
-    };
-    shell.apply(scene(1, commit_frame(A, 0, marks), 20));
+    show_picker_marks(&mut shell, AREA, [x + 64, y + 64]);
     show_on(&mut shell, &jobs, &stage, |host, request| {
         stage.opened_on(
             host,
@@ -1798,6 +1760,54 @@ fn the_picker_only_selects_a_screen_mark_outside_the_panel() {
         now,
     );
     assert_eq!(targets(&mut shell), [inside]);
+}
+
+fn show_picker_marks(
+    shell: &mut Shell,
+    area: kumochi_protocol::geometry::PhysicalRect,
+    [x, y]: [i32; 2],
+) {
+    use kumochi_protocol::message::SceneHeader;
+    use kumochi_scene::record::ScreenDisplay;
+    use kumochi_scene::{Record, parse_screen_draw_record, screen};
+
+    let Record::Begin(mut begin) =
+        parse_screen_draw_record(br#"{"begin":{"scene":"marks","surface":"screen","alt":""}}"#)
+            .expect("begin")
+    else {
+        panic!("screen scene")
+    };
+    screen::stamp(
+        &mut begin,
+        area.size,
+        ScreenDisplay {
+            origin: area.origin,
+            size: area.size,
+            dpi: 96,
+        },
+    )
+    .expect("same display");
+    shell.apply(scene(
+        1,
+        DataToShell::SceneBegin {
+            scene: A,
+            header: SceneHeader {
+                begin,
+                layout_version: header().layout_version,
+            },
+        },
+        10,
+    ));
+    let marks = format!(
+        r#"{{"step":{{"id":"marks","put":[
+        {{"highlight":{{"id":"inside","style":"marker","target":{{"box":[{x}, {y}, 30, 30]}},"enter":"none"}}}},
+        {{"highlight":{{"id":"outside","style":"marker","target":{{"box":[40, 40, 30, 30]}},"enter":"none"}}}}
+    ]}}}}"#
+    );
+    let Record::Step(marks) = parse_screen_draw_record(marks.as_bytes()).expect("marks") else {
+        panic!("mark step")
+    };
+    shell.apply(scene(1, commit_frame(A, 0, marks), 20));
 }
 
 fn panel_opens(shell: &Shell) -> usize {
