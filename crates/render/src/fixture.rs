@@ -178,15 +178,24 @@ impl Stage {
 
     /// `host` opened on an 8 by 8 display at `scale`.
     pub fn opened_at(&self, host: HostId, request: RequestId, scale: f32) -> Event {
-        let result = Ok(Opened {
-            scale,
-            size: [8, 8],
-            excluded: None,
-        });
+        self.opened_on(
+            host,
+            request,
+            Opened {
+                scale,
+                size: [8, 8],
+                origin: [0, 0],
+                excluded: None,
+            },
+        )
+    }
+
+    /// `host` opened on the display selected by the fixture.
+    pub fn opened_on(&self, host: HostId, request: RequestId, display: Opened) -> Event {
         let report = Report::Opened {
             request,
             host,
-            result,
+            result: Ok(display),
         };
         Event::report(&self.inbox, report)
     }

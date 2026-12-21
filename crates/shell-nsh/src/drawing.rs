@@ -43,6 +43,7 @@ use crate::platform::shell::{Act, DockGeometry, NativeEvent, WatchAsk};
 use crate::platform::{Os, Watch};
 
 mod cover;
+mod dismiss;
 mod driver;
 mod hold;
 mod marks;
@@ -51,6 +52,7 @@ mod prepare;
 
 pub(crate) use cover::Bound;
 use cover::{Covers, HostDriver, answer};
+pub(crate) use dismiss::{Choice as DismissChoice, Offer as DismissOffer};
 pub(crate) use driver::Driver;
 use hold::HeldLine;
 pub(crate) use hold::{Freeze, ReleaseTarget};
@@ -236,8 +238,9 @@ pub(crate) struct Drawings {
     reserved_panel: Option<u64>,
     /// The stage drawings were last given, kept through a panel closing while they show.
     placed: Option<Placed>,
-    /// The host and the scale it opened at, from its open's receipt.
-    host_scale: Option<(HostId, f32)>,
+    /// The host and display it opened on, from its open's receipt.
+    host_display: Option<(HostId, kumochi_render::Opened)>,
+    pub(crate) display_generation: u64,
     /// While the scales disagree, when the drawings are refused if they still do; none while they
     /// agree.
     mismatch: Option<Instant>,
@@ -319,7 +322,8 @@ impl Drawings {
             presented_pose: None,
             reserved_panel: None,
             placed: None,
-            host_scale: None,
+            host_display: None,
+            display_generation: 0,
             mismatch: None,
             acts: Vec::new(),
             told: Vec::new(),
@@ -522,10 +526,10 @@ impl Drawings {
     /// (opening, uncounted, retiring or lost) disagrees with nothing, so it keeps no scale wait.
     fn scales_agree(&self) -> bool {
         let counted = self.host.tracked().filter(|_| self.host.counted());
-        let host = self.host_scale.filter(|(host, _)| Some(*host) == counted);
+        let host = self.host_display.filter(|(host, _)| Some(*host) == counted);
         let dock = self.dock.map(|g| g.scale);
         host.zip(dock)
-            .is_none_or(|((_, host), dock)| host.to_bits() == dock.to_bits())
+            .is_none_or(|((_, host), dock)| host.scale.to_bits() == dock.to_bits())
     }
 
     /// The owed cut, once: true when a cut came since the last take.
@@ -787,7 +791,7 @@ impl Driver<'_> {
                 if let (Ok(shown), Some(tracked)) = (result, host.tracked())
                     && tracked == opened
                 {
-                    drawings.host_scale = Some((opened, shown.scale));
+                    drawings.host_display = Some((opened, shown));
                 }
                 done
             }

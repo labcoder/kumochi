@@ -121,6 +121,7 @@ pub struct Painter {
     barrier: Option<(RequestId, Instant, Option<HostId>)>,
     seq: u64,
     fence: u64,
+    last_whole: Option<(u64, u64)>,
     owed: bool,
     flights: [Option<Flight>; FRAME_BUFFERS],
     marks: [Option<Mark>; PICTURES],
@@ -164,6 +165,7 @@ impl Painter {
             barrier: None,
             seq: 0,
             fence: 0,
+            last_whole: None,
             owed: false,
             flights: [None; FRAME_BUFFERS],
             marks: [None; PICTURES],
@@ -236,6 +238,7 @@ impl Painter {
             self.shown = false;
             self.owed = false;
             self.fence = self.seq;
+            self.last_whole = None;
         }
     }
 
@@ -244,6 +247,23 @@ impl Painter {
         self.invalidate_hold_receipt();
         self.connection += 1;
         self.owed = false;
+        self.last_whole = None;
+    }
+
+    /// The exact submission still displayed for `pose`, if no later paint can supersede it.
+    #[must_use]
+    pub fn presented_submission(&self, pose: u64) -> Option<u64> {
+        let (seq, presented) = self.last_whole?;
+        (presented == pose
+            && seq + 1 == self.seq
+            && self.shown
+            && self.visibility == Visibility::Visible
+            && !self.uncertain
+            && !self.closed()
+            && !self.owed
+            && self.barrier.is_none()
+            && self.flights.iter().all(Option::is_none))
+        .then_some(seq)
     }
 
     /// Whether a frame is owed: call [`Painter::paint`] at the next turn. Never while nothing can
@@ -431,6 +451,7 @@ impl Painter {
         self.invalidate_hold_receipt();
         let keep = frames.on_screen();
         self.fence = self.seq;
+        self.last_whole = None;
         self.marks = self.marks.map(|mark| {
             mark.filter(|mark| mark.held == Held::Whole && keep.contains(&Some(mark.scene)))
         });
@@ -612,10 +633,11 @@ impl Painter {
                 }
             }
             Report::Visibility { host } => {
-                if let Some(seen) =
-                    seen.filter(|&seen| self.host == Some(host) && seen != self.visibility)
-                {
-                    self.invalidate_hold_receipt();
+                if let Some(seen) = seen.filter(|_| self.host == Some(host)) {
+                    if seen != self.visibility {
+                        self.last_whole = None;
+                        self.invalidate_hold_receipt();
+                    }
                     self.owed |= self.shown
                         && self.visibility == Visibility::Hidden
                         && seen == Visibility::Visible;
@@ -790,6 +812,9 @@ impl Painter {
             }
         }
         taken.presented_pose = whole.then_some(flight.pose);
+        if flight.seq + 1 == self.seq {
+            self.last_whole = whole.then_some((flight.seq, flight.pose));
+        }
     }
 
     /// Copies the next part of a picture's geometry into the batch if the host lacks it. Nothing
@@ -871,6 +896,7 @@ impl Painter {
 
     /// The host is gone or ended: nothing of it stands.
     fn lose(&mut self) {
+        self.last_whole = None;
         self.invalidate_hold_receipt();
         self.host = None;
         self.shown = false;

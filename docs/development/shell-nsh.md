@@ -3241,6 +3241,23 @@ settle only schedules the watchdog already armed. Each step's marks appear as it
 aren't timed to the spoken sentence. Unchecking the screen box doesn't clear marks itself: they go
 when the brain's `ScreenHolds` says the setting is off.
 
+### Dismiss one drawing or mark
+
+The docked typing panel's **Dismiss one…** opens a focused picker. Point at the drawing or mark
+without clicking, then activate **Dismiss at pointer** with Enter, Space or an assistive action.
+The picker also lists numbered choices with their approximate location. A failed cursor read
+closes the picker without a selection. Esc cancels and returns focus to the opener; leaving or
+reopening the panel cancels without pulling focus back.
+
+The drawing owner offers targets only after the painter confirms the whole current sample. It
+rechecks the connection, host, exact submission and display, including the display watch's
+generation and sticky change bit. A miss, stale action or ambiguous overlap without definite ink
+does nothing. A pointer over the typing panel cannot select ink behind it.
+
+The focused picker owns plain Esc before other owners. Windows stamps it in the existing
+keys dispatcher so the shared screen watch does not see it as an invalidation or clear a
+pending change from another source. Ordinary Esc and other watch boundaries do not change.
+
 ### A typed send's screen
 
 `shell/chat/screen_send.rs` covers a typed send that asks for the screen, as a hold's release is

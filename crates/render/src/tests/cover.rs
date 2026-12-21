@@ -294,6 +294,7 @@ fn a_host_is_unproved_from_the_moment_its_open_is_sent() {
     let (host, request) = renderer.open_with(leased(L1)).expect("an open is sent");
     let sent = renderer.unproved();
     let opened = Opened {
+        origin: [0, 0],
         scale: 1.0,
         size: [8, 8],
         excluded: Some(L1),

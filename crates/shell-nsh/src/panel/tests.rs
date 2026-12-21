@@ -596,7 +596,7 @@ fn mount_panel<const ACTIVE: bool>() -> (Core<TextEngine>, Vec<MountItem>) {
     mount::<MountedPanel<ACTIVE>>()
 }
 
-fn mount<C: Component<Props = ()>>() -> (Core<TextEngine>, Vec<MountItem>) {
+pub(super) fn mount<C: Component<Props = ()>>() -> (Core<TextEngine>, Vec<MountItem>) {
     mount_on::<C>(Os::Windows)
 }
 
@@ -1563,7 +1563,7 @@ fn leaving_panel_settings_unmounts_the_shortcut_editor() {
     assert_ne!(next, first);
 }
 
-fn path_from_root(items: &[MountItem], id: NodeId) -> Vec<NodeId> {
+pub(super) fn path_from_root(items: &[MountItem], id: NodeId) -> Vec<NodeId> {
     let mut path = vec![id];
     while let Some(parent) = items.iter().rev().find_map(|item| match item {
         MountItem::Insert { parent, child, .. } if Some(child) == path.last() => Some(*parent),
