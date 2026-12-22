@@ -612,7 +612,7 @@ sequenceDiagram
 ```
 
 - **Capture happens only on a recognized hold or Include screen.** A tap or double tap never captures. The screen worker refuses any request without a ticket, and no tool can mint one.
-- **Screenshots go only to the model you chose**, and every one sent is saved in the thread.
+- **Screenshots go only to the model you chose.** Kumochi holds each screenshot in memory until the reply ends and never saves it. The thread records only the send outcome, which can indicate that a screenshot may have been sent, not the screenshot itself.
 
 ## Drawings
 

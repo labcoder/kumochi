@@ -1086,7 +1086,21 @@ fn card_told(
 
 /// Task 3's and task 5's cards while task 4's run 4 works.
 fn answerable_over_task_4() -> (Shell, Visit, Receiver<DataToBrain>) {
-    let (mut shell, visit, sent) = tasks_shown();
+    let (shell, visit, sent, _) = answerable_over_task_4_recorded();
+    (shell, visit, sent)
+}
+
+/// [`answerable_over_task_4`], with the controls recorded from before the first settle, so the
+/// chat's model read is queued once instead of refused and retried.
+fn answerable_over_task_4_recorded() -> (
+    Shell,
+    Visit,
+    Receiver<DataToBrain>,
+    Receiver<ControlToBrain>,
+) {
+    let (mut link, sent) = LinkHandle::recording();
+    let controls = link.record_controls();
+    let (mut shell, visit, sent) = shown_on((link, sent));
     let now = wall_ms();
     listed(
         &mut shell,
@@ -1108,13 +1122,12 @@ fn answerable_over_task_4() -> (Shell, Visit, Receiver<DataToBrain>) {
     });
     shell.chat_settle(Instant::now());
     shell.owed.clear();
-    (shell, visit, sent)
+    (shell, visit, sent, controls)
 }
 
 impl Shell {
     pub(crate) fn card_panel() -> (Self, Receiver<DataToBrain>, Receiver<ControlToBrain>) {
-        let (mut shell, _, sent) = answerable_over_task_4();
-        let controls = shell.link.record_controls();
+        let (shell, _, sent, controls) = answerable_over_task_4_recorded();
         (shell, sent, controls)
     }
 
@@ -3532,4 +3545,74 @@ fn losing_the_tasks_host_cancels_its_listening_hold_in_the_same_settle() {
         .filter(|sent| *sent == ControlToBrain::GestureCancel { gesture: HOLD })
         .count();
     assert_eq!((shell.hold.state.live(HOLD), cancels), (false, 1));
+}
+
+/// Answers the newest control read on `heard` with `choice`, and settles.
+fn answer_read(
+    shell: &mut Shell,
+    heard: &Receiver<kumochi_protocol::message::ControlToBrain>,
+    choice: kumochi_protocol::message::SavedChoice,
+) {
+    use kumochi_protocol::message::{ChoiceRead, ChoiceRev, ControlToShell};
+    let (request, thread) = std::iter::from_fn(|| heard.try_recv().ok())
+        .find_map(|sent| match sent {
+            kumochi_protocol::message::ControlToBrain::ReadModel { request, thread } => {
+                Some((request, thread))
+            }
+            _ => None,
+        })
+        .expect("a model read");
+    let generation = shell.session.as_ref().expect("connected").generation();
+    let reply = ControlToShell::ThreadModelRead {
+        request,
+        thread,
+        result: ChoiceRead::Found {
+            choice,
+            revision: ChoiceRev(1),
+        },
+    };
+    let _ = shell.apply(LinkEvent::ModelChoice { generation, reply });
+    shell.chat_settle(Instant::now());
+}
+
+/// Closing the Tasks panel retargets inside the settle, and the request for the chat it
+/// returns to goes out in that same settle, not only at the next hold.
+/// Mutation: schedule the request before the retarget.
+#[test]
+fn leaving_the_tasks_panel_schedules_the_chat_request_in_the_same_settle() {
+    let (mut shell, visit, _sent, heard) = openable();
+    answer_read(
+        &mut shell,
+        &heard,
+        kumochi_protocol::message::SavedChoice::Inherit,
+    );
+    let _ = intend(
+        &mut shell,
+        &visit,
+        TasksInput::Open(Open::Task(ThreadId(3))),
+    );
+    shell.chat_settle(Instant::now());
+    answer_read(
+        &mut shell,
+        &heard,
+        kumochi_protocol::message::SavedChoice::Inherit,
+    );
+    assert!(
+        shell
+            .native(
+                NativeEvent::Typing(TypingEvent::Deactivated(1, Front::Other)),
+                Instant::now()
+            )
+            .is_none()
+    );
+    shell.chat_settle(Instant::now());
+    assert_eq!(shell.chat.runs().target(), Target::Kumo, "the panel left");
+    let read = std::iter::from_fn(|| heard.try_recv().ok()).any(|sent| {
+        matches!(
+            sent,
+            kumochi_protocol::message::ControlToBrain::ReadModel { thread, .. }
+                if thread == ThreadId(1)
+        )
+    });
+    assert!(read, "the returned chat is read in this settle");
 }
