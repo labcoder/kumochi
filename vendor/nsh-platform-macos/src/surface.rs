@@ -1653,9 +1653,10 @@ impl Surface {
         applied
     }
 
-    /// Whether batches wait for a frame ([`Surface::apply_waiting`]).
+    /// Whether batches wait for a frame or for the drain the engine asked
+    /// for ([`Surface::apply_waiting`]).
     pub(crate) fn waiting(&self) -> bool {
-        !self.queued.borrow().is_empty()
+        !self.queued.borrow().is_empty() || self.rx.borrow().as_ref().is_some_and(|rx| !rx.is_empty())
     }
 
     /// Applies the batches waiting for a frame now, for a typed key that must
@@ -1665,6 +1666,8 @@ impl Surface {
         if self.applying.get() || self.ticking.get() > 0 {
             return;
         }
+        // What the engine sent since comes in order, behind what waits.
+        self.drain();
         let applied = quiet(|| {
             let applied = self.apply_queued(Duration::MAX);
             if applied {
@@ -1959,7 +1962,17 @@ mod tests {
         assert!(surface.queued.borrow().is_empty());
         surface.mounter.borrow_mut().views.remove(&21);
         waiting();
+        // A batch sent but not drained yet comes too, behind the waiting one.
+        let (tx, rx) = crossbeam_channel::unbounded();
+        *surface.rx.borrow_mut() = Some(rx);
+        let item = MountItem::Create {
+            id: 22,
+            kind: ViewKind::View,
+        };
+        tx.send(Message::Batch(MountBatch { items: vec![item] }, None, Default::default()))
+            .expect("the surface's channel");
         assert!(press(Flags::empty()));
+        assert!(surface.mounter.borrow().views.contains_key(&22));
         assert!(surface.queued.borrow().is_empty());
     }
 
