@@ -2079,19 +2079,28 @@ The views share the settled styles, safe link and image handlers, Copy code and 
 note. There is no marker repair. Cross-range references, previews and the finished-diagram
 pass wait for settle.
 
-The open block is one `append_text` with the caret. A heading takes the pin's heading
-metrics and code uses the mono face. Consecutive items stay in one open list: a bullet
-replaces its typed marker once the space arrives, without reformatting earlier items.
+The open block is one `append_text` with the caret. A heading takes the pin's type and
+top margin, including across ranges. Code uses the mono face. A bullet replaces its typed
+marker once the space arrives. A blank line in a list waits for the next line: another item
+or indented content stays with its parent, including paragraphs and fences with blank lines.
 Inline marks and table rows stay literal until the block ends. Selecting across the two
-parts holds the split, not arriving text, so a block isn't reformatted beneath a selection. Retirement still
-clears the row. Stop and completion hand the original source to the usual reader with the
-same row key, including any reference definitions and nested markup.
+parts holds the split, not arriving text, so a block isn't reformatted beneath a selection.
+The row exposes one answer name on the 500 ms clock, not another name per appended word.
+Retirement still clears it immediately.
+
+The live scan recognizes top-level markers, not every Markdown container. Indented markers
+and setext headings can stay plain until the block closes. An HTML container such as `<pre>`
+can span a split at a blank line, so marks inside it may format while writing. Reference
+links and footnotes defined in another range may stay literal. Stop and completion hand the
+original source to the usual reader with the same row key for the final interpretation.
 
 For a headless comparison on each desktop, run `cargo test -p kumochi-shell-nsh --locked
 --release writing_frame_cost -- --ignored --nocapture --test-threads=1`. This times the
 answer in a 520 × 600 core, from synthetic delivery through publication and commit, not the
 GPU or screen reader. Compare the retained plain and split paths at the same scale, including
 the 16–32 KiB growth case, after 24 warm frames over 120 changes (p95 target 0.37 ms).
+Ordinary changed frames have a 256-allocation budget. A frame mounting completed blocks
+may exceed 256 requests only if block completion stays within 0.37 ms on both desktops.
 It reports peak allocation requests on the test thread, marker-removal height changes and
 first display separately. The whole-paragraph comparison uses the finished reader as a
 cost estimate, not a shipped threshold or a measurement of styled append.

@@ -179,7 +179,7 @@ where
 
 pub(super) fn prefix(
     batches: Memo<Vec<Range<usize>>>,
-    read: impl Fn(Range<usize>) -> SharedString + 'static,
+    read: impl Fn(Range<usize>) -> (SharedString, f32) + 'static,
     strings: Rc<Strings>,
 ) -> impl IntoElement {
     styles();
@@ -193,8 +193,8 @@ pub(super) fn prefix(
                     batches,
                     |range| range.start,
                     move |range, _| {
-                        let body = read(range.get_untracked());
-                        formatted(Source::Prefix(body), &strings, notes, |_| {})
+                        let (body, top) = read(range.get_untracked());
+                        formatted(Source::Prefix(body, top), &strings, notes, |_| {})
                     },
                 )),
         )
@@ -203,7 +203,7 @@ pub(super) fn prefix(
 
 enum Source {
     Settled(Memo<Document>),
-    Prefix(SharedString),
+    Prefix(SharedString, f32),
 }
 
 fn styles() {
@@ -279,7 +279,10 @@ where
             );
             text_view().document(move || Some(document.with(Clone::clone)))
         }
-        Source::Prefix(markdown) => text_view().options(options()).markdown(Some(markdown)),
+        Source::Prefix(markdown, top) => text_view()
+            .mt(px(top))
+            .options(options())
+            .markdown(Some(markdown)),
     };
     body
         .selectable(true)

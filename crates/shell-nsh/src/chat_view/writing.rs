@@ -37,6 +37,8 @@ struct Scan {
     line: usize,
     fence: Option<(u8, usize)>,
     tail: Tail,
+    list_break: bool,
+    indented: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -80,6 +82,22 @@ fn fence(line: &str) -> Option<(u8, usize)> {
     (width >= 3).then_some((mark, width))
 }
 
+fn partial_item(line: &str) -> bool {
+    if matches!(line, "-" | "*" | "+") {
+        return true;
+    }
+    let digits = line.strip_suffix(['.', ')']).unwrap_or(line);
+    (1..=9).contains(&digits.len()) && digits.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn interrupts_prose(line: &str) -> bool {
+    let Some((mark, rest)) = line.split_once([' ', '\t']) else {
+        return false;
+    };
+    !rest.trim_start().is_empty()
+        && matches!(mark.trim_start_matches('0'), "-" | "*" | "+" | "1." | "1)")
+}
+
 impl Scan {
     fn finish(&mut self, at: usize) {
         if at > self.tail.start {
@@ -88,6 +106,41 @@ impl Scan {
                 kind: Kind::Prose,
             };
         }
+    }
+
+    fn continuation(&mut self, line: &str, end: Option<usize>) -> bool {
+        if self.tail.kind == Kind::List {
+            if line.trim().is_empty() {
+                self.list_break |= end.is_some();
+                return true;
+            }
+            if line.starts_with([' ', '\t']) {
+                self.list_break = false;
+                return true;
+            }
+            if self.list_break && marker(line) != Kind::List {
+                if end.is_none() && partial_item(line) {
+                    return true;
+                }
+                self.finish(self.line);
+            }
+            self.list_break = false;
+        }
+        if self.indented {
+            if line.trim().is_empty() || line.starts_with("    ") || line.starts_with('\t') {
+                return true;
+            }
+            self.indented = false;
+            self.finish(self.line);
+        }
+        if self.line == self.tail.start
+            && (line.starts_with("    ") || line.starts_with('\t'))
+            && !line.trim().is_empty()
+        {
+            self.indented = true;
+            return true;
+        }
+        false
     }
 
     fn inspect(&mut self, line: &str, end: Option<usize>) {
@@ -104,9 +157,15 @@ impl Scan {
             }
             return;
         }
+        if self.continuation(line, end) {
+            return;
+        }
         if !line.starts_with("    ")
             && let Some(run) = fence(line)
         {
+            if run.0 == b'`' && self.line > self.tail.start && end.is_none() {
+                return;
+            }
             if run.0 == b'`' && line.trim_start_matches(' ')[run.1..].contains('`') {
                 if self.tail.kind == Kind::Code {
                     self.tail.kind = Kind::Prose;
@@ -131,6 +190,13 @@ impl Scan {
             return;
         }
         let kind = marker(line);
+        if kind == Kind::List
+            && self.tail.kind == Kind::Prose
+            && self.line > self.tail.start
+            && !interrupts_prose(line)
+        {
+            return;
+        }
         if kind != Kind::Prose && (kind != Kind::List || self.tail.kind != Kind::List) {
             self.finish(self.line);
             self.tail.kind = kind;
@@ -156,6 +222,55 @@ impl Scan {
             self.seen = source.len();
         }
         self.tail
+    }
+}
+
+struct Heading {
+    size: f32,
+    pitch: f32,
+    tracking: f32,
+    above: f32,
+}
+
+impl Heading {
+    fn new(level: usize) -> Self {
+        let (size, pitch, tracking, above) = match level {
+            1 => (27.0, 1.25, -0.02, 1.1),
+            2 => (20.0, 1.35, -0.012, 1.6),
+            3 => (17.0, 1.35, -0.012, 1.4),
+            _ => (15.0, 1.35, -0.012, 1.4),
+        };
+        Self {
+            size,
+            pitch,
+            tracking,
+            above,
+        }
+    }
+
+    fn margin(source: &str, start: usize) -> f32 {
+        let Some(body) = source.get(start..) else {
+            return 0.0;
+        };
+        let first = body
+            .lines()
+            .find(|line| !line.trim().is_empty())
+            .unwrap_or_default();
+        let Kind::Heading(level) = marker(first) else {
+            return 0.0;
+        };
+        let before = source[..start].trim_end();
+        if before.is_empty() {
+            return 0.0;
+        }
+        let prior = before.rsplit('\n').next().unwrap_or_default();
+        let heading = Self::new(level);
+        let above = if matches!(marker(prior), Kind::Heading(_)) {
+            0.6
+        } else {
+            heading.above
+        };
+        (heading.size * above - 15.0 * 0.75).max(0.0)
     }
 }
 
@@ -227,17 +342,14 @@ impl Tail {
                 .line_height(|| px(length(Size::LeadingCode, 20.0)))
                 .bg(|| theme().card),
             Kind::Heading(level) => {
-                let (size, pitch, tracking) = match level {
-                    1 => (27.0, 1.25, -0.02),
-                    2 => (20.0, 1.35, -0.012),
-                    3 => (17.0, 1.35, -0.012),
-                    _ => (15.0, 1.35, -0.012),
-                };
+                let h = Heading::new(level);
+                let margin = live.with_part(|s| Heading::margin(s, self.start));
                 words
+                    .mt(px(margin))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_size(px(size))
-                    .line_height(px(size * pitch))
-                    .letter_spacing(px(size * tracking))
+                    .text_size(px(h.size))
+                    .line_height(px(h.size * h.pitch))
+                    .letter_spacing(px(h.size * h.tracking))
             }
             _ => words
                 .text_size(|| px(length(Size::TextBody, 14.0)))
@@ -286,7 +398,10 @@ pub(super) fn show(
     let name = computed(move || SharedString::from(name()));
     view()
         .element_ref(&target)
+        .accessible(true)
+        .role(AccessibilityRole::Text)
         .label(move || name.get())
+        .on_focus(move |(): &()| focus.update(|n| *n = n.wrapping_add(1)))
         .accessibility_state(move || AccessibilityState {
             selected: current.get(),
             ..Default::default()
@@ -298,7 +413,6 @@ pub(super) fn show(
             } else {
                 Selection::Free
             });
-            focus.update(|n| *n = n.wrapping_add(1));
         })
         .gap(|| px(length(Size::LeadingBody, 20.0)))
         .child(when(
@@ -308,7 +422,13 @@ pub(super) fn show(
                     batches,
                     move |range| {
                         live.with_part(|source| {
-                            SharedString::from(source.get(range).unwrap_or_default().to_owned())
+                            let top = Heading::margin(source, range.start);
+                            (
+                                SharedString::from(
+                                    source.get(range).unwrap_or_default().to_owned(),
+                                ),
+                                top,
+                            )
                         })
                     },
                     live.c.strings.get(),
@@ -316,18 +436,11 @@ pub(super) fn show(
             },
         ))
         .child(dynamic(move || {
-            let words = tail
-                .get()
+            tail.get()
                 .text(live)
-                .on_focus(move |(): &()| focus.update(|n| *n = n.wrapping_add(1)));
-            if visible.get() {
-                words
-            } else {
-                words
-                    .accessible(true)
-                    .role(AccessibilityRole::Text)
-                    .label(move || name.get())
-            }
+                .accessibility_elements_hidden(true)
+                .label(move || name.get())
+                .on_focus(move |(): &()| focus.update(|n| *n = n.wrapping_add(1)))
         }))
         .into_element()
 }

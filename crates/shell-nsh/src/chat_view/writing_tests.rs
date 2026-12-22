@@ -64,6 +64,35 @@ fn every_split_keeps_unfinished_markdown_literal_and_fence_contents_together() {
 }
 
 #[test]
+fn list_continuations_stay_with_their_parent_across_blank_lines() {
+    for block in [
+        "1. Parent\n\n    - child **one**\n    - child two\n\n2. Next",
+        "- Item\n\n    More about **it**.\n\n- Next",
+        "1. Install:\n    ```sh\n    npm i\n\n    npm test\n    ```\n2. Run",
+        "1. Install:\n\t```sh\n\tnpm i\n\n\tnpm test\n\t```\n2. Run",
+        "1. a\n\n1. b\n\n1. c",
+        "I was born in\n1987. That was a good year.",
+        "Para\n- \nmore",
+        "One line\n```inline``` and more",
+        "    first\n\n    second",
+    ] {
+        let mut scan = Scan::default();
+        let source = format!("{block}\n\nFollowing");
+        let mut pieces = Vec::new();
+        let mut from = 0;
+        for end in 1..=source.len() {
+            let tail = scan.update(&source[..end], Selection::Free);
+            if tail.start > from {
+                pieces.extend(answer::read(&source[from..tail.start]).blocks);
+                from = tail.start;
+            }
+        }
+        assert_eq!(pieces, answer::read(block).blocks, "{block}");
+        assert_eq!(&source[from..], "Following");
+    }
+}
+
+#[test]
 fn selection_defers_the_handoff_but_not_retirement() {
     let mut scan = Scan::default();
     let old = scan.update("A **word", Selection::Free);
@@ -151,6 +180,10 @@ struct Mounted {
 
 impl Mounted {
     fn new(arm: Arm) -> Self {
+        Self::mount(arm).0
+    }
+
+    fn mount(arm: Arm) -> (Self, MountBatch) {
         let chat = Chat::default();
         chat.fixture_update(|threads, runs| {
             runs.settings(THREAD);
@@ -172,12 +205,15 @@ impl Mounted {
             MountItem::ViewProps { id, props } if props.selectable_view => Some(*id),
             _ => None,
         });
-        Self {
-            core,
-            chat,
-            changed,
-            selection,
-        }
+        (
+            Self {
+                core,
+                chat,
+                changed,
+                selection,
+            },
+            mount,
+        )
     }
 
     fn select(&mut self, text: &str) {
@@ -217,6 +253,72 @@ fn words(batch: &MountBatch) -> impl Iterator<Item = (NodeId, &str)> {
         MountItem::Text { id, text, .. } => Some((*id, text.text.as_str())),
         _ => None,
     })
+}
+
+#[test]
+fn the_writing_row_owns_one_name_before_and_after_a_split() {
+    let (mut m, mount) = Mounted::mount(Arm::Live);
+    let owner = m.selection.unwrap();
+    assert!(mount.items.iter().any(|item| matches!(item,
+        MountItem::ViewProps { id, props } if *id == owner &&
+            props.accessibility.accessible == Some(true) &&
+            props.accessibility.role == AccessibilityRole::Text
+    )));
+    let mut hidden = false;
+    for batch in [
+        mount,
+        m.frame("First"),
+        m.frame("\n\nNext"),
+        m.frame(" word"),
+    ] {
+        for item in &batch.items {
+            if let MountItem::ViewProps { props, .. } = item
+                && props
+                    .native_id
+                    .as_deref()
+                    .is_some_and(|id| id.starts_with("nsh:append:"))
+            {
+                hidden = props.accessibility.hidden;
+            }
+            assert!(!matches!(item, MountItem::AccessibilityLabel { id, .. } if *id == owner));
+        }
+        assert!(hidden, "the changing text must not announce every append");
+    }
+    assert!(
+        m.core
+            .component_event(owner, EventKind::Focus, &EventPayload::None)
+    );
+    let focused = m.core.commit().expect("focus refreshes the name");
+    assert!(focused.items.iter().any(|item| matches!(item,
+        MountItem::AccessibilityLabel { id, label: Some(label) } if *id == owner &&
+            label.ends_with("First\n\nNext word")
+    )));
+}
+
+#[test]
+fn heading_spacing_matches_the_finished_answer_across_deliveries() {
+    let top = |m: &Mounted, batch: &MountBatch| {
+        let id = words(batch)
+            .find(|(_, text)| text.starts_with("Target"))
+            .unwrap()
+            .0;
+        m.core.measure(id).unwrap().page.y
+    };
+    for previous in ["Paragraph", "# Earlier"] {
+        for marker in ["#", "##", "###", "####", "#####", "######"] {
+            let prefix = format!("{previous}\n\n");
+            let heading = format!("{marker} Target");
+            let mut whole = Mounted::new(Arm::Whole);
+            let finished = whole.frame(&format!("{prefix}{heading}\n\nNext"));
+            let expected = top(&whole, &finished);
+            let mut live = Mounted::new(Arm::Live);
+            live.frame(&prefix);
+            let open = live.frame(&heading);
+            assert_eq!(top(&live, &open), expected, "{previous} then {marker}");
+            let closed = live.frame("\n\nNext");
+            assert_eq!(top(&live, &closed), expected, "{previous} then {marker}");
+        }
+    }
 }
 
 #[test]
