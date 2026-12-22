@@ -114,7 +114,8 @@ impl Component for App {
                 || None,
                 (move || settings.connections.with(|p| p.needs_you), || 0),
                 |_, _| {},
-                (view(), view(), view()),
+                (view(), view(), None, view()),
+                typing_view::HeaderEnd::mounted(),
             ))
             .child(settings_view::content(
                 settings,

@@ -7,6 +7,7 @@ use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::navigation::{Intent, Row, Section, SettingsTarget};
 use kumochi_shell_core::runs::Models;
 use kumochi_shell_core::settings::{AppearanceChange, Settings as Prefs, Update};
+use nsh_core::desktop::{WindowPlacement, WindowState};
 #[cfg(windows)]
 use nsh_core::element::JsEvent;
 use nsh_core::element::{Component, Environment, NoEvent, Root, Runtime, Scope};
@@ -646,6 +647,18 @@ fn mount_on<C: Component<Props = ()>>(os: Os) -> (Core<TextEngine>, Vec<MountIte
     mount_at::<C>(os, size(px(520.0), px(600.0)), 1.0)
 }
 
+/// What a platform says of a window with `extent` of content.
+fn shown_at(os: Os, extent: Size<Points>, pixel_ratio: f32) -> Environment {
+    let bounds = nsh_core::Bounds::new(point(px(0.0), px(0.0)), extent);
+    Environment {
+        os,
+        pixel_ratio,
+        window: extent,
+        window_state: Some(WindowState::new(bounds, WindowPlacement::default())),
+        ..Environment::default()
+    }
+}
+
 fn mount_at<C: Component<Props = ()>>(
     os: Os,
     extent: Size<Points>,
@@ -653,12 +666,7 @@ fn mount_at<C: Component<Props = ()>>(
 ) -> (Core<TextEngine>, Vec<MountItem>) {
     let mut core = Core::new(TextEngine::default(), extent);
     core.set_tokens(crate::ui::theme::tokens().expect("product theme"));
-    core.set_environment(Environment {
-        os,
-        pixel_ratio,
-        window: extent,
-        ..Environment::default()
-    });
+    core.set_environment(shown_at(os, extent, pixel_ratio));
     core.mount_root(&Root::new::<C>(|| ()));
     let items = core.commit().expect("mounted panel").items;
     (core, items)
@@ -2045,6 +2053,7 @@ fn a_short_docked_panel_contains_the_offline_drafts_editing_viewport() {
     ] {
         if extent != short {
             core.set_viewport(extent);
+            core.set_environment(shown_at(Os::Windows, extent, scale));
             items.extend(core.commit().expect("the panel grew").items);
         }
         let content = items

@@ -1712,7 +1712,7 @@ mod detail {
                 mood: None,
                 settings: None,
                 window: None,
-                over_chat: None,
+                dismiss_one: None,
                 kumo: None,
                 chat: Some(chat),
             }

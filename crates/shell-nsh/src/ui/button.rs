@@ -13,14 +13,14 @@ use kumochi_shell_core::button::{
 use nsh_base::{ButtonElement, button};
 use nsh_core::color::{Hsla, Rgba as Channels};
 use nsh_core::element::{
-    Accessible, AdaptiveColor, BoxShadow, ComponentBuilder, FontWeight, IntoReactive, Listener,
-    ParentElement, Percentage, SharedString, Spring, StyleRefinement, Styled, Text, dark, px,
-    reduce_motion, stored, text, view, when,
+    Accessible, AdaptiveColor, BoxShadow, ComponentBuilder, FontWeight, ImageSrc, IntoReactive,
+    Listener, ParentElement, Percentage, SharedString, Spring, StyleRefinement, Styled, Text, dark,
+    px, reduce_motion, stored, svg, text, view, when,
 };
 use nsh_core::{EventKind, EventPayload, PointerEvents};
 
 use super::control::focus_ring;
-use super::text::caption;
+use super::text::{caption, tooltip};
 
 /// A button that never submits anything but its own press.
 pub(crate) fn action(
@@ -97,7 +97,6 @@ pub(crate) fn key_eye(
     disabled: impl Fn() -> bool + 'static,
 ) -> nsh_base::ToggleElement {
     use super::control::{Pressable, clear};
-    use nsh_core::element::{ImageSrc, svg};
 
     let outline = ImageSrc::svg_markup(
         r#"<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M1 10 Q10 -3 19 10 Q10 23 1 10 Z"/><circle cx="10" cy="10" r="3"/></svg>"#,
@@ -153,6 +152,36 @@ pub(crate) fn compact_link_with_confirmation(
                 .accessibility_elements_hidden(true)
                 .child(caption(confirmation.clone()))
         }))
+}
+
+/// The width of a [`compact_icon`] button.
+pub(crate) const COMPACT_ICON: f32 = Size::Compact.metrics().height;
+
+/// A compact button showing only `icon`, SVG markup in `currentColor`. `name` is what a screen
+/// reader hears and what its tooltip reads.
+pub(crate) fn compact_icon(
+    name: String,
+    icon: &'static str,
+    kind: Kind,
+    disabled: impl Fn() -> bool + Clone + 'static,
+) -> ButtonElement {
+    let off = disabled.clone();
+    frame(kind, Size::Compact.metrics(), disabled)
+        .w(px(COMPACT_ICON))
+        .px(px(0.0))
+        .accessibility_label(name.clone())
+        .tooltip(tooltip(name))
+        .child(
+            svg(ImageSrc::svg_markup(icon))
+                .size(px(16.0))
+                .text_color(move || {
+                    solid(if off() {
+                        palette().disabled
+                    } else {
+                        palette().faces(kind).rest.label
+                    })
+                }),
+        )
 }
 
 /// A [`floating`] button's height, for a slot that holds one.

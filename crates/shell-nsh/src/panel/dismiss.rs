@@ -7,20 +7,23 @@ use kumochi_shell_core::presenter::DismissTarget;
 use kumochi_shell_core::strings::Text;
 use nsh_base::ButtonElement;
 use nsh_core::element::{
-    Accessible, Element, ElementRef, IntoElement, ParentElement, Styled, View,
+    Accessible, Element, ElementRef, IntoElement, ParentElement, StyleRefinement, Styled, View,
     announce_for_accessibility, dynamic, effect, element_ref, layout_rtl, px,
     request_animation_frame, scroll, view, when,
 };
 
-use super::Panel;
+use super::{Header, Panel};
 use crate::drawing::{DismissChoice, DismissName as Name, DismissOffer};
 use crate::platform::DISMISS_ESCAPE;
 use crate::platform::shell::NativeEvent;
-use crate::platform::typing_view::{has_second_row, header_height, header_side};
-use crate::ui::button::{Kind, compact, compact_named};
+use crate::platform::typing_view::{EndShows, HeaderEnd, header_height, header_side};
+use crate::ui::button::{Kind, compact, compact_icon, compact_named};
 use crate::ui::kumo::HEADER_ROOM;
 use crate::ui::text::caption;
 use crate::words::catalog;
+
+/// Two cards, the front one crossed out.
+const ONE_OF_TWO: &str = r#"<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="6.5" width="11" height="11" rx="2"/><path d="M6.5 3 H15 A2 2 0 0 1 17 5 V13.5 M6 10 L10 14 M10 10 L6 14"/></svg>"#;
 
 static SERIAL: AtomicU64 = AtomicU64::new(1);
 
@@ -143,11 +146,11 @@ impl Panel {
         }
     }
 
-    /// The picker's `button`, or the selected tab where the button's row no longer shows: the panel
-    /// can shrink, or leave the conversation, while the picker is open.
+    /// The picker's `button`, or the selected tab where neither of its places shows: the panel can
+    /// change size, or leave the conversation, while the picker is open.
     fn focus_after_picker(&self, button: ElementRef) -> Option<ElementRef> {
         match self.header.get() {
-            Some(header) if !(has_second_row() && header.converses(self.view.tasks())) => {
+            Some(header) if button.node().is_none() || !header.converses(self.view.tasks()) => {
                 header.selected_tab()
             }
             _ => Some(button),
@@ -181,28 +184,60 @@ impl Panel {
         }
     }
 
-    /// The row over the conversation that opens the picker. Above the header it would push it from
+    /// Opens the picker while a conversation shows: a row over it, or an icon in the header of a
+    /// panel too short for the row. Only one is mounted. Above the header the row would push it from
     /// where the overlay draws Kumo.
-    pub(super) fn dismiss_row(self: &Rc<Self>, life: u64) -> View {
+    pub(super) fn dismiss_one(
+        self: &Rc<Self>,
+        life: u64,
+        header: Header,
+        end: HeaderEnd,
+    ) -> [View; 2] {
         let trigger = element_ref();
         self.dismiss_button.set(Some(trigger));
-        let admitted = self.header.get().map(|h| h.admitted);
-        let arm = Rc::clone(self);
-        view()
+        let off = move || !header.admitted.get();
+        let (in_row, in_header) = (Rc::clone(self), Rc::clone(self));
+        let tasks = self.view.tasks();
+        let row = view()
             .flex_row()
             .flex_shrink_0()
             .justify_end()
             .px(header_side)
-            // shortcut: a panel too short for a second row of header has no room for this one, so
-            // nothing there dismisses one drawing alone; Esc still clears them all.
-            .style_with(|s| if has_second_row() { s } else { s.hidden() })
-            .child(
-                compact(catalog().get(Text::DismissOne), Kind::Quiet, move || {
-                    admitted.is_none_or(|a| !a.get())
-                })
+            .child(when(
+                move || end.shows.get() == EndShows::Words,
+                move || {
+                    let arm = Rc::clone(&in_row);
+                    compact(catalog().get(Text::DismissOne), Kind::Quiet, off)
+                        .element_ref(&trigger)
+                        .on_press(move || arm.arm_dismissal(life))
+                },
+            ));
+        // It takes no gap in a header that has its words.
+        let words = move |s: StyleRefinement| {
+            if end.shows.get() == EndShows::Words {
+                s.hidden()
+            } else {
+                s
+            }
+        };
+        let icon = view().style_with(words).child(when(
+            move || {
+                matches!(end.shows.get(), EndShows::BothIcons | EndShows::DismissIcon)
+                    && header.converses(tasks)
+            },
+            move || {
+                let arm = Rc::clone(&in_header);
+                compact_icon(
+                    catalog().get(Text::DismissOne),
+                    ONE_OF_TWO,
+                    Kind::Quiet,
+                    off,
+                )
                 .element_ref(&trigger)
-                .on_press(move || arm.arm_dismissal(life)),
-            )
+                .on_press(move || arm.arm_dismissal(life))
+            },
+        ));
+        [row, icon]
     }
 
     pub(super) fn with_dismissal<T: IntoElement>(
@@ -366,13 +401,20 @@ mod tests {
     use std::time::Instant;
 
     use kumochi_protocol::message::SceneId;
-    use nsh_core::element::{
-        Component, IntoElement, NoEvent, Owner, Runtime, Scope, px, spawn, view,
+    use nsh_core::desktop::{
+        DesktopCommand, WindowEvent, WindowKind, WindowPlacement, WindowState,
     };
+    use nsh_core::element::desktop::{open_window, window};
+    use nsh_core::element::{
+        Component, EdgeInsets, Environment, IntoElement, JsEvent, NoEvent, Owner, Root, Runtime,
+        Scope, px, spawn, view,
+    };
+    use nsh_core::platform::Os;
     use nsh_core::{
         AccessibilityRole, Command, Core, EventKind, EventPayload, MountItem, NodeId, PressEvent,
     };
 
+    use super::super::tests::{activate_tab, frame_of, path_from_root, tab_node};
     use super::{
         DismissChoice, DismissOffer, DismissTarget, NativeEvent, Panel, PhysicalPoint, State, Text,
         catalog,
@@ -417,7 +459,9 @@ mod tests {
                     refused_panel.dismiss_again(opening, serial, Some(offer));
                 }
             });
-            panel.with_dismissal(panel.dismiss_row(1), || FOUND.then_some(POINTER))
+            let end = header.targets.expect("mounted").end;
+            let [row, _] = panel.dismiss_one(1, header, end);
+            panel.with_dismissal(row, || FOUND.then_some(POINTER))
         }
     }
 
@@ -588,6 +632,20 @@ mod tests {
     }
 
     /// The whole docked panel, its header taking input.
+    fn whole_panel() -> impl IntoElement {
+        let (send, reports) = async_channel::unbounded();
+        REPORTS.set(Some(reports));
+        let panel = Panel::new(send, Owner::current());
+        panel.window_life.set(Some(1));
+        let field = nsh_core::element::element_ref();
+        panel.field.set(Some(field));
+        let now = Instant::now();
+        let (_arrival, _stopped) = panel.begin(1, now);
+        let bodies = panel.bodies(1, field);
+        panel.finish(1, TypingEvent::Activated(1), now);
+        panel.with_dismissal(bodies, || None)
+    }
+
     struct WholePanel;
 
     impl Component for WholePanel {
@@ -595,17 +653,211 @@ mod tests {
         type Event = NoEvent;
 
         fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
-            let (send, reports) = async_channel::unbounded();
-            REPORTS.set(Some(reports));
-            let panel = Panel::new(send, Owner::current());
-            panel.window_life.set(Some(1));
-            let field = nsh_core::element::element_ref();
-            panel.field.set(Some(field));
-            let now = Instant::now();
-            let (_arrival, _stopped) = panel.begin(1, now);
-            let bodies = panel.bodies(1, field);
-            panel.finish(1, TypingEvent::Activated(1), now);
-            panel.with_dismissal(bodies, || None)
+            whole_panel()
+        }
+    }
+
+    /// The whole panel in a window of its own, as the app opens it.
+    struct PanelWindow;
+
+    impl Component for PanelWindow {
+        type Props = ();
+        type Event = NoEvent;
+
+        fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+            open_window(
+                window()
+                    .id("typing")
+                    .kind(WindowKind::Panel)
+                    .content(whole_panel),
+            );
+            view()
+        }
+    }
+
+    /// [`PanelWindow`] mounted, with every item since. The app's own size never changes.
+    struct Opened {
+        core: Core<crate::platform::TextEngine>,
+        items: Vec<MountItem>,
+        window: NodeId,
+    }
+
+    impl Opened {
+        fn new([width, height]: [f32; 2], font_scale: f32, rtl: bool) -> Self {
+            let app = nsh_core::Size::new(px(1000.0), px(800.0));
+            let mut core = Core::new(crate::platform::TextEngine::default(), app);
+            core.set_tokens(crate::ui::theme::tokens().expect("product theme"));
+            core.set_font_scale(font_scale);
+            core.set_environment(Environment {
+                os: Os::Windows,
+                window: app,
+                font_scale,
+                rtl,
+                ..Environment::default()
+            });
+            core.set_tree_order_tracking(true);
+            core.mount_root(&Root::new::<PanelWindow>(|| ()));
+            let items = core.commit().expect("the window opened").items;
+            let window = items
+                .iter()
+                .find_map(|item| match item {
+                    MountItem::Command {
+                        id,
+                        command: Command::Desktop(command),
+                    } if matches!(**command, DesktopCommand::OpenWindow(_)) => Some(*id),
+                    _ => None,
+                })
+                .expect("the panel's window");
+            let mut opened = Self {
+                core,
+                items,
+                window,
+            };
+            opened.resize([width, height]);
+            opened
+        }
+
+        fn resize(&mut self, [width, height]: [f32; 2]) {
+            let size = nsh_core::Size::new(px(width), px(height));
+            let bounds = nsh_core::Bounds::new(nsh_core::Point::new(px(0.0), px(0.0)), size);
+            let state = WindowState::new(bounds, WindowPlacement::default());
+            self.core.component_event(
+                self.window,
+                EventKind::Window,
+                &EventPayload::Window(Box::new(WindowEvent::State(Box::new(state)))),
+            );
+            self.core
+                .set_root_size(self.window, size, EdgeInsets::default());
+            self.settle();
+        }
+
+        /// Runs what follows a change, and returns what it mounted.
+        fn settle(&mut self) -> Vec<MountItem> {
+            let from = self.items.len();
+            for _ in 0..4 {
+                self.core.run_component_tasks();
+                self.items
+                    .extend(self.core.commit().into_iter().flat_map(|batch| batch.items));
+                // The engine hands a commit's layouts to their listeners.
+                let mut events = Vec::new();
+                self.core.take_events(&mut events);
+                for event in events {
+                    if let JsEvent::Event(id, kind, payload) = event {
+                        self.core.component_event(id, kind, &payload);
+                    }
+                }
+                self.core.run_frame(Instant::now());
+            }
+            self.items[from..].to_vec()
+        }
+
+        fn press(&mut self, id: NodeId) {
+            let press = EventPayload::Press(PressEvent::default());
+            assert!(self.core.component_event(id, EventKind::Press, &press));
+        }
+
+        /// The mounted buttons named `names`, in Tab order, with their places in it.
+        fn buttons(&self, names: &[&str]) -> Vec<(String, NodeId)> {
+            let order = self.items.iter().rev().find_map(|item| match item {
+                MountItem::TreeOrder(order) => Some(order),
+                _ => None,
+            });
+            let read = |node: NodeId| {
+                self.items.iter().find_map(|item| match item {
+                    MountItem::Text { id, text, .. }
+                        if path_from_root(&self.items, *id).contains(&node) =>
+                    {
+                        Some(text.text.to_string())
+                    }
+                    _ => None,
+                })
+            };
+            let named = order.expect("the Tab order").iter().filter_map(|&node| {
+                let props = self.items.iter().rev().find_map(|item| match item {
+                    MountItem::ViewProps { id, props } if *id == node => Some(props),
+                    _ => None,
+                })?;
+                if props.accessibility.role != AccessibilityRole::Button
+                    || !props.focus_stop(self.core.listens(node, EventKind::Press))
+                {
+                    return None;
+                }
+                let name = props.accessibility.label.as_ref().map(ToString::to_string);
+                Some((name.or_else(|| read(node))?, node))
+            });
+            named
+                .filter(|(name, _)| names.contains(&name.as_str()))
+                .collect()
+        }
+
+        /// A node's left and right in the window.
+        fn sides(&self, node: NodeId) -> [f32; 2] {
+            let frame = frame_of(&self.items, node);
+            [frame.left().0, frame.right().0]
+        }
+    }
+
+    /// The app's own window stays as it is while the panel's is swept. Mutations: read the app's
+    /// height; keep the words; put the host's button first; count one icon's room for two, or none
+    /// for one.
+    #[test]
+    fn a_short_panels_header_holds_the_icons_that_fit_with_dismiss_one_first() {
+        let words = catalog();
+        let [one, host] = [Text::DismissOne, Text::OpenAsWindow].map(|text| words.get(text));
+        let names = [one.as_str(), host.as_str()];
+        let listed = |panel: &Opened| -> Vec<String> {
+            let buttons = panel.buttons(&names);
+            buttons.into_iter().map(|(name, _)| name).collect()
+        };
+        for rtl in [false, true] {
+            for scale in [1.0, 1.25, 1.5, 2.25] {
+                let mut panel = Opened::new([520.0, 240.0], scale, rtl);
+                assert_eq!(listed(&panel), [host.clone(), one.clone()], "words");
+                for width in (260_u16..=520).step_by(13) {
+                    let width = f32::from(width);
+                    panel.resize([width, 184.0]);
+                    let at = format!("{width} wide at {scale}× rtl={rtl}");
+                    let shown = panel.buttons(&names);
+                    assert_eq!(listed(&panel), names[..shown.len()], "{at}");
+                    // As if laid out left to right.
+                    let sides = |node| {
+                        let [left, right] = panel.sides(node);
+                        if rtl {
+                            [width - right, width - left]
+                        } else {
+                            [left, right]
+                        }
+                    };
+                    let settings = tab_node(&panel.items, &words.get(Text::Settings));
+                    let mut end = sides(settings)[1];
+                    for &(ref name, node) in &shown {
+                        let [left, right] = sides(node);
+                        assert!((right - left - 28.0).abs() < 0.5, "{at}: {name} is an icon");
+                        assert!(
+                            left >= end + 8.0 - 0.5,
+                            "{at}: {name} at {left} after {end}"
+                        );
+                        end = right;
+                    }
+                    assert!(shown.is_empty() || end <= width - 20.0 + 0.5, "{at}: {end}");
+                    // The gap beside the tabs is 12 and their switch's own edge 3.
+                    let before = if shown.is_empty() { 15.0 } else { 8.0 };
+                    let room = width
+                        - 20.0
+                        - sides(settings)[1]
+                        - if shown.is_empty() { 0.0 } else { 15.0 + 28.0 };
+                    assert!(
+                        shown.len() == 2 || room < before + 28.0 + 0.5,
+                        "{at}: {room} left beside {shown:?}"
+                    );
+                }
+                panel.resize([403.0, 184.0]);
+                if scale <= 1.0 {
+                    assert_eq!(listed(&panel), names, "300% on a 1280 by 720 screen");
+                }
+                panel.resize([520.0, 600.0]);
+                assert_eq!(listed(&panel), [host.clone(), one.clone()], "words again");
+            }
         }
     }
 
@@ -613,7 +865,7 @@ mod tests {
     /// header; give its row other sides than the header's.
     #[test]
     fn dismiss_one_stands_under_the_header_and_in_line_with_its_button() {
-        use super::super::tests::{frame_of, mount_scaled};
+        use super::super::tests::mount_scaled;
 
         let words = catalog();
         for scale in [1.0, 1.5, 2.25] {
@@ -640,39 +892,42 @@ mod tests {
         }
     }
 
-    /// Mutations: always return to the button; read the height alone; read the conversation alone.
+    /// Mutations: always return to the button; never to it; forget that the conversation can go.
     #[test]
     fn closing_the_picker_focuses_a_control_that_still_shows() {
-        use super::super::tests::{activate_tab, mount_scaled, tab_node};
-
+        const TALL: [f32; 2] = [520.0, 600.0];
+        const SHORT: [f32; 2] = [403.0, 184.0];
+        const NARROW: [f32; 2] = [280.0, 184.0];
         let words = catalog();
-        for (short, moved) in [(false, false), (true, false), (false, true)] {
-            let (mut core, mut items) = mount_scaled::<WholePanel>(1.0, false);
+        let one = words.get(Text::DismissOne);
+        for (from, to, moved) in [
+            (TALL, TALL, false),
+            (TALL, SHORT, false),
+            (TALL, NARROW, false),
+            (TALL, TALL, true),
+            (SHORT, SHORT, false),
+            (SHORT, TALL, false),
+            (SHORT, NARROW, false),
+            (SHORT, SHORT, true),
+        ] {
+            let mut panel = Opened::new(from, 1.0, false);
             let _reports = REPORTS.take().expect("mounted panel reports");
-            let press = EventPayload::Press(PressEvent::default());
-            let opener = button(&items, &words.get(Text::DismissOne));
-            let [chat, settings] =
-                [Text::PanelChat, Text::Settings].map(|tab| tab_node(&items, &words.get(tab)));
-            assert!(core.component_event(opener, EventKind::Press, &press));
-            core.run_component_tasks();
-            items.extend(core.commit().expect("the picker").items);
-            if short {
-                core.set_viewport(nsh_core::Size::new(px(520.0), px(184.0)));
+            let opener = |panel: &Opened| panel.buttons(&[&one]).first().map(|(_, id)| *id);
+            let button_then = opener(&panel).expect("the button");
+            panel.press(button_then);
+            panel.settle();
+            if to != from {
+                panel.resize(to);
             }
+            let tab = |text| tab_node(&panel.items, &words.get(text));
+            let [chat, settings] = [Text::PanelChat, Text::Settings].map(tab);
             if moved {
-                activate_tab(&mut core, settings);
+                activate_tab(&mut panel.core, settings);
+                panel.settle();
             }
-            core.run_component_tasks();
-            core.run_frame(Instant::now());
-            core.run_component_tasks();
-            drop(core.commit());
-            let cancel = button(&items, &words.get(Text::DismissCancel));
-            assert!(core.component_event(cancel, EventKind::Press, &press));
-            core.run_component_tasks();
-            let mut closed = core.commit().map_or(Vec::new(), |batch| batch.items);
-            core.run_frame(Instant::now());
-            core.run_component_tasks();
-            closed.extend(core.commit().into_iter().flat_map(|batch| batch.items));
+            let cancel = button(&panel.items, &words.get(Text::DismissCancel));
+            panel.press(cancel);
+            let closed = panel.settle();
             let focused = closed.iter().rev().find_map(|item| match item {
                 MountItem::Command {
                     id,
@@ -680,12 +935,16 @@ mod tests {
                 } => Some(*id),
                 _ => None,
             });
-            let expected = match (short, moved) {
-                (false, false) => opener,
-                (true, _) => chat,
-                (false, true) => settings,
+            let expected = if moved {
+                Some(settings)
+            } else if to == NARROW {
+                Some(chat)
+            } else {
+                opener(&panel)
             };
-            assert_eq!(focused, Some(expected), "short={short} moved={moved}");
+            let at = format!("{from:?} to {to:?} moved={moved}");
+            assert!(focused.is_some(), "{at}");
+            assert_eq!(focused, expected, "{at}");
         }
     }
 

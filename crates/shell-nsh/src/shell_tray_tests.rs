@@ -693,7 +693,7 @@ fn mounted_general(
                 mood: None,
                 settings: Some(settings),
                 window: window.then(nsh_core::element::desktop::current_window),
-                over_chat: None,
+                dismiss_one: None,
                 kumo: None,
                 chat: None,
             }

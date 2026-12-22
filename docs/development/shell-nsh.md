@@ -3327,9 +3327,12 @@ when the brain's `ScreenHolds` says the setting is off.
 The docked typing panel's **Dismiss one…** opens a focused picker. The button has a row of its own
 between the header and the conversation, in line with the header's button. The header stays at the
 top of the panel, where the overlay draws Kumo, and Settings and the task list keep their whole
-height. A panel under 240 points tall has no room for the row and leaves it out, so nothing there
-dismisses one drawing alone. Point at the drawing or mark without clicking, then activate
-**Dismiss at pointer** with Enter, Space or an assistive action.
+height. A panel under 240 points tall, by its own window's height, has no room for the row. Its
+header shows icons instead (`HeaderEnd`): **Dismiss one…**, then **Open as window**. Each keeps its
+whole name for a screen reader and in its tooltip. Where only one fits it is **Dismiss one…**, as
+the tray menu has the other. Under about 335 points wide, or 410 at 150% text, neither fits, so
+nothing there dismisses one drawing alone. Point at the drawing or mark without clicking, then
+activate **Dismiss at pointer** with Enter, Space or an assistive action.
 The picker also lists the choices with their approximate location. A drawing is named by its own
 title (`Presenter::dismiss_title`, the model's words, so never logged), or by its number when no
 readable title is left without control and direction characters. Titled drawings in the same place
@@ -3341,7 +3344,7 @@ never what follows it, and the button's accessible name has all of both. A faile
 closes the picker without a selection. The instructions stand beside Kumo, in a row as tall as the
 header or taller: the overlay draws him at the side the layout starts at, at one size, whatever
 the text size. Esc cancels and returns focus to the opener, or to the
-selected tab if the opener's row went while the picker was open; leaving or reopening the panel
+selected tab if the opener went while the picker was open; leaving or reopening the panel
 cancels without pulling focus back.
 
 A visible hold trail blocks the picker while it is sampling or waiting on the capture, but

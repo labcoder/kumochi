@@ -22,6 +22,7 @@ impl Panel {
         if self.window_life.get() == Some(life) {
             self.header.set(Some(header));
         }
+        let end = header.targets.expect("a mounted header").end;
         let chat = self.view.chat.map(|conversation| {
             let panel = Rc::clone(self);
             header.chat_mount(
@@ -47,7 +48,7 @@ impl Panel {
             mood: self.mood,
             settings: self.settings,
             window: None,
-            over_chat: Some(self.dismiss_row(life)),
+            dismiss_one: Some(self.dismiss_one(life, header, end)),
             kumo: None,
             chat,
         }
