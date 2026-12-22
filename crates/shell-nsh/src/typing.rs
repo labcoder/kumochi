@@ -1084,7 +1084,6 @@ fn held_row(
     };
     view()
         .flex_shrink_0()
-        .overflow_hidden()
         .flex_row()
         .items_center()
         .gap(px(8.0))
