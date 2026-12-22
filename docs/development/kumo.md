@@ -274,8 +274,8 @@ stateDiagram-v2
     Hidden --> [*]: Home
 ```
 
-  - **Covered** hides him and keeps the seat: other windows hide his place, the window is on another
-    space or straddles two scales, or its title bar is off the screen.
+  - **Covered** hides him and keeps the seat: the window is on another space, other windows hide his
+    place, or its title bar is off the screen.
   - **Home** is final: the window closed or minimized, can't be read or isn't the same window, went
     full screen, or is too narrow for him beside its buttons. `call_home`, for the dock opening, ends
     the same way.

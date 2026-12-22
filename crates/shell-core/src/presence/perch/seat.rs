@@ -21,8 +21,8 @@ pub fn seat_target(facts: &HostFacts, point: [i32; 2]) -> Option<WindowTarget> {
 pub enum Reading {
     /// He can show on it, if the facts have room.
     Seen(HostFacts),
-    /// Nothing of him should show for now, but the window is still that window: others hide his
-    /// place, it's on a space that isn't showing, or it straddles two display scales.
+    /// Nothing of him should show for now, but the window is still that window: it's on a space
+    /// that isn't showing, or others hide his place.
     Covered,
 }
 
