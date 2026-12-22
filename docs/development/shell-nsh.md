@@ -2168,9 +2168,9 @@ anything reads the focus.
 #### Diagram pictures
 
 Off until `DIAGRAM_PICTURES` turns on. Then a settled answer's first two finished diagrams, SVG and
-Mermaid alike, show as pictures; everything else stays code. They count as written, across all the rows work
-splits an answer into and with the refused ones, whichever row mounts first. A row counts nothing
-while its answer's first rows may not be loaded, and a diagram in a footnote stays code.
+Mermaid alike, show as pictures; everything else stays code. They count as written, across all the
+rows work splits an answer into and with the refused ones, whichever row mounts first. A row counts
+nothing while its answer's first rows may not be loaded, and a diagram in a footnote stays code.
 
 ```mermaid
 flowchart LR
@@ -2207,8 +2207,9 @@ flowchart LR
   returns belongs to an earlier turn of `Pictures::follow` and is dropped.
 - **The plate** has the card's corner and border. Under an SVG it is white in both looks, since its
   ink is usually black on nothing. A chart is drawn in the drawings' Day or Dusk palette on that
-  palette's surface; when the look changes, the old picture stays until the new one lands. The picture is an Image named by the SVG's title, or Diagram. The
-  message's own name says that in place of the code, which it reads only while the card shows it.
+  palette's surface; when the look changes, the old picture stays until the new one lands. The
+  picture is an Image named by the SVG's title, or Diagram, which a chart always is. The message's
+  own name says that in place of the code, which it reads only while the card shows it.
 - **The focus** inside the code, on Copy code, holds the picture back until it leaves.
 - **Show code** is an ordinary button Tab reaches. It turns the card back to its code block, with
   its Copy code, and becomes Show picture. The choice is that one diagram's and lasts as long as the
