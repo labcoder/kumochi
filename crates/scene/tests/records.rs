@@ -1,6 +1,6 @@
 //! Scene-format behavior and privacy regressions.
 use kumochi_scene::record::{
-    Anchor, Cell, Color, KeyValue, Others, Point, Start, Surface, Version,
+    Anchor, Cell, Color, KeyValue, Others, Point, Start, Surface, Token, Version,
 };
 use kumochi_scene::{
     Begin, ErrorCode, Finite, Record, StepError, Text, WireId, parse_draw_record, parse_record,
@@ -189,6 +189,131 @@ fn draw_defaults_reject_duplicate_outer_begins_instead_of_picking_the_last() {
             (ErrorCode::DuplicateKey, "")
         );
     }
+}
+
+#[test]
+fn draw_defaults_fill_only_missing_step_and_edge_ids() {
+    let input = r#"{"step":{"put":[{"edge":{"from":"a","to":"b"}},{"edge":{"from":"a","to":"b"}},{"edge":{"id":"chosen","from":"b","to":"a"}}]}}"#;
+    let reordered = r#"{"step": {"put": [{"edge": {"to":"b","from":"a"}}, {"edge":{"to":"b","from":"a"}},{"edge":{"to":"a","from":"b","id":"chosen"}}]}}"#;
+    let normalized = parse_draw_record(input.as_bytes()).expect("draw fills omitted ids");
+    assert_eq!(
+        parse_draw_record(reordered.as_bytes()).expect("same drawing"),
+        normalized,
+        "JSON spelling doesn't change generated ids"
+    );
+    let saved = serde_json::to_vec(&normalized).expect("canonical drawing");
+    assert_eq!(
+        parse_record(&saved).expect("saved record needs no defaults"),
+        normalized,
+        "replay reads the canonical record"
+    );
+    let Record::Step(step) = normalized else {
+        panic!("step")
+    };
+    let [
+        kumochi_scene::Op::Edge(a),
+        kumochi_scene::Op::Edge(b),
+        kumochi_scene::Op::Edge(c),
+    ] = &*step.put
+    else {
+        panic!("three edges")
+    };
+    assert_ne!(
+        a.id, b.id,
+        "identical edges in distinct slots get distinct ids"
+    );
+    assert_eq!(c.id.as_str(), "chosen", "explicit ids stay as written");
+    assert_eq!(
+        error(input).code,
+        ErrorCode::MissingField,
+        "strict records still need ids"
+    );
+}
+
+#[test]
+fn draw_id_defaults_do_not_repair_explicit_invalid_ids_or_duplicate_keys() {
+    for (input, expected) in [
+        (r#"{"step":{"id":null}}"#, ErrorCode::Malformed),
+        (
+            r#"{"step":{"put":[{"edge":{"id":null,"from":"a","to":"b"}}]}}"#,
+            ErrorCode::Malformed,
+        ),
+        (
+            r#"{"step":{"put":[{"node":{"label":"A"}}]}}"#,
+            ErrorCode::MissingField,
+        ),
+        (
+            r#"{"step":{"put":[{"edge":{"from":"a","to":"b","to":"c"}}]}}"#,
+            ErrorCode::DuplicateKey,
+        ),
+        (
+            r#"{"step":{"put":[],"put":[{"edge":{"from":"a","to":"b"}}]}}"#,
+            ErrorCode::DuplicateKey,
+        ),
+        (
+            r#"{"step":{"put":[{"edge":{"from":"a","to":"b"}}]},"step":{"id":"duplicate"}}"#,
+            ErrorCode::DuplicateKey,
+        ),
+    ] {
+        let error = parse_draw_record(input.as_bytes()).expect_err("only absent ids default");
+        assert_eq!(error.code, expected, "{input}");
+    }
+}
+
+#[test]
+fn draw_colour_aliases_serialize_as_existing_palette_tokens() {
+    for (alias, token, canonical) in [
+        ("yellow", Token::Amber, "amber"),
+        ("grey", Token::Gray, "gray"),
+        ("brown", Token::Orange, "orange"),
+        ("navy", Token::Blue, "blue"),
+        ("cyan", Token::Teal, "teal"),
+    ] {
+        let input = format!(
+            r#"{{"step":{{"id":"s","put":[{{"node":{{"id":"a","label":"A","color":"{alias}"}}}}]}}}}"#
+        );
+        let record = parse_draw_record(input.as_bytes()).expect("known colour alias");
+        let saved = serde_json::to_value(&record).expect("canonical record");
+        assert_eq!(
+            saved["step"]["put"][0]["node"]["color"], canonical,
+            "{alias}"
+        );
+        let Record::Step(step) = record else {
+            panic!("step")
+        };
+        let [kumochi_scene::Op::Node(node)] = &*step.put else {
+            panic!("node")
+        };
+        assert_eq!(node.color, Some(Color::Token(token)), "{alias}");
+    }
+}
+
+#[test]
+fn generated_screen_step_ids_do_not_depend_on_private_boxes() {
+    use kumochi_scene::{parse_screen_draw_record_at, screen::without_boxes};
+
+    let raw = r#"{"step":{"put":[{"highlight":{"id":"mark","target":{"box":[1,2,10,20]}}},{"callout":{"id":"note","target":{"box":[3,4,30,40]},"text":"Value"}}]}}"#;
+    let parsed = |bytes: &[u8]| {
+        let Record::Step(step) = parse_screen_draw_record_at(bytes, 1).expect("two marks") else {
+            panic!("step");
+        };
+        step
+    };
+    let first = parsed(raw.as_bytes());
+    let second = parsed(
+        raw.replace("[1,2,10,20]", "[5,6,12,20]")
+            .replace("[3,4,30,40]", "[6,7,33,44]")
+            .as_bytes(),
+    );
+    assert_ne!(
+        first, second,
+        "the live geometry still reflects the picture"
+    );
+    assert_eq!(
+        without_boxes(&first),
+        without_boxes(&second),
+        "neither stored boxes nor generated ids carry the live geometry"
+    );
 }
 
 #[test]

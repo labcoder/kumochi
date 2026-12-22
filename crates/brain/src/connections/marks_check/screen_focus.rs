@@ -246,20 +246,22 @@ fn mark(args: &str, thing: &Thing) -> Option<Marks> {
     let (records, trailing) = validate_draw(args.as_bytes()).ok()?.records.into_parts();
     let (end, steps) = records.split_last()?;
     if trailing
-        || !matches!(end, Record::End(_))
-        || steps.iter().any(|r| matches!(r, Record::End(_)))
+        || !matches!(end.record, Record::End(_))
+        || steps.iter().any(|r| matches!(r.record, Record::End(_)))
     {
         return None;
     }
     let mut says = String::new();
-    let Verdict::Accepted(marks) =
-        check_records(records.into_iter().map(|r| Some(Ok(r))), SIZE, |step| {
+    let Verdict::Accepted(marks) = check_records(
+        records.into_iter().map(|r| Some(Ok(r.record))),
+        SIZE,
+        |step| {
             if let Some(say) = &step.say {
                 says.push_str(say.as_str());
                 says.push('\n');
             }
-        })
-    else {
+        },
+    ) else {
         return None;
     };
     let (truth, _) = truths(&[thing], SIZE);
