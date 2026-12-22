@@ -2199,6 +2199,7 @@ fn a_failed_paint_is_not_a_fit_refusal() {
         draw_labels(&mut page, &mut sheet, &input, part, 2.0),
         Ok(())
     );
+    assert_eq!(sheet.placed().len(), 3);
     for (placed, (prim, x)) in sheet.placed().iter().zip([(0, 0), (1, 198), (2, 396)]) {
         assert_eq!(placed.prim, prim);
         assert_eq!(placed.cell, [x, 0, 198, 36]);

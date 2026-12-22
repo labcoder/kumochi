@@ -1536,7 +1536,7 @@ has its own, below; on any other system there is no raster, so every label fails
   If `EndDraw` fails, the page is dropped and the raster stays unmade. The current labeled build,
   if any, fails with `Label`; a later labeled build or a warm from cold can make a fresh page.
 - **A part.** `Sheet` shapes each label once at its logical size. Before any ink is drawn, it
-  tries the requested cell sizes on a copy of its shelf. If a scaled cell is limited or the
+  tries the requested cell sizes on a copy of its shelf. If a layout hits a logical limit or the
   larger cells don't fit, it packs the same layouts at 1×. It keeps at most `MAX_LABELS` native
   layouts in a list reserved once by the raster, then draws just the admitted plan and releases
   the layouts. Each label's UTF-16 scratch copy
@@ -1634,7 +1634,7 @@ vertices a label:
   with text count, so a shape at another pose doesn't make the labels beside it bigger, and a
   screen scene is floored by its stable placement, since an entrance scales its first frames
   down (Grow starts at a tenth of it). Split geometries stay at 1×. At a larger scale, a
-  full page or a page limit on wrapping or height selects a 1× plan before painting.
+  full page or a logical limit on wrapping or height selects a 1× plan before painting.
   Drawing divides each cell and its ink's origin by the stored scale. At matching zoom a
   texel covers one pixel. Later poses resample the cached atlas without shaping text again.
 - **Colour.** The texel is premultiplied, so the label's and the record's opacity scale it once,
