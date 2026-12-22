@@ -191,6 +191,150 @@ fn open_stroke(item: &Item) -> Vec<Vec2> {
     painted::connected_stroke(&item.primitives).expect("the painted stroke is connected")
 }
 
+fn assert_unlabelled_arrow_clears_chain(dir: &str, nodes: usize, from: usize, to: usize) {
+    let mut scene = SceneState::begin(header()).expect("scene");
+    let mut budget = GlobalBudget::default();
+    let before = LayoutState::new(&scene);
+    let mut put = vec![json!({"diagram":{"id":"flow","dir":dir}})];
+    for i in 0..nodes {
+        put.push(json!({"node":{"id":format!("n{i}"),"in":"flow","label":format!("Box {i}")}}));
+    }
+    for i in 1..nodes {
+        put.push(json!({"edge":{
+            "id":format!("e{i}"),"in":"flow","from":format!("n{}",i-1),"to":format!("n{i}")
+        }}));
+    }
+    let (from, to) = (format!("n{from}"), format!("n{to}"));
+    put.push(json!({"edge":{"id":"detour","in":"flow","from":from,"to":to}}));
+    let committed = committed(&mut scene, &mut budget, json!({"id":"chain","put":put}));
+    let prepared = picture(&scene, committed, &before, &mut Measure::default()).expect("drawing");
+    let edge = item(&prepared.after, "detour");
+    let segments = open_stroke_points(&edge).windows(2).map(|p| {
+        let stroke = Vec2::new(2.0, 2.0);
+        Rect::centered(p[0], stroke).union(Rect::centered(p[1], stroke))
+    });
+    for i in 1..nodes - 1 {
+        let box_item = item(&prepared.after, &format!("n{i}"));
+        assert_eq!(edge.parent, box_item.parent, "compare in the same group");
+        assert!(
+            segments
+                .clone()
+                .all(|segment| !segment.intersects(box_item.bounds)),
+            "{from} -> {to} crosses box {i}"
+        );
+    }
+}
+
+#[test]
+fn unlabelled_three_node_return_clears_the_middle_box() {
+    assert_unlabelled_arrow_clears_chain("right", 3, 2, 0);
+}
+
+#[test]
+fn unlabelled_four_node_return_clears_both_middle_boxes() {
+    assert_unlabelled_arrow_clears_chain("right", 4, 3, 0);
+}
+
+#[test]
+fn unlabelled_forward_skip_clears_the_middle_box() {
+    assert_unlabelled_arrow_clears_chain("right", 3, 0, 2);
+}
+
+#[test]
+fn unlabelled_downward_return_clears_the_middle_box() {
+    assert_unlabelled_arrow_clears_chain("down", 3, 2, 0);
+}
+
+#[test]
+fn unlabelled_downward_forward_skip_clears_the_middle_box() {
+    assert_unlabelled_arrow_clears_chain("down", 3, 0, 2);
+}
+
+#[test]
+fn an_unrelated_box_over_a_port_keeps_the_existing_arrow() {
+    let mut scene = SceneState::begin(header()).expect("scene");
+    let mut budget = GlobalBudget::default();
+    let mut measure = Measure::default();
+    let empty = LayoutState::new(&scene);
+    let first = committed(
+        &mut scene,
+        &mut budget,
+        json!({"id":"first","put":[
+            {"diagram":{"id":"flow"}},
+            {"node":{"id":"a","in":"flow","label":"Start"}},
+            {"node":{"id":"b","in":"flow","label":"End"}},
+            {"edge":{"id":"route","in":"flow","from":"a","to":"b"}}
+        ]}),
+    );
+    let first = picture(&scene, first, &empty, &mut measure).expect("original arrow");
+    let original = item(&first.after, "route");
+    let arrow = open_stroke_points(&original);
+    let start = paint_transform(&first.after, original.handle).point(arrow[0]);
+    let one_more = committed(
+        &mut scene,
+        &mut budget,
+        json!({"id":"second","put":[{"node":{"id":"wall","in":"flow","label":"Wall"}}]}),
+    );
+    let one_more = picture(&scene, one_more, &first.after, &mut measure).expect("place wall");
+    let offset = start - bounds(&one_more.after, "wall").center();
+    let blocked = committed(
+        &mut scene,
+        &mut budget,
+        json!({"id":"third","put":[{"anim":{"target":"wall","track":"pos",
+            "keys":[[0,[offset.x,offset.y]]]}}]}),
+    );
+    let blocked = picture(&scene, blocked, &one_more.after, &mut measure).expect("keep arrow");
+    assert!(bounds(&blocked.after, "wall").intersects(Rect::centered(start, Vec2::new(2.0, 2.0))));
+    let kept = item(&blocked.after, "route");
+    assert_eq!(
+        kept.primitives, original.primitives,
+        "no detour can leave the covered port"
+    );
+}
+
+#[test]
+fn a_cross_group_arrow_keeps_its_stroke_when_a_detour_would_exceed_the_routing_limit() {
+    let mut scene = SceneState::begin(header()).expect("scene");
+    let mut budget = GlobalBudget::default();
+    let mut measure = Measure::default();
+    let empty = LayoutState::new(&scene);
+    let first = committed(
+        &mut scene,
+        &mut budget,
+        json!({"id":"first","put":[
+            {"diagram":{"id":"flow","dir":"right"}},
+            {"diagram":{"id":"left","in":"flow"}},
+            {"diagram":{"id":"right","in":"flow"}},
+            {"node":{"id":"a","in":"left","label":"Start"}},
+            {"node":{"id":"b","in":"right","label":"End"}},
+            {"edge":{"id":"route","in":"flow","from":"a","to":"b"}},
+            {"node":{"id":"wall","in":"flow","label":"Wall"}}
+        ]}),
+    );
+    let first = picture(&scene, first, &empty, &mut measure).expect("original arrow");
+    let original = item(&first.after, "route");
+    let transform = paint_transform(&first.after, original.handle);
+    let path = open_stroke_points(&original);
+    let start = transform.point(path[0]);
+    let end = transform.point(path[path.len() - 1]);
+    let wall = bounds(&first.after, "wall");
+    let offset = start + Vec2::new(wall.size.x * 0.5 + 4.0, 0.0) - wall.center();
+    let blocked = committed(
+        &mut scene,
+        &mut budget,
+        json!({"id":"second","put":[{"anim":{"target":"wall","track":"pos",
+            "keys":[[0,[offset.x,offset.y]]]}}]}),
+    );
+    let blocked = picture(&scene, blocked, &first.after, &mut measure).expect("keep arrow");
+    let wall = bounds(&blocked.after, "wall");
+    assert!(start.x < wall.origin.x && wall.max().x < end.x);
+    assert!(wall.origin.y < start.y && start.y < wall.max().y);
+    assert_eq!(
+        item(&blocked.after, "route").primitives,
+        original.primitives
+    );
+}
+
 fn horizontal_ends(path: &[Vec2]) -> [Vec2; 2] {
     let mut ends = [*path.first().expect("start"), *path.last().expect("end")];
     ends.sort_by(|a, b| a.x.total_cmp(&b.x));
