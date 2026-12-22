@@ -1,15 +1,23 @@
 //! The richest backdrop the system can draw behind the dock: Blurred on Windows 11 or later with
-//! transparency effects on. The shell starts at Solid and learns otherwise only from this watch, so
-//! any failure here leaves the dock Solid.
+//! transparency effects on and no contrast theme. The shell starts at Solid and learns otherwise
+//! only from this watch, so any failure here leaves the dock Solid. Only the UI thread reads the
+//! settings and tells the shell: whatever hears of a change posts [`CHANGED`] to the dock's window.
 
 use std::cell::RefCell;
-use std::sync::{Arc, Mutex};
+use std::ptr;
+use std::sync::atomic::{AtomicPtr, Ordering};
 
 use async_channel::Sender;
 use windows::Foundation::TypedEventHandler;
 use windows::UI::ViewManagement::UISettings;
 use windows::Wdk::System::SystemServices::RtlGetVersion;
+use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::System::SystemInformation::OSVERSIONINFOW;
+use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
+use windows::Win32::UI::WindowsAndMessaging::{
+    PostMessageW, SPI_GETHIGHCONTRAST, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW,
+    WM_APP,
+};
 use windows::core::{IInspectable, Ref};
 
 use crate::platform::shell::NativeEvent;
@@ -19,22 +27,58 @@ use crate::ui::theme::Backdrop;
 /// privately for its per-view backdrop.
 const FIRST_BUILD: u32 = 22_000;
 
+/// Tells the dock's window to read the settings again. `NativeShell`'s own messages start
+/// at `WM_APP + 1`.
+pub(super) const CHANGED: u32 = WM_APP + 0x400;
+
+/// The dock's window from its bind to its end, for a change heard on a thread of Windows' own.
+static DOCK: AtomicPtr<core::ffi::c_void> = AtomicPtr::new(ptr::null_mut());
+
 thread_local! {
     /// The UI thread's subscription, from `start` to `stop`.
     static WATCH: RefCell<Option<Watch>> = const { RefCell::new(None) };
 }
 
 struct Watch {
+    natives: Sender<NativeEvent>,
     settings: UISettings,
-    token: i64,
+    effects: i64,
+}
+
+impl Watch {
+    fn new(natives: Sender<NativeEvent>) -> Result<Self, Unwatched> {
+        let settings = UISettings::new().map_err(|_| Unwatched::Read)?;
+        let handler = TypedEventHandler::new(|_: Ref<'_, UISettings>, _: Ref<'_, IInspectable>| {
+            // Before the bind there is no window to tell, and the bind reads the settings again.
+            let dock = DOCK.load(Ordering::Acquire);
+            if !dock.is_null() {
+                heard(HWND(dock));
+            }
+            Ok(())
+        });
+        let effects = settings
+            .AdvancedEffectsEnabledChanged(&handler)
+            .map_err(|_| Unwatched::Follow)?;
+        Ok(Self {
+            natives,
+            settings,
+            effects,
+        })
+    }
+
+    fn tell(&self) {
+        let drawable = drawable(self.settings.AdvancedEffectsEnabled().ok(), contrast());
+        // The channel is unbounded; it is closed only once the shell has gone.
+        drop(self.natives.try_send(NativeEvent::Drawable(drawable)));
+    }
 }
 
 impl Drop for Watch {
     fn drop(&mut self) {
-        // A handler Windows keeps only sends into a channel that the retired shell ignores.
+        // A handler Windows keeps only posts to a window that no longer reads.
         drop(
             self.settings
-                .RemoveAdvancedEffectsEnabledChanged(self.token),
+                .RemoveAdvancedEffectsEnabledChanged(self.effects),
         );
     }
 }
@@ -48,49 +92,79 @@ pub(crate) enum Unwatched {
     Follow,
 }
 
-/// Tells `natives` the richest backdrop the system can draw, now and at each change. It subscribes before the
-/// first read, so no change can fall between the two. Runs on the UI thread, which can't log, so
-/// a failure goes back to the caller.
+/// Tells `natives` the richest backdrop the system can draw, now, at the dock's bind and at each
+/// change after it. Runs on the UI thread, which can't log, so a failure goes back to the caller.
 pub(super) fn start(natives: Sender<NativeEvent>) -> Result<(), Unwatched> {
     if os_build() < FIRST_BUILD {
         return Ok(());
     }
-    let settings = UISettings::new().map_err(|_| Unwatched::Read)?;
-    let gate = Arc::new(Mutex::new(natives));
-    let heard = Arc::clone(&gate);
-    let handler = TypedEventHandler::new(
-        move |changed: Ref<'_, UISettings>, _: Ref<'_, IInspectable>| {
-            if let (Some(settings), Ok(natives)) = (changed.as_ref(), heard.lock()) {
-                tell(&natives, settings);
-            }
-            Ok(())
-        },
-    );
-    let token = settings
-        .AdvancedEffectsEnabledChanged(&handler)
-        .map_err(|_| Unwatched::Follow)?;
-    // A change being told holds the gate, and its read is at least as new as this one would be.
-    if let Ok(natives) = gate.try_lock() {
-        tell(&natives, &settings);
-    }
-    WATCH.with(|watch| *watch.borrow_mut() = Some(Watch { settings, token }));
+    WATCH.set(Some(Watch::new(natives)?));
+    changed();
     Ok(())
+}
+
+/// The dock's window is bound, so it hears changes from here on.
+pub(super) fn follow(dock: HWND) {
+    DOCK.store(dock.0, Ordering::Release);
+    changed();
+}
+
+/// Has the dock's window read the settings in a turn of its own. Any thread may call this, and it
+/// waits for nothing.
+pub(super) fn heard(dock: HWND) {
+    // SAFETY: posts a message with no pointer; a window that has gone refuses it.
+    drop(unsafe { PostMessageW(Some(dock), CHANGED, WPARAM(0), LPARAM(0)) });
+}
+
+/// Reads both settings and tells the shell, on the UI thread.
+pub(super) fn changed() {
+    WATCH.with_borrow(|watch| {
+        if let Some(watch) = watch {
+            watch.tell();
+        }
+    });
+}
+
+/// `dock` has gone: nothing is posted to it, nor to a later window with its handle.
+pub(super) fn forget(dock: HWND) {
+    // Another window bound since keeps its place.
+    DOCK.compare_exchange(dock.0, ptr::null_mut(), Ordering::AcqRel, Ordering::Relaxed)
+        .ok();
 }
 
 /// Ends the subscription.
 pub(super) fn stop() {
-    WATCH.with(|watch| drop(watch.borrow_mut().take()));
+    drop(WATCH.take());
 }
 
-/// One read and its send, under the gate, so the shell hears the reads in the order they were made.
-fn tell(natives: &Sender<NativeEvent>, settings: &UISettings) {
-    let drawable = if settings.AdvancedEffectsEnabled().unwrap_or(false) {
+/// What the dock may show, from the transparency setting and whether a contrast theme is on; a
+/// setting that can't be read is none, and leaves it Solid.
+fn drawable(effects: Option<bool>, contrast: Option<bool>) -> Backdrop {
+    if effects == Some(true) && contrast == Some(false) {
         Backdrop::Blurred
     } else {
         Backdrop::Solid
+    }
+}
+
+/// Whether a contrast theme is on; none when it can't be read.
+fn contrast() -> Option<bool> {
+    let size = u32::try_from(size_of::<HIGHCONTRASTW>()).expect("the structure's size fits");
+    let mut read = HIGHCONTRASTW {
+        cbSize: size,
+        ..HIGHCONTRASTW::default()
     };
-    // The channel is unbounded; it is closed only once the shell has gone.
-    drop(natives.try_send(NativeEvent::Drawable(drawable)));
+    // SAFETY: `read` is a live, writable structure of the size passed, as this action requires.
+    let known = unsafe {
+        SystemParametersInfoW(
+            SPI_GETHIGHCONTRAST,
+            size,
+            Some((&raw mut read).cast()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+    };
+    known.ok()?;
+    Some(read.dwFlags.contains(HCF_HIGHCONTRASTON))
 }
 
 fn os_build() -> u32 {
@@ -111,5 +185,44 @@ fn os_build() -> u32 {
 impl crate::platform::Log for Unwatched {
     fn log(self) {
         tracing::warn!("{self}");
+    }
+}
+
+#[cfg(test)]
+pub(super) mod tests {
+    use async_channel::Receiver;
+
+    use super::{Backdrop, NativeEvent, WATCH, Watch, contrast, drawable};
+
+    /// This thread's watch, whatever the Windows build, and what it tells.
+    pub(in crate::platform::windows) fn watched() -> Receiver<NativeEvent> {
+        let (natives, told) = async_channel::unbounded();
+        WATCH.set(Some(
+            Watch::new(natives).expect("this Windows has the settings"),
+        ));
+        told
+    }
+
+    /// Mutations: ignore the contrast theme; read an unknown setting as no contrast theme.
+    #[test]
+    fn the_dock_is_solid_under_a_contrast_theme_or_an_unread_setting() {
+        assert_eq!(drawable(Some(true), Some(false)), Backdrop::Blurred);
+        for (effects, contrast) in [
+            (Some(true), Some(true)),
+            (Some(false), Some(false)),
+            (None, Some(false)),
+            (Some(true), None),
+        ] {
+            assert_eq!(
+                drawable(effects, contrast),
+                Backdrop::Solid,
+                "{effects:?}, {contrast:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn this_windows_says_whether_a_contrast_theme_is_on() {
+        assert!(contrast().is_some());
     }
 }

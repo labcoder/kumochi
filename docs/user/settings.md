@@ -20,7 +20,7 @@ into its controls. Under **Appearance**,
 **Theme** offers **Match system**, **Dusk**, or **Day**. You can also choose a **Backdrop**: **Glass**
 (on macOS 26 and later, the default there), **Blurred** where the system supports blur, or
 **Solid**. A choice is listed only where the system can draw it. If it can't, the dock uses the
-richest one it can, or Solid when transparency is reduced, without changing your preference. The backdrop is for the dock's peek and panel; Kumochi's
+richest one it can, or Solid when transparency is reduced or a Windows contrast theme is on, without changing your preference. The backdrop is for the dock's peek and panel; Kumochi's
 own window, from **Open as window**, is always solid. Each choice is a picture of it over a round button; use the
 arrow keys to change a focused choice. **General** has **Kumo’s name** and **Your name**, which
 save when you press Enter or leave the field. Esc puts the saved name back, and the next Esc

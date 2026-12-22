@@ -1614,6 +1614,27 @@ fn key_up_processed_at_its_receipt_deadline_does_not_start_another_wait() {
     );
 }
 
+#[test]
+fn a_tick_later_than_the_cursor_read_does_not_postdate_the_trail() {
+    let mut rig = Rig::new();
+    let start = Instant::now();
+    let read = start + Duration::from_millis(7);
+    rig.drawings.primary = PRIMARY_1440;
+    rig.drawings.cursor = Box::new(move || Some((PhysicalPoint([200, 100]), read)));
+    rig.drawings
+        .start_line(GestureId(1), PhysicalPoint([100, 100]), start);
+    let tick = rig.stage().tick_at(start + Duration::from_millis(21), None);
+    rig.driver().stage(tick);
+
+    let line = rig.drawings.hold_line().expect("the sampled trail");
+    let samples: Vec<_> = line
+        .samples
+        .iter()
+        .map(|sample| (sample.offset, sample.born_ms))
+        .collect();
+    assert_eq!(samples, [([100, 100], 7), ([200, 100], 7)]);
+}
+
 /// With no line running, a tick at rest asks for no other. Mutation: keep ticking with no line.
 #[test]
 fn a_tick_after_the_line_stopped_asks_for_no_other() {
