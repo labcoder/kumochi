@@ -127,7 +127,7 @@ pub(super) fn panel(mtm: MainThreadMarker) -> Option<Retained<NSWindow>> {
     apart(window, [host.as_ref(), dock.as_ref()])
 }
 
-/// The text view of the multi-line input `node` mounts in `window`, while it's editable. Single-line,
+/// The text view of the multi-line input `node` mounts in `window`. Single-line,
 /// secure and sensitive fields edit in other classes, so they're never returned.
 pub(super) fn area_editor(
     mtm: MainThreadMarker,
@@ -137,9 +137,10 @@ pub(super) fn area_editor(
     let mut views = vec![native_view(mtm, node)?];
     while let Some(view) = views.pop() {
         if view.class().name().to_bytes() == b"NshTextView" {
-            return view.downcast::<NSTextView>().ok().filter(|editor| {
-                editor.isEditable() && editor.window().as_deref() == Some(window)
-            });
+            return view
+                .downcast::<NSTextView>()
+                .ok()
+                .filter(|editor| editor.window().as_deref() == Some(window));
         }
         views.extend(view.subviews().iter());
     }

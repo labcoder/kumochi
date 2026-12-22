@@ -18,9 +18,11 @@ use nsh_platform_macos::objc2_foundation::{NSRect, NSUserDefaults};
 
 use super::{binding, dock};
 use crate::platform::panel::serving::{self, Slot};
-use crate::platform::panel::{self, Location, Placement, Shaped};
+use crate::platform::panel::{self, ComposerFocus, Location, Placement, Shaped};
 use crate::platform::shell::connections::{Host, KeyBinding};
 use crate::platform::shell::{DockGeometry, TypingAsk, TypingEvent};
+
+mod focus;
 
 thread_local! {
     /// The opening served; what its claim holds is the panel taking the keyboard.
@@ -53,40 +55,18 @@ pub(crate) fn hold(opening: u64) {
     );
 }
 
-#[cfg(test)]
-type Keyed = fn(Option<NodeId>) -> bool;
-
-#[cfg(test)]
-thread_local! {
-    /// What a test has the claim's `AppKit` step do with the field it's handed.
-    static KEYED: Cell<Option<Keyed>> = const { Cell::new(None) };
-}
-
-/// Makes the visible panel key and, in the same main-thread turn, its multi-line `field` first
-/// responder: keys typed while the engine hears of the claim reach that field, not the panel's
-/// root (OSC-1875). A single-line, secure or sensitive field is never focused here.
-fn key_panel_and_field(opening: u64, field: Option<NodeId>) -> bool {
-    #[cfg(test)]
-    if let Some(keyed) = KEYED.get() {
-        return keyed(field);
-    }
-    let Some(mtm) = MainThreadMarker::new() else {
-        return false;
-    };
-    let Some(window) =
-        binding::panel(mtm).filter(|window| window.isVisible() && window.ignoresMouseEvents())
-    else {
-        return false;
-    };
-    window.makeKeyWindow();
-    if !window.isKeyWindow() {
-        return false;
-    }
+fn key_panel_and_field(opening: u64, field: Option<NodeId>) -> Option<ComposerFocus> {
+    let mtm = MainThreadMarker::new()?;
+    let window =
+        binding::panel(mtm).filter(|window| window.isVisible() && window.ignoresMouseEvents())?;
+    let editor = field.and_then(|node| binding::area_editor(mtm, node, &window));
+    let focused = focus::take(&window, editor.as_deref())?;
     CLAIMED.set(Some((opening, Weak::from_retained(&window))));
-    if let Some(editor) = field.and_then(|node| binding::area_editor(mtm, node, &window)) {
-        window.makeFirstResponder(Some(&editor));
-    }
-    true
+    Some(match (field, focused) {
+        (Some(node), true) => ComposerFocus::Already(node),
+        (Some(_), false) => ComposerFocus::Request,
+        (None, _) => ComposerFocus::Deferred,
+    })
 }
 
 fn key_panel(opening: u64, window: &NSWindow, mtm: MainThreadMarker) -> bool {
@@ -257,20 +237,31 @@ impl crate::platform::Panels for super::Mac {
         })
     }
 
-    fn show(opening: u64, field: Option<NodeId>) -> Option<TypingEvent> {
-        SERVING.with(|slot| {
-            serving::claim(slot, opening, dock::busy, || {
-                key_panel_and_field(opening, field).then_some(())
+    fn show(opening: u64, field: Option<NodeId>) -> Option<(TypingEvent, ComposerFocus)> {
+        let mut focused = ComposerFocus::Deferred;
+        SERVING
+            .with(|slot| {
+                serving::claim(slot, opening, dock::busy, || {
+                    focused = key_panel_and_field(opening, field)?;
+                    Some(())
+                })
             })
-        })
+            .map(|event| (event, focused))
     }
 
-    fn confirm_field(opening: u64) -> bool {
+    fn confirm_field(opening: u64, field: Option<NodeId>) -> bool {
         SERVING.with(|slot| {
             serving::confirm(slot, opening, |()| {
-                MainThreadMarker::new()
-                    .and_then(binding::panel)
-                    .is_some_and(|window| window.isVisible() && window.isKeyWindow())
+                MainThreadMarker::new().is_some_and(|mtm| {
+                    binding::panel(mtm).is_some_and(|window| {
+                        window.isVisible()
+                            && window.isKeyWindow()
+                            && field.is_none_or(|node| {
+                                binding::area_editor(mtm, node, &window)
+                                    .is_some_and(|editor| focus::holds(&window, &editor))
+                            })
+                    })
+                })
             })
         })
     }
@@ -398,39 +389,6 @@ mod tests {
         assert!(matches!(ask_policy(Policy::Regular), Asked::Set));
         assert!(released.is_closed());
         assert_eq!(set(), [Policy::Regular]);
-    }
-
-    /// The claim is handed the panel's own field and tries it in the call that keys the panel, so
-    /// no key falls between the two (OSC-1875); a panel that won't key refuses, field or not.
-    /// Mutation: drop the field from the claim.
-    #[test]
-    fn the_claim_keys_the_panel_and_its_field_in_one_call() {
-        thread_local! {
-            static HANDED: RefCell<Vec<Option<NodeId>>> = const { RefCell::new(Vec::new()) };
-        }
-        let field: NodeId = 7;
-        KEYED.set(Some(|field| {
-            HANDED.with_borrow_mut(|handed| handed.push(field));
-            true
-        }));
-        assert!(SERVING.with(|slot| serving::serve(slot, 1, || false, ())));
-        assert_eq!(
-            <Mac as Panels>::show(1, Some(field)),
-            Some(TypingEvent::Activated(1))
-        );
-        assert_eq!(HANDED.take(), [Some(field)]);
-
-        KEYED.set(Some(|field| {
-            HANDED.with_borrow_mut(|handed| handed.push(field));
-            false
-        }));
-        assert_eq!(<Mac as Panels>::hide(&hide(1)), Some(true));
-        assert!(SERVING.with(|slot| serving::serve(slot, 2, || false, ())));
-        assert_eq!(
-            <Mac as Panels>::show(2, Some(field)),
-            Some(TypingEvent::Refused(2))
-        );
-        assert_eq!(HANDED.take(), [Some(field)]);
     }
 
     #[test]

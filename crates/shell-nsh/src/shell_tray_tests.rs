@@ -686,10 +686,12 @@ fn mounted_general(
             navigation.settings(Some(SettingsTarget::Section(Section::General)));
             let header = Header::mounted(navigation, None);
             header.admitted.set(true);
+            let state = ViewState::new();
             Mount {
                 header,
                 field: element_ref(),
-                state: ViewState::new(),
+                editor: crate::platform::box_editor::BoxEditor::new(state.editors()),
+                state,
                 mood: None,
                 settings: Some(settings),
                 window: window.then(nsh_core::element::desktop::current_window),

@@ -133,11 +133,12 @@ impl crate::platform::Panels for super::Windows {
             .is_some_and(|shown| binding::panel() == Some(shown.window))
     }
 
-    fn show(opening: u64, _field: Option<NodeId>) -> Option<TypingEvent> {
+    fn show(opening: u64, _field: Option<NodeId>) -> Option<(TypingEvent, panel::ComposerFocus)> {
         serving::show(opening, focus::activate, focus::foreground)
+            .map(|event| (event, panel::ComposerFocus::Request))
     }
 
-    fn confirm_field(opening: u64) -> bool {
+    fn confirm_field(opening: u64, _field: Option<NodeId>) -> bool {
         serving::confirm_field(opening)
     }
 

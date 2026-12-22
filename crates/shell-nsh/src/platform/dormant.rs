@@ -276,11 +276,17 @@ impl<T: DormantPanels> Panels for T {
         false
     }
 
-    fn show(opening: u64, _field: Option<NodeId>) -> Option<TypingEvent> {
-        Some(TypingEvent::Refused(opening))
+    fn show(
+        opening: u64,
+        _field: Option<NodeId>,
+    ) -> Option<(TypingEvent, super::panel::ComposerFocus)> {
+        Some((
+            TypingEvent::Refused(opening),
+            super::panel::ComposerFocus::Deferred,
+        ))
     }
 
-    fn confirm_field(_opening: u64) -> bool {
+    fn confirm_field(_opening: u64, _field: Option<NodeId>) -> bool {
         false
     }
 
@@ -338,7 +344,7 @@ mod tests {
                 Idle::frame(4, Position::BottomCenter, None).map(|frame| matches!(frame, Ok(None))),
                 Idle::show(4, None),
                 Idle::lays_out_in_panel(nsh_core::ROOT_ID),
-                Idle::confirm_field(4),
+                Idle::confirm_field(4, None),
                 Idle::depart(4),
                 Idle::hide(&ask),
                 Idle::panel_shown(),
@@ -347,7 +353,10 @@ mod tests {
                 None,
                 false,
                 Some(true),
-                Some(TypingEvent::Refused(4)),
+                Some((
+                    TypingEvent::Refused(4),
+                    crate::platform::panel::ComposerFocus::Deferred
+                )),
                 false,
                 false,
                 None,

@@ -715,10 +715,11 @@ pub(crate) trait Panels {
     /// in front, `Refused` when it can't be, `Shown` for an opening already tried. `None` to ask
     /// again inside a dock turn. `field` is the panel's own input, which a platform may focus in
     /// the same turn.
-    fn show(opening: u64, field: Option<NodeId>) -> Option<TypingEvent>;
+    fn show(opening: u64, field: Option<NodeId>) -> Option<(TypingEvent, panel::ComposerFocus)>;
 
-    /// Whether the activated panel still holds the keyboard for `opening`, so its field counts.
-    fn confirm_field(opening: u64) -> bool;
+    /// Whether the activated panel still holds the keyboard for `opening`. If an early `field`
+    /// was reported, it must still be the first responder.
+    fn confirm_field(opening: u64, field: Option<NodeId>) -> bool;
 
     /// Where the foreground went while `opening` is lost; `None` once it isn't served. A window
     /// of Kumochi's own process, such as the quit question or the pop-out, is never `Elsewhere`.
