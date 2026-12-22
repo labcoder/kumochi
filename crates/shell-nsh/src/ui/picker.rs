@@ -342,6 +342,7 @@ fn choice_row(
 
 #[cfg(test)]
 mod tests {
+    use kumochi_protocol::message::ConnectionKind;
     use nsh_core::element::{Component, Environment, NoEvent, Root, Scope};
     use nsh_core::platform::Idiom;
     use nsh_core::tailwind::state::HOVERED;
@@ -377,7 +378,16 @@ mod tests {
             let chip = nsh_core::element::computed(|| ChipShown {
                 picker: Some(PickerShown {
                     query: String::new(),
-                    groups: Vec::new(),
+                    groups: vec![(
+                        ConnectionKind::ChatGpt,
+                        (1..=48)
+                            .map(|place| ModelRow {
+                                place,
+                                name: format!("Model {place}"),
+                                picked: false,
+                            })
+                            .collect(),
+                    )],
                     highlight: None,
                     levels: Vec::new(),
                     level: None,
@@ -411,6 +421,28 @@ mod tests {
             searches, 1,
             "one picker's search field, the admitted host's"
         );
+        let said = |items: &[MountItem], words| {
+            items
+                .iter()
+                .any(|item| matches!(item, MountItem::Text { text, .. } if text.text == words))
+        };
+        assert!(said(&items, "Model 1"));
+        assert!(!said(&items, "Model 48"), "far rows aren't mounted yet");
+        let (list, height) = items
+            .iter()
+            .find_map(|item| match item {
+                MountItem::ScrollContent { id, size } => Some((*id, size.height)),
+                _ => None,
+            })
+            .expect("the open model list has a scroll range");
+        let viewport = core.measure(list).expect("model viewport").frame.size;
+        core.set_scroll_offset(
+            list,
+            nsh_core::geometry::point(Points(0.0), height - viewport.height),
+            0,
+        );
+        let at_end = core.commit().expect("the model list scrolls").items;
+        assert!(said(&at_end, "Model 48"));
     }
 
     #[test]
