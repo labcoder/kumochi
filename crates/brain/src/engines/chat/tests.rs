@@ -95,7 +95,7 @@ fn a_stored_round_is_sent_as_one_assistant_message_then_its_results() {
             r#"{"id":"call_0","type":"function","function":{"name":"draw","arguments":"{}"}},"#,
             r#"{"id":"call_1","type":"function","function":{"name":"draw","arguments":"{\"shapes\":[]}"}}]},"#,
             r#"{"role":"tool","tool_call_id":"call_0","content":"one"},{"role":"tool","tool_call_id":"call_1","content":"two"},"#,
-            r#"{"role":"assistant","content":"Done."},{"role":"user","content":"Next"}],"stream":true}"#,
+            r#"{"role":"assistant","content":"Done."},{"role":"user","content":"Next"}],"max_tokens":4096,"stream":true}"#,
         ))
     );
 }
@@ -114,7 +114,7 @@ fn a_call_with_no_text_before_it_gets_an_empty_assistant_message() {
         Ok(concat!(
             r#"{"model":"local-model","messages":[{"role":"system","content":"Be brief."},{"role":"user","content":"Draw"},"#,
             r#"{"role":"assistant","content":"","tool_calls":[{"id":"call_0","type":"function","function":{"name":"draw","arguments":"{}"}}]},"#,
-            r#"{"role":"tool","tool_call_id":"call_0","content":"one"},{"role":"user","content":"Next"}],"stream":true}"#,
+            r#"{"role":"tool","tool_call_id":"call_0","content":"one"},{"role":"user","content":"Next"}],"max_tokens":4096,"stream":true}"#,
         ))
     );
 }
@@ -134,7 +134,7 @@ fn a_screens_lines_join_their_user_message_as_notes() {
         Ok(concat!(
             r#"{"model":"local-model","messages":[{"role":"system","content":"Be brief."},"#,
             r#"{"role":"user","content":[{"type":"text","text":"Look\n\nKumochi note:\nA picture.\n\nKumochi note:\nPointed."},"#,
-            r#"{"type":"image_url","image_url":{"url":"data:image/jpeg;base64,/9j/"}}]}],"stream":true}"#,
+            r#"{"type":"image_url","image_url":{"url":"data:image/jpeg;base64,/9j/"}}]}],"max_tokens":4096,"stream":true}"#,
         ))
     );
     let unseen = encoded(vec![
@@ -145,7 +145,7 @@ fn a_screens_lines_join_their_user_message_as_notes() {
         unseen.as_deref(),
         Ok(concat!(
             r#"{"model":"local-model","messages":[{"role":"system","content":"Be brief."},"#,
-            r#"{"role":"user","content":"Look\n\nKumochi note:\nNone."}],"stream":true}"#,
+            r#"{"role":"user","content":"Look\n\nKumochi note:\nNone."}],"max_tokens":4096,"stream":true}"#,
         ))
     );
 }
