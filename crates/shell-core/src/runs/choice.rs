@@ -112,13 +112,10 @@ impl Tracker {
     }
 
     /// What a write that isn't settled yet asks for.
-    pub(super) fn asked(
-        &self,
-        selection: u64,
-        thread: Option<ThreadId>,
-    ) -> Option<Option<&ModelChoice>> {
+    pub(super) fn asked(&self, selection: u64, thread: Option<ThreadId>) -> Option<SavedChoice> {
         let out = self.write.is_some() || self.settle_after.is_some();
-        (out && self.follows(selection, thread?)).then_some(self.asked.as_ref())
+        (out && self.follows(selection, thread?))
+            .then(|| (self.asked.clone()).map_or(SavedChoice::Inherit, SavedChoice::Chosen))
     }
 
     pub(super) fn choice(&self, selection: u64, thread: Option<ThreadId>) -> Choice {

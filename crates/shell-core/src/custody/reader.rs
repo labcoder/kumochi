@@ -35,7 +35,10 @@ impl Reader {
             Choice::Found { choice, .. } => choice
                 .own()
                 .map_or_else(|| Self::unknown(settings), Self::to),
-            Choice::Unknown => match runs.model_asked().map(|own| Self::of_row(own, settings)) {
+            Choice::Unknown => match runs
+                .model_asked()
+                .map(|asked| Self::of_row(asked.own(), settings))
+            {
                 Some(Self::Local) => Self::Local,
                 _ => Self::unknown(settings),
             },

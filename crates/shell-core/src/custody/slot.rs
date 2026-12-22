@@ -418,14 +418,11 @@ impl Slot {
                     && source.basis != out.generation
                     && !(source == out.cond && words.is_empty()) =>
             {
-                let (words_out, local) = (out.words, out.local);
-                self.keep(
-                    Why::NotSent,
-                    Draft {
-                        words: words_out,
-                        local,
-                    },
-                );
+                let draft = Draft {
+                    words: out.words,
+                    local: out.local,
+                };
+                self.keep(Why::NotSent, draft);
                 own = true;
                 words
             }
@@ -485,10 +482,7 @@ impl Slot {
             reserved.left = Some((Draft { words, local }, self.generation));
         }
         self.seen = 0;
-        self.parked = words;
-        if self.parked.is_empty() {
-            self.unmark_local();
-        }
+        self.park(words);
         self.sent_in_field = (sent && !self.parked.is_empty()).then_some((self.generation, 0));
         // shortcut: after a leave that parked a write's words or handed its own to a permit, the
         // field's text isn't the draft, so its late keys are lost; merge them if that bites.
@@ -496,6 +490,14 @@ impl Slot {
         let next = self.waiting.pop()?;
         let (id, _) = fresh();
         Some(self.take(next, id))
+    }
+
+    /// `words` are the draft while no editor writes; nothing is no one's.
+    fn park(&mut self, words: Content) {
+        if words.is_empty() {
+            self.unmark_local();
+        }
+        self.parked = words;
     }
 
     /// Whether `editor` was the last writer to leave.
@@ -529,10 +531,7 @@ impl Slot {
             (None, None) => {
                 let (_, generation) = fresh();
                 self.late_at(generation);
-                if words.is_empty() {
-                    self.unmark_local();
-                }
-                self.parked = words;
+                self.park(words);
                 self.adopt(generation);
                 None
             }

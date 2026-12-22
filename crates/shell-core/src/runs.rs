@@ -570,9 +570,8 @@ impl Runs {
         self.choice.choice(self.revision, self.thread())
     }
 
-    /// The model a write not settled yet asks for on the target, with `None` inside for the
-    /// default; `None` while none is out.
-    pub fn model_asked(&self) -> Option<Option<&ModelChoice>> {
+    /// What a write not settled yet asks for on the target; `None` while none is out.
+    pub fn model_asked(&self) -> Option<SavedChoice> {
         self.choice.asked(self.revision, self.thread())
     }
 
