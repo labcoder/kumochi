@@ -2,7 +2,7 @@
 use kumochi_scene::{
     Admission, Budget, ErrorCode, Frame, GlobalBudget, Handle, Record, SceneState, SceneView, Step,
     StopCut,
-    display::{Item, MeasureError, Prim, TextMeasure, TextStyle},
+    display::{Item, MeasureError, Prim, TextMeasure, TextStyle, WideMeasure},
     geom::{Affine, Rect, Vec2},
     layout::{LayoutState, PrepareInput, PreparedStep, SurfaceGeometry, prepare, recover},
     parse_record,
@@ -263,6 +263,103 @@ fn unlabelled_mermaid_return_clears_the_middle_box() {
         }),
         "C -> A crosses B"
     );
+}
+
+#[test]
+fn labelled_mermaid_bypass_clears_the_screenshot_box() {
+    let mut scene = scene();
+    let mut budget = GlobalBudget::default();
+    let before = LayoutState::new(&scene);
+    let prepared = picture_on(
+        &mut scene,
+        &mut budget,
+        &before,
+        &graph(include_str!("fixtures/mermaid/gates/screenshot-branch.mmd")),
+        SurfaceGeometry::Inline { width: 4000.0 },
+        &mut WideMeasure,
+    );
+    let items = prepared.after.items();
+    let bypass = labelled(&items, "no");
+    let screenshot = bounds(&prepared.after, "Shot");
+    let world = world_transform(&items, bypass);
+    let (points, width, dashed) = stroke(&bypass.primitives).expect("bypass stroke");
+    assert!(dashed);
+    let box_with_stroke = Rect::centered(
+        screenshot.center(),
+        screenshot.size + Vec2::new(width, width),
+    );
+    assert!(
+        points.windows(2).all(|pair| {
+            let [a, b] = [pair[0], pair[1]].map(|point| world.point(point));
+            if !box_with_stroke.intersects(
+                Rect::centered(a, Vec2::default()).union(Rect::centered(b, Vec2::default())),
+            ) {
+                return true;
+            }
+            let lo = box_with_stroke.origin;
+            let hi = box_with_stroke.max();
+            let side = |point: Vec2| (b.x - a.x) * (point.y - a.y) - (b.y - a.y) * (point.x - a.x);
+            let sides = [lo, hi, Vec2::new(lo.x, hi.y), Vec2::new(hi.x, lo.y)].map(side);
+            sides.iter().all(|&s| s > 0.0) || sides.iter().all(|&s| s < 0.0)
+        }),
+        "the no branch crosses the screenshot box"
+    );
+    let chip = |edge: &Item| {
+        edge.primitives
+            .iter()
+            .find_map(|prim| match prim {
+                Prim::Rect { rect, .. } => Some(*rect),
+                _ => None,
+            })
+            .expect("edge label chip")
+    };
+    let no = world.bounds(chip(bypass));
+    let yes = labelled(&items, "yes");
+    assert!(!no.intersects(world_transform(&items, yes).bounds(chip(yes))));
+    for node in ["You", "Shell", "Brain", "Check", "Shot", "Model"] {
+        assert!(!no.intersects(bounds(&prepared.after, node)), "{node}");
+    }
+    assert!(points.windows(2).any(|pair| {
+        let [a, b] = [pair[0], pair[1]].map(|point| world.point(point));
+        let span = b - a;
+        let offset = no.center() - a;
+        (span.x * offset.y - span.y * offset.x).abs() < 0.01
+            && a.x.min(b.x) <= no.center().x
+            && no.center().x <= a.x.max(b.x)
+    }));
+    let takeoff = stroke(&yes.primitives).expect("screenshot stroke").0;
+    assert_ne!(
+        world.point(*points.last().expect("bypass destination")),
+        world_transform(&items, yes).point(*takeoff.last().expect("screenshot destination"))
+    );
+    let caption = picture_on(
+        &mut scene,
+        &mut budget,
+        &prepared.after,
+        &typed(
+            &json!({"id":"caption","put":[{"text":{"id":"note","text":"Finished","at":[0,0]}}]}),
+        ),
+        SurfaceGeometry::Inline { width: 4000.0 },
+        &mut WideMeasure,
+    );
+    assert_eq!(
+        caption
+            .display
+            .items
+            .iter()
+            .map(|item| item.handle)
+            .collect::<Vec<_>>(),
+        [caption.after.handle(&id("note")).expect("new caption")]
+    );
+    let kept = caption.after.items();
+    for item in &items {
+        let next = kept
+            .iter()
+            .find(|next| next.handle == item.handle)
+            .expect("retained chart item");
+        assert_eq!(next, item);
+        assert!(Arc::ptr_eq(&next.primitives, &item.primitives));
+    }
 }
 
 #[test]
