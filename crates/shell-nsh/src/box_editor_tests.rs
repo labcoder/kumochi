@@ -1158,3 +1158,31 @@ fn held_keys_are_spent_by_their_takeover() {
     desk.settle();
     assert_eq!(panel.draft.get_untracked(), "");
 }
+
+/// A write the box applies ends the words old-stamp keys are merged from: after a send's clear, a
+/// later key on the same old stamp joins the cleared draft, and the sent words never come back.
+/// Mutation: keep the anchor across an applied write.
+#[test]
+fn an_applied_write_ends_the_words_old_keys_merge_from() {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let mut desk = Desk::new();
+    let (panel, stamp) = handed_back_with(&mut desk, "kumo a", "kumo abc");
+    assert!(panel.edited_at("kumo ad", stamp));
+    assert_eq!(panel.draft.get_untracked(), "kumo abcd");
+    panel.press();
+    desk.settle();
+    let Pressed::Send(permit) = desk.decide(Admission::Proceed) else {
+        panic!("the press sends");
+    };
+    let clear = desk.custody.sent(permit, 1, "kumo abcd".into()).clear;
+    let told = BoxTold::Clear {
+        write: clear.expect("the field is cleared"),
+        sent: "kumo abcd".into(),
+    };
+    assert_eq!(desk.editors.told(told), None);
+    desk.settle();
+    assert_eq!(panel.draft.get_untracked(), "");
+    let _ = panel.edited_at("kumo ade", stamp);
+    assert!(!panel.draft.get_untracked().contains("kumo"));
+}
