@@ -2394,8 +2394,8 @@ image never makes the field again. Nothing shows while the pump offers no image.
   screen reader hears all of it. It hears who the image goes to only while it could go.
 - **Room.** Row two's right ends share one cell as wide as the widest, and the model's name gives way to
   it, also losing its middle, which keeps its level. The card's least height grows by the image's row.
-  shortcut: a refused image under both a kept message and a refusal needs 304 points at default text; a
-  shorter pop-out cuts Send, which is off until the user chooses, not the two ways on.
+  shortcut: nothing above the words scrolls, so a removed image under both a kept message and a refusal
+  cuts Send first in a host shorter than Chat's least size; Send is off then until the user chooses.
 - **A press carries what it was made on** ([custody.md](custody.md), "An attached image"), so Enter is
   refused for the reason Send shows. A held Return submits nothing: × and **Continue without it** hand the
   focus to the field, and only a fresh press sends.

@@ -429,12 +429,11 @@ fn an_image_that_cannot_go_yet_names_no_recipient() {
     assert!(mounted.named(&said).is_some());
 }
 
-/// Nothing in the box runs under or past anything else in the narrowest pop-out, with a long file and
+/// Nothing in the box runs under or past anything else in a narrow or short host, with a long file and
 /// model name, also under a kept message and a refusal: the names give way, not a control. Mutations:
 /// leave the ends out of the row's width; leave the image out of the card's least height.
 #[test]
 fn a_narrow_box_with_large_text_keeps_every_control_whole() {
-    const WIDTH: f32 = 360.0;
     let strings = catalog();
     let (id, label) = picked("a-very-long-name-for-one-sales-chart-of-every-region-november.png");
     let model = "A model with a very long name that a connection lists in full, preview";
@@ -443,18 +442,20 @@ fn a_narrow_box_with_large_text_keeps_every_control_whole() {
         shown(chip, None, Press::Attached)
     };
     let blocked = || {
-        let chip = Some((id, Chip::Blocked(Text::AttachTooLarge)));
+        let chip = Some((id, Chip::Blocked(Text::AttachRemovedReconnected)));
         shown(chip, None, Press::Kept(Text::AttachChoose))
     };
-    for (image, full, font_scale, height) in [
-        (ready(), false, 1.0, 150.0),
-        (ready(), false, 1.5, 150.0),
-        (blocked(), false, 1.0, 240.0),
-        (blocked(), true, 1.0, 304.0),
-        (blocked(), false, 1.5, 260.0),
-        (blocked(), true, 1.5, 400.0),
-        // The smallest pop-out's room below its header: Send, off until the user chooses, is cut.
-        (blocked(), true, 1.0, 260.0),
+    for (image, full, font_scale, [width, height]) in [
+        (ready(), false, 1.0, [360.0, 150.0]),
+        (ready(), false, 1.5, [360.0, 150.0]),
+        (blocked(), false, 1.0, [360.0, 260.0]),
+        (blocked(), true, 1.0, [360.0, 330.0]),
+        (blocked(), false, 1.5, [360.0, 320.0]),
+        (blocked(), true, 1.5, [360.0, 480.0]),
+        // About what the smallest pop-out leaves the box.
+        (blocked(), true, 1.5, [520.0, 380.0]),
+        // Shorter than Chat's least size leaves: Send, off until the user chooses, is cut.
+        (blocked(), true, 1.0, [360.0, 260.0]),
     ] {
         let state = format!("{image:?}, {full}, at {font_scale}");
         let sends = image.press == Press::Attached;
@@ -470,7 +471,7 @@ fn a_narrow_box_with_large_text_keeps_every_control_whole() {
             ..composer(Some(image))
         };
         REFUSED.set(full.then_some(Text::AttachChoose));
-        let mounted = Mounted::sized(shown, "look", [WIDTH, height], font_scale);
+        let mounted = Mounted::sized(shown, "look", [width, height], font_scale);
         let named = |name: String| {
             let id = mounted.named(&name);
             mounted.edges(id.unwrap_or_else(|| panic!("no {name:?}")))
@@ -495,7 +496,13 @@ fn a_narrow_box_with_large_text_keeps_every_control_whole() {
             named(strings.get(Text::AttachRemove))
         } else {
             let on = mounted.button_reading(&strings.get(Text::AttachContinue));
-            mounted.edges(on.expect("Continue without it"))
+            let on = mounted.edges(on.expect("Continue without it"));
+            let choose = named(strings.get(Text::AttachChooseAgain));
+            assert!(
+                choose[2] <= field[2] && choose[3] <= on[3],
+                "{state}: {choose:?}"
+            );
+            on
         };
         let state = format!("{state}: {last:?} {field:?} {model:?} {send:?}");
         assert!(last[2] <= field[2] && last[3] <= field[1], "{state}");
