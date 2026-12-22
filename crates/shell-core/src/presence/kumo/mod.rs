@@ -18,6 +18,7 @@ mod pull;
 mod raster;
 mod shape;
 pub mod task;
+pub mod trail;
 
 #[cfg(test)]
 mod presenter_tests;
