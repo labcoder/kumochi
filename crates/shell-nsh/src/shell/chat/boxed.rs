@@ -530,6 +530,28 @@ impl Model {
         self.compose.boxes.custody.withdraw_slot(slot);
     }
 
+    /// Takes the question a Send and stop it pressed in `editor` answers, where `route` asked it.
+    fn answered(
+        &mut self,
+        visit: &Visit,
+        editor: EditorId,
+        route: Route,
+        offer: Option<Offer>,
+    ) -> Option<(Offer, TaskReplacement)> {
+        if route != Route::Box {
+            return self.overview.answer(visit, editor);
+        }
+        let asked = self.compose.asking.take_if(|(asked, question)| {
+            asked == visit
+                && Some(question.offer()) == offer
+                && matches!(question, Question::Boxed(at, ..) if at.editor == editor)
+        });
+        match asked {
+            Some((_, Question::Boxed(_, offer, replacement))) => Some((offer, replacement)),
+            _ => None,
+        }
+    }
+
     pub(super) fn tell(&mut self, told: BoxTold) {
         self.compose.told.push(Told::Box(told));
     }
@@ -1014,25 +1036,12 @@ impl Shell {
         let (pressed, consent) = match how {
             How::Fresh => (custody.press(source, kind, &facts), None),
             How::Resume(ticket) => (custody.resume(source, ticket, kind, &facts), None),
-            How::Confirm(_) if route != Route::Box => {
-                let Some((offer, replacement)) = m.overview.answer(visit, source.editor) else {
+            How::Confirm(offer) => {
+                let Some((offer, replacement)) = m.answered(visit, source.editor, route, offer)
+                else {
                     return Decided::Nothing;
                 };
                 let custody = &mut m.compose.boxes.custody;
-                (
-                    custody.confirm(source, &offer, kind, &facts),
-                    Some(replacement),
-                )
-            }
-            How::Confirm(offer) => {
-                let asked = m.compose.asking.take_if(|(asked, question)| {
-                    asked == visit
-                        && Some(question.offer()) == offer
-                        && matches!(question, Question::Boxed(at, ..) if at.editor == source.editor)
-                });
-                let Some((_, Question::Boxed(_, offer, replacement))) = asked else {
-                    return Decided::Nothing;
-                };
                 (
                     custody.confirm(source, &offer, kind, &facts),
                     Some(replacement),

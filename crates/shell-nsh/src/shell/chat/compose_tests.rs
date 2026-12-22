@@ -1338,10 +1338,6 @@ mod picker {
         opened
     }
 
-    fn sealed() -> Option<Result<attach::Sealed, attach::SealError>> {
-        Some(Ok(attach::sealed_for_tests()))
-    }
-
     fn on(slug: &str) -> ScreenRecipient {
         ScreenRecipient {
             connection: ChatGpt,
@@ -1353,7 +1349,11 @@ mod picker {
     fn kumo_with_image() -> Opened {
         let mut opened = offered(choice("gpt-a", High, ChatGpt));
         let _ = opened.field();
-        (opened.shell).attach_for_tests(SlotKey::Kumo, &on("gpt-a"), sealed());
+        (opened.shell).attach_for_tests(
+            SlotKey::Kumo,
+            &on("gpt-a"),
+            Some(Ok(attach::sealed_for_tests())),
+        );
         assert_eq!(kumo_press(&mut opened), Press::Attached);
         drop(controls_of(&opened.controls));
         opened
@@ -1481,7 +1481,7 @@ mod picker {
             (None, Text::AttachNotReady),
             (Some(Err(attach::SealError::Lost)), Text::AttachChoose),
             // Until the link can carry the image, a ready one stays too.
-            (sealed(), Text::TurnNotSent),
+            (Some(Ok(attach::sealed_for_tests())), Text::TurnNotSent),
         ] {
             let mut opened = offered(choice("gpt-a", High, ChatGpt));
             let _ = opened.field();
@@ -1500,7 +1500,11 @@ mod picker {
         opened.asked("look");
         let offer = opened.offer();
         assert!(offer.is_some());
-        (opened.shell).attach_for_tests(SlotKey::Kumo, &on("gpt-a"), sealed());
+        (opened.shell).attach_for_tests(
+            SlotKey::Kumo,
+            &on("gpt-a"),
+            Some(Ok(attach::sealed_for_tests())),
+        );
         assert_eq!(opened.offer(), None);
         let source = opened.field();
         opened.ask(Input::Box(BoxInput::Confirm {
@@ -1539,7 +1543,7 @@ mod picker {
         assert!(opened.shell.chat.runs_mut().select_thread(None));
         let (source, words) = opened.mount(10);
         let (shown, _) = opened.shell.box_slot_for_tests().expect("a box");
-        (opened.shell).attach_for_tests(shown, &on("gpt-a"), sealed());
+        (opened.shell).attach_for_tests(shown, &on("gpt-a"), Some(Ok(attach::sealed_for_tests())));
         // An editor on the draft would keep it by itself.
         opened.ask(Input::Box(BoxInput::Leave {
             source,
