@@ -828,7 +828,7 @@ fn a_return_waits_for_the_field_before_spending_its_words() {
     let field = desk.mount();
     desk.show(field, 0);
     assert!(field.edited("earlier"));
-    field.press();
+    field.press(Seen::default());
     desk.settle();
     let Pressed::Send(permit) = desk.decide(Admission::Proceed) else {
         panic!()
@@ -953,7 +953,7 @@ fn a_link_loss_does_not_answer_a_clear_in_place_of_the_field() {
     desk.show(field, 0);
     field.delivery.with(|d| d.bound = true);
     assert!(field.edited("sent"));
-    field.press();
+    field.press(Seen::default());
     desk.settle();
     let Pressed::Send(permit) = desk.decide(Admission::Proceed) else {
         panic!()
@@ -1015,7 +1015,7 @@ fn a_clear_during_conversion_uses_only_the_committed_suffix() {
         desk.show(field, 0);
         field.delivery.with(|d| d.bound = true);
         assert!(field.edited("sent"));
-        field.press();
+        field.press(Seen::default());
         desk.settle();
         let Pressed::Send(permit) = desk.decide(Admission::Proceed) else {
             panic!()

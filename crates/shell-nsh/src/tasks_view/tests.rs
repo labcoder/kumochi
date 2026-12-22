@@ -794,10 +794,20 @@ fn a_mounted_reply_reports_only_the_committed_phrase() {
     core.component_event(field, EventKind::CompositionChange, &mark(false));
     core.component_event(field, EventKind::SubmitEditing, &typed(2, "日本"));
     let replies = REPLIED.take();
-    let [TasksInput::Card(ThreadId(2), BoxInput::Press { source, words })] = replies.as_slice()
+    let [
+        TasksInput::Card(
+            ThreadId(2),
+            BoxInput::Press {
+                source,
+                words,
+                seen,
+            },
+        ),
+    ] = replies.as_slice()
     else {
         panic!("one reply")
     };
+    assert_eq!(*seen, Seen::default());
     assert_eq!((source.edits, words.as_str()), (1, "日本"));
 }
 
