@@ -2248,8 +2248,7 @@ flowchart LR
 - **Leaving the conversation** drops the pictures and cancels the drawing out. So do a cleared chat,
   a lost connection and an erase, which `Model::forget` marks and tells even a hidden view. That
   view takes the old rows down at once, without waiting for a frame. What a cancelled drawing still
-  returns belongs to an earlier turn of `Pictures::follow` and is dropped. The worker's own exit is
-  waited for on the shell's way out, before anything can erase the profile.
+  returns belongs to an earlier turn of `Pictures::follow` and is dropped.
 - **The plate** has the card's corner and border. Under an SVG it is white in both looks, since its
   ink is usually black on nothing. A chart is drawn in the drawings' Day or Dusk palette on that
   palette's surface; when the look changes, the old picture stays until the new one lands. The
@@ -3724,8 +3723,6 @@ a link that couldn't start. The first ask goes on and later asks do nothing:
    answered. The quit is an ending, not a failure: after it the owner refuses no drawing, so a
    last retire that can no longer show them, or a receipt that faults on the way out, reports no
    failed scene; the scenes go with the session.
-   Beside it, `svg_draw::close` stops the diagrams' worker and waits up to `RETIRE_DEADLINE` for it
-   to exit ([processes.md](processes.md#the-drawing-worker)).
 2. It calls `LinkHandle::begin_quit`.
 3. It waits for `finish_quit` on NativeShell's blocking pool, since that can take 13 s and quit
    hooks get 200 ms. A link that never started has nothing to wait for. However that wait

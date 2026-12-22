@@ -224,7 +224,7 @@ fn a_worker_whose_end_fails_gives_no_picture_and_keeps_its_slot() {
     }
 
     static SLOT: Slot = Slot::new();
-    SLOT.take(&Cancel::new()).unwrap();
+    assert!(SLOT.take());
     let (worker_in, stdin) = std::io::pipe().unwrap();
     let (stdout, worker_out) = std::io::pipe().unwrap();
     let fake = Fake {
@@ -250,13 +250,9 @@ fn a_worker_whose_end_fails_gives_no_picture_and_keeps_its_slot() {
     fake.end();
     let drawn = outcome.recv_timeout(Duration::from_secs(5)).unwrap();
     assert_eq!(drawn, Err(DrawError::TimedOut));
-    assert_eq!(
-        SLOT.take(&Cancel::new()),
-        Err(DrawError::Busy),
-        "the process still runs"
-    );
+    assert!(!SLOT.take(), "the process still runs");
     fake.gone.store(true, Ordering::SeqCst);
-    while SLOT.take(&Cancel::new()).is_err() {
+    while !SLOT.take() {
         assert!(Instant::now() < until, "the slot is never freed");
         std::thread::sleep(Duration::from_millis(5));
     }
@@ -266,7 +262,7 @@ fn a_worker_whose_end_fails_gives_no_picture_and_keeps_its_slot() {
 #[test]
 fn a_slot_is_freed_only_once_its_process_is_gone() {
     static SLOT: Slot = Slot::new();
-    SLOT.take(&Cancel::new()).unwrap();
+    assert!(SLOT.take());
     let fake = Fake {
         ends: Arc::default(),
         ended: Arc::default(),
@@ -276,53 +272,16 @@ fn a_slot_is_freed_only_once_its_process_is_gone() {
     retire(&SLOT, fake.clone());
     assert!(fake.ended.load(Ordering::SeqCst));
     std::thread::sleep(Duration::from_millis(100));
-    assert_eq!(
-        SLOT.take(&Cancel::new()),
-        Err(DrawError::Busy),
-        "the process still runs"
-    );
+    assert!(!SLOT.take(), "the process still runs");
     let worker = SvgWorker::in_profile(Path::new("no such worker"), "unused", &SLOT, SOON);
     let second = draw_in_worker(worker, source(), fit(), &Cancel::new());
     assert_eq!(second.map(drop), Err(DrawError::Busy));
     fake.gone.store(true, Ordering::SeqCst);
     let until = Instant::now() + Duration::from_secs(5);
-    while SLOT.take(&Cancel::new()).is_err() {
+    while !SLOT.take() {
         assert!(Instant::now() < until, "the slot is never freed");
         std::thread::sleep(Duration::from_millis(5));
     }
-}
-
-/// The shell's way out before an erase: the running worker is cancelled and its process waited for,
-/// and nothing starts after.
-#[test]
-fn a_closed_slot_waits_for_its_process_and_admits_no_other() {
-    static SLOT: Slot = Slot::new();
-    let running = Cancel::new();
-    SLOT.take(&running).unwrap();
-    assert!(!SLOT.close(Instant::now()), "the process still runs");
-    assert!(running.cancelled());
-
-    let fake = Fake {
-        ends: Arc::default(),
-        ended: Arc::default(),
-        gone: Arc::default(),
-        succeeds: true,
-    };
-    retire(&SLOT, fake.clone());
-    let started = Instant::now();
-    let exits = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(100));
-        fake.gone.store(true, Ordering::SeqCst);
-    });
-    assert!(SLOT.close(started + SOON));
-    assert!(started.elapsed() >= Duration::from_millis(100));
-    assert!(started.elapsed() < SOON);
-    exits.join().unwrap();
-
-    let worker = SvgWorker::in_profile(Path::new("no such worker"), "unused", &SLOT, SOON);
-    let after = draw_in_worker(worker, source(), fit(), &Cancel::new());
-    assert_eq!(after.map(drop), Err(DrawError::Cancelled));
-    assert!(SLOT.close(Instant::now()), "it took no slot");
 }
 
 #[test]

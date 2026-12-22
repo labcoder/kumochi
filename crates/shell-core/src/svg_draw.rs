@@ -5,7 +5,7 @@
 
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -53,7 +53,7 @@ pub enum DrawError {
     /// [`TIME`] ran out first, and the worker was ended.
     #[error("the drawing worker ran out of time")]
     TimedOut,
-    /// The drawing was cancelled, and its worker ended, or the shell is on its way out.
+    /// The drawing was cancelled, and its worker ended.
     #[error("drawing was cancelled")]
     Cancelled,
 }
@@ -67,85 +67,24 @@ impl From<Stopped> for DrawError {
     }
 }
 
-/// Ends drawing in this process: no worker starts from here on, the one running is cancelled, and
-/// this waits until `by` for its process to exit. Returns whether none is left. The shell calls it
-/// on its way out, since the start that follows can be an erase, which deletes the workers'
-/// profile. Blocking, so never on the UI thread.
-pub fn close(by: Instant) -> bool {
-    let gone = SLOT.close(by);
-    if !gone {
-        tracing::warn!("a drawing worker hasn't exited; the shell's end closes its job");
-    }
-    gone
-}
-
 /// Room for one worker, held from before its start until its process has exited. Nothing but
 /// [`Slot::free`] gives it back, so a worker whose exit is never seen keeps the next one out.
 #[derive(Debug)]
-pub struct Slot {
-    state: Mutex<Held>,
-    freed: Condvar,
-}
-
-#[derive(Debug)]
-struct Held {
-    /// The drawing whose worker holds the slot.
-    by: Option<Cancel>,
-    /// No worker may take it again.
-    closed: bool,
-}
+pub struct Slot(AtomicBool);
 
 impl Slot {
     /// An empty slot.
     #[must_use]
     pub const fn new() -> Self {
-        Self {
-            state: Mutex::new(Held {
-                by: None,
-                closed: false,
-            }),
-            freed: Condvar::new(),
-        }
+        Self(AtomicBool::new(false))
     }
 
-    /// Takes the slot for the drawing `cancel` ends: `Busy` while a worker has it, `Cancelled` once
-    /// it is closed.
-    fn take(&self, cancel: &Cancel) -> Result<(), DrawError> {
-        let mut state = self.state();
-        if state.closed {
-            return Err(DrawError::Cancelled);
-        }
-        if state.by.is_some() {
-            return Err(DrawError::Busy);
-        }
-        state.by = Some(cancel.clone());
-        Ok(())
+    fn take(&self) -> bool {
+        !self.0.swap(true, Ordering::AcqRel)
     }
 
     fn free(&self) {
-        self.state().by = None;
-        self.freed.notify_all();
-    }
-
-    fn close(&self, by: Instant) -> bool {
-        let running = {
-            let mut state = self.state();
-            state.closed = true;
-            state.by.clone()
-        };
-        if let Some(running) = running {
-            running.cancel();
-        }
-        let left = by.saturating_duration_since(Instant::now());
-        let (state, _) = self
-            .freed
-            .wait_timeout_while(self.state(), left, |state| state.by.is_some())
-            .unwrap_or_else(PoisonError::into_inner);
-        state.by.is_none()
-    }
-
-    fn state(&self) -> MutexGuard<'_, Held> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+        self.0.store(false, Ordering::Release);
     }
 }
 
@@ -222,7 +161,9 @@ pub fn draw_in_worker(
     if stop.left().is_none() {
         return Err(stop.stopped());
     }
-    worker.slot.take(cancel)?;
+    if !worker.slot.take() {
+        return Err(DrawError::Busy);
+    }
     let ContainedChild { stdin, stdout, end } =
         match contained::start(&worker.contained(), &|| stop.left()) {
             Ok(child) => child,
@@ -248,8 +189,9 @@ pub fn draw_in_worker(
 /// As [`draw_in_worker`]; `TimedOut` when the end stopped it.
 #[cfg(any(test, feature = "test-support"))]
 pub fn draw_unsent(worker: SvgWorker<'_>, fit: Fit) -> Result<Picture, DrawError> {
-    let cancel = Cancel::new();
-    worker.slot.take(&cancel)?;
+    if !worker.slot.take() {
+        return Err(DrawError::Busy);
+    }
     let started = contained::start(&worker.contained(), &|| Some(Duration::MAX));
     let Ok(ContainedChild {
         stdin: _unsent,
@@ -262,7 +204,7 @@ pub fn draw_unsent(worker: SvgWorker<'_>, fit: Fit) -> Result<Picture, DrawError
     };
     let stop = Stop {
         deadline: Instant::now() + worker.time,
-        cancel,
+        cancel: Cancel::new(),
     };
     let drawn = exchange(io::sink(), stdout, &end, "x", fit, &stop);
     retire(worker.slot, end);
