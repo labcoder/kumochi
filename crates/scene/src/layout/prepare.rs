@@ -345,11 +345,11 @@ pub fn prepare(
             edges::build(
                 source,
                 *handle,
-                parent,
-                compound::direction(&after, parent, surface).0,
+                (parent, compound::direction(&after, parent, surface).0),
                 &after,
                 &mut build,
                 previous.as_ref(),
+                std::iter::empty(),
             )?
         } else {
             build.primitive(source, *handle, parent, &after, previous.as_ref())?

@@ -292,6 +292,49 @@ fn an_unrelated_box_over_a_port_keeps_the_existing_arrow() {
     );
 }
 
+#[test]
+fn a_cross_group_arrow_keeps_its_stroke_when_a_detour_would_exceed_the_routing_limit() {
+    let mut scene = SceneState::begin(header()).expect("scene");
+    let mut budget = GlobalBudget::default();
+    let mut measure = Measure::default();
+    let empty = LayoutState::new(&scene);
+    let first = committed(
+        &mut scene,
+        &mut budget,
+        json!({"id":"first","put":[
+            {"diagram":{"id":"flow","dir":"right"}},
+            {"diagram":{"id":"left","in":"flow"}},
+            {"diagram":{"id":"right","in":"flow"}},
+            {"node":{"id":"a","in":"left","label":"Start"}},
+            {"node":{"id":"b","in":"right","label":"End"}},
+            {"edge":{"id":"route","in":"flow","from":"a","to":"b"}},
+            {"node":{"id":"wall","in":"flow","label":"Wall"}}
+        ]}),
+    );
+    let first = picture(&scene, first, &empty, &mut measure).expect("original arrow");
+    let original = item(&first.after, "route");
+    let transform = paint_transform(&first.after, original.handle);
+    let path = open_stroke_points(&original);
+    let start = transform.point(path[0]);
+    let end = transform.point(path[path.len() - 1]);
+    let wall = bounds(&first.after, "wall");
+    let offset = start + Vec2::new(wall.size.x * 0.5 + 4.0, 0.0) - wall.center();
+    let blocked = committed(
+        &mut scene,
+        &mut budget,
+        json!({"id":"second","put":[{"anim":{"target":"wall","track":"pos",
+            "keys":[[0,[offset.x,offset.y]]]}}]}),
+    );
+    let blocked = picture(&scene, blocked, &first.after, &mut measure).expect("keep arrow");
+    let wall = bounds(&blocked.after, "wall");
+    assert!(start.x < wall.origin.x && wall.max().x < end.x);
+    assert!(wall.origin.y < start.y && start.y < wall.max().y);
+    assert_eq!(
+        item(&blocked.after, "route").primitives,
+        original.primitives
+    );
+}
+
 fn horizontal_ends(path: &[Vec2]) -> [Vec2; 2] {
     let mut ends = [*path.first().expect("start"), *path.last().expect("end")];
     ends.sort_by(|a, b| a.x.total_cmp(&b.x));

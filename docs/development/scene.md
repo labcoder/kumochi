@@ -1761,14 +1761,15 @@ dimension; diamonds enlarge to contain the text rectangle. The minimum 72-pixel 
 gap widens once per group for its longest along-flow edge label plus 24 pixels. This
 can spread unrelated rank pairs; per-pair gaps wait for a render showing the need.
 Quadratic routes follow the inherited flow axis. A narrow visible-link pass offsets
-the control point perpendicular to that axis: straight skipped-rank links crossing
-an intermediate sibling node bow over the chain, with or without a label. Parallel links between
-the same node pair (including opposite directions) alternate on opposite sides when
-at least one has a label. The midpoint offset starts at half the node's perpendicular
-extent plus 12 pixels; further parallel lanes use multiples of that offset, in wire-id
-order. An unlabelled skipped-rank detour can rise farther to clear a box near the
-end of the sampled curve. A new detour inside a ranked cluster contributes to its
-measured bounds before the parent spaces the clusters. Arrowheads follow the final
+the control point perpendicular to that axis. An unlabelled, aligned skipped-rank
+link tries the nearest lane that clears its sibling nodes on either side. If neither
+side fits within one minimum rank gap (72 pixels), it keeps the ordinary stroke.
+A new detour inside a ranked cluster contributes to its measured bounds before the
+parent spaces the clusters. Labelled skipped-rank links keep their existing bow:
+half the node's perpendicular extent plus 12 pixels. Parallel links between the
+same node pair (including opposite directions) alternate on opposite sides when
+at least one has a label, using multiples of that offset in wire-id order.
+Arrowheads follow the final
 sampled tangent. The former 144-pixel skipped-link
 gap is unnecessary and removed; existing nodes still never reflow.
 
@@ -1860,9 +1861,11 @@ resting world space, including across groups. A blocked stroke can shift its
 quadratic control point without moving either port. Each of the 16 drawn segments
 contributes a blocked interval of offsets for each node it can reach along that
 axis. Check the nearest clear offset on either side, on the stroke's dominant
-axis first and then the other axis. Only commit a route with clear heads and
-valid bounds; late paths don't change the already ranked group frames. Keep
-the old stroke when these bounded candidates cannot clear it, and restore the
+axis first and then the other axis. Aligned sibling links keep their one-rank-gap
+limit in the edge's space; unaligned and cross-group links get two minimum rank
+gaps in world space. Any earlier bow counts toward the limit. Only commit a route
+with clear heads and valid bounds; late paths don't change the already ranked group frames.
+Keep the old stroke when these bounded candidates cannot clear it, and restore the
 original routes if a detour exceeds the final motion envelope. Labelled strokes,
 group frames, title bands, and crossings that only appear during animation
 are outside this pass.

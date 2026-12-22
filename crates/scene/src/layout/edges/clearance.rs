@@ -1,5 +1,47 @@
 use super::{Affine, Arc, Build, Handle, LayoutState, Op, Placed, PrepareError, Prim, Rect, Vec2};
-use crate::{WireId, display::Item, record::Head};
+use crate::{ErrorCode, WireId, display::Item, layout::primitives::layout_error, record::Head};
+use std::collections::{BTreeMap, btree_map::Entry};
+
+const LIMIT: f32 = crate::layout::diagram::RANK_GAP;
+
+pub(super) fn aligned(
+    [a, b]: [Vec2; 2],
+    obstacles: impl Iterator<Item = Result<Rect, PrepareError>>,
+) -> Result<f32, PrepareError> {
+    let start = a.x.min(b.x);
+    let run = (a.x - b.x).abs();
+    if run <= f32::EPSILON {
+        return Ok(0.0);
+    }
+    let mut blocked = Vec::new();
+    let pieces = f32::from(super::curve_pieces());
+    let sampled_gain = |t: f32| {
+        let lo = (t * pieces).floor() / pieces;
+        let hi = lo + pieces.recip();
+        4.0 * (t * (1.0 - t) - (t - lo) * (hi - t))
+    };
+    for rect in obstacles {
+        let rect = rect?;
+        let near = rect.origin - Vec2::new(4.0, 4.0);
+        let far = rect.max() + Vec2::new(4.0, 4.0);
+        let low = near.y - a.y;
+        let high = far.y - a.y;
+        if far.x < start || near.x > start + run || low > LIMIT || high < -LIMIT {
+            continue;
+        }
+        let t0 = ((near.x - start) / run).clamp(0.0, 1.0);
+        let t1 = ((far.x - start) / run).clamp(0.0, 1.0);
+        let min = sampled_gain(t0).min(sampled_gain(t1));
+        let max = sampled_gain(0.5_f32.clamp(t0, t1));
+        blocked.push((
+            offset_at(low, min).min(offset_at(low, max)),
+            offset_at(high, min).max(offset_at(high, max)),
+        ));
+    }
+    Ok(nearest_offsets(&mut blocked)
+        .and_then(|offsets| bounded_offsets(offsets, LIMIT).next())
+        .unwrap_or(0.0))
+}
 
 pub(in crate::layout) fn route(
     state: &mut LayoutState,
@@ -18,11 +60,18 @@ pub(in crate::layout) fn route(
     if edges.is_empty() {
         return Ok(Vec::new());
     }
+    let mut bases = BTreeMap::new();
     let obstacles: Vec<_> = state
         .objects
         .values()
         .filter(|node| matches!(&*node.source, Op::Node(_)) && node.item.opacity > 0.0)
-        .map(|node| Ok((node.item.handle, state.world_bounds(node)?)))
+        .map(|node| {
+            let bounds = resting_world(state, node, &mut bases)?.bounds(node.item.bounds);
+            if !bounds.within_canvas() {
+                return Err(layout_error(ErrorCode::OutOfRange));
+            }
+            Ok((node.item.handle, bounds))
+        })
         .collect::<Result<_, PrepareError>>()?;
     let mut original = Vec::new();
     let mut blocked = Vec::new();
@@ -32,19 +81,22 @@ pub(in crate::layout) fn route(
         let Op::Edge(edge) = &*object.source else {
             unreachable!("unlabelled edge");
         };
+        let [Some(from), Some(to)] = [&edge.from, &edge.to].map(|id| state.objects.get(id)) else {
+            continue;
+        };
         let Prim::Line { points, .. } = &object.item.primitives[0] else {
             unreachable!("edge starts with its curve");
         };
         let head = super::head_style(state, object.item.handle);
         if let Some(points) = detour(
-            state,
             object,
-            [&edge.from, &edge.to],
+            resting_world(state, object, &mut bases)?,
+            [from, to],
             points,
             head,
             &obstacles,
             &mut blocked,
-        )? {
+        ) {
             let object = state.objects.get_mut(&id).expect("edge exists");
             original.push((id, object.item.clone()));
             super::set_curve(&mut object.item, &points, head, None)?;
@@ -53,19 +105,32 @@ pub(in crate::layout) fn route(
     Ok(original)
 }
 
-fn detour(
+fn resting_world(
     state: &LayoutState,
+    object: &Placed,
+    bases: &mut BTreeMap<Handle, Affine>,
+) -> Result<Affine, PrepareError> {
+    let base = match object.item.parent {
+        Some(parent) => match bases.entry(parent) {
+            Entry::Occupied(base) => *base.get(),
+            Entry::Vacant(base) => *base.insert(state.resting_transform(parent)?),
+        },
+        None => Affine::default(),
+    };
+    Ok(base
+        .compose(object.item.transform)
+        .compose(object.rest.transform()))
+}
+
+fn detour(
     edge: &Placed,
-    ends: [&WireId; 2],
+    world: Affine,
+    [from, to]: [&Placed; 2],
     original: &[Vec2],
     head: Head,
     obstacles: &[(Handle, Rect)],
     blocked: &mut Vec<(f32, f32)>,
-) -> Result<Option<Arc<[Vec2]>>, PrepareError> {
-    let [Some(from), Some(to)] = ends.map(|id| state.handle(id)) else {
-        return Ok(None);
-    };
-    let world = state.resting_transform(edge.item.handle)?;
+) -> Option<Arc<[Vec2]>> {
     let Prim::Line { width, .. } = edge.item.primitives[0] else {
         unreachable!("edge starts with its curve");
     };
@@ -77,46 +142,43 @@ fn detour(
     let others = || {
         obstacles
             .iter()
-            .filter(|(id, _)| *id != from && *id != to)
+            .filter(|(id, _)| *id != from.item.handle && *id != to.item.handle)
             .map(|(_, rect)| *rect)
     };
     if !others().any(|rect| footprint.intersects(rect)) {
-        return Ok(None);
+        return None;
     }
-    let Some(local) = world.inverse() else {
-        return Ok(None);
-    };
-    let points: Vec<_> = original.iter().map(|p| world.point(*p)).collect();
-    let pieces = f32::from(super::curve_pieces());
-    let gain = |n: u16| {
-        let t = f32::from(n) / pieces;
-        4.0 * t * (1.0 - t)
+    let local = world.inverse()?;
+    let original: &[Vec2; crate::path::PROCEDURAL_CURVE_PIECES + 1] =
+        original.try_into().expect("sampled quadratic");
+    let points = original.map(|p| world.point(p));
+    let (limit, prior) = if from.item.parent == to.item.parent
+        && super::aligned(edge.anchors, edge.edge_direction)
+    {
+        let bow = original[original.len() / 2] - (edge.anchors[0] + edge.anchors[1]) * 0.5;
+        (LIMIT * scale, delta(world, bow))
+    } else {
+        (LIMIT * 2.0, Vec2::default())
     };
     let chord = points[points.len() - 1] - points[0];
     let horizontal = chord.x.abs() >= chord.y.abs();
     for swap in [!horizontal, horizontal] {
         let axes = |p: Vec2| if swap { Vec2::new(p.y, p.x) } else { p };
-        let min = axes(bounds.origin).x;
-        let max = axes(bounds.max()).x;
-        blocked.clear();
-        for rect in others().map(|r| Rect::centered(r.center(), r.size + padding)) {
-            let (low, high) = (axes(rect.origin), axes(rect.max()));
-            if high.x < min || low.x > max {
+        collect_intervals(
+            &points.map(axes),
+            [bounds.origin, bounds.max()].map(axes),
+            others().map(|rect| [rect.origin, rect.max()].map(axes)),
+            margin,
+            limit,
+            blocked,
+        );
+        let candidates = nearest_offsets(blocked)?;
+        for offset in bounded_offsets(candidates, limit) {
+            let shift = axes(Vec2::new(0.0, offset));
+            let total = prior + shift;
+            if total.x.hypot(total.y) > limit {
                 continue;
             }
-            for (pair, n) in points.windows(2).zip(0_u16..) {
-                blocked.extend(blocked_offsets(
-                    [axes(pair[0]), axes(pair[1])],
-                    [low, high],
-                    [gain(n), gain(n + 1)],
-                ));
-            }
-        }
-        let Some(candidates) = nearest_offsets(blocked) else {
-            return Ok(None);
-        };
-        for offset in candidates.into_iter().filter(|s| s.is_finite()) {
-            let shift = axes(Vec2::new(0.0, offset));
             let candidate: Arc<[_]> = original
                 .iter()
                 .zip(0_u16..)
@@ -131,11 +193,57 @@ fn detour(
                     })
                 })
             {
-                return Ok(Some(candidate));
+                return Some(candidate);
             }
         }
     }
-    Ok(None)
+    None
+}
+
+fn gain(n: u16) -> f32 {
+    let t = f32::from(n) / f32::from(super::curve_pieces());
+    4.0 * t * (1.0 - t)
+}
+
+fn collect_intervals(
+    points: &[Vec2],
+    [min, max]: [Vec2; 2],
+    obstacles: impl Iterator<Item = [Vec2; 2]>,
+    margin: f32,
+    limit: f32,
+    blocked: &mut Vec<(f32, f32)>,
+) {
+    let pad = Vec2::new(margin, margin);
+    let reach = limit + margin;
+    blocked.clear();
+    for [low, high] in obstacles {
+        if high.x + margin < min.x
+            || low.x - margin > max.x
+            || high.y + reach < min.y
+            || low.y - reach > max.y
+        {
+            continue;
+        }
+        let [low, high] = [low - pad, high + pad];
+        for (pair, n) in points.windows(2).zip(0_u16..) {
+            let [a, b] = [pair[0], pair[1]];
+            if a.y.max(b.y) + limit < low.y || a.y.min(b.y) - limit > high.y {
+                continue;
+            }
+            if let Some((lo, hi)) = blocked_offsets([a, b], [low, high], [gain(n), gain(n + 1)])
+                && lo <= limit
+                && hi >= -limit
+            {
+                blocked.push((lo, hi));
+            }
+        }
+    }
+}
+
+fn bounded_offsets(offsets: [f32; 2], limit: f32) -> impl Iterator<Item = f32> {
+    offsets
+        .into_iter()
+        .filter(move |offset| offset.abs() <= limit)
 }
 
 fn nearest_offsets(blocked: &mut [(f32, f32)]) -> Option<[f32; 2]> {
@@ -155,7 +263,7 @@ fn nearest_offsets(blocked: &mut [(f32, f32)]) -> Option<[f32; 2]> {
             (low, high) = (lo, hi);
         }
     }
-    let mut offsets = [high + GAP, low - GAP];
+    let mut offsets = [low - GAP, high + GAP];
     offsets.sort_by(|a, b| a.abs().total_cmp(&b.abs()));
     Some(offsets)
 }
@@ -176,18 +284,22 @@ fn blocked_offsets(
     };
     let limits = |y: f32| {
         clip.map(|t| {
-            let distance = y - (b.y - a.y).mul_add(t, a.y);
-            let gain = (gain_b - gain_a).mul_add(t, gain_a);
-            if gain == 0.0 {
-                f32::INFINITY.copysign(distance)
-            } else {
-                distance / gain
-            }
+            let distance = y - (a.y * (1.0 - t) + b.y * t);
+            let gain = gain_a * (1.0 - t) + gain_b * t;
+            offset_at(distance, gain)
         })
     };
     let [a, b] = limits(low.y);
     let [c, d] = limits(high.y);
     Some((a.min(b), c.max(d)))
+}
+
+fn offset_at(distance: f32, gain: f32) -> f32 {
+    if gain == 0.0 {
+        f32::INFINITY.copysign(distance)
+    } else {
+        distance / gain
+    }
 }
 
 fn delta(transform: Affine, point: Vec2) -> Vec2 {
@@ -197,7 +309,7 @@ fn delta(transform: Affine, point: Vec2) -> Vec2 {
 
 #[cfg(test)]
 mod tests {
-    use super::nearest_offsets;
+    use super::{LIMIT, Rect, Vec2, aligned, bounded_offsets, nearest_offsets};
 
     #[test]
     fn nearby_clear_gap_is_kept_without_searching_farther_lanes() {
@@ -210,7 +322,30 @@ mod tests {
         let mut blocked = [(f32::NEG_INFINITY, f32::INFINITY), (1.5, 8.0)];
         assert_eq!(
             nearest_offsets(&mut blocked),
-            Some([f32::INFINITY, f32::NEG_INFINITY])
+            Some([f32::NEG_INFINITY, f32::INFINITY])
         );
+    }
+
+    #[test]
+    fn an_aligned_skip_tries_the_other_side_before_keeping_the_stroke() {
+        let anchors = [Vec2::default(), Vec2::new(256.0, 0.0)];
+        let rect = |y, height| Rect {
+            origin: Vec2::new(68.0, y),
+            size: Vec2::new(120.0, height),
+        };
+        let crossed = rect(-12.0, 24.0);
+        let above = rect(-100.0, 80.0);
+        let below = rect(20.0, 80.0);
+        let detour = aligned(anchors, [crossed, above].into_iter().map(Ok)).expect("bounds");
+        assert_eq!(detour.to_bits(), (16.0_f32 / 0.75 + 0.25).to_bits());
+        let detour = aligned(anchors, [crossed, above, below].into_iter().map(Ok)).expect("bounds");
+        assert_eq!(detour.to_bits(), 0.0_f32.to_bits());
+    }
+
+    #[test]
+    fn an_offset_at_the_rank_gap_is_allowed_but_one_over_is_not() {
+        let mut offsets = bounded_offsets([LIMIT, -LIMIT.next_up()], LIMIT);
+        assert_eq!(offsets.next().map(f32::to_bits), Some(LIMIT.to_bits()));
+        assert_eq!(offsets.next(), None);
     }
 }
