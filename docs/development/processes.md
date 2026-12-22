@@ -273,7 +273,13 @@ brain's. A profile is per user, so `Container::open` serializes a process's own 
 and tries again every 50 ms for up to 2 s when creating the profile or finding its folder fails,
 as it can while another process makes or deletes the same one. A half-made profile has answered
 with at least six codes, so any failure at those two steps counts; one that outlasts the 2 s logs
-the step and code, and nothing else. `Container::open_until` and `Job::spawn_contained_until`
+the step and code, and nothing else. An open `Container` also holds
+`%LOCALAPPDATA%\<profile name>.in-use`, an empty file, before it makes or opens the profile, and a
+worker started in it inherits that handle, so Windows keeps the file in use until the worker's
+process has ended, however its starter ended. `Container::delete` needs the file alone. It waits up
+to 2 s for the last use, then fails with a sharing violation and touches nothing; while it has the
+file no start gets in, and the file goes with the profile. This holds between processes and between
+sessions of one user, which a shell's or a brain's own locks don't. `Container::open_until` and `Job::spawn_contained_until`
 wait for that lock, a half-made profile and the spawn lock only while a caller's time is left,
 and are `Interrupted` after.
 
@@ -433,8 +439,10 @@ runs off the UI thread:
 - `--seal-worker` serves nothing unless its own token is an AppContainer with no capabilities,
   and takes no other argument. It logs nothing. A scoped Gate brain takes it too, as the only
   argument other than its one shell's.
-- Erase deletes the seal and drawing profiles with the voice one. It doesn't stop a seal in flight in the
-  shell first: the composer that starts seals will cancel its own before an erase.
+- Erase deletes the seal and drawing profiles with the voice one, each only once nothing uses it
+  (`Container::delete`, above). A worker still running, in any session's shell, leaves the erase
+  incomplete, and Try again finishes it. The composer that starts seals will still cancel its own
+  before an erase, so that one doesn't wait on it.
 - The shell's own starts (the brain, Gate) take `kumochi_process::spawn_lock` too, so the brain
   can't inherit a worker's pipe ends while they're inheritable. shell-core's and shell-nsh's
   `clippy.toml` ban an unlocked `Command::spawn`, `output` or `status`, as the brain's does.
