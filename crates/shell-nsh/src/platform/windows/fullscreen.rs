@@ -1,5 +1,6 @@
 //! Primary-display fullscreen observation, owned by the Win32 message loop. Its foreground events
-//! also tell typing and the keys' plain Esc which window is in front, and the pump which other app is.
+//! also tell typing and the keys' plain Esc which window is in front, and the pump which other app
+//! is.
 
 use std::cell::RefCell;
 use std::num::NonZeroU32;

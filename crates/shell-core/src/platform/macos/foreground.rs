@@ -1,5 +1,5 @@
-//! Which application comes to the front, heard only while an overlay drawing shows. The shared
-//! rule (`app_switch`) decides what that means; this only reports the frontmost process.
+//! Which application comes to the front. The shared rule (`app_switch`) decides what that means;
+//! this only reports the frontmost process.
 
 use std::cell::RefCell;
 use std::rc::Rc;
