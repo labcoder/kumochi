@@ -64,3 +64,23 @@ mod windows;
 
 #[cfg(windows)]
 pub use windows::*;
+
+/// A buffer kept out of crash dumps. Only Windows Error Reporting lets a process exclude its own
+/// blocks, so elsewhere no registration is ever made and this can't exist.
+#[cfg(not(windows))]
+#[derive(Debug)]
+pub enum DumpExclusion {}
+
+#[cfg(not(windows))]
+impl DumpExclusion {
+    /// Never registers anything here.
+    #[must_use]
+    pub fn new(_start: *const u8, _len: usize) -> Option<Self> {
+        None
+    }
+
+    /// Never called: nothing is registered here.
+    pub fn end(self, _wiped: &[u8]) {
+        match self {}
+    }
+}

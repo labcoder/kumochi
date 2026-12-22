@@ -161,6 +161,22 @@ impl Job {
     /// Fails when the OS refuses the query.
     #[cfg(feature = "test-support")]
     pub fn memory_cap(&self) -> io::Result<Option<usize>> {
+        let limits = self.extended_limits()?;
+        let capped = limits.BasicLimitInformation.LimitFlags & JOB_OBJECT_LIMIT_JOB_MEMORY != 0;
+        Ok(capped.then_some(limits.JobMemoryLimit))
+    }
+
+    /// The most this job's processes have committed at once, so far.
+    ///
+    /// # Errors
+    /// Fails when the OS refuses the query.
+    #[cfg(feature = "test-support")]
+    pub fn peak_memory(&self) -> io::Result<usize> {
+        Ok(self.extended_limits()?.PeakJobMemoryUsed)
+    }
+
+    #[cfg(feature = "test-support")]
+    fn extended_limits(&self) -> io::Result<JOBOBJECT_EXTENDED_LIMIT_INFORMATION> {
         let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
         // SAFETY: `limits` is the struct this information class expects, with its true size.
         let ok = unsafe {
@@ -175,8 +191,7 @@ impl Job {
         if ok == FALSE {
             return Err(io::Error::last_os_error());
         }
-        let capped = limits.BasicLimitInformation.LimitFlags & JOB_OBJECT_LIMIT_JOB_MEMORY != 0;
-        Ok(capped.then_some(limits.JobMemoryLimit))
+        Ok(limits)
     }
 
     /// Whether `process` runs in this job or a job nested in it.
