@@ -2104,6 +2104,12 @@ Markdown's marks, so a long answer isn't parsed a second time on the UI thread f
 (OSC-1434). Each list cell is drawn from a memo of its own row's inputs, so a publish that
 leaves a row alone doesn't rebuild its text view.
 
+The workspace uses the vendored `markdown` 1.0.0 reader for NativeShell, GPUI Kit and brain
+task snippets. Its `patch.diff` keeps adjacent list items separate after an unclosed fence,
+and uses the moved opening event when a stray Setext underline becomes part of another heading.
+Both fixes keep the parsed text instead of dropping it or changing the saved answer. Remove the
+pin when a release contains both fixes and the answer regressions pass against it.
+
 ```mermaid
 flowchart LR
   md[stored Markdown] --> read[answer::read: one parse] --> tv[TextView]
@@ -3332,6 +3338,9 @@ without clicking, then activate **Dismiss at pointer** with Enter, Space or an a
 The picker also lists numbered choices with their approximate location. A failed cursor read
 closes the picker without a selection. Esc cancels and returns focus to the opener; leaving or
 reopening the panel cancels without pulling focus back.
+
+A visible hold trail blocks the picker while it is sampling or waiting on the capture, but
+the picker can list drawings again as soon as the trail starts fading.
 
 The drawing owner lists every card and mark on screen, whatever steps of theirs wait to be shown.
 It rechecks the connection, host, stage and display, including the display watch's generation and
