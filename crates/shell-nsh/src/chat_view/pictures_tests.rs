@@ -15,7 +15,7 @@ use kumochi_shell_core::link::{LinkEvent, LinkHandle, Session};
 use kumochi_shell_core::threads::Threads;
 use kumochi_shell_core::threads::chat::Reading;
 use nsh_core::element::{
-    Component, IntoElement, JsEvent, NoEvent, Root, Scope, effect, element_ref,
+    Component, IntoElement, JsEvent, NoEvent, Root, Scope, computed, effect, element_ref,
 };
 use nsh_core::geometry::{Points, Size, point};
 use nsh_core::tailwind::state::FOCUSED;
@@ -25,7 +25,7 @@ use nsh_core::{
     PressEvent, ViewProps,
 };
 
-use super::super::{Conversation, content};
+use super::super::{Conversation, Moves, content};
 use super::*;
 use crate::platform::shell::Shell;
 use crate::platform::shell::chat::{Chat, Host, Input, Visit};
@@ -77,7 +77,10 @@ impl Component for App {
             visit,
             |_, _| {},
             || {},
-            nsh_core::element::computed(|| true),
+            Moves {
+                manage_usage: computed(|| true),
+                pick_model: computed(|| true),
+            },
         )
     }
 }
