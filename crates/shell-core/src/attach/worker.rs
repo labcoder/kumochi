@@ -86,7 +86,7 @@ pub enum Unread {
 pub type Attachment = Sealed<ExcludedBytes>;
 
 /// The reply's JPEG buffer: `len` zero bytes, excluded from crash dumps before any is read.
-fn excluded(len: usize) -> io::Result<ExcludedBytes> {
+pub(super) fn excluded(len: usize) -> io::Result<ExcludedBytes> {
     ExcludedBytes::zeroed(len).map_err(|_| io::ErrorKind::OutOfMemory.into())
 }
 
