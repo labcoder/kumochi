@@ -4,6 +4,7 @@
 
 use std::rc::Rc;
 
+use crate::platform::attach_view::{Attaching, image_row, picture_button, send_waits};
 use crate::platform::box_editor::{BoxEditor, Phase};
 use crate::platform::shell::chat::compose::{self, Composer, Trailing};
 use crate::ui::{
@@ -13,7 +14,7 @@ use crate::ui::{
     keycap::keycap,
     motion::{ComposerFrame, LIGHT_MS},
     picker,
-    text::muted_on_card,
+    text::{muted_on_card, note},
     theme::{Size, Tone, text_input},
 };
 use crate::words::catalog;
@@ -25,11 +26,12 @@ use kumochi_shell_core::presence::wanted::Tab;
 use kumochi_shell_core::strings::{Strings, Text};
 use nsh_base::{tab, tabs, theme};
 use nsh_core::desktop::{WindowAttributes, WindowFrameStyle};
+use nsh_core::element::desktop::{WindowRef, current_window};
 use nsh_core::element::{
     Accessible, ComponentBuilder, Element, ElementRef, FontWeight, Interactive, IntoElement,
-    IntoElements, Memo, ParentElement, SharedString, Signal, Styled, View, after_render, cleanup,
-    computed, dynamic, effect, element_ref, font_scale, px, reduce_motion, request_animation_frame,
-    stored, text, untracked, view, when,
+    IntoElements, Memo, ParentElement, SharedString, Signal, Stored, Styled, View, after_render,
+    cleanup, computed, dynamic, effect, element_ref, font_scale, px, reduce_motion,
+    request_animation_frame, stored, text, untracked, view, when,
 };
 use nsh_core::overlay::Placement;
 use nsh_core::{LiveRegion, PressEvent, StampedEdit, SubmitBehavior};
@@ -419,6 +421,8 @@ pub(crate) struct BoxState {
     pub(crate) seat: Memo<u64>,
     /// The box's name and placeholder: who it addresses.
     pub(crate) hint: Memo<String>,
+    /// The window a pressed picture button is in, for the file window the pump then opens.
+    pub(crate) over: Stored<Option<WindowRef>>,
 }
 
 #[cfg(test)]
@@ -449,6 +453,7 @@ impl BoxState {
             refusal: nsh_core::element::signal(None),
             seat: computed(|| 0),
             hint: computed(|| catalog().get(Text::MessageHint)),
+            over: stored(None),
         }
     }
 }
@@ -551,6 +556,13 @@ pub(crate) fn field(
         ..state
     };
     cleanup(move || editor.unmount());
+    let attaching = Attaching::new(
+        (composer, admitted),
+        current_window(),
+        state.over,
+        field,
+        compose.clone(),
+    );
     view()
         .size_full()
         .flex_col()
@@ -580,8 +592,9 @@ pub(crate) fn field(
                         .outline_offset(px(2.0))
                         .outline_color(|| theme().primary)
                 })
+                .child(image_row(&attaching))
                 .child(field_input(field, state, events))
-                .child(send_row(state, field, compose))
+                .child(send_row(state, field, attaching, compose))
                 .child(view().h(px(8.0)).min_h(px(ACTION_GAP_MIN)).flex_shrink(1.0)),
         )
         .child(view().h(inset).min_h(px(RING_SPACE)).flex_shrink(1.0))
@@ -639,7 +652,13 @@ fn field_input(
             .auto_focus(had_focus.get())
             // The name a screen reader says as Chat opens and focuses it.
             .label(move || SharedString::from(hint.get()))
-            .placeholder(move || hint.get())
+            .placeholder(move || {
+                if composer.with(|c| c.awaits_words()) {
+                    catalog().get(Text::AttachHint)
+                } else {
+                    hint.get()
+                }
+            })
             .stamped_value(editor.value())
             // Read-only only while a key would reach no draft (`BoxEditor::hears`).
             .readonly(move || !editor.hears())
@@ -753,6 +772,7 @@ fn notice(refusal: Option<Text>, composer: &Composer) -> Option<Text> {
 fn send_row(
     state: BoxState,
     field: ElementRef,
+    attaching: Attaching,
     compose: impl Fn(compose::Input) + Clone + 'static,
 ) -> impl IntoElement {
     let BoxState {
@@ -764,27 +784,23 @@ fn send_row(
     let strings = catalog();
     let shows =
         move |end: Trailing| move || composer.with(|c| editor.draft.with(|d| c.trailing(d))) == end;
-    let sendable = move || admitted.get() && composer.with(|c| c.online && c.asking.is_none());
+    let waits = move || composer.with(|c| editor.draft.with(|d| send_waits(c, d)));
+    let sendable = move || {
+        admitted.get() && composer.with(|c| c.online && c.asking.is_none()) && waits().is_none()
+    };
     let pick = compose.clone();
     let stop_with = compose;
-    let (named, offline) = (
-        strings.get(Text::MessageSend),
-        strings.get(Text::MessageSendOffline),
-    );
+    let off = move || {
+        if composer.with(|c| c.online) {
+            waits()
+        } else {
+            Some(Text::MessageSendOffline)
+        }
+    };
     let send = compact(strings.get(Text::MessageSend), Kind::Primary, move || {
         !(shows(Trailing::Send)() && sendable())
     })
-    .accessibility_label(move || {
-        Some(
-            if composer.with(|c| c.online) {
-                &named
-            } else {
-                &offline
-            }
-            .clone()
-            .into(),
-        )
-    })
+    .accessibility_label(move || Some(catalog().get(off().unwrap_or(Text::MessageSend)).into()))
     .on_press(move || {
         if shows(Trailing::Send)() && sendable() {
             editor.press();
@@ -828,6 +844,8 @@ fn send_row(
                 .h_full()
                 .flex_row()
                 .items_center()
+                .gap(px(4.0))
+                .child(picture_button(attaching))
                 .child(picker::model_chip(
                     computed(move || composer.with(|c| c.chip.clone())),
                     move || admitted.get(),
@@ -836,7 +854,14 @@ fn send_row(
                 )),
         )
         .child(keys)
-        .child(end(shows(Trailing::Send), send))
+        .child(end(
+            shows(Trailing::Send),
+            view()
+                .tooltip(note(move || {
+                    off().map_or_default(|off| catalog().get(off).into())
+                }))
+                .child(send),
+        ))
         .child(end(shows(Trailing::Stop), stop))
 }
 

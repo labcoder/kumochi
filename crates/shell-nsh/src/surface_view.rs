@@ -6,6 +6,7 @@ use std::time::Instant;
 
 use async_channel::Sender;
 use kumochi_protocol::message::ThreadId;
+use kumochi_shell_core::attach::AttachId;
 use kumochi_shell_core::custody::{Field, SlotKey};
 use kumochi_shell_core::link::InputFence;
 use kumochi_shell_core::presence::kumo::Mood;
@@ -19,15 +20,17 @@ use kumochi_shell_core::tasks::{self, Open};
 use nsh_core::element::desktop::WindowRef;
 use nsh_core::element::{
     Accessible, ElementRef, Interactive, IntoElement, Memo, Owner, ParentElement, Signal, Stored,
-    Styled, View, cleanup, computed, effect, element_ref, on_key, provide_context, px,
-    request_animation_frame, signal, stored, untracked, view, when,
+    Styled, View, cleanup, computed, effect, element_ref, on_key, pick_path_for, provide_context,
+    px, request_animation_frame, signal, spawn, stored, untracked, view, when,
 };
+use nsh_core::file_dialog::{FileFilter, OpenDialog};
 
 use super::tasks_view::{self, TasksState};
 use super::typing_view;
 use crate::platform::box_editor::{BoxEditor, Editors};
 use crate::platform::chat_view::{self, Conversation};
 use crate::platform::settings_view::{self, Settings};
+use crate::platform::shell::chat::attach::FilePicked;
 use crate::platform::shell::chat::boxed::BoxInput;
 use crate::platform::shell::chat::compose::{self, Composer, Told};
 use crate::platform::shell::chat::tasks::{Cards, Opened};
@@ -36,6 +39,9 @@ use crate::ui::button::{Kind, compact};
 use crate::ui::focus;
 use crate::ui::kumo::view::{HeaderKumo, header_face};
 use crate::words::catalog;
+
+/// What the file window offers. The worker decides by the bytes, whatever the name says.
+const IMAGE_FILES: [&str; 5] = ["png", "jpg", "jpeg", "gif", "webp"];
 
 #[derive(Clone, Copy)]
 pub(super) struct ViewState {
@@ -48,6 +54,8 @@ pub(super) struct ViewState {
     tasks: TasksState,
     /// Revokes the hold a box's Stop was pressed for, as it is pressed.
     fence: Stored<Option<InputFence>>,
+    /// The window the picture button was last pressed in, until its file window opens over it.
+    over: Stored<Option<WindowRef>>,
 }
 
 impl ViewState {
@@ -69,6 +77,7 @@ impl ViewState {
             composer: signal(Composer::default()),
             refusal: signal(None),
             tasks: TasksState::new(Editors::new()),
+            over: stored(None),
         }
     }
 
@@ -104,6 +113,7 @@ impl ViewState {
             composer: self.composer,
             refusal: self.refusal,
             seat: seat(navigation, cards),
+            over: self.over,
             hint: computed(move || {
                 cards.with(
                     |c| match (addressed(navigation.get().tab(), &c.open), &c.open) {
@@ -136,6 +146,37 @@ impl ViewState {
 
     pub(super) fn composer(self, composer: Composer) {
         self.composer.set(composer);
+    }
+
+    /// Opens the system's file window for one image, over the host whose picture button asked, and
+    /// answers for `id`. With no such host it answers as one that couldn't open. The pick is
+    /// revoked, and answered as cancelled, if that window goes first.
+    pub(super) fn pick_image(self, id: AttachId, natives: Sender<NativeEvent>) {
+        let words = catalog();
+        let picked = self.over.replace(None).map(|window| {
+            let images = FileFilter::new(words.get(Text::AttachWindowTypes), IMAGE_FILES);
+            let dialog = OpenDialog::files()
+                .title(words.get(Text::AttachWindowTitle))
+                .filter(images);
+            pick_path_for(&window, dialog)
+        });
+        drop(spawn(async move {
+            let answer = match picked {
+                None => FilePicked::Failed,
+                Some(picked) => match picked.await {
+                    Ok(Some(path)) => FilePicked::File(path),
+                    Ok(None) => FilePicked::Cancelled,
+                    Err(error) => {
+                        tracing::warn!(error, "the image file window didn't open");
+                        FilePicked::Failed
+                    }
+                },
+            };
+            natives
+                .send(NativeEvent::ImagePicked(id, answer))
+                .await
+                .ok();
+        }));
     }
 
     /// Custody's tells for one editor: a box's or a card's reply field.

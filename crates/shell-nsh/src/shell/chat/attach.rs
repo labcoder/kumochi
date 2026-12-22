@@ -16,13 +16,6 @@ use super::Model;
 /// What the box asks about its conversation's image. Each names the conversation and the chip it
 /// was drawn for, so a late press on another one does nothing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the view presses it once the box draws the button (OSC-857)"
-    )
-)]
 pub(crate) enum AttachInput {
     /// The picture button or "Choose an image…".
     Choose {
@@ -35,16 +28,8 @@ pub(crate) enum AttachInput {
 
 /// What the file window answered. `Debug` prints no path.
 pub(crate) enum FilePicked {
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "no file window opens while dormant (OSC-857)")
-    )]
     Cancelled,
     Failed,
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "no file window opens while dormant (OSC-857)")
-    )]
     File(PathBuf),
 }
 
@@ -129,6 +114,11 @@ impl Model {
 }
 
 impl Shell {
+    /// Whether a file window is open over one of the hosts.
+    pub(in crate::platform::shell) fn picking_image(&self) -> bool {
+        self.chat.0.borrow().compose.attached.picking()
+    }
+
     pub(super) fn attach_input(&mut self, input: AttachInput) {
         let mut m = self.chat.0.borrow_mut();
         if !m.compose.attached.offered() {

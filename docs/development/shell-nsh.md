@@ -2331,6 +2331,31 @@ sequenceDiagram
     end
 ```
 
+#### The box's image
+
+`attach_view.rs` draws the pump's `ImageShown` ([custody.md](custody.md), "An attached image"): the
+picture button left of the model chip, and a row above the words with the image's chip, or why there's
+none and **Choose an image…** and **Continue without it**. The row is always the field's sibling, so an
+image never makes the field again. Nothing shows while the pump offers no image.
+
+- **Off always says why.** The button's and Send's names carry the reason, and a note shows it to the
+  pointer. With an image held and no words, the empty box ends in Send rather than the talk keys, and its
+  hint asks for words.
+- **The file window opens over the host that asked.** The press leaves its window in
+  `ViewState::over`, and `pick_image` opens over it once the pump agrees. Until it closes, the shortcut's
+  double tap, the tray and the peek leave the hosts as they are (`moves_host`), and then the field takes
+  the focus.
+- **The file's name** is cut in the middle to 36 characters, so its extension shows; a screen reader hears
+  all of it.
+
+| Change | Motion | Reduced motion |
+|---|---|---|
+| The button and × under the pointer or pressed | the shared control states | the press lands at once |
+| The row arrives | fades in over `LIGHT_MS`; its height changes at once, so the words never drift | at once |
+| The row leaves, or an image is refused or removed | at once | the same |
+| Preparing to ready | the spinner and the picture cross-fade in place, `LIGHT_MS` | at once |
+| The spinner | turns only while an image is prepared | still |
+
 - **One decision.** Custody's `press` decides a box's press from the pump's `Facts` (the pair's
   admission, main and the working task) and the press's source; a card's reply is decided the same
   way. A repeat and Carry on are custody's canned presses, decided the same way with no source. An offer carries F-5.4's one-use `TaskReplacement`, bound to the pair, target, working run

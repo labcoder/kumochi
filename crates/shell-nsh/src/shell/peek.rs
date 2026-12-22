@@ -62,6 +62,15 @@ fn typing_ask(
     })
 }
 
+/// Whether `event` is the user asking for Kumochi on another host, or toggling the one shown.
+fn moves_host(event: Event) -> bool {
+    asks_for_chat(event)
+        || matches!(
+            event,
+            Event::OpenWindow(_) | Event::OpenSettings(_) | Event::BackToDock(_)
+        )
+}
+
 /// Whether `event` asks for the chat panel.
 fn asks_for_chat(event: Event) -> bool {
     matches!(
@@ -554,6 +563,10 @@ impl Shell {
         // A stopped link arms only Retry and Quit: any open shows the failure's line again.
         if self.link_stopped() && (asks_for_chat || matches!(event, Event::OpenWindow(_))) {
             self.surface(Event::Peek(PeekEvent::Failed(now)), now);
+            return;
+        }
+        // The file window belongs to the host it opened over, so that host stays until it closes.
+        if self.picking_image() && moves_host(event) {
             return;
         }
         if self.held(event, now) {

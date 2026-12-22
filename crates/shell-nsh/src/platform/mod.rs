@@ -35,6 +35,8 @@ fn local_date(utc: time::UtcDateTime) -> Option<time::Date> {
     Some(utc.checked_to_offset(offset)?.date())
 }
 
+#[path = "../attach_view.rs"]
+pub(crate) mod attach_view;
 #[path = "../chat_view.rs"]
 pub(crate) mod chat_view;
 #[path = "../check_source.rs"]
