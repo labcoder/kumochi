@@ -339,7 +339,7 @@ pub(super) fn place(
             && group.is_some_and(|group| group.item.parent.is_none())
             && diagram.is_some_and(|d| d.parent.is_none() && d.bounds.is_none());
         // shortcut: slots retain model pose units; upgrade when scaled or rotated reflow is needed.
-        let view = match group {
+        let mut view = match group {
             Some(group) if !cluster && !initial => fit_transform(group)
                 .compose(Affine::pose(
                     1.0,
@@ -351,13 +351,15 @@ pub(super) fn place(
                 .bounds(viewport),
             _ => viewport,
         };
-        let top = match &title {
-            Some((_, size)) if !cluster => compound::banded(placement.bounds, *size).0.origin.y,
-            _ => placement.bounds.origin.y,
-        };
+        if let Some((_, size)) = &title
+            && !cluster
+        {
+            let (framed, _) = compound::banded(placement.bounds, *size);
+            view.origin.y += placement.bounds.origin.y - framed.origin.y;
+        }
         let translate = Vec2::new(
             view.center().x - placement.bounds.center().x,
-            view.origin.y + 16.0 - top,
+            view.origin.y + 16.0 - placement.bounds.origin.y,
         );
         let mut focus = None;
         new_ids.sort_by_key(|id| ranks[index[id]]);

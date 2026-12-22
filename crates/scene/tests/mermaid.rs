@@ -1299,6 +1299,26 @@ fn a_boxed_diagram_keeps_its_title_inside_the_given_viewport() {
 }
 
 #[test]
+fn later_boxes_in_a_rightward_diagram_stay_in_the_row_below_its_title() {
+    let mut scene = scene();
+    let mut budget = GlobalBudget::default();
+    let before = LayoutState::new(&scene);
+    let step = typed(&json!({"id":"start","put":[
+        {"diagram":{"id":"d","title":"Kitchen","box":[30,60,600,300],"dir":"right"}},
+        {"node":{"id":"prep","in":"d","label":"Prep"}}
+    ]}));
+    let first = picture(&mut scene, &mut budget, &before, &step);
+    let grow = typed(&json!({"id":"grow","put":[
+        {"node":{"id":"cook","in":"d","label":"Cook"}},
+        {"edge":{"id":"next","from":"prep","to":"cook"}}
+    ]}));
+    let second = picture(&mut scene, &mut budget, &first.after, &grow);
+    assert_rect(bounds(&second.after, "prep"), [290.0, 110.0, 80.0, 40.0]);
+    assert_rect(bounds(&second.after, "cook"), [442.0, 110.0, 80.0, 40.0]);
+    assert_rect(bounds(&second.after, "d"), [282.0, 76.0, 248.0, 82.0]);
+}
+
+#[test]
 fn nested_title_bands_have_the_recorded_literal_geometry() {
     let mut scene = scene();
     let before = LayoutState::new(&scene);

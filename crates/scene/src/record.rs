@@ -713,7 +713,7 @@ pub struct Diagram {
     pub bounds: Option<[Finite; 4]>,
     /// dir.
     pub dir: Option<Direction>,
-    /// Heading above the contents of a framed diagram.
+    /// Adds a heading and frame. Without a box, the group can move hand-placed shapes.
     pub title: Option<Text>,
 }
 impl Serialize for Diagram {

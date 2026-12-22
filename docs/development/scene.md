@@ -1741,7 +1741,10 @@ same heading and frame as a Mermaid subgraph on the diagram's own handle, even
 when the group is empty. A diagram without a title stays unframed.
 
 A boxless diagram directly inside another diagram is a ranked cluster. So is a
-titled boxless diagram at the root, where it ranks beside ungrouped nodes. Preparation
+titled boxless diagram at the root, where it ranks beside ungrouped nodes.
+Adding a title to such a root can move hand-placed shapes inside it, while
+coordinates outside the group stay put. Give the diagram an explicit `box` to
+keep its contents out of automatic group placement. Preparation
 measures its nodes, edges, child clusters and preplaced containers before placing it
 among its parent's nodes and other clusters;
 boxed nested diagrams keep their explicit placement. Unspecified directions inherit
