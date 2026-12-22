@@ -6,7 +6,8 @@ use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::System::DataExchange::{
-    CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData,
+    CloseClipboard, CountClipboardFormats, EmptyClipboard, GetClipboardData, GetClipboardOwner,
+    OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
 };
 use windows_sys::Win32::System::Memory::{
     GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
@@ -174,39 +175,69 @@ fn window(extended: u32, style: u32, parent: HWND) -> HWND {
     }
 }
 
-/// A text on the clipboard, which is emptied when this drops.
+/// A text on the clipboard, which is emptied when this drops if the text is still there.
 pub(super) struct Held(HWND);
 
 impl Held {
+    /// Refuses a clipboard that holds anything, without reading or changing it.
     pub(super) fn new(text: &str) -> Self {
         let window = window(0, 0, HWND_MESSAGE);
         assert!(!window.is_null(), "a window to own the clipboard");
         let held = Self(window);
-        let units: Vec<u16> = text.encode_utf16().chain(Some(0)).collect();
         let _open = Open::new(window).expect("the clipboard opens");
+        // SAFETY: takes no pointer.
+        let formats = unsafe { CountClipboardFormats() };
+        assert_eq!(
+            formats, 0,
+            "the clipboard isn't empty, so it was left untouched"
+        );
         // SAFETY: the clipboard is open on this thread.
         assert_ne!(unsafe { EmptyClipboard() }, 0, "the clipboard empties");
-        // SAFETY: a plain allocation of the text's size.
-        let data = unsafe { GlobalAlloc(GMEM_MOVEABLE, size_of_val(units.as_slice())) };
-        // SAFETY: `data` was allocated above; a null one gives null.
-        let start = unsafe { GlobalLock(data) }.cast::<u16>();
-        assert!(!start.is_null(), "the text's memory");
-        // SAFETY: `start` is writable for the text's size and overlaps nothing.
-        unsafe { start.copy_from_nonoverlapping(units.as_ptr(), units.len()) };
-        // SAFETY: locked once above.
-        unsafe { GlobalUnlock(data) };
-        // SAFETY: the clipboard is open and takes ownership of `data`.
-        let set = unsafe { SetClipboardData(CF_UNICODETEXT, data) };
-        assert!(!set.is_null(), "the text is set");
+        // Windows keeps what has this format beside it out of its clipboard history and sync.
+        let name: Vec<u16> = "ExcludeClipboardContentFromMonitorProcessing\0"
+            .encode_utf16()
+            .collect();
+        // SAFETY: the name is NUL-terminated and outlives the call.
+        let unkept = unsafe { RegisterClipboardFormatW(name.as_ptr()) };
+        put(unkept, &[0]);
+        let units: Vec<u16> = text.encode_utf16().chain(Some(0)).collect();
+        put(CF_UNICODETEXT, &units);
         held
     }
+
+    /// Whether the clipboard still holds this text: another app's copy takes it over.
+    pub(super) fn ours(&self) -> bool {
+        // SAFETY: takes no pointer.
+        unsafe { GetClipboardOwner() == self.0 }
+    }
+}
+
+/// Puts `units` as `format` on the clipboard, which is open on this thread.
+fn put(format: u32, units: &[u16]) {
+    // SAFETY: a plain allocation of the units' size.
+    let data = unsafe { GlobalAlloc(GMEM_MOVEABLE, size_of_val(units)) };
+    // SAFETY: `data` was allocated above; a null one gives null.
+    let start = unsafe { GlobalLock(data) }.cast::<u16>();
+    assert!(!start.is_null(), "the clipboard's memory");
+    // SAFETY: `start` is writable for the units' size and overlaps nothing.
+    unsafe { start.copy_from_nonoverlapping(units.as_ptr(), units.len()) };
+    // SAFETY: locked once above.
+    unsafe { GlobalUnlock(data) };
+    // SAFETY: the clipboard is open and takes ownership of `data`.
+    let set = unsafe { SetClipboardData(format, data) };
+    assert!(!set.is_null(), "format {format} is set");
 }
 
 impl Drop for Held {
     fn drop(&mut self) {
-        if let Ok(_open) = Open::new(self.0) {
+        if let Ok(_open) = Open::new(self.0)
+            && self.ours()
+        {
             // SAFETY: the clipboard is open on this thread.
-            unsafe { EmptyClipboard() };
+            let emptied = unsafe { EmptyClipboard() } != 0;
+            println!("the test's text is off the clipboard: {emptied}");
+        } else {
+            println!("the clipboard isn't the test's, so it was left alone");
         }
         // SAFETY: the window was made on this thread and is destroyed once.
         unsafe { DestroyWindow(self.0) };

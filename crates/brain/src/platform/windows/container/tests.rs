@@ -297,10 +297,11 @@ fn a_capped_job_starts_a_contained_child_inside_another_job() {
 
 /// A child reads a value off the clipboard, and the same child in a capped job is refused it:
 /// contained or not, with the job alone or inside another, windowless or in front. The container by
-/// itself refuses it only until the child has a window in front, which is printed.
+/// itself refuses it only until the child has a window in front, which is printed. It starts only on
+/// an empty clipboard and leaves one behind.
 /// Mutation: the capped job sets no restrictions.
 #[test]
-#[ignore = "replaces this session's clipboard and takes its front: cargo test -p kumochi-brain --lib -- --ignored a_capped_job_keeps_the_clipboard"]
+#[ignore = "uses this session's clipboard, which must be empty, and takes its front: cargo test -p kumochi-brain --lib -- --ignored a_capped_job_keeps_the_clipboard"]
 fn a_capped_job_keeps_the_clipboard_from_its_child() {
     let profile = Profile::new();
     profile
@@ -309,9 +310,13 @@ fn a_capped_job_keeps_the_clipboard_from_its_child() {
         .expect("the test binary granted");
     let contained = Some(&profile.container);
     let value = format!("synthetic-{}", std::process::id());
-    let _held = clipboard::Held::new(&value);
+    let held = clipboard::Held::new(&value);
     let front = clipboard::Front::new().expect("a window");
     let read = |jobs: &[&Job], container| {
+        assert!(
+            held.ours(),
+            "another app copied something, so nothing more is read"
+        );
         let own = front.take();
         let mut lines = probe_in(jobs, container, &format!("clipboard {value}"));
         lines.retain(|line| line.starts_with("CLIPBOARD "));
