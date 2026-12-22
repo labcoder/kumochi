@@ -899,6 +899,25 @@ async fn checked(brain: &mut Brain, link: &mut crate::runtime::Link<'_, '_>) {
     .expect("the check answered");
 }
 
+/// What follows the settings that show the saved server's model standing in as the default.
+fn stands_in(
+    frames: &[kumochi_protocol::message::ControlToShell],
+) -> &[kumochi_protocol::message::ControlToShell] {
+    let [
+        kumochi_protocol::message::ControlToShell::Settings {
+            view,
+            answer: false,
+        },
+        rest @ ..,
+    ] = frames
+    else {
+        panic!("the settings first: {frames:?}");
+    };
+    let default = view.default_model.as_ref().map(|choice| choice.connection);
+    assert_eq!(default, Some(ConnectionKind::LocalChat));
+    rest
+}
+
 /// Saving a server checks it and says where it stands; asking again checks it again; removing it
 /// retires it. While the switch is off a save is refused and nothing is written or contacted.
 #[tokio::test]
@@ -946,22 +965,7 @@ async fn a_server_is_saved_checked_again_and_removed_from_settings() {
     serve_list(listener, LLAMA_VISION, 3);
     change(&mut brain, &mut link, save.clone()).await;
     let first = told(&mut frames);
-    let [
-        ControlToShell::Settings {
-            view,
-            answer: false,
-        },
-        checking,
-    ] = &first[..]
-    else {
-        panic!("the settings, then the server: {first:?}");
-    };
-    assert_eq!(*checking, standing(LocalServerState::Checking));
-    assert_eq!(
-        view.default_model.as_ref().map(|choice| choice.connection),
-        Some(ConnectionKind::LocalChat),
-        "it stands in as the default, and the shell is told"
-    );
+    assert_eq!(stands_in(&first), [standing(LocalServerState::Checking)]);
     checked(&mut brain, &mut link).await;
     assert_eq!(
         told(&mut frames),

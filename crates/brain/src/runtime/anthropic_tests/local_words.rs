@@ -465,6 +465,15 @@ enum Switch {
     Default,
 }
 
+/// A turn sent to the model on this computer, in `thread` or a new one.
+struct Waiting {
+    name: &'static str,
+    thread: Option<ThreadId>,
+    /// The task names the local model itself; otherwise it follows a local default.
+    own: bool,
+    switch: Switch,
+}
+
 /// A turn sent to the model on this computer waits to be stored behind the outcome of the run it
 /// follows, and the task's own model or the default moves to a cloud one meanwhile. It's still
 /// answered here, and no cloud request ever holds its words or the title made from them.
@@ -478,11 +487,18 @@ async fn a_switch_never_overtakes_a_turn_already_sent_to_a_local_model() {
         ("default-switched", Some(CLOUD_TASK), false, Default),
         ("new-switched", None, false, Default),
     ] {
-        Box::pin(switched_while_waiting(name, thread, own, switch)).await;
+        Box::pin(switched_while_waiting(Waiting {
+            name,
+            thread,
+            own,
+            switch,
+        }))
+        .await;
     }
 }
 
-async fn switched_while_waiting(name: &str, thread: Option<ThreadId>, own: bool, switch: Switch) {
+#[expect(clippy::too_many_lines, reason = "one scenario, read top to bottom")]
+async fn switched_while_waiting(turn: Waiting) {
     use crate::connections::local::endpoint::LoopbackEndpoint;
     use crate::connections::local::named;
     use crate::connections::local::tests::read_request;
@@ -492,6 +508,12 @@ async fn switched_while_waiting(name: &str, thread: Option<ThreadId>, own: bool,
     const ANSWER: &[u8] =
         include_bytes!("../../../fixtures/local/llama-server-b12774-tool-result-answer.sse");
 
+    let Waiting {
+        name,
+        thread,
+        own,
+        switch,
+    } = turn;
     let scratch = Scratch::new(&format!("local-words-{name}"));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
