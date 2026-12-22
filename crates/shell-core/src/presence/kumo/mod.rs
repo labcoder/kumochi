@@ -11,6 +11,7 @@ use kumochi_protocol::message::{KumoRate, ReplyMood};
 mod coverage;
 mod expression;
 mod frame;
+mod lift;
 mod look;
 mod math;
 mod neck;
@@ -25,6 +26,7 @@ mod presenter_tests;
 pub use coverage::{Placement as Quad, Span, device_spans, row_hulls};
 pub use expression::{Animator, Mood, Motion};
 pub use frame::{Eye, FrameState};
+pub use lift::{Body, HELD_WIDTH, Lift, PEEK_WIDTH, PERCH_WIDTH};
 pub use look::Look;
 pub use math::{Vec2, v2};
 pub use neck::{GooMismatch, GooShader, MAX_SCALE, Piece, Rect, SNAP_LEN};
@@ -486,8 +488,10 @@ pub struct Presenter {
     /// How long Ready rests between blinks, or `None` for no blink at rest.
     idle_blink: Option<Duration>,
     blink_at: Option<Instant>,
-    /// Whether the last presentation asked for a frame, so the gap since it steps blinks.
+    /// Whether the pose last presented asked for a frame, so the gap since it steps blinks.
     framed: bool,
+    /// Whether the body moves beside its pose, which keeps frames coming while the pose rests.
+    carried: bool,
     frames: FrameLoop,
 }
 
@@ -511,6 +515,7 @@ impl Presenter {
             idle_blink: Some(IDLE_BLINK),
             blink_at: None,
             framed: false,
+            carried: false,
             frames: FrameLoop::default(),
         }
     }
@@ -519,6 +524,16 @@ impl Presenter {
     /// blink at rest, and any blink under way finishes.
     pub fn set_idle_blink(&mut self, gap: Option<Duration>) {
         self.idle_blink = gap;
+    }
+
+    /// Whether the body moves beside its pose from the next presentation on, whose frames then
+    /// keep the same pace.
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "the body either moves or stays where it is"
+    )]
+    pub fn set_carried(&mut self, carried: bool) {
+        self.carried = carried;
     }
 
     /// Projects what it's `told` into a drawable pose and a wake request, at `now`. Its owner
@@ -618,7 +633,10 @@ impl Presenter {
             pose.rain_secs = now.saturating_duration_since(fell).as_secs_f32();
         }
         self.framed = next_wake == Wake::Frame;
-        if self.framed {
+        if self.carried {
+            next_wake = Wake::Frame;
+        }
+        if next_wake == Wake::Frame {
             self.frames.want(now);
         } else {
             self.frames.idle();

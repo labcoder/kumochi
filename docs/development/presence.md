@@ -504,7 +504,9 @@ read back where it was asked. At other scales nothing is moved. Sizes below are 
 - **Peek.** The 340 × 92 card, radius 22, is 64 from a top edge and 30 from the others, centred on
   the bar and pushed to stay 12 inside the work area. On a work area too small for it, the card
   shrinks to what fits inside those margins (140 × 110 gives a 116 × 34 card) rather than leave it.
-- **Kumo.** A 64 square centred on the card's upper side. Kumo is a picture and owns no input pixels.
+- **Kumo.** A 64 square centred on the card's upper side. Kumo is a picture and owns no
+  input pixels, except where a shell gives his body to `Shapes::with_kumo_body`: then the pixels it is
+  drawn on are his, over the corridor and card. No shell does yet.
   On a side edge, the card moves down only as far as needed to make room for Kumo above it,
   stopping at the card's lower margin if the work area is too short for both. The bar stays put,
   and Kumo keeps the same place on the card at either end. A place whose Kumo square would
