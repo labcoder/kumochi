@@ -128,7 +128,8 @@ pub enum Reading {
     /// He can show on it, if the facts have room.
     Seen(HostFacts),
     /// Nothing of him should show for now, but the window is still that window: it isn't on
-    /// screen here. A [`HostChange::Moved`] follows under its watch when that ends.
+    /// screen here, or is sliding off with its Space. A [`HostChange::Moved`] follows under its
+    /// watch when that ends.
     Covered,
 }
 

@@ -504,7 +504,11 @@ read back where it was asked. At other scales nothing is moved. Sizes below are 
 - **Peek.** The 340 × 92 card, radius 22, is 64 from a top edge and 30 from the others, centred on
   the bar and pushed to stay 12 inside the work area. On a work area too small for it, the card
   shrinks to what fits inside those margins (140 × 110 gives a 116 × 34 card) rather than leave it.
-- **Kumo.** A 64 square centred on the card's upper side. Kumo is a picture and owns no input pixels.
+- **Kumo.** A 64 square centred on the card's upper side. Kumo is a picture and owns no
+  input pixels, except where a shell gives his body to `Shapes::with_kumo_body`: then each row is his
+  from the cloud's left edge to its right, over the corridor and card. That outline leaves out the
+  drawn body's soft joins, and on the peek it stays within a physical pixel of it, either way. No
+  shell does yet.
   On a side edge, the card moves down only as far as needed to make room for Kumo above it,
   stopping at the card's lower margin if the work area is too short for both. The bar stays put,
   and Kumo keeps the same place on the card at either end. A place whose Kumo square would
@@ -1302,7 +1306,9 @@ C2b-2's carry calls them; kumo.md, "The carry", says how.
   the keyboard or by another app is seen up to a quarter of a second late.
 - A closed Mac window leaves the list, and on macOS 26.5 so do a minimized one and the windows
   of an app hidden with Command-H, within 20 ms (measured), so each is `Gone` at the next look.
-  A window that stays listed but leaves the screen is told as `Moved`, and `read` answers
+  While a Space slides away its windows are still on screen for a moment with their title
+  bars on no display; `read` answers `Covered` for that too, so a Space switch never reads as
+  gone. A window that stays listed but leaves the screen is told as `Moved`, and `read` answers
   `Covered`: on macOS 26.5 that is a window left on another Space, and the workspace's Space
   notice arrives in the same millisecond (measured with a window going full screen). The list
   alone doesn't promise that on every macOS, so the watch hears that notice: with one inside

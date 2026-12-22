@@ -131,6 +131,16 @@ pub(crate) fn facts(bounds: [f64; 4], desktop: &Desktop, visible: &[[f64; 4]]) -
     })
 }
 
+/// What a fresh read of a listed window can show him on: its facts, or none while it's still
+/// that window but nothing of him should show: it's off screen, or its title bar is on no
+/// display, as it is while its Space slides away.
+pub(crate) fn shown(window: &Listed, desktop: &Desktop, visible: &[[f64; 4]]) -> Option<Facts> {
+    window
+        .on_screen
+        .then(|| facts(window.bounds, desktop, visible))
+        .flatten()
+}
+
 /// A whole pixel coordinate; not a number has none.
 #[expect(
     clippy::as_conversions,
@@ -274,7 +284,7 @@ impl Follow {
 mod tests {
     use std::time::{Duration, Instant};
 
-    use super::{Follow, LIVELY, Listed, SPACE_GRACE, above, facts, under};
+    use super::{Follow, LIVELY, Listed, SPACE_GRACE, above, facts, shown, under};
     use crate::platform::host::{Facts, HostChange, PhysicalRect};
     use crate::presence::desktop::{Desktop, Screen};
 
@@ -472,6 +482,27 @@ mod tests {
             "another window is directly above it now"
         );
         assert_eq!(follow.poll(Some(&still), Some(5), start), None);
+    }
+
+    /// A window sliding off with its Space is still listed and on screen for a moment, with its
+    /// title bar on no display: nothing of him shows, and it isn't gone. Mutations: read an
+    /// off-screen window's facts; take a window off every display as readable.
+    #[test]
+    fn a_window_off_screen_or_off_every_display_shows_nothing() {
+        let desktop = Desktop::map(&[screen(1, [0.0, 0.0], [1440.0, 900.0], 2)]).expect("maps");
+        let visible = [[0.0, 0.0, 1440.0, 875.0]];
+        let here = window(4, 9, 0, [200.0, 100.0, 420.0, 260.0]);
+        assert_eq!(
+            shown(&here, &desktop, &visible).map(|facts| facts.frame),
+            Some(rect(400, 200, 1240, 720))
+        );
+        let off = Listed {
+            on_screen: false,
+            ..here
+        };
+        assert_eq!(shown(&off, &desktop, &visible), None);
+        let sliding = window(4, 9, 0, [-500.0, 100.0, 420.0, 260.0]);
+        assert_eq!(shown(&sliding, &desktop, &visible), None);
     }
 
     const AT: [f64; 4] = [10.0, 20.0, 300.0, 200.0];

@@ -159,7 +159,16 @@ The cost per pixel is about 110 to 160 ns, highest in the smallest regions, like
 
 NativeShell's pump can route a stamped pull to a mounted owner. Neither the view nor the
 Windows input source is connected yet. The peek still has no Kumo hit area, and the pull
-cannot request capture or take plain Esc. The following sections describe the GPUI adapter.
+cannot request capture or take plain Esc.
+
+`Lift`, in `crates/shell-core/src/presence/kumo/lift.rs`, is NativeShell's body off his perch. It
+keeps the grabbed point under the pointer while his width springs to 48 points, then springs him
+home from the pose he had. A pose is worked out from the instant, so no frame rate changes it, and
+reduced motion goes straight to the end. A grab on the way home holds the point it took on the body as
+shown. `Presenter::set_carried` draws every refresh while the body moves, whatever Kumo's rate and
+even beside a resting pose. No view uses either yet.
+
+The following sections describe the GPUI adapter.
 
 `pull.rs`'s `Pull` is what a drag does to Kumo, frame by frame. `DragOwner`, in `crates/shell-core/src/presence/drag.rs`, decides when the drag ends. Both are pure, and C2a wires them to the peek and the dock overlay.
 
@@ -243,6 +252,31 @@ A pull needs to tell its own button's release from capture being taken away, and
 - **Reconcile after the release returns.** The presence drains a loss into the peek's `Pulling`, then asks `reconcile_after_release`. With no release being forwarded, it defers one reconcile at once. Otherwise the loss waits, and the outermost release, as it returns, sends one `PresenceEvent::Reconcile`. Nothing reschedules itself, so a nested forward can't spin GPUI's effect loop, and an inner release never reconciles early.
 
 Tests cover stamps that never repeat across presses, losses and cancel modes, a nested press giving the outer stamp back, a capture change naming the button only during its release, a cancel mode naming none, a loss with no release running, and a loss drained inside nested releases, which is due exactly once, when the outermost returns. Through the real subclass, on a hidden window with a stub beneath it, they cover a loss drained inside a nested release: each loss names the release it came in, the outer button is restored after the inner release, and one `Reconcile` follows, including when the window is destroyed during the release, which frees the subclass's data. A `WM_CANCELMODE` carries no button, even during a release. Through the presence channel and `bridge`, the adapter the presence drains with, a loss is drained inside a forward nested in the left button's release: nothing ends before the outer forward returns, the outer button is restored after the inner one, and one `Reconcile` follows. With the release reaching GPUI first the drag ends once, `Released`; without it, it ends `Lost` only at the reconcile.
+
+## The puff trail
+
+`Trail`, in `crates/shell-core/src/presence/kumo/trail.rs`, is the puffs a pulled Kumo leaves
+behind him in NativeShell: at most three small clouds with no face, in place of a stretched
+line. It owns the travel that earns them and their expiry, and nothing of the drag. No view uses
+it yet.
+
+- **Its owner** calls `accept` with where the pulled body shows, `end` when the pull ends, however
+  it ends, and `sample` on each frame while `has_puffs`. Lengths are logical points in one space
+  that stays put for the whole pull, such as the desktop's, so a window that moves with Kumo can't
+  be that space. `bounds` is the area a puff may start in.
+- **Earning.** A puff takes 25 points of travel and at least 52 ms since the last one. A step under
+  0.55 points is jitter, and a pause of 120 ms starts the travel again. A puff starts behind him,
+  clear of his face, and isn't made within 9 points of the bounds' sides or 8 of their top or
+  bottom.
+- **Fading.** A puff drifts and fades over 305 ms. Turning back retires the earlier ones in 86 ms,
+  and one the body comes back over goes at once. With three out, a new one takes the oldest's
+  place only in its last 40 ms. Day's puffs start bigger, show sooner and keep further off than
+  Dusk's.
+- **Rest.** After `end`, what's out fades and nothing more is earned. Once `has_puffs` is false
+  there's nothing to draw. With reduced motion there is no trail.
+
+The numbers are the approved study's. The tests compare against what its own motion code gave.
+`sample` returns a fixed array and allocates nothing.
 
 ## Expressions
 
