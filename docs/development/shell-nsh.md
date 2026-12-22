@@ -4219,6 +4219,15 @@ same git revision. The root patches the existing `longbridge/nsh` source rather 
 a fork. `cargo xtask check-vendor` checks the resolved paths and patch records. On an
 upgrade, re-vendor the packages and their Apache licence, then reapply or retire the patches.
 
+Both native Tab walkers use mounted views. A bounded scrolling form must keep its offscreen
+controls mounted so Tab or Shift+Tab can reach them before native focus scrolls them into view.
+Welcome, the Settings body, confirmation and erase recovery, and the drawing dismissal choices
+use the Rust-only `Scroll::keep_content_mounted`. The scroll window still clips painting and
+hit testing, and hidden or disabled controls still take no Tab stop. The setting applies to
+one viewport: nested scrolls have their own policy, and chat history, Tasks and the model
+picker list keep their existing culling or virtualization. Upstream `58f2f641` still culls these
+views before building the native Tab order; the opt-out is recorded in the `nsh-core` patch.
+
 For path-only file requests, the shared `EventPayload::FileRequest` formatter shows the request
 ID, path count and failure status, never the paths or error text. `JsEvent` forwards to that
 formatter; the waiting task still receives the original paths or error. Unsupported requests
