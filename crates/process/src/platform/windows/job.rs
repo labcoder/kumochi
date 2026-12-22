@@ -61,7 +61,8 @@ const EMPTY_TIMEOUT: Duration = Duration::from_secs(5);
 #[derive(Debug)]
 pub struct Job {
     handle: OwnedHandle,
-    /// Set by [`Job::shut_down`]; from then on the job refuses new processes.
+    /// Set once [`Job::terminate`] or [`Job::shut_down`] begins; from then on the job refuses new
+    /// processes.
     shut: AtomicBool,
 }
 
@@ -157,11 +158,11 @@ impl Job {
         self.handle.as_raw_handle()
     }
 
-    /// Refuses a start into `jobs` once any of them was shut down. The caller holds
+    /// Refuses a start into `jobs` once any of them was terminated or shut down. The caller holds
     /// [`crate::spawn_lock`] until its process exists.
     ///
     /// # Errors
-    /// `Other` when a job was shut down.
+    /// `Other` when a job was terminated or shut down.
     pub fn admit(jobs: &[&Self]) -> io::Result<()> {
         if jobs.iter().any(|job| job.is_shut_down()) {
             return Err(io::Error::other("the job was shut down"));
@@ -189,6 +190,67 @@ impl Job {
             return Err(io::Error::last_os_error());
         }
         Ok(info.ActiveProcesses)
+    }
+
+    /// The processes running in this job and the jobs nested in it, each by a handle that can end
+    /// it alone, as a crash or Task Manager would.
+    ///
+    /// # Errors
+    /// Fails when the OS can't list them, more than 16 run, or one exits before it's opened.
+    #[cfg(feature = "test-support")]
+    pub fn helpers(&self) -> io::Result<Vec<Helper>> {
+        use std::os::windows::io::AsHandle as _;
+
+        use windows_sys::Win32::System::JobObjects::{
+            JOBOBJECT_BASIC_PROCESS_ID_LIST, JobObjectBasicProcessIdList,
+        };
+        use windows_sys::Win32::System::Threading::{
+            PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
+        };
+
+        /// The OS's list, which ends in one id, with room for 15 more.
+        #[repr(C)]
+        #[derive(Default)]
+        struct List {
+            head: JOBOBJECT_BASIC_PROCESS_ID_LIST,
+            rest: [usize; 15],
+        }
+
+        let mut list = List::default();
+        // SAFETY: `list` is the struct this information class expects, with its true size.
+        let ok = unsafe {
+            QueryInformationJobObject(
+                self.raw(),
+                JobObjectBasicProcessIdList,
+                (&raw mut list).cast(),
+                size_u32::<List>(),
+                std::ptr::null_mut(),
+            )
+        };
+        if ok == FALSE {
+            return Err(io::Error::last_os_error());
+        }
+        let listed =
+            usize::try_from(list.head.NumberOfProcessIdsInList).map_err(io::Error::other)?;
+        let mut helpers = Vec::with_capacity(listed);
+        for &pid in list
+            .head
+            .ProcessIdList
+            .iter()
+            .chain(&list.rest)
+            .take(listed)
+        {
+            let pid = u32::try_from(pid).map_err(io::Error::other)?;
+            let process = super::open_process(
+                pid,
+                PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
+            )?;
+            // An id can name another process by now.
+            if self.contains(process.as_handle())? {
+                helpers.push(Helper::new(process, pid));
+            }
+        }
+        Ok(helpers)
     }
 
     /// The cap on what this job's processes may commit, if it has one.
@@ -304,15 +366,15 @@ impl Job {
         Ok(inside != FALSE)
     }
 
-    /// Whether [`Job::shut_down`] has begun.
+    /// Whether [`Job::terminate`] or [`Job::shut_down`] has begun, so the job refuses new
+    /// processes.
     #[must_use]
     pub fn is_shut_down(&self) -> bool {
         self.shut.load(Ordering::Relaxed)
     }
 
-    /// Refuses new processes from now on, then [`Job::terminate`]s. A start either created its
-    /// process before the refusal, under [`crate::spawn_lock`], and so is ended, or
-    /// sees the refusal.
+    /// [`Job::terminate`]s once no start is under way: a start either created its process before the
+    /// refusal, under [`crate::spawn_lock`], and so is ended, or sees the refusal.
     ///
     /// # Errors
     /// As [`Job::terminate`].
@@ -324,11 +386,17 @@ impl Job {
         self.terminate()
     }
 
-    /// Ends every process in this job and the jobs nested in it, then waits until none is left.
+    /// Refuses new processes from now on, then ends every process in this job and the jobs nested in
+    /// it and waits until none is left. A replacement needs a new job: Windows refuses a start into
+    /// a terminated job for some milliseconds, even once it's empty, so this one never takes another.
+    ///
+    /// It waits for no lock, so a start already under way can still land in the job; only
+    /// [`Job::shut_down`] rules that out.
     ///
     /// # Errors
     /// Fails when the OS refuses, or processes are still running after five seconds.
     pub fn terminate(&self) -> io::Result<()> {
+        self.shut.store(true, Ordering::Relaxed);
         // SAFETY: the job handle is open for the borrow.
         if unsafe { TerminateJobObject(self.raw(), TERMINATED) } == FALSE {
             return Err(io::Error::last_os_error());

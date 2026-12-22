@@ -198,18 +198,17 @@ impl Job {
         Ok(Self { shared })
     }
 
-    /// Whether [`Job::shut_down`] has begun.
+    /// Whether the job refuses new workers: [`Job::refuse`], [`Job::terminate`] or
+    /// [`Job::shut_down`] has begun.
     pub(crate) fn is_shut_down(&self) -> bool {
         self.shared.refusing.load(Ordering::SeqCst)
     }
 
-    /// Refuses new workers from now on, then [`Job::terminate`]s, which ends every child a start
-    /// registered before the refusal.
+    /// [`Job::terminate`], which here already settles a start under way.
     ///
     /// # Errors
     /// As [`Job::terminate`].
     pub(crate) fn shut_down(&self) -> io::Result<()> {
-        self.refuse();
         self.terminate()
     }
 
@@ -263,11 +262,13 @@ impl Job {
         settle(children, Some(Instant::now()), |child| child.observe())
     }
 
-    /// [`Job::retire_by`] five seconds from now.
+    /// [`Job::refuse`]s new workers from now on, then [`Job::retire_by`] five seconds from now, which
+    /// ends every child a start registered before the refusal.
     ///
     /// # Errors
     /// As [`Job::retire_by`].
     pub fn terminate(&self) -> io::Result<()> {
+        self.refuse();
         self.retire_by(Instant::now() + EMPTY_TIMEOUT)
     }
 

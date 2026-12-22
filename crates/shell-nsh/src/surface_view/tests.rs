@@ -256,7 +256,9 @@ fn a_task_named_before_browse_lists_it_reads_as_a_new_one() {
     let runtime = Runtime::default();
     let _entered = runtime.enter();
     let state = ViewState::new();
-    let hint = state.box_state(signal(true)).hint;
+    let hint = state
+        .box_state(signal(true), BoxEditor::new(state.editors()))
+        .hint;
     let open = |title: &str| {
         state.tasks.cards.set(Cards {
             open: Opened::Task {
@@ -298,7 +300,9 @@ fn each_address_gets_its_own_box_and_a_named_new_task_keeps_its() {
         group: None,
         stopped: None,
     };
-    let seat = state.box_state(signal(true)).seat;
+    let seat = state
+        .box_state(signal(true), BoxEditor::new(state.editors()))
+        .seat;
     let seat = move || seat.get_untracked();
     assert_eq!(seat(), 0);
     open(task(4));

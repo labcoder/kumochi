@@ -2,8 +2,7 @@ use std::path::Path;
 
 use kumochi_protocol::message::{ConnectionKind, ModelSlug, ScreenRecipient, ThreadId};
 
-use super::super::worker::excluded;
-use super::super::{Fit, Refusal, SealError, Unread, sealed_for_tests};
+use super::super::{Fit, Refusal, SealError, Unread, sealed_for_tests, sealed_of};
 use super::*;
 use crate::custody::Custody;
 
@@ -63,14 +62,7 @@ const WAITS: Press = Press::Kept(Text::AttachNotReady);
 fn an_image_past_the_held_cap_is_refused_and_none_is_dropped() {
     const LARGEST: usize = 2 * 1024 * 1024;
     let slot = |n| SlotKey::Task(ThreadId(n));
-    let sealed = |len: usize| {
-        let mut reply = vec![0, 1, 0, 0, 0, 1, 0, 0, 0];
-        reply.extend(u32::try_from(len).expect("a length").to_le_bytes());
-        reply.resize(reply.len() + len, 0);
-        kumochi_attach_seal::worker::read_reply_in(&mut reply.as_slice(), Fit::Default, excluded)
-            .expect("a whole reply")
-            .expect("a sealed one")
-    };
+    let sealed = |len: usize| sealed_of(&vec![0; len]);
     let hold = |a: &mut Attachments, n, len| {
         let id = picked(a, &at(slot(n), model("a")));
         a.sealed(id, Ok(sealed(len)));
@@ -100,17 +92,42 @@ fn only_a_ready_image_goes_and_only_no_image_goes_plain() {
     assert_eq!(a.press(SlotKey::Kumo, &now()), Press::Plain);
     let id = picked(&mut a, &now());
     assert_eq!(a.press(SlotKey::Kumo, &now()), WAITS);
-    assert!(a.take(SlotKey::Kumo, &now()).is_none());
+    assert!(!goes(&mut a, &now()));
     a.sealed(id, Ok(sealed_for_tests()));
     assert_eq!(a.press(SlotKey::Kumo, &now()), Press::Attached);
     assert_eq!(a.press(TASK, &now()), Press::Plain, "another conversation");
-    let (to, image) = a.take(SlotKey::Kumo, &now()).expect("it goes");
-    assert_eq!((Recipient::Known(to), image.jpeg().len()), (model("a"), 3));
+    let sent = a.send(SlotKey::Kumo, &now(), |to, image| {
+        Ok::<_, ((), _)>((Recipient::Known(to), image.jpeg().len()))
+    });
+    assert_eq!(sent, Some(Ok((model("a"), 3))));
     assert_eq!(a.shown(SlotKey::Kumo), None, "the shell keeps no copy");
 
     let id = picked(&mut a, &now());
     a.sealed(id, Err(SealError::Lost));
     assert_eq!(a.press(SlotKey::Kumo, &now()), GONE);
+}
+
+/// Whether a write of Kumo's image is offered it.
+fn goes(a: &mut Attachments, now: &Context) -> bool {
+    a.send(SlotKey::Kumo, now, |_, _| Ok::<_, ((), _)>(()))
+        .is_some()
+}
+
+/// Mutations: drop the image a write gives back; give it a new id.
+#[test]
+fn an_image_its_write_gives_back_stays_as_it_was() {
+    let mut a = Attachments::default();
+    ready(&mut a, &now());
+    let id = a.shown(SlotKey::Kumo).map(|(id, _)| id);
+    let refused = a.send(SlotKey::Kumo, &now(), |_, image| {
+        Err::<(), _>(("busy", image))
+    });
+    assert_eq!(refused, Some(Err("busy")));
+    let Some((again, Shown::Ready(name))) = a.shown(SlotKey::Kumo) else {
+        panic!("it stays ready");
+    };
+    assert_eq!((Some(again), name.as_str()), (id, "chart.png"));
+    assert!(goes(&mut a, &now()));
 }
 
 /// Mutations: compare the connection kind only; leave the pair or the account out of the binding.
@@ -127,6 +144,7 @@ fn a_new_pair_account_or_model_wipes_the_image_and_keeps_the_words_waiting() {
         (away(|now| now.account = 1), Removed::Changed),
         (away(|now| now.to = model("b")), Removed::Changed),
         (away(|now| now.to = Recipient::Missing), Removed::Changed),
+        (away(|now| now.to = Recipient::TextOnly), Removed::Changed),
     ] {
         for prepared in [true, false] {
             let mut a = Attachments::default();
@@ -134,7 +152,7 @@ fn a_new_pair_account_or_model_wipes_the_image_and_keeps_the_words_waiting() {
             if prepared {
                 a.sealed(id, Ok(sealed_for_tests()));
                 assert_eq!(a.press(SlotKey::Kumo, &now_is), GONE, "before any settle");
-                assert!(a.take(SlotKey::Kumo, &now_is).is_none());
+                assert!(!goes(&mut a, &now_is));
             }
             assert_eq!(a.settle(&now_is, |_| true), [SlotKey::Kumo]);
             assert_eq!(blocked(&a, SlotKey::Kumo), Some(Blocked::Removed(why)));
@@ -197,7 +215,7 @@ fn an_unknown_model_holds_the_image_until_it_is_known_again() {
     let unknown = at(SlotKey::Kumo, Recipient::Unknown);
     assert_eq!(a.settle(&unknown, |_| true), []);
     assert_eq!(a.press(SlotKey::Kumo, &unknown), WAITS);
-    assert!(a.take(SlotKey::Kumo, &unknown).is_none());
+    assert!(!goes(&mut a, &unknown));
     assert_eq!(a.press(SlotKey::Kumo, &now()), Press::Attached);
 
     // Another conversation's model says nothing of this one's.
@@ -245,7 +263,7 @@ fn a_file_window_changes_nothing_until_it_gives_a_file() {
     let id = a.pick(SlotKey::Kumo, Some(held), &now()).expect("a window");
     assert_eq!(a.picked(id, Picked::Failed, &now()), None);
     assert_eq!(blocked(&a, SlotKey::Kumo), Some(Blocked::Window));
-    for to in [Recipient::Unknown, Recipient::Missing] {
+    for to in [Recipient::Unknown, Recipient::Missing, Recipient::TextOnly] {
         let mut a = Attachments::default();
         assert_eq!(a.pick(SlotKey::Kumo, None, &at(SlotKey::Kumo, to)), None);
     }

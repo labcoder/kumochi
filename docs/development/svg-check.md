@@ -23,7 +23,8 @@ flowchart LR
 
 ## The check
 
-Only an answer's first two finished blocks (`MAX_BLOCKS_PER_ANSWER`) are ever checked. They count in
+Only an answer's first two finished diagrams (`MAX_BLOCKS_PER_ANSWER`) are ever checked, a Mermaid
+flowchart as the SVG `mermaid_svg` writes for it. They count in
 the order they are written, across the rows work splits the answer into, since cards ask in the
 order they are seen. A refused block counts, so an answer can't buy more checks. `CheckedSvg::title` gives the SVG's own
 title on one line, for a screen reader. `check` refuses with a `SvgRefusal`, which names a kind and never any text:

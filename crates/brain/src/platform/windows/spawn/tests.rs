@@ -562,15 +562,26 @@ fn launch_and_spawned_debug_show_counts_not_values() {
 
 #[test]
 fn a_shut_down_job_refuses_new_processes() {
+    refuses_new_processes_after(Job::shut_down);
+}
+
+/// Mutation: `Job::terminate` sets no refusal, so a later start gets in or fails with Windows' own
+/// error, by timing.
+#[test]
+fn a_terminated_job_refuses_new_processes() {
+    refuses_new_processes_after(Job::terminate);
+}
+
+fn refuses_new_processes_after(end: fn(&Job) -> io::Result<()>) {
     let job = Job::new().expect("job");
     let before = start("park", &[], &base_env(), Stdio::Null, &job).expect("a start before");
-    job.shut_down().expect("job ends");
+    end(&job).expect("job ends");
     assert!(
         before
             .process
             .exits_within(Duration::from_secs(2))
             .expect("wait"),
-        "ended by the shutdown"
+        "ended with its job"
     );
     let after = start("park", &[], &base_env(), Stdio::Null, &job).expect_err("refused");
     assert_eq!(after.to_string(), "the job was shut down");

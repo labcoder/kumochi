@@ -24,8 +24,8 @@ pub enum End {
     Done,
     /// Refused before the brain kept the turn (`UNKEPT`): a New thread was never made.
     Unkept,
-    /// A sign-in failure, or a local server never reached, before answering (`RECONNECT`); the turn
-    /// may already be stored.
+    /// A sign-in failure, a local server never reached, or an attached image lost before any send,
+    /// before answering (`RECONNECT`); the turn may already be stored.
     Unsent,
     /// A local server failure before answering (`UNPROVEN`); the server may already have the turn.
     Unproven,

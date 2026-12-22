@@ -134,6 +134,7 @@ mod tests {
     use nsh_base::text_view::{Block, Document, Parser};
 
     use super::super::{options, read};
+    use super::Kind;
     use super::NODE;
 
     const CHART: &str = "flowchart LR\nA[Start] --> B[Done]";
@@ -216,7 +217,7 @@ mod tests {
     }
 
     #[test]
-    fn svgs_are_numbered_as_written_and_no_other_diagram_is() {
+    fn diagrams_are_numbered_as_written() {
         let svg = |n: usize| format!("```svg\n<svg id=\"{n}\"/>\n```");
         let whole = format!(
             "[^late]: Noted\n\n    {}\n\n```mermaid\n{CHART}\n```\n\n- {}\n\n> {}\n\n\
@@ -229,9 +230,12 @@ mod tests {
         let mut document = read(&whole);
         let mut found = Vec::new();
         super::each(&mut document.blocks, &mut |node| {
-            found.extend(super::drawable(node).map(|(place, source)| (place, source.to_owned())));
+            let (place, kind, source) = super::drawable(node).expect("a numbered diagram");
+            found.push((place, kind, source.to_owned()));
         });
-        let expected = [0, 1, 2].map(|n| (n, format!("<svg id=\"{n}\"/>")));
+        let svg = |place, id| (place, Kind::Svg, format!("<svg id=\"{id}\"/>"));
+        let chart = (0, Kind::Mermaid, CHART.to_owned());
+        let expected = [chart, svg(1, 0), svg(2, 1), svg(3, 2)];
         assert_eq!(found, expected);
         let [footnote] = document.footnotes.as_slice() else {
             panic!("one footnote");

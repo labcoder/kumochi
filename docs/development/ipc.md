@@ -1699,6 +1699,7 @@ or above the primary display. `WindowRef(u64)` is an opaque HWND on Windows or C
 | Shell to brain | `FocusHint` | `gesture`, `hint`: `Region(PhysicalRect)` or `Window(WindowRef)` |
 | Shell to brain | `ExclusionLapsed` | `lease` |
 | Shell to brain | `CancelPictured` | `through`: the highest typed turn stopped before its run was named |
+| Shell to brain | `WithdrawAttached` | `turn`: the attached turn taken back before an account change ([attached images](#attached-images)) |
 | Shell to brain | `ScreenOfferFor` | optional `ScreenRecipient { connection, slug }`: the model the screen offer speaks for ([screen holds](#screen-holds)) |
 | Brain to shell | `ScreenOfferAnswered` | the requested `ScreenHolds`, distinct from the initial state and unsolicited changes |
 | Brain to shell | `CaptureDone` | `capture_for`: `Gesture(GestureId)` or `Turn(u32)` |
@@ -1794,6 +1795,24 @@ sequenceDiagram
 | time | `IMAGE_UPLOAD_TIME` (10 s) from the reader taking the begin to the submit | the upload is zeroed and a late chunk dropped |
 | size | the JPEG header's, nonzero, at most 1568 a side, and at most 1280×720 for Claude Code | the submit is refused `ImageUnreadable` |
 | framing | the seal's marker framing: the start marker and the encoder's one JFIF header (version 1.2, 1:1 aspect, no thumbnail); then only table (DQT, DHT) and one baseline frame (SOF0) segments before one scan; in the scan's data no marker but stuffed bytes; then the end marker. No comment, restart interval or marker, second JFIF header, APP1 (Exif, XMP), APP2 (ICC, MPF), APP13 (IPTC) or other segment anywhere. The table, frame and scan segments' contents aren't checked, so this doesn't prove the seal wrote them or that the pixels decode; the worker's re-encode is what leaves no source bytes, and this is a second barrier | the submit is refused `ImageUnreadable` |
+
+The shell queues the image and its submit as one item (`link/attached.rs`), so a full queue refuses
+both and gives the image back. A `TextSubmit` naming an attached image is refused anywhere else. The
+data writer expands the item into its frames with nothing between them: microphone packets and credit
+wait for at most one image. An item that fails part way ends the connection, since the brain ends one
+that begins another upload over an open one. A chunk's two copies on the way out, the message and its
+encoded frame, are each written into one buffer registered as a `DumpExclusion` before any byte of
+the image is in it, and wiped before that ends.
+
+An attached turn goes only to the sign-in it was sent for. The brain pins that when it takes the turn
+up, and the control pipe can overtake the data pipe, so until the brain names the turn's run or
+refuses it the shell remembers the turn. An erase, or any account or connection operation that fences
+held input (`changes_hold_route`), first queues `WithdrawAttached { turn }` (control tag 51) in the
+same step; if that can't be queued, neither is the change. It isn't a Stop. The brain refuses that one
+turn with no reason wherever it is before its run: not yet arrived, arriving, held or reading its
+thread. A run that began before the shell heard so goes on with the sign-in it pinned, as does every
+other turn. If the change then costs that run its image before any send, it fails with
+`ImageUnavailable`, which brings the words back as not sent.
 
 The data reader takes each image frame as it arrives, so frames never wait in the turn queue and
 an upload never waits behind a run. It assembles the upload in one dump-excluded buffer of exactly

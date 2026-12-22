@@ -156,8 +156,8 @@ reaped or lost, so one child that survives its kill never holds up another's rea
 first reaps children that exited after their `Helper` was dropped. Exact-pid custody holds
 only while nothing else in the brain waits on these children or changes SIGCHLD.
 `retire_by` kills every running child and waits for their reaps until a deadline; `terminate`
-and `shut_down` are it with five seconds, and report any child that couldn't be killed or wasn't
-reaped, never an empty job. `all_reaped` takes one fresh look and succeeds only once every
+and `shut_down` refuse new workers for good, then are it with five seconds, and report any child
+that couldn't be killed or wasn't reaped, never an empty job. `all_reaped` takes one fresh look and succeeds only once every
 registered child has been seen reaped.
 
 A Mac leaf must earn a `Seat` before it serves (`platform/macos/leaf.rs`). It checks the
@@ -284,7 +284,10 @@ and are `Interrupted` after.
   `Job::spawn_contained` adds `PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES` for a worker in an
   AppContainer, with only the environment it's given; the GPU voice worker is the one
   ([voice.md](voice.md#the-gpu-voice-worker)). Ending a run terminates its run job and waits
-  until the job is empty, which ends that run's processes and nothing else.
+  until the job is empty, which ends that run's processes and nothing else. A terminated job
+  refuses every later start, so what comes next gets a new job: for some milliseconds Windows
+  itself fails a start into a job it has just terminated, even one that reads empty, with access
+  denied.
 - **The screen worker** sits in the brain job directly, so ending a run never touches it.
   Its [supervisor](screen.md) owns its pipes, deadlines and respawns. It waits up to 2 s for a lost
   worker's process to exit before it reports the loss, and replaces it only when the exit was seen.

@@ -131,8 +131,10 @@ struct Store {
     /// The diagrams the person turned back to code.
     read: HashSet<Place>,
     hasher: RandomState,
-    /// The stretch of the conversation all this is from.
+    /// The stretch of the conversation all this is from, and how many came before it, since the
+    /// same thread can be read again.
     stretch: Stretch,
+    turns: u64,
     running: Option<Cancel>,
     /// Drawings in a row that found the worker's slot taken.
     busy: u8,
@@ -215,6 +217,7 @@ impl Pictures {
             read: HashSet::new(),
             hasher: RandomState::new(),
             stretch: Stretch::default(),
+            turns: 0,
             running: None,
             busy: 0,
             starved: false,
@@ -310,9 +313,9 @@ impl Pictures {
             let draw = store.draw.clone()?;
             let cancel = Cancel::new();
             store.running = Some(cancel.clone());
-            Some((draw, store.owner, store.stretch, cancel))
+            Some((draw, store.owner, store.turns, cancel))
         });
-        let Some((draw, owner, stretch, cancel)) = started else {
+        let Some((draw, owner, turn, cancel)) = started else {
             return;
         };
         let (tell, told) = async_channel::bounded(1);
@@ -327,15 +330,15 @@ impl Pictures {
         owner.run(|| {
             drop(spawn(async move {
                 let drawn = told.recv().await.unwrap_or(Drawn::Refused);
-                self.landed(stretch, source, form, drawn);
+                self.landed(turn, source, form, drawn);
             }));
         });
     }
 
-    fn landed(self, stretch: Stretch, source: Arc<str>, form: Form, drawn: Drawn) {
+    fn landed(self, turn: u64, source: Arc<str>, form: Form, drawn: Drawn) {
         self.0.with(|store| {
             store.running = None;
-            if store.stretch != stretch {
+            if store.turns != turn {
                 return;
             }
             store.busy = match &drawn {
@@ -364,12 +367,13 @@ impl Pictures {
     }
 
     /// Follows the conversation to `stretch`: anything from an earlier one is dropped, and its
-    /// drawing ended, whose answer is then dropped too.
-    pub(super) fn follow(self, stretch: Stretch) {
+    /// drawing ended, whose answer is then dropped too. Returns whether there was one to leave.
+    pub(super) fn follow(self, stretch: Stretch) -> bool {
         let left = self.0.with(|store| {
             if std::mem::replace(&mut store.stretch, stretch) == stretch {
                 return false;
             }
+            store.turns += 1;
             store.kept.clear();
             store.refused.clear();
             store.read.clear();
@@ -382,6 +386,7 @@ impl Pictures {
         if left {
             self.change();
         }
+        left
     }
 }
 

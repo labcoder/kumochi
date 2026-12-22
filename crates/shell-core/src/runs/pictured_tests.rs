@@ -87,6 +87,39 @@ fn an_attached_turn_s_longest_text_fills_a_data_frame() {
     );
 }
 
+/// Mutation: send it as a plain turn.
+#[test]
+fn an_attached_turn_names_its_model_and_is_kept_as_one_with_a_picture() {
+    let to = ScreenRecipient {
+        connection: ConnectionKind::AnthropicKey,
+        slug: ModelSlug::new("a").expect("a slug"),
+    };
+    let mut runs = connected();
+    let mut sent = None;
+    let turn = runs.submit_claimed(
+        "look",
+        AudioSession::Legacy,
+        Claimed::Attached(to.clone()),
+        |turn| {
+            sent = Some(turn);
+            Ok(())
+        },
+    );
+    assert_eq!(turn, Ok(1));
+    let expected = DataToBrain::TextSubmit {
+        turn: 1,
+        screen: ScreenChoice::Attached(to),
+        thread: Some(ThreadId(1)),
+        text: "look".into(),
+    };
+    assert!(sent == Some(expected), "{sent:?}");
+    assert_eq!(
+        runs.stop().pictured,
+        Some(ControlToBrain::CancelPictured { through: 1 }),
+        "a stop reaches its image"
+    );
+}
+
 #[test]
 fn a_pictured_turn_is_numbered_before_its_cover_under_its_own_limit() {
     let mut runs = connected();
