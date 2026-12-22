@@ -3160,8 +3160,7 @@ fn pick_another_model_is_disabled_while_the_boxs_chip_is() {
             assert_eq!(disabled, !picks, "{cause:?}");
         }
         assert!(m.focused.is_empty(), "{cause:?}: the focus was elsewhere");
-        m.core
-            .component_event(link, EventKind::Focus, &EventPayload::None);
+        m.core.set_states(link, state::FOCUSED);
         m.settle();
         m.change(Change::Picks(false));
         let field = m.control_labelled("Message box");
