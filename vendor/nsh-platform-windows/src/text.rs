@@ -1,4 +1,4 @@
-// Modified for Kumochi: retained text preparation for appends (docs/development/shell-nsh.md).
+// Modified for Kumochi: retained appends and paragraph reuse from longbridge/nsh#5555 (docs/development/shell-nsh.md).
 //! DirectWrite text engine (engine thread) and text drawing (main thread).
 //!
 //! Text is typeset once, on the engine thread, with DirectWrite's shared
@@ -101,6 +101,7 @@ use crate::{
 #[path = "text_append.rs"]
 mod append;
 use append::Prepared;
+mod grown;
 
 /// The line pitch DirectWrite lays lines out on, and the baseline in each
 /// line: any constant works, since lines are stacked again from their
@@ -708,6 +709,7 @@ struct Segment {
 }
 
 /// An attachment as placed in a final layout.
+#[derive(Clone, Copy)]
 struct Inline {
     /// Its placeholder (UTF-16 offset).
     index: u32,
@@ -1449,6 +1451,9 @@ struct NativePrepared {
     attributed: Box<AttributedText>,
     /// The base style's size (lines without runs).
     base_size: f32,
+    /// The paragraphs before this text, kept typeset: it is the tail of a
+    /// text that grew ([`grown`]).
+    grown: Option<Rc<grown::Grown>>,
 }
 
 impl NativePrepared {
@@ -1466,7 +1471,6 @@ impl NativePrepared {
             .unwrap_or(laid)
     }
 
-    #[cfg(test)]
     fn has_dwrite(&self) -> bool {
         self.transient.dwrite.borrow().is_some()
     }
@@ -1503,6 +1507,8 @@ pub struct DWriteTextEngine {
     /// compare against it instead of the wall clock, so the bounded-cache
     /// test is deterministic on slow runners. `None` outside tests.
     hot_reflow_clock: Cell<Option<Instant>>,
+    /// The recent texts that grew, the latest first ([`grown`]).
+    grown: RefCell<Vec<Rc<grown::Grown>>>,
 }
 
 /// The first strong direction of `s`: right to left for Hebrew and Arabic
@@ -1610,16 +1616,20 @@ impl DWriteTextEngine {
             custom: RefCell::new((u64::MAX, None)),
             hot_reflow: RefCell::default(),
             hot_reflow_clock: Cell::new(None),
+            grown: RefCell::default(),
         }
     }
 
     fn sweep_hot_reflow(&self) {
+        // A pinned test clock also drives the sweep: touches stamp the
+        // pinned instant, so judging them against the wall clock would
+        // expire early entries once a slow loop outlasts the TTL.
+        let now = || self.hot_reflow_clock.get().unwrap_or_else(Instant::now);
         if !self.hot_reflow.borrow().ring.is_empty() {
-            // A pinned test clock also drives the sweep: touches stamp the
-            // pinned instant, so judging them against the wall clock would
-            // expire early entries once a slow loop outlasts the TTL.
-            let now = self.hot_reflow_clock.get().unwrap_or_else(Instant::now);
-            self.hot_reflow.borrow_mut().sweep_expired(now);
+            self.hot_reflow.borrow_mut().sweep_expired(now());
+        }
+        if !self.grown.borrow().is_empty() {
+            self.sweep_grown(now());
         }
     }
 
@@ -2071,6 +2081,29 @@ impl DWriteTextEngine {
         (ascent, descent)
     }
 
+    /// The heights of the boxes of `lines`, the first lines of `p`'s
+    /// configured layout.
+    fn line_heights<'a>(
+        p: &'a NativePrepared,
+        lines: &'a [DWRITE_LINE_METRICS],
+    ) -> impl Iterator<Item = f32> + 'a {
+        let mut start = 0;
+        lines.iter().map(move |l| {
+            let end = start + l.length;
+            let (a, d) = Self::line_box(p, p.orig(start), p.orig(end));
+            start = end;
+            a + d
+        })
+    }
+
+    /// The metrics of a configured layout.
+    fn metrics(layout: &IDWriteTextLayout) -> DWRITE_TEXT_METRICS {
+        let mut m = DWRITE_TEXT_METRICS::default();
+        // SAFETY: a COM call with a local out value.
+        let _ = unsafe { layout.GetMetrics(&mut m) };
+        m
+    }
+
     /// The width of the first `shown` lines of `p`'s configured layout,
     /// the last one `extra` wider.
     fn lines_width(p: &NativePrepared, layout: &IDWriteTextLayout, shown: usize, extra: f32) -> f32 {
@@ -2436,6 +2469,24 @@ impl DWriteTextEngine {
     }
 
     fn layout_native(&self, p: &NativePrepared, width: Points, policy: ReleasePolicy) -> WinLayout {
+        let Some(grown) = &p.grown else {
+            return self.lay_out(p, width, policy, (0, 0.0));
+        };
+        let mut out = WinLayout::default();
+        let at = self.lay_out_pieces(grown, width.0, &mut out);
+        out.append(&self.lay_out(p, width, policy, at));
+        out
+    }
+
+    /// `p` laid out at `width`, its offsets and y starting from `from` (a
+    /// grown text's pieces and tail start where those before them end).
+    fn lay_out(
+        &self,
+        p: &NativePrepared,
+        width: Points,
+        policy: ReleasePolicy,
+        from: (u32, f32),
+    ) -> WinLayout {
         if !self.ensure_dwrite(p) {
             return WinLayout::default();
         }
@@ -2505,7 +2556,7 @@ impl DWriteTextEngine {
             // original text.
             let mut tops = Vec::with_capacity(shown);
             let mut origins = Vec::with_capacity(shown);
-            let mut y = 0.0;
+            let mut y = from.1;
             let mut start = 0;
             for l in &metrics {
                 let end = start + l.length;
@@ -2514,7 +2565,10 @@ impl DWriteTextEngine {
                 let (a, d) = Self::line_box(p, p.orig(start), p.orig(end));
                 // A line ends before its line break, as Pango's.
                 tops.push((start, end - l.newlineLength, y, a, d));
-                origins.push((p.orig(start), p.orig(end - l.newlineLength)));
+                origins.push((
+                    p.orig(start) + from.0,
+                    p.orig(end - l.newlineLength) + from.0,
+                ));
                 y += a + d;
                 start = end;
             }
@@ -2662,10 +2716,13 @@ impl DWriteTextEngine {
                     }
                     ink
                 };
-                let indices: Box<[u32]> = if drawn_map.is_empty() {
+                let indices: Box<[u32]> = if drawn_map.is_empty() && from.0 == 0 {
                     raw.indices.into()
                 } else {
-                    raw.indices.iter().map(|&i| drawn_orig(i)).collect()
+                    raw.indices
+                        .iter()
+                        .map(|&i| drawn_orig(i) + from.0)
+                        .collect()
                 };
                 runs.push((
                     line,
@@ -2700,7 +2757,7 @@ impl DWriteTextEngine {
                 if let Some(&(_, _, top, ascent, _)) = tops.get(line) {
                     out.attachments[n] = Some((x, top + ascent - a.top));
                     out.inline.push(Inline {
-                        index: a.index,
+                        index: a.index + from.0,
                         x,
                         width: a.width,
                     });
@@ -2811,6 +2868,18 @@ impl Default for DWriteTextEngine {
 impl DWriteTextEngine {
     /// The text as `prepare`, with the first line of every paragraph
     /// `indent` in from its leading edge (`textIndent`).
+    fn prepare_text(
+        &self,
+        t: &AttributedText,
+        alignments: &nsh_core::AttachmentAlignments,
+        indent: Option<Points>,
+    ) -> Prepared {
+        Prepared::plain(
+            self.prepare_grown(t, alignments, indent)
+                .unwrap_or_else(|| self.prepare_options(t, alignments, indent)),
+        )
+    }
+
     fn prepare_options(
         &self,
         t: &AttributedText,
@@ -2912,6 +2981,7 @@ impl DWriteTextEngine {
             cut,
             attributed: Box::new(t.clone()),
             base_size: root_strut.font_size.0,
+            grown: None,
         }
     }
 }
@@ -2925,6 +2995,12 @@ impl DWriteTextEngine {
     ) -> Size<Points> {
         let max_width = max_width.map(|m| m.0);
         p.pending_measure_width.set(max_width.map(width_bits));
+        // A grown text's lines stack on from its pieces', as when typeset whole.
+        let mut height = height.0;
+        let pieces = p
+            .grown
+            .as_ref()
+            .map(|grown| self.measure_pieces(grown, max_width, &mut height));
         if !self.ensure_dwrite(p) {
             return Size::new(px(0.0), px(0.0));
         }
@@ -2934,15 +3010,10 @@ impl DWriteTextEngine {
         };
         let layout = &dw.layout;
         let shown = self.configure_layout(p, layout, max_width);
-        let mut height = height.0;
-        let mut start = 0;
         let total = {
             let lines = p.transient.lines.borrow();
-            for l in &lines[..shown] {
-                let end = start + l.length;
-                let (a, d) = Self::line_box(p, p.orig(start), p.orig(end));
-                height += a + d;
-                start = end;
+            for h in Self::line_heights(p, &lines[..shown]) {
+                height += h;
             }
             lines.len()
         };
@@ -2954,10 +3025,14 @@ impl DWriteTextEngine {
             };
             Self::lines_width(p, layout, shown, extra)
         } else {
-            let mut m = DWRITE_TEXT_METRICS::default();
-            // SAFETY: a COM call with a local out value.
-            let _ = unsafe { layout.GetMetrics(&mut m) };
-            m.widthIncludingTrailingWhitespace
+            let m = Self::metrics(layout);
+            // DirectWrite's width spans all lines, trailing whitespace as aligned.
+            match pieces {
+                Some((left, right)) => {
+                    right.max(m.left + m.widthIncludingTrailingWhitespace) - left.min(m.left)
+                }
+                None => m.widthIncludingTrailingWhitespace,
+            }
         };
         if let Some(max) = max_width
             && !p.no_wrap
@@ -2987,7 +3062,7 @@ impl TextEngine for DWriteTextEngine {
     }
 
     fn prepare(&self, t: &AttributedText) -> Prepared {
-        Prepared::plain(self.prepare_options(t, &nsh_core::AttachmentAlignments::default(), None))
+        self.prepare_text(t, &nsh_core::AttachmentAlignments::default(), None)
     }
 
     fn prepare_aligned(
@@ -2995,7 +3070,7 @@ impl TextEngine for DWriteTextEngine {
         t: &AttributedText,
         alignments: &nsh_core::AttachmentAlignments,
     ) -> Prepared {
-        Prepared::plain(self.prepare_options(t, alignments, None))
+        self.prepare_text(t, alignments, None)
     }
 
     fn prepare_with(
@@ -3004,7 +3079,7 @@ impl TextEngine for DWriteTextEngine {
         alignments: &nsh_core::AttachmentAlignments,
         options: &nsh_core::TextOptions,
     ) -> Prepared {
-        Prepared::plain(self.prepare_options(t, alignments, options.indent))
+        self.prepare_text(t, alignments, options.indent)
     }
 
     fn prepare_append(

@@ -7786,26 +7786,27 @@ index 0d6d907..7f5b318 100644
      fn an_ending_session_puts_the_app_in_the_background() {
          assert_eq!(lifecycle_of(true, true, false, || true), Lifecycle::Active);
 diff --git a/src/text.rs b/src/text.rs
-index 6a2f9f8..64ba5a9 100644
+index 6a2f9f8..1152acd 100644
 --- a/src/text.rs
 +++ b/src/text.rs
 @@ -1,3 +1,4 @@
-+// Modified for Kumochi: retained text preparation for appends (docs/development/shell-nsh.md).
++// Modified for Kumochi: retained appends and paragraph reuse from longbridge/nsh#5555 (docs/development/shell-nsh.md).
  //! DirectWrite text engine (engine thread) and text drawing (main thread).
  //!
  //! Text is typeset once, on the engine thread, with DirectWrite's shared
-@@ -97,6 +98,10 @@ use crate::{
+@@ -97,6 +98,11 @@ use crate::{
      view::{NshView, ViewState},
  };
  
 +#[path = "text_append.rs"]
 +mod append;
 +use append::Prepared;
++mod grown;
 +
  /// The line pitch DirectWrite lays lines out on, and the baseline in each
  /// line: any constant works, since lines are stacked again from their
  /// spans; a fixed pitch makes `numberOfLines` lines exactly
-@@ -686,10 +691,20 @@ impl Run {
+@@ -686,13 +692,24 @@ impl Run {
  }
  
  /// One line of a final layout.
@@ -7827,7 +7828,11 @@ index 6a2f9f8..64ba5a9 100644
  }
  
  /// An attachment as placed in a final layout.
-@@ -701,6 +716,9 @@ struct Inline {
++#[derive(Clone, Copy)]
+ struct Inline {
+     /// Its placeholder (UTF-16 offset).
+     index: u32,
+@@ -701,6 +718,9 @@ struct Inline {
      width: f32,
  }
  
@@ -7837,7 +7842,7 @@ index 6a2f9f8..64ba5a9 100644
  /// A box on a line a caret sits next to: a glyph, or an attachment.
  struct Stop {
      /// Left edge (content coordinates).
-@@ -717,7 +735,9 @@ struct Stop {
+@@ -717,7 +737,9 @@ struct Stop {
  /// A final layout: plain data, drawn on the main thread.
  #[derive(Default)]
  pub(crate) struct WinLayout {
@@ -7848,7 +7853,7 @@ index 6a2f9f8..64ba5a9 100644
      lines: Vec<Line>,
      attachments: Vec<Option<(f32, f32)>>,
      /// The attachments placed, to hit test lines that hold them (the text
-@@ -1263,6 +1283,7 @@ struct PreparedTransient {
+@@ -1263,6 +1285,7 @@ struct PreparedTransient {
      dwrite: RefCell<Option<DWriteState>>,
      /// Line metrics of the last configuration (a reused buffer).
      lines: RefCell<Vec<DWRITE_LINE_METRICS>>,
@@ -7856,7 +7861,7 @@ index 6a2f9f8..64ba5a9 100644
      /// Latest sequence token registered in [`HotReflowCache`], or `0` when
      /// not tracked there.
      hot_seq: Cell<u64>,
-@@ -1273,6 +1294,7 @@ impl PreparedTransient {
+@@ -1273,6 +1296,7 @@ impl PreparedTransient {
          Rc::new(Self {
              dwrite: RefCell::new(None),
              lines: RefCell::new(Vec::new()),
@@ -7864,7 +7869,7 @@ index 6a2f9f8..64ba5a9 100644
              hot_seq: Cell::new(0),
          })
      }
-@@ -1282,6 +1304,7 @@ impl PreparedTransient {
+@@ -1282,6 +1306,7 @@ impl PreparedTransient {
          let mut lines = self.lines.borrow_mut();
          lines.clear();
          lines.shrink_to_fit();
@@ -7872,7 +7877,7 @@ index 6a2f9f8..64ba5a9 100644
          self.hot_seq.set(0);
      }
  }
-@@ -1389,7 +1412,7 @@ fn width_bits(w: f32) -> u32 {
+@@ -1389,7 +1414,7 @@ fn width_bits(w: f32) -> u32 {
  }
  
  /// What [`DWriteTextEngine::prepare`] makes.
@@ -7881,8 +7886,13 @@ index 6a2f9f8..64ba5a9 100644
      text: Vec<u16>,
      /// The text a layout is made of: the block's own, with a leading margin
      /// in front of every non-empty paragraph when it has a `textIndent`.
-@@ -1428,7 +1451,7 @@ pub struct Prepared {
+@@ -1426,9 +1451,12 @@ pub struct Prepared {
+     attributed: Box<AttributedText>,
+     /// The base style's size (lines without runs).
      base_size: f32,
++    /// The paragraphs before this text, kept typeset: it is the tail of a
++    /// text that grew ([`grown`]).
++    grown: Option<Rc<grown::Grown>>,
  }
  
 -impl Prepared {
@@ -7890,7 +7900,50 @@ index 6a2f9f8..64ba5a9 100644
      /// The text its layout is made of.
      fn laid(&self) -> &[u16] {
          self.indented.laid(&self.text)
-@@ -1884,7 +1907,7 @@ impl DWriteTextEngine {
+@@ -1443,7 +1471,6 @@ impl Prepared {
+             .unwrap_or(laid)
+     }
+
+-    #[cfg(test)]
+     fn has_dwrite(&self) -> bool {
+         self.transient.dwrite.borrow().is_some()
+     }
+@@ -1480,6 +1507,8 @@ pub struct DWriteTextEngine {
+     /// compare against it instead of the wall clock, so the bounded-cache
+     /// test is deterministic on slow runners. `None` outside tests.
+     hot_reflow_clock: Cell<Option<Instant>>,
++    /// The recent texts that grew, the latest first ([`grown`]).
++    grown: RefCell<Vec<Rc<grown::Grown>>>,
+ }
+
+ /// The first strong direction of `s`: right to left for Hebrew and Arabic
+@@ -1587,16 +1616,20 @@ impl DWriteTextEngine {
+             custom: RefCell::new((u64::MAX, None)),
+             hot_reflow: RefCell::default(),
+             hot_reflow_clock: Cell::new(None),
++            grown: RefCell::default(),
+         }
+     }
+
+     fn sweep_hot_reflow(&self) {
++        // A pinned test clock also drives the sweep: touches stamp the
++        // pinned instant, so judging them against the wall clock would
++        // expire early entries once a slow loop outlasts the TTL.
++        let now = || self.hot_reflow_clock.get().unwrap_or_else(Instant::now);
+         if !self.hot_reflow.borrow().ring.is_empty() {
+-            // A pinned test clock also drives the sweep: touches stamp the
+-            // pinned instant, so judging them against the wall clock would
+-            // expire early entries once a slow loop outlasts the TTL.
+-            let now = self.hot_reflow_clock.get().unwrap_or_else(Instant::now);
+-            self.hot_reflow.borrow_mut().sweep_expired(now);
++            self.hot_reflow.borrow_mut().sweep_expired(now());
++        }
++        if !self.grown.borrow().is_empty() {
++            self.sweep_grown(now());
+         }
+     }
+
+@@ -1884,7 +1917,7 @@ impl DWriteTextEngine {
  
      /// Builds `p`'s DirectWrite layout and format on demand if not currently
      /// resident; false when DirectWrite cannot create them.
@@ -7899,7 +7952,7 @@ index 6a2f9f8..64ba5a9 100644
          if p.transient.dwrite.borrow().is_some() {
              return true;
          }
-@@ -1922,6 +1945,7 @@ impl DWriteTextEngine {
+@@ -1922,6 +1955,7 @@ impl DWriteTextEngine {
          } else {
              0.0
          };
@@ -7907,7 +7960,7 @@ index 6a2f9f8..64ba5a9 100644
          *p.transient.dwrite.borrow_mut() = Some(DWriteState {
              layout,
              format,
-@@ -1936,20 +1960,24 @@ impl DWriteTextEngine {
+@@ -1936,20 +1970,24 @@ impl DWriteTextEngine {
      /// how many of its lines show; their metrics are in `p.transient.lines`.
      fn configure_layout(
          &self,
@@ -7941,7 +7994,7 @@ index 6a2f9f8..64ba5a9 100644
          match p.max_lines {
              0 => lines.len(),
              n => lines.len().min(n as usize),
-@@ -1957,7 +1985,7 @@ impl DWriteTextEngine {
+@@ -1957,7 +1995,7 @@ impl DWriteTextEngine {
      }
  
      #[cfg(test)]
@@ -7950,7 +8003,7 @@ index 6a2f9f8..64ba5a9 100644
          if !self.ensure_dwrite(p) {
              return 0;
          }
-@@ -1987,7 +2015,7 @@ impl DWriteTextEngine {
+@@ -1987,7 +2025,7 @@ impl DWriteTextEngine {
      /// True when the last of `shown` configured lines of `p` ends a
      /// paragraph that lines after it continue: it gets an ellipsis of its
      /// own ([`DWriteTextEngine::paragraph_cut`]).
@@ -7959,7 +8012,7 @@ index 6a2f9f8..64ba5a9 100644
          let lines = p.transient.lines.borrow();
          ellipsis_width > 0.0
              && lines.len() > shown
-@@ -1999,7 +2027,7 @@ impl DWriteTextEngine {
+@@ -1999,7 +2037,7 @@ impl DWriteTextEngine {
      /// The extents above and below the baseline of the line of `p` from
      /// `start` to `end` (UTF-16): those of the spans in it (spans that only
      /// hold attachments there aside) and of its attachments.
@@ -7968,8 +8021,33 @@ index 6a2f9f8..64ba5a9 100644
          let (mut ascent, mut descent) = p.strut.unwrap_or((f32::NEG_INFINITY, f32::NEG_INFINITY));
          let placeholders = |a: u32, b: u32| {
              p.attachments
-@@ -2045,7 +2073,7 @@ impl DWriteTextEngine {
+@@ -2043,9 +2081,32 @@ impl DWriteTextEngine {
+         (ascent, descent)
+     }
  
++    /// The heights of the boxes of `lines`, the first lines of `p`'s
++    /// configured layout.
++    fn line_heights<'a>(
++        p: &'a NativePrepared,
++        lines: &'a [DWRITE_LINE_METRICS],
++    ) -> impl Iterator<Item = f32> + 'a {
++        let mut start = 0;
++        lines.iter().map(move |l| {
++            let end = start + l.length;
++            let (a, d) = Self::line_box(p, p.orig(start), p.orig(end));
++            start = end;
++            a + d
++        })
++    }
++
++    /// The metrics of a configured layout.
++    fn metrics(layout: &IDWriteTextLayout) -> DWRITE_TEXT_METRICS {
++        let mut m = DWRITE_TEXT_METRICS::default();
++        // SAFETY: a COM call with a local out value.
++        let _ = unsafe { layout.GetMetrics(&mut m) };
++        m
++    }
++
      /// The width of the first `shown` lines of `p`'s configured layout,
      /// the last one `extra` wider.
 -    fn lines_width(p: &Prepared, layout: &IDWriteTextLayout, shown: usize, extra: f32) -> f32 {
@@ -7977,7 +8055,7 @@ index 6a2f9f8..64ba5a9 100644
          let lines = p.transient.lines.borrow();
          let mut buf = [DWRITE_HIT_TEST_METRICS::default(); 16];
          let mut width = 0.0f32;
-@@ -2219,7 +2247,7 @@ impl DWriteTextEngine {
+@@ -2219,7 +2280,7 @@ impl DWriteTextEngine {
      /// last shown line ends) with an ellipsis, `shown` lines high.
      fn paragraph_cut(
          &self,
@@ -7986,7 +8064,7 @@ index 6a2f9f8..64ba5a9 100644
          dw: &DWriteState,
          end: u32,
          width: f32,
-@@ -2290,7 +2318,7 @@ impl DWriteTextEngine {
+@@ -2290,7 +2351,7 @@ impl DWriteTextEngine {
  
      /// A layout of `p`'s single line with its middle or head cut out for
      /// an ellipsis, as wide as fits in `width`; the pieces it is made of.
@@ -7995,7 +8073,7 @@ index 6a2f9f8..64ba5a9 100644
          let t = &p.attributed;
          let format = &dw.format;
          let head = t.ellipsize == EllipsizeMode::Head;
-@@ -2402,23 +2430,28 @@ impl DWriteTextEngine {
+@@ -2402,23 +2463,46 @@ impl DWriteTextEngine {
          make(lo).map(|(cut, _)| cut)
      }
  
@@ -8005,6 +8083,24 @@ index 6a2f9f8..64ba5a9 100644
 +    }
 +
 +    fn layout_native(&self, p: &NativePrepared, width: Points, policy: ReleasePolicy) -> WinLayout {
++        let Some(grown) = &p.grown else {
++            return self.lay_out(p, width, policy, (0, 0.0));
++        };
++        let mut out = WinLayout::default();
++        let at = self.lay_out_pieces(grown, width.0, &mut out);
++        out.append(&self.lay_out(p, width, policy, at));
++        out
++    }
++
++    /// `p` laid out at `width`, its offsets and y starting from `from` (a
++    /// grown text's pieces and tail start where those before them end).
++    fn lay_out(
++        &self,
++        p: &NativePrepared,
++        width: Points,
++        policy: ReleasePolicy,
++        from: (u32, f32),
++    ) -> WinLayout {
          if !self.ensure_dwrite(p) {
 -            return TextLayout(Arc::new(WinLayout::default()));
 +            return WinLayout::default();
@@ -8028,7 +8124,7 @@ index 6a2f9f8..64ba5a9 100644
                      .flatten()
              } else if Self::ends_paragraph(p, dw.ellipsis_width, shown) {
                  // DirectWrite (as Pango) only trims a line its paragraph goes
-@@ -2426,7 +2459,7 @@ impl DWriteTextEngine {
+@@ -2426,7 +2510,7 @@ impl DWriteTextEngine {
                  // of the line break.
                  let laid_end = metrics.iter().map(|l| l.length).sum::<u32>()
                      - metrics.last().map_or(0, |l| l.newlineLength);
@@ -8037,7 +8133,7 @@ index 6a2f9f8..64ba5a9 100644
              } else {
                  None
              };
-@@ -2453,8 +2486,13 @@ impl DWriteTextEngine {
+@@ -2453,8 +2537,13 @@ impl DWriteTextEngine {
              let drawn_orig = |laid: u32| drawn_map.get(laid as usize).copied().unwrap_or(laid);
              // Where each line's trailing whitespace and line break start, in
              // the drawn layout's text (a cut one has its own).
@@ -8053,7 +8149,53 @@ index 6a2f9f8..64ba5a9 100644
              let mut at = 0;
              let ends: Vec<(u32, u32)> = ends
                  .iter()
-@@ -2678,16 +2716,21 @@ impl DWriteTextEngine {
+@@ -2467,7 +2556,7 @@ impl DWriteTextEngine {
+             // original text.
+             let mut tops = Vec::with_capacity(shown);
+             let mut origins = Vec::with_capacity(shown);
+-            let mut y = 0.0;
++            let mut y = from.1;
+             let mut start = 0;
+             for l in &metrics {
+                 let end = start + l.length;
+@@ -2476,7 +2565,10 @@ impl DWriteTextEngine {
+                 let (a, d) = Self::line_box(p, p.orig(start), p.orig(end));
+                 // A line ends before its line break, as Pango's.
+                 tops.push((start, end - l.newlineLength, y, a, d));
+-                origins.push((p.orig(start), p.orig(end - l.newlineLength)));
++                origins.push((
++                    p.orig(start) + from.0,
++                    p.orig(end - l.newlineLength) + from.0,
++                ));
+                 y += a + d;
+                 start = end;
+             }
+@@ -2624,10 +2716,13 @@ impl DWriteTextEngine {
+                     }
+                     ink
+                 };
+-                let indices: Box<[u32]> = if drawn_map.is_empty() {
++                let indices: Box<[u32]> = if drawn_map.is_empty() && from.0 == 0 {
+                     raw.indices.into()
+                 } else {
+-                    raw.indices.iter().map(|&i| drawn_orig(i)).collect()
++                    raw.indices
++                        .iter()
++                        .map(|&i| drawn_orig(i) + from.0)
++                        .collect()
+                 };
+                 runs.push((
+                     line,
+@@ -2662,7 +2757,7 @@ impl DWriteTextEngine {
+                 if let Some(&(_, _, top, ascent, _)) = tops.get(line) {
+                     out.attachments[n] = Some((x, top + ascent - a.top));
+                     out.inline.push(Inline {
+-                        index: a.index,
++                        index: a.index + from.0,
+                         x,
+                         width: a.width,
+                     });
+@@ -2678,16 +2773,21 @@ impl DWriteTextEngine {
                  let mut right = f32::NEG_INFINITY;
                  let mut em = 0.0f32;
                  let mut cap_x = None;
@@ -8076,7 +8218,7 @@ index 6a2f9f8..64ba5a9 100644
                  }
                  for (i, o) in objects.iter().enumerate() {
                      if let Some((line, x)) = o
-@@ -2724,6 +2767,7 @@ impl DWriteTextEngine {
+@@ -2724,6 +2824,7 @@ impl DWriteTextEngine {
                          x_height: Points(x_height),
                      },
                      runs: first..out.runs.len(),
@@ -8084,7 +8226,7 @@ index 6a2f9f8..64ba5a9 100644
                  });
              }
              out
-@@ -2731,7 +2775,7 @@ impl DWriteTextEngine {
+@@ -2731,7 +2832,7 @@ impl DWriteTextEngine {
          match policy {
              ReleasePolicy::Keep => {}
              ReleasePolicy::Adaptive => {
@@ -8093,7 +8235,7 @@ index 6a2f9f8..64ba5a9 100644
                  let prev = p.last_layout_key.replace(Some(key));
                  if prev.is_some_and(|old| old != key) {
                      // Either the laid-out width or the container's measure
-@@ -2752,7 +2796,7 @@ impl DWriteTextEngine {
+@@ -2752,7 +2853,7 @@ impl DWriteTextEngine {
                  }
              }
          }
@@ -8102,16 +8244,33 @@ index 6a2f9f8..64ba5a9 100644
      }
  }
  
-@@ -2772,7 +2816,7 @@ impl DWriteTextEngine {
+@@ -2767,12 +2868,24 @@ impl Default for DWriteTextEngine {
+ impl DWriteTextEngine {
+     /// The text as `prepare`, with the first line of every paragraph
+     /// `indent` in from its leading edge (`textIndent`).
+-    fn prepare_options(
++    fn prepare_text(
+         &self,
          t: &AttributedText,
          alignments: &nsh_core::AttachmentAlignments,
          indent: Option<Points>,
--    ) -> Prepared {
+     ) -> Prepared {
++        Prepared::plain(
++            self.prepare_grown(t, alignments, indent)
++                .unwrap_or_else(|| self.prepare_options(t, alignments, indent)),
++        )
++    }
++
++    fn prepare_options(
++        &self,
++        t: &AttributedText,
++        alignments: &nsh_core::AttachmentAlignments,
++        indent: Option<Points>,
 +    ) -> NativePrepared {
          let text: Vec<u16> = t.text.encode_utf16().collect();
          let rtl = t
              .writing_direction
-@@ -2822,7 +2866,7 @@ impl DWriteTextEngine {
+@@ -2822,7 +2935,7 @@ impl DWriteTextEngine {
              && (t.max_lines == 1 || t.no_wrap)
              && !paragraphs;
          self.sweep_hot_reflow();
@@ -8120,7 +8279,12 @@ index 6a2f9f8..64ba5a9 100644
              text,
              indented,
              rtl,
-@@ -2872,41 +2916,13 @@ impl DWriteTextEngine {
+@@ -2868,47 +2981,26 @@ impl DWriteTextEngine {
+             cut,
+             attributed: Box::new(t.clone()),
+             base_size: root_strut.font_size.0,
++            grown: None,
+         }
      }
  }
  
@@ -8167,17 +8331,53 @@ index 6a2f9f8..64ba5a9 100644
 +    ) -> Size<Points> {
          let max_width = max_width.map(|m| m.0);
          p.pending_measure_width.set(max_width.map(width_bits));
++        // A grown text's lines stack on from its pieces', as when typeset whole.
++        let mut height = height.0;
++        let pieces = p
++            .grown
++            .as_ref()
++            .map(|grown| self.measure_pieces(grown, max_width, &mut height));
          if !self.ensure_dwrite(p) {
-@@ -2918,7 +2934,7 @@ impl TextEngine for DWriteTextEngine {
+             return Size::new(px(0.0), px(0.0));
+         }
+@@ -2918,15 +3010,10 @@ impl TextEngine for DWriteTextEngine {
          };
          let layout = &dw.layout;
          let shown = self.configure_layout(p, layout, max_width);
 -        let mut height = 0.0;
-+        let mut height = height.0;
-         let mut start = 0;
+-        let mut start = 0;
          let total = {
              let lines = p.transient.lines.borrow();
-@@ -2955,6 +2971,56 @@ impl TextEngine for DWriteTextEngine {
+-            for l in &lines[..shown] {
+-                let end = start + l.length;
+-                let (a, d) = Self::line_box(p, p.orig(start), p.orig(end));
+-                height += a + d;
+-                start = end;
++            for h in Self::line_heights(p, &lines[..shown]) {
++                height += h;
+             }
+             lines.len()
+         };
+@@ -2938,10 +3025,14 @@ impl TextEngine for DWriteTextEngine {
+             };
+             Self::lines_width(p, layout, shown, extra)
+         } else {
+-            let mut m = DWRITE_TEXT_METRICS::default();
+-            // SAFETY: a COM call with a local out value.
+-            let _ = unsafe { layout.GetMetrics(&mut m) };
+-            m.widthIncludingTrailingWhitespace
++            let m = Self::metrics(layout);
++            // DirectWrite's width spans all lines, trailing whitespace as aligned.
++            match pieces {
++                Some((left, right)) => {
++                    right.max(m.left + m.widthIncludingTrailingWhitespace) - left.min(m.left)
++                }
++                None => m.widthIncludingTrailingWhitespace,
++            }
+         };
+         if let Some(max) = max_width
+             && !p.no_wrap
+@@ -2955,6 +3046,56 @@ impl TextEngine for DWriteTextEngine {
          // 0.25 pt per line, #4717).
          Size::new(Points(width.ceil()), Points(height))
      }
@@ -8197,7 +8397,7 @@ index 6a2f9f8..64ba5a9 100644
 +    }
 +
 +    fn prepare(&self, t: &AttributedText) -> Prepared {
-+        Prepared::plain(self.prepare_options(t, &nsh_core::AttachmentAlignments::default(), None))
++        self.prepare_text(t, &nsh_core::AttachmentAlignments::default(), None)
 +    }
 +
 +    fn prepare_aligned(
@@ -8205,7 +8405,7 @@ index 6a2f9f8..64ba5a9 100644
 +        t: &AttributedText,
 +        alignments: &nsh_core::AttachmentAlignments,
 +    ) -> Prepared {
-+        Prepared::plain(self.prepare_options(t, alignments, None))
++        self.prepare_text(t, alignments, None)
 +    }
 +
 +    fn prepare_with(
@@ -8214,7 +8414,7 @@ index 6a2f9f8..64ba5a9 100644
 +        alignments: &nsh_core::AttachmentAlignments,
 +        options: &nsh_core::TextOptions,
 +    ) -> Prepared {
-+        Prepared::plain(self.prepare_options(t, alignments, options.indent))
++        self.prepare_text(t, alignments, options.indent)
 +    }
 +
 +    fn prepare_append(
@@ -8234,7 +8434,7 @@ index 6a2f9f8..64ba5a9 100644
  
      fn first_baseline(&self, p: &Prepared, width: Points) -> Option<Points> {
          // Typeset at the size it measures `width` wide, as the text is laid
-@@ -2962,19 +3028,18 @@ impl TextEngine for DWriteTextEngine {
+@@ -2962,19 +3103,18 @@ impl TextEngine for DWriteTextEngine {
          // ascent`; the line, as a line of only a break or an attachment has
          // no runs). Keep DirectWrite state alive for the subsequent `layout`.
          let measured = self.measure(p, Some(width));
@@ -8258,7 +8458,7 @@ index 6a2f9f8..64ba5a9 100644
          })
      }
  
-@@ -3038,6 +3103,8 @@ pub(crate) struct DrawnText {
+@@ -3038,6 +3178,8 @@ pub(crate) struct DrawnText {
      pub(crate) content: Bounds<Points>,
      /// The selection of selectable text, kept across new content.
      selection: Option<Rc<Selection>>,
@@ -8267,7 +8467,7 @@ index 6a2f9f8..64ba5a9 100644
      /// The part of a selectable view's selection in this text (UTF-16,
      /// `start < end`), which [`crate::selectable_view`] sets.
      pub(crate) area_range: Cell<Option<(u32, u32)>>,
-@@ -3060,17 +3127,31 @@ pub(crate) fn set(
+@@ -3060,17 +3202,31 @@ pub(crate) fn set(
      content: Bounds<Points>,
  ) {
      let old = view.state_mut().text.take();
@@ -8307,7 +8507,7 @@ index 6a2f9f8..64ba5a9 100644
              }
              Some(s)
          }
-@@ -3086,6 +3167,7 @@ pub(crate) fn set(
+@@ -3086,6 +3242,7 @@ pub(crate) fn set(
          layout: layout.clone(),
          content,
          selection,
@@ -8315,7 +8515,7 @@ index 6a2f9f8..64ba5a9 100644
          area_range: Cell::new(area_range),
          shadow: RefCell::new(None),
      });
-@@ -3403,6 +3485,7 @@ impl Painter<'_> {
+@@ -3403,6 +3560,7 @@ impl Painter<'_> {
          ox: f32,
          oy: f32,
          over: Option<Color>,
@@ -8323,7 +8523,7 @@ index 6a2f9f8..64ba5a9 100644
      ) {
          let default = ResolvedTextStyle::default();
          let style = |index: u32| {
-@@ -3410,7 +3493,30 @@ impl Painter<'_> {
+@@ -3410,7 +3568,30 @@ impl Painter<'_> {
                  .get(span_at(&text.spans, index))
                  .map_or(&default, |s| &s.style)
          };
@@ -8355,7 +8555,7 @@ index 6a2f9f8..64ba5a9 100644
              let baseline = self.snap_y(oy + run.baseline);
              let rtl = run.rtl();
              let n = run.glyphs.len();
-@@ -3651,7 +3757,7 @@ pub(crate) fn draw(cx: &mut DrawCx<'_>, state: &ViewState) {
+@@ -3651,7 +3832,7 @@ pub(crate) fn draw(cx: &mut DrawCx<'_>, state: &ViewState) {
              });
          }
      }
@@ -8364,7 +8564,7 @@ index 6a2f9f8..64ba5a9 100644
          return;
      }
      let Some(res) = resources(cx.gfx) else { return };
-@@ -3665,6 +3771,7 @@ pub(crate) fn draw(cx: &mut DrawCx<'_>, state: &ViewState) {
+@@ -3665,6 +3846,7 @@ pub(crate) fn draw(cx: &mut DrawCx<'_>, state: &ViewState) {
          scale,
          px: 1.0 / scale,
      };
@@ -8372,7 +8572,7 @@ index 6a2f9f8..64ba5a9 100644
      if let Some(shadow) = drawn.text.shadow
          && !shadow.color.is_transparent()
      {
-@@ -3675,6 +3782,7 @@ pub(crate) fn draw(cx: &mut DrawCx<'_>, state: &ViewState) {
+@@ -3675,6 +3857,7 @@ pub(crate) fn draw(cx: &mut DrawCx<'_>, state: &ViewState) {
                  ox + shadow.offset_x.0,
                  oy + shadow.offset_y.0,
                  Some(shadow.color),
@@ -8380,7 +8580,7 @@ index 6a2f9f8..64ba5a9 100644
              );
          } else {
              draw_shadow(cx, &res, drawn, layout, shadow);
-@@ -3686,7 +3794,17 @@ pub(crate) fn draw(cx: &mut DrawCx<'_>, state: &ViewState) {
+@@ -3686,7 +3869,17 @@ pub(crate) fn draw(cx: &mut DrawCx<'_>, state: &ViewState) {
          .anim
          .color
          .or_else(|| state.live.as_ref()?.text_color());
@@ -8399,7 +8599,7 @@ index 6a2f9f8..64ba5a9 100644
  }
  
  /// Draws a blurred text shadow from a cached glyph recording through
-@@ -3729,6 +3847,7 @@ fn draw_shadow(
+@@ -3729,6 +3922,7 @@ fn draw_shadow(
                      drawn.content.origin.x.0,
                      drawn.content.origin.y.0,
                      Some(Color::BLACK),
@@ -8407,7 +8607,7 @@ index 6a2f9f8..64ba5a9 100644
                  );
                  let ended = res.recorder.EndDraw(None, None);
                  res.recorder.SetTarget(None);
-@@ -3845,6 +3964,31 @@ const SELECT_SLOP: f32 = 3.0;
+@@ -3845,6 +4039,31 @@ const SELECT_SLOP: f32 = 3.0;
  /// The same over a press target.
  const SELECT_SLOP_PRESS: f32 = 10.0;
  
@@ -8439,7 +8639,7 @@ index 6a2f9f8..64ba5a9 100644
  /// What a drag extends the selection by.
  #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
  enum Unit {
-@@ -3875,6 +4019,57 @@ pub(crate) struct Selection {
+@@ -3875,6 +4094,57 @@ pub(crate) struct Selection {
      over_press: Cell<bool>,
  }
  
@@ -8497,7 +8697,7 @@ index 6a2f9f8..64ba5a9 100644
  thread_local! {
      /// The view whose text has a selection, with its surface's key: one
      /// at a time, as on desktops.
-@@ -3900,7 +4095,7 @@ fn select(surface: u64, view: &NshView, range: Option<(u32, u32)>) {
+@@ -3900,7 +4170,7 @@ fn select(surface: u64, view: &NshView, range: Option<(u32, u32)>) {
      let Some(s) = view_selection(view) else {
          return;
      };
@@ -8506,7 +8706,7 @@ index 6a2f9f8..64ba5a9 100644
      if s.range.replace(range) == range {
          return;
      }
-@@ -3996,6 +4191,9 @@ pub(crate) fn pointer(
+@@ -3996,6 +4266,9 @@ pub(crate) fn pointer(
      event: &crate::view::ItemPointer,
  ) -> bool {
      use crate::input::PointerKind;
@@ -8516,7 +8716,7 @@ index 6a2f9f8..64ba5a9 100644
      let Some(s) = view_selection(view) else {
          return false;
      };
-@@ -4129,7 +4327,7 @@ pub(crate) fn context_menu(surface: &Rc<crate::surface::Surface>, view: &NshView
+@@ -4129,7 +4402,7 @@ pub(crate) fn context_menu(surface: &Rc<crate::surface::Surface>, view: &NshView
      use nsh_core::desktop::MenuRole;
  
      use crate::chrome::LocalItem;
@@ -8525,7 +8725,7 @@ index 6a2f9f8..64ba5a9 100644
      let (copy, all) = (view.clone(), view.clone());
      crate::chrome::popup_actions(
          surface,
-@@ -4138,9 +4336,12 @@ pub(crate) fn context_menu(surface: &Rc<crate::surface::Surface>, view: &NshView
+@@ -4138,9 +4411,12 @@ pub(crate) fn context_menu(surface: &Rc<crate::surface::Surface>, view: &NshView
                  role: Some(MenuRole::Copy),
                  label: String::new(),
                  enabled: selected,
@@ -8541,7 +8741,7 @@ index 6a2f9f8..64ba5a9 100644
                      }
                  }),
              },
-@@ -4149,6 +4350,9 @@ pub(crate) fn context_menu(surface: &Rc<crate::surface::Surface>, view: &NshView
+@@ -4149,6 +4425,9 @@ pub(crate) fn context_menu(surface: &Rc<crate::surface::Surface>, view: &NshView
                  label: String::new(),
                  enabled: true,
                  action: Rc::new(move |s| {
@@ -8551,7 +8751,7 @@ index 6a2f9f8..64ba5a9 100644
                      let len = all.state().text.as_ref().map_or(0, |t| t.text.len_utf16());
                      select(s.key(), &all, Some((0, len)));
                  }),
-@@ -4159,7 +4363,10 @@ pub(crate) fn context_menu(surface: &Rc<crate::surface::Surface>, view: &NshView
+@@ -4159,7 +4438,10 @@ pub(crate) fn context_menu(surface: &Rc<crate::surface::Surface>, view: &NshView
  
  /// The selected text of `view` as a copy gives it
  /// ([`nsh_core::AttributedText::copied_text`]).
@@ -8563,7 +8763,7 @@ index 6a2f9f8..64ba5a9 100644
      let (a, b) = view_selection(view)?.range.get()?;
      let state = view.state();
      Some(state.text.as_ref()?.text.copied_text(a..b)).filter(|t| !t.is_empty())
-@@ -4167,9 +4374,25 @@ fn selected_text(view: &NshView) -> Option<String> {
+@@ -4167,9 +4449,25 @@ fn selected_text(view: &NshView) -> Option<String> {
  
  /// True when a text of `surface` has a selection, which [`key`] copies.
  pub(crate) fn has_selection(surface: &crate::surface::Surface) -> bool {
@@ -8590,7 +8790,7 @@ index 6a2f9f8..64ba5a9 100644
      })
  }
  
-@@ -4178,6 +4401,17 @@ pub(crate) fn has_selection(surface: &crate::surface::Surface) -> bool {
+@@ -4178,6 +4476,17 @@ pub(crate) fn has_selection(surface: &crate::surface::Surface) -> bool {
  pub(crate) fn key(
      surface: &std::rc::Rc<crate::surface::Surface>,
      event: &crate::input::KeyEvent,
@@ -8608,7 +8808,7 @@ index 6a2f9f8..64ba5a9 100644
  ) -> bool {
      const VK_A: u16 = 0x41;
      const VK_C: u16 = 0x43;
-@@ -4186,18 +4420,14 @@ pub(crate) fn key(
+@@ -4186,18 +4495,14 @@ pub(crate) fn key(
      if !event.down {
          return false;
      }
@@ -8630,7 +8830,7 @@ index 6a2f9f8..64ba5a9 100644
              }
          }
          VK_A if ctrl => {
-@@ -4299,28 +4529,44 @@ fn unit_at(text: &str, index: u32, unit: Unit) -> (u32, u32) {
+@@ -4299,28 +4604,44 @@ fn unit_at(text: &str, index: u32, unit: Unit) -> (u32, u32) {
  }
  
  impl WinLayout {
@@ -8692,7 +8892,7 @@ index 6a2f9f8..64ba5a9 100644
          let (start, end) = (line.info.start, line.info.end);
          let objects = self
              .inline
-@@ -4333,21 +4579,20 @@ impl WinLayout {
+@@ -4333,21 +4654,20 @@ impl WinLayout {
                  rtl: false,
                  sign: false,
              });
@@ -8720,7 +8920,7 @@ index 6a2f9f8..64ba5a9 100644
              .find(|s| x >= s.x && x < s.x + s.width)
              .map(|s| s.index)
      }
-@@ -4357,20 +4602,20 @@ impl WinLayout {
+@@ -4357,20 +4677,20 @@ impl WinLayout {
      /// the last below it), at the cluster edge nearest x. A hit that ends
      /// a soft-wrapped line is its end, [`Affinity::Upstream`].
      fn hit_test(&self, x: f32, y: f32) -> TextPosition {
@@ -8751,7 +8951,7 @@ index 6a2f9f8..64ba5a9 100644
              for (edge, right) in [(s.x, false), (s.x + s.width, true)] {
                  let d = (x - edge).abs();
                  if best.is_none_or(|b| d < b.0) {
-@@ -4382,7 +4627,7 @@ impl WinLayout {
+@@ -4382,7 +4702,7 @@ impl WinLayout {
              None => line.info.start,
              Some((_, index, false)) => index,
              Some((_, index, true)) => self
@@ -8760,7 +8960,7 @@ index 6a2f9f8..64ba5a9 100644
                  .map(|s| s.index)
                  .filter(|&i| i > index)
                  .min()
-@@ -4390,11 +4635,8 @@ impl WinLayout {
+@@ -4390,11 +4710,8 @@ impl WinLayout {
          };
          // A hard break leaves a gap before the next line's start: only a
          // soft wrap has the offset on both lines.
@@ -8774,7 +8974,7 @@ index 6a2f9f8..64ba5a9 100644
          let affinity = if wrapped {
              Affinity::Upstream
          } else {
-@@ -4405,28 +4647,28 @@ impl WinLayout {
+@@ -4405,28 +4722,28 @@ impl WinLayout {
  
      /// The line a caret at `position` is on (the rule of
      /// [`TextPosition::line`], without copying the lines out).
@@ -8810,7 +9010,7 @@ index 6a2f9f8..64ba5a9 100644
              let right = trailing != s.rtl;
              let e = if right { s.x + s.width } else { s.x };
              edge = Some(edge.map_or(e, |p| if right { p.max(e) } else { p.min(e) }));
-@@ -4437,9 +4679,9 @@ impl WinLayout {
+@@ -4437,9 +4754,9 @@ impl WinLayout {
      /// The caret at `position` (content coordinates): zero wide, as high as
      /// its line. `None` when there are no lines.
      fn caret_rect(&self, position: TextPosition) -> Option<Bounds<Points>> {
@@ -8822,7 +9022,7 @@ index 6a2f9f8..64ba5a9 100644
              nsh_core::geometry::size(Points(0.0), line.info.height),
          ))
      }
-@@ -4452,8 +4694,7 @@ impl WinLayout {
+@@ -4452,8 +4769,7 @@ impl WinLayout {
          mut f: impl FnMut(f32, f32, f32, f32, f32, Color),
      ) {
          let mut pieces = Vec::new();
@@ -8832,7 +9032,7 @@ index 6a2f9f8..64ba5a9 100644
              let Some(baseline) = runs.first().map(|r| r.baseline) else {
                  continue;
              };
-@@ -4504,10 +4745,10 @@ impl WinLayout {
+@@ -4504,10 +4820,10 @@ impl WinLayout {
      /// trimming ellipsis is never selected.
      fn range_rects(&self, (a, b): (u32, u32), mut f: impl FnMut(f32, f32, f32, f32)) {
          let mut spans: Vec<(f32, f32)> = Vec::new();
@@ -8845,7 +9045,7 @@ index 6a2f9f8..64ba5a9 100644
                  if !s.sign && s.index >= a && s.index < b {
                      spans.push((s.x, s.x + s.width));
                  }
-@@ -4560,7 +4801,7 @@ fn font_family_names<'a>(font: &skrifa::FontRef<'a>) -> impl Iterator<Item = Str
+@@ -4560,7 +4876,7 @@ fn font_family_names<'a>(font: &skrifa::FontRef<'a>) -> impl Iterator<Item = Str
  }
  
  #[cfg(test)]
@@ -8854,7 +9054,7 @@ index 6a2f9f8..64ba5a9 100644
      use super::*;
  
      fn text(parts: &[(&str, ResolvedTextStyle)]) -> AttributedText {
-@@ -4777,7 +5018,7 @@ mod tests {
+@@ -4777,7 +5093,7 @@ mod tests {
              );
              for width in (40..400).step_by(7) {
                  let size = engine.measure(&prepared, Some(px(width as f32)));
@@ -8863,7 +9063,7 @@ index 6a2f9f8..64ba5a9 100644
                  let lines = engine.lines(&engine.layout(&prepared, size));
                  assert_eq!(lines.len(), measured_lines, "{:?} at {width}", t.text);
                  let bottom = lines.last().map_or(0.0, |l| (l.y + l.height).0);
-@@ -5372,8 +5613,14 @@ mod tests {
+@@ -5372,8 +5688,14 @@ mod tests {
          assert!(size.width.0 > 0.0);
      }
  
@@ -8878,7 +9078,7 @@ index 6a2f9f8..64ba5a9 100644
          let engine = engine();
          let data = include_bytes!("../../../examples/gallery/fonts/Pacifico-Regular.ttf");
          let style = ResolvedTextStyle {
-@@ -5537,6 +5784,8 @@ mod tests {
+@@ -5537,6 +5859,8 @@ mod tests {
              Arc::new(t)
          };
          let view = NshView::new(7, nsh_core::ViewKind::Text);
@@ -8887,7 +9087,7 @@ index 6a2f9f8..64ba5a9 100644
          let show = |t: &Arc<AttributedText>| {
              let (size, layout) = layout_of(&engine, t, None);
              set(
-@@ -5565,6 +5814,248 @@ mod tests {
+@@ -5565,6 +5889,248 @@ mod tests {
          assert!(selected().is_none());
      }
  
@@ -9136,7 +9336,7 @@ index 6a2f9f8..64ba5a9 100644
      #[test]
      fn carets_and_highlights() {
          let engine = engine();
-@@ -5584,7 +6075,9 @@ mod tests {
+@@ -5584,7 +6150,9 @@ mod tests {
          let mid = at((size.width / 2.0).0, 2.0);
          assert!(mid > 3 && mid < 12, "{mid}");
          // Nearest glyph edge: just right of a glyph's start is before it.
@@ -9147,7 +9347,7 @@ index 6a2f9f8..64ba5a9 100644
          assert_eq!(at(g.x + g.width * 0.2, 2.0), g.index);
          assert_eq!(at(g.x + g.width * 0.8, 2.0), g.index + 1);
          assert_eq!(l.char_at(g.x + g.width * 0.5, 2.0), Some(g.index));
-@@ -5702,6 +6195,107 @@ mod tests {
+@@ -5702,6 +6270,107 @@ mod tests {
          assert_ne!(params.as_raw(), rebuilt.as_raw());
      }
  
@@ -9255,7 +9455,7 @@ index 6a2f9f8..64ba5a9 100644
      #[test]
      fn baseline_snap_aligns_device_rows_across_fractional_offsets() {
          let Ok(gfx) = crate::gfx::get() else {
-@@ -5825,7 +6419,7 @@ mod tests {
+@@ -5825,7 +6494,7 @@ mod tests {
                          scale,
                          px: 1.0 / scale,
                      };
@@ -9264,7 +9464,7 @@ index 6a2f9f8..64ba5a9 100644
                      gfx.dc.EndDraw(None, None).unwrap();
                      gfx.dc.SetTarget(None);
                      let read = gfx
-@@ -6188,6 +6782,9 @@ mod tests {
+@@ -6188,6 +6857,9 @@ mod tests {
  
              let make_text = |id| {
                  let view = NshView::new(id, nsh_core::ViewKind::Text);
@@ -9274,6 +9474,1363 @@ index 6a2f9f8..64ba5a9 100644
                  let mut t = text(&[("Hello selectable world", plain(15.0))]);
                  t.selectable = Some(true);
                  let t = Arc::new(t);
+diff --git a/src/text/grown.rs b/src/text/grown.rs
+new file mode 100644
+index 0000000..def401d
+--- /dev/null
++++ b/src/text/grown.rs
+@@ -0,0 +1,1351 @@
++// Modified for Kumochi: adapt longbridge/nsh#5555 to the 0.9.0 text engine and its retained appends.
++//! The typesetting of a text that grew, reused: the finished paragraphs of a
++//! few recent long texts stay typeset, so a text that starts with one of them
++//! (a streamed code block, a log, a reply streamed into one text) typesets
++//! only the rest.
++//!
++//! A paragraph typesets alone as it does within its text when it is laid out
++//! in the text's resolved reading direction, with its root strut and indent,
++//! at its width: bidi, shaping, line breaking and the indent's margin start
++//! again after a paragraph separator. A grown text is then its pieces (runs
++//! of finished paragraphs typeset alone) and a tail prepared as any text:
++//! its lines stack on from piece to piece in order, and its width is the
++//! union of their extents, as DirectWrite measures the lines of one layout.
++//!
++//! A long text seen first is typeset whole and only recorded, so a static
++//! one costs what it did; its finished paragraphs become pieces once a
++//! longer text agrees with it through the last of them.
++
++use super::*;
++
++/// The fewest UTF-16 units of a text kept (the web engine's).
++const MIN_UNITS: usize = 1024;
++/// How many texts are kept.
++const RECENT: usize = 4;
++/// The most paragraphs and units of a piece made of several: a new width
++/// lays a long text out in a few layouts, not one per paragraph.
++const CHUNK_PARAGRAPHS: u32 = 256;
++const CHUNK_UNITS: u32 = 16 * 1024;
++/// How many measure widths a piece keeps results for (a flex layout
++/// measures at a few).
++const MEASURES: usize = 4;
++
++/// A text that grew, as prepared: the whole of it, and the pieces its start
++/// is typeset in. Shared by its tail's [`Prepared`] and the engine's recent
++/// texts.
++pub(super) struct Grown {
++    text: AttributedText,
++    alignments: nsh_core::AttachmentAlignments,
++    indent: Option<Points>,
++    rtl: bool,
++    generation: u64,
++    /// Its UTF-16 units.
++    len: u32,
++    /// Where its last finished paragraph ends (`len` when none has): a
++    /// longer text that agrees with it that far grew from it.
++    settled: u32,
++    /// In order from the start of the text; merged on a new width.
++    pieces: RefCell<Vec<Rc<Paragraphs>>>,
++    touched: Instant,
++}
++
++/// A piece: paragraphs of a grown text typeset alone.
++struct Paragraphs {
++    start: u32,
++    end: u32,
++    count: u32,
++    prepared: NativePrepared,
++    /// What it measures at a width (bits), the latest first.
++    measured: RefCell<Vec<(Option<u32>, Rc<Measured>)>>,
++    laid: RefCell<Option<Laid>>,
++}
++
++/// A piece laid out at a width from a top (their bits), with its text's
++/// offsets and y.
++struct Laid {
++    width: u32,
++    top: u32,
++    layout: WinLayout,
++    /// The y below its lines.
++    bottom: f32,
++}
++
++/// A piece measured: the heights of its lines (not the empty line after its
++/// last break, which is the next piece's first) and its extent.
++struct Measured {
++    heights: Vec<f32>,
++    /// The left of its lines and the right of their trailing whitespace.
++    extent: (f32, f32),
++}
++
++impl Paragraphs {
++    fn measured_at(&self, width: Option<u32>) -> Option<Rc<Measured>> {
++        self.measured
++            .borrow()
++            .iter()
++            .find(|m| m.0 == width)
++            .map(|m| m.1.clone())
++    }
++}
++
++fn union(a: (f32, f32), b: (f32, f32)) -> (f32, f32) {
++    (a.0.min(b.0), a.1.max(b.1))
++}
++
++/// Whether a text may be cut before `at` into pieces typeset alone: after a
++/// paragraph separator that more text follows (not a CR an LF may still
++/// follow), and not where a span ends when there is an indent, since a
++/// first line holding only the margin takes the box of the span before it.
++fn is_cut(units: &[u16], spans: &[TextSpan], indented: bool, at: usize) -> bool {
++    let (Some(&before), Some(&after)) = (units.get(at.wrapping_sub(1)), units.get(at)) else {
++        return false;
++    };
++    let separator = matches!(before, 0x0A | 0x2029) || (before == 0x0D && after != 0x0A);
++    separator && !(indented && spans.binary_search_by_key(&(at as u32), |s| s.end).is_ok())
++}
++
++/// `t`'s units `start..end` as a text of their own set in `rtl` with `t`'s
++/// root strut, and their attachments' alignments.
++fn alone(
++    t: &AttributedText,
++    units: &[u16],
++    alignments: &nsh_core::AttachmentAlignments,
++    rtl: bool,
++    (start, end): (u32, u32),
++) -> (AttributedText, nsh_core::AttachmentAlignments) {
++    let mut own = nsh_core::AttachmentAlignments::default();
++    let mut attachments = Vec::new();
++    for a in t
++        .attachments
++        .iter()
++        .filter(|a| (start..end).contains(&a.index))
++    {
++        own.set(a.index - start, alignments.get(a.index));
++        own.set_baseline(a.index - start, alignments.baseline(a.index));
++        attachments.push(nsh_core::TextAttachment {
++            index: a.index - start,
++            ..*a
++        });
++    }
++    let text = AttributedText {
++        text: String::from_utf16_lossy(&units[start as usize..end as usize]),
++        spans: t
++            .spans
++            .iter()
++            .filter(|s| s.start < end && s.end > start)
++            .map(|s| TextSpan {
++                start: s.start.max(start) - start,
++                end: s.end.min(end) - start,
++                style: s.style,
++            })
++            .collect(),
++        attachments,
++        paragraph_strut: Some(t.paragraph_strut_or_first()),
++        align: t.align,
++        max_lines: t.max_lines,
++        ellipsize: t.ellipsize,
++        no_wrap: t.no_wrap,
++        writing_direction: Some(rtl),
++        rtl: t.rtl,
++        locale: t.locale,
++        ..AttributedText::default()
++    };
++    (text, own)
++}
++
++impl Grown {
++    /// Whether `t` is set as this text is, so their equal starts are
++    /// typeset alike.
++    fn sets_like(&self, t: &AttributedText, indent: Option<Points>, rtl: bool) -> bool {
++        let a = &self.text;
++        self.rtl == rtl
++            && self.indent == indent
++            && self.generation == font_generation()
++            && a.paragraph_strut_or_first() == t.paragraph_strut_or_first()
++            && a.align == t.align
++            && a.no_wrap == t.no_wrap
++            && a.rtl == t.rtl
++            && a.locale == t.locale
++    }
++
++    /// Up to where `t` is this text: its units, spans and attachments.
++    fn agreement(
++        &self,
++        t: &AttributedText,
++        units: &[u16],
++        alignments: &nsh_core::AttachmentAlignments,
++    ) -> u32 {
++        let old = &self.text;
++        let mut at = old
++            .text
++            .encode_utf16()
++            .zip(units)
++            .take_while(|(a, b)| a == *b)
++            .count() as u32;
++        if let Some((a, b)) = old.spans.iter().zip(&t.spans).find(|(a, b)| a != b) {
++            at = at.min(if (a.start, a.style) == (b.start, b.style) {
++                a.end.min(b.end)
++            } else {
++                a.start.min(b.start)
++            });
++        }
++        let same = |a: &nsh_core::TextAttachment, b: &nsh_core::TextAttachment| {
++            a == b
++                && self.alignments.get(a.index) == alignments.get(b.index)
++                && self.alignments.baseline(a.index) == alignments.baseline(b.index)
++        };
++        let (a, b) = (&old.attachments, &t.attachments);
++        if let Some(i) = (0..a.len().max(b.len())).find(|&i| match (a.get(i), b.get(i)) {
++            (Some(a), Some(b)) => !same(a, b),
++            _ => true,
++        }) {
++            let index = |v: &[nsh_core::TextAttachment]| v.get(i).map_or(u32::MAX, |a| a.index);
++            at = at.min(index(a).min(index(b)));
++        }
++        at
++    }
++
++    /// Its pieces, after merging adjacent ones that are `stale` and hold no
++    /// DirectWrite state: they are typeset again anyway.
++    fn merged(
++        &self,
++        engine: &DWriteTextEngine,
++        stale: impl Fn(&Paragraphs) -> bool,
++    ) -> Vec<Rc<Paragraphs>> {
++        let mut pieces = self.pieces.borrow_mut();
++        let idle = |p: &Paragraphs| stale(p) && !p.prepared.has_dwrite();
++        let units = std::cell::OnceCell::new();
++        let mut out = Vec::with_capacity(pieces.len());
++        let mut i = 0;
++        while i < pieces.len() {
++            let (first, mut j) = (&pieces[i], i + 1);
++            if idle(first) {
++                let mut paragraphs = first.count;
++                while let Some(next) = pieces.get(j)
++                    && idle(next)
++                    && paragraphs + next.count <= CHUNK_PARAGRAPHS
++                    && next.end - first.start <= CHUNK_UNITS
++                {
++                    paragraphs += next.count;
++                    j += 1;
++                }
++            }
++            out.push(if j == i + 1 {
++                first.clone()
++            } else {
++                let units =
++                    units.get_or_init(|| self.text.text.encode_utf16().collect::<Vec<u16>>());
++                Rc::new(self.chunk(engine, units, &pieces[i..j]))
++            });
++            i = j;
++        }
++        *pieces = out;
++        pieces.clone()
++    }
++
++    /// `group`'s paragraphs as one piece, with what they measured.
++    fn chunk(
++        &self,
++        engine: &DWriteTextEngine,
++        units: &[u16],
++        group: &[Rc<Paragraphs>],
++    ) -> Paragraphs {
++        let (start, end) = (group[0].start, group[group.len() - 1].end);
++        let paragraphs = group.iter().map(|p| p.count).sum();
++        let piece = engine.piece(self, units, (start, end, paragraphs));
++        let widths: Vec<Option<u32>> = group[0].measured.borrow().iter().map(|m| m.0).collect();
++        for width in widths {
++            let parts: Option<Vec<_>> = group.iter().map(|p| p.measured_at(width)).collect();
++            if let Some(parts) = parts {
++                let measured = Measured {
++                    heights: parts
++                        .iter()
++                        .flat_map(|m| m.heights.iter().copied())
++                        .collect(),
++                    extent: parts
++                        .iter()
++                        .fold((f32::INFINITY, f32::NEG_INFINITY), |e, m| {
++                            union(e, m.extent)
++                        }),
++                };
++                piece.measured.borrow_mut().push((width, Rc::new(measured)));
++            }
++        }
++        piece
++    }
++}
++
++impl DWriteTextEngine {
++    /// `t`, grown from a recent text, prepared as the tail after the pieces
++    /// it shares with one, and after its own finished paragraphs, which
++    /// become pieces; `None` when it is prepared as one (and recorded, seen
++    /// first).
++    pub(super) fn prepare_grown(
++        &self,
++        t: &AttributedText,
++        alignments: &nsh_core::AttachmentAlignments,
++        indent: Option<Points>,
++    ) -> Option<NativePrepared> {
++        if t.text.len() < MIN_UNITS || t.max_lines > 0 {
++            return None;
++        }
++        let units: Vec<u16> = t.text.encode_utf16().collect();
++        if units.len() < MIN_UNITS {
++            return None;
++        }
++        self.sweep_hot_reflow();
++        let rtl = t
++            .writing_direction
++            .unwrap_or_else(|| first_strong(&t.text).unwrap_or(t.rtl));
++        let indented = indent.is_some_and(|indent| indent.0 > 0.0);
++        let cut = |at: u32| is_cut(&units, &t.spans, indented, at as usize);
++        let len = units.len() as u32;
++        let (mut pieces, kept_from, grew, seen) = {
++            let recent = self.grown.borrow();
++            let (mut best, mut grew, mut seen) = ((Vec::new(), None), None, false);
++            for g in recent.iter() {
++                if !g.sets_like(t, indent, rtl) {
++                    continue;
++                }
++                let agree = g.agreement(t, &units, alignments);
++                seen |= g.len == len && agree == len;
++                // The core prepares a text anew after each final layout, and the same text keeps
++                // its pieces.
++                let again = g.len == len && agree == len && !g.pieces.borrow().is_empty();
++                if grew.is_none() && agree >= g.settled && (g.len < len || again) {
++                    grew = Some(g.clone());
++                }
++                let pieces = g.pieces.borrow();
++                let mut n = pieces.partition_point(|p| p.end <= agree);
++                while n > 0 && !cut(pieces[n - 1].end) {
++                    n -= 1;
++                }
++                let covered = |pieces: &[Rc<Paragraphs>]| pieces.last().map_or(0, |p| p.end);
++                if covered(&pieces[..n]) > covered(&best.0) {
++                    best = (pieces[..n].to_vec(), Some(g.clone()));
++                }
++            }
++            (best.0, best.1, grew, seen)
++        };
++        let record = || Grown {
++            text: t.clone(),
++            alignments: alignments.clone(),
++            indent,
++            rtl,
++            generation: font_generation(),
++            len,
++            settled: (1..len).rev().find(|&at| cut(at)).unwrap_or(len),
++            pieces: RefCell::default(),
++            touched: self.hot_reflow_clock.get().unwrap_or_else(Instant::now),
++        };
++        // A text seen first is typeset whole, as a static one, and only recorded.
++        let Some(grew) = grew else {
++            if !seen {
++                self.remember(Rc::new(record()), [None, None]);
++            }
++            return None;
++        };
++        let from = pieces.last().map_or(0, |p| p.end);
++        let mut bounds: Vec<u32> = vec![from];
++        bounds.extend((from + 1..len).filter(|&at| cut(at)));
++        let grown = record();
++        if bounds.len() == 1 && pieces.is_empty() {
++            self.remember(Rc::new(grown), [Some(grew), None]);
++            return None;
++        }
++        let (mut start, mut paragraphs) = (from, 0);
++        for (k, &at) in bounds.iter().enumerate().skip(1) {
++            paragraphs += 1;
++            let next = bounds.get(k + 1).copied();
++            if next.is_none_or(|next| paragraphs == CHUNK_PARAGRAPHS || next - start > CHUNK_UNITS)
++            {
++                pieces.push(Rc::new(self.piece(&grown, &units, (start, at, paragraphs))));
++                (start, paragraphs) = (at, 0);
++            }
++        }
++        let end = pieces.last().map_or(0, |p| p.end);
++        *grown.pieces.borrow_mut() = pieces;
++        let (tail, own) = alone(t, &units, alignments, rtl, (end, len));
++        let mut prepared = self.prepare_options(&tail, &own, indent);
++        let grown = Rc::new(grown);
++        prepared.grown = Some(grown.clone());
++        self.remember(grown, [Some(grew), kept_from]);
++        Some(prepared)
++    }
++
++    /// Puts `grown` first among the recent texts, in place of those it `replaces`.
++    fn remember(&self, grown: Rc<Grown>, replaces: [Option<Rc<Grown>>; 2]) {
++        let mut recent = self.grown.borrow_mut();
++        recent.retain(|g| !replaces.iter().flatten().any(|r| Rc::ptr_eq(g, r)));
++        recent.insert(0, grown);
++        recent.truncate(RECENT);
++    }
++
++    /// `grown`'s units `start..end`, `paragraphs` of them, prepared alone.
++    fn piece(
++        &self,
++        grown: &Grown,
++        units: &[u16],
++        (start, end, paragraphs): (u32, u32, u32),
++    ) -> Paragraphs {
++        let (t, alignments) = alone(
++            &grown.text,
++            units,
++            &grown.alignments,
++            grown.rtl,
++            (start, end),
++        );
++        Paragraphs {
++            start,
++            end,
++            count: paragraphs,
++            prepared: self.prepare_options(&t, &alignments, grown.indent),
++            measured: RefCell::default(),
++            laid: RefCell::default(),
++        }
++    }
++
++    /// Adds the heights of `grown`'s pieces' lines at `max_width` to
++    /// `height`, in order, and returns their extent.
++    pub(super) fn measure_pieces(
++        &self,
++        grown: &Grown,
++        max_width: Option<f32>,
++        height: &mut f32,
++    ) -> (f32, f32) {
++        let width = max_width.map(width_bits);
++        let mut extent = (f32::INFINITY, f32::NEG_INFINITY);
++        for piece in grown.merged(self, |p| p.measured_at(width).is_none()) {
++            let measured = match piece.measured_at(width) {
++                Some(measured) => measured,
++                None => {
++                    // DirectWrite failed: nothing is kept, so the next call tries again.
++                    let Some(measured) = self.measure_piece(&piece.prepared, max_width) else {
++                        continue;
++                    };
++                    let measured = Rc::new(measured);
++                    let mut kept = piece.measured.borrow_mut();
++                    kept.insert(0, (width, measured.clone()));
++                    kept.truncate(MEASURES);
++                    measured
++                }
++            };
++            for h in &measured.heights {
++                *height += h;
++            }
++            extent = union(extent, measured.extent);
++        }
++        extent
++    }
++
++    fn measure_piece(&self, p: &NativePrepared, max_width: Option<f32>) -> Option<Measured> {
++        p.pending_measure_width.set(max_width.map(width_bits));
++        if !self.ensure_dwrite(p) {
++            return None;
++        }
++        let dwrite = p.transient.dwrite.borrow();
++        let dw = dwrite.as_ref()?;
++        let shown = self.configure_layout(p, &dw.layout, max_width);
++        let lines = p.transient.lines.borrow();
++        let m = Self::metrics(&dw.layout);
++        Some(Measured {
++            heights: Self::line_heights(p, &lines[..shown.saturating_sub(1)]).collect(),
++            extent: (m.left, m.left + m.widthIncludingTrailingWhitespace),
++        })
++    }
++
++    /// Appends `grown`'s pieces laid out at `width` to `out`, and returns
++    /// where the tail starts: its offset and y.
++    pub(super) fn lay_out_pieces(
++        &self,
++        grown: &Grown,
++        width: f32,
++        out: &mut WinLayout,
++    ) -> (u32, f32) {
++        let bits = width_bits(width);
++        let stale = |p: &Paragraphs| p.laid.borrow().as_ref().is_none_or(|l| l.width != bits);
++        let mut at = (0, 0.0f32);
++        for piece in grown.merged(self, stale) {
++            let top = at.1.to_bits();
++            let stale = |l: &Laid| (l.width, l.top) != (bits, top);
++            if piece.laid.borrow().as_ref().is_none_or(stale) {
++                let from = (piece.start, at.1);
++                let mut layout = self.lay_out(
++                    &piece.prepared,
++                    Points(width),
++                    ReleasePolicy::Adaptive,
++                    from,
++                );
++                // The empty line after its last break is the next piece's first;
++                // with none, DirectWrite failed: nothing is kept, so the next call tries again,
++                // and the tail still starts after the piece.
++                let Some(last) = layout.lines.pop() else {
++                    at.0 = piece.end;
++                    continue;
++                };
++                let bottom = last.info.y.0;
++                *piece.laid.borrow_mut() = Some(Laid {
++                    width: bits,
++                    top,
++                    layout,
++                    bottom,
++                });
++            }
++            if let Some(laid) = piece.laid.borrow().as_ref() {
++                out.append(&laid.layout);
++                at = (piece.end, laid.bottom);
++            }
++        }
++        at
++    }
++
++    pub(super) fn sweep_grown(&self, now: Instant) {
++        self.grown
++            .borrow_mut()
++            .retain(|g| now.saturating_duration_since(g.touched) < HOT_REFLOW_TTL);
++    }
++}
++
++impl WinLayout {
++    /// Appends `other`'s lines, runs and attachments, shared.
++    pub(super) fn append(&mut self, other: &WinLayout) {
++        let shift = self.runs.len();
++        self.lines.extend(other.lines.iter().map(|l| Line {
++            runs: l.runs.start + shift..l.runs.end + shift,
++            ..l.clone()
++        }));
++        self.runs.extend_from_slice(&other.runs);
++        self.attachments.extend_from_slice(&other.attachments);
++        self.inline.extend_from_slice(&other.inline);
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use nsh_core::{AttachmentAlignments, VerticalAlign, geometry::point};
++
++    use super::*;
++
++    fn hold_fonts() -> std::sync::MutexGuard<'static, ()> {
++        crate::text::tests::REGISTERING
++            .lock()
++            .unwrap_or_else(std::sync::PoisonError::into_inner)
++    }
++
++    fn engine() -> DWriteTextEngine {
++        DWriteTextEngine::new(ui_family())
++    }
++
++    fn style(size: f32) -> ResolvedTextStyle {
++        ResolvedTextStyle {
++            font_size: px(size),
++            ..Default::default()
++        }
++    }
++
++    fn plain_text(text: String) -> AttributedText {
++        let end = text.encode_utf16().count() as u32;
++        AttributedText {
++            spans: vec![TextSpan {
++                start: 0,
++                end,
++                style: style(15.0),
++            }],
++            text,
++            ..Default::default()
++        }
++    }
++
++    /// The xorshift of nsh-base's incremental Markdown tests.
++    struct Rng(u64);
++
++    impl Rng {
++        fn below(&mut self, n: usize) -> usize {
++            self.0 ^= self.0 << 13;
++            self.0 ^= self.0 >> 7;
++            self.0 ^= self.0 << 17;
++            (self.0 % n as u64) as usize
++        }
++    }
++
++    /// Texts shaped as streamed ones (prose with every break, code, a
++    /// table, a list, a Markdown reply, right-to-left, neutral, CJK, emoji
++    /// and combining marks, inline attachments in every alignment), each
++    /// repeated to at least `min` UTF-16 units.
++    fn corpus(min: u32) -> Vec<(&'static str, AttributedText, AttachmentAlignments)> {
++        let body = style(15.0);
++        let bold = ResolvedTextStyle {
++            font_weight: 700,
++            ..body
++        };
++        let italic = ResolvedTextStyle {
++            italic: true,
++            ..body
++        };
++        let big = style(22.0);
++        let mono = ResolvedTextStyle {
++            font_family: Some(FontFamily::new("Consolas")),
++            ..style(13.3)
++        };
++        let keyword = ResolvedTextStyle {
++            color: Color::rgba(200, 40, 90, 255),
++            font_weight: 700,
++            ..mono
++        };
++        let strut = ResolvedTextStyle {
++            line_height: px(22.7),
++            ..body
++        };
++        let prose: &[(&str, ResolvedTextStyle)] = &[
++            (
++                "A paragraph long enough to wrap at the narrow width, with ",
++                body,
++            ),
++            ("bold words", bold),
++            (" and ", body),
++            ("italic ones", italic),
++            (" and a ", body),
++            ("bigger", big),
++            (
++                " one before a hard break.\nA line break\u{2028}inside, a tab\tthen more, and trailing spaces   \n\n",
++                body,
++            ),
++            (
++                "Supercalifragilisticexpialidociousandmoreunbrokenletters",
++                big,
++            ),
++            (
++                " start this one.\r\nA Windows break, then\ra lone CR, a vertical\u{b}tab and a form\u{c}feed.\u{2029}A separator ended the last one.\n",
++                body,
++            ),
++            ("The last paragraph streams on with words that wrap.", body),
++        ];
++        let code: &[(&str, ResolvedTextStyle)] = &[
++            ("Here is the program:\n\n\u{60}\u{60}\u{60}rust\n", body),
++            ("\tlet", keyword),
++            (" value = compute(&items[3], Some(\"x\"))?;\n\t", mono),
++            ("if", keyword),
++            (
++                " value > 4 { return Err(value); }\n\u{60}\u{60}\u{60}\n",
++                mono,
++            ),
++        ];
++        let plain = [
++            (
++                "table",
++                "| Name | Type | Notes |\n|---|---|---|\n| \u{60}field_1\u{60} | \u{60}Option<u32>\u{60} | see \u{60}docs\u{60} |\n",
++            ),
++            (
++                "list",
++                "Intro.\n\n- \u{60}item_1\u{60}: calls \u{60}foo()\u{60} then \u{60}bar()\u{60}\n- item two with *emphasis*\n",
++            ),
++            (
++                "reply",
++                "## Section\n\nSome **bold** text with \u{60}code\u{60}, a [link](https://example.com) and $x^2$.\n\n> [!NOTE]\n> A note.\n\n",
++            ),
++            (
++                "right to left first",
++                "שלום עולם, זהו טקסט ארוך בעברית שעובר שורה.\nAnd then English after it, long enough to wrap at the narrow width.\nمرحبا بالعالم with Latin inside, 123 and 4.5%, mixed.\n",
++            ),
++            (
++                "neutral first",
++                "1. 2. 3. — 42 (…)\n\n\"…\" 7\nשלום עולם, ואז עוד מילים בעברית.\nThen Latin, and مرحبا at the end.",
++            ),
++            (
++                "scripts",
++                "中文的段落，没有空格也会换行，因为每个字都可以断开。日本語も同じです。\nCombining: e\u{301}te\u{301}, a\u{308}\u{332}.\nEmoji: 👩\u{200d}👩\u{200d}👧\u{200d}👦 🇯🇵 ❤\u{fe0f} 👍🏽 and text after them.\n\tTabs\tbetween\twords.\n",
++            ),
++        ];
++        let repeat = |parts: &[(&str, ResolvedTextStyle)]| {
++            let mut t = AttributedText::default();
++            while t.len_utf16() < min.max(1) {
++                for (s, style) in parts {
++                    t.push(s, *style);
++                }
++            }
++            t
++        };
++        let mut out = vec![
++            (
++                "prose",
++                AttributedText {
++                    paragraph_strut: Some(strut),
++                    ..repeat(prose)
++                },
++                AttachmentAlignments::default(),
++            ),
++            ("code", repeat(code), AttachmentAlignments::default()),
++        ];
++        for (name, s) in plain {
++            out.push((name, repeat(&[(s, body)]), AttachmentAlignments::default()));
++        }
++        let (mut t, mut aligned) = (AttributedText::default(), AttachmentAlignments::default());
++        while t.len_utf16() < min.max(1) {
++            let mut at = |t: &mut AttributedText, w: f32, h: f32, align, style| {
++                aligned.push(
++                    t,
++                    nsh_core::geometry::size(Points(w), Points(h)),
++                    align,
++                    style,
++                );
++            };
++            t.push("An image ", body);
++            at(&mut t, 10.0, 30.0, VerticalAlign::Baseline, body);
++            t.push(" on the baseline, one at the text top ", body);
++            at(&mut t, 24.0, 8.0, VerticalAlign::TextTop, big);
++            t.push(" and one at the bottom ", body);
++            at(&mut t, 12.0, 20.0, VerticalAlign::TextBottom, body);
++            t.push(".\n", body);
++            at(&mut t, 40.0, 40.0, VerticalAlign::Middle, body);
++            t.push(
++                " a middle one starts this paragraph, which wraps at the narrow width.\n",
++                body,
++            );
++            at(&mut t, 16.0, 16.0, VerticalAlign::TextTop, body);
++            t.push("\nThe last one ", bold);
++            at(&mut t, 14.0, 14.0, VerticalAlign::Middle, bold);
++            t.push(" ends here\n", body);
++        }
++        out.push(("attachments", t, aligned));
++        let (mut t, mut padded) = (AttributedText::default(), AttachmentAlignments::default());
++        while t.len_utf16() < min.max(1) {
++            for part in [None, Some("a padded span\nacross a hard break"), None] {
++                match part {
++                    Some(s) => t.push(&format!("\u{2060}{s}\u{2060}"), body),
++                    None => {
++                        let size = nsh_core::geometry::size(Points(6.0), Points(0.0));
++                        padded.push(&mut t, size, VerticalAlign::Baseline, body);
++                    }
++                }
++            }
++            t.push(" and words after it.\n", body);
++        }
++        out.push(("padding", t, padded));
++        out
++    }
++
++    /// The alignment, max width, direction (`writingDirection`, the
++    /// block's) and indent of setting `k`: every value of each in turn.
++    fn setting(k: usize) -> (TextAlign, Option<f32>, (Option<bool>, bool), Option<Points>) {
++        let aligns = [
++            TextAlign::Auto,
++            TextAlign::Left,
++            TextAlign::Center,
++            TextAlign::Right,
++            TextAlign::Justify,
++        ];
++        let widths = [Some(90.0), Some(260.0), None];
++        let directions = [
++            (None, false),
++            (Some(false), false),
++            (Some(true), false),
++            (None, true),
++        ];
++        let indent = (k % 7 % 2 == 1).then_some(px(18.0));
++        (aligns[k % 5], widths[k % 3], directions[k % 4], indent)
++    }
++
++    /// `t`'s first `end` units, as given.
++    fn prefix(
++        t: &AttributedText,
++        units: &[u16],
++        alignments: &AttachmentAlignments,
++        end: u32,
++    ) -> (AttributedText, AttachmentAlignments) {
++        let (mut prefix, alignments) = alone(t, units, alignments, false, (0, end));
++        prefix.writing_direction = t.writing_direction;
++        prefix.paragraph_strut = t.paragraph_strut;
++        (prefix, alignments)
++    }
++
++    /// A run's font, place and glyphs (`{:?}` of an `f32` tells every bit
++    /// pattern apart).
++    fn run_text(r: &Run) -> String {
++        let layers: Vec<String> = r
++            .layers
++            .as_deref()
++            .unwrap_or_default()
++            .iter()
++            .map(|l| {
++                let face = l.face.0.as_raw();
++                let (glyphs, advances, offsets) = (&l.glyphs, &l.advances, &l.offsets);
++                format!(
++                    "{face:?} {:?} {glyphs:?} {advances:?} {offsets:?} {:?} {:?} {:?}",
++                    l.size, l.dx, l.dy, l.color
++                )
++            })
++            .collect();
++        format!(
++            "{:?} {:?} x {:?} baseline {:?} bidi {} {:?} {:?} {:?} {:?} sign {} {layers:?}",
++            r.font.face.0.as_raw(),
++            r.font.size,
++            r.x,
++            r.baseline,
++            r.bidi,
++            r.glyphs,
++            r.advances,
++            r.offsets,
++            r.indices,
++            r.sign,
++        )
++    }
++
++    /// Every line of a layout with its runs, then its attachments.
++    fn dump(l: &WinLayout) -> Vec<String> {
++        let mut out: Vec<String> = l
++            .lines
++            .iter()
++            .map(|line| {
++                let runs: Vec<String> = l.runs[line.runs.clone()]
++                    .iter()
++                    .map(|r| run_text(r))
++                    .collect();
++                format!("{:?} {runs:?}", line.info)
++            })
++            .collect();
++        out.push(format!("{:?}", l.attachments));
++        out.extend(
++            l.inline
++                .iter()
++                .map(|i| format!("{} {:?} {:?}", i.index, i.x, i.width)),
++        );
++        out
++    }
++
++    fn assert_same(a: &WinLayout, b: &WinLayout, at: &str) {
++        let (a, b) = (dump(a), dump(b));
++        assert_eq!(a.len(), b.len(), "{at}: lines");
++        for (k, (a, b)) in a.iter().zip(&b).enumerate() {
++            assert_eq!(a, b, "{at}, line {k}");
++        }
++    }
++
++    /// The extent of a measured text's lines, trailing whitespace in.
++    fn extent(p: &NativePrepared) -> (f32, f32) {
++        let dwrite = p.transient.dwrite.borrow();
++        let m = DWriteTextEngine::metrics(&dwrite.as_ref().expect("measured").layout);
++        (m.left, m.left + m.widthIncludingTrailingWhitespace)
++    }
++
++    /// What reusing a grown text's paragraphs rests on: a paragraph
++    /// typeset alone, in its text's resolved direction with its root strut
++    /// and indent and at its width, sets as within the text, its lines
++    /// stacked on from the paragraphs before it, and the text's width is
++    /// the union of the paragraphs' extents. Every prefix at a stride and
++    /// around each break, in every alignment, three widths and each way a
++    /// direction is given.
++    #[test]
++    fn a_paragraph_sets_alone_as_within_its_text() {
++        let engine = engine();
++        let mut margins_alone = 0;
++        for (name, t, alignments) in &corpus(0) {
++            let units: Vec<u16> = t.text.encode_utf16().collect();
++            let near_break =
++                |e: usize| (1..=2).any(|d| e >= d && matches!(units[e - d], 0x0A | 0x0D | 0x2029));
++            let ends: Vec<u32> = (1..=units.len())
++                .filter(|&e| e % 9 == 0 || e == units.len() || near_break(e))
++                .filter(|&e| !(0xD800..0xDC00).contains(&units[e - 1]))
++                .map(|e| e as u32)
++                .collect();
++            for k in 0..15 {
++                let (align, width, (writing_direction, rtl), indent) = setting(k);
++                let t = AttributedText {
++                    align,
++                    writing_direction,
++                    rtl,
++                    ..t.clone()
++                };
++                for &end in &ends {
++                    let at = format!("{name}, setting {k}, prefix {end}");
++                    let (t, alignments) = prefix(&t, &units, alignments, end);
++                    let whole = engine.prepare_options(&t, &alignments, indent);
++                    let size = engine.measure_native(&whole, width.map(px), Points::ZERO);
++                    let whole_extent = extent(&whole);
++                    let laid =
++                        engine.lay_out(&whole, size.width, ReleasePolicy::Adaptive, (0, 0.0));
++                    let units = &whole.text;
++                    let mut cuts = vec![0];
++                    cuts.extend(
++                        (1..end).filter(|&c| is_cut(units, &t.spans, indent.is_some(), c as usize)),
++                    );
++                    cuts.push(end);
++                    let mut pieces = WinLayout::default();
++                    let mut from = (0, 0.0f32);
++                    let mut union_extent = (f32::INFINITY, f32::NEG_INFINITY);
++                    for cut in cuts.windows(2) {
++                        let (piece, own) =
++                            alone(&t, units, &alignments, whole.rtl, (cut[0], cut[1]));
++                        let piece = engine.prepare_options(&piece, &own, indent);
++                        engine.measure_native(&piece, width.map(px), Points::ZERO);
++                        union_extent = union(union_extent, extent(&piece));
++                        let mut l =
++                            engine.lay_out(&piece, size.width, ReleasePolicy::Adaptive, from);
++                        if cut[1] < end {
++                            let last = l.lines.pop().expect("the line after its break");
++                            let empty = (last.info.start, last.info.end, last.runs.len());
++                            assert_eq!(empty, (cut[1], cut[1], 0), "{at}");
++                            from = (cut[1], last.info.y.0);
++                        }
++                        pieces.append(&l);
++                    }
++                    assert_same(&laid, &pieces, &at);
++                    assert_eq!(
++                        format!("{whole_extent:?}"),
++                        format!("{union_extent:?}"),
++                        "{at}: a text's width is the union of its paragraphs' extents"
++                    );
++                    // A margin-only first line reads the span before it: never cut there.
++                    for l in &laid.lines {
++                        let s = l.info.start;
++                        if l.info.end == s
++                            && units
++                                .get(s as usize)
++                                .is_some_and(|u| !matches!(u, 0x0A | 0x0D | 0x2029))
++                        {
++                            margins_alone += 1;
++                            if t.spans.iter().any(|span| span.end == s) {
++                                assert!(
++                                    !cuts.contains(&s),
++                                    "{at}: cut before a line of only a margin"
++                                );
++                            }
++                        }
++                    }
++                }
++            }
++        }
++        assert!(margins_alone > 0, "no first line held only its margin");
++    }
++
++    /// Lays `t` out through `cached` and typeset whole through `whole`,
++    /// and checks that they and their carets, hit tests and selection rects
++    /// at every seam are the same; returns it as prepared.
++    fn check_grown(
++        cached: &DWriteTextEngine,
++        whole: &DWriteTextEngine,
++        t: &AttributedText,
++        alignments: &AttachmentAlignments,
++        indent: Option<Points>,
++        width: Option<f32>,
++        at: &str,
++    ) -> Prepared {
++        let options = nsh_core::TextOptions::default().indent(indent);
++        let p = cached.prepare_with(t, alignments, &options);
++        let w = Prepared::plain(whole.prepare_options(t, alignments, indent));
++        let size = whole.measure(&w, width.map(px));
++        let measured = cached.measure(&p, width.map(px));
++        assert_eq!(
++            format!("{measured:?}"),
++            format!("{size:?}"),
++            "{at}: measure"
++        );
++        let (a, b) = (cached.layout(&p, size), whole.layout(&w, size));
++        let (al, bl) = (
++            a.downcast::<WinLayout>().expect("laid"),
++            b.downcast::<WinLayout>().expect("laid"),
++        );
++        assert_same(al, bl, at);
++        let seams = seams(cached, &p);
++        let rects = |e: &DWriteTextEngine, l: &TextLayout, r: std::ops::Range<u32>| {
++            let mut out = Vec::new();
++            e.range_rects(l, r, &mut out);
++            format!("{out:?}")
++        };
++        for &c in &seams {
++            for o in c - 1..=c + 1 {
++                for affinity in [Affinity::Downstream, Affinity::Upstream] {
++                    let position = TextPosition::new(o, affinity);
++                    assert_eq!(
++                        format!("{:?}", cached.caret_rect(&a, position)),
++                        format!("{:?}", whole.caret_rect(&b, position)),
++                        "{at}: caret at {o} {affinity:?}"
++                    );
++                }
++            }
++            let around = c.saturating_sub(5)..c + 5;
++            assert_eq!(
++                rects(cached, &a, around.clone()),
++                rects(whole, &b, around),
++                "{at}: rects at {c}"
++            );
++            let line = bl
++                .lines
++                .iter()
++                .find(|l| l.info.start == c)
++                .expect("a line at a seam");
++            for dy in [-0.5, 0.5] {
++                for i in -1..=9 {
++                    let hit = point(
++                        Points(i as f32 * size.width.0 / 8.0),
++                        Points(line.info.y.0 + dy),
++                    );
++                    assert_eq!(
++                        cached.hit_test(&a, hit),
++                        whole.hit_test(&b, hit),
++                        "{at}: hit at {hit:?}"
++                    );
++                }
++            }
++        }
++        p
++    }
++
++    /// Where `p`'s pieces end.
++    fn seams(engine: &DWriteTextEngine, p: &Prepared) -> Vec<u32> {
++        p.native(engine)
++            .grown
++            .as_ref()
++            .map(|g| g.pieces.borrow().iter().map(|p| p.end).collect())
++            .unwrap_or_default()
++    }
++
++    /// A text grown in random steps (now and then shrinking, its width
++    /// changing midway, then a size in a finished paragraph, then an
++    /// attachment's alignment there and its locale, wrapping or strut) lays out at
++    /// every step as the same text typeset whole, in every setting; a
++    /// quarter of the streams end in a caret attachment, as a streamed view
++    /// shows one.
++    #[test]
++    fn a_grown_text_lays_out_as_the_same_text_prepared_whole() {
++        let _fonts = hold_fonts();
++        let (cached, whole) = (engine(), engine());
++        let mut rng = Rng(0x00c0_ffee_5eed_0833);
++        let caret = style(13.0);
++        // Neutral paragraphs, then the first strong letter, right to left.
++        let mut corpus = corpus(2200);
++        let neutral = format!("{}שלום עולם.\n", "1. 2. 3. — 42 (…)\n".repeat(70));
++        corpus.push((
++            "neutral, then right to left",
++            plain_text(neutral),
++            AttachmentAlignments::default(),
++        ));
++        for (n, (name, t, alignments)) in corpus.iter().enumerate() {
++            for j in 0..4 {
++                let k = n * 4 + j;
++                let (align, mut width, (writing_direction, rtl), indent) = setting(k);
++                let mut t = AttributedText {
++                    align,
++                    writing_direction,
++                    rtl,
++                    ..t.clone()
++                };
++                let mut alignments = alignments.clone();
++                let units: Vec<u16> = t.text.encode_utf16().collect();
++                let (mut end, mut step, mut reused, mut late) = (0usize, 0, 0, 0);
++                let mut last = (0, 0);
++                while end < units.len() {
++                    end = if end > 64 && rng.below(8) == 0 {
++                        end - 1 - rng.below(32)
++                    } else {
++                        (end + 1 + rng.below(64)).min(units.len())
++                    };
++                    if (0xD800..0xDC00).contains(&units[end - 1]) {
++                        end += 1;
++                    }
++                    step += 1;
++                    let grows = end > last.0 && last.1 > 0;
++                    // Once paragraphs are kept: a new width, then changes in and around them.
++                    if late == 0 && end * 5 > units.len() * 3 {
++                        (width, late) = (setting(k + 1).1, 1);
++                    }
++                    if late == 1 && end * 5 > units.len() * 4 {
++                        let span = span_at(&t.spans, end as u32 / 2);
++                        (t.spans[span].style.font_size, late) = (px(17.0), 2);
++                    } else if late == 2 && grows {
++                        // Grown from a text with pieces, so a kept piece would hold these.
++                        late = 3;
++                        let early = t
++                            .attachments
++                            .iter()
++                            .rev()
++                            .find(|a| (a.index as usize) < end / 3);
++                        if let Some(a) = early {
++                            let top = alignments.get(a.index) == VerticalAlign::TextTop;
++                            let align = if top {
++                                VerticalAlign::TextBottom
++                            } else {
++                                VerticalAlign::TextTop
++                            };
++                            alignments.set(a.index, align);
++                        }
++                        match j {
++                            0 => t.locale = nsh_core::platform::Locale::parse("ja-JP"),
++                            1 => t.no_wrap = !t.no_wrap,
++                            2 => {
++                                let strut = ResolvedTextStyle {
++                                    line_height: px(30.0),
++                                    ..style(15.0)
++                                };
++                                t.paragraph_strut = Some(strut);
++                            }
++                            _ => {}
++                        }
++                    }
++                    let (mut t, mut alignments) = prefix(&t, &units, &alignments, end as u32);
++                    if j == 3 {
++                        let size = nsh_core::geometry::size(Points(8.0), Points(18.0));
++                        alignments.push(&mut t, size, VerticalAlign::Middle, caret);
++                    }
++                    let at = format!("{name}, setting {k}, step {step}, {end} units");
++                    let p = check_grown(&cached, &whole, &t, &alignments, indent, width, &at);
++                    last = (end, seams(&cached, &p).len());
++                    reused += last.1;
++                }
++                assert!(reused > 0, "{name}, setting {k}: nothing reused");
++            }
++        }
++    }
++
++    /// A long text seen first is typeset whole and only recorded, and so is
++    /// the same text prepared again; once it grows past its last finished
++    /// paragraph (its unfinished end may change), those become a piece,
++    /// which the same text prepared again keeps.
++    #[test]
++    fn a_text_seen_first_is_typeset_whole() {
++        let _fonts = hold_fonts();
++        let (cached, whole) = (engine(), engine());
++        let none = AttachmentAlignments::default();
++        let line = "Some words on a line.\n";
++        for (at, text, cut) in [
++            ("first", line.repeat(80), vec![]),
++            ("again", line.repeat(80), vec![]),
++            ("grown", line.repeat(81), vec![1760]),
++            ("grown, again", line.repeat(81), vec![1760]),
++            ("ends unfinished", line.repeat(80) + "ab", vec![]),
++            (
++                "its unfinished end edited",
++                line.repeat(80) + "ax more\n",
++                vec![1760],
++            ),
++        ] {
++            let p = check_grown(
++                &cached,
++                &whole,
++                &plain_text(text),
++                &none,
++                None,
++                Some(200.0),
++                at,
++            );
++            assert_eq!(seams(&cached, &p), cut, "{at}");
++        }
++        assert_eq!(cached.grown.borrow().len(), 1);
++    }
++
++    /// A text that did not grow from a recent one (shrunk, edited in a
++    /// finished paragraph, set in the other direction) reuses and cuts
++    /// nothing: it is typeset whole.
++    #[test]
++    fn a_text_that_did_not_grow_is_typeset_whole() {
++        let _fonts = hold_fonts();
++        let whole = engine();
++        let none = AttachmentAlignments::default();
++        let line = "Some words on a line.\n";
++        let longer = format!("{}More.\n", line.repeat(81));
++        let cases = [
++            ("shrunk", plain_text(line.repeat(81)[..1500].into())),
++            ("edited", plain_text(longer.replacen(" on ", " in ", 1))),
++            (
++                "right to left",
++                AttributedText {
++                    writing_direction: Some(true),
++                    ..plain_text(longer)
++                },
++            ),
++        ];
++        for (at, t) in cases {
++            let cached = engine();
++            for n in [80, 81] {
++                let grew = check_grown(
++                    &cached,
++                    &whole,
++                    &plain_text(line.repeat(n)),
++                    &none,
++                    None,
++                    Some(200.0),
++                    at,
++                );
++                assert_eq!(
++                    seams(&cached, &grew),
++                    if n == 81 { vec![1760] } else { vec![] },
++                    "{at}: {n} lines"
++                );
++            }
++            let p = check_grown(&cached, &whole, &t, &none, None, Some(200.0), at);
++            assert_eq!(seams(&cached, &p), [0u32; 0], "{at}");
++        }
++    }
++
++    /// The start of a reused paragraph (a piece's end) is on that
++    /// paragraph's first line with either caret affinity, and a soft wrap's
++    /// offset on the line it ends upstream and on the next downstream.
++    #[test]
++    fn a_caret_at_a_seam_is_on_the_line_the_paragraph_starts() {
++        let _fonts = hold_fonts();
++        let (cached, whole) = (engine(), engine());
++        let line = "A sentence long enough to wrap a few times at this width.\n";
++        let t = plain_text(line.repeat(40));
++        let units: Vec<u16> = t.text.encode_utf16().collect();
++        let none = AttachmentAlignments::default();
++        let mut checked = 0;
++        for end in (1100..=units.len() as u32).step_by(line.len()) {
++            let (t, _) = prefix(&t, &units, &none, end);
++            let p = check_grown(
++                &cached,
++                &whole,
++                &t,
++                &none,
++                None,
++                Some(150.0),
++                &format!("prefix {end}"),
++            );
++            let size = cached.measure(&p, Some(px(150.0)));
++            let laid = cached.layout(&p, size);
++            let lines = cached.lines(&laid);
++            let seams = seams(&cached, &p);
++            let y = |o, affinity| {
++                let caret = cached.caret_rect(&laid, TextPosition::new(o, affinity));
++                caret.expect("a caret").origin.y
++            };
++            for pair in lines.windows(2) {
++                let (above, below) = (&pair[0], &pair[1]);
++                if seams.contains(&below.start) {
++                    let carets = (
++                        y(below.start, Affinity::Upstream),
++                        y(below.start, Affinity::Downstream),
++                    );
++                    assert_eq!(
++                        carets,
++                        (below.y, below.y),
++                        "prefix {end}, seam {}",
++                        below.start
++                    );
++                    checked += 1;
++                } else if above.end == below.start {
++                    let carets = (
++                        y(above.end, Affinity::Upstream),
++                        y(above.end, Affinity::Downstream),
++                    );
++                    assert_eq!(
++                        carets,
++                        (above.y, below.y),
++                        "prefix {end}, wrap {}",
++                        above.end
++                    );
++                }
++            }
++        }
++        assert!(checked > 100, "{checked} seams");
++    }
++
++    /// Paragraphs typeset before a font was registered may set otherwise
++    /// with it: they are not reused.
++    #[test]
++    fn a_registered_font_drops_the_kept_paragraphs() {
++        let _fonts = hold_fonts();
++        let engine = engine();
++        let t = plain_text("Some words on a line.\n".repeat(80));
++        let units: Vec<u16> = t.text.encode_utf16().collect();
++        let none = AttachmentAlignments::default();
++        let pieces = |end: u32| {
++            let p = engine.prepare(&prefix(&t, &units, &none, end).0);
++            let size = engine.measure(&p, Some(px(200.0)));
++            engine.layout(&p, size);
++            p.native(&engine)
++                .grown
++                .as_ref()
++                .map(|g| g.pieces.borrow().clone())
++                .unwrap_or_default()
++        };
++        let shares = |a: &[Rc<Paragraphs>], b: &[Rc<Paragraphs>]| {
++            a.iter().any(|a| b.iter().any(|b| Rc::ptr_eq(a, b)))
++        };
++        let (_, first, second) = (pieces(1100), pieces(1200), pieces(1300));
++        assert!(shares(&first, &second));
++        FONT_GENERATION.fetch_add(1, Ordering::Release);
++        let (_, third) = (pieces(1400), pieces(1500));
++        assert!(!third.is_empty() && !shares(&second, &third));
++    }
++
++    /// On a new width, kept paragraphs merge into chunks of at most 256
++    /// paragraphs or 16 Ki units, laid out as the text typeset whole.
++    #[test]
++    fn a_new_width_merges_the_kept_paragraphs_into_chunks() {
++        let _fonts = hold_fonts();
++        let (cached, whole) = (engine(), engine());
++        let none = AttachmentAlignments::default();
++        for (line, count, chunks) in [(40, 300, [256, 43, 0]), (100, 400, [163, 163, 73])] {
++            let t = plain_text(
++                (0..count)
++                    .map(|n| format!("{n:>w$}\n", w = line - 1))
++                    .collect(),
++            );
++            let units: Vec<u16> = t.text.encode_utf16().collect();
++            let last = (count * line - 1) as u32;
++            for n in 1..count {
++                let p = cached.prepare(&prefix(&t, &units, &none, (n * line - 1) as u32).0);
++                let size = cached.measure(&p, Some(px(900.0)));
++                cached.layout(&p, size);
++            }
++            let (t, _) = prefix(&t, &units, &none, last);
++            let p = check_grown(
++                &cached,
++                &whole,
++                &t,
++                &none,
++                None,
++                Some(500.0),
++                &format!("{line} units a line"),
++            );
++            let grown = p.native(&cached).grown.as_ref().expect("grown");
++            let paragraphs: Vec<u32> = grown.pieces.borrow().iter().map(|p| p.count).collect();
++            let chunks: Vec<u32> = chunks.into_iter().filter(|&n| n > 0).collect();
++            assert_eq!(paragraphs, chunks, "{line} units a line");
++        }
++    }
++
++    #[test]
++    fn only_ordinary_preparations_enter_the_cache_at_1024_utf16_units() {
++        let engine = engine();
++        let body = "漢\n".repeat(511);
++        engine.prepare(&plain_text(format!("{body}a")));
++        assert!(engine.grown.borrow().is_empty());
++        let text = Arc::new(plain_text(format!("{body}🙂")));
++        engine.prepare_append(
++            None,
++            &text,
++            &AttachmentAlignments::default(),
++            &nsh_core::TextOptions::default(),
++            0,
++        );
++        assert!(engine.grown.borrow().is_empty());
++        engine.prepare(&text);
++        assert_eq!(engine.grown.borrow()[0].len, 1024);
++    }
++
++    /// At most four texts are kept, the latest, each until it has been
++    /// idle for the hot reflow time.
++    #[test]
++    fn a_grown_text_cache_keeps_four_texts_and_forgets_idle_ones() {
++        let engine = engine();
++        let start = Instant::now();
++        engine.set_hot_reflow_clock(start);
++        let text = |n: usize| plain_text(format!("Text {n}, a line of it.\n").repeat(60));
++        for n in 0..5 {
++            engine.prepare(&text(n));
++            assert_eq!(engine.grown.borrow().len(), (n + 1).min(RECENT));
++        }
++        let kept = |n: usize| engine.grown.borrow().iter().any(|g| g.text == text(n));
++        assert_eq!(
++            (0..5).map(kept).collect::<Vec<_>>(),
++            [false, true, true, true, true]
++        );
++        engine.set_hot_reflow_clock(start + HOT_REFLOW_TTL - Duration::from_millis(1));
++        engine.sweep_hot_reflow();
++        assert_eq!(engine.grown.borrow().len(), RECENT);
++        engine.set_hot_reflow_clock(start + HOT_REFLOW_TTL);
++        engine.sweep_hot_reflow();
++        assert_eq!(engine.grown.borrow().len(), 0);
++        engine.clear_hot_reflow_clock();
++    }
++}
 diff --git a/src/text_append.rs b/src/text_append.rs
 new file mode 100644
 index 0000000..52fdf7b

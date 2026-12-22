@@ -2069,10 +2069,10 @@ history drops an old row as a new one arrives. A native overscroll remains under
 
 A settled answer (`chat_view/answer.rs`) is drawn by NativeShell's `TextView` over the stored
 Markdown, which stays the source. The answer being written stays on the plain `append_text`
-path: the pin's view rebuilds its whole last block every frame, so streaming through it would
-lay out the growing block again on each frame. The live answer turns into rich text in the same
-row once it settles (the handoff keeps the key); live formatting waits on an append path in the
-pin (OSC-1402). Plain paragraphs keep the body's 14/20 type and a blank line's spacing (inline code
+path: the pin's view rebuilds its whole last block every frame, and even on Windows the paragraph
+cache below still lays out its unfinished paragraph. The live answer turns into rich text in the same
+row once it settles (the handoff keeps the key); live formatting is separate (OSC-1402).
+Plain paragraphs keep the body's 14/20 type and a blank line's spacing (inline code
 gets a shorter leading, so its monospace face can't make its line taller), and the
 pin's `preserve_line_breaks` option keeps single line breaks (standard Markdown joins them with
 spaces), so the switch only adds what formatting adds. A row reads its Markdown once
@@ -4477,8 +4477,8 @@ greyscale-antialiased on every target since 0.9 (ClearType level 0), so the patc
 motion-cache text tests assert no colour fringes; upstream's versions skip that check on every
 host. A file request whose worker thread can't start is answered failed at once
 (`file_requests::answer_unstarted`); upstream only logs it, so Open folder's caller waited for
-good and never showed its failure line. Of the vendored tests, CI runs only this backend's reader
-rows (`scroll::tests::reader`, below), its file requests and its backdrop placement reuse
+good and never showed its failure line. CI covers the Windows backend's reader rows
+(`scroll::tests::reader`, below), file requests, text layout and input, and backdrop placement reuse
 (`render::tests::backdrop_placements_reuse`, which skips without Windows 11 and Direct3D). The
 rest run with `cargo test -p nsh-platform-windows --lib`,
 with NativeShell's `examples/gallery` fonts and animations copied to `examples/gallery` at the
@@ -4561,6 +4561,14 @@ needs the text measured and laid out at one width, so while it writes the reply 
 The reply's accessible name reads the latest body on mount and focus/selection,
 then at most every 500 ms while writing, independently of animation frames.
 Completion and privacy retirement bypass that timer.
+
+For ordinary Windows text, the patch backports [longbridge/nsh#5555](https://github.com/longbridge/nsh/pull/5555)
+(`a611bd6bc`). DirectWrite typesets a long text whole the first time. When it grows, the
+engine reuses matching finished paragraphs and lays out the tail. This includes styled text
+and inline attachments. The engine tracks up to four recent texts of at least 1,024 UTF-16
+units without a line limit and drops idle entries on the next cache sweep after two seconds.
+This is separate from `prepare_append`: its fixed-width pieces never enter the paragraph
+cache. On a pin that includes the change, use upstream's `text/grown.rs` and keep that separation.
 
 Windows retains a text selection through an append only for a named, mounted streaming answer.
 Its `nsh:append:` identity includes the conversation lifetime, thread and run. Rewriting the body,

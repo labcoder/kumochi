@@ -240,7 +240,7 @@ jobs:
           cp -R "${fonts[0]}" examples/gallery/
           cargo test -p nsh-platform-windows --locked --lib -- scroll::tests::reader file_requests::tests \
             system::tests::the_environment_keeps_the_systems_scheme_under_the_apps_appearance \
-            text_input::sensitive text_input::tests::rich_text_ \
+            text::grown::tests text::append::tests text_input::sensitive text_input::tests::rich_text_ \
             text_input::tests::a_scale_change_reaches_explicitly_formatted_text \
             text_input::tests::an_explicit_selection_color_ \
             text_input::tests::an_app_values_fate_follows_its_text_then_its_count \
