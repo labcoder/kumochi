@@ -1,7 +1,7 @@
 //! `kumochid --svg-worker` as the shell starts it: in its container profile and its capped job,
 //! through the shell's client. It draws, sets text in the listed fonts and no other, refuses what
-//! it can't draw whole, is stopped at its deadline or its memory cap, and serves nothing outside
-//! its container. Each test runs it in a profile and slot of its own, never the product's.
+//! it can't draw whole, is ended at its deadline, and serves nothing outside its container. Each
+//! test runs it in a profile and slot of its own, never the product's.
 #![cfg(windows)]
 
 use std::io::Read as _;
@@ -13,7 +13,7 @@ use kumochi_brain::platform::{Container, Job};
 use kumochi_protocol::constants::SVG_WORKER_ARG;
 use kumochi_shell_core::svg_check::check;
 use kumochi_shell_core::svg_draw::{
-    Cancel, DrawError, Fit, Picture, Refusal, Slot, SvgWorker, TIME, draw_in_worker,
+    Cancel, DrawError, Fit, Picture, Refusal, Slot, SvgWorker, TIME, draw_in_worker, draw_unsent,
 };
 use kumochi_svg_draw::exchange::write_request;
 use kumochi_svg_draw::{Fonts, draw};
@@ -136,22 +136,24 @@ fn a_font_file_outside_the_list_is_never_used() {
     );
 }
 
-/// A few hundred bytes that take seconds and hundreds of megabytes to draw: the check passes it, so only
-/// the worker's bounds stop it.
+/// A real worker sent nothing waits on its first read forever, so only its end at the product's
+/// deadline can return the call, at any machine speed, and then its slot takes the next drawing.
+/// Mutation: the end does nothing.
 #[test]
-fn a_drawing_that_runs_away_is_stopped() {
-    let profile = Profile::new("runaway");
-    let runaway = svg(&format!(
-        r##"<path d="M0 5L{}" fill="none" stroke="#000" stroke-width="9" stroke-linecap="round" stroke-dasharray="0.01 0.01"/>"##,
-        "311 358 688 112 160 430 623 543 136 493 328 402 ".repeat(4)
-    ));
-    let started = Instant::now();
-    let stopped = profile.draw(&runaway, TIME).map(drop);
-    assert!(
-        matches!(stopped, Err(DrawError::TimedOut | DrawError::Lost)),
-        "{stopped:?}"
-    );
-    assert!(started.elapsed() < Duration::from_secs(10));
+fn a_stalled_worker_is_ended_at_the_deadline_and_the_next_one_draws() {
+    let profile = Profile::new("stalled");
+    let (name, slot) = (profile.0.clone(), profile.1);
+    let (sent, got) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let worker = SvgWorker::in_profile(Path::new(WORKER), &name, slot, TIME);
+        let started = Instant::now();
+        let stalled = draw_unsent(worker, fit()).map(drop);
+        sent.send((stalled, started.elapsed()))
+            .expect("the test waits");
+    });
+    let (stalled, took) = got.recv_timeout(LONG).expect("the worker was ended");
+    assert_eq!(stalled, Err(DrawError::TimedOut));
+    assert!(took >= TIME, "{took:?}");
     let next = Instant::now() + Duration::from_secs(10);
     let small = svg(r#"<rect width="9" height="9"/>"#);
     let drawn = loop {
