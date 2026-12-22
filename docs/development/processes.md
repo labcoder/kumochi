@@ -345,6 +345,11 @@ and are `Interrupted` after.
 
 ### Reading a picked file
 
+The shell holds a picked image's bytes, and later its sealed JPEG, in `kumochi_process::ExcludedBytes`:
+one exact allocation, registered for dump exclusion as screen.md describes before anything is
+written to it. Dropping it, on every exit, wipes the bytes while they're still excluded, then ends
+the exclusion, then frees them; `DumpExclusion::end` asserts the wipe in debug builds.
+
 `shell-core::attach::seal_file` reads the file the user picked and seals it in the worker below.
 It blocks, so it runs off the UI thread:
 
@@ -357,7 +362,7 @@ It blocks, so it runs off the UI thread:
   fetch a placeholder's content, and checked again on the handle, whose checks also refuse a
   device. The length comes from that handle.
 - A length over 25 MiB is `InputTooLarge`, and an empty file `UnsupportedFormat`, before anything
-  is read. It reads exactly that many bytes, 64 KiB at a time, into a buffer zeroed on drop,
+  is read. It reads exactly that many bytes, 64 KiB at a time, into one `ExcludedBytes` buffer,
   checking the deadline between reads, then reads once more. A file that ends early, or has more
   below the cap, changed while it was read and is `Unreadable(Changed)`; more at the cap is
   `InputTooLarge`.
@@ -387,9 +392,9 @@ runs off the UI thread:
 - It starts the worker with `Job::spawn_contained_until` in the edition's `SEAL_CONTAINER`
   profile (a test passes its own through `SealWorker::in_profile`), an AppContainer with no
   capabilities, granted read and run on `kumochid.exe` where its DACL can change, once per profile
-  in each shell process and never two grants at once there. A worker that then fails to start has
-  its profile's grant forgotten, so a grant lost to a replaced file or another process's rewrite
-  is made again on the next try. The waits for the profile, the grant and the spawn lock count
+  in each shell process and never two grants at once there. A worker that then fails to start marks
+  every recorded grant stale, and the next start forgets them all and grants again, so a grant lost
+  to a replaced file or another process's rewrite is made again on the next try without a new wait. The waits for the profile, the grant and the spawn lock count
   toward the caller's deadline, each checked again after its waits. The last check is when the
   spawn lock is taken: a deadline or cancel that comes while the pipes and the launch are made
   still starts the worker, and the watchdog below ends it at once. The worker inherits only its stdin and stdout, and its environment is only the
@@ -397,9 +402,14 @@ runs off the UI thread:
 - The worker's job, made with `Job::capped`, ends it when its last handle closes (so the shell's
   death ends it too), runs at most one process and caps what it commits at 512 MiB, so an
   allocation past that fails inside the worker. The cap is a trial bound above the decoder's
-  estimated peak, to be measured before attachments turn on.
+  estimated peak, to be measured before attachments turn on: the ignored test
+  `the_largest_admitted_images_peak_under_the_worker_cap` in `crates/brain/tests/seal_worker.rs`
+  seals valid images of every admitted format at the pixel limit, the 8192-pixel side and nearly
+  the 25 MiB of input, each in a job with the same cap, and prints each peak. Progressive JPEG and
+  lossy WebP aren't in it, since none of our encoders writes them.
 - The request is the fit, a length and the input; the reply is a sealed JPEG with its size, or
-  one refusal code. Each side bounds every length before reading it, the client refuses a size
+  one refusal code. The shell reads the JPEG into an `ExcludedBytes` buffer once its length is
+  checked, before its first byte, and holds it as an `Attachment` until Send. Each side bounds every length before reading it, the client refuses a size
   outside the fit it asked for and anything after the reply, and it never decodes the JPEG
   (`kumochi-attach-seal`'s `worker` module).
 - An input over the 25 MiB cap is refused before any worker starts.

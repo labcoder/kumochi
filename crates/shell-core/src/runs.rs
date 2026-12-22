@@ -108,8 +108,9 @@ struct PendingStop {
     control_closed: bool,
     data_ended: bool,
 }
-/// Sign-in failures that may restore a submission before its run starts answering.
-const RECONNECT: [ErrorKey; 7] = [
+/// Failures that may restore a submission before its run starts answering, whether or not the brain
+/// kept the turn: a sign-in's, and a server on this computer the turn never reached.
+const RECONNECT: [ErrorKey; 9] = [
     ErrorKey::SessionEnded,
     ErrorKey::AccountRefused,
     ErrorKey::SignInNeeded,
@@ -117,6 +118,16 @@ const RECONNECT: [ErrorKey; 7] = [
     ErrorKey::ClaudeCodeSignedOut,
     ErrorKey::AnthropicKeyRejected,
     ErrorKey::RenewalUnconfirmed,
+    ErrorKey::LocalNotAnswering,
+    ErrorKey::LocalModelGone,
+];
+/// Failures of the server on this computer that restore a submission as [`RECONNECT`]'s do, but
+/// that it may have received first: the same key answers a turn that was never sent.
+const UNPROVEN: [ErrorKey; 4] = [
+    ErrorKey::LocalMoved,
+    ErrorKey::LocalUnfinished,
+    ErrorKey::LocalRefused,
+    ErrorKey::LocalUnreadable,
 ];
 /// Refusals the brain gives before it keeps a turn, so its text exists only here and a thread it
 /// named for New was never made.
@@ -1753,7 +1764,9 @@ impl Runs {
             {
                 if !submitted.answering
                     && error.is_some_and(|error| {
-                        UNKEPT.contains(&error.key()) || RECONNECT.contains(&error.key())
+                        [&UNKEPT[..], &RECONNECT, &UNPROVEN]
+                            .iter()
+                            .any(|keys| keys.contains(&error.key()))
                     })
                 {
                     applied.restore = submitted.text.filter(|_| !submitted.claimed);

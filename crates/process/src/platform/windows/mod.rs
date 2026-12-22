@@ -6,10 +6,12 @@ use std::os::windows::io::{FromRawHandle as _, OwnedHandle};
 use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_ACCESS_RIGHTS};
 
 mod container;
+mod dump;
 mod env;
 mod job;
 
 pub use container::Container;
+pub use dump::DumpExclusion;
 pub use env::{environment_block, system_env};
 #[cfg(target_arch = "x86_64")]
 pub use job::own_process_limit;

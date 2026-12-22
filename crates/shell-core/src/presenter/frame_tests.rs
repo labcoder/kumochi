@@ -46,6 +46,52 @@ fn a_resting_drawing_changes_once_and_never_asks_to_repaint_again() {
     assert_eq!(later, REST);
 }
 
+/// Mutations: count every changed sample; count none.
+#[test]
+fn an_entrance_playing_in_place_is_no_move_and_a_step_a_place_and_a_removal_are() {
+    use kumochi_scene::geom::{Rect, Vec2};
+
+    let (mut presenter, now) = live();
+    begin(&mut presenter, LIVE, now);
+    let draw = |presenter: &mut Presenter, index, name| {
+        let mut step = rect(name);
+        step.start = kumochi_scene::record::Start::Now;
+        let effects = commit_as(presenter, RUN, LIVE, index, step, now).expect("a step");
+        presenter
+            .completed(only_job(effects).run(&mut Shaper), now)
+            .expect("prepared");
+        presenter.advance(GENERATION, now).expect("activate");
+    };
+    draw(&mut presenter, 0, "a");
+    let mut at = 0;
+    let mut moved = |presenter: &mut Presenter| {
+        at += 40;
+        let before = presenter.moves();
+        let changed = presenter
+            .sample_at(ms(now, at))
+            .expect("a sample")
+            .0
+            .changed;
+        (changed, presenter.moves() > before)
+    };
+    assert_eq!(moved(&mut presenter), (true, true), "the first step");
+    super::paint_shown(&mut presenter, now);
+    assert_eq!(moved(&mut presenter), (true, false), "its entrance");
+    assert_eq!(moved(&mut presenter), (true, false), "and on");
+    draw(&mut presenter, 1, "b");
+    assert_eq!(moved(&mut presenter), (true, true), "the second step");
+    super::paint_shown(&mut presenter, now);
+    assert_eq!(moved(&mut presenter), (true, false), "its entrance");
+    presenter.set_stage(Rect {
+        origin: Vec2::new(40.0, 0.0),
+        size: Vec2::new(400.0, 300.0),
+    });
+    assert_eq!(moved(&mut presenter), (true, true), "another place");
+    presenter.clear(now).expect("a clear");
+    assert_eq!(moved(&mut presenter), (true, true), "a removal");
+    assert_eq!(moved(&mut presenter), (false, false), "nothing left");
+}
+
 #[test]
 fn an_empty_scene_is_not_visible_and_its_removal_changes_the_sample_once() {
     let (mut presenter, now) = live();
@@ -411,12 +457,13 @@ fn a_late_answer_from_an_older_epoch_changes_nothing() {
         assert_eq!(controls(&effects).len(), 0);
     };
     let hide = |presenter: &mut Presenter, _: Instant| presenter.frames.borrow_mut().hide();
-    let cases: [(&str, Event); 3] = [
-        ("a hide", hide),
-        ("a view replacement", replace_view),
-        ("a reconnect", reconnect),
+    // A reconnect's scene is another drawing under the same id, so nothing was seen of it.
+    let cases: [(&str, Event, bool); 3] = [
+        ("a hide", hide, true),
+        ("a view replacement", replace_view, true),
+        ("a reconnect", reconnect, false),
     ];
-    for (case, event) in cases {
+    for (case, event, seen) in cases {
         let (mut presenter, now) = recovered(vec![(LIVE, pair())]);
         sample(&mut presenter);
         let frames = presenter.frames();
@@ -426,6 +473,12 @@ fn a_late_answer_from_an_older_epoch_changes_nothing() {
         sample(&mut presenter);
         frames.borrow_mut().shown = true;
         assert!(!frames.borrow().presented(old), "{case}");
+        frames.borrow().seen(old, now);
+        assert_eq!(
+            frames.borrow().first_seen(LIVE),
+            seen.then_some(now),
+            "{case}"
+        );
         assert_eq!(frames.borrow().painted(LIVE), None, "{case}");
         assert!(!frames.borrow().mark_failed(old), "{case}");
         assert!(presenter.paint_failed().is_empty(), "{case}");

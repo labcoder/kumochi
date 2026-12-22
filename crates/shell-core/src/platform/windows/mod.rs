@@ -1,6 +1,6 @@
 //! Win32 implementations of the core's platform functions.
 
-mod activation;
+pub(super) mod activation;
 pub(super) mod clipboard;
 pub(crate) mod contained;
 mod credential;

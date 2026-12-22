@@ -8,8 +8,9 @@ use std::io::{self, Read, Write};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use kumochi_attach_seal::worker::{Fit, read_reply, write_request};
+use kumochi_attach_seal::worker::{Fit, read_reply_in, write_request};
 use kumochi_attach_seal::{INPUT_CAP, Refusal, Sealed};
+use kumochi_process::ExcludedBytes;
 use kumochi_protocol::constants::{SEAL_CONTAINER, SEAL_WORKER_ARG};
 
 use super::SealCancel;
@@ -80,6 +81,15 @@ pub enum Unread {
     Failed,
 }
 
+/// A sealed image the shell holds until Send: kept out of this process's crash dumps from before
+/// its first byte arrives, and wiped before that ends.
+pub type Attachment = Sealed<ExcludedBytes>;
+
+/// The reply's JPEG buffer: `len` zero bytes, excluded from crash dumps before any is read.
+fn excluded(len: usize) -> io::Result<ExcludedBytes> {
+    ExcludedBytes::zeroed(len).map_err(|_| io::ErrorKind::OutOfMemory.into())
+}
+
 /// Where a sealing worker runs: the brain's executable, in a container profile.
 #[derive(Clone, Copy, Debug)]
 pub struct SealWorker<'a> {
@@ -125,7 +135,7 @@ pub fn seal_in_worker(
     input: &[u8],
     deadline: Instant,
     cancel: &SealCancel,
-) -> Result<Sealed, SealError> {
+) -> Result<Attachment, SealError> {
     let stop = Stop {
         deadline,
         cancel: cancel.clone(),
@@ -142,7 +152,7 @@ pub fn seal_unsent(
     worker: SealWorker<'_>,
     deadline: Instant,
     cancel: &SealCancel,
-) -> (Result<Sealed, SealError>, bool) {
+) -> (Result<Attachment, SealError>, bool) {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     /// Ends its worker, first noting whether it was still running.
@@ -194,7 +204,7 @@ pub(super) fn seal_until(
     fit: Fit,
     input: &[u8],
     stop: &Stop,
-) -> Result<Sealed, SealError> {
+) -> Result<Attachment, SealError> {
     if input.len() > INPUT_CAP {
         return Err(Refusal::InputTooLarge.into());
     }
@@ -221,14 +231,14 @@ fn exchange(
     fit: Fit,
     input: &[u8],
     stop: &Stop,
-) -> Result<Sealed, SealError> {
+) -> Result<Attachment, SealError> {
     let reply = converse(
         stdin,
         stdout,
         end,
         stop,
         |stdin| write_request(stdin, fit, input),
-        |stdout| read_reply(stdout, fit),
+        |stdout| read_reply_in(stdout, fit, excluded),
     );
     let result = match reply {
         Ok(reply) => reply.map_err(SealError::from),

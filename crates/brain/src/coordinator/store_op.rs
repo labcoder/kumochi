@@ -2,7 +2,7 @@
 
 use kumochi_protocol::message::{
     Content, DataToShell, Deleted, EventId, HeldScreen, ModelChoice, PageOf, RunId, SceneId, Step,
-    ThreadId, ThreadTitle, WorkingTask,
+    ThreadId, ThreadTitle, UserError, WorkingTask,
 };
 
 use std::{fmt, ops::Deref};
@@ -297,7 +297,7 @@ pub struct LocalArrival {
     /// The endpoint it answered on when the turn arrived.
     pub(crate) endpoint: crate::connections::local::endpoint::LoopbackEndpoint,
     /// The model it served when the turn arrived.
-    pub(crate) model: kumochi_protocol::message::ModelSlug,
+    pub(crate) model: kumochi_protocol::message::LocalModelId,
     /// The turn's screen was taken for this server's model, which takes pictures, so a local
     /// task's turn may keep it.
     pub(crate) screen: bool,
@@ -373,9 +373,9 @@ pub enum StoreOp {
         screen: Option<HeldScreen>,
         /// Whether the saved default names the local server; the runtime sets it.
         local_default: crate::config::DefaultIntent,
-        /// The local server when the turn arrived, which a local task must be bound to; `None`
-        /// while none was ready.
-        local: Option<LocalArrival>,
+        /// The local server when the turn arrived, which a local task must be bound to, or why none
+        /// was ready, which such a task's turn is refused with.
+        local: Result<LocalArrival, UserError>,
         /// The run this turn's run replaced, and its thread, as the coordinator ended it.
         replaced: Option<kumochi_protocol::message::WorkingTask>,
         /// The thread's generation a typed screen turn's read saw; the turn is refused if the
@@ -393,7 +393,7 @@ pub enum StoreOp {
         /// As [`StoreOp::BeginTurn`]'s.
         local_default: crate::config::DefaultIntent,
         /// The local server when the turn arrived, as [`StoreOp::BeginTurn`]'s.
-        local: Option<LocalArrival>,
+        local: Result<LocalArrival, UserError>,
         /// As [`StoreOp::BeginTurn`]'s.
         replaced: Option<kumochi_protocol::message::WorkingTask>,
     },

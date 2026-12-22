@@ -363,6 +363,9 @@ impl Coordinator {
         key: BuildKey,
         finish: crate::engines::Finish,
     ) -> Option<kumochi_protocol::message::UserError> {
+        use crate::connections::local::Failure as Local;
+        use crate::engines::{EngineFailure, Finish};
+
         let run = self.current.live().filter(|run| run.id == key.run);
         let withheld = matches!(
             finish,
@@ -384,6 +387,10 @@ impl Coordinator {
         // The transports' own line names a screenshot.
         if withheld && let Some(run) = run.filter(|run| run.attached()) {
             return Some(run.picture_stopped());
+        }
+        // The server had the turn in an earlier round, so it can't read as one never reached.
+        if key.round > 1 && finish == Finish::Failed(EngineFailure::Local(Local::Unreachable)) {
+            return Some(Local::Truncated.user_error());
         }
         self.engine_reason(run.and_then(|run| run.route), finish)
     }

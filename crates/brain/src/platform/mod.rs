@@ -525,6 +525,7 @@ fn no_launch_mode_has_an_adapter_elsewhere() {
     }
 }
 
+pub(crate) use kumochi_process::DumpExclusion;
 pub(crate) use runtime_admission::{require_mode, serve_speech, serve_voice};
 pub(crate) use session_lock::UnlockOnDrop;
 pub use session_lock::{SessionLock, SessionLockError};
@@ -541,21 +542,6 @@ pub use trust_roots::{NativeStream, TrustRoots, TrustRootsError};
 pub(crate) use trust_roots::{
     NativeTlsError, TrustDiagnostics, connect_native_tls, native_client_tls, native_http_builder,
 };
-#[cfg(windows)]
-pub(crate) use windows::DumpExclusion;
-
-/// A buffer kept out of crash dumps. Only Windows Error Reporting lets a process exclude its own
-/// blocks, so elsewhere no registration is ever made and this can't exist.
-#[cfg(not(windows))]
-#[derive(Debug)]
-pub(crate) enum DumpExclusion {}
-
-#[cfg(not(windows))]
-impl DumpExclusion {
-    pub(crate) fn new(_start: *const u8, _len: usize) -> Option<Self> {
-        None
-    }
-}
 #[cfg(windows)]
 pub(crate) use windows::{PipeClient, bridge_peer, open_bridge, shell_connection};
 

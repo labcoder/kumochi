@@ -268,7 +268,8 @@ fn a_press_in_kumos_chat_paints_one_picture_and_esc_takes_only_it_down() {
 #[test]
 fn an_app_switch_takes_a_shown_drawing_down_and_it_can_be_shown_again() {
     let front = |drawn: &mut Drawn, process| {
-        let next = (drawn.shell).native(NativeEvent::Front(process), Instant::now());
+        let next =
+            (drawn.shell).native(NativeEvent::Front(process, Instant::now()), Instant::now());
         assert!(next.is_none());
         drawn.settle();
     };
@@ -297,8 +298,21 @@ fn an_app_switch_takes_a_shown_drawing_down_and_it_can_be_shown_again() {
     let painted = answered_paint(&drawn.stage, None, (host, 1));
     drawn.shell.stage(painted);
     drawn.settle();
+    assert!(drawn.preview().1, "first presented over the new app");
     front(&mut drawn, u32::MAX);
     assert_eq!(drawn.preview(), (None, false), "shown over the last app");
+
+    // Presented over the last app, with its receipt still queued behind the switch.
+    let mut drawn = kumo_named();
+    front(&mut drawn, u32::MAX);
+    let host = drawn.opened(KUMO);
+    let painted = answered_paint(&drawn.stage, None, (host, 1));
+    front(&mut drawn, u32::MAX - 1);
+    drawn.shell.stage(painted);
+    drawn.settle();
+    assert_eq!(drawn.preview(), (None, false));
+    assert_eq!(drawn.ask(), None, "taken down, not failed");
+    assert_eq!(controls(&drawn.heard), []);
 }
 
 /// Leaving the conversation that asked takes its drawing down, and a Hide from another visit

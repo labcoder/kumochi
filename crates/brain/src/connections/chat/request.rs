@@ -8,7 +8,7 @@ use std::fmt;
 use base64::display::Base64Display;
 use base64::engine::general_purpose::STANDARD;
 use kumochi_protocol::Secret;
-use kumochi_protocol::message::ModelSlug;
+use kumochi_protocol::message::LocalModelId;
 use serde::ser::{Serialize, SerializeMap, Serializer};
 use serde_json::{Map, Value};
 use zeroize::Zeroizing;
@@ -187,7 +187,7 @@ impl ChatBody {
     /// ends with a user or tool message; for a second picture, one that isn't a sealed capture
     /// within [`JPEG_CAP`], or JSON past [`MAX_REQUEST_BYTES`].
     pub(crate) fn new(
-        model: &ModelSlug,
+        model: &LocalModelId,
         messages: &[Message<'_>],
         tools: &[ToolSchema],
     ) -> Result<Self, Refused> {
