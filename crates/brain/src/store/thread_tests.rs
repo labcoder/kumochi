@@ -133,7 +133,16 @@ fn a_task_keeps_its_local_model_from_its_first_local_turn() {
             assert_eq!(result == ChoiceRead::Failed, kept, "{thread:?} {write:?}");
         }
     };
+    let read = |store: &Store, thread| {
+        let snapshot = Snapshot::begin(&store.conn).expect("snapshot");
+        match snapshot.model_choice(thread).expect("read") {
+            ChoiceRead::Found { choice, .. } => choice,
+            other => panic!("a live thread: {other:?}"),
+        }
+    };
+    let local = on(ConnectionKind::LocalChat);
     write_all(&mut store, thread, false);
+    assert_eq!(read(&store, thread), SavedChoice::Chosen(local.clone()));
     for thread in [thread, main] {
         let run = store.high_water().expect("ids").1.0 + 1;
         store
@@ -149,6 +158,8 @@ fn a_task_keeps_its_local_model_from_its_first_local_turn() {
     }
     write_all(&mut store, thread, true);
     write_all(&mut store, main, false);
+    assert_eq!(read(&store, thread), SavedChoice::Kept(local.clone()));
+    assert_eq!(read(&store, main), SavedChoice::Chosen(local));
     assert_eq!(
         store.saved_route(thread).expect("route"),
         Some(ConnectionKind::LocalChat)

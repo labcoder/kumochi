@@ -118,6 +118,8 @@ pub(super) struct Local {
     /// What a choice of the saved server names it by, whether or not it answers now; none while
     /// no server is saved at an address this build allows.
     pub(super) slug: Option<ModelSlug>,
+    /// The model the shell was last told stands in for a default none is saved for.
+    pub(super) implied: Option<ModelSlug>,
     check: Option<LocalCheck>,
     generation: u64,
     /// The settings write in flight saves or removes the server.
@@ -131,6 +133,7 @@ impl Default for Local {
         Self {
             server: None,
             slug: None,
+            implied: None,
             check: None,
             saving: false,
             generation: 0,
@@ -227,7 +230,8 @@ impl Brain {
     }
 
     /// Tells the shell which server is saved and where it stands.
-    pub(super) fn tell_local(&self, link: Option<&mut Link<'_, '_>>) -> Result<(), Full> {
+    pub(super) fn tell_local(&mut self, mut link: Option<&mut Link<'_, '_>>) -> Result<(), Full> {
+        self.tell_implied_default(link.as_deref_mut())?;
         let Some(link) = link else {
             return Ok(());
         };

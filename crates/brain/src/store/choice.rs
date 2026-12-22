@@ -127,7 +127,9 @@ pub(super) fn changed_choice(body: Option<&[u8]>) -> rusqlite::Result<Option<Mod
     .saved()
     {
         SavedChoice::Chosen(choice) => Ok(Some(choice)),
-        SavedChoice::Inherit | SavedChoice::Unavailable => Err(rusqlite::Error::InvalidQuery),
+        SavedChoice::Inherit | SavedChoice::Unavailable | SavedChoice::Kept(_) => {
+            Err(rusqlite::Error::InvalidQuery)
+        }
     }
 }
 

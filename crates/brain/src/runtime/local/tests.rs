@@ -897,7 +897,23 @@ async fn a_server_is_saved_checked_again_and_removed_from_settings() {
     brain.local.endpoint = LoopbackEndpoint::switched_on;
     serve_list(listener, LLAMA_VISION, 3);
     change(&mut brain, &mut link, save.clone()).await;
-    assert_eq!(told(&mut frames), [standing(LocalServerState::Checking)]);
+    let first = told(&mut frames);
+    let [
+        ControlToShell::Settings {
+            view,
+            answer: false,
+        },
+        checking,
+    ] = &first[..]
+    else {
+        panic!("the settings, then the server: {first:?}");
+    };
+    assert_eq!(*checking, standing(LocalServerState::Checking));
+    assert_eq!(
+        view.default_model.as_ref().map(|choice| choice.connection),
+        Some(ConnectionKind::LocalChat),
+        "it stands in as the default, and the shell is told"
+    );
     checked(&mut brain, &mut link).await;
     assert_eq!(
         told(&mut frames),

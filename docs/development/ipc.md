@@ -1091,8 +1091,10 @@ database row or a pending shell turn.
   The shell confirms a task's displayed title by an authoritative page reread, not by sending
   the op or taking an older in-flight page. Kumo's name waits for `SettingsView` instead.
 - **A chat's model choice is read and written by id.** `ChoiceRead` is `Found { choice, revision }`
-  with `SavedChoice` `Inherit`, `Chosen` or `Unavailable` (an unknown effort or a malformed record,
-  which runs refuse), `Missing` for no live thread, or `Failed`. Kumo's main chat takes the same
+  with `SavedChoice` `Inherit`, `Chosen`, `Unavailable` (an unknown effort or a malformed record,
+  which runs refuse) or `Kept`, `Missing` for no live thread, or `Failed`. `Kept`, appended last, is
+  a task that holds a turn of its local model: the brain refuses every write to it. Kumo's main chat
+  is never `Kept`, and takes the same
   read and write as a task. A write answers what the store committed, never the request echoed,
   only after the store finishes; a read runs on the page reader after every write accepted before it.
   The brain stamps both with the pair's session and drops an answer for an earlier session, so a

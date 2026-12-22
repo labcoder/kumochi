@@ -76,7 +76,8 @@ impl Coordinator {
         });
     }
 
-    fn local_serves(&self, model: &ModelSlug) -> bool {
+    /// Whether the server on this computer is ready and serves `model`.
+    pub(crate) fn local_serves(&self, model: &ModelSlug) -> bool {
         matches!(self.availability_of(ConnectionKind::LocalChat), Availability::Ready(ready)
             if ready.models.iter().any(|offered| offered.slug == *model))
     }

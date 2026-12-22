@@ -2030,25 +2030,30 @@ impl Brain {
         }
     }
 
-    /// The default a run takes: the one the settings save, else, with no `ChatGPT` account to
-    /// choose one, the saved model on this computer.
+    /// The default a run takes: the one the settings save, else [`Brain::implied_default`].
     pub(super) fn default_choice(&self) -> crate::store::choice::StoredChoice {
         use crate::store::choice::StoredChoice;
-        match (self.config.default_choice(), &self.local.slug) {
-            (StoredChoice::Absent, Some(slug))
-                if matches!(
-                    self.account.view(),
-                    kumochi_protocol::message::AccountView::SignedOut { .. }
-                ) =>
-            {
-                StoredChoice::Valid {
-                    connection: ConnectionKind::LocalChat,
-                    model: slug.clone(),
-                    effort: Some(kumochi_protocol::message::Effort::Low),
-                }
-            }
-            (saved, _) => saved,
+        match self.implied_default() {
+            Some(model) => StoredChoice::Valid {
+                connection: ConnectionKind::LocalChat,
+                model: model.clone(),
+                effort: Some(kumochi_protocol::message::Effort::Low),
+            },
+            None => self.config.default_choice(),
         }
+    }
+
+    /// The saved model on this computer, while the settings save no default and there's no
+    /// `ChatGPT` account to choose one.
+    pub(super) fn implied_default(&self) -> Option<&kumochi_protocol::message::ModelSlug> {
+        let stands_in = matches!(
+            self.config.default_choice(),
+            crate::store::choice::StoredChoice::Absent
+        ) && matches!(
+            self.account.view(),
+            kumochi_protocol::message::AccountView::SignedOut { .. }
+        );
+        self.local.slug.as_ref().filter(|_| stands_in)
     }
 
     /// The default model now. An invalid one runs nothing: with no choice, a run's model check

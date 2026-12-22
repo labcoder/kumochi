@@ -126,10 +126,10 @@ impl Store {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let row = tx
             .query_row(
-                "SELECT model_choice_rev, connection, model, effort,
-                 kind = 'thread' AND (local_tag IS NOT NULL
-                     OR EXISTS(SELECT 1 FROM runs WHERE thread = ?1 AND cloud = 0))
-                 FROM threads WHERE id = ?1 AND state = 'live'",
+                &format!(
+                    "SELECT model_choice_rev, connection, model, effort, {HOLDS_LOCAL}
+                     FROM threads t WHERE id = ?1 AND state = 'live'"
+                ),
                 params![thread],
                 |row| {
                     Ok((
@@ -395,6 +395,11 @@ pub(super) const LOCAL_THREAD: &str = "(t.connection IS 'local_chat' OR t.kind =
          OR EXISTS(SELECT 1 FROM runs l WHERE l.thread = t.id AND l.cloud = 0)
          OR EXISTS(SELECT 1 FROM events w WHERE w.thread = t.id AND w.run IS NULL
                    AND w.kind IN ('user', 'assistant_text'))))";
+
+/// Whether thread `t` is a task holding a turn that wasn't stored for the cloud, so its model never
+/// changes again.
+pub(super) const HOLDS_LOCAL: &str = "(t.kind = 'thread' AND (t.local_tag IS NOT NULL
+    OR EXISTS(SELECT 1 FROM runs l WHERE l.thread = t.id AND l.cloud = 0)))";
 
 /// Whose requests read a thread's history. A run is read only by the ones it was stored for, and
 /// a cloud run by a local server too.

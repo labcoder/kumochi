@@ -7,7 +7,7 @@ use crate::connections::vault::{Vault, fake::FakeStore};
 use crate::platform::credential::{CredentialStore, CredentialStoreError, SecretBytes};
 use crate::runtime::account::Net;
 use crate::test_support::{self, Scratch};
-use kumochi_protocol::message::UserError;
+use kumochi_protocol::message::{ErrorKey, UserError};
 use std::sync::Arc;
 use tokio::sync::Notify;
 use tokio::time::{Duration, timeout};
@@ -76,6 +76,63 @@ async fn only_the_saved_servers_model_is_kept_as_a_local_default() {
         assert!(brain.settings_ops.is_empty());
     }
     brain.close().await;
+}
+
+/// The saved server's own model is taken as the default only while that server is ready with it;
+/// one saved before stays when its server goes away.
+#[tokio::test]
+async fn a_local_default_is_saved_only_while_its_server_is_ready() {
+    use crate::connections::local::endpoint::LoopbackEndpoint;
+    use crate::connections::local::named;
+    use crate::coordinator::{Availability, Input};
+    use crate::runtime::settings::{Change, Queued};
+    use kumochi_protocol::message::{Effort, LocalModelId, ModelChoice, SettingsOp};
+    let scratch = Scratch::new("local-default-ready");
+    let mut brain = test_support::brain(&scratch, "");
+    let server = LoopbackEndpoint::for_tests("127.0.0.1:9");
+    let id = LocalModelId::new("m").expect("id");
+    let own = ModelChoice {
+        connection: ConnectionKind::LocalChat,
+        model: named(server, &id).slug,
+        effort: Effort::Low,
+    };
+    let save = |brain: &mut Brain| {
+        brain.settings_ops.push_back(Queued {
+            change: Change::User(SettingsOp::SetDefaultModel(own.clone())),
+            epoch: brain.epoch + 1,
+        });
+        brain.pump_settings(None).expect("pumped");
+        assert!(brain.settings_ops.is_empty());
+        brain.config_write.is_some()
+    };
+    brain
+        .set_local_server(Some((server, id.clone())))
+        .expect("serving");
+    for away in [
+        Availability::Finding,
+        Availability::Unavailable(ErrorKey::LocalNotAnswering.into()),
+        Availability::Unavailable(ErrorKey::LocalModelGone.into()),
+    ] {
+        brain.offline(Input::Engines(ConnectionKind::LocalChat, away.clone()));
+        assert_eq!(
+            brain.local.slug.as_ref(),
+            Some(&own.model),
+            "the server is still the one saved"
+        );
+        assert!(!save(&mut brain), "{away:?}");
+    }
+    brain
+        .set_local_server(Some((server, id)))
+        .expect("serving again");
+    assert!(save(&mut brain), "ready");
+    brain.drain_settings().await;
+    brain.offline(Input::Engines(
+        ConnectionKind::LocalChat,
+        Availability::Unavailable(ErrorKey::LocalNotAnswering.into()),
+    ));
+    assert_eq!(brain.default_model(), Some(own.clone()));
+    brain.close().await;
+    assert_eq!(scratch.config().view().default_model, Some(own));
 }
 
 /// A malformed local default is unknown, so no turn that follows it is answered elsewhere, and
