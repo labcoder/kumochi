@@ -51,14 +51,14 @@ impl Component for FullSettings {
     type Event = NoEvent;
 
     fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
-        let (section, other) = SHOWN.get();
+        let (section, _) = SHOWN.get();
         let (send, _reports) = async_channel::unbounded();
         let panel = Panel::make(
             send,
             Owner::current(),
             None,
             None,
-            Some(settings(other)),
+            Some(settings()),
             ViewState::new(),
         );
         panel.window_life.set(Some(1));
@@ -76,8 +76,9 @@ impl Component for FullSettings {
     }
 }
 
-fn settings(other: bool) -> Settings {
+fn settings() -> Settings {
     const BYTES: [u64; 2] = [670_478_772, 65_051_089];
+    let (_, other) = SHOWN.get();
     let on = || Preference {
         choice: Some(true),
         ..Preference::default()
@@ -194,6 +195,10 @@ struct Page {
 }
 
 impl Page {
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "the test names both directions and forms"
+    )]
     fn mount(shown: (Section, bool), width: f32, scale: f32, rtl: bool) -> Self {
         SHOWN.set(shown);
         let extent = size(px(width), px(600.0));

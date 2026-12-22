@@ -6,6 +6,7 @@ use nsh_core::element::{Accessible, ParentElement, Prop, SharedString, Styled, p
 use nsh_core::geometry::relative;
 
 use super::control::{clear, pressable_view};
+use super::setting::large_text;
 use super::theme::{Size, length};
 
 /// A dropdown named `label` over `titles`, showing the `chosen` one and reporting the place of
@@ -83,7 +84,10 @@ fn picker(
     };
     select()
         .style_when(move || fit, |style| style.min_w(px(0.0)))
-        .max_w(relative(1.0))
+        .style_when(
+            move || fit || large_text(),
+            |style| style.max_w(relative(1.0)),
+        )
         .items(items)
         .value(move || {
             SelectValue::from(value().map(|place| SharedString::from(place.to_string())))
@@ -129,7 +133,7 @@ fn picker(
                     .line_height(|| px(length(Size::LeadingBody, 20.0)))
                     .flex_shrink(1.0)
                     .min_w(px(0.0))
-                    .style_when(move || fit, Styled::truncate)
+                    .style_when(move || fit && !large_text(), Styled::truncate)
                     .text_color(ink),
                 )
                 .child(

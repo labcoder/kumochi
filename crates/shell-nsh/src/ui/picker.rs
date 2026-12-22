@@ -49,15 +49,23 @@ fn chip_label(model: &ModelShown) -> String {
     }
 }
 
+/// The chip's height at larger text.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ChipHeight {
+    /// Its row's, as in the message box.
+    Row,
+    /// What its label takes.
+    Label,
+}
+
 /// The chip, in the message box's second row or on Settings › Models; pressing it opens the
 /// picker at `placement`. It can't be pressed while read-only. Both hosts draw one projection, so
-/// only an `admitted` host shows its picker. A chip that `grows` takes its label's height at larger
-/// text; the message box keeps its row's.
+/// only an `admitted` host shows its picker.
 pub(crate) fn model_chip(
     chip: Memo<ChipShown>,
     admitted: impl Fn() -> bool + Copy + 'static,
     placement: Placement,
-    grows: bool,
+    height: ChipHeight,
     pick: impl Fn(PickInput) + Clone + 'static,
 ) -> impl IntoElement {
     let (changed, keys) = (pick.clone(), pick.clone());
@@ -82,7 +90,7 @@ pub(crate) fn model_chip(
         .on_open(move || search_field.focus())
         .placement(placement)
         .trigger(
-            if grows {
+            if height == ChipHeight::Label {
                 growing(trigger, ButtonSize::Compact)
             } else {
                 trigger
@@ -399,8 +407,20 @@ mod tests {
             });
             view()
                 .flex_col()
-                .child(model_chip(chip, || false, Placement::Top, false, |_| ()))
-                .child(model_chip(chip, || true, Placement::Top, false, |_| ()))
+                .child(model_chip(
+                    chip,
+                    || false,
+                    Placement::Top,
+                    ChipHeight::Row,
+                    |_| (),
+                ))
+                .child(model_chip(
+                    chip,
+                    || true,
+                    Placement::Top,
+                    ChipHeight::Row,
+                    |_| (),
+                ))
         }
     }
 

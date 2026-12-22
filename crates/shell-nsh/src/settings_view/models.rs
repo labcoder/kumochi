@@ -7,7 +7,7 @@ use nsh_core::overlay::Placement;
 
 use super::super::erase::Screen;
 use super::PreferencePress;
-use crate::ui::picker::model_chip;
+use crate::ui::picker::{ChipHeight, model_chip};
 use crate::ui::setting::{row, title};
 use crate::ui::text::caption;
 use crate::words::catalog;
@@ -37,7 +37,7 @@ pub(super) fn content(
                     chip,
                     move || visible() && screen.with(|s| s.appearance_generation.is_some()),
                     Placement::Bottom,
-                    true,
+                    ChipHeight::Label,
                     pick,
                 )
             },

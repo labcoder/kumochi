@@ -384,9 +384,9 @@ fn preview(
         |_| {
             view()
                 .flex_row()
-                .style_when(large_text, Styled::flex_wrap)
-                .flex_shrink(1.0)
-                .min_w(px(0.0))
+                .style_when(large_text, |style| {
+                    style.flex_wrap().flex_shrink(1.0).min_w(px(0.0))
+                })
                 .gap(px(8.0))
                 .child(play)
                 .child(voice)
