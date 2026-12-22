@@ -16,12 +16,13 @@ use nsh_core::color::{Hsla, Rgba as Channels};
 use nsh_core::element::{
     Accessible, AdaptiveColor, BoxShadow, ComponentBuilder, FontWeight, IntoReactive, Listener,
     Painter, ParentElement, Percentage, SharedString, Spring, StyleRefinement, Styled, Text,
-    canvas, color, dark, font_scale, px, reduce_motion, stored, text, view, when,
+    canvas, color, dark, px, reduce_motion, stored, text, view, when,
 };
 use nsh_core::geometry::{auto, relative};
 use nsh_core::{EventKind, EventPayload, PointerEvents};
 
 use super::control::focus_ring;
+use super::setting::large_text;
 use super::text::{caption, tooltip};
 
 /// A button that never submits anything but its own press.
@@ -99,16 +100,13 @@ pub(crate) fn compact_named(
 /// Lets a button of `size` grow around its label at larger text, and wrap the label where the
 /// button would be wider than its place.
 pub(crate) fn growing(button: ButtonElement, size: Size) -> ButtonElement {
-    button.style_when(
-        || font_scale() > 1.0,
-        move |style| {
-            style
-                .h(auto())
-                .min_h(px(size.metrics().height))
-                .min_w(px(0.0))
-                .max_w(relative(1.0))
-        },
-    )
+    button.style_when(large_text, move |style| {
+        style
+            .h(auto())
+            .min_h(px(size.metrics().height))
+            .min_w(px(0.0))
+            .max_w(relative(1.0))
+    })
 }
 
 pub(crate) fn key_eye(

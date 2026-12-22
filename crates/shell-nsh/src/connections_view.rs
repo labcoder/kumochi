@@ -17,7 +17,7 @@ use crate::ui::theme::Size;
 use super::Settings;
 use crate::ui::button::{Kind, action, action_button, compact, growing};
 use crate::ui::dropdown::dropdown;
-use crate::ui::setting::{action_strip, title};
+use crate::ui::setting::{action_strip, large_text, title};
 use crate::ui::text::{body, heading, muted};
 use crate::ui::theme::length;
 use crate::words::catalog;
@@ -384,7 +384,7 @@ fn confirm(
                         .child(
                             view()
                                 .flex_row()
-                                .flex_wrap()
+                                .style_when(large_text, Styled::flex_wrap)
                                 .justify_end()
                                 .gap(px(8.0))
                                 .child(

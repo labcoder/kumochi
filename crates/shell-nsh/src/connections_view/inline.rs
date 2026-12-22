@@ -27,7 +27,7 @@ use crate::platform::shell::connections::{Admission, Input, KeyBinding, Projecti
 use crate::platform::{Os, Panels};
 use crate::ui::button::{Kind, action};
 use crate::ui::control::focus_ring;
-use crate::ui::setting::{field_height, large_text_label_min};
+use crate::ui::setting::{field_height, large_text, large_text_label_min};
 use crate::ui::text::{body, muted};
 use crate::ui::theme::{Size, length, text_input};
 use crate::words::catalog;
@@ -700,7 +700,7 @@ fn controls(
     });
     view()
         .flex_row()
-        .flex_wrap()
+        .style_when(large_text, Styled::flex_wrap)
         .items_center()
         .gap(px(8.0))
         .child(field)

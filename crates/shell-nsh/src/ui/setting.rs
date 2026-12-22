@@ -46,9 +46,14 @@ pub(crate) enum Placement {
     Compact,
 }
 
+/// Whether text is larger than its usual size, where layouts wrap and stack.
+pub(crate) fn large_text() -> bool {
+    font_scale() > 1.0
+}
+
 /// The narrowest a label beside a control gets at larger text before the control goes under it.
 pub(crate) fn large_text_label_min() -> Points {
-    px(if font_scale() > 1.0 { LABEL_MIN } else { 0.0 })
+    px(if large_text() { LABEL_MIN } else { 0.0 })
 }
 
 /// A one-line field's height: 36 points, and the line's own growth at larger text.
@@ -102,7 +107,8 @@ pub(crate) fn action_strip() -> View {
     view().w_full().flex_row().flex_wrap().gap(px(8.0))
 }
 
-/// A Settings section's heading, as Paper sizes it.
+/// A Settings section's heading, as Paper sizes it. It stops growing before the rest of the text,
+/// so that beside the sidebar the longest name keeps to one line in a panel of the usual width.
 pub(crate) fn title(content: String) -> impl IntoElement {
-    heading(content, Size::TextHeading, Size::LeadingHeading)
+    heading(content, Size::TextHeading, Size::LeadingHeading).max_font_size_multiplier(1.75)
 }

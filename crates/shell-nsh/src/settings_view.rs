@@ -14,8 +14,8 @@ use nsh_core::LiveRegion;
 use nsh_core::element::desktop::current_window;
 use nsh_core::element::{
     Accessible, AnyElement, Element, ElementRef, ElementTarget, IntoElement, IntoReactive,
-    ParentElement, Signal, Stored, Styled, View, computed, dynamic, effect, element_ref,
-    font_scale, px, scroll, view, when,
+    ParentElement, Signal, Stored, Styled, View, computed, dynamic, effect, element_ref, px,
+    scroll, view, when,
 };
 use nsh_core::geometry::Axis;
 use nsh_core::{RevealOptions, ScrollAlignment};
@@ -27,7 +27,7 @@ use crate::platform::grants_view;
 use crate::platform::shell::GrantPress;
 use crate::ui::dropdown::dropdown;
 use crate::ui::radio::card;
-use crate::ui::setting::{self, title};
+use crate::ui::setting::{self, large_text, title};
 use crate::ui::tab::section_tab;
 use crate::ui::text::{body, caption, muted};
 use crate::ui::theme::{LiveAppearance, Size, draws, effective, length};
@@ -580,7 +580,7 @@ fn appearance_choices<T: Copy + Eq + 'static>(
             radio_group()
                 .accessibility_label(label)
                 .flex_row()
-                .style_when(|| font_scale() > 1.0, Styled::flex_wrap)
+                .style_when(large_text, Styled::flex_wrap)
                 .gap(px(12.0))
                 .children(choices.into_iter().map(|(value, text, picture)| {
                     let save = save.clone();

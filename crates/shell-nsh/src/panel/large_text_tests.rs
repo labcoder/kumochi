@@ -462,6 +462,30 @@ fn no_question_settings_asks_is_cut_at_any_text_size() {
     );
 }
 
+/// In the narrowest panel the longest titles still break.
+#[test]
+fn a_section_title_keeps_to_one_line_beside_the_list() {
+    for width in [520.0, 920.0] {
+        for scale in [1.0, 1.5, 2.25] {
+            for (section, name) in SECTIONS.into_iter().filter(|(_, name)| *name != "About") {
+                let page = Page::mount((section, false), width, scale, false);
+                let scroll = page.scroll();
+                let (_, at, _) = page
+                    .texts()
+                    .into_iter()
+                    .find(|(id, _, words)| {
+                        words == name && path_from_root(&page.items, *id).contains(&scroll)
+                    })
+                    .expect("the section's title");
+                assert!(
+                    at.size.height <= Points(26.0 * scale) + SLACK,
+                    "{name} breaks in {width} at {scale}×: {at:?}"
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn the_section_list_keeps_each_name_on_one_line() {
     for width in WIDTHS {
