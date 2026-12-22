@@ -128,6 +128,7 @@ texts! {
     PeekChatGptLimit => "peek-chatgpt-limit",
     PeekAnthropicKeyRejected => "peek-anthropic-key-rejected",
     PeekAnthropicCredit => "error-anthropic-credit",
+    PeekAnthropicRetention => "peek-anthropic-retention",
     PeekClaudeSignedOut => "peek-claude-signed-out",
     PeekModelUnavailable => "peek-model-unavailable",
     PeekConnectionNeeded => "peek-connection-needed",
@@ -205,6 +206,7 @@ texts! {
     ChatScreenSent => "chat-screen-sent",
     ChatCauseChatGptSignedOut => "chat-cause-chatgpt-signed-out",
     ChatCauseAnthropicCredit => "chat-cause-anthropic-credit",
+    ChatCauseAnthropicRetention => "error-anthropic-retention",
     ChatCauseClaudeSignedOut => "chat-cause-claude-signed-out",
     ChatCauseLiveBudgetSpent => "chat-cause-live-budget-spent",
     ChatOpenConnections => "chat-open-connections",
@@ -1528,6 +1530,7 @@ const fn error_id(key: ErrorKey) -> &'static str {
         ErrorKey::AnthropicRateLimited => "error-anthropic-rate-limited",
         ErrorKey::AnthropicCredit => "error-anthropic-credit",
         ErrorKey::AnthropicAnswerLimit => "error-anthropic-answer-limit",
+        ErrorKey::AnthropicRetention => "error-anthropic-retention",
 
         // Claude Code
         ErrorKey::ClaudeCodeNotFound => "error-claude-code-not-found",

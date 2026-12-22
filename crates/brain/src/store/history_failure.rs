@@ -11,6 +11,7 @@ pub(super) fn encode(failure: HistoryFailure) -> String {
         HistoryFailureCause::ClaudeCodeSignedOut => "claude_code_signed_out",
         HistoryFailureCause::LiveBudgetSpent => "live_budget_spent",
         HistoryFailureCause::Refused => "refused",
+        HistoryFailureCause::AnthropicRetention => "anthropic_retention",
     };
     let delivery = match failure.delivery {
         DeliveryProof::NotSent => "not_sent",
@@ -35,6 +36,7 @@ pub(super) fn decode(reason: &[u8]) -> Option<HistoryFailure> {
             "claude_code_signed_out" => HistoryFailureCause::ClaudeCodeSignedOut,
             "live_budget_spent" => HistoryFailureCause::LiveBudgetSpent,
             "refused" => HistoryFailureCause::Refused,
+            "anthropic_retention" => HistoryFailureCause::AnthropicRetention,
             _ => return None,
         },
         delivery: match delivery {
@@ -70,6 +72,10 @@ mod tests {
             ),
             (HistoryFailureCause::LiveBudgetSpent, "live_budget_spent"),
             (HistoryFailureCause::Refused, "refused"),
+            (
+                HistoryFailureCause::AnthropicRetention,
+                "anthropic_retention",
+            ),
         ];
         let mut largest = 0;
         for (cause, code) in causes {
