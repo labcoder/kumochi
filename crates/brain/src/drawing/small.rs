@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroUsize;
 
 use kumochi_scene::limits::{MAX_STEP_OPS, MAX_STEPS};
-use kumochi_scene::record::Surface;
+use kumochi_scene::record::{Others, Surface};
 use kumochi_scene::text::{Bounded, Text};
 use kumochi_scene::{Op, SceneEvent, SceneState, WireId};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -11,11 +11,7 @@ use serde_json::{Value, json};
 use super::CallError;
 use crate::dispatch::{DrawRecords, MAX_ARGS, validate_draw};
 
-#[derive(Clone, Copy)]
-pub(super) enum Target<'a> {
-    New(&'a WireId),
-    Continue(&'a SceneState),
-}
+const MAX_ITEMS: usize = 32;
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub(super) enum SmallError {
@@ -27,24 +23,37 @@ pub(super) enum SmallError {
     Empty,
     #[error("Number stages in order from 1.")]
     Stage,
-    #[error("Only a simple overlay diagram can take more links.")]
+    #[error("A redraw needs one current diagram and a nonempty list of links.")]
     Target,
-    #[error("More than one box or link matches.")]
-    Ambiguous,
+    #[error("A redraw takes only one stage.")]
+    RedrawStage,
+    #[error("More than one box has that name.")]
+    AmbiguousBox,
+    #[error("More than one arrow has those endpoints.")]
+    AmbiguousLink,
     #[error(transparent)]
     Record(#[from] CallError),
 }
 
 #[derive(Debug)]
 pub(super) struct Expansion {
-    pub(super) records: Option<DrawRecords>,
+    pub(super) plan: Plan,
     pub(super) notes: Vec<&'static str>,
+}
+
+#[derive(Debug)]
+pub(super) enum Plan {
+    Draw(DrawRecords),
+    Replace(DrawRecords),
+    Unchanged,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Args {
     alt: Text,
+    #[serde(default)]
+    redraw: bool,
     #[serde(default, deserialize_with = "present")]
     links: Option<Bounded<Link, MAX_STEP_OPS>>,
     #[serde(default, deserialize_with = "present")]
@@ -55,7 +64,8 @@ struct Args {
 #[serde(deny_unknown_fields)]
 struct Link {
     from: Text,
-    to: Text,
+    #[serde(default, deserialize_with = "present")]
+    to: Option<Text>,
     #[serde(default, deserialize_with = "present")]
     stage: Option<NonZeroUsize>,
 }
@@ -189,7 +199,7 @@ impl<'a> Graph<'a> {
                                 .insert(node.label.as_str(), node.id.as_str().into())
                                 .is_some()
                         {
-                            return Err(SmallError::Ambiguous);
+                            return Err(SmallError::AmbiguousBox);
                         }
                     }
                     Op::Edge(edge) if edge.parent.is_none() && edge.label.is_none() => {
@@ -199,14 +209,37 @@ impl<'a> Graph<'a> {
                                 .edges
                                 .insert((edge.from.as_str().into(), edge.to.as_str().into()))
                         {
-                            return Err(SmallError::Ambiguous);
+                            return Err(SmallError::AmbiguousLink);
                         }
                     }
                     _ => return Err(SmallError::Target),
                 }
             }
         }
+        if graph.nodes.is_empty() {
+            return Err(SmallError::Target);
+        }
         Ok(graph)
+    }
+
+    fn covered_by(&self, links: &[Link]) -> bool {
+        let mut names = BTreeSet::new();
+        let mut pairs = BTreeSet::new();
+        for link in links {
+            let from = link.from.as_str();
+            names.insert(from);
+            if let Some(to) = link.to.as_ref().map(Text::as_str) {
+                names.insert(to);
+                if let Some((from, to)) = self.nodes.get(from).zip(self.nodes.get(to)) {
+                    pairs.insert((from.as_str(), to.as_str()));
+                }
+            }
+        }
+        self.nodes.keys().all(|name| names.contains(name))
+            && self
+                .edges
+                .iter()
+                .all(|(from, to)| pairs.contains(&(from.as_str(), to.as_str())))
     }
 
     fn node(
@@ -231,12 +264,20 @@ impl<'a> Graph<'a> {
     }
 }
 
-pub(super) fn expand(raw: &[u8], target: Target<'_>) -> Result<Expansion, SmallError> {
+pub(super) fn expand(
+    raw: &[u8],
+    new_name: &WireId,
+    current: Option<&SceneState>,
+) -> Result<Expansion, SmallError> {
     if raw.len() > MAX_ARGS {
         return Err(SmallError::TooLarge);
     }
-    let Args { alt, links, shapes } =
-        serde_json::from_slice(raw).map_err(|_| SmallError::Invalid)?;
+    let Args {
+        alt,
+        redraw,
+        links,
+        shapes,
+    } = serde_json::from_slice(raw).map_err(|_| SmallError::Invalid)?;
     if alt.as_str().trim().is_empty() {
         return Err(SmallError::Invalid);
     }
@@ -244,25 +285,25 @@ pub(super) fn expand(raw: &[u8], target: Target<'_>) -> Result<Expansion, SmallE
     let links = nonempty(links, "Ignored empty links.", &mut notes);
     let shapes = nonempty(shapes, "Ignored empty shapes.", &mut notes);
     let mut ids = Ids::default();
-    let (stages, begin) = match (links, shapes, target) {
-        (Some(links), shapes, target) => {
+    let (stages, begin, replace) = match (links, shapes) {
+        (Some(links), shapes) => {
+            if links.len() > MAX_ITEMS {
+                return Err(SmallError::TooLarge);
+            }
             if shapes.is_some() {
                 notes.push("Used links and skipped the shapes.");
             }
-            let (graph, begin) = match target {
-                Target::New(name) => (Graph::default(), begin(name, &alt)),
-                Target::Continue(scene) => {
-                    (Graph::current(scene, &mut ids)?, json!(scene.header()))
-                }
-            };
-            (link_stages(graph, &links, &mut ids)?, begin)
+            let (graph, begin, replace) =
+                link_target(new_name, current, &alt, redraw, &links, &mut ids)?;
+            (link_stages(graph, &links, &mut ids)?, begin, replace)
         }
-        (None, Some(shapes), Target::New(name)) => (
+        (None, Some(shapes)) if !redraw => (
             vec![shape_puts(&shapes, &mut ids, &mut notes)?],
-            begin(name, &alt),
+            begin(new_name, &alt, Others::Clear),
+            false,
         ),
-        (None, Some(_), Target::Continue(_)) => return Err(SmallError::Target),
-        (None, None, _) => return Err(SmallError::Empty),
+        (None, Some(_)) => return Err(SmallError::Target),
+        (None, None) => return Err(SmallError::Empty),
     };
     let mut records = vec![json!({"begin":begin})];
     for put in stages.into_iter().filter(|put| !put.is_empty()) {
@@ -271,7 +312,7 @@ pub(super) fn expand(raw: &[u8], target: Target<'_>) -> Result<Expansion, SmallE
     if records.len() == 1 {
         notes.push("Links already shown. Nothing changed.");
         return Ok(Expansion {
-            records: None,
+            plan: Plan::Unchanged,
             notes,
         });
     }
@@ -280,14 +321,51 @@ pub(super) fn expand(raw: &[u8], target: Target<'_>) -> Result<Expansion, SmallE
     if bytes.len() > MAX_ARGS {
         return Err(SmallError::TooLarge);
     }
-    Ok(Expansion {
-        records: Some(validate_draw(&bytes)?.records),
-        notes,
-    })
+    let records = validate_draw(&bytes)?.records;
+    let plan = if replace {
+        Plan::Replace(records)
+    } else {
+        Plan::Draw(records)
+    };
+    Ok(Expansion { plan, notes })
 }
 
-fn begin(name: &WireId, alt: &Text) -> Value {
-    json!({"v":1,"scene":name,"surface":"overlay","alt":alt})
+fn begin(name: &WireId, alt: &Text, others: Others) -> Value {
+    json!({"v":1,"scene":name,"surface":"overlay","alt":alt,"others":others})
+}
+
+fn link_target<'a>(
+    new_name: &WireId,
+    current: Option<&'a SceneState>,
+    alt: &Text,
+    redraw: bool,
+    links: &[Link],
+    ids: &mut Ids<'a>,
+) -> Result<(Graph<'a>, Value, bool), SmallError> {
+    let Some(current) = current else {
+        return if redraw {
+            Err(SmallError::Target)
+        } else {
+            Ok((Graph::default(), begin(new_name, alt, Others::Clear), false))
+        };
+    };
+    let graph = Graph::current(current, ids)?;
+    if redraw {
+        if links
+            .iter()
+            .any(|link| link.stage.map_or(1, NonZeroUsize::get) != 1)
+        {
+            return Err(SmallError::RedrawStage);
+        }
+        if !graph.covered_by(links) {
+            if *new_name == current.header().scene {
+                return Err(SmallError::Target);
+            }
+            *ids = Ids::default();
+            return Ok((Graph::default(), begin(new_name, alt, Others::Keep), true));
+        }
+    }
+    Ok((graph, json!(current.header()), false))
 }
 
 fn nonempty<T, const N: usize>(
@@ -318,9 +396,11 @@ fn link_stages<'a>(
         }
         let put = &mut stages[stage - 1];
         let from = graph.node(&link.from, put, ids)?;
-        let to = graph.node(&link.to, put, ids)?;
-        if graph.edges.insert((from.clone(), to.clone())) {
-            put.push(json!({"edge":{"id":ids.fresh(),"from":from,"to":to}}));
+        if let Some(to) = &link.to {
+            let to = graph.node(to, put, ids)?;
+            if graph.edges.insert((from.clone(), to.clone())) {
+                put.push(json!({"edge":{"id":ids.fresh(),"from":from,"to":to}}));
+            }
         }
     }
     Ok(stages)
@@ -351,6 +431,9 @@ fn shape_puts(
             if labels.get(&(shape.position, text)) == Some(&1) {
                 continue;
             }
+        }
+        if put.len() == MAX_ITEMS {
+            return Err(SmallError::TooLarge);
         }
         let id = ids.fresh();
         let [x, y] = shape.position.at();
