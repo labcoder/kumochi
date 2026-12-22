@@ -995,13 +995,14 @@ fn the_box_ends_in_the_talk_keys_until_it_holds_words_and_in_stop_while_it_works
 
 mod picker {
     use kumochi_protocol::message::{
-        ChoiceRead, ChoiceRev,
-        ConnectionKind::{self, ChatGpt, ClaudeCode},
+        AccountOp, AccountView, ChoiceRead, ChoiceRev,
+        ConnectionKind::{self, AnthropicKey, ChatGpt, ClaudeCode},
         ControlToShell, DataToShell,
         Effort::{self, High, Low, Medium},
-        EffortSet, ModelChoice, ModelInfo, ModelName, ModelSlug, NoticeRevision, SavedChoice,
-        ScreenHolds, SettingsOp, ThreadOp,
+        EffortSet, ErrorKey, ModelChoice, ModelInfo, ModelName, ModelSlug, NoticeRevision,
+        PlanState, SavedChoice, ScreenHolds, ScreenRecipient, SettingsOp, ThreadOp,
     };
+    use kumochi_shell_core::attach::{self, Press};
     use kumochi_shell_core::picker::{Click, DefaultEntry, Key};
     use kumochi_shell_core::runs::MODEL_WRITE_TIME;
 
@@ -1090,6 +1091,14 @@ mod picker {
             .shell
             .apply(catalog(ClaudeCode, &[("opus", "Opus", &[Medium, High])]));
         opened.shell.read_answered(1, found(kumo, 0));
+        let _ = opened.shell.apply(LinkEvent::Account {
+            generation: 1,
+            view: AccountView::SignedIn {
+                email: None,
+                plan: PlanState::Enabled,
+                recovery: None,
+            },
+        });
         opened
     }
 
@@ -1514,6 +1523,474 @@ mod picker {
         drop(opened.step());
         drop(controls_of(&opened.controls));
         opened
+    }
+
+    fn on(slug: &str) -> ScreenRecipient {
+        ScreenRecipient {
+            connection: ChatGpt,
+            slug: ModelSlug::new(slug).expect("slug"),
+        }
+    }
+
+    /// Kumo's chat following Luna at High, with an image ready for it.
+    fn kumo_with_image() -> Opened {
+        let mut opened = offered(choice("gpt-a", High, ChatGpt));
+        let _ = opened.field();
+        (opened.shell).attach_for_tests(
+            SlotKey::Kumo,
+            &on("gpt-a"),
+            Some(Ok(attach::sealed_for_tests())),
+        );
+        assert_eq!(kumo_press(&mut opened), Press::Attached);
+        drop(controls_of(&opened.controls));
+        opened
+    }
+
+    fn kumo_press(opened: &mut Opened) -> Press {
+        drop(opened.step());
+        opened.shell.attached_for_tests(SlotKey::Kumo)
+    }
+
+    /// The brain's answer to the default's write.
+    fn saved(default: ModelChoice) -> LinkEvent {
+        match defaulting(default) {
+            LinkEvent::Settings {
+                generation, view, ..
+            } => LinkEvent::Settings {
+                generation,
+                view,
+                answer: true,
+            },
+            _ => unreachable!("defaulting gives settings"),
+        }
+    }
+
+    const CHOOSE: Press = Press::Kept(Text::AttachChoose);
+    const NOT_READY: Press = Press::Kept(Text::AttachNotReady);
+
+    /// An image outlives an effort change, and Send waits for the brain's answer. Mutations: bind
+    /// the image to `choice_revision`; read the queued default as the recipient.
+    #[test]
+    fn an_effort_change_keeps_the_image_and_blocks_send_until_it_is_saved() {
+        let mut opened = kumo_with_image();
+        let choices = opened.shell.link.choice_revision();
+        opened.ask(Input::Pick(PickInput::Open));
+        opened.ask(Input::Pick(PickInput::Level(Low)));
+        assert_eq!(
+            controls_of(&opened.controls),
+            sets(choice("gpt-a", Low, ChatGpt))
+        );
+        assert_eq!(opened.shell.link.choice_revision(), choices + 1);
+        assert_eq!(kept(&opened.send("look")), [Text::AttachNotReady]);
+        assert_eq!(kumo_press(&mut opened), NOT_READY);
+        let _ = opened.shell.apply(saved(choice("gpt-a", Low, ChatGpt)));
+        assert_eq!(kumo_press(&mut opened), Press::Attached);
+        assert_eq!(opened.turns(), []);
+    }
+
+    /// Mutation: leave the slug out of the binding.
+    #[test]
+    fn a_different_model_removes_the_image_and_the_words_wait() {
+        let mut opened = kumo_with_image();
+        opened.ask(Input::Pick(PickInput::Open));
+        opened.ask(Input::Pick(PickInput::Model(1, Click::Double)));
+        assert_eq!(kumo_press(&mut opened), NOT_READY, "not answered yet");
+        let _ = opened.shell.apply(saved(choice("gpt-b", High, ChatGpt)));
+        assert_eq!(kumo_press(&mut opened), CHOOSE);
+        let _ = opened
+            .shell
+            .apply(defaulting(choice("gpt-a", High, ChatGpt)));
+        assert_eq!(kumo_press(&mut opened), CHOOSE, "it never comes back");
+        assert_eq!(kept(&opened.send("look")), [Text::AttachChoose]);
+        assert_eq!(opened.turns(), []);
+    }
+
+    /// Mutations: wipe on any model write; bind the image to `choice_revision`.
+    #[test]
+    fn another_chats_model_change_keeps_this_chats_image() {
+        let mut opened = kumo_with_image();
+        assert!(opened.shell.chat.runs_mut().select_thread(Some(OWN)));
+        opened
+            .shell
+            .read_answered(2, found(SavedChoice::Inherit, 1));
+        drop(opened.step());
+        drop(controls_of(&opened.controls));
+        let choices = opened.shell.link.choice_revision();
+        opened.ask(Input::Pick(PickInput::Open));
+        opened.ask(Input::Pick(PickInput::Model(1, Click::Double)));
+        let terra = choice("gpt-b", High, ChatGpt);
+        assert_eq!(
+            controls_of(&opened.controls),
+            set(3, OWN, Some(terra.clone()))
+        );
+        assert_eq!(opened.shell.link.choice_revision(), choices + 1);
+        let answer = found(SavedChoice::Chosen(terra), 2);
+        let _ = opened.shell.apply(written(3, OWN, answer));
+        assert_eq!(kumo_press(&mut opened), NOT_READY, "another chat shows");
+
+        assert!(opened.shell.chat.runs_mut().select_thread(Some(KUMO)));
+        opened
+            .shell
+            .read_answered(4, found(SavedChoice::Inherit, 0));
+        assert_eq!(kumo_press(&mut opened), Press::Attached);
+    }
+
+    /// Mutation: bind the image to `choice_revision`.
+    #[test]
+    fn turning_hold_to_talk_off_keeps_the_image() {
+        let mut opened = kumo_with_image();
+        let choices = opened.shell.link.choice_revision();
+        let off = ControlToBrain::Settings(SettingsOp::SetHoldToTalk(false));
+        let pair = opened.shell.open_session().expect("a pair");
+        assert!(opened.shell.link.send_control(&pair, off));
+        assert_eq!(opened.shell.link.choice_revision(), choices + 1);
+        assert_eq!(kumo_press(&mut opened), Press::Attached);
+    }
+
+    /// A sign-in may be another account of the same kind, on the same model: every held image
+    /// goes. Mutation: leave the account out of the binding.
+    #[test]
+    fn a_sign_in_to_the_same_kind_of_account_removes_every_image() {
+        let mut opened = kumo_with_image();
+        let pair = opened.shell.open_session().expect("a pair");
+        let sign_in = ControlToBrain::AccountOp(AccountOp::SignIn);
+        assert!(opened.shell.link.send_control(&pair, sign_in));
+        assert_eq!(kumo_press(&mut opened), CHOOSE);
+        assert_eq!(kept(&opened.send("look")), [Text::AttachChoose]);
+        assert_eq!(opened.turns(), []);
+    }
+
+    /// While a key is being replaced the shell still lists the old key's models, so an image picked
+    /// then has no known recipient; it has one again once the brain says the new key works.
+    /// Mutation: read the recipient from the model list alone.
+    #[test]
+    fn an_image_has_no_recipient_while_its_key_is_being_replaced() {
+        use kumochi_protocol::Secret;
+        use kumochi_protocol::message::{
+            ClaudeCodeView, ConnectionOp, ConnectionsView, KeyStageId, KeyStagePlan, KeyView,
+        };
+        use kumochi_shell_core::attach::Recipient;
+        use kumochi_shell_core::connections::{ActionKind, Surface};
+
+        const PLAN: KeyStageId = KeyStageId([17; 16]);
+        let ready = || LinkEvent::Connections {
+            generation: 1,
+            view: ConnectionsView {
+                anthropic: KeyView::Ready,
+                anthropic_revision: Some(1),
+                claude_code: ClaudeCodeView::NotFound,
+            },
+        };
+        let key_stage = |reply| LinkEvent::KeyStage {
+            generation: 1,
+            reply,
+        };
+        let sonnet = || catalog(AnthropicKey, &[("sonnet", "Sonnet", &[High])]);
+        let known = Recipient::Known(ScreenRecipient {
+            connection: AnthropicKey,
+            slug: ModelSlug::new("sonnet").expect("slug"),
+        });
+        let now = Instant::now();
+        let mut opened = offered(choice("sonnet", High, AnthropicKey));
+        let shell = &mut opened.shell;
+        let _ = shell.apply(sonnet());
+        let _ = shell.apply(ready());
+        assert_eq!(shell.recipient_for_tests(), known);
+
+        let model = shell.connections_for_tests();
+        model.admit_key_paste();
+        model.open(Surface::Settings, |_| true);
+        let paste = (model.rows(now)[2].actions.iter())
+            .find(|action| action.kind() == ActionKind::PasteKey)
+            .expect("the admitted Paste")
+            .clone();
+        let key = Secret::new(format!("sk-ant-api{}", "a".repeat(90)).into());
+        assert!(model.enter_key(&paste, key, now, |_| true).is_some());
+        shell.owed.clear();
+        let _ = shell.apply(key_stage(ControlToShell::AnthropicKeyStage {
+            request: 1,
+            result: Ok(KeyStagePlan { id: PLAN, len: 100 }),
+        }));
+        let job = (shell.owed.drain(..))
+            .find_map(|owed| match owed {
+                Owed::Next(Next::WriteKey(write)) => Some(write.0),
+                _ => None,
+            })
+            .expect("a write");
+        drop(controls_of(&opened.controls));
+        let account = shell.link.account_revision();
+        let _ = shell.native(NativeEvent::KeyWritten(job.simulate_write(now)), now);
+        assert_eq!(
+            controls_of(&opened.controls),
+            [ControlToBrain::Connection(
+                ConnectionOp::AnthropicKeyStaged { plan: PLAN }
+            )]
+        );
+        assert_eq!(shell.link.account_revision(), account + 1);
+        assert_eq!(shell.recipient_for_tests(), Recipient::Unknown, "saving");
+        let _ = shell.apply(key_stage(ControlToShell::AnthropicKeyStageDone {
+            plan: PLAN,
+            result: Ok(()),
+        }));
+        let _ = shell.apply(catalog(AnthropicKey, &[]));
+        let _ = shell.apply(sonnet());
+        assert_eq!(shell.recipient_for_tests(), Recipient::Unknown, "checking");
+        let _ = shell.apply(ready());
+        assert_eq!(shell.recipient_for_tests(), known);
+    }
+
+    /// The brain takes no image while its last word on the key is inconclusive, though it still lists
+    /// the models: the image waits, and can go once the same key is good again. A check that finds
+    /// another key removes it. Mutations: count an unconfirmed key as settled; count a check as an
+    /// account change; leave the key out of the binding.
+    #[test]
+    fn an_image_waits_out_an_inconclusive_key_check_and_another_key_removes_it() {
+        use kumochi_protocol::message::{
+            ClaudeCodeView, ConnectionsView, KeyRecoveryRead, KeyView,
+        };
+        use kumochi_shell_core::connections::{ActionKind, Surface};
+
+        fn heard(opened: &mut Opened, anthropic: KeyView, anthropic_revision: Option<u64>) {
+            let _ = opened.shell.apply(LinkEvent::Connections {
+                generation: 1,
+                view: ConnectionsView {
+                    anthropic,
+                    anthropic_revision,
+                    claude_code: ClaudeCodeView::NotFound,
+                },
+            });
+        }
+        /// The user's Check, whose read finds the key at `revision` and whose answer is `end`.
+        fn check(opened: &mut Opened, request: u64, revision: u64, end: KeyView) {
+            let pair = opened.shell.open_session().expect("a pair");
+            let mut asked = None;
+            let model = opened.shell.connections_for_tests();
+            let check = (model.rows(Instant::now())[2].actions.iter())
+                .find(|action| action.kind() == ActionKind::Check)
+                .expect("Check")
+                .clone();
+            assert!(model.check(&check, |op| asked.replace(op).is_none()));
+            let asked = asked.expect("a check");
+            assert!(opened.shell.link.send_control(&pair, asked));
+            assert_eq!(kumo_press(opened), NOT_READY, "asked");
+            heard(opened, KeyView::Checking, None);
+            heard(opened, KeyView::Checking, Some(revision));
+            let _ = opened.shell.apply(LinkEvent::KeyStage {
+                generation: 1,
+                reply: ControlToShell::AnthropicKeyReconciled {
+                    request,
+                    read: Some(KeyRecoveryRead::Present {
+                        revision,
+                        rejection: None,
+                    }),
+                },
+            });
+            heard(opened, end, Some(revision));
+            let sonnet = catalog(AnthropicKey, &[("sonnet", "Sonnet", &[High])]);
+            let _ = opened.shell.apply(sonnet);
+        }
+
+        let mut opened = offered(choice("sonnet", High, AnthropicKey));
+        (opened.shell.connections_for_tests()).open(Surface::Settings, |_| true);
+        let sonnet = catalog(AnthropicKey, &[("sonnet", "Sonnet", &[High])]);
+        let _ = opened.shell.apply(sonnet);
+        heard(&mut opened, KeyView::Ready, Some(1));
+        let _ = opened.field();
+        let to = ScreenRecipient {
+            connection: AnthropicKey,
+            slug: ModelSlug::new("sonnet").expect("slug"),
+        };
+        let image = Some(Ok(attach::sealed_for_tests()));
+        opened.shell.attach_for_tests(SlotKey::Kumo, &to, image);
+        assert_eq!(kumo_press(&mut opened), Press::Attached);
+
+        // A send Anthropic refused leaves the key unconfirmed with no check asked for.
+        heard(&mut opened, KeyView::Unconfirmed, Some(1));
+        assert_eq!(kumo_press(&mut opened), NOT_READY);
+        check(&mut opened, 1, 1, KeyView::Unconfirmed);
+        assert_eq!(kumo_press(&mut opened), NOT_READY);
+        assert_eq!(kept(&opened.send("look")), [Text::AttachNotReady]);
+
+        check(&mut opened, 2, 1, KeyView::Ready);
+        assert_eq!(kumo_press(&mut opened), Press::Attached);
+        // Until the link can carry the image, its send ends here.
+        assert_eq!(kept(&opened.send("look")), [Text::TurnNotSent]);
+
+        check(&mut opened, 3, 2, KeyView::Ready);
+        assert_eq!(kumo_press(&mut opened), CHOOSE);
+        assert_eq!(kept(&opened.send("look")), [Text::AttachChoose]);
+        assert_eq!(opened.turns(), []);
+    }
+
+    /// Words sent with an image come back as any others do, said as not sent or as delivery unknown,
+    /// and the image never does: the box asks for a choice instead of sending them alone. Mutation:
+    /// ask for no choice when the words come home.
+    #[test]
+    fn words_sent_with_an_image_come_back_as_any_do_and_without_it() {
+        use kumochi_shell_core::custody::Why;
+
+        for (failed, why) in [
+            (None, Why::NotSent),
+            (Some(ErrorKey::LocalOff), Why::NotSent),
+            (Some(ErrorKey::LocalNotAnswering), Why::NotSent),
+            (Some(ErrorKey::LocalMoved), Why::DeliveryUnknown),
+        ] {
+            let mut opened = kumo_with_image();
+            let at = opened.field();
+            let source = Source {
+                edits: at.edits + 1,
+                ..at
+            };
+            opened.shell.send_attached_for_tests(source, "look");
+            let told = opened.box_told();
+            let [BoxTold::Clear { write, .. }] = told.as_slice() else {
+                panic!("{told:?}");
+            };
+            let cleared = opened.apply(write);
+            assert_eq!(kumo_press(&mut opened), Press::Plain, "the image went");
+            opened.ask(Input::Box(BoxInput::Leave {
+                source: Source {
+                    edits: cleared.edits + 1,
+                    ..cleared
+                },
+                words: "next".into(),
+            }));
+            let state = |phase, error| LinkEvent::RunState {
+                generation: 1,
+                run: RunId(5),
+                thread: KUMO,
+                phase,
+                error,
+                origin: Some(RunOrigin::Typed { turn: 1 }),
+            };
+            if let Some(key) = failed {
+                let _ = opened.shell.apply(state(Phase::Thinking, None));
+                let _ = opened.shell.apply(state(Phase::Failed, Some(key.into())));
+            } else {
+                let _ = opened.shell.apply(LinkEvent::TurnRefused {
+                    generation: 1,
+                    turn: 1,
+                    thread: Some(KUMO),
+                    reason: Some(ErrorKey::ImageBusy.into()),
+                });
+            }
+            let held = opened.step().0.and_then(|composer| composer.held);
+            assert_eq!(held, Some(why), "{failed:?}");
+            assert_eq!(kumo_press(&mut opened), CHOOSE, "{failed:?}");
+
+            let (fresh, draft) = opened.mount(10);
+            opened.ask(Input::Box(BoxInput::Restore {
+                source: fresh,
+                field: draft,
+            }));
+            let told = opened.box_told();
+            let [BoxTold::Write(write)] = told.as_slice() else {
+                panic!("{told:?}");
+            };
+            assert_eq!(
+                write.words.as_str(),
+                "look
+
+next"
+            );
+            opened.at = Some(opened.apply(write));
+            let _sent = opened.turns();
+            assert_eq!(kept(&opened.send("look")), [Text::AttachChoose]);
+            assert_eq!(opened.turns(), []);
+        }
+    }
+
+    /// Whatever state the image is in, a press of the box never sends the words without it.
+    /// Mutation: take only a ready image into the press's kind.
+    #[test]
+    fn a_box_press_never_sends_the_words_without_the_image_it_shows() {
+        for (result, text, stays) in [
+            (None, Text::AttachNotReady, NOT_READY),
+            (
+                Some(Err(attach::SealError::Lost)),
+                Text::AttachChoose,
+                CHOOSE,
+            ),
+            // Until the link can carry the image, a ready one stays too.
+            (
+                Some(Ok(attach::sealed_for_tests())),
+                Text::TurnNotSent,
+                Press::Attached,
+            ),
+        ] {
+            let mut opened = offered(choice("gpt-a", High, ChatGpt));
+            let _ = opened.field();
+            (opened.shell).attach_for_tests(SlotKey::Kumo, &on("gpt-a"), result);
+            assert_eq!(kept(&opened.send("look")), [text]);
+            assert_eq!(opened.turns(), []);
+            assert_eq!(kumo_press(&mut opened), stays, "the image stays");
+        }
+    }
+
+    /// The box asks about plain words, then an image comes: Send and stop it sends nothing.
+    /// Mutation: leave the question open and confirm the kind it was asked under.
+    #[test]
+    fn an_image_attached_while_the_box_asks_ends_the_question() {
+        let mut opened = offered(choice("gpt-a", High, ChatGpt));
+        opened.asked("look");
+        let offer = opened.offer();
+        assert!(offer.is_some());
+        (opened.shell).attach_for_tests(
+            SlotKey::Kumo,
+            &on("gpt-a"),
+            Some(Ok(attach::sealed_for_tests())),
+        );
+        assert_eq!(opened.offer(), None);
+        let source = opened.field();
+        opened.ask(Input::Box(BoxInput::Confirm {
+            source,
+            words: "look".into(),
+            offer,
+        }));
+        drop(opened.step());
+        assert_eq!(opened.turns(), []);
+        assert_eq!(
+            kept(&opened.send("look")),
+            [Text::AttachWorking],
+            "a replacement can't carry the image"
+        );
+        assert_eq!(opened.offer(), None);
+        assert_eq!(kumo_press(&mut opened), Press::Attached);
+    }
+
+    /// A rolled-back New draft waits behind the one shown when that one holds only an image.
+    /// Mutation: ask custody alone whether the shown draft is empty.
+    #[test]
+    fn a_new_draft_with_only_an_image_is_not_replaced_by_one_that_comes_back() {
+        let mut opened = offered(choice("gpt-a", High, ChatGpt));
+        assert!(opened.shell.chat.runs_mut().select_thread(None));
+        assert_eq!(opened.send("first").len(), 1);
+        let named = |phase, error| LinkEvent::RunState {
+            generation: 1,
+            run: RunId(5),
+            thread: ThreadId(7),
+            phase,
+            error,
+            origin: Some(RunOrigin::Typed { turn: 1 }),
+        };
+        let _ = opened.shell.apply(named(Phase::Thinking, None));
+        drop(opened.step());
+        assert!(opened.shell.chat.runs_mut().select_thread(None));
+        let (source, words) = opened.mount(10);
+        let (shown, _) = opened.shell.box_slot_for_tests().expect("a box");
+        (opened.shell).attach_for_tests(shown, &on("gpt-a"), Some(Ok(attach::sealed_for_tests())));
+        // An editor on the draft would keep it by itself.
+        opened.ask(Input::Box(BoxInput::Leave {
+            source,
+            words: words.into(),
+        }));
+        let _ = opened
+            .shell
+            .apply(named(Phase::Failed, Some(ErrorKey::LocalOff.into())));
+        drop(opened.step());
+        let after = opened.shell.box_slot_for_tests().map(|(slot, _)| slot);
+        assert_eq!(after, Some(shown), "the image's draft still shows");
+        assert_eq!(opened.shell.attached_for_tests(shown), Press::Attached);
     }
 
     /// C1. Mutation: show the popover's pick on the chip while its write is unanswered.

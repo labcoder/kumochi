@@ -931,6 +931,51 @@ fn a_drained_press_goes_nowhere_once_input_left_its_target() {
     );
 }
 
+/// An image that comes to a conversation while its Send waits for speech to end takes that Send
+/// back: the words stay with the image and the slot is free. Another conversation's leaves it.
+/// Mutation: withdraw only a press custody hasn't decided.
+#[test]
+fn an_image_attached_while_a_send_waits_for_speech_takes_that_send_back() {
+    use kumochi_shell_core::attach::{self, Press};
+    use kumochi_shell_core::custody::SlotKey;
+
+    let to = kumochi_protocol::message::ScreenRecipient {
+        connection: kumochi_protocol::message::ConnectionKind::ChatGpt,
+        slug: kumochi_protocol::message::ModelSlug::new("gpt-a").expect("slug"),
+    };
+    for (slot, sent) in [(SlotKey::Kumo, false), (SlotKey::Task(ThreadId(9)), true)] {
+        for image in [None, Some(Ok(attach::sealed_for_tests()))] {
+            let t0 = Instant::now();
+            let (mut chat, typed) = pressed_over_speech(t0);
+            drop(chat.box_told());
+            chat.shell.attach_for_tests(slot, &to, image);
+            pair_reads(&chat, TurnBlock::Open, None);
+            tick(&mut chat.shell, t0 + RECHECK);
+            let told = chat.box_told();
+            if sent {
+                assert!(
+                    matches!(told.as_slice(), [BoxTold::Clear { .. }]),
+                    "{told:?}"
+                );
+                assert_eq!(texts(&chat.turns()), [(1, "over speech")]);
+                continue;
+            }
+            assert!(told.is_empty(), "the words stay in the field: {told:?}");
+            assert_eq!(chat.turns(), []);
+            assert_ne!(chat.shell.attached_for_tests(slot), Press::Plain);
+            chat.shell.remove_attached_for_tests(slot);
+            let told = chat.boxed(BoxInput::Press {
+                source: typed,
+                words: "over speech".into(),
+            });
+            assert!(
+                matches!(told.as_slice(), [BoxTold::Clear { .. }]),
+                "the slot is free: {told:?}"
+            );
+        }
+    }
+}
+
 /// An entry posted for a visit that already ended is answered as stale, so its box never waits
 /// on it. Mutation: drop an entry for a visit that isn't current, unanswered.
 #[test]
