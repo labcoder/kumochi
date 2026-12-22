@@ -1099,7 +1099,9 @@ or a charge. The named hues are the palette's eight series colors, deepened in t
 `White` and `Black` stay fixed, so white ink fades on Day's surfaces as black ink does on Dusk's,
 and the spotlight's scrim (`Theme::scrim`) stays dark in both. A test keeps text colors at AA contrast (4.5:1)
 and the line color at 3:1 on the backings drawings paint: a chart frame, a node, and a table row
-tinted with the ink's own hue, each over a black and a white desktop. Host foreground/accent
+tinted with the ink's own hue, each over a black and a white desktop. On the plate under a standalone
+diagram, the surface at `PLATE_OPACITY` (97%), the line color, which `gray` text takes, reaches
+4.5:1 too. Host foreground/accent
 overrides don't change the named hues.
 
 For an opaque palette-filled shape, `layout::primitives` checks the measured label box
@@ -1763,12 +1765,16 @@ dimension; diamonds enlarge to contain the text rectangle. The minimum 72-pixel 
 gap widens once per group for its longest along-flow edge label plus 24 pixels. This
 can spread unrelated rank pairs; per-pair gaps wait for a render showing the need.
 Quadratic routes follow the inherited flow axis. A narrow visible-link pass offsets
-the control point perpendicular to that axis: labelled, straight skipped-rank links
-crossing an intermediate sibling node bow over the chain, and parallel links between
-the same node pair (including opposite directions) alternate on opposite sides when
-at least one has a label. The midpoint offset starts at half the node's perpendicular
-extent plus 12 pixels; further parallel lanes use multiples of that offset, in wire-id
-order. Arrowheads follow the final sampled tangent. The former 144-pixel skipped-link
+the control point perpendicular to that axis. An unlabelled, aligned skipped-rank
+link tries the nearest lane that clears its sibling nodes on either side. If neither
+side fits within one minimum rank gap (72 pixels), it keeps the ordinary stroke.
+A new detour inside a ranked cluster contributes to its measured bounds before the
+parent spaces the clusters. Labelled skipped-rank links keep their existing bow:
+half the node's perpendicular extent plus 12 pixels. Parallel links between the
+same node pair (including opposite directions) alternate on opposite sides when
+at least one has a label, using multiples of that offset in wire-id order.
+Arrowheads follow the final
+sampled tangent. The former 144-pixel skipped-link
 gap is unnecessary and removed; existing nodes still never reflow.
 
 Two opposing bowed links can split their ports only if neither node has another
@@ -1800,9 +1806,8 @@ limit, reserving the tallest chip's height; loops sharing the final lane may use
 the midpoint fallback. Stacked loops near the canvas edge can still fail with
 OutOfRange under peak scale, rotation, translation or motion; upgrade to the
 validator's peak envelope if a real scene hits this limit.
-This is not general routing around other nodes. The node-only fit can leave top-arc
-chips above the host margin and long self-loop labels past the inline host's right
-edge; check clipping with the native painter before expanding routing or the fit.
+The node-only fit can leave top-arc chips above the host margin and long self-loop
+labels past the inline host's right edge.
 Every edge whose endpoints still exist is recomputed, even after its last labelled
 partner is removed, so a formerly bowed singleton straightens. Its prepared flow
 axis is retained beside its endpoint anchors rather than read again from the host
@@ -1812,11 +1817,10 @@ a nonidentity absorbed transform keep their frozen curves even when both endpoin
 survive; an identity-transform cut can still renumber surviving self-loop lanes.
 Arrowhead primitives are regenerated from the current head style and final tangent,
 without assuming the old head count. Unchanged curves and heads retain shared geometry.
-General routing around nodes or group title bands waits until after D1;
-cycles and cross-group links can still cross them. Diamond and circle ports intersect
-their inscribed outlines in the resolved axis-aligned bounds; other shapes retain
-rectangular ports. Fully rotated-outline routing is not implemented. Text primitive
-origins name the wrapping box, while item bounds continue to describe aligned ink.
+Diamond and circle ports intersect their inscribed outlines in the resolved
+axis-aligned bounds; other shapes retain rectangular ports. Fully rotated-outline
+routing is not implemented. Text primitive origins name the wrapping box, while
+item bounds continue to describe aligned ink.
 Edge labels use rounded theme-background chips with 4-pixel horizontal and 2-pixel
 vertical padding. After all edges are prepared and bowed, group frames and title
 origins settle using canonical midpoint-chip bounds, not the previous pass's nudges.
@@ -1843,7 +1847,7 @@ in global priority order.
 
 Switch only for a free, head-clear placement without changing the pair's
 envelope with its nodes or moving an earlier chip. A chip still at its exact
-midpoint can keep that place on either route. No second layout pass is needed.
+midpoint can keep that place on either route.
 Placement includes parent and resting model transforms, and runs again after updates
 or removals without retaining a second label cache. The quarter-segment table's
 array length is tied to its subdivision count at compile time, and the procedural
@@ -1855,6 +1859,23 @@ text. Continuous
 placement and making extra routing room are deferred until after D1. Collision
 avoidance is for resting geometry, not crossings introduced by later animation.
 The pass revisits every label, so its cost grows quadratically with label count; add a spatial index when any legal scene's measured preparation exceeds 50 ms or preparation appears on the critical path in the M2 or B9 gates.
+
+After the label pass, check unlabelled strokes against unrelated node bounds in
+resting world space, including across groups. A blocked stroke can shift its
+quadratic control point without moving either port. Each of the 16 drawn segments
+contributes a blocked interval of offsets for each node it can reach along that
+axis. Check the nearest clear offset on either side, on the stroke's dominant
+axis first and then the other axis. Aligned sibling links keep their one-rank-gap
+limit in the edge's space; unaligned and cross-group links get three minimum rank
+gaps in world space. A skipped-rank sibling bow that still intersects a node is
+retried from the ordinary stroke, so either side can use the full gap. Only commit
+a route with clear heads and valid bounds; late paths don't change the already
+ranked group frames. Keep the ordinary stroke when a retry cannot clear it or the
+final motion envelope rejects the retry; other late detours roll back to their
+previous stroke. Labelled strokes,
+group frames, title bands, and crossings that only appear during animation
+are outside this pass.
+
 The host paints `Frame::paint_items()` batches in order: ordinary geometry first,
 then edge-label chips and text. This allocation-free iterator keeps a later edge
 from striking through an earlier edge's label. `Frame::items()` still exposes
