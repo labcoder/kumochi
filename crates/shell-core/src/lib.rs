@@ -45,6 +45,7 @@ pub mod instance;
 pub mod key_paste;
 pub mod link;
 pub mod logging;
+pub mod mermaid_svg;
 pub mod onboarding;
 pub mod picker;
 pub mod platform;

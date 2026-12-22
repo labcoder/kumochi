@@ -13,8 +13,7 @@ use crate::{
 };
 use std::{collections::BTreeMap, sync::Arc};
 
-mod clearance;
-pub(super) use clearance::route as clear_unlabelled;
+pub(super) mod clearance;
 
 /// Where a ray from `rect`'s center toward `toward` leaves the outline of the node `id`: its
 /// diamond or ellipse inscribed in `rect`, else `rect` itself.

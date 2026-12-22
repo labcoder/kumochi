@@ -25,8 +25,11 @@ pub const MAX_ELEMENTS: u64 = 5000;
 pub const MAX_POINTS: u64 = 50_000;
 /// The largest width, height or `viewBox` side.
 pub const MAX_SIDE: f64 = 4096.0;
-/// The most SVG blocks one answer checks; a later one stays code.
+/// The most diagrams one answer may show, SVG and Mermaid together; a later one stays code unread,
+/// whatever became of these.
 pub const MAX_BLOCKS_PER_ANSWER: usize = 2;
+/// The longest title [`CheckedSvg::title`] gives.
+pub const TITLE_CHARS: usize = 200;
 
 const SVG_NS: &str = "http://www.w3.org/2000/svg";
 const XLINK_NS: &str = "http://www.w3.org/1999/xlink";
@@ -139,8 +142,6 @@ pub enum SvgRefusal {
     TooManyElements,
     #[error("the block's shapes have too many points")]
     TooManyPoints,
-    #[error("the answer already has its SVG blocks")]
-    TooManyBlocks,
 }
 
 /// A block that passed the check. Only this type hands its source to a renderer.
@@ -153,6 +154,22 @@ impl<'a> CheckedSvg<'a> {
     pub fn source(&self) -> &'a str {
         self.source
     }
+
+    /// The title the SVG gives itself, on one line of at most [`TITLE_CHARS`], for a reader who
+    /// can't see the picture. None without one.
+    pub fn title(&self) -> Option<String> {
+        let document = Document::parse(self.source).ok()?;
+        let title = document
+            .root_element()
+            .children()
+            .find(|node| node.is_element() && node.tag_name().name() == "title")?;
+        let text: String = title
+            .descendants()
+            .filter_map(|n| n.is_text().then(|| n.text())?)
+            .collect();
+        let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        (!line.is_empty()).then(|| line.chars().take(TITLE_CHARS).collect())
+    }
 }
 
 impl fmt::Debug for CheckedSvg<'_> {
@@ -160,27 +177,6 @@ impl fmt::Debug for CheckedSvg<'_> {
         f.debug_struct("CheckedSvg")
             .field("bytes", &self.source.len())
             .finish()
-    }
-}
-
-/// Counts one answer's SVG blocks: the first [`MAX_BLOCKS_PER_ANSWER`] are checked, and every later
-/// one is refused unread. A refused block still counts, so a hostile answer can't buy more parses.
-#[derive(Debug, Default)]
-pub struct AnswerBudget {
-    checked: usize,
-}
-
-impl AnswerBudget {
-    /// Checks the answer's next block.
-    ///
-    /// # Errors
-    /// [`SvgRefusal::TooManyBlocks`] past the budget, otherwise as [`check`].
-    pub fn check<'a>(&mut self, source: &'a str) -> Result<CheckedSvg<'a>, SvgRefusal> {
-        if self.checked >= MAX_BLOCKS_PER_ANSWER {
-            return Err(SvgRefusal::TooManyBlocks);
-        }
-        self.checked += 1;
-        check(source)
     }
 }
 

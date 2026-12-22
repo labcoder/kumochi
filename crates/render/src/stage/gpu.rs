@@ -155,7 +155,7 @@ pub struct Gpu {
 
 enum LineOwner {
     Standalone,
-    Hold,
+    Opaque(hold::Opaque),
 }
 
 impl Gpu {

@@ -21,6 +21,7 @@ use nsh_core::NodeId;
 use nsh_core::desktop::{WindowAttributes, WindowPointerEvents};
 use nsh_core::element::Owner;
 
+use super::ComposerFocus;
 use super::capture::{Held, Op, Reply};
 use super::panel::{Location, Shaped};
 use super::shell::tray::{self, Ticket};
@@ -276,11 +277,11 @@ impl<T: DormantPanels> Panels for T {
         false
     }
 
-    fn show(opening: u64) -> Option<TypingEvent> {
-        Some(TypingEvent::Refused(opening))
+    fn show(opening: u64, _field: Option<NodeId>) -> Option<(TypingEvent, ComposerFocus)> {
+        Some((TypingEvent::Refused(opening), ComposerFocus::Deferred))
     }
 
-    fn confirm_field(_opening: u64) -> bool {
+    fn confirm_field(_opening: u64, _field: Option<NodeId>) -> bool {
         false
     }
 
@@ -336,9 +337,9 @@ mod tests {
                 Idle::dock_geometry(4),
                 Idle::dock_busy(),
                 Idle::frame(4, Position::BottomCenter, None).map(|frame| matches!(frame, Ok(None))),
-                Idle::show(4),
+                Idle::show(4, None),
                 Idle::lays_out_in_panel(nsh_core::ROOT_ID),
-                Idle::confirm_field(4),
+                Idle::confirm_field(4, None),
                 Idle::depart(4),
                 Idle::hide(&ask),
                 Idle::panel_shown(),
@@ -347,7 +348,10 @@ mod tests {
                 None,
                 false,
                 Some(true),
-                Some(TypingEvent::Refused(4)),
+                Some((
+                    TypingEvent::Refused(4),
+                    crate::platform::ComposerFocus::Deferred
+                )),
                 false,
                 false,
                 None,

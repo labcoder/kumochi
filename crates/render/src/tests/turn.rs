@@ -44,7 +44,7 @@ use crate::{
 use crate::{
     Drawn, FrameBuf, Gpu, HostEnd, Mesh, Swap, View,
     limits::{GPU_BUDGET, MAX_IN_FLIGHT, UPLOADED},
-    stage::{RELEASED, Raster, Sight, Step, TRACE, Warmth, Woke, dispatch, probe},
+    stage::{RELEASED, RETIRE_WAIT, Raster, Sight, Step, TRACE, Warmth, Woke, dispatch, probe},
 };
 
 /// None in a copy of the test binary that runs one case alone: the lock is a device of its own
@@ -563,6 +563,56 @@ pub(super) fn opened() -> (Rig, HostId, HWND) {
     let mut rig = rig();
     let (host, hwnd) = open(&mut rig);
     (rig, host, hwnd)
+}
+
+#[cfg(windows)]
+#[test]
+fn a_pending_retire_keeps_the_next_open_queued_until_woken() {
+    let (mut rig, host, hwnd) = opened();
+    let next = HostId::next();
+    let [retire, open] = [RequestId::next(), RequestId::next()];
+    rig.send(Control::Retire {
+        request: retire,
+        host,
+    });
+    rig.send(Control::Open {
+        open: Open::default(),
+        request: open,
+        host: next,
+    });
+    let now = Instant::now();
+    let due = now + Duration::from_secs(2);
+    RETIRE_WAIT.set(Some(due));
+    let waiting = rig.stage.turn(&|| now);
+    let still_waiting = rig.stage.turn(&|| now);
+    let reports = rig.reports();
+    let hidden = !probe::visible(hwnd);
+    let held = probe::exists(hwnd);
+    RETIRE_WAIT.set(None);
+    assert_eq!(
+        (waiting, still_waiting),
+        (Turn::Idle(Some(due)), Turn::Idle(Some(due)))
+    );
+    assert_eq!(reports.len(), 0);
+    assert!(
+        hidden && held,
+        "the old window is hidden and still owns its slot"
+    );
+
+    rig.signal.raise();
+    assert!(matches!(
+        rig.stage.sleep(Some(due), now),
+        Some(Woke::Signal)
+    ));
+    rig.turn();
+    assert!(matches!(
+        rig.reports().as_slice(),
+        [
+            Report::Retired { request, host: gone, gone: true },
+            Report::Opened { request: asked, host: shown, result: Ok(_) }
+        ] if (*request, *gone, *asked, *shown) == (retire, host, open, next)
+    ));
+    assert!(!probe::exists(hwnd));
 }
 
 /// Opens a host on `rig`'s stage.
@@ -2815,6 +2865,89 @@ fn a_live_hold_rebuilds_its_pruned_suffix_during_a_split_picture_upload() {
         assert_eq!(answers(&[*event.as_report()]), [(earned(&pictures), taken)]);
         assert_eq!(rig.stage.direct().0.line_len(), indices);
     }
+}
+
+#[cfg(windows)]
+#[test]
+fn the_stage_keeps_a_presented_opaque_hold_during_a_split_picture_upload() {
+    use crate::{
+        HoldLine,
+        limits::ROUND_POINTS,
+        stage::{HoldPaint, LineBuf},
+    };
+    use kumochi_protocol::{
+        geometry::{DisplayRef, PhysicalRect, TrailSample},
+        message::GestureId,
+    };
+
+    let surface_charge = {
+        let (mut rig, _, _) = opened();
+        rig.stage.direct().0.charged()
+    };
+    let mut rig = rig();
+    rig.stage
+        .lend(Gpu::software(surface_charge).expect("Direct3D 12's software adapter"));
+    let (host, _) = open(&mut rig);
+    let opened = rig.stage.window().expect("the host is live").opened();
+    let start = Instant::now();
+    let at = start + Duration::from_millis(100);
+    let samples = [[4, 10], [10, 10], [20, 10]].map(|offset| TrailSample { offset, born_ms: 0 });
+    let hold = HoldLine {
+        gesture: GestureId(1),
+        display: DisplayRef(PhysicalRect {
+            origin: opened.origin,
+            size: opened.size,
+        }),
+        start,
+        frozen_at: None,
+        samples: &samples[..2],
+        width: 8.0,
+    };
+    let mut line = LineBuf::with_capacity(ROUND_POINTS);
+    assert!(line.set_hold(hold));
+    let mut frame = rig.lease();
+    frame.set_line(&line);
+    rig.queue(host, frame, None);
+    rig.stage.turn(&|| at);
+    let event = rig.events.try_recv().expect("the first hold frame");
+    assert_eq!(
+        event.hold_frame().map(|(_, paint)| paint),
+        Some(Some(Ok(HoldPaint::Opaque)))
+    );
+    let gpu = rig.stage.direct().0;
+    let (draws, indices) = (gpu.submitted(), gpu.line_len());
+    assert!(indices > 0, "the stage drew the first stroke");
+
+    let tall = long(1);
+    let mut batch = BatchLease::new(rig.renderer);
+    assert!(matches!(batch.add(&tall, Cursor::START), Ok(Some(_))));
+    assert!(line.set_hold(HoldLine {
+        samples: &samples,
+        ..hold
+    }));
+    let mut frame = rig.lease();
+    assert_eq!(
+        frame.picture(SceneId(1), tall.id(), None, None, None, |list| {
+            list.push(super::filler_for(&tall, 0))
+        }),
+        Ok(true)
+    );
+    frame.set_line(&line);
+    rig.queue(host, frame, Some(batch));
+    rig.stage.turn(&|| at);
+    let event = rig.events.try_recv().expect("the split frame");
+    assert_eq!(
+        answers(&[*event.as_report()]),
+        [(earned(&[Outcome::Dropped]), Some(1))]
+    );
+    assert_eq!(event.hold_frame().map(|(_, paint)| paint), Some(None));
+    let gpu = rig.stage.direct().0;
+    assert_eq!(gpu.submitted(), draws + 1);
+    assert_eq!(
+        gpu.line_len(),
+        indices,
+        "the stage kept drawing the presented stroke"
+    );
 }
 
 #[cfg(windows)]

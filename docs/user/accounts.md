@@ -168,8 +168,10 @@ you paste it and each time Kumochi starts. Anthropic bills your account for mode
 Once Anthropic accepts the key, the row says so and the key's models that Kumochi knows how to
 use appear under **Model** in Settings → General. A model Kumochi doesn't know yet isn't listed,
 so if Anthropic offers none Kumochi knows, the row still says Anthropic accepted the key and
-**Model** offers no Anthropic model to choose. A saved default the key doesn't offer stays
-selected by its id, as in Settings → General, and replies that would use it are refused.
+**Model** offers no Anthropic model to choose. A new model is added in a Kumochi update; this
+version knows Fable 5.2, Opus 5.6, Sonnet 5.6, Fable 5.1, Opus 5.5, Sonnet 5.5 and Haiku 5.5. A
+saved default the key doesn't offer stays selected by its id, as in Settings → General, and replies
+that would use it are refused.
 Choosing a listed model makes it the default for Kumo and every task without a model of its own,
 and their messages go to Anthropic with that key. Screen sharing is on by default. When you
 release a screen hold, Kumochi sends a picture of the display under your pointer with your words
@@ -178,6 +180,12 @@ To stop sharing pictures, turn off **Kumo can see what you see** in **Settings �
 If the picture can't be included, Kumochi can still send the words on their own.
 If the reply uses tools, Kumochi sends the picture again in each follow-up round, up to eight
 pictured rounds in all. Anthropic bills for the picture each time it's sent.
+
+Fable 5.2, Opus 5.6 and Fable 5.1 work only where Anthropic keeps your prompts and its replies for at
+least 30 days. An ordinary Anthropic account already allows that. If your organization or workspace
+has zero data retention, those three refuse every message unless Anthropic has exempted you, and
+Kumochi says why; the other models on this list don't need it. Anthropic explains this on its
+[data retention page](https://platform.claude.com/docs/en/manage-claude/api-and-data-retention).
 
 **Check again** rechecks the saved key. **Retry** checks again when the saved state is unknown.
 Pasting replaces any saved key before Anthropic checks the new one. Kumochi refuses some pastes

@@ -86,6 +86,21 @@ Points are logical pixels of the drawing's canvas, not of the overlay display.
 Anchors are `[x,y]` or `{"ref":"object-id"}`. Coordinates must be finite and
 within ±20,000. Chart data uses finite f64 values instead of coordinate-bounded
 numbers. Composed transforms and domain-specific ranges are admission checks.
+For a `line` or `arrow`, the quadratic's midpoint bows by `bend × length / 4`.
+At draw-tool intake, a magnitude above 2 would bow farther than half the span,
+so for two distinct points it is read as signed canvas pixels of bow instead.
+Intake then caps the fraction at ±1 (a quarter-span bow), also for references
+or coincident points where no length is available. Waypoints still take precedence.
+The stored record reader never reinterprets a bend.
+When a `line` or `arrow` references a shape, it starts or stops at the shape's
+outline, not its label or bounding box. Preparation trims the ends of the authored
+waypoint or bend path and aims arrowheads along the remaining stroke, just as
+diagram arrowheads end at their ports. If there is no visible segment between
+the attachments, or a plain line would become a single stroke shorter than
+three logical pixels, the original stroke stays visible. An arrow to a concave
+shape such as an L or U can still end at its bounds centre if the adjacent leg
+does not cross the outline. Other references keep their existing placement, and
+moving a shape later doesn't move its connector.
 Screen/capture anchors are absent, not ignored; a `highlight` or `callout` may also target a
 `{"box":[x,y,w,h]}`, as used by the screen surface below.
 
@@ -1156,6 +1171,11 @@ nonnegative dimensions for the same text/style/wrapping inputs. Preparation call
 in deterministic order and rejects failed or invalid measurements atomically. No
 painter is implemented here.
 
+A finished flowchart in a chat answer is read and laid out here too, alone in a scene of its own.
+`LayoutState::resting` gives each item with its place at rest and `WideMeasure::lines` the lines a
+label was measured in, and `shell-core::mermaid_svg` writes them as an SVG
+([shell-nsh.md](shell-nsh.md#diagram-pictures)).
+
 ### Paint work
 
 Preparation counts each new or replaced item's `display::PaintWork` once, when its primitives
@@ -1875,6 +1895,14 @@ final motion envelope rejects the retry; other late detours roll back to their
 previous stroke. Labelled strokes,
 group frames, title bands, and crossings that only appear during animation
 are outside this pass.
+
+An unrelated root mark without new 2D motion does not redo unlabelled arrow
+routing when the graph, its resting poses, and its contained items are unchanged.
+Preparation keeps the previous curves and the group frames measured before late
+detours; it still validates the new picture. A cut, changed routing input, or a
+labelled edge sends the drawing through the same routing and label passes as
+before. After validation, an edge whose final item is unchanged shares the old
+geometry instead of being sent as a replacement.
 
 The host paints `Frame::paint_items()` batches in order: ordinary geometry first,
 then edge-label chips and text. This allocation-free iterator keeps a later edge

@@ -4,7 +4,7 @@ use kumochi_protocol::{
 };
 
 use crate::{
-    Gpu, GpuFailure, HoldLine, Mesh, View,
+    Cursor, Gpu, GpuFailure, HoldLine, Mesh, View,
     stage::{Clock, FrameBuf, Hold, HoldPaint, Target},
 };
 use std::{
@@ -12,7 +12,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::{OPEN_BYTES, shared};
+use super::{BuildInput, OPEN_BYTES, shared};
+use crate::tests::turn::long;
 
 const IMAGE: [u32; 2] = [24, 16];
 const OPAQUE: [u8; 4] = [0x93, 0x14, 0xff, 0xff];
@@ -199,6 +200,160 @@ fn a_hold_draws_its_opaque_stroke_when_the_mask_cannot_fit() {
     assert_eq!(draw(&mut gpu, &target)[8 * 24 + 12], OPAQUE);
     gpu.clear_live_hold();
     assert_eq!(draw(&mut gpu, &target)[8 * 24 + 12], CLEAR);
+}
+
+fn opaque_fixture() -> (Gpu, Target, HoldLine<'static>) {
+    let mut gpu = Gpu::software(OPEN_BYTES + 24 * 16 * 20).expect("software adapter");
+    let target = gpu.target(24, 16).expect("target");
+    let line = HoldLine {
+        gesture: GestureId(1),
+        display: DisplayRef(PhysicalRect {
+            origin: [0, 0],
+            size: IMAGE,
+        }),
+        start: Instant::now(),
+        frozen_at: None,
+        samples: &PRUNING_SAMPLES[1..],
+        width: 8.0,
+    };
+    (gpu, target, line)
+}
+
+#[test]
+fn an_opaque_hold_keeps_its_presented_stroke_during_a_split_upload() {
+    let _one_at_a_time = shared();
+    let (mut gpu, target, line) = opaque_fixture();
+    let mut mesh = Mesh::new();
+    let at = line.start + Duration::from_millis(100);
+    assert_eq!(
+        gpu.write_live_hold(&mut mesh, line, 1, at, IMAGE),
+        Some(Ok(HoldPaint::Opaque))
+    );
+    let center = 8 * 24 + 12;
+    assert_eq!(draw(&mut gpu, &target)[center], OPAQUE);
+    gpu.confirm_opaque_hold();
+
+    let picture = long(1);
+    let mut batch = BuildInput::new();
+    let next = batch
+        .add(&picture, Cursor::START)
+        .expect("the part fits")
+        .expect("the picture is split");
+    mesh.begin(picture.id());
+    mesh.extend(&batch).expect("the prefix builds");
+
+    let newer = HoldLine {
+        samples: &PRUNING_SAMPLES,
+        ..line
+    };
+    assert_eq!(gpu.write_live_hold(&mut mesh, newer, 2, at, IMAGE), None);
+    assert_eq!(
+        draw(&mut gpu, &target)[center],
+        OPAQUE,
+        "a moving revision waiting on the picture must not blank the last stroke"
+    );
+    assert_eq!(draw(&mut gpu, &target)[2], CLEAR, "the new tip waits");
+
+    let frozen = HoldLine {
+        frozen_at: Some(at),
+        ..line
+    };
+    assert_eq!(
+        gpu.write_live_hold(&mut mesh, frozen, 1, at, IMAGE),
+        Some(Ok(HoldPaint::Opaque)),
+        "the exact stroke can freeze without the scratch mesh"
+    );
+    assert_eq!(draw(&mut gpu, &target)[center], OPAQUE);
+    assert_eq!(
+        gpu.write_live_hold(
+            &mut mesh,
+            HoldLine {
+                samples: newer.samples,
+                ..frozen
+            },
+            2,
+            at,
+            IMAGE,
+        ),
+        None,
+        "the old stroke cannot stand in for a different frozen revision"
+    );
+    assert_eq!(draw(&mut gpu, &target)[center], CLEAR);
+
+    batch.wipe();
+    assert_eq!(batch.add(&picture, next), Ok(None));
+    mesh.extend(&batch).expect("the prefix was not overwritten");
+    mesh.finish().expect("the picture finishes");
+    assert_eq!(
+        gpu.write_live_hold(&mut mesh, newer, 2, at, IMAGE),
+        Some(Ok(HoldPaint::Opaque))
+    );
+    assert_eq!(draw(&mut gpu, &target)[2], OPAQUE);
+    gpu.confirm_opaque_hold();
+    mesh.begin(picture.id());
+    batch.wipe();
+    assert_eq!(batch.add(&picture, Cursor::START), Ok(Some(next)));
+    mesh.extend(&batch).expect("the prefix builds again");
+    batch.wipe();
+    assert_eq!(batch.add(&picture, next), Ok(None));
+    mesh.extend(&batch).expect("the tail builds again");
+    mesh.finish().expect("the scratch holds a finished picture");
+    assert_eq!(
+        gpu.write_live_hold(&mut mesh, newer, 2, at, IMAGE),
+        Some(Ok(HoldPaint::Opaque))
+    );
+    assert_eq!(
+        mesh.geometry(),
+        Some(picture.id()),
+        "reusing unchanged ink does not tessellate into the free scratch"
+    );
+    assert_eq!(gpu.charged(), OPEN_BYTES + 24 * 16 * 20);
+}
+
+#[test]
+fn a_busy_mesh_cannot_carry_an_unpresented_stroke_or_a_different_display() {
+    let _one_at_a_time = shared();
+    let (mut gpu, target, line) = opaque_fixture();
+    let mut mesh = Mesh::new();
+    let at = line.start + Duration::from_millis(100);
+    let center = 8 * 24 + 12;
+    assert_eq!(
+        gpu.write_live_hold(&mut mesh, line, 1, at, IMAGE),
+        Some(Ok(HoldPaint::Opaque))
+    );
+    mesh.begin(crate::GeometryId(1));
+    assert_eq!(gpu.write_live_hold(&mut mesh, line, 1, at, IMAGE), None);
+    assert_eq!(draw(&mut gpu, &target)[center], CLEAR, "not presented");
+
+    let moved = HoldLine {
+        display: DisplayRef(PhysicalRect {
+            origin: [-24, 0],
+            size: IMAGE,
+        }),
+        ..line
+    };
+    let other = HoldLine {
+        gesture: GestureId(2),
+        ..line
+    };
+    for (revision, changed, reason) in [
+        (2, moved, "different display"),
+        (4, other, "different hold"),
+    ] {
+        mesh.cancel();
+        assert_eq!(
+            gpu.write_live_hold(&mut mesh, line, revision, at, IMAGE),
+            Some(Ok(HoldPaint::Opaque))
+        );
+        assert_eq!(draw(&mut gpu, &target)[center], OPAQUE);
+        gpu.confirm_opaque_hold();
+        mesh.begin(crate::GeometryId(1));
+        assert_eq!(
+            gpu.write_live_hold(&mut mesh, changed, revision + 1, at, IMAGE),
+            None
+        );
+        assert_eq!(draw(&mut gpu, &target)[center], CLEAR, "{reason}");
+    }
 }
 
 #[test]

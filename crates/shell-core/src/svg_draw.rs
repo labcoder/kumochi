@@ -4,7 +4,7 @@
 //! its source and doesn't prove it: the renderer can leave something out without a word.
 
 use std::io::{self, Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -26,6 +26,14 @@ pub const WORKER_MEMORY: usize = 256 * 1024 * 1024;
 const LOOK: Duration = Duration::from_millis(10);
 /// The shell's one drawing worker.
 static SLOT: Slot = Slot::new();
+
+/// The executable a drawing worker runs from: the brain the shell starts.
+///
+/// # Errors
+/// This process can't name its own executable, or on a Mac no bundle holds the brain.
+pub fn worker_exe() -> io::Result<PathBuf> {
+    crate::platform::brain_path(&std::env::current_exe()?)
+}
 
 /// Why a drawing gave no picture, so its source stays code. It carries no source or pixel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -169,6 +177,36 @@ pub fn draw_in_worker(
             }
         };
     let drawn = exchange(stdin, stdout, &end, svg.source(), fit, &stop);
+    retire(worker.slot, end);
+    drawn
+}
+
+/// Starts a real worker in `worker` and sends it nothing, so it waits on its first read until it's
+/// ended: only the end, once `worker`'s time has run out, returns this call. That time counts from
+/// after the start, so a slow start can't pass for a worker the end stopped.
+///
+/// # Errors
+/// As [`draw_in_worker`]; `TimedOut` when the end stopped it.
+#[cfg(any(test, feature = "test-support"))]
+pub fn draw_unsent(worker: SvgWorker<'_>, fit: Fit) -> Result<Picture, DrawError> {
+    if !worker.slot.take() {
+        return Err(DrawError::Busy);
+    }
+    let started = contained::start(&worker.contained(), &|| Some(Duration::MAX));
+    let Ok(ContainedChild {
+        stdin: _unsent,
+        stdout,
+        end,
+    }) = started
+    else {
+        worker.slot.free();
+        return Err(DrawError::Unavailable);
+    };
+    let stop = Stop {
+        deadline: Instant::now() + worker.time,
+        cancel: Cancel::new(),
+    };
+    let drawn = exchange(io::sink(), stdout, &end, "x", fit, &stop);
     retire(worker.slot, end);
     drawn
 }

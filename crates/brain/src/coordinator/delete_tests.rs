@@ -255,7 +255,7 @@ fn replacement_spends_consent_without_stopping_until_fresh_valid_input() {
     assert!(effects.contains(&end_run(
         None,
         None,
-        RunEnd::Interrupted(Interruption::Replaced),
+        RunEnd::Interrupted(Interruption::ReplacedUnsent),
     )));
     assert_eq!(
         core.handle(replacement(7, current, "old consent")),

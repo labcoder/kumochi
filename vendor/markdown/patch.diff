@@ -1,0 +1,68 @@
+diff --git a/src/construct/heading_setext.rs b/src/construct/heading_setext.rs
+index e4f8e42..fb6133d 100644
+--- a/src/construct/heading_setext.rs
++++ b/src/construct/heading_setext.rs
+@@ -1,3 +1,4 @@
++// Modified for Kumochi: follow a paragraph's moved opening event when forming a heading.
+ //! Heading (setext) occurs in the [flow][] content type.
+ //!
+ //! ## Grammar
+@@ -185,6 +186,7 @@ pub fn after(tokenizer: &mut Tokenizer) -> State {
+ /// Resolve heading (setext).
+ pub fn resolve(tokenizer: &mut Tokenizer) -> Option<Subresult> {
+     let mut enter = skip::to(&tokenizer.events, 0, &[Name::HeadingSetextUnderline]);
++    let mut moved_paragraph = None;
+ 
+     while enter < tokenizer.events.len() {
+         let exit = skip::to(
+@@ -207,6 +209,11 @@ pub fn resolve(tokenizer: &mut Tokenizer) -> Option<Subresult> {
+                 paragraph_exit_before - 1,
+                 &[Name::Paragraph],
+             );
++            // Use the new opening event if this paragraph absorbed a stray underline.
++            let paragraph_enter = match moved_paragraph {
++                Some((old, new)) if old == paragraph_enter => new,
++                _ => paragraph_enter,
++            };
+ 
+             // Change types of Enter:Paragraph, Exit:Paragraph.
+             tokenizer.events[paragraph_enter].name = Name::HeadingSetextText;
+@@ -243,6 +250,7 @@ pub fn resolve(tokenizer: &mut Tokenizer) -> Option<Subresult> {
+                 tokenizer.map.add(enter + 1, exit - enter, vec![]);
+                 // Remove old Paragraph:Enter.
+                 tokenizer.map.add(exit + 3, 1, vec![]);
++                moved_paragraph = Some((exit + 3, enter));
+             } else {
+                 // Swap type.
+                 tokenizer.events[enter].name = Name::Paragraph;
+diff --git a/src/construct/list_item.rs b/src/construct/list_item.rs
+index ed30982..331e199 100644
+--- a/src/construct/list_item.rs
++++ b/src/construct/list_item.rs
+@@ -1,3 +1,4 @@
++// Modified for Kumochi: find each list item's own closing event.
+ //! List item occurs in the [document][] content type.
+ //!
+ //! ## Grammar
+@@ -383,7 +384,20 @@ pub fn resolve(tokenizer: &mut Tokenizer) -> Option<Subresult> {
+ 
+         if event.name == Name::ListItem {
+             if event.kind == Kind::Enter {
+-                let end = skip::opt(&tokenizer.events, index, &[Name::ListItem]) - 1;
++                // Not `skip::opt`: it would also skip an adjacent next item.
++                let mut end = index;
++                let mut open = 0;
++                loop {
++                    if tokenizer.events[end].kind == Kind::Enter {
++                        open += 1;
++                    } else {
++                        open -= 1;
++                    }
++                    if open == 0 {
++                        break;
++                    }
++                    end += 1;
++                }
+                 let marker = skip::to(&tokenizer.events, index, &[Name::ListItemMarker]);
+                 // Guaranteed to be a valid ASCII byte.
+                 let marker = tokenizer.parse_state.bytes[tokenizer.events[marker].point.index];

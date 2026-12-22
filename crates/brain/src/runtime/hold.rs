@@ -763,6 +763,10 @@ impl Brain {
                 }
                 return Ok(false);
             }
+            ControlToBrain::WithdrawAttached { turn } => {
+                self.holds.uploads.lock().withdraw(*turn);
+                return Ok(false);
+            }
             ControlToBrain::Settings(op)
                 if link.registration.is_some() && op.changes_hold_consent() =>
             {
