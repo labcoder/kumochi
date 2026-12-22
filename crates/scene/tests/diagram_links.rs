@@ -890,6 +890,48 @@ fn parallel_arrows_keep_their_lanes_without_labels() {
 }
 
 #[test]
+fn adding_a_plain_return_leaves_the_existing_arrow_in_its_lane() {
+    for return_id in ["upper", "lower"] {
+        let mut scene = new_scene("late_return");
+        let mut budget = GlobalBudget::default();
+        let before = LayoutState::new(&scene);
+        let first = prepared(
+            &mut scene,
+            &mut budget,
+            &before,
+            json!({"id":"first","put":[
+                {"diagram":{"id":"g","dir":"right","box":[0,0,360,300]}},
+                {"node":{"id":"a","in":"g","label":"A"}},
+                {"node":{"id":"b","in":"g","label":"B"}},
+                {"edge":{"id":"out","in":"g","from":"a","to":"b"}}
+            ]}),
+        );
+        let next = prepared(
+            &mut scene,
+            &mut budget,
+            &first.after,
+            json!({"id":"second","put":[
+                {"edge":{"id":return_id,"in":"g","from":"b","to":"a"}}
+            ]}),
+        );
+        let before = frame(&first.after);
+        let after = frame(&next.after);
+        let old = item(&first.after, &before, "out");
+        let out = item(&next.after, &after, "out");
+        let back = item(&next.after, &after, return_id);
+        let (a, _) = arrow(out);
+        let (b, _) = arrow(back);
+        assert_eq!(
+            out.primitives, old.primitives,
+            "earlier arrow stays put for {return_id}"
+        );
+        assert_eq!(a.first(), b.last());
+        assert_eq!(a.last(), b.first());
+        assert!((a[8].y - b[8].y).abs() >= 6.0);
+    }
+}
+
+#[test]
 fn unlabelled_skips_can_use_the_opposite_side_within_the_rank_gap() {
     let mut scene = new_scene("opposite_skip");
     let before = LayoutState::new(&scene);

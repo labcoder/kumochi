@@ -105,12 +105,8 @@ pub(super) fn aligned(
         .unwrap_or(0.0))
 }
 
-pub(in crate::layout) fn route(
-    state: &mut LayoutState,
-    build: &Build<'_>,
-    routes: &Routes,
-) -> Result<Vec<(WireId, Item)>, PrepareError> {
-    let edges: Vec<_> = state
+fn routing_order(state: &LayoutState, routes: &Routes) -> (Vec<WireId>, bool) {
+    let mut edges: Vec<_> = state
         .objects
         .iter()
         .filter(|(_, object)| {
@@ -120,6 +116,23 @@ pub(in crate::layout) fn route(
         })
         .map(|(id, _)| id.clone())
         .collect();
+    let by_revision = routes.parallel.values().any(|peers| {
+        peers
+            .windows(2)
+            .any(|pair| pair[0].revision() != pair[1].revision())
+    });
+    if by_revision {
+        edges.sort_by_cached_key(|id| state.objects[id].item.handle.revision());
+    }
+    (edges, by_revision)
+}
+
+pub(in crate::layout) fn route(
+    state: &mut LayoutState,
+    build: &Build<'_>,
+    routes: &Routes,
+) -> Result<Vec<(WireId, Item)>, PrepareError> {
+    let (edges, by_revision) = routing_order(state, routes);
     if edges.is_empty() {
         return Ok(Vec::new());
     }
@@ -162,10 +175,12 @@ pub(in crate::layout) fn route(
         {
             let peer_id = &state.handles[&handle];
             let peer = &state.objects[peer_id];
-            if peer.item.opacity > 0.0 {
+            let age = handle.revision().cmp(&object.item.handle.revision());
+            if peer.item.opacity > 0.0 && !age.is_gt() {
                 let world = resting_world(state, peer, &mut bases)?;
                 let (points, width) = stroke(&peer.item);
-                let middle = if peer_id > &id
+                let middle = if age.is_eq()
+                    && peer_id > &id
                     && routes.skipped.binary_search(&handle).is_ok()
                     && stroke_blocked(&peer.item, world, endpoints, &obstacles)
                 {
@@ -208,6 +223,9 @@ pub(in crate::layout) fn route(
         } else if let Some(fallback) = fallback {
             state.objects.get_mut(&id).expect("edge exists").item = fallback;
         }
+    }
+    if by_revision {
+        original.sort_unstable_by(|a, b| a.0.cmp(&b.0));
     }
     Ok(original)
 }

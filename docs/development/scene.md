@@ -1900,6 +1900,10 @@ axis. Links sharing an unordered pair of endpoints also reserve one another's
 stroke midpoints across the chord, even without labels. A late offset can
 separate plain links or take a labelled stroke around a node without moving onto
 its partner's lane. This leaves the measured group frames and ports alone.
+When links in a pair were added in different steps, the late pass places the
+earlier link first; a later link cannot displace it by reserving a provisional
+lane. Links added in the same step keep wire-id order. Adding a second arrow can
+still move the first if the initial bow or the diagram's geometry changes.
 Check the nearest clear offset on either side, on the stroke's dominant
 axis first and then the other axis. Aligned sibling links keep their one-rank-gap
 limit from the original chord, even if moving to the other side is a larger
