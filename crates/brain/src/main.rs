@@ -192,8 +192,10 @@ fn gated(args: &[OsString]) -> Option<Gated> {
     }
 }
 
-/// Runs a contained worker, whose exit is all it says of an error.
+/// Runs a contained worker, whose exit is all it says of an error, and whose crash leaves no report
+/// of the picture it was given.
 fn serve_contained(serve: fn() -> io::Result<()>) -> ExitCode {
+    kumochi_brain::platform::quiet_failures();
     match serve() {
         Ok(()) => ExitCode::SUCCESS,
         Err(_) => ExitCode::FAILURE,
