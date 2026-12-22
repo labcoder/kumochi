@@ -31,6 +31,9 @@ impl fmt::Debug for DrawRecord {
 
 impl DrawRecord {
     /// Assigns the omitted ids to this call without changing authored ids.
+    ///
+    /// # Panics
+    /// If the fixed ASCII digest spelling no longer fits the wire id format.
     #[must_use]
     pub fn for_call(mut self, run: u64, call: &str) -> Record {
         if let Record::Step(step) = &mut self.record {

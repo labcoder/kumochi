@@ -137,12 +137,24 @@ pub(crate) fn validate(args: &[u8]) -> Result<DrawArgs, CallError> {
         }
         read => read?,
     };
-    let canonical = serde_json::to_vec(
-        &records
-            .iter()
-            .map(|input| (&input.record, input.step_position, input.edge_positions()))
-            .collect::<Vec<_>>(),
-    )
+    let canonical = if records
+        .iter()
+        .any(|input| input.step_position.is_some() || !input.edge_positions().is_empty())
+    {
+        serde_json::to_vec(
+            &records
+                .iter()
+                .map(|input| (&input.record, input.step_position, input.edge_positions()))
+                .collect::<Vec<_>>(),
+        )
+    } else {
+        serde_json::to_vec(
+            &records
+                .iter()
+                .map(|input| &input.record)
+                .collect::<Vec<_>>(),
+        )
+    }
     .map_err(|_| CallError::Step(StepError::new(kumochi_scene::ErrorCode::Malformed)))?;
     let mut hash = Sha256::new();
     hash.update(b"draw\0");
@@ -266,6 +278,19 @@ mod tests {
     }
 
     #[test]
+    fn complete_draw_does_not_treat_an_authored_placeholder_as_an_omitted_id() {
+        let omitted = validate(br#"{"records":[{"step":{"say":"Dot"}}]}"#).expect("anonymous step");
+        let authored = serde_json::to_vec(&json!({"records":[omitted.records.records[0].record]}))
+            .expect("authoring the same placeholder");
+        let authored = validate(&authored).expect("authored step");
+        assert_eq!(
+            omitted.records.records[0].record,
+            authored.records.records[0].record
+        );
+        assert_ne!(omitted.hash, authored.hash);
+    }
+
+    #[test]
     fn preflight_preserves_the_third_steps_first_typed_failure() {
         let args = serde_json::to_vec(&json!({"records":[
             {"step":{"id":"s1"}}, {"step":{"id":"s2"}},
@@ -293,7 +318,7 @@ mod tests {
         };
         assert_eq!(
             error.tool_text(),
-            "step 1 of this call: put[0].edge.typo: scene.UnknownField"
+            "step 1 of this call: put[0].edge: scene.UnknownField"
         );
     }
 
