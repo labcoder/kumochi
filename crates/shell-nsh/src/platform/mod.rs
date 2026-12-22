@@ -440,6 +440,9 @@ pub(crate) trait Timers {
 
 /// The system's own color scheme, which drawings under Match system take.
 pub(crate) trait Scheme {
+    /// Whether text fields paint the theme's `selection`, for a system whose own ignores the look.
+    const THEMED_SELECTION: bool = true;
+
     /// Whether the system's apps are dark now, whatever look the app's windows show; any thread.
     fn system_dark() -> bool;
 }

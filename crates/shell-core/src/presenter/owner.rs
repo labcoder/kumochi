@@ -229,7 +229,10 @@ pub fn scene_effects_at<P: Port>(
                     // is leaving and never hears it as a failed drawing.
                     continue;
                 }
-                let cleared = matches!(&message, ControlToBrain::ClearDrawing { .. });
+                let cleared = matches!(
+                    &message,
+                    ControlToBrain::ClearDrawing { .. } | ControlToBrain::ClearScenes { .. }
+                );
                 cut |= cleared
                     || matches!(
                         &message,

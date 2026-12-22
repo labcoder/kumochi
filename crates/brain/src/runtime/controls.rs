@@ -214,10 +214,13 @@ fn reaches_out(message: &ControlToBrain) -> bool {
 pub(super) fn control_input(message: ControlToBrain) -> Result<Option<Input>, Ended> {
     Ok(match message {
         ControlToBrain::Stop { run, revealed } => Some(Input::Stop { run, revealed }),
-        ControlToBrain::ClearDrawing { scene_ids } if scene_ids.len() > MAX_VISIBLE_SCENES => {
+        ControlToBrain::ClearDrawing { scene_ids } | ControlToBrain::ClearScenes { scene_ids }
+            if scene_ids.len() > MAX_VISIBLE_SCENES =>
+        {
             return Err(Ended::Broken("more scenes cleared than can be visible"));
         }
         ControlToBrain::ClearDrawing { scene_ids } => Some(Input::Clear { scenes: scene_ids }),
+        ControlToBrain::ClearScenes { scene_ids } => Some(Input::ClearScenes { scenes: scene_ids }),
         ControlToBrain::DismissDrawing {
             scene,
             revision,

@@ -255,6 +255,7 @@ impl Presenter {
         if !std::mem::take(&mut self.clear_after_recovery) {
             return self.drain(now, out);
         }
+        out.asked = true;
         self.discard_held(now, out)?;
         let ids: Vec<_> = self.scenes.keys().copied().collect();
         for id in ids {

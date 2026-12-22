@@ -549,7 +549,7 @@ fn recovery_checks_its_view_and_frame_at_the_cap() {
             } else {
                 assert_eq!(
                     controls(&effects),
-                    [&ControlToBrain::ClearDrawing {
+                    [&ControlToBrain::ClearScenes {
                         scene_ids: vec![LIVE],
                     }]
                 );
@@ -609,7 +609,7 @@ fn a_kept_cut_checks_its_replacement_view_at_the_cap() {
             if over == Some(1) {
                 assert_eq!(
                     controls(&effects),
-                    [&ControlToBrain::ClearDrawing {
+                    [&ControlToBrain::ClearScenes {
                         scene_ids: vec![LIVE],
                     }]
                 );
@@ -1185,7 +1185,7 @@ fn recovered_three() -> (Presenter, Instant, Completion, [usize; 3]) {
 
 #[test]
 fn recovery_evicts_by_scene_id_after_adopting_and_evicted_scenes_never_paint() {
-    let clear = |evicted: &[usize]| ControlToBrain::ClearDrawing {
+    let clear = |evicted: &[usize]| ControlToBrain::ClearScenes {
         scene_ids: evicted.iter().map(|&index| RECOVERED[index]).collect(),
     };
     // No held owner keeps all three; at the cap only the middle scene is over, and one byte

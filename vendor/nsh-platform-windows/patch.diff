@@ -4980,11 +4980,11 @@ index 81580bb..d3789a4 100644
          crate::text_input::window_focus(&surface, true);
  
 diff --git a/src/richedit.rs b/src/richedit.rs
-index 1edd4d9..c0f8bcd 100644
+index 1edd4d9..2cc14cd 100644
 --- a/src/richedit.rs
 +++ b/src/richedit.rs
 @@ -1,3 +1,4 @@
-+// Modified for Kumochi: sensitive inputs (docs/development/shell-nsh.md).
++// Modified for Kumochi: sensitive inputs; a contrast theme's selection colors (docs/development/shell-nsh.md).
  //! A windowless RichEdit control: the text services of `msftedit.dll`
  //! (`ITextServices2`, the editor Office and Windows' own windowless text
  //! boxes are built on) behind a text host of ours (`ITextHost2`).
@@ -5164,7 +5164,18 @@ index 1edd4d9..c0f8bcd 100644
      /// The vertical scroll: minimum, maximum, position and page (pixels).
      pub(crate) fn vscroll(&self) -> (i32, i32, i32, i32) {
          let (mut min, mut max, mut pos, mut page) = (0, 0, 0, 0);
-@@ -2035,6 +2117,46 @@ mod tests {
+@@ -1707,7 +1789,9 @@ unsafe extern "system" fn tx_get_para_format(this: This, out: *mut *const PARAFO
+ unsafe extern "system" fn tx_get_sys_color(this: This, index: i32) -> COLORREF {
+     // COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT.
+     // SAFETY: a live host.
+-    if let Some((back, text)) = unsafe { host(this) }.props.borrow().highlight {
++    let highlight = unsafe { host(this) }.props.borrow().highlight;
++    // A contrast theme's own pair wins over the field's.
++    if let Some((back, text)) = highlight.filter(|_| !crate::system::high_contrast()) {
+         match index {
+             13 => return back,
+             14 => return text,
+@@ -2035,6 +2119,46 @@ mod tests {
          e.send(EM_REPLACESEL, 1, wide.as_ptr() as isize);
      }
  
@@ -7454,11 +7465,11 @@ index ad903ef..5e99be2 100644
          /// The root a test window's `WM_SIZE` looks under, and the opacity
          /// its view 2 had at each one ([`observe_sizes`]).
 diff --git a/src/system.rs b/src/system.rs
-index 0d6d907..9aaede6 100644
+index 0d6d907..7f5b318 100644
 --- a/src/system.rs
 +++ b/src/system.rs
 @@ -1,3 +1,4 @@
-+// Modified for Kumochi: focus cues from the system setting; a clipboard owned by a window; the system scheme under the app appearance (docs/development/shell-nsh.md).
++// Modified for Kumochi: focus cues from the system setting; a clipboard owned by a window; the system scheme under the app appearance; whether a contrast theme is on (docs/development/shell-nsh.md).
  //! Surface-wide commands and the environment: dialogs, the clipboard,
  //! exiting; the system's settings followed into
  //! [`Environment`].
@@ -7485,20 +7496,33 @@ index 0d6d907..9aaede6 100644
  //! - the pixel ratio: the window's DPI over 96;
  //! - the OS version: `RtlGetVersion`'s major and minor version (10.0 on
  //!   Windows 10 and 11 alike: Windows 11 kept the version number);
-@@ -123,9 +127,9 @@ use windows::{
+@@ -120,11 +124,13 @@ use windows::{
+             },
+         },
+         UI::{
++            Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW},
              Shell::{SetCurrentProcessExplicitAppUserModelID, ShellExecuteW},
              WindowsAndMessaging::{
                  GA_ROOT, GetAncestor, GetForegroundWindow, GetWindowThreadProcessId, IsIconic,
 -                IsWindowVisible, PostMessageW, SPI_GETCLIENTAREAANIMATION, SPI_GETSCREENREADER,
 -                SW_SHOWNORMAL, SYSTEM_PARAMETERS_INFO_ACTION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
--                SystemParametersInfoW, WM_CLOSE,
-+                IsWindowVisible, PostMessageW, SPI_GETCLIENTAREAANIMATION, SPI_GETKEYBOARDCUES,
-+                SPI_GETSCREENREADER, SW_SHOWNORMAL, SYSTEM_PARAMETERS_INFO_ACTION,
-+                SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW, WM_CLOSE,
++                IsWindowVisible, PostMessageW, SPI_GETCLIENTAREAANIMATION, SPI_GETHIGHCONTRAST,
++                SPI_GETKEYBOARDCUES, SPI_GETSCREENREADER, SW_SHOWNORMAL,
++                SYSTEM_PARAMETERS_INFO_ACTION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+                 SystemParametersInfoW, WM_CLOSE,
              },
          },
-     },
-@@ -179,6 +183,7 @@ struct Settings {
+@@ -166,6 +172,9 @@ thread_local! {
+     /// Whether this thread's windows are the active app's, from the last
+     /// `WM_ACTIVATEAPP` (sent per thread); unknown before the first.
+     static ACTIVE: Cell<Option<bool>> = const { Cell::new(None) };
++    /// Whether a contrast theme is on, read when first asked and again
++    /// after [`settings_changed`].
++    static HIGH_CONTRAST: Cell<Option<bool>> = const { Cell::new(None) };
+ }
+ 
+ // ---------------------------------------------------------------------------
+@@ -179,6 +188,7 @@ struct Settings {
      reduce_motion: bool,
      rtl: bool,
      screen_reader: bool,
@@ -7506,7 +7530,7 @@ index 0d6d907..9aaede6 100644
      locale: Locale,
      /// All but the time zone, which [`update`] reads ([`time_zone`]).
      locale_settings: LocaleSettings,
-@@ -214,10 +219,15 @@ pub(crate) fn taskbar_dark() -> bool {
+@@ -214,10 +224,15 @@ pub(crate) fn taskbar_dark() -> bool {
      ) != Some(1)
  }
  
@@ -7525,7 +7549,17 @@ index 0d6d907..9aaede6 100644
  }
  
  /// The color behind the app's views (the default theme's background).
-@@ -266,10 +276,11 @@ pub(crate) fn environment_applied(surface: &Surface) {
+@@ -242,7 +257,9 @@ pub(crate) fn watch_environment(surface: &Rc<Surface>) {
+ /// A system setting changed (`WM_SETTINGCHANGE`, `WM_THEMECHANGED`,
+ /// `WM_SYSCOLORCHANGE`, `WM_DWMCOLORIZATIONCOLORCHANGED`).
+ pub(crate) fn settings_changed(surface: &Rc<Surface>) {
++    // Fields record their text again for these params, and so their selection.
+     crate::text::invalidate_rendering_params();
++    HIGH_CONTRAST.set(None);
+     refresh_accent();
+     update(surface, settings());
+     // The taskbar's colors may have changed: a template tray icon follows.
+@@ -266,10 +283,11 @@ pub(crate) fn environment_applied(surface: &Surface) {
  }
  
  /// `MountItem::Appearance`: the app forces light or dark (or follows the
@@ -7539,7 +7573,7 @@ index 0d6d907..9aaede6 100644
      }
  }
  
-@@ -294,6 +305,8 @@ fn settings() -> Settings {
+@@ -294,6 +312,8 @@ fn settings() -> Settings {
          reduce_motion: spi_bool(SPI_GETCLIENTAREAANIMATION) == Some(false),
          rtl: ui_language_rtl(),
          screen_reader: spi_bool(SPI_GETSCREENREADER) == Some(true),
@@ -7548,7 +7582,7 @@ index 0d6d907..9aaede6 100644
          locale,
          locale_settings: locale_settings(locale, name.as_deref()),
      }
-@@ -485,7 +498,7 @@ fn update(surface: &Surface, settings: Settings) {
+@@ -485,7 +505,7 @@ fn update(surface: &Surface, settings: Settings) {
      } else {
          ColorScheme::Light
      };
@@ -7557,7 +7591,7 @@ index 0d6d907..9aaede6 100644
      env.locale = settings.locale;
      env.locale_settings = settings.locale_settings;
      env.locale_settings.time_zone = time_zone();
-@@ -493,6 +506,7 @@ fn update(surface: &Surface, settings: Settings) {
+@@ -493,6 +513,7 @@ fn update(surface: &Surface, settings: Settings) {
      env.reduce_motion = settings.reduce_motion;
      env.rtl = settings.rtl;
      env.screen_reader = settings.screen_reader;
@@ -7565,7 +7599,49 @@ index 0d6d907..9aaede6 100644
      if !surface.hwnd().is_invalid() {
          env.pixel_ratio = surface.scale();
      }
-@@ -810,7 +824,7 @@ pub(crate) fn command(surface: &Rc<Surface>, _id: NodeId, command: &Command) {
+@@ -594,6 +615,41 @@ fn spi_bool(action: SYSTEM_PARAMETERS_INFO_ACTION) -> Option<bool> {
+     .map(|()| value.as_bool())
+ }
+ 
++/// True while a contrast theme is on (Settings > Accessibility > Contrast
++/// themes), whose colors win over the app's; also when the system does not
++/// answer, which leaves its colors alone.
++pub(crate) fn high_contrast() -> bool {
++    HIGH_CONTRAST.get().unwrap_or_else(|| {
++        let on = read_high_contrast();
++        HIGH_CONTRAST.set(Some(on));
++        on
++    })
++}
++
++fn read_high_contrast() -> bool {
++    let mut contrast = HIGHCONTRASTW {
++        cbSize: size_of::<HIGHCONTRASTW>() as u32,
++        ..Default::default()
++    };
++    // SAFETY: an out value whose size is passed with it.
++    let read = unsafe {
++        SystemParametersInfoW(
++            SPI_GETHIGHCONTRAST,
++            contrast.cbSize,
++            Some(&mut contrast as *mut HIGHCONTRASTW as *mut _),
++            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
++        )
++    };
++    read.is_err() || contrast.dwFlags.contains(HCF_HIGHCONTRASTON)
++}
++
++/// Turns a contrast theme on or off for this thread, until
++/// [`settings_changed`].
++#[cfg(test)]
++pub(crate) fn simulate_high_contrast(on: bool) {
++    HIGH_CONTRAST.set(Some(on));
++}
++
+ /// The text scale of `TextScaleFactor` (percent; unset means 100). Values
+ /// outside the range Settings offers are ignored.
+ fn text_scale(percent: Option<u32>) -> f32 {
+@@ -810,7 +866,7 @@ pub(crate) fn command(surface: &Rc<Surface>, _id: NodeId, command: &Command) {
      match command {
          Command::CloseDialog(dialog) => close_dialog(surface, *dialog),
          Command::SetClipboard(text) => {
@@ -7574,7 +7650,7 @@ index 0d6d907..9aaede6 100644
              if !written {
                  log::debug!("windows: cannot set the clipboard");
              }
-@@ -1114,8 +1128,13 @@ pub(crate) fn window_resized(surface: &Surface, id: NodeId, width: f32, height:
+@@ -1114,8 +1170,13 @@ pub(crate) fn window_resized(surface: &Surface, id: NodeId, width: f32, height:
  
  /// Hosts a new overlay over `surface`'s views and fades it in.
  fn add_overlay(surface: &Rc<Surface>, serial: u64, kind: OverlayKind) {
@@ -7589,7 +7665,7 @@ index 0d6d907..9aaede6 100644
          crate::native::take_keyboard(surface);
      }
      let env = surface.environment.get();
-@@ -2245,13 +2264,18 @@ pub(crate) fn dialog_point(
+@@ -2245,13 +2306,18 @@ pub(crate) fn dialog_point(
  pub(crate) fn dialog_shown(surface: &Surface) -> bool {
      // The dialog is modal over the window that showed it, not the app:
      // another window's keyboard is its own.
@@ -7611,7 +7687,7 @@ index 0d6d907..9aaede6 100644
      })
  }
  
-@@ -2275,6 +2299,9 @@ pub(crate) fn key(surface: &Rc<Surface>, event: &KeyEvent) -> bool {
+@@ -2275,6 +2341,9 @@ pub(crate) fn key(surface: &Rc<Surface>, event: &KeyEvent) -> bool {
      });
      match top {
          Some(dialog) => {
@@ -7621,7 +7697,7 @@ index 0d6d907..9aaede6 100644
              dialog.key(event);
              true
          }
-@@ -2305,36 +2332,41 @@ pub(crate) fn set_clipboard_item(text: &str, html: Option<&str>) -> bool {
+@@ -2305,36 +2374,41 @@ pub(crate) fn set_clipboard_item(text: &str, html: Option<&str>) -> bool {
  }
  
  /// Puts `text` on the clipboard (Unicode text).
@@ -7682,7 +7758,7 @@ index 0d6d907..9aaede6 100644
          }
          let _ = CloseClipboard();
          ok
-@@ -2608,6 +2640,26 @@ pub(crate) fn clipboard_has_text() -> bool {
+@@ -2608,6 +2682,26 @@ pub(crate) fn clipboard_has_text() -> bool {
  mod tests {
      use super::*;
  
@@ -9834,7 +9910,7 @@ index 0000000..52fdf7b
 +    }
 +}
 diff --git a/src/text_input.rs b/src/text_input.rs
-index d0da5e7..b590617 100644
+index d0da5e7..90b9f63 100644
 --- a/src/text_input.rs
 +++ b/src/text_input.rs
 @@ -1,3 +1,4 @@
@@ -10452,7 +10528,7 @@ index d0da5e7..b590617 100644
      for hwnd in crate::app_window::hwnds(surface).into_iter().chain([host]) {
          if hwnd.is_invalid() {
              continue;
-@@ -2030,10 +2260,20 @@ fn update_ime(surface: &Surface) {
+@@ -2030,9 +2260,19 @@ fn update_ime(surface: &Surface) {
          let on = shown.is_some_and(|w| hwnd == w || hwnd == host);
          // SAFETY: plain calls on the surface's live windows; a null context
          // with no flags detaches the IME, IACE_DEFAULT restores the window's own.
@@ -10460,21 +10536,20 @@ index d0da5e7..b590617 100644
 -            let _ = ImmAssociateContextEx(hwnd, HIMC::default(), if on { IACE_DEFAULT } else { 0 });
 +        let done = unsafe {
 +            ImmAssociateContextEx(hwnd, HIMC::default(), if on { IACE_DEFAULT } else { 0 })
-+        }
+         }
 +        .as_bool();
 +        if sensitive
 +            .as_ref()
 +            .is_some_and(|(_, w)| hwnd == *w || hwnd == host)
 +        {
 +            detached &= done && !on;
-         }
-     }
++        }
++    }
 +    if let Some((input, _)) = sensitive {
 +        input.ime_off.set(detached);
-+    }
+     }
  }
  
- /// `Command::CommitComposition`: the IME finishes what it composes, as when
 @@ -2100,8 +2340,11 @@ pub(crate) fn ime(
      wparam: WPARAM,
      lparam: LPARAM,
@@ -11413,7 +11488,58 @@ index d0da5e7..b590617 100644
          assert_eq!((input.client().left, input.client().top), (20, 30));
          // A composer laid out 50 points higher (the list above it shrank).
          view.state_mut().frame.origin.y = Points(-20.0);
-@@ -4584,7 +5172,7 @@ mod tests {
+@@ -4422,6 +5010,20 @@ mod tests {
+     /// the same D2D / GDI rendering path as [`InputState::record`], and returns
+     /// its alpha plane and ink bounding box `(left, top, right, bottom)`.
+     fn render_input(input: &InputState) -> (Vec<u8>, Option<InkBounds>) {
++        let alpha: Vec<u8> = render_pixels(input).iter().map(|p| p[3]).collect();
++        let mut bounds: Option<InkBounds> = None;
++        for (i, _) in alpha.iter().enumerate().filter(|&(_, &a)| a > 40) {
++            let (x, y) = (i as u32 % 360, i as u32 / 360);
++            bounds = Some(match bounds {
++                None => (x, y, x, y),
++                Some((l, t, r, b)) => (l.min(x), t.min(y), r.max(x), b.max(y)),
++            });
++        }
++        (alpha, bounds)
++    }
++
++    /// The field drawn on a clear 360 × 120 target: premultiplied BGRA.
++    fn render_pixels(input: &InputState) -> Vec<[u8; 4]> {
+         use windows::Win32::Graphics::{
+             Direct2D::{
+                 Common::{
+@@ -4539,26 +5141,16 @@ mod tests {
+             )
+             .expect("CopyFromBitmap");
+             let mapped = read.Map(D2D1_MAP_OPTIONS_READ).expect("Map");
+-            let mut alpha = Vec::with_capacity((w * h) as usize);
+-            let mut bounds: Option<(u32, u32, u32, u32)> = None;
++            let mut pixels = Vec::with_capacity((w * h) as usize);
+             for y in 0..h {
+                 let row = std::slice::from_raw_parts(
+                     mapped.bits.add((y * mapped.pitch) as usize),
+                     (w * 4) as usize,
+                 );
+-                for x in 0..w {
+-                    let a = row[(x * 4 + 3) as usize];
+-                    alpha.push(a);
+-                    if a > 40 {
+-                        bounds = Some(match bounds {
+-                            None => (x, y, x, y),
+-                            Some((l, t, r, b)) => (l.min(x), t.min(y), r.max(x), b.max(y)),
+-                        });
+-                    }
+-                }
++                pixels.extend(row.chunks_exact(4).map(|p| [p[0], p[1], p[2], p[3]]));
+             }
+             read.Unmap().expect("Unmap");
+-            (alpha, bounds)
++            pixels
+         }
+     }
+ 
+@@ -4584,7 +5176,7 @@ mod tests {
              &view,
              Bounds::new(Point::default(), Size::new(Points(340.0), Points(100.0))),
          );
@@ -11422,7 +11548,77 @@ index d0da5e7..b590617 100644
          (view, input, cfg)
      }
  
-@@ -4691,6 +5279,9 @@ mod tests {
+@@ -4615,6 +5207,69 @@ mod tests {
+         assert!(!acetate_off(&input));
+     }
+ 
++    /// What RichEdit draws for selected text: the field's own pair, exactly,
++    /// and the system's while a contrast theme is on, by the real setting
++    /// again once Windows tells of a change.
++    #[test]
++    fn an_explicit_selection_color_draws_as_set_until_a_contrast_theme() {
++        use windows::Win32::Graphics::Gdi::{COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT, GetSysColor};
++        let surface = Surface::new(Default::default());
++        let (view, input, mut cfg) = make_input_with_family(&surface, 507, "Segoe UI", "MMMM");
++        cfg.style.font_size = Points(48.0);
++        cfg.style.color = Color(0xf5f3_ffff);
++        cfg.selection_color = Some(Color(0x6659_e9ff));
++        config(&surface, &view, &cfg);
++        focus_editor(&input);
++        set_selection(&view, 0, 4);
++        // The selection's fill, its commonest color, and whether the ink shows on it.
++        let drawn = |ink: COLORREF| {
++            let pixels = render_pixels(&input);
++            let mut counts = std::collections::HashMap::new();
++            for p in pixels.iter().filter(|p| p[3] == 255) {
++                *counts.entry([p[2], p[1], p[0]]).or_insert(0) += 1;
++            }
++            let near = |p: &[u8; 3]| {
++                let ink = ink.0.to_le_bytes();
++                p.iter().zip(ink).all(|(&a, b)| a.abs_diff(b) <= 8)
++            };
++            let inked = counts.keys().any(near);
++            let fill = counts
++                .into_iter()
++                .max_by_key(|&(_, n)| n)
++                .expect("a selection")
++                .0;
++            (
++                COLORREF(u32::from_le_bytes([fill[0], fill[1], fill[2], 0])),
++                inked,
++            )
++        };
++        let ink = colorref(cfg.style.color);
++        let own = (colorref(Color(0x6659_e9ff)), true);
++        let real = crate::system::high_contrast();
++        crate::system::simulate_high_contrast(false);
++        assert_eq!(drawn(ink), own);
++
++        crate::system::simulate_high_contrast(true);
++        // SAFETY: plain queries.
++        let (back, text) = unsafe {
++            (
++                GetSysColor(COLOR_HIGHLIGHT),
++                GetSysColor(COLOR_HIGHLIGHTTEXT),
++            )
++        };
++        let system = (COLORREF(back), true);
++        assert_eq!(drawn(COLORREF(text)), system);
++
++        crate::system::simulate_high_contrast(!real);
++        crate::system::settings_changed(&surface);
++        let (ink, pair) = if real {
++            (COLORREF(text), system)
++        } else {
++            (ink, own)
++        };
++        assert_eq!(drawn(ink), pair);
++    }
++
+     #[test]
+     fn families() {
+         assert_eq!(family(Some("ui-monospace")), "Consolas");
+@@ -4691,6 +5346,9 @@ mod tests {
      fn registered_font_resolves_and_renders_after_input_creation() {
          use nsh_core::TextEngine;
  
@@ -11432,7 +11628,7 @@ index d0da5e7..b590617 100644
          let surface = Surface::new(Default::default());
          let (view, input, cfg) =
              make_input_with_family(&surface, 201, "PacifInp, Consolas, monospace", "gpMM");
-@@ -4884,6 +5475,7 @@ mod tests {
+@@ -4884,6 +5542,7 @@ mod tests {
                  id: 30,
                  text: "a".into(),
                  count: 0,
@@ -11440,7 +11636,7 @@ index d0da5e7..b590617 100644
              },
          ]);
          let view = surface.mounter.borrow().views.get(30).unwrap();
-@@ -4897,6 +5489,7 @@ mod tests {
+@@ -4897,6 +5556,7 @@ mod tests {
                  id: 30,
                  text: "A".into(),
                  count: 0,
@@ -11448,7 +11644,7 @@ index d0da5e7..b590617 100644
              },
              MountItem::Command {
                  id: 30,
-@@ -4985,7 +5578,7 @@ mod tests {
+@@ -4985,7 +5645,7 @@ mod tests {
          input.follow(&view);
  
          // Editing the text marks RichEdit dirty and re-records once.
@@ -11457,7 +11653,7 @@ index d0da5e7..b590617 100644
          draw_once();
          assert_eq!(input.record_count.get(), after_focus + 1);
  
-@@ -5239,6 +5832,10 @@ mod tests {
+@@ -5239,6 +5899,10 @@ mod tests {
  
      #[test]
      fn failed_composition_end_migration_preserves_pending_gdi_until_retry_succeeds() {
@@ -11468,7 +11664,7 @@ index d0da5e7..b590617 100644
          let surface = Surface::new(Default::default());
          surface.resized((400, 200), 1.0);
          let (view, input, cfg) = make_input_with_family(&surface, 502, "Segoe UI", "alpha beta");
-@@ -5446,6 +6043,7 @@ mod tests {
+@@ -5446,6 +6110,7 @@ mod tests {
                  EventPayload::Text {
                      text: "a你b".into(),
                      count: 1,
@@ -11476,7 +11672,7 @@ index d0da5e7..b590617 100644
                  },
              )]
          );
-@@ -5713,7 +6311,7 @@ mod tests {
+@@ -5713,7 +6378,7 @@ mod tests {
              &view,
              Bounds::new(Point::default(), Size::new(Points(200.0), Points(40.0))),
          );
@@ -11485,7 +11681,7 @@ index d0da5e7..b590617 100644
          focus(&view);
          set_selection(&view, 5, 5);
  
-@@ -5814,7 +6412,7 @@ mod tests {
+@@ -5814,7 +6479,7 @@ mod tests {
          // cannot identify the edited span: only the actual inserted run must get
          // `0x0411`, neighboring sentinel runs (`0x0804`) stay untouched, and
          // single-step undo remains intact.

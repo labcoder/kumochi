@@ -5010,6 +5010,20 @@ mod tests {
     /// the same D2D / GDI rendering path as [`InputState::record`], and returns
     /// its alpha plane and ink bounding box `(left, top, right, bottom)`.
     fn render_input(input: &InputState) -> (Vec<u8>, Option<InkBounds>) {
+        let alpha: Vec<u8> = render_pixels(input).iter().map(|p| p[3]).collect();
+        let mut bounds: Option<InkBounds> = None;
+        for (i, _) in alpha.iter().enumerate().filter(|&(_, &a)| a > 40) {
+            let (x, y) = (i as u32 % 360, i as u32 / 360);
+            bounds = Some(match bounds {
+                None => (x, y, x, y),
+                Some((l, t, r, b)) => (l.min(x), t.min(y), r.max(x), b.max(y)),
+            });
+        }
+        (alpha, bounds)
+    }
+
+    /// The field drawn on a clear 360 × 120 target: premultiplied BGRA.
+    fn render_pixels(input: &InputState) -> Vec<[u8; 4]> {
         use windows::Win32::Graphics::{
             Direct2D::{
                 Common::{
@@ -5127,26 +5141,16 @@ mod tests {
             )
             .expect("CopyFromBitmap");
             let mapped = read.Map(D2D1_MAP_OPTIONS_READ).expect("Map");
-            let mut alpha = Vec::with_capacity((w * h) as usize);
-            let mut bounds: Option<(u32, u32, u32, u32)> = None;
+            let mut pixels = Vec::with_capacity((w * h) as usize);
             for y in 0..h {
                 let row = std::slice::from_raw_parts(
                     mapped.bits.add((y * mapped.pitch) as usize),
                     (w * 4) as usize,
                 );
-                for x in 0..w {
-                    let a = row[(x * 4 + 3) as usize];
-                    alpha.push(a);
-                    if a > 40 {
-                        bounds = Some(match bounds {
-                            None => (x, y, x, y),
-                            Some((l, t, r, b)) => (l.min(x), t.min(y), r.max(x), b.max(y)),
-                        });
-                    }
-                }
+                pixels.extend(row.chunks_exact(4).map(|p| [p[0], p[1], p[2], p[3]]));
             }
             read.Unmap().expect("Unmap");
-            (alpha, bounds)
+            pixels
         }
     }
 
@@ -5201,6 +5205,69 @@ mod tests {
         cfg.selection_color = None;
         config(&surface, &view, &cfg);
         assert!(!acetate_off(&input));
+    }
+
+    /// What RichEdit draws for selected text: the field's own pair, exactly,
+    /// and the system's while a contrast theme is on, by the real setting
+    /// again once Windows tells of a change.
+    #[test]
+    fn an_explicit_selection_color_draws_as_set_until_a_contrast_theme() {
+        use windows::Win32::Graphics::Gdi::{COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT, GetSysColor};
+        let surface = Surface::new(Default::default());
+        let (view, input, mut cfg) = make_input_with_family(&surface, 507, "Segoe UI", "MMMM");
+        cfg.style.font_size = Points(48.0);
+        cfg.style.color = Color(0xf5f3_ffff);
+        cfg.selection_color = Some(Color(0x6659_e9ff));
+        config(&surface, &view, &cfg);
+        focus_editor(&input);
+        set_selection(&view, 0, 4);
+        // The selection's fill, its commonest color, and whether the ink shows on it.
+        let drawn = |ink: COLORREF| {
+            let pixels = render_pixels(&input);
+            let mut counts = std::collections::HashMap::new();
+            for p in pixels.iter().filter(|p| p[3] == 255) {
+                *counts.entry([p[2], p[1], p[0]]).or_insert(0) += 1;
+            }
+            let near = |p: &[u8; 3]| {
+                let ink = ink.0.to_le_bytes();
+                p.iter().zip(ink).all(|(&a, b)| a.abs_diff(b) <= 8)
+            };
+            let inked = counts.keys().any(near);
+            let fill = counts
+                .into_iter()
+                .max_by_key(|&(_, n)| n)
+                .expect("a selection")
+                .0;
+            (
+                COLORREF(u32::from_le_bytes([fill[0], fill[1], fill[2], 0])),
+                inked,
+            )
+        };
+        let ink = colorref(cfg.style.color);
+        let own = (colorref(Color(0x6659_e9ff)), true);
+        let real = crate::system::high_contrast();
+        crate::system::simulate_high_contrast(false);
+        assert_eq!(drawn(ink), own);
+
+        crate::system::simulate_high_contrast(true);
+        // SAFETY: plain queries.
+        let (back, text) = unsafe {
+            (
+                GetSysColor(COLOR_HIGHLIGHT),
+                GetSysColor(COLOR_HIGHLIGHTTEXT),
+            )
+        };
+        let system = (COLORREF(back), true);
+        assert_eq!(drawn(COLORREF(text)), system);
+
+        crate::system::simulate_high_contrast(!real);
+        crate::system::settings_changed(&surface);
+        let (ink, pair) = if real {
+            (COLORREF(text), system)
+        } else {
+            (ink, own)
+        };
+        assert_eq!(drawn(ink), pair);
     }
 
     #[test]

@@ -105,6 +105,9 @@ impl Timers for Mac {
 }
 
 impl Scheme for Mac {
+    /// `AppKit` resolves its own in the look's appearance, in the highlight colour the person chose.
+    const THEMED_SELECTION: bool = false;
+
     /// The system's appearance as System Settings keeps it, which the app's own appearance, set
     /// by the look, leaves alone; light when the key is absent.
     // shortcut: read once on a Mac, in Dark, where the drawing took the dark look; Light, Auto appearance and how soon a change is seen are unchecked, check them at the first-light desk session.
