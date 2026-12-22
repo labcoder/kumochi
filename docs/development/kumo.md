@@ -256,6 +256,9 @@ GPUI keeps `decide`, `place` and its own sizes.
   generation, a window that went, or an Esc or Quit in either drain ends in no seat. It never arms a
   window, so closing the named one can't drop him on what was behind it. That carry is over either
   way. Drag generations only grow, so a late read or drop of an earlier one changes nothing.
+- **Cancelling.** `Event::Cancel` names no drag: it ends whatever carry is under way. The pull's
+  owner checks a stamped Esc against the live drag when it delivers it, inside `land`'s drains too,
+  and only then sends `Cancel`. A late Esc from an earlier drag must never reach the carry.
 - **The watch.** The `Seat` keeps the carry's generation, and the caller keeps that watch running
   for as long as the seat lasts. A move the last drain found makes the first look read again.
 - **Where he stands.** On the middle of the window's top edge. With no room above, as in a maximized

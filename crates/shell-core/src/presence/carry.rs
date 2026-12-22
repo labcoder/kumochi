@@ -63,7 +63,9 @@ impl fmt::Debug for Sample {
 /// A queued event that can affect a carry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Event {
-    /// Interrupts the drop so it cannot publish.
+    /// Ends whatever carry is under way, whichever drag it belongs to, so it cannot publish. A
+    /// stamped step such as a drag's own Esc is checked against the live drag before it becomes
+    /// this, in a drain too.
     Cancel,
     /// A watched host changed.
     HostChanged {
