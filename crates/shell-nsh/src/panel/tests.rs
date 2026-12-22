@@ -1487,6 +1487,116 @@ pub(super) fn activate_tab(core: &mut Core<TextEngine>, id: NodeId) {
 }
 
 #[test]
+fn settings_sidebar_reveals_each_section_at_large_text() {
+    use nsh_core::tailwind::state::{FOCUS_VISIBLE, FOCUSED};
+
+    let extent = size(px(520.0), px(480.0));
+    let mut core = Core::new(TextEngine::default(), extent);
+    core.set_content_culling(true);
+    core.set_tokens(crate::ui::theme::tokens().expect("product theme"));
+    core.set_font_scale(2.25);
+    core.set_environment(Environment {
+        font_scale: 2.25,
+        ..shown_at(Os::Windows, extent, 1.0)
+    });
+    core.mount_root(&Root::new::<MountedPanel<true>>(|| ()));
+    let mut items = turn(&mut core);
+    activate_tab(&mut core, tab_node(&items, "Settings"));
+    items.extend(turn(&mut core));
+    let scroll = path_from_root(&items, tab_node(&items, "General"))
+        .into_iter()
+        .find_map(|node| {
+            items.iter().rev().find_map(|item| match item {
+                MountItem::ScrollContent { id, size } if *id == node => {
+                    Some((node, size.height - frame_of(&items, node).size.height))
+                }
+                _ => None,
+            })
+        });
+    let panel = nsh_core::Bounds::new(point(px(0.0), px(0.0)), extent);
+    let ring = px(2.0 * kumochi_shell_core::button::RING);
+    for name in [
+        "General",
+        "Appearance",
+        "Connections",
+        "Models",
+        "Voice",
+        "Shortcut",
+        "Privacy",
+        "About",
+    ] {
+        let tab = tab_node(&items, name);
+        let target = reveal_settings_tab(&mut core, scroll, panel, tab, px(0.0), name, ring);
+        assert!(core.component_event(
+            tab,
+            EventKind::Press,
+            &EventPayload::Press(PressEvent {
+                page_position: target.center(),
+                clicks: 1,
+                ..Default::default()
+            })
+        ));
+        items.extend(turn(&mut core));
+        let selected = items
+            .iter()
+            .rev()
+            .find_map(|item| match item {
+                MountItem::ViewProps { id, props } if *id == tab => Some(props),
+                _ => None,
+            })
+            .expect("the selected tab stays mounted");
+        assert!(selected.accessibility.state.selected && selected.focus_stop(true));
+        core.set_states(tab, FOCUSED | FOCUS_VISIBLE);
+        items.extend(turn(&mut core));
+        assert!(
+            items.iter().rev().find_map(|item| match item {
+                MountItem::ViewStyle { id, style } if *id == tab =>
+                    Some(style.outline.is_visible()),
+                _ => None,
+            }) == Some(true)
+        );
+        for from in [px(0.0), scroll.map_or(px(0.0), |(_, end)| end)] {
+            reveal_settings_tab(&mut core, scroll, panel, tab, from, name, ring);
+        }
+        core.set_states(tab, 0);
+        items.extend(turn(&mut core));
+    }
+}
+
+fn reveal_settings_tab(
+    core: &mut Core<TextEngine>,
+    scroll: Option<(NodeId, Points)>,
+    panel: nsh_core::Bounds<Points>,
+    tab: NodeId,
+    offset: Points,
+    name: &str,
+    ring: Points,
+) -> nsh_core::Bounds<Points> {
+    let bounds = |core: &Core<TextEngine>, node| {
+        let m = core.measure(node).expect("the mounted tab has a frame");
+        nsh_core::Bounds::new(m.page, m.frame.size)
+    };
+    let mut clip = panel;
+    if let Some((id, end)) = scroll {
+        clip = bounds(core, id);
+        core.set_scroll_offset(id, point(px(0.0), offset), 0);
+        let target = bounds(core, tab);
+        let delta = nsh_core::scroll::reveal_focus_delta(
+            target.top() - clip.top(),
+            target.bottom() - clip.top(),
+            clip.size.height,
+        );
+        core.set_scroll_offset(id, point(px(0.0), (offset + delta).clamp(px(0.0), end)), 0);
+    }
+    let target = bounds(core, tab);
+    assert!(
+        target.top() - ring >= clip.top() && target.bottom() + ring <= clip.bottom(),
+        "{name} and its focus ring must fit the visible clip; tab {target:?}, clip {clip:?}",
+    );
+    target
+}
+
+#[test]
 fn the_panel_and_bare_settings_offer_the_shortcut_controls() {
     fn offers_the_shortcut(mut core: Core<TextEngine>, items: &[MountItem]) {
         activate_tab(&mut core, tab_node(items, "Shortcut"));
