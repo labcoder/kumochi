@@ -1001,8 +1001,15 @@ endpoint, a model, the tag the saver keeps for them, and whether the user said y
 pictures) or `None` to remove it. As the brain starts, `Brain::check_saved_server` starts one for
 the server in [`local_server`](settings.md#config-keys), before it serves shell requests. While
 `LOCAL_CHAT` is off `LoopbackEndpoint::configured` refuses its address, so the route reads
-`LocalOff` and nothing is contacted. No later check starts yet: a server that wasn't running then
-stays unavailable until a restart.
+`LocalOff` and nothing is contacted. Saving, changing or removing the server in
+[settings](settings.md#config-keys) starts a check at once, and `CheckLocalServer` starts another for
+a server that wasn't running. Nothing checks again on its own.
+
+The shell follows it in `ControlToShell::LocalServer`: the saved address, model id and pictures
+answer, and `Checking`, `Ready { pictures }` or `Unavailable` with the reason. It's sent on connect
+when a server is saved and whenever a check starts or ends, and is `None` once the server is removed.
+`Ready`'s `pictures` is what the server will be sent, so it can be off when the user said yes and the
+server's list says the model reads text alone.
 
 **Two names.** The server's own id for its model is a `LocalModelId`, kept exactly as the server
 lists it: 1 to 1,024 bytes on one line, not all spaces, with no control characters. `llama-server`
@@ -1015,7 +1022,7 @@ model list shows the id itself, or only the file's name when it's a full path.
 
 ```mermaid
 sequenceDiagram
-    participant S as Start-up, later the saver
+    participant S as Start-up or settings
     participant B as Brain
     participant P as Probe task
     participant L as Local server
@@ -1093,15 +1100,12 @@ that screenshots may be sent to this server. A valid loopback address the user w
 `config.toml` by hand counts as typed in, but the yes covers only the endpoint and model it was
 given for.
 
-**Before it can be switched on.** A settings path that saves the server and checks it again, with
-the note and the separate yes above.
-The settings writer must store each endpoint and model with its tag, keep the tag only while
-both are unchanged, and draw a fresh one for any change (clearing and re-adding one included).
-It must also store the yes to pictures, as `local_server`'s `pictures`: the endpoint and model it
-was given for. When either no longer matches the server's own, pictures stay off until the user
-says yes again. The store can't stand in for that: it refuses a tag under another endpoint or
-model only once a chat has stored a turn under that tag. A build that doesn't know the table
-ignores it and keeps it.
+**The saved yes.** The settings writer stores the yes to pictures with the endpoint and model it was
+given for. When either no longer matches the server's own, pictures stay off until the user says yes
+again. The store can't stand in for that: it refuses a tag under another endpoint or model only once
+a chat has stored a turn under that tag. A build that doesn't know the table ignores it and keeps it.
+
+**Before it can be switched on.** The Settings view, with the note and the separate yes above.
 Pictures also need:
 
 - **The waits, from the recordings.** On the reference machine, a warm 2 MiB pictured round
