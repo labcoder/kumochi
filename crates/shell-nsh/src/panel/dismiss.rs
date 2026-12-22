@@ -802,7 +802,7 @@ mod tests {
         fn draws(&self, node: NodeId) -> bool {
             self.items.iter().any(|item| {
                 matches!(item, MountItem::Canvas { id, drawing }
-                    if drawing.ops.iter().any(|op| matches!(op, CanvasOp::Stroke(..)))
+                    if drawing.ops.iter().any(|op| matches!(op, CanvasOp::Stroke(Some(path)) if !path.is_empty()))
                         && path_from_root(&self.items, *id).contains(&node))
             })
         }
