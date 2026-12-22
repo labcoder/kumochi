@@ -1365,7 +1365,7 @@ fn a_local_models_drawing_is_read_only_by_its_own_server() {
 }
 
 /// All a cloud run hears of a local scene is that its name is taken, whatever header it sends,
-/// live or restored; and one it began before the local run stored that name is refused the same.
+/// live or restored.
 #[test]
 fn a_cloud_run_hears_only_that_a_local_scenes_name_is_taken() {
     use crate::context::ConnectionTag;
@@ -1385,13 +1385,16 @@ fn a_cloud_run_hears_only_that_a_local_scenes_name_is_taken() {
     let (mut restored, _) = Drawing::recover(store.visible());
     let mut heard = Vec::new();
     for (drawing, runs) in [(&mut drawing, [2, 3]), (&mut restored, [4, 5])] {
-        for (run, alt, object) in [(runs[0], "secret", "secret"), (runs[1], "other", "b")] {
+        for (run, begin, object) in [
+            (runs[0], begin("taken", "secret"), "secret"),
+            (runs[1], sized("taken"), "b"),
+        ] {
             let out = store.run(
                 drawing,
                 call(
                     run,
                     &format!("c{run}"),
-                    envelope(&begin("taken", alt), &[text("b", object)]),
+                    envelope(&begin, &[text("b", object)]),
                 ),
             );
             assert_eq!(error(&out.calls[0]), ErrorCode::SceneCleared);
@@ -1402,6 +1405,69 @@ fn a_cloud_run_hears_only_that_a_local_scenes_name_is_taken() {
     assert_eq!(heard.len(), 1, "one answer for all four: {heard:?}");
     assert!(!heard[0].contains("secret"), "{heard:?}");
     assert_eq!(store.log(SceneId(1)).len(), 1, "nothing was drawn in it");
+}
+
+/// A cloud call under way loses its scene the moment a local run is in it: whether that run drew
+/// in a scene the call had begun, or stored its name first under another header.
+#[test]
+fn a_cloud_call_under_way_loses_a_scene_a_local_run_drew_in() {
+    use crate::context::ConnectionTag;
+
+    let mut heard = Vec::new();
+    for stored in [true, false] {
+        let mut drawing = Drawing::default();
+        let mut store = Store::default();
+        if stored {
+            let first = args("plan", &[text("a", "a")]);
+            store.run(&mut drawing, call(1, "c1", first));
+        }
+        store.run(&mut drawing, record_of(2, "c2", 0, &begin("plan", "")));
+        drawing.local_author(RunId(3), ConnectionTag(7));
+        let begins = if stored {
+            begin("plan", "")
+        } else {
+            sized("plan")
+        };
+        let mut out = store.run(
+            &mut drawing,
+            call(3, "c3", envelope(&begins, &[text("b", "secret")])),
+        );
+        if stored {
+            out = store.run(
+                &mut drawing,
+                record_of(2, "c2", 1, &step(&text("c", "mine"))),
+            );
+        }
+        let end = (out.calls.iter().find(|end| end.run == RunId(2))).expect("the call ended");
+        assert_eq!(error(end), ErrorCode::SceneCleared, "{stored}");
+        heard.push(end.tool_text());
+    }
+    assert!(
+        heard.iter().all(|text| !text.contains("secret")),
+        "{heard:?}"
+    );
+}
+
+/// Past the most scenes shown at once, a cloud run's new one takes a local scene's place before
+/// one it can see, so its own going never tells it there were others.
+#[test]
+fn a_cloud_scene_takes_a_local_ones_place_before_its_own() {
+    use crate::context::ConnectionTag;
+
+    let mut drawing = Drawing::default();
+    let mut store = Store::default();
+    let most = u64::try_from(kumochi_protocol::message::MAX_VISIBLE_SCENES).expect("small");
+    for run in 1..=most + 1 {
+        if (2..=most).contains(&run) {
+            drawing.local_author(RunId(run), ConnectionTag(7));
+        }
+        let args = args(&format!("s{run}"), &[text("a", "a")]);
+        let out = store.run(&mut drawing, call(run, &format!("c{run}"), args));
+        assert_eq!(out.calls[0].error, None);
+    }
+    let shown: Vec<_> = store.visible().iter().map(|row| row.scene.0).collect();
+    let kept: Vec<_> = (1..=most + 1).filter(|&scene| scene != 2).collect();
+    assert_eq!(shown, kept);
 }
 
 /// A cloud run never hears that local scenes fill what all scenes share: they leave the screen and

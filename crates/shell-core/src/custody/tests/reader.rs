@@ -81,6 +81,34 @@ fn an_emptied_field_forgets_whose_its_words_were() {
     let _ = permit(press(&mut c, typed(home, 2), cloud("a")));
 }
 
+/// The sent words left the field and took the mark with them, so what is typed next is the
+/// person's own.
+#[test]
+fn words_typed_after_a_local_send_are_nobodys_yet() {
+    let mut c = Custody::default();
+    let cleared = sent_to(&mut c, &Reader::Local);
+    let _ = c.heard(named(1, 5, MAIN));
+    let _ = permit(press(&mut c, typed(cleared, 1), cloud("a")));
+}
+
+/// Words that join a waiting item later don't make the local ones in it anyone's.
+#[test]
+fn an_item_stays_local_whatever_joins_it() {
+    for order in [[Reader::Local, cloud("a")], [cloud("a"), Reader::Local]] {
+        let mut c = Custody::default();
+        let field = typed(boxed(&mut c, 1, SlotKey::Kumo), 1);
+        assert_eq!(c.leave(field, "draft".into()), None);
+        for reader in &order {
+            assert_eq!(c.spoken_home(SlotKey::Kumo, "said".into(), reader), None);
+        }
+        let (field, draft) = mount(&mut c, 2, PANEL, Field::Box, SlotKey::Kumo);
+        let write = c.restore(field, &draft).expect("restores");
+        assert_eq!(write.words, "said\n\nsaid\n\ndraft");
+        let field = apply(&mut c, &write);
+        reminded(press(&mut c, field, cloud("a")));
+    }
+}
+
 #[test]
 fn only_words_that_were_local_get_the_line() {
     for (first, then, local) in [
