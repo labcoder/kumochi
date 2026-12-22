@@ -695,7 +695,8 @@ impl Pages<'_> {
                  END,
                  r.screen, r.state = 'active', r.state = 'failed', e.created_ms,
                  CASE WHEN octet_length(r.reason) <= ?7 THEN {reason} END,
-                 (SELECT x.repeat FROM runs x WHERE e.kind = 'user' AND x.repeats = e.id)
+                 (SELECT x.repeat FROM runs x WHERE e.kind = 'user' AND x.repeats = e.id),
+                 r.sent_on IS NOT NULL
                  FROM events e
              JOIN threads t ON t.id = e.thread AND t.state = 'live'
              LEFT JOIN runs r ON e.kind = 'user' AND r.id = e.run AND r.thread = e.thread
@@ -853,6 +854,9 @@ fn user_event_kind(row: &Row<'_>) -> rusqlite::Result<PageEventKind> {
             failure,
             screen,
         });
+    }
+    if failed && row.get(12)? {
+        return Ok(PageEventKind::FailedLocal { failure });
     }
     Ok(match (failed, failure, screen) {
         (false, _, None) => PageEventKind::User,

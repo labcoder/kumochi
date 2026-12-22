@@ -32,8 +32,8 @@ use crate::coordinator::{
 use crate::dispatch::Committed;
 use crate::platform::SessionLock;
 use crate::store::{
-    Begun, Cancel, Copied, Deletion, EventKind, LocalBind, LocalClaim, NewEvent, Side, Store,
-    StoreError, Swap, UnsentScreen, cleared_body,
+    Begun, Cancel, Claim, Copied, Deletion, EventKind, LocalBind, LocalClaim, NewEvent, Side,
+    Store, StoreError, Swap, UnsentScreen, cleared_body,
 };
 use attention::Attention;
 use page_reader::{Barrier, Checkpoints, Exit, Read};
@@ -1027,6 +1027,18 @@ fn serve_op(
             purger.op_arrived(store);
             false
         }
+        StoreOp::ReachedCloud { run, to } => {
+            purger.op_arriving();
+            if store
+                .reconnect()
+                .and_then(|()| store.reached_cloud(run, &to))
+                .is_err()
+            {
+                tracing::warn!("a sent turn's words weren't marked the cloud's; they stay local");
+            }
+            purger.op_arrived(store);
+            false
+        }
         StoreOp::BeginTurn {
             thread,
             title,
@@ -1051,14 +1063,14 @@ fn serve_op(
                     Err(reason) => Input::TurnRefused { run, reason },
                     Ok(local) => {
                         let title = title.as_deref();
-                        let local = local.as_ref().map(LocalTurn::claim);
+                        let claim = claim(local.as_ref(), &audience);
                         match store.begin_routed_turn(
                             (thread, title),
                             run,
                             &text,
                             screen,
                             replaced,
-                            local,
+                            claim,
                         )? {
                             LocalBind::Bound => Input::TurnStored { run },
                             LocalBind::Moved => Input::TurnRefused {
@@ -1083,23 +1095,24 @@ fn serve_op(
             run,
             repeats: (event, how),
             local_default,
+            audience,
             local,
             replaced,
         } => write(store, purger, acks, run, "repeat", |store| {
-            let reason =
-                match turn_route(store, thread, (local_default, &Audience::Any), local, None)? {
-                    Err(reason) => reason,
-                    Ok(local) => {
-                        let claim = local.as_ref().map(LocalTurn::claim);
-                        match store.begin_repeat(thread, run, event, how, claim, replaced)? {
-                            Begun::Stored => return Ok(Input::TurnStored { run }),
-                            Begun::Unrepeatable => ErrorKey::NotRepeatable.into(),
-                            Begun::LocalMoved => ErrorKey::LocalMoved.into(),
-                            Begun::LocalUnlisted => ErrorKey::LocalModelGone.into(),
-                            Begun::LocalRefused => crate::coordinator::model_unavailable(),
-                        }
+            let reason = match turn_route(store, thread, (local_default, &audience), local, None)? {
+                Err(reason) => reason,
+                Ok(local) => {
+                    let claim = claim(local.as_ref(), &audience);
+                    match store.begin_repeat(thread, run, event, how, claim, replaced)? {
+                        Begun::Stored => return Ok(Input::TurnStored { run }),
+                        Begun::Unrepeatable => ErrorKey::NotRepeatable.into(),
+                        Begun::Unasked => ErrorKey::LocalUnsent.into(),
+                        Begun::LocalMoved => ErrorKey::LocalMoved.into(),
+                        Begun::LocalUnlisted => ErrorKey::LocalModelGone.into(),
+                        Begun::LocalRefused => crate::coordinator::model_unavailable(),
                     }
-                };
+                }
+            };
             Ok(Input::TurnRefused { run, reason })
         }),
         StoreOp::CommitStep {
@@ -1256,6 +1269,16 @@ impl LocalTurn {
             slug: &self.slug,
             default: self.default.as_ref(),
         }
+    }
+}
+
+/// Who a turn [`turn_route`] let through is stored for: the local server that answers it, else the
+/// cloud model its words were sent on to by name, else the cloud.
+fn claim<'a>(local: Option<&'a LocalTurn>, audience: &'a Audience) -> Claim<'a> {
+    match (local, audience) {
+        (Some(local), _) => Claim::Local(local.claim()),
+        (None, Audience::SentOn(to)) => Claim::SentOn(to),
+        (None, Audience::Any | Audience::Local) => Claim::Cloud,
     }
 }
 

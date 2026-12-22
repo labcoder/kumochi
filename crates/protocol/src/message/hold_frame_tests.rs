@@ -108,6 +108,24 @@ fn words_for_a_local_model_append_a_data_tag() {
 }
 
 #[test]
+fn a_repeat_sent_on_by_name_appends_a_data_tag() {
+    let repeat = DataToBrain::RepeatSentOn {
+        turn: 4,
+        thread: ThreadId(7),
+        event: super::EventId(9),
+        how: super::RepeatHow::AskAgain,
+        working: None,
+        sent_on: super::ScreenRecipient {
+            connection: super::ConnectionKind::ChatGpt,
+            slug: super::ModelSlug::new("luna").unwrap(),
+        },
+    };
+    let bytes = [18, 4, 7, 9, 1, 0, 0, 4, b'l', b'u', b'n', b'a'];
+    assert_eq!(postcard::to_allocvec(&repeat).unwrap(), bytes);
+    assert_eq!(frame::decode::<DataToBrain>(&bytes).unwrap(), repeat);
+}
+
+#[test]
 fn a_repeat_and_its_page_kind_and_refusal_append_their_tags() {
     use super::{
         DeliveryProof, ErrorKey, EventId, HeldScreen, HistoryFailure, HistoryFailureCause,

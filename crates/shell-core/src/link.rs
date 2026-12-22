@@ -2182,6 +2182,7 @@ impl LinkHandle {
             | DataToBrain::ReplaceTask { turn, .. }
             | DataToBrain::LocalText { turn, .. }
             | DataToBrain::Repeat { turn, .. }
+            | DataToBrain::RepeatSentOn { turn, .. }
             | DataToBrain::AskAbout { turn, .. } => Some(*turn),
             DataToBrain::TextSubmit {
                 turn,
@@ -2262,6 +2263,7 @@ impl LinkHandle {
                                     | DataToBrain::ReplaceTask { .. }
                                     | DataToBrain::LocalText { .. }
                                     | DataToBrain::Repeat { .. }
+                                    | DataToBrain::RepeatSentOn { .. }
                                     | DataToBrain::AskAbout { .. }
                             )
                     )

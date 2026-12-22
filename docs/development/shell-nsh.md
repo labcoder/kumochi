@@ -2006,7 +2006,11 @@ repeat on its delivery line: Try again for one that was never sent, whatever its
 repeat carries no picture, and one whose hold reads `Unsent` is labelled Try again without
 the image), and Ask again for one that may have been read (a broken-off answer, an unproven
 delivery, or no recorded delivery), labelled Ask again without the image when it reads `Image`. Not delivered offers none: its cause's
-move mends it. The button's name is its label and the message's words. A press goes to the pump as
+move mends it. A message written for the model on this computer that a cloud model would now get
+(`Shell::repeat`) sends nothing on the first press: its row shows "You wrote this for the model on
+this computer. Press Try again to send it to …", read out politely, and a press under that line sends
+it to that model only. If the model has changed since, the line changes and nothing goes.
+The button's name is its label and the message's words. A press goes to the pump as
 `chat::Input::Repeat`, which asks `Runs` and presses it through custody as a canned press
 (`Custody::press_canned`, sent as `Claimed::Repeat`): it waits for its pair's `TextReady`, and
 one that would stop another task's run asks the box's question first,

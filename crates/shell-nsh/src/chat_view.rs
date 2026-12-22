@@ -4,7 +4,7 @@ use std::{collections::HashMap, rc::Rc, sync::Arc, time::Duration};
 
 use kumochi_protocol::{
     constants::{DEFAULT_ASSISTANT_NAME, DIAGRAM_PICTURES},
-    message::{DraftId, EventId, PageEventKind, ThreadId},
+    message::{DraftId, EventId, PageEventKind, ScreenRecipient, ThreadId},
 };
 use kumochi_shell_core::picker::changed_line;
 use kumochi_shell_core::strings::{Strings, Text};
@@ -363,6 +363,14 @@ impl Conversation {
         self.version.get();
         self.chat
             .with(|chat| self.strings.with(|s| chat.stopped_row(event, s)))
+    }
+
+    /// The line `event`'s repeat shows and the model it names, read again only when the chat's
+    /// version moves.
+    fn repeat_line(self, event: EventId) -> Option<(String, ScreenRecipient)> {
+        self.version.get();
+        self.chat
+            .with(|chat| self.strings.with(|s| chat.repeat_line(event, s)))
     }
 
     /// A saved issue's row, read again only when the chat's version moves.

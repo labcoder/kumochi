@@ -7,7 +7,7 @@ use std::fmt;
 use std::rc::Rc;
 use std::time::Instant;
 
-use kumochi_protocol::message::{Content, GestureId, RunId, ThreadId};
+use kumochi_protocol::message::{Content, GestureId, RunId, ScreenRecipient, ThreadId};
 use kumochi_shell_core::attach::{self, Attachments, Press, Recipient};
 use kumochi_shell_core::custody::{
     self, Answer, Audience, Custody, EditorId, Entered, Field, Heard, Kind, Offer, Pane, Permit,
@@ -663,13 +663,7 @@ impl Model {
                 let Reader::Cloud(to) = shell.reader(self, route) else {
                     return Decided::Nothing;
                 };
-                let model = shell.prefs.model_choices().find(|(connection, model)| {
-                    *connection == to.connection && model.slug == to.slug
-                });
-                let model = model.map_or_else(
-                    || to.slug.as_str().to_owned(),
-                    |(_, model)| model.display_name.as_str().to_owned(),
-                );
+                let model = shell.model_name(&to);
                 self.tell(BoxTold::Remind {
                     editor,
                     line,
@@ -1111,6 +1105,16 @@ impl Shell {
                 Recipient::Unknown
             },
         }
+    }
+
+    /// What a line calls `to`: the name its picker lists it under.
+    pub(super) fn model_name(&self, to: &ScreenRecipient) -> String {
+        (self.prefs.model_choices())
+            .find(|(connection, model)| *connection == to.connection && model.slug == to.slug)
+            .map_or_else(
+                || to.slug.as_str().to_owned(),
+                |(_, model)| model.display_name.as_str().to_owned(),
+            )
     }
 
     /// Who a press on `route` goes to now. A card's task has no choice read by id, so its row

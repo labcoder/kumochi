@@ -1033,6 +1033,13 @@ words were, sent them on to. If any other cloud model would answer when the brai
 it fails with the appended `ErrorKey::LocalUnsent` (tag 71), stores nothing, makes no thread and
 sends nothing, and the shell gives the words back.
 
+`DataToBrain::RepeatSentOn { turn, thread, event, how, working, sent_on }` appends tag 18: a `Repeat` of
+such words, sent on to the model `sent_on` names. The page marks the message that needs it with the
+appended `PageEventKind::FailedLocal { failure }` (tag 16): a failed turn that isn't the cloud's, with its
+recorded failure. A plain `Repeat` of one that a cloud model would answer, or a `RepeatSentOn` that
+another model would, is refused with `LocalUnsent` and changes nothing. Hello
+requires the same build on both sides, so no older peer meets either.
+
 ### Repeating a message
 
 `DataToBrain::Repeat { turn, thread, event, how, working }` appends data-to-brain tag 12. It

@@ -364,6 +364,7 @@ async fn a_repeat_is_stored_once_and_then_refused() {
         run,
         repeats: (event, RepeatHow::TryAgain),
         local_default: crate::config::DefaultIntent::Other(None),
+        audience: crate::coordinator::Audience::Any,
         local: Err(kumochi_protocol::message::ErrorKey::LocalOff.into()),
         replaced: None,
     };
@@ -438,6 +439,7 @@ async fn a_turn_or_repeat_that_replaced_a_tasks_run_notes_it_in_kumos_chat() {
                 run,
                 repeats: (event, RepeatHow::TryAgain),
                 local_default,
+                audience: crate::coordinator::Audience::Any,
                 local: Err(kumochi_protocol::message::ErrorKey::LocalOff.into()),
                 replaced,
             }

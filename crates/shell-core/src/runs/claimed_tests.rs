@@ -141,6 +141,56 @@ fn words_for_the_model_on_this_computer_say_so() {
     }
 }
 
+/// A repeat goes with the cloud model the person sent its words on to, and with no other name: a
+/// plain one leaves the brain to refuse words that are the local model's. Mutation: send a repeat
+/// as it is, whoever its words may go to.
+#[test]
+fn a_repeat_names_the_cloud_model_its_words_were_sent_on_to() {
+    let luna = kumochi_protocol::message::ScreenRecipient {
+        connection: kumochi_protocol::message::ConnectionKind::ChatGpt,
+        slug: kumochi_protocol::message::ModelSlug::new("luna").expect("a slug"),
+    };
+    let (event, how) = (
+        kumochi_protocol::message::EventId(4),
+        kumochi_protocol::message::RepeatHow::TryAgain,
+    );
+    let (turn, thread, working) = (1, MAIN, None);
+    let plain = DataToBrain::Repeat {
+        turn,
+        thread,
+        event,
+        how,
+        working,
+    };
+    let named = DataToBrain::RepeatSentOn {
+        turn,
+        thread,
+        event,
+        how,
+        working,
+        sent_on: luna.clone(),
+    };
+    for (audience, expected) in [
+        (Audience::Any, plain.clone()),
+        (Audience::Local, plain),
+        (Audience::SentOn(luna), named),
+    ] {
+        let mut runs = connected();
+        assert!(runs.ask_repeat(event, how));
+        let mut frame = None;
+        let claim = Claimed::Repeat {
+            offered: Some(how),
+            confirmed: None,
+        };
+        let audio = AudioSession::QueuedRequired;
+        let sent = runs.submit_claimed("", audio, claim, &audience, |sent| {
+            frame = Some(sent);
+            Ok(())
+        });
+        assert_eq!((sent, frame), (Ok(1), Some(expected)));
+    }
+}
+
 #[test]
 fn an_unkept_or_sign_in_end_restores_nothing_of_a_claimed_turn() {
     for key in [ErrorKey::ConfigUnreadable, ErrorKey::SignInNeeded] {

@@ -2,15 +2,16 @@
 
 use kumochi_protocol::message::{
     ConnectionKind, DeliveryProof, Effort, EventId, HistoryFailure, HistoryFailureCause,
-    LocalModelId, ModelChoice, ModelSlug, RepeatHow,
+    LocalModelId, ModelChoice, ModelSlug, RepeatHow, ScreenRecipient,
 };
 
 use super::*;
 use crate::connections::anthropic::tls;
 use crate::context::{ConnectionTag, Route};
+use crate::coordinator::StoreOp;
 use crate::dispatch::ToolOutput;
 use crate::engines::{CallId, Opaque};
-use crate::store::{EventKind, LocalBind, LocalClaim, NewEvent, RunEnd};
+use crate::store::{Claim, EventKind, LocalBind, LocalClaim, NewEvent, RunEnd};
 
 /// In every word a local model was told or said, and in every word of unknown origin.
 const KEPT: &str = "zqxkept";
@@ -47,7 +48,7 @@ fn local_turn(store: &mut Store, thread: ThreadId, title: Option<&str>, run: Run
     let ask = format!("{KEPT} ask shared");
     assert_eq!(
         store
-            .begin_routed_turn((thread, title), run, &ask, None, None, Some(claim))
+            .begin_routed_turn((thread, title), run, &ask, None, None, Claim::Local(claim))
             .expect("stored"),
         LocalBind::Bound
     );
@@ -924,5 +925,407 @@ async fn overtaken(
         (count("runs"), count("threads")),
         (i64::from(replaces), 2),
         "{name}: nothing of it is stored"
+    );
+}
+
+/// The cloud model the person sent local words on to, before another one answers.
+const NAMED: &str = "claude-opus-5-5";
+/// The run of those words, after the two of [`before_sending_on`], and what [`now`] types next.
+const SENT: RunId = RunId(3);
+const NEXT: RunId = RunId(4);
+/// The task a turn with no thread makes.
+const NEW_TASK: ThreadId = ThreadId(4);
+
+/// How a turn sent on to [`NAMED`] ends before any request of it is granted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Cut {
+    /// Its model can't answer: its connection isn't ready.
+    Refused,
+    Stopped,
+    Replaced,
+    /// The shell went away, and the brain started again.
+    ShellLost,
+    /// The brain died with the turn stored, and started again.
+    Crashed,
+}
+
+/// Kumo's chat and a task, each with an answered cloud turn.
+fn before_sending_on(scratch: &Scratch) -> Store {
+    let mut store = Store::open(&scratch.db()).expect("store");
+    store.recover().expect("recover");
+    assert_eq!(store.main_thread().expect("main"), MAIN);
+    cloud_run(&mut store, MAIN, None, RunId(1), "cloudbefore");
+    let title = Some("cloud title");
+    cloud_run(&mut store, CLOUD_TASK, title, RunId(2), "cloudbefore");
+    store
+}
+
+fn model(connection: ConnectionKind, slug: &str) -> ModelChoice {
+    ModelChoice {
+        model: ModelSlug::new(slug).expect("slug"),
+        effort: Effort::Medium,
+        connection,
+    }
+}
+
+fn follow(scratch: &Scratch, choice: &ModelChoice) {
+    std::fs::write(
+        scratch
+            .db()
+            .with_file_name(kumochi_protocol::constants::CONFIG_FILE),
+        format!(
+            "[default_model]\nconnection = \"{:?}\"\nmodel = \"{}\"\neffort = \"Medium\"\n",
+            choice.connection,
+            choice.model.as_str()
+        ),
+    )
+    .expect("a default");
+}
+
+fn recipient(choice: &ModelChoice) -> ScreenRecipient {
+    ScreenRecipient {
+        connection: choice.connection,
+        slug: choice.model.clone(),
+    }
+}
+
+/// A peer whose key lists both models and that answers every request.
+fn answering_peer() -> Scripted {
+    let catalog = || http("application/json", &listing(&[MODEL, NAMED]).to_string());
+    Scripted(Arc::new(Mutex::new(Script {
+        responses: std::iter::once(catalog())
+            .chain((0..12).map(|_| answers("understood")))
+            .collect(),
+        ..Script::default()
+    })))
+}
+
+async fn connected(shell: &mut Shell<tokio::io::DuplexStream>) {
+    while !matches!(shell.next_control().await.expect("control"),
+        Some(ControlToShell::Connections(view)) if view.anthropic == KeyView::Ready)
+    {}
+    while !matches!(shell.data().await, DataToShell::Models { connection, .. }
+        if connection == ConnectionKind::AnthropicKey)
+    {}
+}
+
+async fn submit(shell: &mut Shell<tokio::io::DuplexStream>, message: DataToBrain) {
+    let frame = frame::encode(&message, Pipe::Data).expect("encodes");
+    shell.data_out.write_all(&frame).await.expect("submitted");
+}
+
+/// Reads up to `run`'s `phase`, and its error.
+async fn reached(
+    shell: &mut Shell<tokio::io::DuplexStream>,
+    of: RunId,
+    until: Phase,
+) -> Option<kumochi_protocol::message::UserError> {
+    loop {
+        if let Some(ControlToShell::RunState {
+            run, phase, error, ..
+        }) = shell.next_control().await.expect("control")
+            && run == of
+        {
+            if phase == until {
+                return error;
+            }
+            assert!(
+                matches!(phase, Phase::Thinking | Phase::Answering),
+                "{run:?} ends as {phase:?}: {error:?}"
+            );
+        }
+    }
+}
+
+fn now(turn: u32, thread: ThreadId) -> DataToBrain {
+    DataToBrain::TextSubmit {
+        turn,
+        screen: ScreenChoice::None,
+        thread: Some(thread),
+        text: "now".into(),
+    }
+}
+
+async fn default_to(
+    shell: &mut Shell<tokio::io::DuplexStream>,
+    seen: &mut tokio::sync::mpsc::UnboundedReceiver<crate::runtime::Seen>,
+    choice: &ModelChoice,
+) {
+    let set = kumochi_protocol::message::SettingsOp::SetDefaultModel(choice.clone());
+    shell.send(&ControlToBrain::Settings(set)).await;
+    while !matches!(
+        seen.recv().await.expect("the brain reports"),
+        crate::runtime::Seen::SettingsCommitted
+    ) {}
+}
+
+fn stored_for(scratch: &Scratch, run: RunId) -> (bool, Option<String>, String) {
+    rusqlite::Connection::open(scratch.db())
+        .expect("raw open")
+        .query_row(
+            "SELECT r.cloud, r.sent_on, e.text FROM runs r
+             JOIN events e ON e.run = r.id AND e.kind = 'user' WHERE r.id = ?1",
+            [run.0.cast_signed()],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .expect("the turn")
+}
+
+/// Words sent on to one cloud model stay the local model's until its first request is granted.
+/// However the run ends before that, in Kumo's chat, a task or a new one, the next model's
+/// request, and any job's, leaves them out, while they stay in the chat. Once granted, they are
+/// history like any other. Mutations: store the turn as the cloud's; let any cloud model read a
+/// turn sent on; mark it when its engine starts.
+#[tokio::test]
+async fn words_sent_on_reach_another_cloud_model_only_after_the_one_they_named() {
+    use Cut::{Crashed, Refused, Replaced, ShellLost, Stopped};
+
+    for cut in [
+        None,
+        Some(Refused),
+        Some(Stopped),
+        Some(Replaced),
+        Some(ShellLost),
+        Some(Crashed),
+    ] {
+        for thread in [Some(MAIN), Some(CLOUD_TASK), None] {
+            Box::pin(sent_on_then(cut, thread)).await;
+        }
+    }
+}
+
+#[expect(clippy::too_many_lines, reason = "one scenario, read top to bottom")]
+async fn sent_on_then(cut: Option<Cut>, thread: Option<ThreadId>) {
+    let cut_name = cut.map_or_else(|| "Granted".to_owned(), |cut| format!("{cut:?}"));
+    let name = format!("{cut_name}-{}", thread.map_or(0, |thread| thread.0));
+    let scratch = Scratch::new(&format!("local-sent-on-{name}"));
+    let named = if cut == Some(Cut::Refused) {
+        model(ConnectionKind::ClaudeCode, "opus")
+    } else {
+        model(ConnectionKind::AnthropicKey, NAMED)
+    };
+    let next = model(ConnectionKind::AnthropicKey, MODEL);
+    let vault = seed_key(&scratch);
+    let home = thread.unwrap_or(NEW_TASK);
+    let mut store = before_sending_on(&scratch);
+    if cut == Some(Cut::Crashed) {
+        let title = thread.is_none().then_some(KEPT);
+        let claim = Claim::SentOn(&recipient(&named));
+        store
+            .begin_routed_turn((home, title), SENT, KEPT, None, None, claim)
+            .expect("stored");
+    } else {
+        follow(&scratch, &named);
+    }
+    drop(store);
+    let peer = answering_peer();
+    let sent_on = || DataToBrain::LocalText {
+        turn: 1,
+        thread,
+        working: None,
+        sent_on: Some(recipient(&named)),
+        text: KEPT.into(),
+    };
+    if cut == Some(Cut::ShellLost) {
+        let mut brain = replay_brain(&scratch, vault.clone(), answering_peer(), 0);
+        let begin = brain.hold_store(|op| matches!(op, StoreOp::BeginTurn { .. }));
+        let ((control, data), mut shell) = duplex();
+        let mut tap = Tap::from_env();
+        let client = async {
+            connected(&mut shell).await;
+            submit(&mut shell, sent_on()).await;
+            reached(&mut shell, SENT, Phase::Thinking).await;
+            drop(shell);
+            begin.send(()).expect("the store waits");
+        };
+        let (ended, ()) = timeout(PATIENCE, async {
+            tokio::join!(brain.serve(control, data, &mut tap), client)
+        })
+        .await
+        .unwrap_or_else(|_| panic!("{name}: the shell goes"));
+        assert_eq!(ended, Ended::Lost);
+        brain.close().await;
+        follow(&scratch, &next);
+    }
+    let mut brain = replay_brain(&scratch, vault, peer.clone(), 4);
+    let begin = matches!(cut, Some(Cut::Stopped | Cut::Replaced))
+        .then(|| brain.hold_store(|op| matches!(op, StoreOp::BeginTurn { .. })));
+    let mut seen = brain.observe();
+    let ((control, data), mut shell) = duplex();
+    let mut tap = Tap::from_env();
+    let client = async {
+        connected(&mut shell).await;
+        let mut turn = 1;
+        if !matches!(cut, Some(Cut::ShellLost | Cut::Crashed)) {
+            submit(&mut shell, sent_on()).await;
+            reached(&mut shell, SENT, Phase::Thinking).await;
+            match cut {
+                None => drop(reached(&mut shell, SENT, Phase::Done).await),
+                Some(Cut::Refused) => drop(reached(&mut shell, SENT, Phase::Failed).await),
+                Some(Cut::Stopped) => {
+                    let stop = ControlToBrain::Stop {
+                        run: SENT,
+                        revealed: Vec::new(),
+                    };
+                    shell.send(&stop).await;
+                    reached(&mut shell, SENT, Phase::Interrupted).await;
+                }
+                _ => {}
+            }
+            default_to(&mut shell, &mut seen, &next).await;
+            turn = 2;
+        }
+        submit(&mut shell, now(turn, home)).await;
+        reached(&mut shell, NEXT, Phase::Thinking).await;
+        if let Some(begin) = begin {
+            begin.send(()).expect("the store waits");
+        }
+        reached(&mut shell, NEXT, Phase::Done).await;
+        drop(shell);
+    };
+    let (ended, ()) = timeout(PATIENCE, async {
+        tokio::join!(brain.serve(control, data, &mut tap), client)
+    })
+    .await
+    .unwrap_or_else(|_| panic!("{name}: the next turn is answered"));
+    assert_eq!(ended, Ended::Lost);
+    brain.close().await;
+    let sent = posted(&peer);
+    let turns = |model: &str| -> Vec<&String> {
+        let model = format!("\"model\":\"{model}\"");
+        sent.iter().filter(|body| body.contains(&model)).collect()
+    };
+    let (cloud, still, words) = stored_for(&scratch, SENT);
+    assert_eq!(words, KEPT, "{name}: the chat keeps it");
+    let answer = turns(MODEL)
+        .into_iter()
+        .find(|body| body.contains("now"))
+        .unwrap_or_else(|| panic!("{name}: the next model is asked"));
+    if thread.is_some() {
+        assert!(answer.contains("cloudbefore ask"), "{name}: {answer}");
+    }
+    if cut.is_none() {
+        assert!(turns(NAMED)[0].contains(KEPT), "{name}: it has its words");
+        assert!(answer.contains(KEPT), "{name}: {answer}");
+        assert_eq!((cloud, still), (true, None), "{name}");
+        return;
+    }
+    keeps_quiet(&sent);
+    assert_eq!(turns(NAMED), Vec::<&String>::new(), "{name}");
+    let kind = if cut == Some(Cut::Refused) {
+        "claude_code/opus".to_owned()
+    } else {
+        format!("anthropic_key/{NAMED}")
+    };
+    assert_eq!((cloud, still), (false, Some(kind)), "{name}");
+}
+
+/// Try again and Ask again on words that never reached the cloud model they were sent on to are
+/// that same question again: the brain sends them to no cloud model but the one a new yes names.
+/// Once that one's request is granted, they are history. Mutations: repeat such words with no yes;
+/// check only that there was one, not whom it named.
+#[tokio::test]
+async fn words_that_never_left_are_sent_again_only_to_the_model_a_new_yes_names() {
+    for (how, crashed) in [(RepeatHow::TryAgain, false), (RepeatHow::AskAgain, true)] {
+        for thread in [MAIN, CLOUD_TASK] {
+            Box::pin(sent_again(how, crashed, thread)).await;
+        }
+    }
+}
+
+async fn sent_again(how: RepeatHow, crashed: bool, thread: ThreadId) {
+    let name = format!("{how:?}-{}", thread.0);
+    let scratch = Scratch::new(&format!("local-again-{name}"));
+    let vault = seed_key(&scratch);
+    let named = recipient(&model(ConnectionKind::AnthropicKey, NAMED));
+    let event = {
+        let mut store = before_sending_on(&scratch);
+        store
+            .begin_routed_turn(
+                (thread, None),
+                SENT,
+                KEPT,
+                None,
+                None,
+                Claim::SentOn(&named),
+            )
+            .expect("stored");
+        if !crashed {
+            let refused = RunEnd::Failed(crate::store::Failure::Connection(HistoryFailure {
+                cause: HistoryFailureCause::Refused,
+                delivery: DeliveryProof::NotSent,
+            }));
+            store.end_run(thread, SENT, &[], refused).expect("ended");
+        }
+        let newest = "SELECT max(id) FROM events WHERE kind = 'user'";
+        let event = store
+            .conn_for_tests()
+            .query_row(newest, [], |row| row.get::<_, i64>(0));
+        EventId(event.expect("the turn").cast_unsigned())
+    };
+    let again = |turn, sent_on: Option<ScreenRecipient>| match sent_on {
+        None => DataToBrain::Repeat {
+            turn,
+            thread,
+            event,
+            how,
+            working: None,
+        },
+        Some(sent_on) => DataToBrain::RepeatSentOn {
+            turn,
+            thread,
+            event,
+            how,
+            working: None,
+            sent_on,
+        },
+    };
+    let peer = answering_peer();
+    let mut brain = replay_brain(&scratch, vault, peer.clone(), 4);
+    let ((control, data), mut shell) = duplex();
+    let mut tap = Tap::from_env();
+    let runs = || -> i64 {
+        rusqlite::Connection::open(scratch.db())
+            .expect("raw open")
+            .query_row("SELECT count(*) FROM runs", [], |row| row.get(0))
+            .expect("count")
+    };
+    let client = async {
+        connected(&mut shell).await;
+        for (turn, sent_on) in [(1, None), (2, Some(named.clone()))] {
+            submit(&mut shell, again(turn, sent_on)).await;
+            let run = RunId(SENT.0 + u64::from(turn));
+            assert_eq!(
+                reached(&mut shell, run, Phase::Failed).await,
+                Some(kumochi_protocol::message::ErrorKey::LocalUnsent.into()),
+                "{name}: {turn}"
+            );
+            assert_eq!(runs(), 3, "{name}: {turn}: nothing is stored");
+        }
+        assert_eq!(posted(&peer), Vec::<String>::new(), "{name}");
+        let next = recipient(&model(ConnectionKind::AnthropicKey, MODEL));
+        submit(&mut shell, again(3, Some(next))).await;
+        reached(&mut shell, RunId(6), Phase::Done).await;
+        submit(&mut shell, now(4, thread)).await;
+        reached(&mut shell, RunId(7), Phase::Done).await;
+        drop(shell);
+    };
+    let (ended, ()) = timeout(PATIENCE, async {
+        tokio::join!(brain.serve(control, data, &mut tap), client)
+    })
+    .await
+    .unwrap_or_else(|_| panic!("{name}: the repeat is answered"));
+    assert_eq!(ended, Ended::Lost);
+    brain.close().await;
+    let sent = posted(&peer);
+    assert!(sent[0].contains(KEPT), "{name}: the model it named");
+    let after = sent.iter().find(|body| body.contains("now"));
+    let after = after.expect("the next turn");
+    assert_eq!(after.matches(KEPT).count(), 1, "{name}: once, as history");
+    let named = Some(format!("anthropic_key/{NAMED}"));
+    assert_eq!(stored_for(&scratch, SENT), (false, named, KEPT.to_owned()));
+    assert_eq!(
+        stored_for(&scratch, RunId(6)),
+        (true, None, KEPT.to_owned())
     );
 }

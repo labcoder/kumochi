@@ -234,6 +234,8 @@ texts! {
     TurnUnsentHeld => "turn-unsent-held",
     TurnAlreadySent => "turn-already-sent",
     TurnWrittenForLocal => "turn-written-for-local",
+    ChatTryAgainWrittenForLocal => "chat-try-again-written-for-local",
+    ChatAskAgainWrittenForLocal => "chat-ask-again-written-for-local",
     AnotherTaskWorking => "another-task-working",
     TurnOffline => "turn-offline",
     TurnTooLong => "turn-too-long",

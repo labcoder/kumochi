@@ -11,7 +11,7 @@ use kumochi_protocol::message::{
 use rusqlite::{Connection, OptionalExtension as _, Transaction, params};
 
 use super::choice::StoredChoice;
-use super::threads::{HOLDS_LOCAL, LOCAL_THREAD, Reader, kind_of, local_tag};
+use super::threads::{HOLDS_LOCAL, LOCAL_THREAD, Reader, TIED, kind_of, local_tag};
 use super::{Generation, StoreError, rounds, row_id, sql_id};
 use crate::config::tuning::ContextTuning;
 use crate::context::{Body, ConnectionTag, Item, Summary};
@@ -24,8 +24,10 @@ pub(crate) struct Source {
     /// False while it's being deleted.
     pub(crate) live: bool,
     pub(crate) title: String,
-    /// A local task: its saved route is the local server, so no other route reads it.
+    /// No other thread's cloud request may read it or its title.
     pub(crate) local: bool,
+    /// Its own requests go to a model on this computer alone.
+    pub(crate) tied: bool,
 }
 
 impl fmt::Debug for Source {
@@ -35,6 +37,7 @@ impl fmt::Debug for Source {
             .field("live", &self.live)
             .field("title_bytes", &self.title.len())
             .field("local", &self.local)
+            .field("tied", &self.tied)
             .finish()
     }
 }
@@ -183,8 +186,8 @@ impl Snapshot<'_> {
             .0
             .query_row(
                 &format!(
-                    "SELECT t.kind, t.state = 'live', t.title, {LOCAL_THREAD} FROM threads t
-                     WHERE t.id = ?1"
+                    "SELECT t.kind, t.state = 'live', t.title, {LOCAL_THREAD}, {TIED}
+                     FROM threads t WHERE t.id = ?1"
                 ),
                 params![id],
                 |row| {
@@ -193,6 +196,7 @@ impl Snapshot<'_> {
                         live: row.get(1)?,
                         title: row.get(2)?,
                         local: row.get(3)?,
+                        tied: row.get(4)?,
                     })
                 },
             )
@@ -202,7 +206,8 @@ impl Snapshot<'_> {
 
     /// What `reader` may read of the thread's conversation after `after`, oldest first: the messages
     /// and stored rounds' items and results of the runs stored for it, and for a local server the
-    /// messages of cloud runs too. It reads newest first and stops at the first run boundary past
+    /// messages of cloud runs and of ones sent on that never reached a cloud model. It reads newest
+    /// first and stops at the first run boundary past
     /// `budget` bytes, since older runs couldn't fit the request.
     ///
     /// # Errors
@@ -210,7 +215,7 @@ impl Snapshot<'_> {
     pub(crate) fn conversation(
         &self,
         thread: ThreadId,
-        reader: Reader,
+        reader: Reader<'_>,
         after: Option<EventId>,
         budget: usize,
     ) -> Result<Vec<Item>, StoreError> {
@@ -223,12 +228,14 @@ impl Snapshot<'_> {
              AND e.run NOT IN (SELECT o.run FROM runs r JOIN events o ON o.id = r.repeats
                                WHERE r.thread = ?1 AND o.run IS NOT NULL)
              AND e.kind IN ('user', 'assistant_text', 'note', 'output_item', 'tool_result')
-             AND CASE WHEN ?3 IS NULL THEN s.cloud = 1
-                 ELSE s.local_tag IS ?3 OR (s.cloud = 1 AND e.kind IN ('user', 'assistant_text'))
+             AND CASE WHEN ?3 IS NULL THEN s.cloud = 1 OR (s.id = ?4 AND s.sent_on = ?5)
+                 ELSE s.local_tag IS ?3 OR ((s.cloud = 1 OR s.sent_on IS NOT NULL)
+                                            AND e.kind IN ('user', 'assistant_text'))
                  END
              ORDER BY e.id DESC",
         )?;
-        let mut rows = statement.query(params![thread, after, reader.local_tag()])?;
+        let (run, sent_on) = reader.answering();
+        let mut rows = statement.query(params![thread, after, reader.local_tag(), run, sent_on])?;
         let mut items: Vec<Item> = Vec::new();
         let mut bytes = 0_usize;
         while let Some(row) = rows.next()? {
@@ -474,8 +481,8 @@ impl Snapshot<'_> {
         Ok(excerpt)
     }
 
-    /// A live task's first ask, while its title is still its first words; `None` for the main
-    /// thread, a task being deleted or gone, or one the user or a model titled.
+    /// A live task's first ask in a cloud run, while its title is still its first words; `None` for
+    /// the main thread, a task being deleted or gone, or one the user or a model titled.
     ///
     /// # Errors
     /// Fails when SQLite fails.
@@ -488,6 +495,7 @@ impl Snapshot<'_> {
             .query_row(
                 "SELECT threads.deletion_generation, coalesce(events.text, '')
                  FROM threads JOIN events ON events.thread = threads.id
+                 JOIN runs ON runs.id = events.run AND runs.cloud = 1
                  WHERE threads.id = ?1 AND threads.state = 'live' AND threads.kind = 'thread'
                  AND threads.title_source = 'words' AND events.kind = 'user'
                  ORDER BY events.id LIMIT 1",

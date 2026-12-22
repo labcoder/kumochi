@@ -284,6 +284,8 @@ pub enum Input {
         how: kumochi_protocol::message::RepeatHow,
         /// The one task it may replace.
         working: Option<WorkingTask>,
+        /// The cloud model the user sent its words on to.
+        sent_on: Option<kumochi_protocol::message::ScreenRecipient>,
     },
     /// The user clicked a labelled 3D part: a turn about it, in its drawing's thread.
     Ask {
@@ -965,8 +967,8 @@ struct Run {
     arrived: availability::Arrived,
     /// What the run answers on, from its first admitted build on.
     route: Option<crate::context::Route>,
-    /// The user sent its words on to a cloud model by name.
-    sent_on: bool,
+    /// The cloud model the user sent its words on to, until a request carrying them is granted.
+    sent_on: Option<kumochi_protocol::message::ScreenRecipient>,
     /// The sources of the builds admitted since its first round's, which a key round carries on.
     sent: Vec<ThreadId>,
     key_granted: bool,
@@ -1253,6 +1255,7 @@ struct Begun {
     run: RunId,
     thread: ThreadId,
     begin: Option<StoreOp>,
+    sent_on: Option<kumochi_protocol::message::ScreenRecipient>,
     default: Option<DefaultIntent>,
     arrived: Arrived,
     control: ReadControl,
@@ -1539,7 +1542,8 @@ impl Coordinator {
                 event,
                 how,
                 working,
-            } => self.repeated(turn, thread, (event, how), working, &mut effects),
+                sent_on,
+            } => self.repeated(turn, thread, (event, how), working, sent_on, &mut effects),
             Input::Ask {
                 turn,
                 scene,
@@ -1669,6 +1673,7 @@ impl Coordinator {
                             run: repeat.run,
                             thread: repeat.thread,
                             begin: None,
+                            sent_on: repeat.sent_on,
                             default: repeat.default,
                             arrived: self.arrived_now(),
                             control: ReadControl::new(Instant::now() + self.tuning.wall_clock),
@@ -1921,6 +1926,7 @@ impl Coordinator {
             run: repeat.run,
             thread: repeat.thread,
             begin: None,
+            sent_on: repeat.sent_on,
             default: repeat.default,
             arrived,
             control,
@@ -1948,6 +1954,7 @@ impl Coordinator {
             run: repeat.run,
             thread: repeat.thread,
             begin: None,
+            sent_on: repeat.sent_on.clone(),
             default: repeat.default.clone(),
             arrived,
             control: ReadControl::new(Instant::now() + self.tuning.wall_clock),
@@ -2140,6 +2147,10 @@ impl Coordinator {
                     && self.pictured(screen.route, screen.model.as_ref())
             })
         };
+        let sent_on = match &audience {
+            Audience::SentOn(to) => Some(to.clone()),
+            Audience::Any | Audience::Local => None,
+        };
         let begin = match words {
             Words::Typed(text) => StoreOp::BeginTurn {
                 thread,
@@ -2161,6 +2172,7 @@ impl Coordinator {
                 run,
                 repeats: (event, how),
                 local_default: DefaultIntent::Unknown,
+                audience,
                 local,
                 replaced,
             },
@@ -2171,6 +2183,7 @@ impl Coordinator {
             run,
             thread,
             begin: Some(begin),
+            sent_on,
             default: choice.map(DefaultIntent::from),
             arrived,
             control,
@@ -2211,6 +2224,7 @@ impl Coordinator {
             run,
             thread,
             begin,
+            sent_on,
             default,
             arrived,
             control,
@@ -2218,13 +2232,6 @@ impl Coordinator {
             screen,
             finding,
         } = state;
-        let sent_on = matches!(
-            begin,
-            Some(StoreOp::BeginTurn {
-                audience: Audience::SentOn(_),
-                ..
-            })
-        );
         Run {
             control: crate::recall::control::CancelOnDrop(control),
             id: run,
@@ -2326,16 +2333,15 @@ impl Coordinator {
     /// the user sent on to a cloud model by name to take that model.
     fn turn_waits(&self, thread: ThreadId) -> bool {
         (self.current.live())
-            .is_some_and(|run| run.thread == thread && run.sent_on && run.route.is_none())
+            .is_some_and(|run| run.thread == thread && run.sent_on.is_some() && run.route.is_none())
             || self
                 .ending
                 .iter()
                 .chain(self.current.owned())
                 .any(|run| run.thread == thread && run.begin.is_some())
-            || self
-                .current
-                .repeat()
-                .is_some_and(|repeat| repeat.thread == thread && repeat.begin.is_some())
+            || self.current.repeat().is_some_and(|repeat| {
+                repeat.thread == thread && (repeat.begin.is_some() || repeat.sent_on.is_some())
+            })
     }
 
     /// Queues held turns whose older runs all have their outcomes queued, so the store keeps a

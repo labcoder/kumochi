@@ -313,6 +313,11 @@ that were for the local model, so they never follow a changed model to a cloud o
 - `Reminded` carries a `Reminder`, and the box shows "You wrote this for the model on this computer. Press
   Send again to send it to …". Only a press that carries that line back (`press_under`) for that same model
   sends the words; a different model brings a new line.
+- The brain keeps words sent on as local ones until a request carrying them is granted to that model
+  ([store](store.md#who-a-run-is-for)). Try again and Ask again on a turn that isn't the cloud's
+  (`Mine::for_local`) follow the same rule outside the box: the first press sends nothing and the row
+  names the model that would get the words now, and only a press under that name sends them, as
+  `RepeatSentOn`. Another model gets a line of its own.
 - Edits keep the mark. An emptied field ends it (`emptied`), as does the clear of a sent one.
 
 ```mermaid

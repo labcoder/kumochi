@@ -6,7 +6,7 @@ use kumochi_protocol::message::{LocalModelId, ModelSlug, RunId, ThreadId};
 use rusqlite::{Connection, params};
 
 use super::tests::store_at;
-use super::{LocalBind, LocalClaim, Store, StoreError};
+use super::{Claim, LocalBind, LocalClaim, Store, StoreError};
 use crate::context::ConnectionTag;
 use crate::test_support::Scratch;
 
@@ -570,7 +570,14 @@ fn a_turn_under_a_local_default_keeps_a_task_and_only_marks_kumos_chat() {
     let task = ThreadId(main.0 + 1);
     let mut begin = |thread, title, run, local| {
         store
-            .begin_routed_turn((thread, title), RunId(run), "said", None, None, Some(local))
+            .begin_routed_turn(
+                (thread, title),
+                RunId(run),
+                "said",
+                None,
+                None,
+                Claim::Local(local),
+            )
             .expect("answered")
     };
     assert_eq!(begin(task, Some("new"), 1, other), LocalBind::Unlisted);
@@ -611,6 +618,113 @@ fn a_turn_under_a_local_default_keeps_a_task_and_only_marks_kumos_chat() {
     assert_eq!(marked, [(false, Some(tag.clone())), (false, Some(tag))]);
 }
 
+/// A turn sent on to a cloud model by name is read by that model's requests for it alone, however
+/// its run ends, until [`Store::reached_cloud`] for that same model; then every cloud model reads
+/// it. A model on this computer reads its words throughout, and the task it's in stays a cloud
+/// one. Mutations: let the named model read it from another run; mark it for whichever model
+/// answered; tie its task.
+#[test]
+fn a_turn_sent_on_is_the_clouds_only_once_it_reached_the_model_it_names() {
+    use super::context::Snapshot;
+    use super::{Failure, Interruption, Reader, RunEnd};
+    use crate::context::Body;
+    use kumochi_protocol::message::{ConnectionKind, Effort, ModelChoice, ScreenRecipient};
+
+    let on = |connection, slug| ModelChoice {
+        model: ModelSlug::new(slug).expect("slug"),
+        effort: Effort::Low,
+        connection,
+    };
+    let luna = on(ConnectionKind::ChatGpt, "luna");
+    let others = [
+        on(ConnectionKind::ChatGpt, "terra"),
+        on(ConnectionKind::ClaudeCode, "luna"),
+    ];
+    let named = |choice: &ModelChoice| ScreenRecipient {
+        connection: choice.connection,
+        slug: choice.model.clone(),
+    };
+    let refused = Failure::Connection(kumochi_protocol::message::HistoryFailure {
+        cause: kumochi_protocol::message::HistoryFailureCause::Refused,
+        delivery: kumochi_protocol::message::DeliveryProof::NotSent,
+    });
+    for (at, end) in [
+        None,
+        Some(RunEnd::Done),
+        Some(RunEnd::Interrupted(Interruption::Stop)),
+        Some(RunEnd::Interrupted(Interruption::Replaced)),
+        Some(RunEnd::Interrupted(Interruption::ReplacedUnsent)),
+        Some(RunEnd::Interrupted(Interruption::ShellLost)),
+        Some(RunEnd::Interrupted(Interruption::ViewStalled)),
+        Some(RunEnd::Failed(refused)),
+        Some(RunEnd::Failed(Failure::Budget)),
+        Some(RunEnd::Failed(Failure::Engine)),
+        Some(RunEnd::Failed(Failure::Store)),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        for reached in [false, true] {
+            let scratch = Scratch::new(&format!("local-sent-on-{at}-{reached}"));
+            let mut store = opened(&scratch);
+            let main = store.main_thread().expect("main");
+            let (task, run, later) = (ThreadId(main.0 + 1), RunId(1), RunId(2));
+            let to = named(&luna);
+            store
+                .begin_routed_turn(
+                    (task, Some("secret")),
+                    run,
+                    "secret",
+                    None,
+                    None,
+                    Claim::SentOn(&to),
+                )
+                .expect("stored");
+            for other in &others {
+                store
+                    .reached_cloud(run, &named(other))
+                    .expect("no such run");
+            }
+            if reached {
+                store.reached_cloud(run, &to).expect("marked");
+            }
+            if let Some(end) = end {
+                store.end_run(task, run, &[], end).expect("ended");
+            }
+            let snapshot = Snapshot::begin(store.conn_for_tests()).expect("read");
+            let reads = |reader| {
+                let items = snapshot.conversation(task, reader, None, 1024);
+                let secret = |body: &Body| matches!(body, Body::User(text) if text == "secret");
+                items.expect("read").iter().any(|item| secret(&item.body))
+            };
+            assert_eq!(reads(Reader::Cloud), reached, "{end:?}");
+            for model in others.iter().chain([&luna]) {
+                let reader = |run| Reader::Answering { run, model };
+                assert_eq!(reads(reader(later)), reached, "{end:?}");
+                let own = reached || *model == luna;
+                assert_eq!(reads(reader(run)), own, "{end:?} {model:?}");
+            }
+            assert!(reads(Reader::Local(ConnectionTag(7))), "{end:?}");
+            let ask = snapshot.first_ask(task).expect("read");
+            assert_eq!(ask.is_some(), reached, "{end:?}: a title's request");
+            let ended = end.is_some() && reached;
+            let covered = snapshot.uncovered(task, None).expect("read");
+            assert_eq!(!covered.is_empty(), ended, "{end:?}: a summary's runs");
+            let last = kumochi_protocol::message::EventId(99);
+            let (said, _) = snapshot.span(task, None, last, 1024).expect("read");
+            assert_eq!(!said.is_empty(), reached, "{end:?}: a summary's words");
+            let source = snapshot.source(task).expect("read").expect("live");
+            assert_eq!((source.local, source.tied), (!reached, false), "{end:?}");
+            drop(snapshot);
+            let set = store.set_model(task, Some(&others[0])).expect("set");
+            assert!(
+                matches!(set, kumochi_protocol::message::ChoiceRead::Found { .. }),
+                "{end:?}: {set:?}"
+            );
+        }
+    }
+}
+
 /// The chat says turns were left out once, where a model that isn't sent them first answers.
 #[test]
 fn the_chat_says_once_where_turns_were_left_out() {
@@ -648,7 +762,14 @@ fn the_chat_says_once_where_turns_were_left_out() {
         let before = lines(&store);
         assert_eq!(
             store
-                .begin_routed_turn((main, None), RunId(run), "said", None, None, local)
+                .begin_routed_turn(
+                    (main, None),
+                    RunId(run),
+                    "said",
+                    None,
+                    None,
+                    local.map_or(Claim::Cloud, Claim::Local)
+                )
                 .expect("stored"),
             LocalBind::Bound
         );

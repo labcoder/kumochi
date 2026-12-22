@@ -2090,6 +2090,7 @@ fn a_typed_picture_lost_to_its_recipient_stays_lost() {
         event: EventId(5),
         how: RepeatHow::TryAgain,
         working: None,
+        sent_on: None,
     })
     .unwrap();
     assert!(core.current_run().is_some());

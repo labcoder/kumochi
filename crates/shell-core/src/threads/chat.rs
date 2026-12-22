@@ -4,8 +4,8 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use kumochi_protocol::message::{
-    DeliveryProof, DraftId, EventId, HeldScreen, HistoryFailure, HistoryFailureCause,
-    MAX_VISIBLE_SCENES, PageEvent, PageEventKind, RepeatHow, RunId, SceneId, ThreadId, Tool,
+    DeliveryProof, DraftId, EventId, HeldScreen, HistoryFailureCause, MAX_VISIBLE_SCENES,
+    PageEvent, PageEventKind, RepeatHow, RunId, SceneId, ThreadId, Tool,
 };
 
 use super::{HistoryAnchor, HistoryEdge, Read, Threads, WindowReading};
@@ -71,6 +71,9 @@ pub struct Mine {
     /// in a way its delivery allows repeating.
     pub repeat: Option<RepeatHow>,
     pub asking: Asking,
+    /// Its words were for a model on this computer, and never reached the cloud model they were
+    /// sent on to.
+    pub for_local: bool,
     /// A later message repeated this one.
     pub asked_below: bool,
 }
@@ -214,6 +217,14 @@ pub struct ChatRows {
 impl ChatRows {
     pub fn rows(&self) -> &[(RowKey, Row)] {
         &self.rows
+    }
+
+    /// Whether `event` is a failed message whose words were for a model on this computer and never
+    /// reached the cloud model they were sent on to.
+    pub fn for_local(&self, event: EventId) -> bool {
+        self.rows.iter().any(
+            |(key, row)| matches!((key, row), (RowKey::Event(id), Row::Mine(mine)) if *id == event && mine.for_local),
+        )
     }
 
     /// How these rows offer repeating `event`.
@@ -710,32 +721,25 @@ fn is_mine(kind: &PageEventKind) -> bool {
             | PageEventKind::FailedHeldTurn { .. }
             | PageEventKind::ConnectionFailed { .. }
             | PageEventKind::Repeated { .. }
+            | PageEventKind::FailedLocal { .. }
     )
 }
 
 /// What the newest message's page offers: one that never left is tried again, and one that may
 /// have been read is asked again. A repeat carries no screenshot, whatever its hold held.
 fn repeat(kind: &PageEventKind) -> Option<RepeatHow> {
-    match kind {
-        PageEventKind::ConnectionFailed {
-            failure:
-                HistoryFailure {
-                    delivery: DeliveryProof::NotSent,
-                    ..
-                },
-            ..
-        } => Some(RepeatHow::TryAgain),
-        PageEventKind::ConnectionFailed {
-            failure:
-                HistoryFailure {
-                    delivery: DeliveryProof::PartialAnswer | DeliveryProof::Unproven,
-                    ..
-                },
-            ..
+    let failure = match kind {
+        PageEventKind::ConnectionFailed { failure, .. } => Some(*failure),
+        PageEventKind::FailedLocal { failure } => *failure,
+        PageEventKind::FailedUser | PageEventKind::FailedHeldTurn { .. } => None,
+        _ => return None,
+    };
+    match failure.map(|failure| failure.delivery) {
+        Some(DeliveryProof::NotSent) => Some(RepeatHow::TryAgain),
+        Some(DeliveryProof::PartialAnswer | DeliveryProof::Unproven) | None => {
+            Some(RepeatHow::AskAgain)
         }
-        | PageEventKind::FailedUser
-        | PageEventKind::FailedHeldTurn { .. } => Some(RepeatHow::AskAgain),
-        _ => None,
+        Some(DeliveryProof::NotAccepted) => None,
     }
 }
 
@@ -753,7 +757,7 @@ fn project_event(
             Delivery::Failed(Some(failure.delivery)),
             Some(failure.cause),
         ),
-        PageEventKind::Repeated { failure, .. } => (
+        PageEventKind::Repeated { failure, .. } | PageEventKind::FailedLocal { failure } => (
             Delivery::Failed(failure.map(|failure| failure.delivery)),
             failure.map(|failure| failure.cause),
         ),
@@ -817,6 +821,7 @@ fn project_event(
                 None
             },
             asking,
+            for_local: matches!(event.kind, PageEventKind::FailedLocal { .. }),
             asked_below: matches!(event.kind, PageEventKind::Repeated { .. }),
         }),
     ))

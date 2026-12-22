@@ -2,8 +2,8 @@
 //! model choice. Neither change moves a thread in the list.
 
 use kumochi_protocol::message::{
-    ChoiceRead, ChoiceRev, ConnectionKind, LocalModelId, ModelChoice, ModelSlug, SavedChoice,
-    ScreenRecipient, ThreadId, ThreadKind, ThreadTitle,
+    ChoiceRead, ChoiceRev, ConnectionKind, LocalModelId, ModelChoice, ModelSlug, RunId,
+    SavedChoice, ScreenRecipient, ThreadId, ThreadKind, ThreadTitle,
 };
 use rusqlite::{OptionalExtension as _, TransactionBehavior, params};
 
@@ -265,7 +265,7 @@ impl Store {
         text: &str,
         screen: Option<kumochi_protocol::message::HeldScreen>,
     ) -> Result<LocalBind, StoreError> {
-        self.begin_routed_turn((thread, None), run, text, screen, None, Some(local))
+        self.begin_routed_turn((thread, None), run, text, screen, None, Claim::Local(local))
     }
 }
 
@@ -315,7 +315,8 @@ pub(super) fn bind_local(
     let row: Option<LocalRow> = tx
         .query_row(
             "SELECT model, effort, connection, local_tag, kind = 'thread',
-             EXISTS(SELECT 1 FROM runs WHERE thread = ?1 AND cloud = 0 AND local_tag IS NULL)
+             EXISTS(SELECT 1 FROM runs WHERE thread = ?1 AND cloud = 0 AND local_tag IS NULL
+                 AND sent_on IS NULL)
              OR EXISTS(SELECT 1 FROM events WHERE thread = ?1 AND run IS NULL AND kind IN
                  ('user', 'assistant_text', 'note', 'output_item', 'tool_result'))
              FROM threads WHERE id = ?1 AND state = 'live'",
@@ -416,41 +417,115 @@ struct LocalRow {
     unknown: bool,
 }
 
-/// Whether thread `t` is kept from every cloud request, its title included: its choice is local, or
-/// it's a task holding a turn that wasn't stored for the cloud, or words no run wrote. Kumo's chat
-/// can hold such turns among cloud ones, so its reads leave out the runs instead. A search asks
-/// this of every hit, so both lookups have an index of their own.
+/// Whether thread `t` is kept from every other thread's cloud requests, its title included: its
+/// choice is local, or it's a task holding a turn that isn't the cloud's, or words no run wrote.
+/// Kumo's chat can hold such turns among cloud ones, so its reads leave out the runs instead. A
+/// search asks this of every hit, so both lookups have an index of their own.
 pub(super) const LOCAL_THREAD: &str = "(t.connection IS 'local_chat' OR t.kind = 'thread'
     AND (t.local_tag IS NOT NULL
          OR EXISTS(SELECT 1 FROM runs l WHERE l.thread = t.id AND l.cloud = 0)
          OR EXISTS(SELECT 1 FROM events w WHERE w.thread = t.id AND w.run IS NULL
                    AND w.kind IN ('user', 'assistant_text'))))";
 
-/// Whether thread `t` is a task holding a turn that wasn't stored for the cloud, so its model never
-/// changes again.
-pub(super) const HOLDS_LOCAL: &str = "(t.kind = 'thread' AND (t.local_tag IS NOT NULL
-    OR EXISTS(SELECT 1 FROM runs l WHERE l.thread = t.id AND l.cloud = 0)))";
+/// Whether thread `t`'s own requests go to a model on this computer alone: [`LOCAL_THREAD`] less a
+/// task that holds only turns sent on to a cloud model that never got them, which its own cloud
+/// requests leave out one by one.
+pub(super) const TIED: &str = "(t.connection IS 'local_chat' OR t.kind = 'thread'
+    AND (t.local_tag IS NOT NULL
+         OR EXISTS(SELECT 1 FROM runs l
+                   WHERE l.thread = t.id AND l.cloud = 0 AND l.sent_on IS NULL)
+         OR EXISTS(SELECT 1 FROM events w WHERE w.thread = t.id AND w.run IS NULL
+                   AND w.kind IN ('user', 'assistant_text'))))";
 
-/// Whose requests read a thread's history. A run is read only by the ones it was stored for, and
-/// a cloud run by a local server too.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Reader {
+/// Whether thread `t` is a task holding a turn stored for a local server, or of unknown origin, so
+/// its model never changes again. A turn sent on to a cloud model that never got it doesn't tie
+/// the task: its own requests leave that run out, as Kumo's chat's do.
+pub(super) const HOLDS_LOCAL: &str = "(t.kind = 'thread' AND (t.local_tag IS NOT NULL
+    OR EXISTS(SELECT 1 FROM runs l WHERE l.thread = t.id AND l.cloud = 0 AND l.sent_on IS NULL)))";
+
+/// Who a turn is stored for.
+#[derive(Clone, Copy)]
+pub(crate) enum Claim<'a> {
+    /// The cloud: every cloud model reads it from here on.
     Cloud,
+    /// Words written for a model on this computer that the user sent on to this cloud model. They
+    /// stay local until [`Store::reached_cloud`].
+    SentOn(&'a ScreenRecipient),
+    /// This local server.
+    Local(LocalClaim<'a>),
+}
+
+impl<'a> Claim<'a> {
+    pub(super) fn local(self) -> Option<LocalClaim<'a>> {
+        match self {
+            Self::Local(local) => Some(local),
+            Self::Cloud | Self::SentOn(_) => None,
+        }
+    }
+}
+
+/// Whose requests read a thread's history. A run is read only by the ones it was stored for. A
+/// local server also reads what was said in cloud runs, and words sent on that never reached one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Reader<'a> {
+    /// Any cloud model's.
+    Cloud,
+    /// Of the cloud model answering `run`: it reads that run too when the user sent its words on
+    /// to exactly this model.
+    Answering {
+        run: RunId,
+        model: &'a ModelChoice,
+    },
     Local(ConnectionTag),
 }
 
-impl Reader {
-    /// The local server's, or the cloud's with none.
-    pub(super) fn of(local: Option<LocalClaim<'_>>) -> Self {
-        local.map_or(Self::Cloud, |local| Self::Local(local.tag))
-    }
-
-    /// The tag of the runs it reads beside the cloud's; `None` when it reads those alone.
+impl Reader<'_> {
+    /// The tag of the runs it reads beside the cloud's; `None` for a cloud model.
     pub(super) fn local_tag(self) -> Option<Vec<u8>> {
         match self {
-            Self::Cloud => None,
+            Self::Cloud | Self::Answering { .. } => None,
             Self::Local(tag) => local_tag(tag),
         }
+    }
+
+    /// The one run it answers, and the `sent_on` that run must have for this model to read it
+    /// before it is the cloud's.
+    pub(super) fn answering(self) -> (Option<i64>, Option<String>) {
+        match self {
+            Self::Answering { run, model } => (
+                i64::try_from(run.0).ok(),
+                Some(sent_on(model.connection, &model.model)),
+            ),
+            Self::Cloud | Self::Local(_) => (None, None),
+        }
+    }
+}
+
+/// A cloud model as `runs.sent_on` names it.
+pub(super) fn sent_on(connection: ConnectionKind, model: &ModelSlug) -> String {
+    format!("{}/{}", connection_text(connection), model.as_str())
+}
+
+impl Store {
+    /// The first request carrying `run`'s words was granted to `to`, the cloud model the user sent
+    /// them on to: from here the run is ordinary cloud history. Nothing else moves a run stored
+    /// for a local model to the cloud, so one whose request is never granted stays local for good.
+    ///
+    /// # Errors
+    /// Fails when SQLite fails.
+    pub(crate) fn reached_cloud(
+        &mut self,
+        run: RunId,
+        to: &ScreenRecipient,
+    ) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE runs SET cloud = 1, sent_on = NULL WHERE id = ?1 AND sent_on = ?2",
+            params![
+                sql_id(run.0, StoreError::NoRun)?,
+                sent_on(to.connection, &to.slug)
+            ],
+        )?;
+        Ok(())
     }
 }
 

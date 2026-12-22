@@ -52,8 +52,8 @@ impl fmt::Debug for Claimed {
     }
 }
 
-/// `message`, a typed turn's words, as only the model on this computer or the one they were
-/// `sent_on` to may have them. A picture names its own model, and a repeat its stored turn.
+/// `message`, a turn's words, as only the model on this computer or the one they were `sent_on`
+/// to may have them. A picture names its own model, and the brain knows whose a stored turn's were.
 fn for_local(message: DataToBrain, sent_on: Option<ScreenRecipient>) -> DataToBrain {
     match message {
         DataToBrain::TextSubmit {
@@ -79,6 +79,20 @@ fn for_local(message: DataToBrain, sent_on: Option<ScreenRecipient>) -> DataToBr
             working: Some(working),
             sent_on,
             text,
+        },
+        DataToBrain::Repeat {
+            turn,
+            thread,
+            event,
+            how,
+            working,
+        } if let Some(sent_on) = sent_on => DataToBrain::RepeatSentOn {
+            turn,
+            thread,
+            event,
+            how,
+            working,
+            sent_on,
         },
         other => other,
     }

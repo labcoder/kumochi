@@ -77,7 +77,11 @@ fn assemble(
     }
     let summary = supplied.summary;
     let after = summary.as_ref().map(|summary| summary.last);
-    let mut items: Vec<Item> = snapshot.conversation(turn.thread, Reader::Cloud, after, bound)?;
+    let reader = run.choice.as_ref().map_or(Reader::Cloud, |model| {
+        let run = turn.run;
+        Reader::Answering { run, model }
+    });
+    let mut items: Vec<Item> = snapshot.conversation(turn.thread, reader, after, bound)?;
     items.extend(
         supplied
             .items

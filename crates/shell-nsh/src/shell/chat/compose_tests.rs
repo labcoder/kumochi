@@ -4,8 +4,8 @@
 use async_channel::Receiver;
 use kumochi_protocol::message::{
     ControlToBrain, DataToBrain, DataToShell, Deleted, DockPosition, EventId, GestureId, PageEvent,
-    PageEventKind, PageOf, Phase, RepeatHow, RunId, RunOrigin, ScreenChoice, TaskFact, TaskRun,
-    TaskRunOutcome, TaskState, ThreadId, ThreadKind, ThreadRow, WorkingTask,
+    PageEventKind, PageOf, Phase, RepeatHow, RunId, RunOrigin, ScreenChoice, ScreenRecipient,
+    TaskFact, TaskRun, TaskRunOutcome, TaskState, ThreadId, ThreadKind, ThreadRow, WorkingTask,
 };
 use kumochi_render::{Report as StageReport, fixture as stage};
 use kumochi_shell_core::custody::{Pane, SlotKey, Source};
@@ -184,7 +184,12 @@ impl Opened {
     }
 
     fn repeat(&mut self) {
-        let input = chat::Input::Repeat(EventId(1), RepeatHow::AskAgain);
+        self.repeat_under(None);
+    }
+
+    /// Presses event 1's repeat under the line naming `under`.
+    fn repeat_under(&mut self, under: Option<ScreenRecipient>) {
+        let input = chat::Input::Repeat(EventId(1), RepeatHow::AskAgain, under);
         let _ = self
             .shell
             .native(NativeEvent::Chat(self.visit.clone(), input), Instant::now());
@@ -192,7 +197,12 @@ impl Opened {
 
     fn repeats(&self) -> Vec<DataToBrain> {
         std::iter::from_fn(|| self.sent.try_recv().ok())
-            .filter(|frame| matches!(frame, DataToBrain::Repeat { .. }))
+            .filter(|frame| {
+                matches!(
+                    frame,
+                    DataToBrain::Repeat { .. } | DataToBrain::RepeatSentOn { .. }
+                )
+            })
             .collect()
     }
 
@@ -2806,6 +2816,80 @@ next"
             }],
             "only for the model the line named"
         );
+    }
+
+    /// Try again on words that never reached the cloud model they were sent on to sends nothing
+    /// before the row names the model that would get them now, and only a press under that name
+    /// sends them, to it. A changed default gets a line of its own; the model on this computer
+    /// needs none. Mutations: send any second press; take the line of another model; or ask for
+    /// every failed message.
+    #[test]
+    fn local_words_are_tried_again_only_for_the_cloud_model_the_row_named() {
+        let here = choice("here", Low, ConnectionKind::LocalChat);
+        let local = PageEventKind::FailedLocal { failure: None };
+        let mut opened = offered(choice("gpt-a", High, ChatGpt));
+        drop(opened.step());
+        opened.stored(local.clone());
+        let line = |opened: &Opened| {
+            let asked = opened
+                .shell
+                .chat
+                .repeat_line(EventId(1), &crate::words::catalog());
+            asked.map(|(line, to)| (line, to.slug.as_str().to_owned()))
+        };
+        assert_eq!(line(&opened), None);
+        opened.repeat_under(None);
+        assert_eq!(opened.repeats(), []);
+        let says = |model| {
+            format!(
+                "You wrote this for the model on this computer. Press Ask again to send it to \
+                 {model}."
+            )
+        };
+        assert_eq!(line(&opened), Some((says("Luna"), "gpt-a".to_owned())));
+        let _ = opened
+            .shell
+            .apply(defaulting(choice("gpt-b", High, ChatGpt)));
+        opened.repeat_under(Some(on("gpt-a")));
+        assert_eq!(opened.repeats(), [], "another model has its own line");
+        assert_eq!(line(&opened), Some((says("Terra"), "gpt-b".to_owned())));
+        opened.repeat_under(None);
+        assert_eq!(opened.repeats(), [], "not a press under the line");
+        opened.repeat_under(Some(on("gpt-b")));
+        let (turn, thread, event) = (1, KUMO, EventId(1));
+        let (how, working) = (RepeatHow::AskAgain, None);
+        assert_eq!(
+            opened.repeats(),
+            [DataToBrain::RepeatSentOn {
+                turn,
+                thread,
+                event,
+                how,
+                working,
+                sent_on: on("gpt-b"),
+            }]
+        );
+        assert_eq!(line(&opened), None);
+        for (kind, default) in [
+            (PageEventKind::FailedUser, choice("gpt-a", High, ChatGpt)),
+            (local, here),
+        ] {
+            let mut opened = offered(default);
+            drop(opened.step());
+            opened.stored(kind);
+            opened.repeat_under(None);
+            assert_eq!(
+                opened.repeats(),
+                [DataToBrain::Repeat {
+                    turn,
+                    thread,
+                    event,
+                    how,
+                    working,
+                }]
+            );
+            assert_eq!(line(&opened), None);
+        }
     }
 
     /// A send let go for the local model waits for speech to end, and the default moves to a cloud

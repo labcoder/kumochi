@@ -533,7 +533,8 @@ fn row(
         | PageEventKind::FailedUser
         | PageEventKind::FailedHeldTurn { .. }
         | PageEventKind::ConnectionFailed { .. }
-        | PageEventKind::Repeated { .. } => Some(strings.get(Text::ThreadUser)),
+        | PageEventKind::Repeated { .. }
+        | PageEventKind::FailedLocal { .. } => Some(strings.get(Text::ThreadUser)),
         PageEventKind::AssistantText => Some(strings.assistant(state.settings.as_ref().map_or(
             kumochi_protocol::constants::DEFAULT_ASSISTANT_NAME,
             |settings| settings.assistant_name.as_str(),

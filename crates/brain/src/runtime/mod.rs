@@ -2660,6 +2660,7 @@ async fn read_data<const WATCH_FATAL: bool>(
                 | DataToBrain::ReplaceTask { .. }
                 | DataToBrain::LocalText { .. }
                 | DataToBrain::Repeat { .. }
+                | DataToBrain::RepeatSentOn { .. }
                 | DataToBrain::AskAbout { .. }
                 | DataToBrain::ImageBegin { .. }
                 | DataToBrain::ImageChunk { .. }
@@ -2806,8 +2807,30 @@ async fn read_data<const WATCH_FATAL: bool>(
                         event,
                         how,
                         working,
+                        sent_on: None,
                     },
                 ) {
+                    return ended;
+                }
+            }
+            Ok(Some(DataToBrain::RepeatSentOn {
+                turn,
+                thread,
+                event,
+                how,
+                working,
+                sent_on,
+            })) => {
+                uploads.lock().close(turn, tokio::time::Instant::now());
+                let input = Input::Repeat {
+                    turn,
+                    thread,
+                    event,
+                    how,
+                    working,
+                    sent_on: Some(sent_on),
+                };
+                if let Some(ended) = take(turns, input) {
                     return ended;
                 }
             }

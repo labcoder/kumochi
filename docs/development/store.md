@@ -100,7 +100,7 @@ These primitives do not certify the real anchor or native races, make kernel ope
 | `threads` | Title, timestamps, `state` (`live` or `deleting`), `deletion_generation`, `kind` (`main` or `thread`), `title_source` (`words`, `model` or `user`), and the nullable `model` and `effort`. `AUTOINCREMENT`, so a deleted thread's id never comes back for a new thread that late work could be mistaken for |
 | `runs` | One per user turn: thread, `state` (`active`, `done`, `interrupted`, `failed`), reason, timestamps. `AUTOINCREMENT`, so a run id is never issued twice, even after the thread holding the highest one is deleted. Since version 6, a spoken run's heard point ([voice](voice.md#a-spoken-run)): `heard_segment`, `heard_sample` and `heard_text`, all NULL (unknown) or all set. Since version 8, `screen` records only a screen hold's outcome, never picture bytes or the recipient. A held picture starts as `pending_attached` (window), `pending_screen` (screen) or `pending_image` (an image the user attached to a typed message). None shows a mark, even in an ended run. Before the first send carrying that picture gets a transport grant, the store commits the corresponding `granted_*` class and the coordinator rechecks admission. A write attempt settles it as `attached`, `screen` or `image`; those marks never change. A send proved unsent restores pending if the same picture may still go, or records `unsent` when no request carried it, or the applicable omission (`withdrawn` or `model_cant_see`). Other omissions (`not_ready`, `nothing_there`, `cant_share`, `unreadable`, `too_large`, `changed`) are written with the turn. If an authorization is still unsettled, terminal history shows a conservative mark and recovery converts it to the sent class. Recovery clears all pending classes instead. This can over-report if Kumochi exits after the authorization commits but before the first write or its unsent settlement commits. Unknown or NULL values show no mark; older builds also don't recognize the new authorization classes. An older build shows no mark for any of the three `image` values and leaves a pending or granted one for a newer build's recovery. `unsent` shows no mark and no picture line, and an older build reads it as no screen at all, with the ordinary retry. Since version 10, `protected`: set in the transaction of each scene step the run writes, 1 once a step came from a run whose request carried a picture or a protected digest, 0 while every step was public. NULL for a run that wrote no step and every older run; NULL and 1 keep its scenes from every model after a restart |
 | `runs`, since version 19 | `repeats`, the failed user event a run's turn repeats, and `repeat`, how (`try_again` or `ask_again`): both set or both NULL, NULL for every other run and every older one. A unique partial index lets an event be repeated by one run at most ([Repeats](#repeats)). |
-| `runs`, since version 21 | `cloud` (1 when the turn was stored for a cloud model) and `local_tag` (the local server it was stored for, only when `cloud` is 0). Neither means nobody knows who it was for ([Who a run is for](#who-a-run-is-for)). |
+| `runs`, since version 21 | `cloud` (1 when every cloud model may read the turn), `local_tag` (the local server it was stored for) and `sent_on` (`connection/model`: the cloud model the user sent words for a local one on to, until they reach it). At most one is set, and none means nobody knows who it was for ([Who a run is for](#who-a-run-is-for)). |
 | `events` | Thread, run, kind (`user`, `assistant_text`, `scene_step`, `revealed`, `scene_begin`, `scene_cleared`, `scene_cut`, `task_deleted`, `model_changed`, `turns_left_out`, and a model round's `output_item` and `tool_result`, whose JSON `body` holds the native item with its connection, or the call id and its result, with no searchable text), searchable `text`, JSON `body`. A trigger refuses updates. An event's run must be an active run of the same thread, so a late completion after a run ends is refused; scene clears, v1 cuts and the `revealed` of a late Stop are written without one. A `task_deleted` note goes in Kumo's thread with no run and no text: it keeps no title, so a deleted task's name still leaves the files with it. A `model_changed` line has no run and no text; its `body` holds the choice's stored model, effort and connection, or nothing when a task went back to the default. A task's goes in with its choice, in the same transaction. Kumo's default lives in the settings file, so its line goes into Kumo's thread after that file commits: a failed insert leaves the setting standing with no line, since the line is a note and the settings are the authority. Only the user's own change writes one; the brain's repair of a withdrawn default doesn't. A `task_stopped` note goes in Kumo's thread with no run and no text, in the same transaction as the outcome of the run it stopped: for a turn that replaces a task's run directly, the user's turn names that run (`replaced` on `BeginTurn`) and the note is written with the turn; for a repeat admitted behind the run, it follows that run's `EndRun`. Its `body` holds only the task's thread and stopped run ids (`{"thread":…,"run":…}`, at most 64 bytes, read strictly or the page fails). The store writes the note only when that exact run is stored ended as replaced, sent or not, in a task and the turn is in Kumo's thread. Nothing is inferred from run ids, which a restart can issue again when a replacing turn never committed. A brain with the page-kind filter skips the kind; an older one fails the page. A `turns_left_out` line has no run, text or body: it's written in a turn's own transaction, just before the turn, when the thread's newest run is one that turn's model isn't sent ([who a run is for](#who-a-run-is-for)) |
 | `events_fts` | FTS5 over `events.text`, kept by triggers, with FTS5's `secure-delete` on so a deleted row's entries leave the index at once. A deleted term can still survive whole as an `events_fts_idx` separator key until the purge rebuilds the index (see below) |
 | `purge_pending` | One row while deleted contents owe a purge, written with the content removal and cleared in the clean copy. Leftover files still count as owed cleanup after the swap |
@@ -128,8 +128,8 @@ new migration. Migrations are numbered by `PRAGMA user_version` and run forward 
 brain refuses a file whose version is newer than it knows.
 
 The ordinary open migrates to version 21, all pending migrations in one transaction, so a crash
-leaves the file at the version it had. Version 21 adds `runs.cloud` and `runs.local_tag` (see
-below). Version 20 adds the `local_tags` table (see below), so
+leaves the file at the version it had. Version 21 adds `runs.cloud`, `runs.local_tag` and
+`runs.sent_on` (see below). Version 20 adds the `local_tags` table (see below), so
 builds that know 19 refuse a file that may hold a tag's identity. Version 17 adds the Done acknowledgement and task attention
 index (see below). Version 16 changes no tables: older builds refuse a store
 that can contain `note` events. Version 15 adds `threads.local_tag` (see below), so builds that
@@ -348,20 +348,30 @@ each run records who its turn was stored for, and `Reader` names who asks.
 |---|---|---|
 | `cloud = 1` | whole | its messages, without rounds or notes |
 | `local_tag = t` | never | whole |
+| `sent_on = m` | only a request of model *m* that answers this very run | its messages |
 | another server's tag | never | never |
-| neither (unknown) | never | never |
+| none (unknown) | never | never |
 
 Version 21 marked older runs `cloud`, except in a task saved on the local route, whose runs took
 the task's tag, or stay unknown when it has none. A writer that doesn't say leaves its run unknown.
 
+- **Words sent on.** Words written for a local model that the user sent on to a cloud model by name are
+  stored with `sent_on`, not as the cloud's. `Store::reached_cloud` is the only thing that ever makes a
+  stored run `cloud`: the coordinator queues it (`StoreOp::ReachedCloud`) with the grant of the first
+  request that carries the words, and it applies only to the model `sent_on` names. A summary's rewrite
+  doesn't carry them, so its grant doesn't count. A turn refused, stopped, replaced or lost before that
+  grant stays local for good, and so does one whose mark couldn't be written. Until then the task is
+  kept from other threads whole, but it isn't tied to a local model (`TIED`): its own cloud requests
+  leave that run out.
 - **Kumo's chat** can hold both kinds, so `Snapshot::conversation` filters its runs, and
   `uncovered` and `span` give a summary the cloud's alone.
 - **A task** is one or the other for good from its first local turn. `LOCAL_THREAD` is the one test
-  for it: a local choice, a tag, or any run that isn't the cloud's. It keeps the whole task, title
+  for other threads' requests: a local choice, a tag, or any run that isn't the cloud's. It keeps the whole task, title
   included, out of search, `read_history`, the task list, quoted results, titles, compaction and
   every cloud build.
-- **Repeats.** A turn is sent again only to a reader that may read it; otherwise it's
-  `Unrepeatable`.
+- **Repeats.** A turn is sent again only to a reader that may read it. One that isn't the cloud's goes to
+  a cloud model only when the user sent it on to that model by name, and the repeat is stored with
+  `sent_on` like any other such turn; without the name it's `Unasked`.
 - **Drawings** carry who drew them ([the local engine](engines.md#the-local-engine)).
 
 The chat shows the `turns_left_out` line where a turn's model isn't sent the ones just before it.
@@ -492,7 +502,8 @@ before.
 A run that a newer turn replaced before that grant stays `interrupted`, with the reason
 `connection/replaced/not_sent`. The model's context sends a replaced message with the next turn of
 its thread, so its page reads Not sent only while every later run of the thread is recorded as not
-sent too (`shown_reason`). Once one is working, answered, stopped or unproven, the message reads as
+sent too (`shown_reason`). Cloud turns after one sent on that never reached its model don't count,
+since they leave it out. Once one is working, answered, stopped or unproven, the message reads as
 an ordinary one. A repeated message is left out of that context, so it keeps its failure. A run
 replaced after its grant keeps the reason `replaced` and makes no claim, as does an older build,
 which reads no reason of an interrupted run.
@@ -794,8 +805,8 @@ repeat single-use; the `runs_repeats` unique index keeps that true in the file i
 
 Then it checks that the turn's new route may read those words and binds a local task as a typed
 turn would, writes the run and its user event with the
-original's words and no screen, and links the run. Anything else answers `Unrepeatable` and
-writes nothing.
+original's words and no screen, and links the run. A local turn that a cloud model would get without
+the user naming it answers `Unasked`, and anything else `Unrepeatable`; both write nothing.
 
 A page shows the original as `Repeated { how, failure, screen }` from then on. The model's
 context leaves it out: `conversation`, `span` and the quote's `excerpt`

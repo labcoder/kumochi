@@ -407,6 +407,8 @@ pub enum StoreOp {
         repeats: (EventId, kumochi_protocol::message::RepeatHow),
         /// As [`StoreOp::BeginTurn`]'s.
         local_default: crate::config::DefaultIntent,
+        /// The cloud model the user sent the words on to, when it's named.
+        audience: Audience,
         /// The local server when the turn arrived, as [`StoreOp::BeginTurn`]'s.
         local: Result<LocalArrival, UserError>,
         /// As [`StoreOp::BeginTurn`]'s.
@@ -587,6 +589,14 @@ pub enum StoreOp {
         /// The run.
         run: RunId,
     },
+    /// The first request carrying a run's words was granted to the cloud model the user sent them
+    /// on to, so the run is ordinary cloud history from here. A failed write leaves it local.
+    ReachedCloud {
+        /// The run.
+        run: RunId,
+        /// That model.
+        to: ScreenRecipient,
+    },
 }
 
 /// A summary's text. Its `Debug` shows only the length, so formatting a write never prints it.
@@ -643,7 +653,8 @@ impl StoreOp {
             | Self::WithdrawScreen { .. }
             | Self::RepairScreen { .. }
             | Self::CantSeeScreen { .. }
-            | Self::SentScreen { .. } => None,
+            | Self::SentScreen { .. }
+            | Self::ReachedCloud { .. } => None,
         }
     }
 
@@ -770,6 +781,7 @@ impl StoreOp {
             | Self::RepairScreen { .. }
             | Self::CantSeeScreen { .. }
             | Self::SentScreen { .. }
+            | Self::ReachedCloud { .. }
             | Self::NoteDefaultModel(_) => return None,
         })
     }
