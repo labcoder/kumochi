@@ -2460,8 +2460,8 @@ fn a_pasted_key_reaches_no_row_debug_op_or_log_on_save_failure_or_expiry() {
 }
 
 /// Who a listed model belongs to is known only between an account's changes: not while one is
-/// asked for, runs or went unanswered. Mutations: ask only the brain's view; let a save that timed
-/// out count as answered.
+/// asked for, runs or went unanswered, nor while the brain can't say the key works. Mutations: ask
+/// only the brain's view; let a save that timed out count as answered; accept an unconfirmed key.
 #[test]
 fn an_account_is_settled_only_between_its_changes() {
     use kumochi_protocol::message::ConnectionKind::{AnthropicKey, ChatGpt, ClaudeCode, LocalChat};
@@ -2512,6 +2512,15 @@ fn an_account_is_settled_only_between_its_changes() {
     };
     model.receive(&key_reply(CURRENT, read), now, unexpected);
     assert!(model.settled(AnthropicKey));
+    for (view, known) in [
+        (KeyView::Unconfirmed, false),
+        (KeyView::Rejected(KeyRejection::Refused), false),
+        (KeyView::Missing, false),
+        (KeyView::Ready, true),
+    ] {
+        model.receive(&claude(CURRENT, CLAUDE_READY, view), now, unexpected);
+        assert_eq!(model.settled(AnthropicKey), known, "{view:?}");
+    }
 
     let paste = action(&model, now, Provider::ClaudeKey, ActionKind::PasteKey);
     let at = (model.enter_key(&paste, kumochi_protocol::Secret::new(pasted()), now, |_| {

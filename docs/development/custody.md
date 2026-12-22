@@ -287,16 +287,18 @@ stateDiagram-v2
   Ready --> [*]: removed
 ~~~
 
-An image is bound to what it was picked for: the pair, the link's `account_revision` and the model
-(connection and slug). Every settle, press and write checks it against a fresh `Context`:
+An image is bound to what it was picked for: the pair, the link's `account_revision`, the saved
+Anthropic key's revision when it goes to that key, and the model (connection and slug). Every settle,
+press and write checks it against a fresh `Context`:
 
 | Now | The image | A press |
 |---|---|---|
 | the same pair, account and model | ready | `Attached` |
-| the model is unanswered, a default write is out, no catalog lists it, its account is changing, or another conversation shows | kept | kept: not ready |
+| the model is unanswered, a default write is out, no catalog lists it, its account is changing or its key unconfirmed, or another conversation shows | kept | kept: not ready |
 | another model, or none | wiped, with a line | kept: choose |
 | another pair, or none | wiped, with a line | kept: choose |
 | `account_revision` moved | every conversation's wiped, with a line | kept: choose |
+| a check found another Anthropic key, or none | every one picked for the old key wiped, with a line | kept: choose |
 | its conversation was deleted or erased | wiped, no line | — |
 
 - **`account_revision` is not `choice_revision`.** The second also rises for an effort change, another
@@ -305,8 +307,11 @@ An image is bound to what it was picked for: the pair, the link's `account_revis
   settings write is judged by the brain's answer instead: the same model makes the image ready again.
 - **An account in the middle of a change is nobody yet.** `account_revision` moves when a change is asked
   for, but the shell lists the old account's models until the brain answers. So `Recipient::of` names no
-  model while `Connections::settled` says the account's change is asked for, running or unconfirmed, and
-  no image can be picked for it or go to it meanwhile.
+  model until `Connections::settled` says the account works with no change asked for, running or
+  unconfirmed, and no image can be picked for it or go to it meanwhile.
+- **A key check changes no account.** An inconclusive one keeps the last model list, but the brain takes
+  no image until one succeeds, so the image waits. The view names the key it found by its revision, and
+  only another key, or none, wipes it. The check still revokes held input.
 - **The words never go alone.** `Attachments::press` decides once for the box and a card's reply, on a
   fresh press, a resume and a confirm. Only a conversation with no image at all sends plain words; a
   refused or wiped image keeps blocking until the user chooses another or goes on without it. A card has

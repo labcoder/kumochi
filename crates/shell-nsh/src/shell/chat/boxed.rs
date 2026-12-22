@@ -984,6 +984,7 @@ impl Shell {
         attach::Context {
             pair: self.open_session().map(|session| session.generation()),
             account: self.link.account_revision(),
+            key: self.accounts().saved_key(),
             shown,
             to: if read {
                 Recipient::of(&m.runs, &self.prefs, self.accounts())

@@ -11,6 +11,7 @@ use kumochi_protocol::message::{ConnectionKind, SavedChoice, ScreenRecipient};
 use super::{Attachment, Fit, Refusal, SealError, Unread};
 use crate::connections::Connections;
 use crate::custody::SlotKey;
+use crate::key_paste::SavedKey;
 use crate::runs::{Choice, Runs};
 use crate::settings::Settings;
 use crate::strings::Text;
@@ -78,6 +79,7 @@ pub struct Context {
     pub pair: Option<u64>,
     /// [`crate::link::LinkHandle::account_revision`].
     pub account: u64,
+    pub key: SavedKey,
     /// The conversation the box shows, whose model is the only one the shell keeps read.
     pub shown: Option<SlotKey>,
     pub to: Recipient,
@@ -88,6 +90,7 @@ pub struct Context {
 struct Bound {
     pair: u64,
     account: u64,
+    key: SavedKey,
     to: ScreenRecipient,
 }
 
@@ -107,6 +110,7 @@ impl Bound {
         Some(Self {
             pair: now.pair?,
             account: now.account,
+            key: now.key,
             to: to.clone(),
         })
     }
@@ -115,7 +119,7 @@ impl Bound {
         if now.pair != Some(self.pair) {
             return Stands::No(Removed::Reconnected);
         }
-        if now.account != self.account {
+        if now.account != self.account || self.key_replaced(now) {
             return Stands::No(Removed::Changed);
         }
         if now.shown != Some(slot) {
@@ -126,6 +130,13 @@ impl Bound {
             Recipient::Known(to) if *to == self.to => Stands::Yes,
             Recipient::Known(_) | Recipient::Missing => Stands::No(Removed::Changed),
         }
+    }
+
+    /// Whether a check found another key than the one this goes to, or none.
+    fn key_replaced(&self, now: &Context) -> bool {
+        self.to.connection == ConnectionKind::AnthropicKey
+            && now.key != SavedKey::Unknown
+            && now.key != self.key
     }
 
     fn fit(&self) -> Fit {

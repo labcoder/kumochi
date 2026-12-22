@@ -21,6 +21,7 @@ fn at(slot: SlotKey, to: Recipient) -> Context {
     Context {
         pair: Some(1),
         account: 0,
+        key: SavedKey::Unknown,
         shown: Some(slot),
         to,
     }
@@ -156,6 +157,36 @@ fn an_account_change_wipes_the_images_no_box_shows() {
         ..now()
     };
     assert_eq!(a.settle(&changed, |_| true), [SlotKey::Kumo, TASK]);
+}
+
+/// A key check that finds the same key, or hasn't said, keeps every image; one that finds another or
+/// none wipes the ones that key was for, shown or not. Mutations: wipe while the key is unknown;
+/// leave the key out of the binding; wipe another connection's too.
+#[test]
+fn only_another_key_wipes_the_images_picked_for_one() {
+    let sonnet = Recipient::Known(ScreenRecipient {
+        connection: ConnectionKind::AnthropicKey,
+        slug: ModelSlug::new("sonnet").expect("a slug"),
+    });
+    let named = |key, slot, to: &Recipient| Context {
+        key,
+        ..at(slot, to.clone())
+    };
+    let first = SavedKey::At(1);
+    for (key, wiped) in [
+        (first, false),
+        (SavedKey::Unknown, false),
+        (SavedKey::At(2), true),
+        (SavedKey::Missing, true),
+    ] {
+        let mut a = Attachments::default();
+        ready(&mut a, &named(first, TASK, &sonnet));
+        ready(&mut a, &named(first, SlotKey::Kumo, &model("a")));
+        let now = named(key, SlotKey::Kumo, &model("a"));
+        let expected: &[SlotKey] = if wiped { &[TASK] } else { &[] };
+        assert_eq!(a.settle(&now, |_| true), expected, "{key:?}");
+        assert_eq!(a.press(SlotKey::Kumo, &now), Press::Attached);
+    }
 }
 
 /// Mutations: treat an unknown model as unchanged; treat it as a change.

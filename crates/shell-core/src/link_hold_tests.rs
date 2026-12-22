@@ -496,6 +496,26 @@ fn recorded_choice_mutations_cancel_before_queueing_and_away_back_still_changes_
     );
 }
 
+/// A key check cuts held input, but whose key it is waits for the brain's answer. Mutation: count a
+/// check as an account change.
+#[test]
+fn a_key_check_revokes_input_and_moves_no_account_count() {
+    let mut link = LinkHandle::detached();
+    let _queue = link.record_controls();
+    let session = Session::detached(1, Incarnation(1));
+    let (choice, account) = (link.choice_revision(), link.account_revision());
+    for op in [
+        ConnectionOp::CheckAnthropicKey,
+        ConnectionOp::ReconcileAnthropicKey { request: 1 },
+    ] {
+        assert!(link.send_control(&session, ControlToBrain::Connection(op)));
+    }
+    assert_eq!(
+        (link.choice_revision(), link.account_revision()),
+        (choice + 2, account)
+    );
+}
+
 /// Mutation: leave the erase out of the account count.
 #[test]
 fn an_erase_moves_the_account_count_and_revokes_no_input() {

@@ -19,10 +19,10 @@ use async_channel::{Receiver, Sender, WeakSender};
 use kumochi_protocol::constants::{ParentBoundStart, SCOPED_GATE, StartMode};
 use kumochi_protocol::frame::{self, FrameError, Pipe};
 use kumochi_protocol::message::{
-    AccountView, AudioSession, ClearChatOutcome, ConnectionsView, ControlToBrain, ControlToShell,
-    DataToBrain, DataToShell, Deleted, EraseState, ErrorKey, GestureId, GitHubView, HoldStatus,
-    Incarnation, IssueSession, MAX_PENDING_TURNS, MAX_VISIBLE_SCENES, Narration, Phase, RunId,
-    RunOrigin, SceneDescriptor, SceneDescriptorV1, SettingsOp, SettingsView, ShellTuning,
+    AccountView, AudioSession, ClearChatOutcome, ConnectionOp, ConnectionsView, ControlToBrain,
+    ControlToShell, DataToBrain, DataToShell, Deleted, EraseState, ErrorKey, GestureId, GitHubView,
+    HoldStatus, Incarnation, IssueSession, MAX_PENDING_TURNS, MAX_VISIBLE_SCENES, Narration, Phase,
+    RunId, RunOrigin, SceneDescriptor, SceneDescriptorV1, SettingsOp, SettingsView, ShellTuning,
     TaskCounts, TextMetricsV1, ThreadId, ThreadOp, ThreadRow, UserError, VoicePreviewAction,
     VoicePreviewState,
 };
@@ -669,14 +669,25 @@ struct QueuedInput {
     consent_answers: u32,
 }
 
-/// Whether `message` could change which account a model's requests go to. A model or settings write
-/// can't: who it sends to is read again from the brain's answer.
-fn changes_account(message: &ControlToBrain) -> bool {
+fn changes_hold_route(message: &ControlToBrain) -> bool {
     match message {
         ControlToBrain::AccountOp(op) => op.changes_hold_route(),
         ControlToBrain::Connection(op) => op.changes_hold_route(),
         _ => false,
     }
+}
+
+/// Whether `message` could change which account a model's requests go to. A model or settings write
+/// can't: who it sends to is read again from the brain's answer. Nor can a key check, which only
+/// reads: the brain's answer names the key it found.
+fn changes_account(message: &ControlToBrain) -> bool {
+    changes_hold_route(message)
+        && !matches!(
+            message,
+            ControlToBrain::Connection(
+                ConnectionOp::CheckAnthropicKey | ConnectionOp::ReconcileAnthropicKey { .. }
+            )
+        )
 }
 
 impl Session {
@@ -692,7 +703,7 @@ impl Session {
                         | SettingsOp::SetHoldToTalk(false)
                         | SettingsOp::RemoveVoice(VoicePart::SpeechInput)
                 )
-        ) || changes_account(message)
+        ) || changes_hold_route(message)
             || self.io.queued
                 && matches!(message, ControlToBrain::Settings(op) if op.changes_hold_consent())
     }

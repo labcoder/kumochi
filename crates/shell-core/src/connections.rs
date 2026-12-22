@@ -15,7 +15,7 @@ use crate::claude_accounts::ClaudeAccounts;
 use crate::github_connections::GitHubConnections;
 use crate::key_paste::{
     Attempt, ClipboardAttempt, KeyPaste, KeyWriteJob, KeyWriteResult, PasteAdmission, Removal,
-    RemovalConfirmation,
+    RemovalConfirmation, SavedKey,
 };
 use crate::link::LinkEvent;
 use crate::platform::clipboard::KeyClipboardResult;
@@ -438,6 +438,11 @@ impl Connections {
     /// The key row's paste, for readers outside Connections: a write in flight holds the erase.
     pub fn key_paste(&self) -> &KeyPaste {
         &self.key
+    }
+
+    /// The saved Anthropic key a check may find replaced; a check alone changes no account.
+    pub fn saved_key(&self) -> SavedKey {
+        self.key.saved_key()
     }
 
     /// Whether `kind`'s account is the one its listed models are for. While a change to it is

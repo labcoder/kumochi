@@ -1739,6 +1739,89 @@ mod picker {
         assert_eq!(shell.recipient_for_tests(), known);
     }
 
+    /// The brain takes no image while its last word on the key is inconclusive, though it still lists
+    /// the models: the image waits, and can go once the same key is good again. A check that finds
+    /// another key removes it. Mutations: count an unconfirmed key as settled; count a check as an
+    /// account change; leave the key out of the binding.
+    #[test]
+    fn an_image_waits_out_an_inconclusive_key_check_and_another_key_removes_it() {
+        use kumochi_protocol::message::{
+            ClaudeCodeView, ConnectionsView, KeyRecoveryRead, KeyView,
+        };
+        use kumochi_shell_core::connections::{ActionKind, Surface};
+
+        fn heard(opened: &mut Opened, anthropic: KeyView, anthropic_revision: Option<u64>) {
+            let _ = opened.shell.apply(LinkEvent::Connections {
+                generation: 1,
+                view: ConnectionsView {
+                    anthropic,
+                    anthropic_revision,
+                    claude_code: ClaudeCodeView::NotFound,
+                },
+            });
+        }
+        /// The user's Check, whose read finds the key at `revision` and whose answer is `end`.
+        fn check(opened: &mut Opened, request: u64, revision: u64, end: KeyView) {
+            let pair = opened.shell.open_session().expect("a pair");
+            let mut asked = None;
+            let model = opened.shell.connections_for_tests();
+            let check = (model.rows(Instant::now())[2].actions.iter())
+                .find(|action| action.kind() == ActionKind::Check)
+                .expect("Check")
+                .clone();
+            assert!(model.check(&check, |op| asked.replace(op).is_none()));
+            let asked = asked.expect("a check");
+            assert!(opened.shell.link.send_control(&pair, asked));
+            assert_eq!(kumo_press(opened), NOT_READY, "asked");
+            heard(opened, KeyView::Checking, None);
+            heard(opened, KeyView::Checking, Some(revision));
+            let _ = opened.shell.apply(LinkEvent::KeyStage {
+                generation: 1,
+                reply: ControlToShell::AnthropicKeyReconciled {
+                    request,
+                    read: Some(KeyRecoveryRead::Present {
+                        revision,
+                        rejection: None,
+                    }),
+                },
+            });
+            heard(opened, end, Some(revision));
+            let sonnet = catalog(AnthropicKey, &[("sonnet", "Sonnet", &[High])]);
+            let _ = opened.shell.apply(sonnet);
+        }
+
+        let mut opened = offered(choice("sonnet", High, AnthropicKey));
+        (opened.shell.connections_for_tests()).open(Surface::Settings, |_| true);
+        let sonnet = catalog(AnthropicKey, &[("sonnet", "Sonnet", &[High])]);
+        let _ = opened.shell.apply(sonnet);
+        heard(&mut opened, KeyView::Ready, Some(1));
+        let _ = opened.field();
+        let to = ScreenRecipient {
+            connection: AnthropicKey,
+            slug: ModelSlug::new("sonnet").expect("slug"),
+        };
+        let image = Some(Ok(attach::sealed_for_tests()));
+        opened.shell.attach_for_tests(SlotKey::Kumo, &to, image);
+        assert_eq!(kumo_press(&mut opened), Press::Attached);
+
+        // A send Anthropic refused leaves the key unconfirmed with no check asked for.
+        heard(&mut opened, KeyView::Unconfirmed, Some(1));
+        assert_eq!(kumo_press(&mut opened), NOT_READY);
+        check(&mut opened, 1, 1, KeyView::Unconfirmed);
+        assert_eq!(kumo_press(&mut opened), NOT_READY);
+        assert_eq!(kept(&opened.send("look")), [Text::AttachNotReady]);
+
+        check(&mut opened, 2, 1, KeyView::Ready);
+        assert_eq!(kumo_press(&mut opened), Press::Attached);
+        // Until the link can carry the image, its send ends here.
+        assert_eq!(kept(&opened.send("look")), [Text::TurnNotSent]);
+
+        check(&mut opened, 3, 2, KeyView::Ready);
+        assert_eq!(kumo_press(&mut opened), CHOOSE);
+        assert_eq!(kept(&opened.send("look")), [Text::AttachChoose]);
+        assert_eq!(opened.turns(), []);
+    }
+
     /// Whatever state the image is in, a press of the box never sends the words without it.
     /// Mutation: take only a ready image into the press's kind.
     #[test]
