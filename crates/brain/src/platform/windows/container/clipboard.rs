@@ -48,8 +48,9 @@ impl Drop for Open {
     }
 }
 
-/// The clipboard's text read for `owner`, or the step that was refused.
-fn text(owner: HWND) -> Result<String, String> {
+/// Whether the clipboard, read for `owner`, holds exactly `expected`, or the step that was refused.
+/// Another app can put its own text there at any time, so what it holds never leaves this function.
+fn holds(owner: HWND, expected: &str) -> Result<bool, String> {
     let _open = Open::new(owner).map_err(|error| format!("open {error:?}"))?;
     // SAFETY: the clipboard is open on this thread.
     let data = unsafe { GetClipboardData(CF_UNICODETEXT) };
@@ -61,22 +62,26 @@ fn text(owner: HWND) -> Result<String, String> {
     if start.is_null() {
         return Err(format!("lock {:?}", io::Error::last_os_error()));
     }
+    let expected: Vec<u16> = expected.encode_utf16().chain(Some(0)).collect();
     // SAFETY: the handle is live, as above.
-    let units = unsafe { GlobalSize(data) } / size_of::<u16>();
-    // SAFETY: the locked block holds `units` whole units and nothing writes to it.
-    let units = unsafe { std::slice::from_raw_parts(start, units) }.to_vec();
+    let fits = unsafe { GlobalSize(data) } >= size_of_val(expected.as_slice());
+    // It stops at the first difference, so it never reads past the text's end.
+    let same = fits
+        && expected.iter().enumerate().all(|(at, unit)| {
+            // SAFETY: the locked block is at least as long as `expected`.
+            *unit == unsafe { start.add(at).read() }
+        });
     // SAFETY: locked once above.
     unsafe { GlobalUnlock(data) };
-    let end = units.iter().position(|unit| *unit == 0);
-    Ok(String::from_utf16_lossy(
-        &units[..end.unwrap_or(units.len())],
-    ))
+    Ok(same)
 }
 
-/// What this process can read: first with no window, then with one it tried to bring to the front.
-pub(super) fn attempts() -> [String; 2] {
-    let read = |owner| match text(owner) {
-        Ok(text) => text,
+/// Whether this process can read `expected` off the clipboard: first with no window, then with one
+/// it tried to bring to the front. Says only which it was, never what the clipboard held.
+pub(super) fn attempts(expected: &str) -> [String; 2] {
+    let read = |owner| match holds(owner, expected) {
+        Ok(true) => "read".to_owned(),
+        Ok(false) => "read something else".to_owned(),
         Err(what) => format!("refused: {what}"),
     };
     let windowless = read(std::ptr::null_mut());

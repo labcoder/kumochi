@@ -158,11 +158,11 @@ fn contained_probe() {
             let resolved = (host, 443).to_socket_addrs();
             writeln!(out, "RESOLVE {}", outcome(resolved.map(drop)))
         }
-        ("clipboard", "read") => {
-            let [windowless, in_front] = clipboard::attempts();
+        ("clipboard", expected) => {
+            let [windowless, in_front] = clipboard::attempts(expected);
             writeln!(out, "CLIPBOARD {windowless}\nCLIPBOARD {in_front}")
         }
-        ("clipboard", _) => Ok(()),
+        ("token", _) => Ok(()),
         _ => panic!("an unknown probe mode"),
     }
     .expect("a String takes writes");
@@ -259,11 +259,7 @@ fn a_capped_job_starts_a_contained_child_inside_another_job() {
     let outer = Job::new().expect("the outer job");
     let capped = Job::capped(4, CAP).expect("the capped job");
     assert!(capped.denies_desktop().expect("the query"));
-    let lines = probe_in(
-        &[&outer, &capped],
-        Some(&profile.container),
-        "clipboard none",
-    );
+    let lines = probe_in(&[&outer, &capped], Some(&profile.container), "token only");
     assert_eq!(
         line(&lines, "TOKEN "),
         "TOKEN appcontainer=1 capabilities=0"
@@ -297,7 +293,7 @@ fn a_capped_job_keeps_the_clipboard_from_its_child() {
     let front = clipboard::Front::new().expect("a window");
     let read = |jobs: &[&Job], container| {
         let own = front.take();
-        let mut lines = probe_in(jobs, container, "clipboard read");
+        let mut lines = probe_in(jobs, container, &format!("clipboard {value}"));
         lines.retain(|line| line.starts_with("CLIPBOARD "));
         println!("this test in front: {own}; its child: {lines:?}");
         lines
@@ -306,7 +302,7 @@ fn a_capped_job_keeps_the_clipboard_from_its_child() {
     let capped = || Job::capped(4, CAP).expect("a capped job");
     println!("no container, no restrictions");
     let open = read(&[&limited()], None);
-    assert_eq!(open[0], format!("CLIPBOARD windowless {value}"));
+    assert_eq!(open[0], "CLIPBOARD windowless read");
     println!("contained, no restrictions");
     read(&[&limited()], contained);
     for container in [None, contained] {
@@ -315,7 +311,6 @@ fn a_capped_job_keeps_the_clipboard_from_its_child() {
         let nested = read(&[&limited(), &capped()], container);
         for line in alone.iter().chain(&nested) {
             assert!(line.contains("refused: "), "{line}");
-            assert!(!line.contains(&value), "{line}");
         }
         assert_eq!((alone.len(), nested.len()), (2, 2));
     }
