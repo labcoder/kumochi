@@ -317,6 +317,16 @@ impl Mounted {
         self.settle();
     }
 
+    /// Where the text holding `words` starts.
+    fn left(&self, words: &str) -> Points {
+        let (&id, _) = self
+            .text
+            .iter()
+            .find(|(_, text)| text.contains(words))
+            .expect("the text shows");
+        self.core.measure(id).expect("it is laid out").page.x
+    }
+
     /// The button reading `label`, which must be a stop for Tab.
     fn button(&self, label: &str) -> Option<NodeId> {
         let (&words, _) = self.text.iter().find(|(_, text)| *text == label)?;
@@ -368,6 +378,8 @@ fn a_drawing_starts_once_it_is_on_screen_and_its_code_shows_until_it_lands() {
         Some(&[40, 20])
     );
     assert!(!m.says("<rect/>"));
+
+    assert_eq!(m.left("Show code"), m.left("under the drawing"));
 
     m.press("Show code");
     assert!(m.says("<rect/>") && m.images.is_empty());

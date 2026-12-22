@@ -23,7 +23,7 @@ use nsh_core::geometry::{Bounds, Points};
 
 use super::super::pictures::{Pictures, Shown};
 use super::{COPY_CODE, Notes, copy, copy_face, diagram};
-use crate::ui::button::{Kind, compact};
+use crate::ui::button::{COMPACT_LINK_INSET, Kind, compact};
 use crate::ui::theme::{Size, length};
 
 /// The plate's room around the picture, and its border.
@@ -98,7 +98,9 @@ pub(super) fn card(
                     })
                 };
                 view().flex_row().pt(px(4.0)).child(
-                    compact(label, Kind::Link, || false).on_press(move || pictures.turn(&source)),
+                    compact(label, Kind::Link, || false)
+                        .ml(px(-COMPACT_LINK_INSET))
+                        .on_press(move || pictures.turn(&source)),
                 )
             },
         ))
