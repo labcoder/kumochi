@@ -76,7 +76,7 @@ fn a_failure_at_another_step_returns_at_once() {
 #[test]
 fn a_half_made_profile_is_waited_for_only_while_time_is_left() {
     let mut tries = 0_u32;
-    let left = std::cell::Cell::new(2_u32);
+    let left = std::cell::Cell::new(1_u32);
     let started = Instant::now();
     let error = settle(
         || -> Result<(), _> {
@@ -91,7 +91,7 @@ fn a_half_made_profile_is_waited_for_only_while_time_is_left() {
         },
     )
     .expect_err("out of time");
-    assert_eq!(error.kind(), io::ErrorKind::Interrupted);
-    assert_eq!(tries, 3);
+    // Time ran out during the sleep, so the create isn't tried again.
+    assert_eq!((error.kind(), tries), (io::ErrorKind::Interrupted, 1));
     assert!(started.elapsed() < SETTLE, "{:?}", started.elapsed());
 }

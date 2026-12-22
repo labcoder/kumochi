@@ -1102,9 +1102,10 @@ that screenshots may be sent to this server. A valid loopback address the user w
 given for.
 
 **The saved yes.** The settings writer stores the yes to pictures with the endpoint and model it was
-given for. When either no longer matches the server's own, pictures stay off until the user says yes
-again. The store can't stand in for that: it refuses a tag under another endpoint or model only once
-a chat has stored a turn under that tag. A build that doesn't know the table ignores it and keeps it.
+given for. Pictures are off while either value differs from the server's own; putting both back makes
+the saved yes count again. The store can't stand in for that: it refuses a tag under another endpoint
+or model only once a chat has stored a turn under that tag. A build that doesn't know the table
+ignores it and keeps it.
 
 **Before it can be switched on.** The Settings view, with the note and the separate yes above.
 Pictures also need:

@@ -8,7 +8,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use kumochi_attach_seal::worker::Fit;
 use kumochi_attach_seal::{INPUT_CAP, Refusal, Sealed};
@@ -21,6 +21,8 @@ use crate::platform::picked;
 
 /// How much one read takes, so the deadline is checked between reads.
 const CHUNK: usize = 64 * 1024;
+/// How long a stopped reader's open or read is cancelled again, until the reader ends.
+const RECANCEL: Duration = Duration::from_millis(50);
 /// Set while a picked reader runs, so a reader the OS couldn't cancel isn't joined by another.
 static READING: AtomicBool = AtomicBool::new(false);
 
@@ -93,15 +95,29 @@ fn until(
         .waking(move || drop(cancelled.try_send(Err(SealError::Cancelled))));
     match got.recv_timeout(stop.deadline.saturating_duration_since(Instant::now())) {
         Ok(Err(SealError::Cancelled)) => {
-            picked::cancel(&reader);
+            cancel_reader(&reader, picked::cancel);
             Err(SealError::Cancelled)
         }
         Ok(read) => read,
         Err(RecvTimeoutError::Timeout) => {
-            picked::cancel(&reader);
+            cancel_reader(&reader, picked::cancel);
             Err(SealError::TimedOut)
         }
         Err(RecvTimeoutError::Disconnected) => Err(SealError::Unavailable),
+    }
+}
+
+/// Cancels `reader`'s blocking open or read with `cancel` every 10 ms until it ends, for at most
+/// [`RECANCEL`]: a cancel finds nothing to cancel while the reader is between two calls, and the
+/// next one would run to its own end.
+fn cancel_reader<T>(reader: &thread::JoinHandle<T>, cancel: impl Fn(&thread::JoinHandle<T>)) {
+    let until = Instant::now() + RECANCEL;
+    loop {
+        cancel(reader);
+        if reader.is_finished() || Instant::now() >= until {
+            return;
+        }
+        thread::sleep(Duration::from_millis(10));
     }
 }
 

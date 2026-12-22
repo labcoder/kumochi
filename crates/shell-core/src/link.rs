@@ -669,6 +669,16 @@ struct QueuedInput {
     consent_answers: u32,
 }
 
+/// Whether `message` could change which account a model's requests go to. A model or settings write
+/// can't: who it sends to is read again from the brain's answer.
+fn changes_account(message: &ControlToBrain) -> bool {
+    match message {
+        ControlToBrain::AccountOp(op) => op.changes_hold_route(),
+        ControlToBrain::Connection(op) => op.changes_hold_route(),
+        _ => false,
+    }
+}
+
 impl Session {
     // shortcut: a SetModel revokes held input and bumps `choice_revision`, which stands in for
     // the chat's committed `ChoiceRev` because this shell is its only writer; a second writer
@@ -682,8 +692,7 @@ impl Session {
                         | SettingsOp::SetHoldToTalk(false)
                         | SettingsOp::RemoveVoice(VoicePart::SpeechInput)
                 )
-        ) || matches!(message, ControlToBrain::AccountOp(op) if op.changes_hold_route())
-            || matches!(message, ControlToBrain::Connection(op) if op.changes_hold_route())
+        ) || changes_account(message)
             || self.io.queued
                 && matches!(message, ControlToBrain::Settings(op) if op.changes_hold_consent())
     }
@@ -768,6 +777,8 @@ struct Shared {
     recovery: AtomicU64,
     recovery_generation: AtomicU64,
     choice: AtomicU64,
+    /// Counts the erases and the operations [`changes_account`] names.
+    account: AtomicU64,
     quit_sent: AtomicBool,
     gate_quit_by: OnceLock<Instant>,
     /// The control pipe while connected, so Quit can bound its writes.
@@ -1519,6 +1530,11 @@ impl LinkHandle {
     pub fn choice_revision(&self) -> u64 {
         self.shared.choice.load(Ordering::Acquire)
     }
+    /// Moves with an erase and every operation that could change which account a model's requests
+    /// go to, and with no model or settings write, unlike [`Self::choice_revision`].
+    pub fn account_revision(&self) -> u64 {
+        self.shared.account.load(Ordering::Acquire)
+    }
     pub fn link_generation(&self) -> u64 {
         self.shared.generations.load(Ordering::Acquire)
     }
@@ -1931,6 +1947,9 @@ impl LinkHandle {
                 && shared.mutation_cancelled(*gesture, session.generation)
             {
                 return true;
+            }
+            if erase || changes_account(&message) {
+                shared.account.fetch_add(1, Ordering::AcqRel);
             }
             if mutation {
                 let cancelled = shared.revoke_input();
