@@ -559,15 +559,23 @@ without its own saved choice a typed run ends with `ModelUnavailable` and Open S
 `ChoiceChanged` after recognition (`NoConnection` when no account is ready), and title and summary jobs stop quietly. An invalid
 `default_model` is never rewritten; remove the key to reset it.
 
-`local_server` is the model server on this computer the user saved. The brain checks it once as it
-starts, and never while `LOCAL_CHAT` is off (see [engines](engines.md#the-local-servers-check)).
-Nothing else names the server: choices and tasks carry a name worked out from that endpoint and
-model, so editing either one by hand makes it another server.
+`local_server` is the model server on this computer the user saved. The brain checks it as it
+starts, after each save and when asked again, and never while `LOCAL_CHAT` is off (see
+[engines](engines.md#the-local-servers-check)). Nothing else names the server: choices and tasks
+carry a name worked out from that endpoint and model, so changing either one, here or by hand, makes
+it another server, and changing it back makes it the same one again.
 `pictures` is the user's yes to sending screenshots to this server, whose model they say can read
 them. It holds the `endpoint` and `model` it was given for and counts only while both equal the
-table's own; putting an edited one back makes it count again. It's separate from `show_screen`, which still decides
-whether the screen's picture is taken at all. A table whose endpoint or model is missing or
-isn't readable names no server and stays on disk. Nothing in the app writes the table yet.
+table's own; putting an edited one back makes it count again. It's separate from `show_screen`, which
+still decides whether the screen's picture is taken at all. A table whose endpoint or model is missing
+or isn't readable names no server and stays on disk.
+
+`SetLocalServer(Some(LocalServer { address, model, pictures }))` appends tag 24 and saves the table,
+and `None` removes it. The address is a `LoopbackAddress`, so a message naming any other host, or a
+port of zero, doesn't decode. Once the file is written the brain checks the saved server; a removed one
+is retired in the same step. While `LOCAL_CHAT` is off a save is refused as `LocalOff` and nothing is
+written, though a removal still works. `CheckLocalServer` appends tag 25: it checks the saved server
+again and writes nothing. No screen sends either yet.
 
 **Names** follow one rule, checked by `AssistantName` and `UserName` in `crates/protocol` on
 both sides: trimmed, 1–24 Unicode scalar values, one line, with no control characters and no
