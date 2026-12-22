@@ -1,0 +1,484 @@
+//! Settings in the dock and the window at larger text: nothing is cut and nothing overlaps.
+
+use std::cell::Cell;
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+use kumochi_protocol::message::{
+    AccountView, Backdrop, ClaudeCodeView, ConnectionsView, GitHubView, KeyView,
+};
+use kumochi_shell_core::connections::{Connections, Surface};
+use kumochi_shell_core::grants::{Access, Grant, Offer, RowState, Seen};
+use kumochi_shell_core::link::{LinkEvent, LinkState};
+use kumochi_shell_core::presence::navigation::{Section, SettingsTarget};
+use kumochi_shell_core::runs::EraseStatus;
+use kumochi_shell_core::settings::TaskbarChoice;
+use nsh_core::element::{Component, Environment, NoEvent, Root, Scope};
+use nsh_core::{AccessibilityRole, Bounds, Core, EventKind, MountItem, NodeId, Points, ViewKind};
+
+use super::tests::{activate_tab, path_from_root, tab_node};
+use super::*;
+use crate::platform::TextEngine;
+use crate::platform::erase::Screen;
+use crate::platform::grants_view::{GrantRow, GrantsDisplay};
+use crate::platform::settings_view::{
+    AboutDisplay, GeneralDisplay, LoginDisplay, NameDisplay, Preference, PrivacyDisplay,
+    TaskbarDisplay, VoiceDisplay,
+};
+use crate::platform::shell::connections::{Inline, Projection};
+
+const SECTIONS: [(Section, &str); 8] = [
+    (Section::General, "General"),
+    (Section::Appearance, "Appearance"),
+    (Section::Connections, "Connections"),
+    (Section::Models, "Models"),
+    (Section::Voice, "Voice"),
+    (Section::Shortcut, "Shortcut"),
+    (Section::Privacy, "Privacy"),
+    (Section::About, "About"),
+];
+
+thread_local! {
+    /// The section shown, and whether it takes its other form: the key's own entry, no voice models.
+    static SHOWN: Cell<(Section, bool)> = const { Cell::new((Section::General, false)) };
+}
+
+/// The panel open on one Settings section with every row that section can show.
+struct FullSettings;
+
+impl Component for FullSettings {
+    type Props = ();
+    type Event = NoEvent;
+
+    fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+        let (section, other) = SHOWN.get();
+        let (send, _reports) = async_channel::unbounded();
+        let panel = Panel::make(
+            send,
+            Owner::current(),
+            None,
+            None,
+            Some(settings(other)),
+            ViewState::new(),
+        );
+        panel.window_life.set(Some(1));
+        let field = element_ref();
+        panel.field.set(Some(field));
+        let now = Instant::now();
+        let (_arrival, _stopped) = panel.begin(1, now);
+        let bodies = panel.bodies(1, field);
+        panel.finish(1, TypingEvent::Activated(1), now);
+        let header = panel.header.get().expect("the mounted header");
+        header.navigate(None, panel.view, |n| {
+            n.settings(Some(SettingsTarget::Section(section)))
+        });
+        bodies
+    }
+}
+
+fn settings(other: bool) -> Settings {
+    const BYTES: [u64; 2] = [670_478_772, 65_051_089];
+    let on = || Preference {
+        choice: Some(true),
+        ..Preference::default()
+    };
+    let name = |value: &str| NameDisplay {
+        value: value.to_owned(),
+        ..NameDisplay::default()
+    };
+    let settings = Settings::new(crate::platform::shortcut_section);
+    settings.appearance.drawable.set(Backdrop::Blurred);
+    settings.connections.set(Projection {
+        rows: signed_out(),
+        inline: other.then_some(Inline {
+            verified: false,
+            busy: false,
+        }),
+        ..Projection::default()
+    });
+    settings.screen.set(Screen {
+        status: EraseStatus::Available,
+        link: LinkState::Connected,
+        offered: true,
+        opening: Some(1),
+        appearance_generation: Some(1),
+        assistant: "Kumo".to_owned(),
+        general: Arc::new(GeneralDisplay {
+            assistant: name("Kumo"),
+            user: name("Sam"),
+            assistant_saved: "Kumo".to_owned(),
+            position: Some(0),
+            quit_warning: on(),
+            login: LoginDisplay {
+                offered: true,
+                ..LoginDisplay::default()
+            },
+            taskbar: Some(TaskbarDisplay {
+                choice: Some(TaskbarChoice::Hidden),
+                ..TaskbarDisplay::default()
+            }),
+            ..GeneralDisplay::default()
+        }),
+        voice: Some(Arc::new(if other {
+            VoiceDisplay::not_installed(BYTES)
+        } else {
+            VoiceDisplay::installed(BYTES)
+        })),
+        privacy: Arc::new(PrivacyDisplay {
+            show_screen: on(),
+            ..PrivacyDisplay::default()
+        }),
+        about: AboutDisplay {
+            shipped: [true; 2],
+            failed: false,
+        },
+        grants: Arc::new(GrantsDisplay {
+            rows: vec![GrantRow {
+                grant: Grant::Keys,
+                state: RowState {
+                    seen: Seen {
+                        access: Access::Off,
+                        offer: Offer::Settings,
+                    },
+                    failed: false,
+                    revision: 1,
+                    prompt: false,
+                    open: None,
+                },
+                reopen: false,
+            }],
+            ..GrantsDisplay::default()
+        }),
+        ..Screen::default()
+    });
+    settings
+}
+
+/// Every provider's row before anyone signs in, each with its button.
+fn signed_out() -> [kumochi_shell_core::connections::Row; 4] {
+    let now = Instant::now();
+    let mut model = Connections::default();
+    model.set_session(Some(1));
+    model.admit_key_paste();
+    model.open(Surface::Settings, |_| false);
+    for event in [
+        LinkEvent::Account {
+            generation: 1,
+            view: AccountView::SignedOut {
+                revocation_unconfirmed: false,
+            },
+        },
+        LinkEvent::Connections {
+            generation: 1,
+            view: ConnectionsView {
+                anthropic: KeyView::Missing,
+                anthropic_revision: Some(1),
+                claude_code: ClaudeCodeView::NotFound,
+            },
+        },
+        LinkEvent::GitHub {
+            generation: 1,
+            view: GitHubView::SignedOut { cleanup: None },
+            received_at: now,
+        },
+    ] {
+        model.receive(&event, now, |_| false);
+    }
+    model.rows(now)
+}
+
+/// Settings on one section, laid out in a host of one width and text size.
+struct Page {
+    core: Core<TextEngine>,
+    items: Vec<MountItem>,
+}
+
+impl Page {
+    fn mount(shown: (Section, bool), width: f32, scale: f32, rtl: bool) -> Self {
+        SHOWN.set(shown);
+        let extent = size(px(width), px(600.0));
+        let mut core = Core::new(TextEngine::default(), extent);
+        core.set_tokens(crate::ui::theme::tokens().expect("product theme"));
+        core.set_font_scale(scale);
+        core.set_environment(Environment {
+            window: extent,
+            font_scale: scale,
+            rtl,
+            os: nsh_core::platform::Os::Windows,
+            ..Environment::default()
+        });
+        core.mount_root(&Root::new::<FullSettings>(|| ()));
+        let mut items = core.commit().expect("mounted Settings").items;
+        for _ in 0..3 {
+            core.run_component_tasks();
+            items.extend(core.commit().map_or_default(|batch| batch.items));
+        }
+        Self { core, items }
+    }
+
+    /// Where `id` shows; none while it is gone or takes no room.
+    fn bounds(&self, id: NodeId) -> Option<Bounds<Points>> {
+        let node = self.core.measure(id)?;
+        let shown = Bounds::new(node.page, node.frame.size);
+        (shown.size.width > Points::ZERO && shown.size.height > Points::ZERO).then_some(shown)
+    }
+
+    /// The scroll view that holds the section, the only one in Settings.
+    fn scroll(&self) -> NodeId {
+        let tabs = path_from_root(&self.items, tab_node(&self.items, "General"));
+        let content = tabs[tabs.len() - 3];
+        self.items
+            .iter()
+            .find_map(|item| match item {
+                MountItem::Create {
+                    id,
+                    kind: ViewKind::Scroll,
+                } if self.bounds(*id).is_some()
+                    && path_from_root(&self.items, *id).contains(&content) =>
+                {
+                    Some(*id)
+                }
+                _ => None,
+            })
+            .expect("the section scrolls")
+    }
+
+    /// Every text that shows words, where it is, and its words.
+    fn texts(&self) -> Vec<(NodeId, Bounds<Points>, String)> {
+        let mut seen = BTreeSet::new();
+        self.items
+            .iter()
+            .rev()
+            .filter_map(|item| match item {
+                MountItem::Text { id, text, .. } if seen.insert(*id) && !text.text.is_empty() => {
+                    Some((*id, self.bounds(*id)?, text.text.clone()))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Every control a person can press or type in, and where it is.
+    fn controls(&self) -> Vec<(NodeId, Bounds<Points>)> {
+        let mut seen = BTreeSet::new();
+        self.items
+            .iter()
+            .rev()
+            .filter_map(|item| match item {
+                MountItem::ViewProps { id, props }
+                    if seen.insert(*id)
+                        && (self.core.listens(*id, EventKind::Press)
+                            || props.accessibility.role == AccessibilityRole::Radio) =>
+                {
+                    Some((*id, self.bounds(*id)?))
+                }
+                MountItem::Input { id, .. } if seen.insert(*id) => Some((*id, self.bounds(*id)?)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Every way the section is cut or overlaps.
+    fn faults(&self) -> Vec<String> {
+        self.faults_in(self.scroll())
+    }
+
+    /// Presses the button reading `words`.
+    fn press(&mut self, words: &str) {
+        let (label, ..) = self
+            .texts()
+            .into_iter()
+            .find(|(.., text)| text == words)
+            .expect("the button's label");
+        let path = path_from_root(&self.items, label);
+        let (button, _) = self
+            .controls()
+            .into_iter()
+            .find(|(id, _)| path.contains(id))
+            .expect("the button");
+        activate_tab(&mut self.core, button);
+        for _ in 0..3 {
+            self.core.run_component_tasks();
+            self.items
+                .extend(self.core.commit().map_or_default(|batch| batch.items));
+        }
+    }
+
+    /// The card of the open question titled `title`, and its body, which scrolls.
+    fn question(&self, title: &str) -> [NodeId; 2] {
+        let (heading, ..) = self
+            .texts()
+            .into_iter()
+            .find(|(.., text)| text == title)
+            .expect("the question's title");
+        let path = path_from_root(&self.items, heading);
+        let card = path[path.len() - 2];
+        let body = self
+            .items
+            .iter()
+            .find_map(|item| match item {
+                MountItem::Create {
+                    id,
+                    kind: ViewKind::Scroll,
+                } if path_from_root(&self.items, *id).contains(&card) => Some(*id),
+                _ => None,
+            })
+            .expect("the question's body scrolls");
+        [card, body]
+    }
+
+    /// Every way what `region` holds is cut or overlaps, leaving out what scrolls on its own in it.
+    fn faults_in(&self, region: NodeId) -> Vec<String> {
+        let viewport = self.bounds(region).expect("the region shows");
+        let scrolls: BTreeSet<_> = self
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                MountItem::Create {
+                    id,
+                    kind: ViewKind::Scroll,
+                } if *id != region => Some(*id),
+                _ => None,
+            })
+            .collect();
+        let inside = |id| {
+            path_from_root(&self.items, id)
+                .into_iter()
+                .rev()
+                .take_while(|step| !scrolls.contains(step))
+                .any(|step| step == region)
+        };
+        let mut texts = self.texts();
+        texts.retain(|(id, ..)| inside(*id));
+        let mut controls = self.controls();
+        controls.retain(|(id, _)| inside(*id));
+        assert!(!texts.is_empty(), "the section shows words");
+        let mut faults = Vec::new();
+        for (place, (id, at, words)) in texts.iter().enumerate() {
+            if !beside(*at, viewport) {
+                faults.push(format!("{words:?} is cut: {at:?} in {viewport:?}"));
+            }
+            let path = path_from_root(&self.items, *id);
+            for (control, frame) in &controls {
+                if path.contains(control) {
+                    if !within(*at, *frame) {
+                        faults.push(format!("{words:?} leaves its control: {at:?} in {frame:?}"));
+                    }
+                } else if overlap(*at, *frame) {
+                    faults.push(format!("{words:?} meets a control: {at:?}, {frame:?}"));
+                }
+            }
+            for (_, other, over) in &texts[place + 1..] {
+                if overlap(*at, *other) {
+                    faults.push(format!("{words:?} runs over {over:?}: {at:?}, {other:?}"));
+                }
+            }
+        }
+        for (_, at) in &controls {
+            if !beside(*at, viewport) {
+                faults.push(format!("a control is cut: {at:?} in {viewport:?}"));
+            }
+        }
+        faults
+    }
+}
+
+/// What rounding to whole pixels may move an edge by.
+const SLACK: Points = Points(1.0);
+
+/// Whether `inner` stays inside `outer`.
+fn within(inner: Bounds<Points>, outer: Bounds<Points>) -> bool {
+    beside(inner, outer)
+        && inner.origin.y >= outer.origin.y - SLACK
+        && inner.bottom() <= outer.bottom() + SLACK
+}
+
+/// Whether `inner` stays between the left and right of `outer`, which may scroll.
+fn beside(inner: Bounds<Points>, outer: Bounds<Points>) -> bool {
+    inner.origin.x >= outer.origin.x - SLACK && inner.right() <= outer.right() + SLACK
+}
+
+fn overlap(a: Bounds<Points>, b: Bounds<Points>) -> bool {
+    a.origin.x + SLACK < b.right()
+        && b.origin.x + SLACK < a.right()
+        && a.origin.y + SLACK < b.bottom()
+        && b.origin.y + SLACK < a.bottom()
+}
+
+/// The panel on a display 1280 pixels wide at 300%, the panel anywhere else, and the window.
+const WIDTHS: [f32; 3] = [426.0, 520.0, 920.0];
+
+#[test]
+fn no_settings_section_is_cut_or_overlaps_at_any_text_size() {
+    let mut found = Vec::new();
+    for width in WIDTHS {
+        for scale in [1.25, 1.5, 1.75, 2.0, 2.25] {
+            for rtl in [false, true] {
+                for (section, name) in SECTIONS {
+                    for other in [false, true] {
+                        let page = Page::mount((section, other), width, scale, rtl);
+                        found.extend(page.faults().into_iter().map(|fault| {
+                            format!("{name} in {width} at {scale}×, rtl={rtl}: {fault}")
+                        }));
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        found.is_empty(),
+        "{} faults:\n{}",
+        found.len(),
+        found.join("\n")
+    );
+}
+
+#[test]
+fn no_question_settings_asks_is_cut_at_any_text_size() {
+    let mut found = Vec::new();
+    for width in WIDTHS {
+        for scale in [1.25, 1.75, 2.25] {
+            for (open, title) in [
+                ("Clear…", "Clear Kumo’s chat?"),
+                ("Delete…", "Delete everything in this profile?"),
+            ] {
+                let mut page = Page::mount((Section::Privacy, false), width, scale, false);
+                page.press(open);
+                for region in page.question(title) {
+                    found.extend(
+                        page.faults_in(region)
+                            .into_iter()
+                            .map(|fault| format!("{title} in {width} at {scale}×: {fault}")),
+                    );
+                }
+            }
+        }
+    }
+    assert!(
+        found.is_empty(),
+        "{} faults:\n{}",
+        found.len(),
+        found.join("\n")
+    );
+}
+
+#[test]
+fn the_section_list_keeps_each_name_on_one_line() {
+    for width in WIDTHS {
+        for scale in [1.0, 1.5, 2.25] {
+            let page = Page::mount((Section::General, false), width, scale, false);
+            let texts = page.texts();
+            for (_, name) in SECTIONS {
+                let tab = tab_node(&page.items, name);
+                let (_, at, _) = texts
+                    .iter()
+                    .find(|(id, ..)| path_from_root(&page.items, *id).contains(&tab))
+                    .expect("the tab's name");
+                assert!(
+                    at.size.height <= Points(20.0 * scale) + SLACK,
+                    "{name} breaks in {width} at {scale}×: {at:?}"
+                );
+            }
+        }
+    }
+}

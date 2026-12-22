@@ -3,8 +3,8 @@
 
 use nsh_base::{RadioElement, radio, theme};
 use nsh_core::element::{
-    Accessible, AdaptiveColor, ComponentBuilder, IntoElement, ParentElement, Styled, View, px,
-    text, view,
+    Accessible, AdaptiveColor, ComponentBuilder, IntoElement, ParentElement, Styled, View,
+    font_scale, px, text, view,
 };
 
 use kumochi_shell_core::button::motion;
@@ -12,6 +12,9 @@ use nsh_core::PointerEvents;
 
 use super::control::{clear, focus_ring, hovered, pressed};
 use super::theme::{Size, length};
+
+/// The width a card asks for at larger text, taking the next line where it has less.
+const LARGE_TEXT_MIN: f32 = 160.0;
 
 /// A choice drawn as `preview` in a card, its ring and `label` under it. The card is only a
 /// picture: the radio keeps its name, role and checked state. Its edge turns `primary` while
@@ -30,6 +33,10 @@ pub(crate) fn card(
     let [x1, y1, x2, y2] = motion::EASE_OUT;
     chosen(checked.clone(), disabled, pick)
         .flex_1()
+        .style_when(
+            || font_scale() > 1.0,
+            |style| style.basis(px(LARGE_TEXT_MIN)).min_w(px(0.0)),
+        )
         .gap(px(8.0))
         .rounded(|| px(length(Size::RadiusCard, 12.0)))
         .group()
@@ -68,7 +75,7 @@ pub(crate) fn card(
                 .flex_row()
                 .items_center()
                 .gap(px(8.0))
-                .child(ring(checked))
+                .child(ring(checked).flex_shrink_0())
                 .child(label_text(label, ink)),
         )
 }
@@ -126,4 +133,6 @@ fn label_text(label: String, ink: impl Fn() -> AdaptiveColor + 'static) -> impl 
         .text_size(|| px(length(Size::TextBody, 14.0)))
         .line_height(|| px(length(Size::LeadingBody, 20.0)))
         .text_color(ink)
+        .flex_shrink(1.0)
+        .min_w(px(0.0))
 }

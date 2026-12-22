@@ -1914,6 +1914,14 @@ Tasks in columns (see Tasks in a wide window). NativeShell remembers the placeme
 under `popout`, keeps a reachable title strip in place and otherwise centers it on the primary
 work area.
 
+Settings holds text up to 225% at every width of the dock and the window. Above 100%, the
+sidebar is as wide as its longest section name, so a name never breaks inside a word; a row's
+control goes under its label once the label would get less than 160 points (`ui::setting`); a
+button grows to hold its label, which wraps where the button would be wider than its place
+(`ui::button::growing`); and the pictured choices take another line. At 100% none of this
+changes a layout. `panel/large_text_tests.rs` mounts every section and both of Privacy's
+questions at each size and fails on text or a control that is cut or overlaps.
+
 **After a relaunch.** A window left open comes back where the system brings an app's windows
 back, and there's no Kumochi setting for it. The pump keeps whether the window is open
 (`Next::KeepWindow`, from `Surfaces::window` after each step: shown or minimized counts, asked

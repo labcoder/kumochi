@@ -16,7 +16,7 @@ use nsh_core::color::{Hsla, Rgba as Channels};
 use nsh_core::element::{
     Accessible, AdaptiveColor, BoxShadow, ComponentBuilder, FontWeight, IntoReactive, Listener,
     Painter, ParentElement, Percentage, SharedString, Spring, StyleRefinement, Styled, Text,
-    canvas, color, dark, px, reduce_motion, stored, text, view, when,
+    canvas, color, dark, font_scale, px, reduce_motion, stored, text, view, when,
 };
 use nsh_core::geometry::{auto, relative};
 use nsh_core::{EventKind, EventPayload, PointerEvents};
@@ -51,13 +51,16 @@ pub(crate) fn action_with_focus(
         .__listen(EventKind::Blur, report(false))
 }
 
-/// A default-size button of `kind` reading `label`.
+/// A default-size button of `kind` reading `label`, which grows to hold it at larger text.
 pub(crate) fn action_button(
     label: impl IntoReactive<SharedString>,
     kind: Kind,
     disabled: impl Fn() -> bool + Clone + 'static,
 ) -> ButtonElement {
-    sized(label, kind, Size::Default.metrics(), disabled)
+    growing(
+        sized(label, kind, Size::Default.metrics(), disabled),
+        Size::Default,
+    )
 }
 
 /// A compact button, for headers, rows and the message box.
@@ -93,12 +96,19 @@ pub(crate) fn compact_named(
         .children(detail.map(|detail| button_label(detail, kind, || false).flex_shrink(0.0)))
 }
 
-pub(crate) fn wrap_label(style: StyleRefinement, size: Size) -> StyleRefinement {
-    style
-        .h(auto())
-        .min_h(px(size.metrics().height))
-        .min_w(px(0.0))
-        .max_w(relative(1.0))
+/// Lets a button of `size` grow around its label at larger text, and wrap the label where the
+/// button would be wider than its place.
+pub(crate) fn growing(button: ButtonElement, size: Size) -> ButtonElement {
+    button.style_when(
+        || font_scale() > 1.0,
+        move |style| {
+            style
+                .h(auto())
+                .min_h(px(size.metrics().height))
+                .min_w(px(0.0))
+                .max_w(relative(1.0))
+        },
+    )
 }
 
 pub(crate) fn key_eye(

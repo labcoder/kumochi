@@ -14,8 +14,8 @@ use nsh_core::LiveRegion;
 use nsh_core::element::desktop::current_window;
 use nsh_core::element::{
     Accessible, AnyElement, Element, ElementRef, ElementTarget, IntoElement, IntoReactive,
-    ParentElement, Signal, Stored, Styled, View, computed, dynamic, effect, element_ref, px,
-    scroll, view, when,
+    ParentElement, Signal, Stored, Styled, View, computed, dynamic, effect, element_ref,
+    font_scale, px, scroll, view, when,
 };
 use nsh_core::geometry::Axis;
 use nsh_core::{RevealOptions, ScrollAlignment};
@@ -372,7 +372,8 @@ fn section_tabs(
             .accessibility_label(Some(strings.get(Text::Settings).into()))
             .flex_col()
             .flex_shrink_0()
-            .w(width)
+            // Wider than `width` where larger text needs it: a name never breaks inside a word.
+            .min_w(width)
             .p(px(4.0))
             .gap(px(4.0)),
         |list, ((target, label), control)| {
@@ -579,6 +580,7 @@ fn appearance_choices<T: Copy + Eq + 'static>(
             radio_group()
                 .accessibility_label(label)
                 .flex_row()
+                .style_when(|| font_scale() > 1.0, Styled::flex_wrap)
                 .gap(px(12.0))
                 .children(choices.into_iter().map(|(value, text, picture)| {
                     let save = save.clone();

@@ -82,10 +82,8 @@ fn picker(
         }
     };
     select()
-        .style_when(
-            move || fit,
-            |style| style.min_w(px(0.0)).max_w(relative(1.0)),
-        )
+        .style_when(move || fit, |style| style.min_w(px(0.0)))
+        .max_w(relative(1.0))
         .items(items)
         .value(move || {
             SelectValue::from(value().map(|place| SharedString::from(place.to_string())))
@@ -129,15 +127,14 @@ fn picker(
                     })
                     .text_size(|| px(length(Size::TextBody, 14.0)))
                     .line_height(|| px(length(Size::LeadingBody, 20.0)))
-                    .style_when(
-                        move || fit,
-                        |style| style.flex_shrink(1.0).min_w(px(0.0)).truncate(),
-                    )
+                    .flex_shrink(1.0)
+                    .min_w(px(0.0))
+                    .style_when(move || fit, Styled::truncate)
                     .text_color(ink),
                 )
                 .child(
                     text("▾")
-                        .style_when(move || fit, Styled::flex_shrink_0)
+                        .flex_shrink_0()
                         .accessibility_elements_hidden(true)
                         .text_size(px(10.0))
                         .text_color(|| theme().muted_foreground),

@@ -2,6 +2,7 @@
 //! control on the right, and a divider below.
 
 use nsh_base::theme;
+use nsh_core::Points;
 use nsh_core::element::{
     Element, ElementRef, IntoElement, IntoReactive, ParentElement, SharedString, Styled, View,
     element_ref, font_scale, px, view,
@@ -39,10 +40,20 @@ pub(crate) fn wrapping_row<C: IntoElement>(
 /// Where a row puts its control.
 #[derive(Clone, Copy)]
 pub(crate) enum Placement {
+    /// Beside the label, or under it where larger text leaves the label too little room.
     Beside,
     Wrapping,
-    LargeText,
     Compact,
+}
+
+/// The narrowest a label beside a control gets at larger text before the control goes under it.
+pub(crate) fn large_text_label_min() -> Points {
+    px(if font_scale() > 1.0 { LABEL_MIN } else { 0.0 })
+}
+
+/// A one-line field's height: 36 points, and the line's own growth at larger text.
+pub(crate) fn field_height() -> Points {
+    px(16.0 + 20.0 * font_scale().max(1.0))
 }
 
 pub(crate) fn row_with_placement<C: IntoElement>(
@@ -52,12 +63,11 @@ pub(crate) fn row_with_placement<C: IntoElement>(
     control: impl FnOnce(ElementRef) -> C,
 ) -> View {
     let label_min = move || match placement {
-        Placement::Beside => 0.0,
-        Placement::LargeText if font_scale() <= 1.0 => 0.0,
-        Placement::Compact if font_scale() <= 1.0 => COMPACT_LABEL_MIN,
-        _ => LABEL_MIN,
+        Placement::Beside => large_text_label_min(),
+        Placement::Compact if font_scale() <= 1.0 => px(COMPACT_LABEL_MIN),
+        _ => px(LABEL_MIN),
     };
-    let wrapping = move || label_min() > 0.0;
+    let wrapping = move || label_min() > Points::ZERO;
     let described = element_ref();
     view()
         .flex_row()
@@ -70,7 +80,8 @@ pub(crate) fn row_with_placement<C: IntoElement>(
         .child(
             view()
                 .flex_1()
-                .min_w(move || px(label_min()))
+                .basis(label_min)
+                .min_w(px(0.0))
                 .gap(px(2.0))
                 .child(body(label))
                 .child(view().element_ref(&described).child(notes)),
@@ -81,10 +92,7 @@ pub(crate) fn row_with_placement<C: IntoElement>(
                 .flex_row()
                 .items_center()
                 .gap(px(8.0))
-                .style_when(
-                    move || matches!(placement, Placement::Compact),
-                    |style| style.max_w(relative(1.0)),
-                )
+                .max_w(relative(1.0))
                 .child(control(described)),
         )
 }

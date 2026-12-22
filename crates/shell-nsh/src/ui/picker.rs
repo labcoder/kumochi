@@ -15,7 +15,9 @@ use nsh_core::keymap::When;
 use nsh_core::overlay::Placement;
 use nsh_core::{AccessibilityState, RevealOptions, ScrollAlignment};
 
-use super::button::{Kind, compact};
+use kumochi_shell_core::button::Size as ButtonSize;
+
+use super::button::{Kind, compact, growing};
 use super::control::{clear, pressable_view};
 use super::text::{caption, muted};
 use super::theme::text_input;
@@ -49,16 +51,23 @@ fn chip_label(model: &ModelShown) -> String {
 
 /// The chip, in the message box's second row or on Settings › Models; pressing it opens the
 /// picker at `placement`. It can't be pressed while read-only. Both hosts draw one projection, so
-/// only an `admitted` host shows its picker.
+/// only an `admitted` host shows its picker. A chip that `grows` takes its label's height at larger
+/// text; the message box keeps its row's.
 pub(crate) fn model_chip(
     chip: Memo<ChipShown>,
     admitted: impl Fn() -> bool + Copy + 'static,
     placement: Placement,
+    grows: bool,
     pick: impl Fn(PickInput) + Clone + 'static,
 ) -> impl IntoElement {
     let (changed, keys) = (pick.clone(), pick.clone());
     let search_field = element_ref();
     let open = move || admitted() && chip.with(|c| c.picker.is_some());
+    let trigger = compact(
+        move || SharedString::from(chip.with(|c| chip_text(&c.model))),
+        Kind::Quiet,
+        move || !admitted() || chip.with(|c| c.read_only),
+    );
     let picker = popover()
         .open(move || Some(open()))
         .on_open_change(move |event: &PopoverEvent| {
@@ -73,17 +82,19 @@ pub(crate) fn model_chip(
         .on_open(move || search_field.focus())
         .placement(placement)
         .trigger(
-            compact(
-                move || SharedString::from(chip.with(|c| chip_text(&c.model))),
-                Kind::Quiet,
-                move || !admitted() || chip.with(|c| c.read_only),
-            )
+            if grows {
+                growing(trigger, ButtonSize::Compact)
+            } else {
+                trigger
+            }
             .accessibility_label(move || {
                 Some(SharedString::from(chip.with(|c| chip_label(&c.model))))
             }),
         )
         .child(content(chip, search_field, pick));
     view()
+        .flex_shrink(1.0)
+        .min_w(px(0.0))
         .child(picker)
         .child(when(open, move || picker_keys(keys.clone())))
 }
@@ -388,8 +399,8 @@ mod tests {
             });
             view()
                 .flex_col()
-                .child(model_chip(chip, || false, Placement::Top, |_| ()))
-                .child(model_chip(chip, || true, Placement::Top, |_| ()))
+                .child(model_chip(chip, || false, Placement::Top, false, |_| ()))
+                .child(model_chip(chip, || true, Placement::Top, false, |_| ()))
         }
     }
 

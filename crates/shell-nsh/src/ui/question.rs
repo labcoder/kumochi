@@ -61,6 +61,7 @@ pub(crate) fn question(
                             view()
                                 .flex_shrink_0()
                                 .flex_row()
+                                .flex_wrap()
                                 .justify_end()
                                 .gap(px(8.0))
                                 .child(

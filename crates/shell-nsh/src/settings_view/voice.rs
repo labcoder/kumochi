@@ -19,7 +19,7 @@ use super::super::shell::voice_settings::{
 };
 use super::{Mode, line};
 use crate::platform::{Aids as _, Os};
-use crate::ui::button::{Kind, action, action_button, compact, wrap_label};
+use crate::ui::button::{Kind, action, action_button, compact, growing};
 use crate::ui::dropdown::{dropdown, fitting_dropdown};
 use crate::ui::setting::{Placement, action_strip, row, row_with_placement, title};
 use crate::ui::switch::switch;
@@ -380,8 +380,17 @@ fn preview(
     row_with_placement(
         local(Text::VoiceKumo),
         line(move || status().0.failed.then(|| local(Text::VoicePreviewFailed))),
-        Placement::LargeText,
-        |_| view().flex_row().gap(px(8.0)).child(play).child(voice),
+        Placement::Beside,
+        |_| {
+            view()
+                .flex_row()
+                .flex_wrap()
+                .flex_shrink(1.0)
+                .min_w(px(0.0))
+                .gap(px(8.0))
+                .child(play)
+                .child(voice)
+        },
     )
 }
 
@@ -415,10 +424,6 @@ fn microphone_check(
                 },
                 Kind::Secondary,
                 || false,
-            )
-            .style_when(
-                || font_scale() > 1.0,
-                |style| wrap_label(style, ButtonSize::Default),
             )
             .on_press(move || {
                 press(if read().0.listening {
@@ -504,10 +509,6 @@ fn microphone(
                     Kind::Secondary,
                     disabled,
                     move || press(VoicePress::MicrophonePrivacy(revision)),
-                )
-                .style_when(
-                    move || mode == Mode::Welcome && font_scale() > 1.0,
-                    |style| wrap_label(style, ButtonSize::Default),
                 )
                 .into_element()
             }
@@ -660,7 +661,10 @@ fn model(
                 .chain(remove.map(|intent| {
                     (
                         intent,
-                        compact(local(button_label(intent)), Kind::Secondary, || false),
+                        growing(
+                            compact(local(button_label(intent)), Kind::Secondary, || false),
+                            ButtonSize::Compact,
+                        ),
                     )
                 }))
                 .map(move |(intent, button)| {
@@ -710,7 +714,7 @@ fn idle(screen: Signal<Screen>, press: impl Fn(VoicePress) + Clone + 'static) ->
             (!read().read_only).then(|| local(Text::VoiceFreeMemoryHelp))
         }))
         .child(line(move || feedback(&read())));
-    row_with_placement(label.clone(), notes, Placement::LargeText, |notes| {
+    row_with_placement(label.clone(), notes, Placement::Beside, |notes| {
         dropdown(
             label,
             STT_UNLOAD_OPTIONS

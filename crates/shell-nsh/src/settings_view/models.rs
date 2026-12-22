@@ -37,6 +37,7 @@ pub(super) fn content(
                     chip,
                     move || visible() && screen.with(|s| s.appearance_generation.is_some()),
                     Placement::Bottom,
+                    true,
                     pick,
                 )
             },
