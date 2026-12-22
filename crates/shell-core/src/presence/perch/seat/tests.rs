@@ -192,6 +192,58 @@ fn a_window_narrowed_past_him_sends_him_home() {
     assert_eq!(moved(&mut seat, seen(wide(149))), Answer::Home);
 }
 
+/// Only its foot is off the screen, so nothing he needs is cut off. Mutation: hide him whenever
+/// the window reaches past the screen.
+#[test]
+fn a_narrow_window_past_the_screen_s_foot_still_sends_him_home() {
+    let narrow = |facts: &mut Facts| {
+        facts.frame.right = facts.frame.left + 149;
+        facts.frame.bottom = 1100;
+        facts.bounds = facts.frame;
+    };
+    assert_eq!(moved(&mut seated(), seen(narrow)), Answer::Home);
+}
+
+/// With 11 of its 31 points showing, standing on it would put him in the app's own content.
+/// Mutation: push him down until his crown fits.
+#[test]
+fn a_title_bar_cut_by_the_screen_s_top_hides_him_and_takes_no_drop() {
+    let cut = |facts: &mut Facts| {
+        facts.frame.top = -20;
+        facts.bounds = facts.frame;
+    };
+    assert_eq!(moved(&mut seated(), seen(cut)), Answer::Covered);
+    assert!(seat_target(&changed(cut), [400, 5]).is_none());
+}
+
+/// The Mac's standard button strip is taller than this window. Mutation: drop a strip that
+/// doesn't fit in the frame.
+#[test]
+fn buttons_taller_than_the_window_still_keep_him_off() {
+    let small = changed(|facts| {
+        facts.frame = PhysicalRect {
+            left: 100,
+            top: 200,
+            right: 260,
+            bottom: 220,
+        };
+        facts.bounds = facts.frame;
+        facts.title_bar = Some(facts.frame);
+        facts.buttons = Some(PhysicalRect {
+            left: 0,
+            top: 0,
+            right: 80,
+            bottom: 28,
+        });
+    });
+    assert!(seat_target(&small, [110, 210]).is_none(), "on the buttons");
+    assert!(seat_target(&small, [200, 210]).is_some());
+    let Answer::Move(body) = moved(&mut seated(), Reading::Seen(small)) else {
+        panic!("he fits right of the buttons");
+    };
+    assert!((body.floor[0] - 200.64).abs() < 1e-9, "{body:?}");
+}
+
 /// Mutation: send him home whenever he has no place.
 #[test]
 fn a_title_bar_dragged_off_the_screen_hides_him_until_it_s_back() {

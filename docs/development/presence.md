@@ -1269,7 +1269,7 @@ C2b-2's carry calls them; kumo.md, "The carry", says how.
   either side. Otherwise it's the
   standard band, scaled from host units by `monitor_dpi / layout_dpi` and rounded up, cut to the
   frame and the work area. For a host without a caption, the band runs from the frame's top
-  (revision 12's guess). A usable reported button always stays an exclusion, and while the two
+  (revision 12's guess). A reported button always stays an exclusion, cut to the frame, and while the two
   DPIs differ it's read both as physical pixels and as host units.
 - `presence::perch::place` holds two placements. NativeShell's `stand` has no card; kumo.md, "The
   seat", describes it. GPUI's `place` sits the body above the title bar if the work area has room, and

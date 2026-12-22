@@ -123,21 +123,18 @@ pub(crate) fn geometry(facts: &Facts) -> Option<Geometry> {
     let scaled = layout_dpi != monitor_dpi;
     let length = |value: i32| scale(value, monitor_dpi, layout_dpi, Round::Up);
     let visible = frame.intersect(work_area);
-    let usable = |rect: &PhysicalRect| rect.usable() && frame.contains(*rect);
+    let within = |rect: PhysicalRect| Some(rect.intersect(frame)).filter(|rect| rect.usable());
     let origin = [bounds.left, bounds.top];
-    let physical = buttons.map(|rect| rect.offset(origin)).filter(usable);
-    let host_units = buttons
-        .filter(|_| scaled)
-        .map(|rect| {
-            PhysicalRect {
-                left: scale(rect.left, monitor_dpi, layout_dpi, Round::Down),
-                top: scale(rect.top, monitor_dpi, layout_dpi, Round::Down),
-                right: scale(rect.right, monitor_dpi, layout_dpi, Round::Up),
-                bottom: scale(rect.bottom, monitor_dpi, layout_dpi, Round::Up),
-            }
-            .offset(origin)
-        })
-        .filter(usable);
+    let physical = buttons.and_then(|rect| within(rect.offset(origin)));
+    let host_units = buttons.filter(|_| scaled).and_then(|rect| {
+        let scaled = PhysicalRect {
+            left: scale(rect.left, monitor_dpi, layout_dpi, Round::Down),
+            top: scale(rect.top, monitor_dpi, layout_dpi, Round::Down),
+            right: scale(rect.right, monitor_dpi, layout_dpi, Round::Up),
+            bottom: scale(rect.bottom, monitor_dpi, layout_dpi, Round::Up),
+        };
+        within(scaled.offset(origin))
+    });
     let top = if captioned { bounds.top } else { frame.top };
     let band = PhysicalRect {
         left: frame.left,

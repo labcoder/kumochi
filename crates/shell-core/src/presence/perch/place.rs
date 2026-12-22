@@ -3,7 +3,7 @@
 //! from the drop; `stand` fits the body alone.
 
 use super::caption::{WindowTarget, geometry};
-use crate::platform::host::{HostFacts, PhysicalRect};
+use crate::platform::host::{Facts, HostFacts, PhysicalRect};
 use crate::presence::kumo::{Body, PERCH_WIDTH};
 
 /// Logical pixels nothing of Kumo's comes nearer an exclusion than, and the card's gap.
@@ -68,9 +68,9 @@ const REACH: [f64; 2] = [0.52, 0.68];
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Spot {
     At(Body),
-    /// Its title bar is off the screen for now.
+    /// The screen cuts off the part of its title bar he needs.
     OffScreen,
-    /// It has nowhere for him: full screen, no caption, or narrower than he is.
+    /// It has no place for him: full screen, no caption, or a title bar too small for him.
     Nowhere,
 }
 
@@ -85,33 +85,36 @@ pub(crate) fn stand(facts: &HostFacts) -> Spot {
     if !raw.captioned && frame.contains(work_area) {
         return Spot::Nowhere;
     }
-    let unseen = if work_area.contains(frame) {
-        Spot::Nowhere
-    } else {
-        Spot::OffScreen
+    let uncut = Facts {
+        work_area: frame,
+        ..*raw
     };
-    let Some(geometry) = geometry(raw) else {
-        return unseen;
+    let Some(bar) = geometry(&uncut).map(|geometry| geometry.caption.rect) else {
+        return Spot::Nowhere;
     };
-    let bar = geometry.caption.rect.intersect(work_area);
     let scale = f64::from(raw.monitor_dpi) / 96.0;
     let width = PERCH_WIDTH * scale;
     let side = REACH[0] * width + f64::from(CLEARANCE) * scale;
-    let [low, high] = [f64::from(bar.left) + side, f64::from(bar.right) - side];
-    if !bar.usable() || low > high {
-        return unseen;
+    let across = |bar: PhysicalRect| [f64::from(bar.left) + side, f64::from(bar.right) - side];
+    let [low, high] = across(bar);
+    if low > high {
+        return Spot::Nowhere;
     }
-    let middle = f64::midpoint(f64::from(frame.left), f64::from(frame.right));
+    let seen = bar.intersect(work_area);
+    let [low, high] = across(seen);
+    if !seen.usable() || low > high {
+        return Spot::OffScreen;
+    }
     let highest = f64::from(work_area.top) + REACH[1] * width;
-    let top = f64::from(frame.top);
-    let floor = if top >= highest {
-        top
-    } else {
-        f64::from(bar.bottom).max(highest)
+    let edges = [frame.top, seen.bottom].map(f64::from);
+    let Some(floor) = edges.into_iter().find(|&edge| edge >= highest) else {
+        return if seen == bar {
+            Spot::Nowhere
+        } else {
+            Spot::OffScreen
+        };
     };
-    if floor > f64::from(frame.bottom.min(work_area.bottom)) {
-        return unseen;
-    }
+    let middle = f64::midpoint(f64::from(frame.left), f64::from(frame.right));
     Spot::At(Body {
         floor: [middle.clamp(low, high), floor],
         width,

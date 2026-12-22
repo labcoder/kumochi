@@ -51,19 +51,21 @@ struct Armed {
 #[derive(Debug, Default)]
 pub struct Targeting {
     drag: Option<Generation>,
-    /// The last carry to end, which a late read can't begin again.
-    over: Option<Generation>,
+    /// The latest carry begun. Neither it nor an earlier one can begin again.
+    latest: Option<Generation>,
     armed: Option<Armed>,
     /// The last generation minted. Never reset, so generations stay unique in the process.
     next: u64,
 }
 
 impl Targeting {
-    /// Candidates count for `drag` from here; `false` when it's the carry that just ended.
+    /// Candidates count for `drag` from here; `false`, changing nothing, unless it's later than
+    /// every carry before it.
     pub fn begin(&mut self, drag: Generation) -> bool {
-        if self.over == Some(drag) {
+        if self.latest >= Some(drag) {
             return false;
         }
+        self.latest = Some(drag);
         self.drag = Some(drag);
         self.armed = None;
         true
@@ -173,16 +175,20 @@ impl Targeting {
     }
 
     /// Hands the watch `w` on, still running, with its window and whether that changed since the
-    /// first check. Only while `drag` is still the carry and `w` live. Consumes `w` either way.
+    /// first check. Only while `drag` is still the carry and `w` its live watch.
     pub(crate) fn hand_over(&mut self, drag: Generation, w: WatchGen) -> Option<(HostId, bool)> {
-        let current = self.drag == Some(drag);
-        let armed = self.armed.take_if(|armed| armed.w == w)?;
-        (current && armed.life != Life::Ended).then_some((armed.id, armed.life == Life::Moved))
+        if self.drag != Some(drag) {
+            return None;
+        }
+        let armed = self
+            .armed
+            .take_if(|armed| armed.w == w && armed.life != Life::Ended)?;
+        Some((armed.id, armed.life == Life::Moved))
     }
 
     /// The carry is over: nothing counts until the next `begin`.
     pub fn end(&mut self) {
-        self.over = self.drag.take().or(self.over);
+        self.drag = None;
         self.armed = None;
     }
 

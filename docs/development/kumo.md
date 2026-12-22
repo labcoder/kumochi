@@ -254,14 +254,14 @@ GPUI keeps `decide`, `place` and its own sizes.
 - **The drop.** `land` takes the generation whose label was showing. It drains the queue, reads the
   release point once and drains again. Another window under the point, a label for another
   generation, a window that went, or an Esc or Quit in either drain ends in no seat. It never arms a
-  window, so closing the named one can't drop him on what was behind it. The carry is over either
-  way, and a late read for that drag starts nothing.
+  window, so closing the named one can't drop him on what was behind it. That carry is over either
+  way. Drag generations only grow, so a late read or drop of an earlier one changes nothing.
 - **The watch.** The `Seat` keeps the carry's generation, and the caller keeps that watch running
   for as long as the seat lasts. A move the last drain found makes the first look read again.
 - **Where he stands.** On the middle of the window's top edge. With no room above, as in a maximized
   window, he stands inside the title bar on its bottom edge. Beside the buttons, on whichever side
-  they are, he keeps 4 points clear, and he stays inside the work area. Every size uses the DPI of
-  the display the facts name.
+  they are, he keeps 4 points clear, and he stays inside the work area. With room in neither place
+  the window isn't offered. Every size uses the DPI of the display the facts name.
 - **A look.** After any number of changes, `look` reads the window at most once and gives one answer:
 
 ```mermaid
@@ -275,9 +275,9 @@ stateDiagram-v2
 ```
 
   - **Covered** hides him and keeps the seat: the window is on another space, other windows hide his
-    place, or its title bar is off the screen.
+    place, or the screen cuts off the part of its title bar he needs.
   - **Home** is final: the window closed or minimized, can't be read or isn't the same window, went
-    full screen, or is too narrow for him beside its buttons. `call_home`, for the dock opening, ends
+    full screen, or its whole title bar is too small for him. `call_home`, for the dock opening, ends
     the same way.
 - shortcut: a window without a caption that fills the work area reads as full screen, so a borderless
   app gets no Kumo while maximized. By their toolkits' source, on Windows that is a WPF window with

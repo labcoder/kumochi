@@ -201,7 +201,8 @@ pub fn decide<S>(
 /// The card-less drop on a release at `point` in `drag`: Kumo's seat on the window `named`, the
 /// generation whose label was showing, or `None` and he goes home. It never takes another window,
 /// even one now under the point. `query` reads that point once, between two drains of every queued
-/// event. The carry is over either way; on a seat, `named`'s running watch becomes the seat's.
+/// event. `drag`'s carry is over either way, and a later one is left alone; on a seat, `named`'s
+/// running watch becomes the seat's.
 pub fn land<S>(
     owner: &mut S,
     drag: Generation,
@@ -233,7 +234,9 @@ pub fn land<S>(
         }
         Some(seat)
     });
-    carried.end();
+    if carried.carries(drag) {
+        carried.end();
+    }
     seat
 }
 
@@ -395,6 +398,65 @@ mod tests {
         );
         assert_eq!(late, Sample::Same);
         assert_eq!(owner.candidates.watching(), None);
+    }
+
+    fn arm(candidates: &mut Candidates, n: u64, id: HostId) -> WatchGen {
+        let read = |_: [i32; 2]| Some(host(id, 0));
+        match candidates.sample(drag(n), STILL, Instant::now(), read) {
+            Sample::Arm(armed, w, _) if armed == id => w,
+            other => panic!("carry {n} arms: {other:?}"),
+        }
+    }
+
+    /// Mutation: remember only the last carry to end.
+    #[test]
+    fn a_late_read_of_any_earlier_carry_leaves_the_current_one_alone() {
+        let mut candidates = Candidates::default();
+        for n in [1, 2] {
+            arm(&mut candidates, n, HOST);
+            candidates.end();
+        }
+        let w = arm(&mut candidates, 3, HOST);
+        for n in [1, 2] {
+            let late = candidates.sample(drag(n), STILL, Instant::now(), |_| {
+                panic!("no read for an earlier carry")
+            });
+            assert_eq!(late, Sample::Same);
+        }
+        assert!(candidates.carries(drag(3)));
+        assert_eq!(candidates.watching(), Some(w));
+    }
+
+    /// The next carry begins before the old drop runs, or in either of its drains. Mutation: end
+    /// whatever carry is under way.
+    #[test]
+    fn an_old_drop_leaves_the_next_carry_and_its_watch_alone() {
+        for begins in 0..3 {
+            let (mut candidates, w, _) = watching();
+            let mut next = None;
+            if begins == 0 {
+                next = Some(arm(&mut candidates, 2, OTHER));
+            }
+            let mut owner = (candidates, next, 0);
+            let seat = land(
+                &mut owner,
+                drag(1),
+                w,
+                STILL,
+                |owner| &mut owner.0,
+                |_| Some(facts(HOST, 0)),
+                |owner| {
+                    owner.2 += 1;
+                    if owner.2 == begins {
+                        owner.1 = Some(arm(&mut owner.0, 2, OTHER));
+                    }
+                },
+            );
+            assert!(seat.is_none(), "begins at {begins}");
+            let (candidates, next, _) = owner;
+            assert!(candidates.carries(drag(2)));
+            assert!(next.is_some() && candidates.watching() == next);
+        }
     }
 
     fn gone(w: WatchGen) -> Event {
