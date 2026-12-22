@@ -2679,6 +2679,136 @@ fn welcome_greeting_keeps_name_and_continue_reachable() {
     }
 }
 
+#[test]
+fn welcome_pages_keep_the_body_and_footer_reachable() {
+    use nsh_core::element::Environment;
+
+    for step in [
+        Welcome::YourName,
+        Welcome::Language,
+        Welcome::Connect,
+        Welcome::Permissions,
+        Welcome::Voice,
+        Welcome::Shortcut,
+        Welcome::Ready,
+    ] {
+        for (width, height) in [(360.0, 320.0), (440.0, 620.0)] {
+            for rtl in [false, true] {
+                for font_scale in [2.25, 2.0, 1.75, 1.5, 1.25, 1.0] {
+                    assert_welcome_page_reachable(
+                        step,
+                        &Environment {
+                            window: Size::new(Points(width), Points(height)),
+                            rtl,
+                            font_scale,
+                            ..Environment::default()
+                        },
+                    );
+                }
+            }
+        }
+    }
+}
+
+fn assert_welcome_page_reachable(step: Welcome, environment: &nsh_core::element::Environment) {
+    use kumochi_shell_core::strings::Text;
+    use nsh_core::AccessibilityRole;
+
+    let size = environment.window;
+    let mut core = Core::new(nsh_core::ApproxTextEngine, size);
+    core.set_tokens(theme::tokens().expect("the product theme"));
+    core.set_font_scale(environment.font_scale);
+    core.set_environment(*environment);
+    core.set_tree_order_tracking(true);
+    WELCOME_ART_STEP.set(step);
+    core.mount_root(&Root::new::<WelcomeArtPage>(|| ()));
+    let mut items = Vec::new();
+    let position = commit_welcome_reveal(&mut core, &mut items, (Points::ZERO, 0));
+    let frame = |node| welcome_frame_in_window(&items, node);
+    let (scroll, content) = items
+        .iter()
+        .find_map(|item| match item {
+            MountItem::ScrollContent { id, size } => Some((*id, *size)),
+            _ => None,
+        })
+        .expect("the body viewport");
+    let viewport = frame(scroll);
+    assert!(
+        viewport.size.height >= Points(34.0 * environment.font_scale - 1.0),
+        "{step:?} body {viewport:?} in {size:?} at {}×, rtl={}",
+        environment.font_scale,
+        environment.rtl
+    );
+    assert_eq!(content.width, viewport.size.width);
+    let heading = items
+        .iter()
+        .find_map(|item| match item {
+            MountItem::ViewProps { id, props }
+                if props.accessibility.role == AccessibilityRole::Header =>
+            {
+                Some(frame(*id))
+            }
+            _ => None,
+        })
+        .expect("the heading");
+    assert!(heading.origin.y >= viewport.origin.y);
+    let ordinary = size.height > Points(320.0) && environment.font_scale < 1.25;
+    if ordinary {
+        assert_eq!(
+            heading.origin.y,
+            Points(if step == Welcome::Language {
+                54.0
+            } else {
+                138.0
+            })
+        );
+    }
+
+    let strings = catalog();
+    let primary = if step == Welcome::Ready {
+        Text::OnboardingFinish
+    } else {
+        Text::OnboardingContinue
+    };
+    for label in [Text::OnboardingClose, primary]
+        .into_iter()
+        .chain((step != Welcome::Language).then_some(Text::OnboardingBack))
+    {
+        let text = ready_text(&items, &strings.get(label)).expect("the footer action label");
+        let button = ready_parent(&items, text).expect("the footer button");
+        for bounds in [frame(button), frame(text)] {
+            assert!(
+                bounds.origin.x >= Points::ZERO
+                    && bounds.right() <= size.width
+                    && bounds.origin.y >= viewport.bottom()
+                    && bounds.bottom() <= size.height,
+                "{step:?} {label:?}: {bounds:?} outside {size:?} below {viewport:?}"
+            );
+        }
+        if ordinary {
+            assert_eq!(frame(text).origin.y, Points(566.0));
+        }
+    }
+    if step == Welcome::YourName {
+        let editor = items
+            .iter()
+            .find_map(|item| match item {
+                MountItem::Input { id, config } if config.editable && config.auto_focus => {
+                    Some(*id)
+                }
+                _ => None,
+            })
+            .expect("the editable user name mounts on entry");
+        if ordinary {
+            assert_eq!(frame(editor).origin.y, Points(220.0));
+        }
+        let next = ready_button(&items, &strings.get(primary));
+        assert_greeting_tab_stops(&core, &items, editor, next);
+        focus_greeting_editor(&mut core, (scroll, editor), position, content.height);
+        assert_greeting_focus_ring(&core, scroll, editor);
+    }
+}
+
 fn assert_greeting_reachable(environment: &nsh_core::element::Environment, name: &'static str) {
     use kumochi_shell_core::strings::Text;
     use nsh_core::AccessibilityRole;
@@ -2693,7 +2823,7 @@ fn assert_greeting_reachable(environment: &nsh_core::element::Environment, name:
         name: name.to_owned(),
     }));
     let mut items = Vec::new();
-    let (offset, applied) = greeting_commit_reveal(&mut core, &mut items, (Points::ZERO, 0));
+    let (offset, applied) = commit_welcome_reveal(&mut core, &mut items, (Points::ZERO, 0));
     let (scroll, content) = items
         .iter()
         .rev()
@@ -2767,7 +2897,7 @@ fn assert_greeting_reachable(environment: &nsh_core::element::Environment, name:
     }
 }
 
-fn greeting_commit_reveal(
+fn commit_welcome_reveal(
     core: &mut Core<impl nsh_core::TextEngine>,
     items: &mut Vec<MountItem>,
     (offset, applied): (Points, u32),
@@ -2909,7 +3039,7 @@ fn assert_greeting_reflows_but_does_not_follow_scroll(
         }
     ));
     let mut edited = Vec::new();
-    let (offset, applied) = greeting_commit_reveal(core, &mut edited, position);
+    let (offset, applied) = commit_welcome_reveal(core, &mut edited, position);
     assert!(
         offset < position.0,
         "the shorter heading moves the editor up"
