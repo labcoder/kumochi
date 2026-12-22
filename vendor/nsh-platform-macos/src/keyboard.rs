@@ -193,11 +193,13 @@ pub(crate) fn press(surface: &Rc<Surface>, event: &NSEvent) -> bool {
         NSEventType::KeyDown => {
             let window = event.window(surface.mtm);
             // A typing key goes where the batches waiting for a frame leave
-            // the focus; a composition or a secret field keeps it as it is.
-            if types_text(event)
+            // the focus. A secret field or a composition keeps it as it is,
+            // and its characters are not read for this.
+            if surface.waiting()
                 && window.as_ref().is_none_or(|w| {
-                    !crate::keymap::composing(w) && crate::text_input::sensitive_focused(w).is_none()
+                    crate::text_input::sensitive_focused(w).is_none() && !crate::keymap::composing(w)
                 })
+                && (types_text(event) || is_space(event))
             {
                 surface.apply_waiting();
             }
@@ -829,6 +831,12 @@ fn printable(characters: Option<Retained<NSString>>) -> Option<String> {
 
 /// AppKit's virtual key code of the space bar.
 const SPACE: u16 = 49;
+
+/// The space bar with no Command or Control held.
+fn is_space(event: &NSEvent) -> bool {
+    let held = NSEventModifierFlags::Command | NSEventModifierFlags::Control;
+    event.keyCode() == SPACE && !event.modifierFlags().intersects(held)
+}
 
 /// AppKit's virtual key code of Caps Lock (`kVK_CapsLock`).
 const CAPS_LOCK: u16 = 57;

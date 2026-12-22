@@ -1653,6 +1653,11 @@ impl Surface {
         applied
     }
 
+    /// Whether batches wait for a frame ([`Surface::apply_waiting`]).
+    pub(crate) fn waiting(&self) -> bool {
+        !self.queued.borrow().is_empty()
+    }
+
     /// Applies the batches waiting for a frame now, for a typed key that must
     /// reach the focus they leave ([`crate::keyboard`]). Never inside a batch
     /// or a frame's callbacks, which a nested run loop can leave running.
@@ -1920,29 +1925,40 @@ mod tests {
 
         let _guard = crate::text::detached_views_lock();
         let surface = crate::text::mounted_surface();
-        let item = MountItem::Create {
-            id: 21,
-            kind: ViewKind::View,
+        let waiting = || {
+            let item = MountItem::Create {
+                id: 21,
+                kind: ViewKind::View,
+            };
+            surface.queued.borrow_mut().push_back(Message::Batch(
+                MountBatch { items: vec![item] },
+                None,
+                Default::default(),
+            ));
         };
-        surface.queued.borrow_mut().push_back(Message::Batch(
-            MountBatch { items: vec![item] },
-            None,
-            Default::default(),
-        ));
-        let press = |flags| {
-            let key = crate::keyboard::test_key(0, "a", "a", flags);
+        waiting();
+        let key = |code, chars, flags| {
+            let key = crate::keyboard::test_key(code, chars, chars, flags);
             crate::keyboard::press(&surface, &key);
             surface.mounter.borrow().views.contains_key(&21)
         };
-        // A shortcut leaves them waiting, and so does a key typed inside a
-        // batch or a frame's callbacks (a nested run loop).
+        let press = |flags| key(0, "a", flags);
+        // A shortcut, Backspace or Return leaves them waiting, and so does a
+        // key typed inside a batch or a frame's callbacks (a nested run loop).
         assert!(!press(Flags::Command));
+        assert!(!key(49, " ", Flags::Control));
+        assert!(!key(51, "\u{7f}", Flags::empty()));
+        assert!(!key(36, "\r", Flags::empty()));
         surface.applying.set(true);
         assert!(!press(Flags::empty()));
         surface.applying.set(false);
         surface.ticking.set(1);
         assert!(!press(Flags::empty()));
         surface.ticking.set(0);
+        assert!(key(49, " ", Flags::empty()));
+        assert!(surface.queued.borrow().is_empty());
+        surface.mounter.borrow_mut().views.remove(&21);
+        waiting();
         assert!(press(Flags::empty()));
         assert!(surface.queued.borrow().is_empty());
     }
