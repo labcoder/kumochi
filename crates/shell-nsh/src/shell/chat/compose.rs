@@ -642,6 +642,7 @@ impl Shell {
         let changed = shown.is_some() && m.compose.shown != shown;
         m.compose.shown.clone_from(&shown);
         drop(m);
+        self.carry_out(now);
         self.owed
             .extend(told.into_iter().map(|told| Owed::Next(Next::Compose(told))));
         if let Some(shown) = shown.filter(|_| changed) {
