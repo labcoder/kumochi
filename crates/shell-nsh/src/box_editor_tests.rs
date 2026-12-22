@@ -185,6 +185,53 @@ fn a_box_writes_only_once_its_takeover_lands() {
     assert_eq!(field.draft.get_untracked(), "hello");
 }
 
+#[test]
+fn dock_arrivals_do_not_edit_or_submit_the_departed_slot() {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let task = SlotKey::Task(ThreadId(2));
+    for (original, landing) in [(task, Some(SlotKey::Kumo)), (SlotKey::Kumo, None)] {
+        let mut desk = Desk::new();
+        if original == task {
+            let _ = desk.custody.intent(Shown::Detail(task));
+        }
+        let dock = desk.mount();
+        dock.follow(Some((original, desk.custody.pane())));
+        desk.settle();
+        assert!(dock.edited("old draft"));
+
+        let window = desk.mount();
+        let _ = desk.custody.intent(Shown::Chat);
+        desk.show(window, 1);
+        let old_stamp = dock.stamp();
+        dock.dock_opening(landing);
+        assert!(!dock.hears());
+        assert!(!dock.edited_at("old draft stray", old_stamp));
+        assert!(!dock.edited("old draft stray"));
+        dock.submitted(dock.stamp());
+        desk.settle();
+        assert_eq!(desk.pressed.len(), 0);
+
+        if let Some(slot) = landing {
+            dock.follow(Some((slot, desk.custody.pane())));
+            desk.settle();
+            dock.dock_admitted(landing);
+            assert!(dock.dock_hears(slot));
+            assert_eq!(dock.draft.get_untracked(), "");
+            assert!(dock.edited("chat draft"));
+            assert!(!dock.edited_at("old draft late", old_stamp));
+            assert_eq!(dock.draft.get_untracked(), "chat draft");
+        }
+        if original == task {
+            let _ = desk.custody.intent(Shown::Detail(task));
+        }
+        let returned = desk.mount();
+        returned.follow(Some((original, desk.custody.pane())));
+        desk.settle();
+        assert_eq!(returned.draft.get_untracked(), "old draft");
+    }
+}
+
 /// The window taking Kumo's slot from the dock moves the dock's words over once: the window
 /// shows them, the dock's key is late words for the window's draft, and moving back brings them
 /// back without doubling. Mutation: keep the dock writing after its handover.
