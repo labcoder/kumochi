@@ -2178,6 +2178,12 @@ Every new scene message is excluded from the tap's content-free allow-list. The 
 only its operation and byte count, never headers, steps, speech, model ids or parser diagnostics.
 Even a forged recording's payload flag does not authorize contentful fields in `pipe-dump`.
 
+`Diagram` appends an optional `title` after `dir`. Postcard always carries the
+option, including `None`; an old positional decoder cannot read the new step
+layout reliably. Only matched builds exchange these steps. No tag, control
+bootstrap or recorded tap payload changes. Stored steps use [scene JSON](scene.md)
+instead and omit an absent title.
+
 The 32 KiB JSON cap applies to original model records, not to persisted typed JSON. Numeric
 values such as `0` can reserialize as `0.0`, expanding a legal record. Store typed steps in
 the event body (never the FTS text column), then deserialize the bounded typed log on reload;

@@ -30,7 +30,7 @@ use super::{Conversation, Input, IssueRow, List};
 use crate::platform::shortcut::keys_heard;
 use crate::ui::button::{Kind, compact, compact_link_with_confirmation};
 use crate::ui::control::focus_ring;
-use crate::ui::text::body;
+use crate::ui::text::{body, tooltip};
 use crate::ui::theme::{Size, Tone, length};
 use std::rc::Rc;
 
@@ -779,25 +779,7 @@ fn picture_mark(note: String, glyph: fn() -> Painter, current: Memo<bool>) -> Vi
         .label(note.clone())
         .focusable(move || current.get())
         .focus_visible(focus_ring)
-        // shortcut: macOS tooltips skip the focus; add a focus caption when the Mac shell comes.
-        .tooltip(
-            view()
-                .accessibility_elements_hidden(true)
-                .max_w(px(260.0))
-                .px(px(8.0))
-                .py(px(6.0))
-                .rounded(px(6.0))
-                .border_1()
-                .border_color(|| theme().border)
-                .bg(|| theme().popover)
-                .child(
-                    text(note)
-                        .text_size(|| px(length(Size::TextCaption, 12.0)))
-                        .line_height(|| px(length(Size::LeadingCaption, 16.0)))
-                        .text_color(|| theme().popover_foreground),
-                )
-                .into_element(),
-        )
+        .tooltip(tooltip(note))
         .child(canvas(glyph).size(px(14.0)))
 }
 

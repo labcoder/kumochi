@@ -121,7 +121,7 @@ impl Desk {
             ..facts(Admission::Proceed)
         };
         let (pressed, words, editor) = match self.pressed.as_slice() {
-            [BoxInput::Press { source, words }] => (
+            [BoxInput::Press { source, words, .. }] => (
                 self.custody.press(*source, Kind::Plain, &facts),
                 words.clone(),
                 source.editor,
@@ -131,6 +131,7 @@ impl Desk {
                     source,
                     words,
                     line,
+                    ..
                 },
             ] => (
                 (self.custody).press_under(*source, Some(*line), Kind::Plain, &facts),
@@ -208,7 +209,7 @@ fn dock_arrivals_do_not_edit_or_submit_the_departed_slot() {
         assert!(!dock.hears());
         assert!(!dock.edited_at("old draft stray", old_stamp));
         assert!(!dock.edited("old draft stray"));
-        dock.submitted(dock.stamp());
+        dock.submitted(dock.stamp(), Seen::default());
         desk.settle();
         assert_eq!(desk.pressed.len(), 0);
 
@@ -274,7 +275,7 @@ fn a_clear_takes_only_the_sent_words_off_the_field() {
         let field = desk.mount();
         desk.show(field, 0);
         assert!(field.edited("hello"));
-        field.press();
+        field.press(Seen::default());
         desk.settle();
         let Pressed::Send(permit) = desk.decide(Admission::Proceed) else {
             panic!("the press sends");
@@ -321,7 +322,7 @@ fn a_clear_keeps_a_draft_retyped_after_an_erase() {
         let field = desk.mount();
         desk.show(field, 0);
         assert!(field.edited("a"));
-        field.press();
+        field.press(Seen::default());
         desk.settle();
         let Pressed::Send(permit) = desk.decide(Admission::Proceed) else {
             panic!("the press sends");
@@ -389,7 +390,7 @@ fn an_erase_before_the_press_leaves_an_appended_draft_to_the_clear() {
     assert!(field.edited("a"));
     assert!(field.edited(""));
     assert!(field.edited("a"));
-    field.press();
+    field.press(Seen::default());
     desk.settle();
     let Pressed::Send(permit) = desk.decide(Admission::Proceed) else {
         panic!("the press sends");
@@ -418,7 +419,7 @@ fn a_resume_goes_only_to_the_box_that_pressed() {
     let field = desk.mount();
     desk.show(field, 0);
     assert!(field.edited("hello"));
-    field.press();
+    field.press(Seen::default());
     desk.settle();
     assert_eq!(desk.decide(Admission::Wait), Pressed::Waiting);
     let other = desk.mount();
@@ -680,7 +681,7 @@ fn a_refill_declines_a_field_typed_on_since_its_clear() {
     let field = desk.mount();
     desk.show(field, 0);
     assert!(field.edited("hello"));
-    field.press();
+    field.press(Seen::default());
     desk.settle();
     let Pressed::Send(permit) = desk.decide(Admission::Proceed) else {
         panic!("the press sends");
@@ -723,7 +724,7 @@ fn only_a_write_that_sets_the_draft_stamps_the_field() {
     let stamp = |field: BoxEditor| field.value()().stamp;
     let sent = |desk: &mut Desk, field: BoxEditor, words: &str| {
         assert!(field.edited(words));
-        field.press();
+        field.press(Seen::default());
         desk.settle();
         let Pressed::Send(permit) = desk.decide(Admission::Proceed) else {
             panic!("the press sends");
@@ -896,7 +897,7 @@ fn a_key_typed_before_a_late_write_or_a_clear_shows_joins_its_words() {
     let field = desk.mount();
     desk.show(field, 0);
     assert!(field.edited("hello"));
-    field.press();
+    field.press(Seen::default());
     desk.settle();
     let Pressed::Send(permit) = desk.decide(Admission::Proceed) else {
         panic!("the press sends");
@@ -997,7 +998,7 @@ fn under_the_line(desk: &mut Desk) -> (BoxEditor, Reader) {
     desk.show(field, 0);
     assert_eq!(field.draft.get_untracked(), "mine");
     assert_eq!(field.reminded(), None);
-    field.press();
+    field.press(Seen::default());
     assert_eq!(desk.decide_for(&luna), None, "nothing goes");
     assert_eq!(field.draft.get_untracked(), "mine", "the words stay");
     (field, luna)
@@ -1019,7 +1020,7 @@ fn a_press_under_the_line_sends_local_words_on() {
             assert!(field.edited(edit));
         }
         assert_eq!(field.reminded().as_deref(), Some(LINE), "{edit:?}");
-        field.press();
+        field.press(Seen::default());
         assert_eq!(
             desk.decide_for(&luna).as_deref(),
             Some(edit.unwrap_or("mine"))
@@ -1037,12 +1038,12 @@ fn an_enter_the_field_reports_never_answers_the_line() {
     let mut desk = Desk::new();
     let (field, _) = under_the_line(&mut desk);
     for _ in 0..3 {
-        field.submitted(field.stamp());
+        field.submitted(field.stamp(), Seen::default());
     }
     desk.settle();
     assert!(desk.pressed.is_empty(), "{:?}", desk.pressed);
     assert_eq!(field.reminded().as_deref(), Some(LINE));
-    field.press();
+    field.press(Seen::default());
     desk.settle();
     assert!(matches!(
         desk.pressed.as_slice(),
@@ -1061,7 +1062,7 @@ fn an_emptied_field_takes_the_line_down() {
     assert!(field.edited(""));
     assert_eq!(field.reminded(), None);
     assert!(field.edited("new"));
-    field.press();
+    field.press(Seen::default());
     assert_eq!(desk.decide_for(&luna).as_deref(), Some("new"));
 }
 
@@ -1197,10 +1198,10 @@ fn an_enter_on_older_words_sends_nothing() {
     let _entered = runtime.enter();
     let mut desk = Desk::new();
     let (panel, _, shown) = handed_back(&mut desk);
-    panel.submitted(shown);
+    panel.submitted(shown, Seen::default());
     desk.settle();
     assert!(desk.pressed.is_empty(), "{:?}", desk.pressed.len());
-    panel.submitted(panel.stamp());
+    panel.submitted(panel.stamp(), Seen::default());
     desk.settle();
     assert!(
         matches!(desk.pressed.as_slice(), [BoxInput::Press { words, .. }] if words == "kumo abc")
@@ -1346,7 +1347,7 @@ fn held_keys_are_spent_by_their_takeover() {
     let (panel, _, left) = back_to_the_dock(&mut desk);
     typed_on(&mut desk, panel, "kumo abc", left, "def");
     assert_eq!(panel.draft.get_untracked(), "kumo abcdef");
-    panel.press();
+    panel.press(Seen::default());
     desk.settle();
     let Pressed::Send(permit) = desk.decide(Admission::Proceed) else {
         panic!("the press sends");
@@ -1372,7 +1373,7 @@ fn an_applied_write_ends_the_words_old_keys_merge_from() {
     let (panel, stamp) = handed_back_with(&mut desk, "kumo a", "kumo abc");
     assert!(panel.edited_at("kumo ad", stamp));
     assert_eq!(panel.draft.get_untracked(), "kumo abcd");
-    panel.press();
+    panel.press(Seen::default());
     desk.settle();
     let Pressed::Send(permit) = desk.decide(Admission::Proceed) else {
         panic!("the press sends");

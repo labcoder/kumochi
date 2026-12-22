@@ -16,6 +16,7 @@ use nsh_core::element::{
 };
 use nsh_core::keymap::When;
 
+use crate::platform::shell::chat::attach::Seen;
 use crate::platform::shell::chat::boxed::{BoxInput, BoxTold};
 use crate::platform::shell::chat::compose;
 use crate::words::catalog;
@@ -809,9 +810,9 @@ impl BoxEditor {
     /// Enter, as the field reports it, made on the write `stamp` names: a press only on the newest,
     /// so it never sends words the field didn't show; the field is being sent them. A held Enter's
     /// repeats look like presses here, so none answers the line ([`answers`] does).
-    pub(crate) fn submitted(self, stamp: u64) {
+    pub(crate) fn submitted(self, stamp: u64, seen: Seen) {
         if stamp == self.written.get_untracked() && self.reminder.with_untracked(Option::is_none) {
-            self.press();
+            self.press(seen);
         }
     }
 
@@ -853,9 +854,10 @@ impl BoxEditor {
             })
     }
 
-    /// Send, or an Enter that went down anew ([`answers`]), with words. Under the line it's the
+    /// Send, or an Enter that went down anew ([`answers`]), with words, on the image the box
+    /// shows. Under the line it's the
     /// second press, which sends them on.
-    pub(crate) fn press(self) {
+    pub(crate) fn press(self, seen: Seen) {
         if self.draft.with_untracked(|d| d.trim().is_empty()) {
             return;
         }
@@ -868,8 +870,13 @@ impl BoxEditor {
                 source,
                 words,
                 line,
+                seen,
             },
-            None => BoxInput::Press { source, words },
+            None => BoxInput::Press {
+                source,
+                words,
+                seen,
+            },
         }) {
             self.editors.pressed.replace(self.id.get());
         }

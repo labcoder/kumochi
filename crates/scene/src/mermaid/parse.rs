@@ -10,7 +10,7 @@
 use super::read::{Reader, Stroke, is_word, source_id, text};
 use crate::{
     Budget, ErrorCode, Text,
-    limits::MAX_OBJECT_DEPTH,
+    limits::{MAX_LIVE_OBJECTS, MAX_OBJECT_DEPTH},
     record::{Direction, Head, NodeShape},
 };
 use std::collections::BTreeMap;
@@ -24,6 +24,7 @@ pub(super) struct Flow {
 
 pub(super) struct Node<'a> {
     pub id: &'a str,
+    pub existing: bool,
     pub label: Option<Text>,
     pub shape: NodeShape,
     /// The first group that closed naming this node; `None` is the flowchart's root.
@@ -61,7 +62,9 @@ pub(super) struct Flowchart<'a> {
 impl Flowchart<'_> {
     /// Objects this chart compiles to, its generated root included.
     pub(super) fn objects(&self) -> usize {
-        1 + self.nodes.len() + self.groups.len() + self.edges.len()
+        1 + self.nodes.iter().filter(|node| !node.existing).count()
+            + self.groups.len()
+            + self.edges.len()
     }
 }
 
@@ -69,10 +72,18 @@ impl Flowchart<'_> {
 /// stores anything.
 /// # Errors
 /// Returns the first failure; nothing from a failed source is kept.
-pub(super) fn parse(src: &str, budget: usize) -> Result<Flowchart<'_>, ErrorCode> {
+pub(super) fn parse<'a>(
+    src: &'a str,
+    budget: usize,
+    existing: &dyn Fn(&str) -> bool,
+    links: &super::Links<'_>,
+) -> Result<Flowchart<'a>, ErrorCode> {
     let mut parser = Parser {
         read: Reader { src, pos: 0 },
         budget,
+        existing,
+        links,
+        pairs: MAX_LIVE_OBJECTS,
         chart: Flowchart {
             flow: Flow {
                 dir: Direction::Down,
@@ -93,9 +104,12 @@ pub(super) fn parse(src: &str, budget: usize) -> Result<Flowchart<'_>, ErrorCode
     Ok(parser.chart)
 }
 
-struct Parser<'a> {
+struct Parser<'a, 'scene> {
     read: Reader<'a>,
     budget: usize,
+    existing: &'scene dyn Fn(&str) -> bool,
+    links: &'scene super::Links<'scene>,
+    pairs: usize,
     chart: Flowchart<'a>,
     nodes: BTreeMap<&'a str, usize>,
     groups: BTreeMap<&'a str, usize>,
@@ -103,7 +117,7 @@ struct Parser<'a> {
     open: Vec<(usize, Vec<usize>)>,
 }
 
-impl<'a> Parser<'a> {
+impl<'a> Parser<'a, '_> {
     fn take(&mut self, count: usize) -> Result<(), ErrorCode> {
         self.budget = self
             .budget
@@ -369,9 +383,24 @@ impl<'a> Parser<'a> {
             let link = self.read.link()?;
             self.read.spaces();
             let to = self.fan()?;
-            self.take(from.len() * to.len())?;
+            self.pairs = self
+                .pairs
+                .checked_sub(from.len() * to.len())
+                .ok_or(ErrorCode::OverBudget(Budget::LiveObjects))?;
             for &start in &from {
                 for &end in &to {
+                    let a = &self.chart.nodes[start];
+                    let b = &self.chart.nodes[end];
+                    if a.existing
+                        && b.existing
+                        && self
+                            .links
+                            .get(&(a.id, b.id))
+                            .is_some_and(|prior| prior.contains(&&link))
+                    {
+                        continue;
+                    }
+                    self.take(1)?;
                     self.chart.edges.push(Edge {
                         from: start,
                         to: end,
@@ -418,9 +447,13 @@ impl<'a> Parser<'a> {
         let index = if let Some(&index) = self.nodes.get(id) {
             index
         } else {
-            self.take(1)?;
+            let existing = (self.existing)(id);
+            if !existing {
+                self.take(1)?;
+            }
             self.chart.nodes.push(Node {
                 id,
+                existing,
                 label: None,
                 shape: NodeShape::Box,
                 owner: None,
@@ -432,7 +465,9 @@ impl<'a> Parser<'a> {
         if let Some((_, named)) = self.open.last_mut() {
             named.push(index);
         }
-        if let Some((shape, label)) = shape {
+        if !self.chart.nodes[index].existing
+            && let Some((shape, label)) = shape
+        {
             self.declare(index)?;
             let node = &mut self.chart.nodes[index];
             node.shape = shape;
@@ -465,8 +500,12 @@ fn flow_of(word: &str) -> Option<Flow> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Stroke, parse};
+    use super::Stroke;
     use crate::{Budget, ErrorCode, Text, record::Head};
+
+    fn parse(src: &str, budget: usize) -> Result<super::Flowchart<'_>, ErrorCode> {
+        super::parse(src, budget, &|_| false, &super::super::Links::new())
+    }
 
     #[test]
     fn directions_titles_and_shapes_are_structural_facts() {

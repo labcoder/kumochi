@@ -90,6 +90,7 @@ fn laid_out(src: Source, theme: &Theme, cancel: &Cancel) -> Option<LayoutState> 
         opacity: None,
         bounds: None,
         dir: None,
+        title: None,
     };
     let chart = Mermaid {
         parent: id(&around)?,
