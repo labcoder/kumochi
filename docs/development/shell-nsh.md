@@ -3432,8 +3432,17 @@ when the brain's `ScreenHolds` says the setting is off.
 
 The docked typing panel's **Dismiss one…** opens a focused picker. Point at the drawing or mark
 without clicking, then activate **Dismiss at pointer** with Enter, Space or an assistive action.
-The picker also lists numbered choices with their approximate location. A failed cursor read
-closes the picker without a selection. Esc cancels and returns focus to the opener; leaving or
+The picker also lists the choices with their approximate location. A drawing is named by its own
+title (`Presenter::dismiss_title`, the model's words, so never logged), or by its number when no
+readable title is left without control and direction characters. Titled drawings in the same place
+also say their side of each other (left, middle or right; upper or lower when they are further
+apart that way), and so do untitled ones. A titled one that still shares its place and side
+with any other row, a mark's included, adds its number: two long titles can be cut to the same
+words, and a title can read like a numbered name. A title is cut to its row,
+never what follows it, and the button's accessible name has all of both. A failed cursor read
+closes the picker without a selection. The instructions stand beside Kumo, in a row as tall as the
+header or taller: the overlay draws him at the side the layout starts at, at one size, whatever
+the text size. Esc cancels and returns focus to the opener; leaving or
 reopening the panel cancels without pulling focus back.
 
 A visible hold trail blocks the picker while it is sampling or waiting on the capture, but

@@ -179,7 +179,7 @@ impl FileLabel {
 }
 
 /// Unicode's bidirectional controls, which could make a name read as another.
-fn turns_text(c: char) -> bool {
+pub(crate) fn turns_text(c: char) -> bool {
     matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
 }
 

@@ -25,6 +25,19 @@ pub(crate) struct Offer {
     pub(crate) targets: Vec<(DismissTarget, Option<Text>)>,
     /// Each target's `Presenter::dismiss_birth`, which a later drawing under its id doesn't share.
     births: Vec<u64>,
+    pub(crate) names: Vec<Name>,
+}
+
+/// What else tells a listed target from the others.
+#[derive(Clone, Default, PartialEq)]
+pub(crate) struct Name {
+    /// The drawing's own title: the model's words, so no Debug.
+    pub(crate) title: Option<String>,
+    /// Its side of the drawings that would read the same.
+    pub(crate) side: Option<Text>,
+    /// Whether it has a title and another row says the same place and side, so its place in the
+    /// list is said too.
+    pub(crate) numbered: bool,
 }
 
 /// Why a choice dismissed nothing.
@@ -60,6 +73,23 @@ impl Offer {
                 Some(Text::Center),
             )],
             births: vec![1],
+            names: vec![Name::default()],
+        }
+    }
+
+    /// Two drawings with one title on one spot, then one without a title.
+    pub(crate) fn titled_for_panel_test(title: &str) -> Self {
+        let targets: Vec<_> = [3, 2, 1]
+            .map(|id| DismissTarget::Card(kumochi_protocol::message::SceneId(id)))
+            .map(|card| (card, Some(Text::BottomCenter)))
+            .to_vec();
+        let points = [Some(Vec2::new(640.0, 700.0)); 3];
+        let titles = vec![Some(title.to_owned()), Some(title.to_owned()), None];
+        Self {
+            names: names(&targets, &points, titles),
+            targets,
+            births: vec![3, 2, 1],
+            ..Self::for_panel_test()
         }
     }
 
@@ -137,25 +167,31 @@ impl Drawings {
 
     pub(crate) fn offer_dismissal(&self, connection: u64) -> Option<Offer> {
         let place = self.dismiss_place(connection)?;
+        let mut points = Vec::new();
         let (targets, births): (Vec<_>, _) = self
             .presenter
             .dismiss_targets()
             .into_iter()
             .filter_map(|target| {
                 let birth = self.presenter.dismiss_birth(target)?;
-                let position = self
-                    .presenter
-                    .dismiss_target_position(target)
-                    .and_then(|point| location(place, point));
+                let point = self.presenter.dismiss_target_position(target);
+                points.push(point);
+                let position = point.and_then(|point| location(place, point));
                 Some(((target, position), birth))
             })
             .unzip();
+        let titles = targets
+            .iter()
+            .map(|(target, _)| self.presenter.dismiss_title(*target))
+            .collect();
+        let names = names(&targets, &points, titles);
         (!targets.is_empty()).then_some(Offer {
             place,
             frame: self.dismiss_frame(),
             refused: None,
             targets,
             births,
+            names,
         })
     }
 }
@@ -222,6 +258,76 @@ impl Driver<'_> {
     }
 }
 
+/// Names `targets`, which stand at `points` under `titles`. Marks go by their numbers alone.
+fn names(
+    targets: &[(DismissTarget, Option<Text>)],
+    points: &[Option<Vec2>],
+    titles: Vec<Option<String>>,
+) -> Vec<Name> {
+    // Two long titles can be cut to the same words, so any two titled ones in one place compare.
+    let read = |at: usize| match targets[at] {
+        (DismissTarget::Card(_), position) => Some((titles[at].is_some(), position)),
+        (DismissTarget::Mark(..), _) => None,
+    };
+    let alike = |at: usize| {
+        (0..targets.len()).filter(move |&other| read(at).is_some() && read(other) == read(at))
+    };
+    let sides: Vec<_> = (0..targets.len())
+        .map(|at| side(points[at]?, alike(at).filter_map(|other| points[other])))
+        .collect();
+    // A title can read like the numbered name of a mark or an untitled drawing, so every row counts.
+    let same = |at: usize, other: usize| {
+        other != at && (targets[other].1, sides[other]) == (targets[at].1, sides[at])
+    };
+    let numbered: Vec<_> = (0..targets.len())
+        .map(|at| titles[at].is_some() && (0..targets.len()).any(|other| same(at, other)))
+        .collect();
+    let named = titles.into_iter().zip(sides).zip(numbered);
+    named
+        .map(|((title, side), numbered)| Name {
+            title,
+            side,
+            numbered,
+        })
+        .collect()
+}
+
+/// Which side of `alike`, itself among them, the drawing at `point` is: along the way they are
+/// furthest apart, and none when they lie on one spot or it is the only one.
+fn side(point: Vec2, alike: impl Iterator<Item = Vec2>) -> Option<Text> {
+    let (low, high) = alike.fold((point, point), |(low, high), at| {
+        (
+            Vec2::new(low.x.min(at.x), low.y.min(at.y)),
+            Vec2::new(high.x.max(at.x), high.y.max(at.y)),
+        )
+    });
+    let across = high.x - low.x >= high.y - low.y;
+    let (at, low, high, first, last) = if across {
+        (
+            point.x,
+            low.x,
+            high.x,
+            Text::DismissLeft,
+            Text::DismissRight,
+        )
+    } else {
+        (
+            point.y,
+            low.y,
+            high.y,
+            Text::DismissUpper,
+            Text::DismissLower,
+        )
+    };
+    (low < high).then_some(if at <= low {
+        first
+    } else if at >= high {
+        last
+    } else {
+        Text::DismissMiddle
+    })
+}
+
 fn location(place: Place, point: Vec2) -> Option<Text> {
     let [width, height] = place.display.size;
     let scale = f32::from_bits(place.scale);
@@ -248,7 +354,118 @@ fn logical(display: PhysicalRect, scale: f32, point: PhysicalPoint) -> Option<Ve
 
 #[cfg(test)]
 mod tests {
-    use super::{PhysicalPoint, PhysicalRect, Vec2, logical};
+    use kumochi_protocol::message::SceneId;
+    use kumochi_scene::Handle;
+
+    use super::{DismissTarget, PhysicalPoint, PhysicalRect, Text, Vec2, logical, names, side};
+
+    /// Mutations: take a titled drawing's side of an untitled one; compare drawings in different
+    /// places; no side; no number; number beside titled ones only; leave marks out.
+    #[test]
+    fn drawings_in_one_place_say_their_sides_then_their_numbers() {
+        let (center, top) = (Some(Text::Center), Some(Text::TopCenter));
+        let (left, middle, right) = (
+            Some(Text::DismissLeft),
+            Some(Text::DismissMiddle),
+            Some(Text::DismissRight),
+        );
+        let named = |listed: &[(Option<Text>, f32, Option<&str>)]| -> Vec<_> {
+            let targets: Vec<_> = (1..)
+                .zip(listed)
+                .map(|(id, (position, ..))| (DismissTarget::Card(SceneId(id)), *position))
+                .collect();
+            let points: Vec<_> = listed
+                .iter()
+                .map(|(_, x, _)| Some(Vec2::new(*x, 40.0)))
+                .collect();
+            let titles = listed
+                .iter()
+                .map(|(.., title)| title.map(str::to_owned))
+                .collect();
+            names(&targets, &points, titles)
+                .iter()
+                .map(|name| (name.side, name.numbered))
+                .collect()
+        };
+        assert_eq!(
+            named(&[
+                (center, 90.0, None),
+                (center, 50.0, Some("Rain")),
+                (center, 10.0, None),
+                (top, 5.0, None),
+                (center, 70.0, Some("Rain")),
+                (center, 95.0, Some("Snow")),
+            ]),
+            [
+                (right, false),
+                (left, true),
+                (left, false),
+                (None, false),
+                (middle, false),
+                (right, true),
+            ],
+            "a title can read like an untitled drawing's number"
+        );
+        assert_eq!(
+            named(&[
+                (center, 10.0, Some("Rain")),
+                (center, 50.0, Some("Rain, first")),
+                (center, 60.0, Some("Rain, second")),
+                (center, 90.0, Some("Rain")),
+            ]),
+            [
+                (left, false),
+                (middle, true),
+                (middle, true),
+                (right, false)
+            ],
+            "two in the middle"
+        );
+        assert_eq!(
+            named(&[
+                (center, 50.0, Some("Rain")),
+                (center, 50.0, Some("Rain")),
+                (center, 50.0, None)
+            ]),
+            [(None, true), (None, true), (None, false)],
+            "one spot"
+        );
+        let mark = DismissTarget::Mark(SceneId(1), Handle::new(1, 0).expect("a mark"));
+        let card = DismissTarget::Card(SceneId(2));
+        let titles = vec![None, Some("screen mark 1".to_owned())];
+        let beside = names(&[(mark, center), (card, center)], &[None; 2], titles);
+        assert_eq!(
+            beside.iter().map(|name| name.numbered).collect::<Vec<_>>(),
+            [false, true],
+            "a title can read like a mark's number"
+        );
+    }
+
+    /// Mutations: compare along the shorter way; call the middle one a side.
+    #[test]
+    fn drawings_that_read_alike_are_told_apart_by_side() {
+        let sides = |at: &[[f32; 2]]| -> Vec<_> {
+            let at: Vec<_> = at.iter().map(|&[x, y]| Vec2::new(x, y)).collect();
+            at.iter()
+                .map(|&point| side(point, at.iter().copied()))
+                .collect()
+        };
+        let (left, middle, right) = (Text::DismissLeft, Text::DismissMiddle, Text::DismissRight);
+        assert_eq!(sides(&[[9.0, 5.0]]), [None], "nothing to compare with");
+        assert_eq!(
+            sides(&[[90.0, 5.0], [10.0, 40.0]]),
+            [Some(right), Some(left)]
+        );
+        assert_eq!(
+            sides(&[[50.0, 0.0], [90.0, 0.0], [10.0, 0.0]]),
+            [Some(middle), Some(right), Some(left)]
+        );
+        assert_eq!(
+            sides(&[[10.0, 5.0], [12.0, 80.0]]),
+            [Some(Text::DismissUpper), Some(Text::DismissLower)]
+        );
+        assert_eq!(sides(&[[7.0, 7.0], [7.0, 7.0]]), [None, None], "one spot");
+    }
 
     #[test]
     fn the_pointer_is_relative_to_the_same_display_once_at_192_dpi() {

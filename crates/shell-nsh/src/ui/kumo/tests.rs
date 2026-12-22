@@ -43,7 +43,7 @@ pub(super) fn place(
     header: f32,
 ) -> Option<Place> {
     let at = (travel, header);
-    Some(DockPlacement::new(geometry, width)?.at(KumoTravel {
+    Some(DockPlacement::new(geometry, width, false)?.at(KumoTravel {
         glass: at,
         body: at,
     }))
@@ -1070,6 +1070,25 @@ fn the_welcome_face_follows_the_level_only_with_full_motion() {
             .collect();
         assert_eq!(shown.len(), 144);
         assert!(shown.iter().all(|(quiet, loud)| quiet != loud), "{shown:?}");
+    }
+}
+
+/// The panel's header keeps his space at the side the layout starts at. Mutation: draw him at the
+/// left in both directions.
+#[test]
+fn the_header_kumo_stands_at_the_side_the_layout_starts_at() {
+    let geometry = open(Position::TopCenter, 1.0);
+    let [left, _, width, ..] = geometry.local_shape(geometry.shapes.panel());
+    let whole = KumoTravel {
+        glass: (1.0, 1.0),
+        body: (1.0, 1.0),
+    };
+    for (rtl, expected) in [(false, left + 40.0), (true, left + width - 40.0)] {
+        let place = DockPlacement::new(geometry, None, rtl)
+            .expect("the panel fits")
+            .at(whole);
+        let across = place.frame[0] + place.k[0];
+        assert!((across - expected).abs() < 1e-3, "rtl={rtl}: {across}");
     }
 }
 

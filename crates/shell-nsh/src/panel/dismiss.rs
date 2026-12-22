@@ -5,16 +5,19 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use kumochi_protocol::geometry::PhysicalPoint;
 use kumochi_shell_core::presenter::DismissTarget;
 use kumochi_shell_core::strings::Text;
+use nsh_base::ButtonElement;
 use nsh_core::element::{
     Accessible, Element, IntoElement, ParentElement, Styled, announce_for_accessibility, dynamic,
-    effect, element_ref, px, request_animation_frame, scroll, view, when,
+    effect, element_ref, layout_rtl, px, request_animation_frame, scroll, view, when,
 };
 
 use super::Panel;
-use crate::drawing::{DismissChoice, DismissOffer};
+use crate::drawing::{DismissChoice, DismissName as Name, DismissOffer};
 use crate::platform::DISMISS_ESCAPE;
 use crate::platform::shell::NativeEvent;
-use crate::ui::button::{Kind, compact};
+use crate::platform::typing_view::header_height;
+use crate::ui::button::{Kind, compact, compact_named};
+use crate::ui::kumo::HEADER_ROOM;
 use crate::ui::text::caption;
 use crate::words::catalog;
 
@@ -228,9 +231,10 @@ impl Panel {
             .absolute()
             .inset_0()
             .flex_col()
-            .p_3()
+            .px_3()
+            .pb_3()
             .gap_2()
-            .child(caption(words.get(Text::DismissInstructions)))
+            .child(instructions())
             .child(
                 view()
                     .flex_row()
@@ -265,20 +269,10 @@ impl Panel {
                         offer
                             .targets
                             .iter()
-                            .copied()
                             .enumerate()
-                            .map(|(index, (target, position))| {
-                                let label = match target {
-                                    DismissTarget::Card(_) => Text::DismissCard,
-                                    DismissTarget::Mark(..) => Text::DismissMark,
-                                };
+                            .map(|(index, &(target, _))| {
                                 let choose = Rc::clone(&choose);
-                                let row = compact(
-                                    words.dismiss_target(label, index + 1, position),
-                                    Kind::Quiet,
-                                    || false,
-                                )
-                                .on_press(move || {
+                                let row = listed(offer, index).on_press(move || {
                                     choose.choose_dismissal(serial, || {
                                         Some(DismissChoice::Listed(target))
                                     });
@@ -300,19 +294,60 @@ impl Panel {
     }
 }
 
+/// What to do, beside Kumo: the overlay draws him over the panel at the side the layout starts at.
+fn instructions() -> impl IntoElement {
+    view()
+        .flex_shrink_0()
+        .min_h(header_height)
+        .justify_center()
+        .py_1()
+        .style_with(|s| {
+            let room = px(HEADER_ROOM - 12.0);
+            if layout_rtl() { s.pr(room) } else { s.pl(room) }
+        })
+        .child(caption(catalog().get(Text::DismissInstructions)))
+}
+
+/// The button of the target at `index`: its title or its number, then where it is. Only a title is
+/// cut to fit.
+fn listed(offer: &DismissOffer, index: usize) -> ButtonElement {
+    let words = catalog();
+    let (target, position) = offer.targets[index];
+    let Name {
+        title,
+        side,
+        numbered,
+    } = &offer.names[index];
+    let place = words.dismiss_place(position, *side, numbered.then_some(index + 1));
+    let whole = |choice: &str, place: &str| words.dismiss_target(choice, place);
+    if let Some(title) = title {
+        let choice = words.with_words(Text::DismissTitled, title);
+        return compact_named(choice, place, whole);
+    }
+    let label = match target {
+        DismissTarget::Card(_) => Text::DismissCard,
+        DismissTarget::Mark(..) => Text::DismissMark,
+    };
+    let choice = words.with_words(label, &(index + 1).to_string());
+    let name = place.map_or_else(|| choice.clone(), |place| whole(&choice, &place));
+    compact(name, Kind::Quiet, || false)
+}
+
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
     use std::rc::Rc;
     use std::time::Instant;
 
+    use kumochi_protocol::message::SceneId;
     use nsh_core::element::{Component, IntoElement, NoEvent, Owner, Runtime, Scope, spawn, view};
     use nsh_core::{
         AccessibilityRole, Command, Core, EventKind, EventPayload, MountItem, NodeId, PressEvent,
     };
 
     use super::{
-        DismissChoice, DismissOffer, NativeEvent, Panel, PhysicalPoint, State, Text, catalog,
+        DismissChoice, DismissOffer, DismissTarget, NativeEvent, Panel, PhysicalPoint, State, Text,
+        catalog,
     };
     use crate::platform::shell::TypingEvent;
 
@@ -404,7 +439,12 @@ mod tests {
             items
         };
         turn(&mut core);
-        let label = catalog().dismiss_target(Text::DismissCard, 1, Some(Text::Center));
+        let words = catalog();
+        let place = words.dismiss_place(Some(Text::Center), None, None);
+        let label = words.dismiss_target(
+            &words.with_words(Text::DismissCard, "1"),
+            &place.expect("a place"),
+        );
         let press = EventPayload::Press(PressEvent::default());
         assert!(core.component_event(button(&items, &label), EventKind::Press, &press));
         let Ok(NativeEvent::ConfirmDismissal {
@@ -443,6 +483,160 @@ mod tests {
             _ => None,
         });
         assert_eq!(focused, Some(first), "the list is where to choose");
+    }
+
+    /// Kumo stands at the side the layout starts at, in points of his own, whatever the text size.
+    /// Mutations: no room beside him; room at the left alone; a row that doesn't grow.
+    #[test]
+    fn nothing_in_the_picker_is_under_kumo_at_any_text_size_or_direction() {
+        use super::super::tests::{frame_of, mount_scaled};
+
+        let [across, bottom] = crate::ui::kumo::header_reach();
+        for scale in [1.0, 1.25, 1.5, 2.0, 2.25] {
+            for rtl in [false, true] {
+                let items = mount_scaled::<MountedPicker<true>>(scale, rtl).1;
+                let words = [
+                    Text::DismissInstructions,
+                    Text::DismissPoint,
+                    Text::DismissCancel,
+                ]
+                .map(|text| catalog().get(text));
+                let frames = words.each_ref().map(|said| {
+                    let id = items
+                        .iter()
+                        .find_map(|item| match item {
+                            MountItem::Text { id, text, .. } if text.text == *said => Some(*id),
+                            _ => None,
+                        })
+                        .unwrap_or_else(|| panic!("the picker reads {said}"));
+                    frame_of(&items, id)
+                });
+                let at = format!("{scale}× rtl={rtl}");
+                for (said, frame) in words.iter().zip(frames) {
+                    let clear = if rtl {
+                        520.0 - frame.right().0
+                    } else {
+                        frame.left().0
+                    };
+                    assert!(
+                        clear >= across || frame.top().0 >= bottom,
+                        "{at}: {said:?} at {frame:?} is under Kumo, who reaches {across}, {bottom}"
+                    );
+                    assert!(
+                        frame.left().0 >= 0.0 && frame.right().0 <= 520.0,
+                        "{at}: {said:?} at {frame:?} leaves the panel"
+                    );
+                }
+                assert!(
+                    frames[1].top() >= frames[0].bottom(),
+                    "{at}: the buttons are under the instructions"
+                );
+            }
+        }
+    }
+
+    const LONG: &str =
+        "How rain comes back from the sea, over the hills and down again, twice a year";
+
+    struct TitledPicker;
+
+    impl Component for TitledPicker {
+        type Props = ();
+        type Event = NoEvent;
+
+        fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+            let (send, reports) = async_channel::unbounded();
+            let panel = Panel::new(send, Owner::current());
+            panel.begin(1, Instant::now());
+            panel.window_life.set(Some(1));
+            panel.arm_dismissal(1);
+            let Ok(NativeEvent::ArmDismissal { serial, .. }) = reports.try_recv() else {
+                panic!("picker armed");
+            };
+            panel.dismiss_offer(serial, Some(DismissOffer::titled_for_panel_test(LONG)));
+            REPORTS.set(Some(reports));
+            panel.with_dismissal(1, view(), || None)
+        }
+    }
+
+    /// Mutations: cut what a screen reader hears; let a title turn the words beside it; no number;
+    /// the row's place in the list for its target.
+    #[test]
+    fn two_drawings_that_read_alike_have_numbers_and_each_row_dismisses_its_own() {
+        let title = format!("Dismiss “\u{2068}{LONG}\u{2069}”");
+        for (shown, heard, scene) in [
+            (
+                "(Bottom center, 1)",
+                format!("{title} (Bottom center, 1)"),
+                3,
+            ),
+            (
+                "(Bottom center, 2)",
+                format!("{title} (Bottom center, 2)"),
+                2,
+            ),
+            (
+                "Dismiss drawing 3 (Bottom center)",
+                "Dismiss drawing 3 (Bottom center)".to_owned(),
+                1,
+            ),
+        ] {
+            let (mut core, items) = super::super::tests::mount::<TitledPicker>();
+            let reports = REPORTS.take().expect("mounted panel reports");
+            let row = button(&items, shown);
+            let said = items.iter().find_map(|item| match item {
+                MountItem::ViewProps { id, props } if *id == row => {
+                    props.accessibility.label.as_ref().map(ToString::to_string)
+                }
+                _ => None,
+            });
+            // A button without a spoken name of its own is read by its text.
+            assert_eq!(said.as_deref().unwrap_or(shown), heard);
+            let press = EventPayload::Press(PressEvent::default());
+            assert!(core.component_event(row, EventKind::Press, &press));
+            let Ok(NativeEvent::ConfirmDismissal {
+                choice: DismissChoice::Listed(target),
+                ..
+            }) = reports.try_recv()
+            else {
+                panic!("{shown} must confirm");
+            };
+            assert_eq!(target, DismissTarget::Card(SceneId(scene)), "{shown}");
+        }
+    }
+
+    /// Mutations: let the row cut a title's place; stand the place under the title.
+    #[test]
+    fn a_long_title_leaves_its_place_and_number_whole_at_any_text_size() {
+        use super::super::tests::{frame_of, mount_scaled};
+
+        for scale in [1.0, 1.5, 2.25] {
+            for rtl in [false, true] {
+                let items = mount_scaled::<TitledPicker>(scale, rtl).1;
+                let texts = |shown: &str| -> Vec<_> {
+                    let ids = items.iter().filter_map(|item| match item {
+                        MountItem::Text { id, text, .. } if text.text.starts_with(shown) => {
+                            Some(*id)
+                        }
+                        _ => None,
+                    });
+                    ids.map(|id| frame_of(&items, id)).collect()
+                };
+                let titles = texts("Dismiss “");
+                let places = texts("(Bottom center, ");
+                assert_eq!([titles.len(), places.len()], [2, 2]);
+                for (title, place) in titles.iter().zip(&places) {
+                    let [first, last] = if rtl { [place, title] } else { [title, place] };
+                    assert!(
+                        first.left().0 >= 0.0
+                            && first.right().0 <= last.left().0
+                            && last.right().0 <= 520.0
+                            && (title.center().y.0 - place.center().y.0).abs() < 1.0,
+                        "{scale}× rtl={rtl}: {title:?} then {place:?}"
+                    );
+                }
+            }
+        }
     }
 
     fn press_pointer<const FOUND: bool>() {
