@@ -1761,12 +1761,15 @@ dimension; diamonds enlarge to contain the text rectangle. The minimum 72-pixel 
 gap widens once per group for its longest along-flow edge label plus 24 pixels. This
 can spread unrelated rank pairs; per-pair gaps wait for a render showing the need.
 Quadratic routes follow the inherited flow axis. A narrow visible-link pass offsets
-the control point perpendicular to that axis: labelled, straight skipped-rank links
-crossing an intermediate sibling node bow over the chain, and parallel links between
+the control point perpendicular to that axis: straight skipped-rank links crossing
+an intermediate sibling node bow over the chain, with or without a label. Parallel links between
 the same node pair (including opposite directions) alternate on opposite sides when
 at least one has a label. The midpoint offset starts at half the node's perpendicular
 extent plus 12 pixels; further parallel lanes use multiples of that offset, in wire-id
-order. Arrowheads follow the final sampled tangent. The former 144-pixel skipped-link
+order. An unlabelled skipped-rank detour can rise farther to clear a box near the
+end of the sampled curve. A new detour inside a ranked cluster contributes to its
+measured bounds before the parent spaces the clusters. Arrowheads follow the final
+sampled tangent. The former 144-pixel skipped-link
 gap is unnecessary and removed; existing nodes still never reflow.
 
 Two opposing bowed links can split their ports only if neither node has another

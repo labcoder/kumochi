@@ -191,6 +191,65 @@ fn open_stroke(item: &Item) -> Vec<Vec2> {
     painted::connected_stroke(&item.primitives).expect("the painted stroke is connected")
 }
 
+fn assert_unlabelled_arrow_clears_chain(dir: &str, nodes: usize, from: usize, to: usize) {
+    let mut scene = SceneState::begin(header()).expect("scene");
+    let mut budget = GlobalBudget::default();
+    let before = LayoutState::new(&scene);
+    let mut put = vec![json!({"diagram":{"id":"flow","dir":dir}})];
+    for i in 0..nodes {
+        put.push(json!({"node":{"id":format!("n{i}"),"in":"flow","label":format!("Box {i}")}}));
+    }
+    for i in 1..nodes {
+        put.push(json!({"edge":{
+            "id":format!("e{i}"),"in":"flow","from":format!("n{}",i-1),"to":format!("n{i}")
+        }}));
+    }
+    let (from, to) = (format!("n{from}"), format!("n{to}"));
+    put.push(json!({"edge":{"id":"detour","in":"flow","from":from,"to":to}}));
+    let committed = committed(&mut scene, &mut budget, json!({"id":"chain","put":put}));
+    let prepared = picture(&scene, committed, &before, &mut Measure::default()).expect("drawing");
+    let edge = item(&prepared.after, "detour");
+    let segments = open_stroke_points(&edge).windows(2).map(|p| {
+        let stroke = Vec2::new(2.0, 2.0);
+        Rect::centered(p[0], stroke).union(Rect::centered(p[1], stroke))
+    });
+    for i in 1..nodes - 1 {
+        let box_item = item(&prepared.after, &format!("n{i}"));
+        assert_eq!(edge.parent, box_item.parent, "compare in the same group");
+        assert!(
+            segments
+                .clone()
+                .all(|segment| !segment.intersects(box_item.bounds)),
+            "{from} -> {to} crosses box {i}"
+        );
+    }
+}
+
+#[test]
+fn unlabelled_three_node_return_clears_the_middle_box() {
+    assert_unlabelled_arrow_clears_chain("right", 3, 2, 0);
+}
+
+#[test]
+fn unlabelled_four_node_return_clears_both_middle_boxes() {
+    assert_unlabelled_arrow_clears_chain("right", 4, 3, 0);
+}
+
+#[test]
+fn unlabelled_forward_skip_clears_the_middle_box() {
+    assert_unlabelled_arrow_clears_chain("right", 3, 0, 2);
+}
+
+#[test]
+fn unlabelled_downward_return_clears_the_middle_box() {
+    assert_unlabelled_arrow_clears_chain("down", 3, 2, 0);
+}
+
+#[test]
+fn unlabelled_downward_forward_skip_clears_the_middle_box() {
+    assert_unlabelled_arrow_clears_chain("down", 3, 0, 2);
+}
+
 fn horizontal_ends(path: &[Vec2]) -> [Vec2; 2] {
     let mut ends = [*path.first().expect("start"), *path.last().expect("end")];
     ends.sort_by(|a, b| a.x.total_cmp(&b.x));

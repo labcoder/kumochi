@@ -66,7 +66,15 @@ pub(super) fn build(
         };
         Arc::clone(points)
     } else {
-        curve([a, b], direction, 0.0)
+        let bow = if edge.label.is_none()
+            && parent.is_some_and(|handle| {
+                super::compound::is_cluster(state, &state.objects[&state.handles[&handle]])
+            }) {
+            skipped_bow(state, edge, [a, b], parent, direction)?
+        } else {
+            0.0
+        };
+        curve([a, b], direction, bow)
     };
     let (head, thick) = match state.extra(handle) {
         Some(Extra::Link { head, thick }) => (*head, *thick),
@@ -358,7 +366,7 @@ pub(super) fn route(
                 let lane = f32::from(u16::try_from(index / 2 + 1).expect("edge cap fits u16"));
                 lane_bow(from, to, direction) * lane * if index % 2 == 0 { -1.0 } else { 1.0 }
             } else {
-                skipped_bow(state, object, direction)?
+                skipped_bow(state, edge, object.anchors, object.item.parent, direction)?
             };
             let chip_size = chip_size(object);
             let points = if is_loop {
@@ -511,22 +519,19 @@ fn repaint_curve(
 
 fn skipped_bow(
     state: &LayoutState,
-    object: &Placed,
+    edge: &crate::record::Edge,
+    [a, b]: [Vec2; 2],
+    parent: Option<Handle>,
     direction: Direction,
 ) -> Result<f32, PrepareError> {
-    let Op::Edge(edge) = &*object.source else {
-        unreachable!("edge bow")
-    };
     let from = &state.objects[&edge.from];
     let to = &state.objects[&edge.to];
-    let [a, b] = object.anchors;
     let straight = if direction == Direction::Right {
         (a.y - b.y).abs() <= f32::EPSILON
     } else {
         (a.x - b.x).abs() <= f32::EPSILON
     };
-    if edge.label.is_none()
-        || !straight
+    if !straight
         || from.item.parent != to.item.parent
         || from
             .rank
@@ -539,7 +544,15 @@ fn skipped_bow(
         (a + b) * 0.5,
         Vec2::new((b.x - a.x).abs(), (b.y - a.y).abs()),
     );
-    let mut extent = 0.0_f32;
+    let axes = |p: Vec2| match direction {
+        Direction::Right => p,
+        Direction::Down => Vec2::new(p.y, p.x),
+    };
+    let [a, b] = [a, b].map(axes);
+    let start = a.x.min(b.x);
+    let end = a.x.max(b.x);
+    let pieces = f32::from(curve_pieces());
+    let mut bow = 0.0_f32;
     for (id, node) in &state.objects {
         if id == &edge.from
             || id == &edge.to
@@ -548,21 +561,26 @@ fn skipped_bow(
         {
             continue;
         }
-        let bounds = reference(state, id, object.item.parent)?;
+        let bounds = reference(state, id, parent)?;
         if span.intersects(bounds) {
-            extent = extent.max(if direction == Direction::Right {
-                bounds.size.y
-            } else {
-                bounds.size.x
-            });
+            let across = axes(bounds.size).y;
+            bow = bow.max(across * 0.5 + 12.0);
+            if edge.label.is_none() {
+                let near = axes(bounds.origin);
+                let far = axes(bounds.max());
+                let t = ((near.x - start).min(end - far.x) - 2.0) / (end - start);
+                if t > 0.0 {
+                    let lo = (t * pieces).floor() / pieces;
+                    let hi = lo + pieces.recip();
+                    // Use the straight segment between samples, not the ideal quadratic.
+                    let rise = 4.0 * (t * (1.0 - t) - (t - lo) * (hi - t));
+                    bow = bow.max(((a.y - near.y + 4.0) / rise).ceil());
+                }
+            }
         }
     }
     // shortcut: only straight skipped-rank links and parallel pairs bow; general node/title routing waits until after D1.
-    Ok(if extent > 0.0 {
-        -(extent * 0.5 + 12.0)
-    } else {
-        0.0
-    })
+    Ok(-bow)
 }
 
 #[cfg(test)]

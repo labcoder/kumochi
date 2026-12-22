@@ -218,6 +218,35 @@ fn edge_handle(layout: &LayoutState, frame: &Frame, from: &str, to: &str) -> Han
 }
 
 #[test]
+fn unlabelled_mermaid_return_clears_the_middle_box() {
+    let mut scene = scene();
+    let mut budget = GlobalBudget::default();
+    let before = LayoutState::new(&scene);
+    let prepared = picture(
+        &mut scene,
+        &mut budget,
+        &before,
+        &graph("flowchart RL\nA --> B --> C --> A\n"),
+    );
+    let frame = at_rest(&prepared.after);
+    let handle = edge_handle(&prepared.after, &frame, "C", "A");
+    let (edge, _, prims) = frame
+        .paint_items()
+        .find(|(item, _, _)| item.handle == handle)
+        .expect("return arrow");
+    let middle = bounds(&prepared.after, "B");
+    let (points, width, _) = stroke(prims).expect("visible stroke");
+    let stroke = Vec2::new(width, width);
+    assert!(
+        points.windows(2).all(|pair| {
+            let [a, b] = [pair[0], pair[1]].map(|p| edge.transform.point(p));
+            !middle.intersects(Rect::centered(a, stroke).union(Rect::centered(b, stroke)))
+        }),
+        "C -> A crosses B"
+    );
+}
+
+#[test]
 fn approved_gates_prepare_and_recover_from_original_source() {
     for (source, count) in [
         (include_str!("fixtures/mermaid/gates/branching.mmd"), 14),
