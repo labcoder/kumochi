@@ -2834,15 +2834,9 @@ fn assert_welcome_page_reachable(step: Welcome, environment: &nsh_core::element:
         );
     }
 
-    let strings = catalog();
-    let primary = if step == Welcome::Ready {
-        Text::OnboardingFinish
-    } else {
-        Text::OnboardingContinue
-    };
     assert_fitted_welcome_footer(
         &items,
-        (step, primary),
+        step,
         viewport,
         size,
         ordinary.then_some(Points(566.0)),
@@ -2860,7 +2854,7 @@ fn assert_welcome_page_reachable(step: Welcome, environment: &nsh_core::element:
         if ordinary {
             assert_eq!(frame(editor).origin.y, Points(220.0));
         }
-        let next = ready_button(&items, &strings.get(primary));
+        let next = ready_button(&items, &catalog().get(Text::OnboardingContinue));
         assert_greeting_tab_stops(&core, &items, editor, next);
         let (_, ring) =
             focus_welcome_control(&mut core, (scroll, editor), position, content.height);
@@ -2930,7 +2924,7 @@ fn assert_welcome_body_control(
 
 fn assert_fitted_welcome_footer(
     items: &[MountItem],
-    (step, primary): (Welcome, kumochi_shell_core::strings::Text),
+    step: Welcome,
     viewport: nsh_core::Bounds<Points>,
     size: Size<Points>,
     initial_text_y: Option<Points>,
@@ -2938,6 +2932,11 @@ fn assert_fitted_welcome_footer(
     use kumochi_shell_core::strings::Text;
 
     let strings = catalog();
+    let primary = if step == Welcome::Ready {
+        Text::OnboardingFinish
+    } else {
+        Text::OnboardingContinue
+    };
     let frame = |node| welcome_frame_in_window(items, node);
     for label in [Text::OnboardingClose, primary]
         .into_iter()
