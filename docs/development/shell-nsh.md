@@ -1735,9 +1735,14 @@ restore focus to the taskbar.
 If the current drawing pose is not proved clear of the proposed glass, the pump reserves the glass
 rectangle before it asks the dock to admit the panel. A drawing sample and the site it was submitted
 for share a pose stamp: even a work-area change that keeps the same logical stage invalidates it.
-Shell-core's `stage::admission` waits for a complete positive presentation of the current clear
-pose. Submission and dropped, partial or stale answers do not release it. Both native docks check
-the permit's opening and geometry before granting glass or input. If a dock moved, it rejects the
+Shell-core's `stage::admission` waits for a complete positive presentation since ink last moved:
+a scene, step or place that came, went or changed (`Presenter::moves`). A fade or another motion
+that stays in the card renews the pose, which the dismiss picker matches exactly, but not this
+proof. Only resting cards are compared with the glass, so nothing proves it clear while a motion can
+carry ink outside its card (`Presenter::ink_travels`): a position, scale or rotation track, or a
+slide, fly or pop entrance. Chat then waits for a frame from after the motion, or the limit. Submission
+and dropped, partial or stale answers do not release it. Both native docks check the permit's
+opening and geometry before granting glass or input. If a dock moved, it rejects the
 offer once; the pump waits for fresh proof or the original deadline. If Hide or dock loss reaches
 the pump first, the rejection settles that ticket without waiting for a native hide. At 100 ms
 the opening proceeds even without proof. Hide, loss of the dock, quit, or a revoked shortcut cancel
@@ -1746,8 +1751,13 @@ surface present, not when the window system first composed the panel and drawing
 
 A 60-point header sits over the glass: Kumo's place (the overlay draws him there), the Chat,
 Tasks and Settings tabs as one nsh-base `Tabs` switch, and Kumo's state word, which says nothing
-while he is ready. Short of room, the state word gives way: it shrinks and is cut to one line
-with an ellipsis, while the host's button, Open as window or Back to the dock, keeps its width.
+while he is ready. Short of room, the state word gives way first: it is cut to one line with an
+ellipsis, down to nothing if need be, while the host's button, Open as window or Back to the
+dock, keeps its width. Above default text, a button that no longer fits takes the word with it to
+a second row, and the header grows to hold it; Kumo's place and the tabs stay in the first. At
+default text, or in a host under 240 points tall, the header keeps one row. Above default text the
+Tasks count keeps its place while it is nothing, so a count never moves the button between rows,
+and a count past 99 reads 99+.
 `presence::navigation::Navigation` holds the tab and Settings section;
 every opening starts on Chat with the cursor in the field. The tabs take no input, and Ctrl+,
 does nothing, until the opening is activated. Input admission ends when the opening starts to
