@@ -599,8 +599,8 @@ impl Frame {
     pub fn views(&self) -> &[ViewFrame] {
         self.view.as_slice()
     }
-    /// Ordinary geometry followed by edge-label chips and text, without allocation, each with
-    /// the index of its first primitive in [`FrameItem::primitives`].
+    /// Ordinary geometry followed by plated group titles and edge labels, without allocation,
+    /// each with the index of its first primitive in [`FrameItem::primitives`].
     pub fn paint_items(&self) -> impl Iterator<Item = (&FrameItem, usize, &[Prim])> {
         let labels = self.items.iter().map(|item| {
             let start = item.label_start;
