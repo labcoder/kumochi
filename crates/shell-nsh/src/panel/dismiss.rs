@@ -27,6 +27,15 @@ pub(super) struct Picker {
     state: State,
 }
 
+impl Picker {
+    fn notice(&self) -> Option<Text> {
+        match &self.state {
+            State::Ready(offer) => offer.notice(),
+            State::Checking | State::Unavailable => None,
+        }
+    }
+}
+
 #[derive(Clone, PartialEq)]
 enum State {
     Checking,
@@ -201,12 +210,7 @@ impl Panel {
                     .is_some_and(|p| matches!(p.state, State::Ready(_)))
             })
         };
-        let notice = move || {
-            shown.with(|p| match p.as_ref().map(|p| &p.state) {
-                Some(State::Ready(offer)) => offer.notice(),
-                _ => None,
-            })
-        };
+        let notice = move || shown.with(|p| p.as_ref().and_then(Picker::notice));
         effect(move || {
             let target = match (ready(), notice()) {
                 (false, _) => cancel_button,

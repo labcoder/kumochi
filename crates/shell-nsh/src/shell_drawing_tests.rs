@@ -1862,13 +1862,13 @@ fn offered_targets(
 }
 
 /// The offer a refused choice opened the picker again on.
-fn picker_again(shell: &mut Shell) -> Option<Option<crate::drawing::DismissOffer>> {
+fn picker_again(shell: &mut Shell) -> Option<crate::drawing::DismissOffer> {
     shell.owed.drain(..).find_map(|owed| match owed {
         Owed::Next(Next::DismissAgain {
             opening: 1,
             serial: 1,
             offer,
-        }) => Some(offer),
+        }) => Some(offer.expect("something to choose")),
         _ => None,
     })
 }
@@ -1957,7 +1957,7 @@ fn the_list_dismisses_a_still_or_a_moving_drawing_or_a_mark_while_one_moves() {
 
         let over = DismissChoice::Point(PhysicalPoint([105, 55]));
         picker_confirm(&mut shell, Arc::clone(&offer), over, now);
-        let again = picker_again(&mut shell).flatten().expect("the list again");
+        let again = picker_again(&mut shell).expect("the list again");
         assert_eq!(again.notice(), Some(Text::DismissMoving));
         assert_eq!(controls(&heard), []);
         assert_eq!(targets(&mut shell), listed(&[A, B]), "a pointer takes none");
@@ -2009,7 +2009,7 @@ fn a_listed_drawing_that_went_or_changed_is_not_dismissed_and_the_list_says_so()
         picker_confirm(&mut shell, offer, DismissChoice::Listed(Card(A)), now);
         assert_eq!(controls(&heard), [], "replaced: {replaced}");
         assert_eq!(targets(&mut shell), after);
-        let again = picker_again(&mut shell).flatten().expect("the list again");
+        let again = picker_again(&mut shell).expect("the list again");
         assert_eq!(again.notice(), Some(Text::DismissChanged));
         assert_eq!(offered_targets(&again), after);
     }
