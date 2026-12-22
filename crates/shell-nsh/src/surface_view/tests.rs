@@ -1194,3 +1194,19 @@ fn a_click_on_the_host_button_leaves_the_keyboard_in_the_box() {
         );
     }
 }
+
+#[test]
+fn pick_another_model_waits_for_a_chip_that_takes_a_press() {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let (root, ()) = create_root(|| {
+        let composer = signal(Composer::default());
+        let picks = picks(composer);
+        assert!(picks.get());
+        let mut read_only = Composer::default();
+        read_only.chip.read_only = true;
+        composer.set(read_only);
+        assert!(!picks.get());
+    });
+    root.dispose();
+}

@@ -589,14 +589,11 @@ fn cause_line(list: List, strings: &Strings, (sentence, fix): (Text, Option<Text
         .gap(|| px(length(Size::GapCard, 6.0)))
         .child(caption(strings.get(sentence)))
         .children(fix.map(|fix| {
+            if fix == Text::ChatPickAnotherModel {
+                return list.pick_model(visit);
+            }
             compact(strings.get(fix), Kind::Link, move || !list.active.get()).on_press(move || {
-                if !list.accepts(visit) {
-                    return;
-                }
-                if fix == Text::ChatPickAnotherModel {
-                    list.send(Input::PickModel);
-                    list.field.focus();
-                } else {
+                if list.accepts(visit) {
                     list.connections();
                 }
             })
