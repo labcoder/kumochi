@@ -4393,6 +4393,8 @@ dependencies = [
  "objc2-core-graphics",
  "objc2-foundation 0.3.2",
  "roxmltree 0.21.2",
+ "simplecss",
+ "svgtypes 0.16.1",
  "thiserror 2.0.21",
  "tracing",
  "tracing-appender",

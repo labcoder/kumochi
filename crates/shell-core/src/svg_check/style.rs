@@ -3,10 +3,11 @@
 
 use roxmltree::Node;
 
-use super::SvgRefusal;
+use super::{SvgRefusal, geometry};
 
-/// Style properties, as attributes or declarations. No `filter`, `marker` or `marker-*`.
-const PROPERTIES: [&str; 39] = [
+/// Style properties, as attributes or declarations. No `filter`, `marker` or `marker-*`,
+/// and no `white-space`, which the renderer ignores without a word.
+const PROPERTIES: [&str; 38] = [
     "alignment-baseline",
     "baseline-shift",
     "clip-path",
@@ -43,7 +44,6 @@ const PROPERTIES: [&str; 39] = [
     "text-decoration",
     "text-rendering",
     "visibility",
-    "white-space",
     "word-spacing",
     "writing-mode",
 ];
@@ -63,18 +63,17 @@ pub(super) fn fragment(reference: &str) -> Result<&str, SvgRefusal> {
         .ok_or(SvgRefusal::ExternalReference)
 }
 
-/// Collects every `url(#id)` target in an attribute value and refuses any other `url(`.
-pub(super) fn url_targets<'a>(
-    value: &'a str,
-    targets: &mut Vec<&'a str>,
-) -> Result<(), SvgRefusal> {
+/// Every `url(#id)` target in an attribute value; any other `url(` is refused.
+pub(super) fn url_targets(value: &str) -> Result<Vec<&str>, SvgRefusal> {
     let lower = value.to_ascii_lowercase();
-    for (at, _) in lower.match_indices("url(") {
-        let rest = &value[at + "url(".len()..];
-        let inner = rest.split_once(')').ok_or(SvgRefusal::ExternalReference)?.0;
-        targets.push(fragment(inner.trim())?);
-    }
-    Ok(())
+    lower
+        .match_indices("url(")
+        .map(|(at, _)| {
+            let rest = &value[at + "url(".len()..];
+            let inner = rest.split_once(')').ok_or(SvgRefusal::ExternalReference)?.0;
+            fragment(inner.trim())
+        })
+        .collect()
 }
 
 #[derive(Clone, Copy)]
@@ -97,17 +96,26 @@ impl PaintSite {
     }
 }
 
-/// A `style` attribute: `name: value` pairs split by `;`.
-pub(super) fn declarations(site: PaintSite, text: &str) -> Result<(), SvgRefusal> {
+/// A `style` attribute: its `name: value` pairs, split by `;`. The renderer matches names as they
+/// are written, and drops everything after what its own reader can't follow, so both must read the
+/// same pairs.
+pub(super) fn declarations(site: PaintSite, text: &str) -> Result<Vec<(&str, &str)>, SvgRefusal> {
+    let mut pairs = Vec::new();
     for declaration in text.split(';').filter(|part| !part.trim().is_empty()) {
         let (name, value) = declaration.split_once(':').ok_or(SvgRefusal::UnsafeStyle)?;
-        let name = name.trim().to_ascii_lowercase();
-        if !is_property(&name) {
+        let name = name.trim();
+        if !is_property(name) {
             return Err(SvgRefusal::UnsafeStyle);
         }
-        property(site, &name, value)?;
+        property(site, name, value)?;
+        pairs.push((name, value.trim()));
     }
-    Ok(())
+    let read = simplecss::DeclarationTokenizer::from(text).map(|pair| (pair.name, pair.value));
+    if read.eq(pairs.iter().copied()) {
+        Ok(pairs)
+    } else {
+        Err(SvgRefusal::UnsafeStyle)
+    }
 }
 
 pub(super) fn property(site: PaintSite, name: &str, value: &str) -> Result<(), SvgRefusal> {
@@ -125,7 +133,7 @@ pub(super) fn property(site: PaintSite, name: &str, value: &str) -> Result<(), S
     {
         return Err(SvgRefusal::UnsafeStyle);
     }
-    Ok(())
+    geometry::property(name, value)
 }
 
 /// A value with no CSS syntax beyond words, numbers, colors, balanced quotes and listed functions:

@@ -704,3 +704,151 @@ fn a_checked_block_never_prints_its_source() {
         assert!(!debug.contains(bytes), "source bytes leaked: {debug}");
     }
 }
+
+/// Each value the renderer would cut short or ignore without a word, beside a sound twin.
+#[test]
+fn a_value_the_renderer_would_quietly_cut_short_stays_code() {
+    let path = |d: &str| svg(&format!(r#"<path d="{d}"/>"#));
+    let points = |list: &str| svg(&format!(r#"<polyline points="{list}"/>"#));
+    let line = |attributes: &str| svg(&format!(r#"<path d="M0 5h9" {attributes}/>"#));
+    let text = |size: &str| svg(&format!(r#"<text font-size="{size}">a</text>"#));
+    for (name, bad, sound) in [
+        ("a bad command", path("M0 0L5 5X9 9"), path("M0 0L5 5L9 9")),
+        ("a missing number", path("M0 0L5 5L9"), path("M0 0L5 5L9 9")),
+        ("no first move", path("L5 5"), path("M5 5h1")),
+        ("a far point", path("M0 0H1000001"), path("M0 0H1000000")),
+        ("an odd point", points("0 0 5 5 9"), points("0 0 5 5 9 9")),
+        (
+            "a word among points",
+            points("0 0 5 5 x 9"),
+            points("0 0 5 5"),
+        ),
+        (
+            "a word among dashes",
+            line(r#"stroke-dasharray="4 x""#),
+            line(r#"stroke-dasharray="4 2""#),
+        ),
+        (
+            "a negative dash",
+            line(r#"style="stroke-dasharray: 4, -2""#),
+            line(r#"style="stroke-dasharray: 4, 2""#),
+        ),
+        (
+            "an unclosed transform",
+            line(r#"transform="translate(1) rotate(45""#),
+            line(r#"transform="translate(1) rotate(45)""#),
+        ),
+        (
+            "a flat transform",
+            line(r#"transform="scale(0)""#),
+            line(r#"transform="scale(0.5)""#),
+        ),
+        ("a bad length", line(r#"dx="1 q""#), line(r#"dx="1 2em""#)),
+        ("text of no size", text("0"), text("1")),
+        (
+            "a negative width",
+            line(r#"stroke-width="-1""#),
+            line(r#"stroke-width="1""#),
+        ),
+    ] {
+        assert_eq!(check(&bad).err(), Some(SvgRefusal::BadGeometry), "{name}");
+        assert_eq!(check(&sound).err(), None, "{name}'s twin");
+    }
+}
+
+#[test]
+fn a_name_the_renderer_ignores_stays_code() {
+    for (attribute, refusal) in [
+        (r#"pathLength="100""#, SvgRefusal::UnlistedAttribute),
+        (r#"fr="1""#, SvgRefusal::UnlistedAttribute),
+        (r#"white-space="pre""#, SvgRefusal::UnlistedAttribute),
+        (r#"style="white-space: pre""#, SvgRefusal::UnsafeStyle),
+        (r#"style="Fill: red""#, SvgRefusal::UnsafeStyle),
+    ] {
+        let source = svg(&format!(r#"<circle r="4" {attribute}/>"#));
+        assert_eq!(check(&source).err(), Some(refusal), "{attribute}");
+    }
+}
+
+#[test]
+fn a_style_the_renderer_reads_otherwise_stays_code() {
+    let styled = |style: &str| svg(&format!(r#"<circle r="4" style="{style}"/>"#));
+    let cut = styled("fill:; stroke: red");
+    assert_eq!(check(&cut).err(), Some(SvgRefusal::UnsafeStyle));
+    assert_eq!(check(&styled(" fill : blue ;; stroke: red;")).err(), None);
+}
+
+#[test]
+fn an_element_or_reference_the_renderer_skips_stays_code() {
+    use SvgRefusal::{Misplaced, Reference};
+    let clip = r#"<clipPath id="c"><rect width="1" height="1"/></clipPath>"#;
+    let gradient = r#"<linearGradient id="g"><stop offset="0"/></linearGradient>"#;
+    let filled = |id: &str| {
+        svg(&format!(
+            r#"{clip}{gradient}<circle r="4" fill="url(#{id})"/>"#
+        ))
+    };
+    let clipped = |id: &str| svg(&format!(r#"{clip}{gradient}<g clip-path="url(#{id})"/>"#));
+    for (name, source, refusal) in [
+        ("a gradient fill", filled("g"), None),
+        ("a clip as a fill", filled("c"), Some(Reference)),
+        ("a fill from nothing", filled("no"), Some(Reference)),
+        ("a clip", clipped("c"), None),
+        ("a gradient as a clip", clipped("g"), Some(Reference)),
+        ("a clip from nothing", clipped("no"), Some(Reference)),
+        (
+            "a use of nothing",
+            svg(r##"<use href="#no"/>"##),
+            Some(Reference),
+        ),
+        (
+            "a stray stop",
+            svg(r#"<stop offset="0"/>"#),
+            Some(Misplaced),
+        ),
+        ("a stray tspan", svg("<tspan>a</tspan>"), Some(Misplaced)),
+        (
+            "a shape in text",
+            svg("<text><rect/></text>"),
+            Some(Misplaced),
+        ),
+        (
+            "a shape in a shape",
+            svg("<rect><rect/></rect>"),
+            Some(Misplaced),
+        ),
+        (
+            "a group in a clip",
+            svg(r#"<clipPath id="c"><g/></clipPath>"#),
+            Some(Misplaced),
+        ),
+    ] {
+        assert_eq!(check(&source).err(), refusal, "{name}");
+    }
+}
+
+#[test]
+fn a_flat_shape_takes_no_gradient_sized_by_its_box() {
+    let stroked = |shape: &str, units: &str| {
+        svg(&format!(
+            r#"<linearGradient id="g" gradientUnits="{units}"><stop offset="0"/></linearGradient>
+            <{shape} stroke="url(#g)"/>"#
+        ))
+    };
+    for (shape, flat) in [
+        (r#"line x2="9""#, true),
+        (r#"line x2="9" y2="9""#, false),
+        (r#"path d="M1 1V9""#, true),
+        (r#"path d="M1 1L9 9""#, false),
+        (r#"polyline points="1 1 9 1""#, true),
+    ] {
+        let refused = flat.then_some(SvgRefusal::BoundingBoxUnits);
+        let boxed = check(&stroked(shape, "objectBoundingBox")).err();
+        assert_eq!(boxed, refused, "{shape}");
+        assert_eq!(
+            check(&stroked(shape, "userSpaceOnUse")).err(),
+            None,
+            "{shape}"
+        );
+    }
+}

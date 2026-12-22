@@ -5,9 +5,12 @@ pure: no UI framework, no I/O. The checker is not yet wired into chat. When wire
 refuses stays a normal code block. It is the first of two layers; the second is the renderer's
 own bounds (no resources folder, no `<image>` fetches, no script engine, bounded raster). The
 checker rejects scripts and external references and limits expansion of local references.
-The renderer must bound raster and text cost. The source point limit does not bound the
-segments a renderer generates for dashed strokes. Before enabling drawing in chat, either
-refuse dashed strokes or bound that generated geometry.
+It can't bound the drawing's cost: a short dashed line can take seconds and hundreds of
+megabytes. So a renderer runs only in a process that can be stopped and capped, never in the
+shell.
+
+A picture previews its source and never proves it. The renderer leaves some things out without
+a word, and the checker refuses the ones listed below; the source stays the authority.
 
 ```mermaid
 flowchart LR
@@ -31,12 +34,14 @@ buy more parses. `check` refuses with a `SvgRefusal`, which names a kind and nev
 | any processing instruction, `<?xml-stylesheet` included | `ProcessingInstruction` |
 | root not `svg` in the SVG namespace or none | `RootNotSvg` |
 | an element off the list, or in another namespace | `UnlistedElement` |
-| an attribute off the list, `on*`, `xml:base`, `marker-*`, `filter` | `UnlistedAttribute` |
+| an attribute off the list, `on*`, `xml:base`, `marker-*`, `filter`, and `pathLength`, `fr` and `white-space`, which the renderer ignores | `UnlistedAttribute` |
 | an `href`, `xlink:href` or `url(...)` that isn't `#id` (so no `data:`) | `ExternalReference` |
-| an unlisted inline style property, an escape, a comment, an unlisted function or an inherited resource | `UnsafeStyle` |
-| object-sized clip paths, masks or pattern tiles (`maskUnits` and `patternUnits` must explicitly say `userSpaceOnUse`) | `BoundingBoxUnits` |
+| an unlisted inline style property, an escape, a comment, an unlisted function, an inherited resource, or a declaration the renderer's own reader takes otherwise | `UnsafeStyle` |
+| object-sized clip paths, masks or pattern tiles (`maskUnits` and `patternUnits` must explicitly say `userSpaceOnUse`); a flat shape stroked by a gradient sized by its box | `BoundingBoxUnits` |
 | root without both sides or a `viewBox`; a mask missing either side; an unpaired, invalid or oversized viewport or resource side | `BadSize` |
-| a circular reference or a repeated `id` | `Reference` |
+| a circular reference, a repeated `id`, or a reference to nothing or to a kind it can't use | `Reference` |
+| an element where the renderer skips it, such as a `stop` outside a gradient or a group in a clip path | `Misplaced` |
+| malformed path data, points, lengths, dash list or transform; a number past 1,000,000; a negative dash or stroke width; text of no size; a transform that flattens | `BadGeometry` |
 | nesting over 32 | `TooDeep` |
 | over 5,000 elements | `TooManyElements` |
 | over 50,000 shape points | `TooManyPoints` |
@@ -48,6 +53,10 @@ including `script`, `foreignObject`, `animate*`, `set`, `marker`, `filter`, `ima
 same property and value checks. A `fill` or `stroke` URL is allowed only on a leaf shape: a group
 or `use` could paint one pattern on many shapes. The checker determines this once per element,
 not once per declaration. Explicit `inherit` is refused for those paints, `mask` and `clip-path`.
+
+The renderer draws path data and points up to their first mistake and says nothing, so
+`svg_check/geometry.rs` reads those values whole with the renderer's own parsers (`svgtypes`,
+and `simplecss` for `style`). Their versions must move together with the renderer's.
 
 On `svg`, `use`, `pattern` and `mask`, each supplied width, height and `viewBox` side must be
 finite, positive and at most 4096 (`px` allowed on width and height). Masks require both
