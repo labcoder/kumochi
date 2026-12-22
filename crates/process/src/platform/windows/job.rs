@@ -86,12 +86,16 @@ impl Job {
     /// Creates an empty job as [`Job::limited`] does that also refuses to commit more than `bytes`
     /// across its processes: an allocation that would pass it fails in the process that asked. For
     /// a worker that reads untrusted bytes, so its processes get no use of the desktop either:
-    /// neither the clipboard nor another process's windows.
+    /// neither the clipboard nor another process's windows. An `AppContainer` alone isn't enough:
+    /// it reads the clipboard once it has a window in front.
     ///
     /// # Errors
     /// As [`Job::new`].
     pub fn capped(processes: u32, bytes: usize) -> io::Result<Self> {
         let job = Self::with_limits(Some(processes), Some(bytes))?;
+        // shortcut: Windows refuses to start a process in this job when an outer job restricts the
+        // desktop too, so there it runs no worker; a private window station needs no job, once
+        // someone runs Kumochi that way.
         let denied = JOBOBJECT_BASIC_UI_RESTRICTIONS {
             UIRestrictionsClass: NO_DESKTOP,
         };

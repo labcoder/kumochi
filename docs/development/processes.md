@@ -415,7 +415,10 @@ runs off the UI thread:
   (`kumochi-attach-seal`'s `worker` module).
 - `Job::capped` also denies its processes the desktop, with every restriction a job has: they can't
   read or set the clipboard, reach another process's windows or global atoms, or change a desktop,
-  display or system setting. A start that can't have them fails.
+  display or system setting. The container alone isn't enough: on Windows Server 2025 a contained
+  process was refused the clipboard until it put a window of its own in front, and then read it.
+  The restrictions hold when Kumochi itself runs in a job, such as a terminal's. When that outer
+  job restricts the desktop too, Windows refuses the start, and there is no unrestricted fallback.
 - An input over the 25 MiB cap is refused before any worker starts.
 - A watchdog thread ends the job at the caller's deadline or cancel, and stays armed until both
   the read of the reply and the write of the request are over, so a worker that replies but never

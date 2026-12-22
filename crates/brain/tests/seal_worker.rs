@@ -4,6 +4,7 @@
 //! container. Each test runs it in a profile of its own, never the product's.
 #![cfg(windows)]
 
+use std::io::Read as _;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -92,6 +93,18 @@ fn the_worker_seals_an_image_to_each_fit() {
             (&[0xFF, 0xD8, 0xFF][..], &[0xFF, 0xD9][..])
         );
     }
+}
+
+/// The shell can itself run in a job, such as a terminal's, and the worker still starts there.
+#[test]
+fn the_worker_seals_inside_another_job() {
+    let outer = Job::new().expect("the outer job");
+    let exe = std::env::current_exe().expect("test executable");
+    let arg = "--exact the_worker_seals_an_image_to_each_fit";
+    let (_test, mut pipes) = Job::spawn_piped(&exe, arg, &[&outer]).expect("the test starts");
+    let mut said = String::new();
+    pipes.stdout.read_to_string(&mut said).expect("its output");
+    assert!(said.contains("1 passed"), "{said}");
 }
 
 #[test]

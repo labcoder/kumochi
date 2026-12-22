@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
 
-use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+use windows_sys::Win32::Foundation::{CloseHandle, ERROR_NOT_SUPPORTED, HANDLE};
 use windows_sys::Win32::Security::{
     GetTokenInformation, TOKEN_INFORMATION_CLASS, TOKEN_QUERY, TokenCapabilities,
     TokenIsAppContainer,
@@ -247,7 +247,8 @@ fn a_contained_child_has_no_capabilities_its_own_environment_and_no_loopback() {
 }
 
 /// The shell can itself be in a job, such as a terminal's, so the job that denies the desktop has
-/// to work inside another.
+/// to work inside another. Windows refuses that only when the outer job restricts the desktop too,
+/// and then nothing starts.
 #[test]
 fn a_capped_job_starts_a_contained_child_inside_another_job() {
     let profile = Profile::new();
@@ -267,11 +268,20 @@ fn a_capped_job_starts_a_contained_child_inside_another_job() {
         line(&lines, "TOKEN "),
         "TOKEN appcontainer=1 capabilities=0"
     );
+    let outer = Job::capped(4, CAP).expect("an outer job with its own restrictions");
+    let capped = Job::capped(4, CAP).expect("the capped job");
+    let arg = format!("--exact {PROBE} --ignored");
+    let refused = Job::spawn_contained(&exe(), &arg, &[&outer, &capped], &profile.container);
+    assert_eq!(
+        refused.map(drop).map_err(|error| error.raw_os_error()),
+        Err(Some(ERROR_NOT_SUPPORTED.cast_signed()))
+    );
+    assert_eq!(outer.active_processes().expect("the query"), 0);
 }
 
 /// A child reads a value off the clipboard, and the same child in a capped job is refused it:
-/// contained or not, with the job alone or inside another, windowless or in front. What the
-/// container refuses by itself, and what an outer job that denies the desktop allows, are printed.
+/// contained or not, with the job alone or inside another, windowless or in front. The container by
+/// itself refuses it only until the child has a window in front, which is printed.
 /// Mutation: the capped job sets no restrictions.
 #[test]
 #[ignore = "replaces this session's clipboard and takes its front: cargo test -p kumochi-brain --lib -- --ignored a_capped_job_keeps_the_clipboard"]
@@ -308,12 +318,6 @@ fn a_capped_job_keeps_the_clipboard_from_its_child() {
             assert!(!line.contains(&value), "{line}");
         }
         assert_eq!((alone.len(), nested.len()), (2, 2));
-    }
-    let arg = format!("--exact {PROBE} --ignored");
-    for (name, inner) in [("limited", limited()), ("capped", capped())] {
-        let started = Job::spawn_contained(&exe(), &arg, &[&capped(), &inner], &profile.container);
-        let started = started.map(drop);
-        println!("{name}, inside a job that denies the desktop itself: {started:?}");
     }
 }
 

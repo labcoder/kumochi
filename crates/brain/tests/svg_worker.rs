@@ -4,11 +4,12 @@
 //! its container. Each test runs it in a profile and slot of its own, never the product's.
 #![cfg(windows)]
 
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use kumochi_brain::platform::Container;
+use kumochi_brain::platform::{Container, Job};
 use kumochi_protocol::constants::SVG_WORKER_ARG;
 use kumochi_shell_core::svg_check::check;
 use kumochi_shell_core::svg_draw::{
@@ -102,6 +103,18 @@ fn the_contained_worker_draws_a_line_of_segoe_ui() {
     assert_eq!(picture.size(), [400, 60]);
     let expected = drawn_with("segoeui.ttf", "Segoe UI", &line).expect("it draws here");
     assert!(same(&picture, &expected), "not set in Segoe UI");
+}
+
+/// The shell can itself run in a job, such as a terminal's, and the worker still starts there.
+#[test]
+fn the_worker_draws_inside_another_job() {
+    let outer = Job::new().expect("the outer job");
+    let exe = std::env::current_exe().expect("test executable");
+    let arg = "--exact the_contained_worker_draws_a_line_of_segoe_ui";
+    let (_test, mut pipes) = Job::spawn_piped(&exe, arg, &[&outer]).expect("the test starts");
+    let mut said = String::new();
+    pipes.stdout.read_to_string(&mut said).expect("its output");
+    assert!(said.contains("1 passed"), "{said}");
 }
 
 /// MS Gothic is part of Windows, readable from the container and has the character, so only the
