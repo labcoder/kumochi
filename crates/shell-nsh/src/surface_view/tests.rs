@@ -668,6 +668,7 @@ impl<const WINDOW: bool> nsh_core::element::Component for Worded<WINDOW> {
             row: signal(None),
             targets: None,
         };
+        let end = HeaderEnd::mounted();
         typing_view::header(
             header.navigation,
             header.admitted,
@@ -675,7 +676,7 @@ impl<const WINDOW: bool> nsh_core::element::Component for Worded<WINDOW> {
             || Some(STATUS.into()),
             (|| false, || 0),
             |_, _| {},
-            host_controls(host, header, ViewState::new(), |_| {}, None),
+            host_controls(host, header, ViewState::new(), |_| {}, None, (None, end)),
         )
     }
 }
@@ -700,6 +701,7 @@ impl<const WINDOW: bool, const RTL: bool> nsh_core::element::Component for Sized
             row: signal(None),
             targets: None,
         };
+        let end = HeaderEnd::mounted();
         view()
             .size_full()
             .flex_col()
@@ -715,7 +717,7 @@ impl<const WINDOW: bool, const RTL: bool> nsh_core::element::Component for Sized
                 || Some(STATUS.into()),
                 (|| true, || 12),
                 |_, _| {},
-                host_controls(host, header, ViewState::new(), |_| {}, None),
+                host_controls(host, header, ViewState::new(), |_| {}, None, (None, end)),
             ))
     }
 }
@@ -961,6 +963,7 @@ impl<const WINDOW: bool> nsh_core::element::Component for Counted<WINDOW> {
             row: signal(None),
             targets: None,
         };
+        let end = HeaderEnd::mounted();
         view().size_full().flex_col().child(typing_view::header(
             header.navigation,
             header.admitted,
@@ -978,6 +981,7 @@ impl<const WINDOW: bool> nsh_core::element::Component for Counted<WINDOW> {
                 ViewState::new(),
                 |_| {},
                 None,
+                (None, end),
             ),
         ))
     }
