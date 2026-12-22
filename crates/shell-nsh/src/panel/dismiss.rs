@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use kumochi_protocol::geometry::PhysicalPoint;
 use kumochi_shell_core::presenter::DismissTarget;
 use kumochi_shell_core::strings::Text;
+use nsh_base::ButtonElement;
 use nsh_core::element::{
     Accessible, Element, IntoElement, ParentElement, Styled, announce_for_accessibility, dynamic,
     effect, element_ref, layout_rtl, px, request_animation_frame, scroll, view, when,
@@ -233,19 +234,7 @@ impl Panel {
             .px_3()
             .pb_3()
             .gap_2()
-            // The overlay draws Kumo over the panel at the side the layout starts at.
-            .child(
-                view()
-                    .flex_shrink_0()
-                    .min_h(header_height)
-                    .justify_center()
-                    .py_1()
-                    .style_with(|s| {
-                        let room = px(HEADER_ROOM - 12.0);
-                        if layout_rtl() { s.pr(room) } else { s.pl(room) }
-                    })
-                    .child(caption(words.get(Text::DismissInstructions))),
-            )
+            .child(instructions())
             .child(
                 view()
                     .flex_row()
@@ -280,25 +269,10 @@ impl Panel {
                         offer
                             .targets
                             .iter()
-                            .copied()
                             .enumerate()
-                            .map(|(index, (target, position))| {
-                                let label = match target {
-                                    DismissTarget::Card(_) => Text::DismissCard,
-                                    DismissTarget::Mark(..) => Text::DismissMark,
-                                };
-                                let Name { title, side } = &offer.names[index];
-                                let choice = title.as_ref().map_or_else(
-                                    || words.with_words(label, &(index + 1).to_string()),
-                                    |title| words.with_words(Text::DismissTitled, title),
-                                );
-                                let position = position
-                                    .map(|position| words.dismiss_position(position, *side));
+                            .map(|(index, &(target, _))| {
                                 let choose = Rc::clone(&choose);
-                                let row = compact_named(choice, position, |choice, position| {
-                                    words.dismiss_target(choice, position)
-                                })
-                                .on_press(move || {
+                                let row = listed(offer, index).on_press(move || {
                                     choose.choose_dismissal(serial, || {
                                         Some(DismissChoice::Listed(target))
                                     });
@@ -318,6 +292,39 @@ impl Panel {
                 })
             })))
     }
+}
+
+/// What to do, beside Kumo: the overlay draws him over the panel at the side the layout starts at.
+fn instructions() -> impl IntoElement {
+    view()
+        .flex_shrink_0()
+        .min_h(header_height)
+        .justify_center()
+        .py_1()
+        .style_with(|s| {
+            let room = px(HEADER_ROOM - 12.0);
+            if layout_rtl() { s.pr(room) } else { s.pl(room) }
+        })
+        .child(caption(catalog().get(Text::DismissInstructions)))
+}
+
+/// The button of the target at `index`: its title or its number, then where it is.
+fn listed(offer: &DismissOffer, index: usize) -> ButtonElement {
+    let words = catalog();
+    let (target, position) = offer.targets[index];
+    let Name { title, side } = &offer.names[index];
+    let label = match target {
+        DismissTarget::Card(_) => Text::DismissCard,
+        DismissTarget::Mark(..) => Text::DismissMark,
+    };
+    let choice = title.as_ref().map_or_else(
+        || words.with_words(label, &(index + 1).to_string()),
+        |title| words.with_words(Text::DismissTitled, title),
+    );
+    let position = position.map(|position| words.dismiss_position(position, *side));
+    compact_named(choice, position, |choice, position| {
+        words.dismiss_target(choice, position)
+    })
 }
 
 #[cfg(test)]

@@ -185,6 +185,10 @@ struct DockPlacement {
 }
 
 impl DockPlacement {
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "the layout's direction, as the platform gives it"
+    )]
     fn new(geometry: DockGeometry, width: Option<f32>, rtl: bool) -> Option<Self> {
         let local = |rect| geometry.local_shape(RoundedRect { rect, radius: 0.0 });
         let [square_left, _, square_width, ..] = local(geometry.shapes.kumo());

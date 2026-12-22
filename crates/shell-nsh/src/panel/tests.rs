@@ -603,6 +603,10 @@ pub(super) fn mount<C: Component<Props = ()>>() -> (Core<TextEngine>, Vec<MountI
 }
 
 /// Mounts at text size `scale`, right to left when `rtl`, as a platform sets both.
+#[expect(
+    clippy::fn_params_excessive_bools,
+    reason = "the layout's direction, as the platform gives it"
+)]
 pub(super) fn mount_scaled<C: Component<Props = ()>>(
     scale: f32,
     rtl: bool,
