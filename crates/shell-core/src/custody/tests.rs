@@ -2153,6 +2153,22 @@ fn a_late_edit_reaches_only_the_untouched_editor_that_took_its_words() {
     assert_eq!(parked(&c, SlotKey::Kumo), "mine");
 }
 
+#[test]
+fn a_late_conflict_keeps_the_latest_whole_version_for_restore() {
+    let mut c = Custody::default();
+    let first = typed(boxed(&mut c, 1, SlotKey::Kumo), 1);
+    assert_eq!(c.leave(first, "abc".into()), None);
+    let window = typed(boxed(&mut c, 2, SlotKey::Kumo), 1);
+    let late = c.late(typed(first, 2), "aBc".into()).unwrap();
+    assert_eq!(c.late(typed(first, 3), "aBC".into()), None);
+    assert_eq!(c.answered(late.id, Answer::Conflict(window)), None);
+    assert_eq!(c.held(SlotKey::Kumo), Some(Why::NotSent));
+    assert_eq!(
+        c.restore(window, "a日本c").unwrap().words.as_str(),
+        "aBC\n\na日本c"
+    );
+}
+
 /// Late edits that come while a late write is out wait for its answer, the newest whole field
 /// only: applied, they follow it as the next late write; declined, they're dropped. Mutation: drop
 /// them, keep the first, or follow a declined write.

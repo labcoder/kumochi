@@ -235,6 +235,8 @@ pub struct Sent {
 pub enum Answer {
     Applied(Source),
     Declined(Source),
+    /// The editor still writes this draft, but cannot splice in the late words.
+    Conflict(Source),
 }
 
 #[must_use]
@@ -571,7 +573,8 @@ impl Custody {
     /// a write that puts back what it replaced.
     #[must_use]
     pub fn answered(&mut self, id: WriteId, answer: Answer) -> Option<Write> {
-        let (Answer::Applied(source) | Answer::Declined(source)) = answer;
+        let (Answer::Applied(source) | Answer::Declined(source) | Answer::Conflict(source)) =
+            answer;
         let key = self
             .editors
             .iter()

@@ -632,7 +632,13 @@ fn field_input(
         move || had_focus.set(false)
     });
     dynamic(move || {
-        text_input()
+        let changed = Rc::clone(&changed);
+        editor
+            .bind(
+                text_input(),
+                move || changed(&editor.draft.get_untracked()),
+                || {},
+            )
             // Each address gets its own native field, so no undo or composition crosses them.
             .key(seat.get().to_string())
             .element_ref(&field)
@@ -640,19 +646,10 @@ fn field_input(
             // The name a screen reader says as Chat opens and focuses it.
             .label(move || SharedString::from(hint.get()))
             .placeholder(move || hint.get())
-            .stamped_value(editor.value())
             // Read-only only while a key would reach no draft (`BoxEditor::hears`).
             .readonly(move || !editor.hears())
             .multiline(true)
             .submit_behavior(SubmitBehavior::Submit)
-            .on_stamped_change({
-                let changed = Rc::clone(&changed);
-                move |edit: &StampedEdit| {
-                    if editor.edited_at(&edit.text, edit.stamp) {
-                        changed(&editor.draft.get_untracked());
-                    }
-                }
-            })
             .on_focus({
                 let focused = Rc::clone(&focused);
                 move || focused()
@@ -2758,6 +2755,124 @@ mod tests {
         step(
             core,
             Box::new(move |editors, _, _| editors.took_for_tests(words)),
+        );
+    }
+
+    fn late_append(core: &mut Core<TextEngine>) {
+        use kumochi_shell_core::custody::{Custody, Entered, Field, Host, SlotKey};
+        step(
+            core,
+            Box::new(|editors, _, _| {
+                let (at, _) = editors.writing_for_tests(Field::Box).unwrap();
+                let mut custody = Custody::default();
+                let Entered::Took { mut write, .. } = custody.enter(
+                    at.editor,
+                    Host(0),
+                    Field::Box,
+                    SlotKey::Kumo,
+                    custody.pane(),
+                ) else {
+                    panic!()
+                };
+                write.if_at = Some(at);
+                write.words = "😀!".into();
+                write.late = true;
+                editors.told(crate::platform::shell::chat::boxed::BoxTold::Write(write));
+            }),
+        );
+    }
+
+    #[test]
+    fn a_rejected_join_leaves_the_core_on_the_fields_text_and_stamp() {
+        let (mut core, input) = relinking();
+        take_over(&mut core, "😀");
+        assert_eq!(values(&mut core, input), [("😀".into(), 0)]);
+        let stamp = core.input_stamp(input);
+        late_append(&mut core);
+        let batch = core.commit().unwrap();
+        let rejection = batch
+            .items
+            .iter()
+            .find_map(|item| match item {
+                MountItem::InputValue {
+                    id,
+                    stamp,
+                    stage: Some(stage),
+                    ..
+                } if *id == input => Some(stage.rejected(*stamp)),
+                _ => None,
+            })
+            .unwrap();
+        assert!(core.component_event(input, nsh_core::EventKind::InputWrite, &rejection));
+        assert_eq!(values(&mut core, input), [("😀".into(), 0)]);
+        assert_eq!(core.input_stamp(input), stamp);
+    }
+
+    #[test]
+    fn a_mounted_late_join_waits_for_conversion_and_native_delivery() {
+        use nsh_core::{EventKind, EventPayload, InputSplice, InputWrite, PayloadValue};
+        let (mut core, input) = relinking();
+        take_over(&mut core, "😀");
+        assert_eq!(values(&mut core, input), [("😀".into(), 0)]);
+        let stamp = core.input_stamp(input);
+        let mark =
+            |composing| EventPayload::Map(vec![("composing", PayloadValue::Bool(composing))]);
+        assert!(core.component_event(input, EventKind::CompositionChange, &mark(true)));
+        late_append(&mut core);
+        for (count, text) in [(1, "😀に"), (2, "😀日本")] {
+            core.input_changed(input, text, count);
+            core.component_event(
+                input,
+                EventKind::ChangeText,
+                &EventPayload::Text {
+                    text: text.into(),
+                    count,
+                    stamp,
+                },
+            );
+            assert_eq!(values(&mut core, input), []);
+        }
+        core.component_event(input, EventKind::CompositionChange, &mark(false));
+        let items = core.commit().unwrap().items;
+        let (next, stage) = items
+            .iter()
+            .find_map(|item| match item {
+                MountItem::InputValue {
+                    id,
+                    text,
+                    count: 2,
+                    stamp,
+                    stage: Some(stage),
+                } if *id == input && text == "😀日本!" => Some((*stamp, stage)),
+                _ => None,
+            })
+            .expect("one staged join on the committed words");
+        assert_eq!(
+            stage.join,
+            Some(InputSplice {
+                start: 4,
+                end: 4,
+                inserted: 1
+            })
+        );
+        assert!(stage.claim());
+        assert!(
+            core.component_event(
+                input,
+                EventKind::InputWrite,
+                &InputWrite {
+                    stamp: next,
+                    shown: true
+                }
+                .payload()
+            )
+        );
+        step(
+            &mut core,
+            Box::new(move |_, _, editor| {
+                assert_eq!(editor.stamp(), next);
+                assert_eq!(editor.draft.get_untracked(), "😀日本!");
+            }),
         );
     }
 

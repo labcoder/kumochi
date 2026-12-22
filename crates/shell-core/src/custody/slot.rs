@@ -316,13 +316,17 @@ impl Slot {
                     | Purpose::Fill => {}
                 }
             }
-            Answer::Applied(source) | Answer::Declined(source) => {
+            Answer::Applied(source) | Answer::Declined(source) | Answer::Conflict(source) => {
                 // A takeover stays in flight until applied, so the editor's leave parks its words.
                 if matches!(out.purpose, Purpose::Take | Purpose::Overtaken) {
                     self.out = Some(out);
                     return None;
                 }
-                if out.purpose == Purpose::Fill {
+                if out.purpose == Purpose::Fill
+                    || matches!(answer, Answer::Conflict(_))
+                        && matches!(out.purpose, Purpose::Late | Purpose::Followed)
+                        && source.basis == self.generation
+                {
                     self.keep(Why::NotSent, out.words.clone());
                 }
                 if source.basis == self.generation {

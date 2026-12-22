@@ -858,26 +858,29 @@ fn reply<S: Fn(TasksInput) + Clone + 'static>(
                 .border_color(|| theme().primary)
                 .bg(|| theme().secondary)
                 .child(
-                    text_input()
+                    editor
+                        .bind(
+                            text_input(),
+                            move || {
+                                state.unsay(thread);
+                                if cards.with_untracked(|c| {
+                                    c.asking.as_ref().is_some_and(|q| q.thread == thread)
+                                }) {
+                                    editor.not_now(None);
+                                }
+                            },
+                            move || {
+                                if state.answering.get_untracked() == Some(thread) {
+                                    state.answering.set(None);
+                                }
+                            },
+                        )
                         .element_ref(&field)
                         .label(hint.clone())
                         .placeholder(hint)
-                        .stamped_value(editor.value())
                         // Read-only only while a key would reach no draft (`BoxEditor::hears`).
                         .readonly(move || !editor.hears())
                         .submit_behavior(SubmitBehavior::Submit)
-                        .on_stamped_change(move |edit: &StampedEdit| {
-                            if !editor.edited_at(&edit.text, edit.stamp) {
-                                return;
-                            }
-                            state.unsay(thread);
-                            // The question asked about the words as they were, so an edit takes it back.
-                            if cards.with_untracked(|c| {
-                                c.asking.as_ref().is_some_and(|q| q.thread == thread)
-                            }) {
-                                editor.not_now(None);
-                            }
-                        })
                         .on_stamped_submit(move |edit: &StampedEdit| {
                             if sendable() {
                                 editor.submitted(edit.stamp);
