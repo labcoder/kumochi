@@ -3,7 +3,7 @@
 use std::time::{Duration, Instant};
 
 use crate::link::LinkState;
-use crate::presence::frame_rate::{Focus, FrameLoop, kumo_pace};
+use crate::presence::frame_rate::{Focus, FrameLoop, Pace, kumo_pace};
 use crate::strings::Text;
 use crate::voice::level::VoiceLevel;
 use kumochi_protocol::message::{KumoRate, ReplyMood};
@@ -490,7 +490,8 @@ pub struct Presenter {
     blink_at: Option<Instant>,
     /// Whether the pose last presented asked for a frame, so the gap since it steps blinks.
     framed: bool,
-    /// Whether the body moves beside its pose, which keeps frames coming while the pose rests.
+    /// Whether the body moves beside its pose, which draws every refresh, even while the pose
+    /// rests.
     carried: bool,
     frames: FrameLoop,
 }
@@ -526,8 +527,8 @@ impl Presenter {
         self.idle_blink = gap;
     }
 
-    /// Whether the body moves beside its pose from the next presentation on, whose frames then
-    /// keep the same pace.
+    /// Whether the body moves beside its pose, which then draws on every refresh whatever the
+    /// rate, so it never trails the pointer.
     #[expect(
         clippy::fn_params_excessive_bools,
         reason = "the body either moves or stays where it is"
@@ -684,7 +685,7 @@ impl Presenter {
         now: Instant,
         refresh: Option<Duration>,
     ) -> bool {
-        if let Some(pace) = kumo_pace(rate, focus) {
+        if let Some(pace) = self.pace(rate, focus) {
             self.frames.frame(now, pace, refresh).is_some()
         } else {
             self.frames.uncapped_frame(now, refresh);
@@ -695,7 +696,12 @@ impl Presenter {
     /// When the loop stepping at `rate` for `focus` asks for its next display frame; `None` asks at
     /// once, as every frame does uncapped.
     pub fn request_at(&self, rate: KumoRate, focus: Focus) -> Option<Instant> {
-        kumo_pace(rate, focus).and_then(|pace| self.frames.request_at(pace))
+        self.pace(rate, focus)
+            .and_then(|pace| self.frames.request_at(pace))
+    }
+
+    fn pace(&self, rate: KumoRate, focus: Focus) -> Option<Pace> {
+        kumo_pace(rate, focus).filter(|_| !self.carried)
     }
 
     /// What shows at `at` of the way from the last change's accent to `target`.
