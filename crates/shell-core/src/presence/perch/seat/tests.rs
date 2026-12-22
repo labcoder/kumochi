@@ -17,10 +17,11 @@ const SEATED: Body = Body {
 };
 
 fn seated() -> Seat {
-    Seat::new(HOST, watch(1), SEATED, false)
+    Seat::new(HOST, watch(1), SEATED)
 }
 
-fn moved(seat: &mut Seat, reading: Option<Reading>) -> Answer {
+fn moved(seat: &mut Seat, reading: impl Into<Option<Reading>>) -> Answer {
+    let reading = reading.into();
     seat.host_changed(watch(1), HostChange::Moved);
     seat.look(|id| {
         assert_eq!(id, HOST, "only his own window is read");
@@ -38,8 +39,8 @@ fn changed(change: impl FnOnce(&mut Facts)) -> HostFacts {
     read
 }
 
-fn seen(change: impl FnOnce(&mut Facts)) -> Option<Reading> {
-    Some(Reading::Seen(changed(change)))
+fn seen(change: impl FnOnce(&mut Facts)) -> Reading {
+    Reading::Seen(changed(change))
 }
 
 /// Mutations: read without a change; drop the last body, so every read moves him.
@@ -63,7 +64,9 @@ fn changes_that_arrive_together_get_one_answer_and_a_window_that_went_wins() {
         [HostChange::Gone, HostChange::Moved],
     ] {
         let mut seat = seated();
-        order.map(|change| seat.host_changed(watch(1), change));
+        for change in order {
+            seat.host_changed(watch(1), change);
+        }
         assert_eq!(seat.look(unread), Answer::Home, "{order:?}");
         assert_eq!(seat.look(unread), Answer::Home, "it's final");
     }

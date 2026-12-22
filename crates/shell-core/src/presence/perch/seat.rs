@@ -14,6 +14,10 @@ pub fn seat_target(facts: &HostFacts, point: [i32; 2]) -> Option<WindowTarget> {
 
 /// What a fresh read of the window he sits on found.
 #[derive(Clone, Copy, Debug)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "one read lives on the stack for one look"
+)]
 pub enum Reading {
     /// He can show on it, if the facts have room.
     Seen(HostFacts),
@@ -48,12 +52,12 @@ pub struct Seat {
 }
 
 impl Seat {
-    pub(crate) fn new(host: HostId, watch: WatchGen, body: Body, changed: bool) -> Self {
+    pub(crate) fn new(host: HostId, watch: WatchGen, body: Body) -> Self {
         Self {
             host,
             watch,
             body: Some(body),
-            changed,
+            changed: false,
             over: false,
         }
     }

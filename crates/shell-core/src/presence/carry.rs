@@ -214,11 +214,11 @@ pub fn land<S>(
     drain(owner);
     let facts = query(point);
     let target = facts.and_then(|facts| seat_target(&facts, point));
-    let carried = candidates(owner);
-    let checked = carried.watching() == Some(named)
-        && carried.targeting.first_check(drag, target.as_ref()) == Check::Proceed;
+    let check = candidates(owner)
+        .targeting
+        .first_check(drag, target.as_ref());
     let body = match facts.as_ref().map(stand) {
-        Some(Spot::At(body)) if checked => Some(body),
+        Some(Spot::At(body)) if check == Check::Proceed => Some(body),
         _ => None,
     };
     if body.is_some() {
@@ -227,7 +227,11 @@ pub fn land<S>(
     let carried = candidates(owner);
     let seat = body.and_then(|body| {
         let (host, changed) = carried.targeting.hand_over(drag, named)?;
-        Some(Seat::new(host, named, body, changed))
+        let mut seat = Seat::new(host, named, body);
+        if changed {
+            seat.host_changed(named, HostChange::Moved);
+        }
+        Some(seat)
     });
     carried.end();
     seat
@@ -383,11 +387,12 @@ mod tests {
     #[test]
     fn a_read_after_the_release_starts_nothing() {
         let (_, mut owner) = landed(None, None, |_| [vec![], vec![]]);
-        let late = owner
-            .candidates
-            .sample(drag(1), [401, 210], Instant::now(), |_| {
-                panic!("no read after the end")
-            });
+        let late = owner.candidates.sample(
+            drag(1),
+            [401, 210],
+            Instant::now() + 2 * READ_INTERVAL,
+            |_| panic!("no read after the end"),
+        );
         assert_eq!(late, Sample::Same);
         assert_eq!(owner.candidates.watching(), None);
     }
