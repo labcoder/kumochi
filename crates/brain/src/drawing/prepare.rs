@@ -272,7 +272,11 @@ impl Drawing {
         {
             let error =
                 StepError::in_step(&step.step.id, FieldPath::default(), ErrorCode::SceneCleared);
-            self.fail(at, CallError::Step(error), out);
+            self.fail(
+                at,
+                CallError::Step(error.for_draw_step(step.step_position)),
+                out,
+            );
             return None;
         }
         Some(at)
@@ -299,11 +303,14 @@ impl Drawing {
             Prepared::Geometry => {
                 self.fail(
                     at,
-                    CallError::Step(StepError::in_step(
-                        &step.step.id,
-                        FieldPath::default(),
-                        ErrorCode::OutOfRange,
-                    )),
+                    CallError::Step(
+                        StepError::in_step(
+                            &step.step.id,
+                            FieldPath::default(),
+                            ErrorCode::OutOfRange,
+                        )
+                        .for_draw_step(step.step_position),
+                    ),
                     out,
                 );
                 return false;
@@ -311,7 +318,11 @@ impl Drawing {
             Prepared::Refused(error)
                 if self.paint_metrics.is_some() || self.calls[at].picture.is_some() =>
             {
-                self.fail(at, CallError::Step(error), out);
+                self.fail(
+                    at,
+                    CallError::Step(error.for_draw_step(step.step_position)),
+                    out,
+                );
                 return false;
             }
             Prepared::Failed if self.paint_metrics.is_some() => {

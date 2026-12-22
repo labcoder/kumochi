@@ -14,6 +14,94 @@ fn mark(id: &str) -> String {
 }
 
 #[test]
+fn anonymous_changes_in_distinct_calls_are_not_retransmissions() {
+    let mut drawing = Drawing::default();
+    let mut store = Store::default();
+    let node = r#"{"put":[{"diagram":{"id":"d"}},{"node":{"id":"a","in":"d","label":"A"}}]}"#;
+    let first = store.run(
+        &mut drawing,
+        call(1, "first", args("scene", &[node.into()])),
+    );
+    assert!(first.calls[0].complete());
+
+    for (id, colour, revision) in [
+        ("red", "red", 2),
+        ("blue", "blue", 3),
+        ("red-again", "red", 4),
+    ] {
+        let change = serde_json::json!({"set":[{"target":"a","color":colour}]}).to_string();
+        let out = store.run(&mut drawing, call(1, id, args("scene", &[change])));
+        assert!(out.calls[0].complete());
+        assert_eq!(
+            store.scenes[0].log.len(),
+            revision,
+            "{id} writes a new step"
+        );
+    }
+    let replay = r#"{"set":[{"target":"a","color":"red"}]}"#;
+    assert!(
+        drawing
+            .handle(call(1, "red-again", args("scene", &[replay.into()])))
+            .is_err()
+    );
+    assert_eq!(store.scenes[0].log.len(), 4);
+}
+
+#[test]
+fn a_new_call_can_put_anonymous_edges_back_after_removal() {
+    let mut drawing = Drawing::default();
+    let mut store = Store::default();
+    let nodes = r#"{"id":"nodes","put":[{"diagram":{"id":"d"}},{"node":{"id":"a","in":"d","label":"A"}},{"node":{"id":"b","in":"d","label":"B"}}]}"#;
+    store.run(
+        &mut drawing,
+        call(1, "nodes", args("scene", &[nodes.into()])),
+    );
+    let put = r#"{"put":[{"edge":{"from":"a","to":"b"}}]}"#;
+    let add = |drawing: &mut Drawing, store: &mut Store, id| {
+        let out = store.run(drawing, call(1, id, args("scene", &[put.into()])));
+        out.effects
+            .into_iter()
+            .find_map(|effect| {
+                let Effect::Data(DataToShell::SceneStepCommit { step, .. }) = effect else {
+                    return None;
+                };
+                let Some(kumochi_scene::Op::Edge(edge)) = step.put.first() else {
+                    return None;
+                };
+                Some(edge.id.clone())
+            })
+            .expect("the call committed the edge")
+    };
+    let first = add(&mut drawing, &mut store, "first");
+    let remove = serde_json::json!({"remove":[first.as_str()]}).to_string();
+    let result = store.run(&mut drawing, call(1, "remove", args("scene", &[remove])));
+    assert!(result.calls[0].complete());
+    let second = add(&mut drawing, &mut store, "second");
+    assert_ne!(
+        first, second,
+        "a removed generated object id stays reserved"
+    );
+    assert_eq!(store.scenes[0].log.len(), 4);
+}
+
+#[test]
+fn the_result_names_anonymous_steps_by_position() {
+    let mut drawing = Drawing::default();
+    let mut store = Store::default();
+    let first = r#"{"put":[{"diagram":{"id":"d"}},{"node":{"id":"a","in":"d","label":"A"}}]}"#;
+    let second = r#"{"put":[{"edge":{"from":"a","to":"missing"}}]}"#;
+    let out = store.run(
+        &mut drawing,
+        call(1, "draw", args("scene", &[first.into(), second.into()])),
+    );
+    let text = out.calls[0].tool_text();
+    assert!(text.starts_with(
+        "drawn: [step 1 of this call]; stopped: step 2 of this call: put[0].edge.to: scene.UnknownRef"
+    ), "{text}");
+    assert!(!text.contains("auto-"));
+}
+
+#[test]
 fn a_screen_name_does_not_change_an_overlay_draw_live_or_cleared() {
     for cleared in [false, true] {
         for screen_name in ["unrelated", "guessed"] {
