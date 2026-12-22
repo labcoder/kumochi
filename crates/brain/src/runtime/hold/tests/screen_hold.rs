@@ -73,7 +73,8 @@ pub(in crate::runtime) fn image_recipients(brain: &mut Brain) -> (ModelChoice, M
     };
     let a = choice("gpt-6-sol", Effort::Low);
     let b = choice("gpt-6.1-sol", Effort::High);
-    brain.account.read_catalog(
+    picture_catalog(
+        brain,
         [&a, &b]
             .into_iter()
             .map(|choice| ModelInfo {
@@ -1054,14 +1055,19 @@ pub(in crate::runtime) fn eligible(
 }
 
 /// The `ChatGPT` sign-in `tag`, as the coordinator hears it.
-pub(super) fn signed_in(tag: u64) -> crate::coordinator::Input {
+pub(super) fn signed_in(brain: &Brain, tag: u64) -> crate::coordinator::Input {
+    use kumochi_protocol::message::ConnectionKind;
+
+    let kind = ConnectionKind::ChatGpt;
+    let Availability::Ready(ready) = brain.coordinator.availability_of(kind) else {
+        panic!("a ready fixture");
+    };
     crate::coordinator::Input::Engines(
-        kumochi_protocol::message::ConnectionKind::ChatGpt,
+        kind,
         Availability::Ready(crate::coordinator::Ready {
             connection: crate::context::ConnectionTag(tag),
-            models: Vec::new(),
-            images: vec![kumochi_protocol::message::ModelSlug::new("gpt-6-sol").unwrap()],
             trusted_draw: false,
+            ..ready.clone()
         }),
     )
 }
@@ -1109,7 +1115,7 @@ async fn a_new_sign_in_between_recognition_and_release_captures_nothing() {
     let ready_notify = Notify::new();
     let mut tap = Tap::from_env();
     let mut link = Link::new(&out, &queue, &ready_notify, &mut tap);
-    brain.coordinator.handle(signed_in(7)).unwrap();
+    brain.coordinator.handle(signed_in(&brain, 7)).unwrap();
     brain.screen_holds_changed(&mut link).unwrap();
     controls(&mut output);
     let g = KEY.gesture;
@@ -1121,7 +1127,7 @@ async fn a_new_sign_in_between_recognition_and_release_captures_nothing() {
     );
     assert!(matches!(part(&brain), ScreenPart::Armed));
     prepared(&mut brain);
-    brain.coordinator.handle(signed_in(8)).unwrap();
+    brain.coordinator.handle(signed_in(&brain, 8)).unwrap();
     brain.screen_holds_changed(&mut link).unwrap();
     controls(&mut output);
     let released = eligible(release(g, 100, 200, 0), first);
@@ -1305,7 +1311,7 @@ async fn a_release_restamped_with_a_newer_offer_than_its_arm_captures_nothing() 
     let ready_notify = Notify::new();
     let mut tap = Tap::from_env();
     let mut link = Link::new(&out, &queue, &ready_notify, &mut tap);
-    brain.coordinator.handle(signed_in(7)).unwrap();
+    brain.coordinator.handle(signed_in(&brain, 7)).unwrap();
     brain.screen_holds_changed(&mut link).unwrap();
     controls(&mut output);
     let g = KEY.gesture;
@@ -1316,7 +1322,7 @@ async fn a_release_restamped_with_a_newer_offer_than_its_arm_captures_nothing() 
             .unwrap()
     );
     prepared(&mut brain);
-    brain.coordinator.handle(signed_in(8)).unwrap();
+    brain.coordinator.handle(signed_in(&brain, 8)).unwrap();
     brain.screen_holds_changed(&mut link).unwrap();
     controls(&mut output);
     let newer = brain.holds.notice;
@@ -1661,7 +1667,7 @@ async fn an_ask_that_leaves_and_returns_never_revives_its_first_offer() {
     };
     let name = "Fixture model";
     let tag = 7;
-    brain.coordinator.handle(signed_in(tag)).unwrap();
+    brain.coordinator.handle(signed_in(&brain, tag)).unwrap();
     brain
         .coordinator
         .set_pictures(PictureRoutes::new(false, true));
@@ -1751,7 +1757,7 @@ async fn an_ask_that_moves_while_a_part_is_armed_releases_nothing() {
     let ready_notify = Notify::new();
     let mut tap = Tap::from_env();
     let mut link = Link::new(&out, &queue, &ready_notify, &mut tap);
-    brain.coordinator.handle(signed_in(7)).unwrap();
+    brain.coordinator.handle(signed_in(&brain, 7)).unwrap();
     for (g, replacement) in [
         (KEY.gesture, &other),
         (GestureId(KEY.gesture.0 + 1), &blind),
@@ -1841,7 +1847,7 @@ async fn an_ask_on_claude_code_follows_its_own_sign_in() {
         ask(&mut brain, &mut link, &mut output, Some(&seen)),
         offered(&seen, "Seen", first)
     );
-    brain.coordinator.handle(signed_in(7)).unwrap();
+    brain.coordinator.handle(signed_in(&brain, 7)).unwrap();
     brain.screen_holds_changed(&mut link).unwrap();
     assert_eq!(gates(&mut output), []);
     brain.coordinator.handle(claude(6)).unwrap();

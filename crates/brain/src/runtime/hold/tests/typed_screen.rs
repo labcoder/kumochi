@@ -467,7 +467,14 @@ async fn a_typed_picture_is_checked_again_at_hand_over() {
     type Moved = fn(&mut Brain);
     let cases: [Moved; 2] = [
         |brain| set(brain, SettingsOp::SetDefaultModel(other())),
-        |brain| drop(brain.coordinator.handle(screen_hold::signed_in(7)).unwrap()),
+        |brain| {
+            drop(
+                brain
+                    .coordinator
+                    .handle(screen_hold::signed_in(brain, 7))
+                    .unwrap(),
+            )
+        },
     ];
     for (n, moved) in cases.into_iter().enumerate() {
         let scratch = Scratch::new(&format!("typed-screen-hand-over-{n}"));
@@ -526,7 +533,7 @@ async fn each_closer_retires_a_typed_capture_and_refuses_it_once() {
         ),
         (
             |desk| {
-                let mut blind = screen_hold::signed_in(0);
+                let mut blind = screen_hold::signed_in(&desk.brain, 0);
                 if let Input::Engines(_, crate::coordinator::Availability::Ready(ready)) =
                     &mut blind
                 {

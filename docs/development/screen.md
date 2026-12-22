@@ -647,14 +647,15 @@ actor's messages and the zeroing reply reader. The image gate also takes whether
 captures a display, its `DISPLAY_CAPTURE`, so Windows offers screen holds and every other
 platform reads `Unsupported`.
 
-The gate itself is `runtime/screen_gate.rs`, one for every route. It takes a route and a model
-slug, never an effort. `ChatGPT` reads its account's catalog. Only the Windows Gate screen marks
-replay reads its offline model's image capability from the replay's catalog instead. It still
-needs a screen worker, display capture support and the show-screen setting. The direct Anthropic
-key route ships with its picture switch on, but the
-selected model must still be offered by the current verified key and explicitly report image
-input support in that key's fresh catalog. Claude Code's picture switch is on in every build,
-and every model takes pictures on every version; a CLI that refuses one fails that question.
+The gate in `runtime/screen_gate.rs` first checks display capture support, its worker and the
+show-screen setting. Every route uses the coordinator's `Ready` for the same picture fact at
+offer, capture and send: the exact model slug must be listed, take images and have its route's
+picture switch on. No choice, unready route or empty listing means `NotReady`. Effort does not
+identify a recipient. ChatGPT and the direct Anthropic key report their current catalog facts;
+Claude Code reports every listed model as image-capable. The Windows Gate marks replay reports
+its synthetic model the same way, and the local route uses its checked server's report without
+turning on local pictures. A positive answer is not a grant: the existing notice, gesture and
+recipient fences still apply.
 Before a picture may have been written,
 losing that model's picture support drops the picture at the build or grant and lets the
 words go on. After a picture may have been written, losing support can stop an upload still

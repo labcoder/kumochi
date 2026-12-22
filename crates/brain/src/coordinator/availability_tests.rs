@@ -1340,6 +1340,7 @@ fn trusted_drawing_alone_takes_no_pictures_and_only_a_listed_model_does() {
     core.handle(Input::Engines(
         chatgpt,
         Availability::Ready(Ready {
+            models: vec![info("synthetic-image"), info("synthetic-text")],
             images: vec![image.clone()],
             ..Ready::fixture()
         }),

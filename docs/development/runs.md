@@ -644,8 +644,10 @@ These classifications have no typed reader yet, so they stay here rather than in
 
 The tools column is a ceiling, never an offer: each request's offer is built and admitted as in
 [the tool loop](#the-tool-loop). A picture switch never makes a model take pictures or skips its
-model, consent, screen grant or same-recipient checks. The adapters that own the sockets and the
-child process enforce the egress column.
+model, consent, screen grant or same-recipient checks. The coordinator's `picture_model` reads
+the current route's listed models and image support for both offers and send-side checks.
+Providers and offline fixtures publish those facts via `Ready`; none can grant a picture.
+The adapters that own the sockets and the child process enforce the egress column.
 
 ## Engines and rounds
 
