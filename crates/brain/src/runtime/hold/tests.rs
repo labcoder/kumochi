@@ -1744,6 +1744,20 @@ async fn an_answered_decode_is_taken_in_the_poll_that_reads_it() {
 /// Leaves a recording hold on `thread` whose screen part is `screen`.
 fn screen_hold(brain: &mut Brain, key: HoldKey, screen: ScreenPart) {
     recording(brain);
+    if matches!(
+        screen,
+        ScreenPart::Capturing {
+            generation: None,
+            ..
+        }
+    ) {
+        brain.holds.publication = Some(Publication::new(
+            key,
+            LEASE,
+            screen_deadline(),
+            screen::PublicationEnd::Raw,
+        ));
+    }
     let view = brain.config.view();
     let hold = brain.holds.pending.as_mut().unwrap();
     hold.key = key;
@@ -1758,7 +1772,6 @@ fn screen_hold(brain: &mut Brain, key: HoldKey, screen: ScreenPart) {
 fn waiting() -> ScreenPart {
     ScreenPart::Capturing {
         generation: Some(crate::screen::Generation(0)),
-        lease: LEASE,
         stop: Arc::default(),
         until: Instant::now() + crate::screen::MAX_TTL,
     }
@@ -2137,7 +2150,6 @@ async fn only_a_waiting_parts_own_worker_finishes_it() {
         KEY,
         ScreenPart::Capturing {
             generation: Some(Generation(1)),
-            lease: LEASE,
             stop: Arc::default(),
             until: Instant::now() + crate::screen::MAX_TTL,
         },
@@ -2239,16 +2251,30 @@ async fn a_lapse_of_the_parts_own_lease_before_its_capture_closes_it() {
     let lapse = |lease| ControlToBrain::ExclusionLapsed { lease };
     let part = |generation| ScreenPart::Capturing {
         generation,
-        lease: LEASE,
         stop: Arc::default(),
         until: Instant::now() + crate::screen::MAX_TTL,
     };
-    for (generation, lapsed, closes) in [
-        (None, LEASE, true),
-        (None, LeaseGeneration(5), false),
-        (Some(crate::screen::Generation(0)), LEASE, false),
+    for (generation, finish_at_seal, lapsed, closes) in [
+        (None, false, LEASE, true),
+        (None, false, LeaseGeneration(5), false),
+        (Some(crate::screen::Generation(0)), false, LEASE, false),
+        (
+            Some(crate::screen::Generation(0)),
+            true,
+            LeaseGeneration(5),
+            false,
+        ),
+        (Some(crate::screen::Generation(0)), true, LEASE, true),
     ] {
         screen_hold(&mut brain, KEY, part(generation));
+        if finish_at_seal {
+            brain.holds.publication = Some(Publication::new(
+                KEY,
+                LEASE,
+                screen_deadline(),
+                screen::PublicationEnd::Seal,
+            ));
+        }
         let handled = brain.hold_control(&lapse(lapsed), &mut link).unwrap();
         let screen = &brain.holds.pending.as_ref().unwrap().screen;
         assert_eq!(handled, closes, "{generation:?} {lapsed:?}");
@@ -2495,7 +2521,6 @@ fn gates(output: &mut mpsc::Receiver<Vec<u8>>) -> Vec<ScreenHolds> {
 fn unanswered() -> ScreenPart {
     ScreenPart::Capturing {
         generation: None,
-        lease: LEASE,
         stop: Arc::default(),
         until: Instant::now() + crate::screen::MAX_TTL,
     }
@@ -2576,7 +2601,6 @@ async fn each_part_logs_one_line_with_the_cause_that_closed_it() {
         KEY,
         ScreenPart::Capturing {
             generation: None,
-            lease: LEASE,
             stop: Arc::default(),
             until: Instant::now() + crate::screen::MAX_TTL,
         },
@@ -3156,6 +3180,9 @@ async fn the_end_of_a_capture_releases_the_lease_on_its_own_connection() {
         (event(old, Some(Generation(0)), Outcome::Held), None),
     ];
     for (index, (event, lease)) in cases.into_iter().enumerate() {
+        if index < 2 || index == 4 {
+            screen_hold(&mut brain, KEY, unanswered());
+        }
         brain.hold_event(event, &mut link).unwrap();
         assert_eq!(
             output.try_recv().ok().map(|bytes| {
@@ -3167,8 +3194,9 @@ async fn the_end_of_a_capture_releases_the_lease_on_its_own_connection() {
             lease,
             "case {index}"
         );
+        brain.holds.lost();
     }
-    recording(&mut brain);
+    screen_hold(&mut brain, KEY, unanswered());
     let hold = brain.holds.pending.as_ref().unwrap();
     hold.cancel.store(true, Ordering::SeqCst);
     brain
