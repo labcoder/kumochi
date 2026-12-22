@@ -644,7 +644,13 @@ fn watch(hwnd: HWND, keys: &Keys) -> Result<(), KeysError> {
 /// alive: before that window is destroyed. Once it is gone, the calls made with `hwnd` only fail.
 pub fn disarm(hwnd: HWND, keys: &Keys) {
     keys.focused_lost(Instant::now());
-    keys.forward(hwnd, Event::Reset, None, EventTime::new(Instant::now()));
+    keys.forward(
+        hwnd,
+        Event::Reset,
+        None,
+        EventTime::new(Instant::now()),
+        None,
+    );
     if let Some(hook) = keys.desktop.take() {
         // SAFETY: the hook was set on this thread by `arm` and is removed once.
         if !unsafe { UnhookWinEvent(hook) }.as_bool() {
