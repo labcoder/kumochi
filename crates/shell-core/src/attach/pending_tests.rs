@@ -2,7 +2,7 @@ use std::path::Path;
 
 use kumochi_protocol::message::{ConnectionKind, ModelSlug, ScreenRecipient, ThreadId};
 
-use super::super::{Fit, Refusal, SealError, Unread, sealed_for_tests, sealed_of_len_for_tests};
+use super::super::{Fit, Refusal, SealError, Unread, sealed_for_tests};
 use super::*;
 use crate::custody::Custody;
 
@@ -61,9 +61,17 @@ const WAITS: Press = Press::Kept(Text::AttachNotReady);
 fn an_image_past_the_held_cap_is_refused_and_none_is_dropped() {
     const LARGEST: usize = 2 * 1024 * 1024;
     let slot = |n| SlotKey::Task(ThreadId(n));
+    let sealed = |len: usize| {
+        let mut reply = vec![0, 1, 0, 0, 0, 1, 0, 0, 0];
+        reply.extend(u32::try_from(len).expect("a length").to_le_bytes());
+        reply.resize(reply.len() + len, 0);
+        kumochi_attach_seal::worker::read_reply(&mut reply.as_slice(), Fit::Default)
+            .expect("a whole reply")
+            .expect("a sealed one")
+    };
     let hold = |a: &mut Attachments, n, len| {
         let id = picked(a, &at(slot(n), model("a")));
-        a.sealed(id, Ok(sealed_of_len_for_tests(len)));
+        a.sealed(id, Ok(sealed(len)));
     };
     let mut a = Attachments::default();
     for n in 1..=23 {
