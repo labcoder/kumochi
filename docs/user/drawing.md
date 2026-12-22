@@ -30,7 +30,8 @@ so its labels stay readable over whatever is behind it.
 
 A drawing that isn't marking your screen goes away when you switch to another app, on its card or
 not. That includes one you opened with **Show drawing**, which you can show again. A drawing that
-hasn't appeared yet appears over the new app. The answer carries on, and its text stays in Chat.
+hasn't appeared yet appears over the new app. One that first appears just as you switch can go too,
+because Kumochi hears about the switch a moment later. The answer carries on, and its text stays in Chat.
 Kumochi's own windows, and another window of the same app, don't count as a switch. Opening a link,
 a folder or a sign-in page from Kumochi does, once the browser or file manager comes to the front.
 On Windows, a drawing can stay up the first time you switch to a window that opened behind the one
