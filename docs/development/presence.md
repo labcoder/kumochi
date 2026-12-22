@@ -1287,8 +1287,9 @@ C2b-2's carry calls them; kumo.md, "The carry", says how.
   and scale of the display under the title bar. A window that fills its display is full screen
   and has no caption. A desktop that doesn't map onto physical pixels with one scale
   (`presence::desktop`) has no hosts at all. shortcut: an app that draws its own title bar is
-  read as a standard one, and a drop can be offered on a title bar under a system banner;
-  reading the real bar needs Accessibility, which Kumochi doesn't ask for here.
+  read as a standard one, so on such an app Kumo may sit a little high or low, or be offered
+  where the app has its own controls; and a drop can be offered on a title bar under a system
+  banner. Reading the real bar needs Accessibility, which Kumochi doesn't ask for here.
 - The Mac's list has no notices, so its `watch_host` looks at its one window on a run-loop
   timer and tells `Moved` when its bounds change and `Gone` once it's unlisted or another
   process's. A perch can last hours, so a still window is looked at four times a second: one
