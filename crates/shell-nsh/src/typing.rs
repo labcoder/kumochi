@@ -240,14 +240,13 @@ pub(crate) fn header(
         .min_w(px(0.0))
         .self_stretch()
         .relative()
-        .pr(px(12.0))
         .child(
             view()
                 .absolute()
                 .top(px(0.0))
                 .bottom(px(0.0))
                 .left(px(0.0))
-                .right(px(12.0))
+                .right(px(0.0))
                 .flex_row()
                 .items_center()
                 .child(
@@ -301,6 +300,7 @@ pub(crate) fn header(
                 .self_stretch()
                 .flex_row()
                 .items_center()
+                .gap(px(12.0))
                 .child(status)
                 .child(action),
         )
