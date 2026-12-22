@@ -2039,8 +2039,9 @@ change the brain notes only in Kumo's conversation, so only Kumo's card offers i
 page in the browser, once until that open answers, and says "Couldn't open the link." if it
 couldn't. The link needs a Settings host and no unanswered ChatGPT account request. Its disabled
 state and its press both read the current Connections projection, so a press before repaint can't
-bypass the wait. This doesn't disable Pick another model. Each move is admitted on the list's
-visit and spends nothing. The card is a polite live region. The box stays, so you can write ahead.
+bypass the wait. This doesn't disable Pick another model, on the card or on a message, which is
+disabled only while the box's chip is (`Unsettled` or `ReadOnly`), since its picker can't open then.
+Each move is admitted on the list's visit and spends nothing. The card is a polite live region. The box stays, so you can write ahead.
 
 shortcut: a local-only setup can show No model yet for a moment at start, until the local
 catalog arrives, since local chat has no Connections state; add one if it's seen.

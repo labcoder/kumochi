@@ -470,6 +470,15 @@ struct List {
     send: Stored<Rc<dyn Fn(Input)>>,
     /// Opens Settings › Connections, where a failure's cause is mended.
     connections: Stored<Rc<dyn Fn()>>,
+    moves: Stored<Moves>,
+}
+
+/// Which of a failure's moves can be made now.
+#[derive(Clone, Copy)]
+pub(crate) struct Moves {
+    pub(crate) manage_usage: Memo<bool>,
+    /// The box's chip takes a press, so its picker can open.
+    pub(crate) pick_model: Memo<bool>,
 }
 
 impl List {
@@ -485,6 +494,23 @@ impl List {
 
     fn connections(self) {
         (self.connections.get())();
+    }
+
+    /// Pick another model, on the card or a failed message: opens the box's own picker, and can't
+    /// be pressed while the box's chip can't.
+    fn pick_model(self, visit: Option<u64>) -> nsh_base::ButtonElement {
+        let label = self
+            .conversation
+            .strings
+            .with(|strings| strings.get(Text::ChatPickAnotherModel));
+        let moves = self.moves.get();
+        let blocked = move || !self.active.get() || !moves.pick_model.get();
+        compact(label, Kind::Link, blocked).on_press(move || {
+            if self.accepts(visit) {
+                self.send(Input::PickModel);
+                self.field.focus();
+            }
+        })
     }
 
     fn observe_layout(self, mapping: Memo<Mapping>) {
@@ -728,7 +754,7 @@ pub(crate) fn content(
     authority: Signal<Option<Visit>>,
     send: impl Fn(Visit, Input) + 'static,
     connections: impl Fn() + 'static,
-    manage_usage: Memo<bool>,
+    moves: Moves,
 ) -> impl IntoElement {
     let active = computed(active);
     let life = conversation.life;
@@ -777,6 +803,7 @@ pub(crate) fn content(
             }
         })),
         connections: stored(Rc::new(connections)),
+        moves: stored(moves),
     };
     conversation.follow_today();
     list.observe_cursor();
@@ -790,7 +817,7 @@ pub(crate) fn content(
             conversation
                 .page
                 .with(|p| p.card)
-                .map(|shown| card::card(list, shown, manage_usage))
+                .map(|shown| card::card(list, shown))
         }))
         .child(dynamic(move || {
             question.get().map(|shown| issue_question(list, shown))

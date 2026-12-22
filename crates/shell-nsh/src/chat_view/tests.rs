@@ -23,8 +23,8 @@ use nsh_core::clipboard::{ClipboardBackend, MemoryClipboard};
 use nsh_core::color::{black, transparent_black};
 use nsh_core::element::{
     Accessible, Component, Element, ElementRef, Environment, IntoElement, JsEvent, NoEvent,
-    ParentElement, ReaderScrollEvent, Root, Scope, Styled, effect, element_ref, signal, spawn,
-    view, when,
+    ParentElement, ReaderScrollEvent, Root, Scope, Signal, Styled, computed, effect, element_ref,
+    signal, spawn, view, when,
 };
 use nsh_core::geometry::{Point, deg, point, px};
 use nsh_core::keymap::Keystroke;
@@ -38,7 +38,7 @@ use nsh_core::{
 };
 use nsh_platform_windows::DWriteTextEngine;
 
-use super::{Chat, Conversation, Input, Visit, content};
+use super::{Chat, Conversation, Input, Moves, Visit, content};
 use crate::platform::shell::chat::Host;
 use kumochi_shell_core::threads::chat::Connected;
 
@@ -49,6 +49,8 @@ enum Change {
     Active(bool),
     Open(bool),
     UseSecond,
+    /// Whether the box's chip takes a press.
+    Picks(bool),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -84,6 +86,7 @@ fn fixture_list(
     active: impl Fn() -> bool + Copy + 'static,
     inputs: Sender<Input>,
     connections: Rc<Cell<u32>>,
+    picks: Signal<bool>,
 ) -> impl IntoElement {
     let visit = signal(None::<Visit>);
     effect(move || visit.set(active().then(|| Visit::new(host))));
@@ -96,7 +99,10 @@ fn fixture_list(
             inputs.try_send(input).expect("mounted input receiver");
         },
         move || connections.set(connections.get() + 1),
-        nsh_core::element::computed(|| true),
+        Moves {
+            manage_usage: computed(|| true),
+            pick_model: computed(move || picks.get()),
+        },
     )
 }
 
@@ -115,7 +121,7 @@ impl Component for App {
         let conversation = Conversation::new(chat);
         let field = element_ref();
         let (active, open) = (signal(true), signal(true));
-        let second = signal(false);
+        let (second, picks) = (signal(false), signal(true));
         spawn(async move {
             while let Ok(change) = changes.recv().await {
                 match change {
@@ -123,6 +129,7 @@ impl Component for App {
                     Change::Active(value) => active.set(value),
                     Change::Open(value) => open.set(value),
                     Change::UseSecond => second.set(true),
+                    Change::Picks(value) => picks.set(value),
                 }
             }
         });
@@ -146,6 +153,7 @@ impl Component for App {
                         move || active.get() && !second.get(),
                         primary.clone(),
                         Rc::clone(&opened),
+                        picks,
                     )
                 },
             ))
@@ -167,6 +175,7 @@ impl Component for App {
                         move || second.get(),
                         inputs,
                         connections,
+                        picks,
                     ))
             }))
     }
@@ -3125,6 +3134,22 @@ fn a_turn_the_plan_limit_failed_shows_the_plan_card_whose_pick_asks_for_the_boxs
         !m.words().contains(&"Pick another model"),
         "a later turn takes the card away"
     );
+}
+
+#[test]
+fn pick_another_model_is_disabled_while_the_boxs_chip_is() {
+    for cause in [
+        HistoryFailureCause::ChatGptUsageLimit,
+        HistoryFailureCause::AnthropicRetention,
+    ] {
+        let mut m = stored(&[(not_accepted(cause), MINE)]);
+        for picks in [false, true] {
+            m.change(Change::Picks(picks));
+            let link = m.button("Pick another model").expect("the link stays");
+            let disabled = m.props[&link].accessibility.state.disabled;
+            assert_eq!(disabled, !picks, "{cause:?}");
+        }
+    }
 }
 
 #[test]
