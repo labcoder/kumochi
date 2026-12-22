@@ -468,12 +468,8 @@ async fn a_typed_picture_is_checked_again_at_hand_over() {
     let cases: [Moved; 2] = [
         |brain| set(brain, SettingsOp::SetDefaultModel(other())),
         |brain| {
-            drop(
-                brain
-                    .coordinator
-                    .handle(screen_hold::signed_in(brain, 7))
-                    .unwrap(),
-            )
+            let input = screen_hold::signed_in(brain, 7);
+            drop(brain.coordinator.handle(input).unwrap());
         },
     ];
     for (n, moved) in cases.into_iter().enumerate() {

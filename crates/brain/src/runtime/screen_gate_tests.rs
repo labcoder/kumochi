@@ -10,8 +10,7 @@ fn offer(
     availability: Availability,
     recipient: (ConnectionKind, &ModelSlug),
     pictures: PictureRoutes,
-    capture: bool,
-    enabled: bool,
+    (capture, enabled): (bool, bool),
 ) -> ScreenHolds {
     let mut coordinator = Coordinator::new(ThreadId(1), ThreadId(1), RunId(0), Vec::new());
     coordinator.set_pictures(pictures);
@@ -96,8 +95,7 @@ fn the_shipped_claude_routes_show_their_picture_capable_models() {
                 ready(images),
                 route(&choice(kind)),
                 PictureRoutes::SHIPPED,
-                true,
-                true
+                (true, true)
             ),
             expected,
             "{kind:?}, {images:?}",
@@ -109,7 +107,7 @@ fn the_shipped_claude_routes_show_their_picture_capable_models() {
 fn each_claude_switch_opens_only_its_own_route() {
     let key = PictureRoutes::new(true, false);
     let code = PictureRoutes::new(false, true);
-    let gate = |kind, routes| offer(ready(&["seen"]), route(&choice(kind)), routes, true, true);
+    let gate = |kind, routes| offer(ready(&["seen"]), route(&choice(kind)), routes, (true, true));
     assert_eq!(
         gate(ConnectionKind::AnthropicKey, key),
         on(ConnectionKind::AnthropicKey)
@@ -190,7 +188,7 @@ fn the_claude_gate_checks_capture_then_the_setting_then_the_route_then_the_model
     ];
     for (index, (availability, capture, enabled, expected)) in cases.into_iter().enumerate() {
         assert_eq!(
-            offer(availability, route(&choice(kind)), BOTH, capture, enabled),
+            offer(availability, route(&choice(kind)), BOTH, (capture, enabled)),
             expected,
             "case {index}",
         );
@@ -202,7 +200,7 @@ fn a_picture_fact_for_an_unlisted_model_shows_nothing() {
     let mut chosen = choice(ConnectionKind::ClaudeCode);
     chosen.model = slug("gone");
     assert_eq!(
-        offer(ready(&["gone"]), route(&chosen), BOTH, true, true),
+        offer(ready(&["gone"]), route(&chosen), BOTH, (true, true)),
         ScreenHolds::Off(ScreenOff::ModelCantSee),
     );
 }
