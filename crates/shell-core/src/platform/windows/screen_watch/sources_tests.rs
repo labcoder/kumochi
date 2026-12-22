@@ -216,7 +216,7 @@ fn the_shells_activation_clears_the_marks_when_no_notice_comes() {
     IN_FRONT.set(editor);
     super::super::arm(bit.clone(), events, TalkHeld::default());
     super::super::seed();
-    let mut cleared = |front, code| {
+    let cleared = |front, code| {
         IN_FRONT.set(front);
         if let Some(activations) = &native.activations {
             activations.say(code);
