@@ -18,6 +18,7 @@ use nsh_core::element::{
     Painter, ParentElement, Percentage, SharedString, Spring, StyleRefinement, Styled, Text,
     canvas, color, dark, px, reduce_motion, stored, text, view, when,
 };
+use nsh_core::geometry::{auto, relative};
 use nsh_core::{EventKind, EventPayload, PointerEvents};
 
 use super::control::focus_ring;
@@ -90,6 +91,14 @@ pub(crate) fn compact_named(
                 .truncate(),
         )
         .children(detail.map(|detail| button_label(detail, kind, || false).flex_shrink(0.0)))
+}
+
+pub(crate) fn wrap_label(style: StyleRefinement, size: Size) -> StyleRefinement {
+    style
+        .h(auto())
+        .min_h(px(size.metrics().height))
+        .min_w(px(0.0))
+        .max_w(relative(1.0))
 }
 
 pub(crate) fn key_eye(
@@ -191,6 +200,9 @@ pub(crate) fn compact_icon(
             .size(px(16.0)),
         )
 }
+
+/// How far a compact link's words sit inside its press area, for one lined up with text.
+pub(crate) const COMPACT_LINK_INSET: f32 = Kind::Link.padding_x(Size::Compact.metrics());
 
 /// A [`floating`] button's height, for a slot that holds one.
 pub(crate) const FLOATING_HEIGHT: f32 = Size::Compact.metrics().height;

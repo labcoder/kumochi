@@ -598,7 +598,7 @@ pub(super) fn row(
             });
             view()
                 .children(row.notice.map(|n| muted(catalog().get(n))))
-                .child(actions(row, press.clone()))
+                .child(actions(row, mode, press.clone()))
         }))
 }
 

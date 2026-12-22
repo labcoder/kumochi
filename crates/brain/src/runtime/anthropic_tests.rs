@@ -98,7 +98,26 @@ async fn play(
     turns: &[(u32, u64, &str)],
     responses: Vec<Vec<u8>>,
 ) -> Vec<String> {
-    let catalog = json!({"data":[{"type":"model","id":MODEL,"display_name":"Synthetic model"}],"has_more":false});
+    Box::pin(play_among(&[MODEL], scratch, store, turns, responses)).await
+}
+
+fn listing(ids: &[&str]) -> Value {
+    let entries: Vec<Value> = ids
+        .iter()
+        .map(|id| json!({"type":"model","id":id,"display_name":"Synthetic model"}))
+        .collect();
+    json!({"data":entries,"has_more":false})
+}
+
+/// [`play`] on a key whose catalog lists `offered`.
+async fn play_among(
+    offered: &[&str],
+    scratch: &Scratch,
+    store: FakeStore,
+    turns: &[(u32, u64, &str)],
+    responses: Vec<Vec<u8>>,
+) -> Vec<String> {
+    let catalog = listing(offered);
     let count = u32::try_from(responses.len()).expect("small");
     let peer = Scripted(Arc::new(Mutex::new(Script {
         responses: std::iter::once(http("application/json", &catalog.to_string()))
@@ -128,8 +147,8 @@ async fn play(
             panic!("the verified catalog did not arrive");
         };
         assert_eq!(connection, ConnectionKind::AnthropicKey);
-        assert_eq!(models.len(), 1);
-        assert_eq!(models[0].slug.as_str(), MODEL);
+        let slugs: Vec<_> = models.iter().map(|model| model.slug.as_str()).collect();
+        assert_eq!(slugs, offered);
         for &(turn, id, text) in turns {
             let run = RunId(id);
             let message = DataToBrain::TextSubmit {
@@ -195,6 +214,31 @@ async fn play(
                 .to_owned()
         })
         .collect()
+}
+
+/// A saved choice of an older model still runs on that model when the key lists newer ones first.
+#[tokio::test]
+async fn a_saved_older_model_keeps_answering_beside_the_newest_ones() {
+    let scratch = Scratch::new("offline-key-older-model");
+    let store = seed_key(&scratch);
+    let sent = Box::pin(play_among(
+        &[
+            "claude-opus-5-6",
+            "claude-sonnet-5-6",
+            "claude-fable-5-2",
+            MODEL,
+        ],
+        &scratch,
+        store,
+        &[(1, 1, "start")],
+        vec![answers("Done.")],
+    ))
+    .await;
+    let models: Vec<Value> = sent
+        .iter()
+        .map(|body| serde_json::from_str::<Value>(body).expect("a body")["model"].clone())
+        .collect();
+    assert_eq!(models, [MODEL]);
 }
 
 #[tokio::test]
@@ -714,6 +758,15 @@ async fn a_refused_post_leaves_the_key_unconfirmed_and_the_next_ask_unsent() {
             ErrorKey::AnthropicCredit,
             Some(HistoryFailureCause::AnthropicCredit),
         ),
+        (
+            400,
+            r#"{"type":"error","error":{"type":"invalid_request_error","message":"In order to access this model, your organization or workspace must have data retention enabled."}}"#,
+            KeyView::Ready,
+            3,
+            ErrorKey::AnthropicRetention,
+            ErrorKey::AnthropicRetention,
+            Some(HistoryFailureCause::AnthropicRetention),
+        ),
     ] {
         let scratch = Scratch::new(&format!("offline-key-refused-post-{status}"));
         let store = seed_key(&scratch);
@@ -791,7 +844,10 @@ async fn a_refused_post_leaves_the_key_unconfirmed_and_the_next_ask_unsent() {
         .await
         .expect("routed runtime finishes");
         assert_eq!(ended, Ended::Lost);
-        let open = vec![Action::OpenSettings];
+        let open = match first {
+            ErrorKey::AnthropicRetention => Vec::new(),
+            _ => vec![Action::OpenSettings],
+        };
         assert_eq!(
             outcomes,
             [
@@ -820,7 +876,7 @@ async fn a_refused_post_leaves_the_key_unconfirmed_and_the_next_ask_unsent() {
         assert_eq!(
             rows[0].kind,
             match status {
-                402 => kind,
+                400 | 402 => kind,
                 // The rejected key's next ask is refused before any post, so it's saved as not sent.
                 401 => PageEventKind::ConnectionFailed {
                     failure: HistoryFailure {

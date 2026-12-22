@@ -2367,6 +2367,7 @@ impl Coordinator {
         notify: Notify,
         effects: &mut Vec<Effect>,
     ) {
+        let outcome = history_failure::proven_end(&run, outcome);
         if let RunEnd::Failed(failure) = outcome {
             log_failure(run.id, failure, run.finish);
         }
@@ -2398,7 +2399,10 @@ impl Coordinator {
         let drew_nothing = outcome == RunEnd::Done && self.drawing.drew_nothing(run.id);
         let loss = match outcome {
             RunEnd::Interrupted(
-                Interruption::Stop | Interruption::Replaced | Interruption::Deleted,
+                Interruption::Stop
+                | Interruption::Replaced
+                | Interruption::ReplacedUnsent
+                | Interruption::Deleted,
             ) => crate::drawing::Loss::Drop,
             RunEnd::Done
             | RunEnd::Interrupted(Interruption::ShellLost | Interruption::ViewStalled)

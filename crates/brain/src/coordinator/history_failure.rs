@@ -6,7 +6,7 @@ use crate::connections::{
     model::error::{Code, Failure as Responses, RejectionOrigin},
 };
 use crate::engines::{EngineFailure, Finish};
-use crate::store::Failure;
+use crate::store::{Failure, Interruption, RunEnd};
 
 use super::{BuildKey, Run};
 
@@ -35,6 +35,19 @@ pub(super) fn from_finish(key: BuildKey, run: &Run, finish: &Finish) -> Failure 
     from_evidence(run, cause, first)
 }
 
+/// `outcome`, saying so when a newer turn replaced `run` before any grant could carry its words.
+/// The fixture engine answers with no grant, so an answer counts as sent too.
+pub(super) fn proven_end(run: &Run, outcome: RunEnd) -> RunEnd {
+    if outcome == RunEnd::Interrupted(Interruption::Replaced)
+        && run.progress.first_grant.is_none()
+        && !run.progress.wrote_reply
+        && !run.unstored.has_reply()
+    {
+        return RunEnd::Interrupted(Interruption::ReplacedUnsent);
+    }
+    outcome
+}
+
 /// The cause a failed finish proves, with the first attempt's delivery when it proves one.
 pub(super) fn cause(
     failure: &EngineFailure,
@@ -61,6 +74,7 @@ pub(super) fn cause(
             let cause = match error.kind() {
                 Kind::Authentication => HistoryFailureCause::AnthropicKeyRejected,
                 Kind::Credit => HistoryFailureCause::AnthropicCredit,
+                Kind::Retention => HistoryFailureCause::AnthropicRetention,
                 _ => return None,
             };
             (cause, http_rejection(error.status()))

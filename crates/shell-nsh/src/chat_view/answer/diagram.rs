@@ -2,16 +2,96 @@
 //! closed. An answer that ended inside its fence can still hold a body that reads as a whole
 //! diagram, and the document keeps no trace of the missing closer, so this is told from the source.
 
+use std::collections::BTreeMap;
+
 use nsh_base::text_view::{
-    Block, CodeBlock, CustomNode, MarkdownPlugin, ParseContext, mdast::Node,
+    Block, CodeBlock, CustomNode, Document, Inline, MarkdownPlugin, ParseContext, mdast::Node,
 };
 
 /// The name of the node a finished diagram's code block sits in.
 pub(super) const NODE: &str = "diagram";
+/// A diagram's place among those of its text, from 0. A node without one never shows as a picture.
+const PLACE: &str = "place";
+
+/// What a finished diagram is written in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(in super::super) enum Kind {
+    Svg,
+    Mermaid,
+}
+
+impl Kind {
+    fn of(language: &str, source: &str) -> Option<Self> {
+        let named = |name: &str| language.eq_ignore_ascii_case(name);
+        if named("mermaid") {
+            Some(Self::Mermaid)
+        } else if named("svg") || (named("xml") && source.trim_start().starts_with("<svg")) {
+            Some(Self::Svg)
+        } else {
+            None
+        }
+    }
+}
 
 /// Puts each finished diagram's code block in a node named [`NODE`], which shows, copies and reads
 /// as the code block alone does.
 pub(super) struct Finished;
+
+/// Numbers the diagrams of `document` in the order they are written, and returns how many there are.
+/// One in a footnote gets no number and stays code: the parser reads those last, in the order they
+/// are referred to.
+pub(super) fn number(document: &mut Document) -> usize {
+    let mut count = 0;
+    each(&mut document.blocks, &mut |node| {
+        node.attributes.insert(PLACE.into(), count.to_string());
+        count += 1;
+    });
+    count
+}
+
+/// The place, kind and source of a numbered diagram.
+pub(super) fn drawable(node: &CustomNode) -> Option<(usize, Kind, &str)> {
+    let place = node.attributes.get(PLACE)?.parse().ok()?;
+    let [Block::CodeBlock(code)] = node.children.as_slice() else {
+        return None;
+    };
+    let kind = Kind::of(code.language.as_deref()?, &code.code)?;
+    Some((place, kind, &code.code))
+}
+
+/// What a reader hears of `document`, with the diagrams in `shown` by the name of their picture and
+/// every other one as its code.
+pub(super) fn spoken(document: &Document, shown: &BTreeMap<usize, String>) -> String {
+    if shown.is_empty() {
+        return document.plain_text();
+    }
+    let mut document = document.clone();
+    each(&mut document.blocks, &mut |node| {
+        let name = drawable(node).and_then(|(place, ..)| shown.get(&place));
+        if let Some(text) = name.cloned() {
+            node.content = vec![Inline::Text { text }];
+        }
+    });
+    document.plain_text()
+}
+
+/// Visits the finished diagrams in `blocks`, in the order they are written.
+fn each(blocks: &mut [Block], visit: &mut dyn FnMut(&mut CustomNode)) {
+    for block in blocks {
+        match block {
+            Block::Custom(node) if node.name == NODE => visit(node),
+            Block::Blockquote { children, .. } | Block::Details { children, .. } => {
+                each(children, visit);
+            }
+            Block::List { items, .. } => {
+                for item in items {
+                    each(&mut item.children, visit);
+                }
+            }
+            _ => {}
+        }
+    }
+}
 
 impl MarkdownPlugin for Finished {
     fn name(&self) -> &'static str {
@@ -22,12 +102,8 @@ impl MarkdownPlugin for Finished {
         let Node::Code(code) = node else {
             return None;
         };
-        let language = code.lang.as_deref()?;
-        let named = |name: &str| language.eq_ignore_ascii_case(name);
-        let diagram = named("svg")
-            || named("mermaid")
-            || (named("xml") && code.value.trim_start().starts_with("<svg"));
-        if !diagram || !closed(cx.node_source(node)?, &code.value) {
+        Kind::of(code.lang.as_deref()?, &code.value)?;
+        if !closed(cx.node_source(node)?, &code.value) {
             return None;
         }
         let mut block = CodeBlock::new(code.lang.clone(), code.value.clone());
@@ -58,6 +134,7 @@ mod tests {
     use nsh_base::text_view::{Block, Document, Parser};
 
     use super::super::{options, read};
+    use super::Kind;
     use super::NODE;
 
     const CHART: &str = "flowchart LR\nA[Start] --> B[Done]";
@@ -137,6 +214,48 @@ mod tests {
             let expected = if finished { Ok(body) } else { Err(body) };
             assert_eq!(blocks(&whole), [expected], "{language} {finished}");
         }
+    }
+
+    #[test]
+    fn diagrams_are_numbered_as_written() {
+        let svg = |n: usize| format!("```svg\n<svg id=\"{n}\"/>\n```");
+        let whole = format!(
+            "[^late]: Noted\n\n    {}\n\n```mermaid\n{CHART}\n```\n\n- {}\n\n> {}\n\n\
+             Said[^late]\n\n{}",
+            svg(9).replace('\n', "\n    "),
+            svg(0).replace('\n', "\n  "),
+            svg(1).replace('\n', "\n> "),
+            svg(2),
+        );
+        let mut document = read(&whole);
+        let mut found = Vec::new();
+        super::each(&mut document.blocks, &mut |node| {
+            let (place, kind, source) = super::drawable(node).expect("a numbered diagram");
+            found.push((place, kind, source.to_owned()));
+        });
+        let svg = |place, id| (place, Kind::Svg, format!("<svg id=\"{id}\"/>"));
+        let chart = (0, Kind::Mermaid, CHART.to_owned());
+        let expected = [chart, svg(1, 0), svg(2, 1), svg(3, 2)];
+        assert_eq!(found, expected);
+        let [footnote] = document.footnotes.as_slice() else {
+            panic!("one footnote");
+        };
+        assert!(footnote.children.iter().all(|block| match block {
+            Block::Custom(node) => super::drawable(node).is_none(),
+            _ => true,
+        }));
+    }
+
+    #[test]
+    fn a_reader_hears_a_shown_picture_by_its_name_where_it_stands() {
+        let svg = |n: usize| format!("```svg\n<svg id=\"{n}\"/>\n```");
+        let document = read(&format!("One\n\n{}\n\nTwo\n\n{}", svg(0), svg(1)));
+        let shown = [(0, "A wheel".to_owned())].into();
+        assert_eq!(
+            super::spoken(&document, &shown),
+            "One\n\nA wheel\n\nTwo\n\n<svg id=\"1\"/>"
+        );
+        assert_eq!(super::spoken(&document, &[].into()), document.plain_text());
     }
 
     #[test]

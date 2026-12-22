@@ -123,10 +123,11 @@ fn a_repeat_and_its_page_kind_and_refusal_append_their_tags() {
         (ErrorKey::ImageScreenOff, 67),
         (ErrorKey::LocalNotAnswering, 68),
         (ErrorKey::LocalModelGone, 69),
+        (ErrorKey::AnthropicRetention, 70),
     ] {
         assert_eq!(postcard::to_allocvec(&key).unwrap(), [tag]);
     }
-    assert_eq!(ErrorKey::ALL.last(), Some(&ErrorKey::LocalModelGone));
+    assert_eq!(ErrorKey::ALL.last(), Some(&ErrorKey::AnthropicRetention));
 }
 
 #[test]
@@ -1022,6 +1023,29 @@ fn cancel_pictured_appends_control_tag_forty_four_and_is_tapped_in_full() {
             op: "CancelPictured".to_owned(),
             len: 2,
             payload: Some(vec![44, 7]),
+        }
+    );
+}
+
+/// Taking back an attached turn appends control tag 51, and the tap keeps its field. Mutations: a tag
+/// other than 51; leave it off the content-free list.
+#[test]
+fn withdraw_attached_appends_control_tag_fifty_one_and_is_tapped_in_full() {
+    let withdraw = ControlToBrain::WithdrawAttached { turn: 7 };
+    assert_eq!(postcard::to_allocvec(&withdraw).unwrap(), [51, 7]);
+    round_trip(
+        &ControlToBrain::WithdrawAttached { turn: u32::MAX },
+        Pipe::Control,
+        6,
+    );
+    assert_eq!(
+        Record::of(Pipe::Control, Direction::ToBrain, &withdraw, 2).expect("records"),
+        Record {
+            pipe: Pipe::Control,
+            direction: Direction::ToBrain,
+            op: "WithdrawAttached".to_owned(),
+            len: 2,
+            payload: Some(vec![51, 7]),
         }
     );
 }

@@ -750,6 +750,7 @@ impl Popout {
         let contents = Mount {
             header,
             field,
+            editor: crate::platform::box_editor::BoxEditor::new(state.editors()),
             state,
             mood: Some(self.mood),
             settings: Some(self.settings),

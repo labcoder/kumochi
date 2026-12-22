@@ -110,6 +110,8 @@ fn next_name(next: &Next) -> &'static str {
         Next::Renamed(..) => "renamed",
         Next::Compose(_) => "compose",
         Next::Composer(_) => "composer",
+        Next::PickImage(_) => "pick image",
+        Next::SealImage(_) => "seal image",
         Next::CopyConnectionCode(_) => "copy connection code",
         Next::ReadKey(_) => "read key",
         Next::WriteKey(_) => "write key",

@@ -2,25 +2,66 @@
 
 use std::rc::Rc;
 
-use kumochi_shell_core::presence::navigation::Navigation;
+use kumochi_shell_core::custody::SlotKey;
+use kumochi_shell_core::presence::navigation::{Intent, Navigation};
+use kumochi_shell_core::presence::wanted::Tab;
 use nsh_core::KeyEvent;
-use nsh_core::element::{ElementRef, IntoElement};
+use nsh_core::element::{ElementRef, IntoElement, effect, untracked};
 use nsh_core::keymap::Modifiers;
 
 use super::Panel;
+use crate::platform::box_editor::BoxEditor;
 use crate::platform::shell::connections::{Host, Input};
 use crate::platform::shell::{NativeEvent, TypingEvent, WindowEvent, chat};
 use crate::platform::surface_view::{Mount, ViewPress};
 
 impl Panel {
+    fn landing(&self) -> Tab {
+        self.back_tab.get().unwrap_or(Tab::Chat)
+    }
+
+    fn landing_navigation(&self) -> Navigation {
+        let mut navigation = Navigation::default();
+        navigation.choose(self.landing(), Intent::Roved);
+        navigation
+    }
+
+    pub(super) fn reset_composer(&self) {
+        if let Some(editor) = self.editor.get() {
+            editor.dock_opening((self.landing() == Tab::Chat).then_some(SlotKey::Kumo));
+        }
+        if let Some(header) = self.header.get() {
+            header.admitted.set(false);
+            header.navigation.set(self.landing_navigation());
+        }
+    }
+
+    pub(super) fn early_composer(&self) -> Option<nsh_core::NodeId> {
+        let editor = self.editor.get()?;
+        if self.landing() == Tab::Chat && untracked(|| editor.dock_hears(SlotKey::Kumo)) {
+            self.field.get()?.node()
+        } else {
+            None
+        }
+    }
+
     pub(super) fn bodies(
         self: &Rc<Self>,
         life: u64,
         field: ElementRef,
     ) -> impl IntoElement + use<> {
-        let header = super::Header::mounted(Navigation::default(), None);
+        let header = super::Header::mounted(self.landing_navigation(), None);
+        let editor = BoxEditor::new(self.view.editors());
+        let state = self.view;
+        editor.dock_opening((self.landing() == Tab::Chat).then_some(SlotKey::Kumo));
+        effect(move || {
+            if header.admitted.get() {
+                editor.dock_admitted(state.dock_slot(header.navigation.get().tab()));
+            }
+        });
         if self.window_life.get() == Some(life) {
             self.header.set(Some(header));
+            self.editor.set(Some(editor));
         }
         let end = header.targets.expect("a mounted header").end;
         let chat = self.view.chat.map(|conversation| {
@@ -44,7 +85,8 @@ impl Panel {
         Mount {
             header,
             field,
-            state: self.view,
+            editor,
+            state,
             mood: self.mood,
             settings: self.settings,
             window: None,

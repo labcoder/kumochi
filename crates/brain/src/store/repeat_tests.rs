@@ -92,7 +92,9 @@ fn a_failed_turn_is_repeated_once_as_its_delivery_allows_with_its_words() {
     use Begun::{Stored, Unrepeatable};
     use RepeatHow::{AskAgain, TryAgain};
     let stopped = || RunEnd::Interrupted(Interruption::Stop);
-    let cases: [Case; 7] = [
+    let replaced = || RunEnd::Interrupted(Interruption::Replaced);
+    let unsent = || RunEnd::Interrupted(Interruption::ReplacedUnsent);
+    let cases: [Case; 9] = [
         (|| failure(DeliveryProof::NotSent), [Stored, Unrepeatable]),
         (
             || failure(DeliveryProof::NotAccepted),
@@ -106,6 +108,8 @@ fn a_failed_turn_is_repeated_once_as_its_delivery_allows_with_its_words() {
         (|| RunEnd::Failed(Failure::Engine), [Unrepeatable, Stored]),
         (|| RunEnd::Done, [Unrepeatable, Unrepeatable]),
         (stopped, [Unrepeatable, Unrepeatable]),
+        (replaced, [Unrepeatable, Unrepeatable]),
+        (unsent, [Stored, Unrepeatable]),
     ];
     let scratch = Scratch::new("repeat-delivery");
     let mut store = Store::open(&scratch.db()).expect("store");
@@ -463,5 +467,86 @@ fn a_v18_store_migrates_to_v19_and_an_event_is_repeated_by_one_run_at_most() {
             [],
         )),
         "a link without how"
+    );
+}
+
+/// A message replaced before any request carried it reads as not sent only while no later turn of
+/// its thread may have sent it as history: a later turn also recorded as not sent leaves it so, a
+/// working, answered, stopped or unproven one doesn't, and neither does another thread's turn
+/// change it. Repeating it leaves it out of the history, so it stays not sent.
+/// Mutations: drop the later-turn check; count an earlier turn, or another thread's; check only the
+/// newest turn; drop the repeat's exception.
+#[test]
+fn a_replaced_unsent_message_reads_not_sent_until_a_later_turn_may_have_carried_it() {
+    let not_sent = HistoryFailure {
+        cause: HistoryFailureCause::Replaced,
+        delivery: DeliveryProof::NotSent,
+    };
+    let unsent = || RunEnd::Interrupted(Interruption::ReplacedUnsent);
+    let labelled = PageEventKind::ConnectionFailed {
+        failure: not_sent,
+        screen: None,
+    };
+    let scratch = Scratch::new("replaced-unsent");
+    let mut store = Store::open(&scratch.db()).expect("store");
+    let kind = |store: &Store, thread, event| {
+        let (rows, _) = store.pages().events_page(thread, None, 10).expect("page");
+        let row = rows.into_iter().find(|row| row.id == event);
+        row.expect("the message").kind
+    };
+    let turn = |store: &mut Store, thread, end| {
+        let (_, run) = next(store);
+        store.begin_turn(thread, None, run, "more").expect("turn");
+        let event = newest(store, thread);
+        store.end_run(thread, run, &[], end).expect("ended");
+        event
+    };
+    let later: [(fn() -> RunEnd, bool); 7] = [
+        (|| failure(DeliveryProof::NotSent), true),
+        (|| RunEnd::Interrupted(Interruption::ReplacedUnsent), true),
+        (|| failure(DeliveryProof::NotAccepted), false),
+        (|| RunEnd::Failed(Failure::Engine), false),
+        (|| RunEnd::Done, false),
+        (|| RunEnd::Interrupted(Interruption::Replaced), false),
+        (|| RunEnd::Interrupted(Interruption::Stop), false),
+    ];
+    for (end, stays) in later {
+        let (thread, _) = ended(&mut store, None, None, RunEnd::Done);
+        let event = turn(&mut store, thread, unsent());
+        ended(&mut store, None, None, RunEnd::Done);
+        assert_eq!(
+            kind(&store, thread, event),
+            labelled,
+            "an earlier turn's or another thread's"
+        );
+        let (_, run) = next(&store);
+        store.begin_turn(thread, None, run, "ok").expect("turn");
+        assert_eq!(kind(&store, thread, event), PageEventKind::User, "working");
+        store.end_run(thread, run, &[], end()).expect("ended");
+        let expected = if stays {
+            labelled.clone()
+        } else {
+            PageEventKind::User
+        };
+        assert_eq!(kind(&store, thread, event), expected, "{:?}", end());
+        turn(&mut store, thread, failure(DeliveryProof::NotSent));
+        assert_eq!(
+            kind(&store, thread, event),
+            expected,
+            "{:?}, then not sent",
+            end()
+        );
+    }
+
+    let (thread, event) = ended(&mut store, None, None, unsent());
+    let how = RepeatHow::TryAgain;
+    assert_eq!(repeat(&mut store, thread, event, how), Begun::Stored);
+    assert_eq!(
+        kind(&store, thread, event),
+        PageEventKind::Repeated {
+            how,
+            failure: Some(not_sent),
+            screen: None,
+        }
     );
 }

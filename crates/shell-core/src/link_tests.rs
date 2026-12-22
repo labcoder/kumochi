@@ -5450,9 +5450,96 @@ fn assert_refused_queued_replacement(handle: &LinkHandle) {
     );
 }
 
+/// Words past the frame's cap, which `Runs` refuses before they're queued, leave their image's
+/// upload open. Mutation: leave the pipe up.
+#[test]
+fn an_attached_turn_written_in_part_ends_the_connection() {
+    let link = attended("attached-in-part");
+    let session = connected(link.events.recv_blocking().expect("connected"));
+    link.data.set_timeout(Some(PATIENCE));
+    let long = attached_text(1, &"x".repeat(Pipe::Data.max_payload()));
+    (link.handle)
+        .send_attached(&session, long, crate::attach::sealed_of(&[1, 2, 3]))
+        .expect("queued");
+    let read = || frame::read::<DataToBrain>(&mut &*link.data, Pipe::Data);
+    assert_eq!(
+        read().expect("the upload"),
+        Some(DataToBrain::ImageBegin { turn: 1, len: 3 })
+    );
+    assert!(matches!(
+        read().expect("its one chunk"),
+        Some(DataToBrain::ImageChunk { turn: 1, .. })
+    ));
+    assert_eq!(read().expect("the shell's end closes"), None);
+    drop(link.control);
+    assert!(link.link.join().expect("joined"));
+}
+
+/// The brain's answer to an attached turn, a refusal or its run's name, ends the shell's part in
+/// keeping it to its sign-in; one still unanswered is taken back before the change is told.
+/// Mutations: miss either answer; tell the change first.
+#[test]
+fn an_attached_turn_is_taken_back_only_until_the_brain_answers_it() {
+    use kumochi_protocol::message::AccountOp;
+
+    let link = attended("attached-answered");
+    let events = patient(link.events);
+    let session = connected(next(&events));
+    let change = ControlToBrain::AccountOp(AccountOp::SignOut);
+    let refused = ControlToShell::TurnRefused {
+        turn: 1,
+        thread: None,
+        reason: None,
+    };
+    let origin = Some(RunOrigin::Typed { turn: 2 });
+    let named = run_state(1, ThreadId(1), Phase::Thinking, origin);
+    let told = || {
+        frame::read::<ControlToBrain>(&mut &link.control, Pipe::Control)
+            .expect("a control")
+            .expect("open")
+    };
+    for (turn, answer) in [(1, Some(refused)), (2, Some(named)), (3, None)] {
+        let image = crate::attach::sealed_of(&[1, 2, 3]);
+        (link.handle)
+            .send_attached(&session, attached_text(turn, "look"), image)
+            .expect("queued");
+        for _ in 0..3 {
+            let frame = frame::read::<DataToBrain>(&mut &*link.data, Pipe::Data);
+            assert!(frame.expect("a frame").is_some());
+        }
+        let answered = answer.is_some();
+        if let Some(answer) = answer {
+            frame::write(&mut &link.control, &answer, Pipe::Control).expect("answered");
+            drop(next(&events));
+        }
+        assert!(link.handle.send_control(&session, change.clone()));
+        if !answered {
+            assert_eq!(told(), ControlToBrain::WithdrawAttached { turn });
+        }
+        assert_eq!(told(), change);
+    }
+    link.handle.end(&session);
+    drop(link.control);
+    assert!(link.link.join().expect("joined"));
+}
+
+fn attached_text(turn: u32, text: &str) -> DataToBrain {
+    use kumochi_protocol::message::{ConnectionKind, ModelSlug, ScreenChoice, ScreenRecipient};
+
+    DataToBrain::TextSubmit {
+        turn,
+        screen: ScreenChoice::Attached(ScreenRecipient {
+            connection: ConnectionKind::ChatGpt,
+            slug: ModelSlug::new("synthetic-model").expect("a slug"),
+        }),
+        thread: None,
+        text: text.into(),
+    }
+}
+
 #[test]
 fn queued_fresh_intent_and_full_enqueue_do_not_replay_or_reserve_a_turn() {
-    use super::DataOut;
+    use super::{DataOut, SendDenied};
 
     let link = attended_queued("queued-intent");
     let events = patient(link.events);
@@ -5467,6 +5554,11 @@ fn queued_fresh_intent_and_full_enqueue_do_not_replay_or_reserve_a_turn() {
             .send_data(&session, queued_text(1, "early"))
             .is_err()
     );
+    let image = crate::attach::sealed_of(&[1, 2, 3]);
+    let (denied, image) = (link.handle)
+        .send_attached(&session, attached_text(1, "early"), image)
+        .expect_err("the same gate as a plain turn");
+    assert_eq!(denied, SendDenied::Busy);
     acknowledge_queued(&link.control, output);
     assert!(link.handle.admits_text(Some(&session)));
 
@@ -5480,6 +5572,15 @@ fn queued_fresh_intent_and_full_enqueue_do_not_replay_or_reserve_a_turn() {
         link.handle
             .send_data(&session, queued_text(1, "full"))
             .is_err()
+    );
+    let (denied, image) = (link.handle)
+        .send_attached(&session, attached_text(1, "full"), image)
+        .expect_err("no room for it");
+    assert_eq!((denied, image.jpeg()), (SendDenied::Busy, &[1, 2, 3][..]));
+    let on_its_way = link.handle.shared.unnamed.on(session.generation());
+    assert_eq!(
+        on_its_way, None,
+        "a refused send leaves nothing to take back"
     );
     let (_, mut history) = crate::threads::Threads::bounded_pair();
     history.connected();

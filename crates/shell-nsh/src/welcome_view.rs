@@ -2,15 +2,16 @@ use std::cell::Cell;
 use std::fmt;
 use std::rc::Rc;
 
+use kumochi_shell_core::button::RING;
 use kumochi_shell_core::onboarding::{Welcome, WelcomePages};
 use kumochi_shell_core::runs::Notice;
 use kumochi_shell_core::settings::Error;
 use kumochi_shell_core::strings::{Strings, Text};
 use nsh_base::{SelectEvent, theme};
 use nsh_core::element::{
-    AccessibilityRole, Accessible, ComponentBuilder, Element, Interactive, IntoElement,
-    ParentElement, ScrollEvent, Scrollable, Signal, Styled, computed, dynamic, element_ref, px,
-    reduce_motion, scroll, signal, view,
+    AccessibilityRole, Accessible, ComponentBuilder, Element, ElementRef, Input, Interactive,
+    IntoElement, ParentElement, Scroll, ScrollEvent, Scrollable, Signal, Stored, Styled, computed,
+    dynamic, element_ref, font_scale, pixel_ratio, px, reduce_motion, scroll, signal, stored, view,
 };
 use nsh_core::geometry::{Bounds, Length, Points, point};
 use nsh_core::{LiveRegion, RevealOptions, ScrollAlignment};
@@ -88,81 +89,118 @@ pub(super) fn welcome(
     let finish_later = move || tell(Press::FinishLater { window });
     let field_escape = move || escape_tell(Press::WelcomeEscape { window });
     let notice = computed(move || screen.with(|s| s.welcome.notice)).get();
-    let page = element_ref();
-    // Where the page last said it was. A scroll sent back there without a glide stops it in
-    // place: the scroller has no other way to end a glide, and clamps a place it no longer has.
-    let at = Rc::new(Cell::new(Points::ZERO));
-    let said = Rc::clone(&at);
-    let stay = move || page.scroll_to(point(Points::ZERO, at.get()), false);
-    let scroller = scroll()
-        .element_ref(&page)
-        .on_scroll(move |event: &ScrollEvent| said.set(event.offset.y))
-        .flex_1()
-        .min_h(px(0.0));
+    let footer = navigation(
+        (pages, step),
+        screen,
+        notice,
+        send.clone(),
+        finish_later,
+        &strings,
+    );
+    let mut scroller = scroll().flex_1().min_h(|| {
+        heading_line() + outward_clearance(NATIVE_FOCUS_REVEAL_MAX_MARGIN) + focus_gutter()
+    });
+    let content = match step {
+        Welcome::Language => language(&strings, notice, list_open).into_element(),
+        Welcome::Greeting | Welcome::YourName => {
+            let editor = NameEditorReveal::new();
+            scroller = editor.viewport(scroller, step);
+            name_field(&strings, screen, step, send, field_escape, editor).into_element()
+        }
+        Welcome::Connect => view()
+            .gap(|| px(length(Size::GapGroupHeader, 8.0)))
+            .child(muted(strings.get(Text::OnboardingConnectHelp)))
+            .child(super::settings_view::welcome_connections(
+                settings,
+                move || {
+                    screen.with(|s| {
+                        s.window == window
+                            && s.page == super::erase::Page::Welcome(Welcome::Connect)
+                    })
+                },
+                move |input| {
+                    connect(Press::Connections {
+                        host: Host::Welcome(window),
+                        input,
+                    });
+                },
+            ))
+            .into_element(),
+        Welcome::Permissions => permissions_page(settings, window, grant_onboard, &strings),
+        Welcome::Shortcut => view()
+            .gap(|| px(length(Size::GapGroupHeader, 8.0)))
+            .child({
+                let onboard = grant_onboard;
+                let generation = computed(move || screen.with(|s| s.welcome.generation));
+                dynamic(move || {
+                    let drawn = generation.get();
+                    let onboard = onboard.clone();
+                    (settings.shortcut)(Rc::new(move |press| {
+                        if let Some(generation) = drawn {
+                            onboard(window, generation, step, WelcomeInput::Grant(press));
+                        }
+                    }))
+                })
+            })
+            .child(screen_disclosure(screen, &strings))
+            .into_element(),
+        Welcome::Voice => voice_page(Rc::clone(&strings), screen, window, voice).into_element(),
+        Welcome::Ready => {
+            let page = element_ref();
+            let at = stored(Points::ZERO);
+            scroller = scroller
+                .element_ref(&page)
+                .on_scroll(move |event: &ScrollEvent| {
+                    at.replace(event.offset.y);
+                });
+            ready_page(
+                screen,
+                move || page.scroll_to(point(Points::ZERO, at.get()), false),
+                &strings,
+            )
+            .into_element()
+        }
+    };
+    welcome_layout(step, settings, pages, &strings, scroller, content, footer)
+}
+
+fn welcome_layout(
+    step: Welcome,
+    settings: Settings,
+    pages: WelcomePages,
+    strings: &Rc<Strings>,
+    scroller: Scroll,
+    content: impl IntoElement,
+    footer: impl IntoElement,
+) -> nsh_core::element::View {
+    let group_gap = || px(length(Size::GapGroup, 20.0));
+    let spacer = || view().h(group_gap).flex_shrink(1.0);
+    let has_name = step.field().is_some();
     view()
         .flex_1()
         .min_h(px(0.0))
-        .gap(|| px(length(Size::GapGroup, 20.0)))
-        .children(progress_dots(pages, step, &strings))
-        .children((step != Welcome::Language).then(|| face(step, settings)))
-        .child(title(step, screen, Rc::clone(&strings)))
-        .child(
-            scroller.child(match step {
-                Welcome::Language => language(&strings, notice, list_open).into_element(),
-                Welcome::Greeting | Welcome::YourName => {
-                    name_field(&strings, screen, step, send.clone(), field_escape).into_element()
-                }
-                Welcome::Connect => view()
-                    .gap(|| px(length(Size::GapGroupHeader, 8.0)))
-                    .child(muted(strings.get(Text::OnboardingConnectHelp)))
-                    .child(super::settings_view::welcome_connections(
-                        settings,
-                        move || {
-                            screen.with(|s| {
-                                s.window == window
-                                    && s.page == super::erase::Page::Welcome(Welcome::Connect)
-                            })
-                        },
-                        move |input| {
-                            connect(Press::Connections {
-                                host: Host::Welcome(window),
-                                input,
-                            });
-                        },
-                    ))
-                    .into_element(),
-                Welcome::Permissions => permissions_page(settings, window, grant_onboard, &strings),
-                Welcome::Shortcut => view()
-                    .gap(|| px(length(Size::GapGroupHeader, 8.0)))
-                    .child({
-                        let onboard = grant_onboard;
-                        let generation = computed(move || screen.with(|s| s.welcome.generation));
-                        dynamic(move || {
-                            let drawn = generation.get();
-                            let onboard = onboard.clone();
-                            (settings.shortcut)(Rc::new(move |press| {
-                                if let Some(generation) = drawn {
-                                    onboard(window, generation, step, WelcomeInput::Grant(press));
-                                }
-                            }))
-                        })
-                    })
-                    .child(screen_disclosure(screen, &strings))
-                    .into_element(),
-                Welcome::Voice => {
-                    voice_page(Rc::clone(&strings), screen, window, voice).into_element()
-                }
-                Welcome::Ready => ready_page(screen, stay, &strings).into_element(),
-            }),
+        .children(
+            progress_dots(pages, step, strings)
+                .into_iter()
+                .flat_map(|dots| [dots.into_element(), spacer().into_element()]),
         )
-        .child(navigation(
-            (pages, step),
-            screen,
-            notice,
-            send,
-            finish_later,
-            &strings,
-        ))
+        .children(
+            (step != Welcome::Language)
+                .then(|| [face(step, settings), spacer()])
+                .into_iter()
+                .flatten(),
+        )
+        .child(
+            scroller.child(
+                view()
+                    .gap(group_gap)
+                    .style_when(move || has_name, |style| style.px(focus_gutter))
+                    .child(title(step, settings.screen, Rc::clone(strings)))
+                    .child(content),
+            ),
+        )
+        .child(spacer())
+        .child(footer)
 }
 
 /// The short tour's tips, in order.
@@ -388,6 +426,7 @@ fn navigation(
     let go = send.clone();
     view()
         .flex_row()
+        .flex_wrap()
         .items_center()
         .justify_between()
         .gap(px(8.0))
@@ -484,12 +523,112 @@ fn language(strings: &Strings, notice: Option<Notice>, open: Rc<Cell<bool>>) -> 
         )
 }
 
+const NAME_FIELD_MIN_HEIGHT: f32 = 40.0;
+const NATIVE_FOCUS_REVEAL_MAX_MARGIN: f32 = 16.0;
+
+fn outward_clearance(points: f32) -> Points {
+    let ratio = pixel_ratio();
+    px((points * ratio).ceil() / ratio)
+}
+
+fn heading_line() -> Points {
+    px(length(Size::LeadingDisplay, 34.0) * font_scale())
+}
+
+fn focus_gutter() -> Points {
+    outward_clearance(2.0 * RING)
+}
+
+#[derive(Clone, Copy)]
+struct NameEditorReveal {
+    editor: ElementRef,
+    focused: Stored<bool>,
+    padded_height: Signal<Points>,
+}
+
+impl NameEditorReveal {
+    fn new() -> Self {
+        let body = Self {
+            editor: element_ref(),
+            focused: stored(false),
+            padded_height: signal(Points::ZERO),
+        };
+        body.editor.on_focus_in(move || {
+            body.focused.replace(true);
+        });
+        body.editor.on_focus_out(move || {
+            body.focused.replace(false);
+        });
+        body
+    }
+
+    fn reveal(self) {
+        self.editor.reveal(
+            RevealOptions::default()
+                .vertical(ScrollAlignment::Nearest)
+                .animated(false),
+        );
+    }
+
+    fn reflow(self) {
+        if self.focused.get() {
+            self.reveal();
+        }
+    }
+
+    fn viewport(self, scroll: Scroll, step: Welcome) -> Scroll {
+        let height = stored(Points::ZERO);
+        // shortcut: A quick edit during native focus reveal can leave the editor's edge clipped
+        // once the old destination arrives; repair reflow, not the platform's pending scroll.
+        scroll
+            .min_h(move || {
+                let gutter = focus_gutter();
+                let margin = outward_clearance(NATIVE_FOCUS_REVEAL_MAX_MARGIN);
+                let minimum = (px(NAME_FIELD_MIN_HEIGHT) + margin + gutter).max(
+                    if step == Welcome::Greeting {
+                        Points::ZERO
+                    } else {
+                        heading_line()
+                    },
+                );
+                (self.padded_height.get() + margin - gutter).max(minimum)
+            })
+            .mx(|| -focus_gutter())
+            .on_layout(move |bounds: &Bounds<Points>| {
+                let previous = height.replace(bounds.size.height);
+                if previous == Points::ZERO && bounds.size.height > Points::ZERO {
+                    self.reveal();
+                } else if previous != bounds.size.height {
+                    self.reflow();
+                }
+            })
+    }
+
+    fn editor(self, input: Input) -> impl IntoElement {
+        view()
+            .py(focus_gutter)
+            .my(|| -focus_gutter())
+            .element_ref(&self.editor)
+            .on_layout(move |bounds: &Bounds<Points>| {
+                let measured = bounds.size.height;
+                let reserved = self.padded_height.get_untracked();
+                // Snapping both edges can change the measured height by one pixel during reflow.
+                if measured > reserved || ((reserved - measured).0 * pixel_ratio()).round() > 1.0 {
+                    self.padded_height.set(measured);
+                }
+                self.reflow();
+            })
+            .child(input)
+    }
+}
+
 fn name_field(
     strings: &Rc<Strings>,
     screen: Signal<Screen>,
     step: Welcome,
     send: impl Fn(WelcomeInput) + Clone + 'static,
     dismiss: impl Fn() + 'static,
+    reveal: NameEditorReveal,
 ) -> impl IntoElement {
     let editable =
         move || screen.with(|screen| screen.welcome.generation.is_some() && !screen.welcome.saving);
@@ -521,30 +660,30 @@ fn name_field(
         })
     });
     let strings = Rc::clone(strings);
+    let input = text_input()
+        .label(label.clone())
+        .auto_focus(true)
+        .readonly(move || !editable())
+        .value(move || name.get())
+        .on_change(move |value: &str| change(WelcomeInput::Name(value.to_owned())))
+        .on_submit(move |_: &str| submit(WelcomeInput::SaveName))
+        .on_blur(move || send(WelcomeInput::SaveName))
+        .on_key_press(move |key: &str| {
+            if key == "Escape" {
+                dismiss();
+            }
+        })
+        .min_h(px(NAME_FIELD_MIN_HEIGHT))
+        .px(px(12.0))
+        .rounded_md()
+        .border_1()
+        .border_color(|| theme().input)
+        .focus_visible(focus_ring);
+    let top = stored(None);
     view()
         .gap(px(8.0))
-        .child(body(label.clone()))
-        .child(
-            text_input()
-                .label(label)
-                .auto_focus(true)
-                .readonly(move || !editable())
-                .value(move || name.get())
-                .on_change(move |value: &str| change(WelcomeInput::Name(value.to_owned())))
-                .on_submit(move |_: &str| submit(WelcomeInput::SaveName))
-                .on_blur(move || send(WelcomeInput::SaveName))
-                .on_key_press(move |key: &str| {
-                    if key == "Escape" {
-                        dismiss();
-                    }
-                })
-                .min_h(px(40.0))
-                .px(px(12.0))
-                .rounded_md()
-                .border_1()
-                .border_color(|| theme().input)
-                .focus_visible(focus_ring),
-        )
+        .child(body(label))
+        .child(reveal.editor(input))
         .child(help)
         .child(
             view()
@@ -561,4 +700,12 @@ fn name_field(
                     view().children(line.map(muted))
                 })),
         )
+        .on_layout(move |bounds: &Bounds<Points>| {
+            if top
+                .replace(Some(bounds.origin.y))
+                .is_some_and(|previous| previous != bounds.origin.y)
+            {
+                reveal.reflow();
+            }
+        })
 }

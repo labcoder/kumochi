@@ -40,7 +40,9 @@ impl Cancel {
         }
     }
 
-    pub(crate) fn cancelled(&self) -> bool {
+    /// Whether the call was cancelled.
+    #[must_use]
+    pub fn cancelled(&self) -> bool {
         self.state().cancelled
     }
 

@@ -256,7 +256,9 @@ fn a_task_named_before_browse_lists_it_reads_as_a_new_one() {
     let runtime = Runtime::default();
     let _entered = runtime.enter();
     let state = ViewState::new();
-    let hint = state.box_state(signal(true)).hint;
+    let hint = state
+        .box_state(signal(true), BoxEditor::new(state.editors()))
+        .hint;
     let open = |title: &str| {
         state.tasks.cards.set(Cards {
             open: Opened::Task {
@@ -298,7 +300,9 @@ fn each_address_gets_its_own_box_and_a_named_new_task_keeps_its() {
         group: None,
         stopped: None,
     };
-    let seat = state.box_state(signal(true)).seat;
+    let seat = state
+        .box_state(signal(true), BoxEditor::new(state.editors()))
+        .seat;
     let seat = move || seat.get_untracked();
     assert_eq!(seat(), 0);
     open(task(4));
@@ -1194,4 +1198,20 @@ fn a_click_on_the_host_button_leaves_the_keyboard_in_the_box() {
             "{label}: still a Tab stop"
         );
     }
+}
+
+#[test]
+fn pick_another_model_waits_for_a_chip_that_takes_a_press() {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let (root, ()) = create_root(|| {
+        let composer = signal(Composer::default());
+        let picks = picks(composer);
+        assert!(picks.get());
+        let mut read_only = Composer::default();
+        read_only.chip.read_only = true;
+        composer.set(read_only);
+        assert!(!picks.get());
+    });
+    root.dispose();
 }
