@@ -1027,6 +1027,29 @@ fn cancel_pictured_appends_control_tag_forty_four_and_is_tapped_in_full() {
     );
 }
 
+/// Taking back an attached turn appends control tag 51, and the tap keeps its field. Mutations: a tag
+/// other than 51; leave it off the content-free list.
+#[test]
+fn withdraw_attached_appends_control_tag_fifty_one_and_is_tapped_in_full() {
+    let withdraw = ControlToBrain::WithdrawAttached { turn: 7 };
+    assert_eq!(postcard::to_allocvec(&withdraw).unwrap(), [51, 7]);
+    round_trip(
+        &ControlToBrain::WithdrawAttached { turn: u32::MAX },
+        Pipe::Control,
+        6,
+    );
+    assert_eq!(
+        Record::of(Pipe::Control, Direction::ToBrain, &withdraw, 2).expect("records"),
+        Record {
+            pipe: Pipe::Control,
+            direction: Direction::ToBrain,
+            op: "WithdrawAttached".to_owned(),
+            len: 2,
+            payload: Some(vec![51, 7]),
+        }
+    );
+}
+
 /// B8. The ask for a hold's screen offer appends control tag 45 after `CancelPictured`'s 44, the
 /// largest ask fits a control frame, and the tap keeps only its op. Mutation: insert the variant
 /// before `CancelPictured`.

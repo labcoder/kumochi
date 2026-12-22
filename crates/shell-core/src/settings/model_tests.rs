@@ -543,7 +543,8 @@ fn a_correlated_default_waits_for_its_save_before_asking_again() {
 }
 
 /// Who an attached image would go to, by the brain's committed answers alone. Mutations: name the
-/// queued default; take an unlisted model as known; ignore the account's change.
+/// queued default; take an unlisted model as known; ignore the account's change; read an unsaid
+/// answer on images as yes, or as no.
 #[test]
 fn an_attached_images_recipient_is_known_only_from_committed_answers() {
     let known = |slug| {
@@ -597,6 +598,18 @@ fn an_attached_images_recipient_is_known_only_from_committed_answers() {
         "the list may be the account before's"
     );
     account(&mut accounts, signed_in);
+    assert_eq!(
+        Recipient::of(&inherits, &settings, &accounts),
+        Recipient::Unknown,
+        "the brain hasn't said which take an image"
+    );
+    settings.set_image_models(ChatGpt, Some(vec![ModelSlug::new("m-1").expect("slug")]));
+    assert_eq!(
+        Recipient::of(&inherits, &settings, &accounts),
+        Recipient::TextOnly
+    );
+    let both = ["m-0", "m-1"].map(|slug| ModelSlug::new(slug).expect("slug"));
+    settings.set_image_models(ChatGpt, Some(both.to_vec()));
     for (answer, to) in [
         (found(SavedChoice::Inherit), known("m-0")),
         (own("m-1", Effort::Low), known("m-1")),
