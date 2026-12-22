@@ -1852,10 +1852,9 @@ const RESTLESS: &str = r#"{"step":{"id":"s","put":[
     {"anim":{"target":"s","track":"x","ease":"linear","keys":[[0,0],[30000,40]]}}
 ]}}"#;
 
-/// Mutations: keep the title's own line breaks; compare a titled drawing with an untitled one;
-/// print a title.
+/// Mutations: keep the title's own line breaks; print a title.
 #[test]
-fn the_list_names_a_drawing_by_its_title_and_two_alike_by_their_sides() {
+fn the_list_names_a_drawing_by_its_title_on_one_line_and_never_logs_it() {
     use kumochi_shell_core::presenter::DismissTarget;
 
     let jobs = Jobs::default();
@@ -1876,17 +1875,13 @@ fn the_list_names_a_drawing_by_its_title_and_two_alike_by_their_sides() {
                 .position(|target| *target == DismissTarget::Card(id))
                 .expect("listed");
             let name = &offer.names[at];
-            (offer.targets[at].1, name.title.as_deref(), name.side)
+            (name.title.as_deref(), name.side)
         })
         .collect();
-    let place = Some(Text::Center);
     assert_eq!(
         named,
-        [
-            (place, None, Some(Text::DismissRight)),
-            (place, None, Some(Text::DismissLeft)),
-            (place, Some("Rain cycle"), None),
-        ]
+        [(None, None), (None, None), (Some("Rain cycle"), None)],
+        "each stands in a part of the display of its own"
     );
     assert!(!format!("{offer:?}").contains("Rain"));
 }

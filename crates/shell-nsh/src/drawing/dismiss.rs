@@ -184,26 +184,11 @@ impl Drawings {
                 Some(((target, position), birth))
             })
             .unzip();
-        let titles: Vec<_> = targets
+        let titles = targets
             .iter()
             .map(|(target, _)| self.presenter.dismiss_title(*target))
             .collect();
-        let read = |at: usize| match targets[at] {
-            (DismissTarget::Card(_), position) => Some((&titles[at], position)),
-            (DismissTarget::Mark(..), _) => None,
-        };
-        let sides: Vec<_> = (0..targets.len())
-            .map(|at| {
-                let alike = |other: &usize| read(at).is_some() && read(*other) == read(at);
-                let alike = (0..targets.len()).filter(alike);
-                side(points[at]?, alike.filter_map(|other| points[other]))
-            })
-            .collect();
-        let names = titles
-            .into_iter()
-            .zip(sides)
-            .map(|(title, side)| Name { title, side })
-            .collect();
+        let names = names(&targets, &points, titles);
         (!targets.is_empty()).then_some(Offer {
             place,
             frame: self.dismiss_frame(),
@@ -277,6 +262,27 @@ impl Driver<'_> {
     }
 }
 
+/// Names `targets`, which stand at `points` under `titles`. Marks go by their numbers alone.
+fn names(
+    targets: &[(DismissTarget, Option<Text>)],
+    points: &[Option<Vec2>],
+    titles: Vec<Option<String>>,
+) -> Vec<Name> {
+    let read = |at: usize| match targets[at] {
+        (DismissTarget::Card(_), position) => Some((&titles[at], position)),
+        (DismissTarget::Mark(..), _) => None,
+    };
+    let sides: Vec<_> = (0..targets.len())
+        .map(|at| {
+            let alike = |other: &usize| read(at).is_some() && read(*other) == read(at);
+            let alike = (0..targets.len()).filter(alike);
+            side(points[at]?, alike.filter_map(|other| points[other]))
+        })
+        .collect();
+    let named = titles.into_iter().zip(sides);
+    named.map(|(title, side)| Name { title, side }).collect()
+}
+
 /// Which side of `alike`, itself among them, the drawing at `point` is: along the way they are
 /// furthest apart, and none when they lie on one spot or it is the only one.
 fn side(point: Vec2, alike: impl Iterator<Item = Vec2>) -> Option<Text> {
@@ -339,7 +345,34 @@ fn logical(display: PhysicalRect, scale: f32, point: PhysicalPoint) -> Option<Ve
 
 #[cfg(test)]
 mod tests {
-    use super::{PhysicalPoint, PhysicalRect, Text, Vec2, logical, side};
+    use kumochi_protocol::message::SceneId;
+
+    use super::{DismissTarget, PhysicalPoint, PhysicalRect, Text, Vec2, logical, names, side};
+
+    /// Mutations: compare a titled drawing with an untitled one; compare drawings in different
+    /// places; no side.
+    #[test]
+    fn only_drawings_with_one_title_in_one_place_say_their_sides() {
+        let (center, top) = (Some(Text::Center), Some(Text::TopCenter));
+        let listed = [
+            (center, 90.0, None),
+            (center, 50.0, Some("Rain")),
+            (center, 10.0, None),
+            (top, 5.0, None),
+            (center, 70.0, Some("Rain")),
+            (center, 95.0, Some("Snow")),
+        ];
+        let targets: Vec<_> = (1..)
+            .zip(listed)
+            .map(|(id, (position, ..))| (DismissTarget::Card(SceneId(id)), position))
+            .collect();
+        let points = listed.map(|(_, x, _)| Some(Vec2::new(x, 40.0)));
+        let titles = listed.map(|(.., title)| title.map(str::to_owned)).to_vec();
+        let named = names(&targets, &points, titles);
+        let sides: Vec<_> = named.iter().map(|name| name.side).collect();
+        let (left, right) = (Some(Text::DismissLeft), Some(Text::DismissRight));
+        assert_eq!(sides, [right, left, left, None, right, None]);
+    }
 
     /// Mutations: compare along the shorter way; call the middle one a side.
     #[test]
