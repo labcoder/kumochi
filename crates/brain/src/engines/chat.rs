@@ -173,6 +173,11 @@ impl Mapper {
         ControlFlow::Continue(())
     }
 
+    /// The model's first output arrived; said ahead of the pieces it came as.
+    pub(crate) fn heard(&mut self) {
+        self.events.push_front(TurnEvent::Began);
+    }
+
     /// Ends the round as `end` says: after calls, each one's arguments in index order, then its
     /// stored item.
     ///

@@ -277,7 +277,7 @@ async fn a_local_task_sends_exactly_its_text_and_streams_the_answer() {
         .expect("a head");
     assert_eq!(
         json,
-        r#"{"model":"local-model","messages":[{"role":"system","content":"Be brief."},{"role":"user","content":"Hi"},{"role":"assistant","content":"Hello"},{"role":"user","content":"Again"}],"stream":true}"#
+        r#"{"model":"local-model","messages":[{"role":"system","content":"Be brief."},{"role":"user","content":"Hi"},{"role":"assistant","content":"Hello"},{"role":"user","content":"Again"}],"max_tokens":4096,"stream":true}"#
     );
 }
 
@@ -362,7 +362,7 @@ async fn a_full_path_id_is_the_requests_model_exactly() {
     let (_, json) = sent.split_once("\r\n\r\n").expect("a head");
     assert_eq!(
         json,
-        r#"{"model":"C:\\Users\\Zoë Q\\models\\m 1.gguf","messages":[{"role":"system","content":"Be brief."},{"role":"user","content":"Hi"}],"stream":true}"#
+        r#"{"model":"C:\\Users\\Zoë Q\\models\\m 1.gguf","messages":[{"role":"system","content":"Be brief."},{"role":"user","content":"Hi"}],"max_tokens":4096,"stream":true}"#
     );
 }
 
@@ -395,6 +395,7 @@ async fn a_stored_round_goes_out_and_a_streamed_call_comes_back_ready() {
     assert_eq!(
         events,
         vec![
+            TurnEvent::Began,
             TurnEvent::ToolCallStarted {
                 call: call.clone(),
                 name: ToolName::Draw,
@@ -432,7 +433,7 @@ async fn a_stored_round_goes_out_and_a_streamed_call_comes_back_ready() {
             r#"{"model":"local-model","messages":[{"role":"system","content":"Be brief."},{"role":"user","content":"Draw"},"#,
             r#"{"role":"assistant","content":"","tool_calls":[{"id":"call_0","type":"function","function":{"name":"draw","arguments":"{}"}}]},"#,
             r#"{"role":"tool","tool_call_id":"call_0","content":"done"},{"role":"user","content":"Again"}],"#,
-            r#""tools":[{"type":"function","function":{"name":"draw","description":"Draws.","parameters":{"type":"object"}}}],"stream":true}"#,
+            r#""tools":[{"type":"function","function":{"name":"draw","description":"Draws.","parameters":{"type":"object"}}}],"max_tokens":4096,"stream":true}"#,
         )
     );
 }
@@ -482,6 +483,7 @@ async fn each_recorded_call_comes_back_ready_as_one_draw() {
             .filter(|event| !matches!(event, TurnEvent::ToolArgsDelta { .. }))
             .collect();
         let [
+            TurnEvent::Began,
             TurnEvent::ToolCallStarted {
                 call: started,
                 name: ToolName::Draw,
@@ -545,8 +547,9 @@ async fn each_recorded_answer_streams_only_its_text() {
             Some(&TurnEvent::Finished(Finish::Completed)),
             "{answer}"
         );
+        assert_eq!(events.first(), Some(&TurnEvent::Began), "{answer}");
         assert!(
-            events[..events.len() - 1]
+            events[1..events.len() - 1]
                 .iter()
                 .all(|event| matches!(event, TurnEvent::TextDelta(_))),
             "{answer}: {events:?}"
@@ -777,10 +780,12 @@ async fn dropping_the_round_closes_its_connection() {
     let gate = granting(&request);
     let (events_tx, mut events) = mpsc::channel(1);
     let round = tokio::spawn(engine(endpoint).start(request, events_tx, gate));
-    assert_eq!(
-        timeout(BOUND, events.recv()).await.expect("text"),
-        Some(TurnEvent::TextDelta("Hi".to_owned()))
-    );
+    for expected in [TurnEvent::Began, TurnEvent::TextDelta("Hi".to_owned())] {
+        assert_eq!(
+            timeout(BOUND, events.recv()).await.expect("an event"),
+            Some(expected)
+        );
+    }
     round.abort();
     assert_eq!(
         timeout(BOUND, server)
@@ -906,10 +911,12 @@ async fn a_server_retired_mid_stream_is_closed_and_heard_no_more() {
     let gate = granting(&request);
     let (events_tx, mut events) = mpsc::channel(1);
     let round = tokio::spawn(fenced(endpoint, &fence).start(request, events_tx, gate));
-    assert_eq!(
-        timeout(BOUND, events.recv()).await.expect("text"),
-        Some(TurnEvent::TextDelta("Hi".to_owned()))
-    );
+    for expected in [TurnEvent::Began, TurnEvent::TextDelta("Hi".to_owned())] {
+        assert_eq!(
+            timeout(BOUND, events.recv()).await.expect("an event"),
+            Some(expected)
+        );
+    }
     fence.revoke();
     let mut rest = Vec::new();
     while let Some(event) = timeout(BOUND, events.recv()).await.expect("an event") {

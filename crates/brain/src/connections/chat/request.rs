@@ -196,6 +196,7 @@ impl ChatBody {
             model: model.as_str(),
             messages,
             tools: Offers(tools),
+            max_tokens: MAX_OUTPUT_TOKENS,
             stream: true,
         };
         let len = serialized_len(&wire);
@@ -275,12 +276,18 @@ fn checked(messages: &[Message<'_>]) -> Result<bool, Refused> {
     Ok(pictured)
 }
 
+/// The most tokens one round may generate, thinking included [guess]: the largest recorded drawing
+/// (1,128) and the longest recorded thinking before one (1,966) fit together. Without it a round
+/// runs to the server's own limit, which one recorded reasoning run took 213 s to reach.
+pub(crate) const MAX_OUTPUT_TOKENS: u32 = 4096;
+
 #[derive(serde::Serialize)]
 struct Wire<'a> {
     model: &'a str,
     messages: &'a [Message<'a>],
     #[serde(skip_serializing_if = "Offers::is_empty")]
     tools: Offers<'a>,
+    max_tokens: u32,
     stream: bool,
 }
 

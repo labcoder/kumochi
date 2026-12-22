@@ -168,6 +168,10 @@ impl Sink for Pending<'_> {
         self.mapper.piece(piece)
     }
 
+    fn heard(&mut self) {
+        self.mapper.heard();
+    }
+
     async fn taken(&mut self, by: Instant) -> ControlFlow<()> {
         while self.mapper.holds() {
             let Ok(room) = self.events.reserve().await else {
