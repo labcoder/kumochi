@@ -74,12 +74,10 @@ Section "Uninstall"
   IfErrors refuse
   StrCmp $1 2 0 refuse
   ; The workers' containers are outside $INSTDIR, and only the brain knows their names.
-  StrCpy $2 0
-  IfFileExists "$INSTDIR\${BRAIN_EXE}" 0 forgotten
-    ExecWait '"$INSTDIR\${BRAIN_EXE}" ${FORGET_CONTAINERS_ARG}' $2
-    IfErrors 0 forgotten
-      StrCpy $2 1
-      ClearErrors
+  ExecWait '"$INSTDIR\${BRAIN_EXE}" ${FORGET_CONTAINERS_ARG}' $2
+  IfErrors 0 forgotten
+    StrCpy $2 1
+    ClearErrors
   forgotten:
   !insertmacro Payload RemoveFile
   IfErrors failed

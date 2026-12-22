@@ -68,9 +68,9 @@ record and leaves unrelated files in place. Before it removes the brain it runs
 (voice, sealing and drawing) and exits without opening a profile. Windows keeps each
 as a record and a folder under `LocalAppData\Packages`, outside the installation; they
 hold no user data, and the next worker to start makes its own again, so a second
-installed copy loses nothing. If that fails, the files still go, and Uninstall says so
-and exits with 2. Neither command opens Kumochi, registers a shortcut, or changes a
-user's settings, chats or credentials.
+installed copy loses nothing. If that fails, or the brain is missing, the files still
+go, and Uninstall says so and exits with 2. Neither command opens Kumochi, registers a
+shortcut, or changes a user's settings, chats or credentials.
 
 By default this packages the current GPUI release shell.
 The installer uses NSIS's [Zlib-licensed core and System plug-in, and its bzip2 compressor](https://nsis.sourceforge.io/License)
