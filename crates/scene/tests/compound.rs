@@ -393,6 +393,62 @@ impl TextMeasure for Proportional {
 }
 
 #[test]
+fn unrelated_text_does_not_replace_unchanged_arrows() {
+    let Record::Begin(begin) =
+        parse_record(br#"{"begin":{"v":1,"scene":"s","surface":"overlay","alt":""}}"#)
+            .expect("overlay header")
+    else {
+        panic!("begin fixture");
+    };
+    let mut scene = SceneState::begin(begin).expect("scene");
+    let mut budget = GlobalBudget::default();
+    let mut put = Vec::new();
+    for group in 0..4 {
+        let g = format!("g{group}");
+        let node = |i| format!("{g}n{i}");
+        put.push(json!({"diagram":{"id":g,"dir":"right"}}));
+        for i in 0..48 {
+            put.push(json!({"node":{"id":node(i),"label":"A","in":g}}));
+        }
+        for (kind, offset) in [("e", 1), ("s", 2)] {
+            for i in 0..48 - offset {
+                put.push(json!({"edge":{
+                    "id":format!("{g}{kind}{i}"),"from":node(i),"to":node(i + offset),"in":g
+                }}));
+            }
+        }
+    }
+    let before = LayoutState::new(&scene);
+    let first = picture(
+        &mut scene,
+        &mut budget,
+        &before,
+        json!({"id":"s0","put":put[..290]}),
+    );
+    let arrows = picture(
+        &mut scene,
+        &mut budget,
+        &first.after,
+        json!({"id":"s1","put":put[290..]}),
+    );
+    let text = picture(
+        &mut scene,
+        &mut budget,
+        &arrows.after,
+        json!({"id":"s2","put":[{"text":{"id":"t","text":"x","at":[0,0]}}]}),
+    );
+    let mut items = text.after.items();
+    let t = items.pop().expect("text is the newest item");
+    assert!(
+        items == arrows.after.items(),
+        "resting geometry is unchanged"
+    );
+    let changed: Vec<_> = text.display.items.iter().map(|item| item.handle).collect();
+    assert_eq!(changed.len(), 1, "only the new text needs a replacement");
+    assert_eq!(changed, [t.handle]);
+}
+
+#[test]
 fn a_blocked_sibling_bow_retries_from_the_ordinary_stroke() {
     let Record::Begin(begin) =
         parse_record(br#"{"begin":{"v":1,"scene":"fallback","surface":"overlay","alt":""}}"#)

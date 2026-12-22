@@ -369,10 +369,14 @@ pub fn prepare(
         }
     }
     after.hold_dropped_anchors(&before);
-    let (labels, skipped) = edges::route(&mut after, &build)?;
-    update_group_bounds(&mut after);
-    edge_labels::separate(&mut after, &before, labels, &build)?;
-    let undetoured = edges::clear_unlabelled(&mut after, &build, &skipped)?;
+    let undetoured = if motions.is_empty() && edges::clearance::reuse(&mut after, &before) {
+        Vec::new()
+    } else {
+        let (labels, skipped) = edges::route(&mut after, &build)?;
+        update_group_bounds(&mut after);
+        edge_labels::separate(&mut after, &before, labels, &build)?;
+        edges::clearance::route(&mut after, &build, &skipped)?
+    };
     for ((id, property), motion) in motions {
         let object = after.objects.get_mut(&id).ok_or_else(invariant)?;
         Arc::make_mut(object.motion.get_or_insert_with(Arc::default)).insert(property, motion);
@@ -422,6 +426,14 @@ pub fn prepare(
     let surface_limit = after.presentation_limit;
     let mut total = PaintWork::default();
     for (id, object) in &mut after.objects {
+        let previous = before.objects.get(id);
+        if matches!(&*object.source, Op::Edge(_))
+            && let Some(old) = previous
+            && !Arc::ptr_eq(&old.item.primitives, &object.item.primitives)
+            && old.item == object.item
+        {
+            object.item.primitives = Arc::clone(&old.item.primitives);
+        }
         let envelope = envelopes
             .get(&object.item.handle)
             .copied()
@@ -435,7 +447,7 @@ pub fn prepare(
                 work
             }
         };
-        object.work = match (before.objects.get(id), paint_cap) {
+        object.work = match (previous, paint_cap) {
             (Some(old), _)
                 if Arc::ptr_eq(&old.item.primitives, &object.item.primitives)
                     && old.paint_scale.to_bits() == scale.to_bits() =>
