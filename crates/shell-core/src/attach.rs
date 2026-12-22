@@ -24,9 +24,13 @@ pub use worker::{Attachment, SealError, SealWorker, Unread, seal_in_worker};
 /// # Panics
 /// Never: the reply is whole.
 #[cfg(any(test, feature = "test-support"))]
-pub fn sealed_for_tests() -> Sealed {
+pub fn sealed_for_tests() -> Attachment {
     let reply = [0, 1, 0, 0, 0, 1, 0, 0, 0, 3, 0, 0, 0, 0xFF, 0xD8, 0xA7];
-    kumochi_attach_seal::worker::read_reply(&mut reply.as_slice(), Fit::Default)
-        .expect("a whole reply")
-        .expect("a sealed one")
+    kumochi_attach_seal::worker::read_reply_in(
+        &mut reply.as_slice(),
+        Fit::Default,
+        worker::excluded,
+    )
+    .expect("a whole reply")
+    .expect("a sealed one")
 }

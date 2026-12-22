@@ -8,7 +8,7 @@ use std::path::Path;
 
 use kumochi_protocol::message::{ConnectionKind, SavedChoice, ScreenRecipient};
 
-use super::{Fit, Refusal, SealError, Sealed, Unread};
+use super::{Attachment, Fit, Refusal, SealError, Unread};
 use crate::connections::Connections;
 use crate::custody::SlotKey;
 use crate::runs::{Choice, Runs};
@@ -232,7 +232,7 @@ enum State {
     Ready {
         bound: Bound,
         name: FileLabel,
-        image: Sealed,
+        image: Attachment,
     },
     /// No bytes: only the user clears it.
     Blocked(Blocked),
@@ -364,7 +364,7 @@ impl Attachments {
 
     /// The seal of `id` ended. One for an image removed or replaced since is wiped here, and so is
     /// one past [`HELD_CAP`], which never costs a conversation the image it holds.
-    pub fn sealed(&mut self, id: AttachId, result: Result<Sealed, SealError>) {
+    pub fn sealed(&mut self, id: AttachId, result: Result<Attachment, SealError>) {
         let held_bytes: usize = (self.held.iter())
             .filter_map(|held| match &held.state {
                 State::Ready { image, .. } => Some(image.jpeg().len()),
@@ -414,7 +414,7 @@ impl Attachments {
     }
 
     /// `slot`'s image and who it goes to, for the write that carries it: only while it stands.
-    pub fn take(&mut self, slot: SlotKey, now: &Context) -> Option<(ScreenRecipient, Sealed)> {
+    pub fn take(&mut self, slot: SlotKey, now: &Context) -> Option<(ScreenRecipient, Attachment)> {
         let at = self.held.iter().position(|held| {
             held.slot == slot
                 && matches!(&held.state, State::Ready { bound, .. } if bound.stands(slot, now) == Stands::Yes)

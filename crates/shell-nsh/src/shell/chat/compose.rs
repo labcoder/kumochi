@@ -670,7 +670,7 @@ impl Shell {
         &self,
         slot: SlotKey,
         to: &kumochi_protocol::message::ScreenRecipient,
-        result: Option<Result<attach::Sealed, attach::SealError>>,
+        result: Option<Result<attach::Attachment, attach::SealError>>,
     ) {
         let mut m = self.chat.0.borrow_mut();
         let now = attach::Context {

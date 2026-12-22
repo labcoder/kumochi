@@ -2,6 +2,7 @@ use std::path::Path;
 
 use kumochi_protocol::message::{ConnectionKind, ModelSlug, ScreenRecipient, ThreadId};
 
+use super::super::worker::excluded;
 use super::super::{Fit, Refusal, SealError, Unread, sealed_for_tests};
 use super::*;
 use crate::custody::Custody;
@@ -65,7 +66,7 @@ fn an_image_past_the_held_cap_is_refused_and_none_is_dropped() {
         let mut reply = vec![0, 1, 0, 0, 0, 1, 0, 0, 0];
         reply.extend(u32::try_from(len).expect("a length").to_le_bytes());
         reply.resize(reply.len() + len, 0);
-        kumochi_attach_seal::worker::read_reply(&mut reply.as_slice(), Fit::Default)
+        kumochi_attach_seal::worker::read_reply_in(&mut reply.as_slice(), Fit::Default, excluded)
             .expect("a whole reply")
             .expect("a sealed one")
     };
