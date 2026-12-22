@@ -501,19 +501,27 @@ index 192784d..2dab233 100644
      let (location_x, location_y) = local(surface, &press.view, x, y);
      let event = nsh_core::PressEvent {
 diff --git a/src/keyboard.rs b/src/keyboard.rs
-index d7e763c..d1e31b0 100644
+index d7e763c..d31b86f 100644
 --- a/src/keyboard.rs
 +++ b/src/keyboard.rs
 @@ -1,3 +1,4 @@
-+// Modified for Kumochi: isolate sensitive keystrokes (docs/development/shell-nsh.md).
++// Modified for Kumochi: isolate sensitive keystrokes; apply waiting batches before a typed key (docs/development/shell-nsh.md).
  //! Raw hardware key transitions for focused custom views: `on_key_down` /
  //! `on_key_up`, and the capture rules mounted on them
  //! (`capture_keys`, `ViewProps::key_capture`).
-@@ -72,13 +73,15 @@ use nsh_core::{
- use objc2::{rc::Retained, runtime::AnyObject};
- use objc2_app_kit::{NSEvent, NSEventMask, NSEventModifierFlags, NSEventType, NSView, NSWindow};
- use objc2_foundation::NSString;
+@@ -69,16 +70,20 @@ use nsh_core::{
+     keymap::Keystroke,
+     platform::{InputModality, Os},
+ };
+-use objc2::{rc::Retained, runtime::AnyObject};
+-use objc2_app_kit::{NSEvent, NSEventMask, NSEventModifierFlags, NSEventType, NSView, NSWindow};
+-use objc2_foundation::NSString;
 -use rustc_hash::FxHashSet;
++use objc2::{ClassType, rc::Retained, runtime::AnyObject};
++use objc2_app_kit::{
++    NSEvent, NSEventMask, NSEventModifierFlags, NSEventType, NSTextView, NSView, NSWindow,
++};
++use objc2_foundation::{NSObjectProtocol, NSString};
 +use rustc_hash::{FxHashMap, FxHashSet};
 
  use crate::{surface::Surface, view::NshView};
@@ -526,7 +534,7 @@ index d7e763c..d1e31b0 100644
      /// The local monitor of this surface, while it runs.
      monitor: RefCell<Option<Retained<AnyObject>>>,
      /// The modifier keys held, by virtual key code: the next `flagsChanged`
-@@ -150,10 +153,55 @@ pub(crate) fn install(surface: &Rc<Surface>) {
+@@ -150,10 +155,73 @@ pub(crate) fn install(surface: &Rc<Surface>) {
          .set(NSEvent::modifierFlags_class().contains(NSEventModifierFlags::CapsLock));
  }
 
@@ -565,12 +573,31 @@ index d7e763c..d1e31b0 100644
 +}
 +
  /// The monitor's decision: whether `event` is consumed.
- fn press(surface: &Rc<Surface>, event: &NSEvent) -> bool {
+-fn press(surface: &Rc<Surface>, event: &NSEvent) -> bool {
++pub(crate) fn press(surface: &Rc<Surface>, event: &NSEvent) -> bool {
      match event.r#type() {
          NSEventType::KeyDown => {
-+            let owner = event
-+                .window(surface.mtm)
-+                .and_then(|w| crate::text_input::sensitive_focused(&w));
++            let window = event.window(surface.mtm);
++            // A typing key goes where the batches waiting for a frame leave
++            // the focus. A secret field or a composition keeps it as it is,
++            // and its characters are not read for this. Space counts only
++            // while a text field has the keyboard.
++            let space = is_space(event) && window.as_deref().is_some_and(text_field_focused);
++            if surface.waiting()
++                && window.as_ref().is_none_or(|w| {
++                    crate::text_input::sensitive_focused(w).is_none() && !crate::keymap::composing(w)
++                })
++                && (space || types_text(event))
++            {
++                surface.apply_waiting();
++                // Never a press of a control the batches just focused, unseen:
++                // its release and repeats go with it.
++                if space && !window.as_deref().is_some_and(text_field_focused) {
++                    surface.keyboard.sensitive.borrow_mut().insert(SPACE, None);
++                    return true;
++                }
++            }
++            let owner = window.and_then(|w| crate::text_input::sensitive_focused(&w));
 +            match surface
 +                .keyboard
 +                .down(event.keyCode(), event.isARepeat(), owner)
@@ -582,7 +609,7 @@ index d7e763c..d1e31b0 100644
              // The app's shortcuts keep their precedence: a binding that
              // fires consumes the key before any view or menu sees it.
              if crate::keymap::pressed(surface, event) {
-@@ -166,7 +214,7 @@ fn press(surface: &Rc<Surface>, event: &NSEvent) -> bool {
+@@ -166,7 +234,7 @@ fn press(surface: &Rc<Surface>, event: &NSEvent) -> bool {
              }
              key_down(surface, event)
          }
@@ -591,7 +618,7 @@ index d7e763c..d1e31b0 100644
          NSEventType::FlagsChanged => {
              flags_changed(surface, event);
              false
-@@ -259,6 +307,10 @@ fn first_input(view: &NshView) -> Option<NshView> {
+@@ -259,6 +327,10 @@ fn first_input(view: &NshView) -> Option<NshView> {
                  continue;
              }
              if state.kind == ViewKind::Input {
@@ -602,7 +629,7 @@ index d7e763c..d1e31b0 100644
                  drop(state);
                  return Some(child);
              }
-@@ -394,6 +446,9 @@ pub(crate) fn flags_changed(surface: &Surface, event: &NSEvent) {
+@@ -394,6 +466,9 @@ pub(crate) fn flags_changed(surface: &Surface, event: &NSEvent) {
  /// The app stopped, or its surface went away: nothing is held any more
  /// and no release is made up.
  pub(crate) fn reset(surface: &Surface) {
@@ -612,7 +639,24 @@ index d7e763c..d1e31b0 100644
      surface.keyboard.modifiers.borrow_mut().clear();
      surface.keyboard.last.set(None);
  }
-@@ -771,7 +826,7 @@ const SPACE: u16 = 49;
+@@ -767,11 +842,24 @@ fn printable(characters: Option<Retained<NSString>>) -> Option<String> {
+ /// AppKit's virtual key code of the space bar.
+ const SPACE: u16 = 49;
+
++/// Whether a text field has `window`'s keyboard.
++fn text_field_focused(window: &NSWindow) -> bool {
++    crate::popup::focus_window(window)
++        .firstResponder()
++        .is_some_and(|r| r.isKindOfClass(NSTextView::class()))
++}
++
++/// The space bar with no Command or Control held.
++fn is_space(event: &NSEvent) -> bool {
++    let held = NSEventModifierFlags::Command | NSEventModifierFlags::Control;
++    event.keyCode() == SPACE && !event.modifierFlags().intersects(held)
++}
++
+ /// AppKit's virtual key code of Caps Lock (`kVK_CapsLock`).
  const CAPS_LOCK: u16 = 57;
 
  /// The app's named keys in their DOM spellings (`KeyboardEvent.key`).
@@ -621,7 +665,7 @@ index d7e763c..d1e31b0 100644
      Some(match code {
          36 | 76 => "Enter",
          48 => "Tab",
-@@ -901,15 +956,52 @@ fn remember(surface: &Surface, event: &NSEvent) {
+@@ -901,15 +989,52 @@ fn remember(surface: &Surface, event: &NSEvent) {
      surface.keyboard.last.set(Some(Mark::of(event)));
  }
 
@@ -1593,11 +1637,11 @@ index 166fdb2..c33e42f 100644
 +    }
  }
 diff --git a/src/surface.rs b/src/surface.rs
-index b5a35b3..82fe6af 100644
+index b5a35b3..f4d2442 100644
 --- a/src/surface.rs
 +++ b/src/surface.rs
 @@ -1,3 +1,4 @@
-+// Modified for Kumochi: committed reader scroll samples and sensitive inputs (docs/development/shell-nsh.md).
++// Modified for Kumochi: committed reader scroll samples, sensitive inputs and waiting batches a typed key applies (docs/development/shell-nsh.md).
  //! One surface: an engine thread and the views it mounts on the main
  //! thread.
  //!
@@ -1618,15 +1662,18 @@ index b5a35b3..82fe6af 100644
      pub(crate) appearance: Cell<nsh_core::platform::Appearance>,
      /// The directory `import()` chunks load from ([`crate::AppOptions::chunks`]).
      pub(crate) chunks: RefCell<Option<PathBuf>>,
-@@ -421,6 +424,7 @@ pub(crate) struct Surface {
+@@ -421,6 +424,10 @@ pub(crate) struct Surface {
      pub(crate) keymap: crate::keymap::KeymapState,
      /// Raw keys of focused custom views ([`crate::keyboard`]).
      pub(crate) keyboard: crate::keyboard::KeyboardState,
 +    pub(crate) pending_sensitive_focus: RefCell<Vec<Weak<crate::text_input::InputState>>>,
++    /// Inputs the batch being applied mounted with `autoFocus`
++    /// ([`crate::text_input::batch_applied`]).
++    pub(crate) mounted_focus: RefCell<Vec<Weak<crate::text_input::InputState>>>,
      pub(crate) file_drop: crate::file_drop::State,
      /// The GPU device and the shader views rendering ([`crate::shader`]).
      pub(crate) shaders: crate::shader::Shaders,
-@@ -474,6 +478,8 @@ impl Surface {
+@@ -474,6 +481,8 @@ impl Surface {
              selection: Default::default(),
              engine: RefCell::new(None),
              control: RefCell::new(None),
@@ -1635,15 +1682,16 @@ index b5a35b3..82fe6af 100644
              rx: RefCell::new(None),
              pending: RefCell::new(Arc::new(AtomicBool::new(false))),
              environment: Cell::new(environment),
-@@ -522,6 +528,7 @@ impl Surface {
+@@ -522,6 +531,8 @@ impl Surface {
              native: Default::default(),
              keymap: Default::default(),
              keyboard: Default::default(),
 +            pending_sensitive_focus: RefCell::default(),
++            mounted_focus: RefCell::default(),
              file_drop: Default::default(),
              chrome: Default::default(),
              main_window: Default::default(),
-@@ -545,9 +552,22 @@ impl Surface {
+@@ -545,9 +556,22 @@ impl Surface {
          });
          crate::keyboard::install(&surface);
          crate::input::install(&surface);
@@ -1666,7 +1714,7 @@ index b5a35b3..82fe6af 100644
      /// A surface without the process-wide event monitors, for unit tests
      /// that mount views without starting AppKit.
      #[cfg(test)]
-@@ -558,6 +578,11 @@ impl Surface {
+@@ -558,6 +582,11 @@ impl Surface {
          Self::detached(mtm, environment)
      }
 
@@ -1678,15 +1726,16 @@ index b5a35b3..82fe6af 100644
      /// The surface's key ([`Surface::with_key`]).
      pub(crate) fn key(&self) -> u64 {
          self.key
-@@ -663,6 +688,7 @@ impl Surface {
+@@ -663,6 +692,8 @@ impl Surface {
          self.queued.borrow_mut().clear();
          self.resize_late.set(false);
          self.frame_callbacks.borrow_mut().clear();
 +        self.pending_sensitive_focus.borrow_mut().clear();
++        self.mounted_focus.borrow_mut().clear();
          self.background_frames.set(0);
          self.cosmetic_frames.set(0);
          crate::shader::clear(self);
-@@ -685,9 +711,24 @@ impl Surface {
+@@ -685,9 +716,24 @@ impl Surface {
 
      /// Sends an event to JS.
      pub(crate) fn event(&self, id: NodeId, kind: EventKind, payload: EventPayload) {
@@ -1711,7 +1760,7 @@ index b5a35b3..82fe6af 100644
      /// Shows fatal app errors with `f` (development hosts).
      #[cfg(feature = "dev")]
      pub(crate) fn set_error_handler(&self, f: ErrorHandler) {
-@@ -957,7 +998,10 @@ impl Surface {
+@@ -957,7 +1003,10 @@ impl Surface {
              }
              // A module's main-thread function: this surface is current
              // while it runs (`crate::native_view`, `crate::presenting_view`).
@@ -1723,7 +1772,7 @@ index b5a35b3..82fe6af 100644
              Message::LoadChunk(id) => {
                  // The chunk's file name is its id: `is_chunk_name`
                  // (nsh-js) restricted it to a plain `<stem>.js`, so this
-@@ -1012,6 +1056,7 @@ impl Surface {
+@@ -1012,6 +1061,7 @@ impl Surface {
      }
 
      fn apply_batch(self: &Rc<Self>, batch: &MountBatch) {
@@ -1731,7 +1780,23 @@ index b5a35b3..82fe6af 100644
          // A batch may change what a running frame callback has left (a
          // transition retargeted, a scroll view told to scroll) without
          // adding one: their deadlines are of before it, so each runs again
-@@ -1205,6 +1250,10 @@ impl Surface {
+@@ -1043,9 +1093,15 @@ impl Surface {
+         }
+         crate::access::batch_applied();
+         crate::window::batch_applied(self);
++        crate::text_input::batch_applied(self);
+         crate::popup::sync(self);
+     }
+
++    /// Whether a batch is being applied ([`Surface::apply`]).
++    pub(crate) fn applying(&self) -> bool {
++        self.applying.get()
++    }
++
+     /// Writes the animated values to the views and reports finished
+     /// animations.
+     pub(crate) fn write_animations(&self) {
+@@ -1205,6 +1261,10 @@ impl Surface {
      }
 
      pub(crate) fn ensure_ticking(self: &Rc<Self>) {
@@ -1742,7 +1807,7 @@ index b5a35b3..82fe6af 100644
          if !self.wants_frames() {
              if self.perf.borrow().is_none() {
                  return;
-@@ -1452,6 +1501,13 @@ impl Surface {
+@@ -1452,6 +1512,13 @@ impl Surface {
          });
      }
 
@@ -1756,7 +1821,43 @@ index b5a35b3..82fe6af 100644
      /// Whether `nsh test --target` drives the app ([`Surface::set_test_model`]).
      pub(crate) fn testing(&self) -> bool {
          #[cfg(feature = "dev")]
-@@ -1763,6 +1819,66 @@ mod tests {
+@@ -1586,6 +1653,35 @@ impl Surface {
+         applied
+     }
+
++    /// Whether batches wait for a frame or for the drain the engine asked
++    /// for ([`Surface::apply_waiting`]).
++    pub(crate) fn waiting(&self) -> bool {
++        !self.queued.borrow().is_empty() || self.rx.borrow().as_ref().is_some_and(|rx| !rx.is_empty())
++    }
++
++    /// Applies the batches waiting for a frame now, for a typed key that must
++    /// reach the focus they leave ([`crate::keyboard`]). Never inside a batch
++    /// or a frame's callbacks, which a nested run loop can leave running.
++    pub(crate) fn apply_waiting(self: &Rc<Self>) {
++        if self.applying.get() || self.ticking.get() > 0 {
++            return;
++        }
++        // What the engine sent since comes in order, behind what waits.
++        self.drain();
++        let applied = quiet(|| {
++            let applied = self.apply_queued(Duration::MAX);
++            if applied {
++                self.write_animations();
++                self.revisit();
++            }
++            applied
++        });
++        if applied {
++            crate::text_input::sync(self);
++            self.ensure_ticking();
++        }
++    }
++
+     /// `view`, already marked stale, is drawn at the next pass if it can be
+     /// seen. It may be placed while a batch holds the mounter, which is why
+     /// it waits here.
+@@ -1763,6 +1859,130 @@ mod tests {
 
      use super::{frame_rate_range, keeper_runs_frame, keeper_wait, vsync_at};
 
@@ -1818,6 +1919,70 @@ index b5a35b3..82fe6af 100644
 +        assert_eq!(retry_after(Some(11), false), Next::Done);
 +        assert_eq!(retry_after(Some(ROOT_ID), false), Next::Done);
 +        assert_eq!(retry_after(None, true), Next::Done);
++    }
++
++    #[test]
++    fn a_typed_key_applies_the_batches_waiting_for_a_frame_first() {
++        use nsh_core::{MountBatch, MountItem, ViewKind};
++        use objc2_app_kit::NSEventModifierFlags as Flags;
++
++        use super::Message;
++
++        let _guard = crate::text::detached_views_lock();
++        let surface = crate::text::mounted_surface();
++        let waiting = || {
++            let item = MountItem::Create {
++                id: 21,
++                kind: ViewKind::View,
++            };
++            surface.queued.borrow_mut().push_back(Message::Batch(
++                MountBatch { items: vec![item] },
++                None,
++                Default::default(),
++            ));
++        };
++        waiting();
++        let key = |code, chars, flags| {
++            let key = crate::keyboard::test_key(code, chars, chars, flags);
++            crate::keyboard::press(&surface, &key);
++            surface.mounter.borrow().views.contains_key(&21)
++        };
++        let press = |flags| key(0, "a", flags);
++        // A shortcut, Backspace or Return leaves them waiting, and so does a
++        // key typed inside a batch or a frame's callbacks (a nested run loop).
++        assert!(!press(Flags::Command));
++        assert!(!key(49, " ", Flags::Control));
++        // Space with no text field holding the keyboard (no window here).
++        assert!(!key(49, " ", Flags::empty()));
++        assert!(!key(51, "\u{7f}", Flags::empty()));
++        assert!(!key(36, "\r", Flags::empty()));
++        surface.applying.set(true);
++        assert!(!press(Flags::empty()));
++        surface.applying.set(false);
++        surface.ticking.set(1);
++        assert!(!press(Flags::empty()));
++        surface.ticking.set(0);
++        // A batch sent but not drained yet comes too, behind the waiting one:
++        // it puts a view into the view the waiting batch makes.
++        let (tx, rx) = crossbeam_channel::unbounded();
++        *surface.rx.borrow_mut() = Some(rx);
++        let items = vec![
++            MountItem::Create {
++                id: 22,
++                kind: ViewKind::View,
++            },
++            MountItem::Insert {
++                parent: 21,
++                child: 22,
++                before: None,
++            },
++        ];
++        tx.send(Message::Batch(MountBatch { items }, None, Default::default()))
++            .expect("the surface's channel");
++        assert!(press(Flags::empty()));
++        let parent = surface.mounter.borrow().views[&22].parent_view().map(|v| v.id());
++        assert_eq!(parent, Some(21));
++        assert!(surface.queued.borrow().is_empty());
 +    }
 +
      #[test]
@@ -1936,18 +2101,18 @@ index c6ec59a..7cb1546 100644
  }
  
 diff --git a/src/text_input.rs b/src/text_input.rs
-index c6bf889..7506e51 100644
+index c6bf889..a6ca0e4 100644
 --- a/src/text_input.rs
 +++ b/src/text_input.rs
 @@ -1,3 +1,4 @@
-+// Modified for Kumochi: input write stamps; sensitive inputs (docs/development/shell-nsh.md).
++// Modified for Kumochi: input write stamps; sensitive inputs; auto focus as its batch ends (docs/development/shell-nsh.md).
  //! Text inputs: an `NSTextField` (single line; `NSSecureTextField` for
  //! `secureTextEntry`) or an `NSTextView` in an `NSScrollView`
  //! (`multiline`) at the content box the core laid out (inside padding and
 @@ -56,6 +57,13 @@
  //! Input accessory views (`inputAccessoryViewID`) belong over a software
  //! keyboard and have no meaning on the desktop: they are never shown.
- 
+
 +mod sensitive;
 +pub use sensitive::bind_sensitive;
 +pub(crate) use sensitive::group::{
@@ -1999,7 +2164,7 @@ index c6bf889..7506e51 100644
              Editor::Area { view, .. } => Some(Retained::from(&***view as &NSText)),
          }
 @@ -177,6 +190,7 @@ impl Editor {
- 
+
      fn ns_text(&self) -> Retained<NSString> {
          match self {
 +            Editor::Sensitive(_) => NSString::new(),
@@ -2017,7 +2182,7 @@ index c6bf889..7506e51 100644
          Some((r.location as u32, (r.location + r.length) as u32))
      }
 @@ -273,6 +290,10 @@ impl Editor {
- 
+
      /// Selects `start..end` (UTF-16, clamped to the text).
      fn select(&self, start: u32, end: u32) -> bool {
 +        if let Editor::Sensitive(field) = self {
@@ -2058,7 +2223,7 @@ index c6bf889..7506e51 100644
 @@ -340,10 +368,17 @@ impl Editor {
          }
      }
- 
+
 +    fn can_focus(&self) -> bool {
 +        !matches!(self, Editor::Sensitive(field) if field.editable().is_none())
 +    }
@@ -2076,7 +2241,7 @@ index c6bf889..7506e51 100644
 @@ -372,6 +407,12 @@ struct Lift {
      alpha: f32,
  }
- 
+
 +#[derive(Clone, Copy, PartialEq, Eq)]
 +enum PendingFocus {
 +    Automatic,
@@ -2111,7 +2276,7 @@ index c6bf889..7506e51 100644
      /// marked text.
 @@ -514,6 +559,11 @@ impl Ctx {
      }
- 
+
      fn key_press(&self, key: &str) {
 +        if !matches!(key, "Enter" | "Escape" | "Backspace")
 +            && self.input.upgrade().is_some_and(|input| input.sensitive())
@@ -2189,7 +2354,7 @@ index c6bf889..7506e51 100644
              if let Some((start, end)) = pending {
 @@ -872,16 +933,36 @@ impl Ctx {
      }
- 
+
      /// Submits the input's live draft value (`blur`: and unfocuses it).
 -    fn submit_editing(&self, input: &InputState, blur: bool) {
 +    fn submit_editing(&self, input: &InputState, blur: bool) -> bool {
@@ -2223,7 +2388,7 @@ index c6bf889..7506e51 100644
          }
 +        true
      }
- 
+
      /// Return submitted the input (`blur`: and unfocuses it).
 @@ -937,6 +1018,7 @@ impl Ctx {
              return false;
@@ -2249,7 +2414,7 @@ index c6bf889..7506e51 100644
 +            SubmitBehavior::BlurAndSubmit => self.submit_editing(&input, true),
          }
      }
- 
+
 @@ -1040,6 +1116,9 @@ impl Ctx {
          let Some(input) = self.user_edit() else {
              return true;
@@ -2274,7 +2439,7 @@ index c6bf889..7506e51 100644
              }
 @@ -3051,6 +3127,10 @@ define_class!(
  );
- 
+
  impl InputState {
 +    pub(crate) fn sensitive(&self) -> bool {
 +        self.config.borrow().sensitive
@@ -2286,7 +2451,7 @@ index c6bf889..7506e51 100644
 @@ -3137,12 +3217,17 @@ impl InputState {
          self.cx.caret_later();
      }
- 
+
 -    /// JS's text, unless the user typed since JS saw `count`.
 -    fn apply_value(&self, text: &str, count: u32) {
 -        if count < self.count.get() || self.editor.borrow().text() == text {
@@ -2304,7 +2469,7 @@ index c6bf889..7506e51 100644
          }
 -        self.replace_text(text);
      }
- 
+
      /// The text color: an animated one over the config's.
 @@ -3310,10 +3395,12 @@ pub(crate) fn create(surface: &Rc<Surface>, view: &NshView) {
              placeholder,
@@ -2320,7 +2485,7 @@ index c6bf889..7506e51 100644
              clipping: Cell::new(false),
              marking: Cell::new(false),
 @@ -3606,6 +3693,9 @@ fn new_editor(
- 
+
  impl Drop for InputState {
      fn drop(&mut self) {
 +        if let Editor::Sensitive(field) = self.editor.get_mut() {
@@ -2359,11 +2524,11 @@ index c6bf889..7506e51 100644
 +    }
      input.clear_undo(&editor);
  }
- 
-@@ -4357,9 +4456,59 @@ fn placeholder(
+
+@@ -4357,9 +4456,84 @@ fn placeholder(
      }
  }
- 
+
 +fn defer_focus(surface: &Surface, input: &Rc<InputState>, intent: PendingFocus) {
 +    let mut pending = surface.pending_sensitive_focus.borrow_mut();
 +    pending.retain(|weak| {
@@ -2416,11 +2581,36 @@ index c6bf889..7506e51 100644
  fn auto_focus(surface: &Rc<Surface>, input: &Rc<InputState>) {
 +    if input.sensitive() {
 +        defer_focus(surface, input, PendingFocus::Automatic);
++    } else if surface.applying() {
++        surface.mounted_focus.borrow_mut().push(Rc::downgrade(input));
++        return;
 +    }
++    focus_on_draw(surface, input);
++}
++
++/// The batch is whole: the inputs it mounted with `autoFocus` take focus in
++/// its turn, before a key typed after it arrives. One not in a window yet, or
++/// in an anchored overlay whose panel takes its view later, waits for a draw.
++pub(crate) fn batch_applied(surface: &Rc<Surface>) {
++    for input in surface.mounted_focus.take().iter().filter_map(Weak::upgrade) {
++        let overlay = input.cx.get().is_some_and(|(_, view, _)| {
++            std::iter::successors(Some(view), NshView::parent_view)
++                .any(|v| v.state().props().overlay_anchor.is_some())
++        });
++        let shown = !overlay && input.editor.borrow().responder().window().is_some();
++        if shown {
++            input.focus_editor(false);
++        } else {
++            focus_on_draw(surface, &input);
++        }
++    }
++}
++
++fn focus_on_draw(surface: &Rc<Surface>, input: &Rc<InputState>) {
      let weak = Rc::downgrade(input);
      let mut frames = 0;
      surface.add_draw_callback(move |_, _| {
-@@ -4368,11 +4517,21 @@ fn auto_focus(surface: &Rc<Surface>, input: &Rc<InputState>) {
+@@ -4368,11 +4542,21 @@ fn auto_focus(surface: &Rc<Surface>, input: &Rc<InputState>) {
              return false;
          };
          let editor = input.editor.borrow().clone();
@@ -2444,8 +2634,8 @@ index c6bf889..7506e51 100644
          false
      });
  }
-@@ -4489,7 +4648,103 @@ fn surroundings(view: &NshView, bounds: Bounds<Points>, content: Bounds<Points>)
- 
+@@ -4489,7 +4673,103 @@ fn surroundings(view: &NshView, bounds: Bounds<Points>, content: Bounds<Points>)
+
  fn set_hidden(input: &InputState, hidden: bool) {
      if input.pad.isHidden() != hidden {
 +        if let Editor::Sensitive(field) = &*input.editor.borrow() {
@@ -2547,8 +2737,8 @@ index c6bf889..7506e51 100644
 +        }
      }
  }
- 
-@@ -4550,6 +4805,7 @@ fn place(view: &NshView, input: &InputState) {
+
+@@ -4550,6 +4830,7 @@ fn place(view: &NshView, input: &InputState) {
      }
      let editor = input.editor.borrow();
      match &*editor {
@@ -2556,7 +2746,7 @@ index c6bf889..7506e51 100644
          Editor::Line { field, .. } => {
              // One line, centered in the box as UIKit centers it; a box
              // shorter than the line grows around its center. The cell
-@@ -5056,21 +5312,46 @@ pub(crate) fn current_text(view: &NshView) -> Option<String> {
+@@ -5056,21 +5337,46 @@ pub(crate) fn current_text(view: &NshView) -> Option<String> {
  /// `InputValue`: JS's text, unless the user typed since JS saw `count`;
  /// during a composition it waits for the composition to end. True when it
  /// is dropped as stale now: a selection JS set with it is stale too.
@@ -2580,7 +2770,7 @@ index c6bf889..7506e51 100644
 +    input.apply_value(text, count, stamp);
      stale
  }
- 
+
 +/// What an app value does to the field.
 +#[derive(Debug, PartialEq, Eq)]
 +enum Fate {
@@ -2606,7 +2796,7 @@ index c6bf889..7506e51 100644
  /// The view's animated values changed (a frame of a native animation):
  /// applies an animated text color to the editor.
  pub(crate) fn animated(view: &NshView) {
-@@ -5084,6 +5365,7 @@ pub(crate) fn animated(view: &NshView) {
+@@ -5084,6 +5390,7 @@ pub(crate) fn animated(view: &NshView) {
      }
      let color = input.text_color();
      match &*input.editor.borrow() {
@@ -2614,7 +2804,7 @@ index c6bf889..7506e51 100644
          Editor::Line { field, .. } => {
              field.setTextColor(Some(&color));
              match field.currentEditor() {
-@@ -5125,18 +5407,39 @@ pub(crate) fn accessibility_element(view: &NshView) -> Retained<NSView> {
+@@ -5125,18 +5432,39 @@ pub(crate) fn accessibility_element(view: &NshView) -> Retained<NSView> {
          .input
          .as_ref()
          .map(|i| i.editor.borrow().clone());
@@ -2637,7 +2827,7 @@ index c6bf889..7506e51 100644
      }
 +    focus(view);
  }
- 
+
  /// `focus()`.
  pub(crate) fn focus(view: &NshView) {
      let input = view.state().input.clone();
@@ -2658,8 +2848,8 @@ index c6bf889..7506e51 100644
 +        focus_claimed(&surface, view);
      }
  }
- 
-@@ -5144,6 +5447,7 @@ pub(crate) fn focus(view: &NshView) {
+
+@@ -5144,6 +5472,7 @@ pub(crate) fn focus(view: &NshView) {
  pub(crate) fn blur(view: &NshView) {
      let input = view.state().input.clone();
      if let Some(input) = input {
@@ -2667,7 +2857,7 @@ index c6bf889..7506e51 100644
          input.cx.unfocus();
      }
  }
-@@ -5151,6 +5455,11 @@ pub(crate) fn blur(view: &NshView) {
+@@ -5151,6 +5480,11 @@ pub(crate) fn blur(view: &NshView) {
  /// Unfocuses whatever input of the surface has focus, in any of its
  /// windows (the main one and the app's own).
  pub(crate) fn blur_all(surface: &Rc<Surface>) {
@@ -2679,7 +2869,7 @@ index c6bf889..7506e51 100644
      let roots = std::iter::once(surface.root.clone()).chain(crate::window::roots(surface));
      for root in roots {
          if let Some(window) = root.ns().window()
-@@ -5245,9 +5554,11 @@ pub(crate) fn editing_in(root: &NshView) -> bool {
+@@ -5245,9 +5579,11 @@ pub(crate) fn editing_in(root: &NshView) -> bool {
      else {
          return false;
      };
@@ -2692,9 +2882,9 @@ index c6bf889..7506e51 100644
 +            .downcast_ref::<NSView>()
 +            .is_some_and(|v| crate::view::is_descendant(v, root))
  }
- 
+
  /// Clips a replacement to the characters left by the selected range.
-@@ -5308,6 +5619,10 @@ pub(crate) fn paste(view: &NshView) {
+@@ -5308,6 +5644,10 @@ pub(crate) fn paste(view: &NshView) {
      let Some(input) = view.state().input.clone() else {
          return;
      };
@@ -2705,10 +2895,10 @@ index c6bf889..7506e51 100644
      let Some(editor) = input.editor.borrow().editing() else {
          return;
      };
-@@ -5381,6 +5696,17 @@ fn input_text(string: &NSString, range: NSRange) -> String {
+@@ -5381,6 +5721,17 @@ fn input_text(string: &NSString, range: NSRange) -> String {
  mod tests {
      use super::*;
- 
+
 +    /// An app value the field already shows only takes its stamp, even when it is stale; one the
 +    /// user typed past is dropped; any other is shown.
 +    #[test]
@@ -8348,3 +8538,21 @@ index 9dd14ad..6e95c98 100644
              EventPayload::file_failed(id, "not supported")
          }
      };
+diff --git a/src/keymap.rs b/src/keymap.rs
+index 248fd53..6a200aa 100644
+--- a/src/keymap.rs
++++ b/src/keymap.rs
+@@ -1,3 +1,4 @@
++// Modified for Kumochi: the composition check the key monitor shares (docs/development/shell-nsh.md).
+ //! The app's keyboard shortcuts (`nsh/keymap`): the table the engine
+ //! mounts ([`MountItem::Keymap`](nsh_core::MountItem::Keymap)) and the
+ //! match of every key against it on the spot.
+@@ -211,7 +212,7 @@ pub(crate) fn menu_keystroke(role: nsh_core::desktop::MenuRole) -> Option<Keystr
+ /// Backspace deletes a letter of the composition, Return and Space
+ /// commit it, arrows move through its candidates. A binding taking one
+ /// first would leave the composition stuck.
+-fn composing(window: &NSWindow) -> bool {
++pub(crate) fn composing(window: &NSWindow) -> bool {
+     crate::popup::focus_window(window)
+         .firstResponder()
+         .is_some_and(|responder| {
