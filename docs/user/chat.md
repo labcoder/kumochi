@@ -59,9 +59,11 @@ the top. End, or **Latest ↓**, returns to the newest message. You can select a
 text. Moving between the panel and the window, or closing and reopening them, keeps your place.
 If messages can't load, **Try again** reads them again; it never resends a message.
 
-Once an answer is complete it shows its formatting: headings, lists, links, `inline code`, code
-blocks and tables, which scroll sideways when they're wider than the chat. While it's still
-being written you see its plain text. **Copy** at a code block's top right copies the code
+As Kumo writes, completed paragraphs show their formatting. Headings, list markers and code
+start to take shape right away. Within the paragraph being written, you still see marks like
+`**` until the paragraph ends. Selecting text holds the formatting in place while new words
+arrive. When the answer is complete, wide code blocks and tables scroll sideways.
+**Copy** at a code block's top right copies the code
 and tells you if the clipboard refused it. Only web and email links open, in your browser or
 mail app; Kumochi never opens a file, a folder or another app from an answer, and says so.
 Tab reaches each link of an answer in reading order, and Enter opens it; screen readers name it

@@ -404,9 +404,9 @@ fn audible_segments_do_not_join_separate_silent_lines() {
 mod ingress {
     use std::time::{Duration, Instant};
 
-    use kumochi_protocol::message::{DataToShell, Phase, RunId, SegmentId, ThreadId};
+    use kumochi_protocol::message::{DataToShell, Phase, RunId, SegmentId, ThreadId, Work};
 
-    use super::level;
+    use super::{level, level_with};
     use crate::runs::Runs;
 
     const RUN: RunId = RunId(1);
@@ -637,6 +637,50 @@ mod ingress {
             view.unspoken(1).collect::<Vec<_>>(),
             std::slice::from_ref(&(0..2))
         );
+    }
+
+    #[test]
+    fn an_unspoken_segment_names_only_its_part_after_work() {
+        let mut runs = Runs::for_chat_history();
+        runs.apply_state(RUN, ThreadId(1), Phase::Answering, None);
+        for message in [
+            DataToShell::ReplySpeech {
+                run: RUN,
+                spoken: true,
+            },
+            DataToShell::AssistantText {
+                run: RUN,
+                delta: "First. ".into(),
+            },
+            DataToShell::ReplySegment {
+                run: RUN,
+                segment: SegmentId(0),
+                text_end: 7,
+            },
+            DataToShell::Work {
+                run: RUN,
+                work: Work::Note("Drawing".into()),
+            },
+            DataToShell::AssistantText {
+                run: RUN,
+                delta: "Second.".into(),
+            },
+            DataToShell::ReplySegment {
+                run: RUN,
+                segment: SegmentId(1),
+                text_end: 14,
+            },
+        ] {
+            runs.apply_data(message, 1);
+        }
+        runs.frontier(level_with(Some(1), Some(1), &[1]), Instant::now());
+        let shown = runs.shown().expect("the run shows");
+        assert!(shown.pacing.paced());
+        assert_eq!((shown.part(0).0, shown.part(1).0), ("First. ", "Second."));
+        assert_eq!(shown.unspoken(0).next(), None);
+        let mut after = shown.unspoken(1);
+        assert_eq!(after.next(), Some(0..7));
+        assert_eq!(after.next(), None);
     }
 
     #[test]

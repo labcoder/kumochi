@@ -1,6 +1,7 @@
 //! The Voice rows shared by the standalone Settings window and the panel.
 
 use kumochi_protocol::message::{PartState, SttUnload, UserError};
+use kumochi_shell_core::button::Size as ButtonSize;
 use kumochi_shell_core::settings::{
     STT_UNLOAD_OPTIONS, VoiceAction, VoiceIntent, VoiceModel, VoicePreference, VoiceSection,
 };
@@ -18,7 +19,7 @@ use super::super::shell::voice_settings::{
 };
 use super::{Mode, line};
 use crate::platform::{Aids as _, Os};
-use crate::ui::button::{Kind, action, action_button, compact};
+use crate::ui::button::{Kind, action, action_button, compact, wrap_label};
 use crate::ui::dropdown::dropdown;
 use crate::ui::setting::{action_strip, row, title};
 use crate::ui::switch::switch;
@@ -285,7 +286,7 @@ pub(super) fn content(
             hearing,
             mode,
         ))
-        .child(microphone(screen, mic))
+        .child(microphone(screen, mic, mode))
         .children((mode == Mode::Welcome).then(|| microphone_check(screen, check)))
         .child(toggle(
             local(Text::SpeakAnswersAloud),
@@ -414,6 +415,10 @@ fn microphone_check(
                 Kind::Secondary,
                 || false,
             )
+            .style_when(
+                || font_scale() > 1.0,
+                |style| wrap_label(style, ButtonSize::Default),
+            )
             .on_press(move || {
                 press(if read().0.listening {
                     VoicePress::StopCheck
@@ -431,7 +436,10 @@ fn microphone_check(
                     })
                 })
             });
-            row(local(Text::OnboardingVoiceCheck), said, |_| button)
+            row(local(Text::OnboardingVoiceCheck), said, |_| button).style_when(
+                || font_scale() > 1.0,
+                |style| style.flex_col().items_stretch().gap(px(8.0)),
+            )
         },
     )
 }
@@ -439,6 +447,7 @@ fn microphone_check(
 fn microphone(
     screen: Signal<Screen>,
     press: impl Fn(VoicePress) + Clone + 'static,
+    mode: Mode,
 ) -> impl IntoElement {
     let label = local(Text::VoiceMicrophone);
     let read = move || screen.with(|s| s.voice.as_ref().map(|v| v.microphone.clone()));
@@ -495,12 +504,19 @@ fn microphone(
                     disabled,
                     move || press(VoicePress::MicrophonePrivacy(revision)),
                 )
+                .style_when(
+                    move || mode == Mode::Welcome && font_scale() > 1.0,
+                    |style| wrap_label(style, ButtonSize::Default),
+                )
                 .into_element()
             }
             _ => view().into_element(),
         })
     };
-    row(local(Text::VoiceMicrophone), notes, control)
+    row(local(Text::VoiceMicrophone), notes, control).style_when(
+        move || mode == Mode::Welcome && font_scale() > 1.0,
+        |style| style.flex_col().items_stretch().gap(px(8.0)),
+    )
 }
 
 /// Where the saved microphone sits in its dropdown: the system default first, then each device.
@@ -800,7 +816,7 @@ mod tests {
             });
             let screen = signal(unplugged());
             view()
-                .child(microphone(screen, |_| {}))
+                .child(microphone(screen, |_| {}, Mode::Settings))
                 .child(idle(screen, |_| {}))
                 .child(toggle(
                     local(Text::SpeakAnswersAloud),

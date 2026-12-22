@@ -57,12 +57,27 @@ fn kumo_names(m: &Mounted) -> Vec<String> {
     let mut names: Vec<String> = m
         .props
         .values()
+        .filter(|p| !p.accessibility.hidden)
         .filter_map(|p| p.accessibility.label.as_deref())
         .filter(|label| label.starts_with("Kumo: "))
         .map(str::to_owned)
         .collect();
     names.sort();
     names
+}
+
+fn writing_name(m: &Mounted, id: NodeId) -> Option<Arc<str>> {
+    let append = &m.props[&id].accessibility;
+    assert!(
+        append.hidden,
+        "the append label is not exposed independently"
+    );
+    assert_eq!(
+        kumo_names(m),
+        [append.label.as_deref().expect("the cached append name")],
+        "only the grouped Text exposes the live name"
+    );
+    append.label.clone()
 }
 
 enum Change {
@@ -1060,7 +1075,7 @@ fn a_paced_reply_is_not_announced_until_speech_opens_it() {
                 .map(|_| id)
         })
         .expect("the live text is mounted");
-    let name = |m: &Mounted| m.props[&id].accessibility.label.clone();
+    let name = |m: &Mounted| writing_name(m, id);
     let frontier = |m: &mut Mounted,
                     started: Option<u32>,
                     finished: Option<u32>,
@@ -1463,7 +1478,7 @@ fn a_coalesced_skip_does_not_reannounce_later_speech() {
                 .map(|_| id)
         })
         .expect("the live text is mounted");
-    let name = |m: &Mounted| m.props[&id].accessibility.label.clone();
+    let name = |m: &Mounted| writing_name(m, id);
     let frontier = |m: &mut Mounted, started: u32, finished: u32, unspoken: &[u32]| {
         m.chat.fixture_update(|_, runs| {
             runs.frontier(
