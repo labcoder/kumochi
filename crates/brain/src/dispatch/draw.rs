@@ -487,7 +487,7 @@ mod tests {
         ));
         let steps: Vec<_> = records
             .iter()
-            .filter_map(|record| match record {
+            .filter_map(|record| match &record.record {
                 Record::Step(step) => Some(step.id.as_str()),
                 _ => None,
             })
