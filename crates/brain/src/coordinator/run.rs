@@ -4,6 +4,7 @@
 
 use std::borrow::Cow;
 use std::fmt;
+use std::time::Duration;
 
 use kumochi_protocol::message::{
     DataToShell, MAX_STEP_LABEL, MAX_STEPS, Phase, RunId, SceneId, Step, ThreadId, Work,
@@ -129,6 +130,11 @@ impl Coordinator {
         }
         let current = self.current(run)?;
         match event {
+            TurnEvent::Began => {
+                if std::mem::take(&mut current.loading) {
+                    self.rearm(run, Duration::ZERO, effects);
+                }
+            }
             TurnEvent::TextDelta(delta) => self.text(key, &delta, effects)?,
             TurnEvent::TextClosed => self.text_closed(key, effects),
             TurnEvent::TextOpened(TextPhase::Commentary) => current.gate.commentary(),

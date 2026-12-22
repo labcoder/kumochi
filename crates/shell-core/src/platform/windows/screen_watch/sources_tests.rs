@@ -8,12 +8,14 @@ use async_channel::Receiver;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Accessibility::HWINEVENTHOOK;
 use windows::Win32::UI::WindowsAndMessaging::{
-    EVENT_SYSTEM_FOREGROUND, IsWindow, RI_MOUSE_BUTTON_4_DOWN, RI_MOUSE_BUTTON_4_UP,
-    RI_MOUSE_BUTTON_5_DOWN, RI_MOUSE_BUTTON_5_UP, RI_MOUSE_HWHEEL, RI_MOUSE_MIDDLE_BUTTON_DOWN,
-    RI_MOUSE_MIDDLE_BUTTON_UP, RI_MOUSE_RIGHT_BUTTON_DOWN, RI_MOUSE_RIGHT_BUTTON_UP,
+    EVENT_SYSTEM_FOREGROUND, HSHELL_WINDOWACTIVATED, HSHELL_WINDOWCREATED, IsWindow,
+    RI_MOUSE_BUTTON_4_DOWN, RI_MOUSE_BUTTON_4_UP, RI_MOUSE_BUTTON_5_DOWN, RI_MOUSE_BUTTON_5_UP,
+    RI_MOUSE_HWHEEL, RI_MOUSE_MIDDLE_BUTTON_DOWN, RI_MOUSE_MIDDLE_BUTTON_UP,
+    RI_MOUSE_RIGHT_BUTTON_DOWN, RI_MOUSE_RIGHT_BUTTON_UP,
 };
 use windows::core::HSTRING;
 
+use super::super::super::activation;
 use super::{
     Armed, Ending, MOUSE_WATCH, Mouse, Native, Registration, ScreenSources, Shared, Win32, window,
 };
@@ -195,6 +197,88 @@ fn the_hook_compares_what_is_in_front_with_the_app_the_start_found() {
     assert!(second.take_foreground());
     assert!(!first.is_set());
     assert_eq!(wakes.len(), 3, "the click, then one switch per watch");
+}
+
+/// Windows sends no foreground notice when a window that opened behind another app first comes
+/// forward; the shell's activation message is the only word of it.
+#[test]
+fn the_shells_activation_clears_the_marks_when_no_notice_comes() {
+    super::super::FRONT.set(in_front);
+    let ours = std::process::id();
+    let (editor, opened_behind) = (ours.wrapping_add(4), ours.wrapping_add(8));
+    let (events, wakes) = super::super::tests::wake();
+    let mut native = Win32 {
+        shared: Arc::default(),
+        hook: None,
+        activations: None,
+    };
+    assert!(!native.hooked(HWINEVENTHOOK::default()));
+    assert!(
+        native.activations.is_none(),
+        "a refused hook leaves nothing"
+    );
+    assert!(native.hook());
+    let bit = Changed::default();
+    IN_FRONT.set(editor);
+    super::super::arm(bit.clone(), events, TalkHeld::default());
+    super::super::seed();
+    let say = |front, code| {
+        IN_FRONT.set(front);
+        if let Some(activations) = &native.activations {
+            activations.say(code);
+        }
+        (bit.is_set(), wakes.len())
+    };
+    assert_eq!(say(ours, HSHELL_WINDOWACTIVATED), (false, 0), "our window");
+    assert_eq!(say(editor, HSHELL_WINDOWACTIVATED), (false, 0), "a return");
+    assert_eq!(
+        say(opened_behind, HSHELL_WINDOWCREATED),
+        (false, 0),
+        "only opened"
+    );
+    assert_eq!(
+        say(opened_behind, HSHELL_WINDOWACTIVATED),
+        (true, 1),
+        "came forward"
+    );
+    assert!(
+        bit.take_foreground() && !bit.is_set(),
+        "only the foreground bit"
+    );
+    super::super::disarm();
+    assert!(native.unhook());
+    assert!(native.activations.is_none(), "nothing listens after a stop");
+}
+
+#[test]
+fn the_marks_make_no_second_listener_while_a_shell_s_own_runs() {
+    static SHELL: fn() = super::super::activated;
+    super::super::FRONT.set(in_front);
+    let (editor, opened_behind) = (std::process::id() + 4, std::process::id() + 8);
+    let (events, wakes) = super::super::tests::wake();
+    let mut native = Win32 {
+        shared: Arc::default(),
+        hook: None,
+        activations: None,
+    };
+    let shell = activation::Listener::new(&SHELL).expect("listening");
+    assert!(native.hook());
+    assert!(native.activations.is_none(), "the shell's passes them on");
+    let bit = Changed::default();
+    IN_FRONT.set(editor);
+    super::super::arm(bit.clone(), events, TalkHeld::default());
+    super::super::seed();
+    IN_FRONT.set(opened_behind);
+    shell.say(HSHELL_WINDOWACTIVATED);
+    assert!(bit.take_foreground());
+    assert_eq!(wakes.len(), 1);
+    super::super::disarm();
+    assert!(native.unhook());
+
+    drop(shell);
+    assert!(native.hook());
+    assert!(native.activations.is_some(), "without one the marks listen");
+    assert!(native.unhook());
 }
 
 #[test]
@@ -814,6 +898,7 @@ fn a_mouse_thread_that_ends_invalidates_its_armed_watch_once() {
     let native = Win32 {
         shared: Arc::clone(&shared),
         hook: None,
+        activations: None,
     };
     assert!(!native.arm(Changed::default()));
     assert!(shared.pending().is_empty());
@@ -899,7 +984,11 @@ fn the_real_sources_register_the_mouse_to_their_own_window_and_leave_nothing() {
     // SAFETY: IsWindow only checks the handle; it never dereferences or changes the window.
     let gone = || !unsafe { IsWindow(Some(target)) }.as_bool();
     assert!(wait(&gone), "the worker's window was destroyed");
-    let probe = Win32 { shared, hook: None };
+    let probe = Win32 {
+        shared,
+        hook: None,
+        activations: None,
+    };
     assert_eq!(probe.registration(), Registration::None);
 }
 
@@ -973,6 +1062,7 @@ fn a_start_before_the_mouse_window_is_published_is_refused_only_for_now() {
     let native = Win32 {
         shared: Arc::clone(&shared),
         hook: None,
+        activations: None,
     };
     let mut sources = ScreenSources::over(native, wake);
     assert_eq!(

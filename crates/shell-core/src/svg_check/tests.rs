@@ -704,3 +704,234 @@ fn a_checked_block_never_prints_its_source() {
         assert!(!debug.contains(bytes), "source bytes leaked: {debug}");
     }
 }
+
+/// Each value the renderer would cut short or ignore without a word, beside a sound twin.
+#[test]
+fn a_value_the_renderer_would_quietly_cut_short_stays_code() {
+    let path = |d: &str| svg(&format!(r#"<path d="{d}"/>"#));
+    let points = |list: &str| svg(&format!(r#"<polyline points="{list}"/>"#));
+    let line = |attributes: &str| svg(&format!(r#"<path d="M0 5h9" {attributes}/>"#));
+    let text = |size: &str| svg(&format!(r#"<text font-size="{size}">a</text>"#));
+    for (name, bad, sound) in [
+        ("a bad command", path("M0 0L5 5X9 9"), path("M0 0L5 5L9 9")),
+        ("a missing number", path("M0 0L5 5L9"), path("M0 0L5 5L9 9")),
+        ("no first move", path("L5 5"), path("M5 5h1")),
+        ("a far point", path("M0 0H1000001"), path("M0 0H1000000")),
+        ("an odd point", points("0 0 5 5 9"), points("0 0 5 5 9 9")),
+        (
+            "a word among points",
+            points("0 0 5 5 x 9"),
+            points("0 0 5 5"),
+        ),
+        (
+            "a word among dashes",
+            line(r#"stroke-dasharray="4 x""#),
+            line(r#"stroke-dasharray="4 2""#),
+        ),
+        (
+            "a negative dash",
+            line(r#"style="stroke-dasharray: 4, -2""#),
+            line(r#"style="stroke-dasharray: 4, 2""#),
+        ),
+        (
+            "an unclosed transform",
+            line(r#"transform="translate(1) rotate(45""#),
+            line(r#"transform="translate(1) rotate(45)""#),
+        ),
+        (
+            "a flat transform",
+            line(r#"transform="scale(0)""#),
+            line(r#"transform="scale(0.001)""#),
+        ),
+        (
+            "a transform onto one line",
+            line(r#"transform="matrix(1 2 2 4 0 0)""#),
+            line(r#"transform="matrix(1 2 2 5 0 0)""#),
+        ),
+        (
+            "an arc cut short",
+            path("M0 0A5 5 0 0 1 9"),
+            path("M0 0A5 5 0 0 1 9 9"),
+        ),
+        (
+            "an arc with a bad flag",
+            path("M0 0A5 5 0 2 1 9 9"),
+            path("M0 0a5 5 0 1 1 9 9zm1 1h1"),
+        ),
+        (
+            "steps that add up too far",
+            path("M600000 0h400001"),
+            path("M600000 0h400000zh400000"),
+        ),
+        ("a bad length", line(r#"dx="1 q""#), line(r#"dx="1 2em""#)),
+        ("text of no size", text("0"), text("1")),
+        (
+            "a negative width",
+            line(r#"stroke-width="-1""#),
+            line(r#"stroke-width="1""#),
+        ),
+    ] {
+        assert_eq!(check(&bad).err(), Some(SvgRefusal::BadGeometry), "{name}");
+        assert_eq!(check(&sound).err(), None, "{name}'s twin");
+    }
+}
+
+/// The renderer turns an arc into more curves the larger its radii, here more than memory holds.
+/// Reading it that way in the shell would never return, so this one is a hang without the fix.
+#[test]
+fn an_arc_is_never_expanded_in_the_shell() {
+    let arc = |radius: &str| svg(&format!(r#"<path d="M0 0A{radius} 5 0 1 1 9 9"/>"#));
+    assert_eq!(check(&arc("1e300")).err(), Some(SvgRefusal::BadGeometry));
+    assert_eq!(check(&arc("1000001")).err(), Some(SvgRefusal::BadGeometry));
+    assert_eq!(check(&arc("1000000")).err(), None);
+}
+
+/// Each would leave a label reading otherwise than its source says, such as 100 for a 10 whose
+/// last zero is hidden. The same property is drawn on the other kind.
+#[test]
+fn text_with_a_property_the_renderer_ignores_there_stays_code() {
+    let resources = r#"<clipPath id="c"><rect width="1" height="1"/></clipPath>
+        <mask id="m" maskUnits="userSpaceOnUse" width="1" height="1"/>"#;
+    let spans = |text: &str, span: &str| {
+        svg(&format!(
+            "{resources}<text {text}>10<tspan {span}>0</tspan></text>"
+        ))
+    };
+    for (name, value) in [
+        ("clip-path", "url(#c)"),
+        ("mask", "url(#m)"),
+        ("opacity", "0"),
+        ("text-rendering", "optimizeSpeed"),
+        ("transform", "scale(2)"),
+        ("writing-mode", "tb"),
+        ("baseline-shift", "super"),
+    ] {
+        let attribute = format!(r#"{name}="{value}""#);
+        let style = format!(r#"style="{name}: {value}""#);
+        let forms = if name == "transform" {
+            vec![attribute]
+        } else {
+            vec![attribute, style]
+        };
+        for form in forms {
+            let (on_text, on_span) = (
+                check(&spans(&form, "")).err(),
+                check(&spans("", &form)).err(),
+            );
+            let (drawn, ignored) = if name == "baseline-shift" {
+                (on_span, on_text)
+            } else {
+                (on_text, on_span)
+            };
+            assert_eq!(drawn, None, "{form}");
+            assert_eq!(ignored, Some(SvgRefusal::Ignored), "{form}");
+        }
+    }
+}
+
+#[test]
+fn a_name_the_renderer_ignores_stays_code() {
+    for (attribute, refusal) in [
+        (r#"pathLength="100""#, SvgRefusal::UnlistedAttribute),
+        (r#"fr="1""#, SvgRefusal::UnlistedAttribute),
+        (r#"white-space="pre""#, SvgRefusal::UnlistedAttribute),
+        (r#"style="white-space: pre""#, SvgRefusal::UnsafeStyle),
+        (
+            r#"font-variant="small-caps""#,
+            SvgRefusal::UnlistedAttribute,
+        ),
+        (r#"style="Fill: red""#, SvgRefusal::UnsafeStyle),
+    ] {
+        let source = svg(&format!(r#"<circle r="4" {attribute}/>"#));
+        assert_eq!(check(&source).err(), Some(refusal), "{attribute}");
+    }
+}
+
+#[test]
+fn a_style_the_renderer_reads_otherwise_stays_code() {
+    let styled = |style: &str| svg(&format!(r#"<circle r="4" style="{style}"/>"#));
+    let cut = styled("fill:; stroke: red");
+    assert_eq!(check(&cut).err(), Some(SvgRefusal::UnsafeStyle));
+    assert_eq!(check(&styled(" fill : blue ;; stroke: red;")).err(), None);
+}
+
+#[test]
+fn an_element_or_reference_the_renderer_skips_stays_code() {
+    use SvgRefusal::{Misplaced, Reference};
+    let clip = r#"<clipPath id="c"><rect width="1" height="1"/></clipPath>"#;
+    let gradient = r#"<linearGradient id="g"><stop offset="0"/></linearGradient>"#;
+    let filled = |id: &str| {
+        svg(&format!(
+            r#"{clip}{gradient}<circle r="4" fill="url(#{id})"/>"#
+        ))
+    };
+    let clipped = |id: &str| svg(&format!(r#"{clip}{gradient}<g clip-path="url(#{id})"/>"#));
+    for (name, source, refusal) in [
+        ("a gradient fill", filled("g"), None),
+        ("a clip as a fill", filled("c"), Some(Reference)),
+        ("a fill from nothing", filled("no"), Some(Reference)),
+        ("a clip", clipped("c"), None),
+        ("a gradient as a clip", clipped("g"), Some(Reference)),
+        ("a clip from nothing", clipped("no"), Some(Reference)),
+        (
+            "a use of nothing",
+            svg(r##"<use href="#no"/>"##),
+            Some(Reference),
+        ),
+        (
+            "a stray stop",
+            svg(r#"<stop offset="0"/>"#),
+            Some(Misplaced),
+        ),
+        ("a stray tspan", svg("<tspan>a</tspan>"), Some(Misplaced)),
+        (
+            "a shape in text",
+            svg("<text><rect/></text>"),
+            Some(Misplaced),
+        ),
+        (
+            "a shape in a shape",
+            svg("<rect><rect/></rect>"),
+            Some(Misplaced),
+        ),
+        (
+            "a group in a clip",
+            svg(r#"<clipPath id="c"><g/></clipPath>"#),
+            Some(Misplaced),
+        ),
+    ] {
+        assert_eq!(check(&source).err(), refusal, "{name}");
+    }
+}
+
+#[test]
+fn a_flat_shape_takes_no_gradient_sized_by_its_box() {
+    let stroked = |shape: &str, units: &str| {
+        svg(&format!(
+            r#"<linearGradient id="g" gradientUnits="{units}"><stop offset="0"/></linearGradient>
+            <{shape} stroke="url(#g)"/>"#
+        ))
+    };
+    for (shape, flat) in [
+        (r#"line x2="9""#, true),
+        (r#"line x2="9" y2="9""#, false),
+        (r#"path d="M1 1V9""#, true),
+        (r#"path d="M1 1L9 9""#, false),
+        (r#"polyline points="1 1 9 1""#, true),
+        (r#"path d="M1 5A4 4 0 0 1 9 5""#, false),
+        (r#"path d="M1 5A1 1 0 0 1 9 5""#, false),
+        (r#"path d="M1 5A0 4 0 0 1 9 5""#, true),
+        (r#"path d="M1 5A900000 900000 0 0 1 9 5""#, true),
+        (r#"path d="M1 5q4 0 8 0t8 0""#, true),
+        (r#"path d="M1 5s4 4 8 0""#, false),
+    ] {
+        let refused = flat.then_some(SvgRefusal::BoundingBoxUnits);
+        let boxed = check(&stroked(shape, "objectBoundingBox")).err();
+        assert_eq!(boxed, refused, "{shape}");
+        assert_eq!(
+            check(&stroked(shape, "userSpaceOnUse")).err(),
+            None,
+            "{shape}"
+        );
+    }
+}

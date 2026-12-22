@@ -1,5 +1,5 @@
 use kumochi_protocol::message::{
-    ConnectionKind::{self, ChatGpt, ClaudeCode},
+    ConnectionKind::{self, ChatGpt, ClaudeCode, LocalChat},
     Effort::{self, High, Low, Max, Medium, XHigh},
     EffortSet, ModelChoice, ModelInfo, ModelName, ModelSlug, SavedChoice,
 };
@@ -509,6 +509,10 @@ fn a_change_line_names_the_catalogs_model_and_its_level_else_the_id() {
     assert_eq!(
         line(Some(&choice("gpt-b", XHigh, ClaudeCode))),
         "Now on gpt-b · Extra high"
+    );
+    assert_eq!(
+        line(Some(&choice("local-0000000000000007", Low, LocalChat))),
+        "Now on a model on this computer"
     );
     assert_eq!(line(None), "Now on the default model");
 }

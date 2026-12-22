@@ -541,7 +541,7 @@ registers its own components under them in `Host::run`.
 | | `tooltip(text, natives)` (the root's effect, from its mount), `tray_menu(ticket, at, root, natives)` | engine |
 | `Keys` | `watch(link, route)`, `wire(route)`, `press(..)` | UI |
 | | `route(to)` | engine |
-| `Watch` | `screen_prepare`, `screen_run`, `screen_shutdown`, `fullscreen_start`, `fullscreen_stop() -> Option<Summary>`, `backdrop_start(route) -> Result<(), Unwatched>`, `backdrop_stop` | UI |
+| `Watch` | `screen_prepare`, `screen_run`, `screen_shutdown`, `fullscreen_start(route)`, `fullscreen_stop() -> Option<Summary>`, `backdrop_start(route) -> Result<(), Unwatched>`, `backdrop_stop` | UI |
 | `Panels` | the pop-out's, the typing panel's and the quit question's asks ([Open as window](#open-as-window), [The typing panel](#the-typing-panel)) | UI |
 | | `popout_reopens() -> bool`, whether the system brings a quit app's windows back | any; the root asks it on the blocking pool |
 | | `POPOUT_CAN_REOPEN`, whether it ever can; where it can't, the window-open record is neither kept nor read | const |
@@ -560,8 +560,8 @@ appearance leaves alone, and `Unsupported` says dark, the palette's default.
 
 `dormant.rs` answers `Watch`, `Login` and `Aids` for a backend marked `DormantWatch`, `DormantLogin` and
 `DormantAids`, which only `Unsupported` carries now, though its `start` refuses before the root runs.
-The Mac answers each in its own file under `platform/macos/`; its screen and fullscreen watches
-still answer as the dormant ones do, and its microphone list has its own read (`macos/aids.rs`). `Surfaces`, `Dock` and `Panels` have their own markers, `DormantSurfaces`, `DormantDock` and
+The Mac answers each in its own file under `platform/macos/`; its screen watch still answers as the
+dormant one does, its `fullscreen_start` reports only the app in front, and its microphone list has its own read (`macos/aids.rs`). `Surfaces`, `Dock` and `Panels` have their own markers, `DormantSurfaces`, `DormantDock` and
 `DormantPanels`, which only `Unsupported` carries, since the Mac binds the dock's window, shows the
 menu bar item and serves the typing panel. `Keys` answers for a backend marked `DormantKeys`:
 `Unsupported`, whose `escape` would be its own plain Esc lease if it had one. A dormant `REPORT` wires none of those roles, so the pump fails the
@@ -892,8 +892,13 @@ panel in place.
 
 - It does nothing before Windows 11 (build 22000), the floor NativeShell keeps for the brush.
 - Otherwise it subscribes to `UISettings.AdvancedEffectsEnabledChanged` (Settings → Personalization
-  → Colors → Transparency effects) on the UI thread, then reads the setting once.
-- Each change re-reads the setting. One lock keeps the reads and sends in order.
+  → Colors → Transparency effects) on the UI thread, then reads that setting and the contrast theme
+  (`SPI_GETHIGHCONTRAST`) once. The dock is Solid while a contrast theme is on, or when either
+  setting can't be read.
+- Only the UI thread reads the settings and tells the shell. The transparency event comes on a
+  thread of Windows' own, which only posts a message to the dock's window. `WM_SYSCOLORCHANGE`,
+  and `WM_SETTINGCHANGE` for `SPI_SETHIGHCONTRAST`, make the window post itself the same one. Each
+  re-reads both settings in a turn of its own. The bind re-reads them too, for a change before it.
 - It sends `NativeEvent::Drawable` down the shell's native channel. `Shell::native` hands
   `Next::Drawable` to the root only on a change, and never once a quit is accepted (the tray's
   Quit, or the link marked quitting by a close press).
@@ -910,8 +915,8 @@ Accessibility → Display) is read on the main thread right after subscribing to
 `NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification` and again at each, which asks for no
 permission, so Glass falls back to Solid live. Its `cursor` and `primary_display` are read on
 shell-core's `desktop`, and its input counter is shell-core's
-`keys::input_stamp` (`CLOCK_MONOTONIC_RAW`, the brain's Mac clock); the screen and fullscreen
-watches stay dormant. The diagram below is the Windows path.
+`keys::input_stamp` (`CLOCK_MONOTONIC_RAW`, the brain's Mac clock); the screen watch stays
+dormant, and nothing there observes fullscreen. The diagram below is the Windows path.
 
 ```mermaid
 flowchart LR
@@ -1047,11 +1052,24 @@ the framework. What it does with each event:
   then reconnects.
 - **`ModelChoice`** goes to `Runs`' by-id tracker ([ipc](ipc.md)) first thing in `chat_heard`,
   before any of its early returns, and only from the open pair's generation, because request
-  numbers start again on each connection. `chat_settle` starts with `model_settle` on every
-  settle, whether or not a panel or Tasks shows: it sends the read `Runs::model_read` owes, hands
-  one the link didn't take (a closed pair or a full control queue) back to `Runs::model_unsent` to
-  go again, and posts a `Wake` at `Runs::model_due` (a failed read's retry, or a read's or
-  write's deadline) only when that instant moved.
+  numbers start again on each connection. `chat_settle` ends with `model_settle` on every
+  settle, whether or not a panel or Tasks shows. The composer first closes any expired question;
+  task intent returns a loan before the composer and Tasks are projected. A loan never shows or
+  edits its borrowed model in the chip. Once the selection is settled, `model_settle` sends the
+  read `Runs::model_read` owes and
+  the pair's next screen request (`Runs::screen_ask`, for `Runs::screen_request_target`, through
+  `LinkHandle::try_send_read`; a refused queue leaves it retrying), hands a read the link didn't
+  take (a closed pair or a full control queue) back to `Runs::model_unsent` to retry at
+  `MODEL_READ_RETRY`, and
+  posts a `Wake` at the nearer of `Runs::model_due` (a failed read's retry, or a read's or
+  write's deadline) and `Runs::screen_ask_due` (a refused or unanswered screen request) only
+  when that instant moved.
+- **`ScreenOfferAnswered`** is the ordered answer to this pair's request, applied only from the
+  open pair's generation: `Runs::screen_answered` takes it for the current
+  `Runs::screen_request_target` before its deadline, and only a `TurnedOff` it accepted clears
+  the marks. A stale, expired or unsolicited reply drains without that effect, and a
+  `ScreenHolds` is a broadcast that never answers a request; a reply from another pair is
+  dropped whole.
 - **Everything else** is dropped: control lists (`ScenesV1`, legacy `Scenes`) owe no credit,
   settings and account state arrive unasked on connect and owe no reply, and the rest answer flows
   this shell never starts.
@@ -1187,12 +1205,13 @@ flowchart LR
   the watchdog if its deadline is past and asks after an overdue host if a painter due is.
   When the pump's next timer ends an authored rest on the shown drawing host, that wait holds
   the platform's fine-timer guard (1 ms on Windows; macOS assumes ordinary waits are on time,
-  which hasn't been measured). The guard is dropped
-  before dispatching the wake, when the wait is replaced or cancelled, or on pump shutdown or
-  host hide. Before yielding, the pump also rechecks an armed fine wait that the final shell
-  settlement may have invalidated, for example when a refused capture lapse ends the session.
-  Earlier painter, scale, or panel deadlines and ordinary watchdog deadlines keep normal
-  precision; drawing-free idle doesn't acquire a drawing guard.
+  which hasn't been measured). Waiting for the frozen key-up frame also holds that guard,
+  for at most the two-refresh admission window, even when an earlier deadline fires or rearms.
+  The guard is released when settling the wake or another event leaves no fine wait, and on pump
+  shutdown. Before yielding, the pump rechecks an armed fine wait that the final shell settlement
+  may have invalidated, for example when a refused capture lapse ends the session. Ordinary
+  deadlines, including a secondary release waiting on primary admission without frozen ink,
+  don't acquire a guard by themselves.
 - **Placement.** Each `DockPlaced` with a geometry gives the drawings their stage through
   shell-core's shared policy (`presence::stage::machine::settle`, the GPUI shell's too), then
   `Presenter::set_stage`, and a changed stage redraws. The dock's footprint is the pill's corridor
@@ -1257,17 +1276,30 @@ flowchart LR
   nothing. The handshake takes the snapshot as a value. So the profile, the preparation and the label raster
   use one text engine and one family.
 - **The hold's line.** A screen hold's `StartLine` gives `Drawings` a `Sampler` over the primary
-  display (`Watch::primary_display`: the monitor the host covers, not its work area). Each stage
-  tick samples `Watch::cursor` into it at the tick's own time (`Tick::at`), so the line eases by
-  the refresh clock however late the pump handles the tick, and hands the painter a changed line
-  (`Painter::set_line`) at the brain's edge width for that display (`2 · EDGE · shrink`). The host
+  display (`Watch::primary_display`: the monitor the host covers, not its work area). It also
+  requests mask preparation at that display's size; the stage does this without opening a host.
+  Each stage tick samples `Watch::cursor` into it on the refresh clock (`Tick::at`), and records separately
+  when the cursor read actually completed. It hands the painter the timed line
+  (`Painter::set_hold`) at the brain's edge width for that display (`2 · EDGE · shrink`). The host
   is wanted while the line has points, past the 24-logical-pixel dead zone, and ticks go on while
-  it runs, so `repaint_line` has nothing to do. `StopLine` clears the painter's line and hands the
-  sampler back for the release's path. The keys read the pointer at a recognition and at each end
+  it runs, so `repaint_line` has nothing to do. The native key-up instant sets the frozen clock
+  and starts the two-refresh-interval receipt budget, even if the pump handles a queued tick
+  before the End event. If a cursor read completed at or after that edge, or the budget already
+  ran out, a drawn hold settles voice-only. Otherwise sampling stops and only the matching
+  frozen receipt can start cover. `Watch::display_at` selects the
+  display under key-up, never the nearest one; its bounds and scale are checked through cover
+  and watch. A stable secondary receives a picture without the primary trail. If a primary frame
+  is still out at key-up, the pump stops sampling but keeps the gesture until the renderer
+  answers. Only a successful paint decision before the same deadline can start cover. Losing the
+  host or receiving a new display notification invalidates the trail even at the same bounds.
+  A matching capture completion thaws the line so it continues fading without adding a point.
+  If the mask exceeds the renderer's budget (as on a 7680×4320 primary), the confirmed
+  opaque stroke supplies the release's ink instead and clears on completion without fading.
+  The keys read the pointer at a recognition and at each end
   they deliver (`HoldKey`'s `pointer`, a `ReleasePointer` whose `Debug` prints no numbers); an end
   only the fence sees has none. `Begin` shows the screen only under the offer its key-down
-  saw, still current: `current_offer` is the brain's `ScreenHolds::On` for exactly the default
-  model, by route and slug, with the show-screen choice on and the target on that default by the
+  saw, still current: `current_offer` is the brain's `ScreenHolds::On` for exactly the target's
+  model, by route and slug, with the show-screen choice on and the target on that model by the
   chat's committed answer (`Runs::screen_target`, never the thread list's row; an unread chat is
   voice only, [ipc](ipc.md#screen-holds)), while this shell draws and has a display, its watch and
   keys, and a release counter (`Watch::RELEASE_COUNTER`). So the Mac stays voice only.
@@ -1678,7 +1710,8 @@ the next failure asks a new offer. A refused re-add while waiting quits, so a du
 ### Fullscreen on the primary display
 
 The Windows adapter takes one sample at startup, then resamples on foreground, candidate-window
-and display changes. Its WinEvent callbacks run on the existing UI message loop and are removed
+and display changes, and when the shell says a window was activated that no event announced. Its
+WinEvent callbacks run on the existing UI message loop and are removed
 at quit; there is no fullscreen poll. The foreground application's client area must match
 the full primary monitor rectangle in device pixels, not the work area. If the window retains
 its maximized style, its outer rectangle must also match the monitor. Chromium sets those bounds
@@ -1693,9 +1726,12 @@ Only the process whose window is being checked supplies location-change events. 
 switch updates that subscription and reads the new window's current bounds. While the tray
 menu or typing panel holds focus, the subscription stays with the previous app because its
 window can still affect the dock. Foreground, desktop, minimize, visibility, destroy and cloak
-events remain global.
+events remain global. The same sample tells plain Esc whether a Kumochi window is in front, and the
+pump the process in front when another app takes it (`NativeEvent::Front`), which takes down the
+drawings shown over the last one
+([Clearing drawings on an app switch](presence.md#clearing-drawings-on-an-app-switch)).
 
-The pump passes the observation to `Surfaces`, which treats an unavailable reading as clear.
+The pump passes the fullscreen observation to `Surfaces`, which treats an unavailable reading as clear.
 Fullscreen hides the bar and peek, dismisses docked typing without restoring focus, and ignores
 double tap. The tray remains usable, but cannot open a docked panel over the fullscreen app.
 The dock starts each placement lifetime with an empty hit mask and draws nothing
@@ -1718,9 +1754,14 @@ restore focus to the taskbar.
 If the current drawing pose is not proved clear of the proposed glass, the pump reserves the glass
 rectangle before it asks the dock to admit the panel. A drawing sample and the site it was submitted
 for share a pose stamp: even a work-area change that keeps the same logical stage invalidates it.
-Shell-core's `stage::admission` waits for a complete positive presentation of the current clear
-pose. Submission and dropped, partial or stale answers do not release it. Both native docks check
-the permit's opening and geometry before granting glass or input. If a dock moved, it rejects the
+Shell-core's `stage::admission` waits for a complete positive presentation since ink last moved:
+a scene, step or place that came, went or changed (`Presenter::moves`). A fade or another motion
+that stays in the card renews the pose, which the dismiss picker matches exactly, but not this
+proof. Only resting cards are compared with the glass, so nothing proves it clear while a motion can
+carry ink outside its card (`Presenter::ink_travels`): a position, scale or rotation track, or a
+slide, fly or pop entrance. Chat then waits for a frame from after the motion, or the limit. Submission
+and dropped, partial or stale answers do not release it. Both native docks check the permit's
+opening and geometry before granting glass or input. If a dock moved, it rejects the
 offer once; the pump waits for fresh proof or the original deadline. If Hide or dock loss reaches
 the pump first, the rejection settles that ticket without waiting for a native hide. At 100 ms
 the opening proceeds even without proof. Hide, loss of the dock, quit, or a revoked shortcut cancel
@@ -1729,8 +1770,13 @@ surface present, not when the window system first composed the panel and drawing
 
 A 60-point header sits over the glass: Kumo's place (the overlay draws him there), the Chat,
 Tasks and Settings tabs as one nsh-base `Tabs` switch, and Kumo's state word, which says nothing
-while he is ready. Short of room, the state word gives way: it shrinks and is cut to one line
-with an ellipsis, while the host's button, Open as window or Back to the dock, keeps its width.
+while he is ready. Short of room, the state word gives way first: it is cut to one line with an
+ellipsis, down to nothing if need be, while the host's button, Open as window or Back to the
+dock, keeps its width. Above default text, a button that no longer fits takes the word with it to
+a second row, and the header grows to hold it; Kumo's place and the tabs stay in the first. At
+default text, or in a host under 240 points tall, the header keeps one row. Above default text the
+Tasks count keeps its place while it is nothing, so a count never moves the button between rows,
+and a count past 99 reads 99+.
 `presence::navigation::Navigation` holds the tab and Settings section;
 every opening starts on Chat with the cursor in the field. The tabs take no input, and Ctrl+,
 does nothing, until the opening is activated. Input admission ends when the opening starts to
@@ -2072,7 +2118,10 @@ before the pin creates or sizes an image, and links only report (`TextViewLinks:
 opener refuses a file, a relative path, a share, a protocol-relative address and every other
 scheme, and anything the core's `check_url` refuses; the root's `openUrl` grant holds the same
 `LINK_SCHEMES`, so the core refuses the rest too. Pressing a picture opens its address the same way.
-An in-document anchor opens nothing yet. Code blocks carry Kumochi's own Copy code, which says
+An in-document anchor opens nothing yet. An `svg` or `mermaid` fence the answer closed (or an `xml`
+one that starts with `<svg`) sits in a `diagram` node (`answer/diagram.rs`), and still shows as its
+code block. An answer that ended inside such a fence gets no node, even when what arrived reads as a
+whole diagram. Code blocks carry Kumochi's own Copy code, which says
 what the clipboard did instead of the pin's unconditional tick; the shell grants the clipboard.
 Code is plain monospace: the pin's `highlight` feature stays off (OSC-940's C4b decides it).
 A settled answer spans the list. Its paragraphs and headings keep the reading width, 85% of the
@@ -3178,9 +3227,16 @@ A lost offer returns the lease instead. The watch's one exit, once it isn't curr
 hold's gesture is over, answers the phase's ticket (which refuses the release), stops a started
 watch and gives back a granted lease, or a cover still acquiring for a hold that ended. The
 hold's words wait for that answer (voice.md), and the lease's own lifetime bounds it. The link's
-`ScreenHolds` for the current pair and the model catalog are kept for the offer, and every link
-batch ends with `hold_screen_changed`, which republishes it and stops a hold's line once the
-notice isn't `On`. The keys mark an end continuous
+`ScreenHolds` for the current pair and the model catalog are kept for the offer. Each event is
+settled on its own: `screen_moved` observes the target when the Runs epoch or link choice
+revision changes, and takes back an offer that no longer holds before exclusion can advance
+a release. A choice-only change republishes a still-valid offer under the new revision without
+asking the brain again. The settle checks again after chat retargeting, then publishes the offer
+with `screen_settled` only after posting the views, including the composer chip. It stops a
+hold's line once the notice isn't `On`. `apply` and `native` run that same observation before the
+exclusion they advance themselves, so no release advances under an offer the event already
+withdrew. A move away and back inside one batch is a loss. The keys mark
+an end continuous
 only when they read it in the layout still in front with the talk Esc trusted once it went back;
 `NshLive` checks that mark with the keys' stamp, and never reads the Esc trust again: trust lost
 later isn't seen by a release already in flight, since only rebuilt keys move the stamp.
@@ -3275,10 +3331,30 @@ The picker also lists numbered choices with their approximate location. A failed
 closes the picker without a selection. Esc cancels and returns focus to the opener; leaving or
 reopening the panel cancels without pulling focus back.
 
-The drawing owner offers targets only after the painter confirms the whole current sample. It
-rechecks the connection, host, exact submission and display, including the display watch's
-generation and sticky change bit. A miss, stale action or ambiguous overlap without definite ink
-does nothing. A pointer over the typing panel cannot select ink behind it.
+The drawing owner lists every card and mark on screen, whatever steps of theirs wait to be shown.
+It rechecks the connection, host, stage and display, including the display watch's generation and
+sticky change bit. Then the two ways to choose differ:
+
+- **The pointer** is good only for the exact submission it was offered, confirmed whole by the
+  painter, and for a card with no step that has arrived and isn't shown. It names the revision on
+  screen and is never asked again. A miss or an ambiguous overlap without definite ink does
+  nothing. A pointer over the typing panel cannot select ink behind it.
+- **A listed choice** is good while the same drawing is still up, so it works while drawings move
+  and while they are still being drawn. The offer keeps each target's birth, the frame epoch its
+  scene took its slot at (`Presenter::dismiss_birth`): steps and edits keep it, and another drawing
+  under the same id has another. A mark must also still be in its scene.
+
+A listed card's dismissal names the newest step the shell has received and the last cut it has
+applied. The brain ignores a stale one and answers nothing, but a scene it dismisses gets no more
+steps. So a newer revision that arrives after the dismissal says it was ignored, and the presenter
+asks once more (`Presenter::dismiss_again`). Stopping the answer or losing focus doesn't take the
+choice back. It ends when the drawing goes, the brain reconnects, or the request never got into the
+queue, so a much later step can't take a drawing by surprise. A cut still waiting behind a step
+isn't in the first request; the second one has it.
+
+A choice that no longer holds dismisses nothing. The pump offers what is up now
+(`Next::DismissAgain`), and the picker opens again with a line, also spoken, that says why: the
+pointer is sent to the list, or the screen changed. The focus goes to the first choice.
 
 The focused picker owns plain Esc before other owners. Windows stamps it in the existing
 keys dispatcher so the shared screen watch does not see it as an invalidation or clear a
@@ -3775,6 +3851,9 @@ machine stretches them.
   dark desktop and at 100% and 150% display scale, and the next hold's picture holding no marks
   are native rows, as are the 60-second limit by stopwatch and the "Marks skipped" line on the
   peek. The tests drive the limit through the pump's due timer with written times.
+- Drawings going on an app switch are unproved in the app: the tests hand the pump the process in
+  front. Alt+Tab, a taskbar click, the panel and back, and a switch during an answer are native rows
+  on Windows, and Command+Tab and a click into another app on the Mac.
 - The typing panel is unproved in the app: its first show, activation, focus and the foreground's
   return are native rows. The tests drive the pump's panel state, and the UI thread's once-per-opening
   activation, opening checks and dock-turn waits through a scripted activation on hidden windows of

@@ -1,0 +1,210 @@
+//! The model server on this computer: what the user saves of it, and where its check stands.
+
+use std::fmt;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::num::NonZeroU16;
+
+use serde::{Deserialize, Serialize};
+
+use super::{LocalModelId, UserError};
+
+/// Text that isn't a loopback address and port.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("a local server's address is 127.0.0.1:<port> or [::1]:<port>")]
+pub struct LoopbackError;
+
+/// A nonzero port on `127.0.0.1` or `::1`. The type holds nothing else, so no host name, LAN
+/// address or URL can become one, on decode either.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct LoopbackAddress {
+    v6: bool,
+    port: NonZeroU16,
+}
+
+impl LoopbackAddress {
+    /// The address `text` names: `127.0.0.1:<port>` or `[::1]:<port>`, the port in plain decimal
+    /// from 1 to 65535.
+    ///
+    /// # Errors
+    /// [`LoopbackError`] for any other text.
+    pub fn new(text: &str) -> Result<Self, LoopbackError> {
+        let (v6, port) = if let Some(port) = text.strip_prefix("127.0.0.1:") {
+            (false, port)
+        } else {
+            (true, text.strip_prefix("[::1]:").ok_or(LoopbackError)?)
+        };
+        if port.starts_with('0') || !port.bytes().all(|byte| byte.is_ascii_digit()) {
+            return Err(LoopbackError);
+        }
+        let port = port.parse().map_err(|_| LoopbackError)?;
+        Ok(Self { v6, port })
+    }
+
+    /// The socket address to connect to.
+    #[must_use]
+    pub fn socket(self) -> SocketAddr {
+        let ip = if self.v6 {
+            IpAddr::V6(Ipv6Addr::LOCALHOST)
+        } else {
+            IpAddr::V4(Ipv4Addr::LOCALHOST)
+        };
+        SocketAddr::new(ip, self.port.get())
+    }
+}
+
+impl fmt::Display for LoopbackAddress {
+    /// `127.0.0.1:<port>` or `[::1]:<port>`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.socket().fmt(f)
+    }
+}
+
+impl TryFrom<String> for LoopbackAddress {
+    type Error = LoopbackError;
+
+    fn try_from(text: String) -> Result<Self, LoopbackError> {
+        Self::new(&text)
+    }
+}
+
+impl From<LoopbackAddress> for String {
+    fn from(address: LoopbackAddress) -> Self {
+        address.to_string()
+    }
+}
+
+/// The server the user saved, as they answered it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LocalServer {
+    /// Where it listens.
+    pub address: LoopbackAddress,
+    /// The model to ask it for.
+    pub model: LocalModelId,
+    /// The user's separate yes to sending this model pictures of the screen.
+    pub pictures: bool,
+}
+
+/// Where the saved server stands.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LocalServerState {
+    /// A check hasn't answered yet.
+    Checking,
+    /// It listed the model, so it can answer.
+    Ready {
+        /// Whether pictures go to it: the user's yes, unless its list says the model reads text
+        /// alone.
+        pictures: bool,
+    },
+    /// It can't answer, and why.
+    Unavailable(UserError),
+}
+
+/// The saved server and where it stands.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LocalServerView {
+    /// What the user saved.
+    pub server: LocalServer,
+    /// Where it stands.
+    pub state: LocalServerState,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::message::{ControlToShell, ErrorKey, SettingsOp};
+
+    #[test]
+    fn only_the_two_loopback_literals_and_a_nonzero_port_are_addresses() {
+        for text in [
+            "127.0.0.1:1",
+            "127.0.0.1:8080",
+            "127.0.0.1:65535",
+            "[::1]:1",
+            "[::1]:11434",
+            "[::1]:65535",
+        ] {
+            assert_eq!(
+                LoopbackAddress::new(text)
+                    .map(|address| address.to_string())
+                    .as_deref(),
+                Ok(text)
+            );
+        }
+        for text in [
+            "",
+            "127.0.0.1",
+            "127.0.0.1:",
+            "127.0.0.1:0",
+            "127.0.0.1:65536",
+            "127.0.0.1:99999",
+            "127.0.0.1:08080",
+            "127.0.0.1:+80",
+            "127.0.0.1:80 ",
+            " 127.0.0.1:80",
+            "127.0.0.1:80\r\nX: y",
+            "127.0.0.1:8080/v1",
+            "127.0.0.1:8080?a=b",
+            "http://127.0.0.1:8080",
+            "user@127.0.0.1:8080",
+            "localhost:8080",
+            "127.1:8080",
+            "0177.0.0.1:8080",
+            "0x7f.0.0.1:8080",
+            "127.0.0.2:8080",
+            "0.0.0.0:8080",
+            "192.168.1.2:8080",
+            "[::]:8080",
+            "[::1]",
+            "::1:8080",
+            "[0:0:0:0:0:0:0:1]:8080",
+            "[::ffff:127.0.0.1]:8080",
+            "[::1%1]:8080",
+            "[::1]:0",
+        ] {
+            assert_eq!(LoopbackAddress::new(text), Err(LoopbackError), "{text:?}");
+            let bytes = postcard::to_allocvec(&text).expect("encodes");
+            assert!(postcard::from_bytes::<LoopbackAddress>(&bytes).is_err());
+        }
+    }
+
+    #[test]
+    fn the_local_server_messages_are_appended_and_print_no_model() {
+        let server = LocalServer {
+            address: LoopbackAddress::new("[::1]:9").expect("an address"),
+            model: LocalModelId::new("/Zebra-7731").expect("an id"),
+            pictures: true,
+        };
+        let saved = [&[7][..], b"[::1]:9", &[11], b"/Zebra-7731", &[1]].concat();
+        let set = SettingsOp::SetLocalServer(Some(server.clone()));
+        assert_eq!(
+            postcard::to_allocvec(&set).expect("encodes"),
+            [&[24, 1][..], &saved].concat()
+        );
+        for (op, bytes) in [
+            (SettingsOp::SetLocalServer(None), &[24, 0][..]),
+            (SettingsOp::CheckLocalServer, &[25]),
+        ] {
+            assert_eq!(postcard::to_allocvec(&op).expect("encodes"), bytes);
+        }
+        for (state, tail) in [
+            (LocalServerState::Checking, &[0][..]),
+            (LocalServerState::Ready { pictures: false }, &[1, 0]),
+            (
+                LocalServerState::Unavailable(ErrorKey::LocalNotAnswering.into()),
+                &[2, 68, 0, 0],
+            ),
+        ] {
+            let view = ControlToShell::LocalServer(Some(LocalServerView {
+                server: server.clone(),
+                state,
+            }));
+            assert_eq!(
+                postcard::to_allocvec(&view).expect("encodes"),
+                [&[50, 1][..], &saved, tail].concat()
+            );
+            assert!(!format!("{view:?}").contains("Zebra"), "{view:?}");
+        }
+        assert!(!format!("{set:?}").contains("Zebra"), "{set:?}");
+    }
+}

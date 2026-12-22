@@ -131,7 +131,7 @@ fn new_hold_allocates_only_at_submit_with_real_origin_and_no_typed_watermark() {
             text: "exact recognized words".into(),
             screen: None,
             local_default: crate::config::DefaultIntent::Other,
-            local: None,
+            local: Err(crate::coordinator::model_unavailable()),
             replaced: None,
             generation: None,
         })
@@ -232,7 +232,7 @@ fn stale_cancel_connection_pending_delete_and_unread_target_create_no_turn() {
                     connection: ConnectionTag(0),
                     models: Vec::new(),
                     trusted_draw: false,
-                    images: Vec::new(),
+                    images: Some(Vec::new()),
                 });
             }
             _ => unreachable!(),
@@ -295,7 +295,7 @@ fn pinned_choice_survives_delayed_build_but_still_gets_the_first_catalog_check()
                     Vec::new()
                 },
                 trusted_draw: false,
-                images: vec![ModelSlug::new("captured").unwrap()],
+                images: Some(vec![ModelSlug::new("captured").unwrap()]),
             }),
         ))
         .unwrap();
@@ -509,7 +509,7 @@ fn a_held_runs_screen_goes_with_its_request_or_fails_the_run() {
                     ]),
                 }],
                 trusted_draw: false,
-                images: vec![ModelSlug::new("captured").unwrap()],
+                images: Some(vec![ModelSlug::new("captured").unwrap()]),
             }),
         ))
         .unwrap();
@@ -733,7 +733,7 @@ fn a_held_turn_stores_its_screen_before_any_build_can_start() {
                 text: "words".into(),
                 screen: held,
                 local_default: crate::config::DefaultIntent::Other,
-                local: None,
+                local: Err(crate::coordinator::model_unavailable()),
                 replaced: None,
                 generation: None,
             })
@@ -1019,7 +1019,7 @@ fn local_arrived(core: &mut Coordinator, tag: u64) {
     core.set_local_arrival(Some(crate::coordinator::LocalArrival {
         tag,
         endpoint: endpoint(),
-        model: ModelSlug::new("captured").unwrap(),
+        model: kumochi_protocol::message::LocalModelId::new("captured").unwrap(),
         screen: false,
     }));
 }
@@ -1035,10 +1035,12 @@ fn local_ready(kind: ConnectionKind, tag: u64, images: &[&str]) -> Input {
                 supported_efforts: EffortSet::new([Effort::High]),
             }],
             trusted_draw: false,
-            images: images
-                .iter()
-                .map(|slug| ModelSlug::new(slug).unwrap())
-                .collect(),
+            images: Some(
+                images
+                    .iter()
+                    .map(|slug| ModelSlug::new(slug).unwrap())
+                    .collect(),
+            ),
         }),
     )
 }
@@ -1099,7 +1101,7 @@ fn local_arrival(effects: &[Effect]) -> crate::coordinator::LocalArrival {
     effects
         .iter()
         .find_map(|effect| match effect {
-            Effect::Store(StoreOp::BeginTurn { local, .. }) => local.clone(),
+            Effect::Store(StoreOp::BeginTurn { local, .. }) => local.clone().ok(),
             _ => None,
         })
         .expect("a BeginTurn")
@@ -1145,7 +1147,7 @@ fn a_held_screen_goes_to_a_local_server_only_while_it_takes_pictures() {
         let kept = crate::coordinator::LocalArrival {
             tag: 0,
             endpoint: endpoint(),
-            model: ModelSlug::new("captured").unwrap(),
+            model: kumochi_protocol::message::LocalModelId::new("captured").unwrap(),
             screen: taken,
         };
         let case = format!("{switch} {listed} {pictured}");
@@ -1217,7 +1219,7 @@ fn a_local_task_keeps_only_a_picture_frozen_for_its_own_server() {
         let kept = crate::coordinator::LocalArrival {
             tag: 0,
             endpoint: endpoint(),
-            model: ModelSlug::new("captured").unwrap(),
+            model: kumochi_protocol::message::LocalModelId::new("captured").unwrap(),
             screen: taken,
         };
         assert_eq!(local_arrival(&effects), kept, "{kind:?} {tag}");
@@ -1282,7 +1284,7 @@ fn held_catalog(model: &str, effort: Effort) -> Input {
                 supported_efforts: EffortSet::new([effort]),
             }],
             trusted_draw: false,
-            images: vec![ModelSlug::new(model).unwrap()],
+            images: Some(vec![ModelSlug::new(model).unwrap()]),
         }),
     )
 }
@@ -1575,7 +1577,7 @@ fn a_turn_still_queued_behind_an_older_run_is_stored_withdrawn() {
             text: "second".into(),
             screen: Some(HeldScreen::Withdrawn),
             local_default: crate::config::DefaultIntent::Other,
-            local: None,
+            local: Err(crate::coordinator::model_unavailable()),
             replaced: Some(kumochi_protocol::message::WorkingTask { thread: T, run: R }),
             generation: None,
         })),
@@ -1609,7 +1611,7 @@ fn a_turn_still_queued_when_its_run_ends_is_stored_with_no_picture() {
             text: "second".into(),
             screen: Some(HeldScreen::Unsent),
             local_default: crate::config::DefaultIntent::Other,
-            local: None,
+            local: Err(crate::coordinator::model_unavailable()),
             replaced: Some(kumochi_protocol::message::WorkingTask { thread: T, run: R }),
             generation: None,
         })),
@@ -2014,6 +2016,42 @@ fn a_picture_goes_only_to_the_account_frozen_with_it() {
     }
 }
 
+/// Signed out and in as someone else while the shell still holds the old catalog's image answer:
+/// a picture for the new sign-in goes nowhere until its own listing says the model takes one,
+/// and the answer the shell hears with the catalog is unknown meanwhile. Mutation: keep the old
+/// sign-in's image fact across the change.
+#[test]
+fn a_new_sign_in_takes_no_picture_on_the_old_catalogs_answer() {
+    use crate::context::{PictureRecipient, Route};
+    let mut core = ready_for("captured");
+    let Input::Engines(kind, Availability::Ready(mut other)) =
+        held_catalog("captured", Effort::Low)
+    else {
+        unreachable!()
+    };
+    core.handle(Input::Engines(
+        kind,
+        Availability::Unavailable(crate::coordinator::availability::sign_in_needed()),
+    ))
+    .unwrap();
+    other.connection = ConnectionTag(1);
+    other.images = None;
+    let catalog = other.models.clone();
+    core.handle(Input::Engines(kind, Availability::Ready(other)))
+        .unwrap();
+    assert_eq!(core.image_models(kind, &catalog), None);
+    let recipient = PictureRecipient {
+        route: Route::chatgpt(1),
+        model: ModelSlug::new("captured").unwrap(),
+    };
+    core.submit_typed_picture(3, Some(T), image(), recipient);
+    core.handle(Input::TurnStored { run: R }).unwrap();
+    let effects = core.handle(typed_build(&core)).unwrap();
+    assert_eq!(started(&effects).len(), 0);
+    assert!(screen_unavailable(&effects));
+    assert_eq!(core.current_run(), None);
+}
+
 /// A typed picture whose frozen model stops taking pictures before any send wrote it is lost for
 /// good: when the catalog takes it again, the run fails rather than going without it, and its Try
 /// again starts a run with no screenshot (D1). Mutation: strip the unsent typed picture instead.
@@ -2034,7 +2072,7 @@ fn a_typed_picture_lost_to_its_recipient_stays_lost() {
     else {
         unreachable!()
     };
-    blind.images.clear();
+    blind.images = Some(Vec::new());
     core.handle(Input::Engines(kind, Availability::Ready(blind)))
         .unwrap();
     core.handle(held_catalog("captured", Effort::Low)).unwrap();
@@ -2074,7 +2112,7 @@ fn a_typed_picture_lost_at_its_send_fails_the_run() {
     else {
         unreachable!()
     };
-    blind.images.clear();
+    blind.images = Some(Vec::new());
     core.handle(Input::Engines(kind, Availability::Ready(blind)))
         .unwrap();
     let effects = core
@@ -2144,7 +2182,7 @@ fn a_typed_picture_starts_its_run_as_its_read_saw_it() {
             connection: ConnectionTag(9),
             models: Vec::new(),
             trusted_draw: false,
-            images: Vec::new(),
+            images: Some(Vec::new()),
         }),
     ))
     .unwrap();
@@ -2158,7 +2196,14 @@ fn a_typed_picture_starts_its_run_as_its_read_saw_it() {
         }) => Some((local.clone(), *generation, screen.is_some())),
         _ => None,
     });
-    assert_eq!(begun, Some((None, Some(Generation(5)), true)));
+    assert_eq!(
+        begun,
+        Some((
+            Err(kumochi_protocol::message::ErrorKey::LocalNotAnswering.into()),
+            Some(Generation(5)),
+            true
+        ))
+    );
     assert!(matches!(
         core.current_screen(),
         Some(crate::context::Screen::Picture(..))
@@ -2351,7 +2396,7 @@ fn an_attached_image_lost_before_any_send_fails_its_run() {
     else {
         unreachable!()
     };
-    blind.images.clear();
+    blind.images = Some(Vec::new());
     core.handle(Input::Engines(kind, Availability::Ready(blind)))
         .unwrap();
     let effects = core.handle(typed_build(&core)).unwrap();

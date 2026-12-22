@@ -8,19 +8,22 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use kumochi_attach_seal::worker::Fit;
-use kumochi_attach_seal::{INPUT_CAP, Refusal, Sealed};
-use zeroize::Zeroizing;
+use kumochi_attach_seal::{INPUT_CAP, Refusal};
+use kumochi_process::ExcludedBytes;
 
-use super::cancel::{SealCancel, Stop};
+use super::SealCancel;
 use super::worker::seal_until;
-use super::{SealError, SealWorker, Unread};
+use super::{Attachment, SealError, SealWorker, Unread};
 use crate::platform::picked;
+use crate::worker::Stop;
 
 /// How much one read takes, so the deadline is checked between reads.
 const CHUNK: usize = 64 * 1024;
+/// How long a stopped reader's open or read is cancelled again, until the reader ends.
+const RECANCEL: Duration = Duration::from_millis(50);
 /// Set while a picked reader runs, so a reader the OS couldn't cancel isn't joined by another.
 static READING: AtomicBool = AtomicBool::new(false);
 
@@ -38,7 +41,7 @@ pub fn seal_file(
     fit: Fit,
     deadline: Instant,
     cancel: &SealCancel,
-) -> Result<Sealed, SealError> {
+) -> Result<Attachment, SealError> {
     let stop = Stop {
         deadline,
         cancel: cancel.clone(),
@@ -58,11 +61,11 @@ pub fn seal_file(
 /// stopped without waiting for it: an open or read the OS can't cancel ends on its own, and what
 /// it read is zeroed when it does. While `reading` shows a reader still running, this is `Busy`
 /// and starts none.
-fn until(
+fn until<T: Send + 'static>(
     reading: &'static AtomicBool,
     stop: &Stop,
-    intake: impl FnOnce() -> Result<Zeroizing<Vec<u8>>, SealError> + Send + 'static,
-) -> Result<Zeroizing<Vec<u8>>, SealError> {
+    intake: impl FnOnce() -> Result<T, SealError> + Send + 'static,
+) -> Result<T, SealError> {
     if reading.swap(true, Ordering::AcqRel) {
         return Err(SealError::Busy);
     }
@@ -93,15 +96,29 @@ fn until(
         .waking(move || drop(cancelled.try_send(Err(SealError::Cancelled))));
     match got.recv_timeout(stop.deadline.saturating_duration_since(Instant::now())) {
         Ok(Err(SealError::Cancelled)) => {
-            picked::cancel(&reader);
+            cancel_reader(&reader, picked::cancel);
             Err(SealError::Cancelled)
         }
         Ok(read) => read,
         Err(RecvTimeoutError::Timeout) => {
-            picked::cancel(&reader);
+            cancel_reader(&reader, picked::cancel);
             Err(SealError::TimedOut)
         }
         Err(RecvTimeoutError::Disconnected) => Err(SealError::Unavailable),
+    }
+}
+
+/// Cancels `reader`'s blocking open or read with `cancel` every 10 ms until it ends, for at most
+/// [`RECANCEL`]: a cancel finds nothing to cancel while the reader is between two calls, and the
+/// next one would run to its own end.
+fn cancel_reader<T>(reader: &thread::JoinHandle<T>, cancel: impl Fn(&thread::JoinHandle<T>)) {
+    let until = Instant::now() + RECANCEL;
+    loop {
+        cancel(reader);
+        if reader.is_finished() || Instant::now() >= until {
+            return;
+        }
+        thread::sleep(Duration::from_millis(10));
     }
 }
 
@@ -115,8 +132,9 @@ impl Drop for Running {
 }
 
 /// Reads exactly `len` bytes from `from` until `stop`, then checks that nothing follows. A length
-/// over the input cap, or none, is refused before anything is read or held.
-fn read(mut from: impl Read, len: u64, stop: &Stop) -> Result<Zeroizing<Vec<u8>>, SealError> {
+/// over the input cap, or none, is refused before anything is read or held. The bytes are kept
+/// out of this process's crash dumps from before the first read, and wiped on every exit.
+fn read(mut from: impl Read, len: u64, stop: &Stop) -> Result<ExcludedBytes, SealError> {
     let len = usize::try_from(len)
         .ok()
         .filter(|len| *len <= INPUT_CAP)
@@ -124,11 +142,7 @@ fn read(mut from: impl Read, len: u64, stop: &Stop) -> Result<Zeroizing<Vec<u8>>
     if len == 0 {
         return Err(Refusal::UnsupportedFormat.into());
     }
-    let mut input = Zeroizing::new(Vec::new());
-    input
-        .try_reserve_exact(len)
-        .map_err(|_| SealError::Unavailable)?;
-    input.resize(len, 0);
+    let mut input = ExcludedBytes::zeroed(len).map_err(|_| SealError::Unavailable)?;
     let mut at = 0;
     while at < len {
         if stop.left().is_none() {

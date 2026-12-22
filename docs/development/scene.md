@@ -75,9 +75,10 @@ the scene-state validator, not the typed parser.
 `put` accepts `line`, `arrow`, `path`, `shape`, `text`, `callout`, `highlight`,
 `diagram`, `node`, `edge`, `table`, `row`, `chart`, `series`, `anim`, `mermaid`,
 `view3d` and `solid`.
-Wire objects require model ids: there are no generated `_1` aliases. Mermaid
-compilation preserves source node and named-group ids and privately generates the
-root, anonymous-group and edge ids.
+Wire objects require ids: there are no generated `_1` aliases. At draw-tool intake, an
+omitted step or edge id gets a placeholder until the brain assigns it to the run and draw
+call, before admission. An authored id is never remapped. Mermaid compilation preserves
+source node and named-group ids and privately generates the root, anonymous-group and edge ids.
 Ids contain 1–40 ASCII letters, digits, underscores, dots or hyphens. Host handles
 are a separate, opaque `u32` identity.
 
@@ -706,7 +707,7 @@ known step id and a repair hint, but never the rejected field value. Dimension a
 attaches a positive or nonnegative range using the shared coordinate cap. A nonpositive path
 scale instead names the cap on the composed transform, since parent and animation scales affect
 what is allowed. Decoder and other geometry errors do not guess a range. A refused
-continuation explains how to keep the current canvas.
+continuation explains which header fields identify the existing drawing.
 `Text`, `Source` and `WireId` expose lengths only; `Finite`, `Number`, `Rgb`, `Ms`, `Cell` and
 `Point` redact values, while `Step`, `Frame` and `FrameItem` summarize counts, hiding
 timings, repeat counts and word offsets along with drawing values. Do not trace records,
@@ -716,8 +717,9 @@ serialize drawing content into logs, or trace a model-facing tool reply.
 
 `SceneState::begin` validates positive optional canvas dimensions. `CallState`
 guards one call's begin/step/end order; a new call gets a fresh guard and must repeat the
-stored header's `v`, `scene` and `surface` (`Begin::continues`). It may leave out `size`,
-which keeps the stored canvas, but a size it gives must match. Its `others` is ignored,
+stored header's `v`, `scene` and `surface` (`Begin::continues`). An overlay keeps its stored
+canvas, regardless of a size in the new call. A screen scene still matches its stamped
+picture dimensions and display. A continuation's `others` is ignored,
 since only a new scene applies it. Its `title` and `alt` may be restated differently: they
 describe the drawing, and the stored header keeps its first text, so the description can go
 stale after an edit (`shortcut:`).
@@ -1097,7 +1099,9 @@ or a charge. The named hues are the palette's eight series colors, deepened in t
 `White` and `Black` stay fixed, so white ink fades on Day's surfaces as black ink does on Dusk's,
 and the spotlight's scrim (`Theme::scrim`) stays dark in both. A test keeps text colors at AA contrast (4.5:1)
 and the line color at 3:1 on the backings drawings paint: a chart frame, a node, and a table row
-tinted with the ink's own hue, each over a black and a white desktop. Host foreground/accent
+tinted with the ink's own hue, each over a black and a white desktop. On the plate under a standalone
+diagram, the surface at `PLATE_OPACITY` (97%), the line color, which `gray` text takes, reaches
+4.5:1 too. Host foreground/accent
 overrides don't change the named hues.
 
 For an opaque palette-filled shape, `layout::primitives` checks the measured label box
@@ -1602,6 +1606,10 @@ deadline. Carried tracks and earlier objects keep their times. A host calls it o
 it observes the activation's first paint. `first_appearance()` is the earliest instant an
 object the view's own step put appears with something to paint, clipped to the deadline, or
 `None` when it put none.
+
+`travels(t)` is true while a position, scale or rotation track, a glide, or a slide, fly or pop
+entrance can still hold ink outside its resting card, delays included. Opacity, draw, color, fade
+and grow never do.
 
 After painting at `t`, request another frame when `animating(t)` is true, otherwise
 wake at `next_wake(t)`. This paints the final frame without continuously polling

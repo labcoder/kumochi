@@ -1,12 +1,15 @@
 //! The Mac's cursor, primary display, input counter and backdrop, read through shell-core's Quartz
 //! and `AppKit` adapter: `NativeShell`'s displays are reactive points on the UI thread, with no
 //! pointer read or Reduce Transparency, and the hold needs the screen worker's physical pixels from
-//! any thread. Nothing on the screen is watched yet, so the pump fails the screen watch.
+//! any thread. The app in front is reported through the workspace's own notice. Nothing else on the
+//! screen is watched yet, so the pump fails the screen watch.
 
 use std::cell::RefCell;
+use std::time::Instant;
 
 use async_channel::Sender;
 use kumochi_protocol::geometry::{PhysicalPoint, PhysicalRect};
+use kumochi_shell_core::platform::foreground;
 use kumochi_shell_core::platform::macos::desktop::{self, TransparencyWatch};
 use kumochi_shell_core::platform::macos::keys::input_stamp;
 use kumochi_shell_core::platform::screen_watch::Unstarted;
@@ -41,7 +44,17 @@ impl Watch for Mac {
 
     fn screen_shutdown() {}
 
-    fn fullscreen_start() {}
+    /// Reports the app in front; fullscreen isn't watched here.
+    fn fullscreen_start(route: &Sender<NativeEvent>) {
+        let route = route.clone();
+        let started = foreground::start(move |process| {
+            // The channel is unbounded; it is closed only once the shell has gone.
+            drop(route.try_send(NativeEvent::Front(process, Instant::now())));
+        });
+        if let Err(error) = started {
+            crate::platform::note_failure(move || tracing::warn!(%error, "app switches"));
+        }
+    }
 
     fn fullscreen_stop() -> Option<()> {
         None
@@ -68,8 +81,11 @@ impl Watch for Mac {
         Ok(())
     }
 
+    /// Quit always runs this one, so the app in front stops being reported here too:
+    /// `fullscreen_stop` is skipped when the binding doesn't retire in time.
     fn backdrop_stop() {
         BACKDROP.with_borrow_mut(Option::take);
+        foreground::stop();
     }
 
     const INPUT_COUNTER: Option<fn() -> i64> = Some(input_counter);

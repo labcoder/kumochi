@@ -4,8 +4,8 @@ use serde_json::json;
 
 use super::*;
 
-fn model() -> ModelSlug {
-    ModelSlug::new("qwen3-4b").expect("slug")
+fn model() -> LocalModelId {
+    LocalModelId::new("qwen3-4b").expect("id")
 }
 
 fn user(text: &str) -> Message<'_> {
@@ -43,7 +43,7 @@ fn a_text_only_body_keeps_its_exact_bytes() {
     assert_eq!(
         json.as_deref(),
         Ok(
-            r#"{"model":"qwen3-4b","messages":[{"role":"system","content":"Be brief."},{"role":"user","content":"Hi \"there\"\r\nHost: evil"}],"stream":true}"#
+            r#"{"model":"qwen3-4b","messages":[{"role":"system","content":"Be brief."},{"role":"user","content":"Hi \"there\"\r\nHost: evil"}],"max_tokens":4096,"stream":true}"#
         )
     );
 }
@@ -80,7 +80,7 @@ fn an_offer_a_call_and_its_result_are_written_in_the_documented_shape() {
             r#"{"model":"qwen3-4b","messages":[{"role":"user","content":"Draw"},"#,
             r#"{"role":"assistant","content":"","tool_calls":[{"id":"call_0","type":"function","function":{"name":"draw","arguments":"{\"shapes\":[]}"}}]},"#,
             r#"{"role":"tool","tool_call_id":"call_0","content":"{\"ok\":true}"}],"#,
-            r#""tools":[{"type":"function","function":{"name":"draw","description":"Draws on the screen.","parameters":{"type":"object"}}}],"stream":true}"#,
+            r#""tools":[{"type":"function","function":{"name":"draw","description":"Draws on the screen.","parameters":{"type":"object"}}}],"max_tokens":4096,"stream":true}"#,
         ))
     );
 }
@@ -100,7 +100,7 @@ fn a_picture_joins_its_user_message_as_one_data_url_part() {
     assert_eq!(
         std::str::from_utf8(pictured.json()),
         Ok(
-            r#"{"model":"qwen3-4b","messages":[{"role":"user","content":[{"type":"text","text":"Look"},{"type":"image_url","image_url":{"url":"data:image/jpeg;base64,/9j/"}}]}],"stream":true}"#
+            r#"{"model":"qwen3-4b","messages":[{"role":"user","content":[{"type":"text","text":"Look"},{"type":"image_url","image_url":{"url":"data:image/jpeg;base64,/9j/"}}]}],"max_tokens":4096,"stream":true}"#
         )
     );
     assert!(pictured.pictured(), "the body says it carries a picture");

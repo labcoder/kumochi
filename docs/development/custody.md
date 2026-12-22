@@ -271,8 +271,10 @@ One pending intent exists in the whole shell. A fresh press, its editor's `leave
 its slot or its host, and a lost pair end it; `withdraw` (Esc, a committed main clear) ends one
 waiting for its pair, whatever its slot, and leaves a question's for its own answer. `withdraw_of` (the box's Stop) ends only the intent it names. An edit doesn't end it, but leaves it unusable: a
 confirmation or resume needs the exact source the intent was made at, so its ticket is `Stale`. `intent(shown)` doesn't: an offer outlives a move of the intent (Open
-New, then confirm the still-visible card question), and a resume rechecks where it goes. A waiting pictured
-send whose screen check is gone is `Kept(Unpictured)`, never sent plain.
+New, then confirm the still-visible card question), and a resume rechecks where it goes. `resume` and
+`confirm` both take what the press is now (`Kind`): one whose screen check or attached image went, or
+came, since it was made is `Kept(Changed)`, never sent as the other kind. `withdraw_slot` ends a
+field's waiting or asking press when its slot's image comes, goes or changes; a canned press stays.
 
 **Canned presses.** Carry on and a repeat send a control's own words, not a field's: `press_canned(slot,
 facts)` decides them with no source, so no `addressed` check (the pump checks the control's own visit),
@@ -289,6 +291,73 @@ answering…". Once it is named, a newer send from the same slot goes, and dispo
 claim: `Sent::disposed` names it. A send Link refused disposes of nothing, and a send never disposes of
 another slot's claim.
 
+### An attached image
+
+The image that will go with a conversation's next typed message is `attach::Attachments`
+(`shell-core/src/attach/pending.rs`), beside custody and keyed by the same `SlotKey`. Dormant: no view
+picks one while `ATTACH_IMAGES` is off, and the link can't send one yet.
+
+~~~mermaid
+stateDiagram-v2
+  [*] --> Preparing: a file is picked
+  Preparing --> Ready: sealed
+  Preparing --> Blocked: refused, or no longer backed
+  Ready --> Blocked: no longer backed
+  Ready --> [*]: taken by its send
+  [*] --> Blocked: an attached send's words come home
+  Blocked --> Preparing: Choose an image
+  Blocked --> [*]: Continue without it
+  Preparing --> [*]: removed
+  Ready --> [*]: removed
+~~~
+
+An image is bound to what it was picked for: the pair, the link's `account_revision`, the saved
+Anthropic key's revision when it goes to that key, and the model (connection and slug). Every settle,
+press and write checks it against a fresh `Context`:
+
+| Now | The image | A press |
+|---|---|---|
+| the same pair, account and model | ready | `Attached` |
+| the model is unanswered, a default write is out, no catalog lists it, its account is changing or its key unconfirmed, or another conversation shows | kept | kept: not ready |
+| another model, or none | wiped, with a line | kept: choose |
+| another pair, or none | wiped, with a line | kept: choose |
+| `account_revision` moved | every conversation's wiped, with a line | kept: choose |
+| a check found another Anthropic key, or none | every one picked for the old key wiped, with a line | kept: choose |
+| its conversation was deleted or erased | wiped, no line | — |
+
+- **`account_revision` is not `choice_revision`.** The second also rises for an effort change, another
+  chat's model and hold-to-talk off, none of which changes who gets the image. The link counts the first
+  only for an erase and the account and connection operations that could (`changes_account`). A model or
+  settings write is judged by the brain's answer instead: the same model makes the image ready again.
+- **An account in the middle of a change is nobody yet.** `account_revision` moves when a change is asked
+  for, but the shell lists the old account's models until the brain answers. So `Recipient::of` names no
+  model until `Connections::settled` says the account works with no change asked for, running or
+  unconfirmed, and no image can be picked for it or go to it meanwhile.
+- **A key check changes no account.** An inconclusive one keeps the last model list, but the brain takes
+  no image until one succeeds, so the image waits. The view names the key it found by its revision, and
+  only another key, or none, wipes it. The check still revokes held input.
+- **The words never go alone.** `Attachments::press` decides once for the box and a card's reply, on a
+  fresh press, a resume and a confirm. Only a conversation with no image at all sends plain words; a
+  refused or wiped image keeps blocking until the user chooses another or goes on without it. A card has
+  no place to show the image, so its reply is kept and says to open the task.
+- **A changed image takes its conversation's send back.** `attach_changed` runs whenever an image comes,
+  goes or is replaced. It closes a question and an undecided press, and recalls a permit already given
+  (`Custody::recalled`), so a send waiting for speech to end or for its cover goes back unsent and its
+  words stay in the field.
+- **One attached send a pair.** The brain holds one image until its run takes it and refuses a second, so
+  another attached press on that pair is `Kept(Busy)`, in any conversation, until the first is named.
+- **No replacement.** `ReplaceTask` carries no image, so an attached press that would ask is refused.
+- **Nothing old acts.** Each image has its own `AttachId`: a chip's button, a file window's answer or a
+  seal that names an earlier one changes nothing, and its bytes are wiped.
+- A rekey (`Told::Moved`) moves the image with its words. A New draft that holds only an image isn't
+  empty, so a draft that comes back waits behind it.
+- `Told::Home` carries the send's `Kind`: words home from an attached send bring no image back, so their
+  conversation gets a line instead and they can't be sent alone by accident.
+- The file's name is kept for the chip alone, without its folder; no `Debug` prints it.
+
+Each image is at most 2 MiB, and all of them together 48 MiB. A new one that doesn't fit is refused; none
+already held is dropped.
+
 ## A sent turn's outcomes
 
 | Outcome | Matched by | Result |
@@ -296,7 +365,8 @@ another slot's claim.
 | `TurnRefused` | pair, turn and the wire target exactly (`None` included), once | Home as not sent |
 | Named | pair and turn, once | A New draft becomes `Task(thread)` (`Told::Moved`) unless that task already has a slot; the promotion is provisional. |
 | Named, then failed before answering with an `UNKEPT` key (`End::Unkept`) | pair and run | Home as not sent. The promotion is proven never stored: it rolls back to its own `NewId` (`Told::Moved`) as soon as no claim addresses the task, now or when the last one is refused, ends, is lost or is dropped by Esc. |
-| Named, then a sign-in failure before answering (`End::SignIn`) | pair and run | Home as not sent. The task stays: the brain may have stored the turn. |
+| Named, then before answering a sign-in failure, or a model server on this computer the turn never reached (`End::Unsent`) | pair and run | Home as not sent. The task stays: the brain may have stored the turn. |
+| Named, then before answering a failure of that server that may have come after it had the turn (`End::Unproven`) | pair and run | Home as delivery unknown. The task stays. |
 | The pair is lost | pair | Unconfirmed promotions go back to their New drafts first (`Told::Moved`), so a thread number the next brain reuses never shows them. Its waiting permits are released as refused, and every claim comes home as delivery unknown. Nothing is sent. |
 | Answering, done, any other end | pair and run | The claim ends. Answering or done also confirms a promoted New. |
 | Esc, the box's Stop, delete, main clear, erase (`veto`) | — | The claims end with nothing to return. Delete, main clear and erase also drop the slot's item. Esc and Stop return the rollbacks they settle. Esc retires any hold and the waiting intent; Stop (`Veto::StopFor`) ends only its pair's claims for turns sent by the press, so a later turn keeps its words; it retires only the hold it was pressed for, by gesture and pair, and leaves the waiting intent to `withdraw_of`. |
@@ -387,7 +457,7 @@ NativeShell's chat model (`shell/chat/boxed.rs`) wires custody in and decides no
   drain is carried as an `OwedPermit`: one dropped without being sent or given back is given back at the
   next settle, and fails a debug build there.
 - With the screen check ticked, custody decides the press as `Kind::Pictured`, so a stale source, a held
-  item or a busy slot stops it there and a resume that lost its check is `Unpictured`, never plain. A
+  item or a busy slot stops it there and a resume that lost its check is `Changed`, never plain. A
   `Send` it decides carries its permit through the screen's cover as an `OwedPermit`, so the slot stays
   reserved until the frame goes as `Claimed::Pictured` through `Runs::submit_claimed`, and then `sent`
   takes the words. Every end before the write gives the permit back once through `unsent`: Esc quietly,

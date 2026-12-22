@@ -115,6 +115,8 @@ pub struct ProductIdentity {
     pub voice_container: &'static str,
     /// The attachment sealing worker's `AppContainer` profile.
     pub seal_container: &'static str,
+    /// The SVG drawing worker's `AppContainer` profile.
+    pub svg_container: &'static str,
 }
 
 /// Builds one edition's names from its display literal, its lowercase prefix, its shell's app id
@@ -132,6 +134,7 @@ macro_rules! identity {
             shell_app_id: $app_id,
             voice_container: concat!($container, ".Voice"),
             seal_container: concat!($container, ".Seal"),
+            svg_container: concat!($container, ".Svg"),
         }
     };
 }
@@ -423,6 +426,14 @@ pub const SEAL_CONTAINER: &str = ProductIdentity::ACTIVE.seal_container;
 /// The brain's argument that runs it as the attachment sealing worker: one picked image in on
 /// stdin, one sealed JPEG or refusal out on stdout, inside [`SEAL_CONTAINER`].
 pub const SEAL_WORKER_ARG: &str = "--seal-worker";
+
+/// The SVG drawing worker's `AppContainer` profile for this edition
+/// ([`ProductIdentity::svg_container`]).
+pub const SVG_CONTAINER: &str = ProductIdentity::ACTIVE.svg_container;
+
+/// The brain's argument that runs it as the SVG drawing worker: one checked SVG in on stdin, one
+/// picture or refusal out on stdout, inside [`SVG_CONTAINER`].
+pub const SVG_WORKER_ARG: &str = "--svg-worker";
 
 /// The credential store account under [`INSTANCE_SERVICE`] holding the capability. Windows
 /// appends the session id ([`instance_entry`]), since each session runs its own brain; a Gate

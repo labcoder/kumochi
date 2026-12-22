@@ -18,7 +18,7 @@ use kumochi_protocol::{
     message::{LeaseGeneration, SceneId},
 };
 
-use super::{BuildInput, FrameBuf, Outcome, Swap};
+use super::{BuildInput, FrameBuf, HoldPaint, Outcome, Swap};
 use crate::limits::{CONTROL_SLOTS, FRAME_BUFFERS, PICTURES};
 
 /// The one count every id in the process is drawn from, so no two renderers share one.
@@ -172,7 +172,7 @@ pub enum Report {
         host: HostId,
         /// The submission it answers.
         submission: SubmissionId,
-        /// When the stage thread answered it.
+        /// When its present returned, or when it was dropped without one.
         at: Instant,
         /// What each listed picture earned, by its place in the frame.
         outcomes: [Option<Outcome>; PICTURES],
@@ -381,6 +381,20 @@ impl Event {
     pub fn as_report(&self) -> &Report {
         &self.report
     }
+
+    pub(crate) fn hold_frame(
+        &self,
+    ) -> Option<(super::HoldLine<'_>, Option<Result<HoldPaint, ()>>)> {
+        let frame = self.frame.as_ref()?;
+        Some((frame.line().hold()?, frame.hold_paint))
+    }
+
+    pub(crate) fn with_hold(mut self, paint: Option<Result<HoldPaint, ()>>) -> Self {
+        if let Some(frame) = self.frame.as_mut() {
+            frame.hold_paint = paint;
+        }
+        self
+    }
 }
 
 impl Event {
@@ -479,8 +493,44 @@ pub(crate) struct Inbox {
     renderer: u64,
     frames: Receiver<Submission>,
     controls: Receiver<Control>,
-    warm: Arc<AtomicBool>,
+    warm: Arc<Warmth>,
     sight: Arc<Sight>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Warm {
+    Stage,
+    Hold([u32; 2]),
+}
+
+/// One replaceable wish, separate from the bounded control queue.
+#[derive(Debug, Default)]
+pub(crate) struct Warmth(AtomicU64);
+
+impl Warmth {
+    const STAGE: u64 = 1;
+
+    /// True when the stage needs a wake. An ordinary warm cannot displace a pending hold.
+    pub(crate) fn request(&self, warm: Warm) -> bool {
+        match warm {
+            Warm::Stage => self
+                .0
+                .compare_exchange(0, Self::STAGE, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok(),
+            Warm::Hold(size @ [width, height]) if width != 0 && height != 0 => {
+                self.0.swap(bytemuck::cast(size), Ordering::AcqRel) == 0
+            }
+            Warm::Hold(_) => false,
+        }
+    }
+
+    fn take(&self) -> Option<Warm> {
+        match self.0.swap(0, Ordering::AcqRel) {
+            0 => None,
+            Self::STAGE => Some(Warm::Stage),
+            size => Some(Warm::Hold(bytemuck::cast(size))),
+        }
+    }
 }
 
 /// Whether the held host can be seen.
@@ -530,7 +580,7 @@ pub(crate) fn queues(renderer: u64) -> (SyncSender<Submission>, SyncSender<Contr
         renderer,
         frames: frames_in,
         controls: controls_in,
-        warm: Arc::new(AtomicBool::new(false)),
+        warm: Arc::default(),
         sight: Arc::default(),
     };
     (frames, controls, inbox)
@@ -550,16 +600,16 @@ impl Inbox {
     /// Whether the owner wants the stage warm.
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn warm(&self) -> bool {
-        self.warm.load(Ordering::Acquire)
+        self.warm.0.load(Ordering::Acquire) != 0
     }
 
     /// Whether the owner asked for a warm since the last take.
-    pub(crate) fn take_warm(&self) -> bool {
-        self.warm.swap(false, Ordering::AcqRel)
+    pub(crate) fn take_warm(&self) -> Option<Warm> {
+        self.warm.take()
     }
 
     /// The owner's end of the warm wish.
-    pub(crate) fn warmth(&self) -> Arc<AtomicBool> {
+    pub(crate) fn warmth(&self) -> Arc<Warmth> {
         Arc::clone(&self.warm)
     }
 

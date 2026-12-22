@@ -5,7 +5,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use kumochi_protocol::message::{
-    ConnectionKind, Effort, ErrorKey, ModelChoice, ModelSlug, RunId, ThreadId, UserError,
+    ConnectionKind, Effort, ErrorKey, LocalModelId, ModelChoice, ModelSlug, RunId, ThreadId,
+    UserError,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -45,7 +46,10 @@ const EVENTS: &str =
 const QUIET: Duration = Duration::from_millis(200);
 /// The most a test waits, so a regression fails rather than hangs.
 const BOUND: Duration = Duration::from_secs(10);
+/// What the server lists its model as.
 const MODEL: &str = "local-model";
+/// What a run's choice names it by.
+const SLUG: &str = "local-0000000000000005";
 
 fn on(connection: ConnectionKind, model: &str) -> ModelChoice {
     ModelChoice {
@@ -64,7 +68,7 @@ fn message(role: Role, text: &str) -> InputItem {
 
 fn request(input: Vec<InputItem>) -> RunRequest {
     let mut request = RunRequest::for_tests(RunId(7), ThreadId(2), "Be brief.");
-    request.request.choice = Some(on(ConnectionKind::LocalChat, MODEL));
+    request.request.choice = Some(on(ConnectionKind::LocalChat, SLUG));
     request.request.input = input;
     request
 }
@@ -143,7 +147,8 @@ fn granting_with(
 fn engine(endpoint: LoopbackEndpoint) -> LocalEngine {
     LocalEngine::new(
         endpoint,
-        ModelSlug::new(MODEL).expect("slug"),
+        ModelSlug::new(SLUG).expect("slug"),
+        LocalModelId::new(MODEL).expect("id"),
         Budget::default(),
         Fence::default(),
     )
@@ -272,7 +277,7 @@ async fn a_local_task_sends_exactly_its_text_and_streams_the_answer() {
         .expect("a head");
     assert_eq!(
         json,
-        r#"{"model":"local-model","messages":[{"role":"system","content":"Be brief."},{"role":"user","content":"Hi"},{"role":"assistant","content":"Hello"},{"role":"user","content":"Again"}],"stream":true}"#
+        r#"{"model":"local-model","messages":[{"role":"system","content":"Be brief."},{"role":"user","content":"Hi"},{"role":"assistant","content":"Hello"},{"role":"user","content":"Again"}],"max_tokens":4096,"stream":true}"#
     );
 }
 
@@ -332,6 +337,35 @@ async fn what_a_chat_body_cannot_carry_is_refused_before_any_connection() {
     }
 }
 
+/// The server's own id reaches it exactly as it listed it, a Windows path included; nothing the
+/// engine prints holds it.
+#[tokio::test]
+async fn a_full_path_id_is_the_requests_model_exactly() {
+    let (listener, endpoint) = listener().await;
+    let server = serve(listener, TEXT);
+    let engine = LocalEngine::new(
+        endpoint,
+        ModelSlug::new(SLUG).expect("slug"),
+        LocalModelId::new(r"C:\Users\Zoë Q\models\m 1.gguf").expect("id"),
+        Budget::default(),
+        Fence::default(),
+    );
+    assert!(!format!("{engine:?}").contains("Zo"), "{engine:?}");
+    let request = request(vec![message(Role::User, "Hi")]);
+    let gate = granting(&request);
+    played(&engine, request, gate, Duration::ZERO).await;
+    let sent = timeout(BOUND, server)
+        .await
+        .expect("served")
+        .expect("server");
+    let sent = String::from_utf8(sent).expect("text");
+    let (_, json) = sent.split_once("\r\n\r\n").expect("a head");
+    assert_eq!(
+        json,
+        r#"{"model":"C:\\Users\\Zoë Q\\models\\m 1.gguf","messages":[{"role":"system","content":"Be brief."},{"role":"user","content":"Hi"}],"max_tokens":4096,"stream":true}"#
+    );
+}
+
 /// A task's stored round and the draw offer go out as the wire's documented shape, and a call
 /// streamed in pieces comes back started, in pieces, then ready with its stored item.
 #[tokio::test]
@@ -361,6 +395,7 @@ async fn a_stored_round_goes_out_and_a_streamed_call_comes_back_ready() {
     assert_eq!(
         events,
         vec![
+            TurnEvent::Began,
             TurnEvent::ToolCallStarted {
                 call: call.clone(),
                 name: ToolName::Draw,
@@ -398,7 +433,7 @@ async fn a_stored_round_goes_out_and_a_streamed_call_comes_back_ready() {
             r#"{"model":"local-model","messages":[{"role":"system","content":"Be brief."},{"role":"user","content":"Draw"},"#,
             r#"{"role":"assistant","content":"","tool_calls":[{"id":"call_0","type":"function","function":{"name":"draw","arguments":"{}"}}]},"#,
             r#"{"role":"tool","tool_call_id":"call_0","content":"done"},{"role":"user","content":"Again"}],"#,
-            r#""tools":[{"type":"function","function":{"name":"draw","description":"Draws.","parameters":{"type":"object"}}}],"stream":true}"#,
+            r#""tools":[{"type":"function","function":{"name":"draw","description":"Draws.","parameters":{"type":"object"}}}],"max_tokens":4096,"stream":true}"#,
         )
     );
 }
@@ -448,6 +483,7 @@ async fn each_recorded_call_comes_back_ready_as_one_draw() {
             .filter(|event| !matches!(event, TurnEvent::ToolArgsDelta { .. }))
             .collect();
         let [
+            TurnEvent::Began,
             TurnEvent::ToolCallStarted {
                 call: started,
                 name: ToolName::Draw,
@@ -511,8 +547,9 @@ async fn each_recorded_answer_streams_only_its_text() {
             Some(&TurnEvent::Finished(Finish::Completed)),
             "{answer}"
         );
+        assert_eq!(events.first(), Some(&TurnEvent::Began), "{answer}");
         assert!(
-            events[..events.len() - 1]
+            events[1..events.len() - 1]
                 .iter()
                 .all(|event| matches!(event, TurnEvent::TextDelta(_))),
             "{answer}: {events:?}"
@@ -525,7 +562,8 @@ async fn each_recorded_answer_streams_only_its_text() {
 async fn a_request_off_the_engines_model_is_refused_before_it_asks() {
     for choice in [
         None,
-        Some(on(ConnectionKind::ChatGpt, MODEL)),
+        Some(on(ConnectionKind::ChatGpt, SLUG)),
+        Some(on(ConnectionKind::LocalChat, MODEL)),
         Some(on(ConnectionKind::LocalChat, "other-model")),
     ] {
         let (listener, endpoint) = listener().await;
@@ -742,10 +780,12 @@ async fn dropping_the_round_closes_its_connection() {
     let gate = granting(&request);
     let (events_tx, mut events) = mpsc::channel(1);
     let round = tokio::spawn(engine(endpoint).start(request, events_tx, gate));
-    assert_eq!(
-        timeout(BOUND, events.recv()).await.expect("text"),
-        Some(TurnEvent::TextDelta("Hi".to_owned()))
-    );
+    for expected in [TurnEvent::Began, TurnEvent::TextDelta("Hi".to_owned())] {
+        assert_eq!(
+            timeout(BOUND, events.recv()).await.expect("an event"),
+            Some(expected)
+        );
+    }
     round.abort();
     assert_eq!(
         timeout(BOUND, server)
@@ -760,10 +800,10 @@ async fn dropping_the_round_closes_its_connection() {
 fn no_local_failure_offers_an_action() {
     for (failure, key) in [
         (Failure::Dormant, ErrorKey::LocalOff),
-        (Failure::Endpoint, ErrorKey::LocalUnfinished),
         (Failure::Request, ErrorKey::RequestRefused),
         (Failure::Rebuild, ErrorKey::LocalUnfinished),
         (Failure::Spent, ErrorKey::LiveBudgetSpent),
+        (Failure::Unreachable, ErrorKey::LocalNotAnswering),
         (Failure::Transport, ErrorKey::LocalUnfinished),
         (Failure::Withheld, ErrorKey::LocalUnfinished),
         (Failure::AuthRequired, ErrorKey::LocalRefused),
@@ -807,7 +847,8 @@ fn retiring(request: &RunRequest, fence: Fence) -> SendGate {
 fn fenced(endpoint: LoopbackEndpoint, fence: &Fence) -> LocalEngine {
     LocalEngine::new(
         endpoint,
-        ModelSlug::new(MODEL).expect("slug"),
+        ModelSlug::new(SLUG).expect("slug"),
+        LocalModelId::new(MODEL).expect("id"),
         Budget::default(),
         fence.clone(),
     )
@@ -870,10 +911,12 @@ async fn a_server_retired_mid_stream_is_closed_and_heard_no_more() {
     let gate = granting(&request);
     let (events_tx, mut events) = mpsc::channel(1);
     let round = tokio::spawn(fenced(endpoint, &fence).start(request, events_tx, gate));
-    assert_eq!(
-        timeout(BOUND, events.recv()).await.expect("text"),
-        Some(TurnEvent::TextDelta("Hi".to_owned()))
-    );
+    for expected in [TurnEvent::Began, TurnEvent::TextDelta("Hi".to_owned())] {
+        assert_eq!(
+            timeout(BOUND, events.recv()).await.expect("an event"),
+            Some(expected)
+        );
+    }
     fence.revoke();
     let mut rest = Vec::new();
     while let Some(event) = timeout(BOUND, events.recv()).await.expect("an event") {

@@ -21,6 +21,7 @@ mod error;
 #[macro_use]
 mod github;
 mod issues;
+mod local;
 mod pages;
 mod scenes;
 #[macro_use]
@@ -56,6 +57,7 @@ pub use issues::{
     LookupResult, MAX_ISSUE_BODY_BYTES, MAX_ISSUE_CARDS, MAX_ISSUE_REVIEWS, MAX_ISSUE_TITLE_CHARS,
     StateVersion,
 };
+pub use local::{LocalServer, LocalServerState, LocalServerView, LoopbackAddress, LoopbackError};
 pub use pages::{
     DeliveryProof, EventId, HistoryFailure, HistoryFailureCause, MAX_LAST_LINE_BYTES, PageEvent,
     PageEventKind, PageOf, RepeatHow, TaskCounts, TaskEdge, TaskFact, TaskResult, TaskRun,
@@ -76,9 +78,9 @@ pub use settings::{
 pub use shortcut::{InvalidShortcutChord, ShortcutChord, ShortcutView};
 pub use threads::{
     ChoiceRead, ChoiceRev, Effort, EffortSet, EffortSetError, LISTED_MODELS_CALL_TOOLS,
-    MAX_MODEL_NAME_CHARS, MAX_MODELS, MAX_SLUG_BYTES, MAX_TITLE_CHARS, ModelChoice, ModelInfo,
-    ModelName, ModelSlug, SavedChoice, SlugError, ThreadKind, ThreadOp, ThreadTitle,
-    effective_effort,
+    LocalModelError, LocalModelId, MAX_LOCAL_MODEL_BYTES, MAX_MODEL_NAME_CHARS, MAX_MODELS,
+    MAX_SLUG_BYTES, MAX_TITLE_CHARS, ModelChoice, ModelInfo, ModelName, ModelSlug, SavedChoice,
+    SlugError, ThreadKind, ThreadOp, ThreadTitle, effective_effort,
 };
 pub use tuning::{HOLD_DRAIN_TIMEOUT_MS, HOLD_START_TIMEOUT_MS, ShellTuning};
 pub use voice::{
@@ -1124,6 +1126,9 @@ pub enum ControlToShell {
     /// The one ordered answer to [`ControlToBrain::ScreenOfferFor`], distinct from an
     /// unsolicited [`Self::ScreenHolds`] even when the gate hasn't changed. Appended.
     ScreenOfferAnswered(ScreenHolds),
+    /// The saved model server on this computer and where it stands, on connect when one is saved
+    /// and on every change; `None` once it's removed. Appended.
+    LocalServer(Option<LocalServerView>),
 }
 
 /// What a screen hold carried into its turn. A picture (`Attached`, `Screen`) is told only once a
@@ -1477,6 +1482,11 @@ pub enum DataToShell {
         connection: ConnectionKind,
         /// At most [`MAX_MODELS`], in the catalog's order.
         models: Vec<ModelInfo>,
+        /// Which of `models` take an image now, in their order: by the route's own switch and its
+        /// sign-in's fresh fact, never by whether the user shares their screen. A model left out
+        /// takes none. `None` when that isn't known for every one of them, so each is unknown.
+        /// When only this changes, the catalog is sent again with it.
+        images: Option<Vec<ModelSlug>>,
     },
     /// What a hold said.
     Transcript(Transcript),
@@ -2351,13 +2361,43 @@ mod tests {
         };
         let models = DataToShell::Models {
             connection: super::ConnectionKind::ClaudeCode,
+            images: Some(vec![model.slug.clone(); MAX_MODELS]),
             models: vec![model; MAX_MODELS],
         };
         // Tag, the connection's tag and a two-byte count, then 200 times a one-byte slug length,
-        // 64 bytes of slug, a two-byte name length, 80 four-byte characters and Some(mask).
-        assert_eq!(payload(&models, Pipe::Data), 77_804);
+        // 64 bytes of slug, a two-byte name length, 80 four-byte characters and Some(mask); then
+        // Some, a two-byte count and 200 times a one-byte length and 64 bytes of slug.
+        assert_eq!(
+            payload(&models, Pipe::Data),
+            77_804 + 1 + 2 + MAX_MODELS * 65
+        );
         let bytes = postcard::to_allocvec(&models).expect("encode catalog");
         assert_eq!(postcard::from_bytes::<DataToShell>(&bytes), Ok(models));
+    }
+
+    /// Which models take an image trails the catalog: unknown is one byte, a list names slugs.
+    #[test]
+    fn a_catalogs_image_answer_trails_it() {
+        let one = |images| DataToShell::Models {
+            connection: super::ConnectionKind::AnthropicKey,
+            models: vec![ModelInfo {
+                slug: ModelSlug::new("m").expect("valid"),
+                display_name: ModelName::new("M").expect("valid"),
+                supported_efforts: None,
+            }],
+            images,
+        };
+        let encode = |message: &DataToShell| postcard::to_allocvec(message).expect("encodes");
+        let catalog = [13, 1, 1, 1, b'm', 1, b'M', 0];
+        assert_eq!(encode(&one(None)), [&catalog[..], &[0]].concat());
+        assert_eq!(
+            encode(&one(Some(vec![ModelSlug::new("m").expect("valid")]))),
+            [&catalog[..], &[1, 1, 1, b'm']].concat()
+        );
+        assert_eq!(
+            encode(&one(Some(Vec::new()))),
+            [&catalog[..], &[1, 0]].concat()
+        );
     }
 
     /// Every slot of the shell's 64-slot control queues is as large as the largest variant.

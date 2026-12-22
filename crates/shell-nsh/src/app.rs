@@ -583,6 +583,11 @@ impl Component for EmptyApp {
                 Next::Offer(id) => offer(id, &poster, root),
                 Next::Typing(ask) => panel.ask(ask),
                 Next::DismissOffer(serial, offer) => panel.dismiss_offer(serial, offer),
+                Next::DismissAgain {
+                    opening,
+                    serial,
+                    offer,
+                } => panel.dismiss_again(opening, serial, offer),
                 Next::DismissEscape(serial) => panel.dismiss_escape(serial),
                 Next::TypingPlaced(ask, permit) => panel.ask_placed(ask, Some(permit)),
                 Next::Window(ask) => popout.ask(ask),
@@ -805,7 +810,7 @@ fn watch_platform(
         Os::wire(route.clone());
         Os::watch_cleanup(reports);
         let backdrop = Os::backdrop_start(route.clone());
-        Os::fullscreen_start();
+        Os::fullscreen_start(&route);
         // The mouse worker makes its window on its own thread, and a start before that refuses.
         Os::screen_prepare(&route);
         if let Some(link) = link {

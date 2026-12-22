@@ -237,9 +237,10 @@ sequenceDiagram
   screen scenes and drops private overlays out of outbound digests while leaving them visible
   locally), when a carried drawing changes or queues a failed cut, when the run ends, or, on a
   true key continuation (not a standalone inline rewrite), when any round-1 carried private scene
-  changes, leaves, or loses authority in between. Claude Code writes a digest-carrying text seed
-  through the same granted chunks as its pictured seed, so the grant admits each chunk and the
-  send counts as written. Because a launch resends its written digest on every native turn,
+  changes, loses authority or leaves in between. Leaving by the user's or the shell's clear, or by
+  its card being closed, doesn't count if it was still unchanged then.
+  Claude Code writes a digest-carrying text seed through the same granted chunks as its pictured seed, so the grant
+  admits each chunk and the send counts as written. Because a launch resends its written digest on every native turn,
   turning showing the screen off ends a run that holds a Claude Code digest grant, written or not.
   Known limit: a digest grant that closes between chunks of a seed over 64 KiB, for drift rather than
   Show Screen off, ends the run as a provider failure.
@@ -702,8 +703,12 @@ round makes, and sends the screen only to a server whose model takes pictures.
 | `Tool { call, output }` | `{"role":"tool","tool_call_id":…,"content":…}` |
 
 Tools are `[{"type":"function","function":{"name","description","parameters"}}]`, left out when
-there are none. Nothing else is sent: no `tool_choice` (Ollama doesn't take it),
-`parallel_tool_calls`, `stream_options`, `max_tokens`, `temperature` or reasoning effort.
+there are none. `max_tokens` is `MAX_OUTPUT_TOKENS` (4,096, thinking included): the largest
+recorded drawing took 1,128 output tokens and the longest recorded thinking before one 1,966, both
+on cloud models, while one recorded Ollama round with no limit thought for 213 s. A round that
+reaches it ends `length`, which keeps the text so far and says the answer was cut short. Nothing
+else is sent: no `tool_choice` (Ollama doesn't take it), `parallel_tool_calls`, `stream_options`,
+`temperature` or reasoning effort.
 `ChatBody::new` refuses, before anything connects:
 
 - **Unpaired calls.** Each assistant message's calls are answered exactly once, in order, by the
@@ -790,12 +795,12 @@ optimized command.
 `connections/local/` sends one streamed request of the [Chat Completions
 wire](#the-chat-completions-wire) to a model server on this machine. It's
 dormant: `LOCAL_CHAT` in `protocol::constants` is `false`, and `LoopbackEndpoint::configured`,
-the only way text becomes an endpoint, refuses every input while it is. Only the
+the only way a saved address becomes an endpoint, refuses every one while it is. Only the
 [local engine](#the-local-engine) uses it, and nothing builds that engine yet.
 
 ```mermaid
 flowchart LR
-    T["settings text"] -->|"configured: refused while LOCAL_CHAT is off"| E["LoopbackEndpoint"]
+    T["LoopbackAddress"] -->|"configured: refused while LOCAL_CHAT is off"| E["LoopbackEndpoint"]
     E --> S["stream(endpoint, body, ask, budget, sink)"]
     B["chat::ChatBody"] --> S
     S -->|"pictured body: lease must carry the picture"| C["TCP to 127.0.0.1 or ::1, peer checked"]
@@ -804,8 +809,9 @@ flowchart LR
     R -->|"pieces"| K["Sink"]
 ```
 
-**Where it can connect.** `LoopbackEndpoint` holds which loopback address (`127.0.0.1` or
-`::1`) and a nonzero port, so it can't represent any other destination. Its parser accepts only
+**Where it can connect.** `LoopbackEndpoint` holds a `LoopbackAddress` (`protocol`), which holds
+which loopback address (`127.0.0.1` or `::1`) and a nonzero port, so neither can represent any other
+destination, on the wire either. Its parser accepts only
 the exact text `127.0.0.1:<port>` or `[::1]:<port>`, the port in plain decimal from 1 to 65535:
 no host names (`localhost` included), other IPv4 or IPv6 spellings, mapped addresses, zones,
 schemes, user info, paths or queries. The connection goes to that socket address directly, with
@@ -840,16 +846,24 @@ without a projector, each answer 500 with `Content-Length` and `Connection: clos
 `Refused { status: 500 }`. Ollama refuses no tools: it served them to a model with its template
 replaced, so there is no such head to record.
 
-**Waits and stopping.** One absolute `ROUND_DEADLINE` (120 s, a guess) starts before the grant is
-asked for and covers the grant (it's checked first on every poll, and again before the budget is
-spent), connecting (at most `CONNECT_DEADLINE`, 3 s), the upload, the
-head, the body and every wait on the sink, so trickled bytes can't stretch it. No write of the
-request is admitted after the send cutoff (the tuning's send wait, or the round deadline if that's
-sooner), so a socket that turns writable late can't send more; that ends as `Transport`, or as `Deadline`
-when the round deadline is the cutoff. A connection that completes as its 3 s cap passes is refused
-too. Within it the
-model tuning's send, idle and backpressure waits still apply; a read that fails doesn't wait for
-the sink to take its text first. A refused grant or a spent budget
+**Waits and stopping.** A server that hasn't loaded its model does that before it answers, and
+Ollama sends no head until the first token: one recorded cold load took 137 s. So a round has two
+absolute deadlines, one after the other. `FIRST_OUTPUT` (300 s) starts before the grant is asked for
+and covers the grant (it's checked first on every poll, and again before the budget is spent),
+connecting (at most `CONNECT_DEADLINE`, 3 s), the upload, the head and the wait for the stream's
+model's first output: reasoning, text, the start of a call, or the finish. A role, an empty delta or
+a comment, which a server may send while its model still loads, isn't output, and no idle wait
+applies until some arrives. `ROUND_DEADLINE` (120 s, a guess) then covers the rest of
+the body and every wait on the sink, so trickled bytes can't stretch it. The run's own wall clock
+follows: binding a local route arms it with `FIRST_OUTPUT` on top, and the round's `Began` event
+starts the usual one, once for the run. The person sees Thinking the whole time, and Stop works.
+
+No write of the request is admitted after the send cutoff (the tuning's send wait, or
+`FIRST_OUTPUT`'s end if that's sooner), so a socket that turns writable late can't send more; that
+ends as `Transport`, or as `Deadline` when `FIRST_OUTPUT` is the cutoff. A connection that completes
+as its 3 s cap passes is refused too. The model tuning's send and backpressure waits apply
+throughout, and its idle wait from the first output on; a read that fails doesn't wait for the sink
+to take its text first. A refused grant or a spent budget
 connects to nothing. Esc, Stop and delete drop the round's future, which closes the connection.
 A lease still held then (the request not yet flushed) settles after the close and is told when a
 write may have gone; a flushed request's lease has already settled. Nothing is retried or sent
@@ -952,9 +966,10 @@ checks, consent and dispatch are the same as on every route, and `store_round` s
 round's calls and results, which the store takes only as its calls answered once each in order.
 
 **Bound to one server.** The runtime holds at most one local server (`runtime/local.rs`): its
-endpoint, model, a generation tag and a fence. Its tag is the local route's `ConnectionTag`, so a
-local run is pinned to it at arrival like any route, and a new endpoint or model is a new server
-under a fresh tag. Replacing or removing the server revokes the old fence first, then reports the
+endpoint, model and a fence, and the tag worked out from the first two (see [Two
+names](#the-local-servers-check)). The tag is the local route's `ConnectionTag`, so a local run is
+pinned to it at arrival like any route, and a new endpoint or model is a new server under another
+tag. Replacing or removing the server revokes the old fence first, then reports the
 new availability: `Coordinator::available` ends a run bound to the old tag with
 `ErrorKey::LocalMoved`, since a task never moves to another server, a grant under it is
 refused, and a model the server no longer offers takes no send even under the same tag. The
@@ -985,22 +1000,53 @@ a cloud recovery:
 | `AuthRequired`, `Refused`, `Provider` | `LocalRefused` |
 | `Incomplete` | `LocalIncomplete` |
 | `Protocol` | `LocalUnreadable` |
-| `Endpoint`, `Transport`, `Withheld`, `Truncated`, `Backpressure`, `Deadline` | `LocalUnfinished` |
+| `Unreachable` | `LocalNotAnswering` |
+| `Transport`, `Withheld`, `Truncated`, `Backpressure`, `Deadline` | `LocalUnfinished` |
+
+`Unreachable` means nothing accepted the connection within its 3 s cap, so nothing was sent: the
+server isn't running, and its copy says to start it. A connection that opens and then fails is
+`Transport`.
 
 ## The local server's check
 
-A local server is Ready only after an explicit check (`connections/local/catalog.rs`,
+A local server is Ready only after a check (`connections/local/catalog.rs`,
 `runtime/local.rs`). `Brain::check_local_server` takes the server its settings saved (an
-endpoint, a model, the tag the saver keeps for them, and whether the user said the model takes
-pictures) or `None` to remove it, and nothing calls it while `LOCAL_CHAT` is off.
+endpoint, a model, and whether the user said yes to sending it pictures) or `None` to remove it.
+As the brain starts, `Brain::check_saved_server` starts one for the server in
+[`local_server`](settings.md#config-keys), before it serves shell requests. While
+`LOCAL_CHAT` is off `LoopbackEndpoint::configured` refuses its address, so the route reads
+`LocalOff` and nothing is contacted. Saving, changing or removing the server in
+[settings](settings.md#config-keys) starts a check at once, and `CheckLocalServer` starts another for
+a server that wasn't running. Nothing checks again on its own.
+
+The shell follows it in `ControlToShell::LocalServer`: the saved address, model id and pictures
+answer, and `Checking`, `Ready { pictures }` or `Unavailable` with the reason. It's sent on connect
+when a server is saved and whenever a check starts or ends, and is `None` once the server is removed.
+`Ready`'s `pictures` is what the server will be sent, so it can be off when the user said yes and the
+server's list says the model reads text alone.
+
+**Two names.** The server's own id for its model is a `LocalModelId`, kept exactly as the server
+lists it: 1 to 1,024 bytes on one line, not all spaces, with no control characters. `llama-server`
+lists a model it was given no alias for by its file path, which can hold the user's name, so the
+id stays in the settings file, the check, the request's `model` and the store's `local_tags`, and
+prints only its length. Everything else names the server by what `connections::local::named` works
+out from the SHA-256 of its exact address and id: a `ModelSlug` (`local-` and the first 24 bytes in
+hex) for choices, pages, the model list and picture recipients, and the route's eight-byte tag. No
+message or stored choice changes shape, and neither name is ever saved with the server. The same
+address and id have the same name after a restart or a removal, and any other pair has another. So a
+choice made for one server never reaches the one that replaced it, not even before its task's first
+turn: the choice then names a model that isn't there, and the turn is refused as `LocalModelGone`
+with nothing kept. The model list shows the id itself, or only the file's name when it's a path:
+rooted, relative (`./`, `../`), on a drive, with a backslash, or ending in `.gguf`. An Ollama name
+keeps its registry and namespace.
 
 ```mermaid
 sequenceDiagram
-    participant S as Saver (Settings, later)
+    participant S as Start-up or settings
     participant B as Brain
     participant P as Probe task
     participant L as Local server
-    S->>B: check_local_server(endpoint, model, tag)
+    S->>B: check_local_server(endpoint, model)
     B->>B: end the previous check; retire another server; report Finding
     B->>P: spawn under the check's own fence
     P->>L: GET /v1/models (loopback, no credential)
@@ -1025,7 +1071,7 @@ sequenceDiagram
   unless one is exactly `image`. An `architecture` in any other shape (a repeated `architecture`
   or `input_modalities`, a non-object, modalities that aren't a list of strings) can only narrow:
   its own model reads text alone, and no other model's answer changes, so one odd `architecture`
-  never retires the server. Nothing of them is kept but that answer. An empty id or one over 256
+  never retires the server. Nothing of them is kept but that answer. An empty id or one over 1,024
   bytes is skipped. A repeated id lists the model once, as text alone when any of its entries says
   so. A missing `data`, a missing or non-string id, nesting deeper than 128 levels or malformed
   JSON is `Protocol`. The model counts as listed only by its exact id, so Ollama's
@@ -1038,12 +1084,9 @@ sequenceDiagram
 - **Which servers keep serving.** A check always ends the one before it: it revokes that check's
   fence and aborts its task.
   - Removal retires the server and reports `LocalOff`.
-  - A zero tag retires the current server and reports `ModelUnavailable`, with no probe. A tag
-    checked under another endpoint or model retires the server that held it and checks the
-    newcomer. The check keeps no memory of tags: the store owns each tag's identity
-    (`local_tags`), a turn binds only under the identity it arrived with, and a run's engine
-    refuses a server that replaced its own under the same tag. Keeping tags unique across
-    restarts is the saver's job.
+  - Two servers could share a tag's eight bytes only by a hash clash. Nothing rests on that alone:
+    the store keeps each tag's address and id (`local_tags`), a turn binds only under the identity
+    it arrived with, and a run's engine refuses a server that differs from its own in either.
   - Another server retires the current one at once and reports `Finding` until the answer.
   - Only an unchanged server keeps serving while it's checked again.
 - **The answer.** It's taken once, and only for the check still out. A stale or repeated answer,
@@ -1056,41 +1099,47 @@ sequenceDiagram
     server. Turned off for an unchanged server, it's withdrawn at once, before the check answers;
     turned on, it waits for the answer. Either way only the picture fact changes, so no run or
     hold fails for it; a picture already admitted for a run is withdrawn as any route's is.
-  - An unlisted model (`ModelUnavailable` with Open Settings) or a failed probe (its `Failure`'s
+  - An unlisted model (`LocalModelGone`) or a failed probe (its `Failure`'s
     error) retires the server.
   - `quit` and `close` end a check that hasn't answered.
-- **A turn during the check.** While a local route is `Finding`, a turn arrives with no local
-  tag, so its store write refuses it as `LocalOff` with nothing kept.
+- **A turn with no server ready.** It arrives with no local server, so its store write refuses it
+  with nothing kept and the route's own reason: `LocalNotAnswering` for a server that wasn't running
+  or is still being checked, `LocalModelGone` for one that doesn't list the model, the failed
+  probe's error, or `LocalOff` while the switch is off or no server is saved. The shell gives the
+  words back for each ([runs](runs.md)).
 
 The fixtures `llama-server-b12774-models.http` and `ollama-0.40.19-models.http` are each server's
 recorded answer, head and body. A check, failure or removal never rewrites a task's binding.
 
-**Before it can be switched on.** A settings path that starts the check, and the owner's
-decision on trusting a server the user configured: loopback proves where Kumochi sends, and a
-listed model proves what the server answers, not which process listens or what it forwards.
-The settings writer must store each endpoint and model with its tag, keep the tag only while
-both are unchanged, and draw a fresh one for any change (clearing and re-adding one included).
-It must also store whether the user said the model takes pictures, which isn't in any settings
-file yet: the new field needs a check that a build that doesn't know it reads the file, and that
-such a build, which sends no picture to a local server, can't widen it. Pictures also need:
+**Trusting a server the user configured.** Loopback proves where Kumochi sends, and a listed
+model proves what the server answers, not which process listens or what it forwards. So a server
+the user typed in is trusted on three terms: a numeric loopback address only, a note in Settings
+that Kumochi can't see what the server does with what it receives, and a separate yes before it
+gets a picture. That one question asks both things plainly: that this model can read pictures, and
+that screenshots may be sent to this server. A valid loopback address the user writes into
+`config.toml` by hand counts as typed in, but the yes covers only the endpoint and model it was
+given for.
+
+**The saved yes.** The settings writer stores the yes to pictures with the endpoint and model it was
+given for. Pictures are off while either value differs from the server's own; putting both back makes
+the saved yes count again. The store can't stand in for that: it refuses a tag under another endpoint
+or model only once a chat has stored a turn under that tag. A build that doesn't know the table
+ignores it and keeps it.
+
+**Before it can be switched on.** The Settings view, with the note and the separate yes above.
+Pictures also need:
 
 - **The waits, from the recordings.** On the reference machine, a warm 2 MiB pictured round
   got its head in 0.25 s (`llama-server`) and 1.8 s (Ollama), its first token in 1.4 to 1.8 s,
-  and ended in 5.4 to 13.4 s: well inside the 60 s idle wait and the 120 s round deadline. Two
-  cases aren't, and each needs a decision:
-  - **A cold load.** Ollama sends no head until the first token, so its head wait carries the
-    model load and the prefill. One cold load took 137 s to its head.
-  - **Runaway reasoning.** One Ollama round reasoned for 213 s and ended `length`. Kumochi sends
-    no `max_tokens`, so only the server's own limit bounds a round, and the deadline ends it as
-    `Deadline`.
+  and ended in 5.4 to 13.4 s: well inside the 60 s idle wait and the 120 s round deadline. A
+  picture on a server that must load its model first is inside `FIRST_OUTPUT` like any round.
 - **Ollama's cloud lookup.** Ollama 0.40.x's `serve` fetches model recommendations from
   ollama.com at startup, even on an isolated loopback instance, unless `OLLAMA_NO_CLOUD=1` is
   set. A server Kumochi launches itself must set it.
 - **The flips together:** `LOCAL_CHAT`, `facts::of(LocalChat).pictures`, the schema version, and
   deleting the test-only `PictureRoutes::local`. The test that `PictureRoutes::SHIPPED` agrees
   with every facts row keeps them in step.
-- **Pictures first only on a server Kumochi runs itself** (OSC-1148). A server the user
-  configured gets them only after the trust decision above.
+- **The separate yes for pictures**, asked on its own and saved as `pictures`.
 - **The user-facing side:** the screen-sharing notice and Settings copy for a local recipient
   (the Privacy help's "It sends it nowhere else" doesn't hold for a server the user configured),
   and withdrawal on the real send path: a server that stops taking pictures, or is replaced,

@@ -44,7 +44,7 @@ use crate::{
 use crate::{
     Drawn, FrameBuf, Gpu, HostEnd, Mesh, Swap, View,
     limits::{GPU_BUDGET, MAX_IN_FLIGHT, UPLOADED},
-    stage::{Raster, Sight, Step, TRACE, Woke, dispatch, probe},
+    stage::{RELEASED, Raster, Sight, Step, TRACE, Warmth, Woke, dispatch, probe},
 };
 
 /// None in a copy of the test binary that runs one case alone: the lock is a device of its own
@@ -101,7 +101,7 @@ pub(super) struct Rig {
     signal: Arc<Signal>,
     /// The owner's end of the warm wish.
     #[cfg(windows)]
-    pub(super) warm: Arc<AtomicBool>,
+    pub(super) warm: Arc<Warmth>,
     /// The owner's end of the host's visibility.
     #[cfg(windows)]
     pub(super) sight: Arc<Sight>,
@@ -1301,6 +1301,40 @@ fn a_hold_is_removed_by_the_timer_and_one_that_runs_out_during_a_build_is_left_o
         Turn::Idle(None),
         "nothing shown holds"
     );
+}
+
+/// An app switch is judged by when a drawing was presented, so the cleanup after the present never
+/// counts; a tick due by the end of it still rides. Mutations: time the frame after the release;
+/// ask for the tick at the frame's time.
+#[cfg(windows)]
+#[test]
+fn a_frame_is_timed_at_its_present_and_takes_a_tick_due_once_its_cleanup_is_done() {
+    let (mut rig, host, _) = opened();
+    let (one, two) = (shape(1), shape(2));
+    let batch = rig.batch(&[&one, &two]);
+    rig.list(host, &[(1, &one, None), (2, &two, None)], Some(batch));
+    rig.turn();
+    drop(rig.reports());
+    let start = Instant::now();
+    rig.send(Control::Tick);
+    let Turn::Idle(Some(due)) = rig.stage.turn(&|| start) else {
+        panic!("a wanted tick is due");
+    };
+    let submission = rig.list(host, &[(2, &two, None)], None);
+    RELEASED.set(0);
+    rig.stage
+        .turn(&|| if RELEASED.get() == 0 { start } else { due });
+    assert_eq!(RELEASED.get(), 1, "the first picture's geometry went back");
+    let reports = rig.reports();
+    let timed = matches!(
+        reports[..],
+        [Report::Frame { submission: answered, at, outcomes, tick: Some(tick), .. }]
+            if answered == submission
+                && at == start
+                && outcomes == earned(&[Outcome::Presented])
+                && tick.at == due
+    );
+    assert!(timed, "{reports:?}");
 }
 
 #[cfg(windows)]
@@ -2708,6 +2742,79 @@ fn an_upload_the_device_refuses_answers_nothing_presented_and_ends_the_host_afte
             0
         )
     );
+}
+
+#[cfg(windows)]
+#[test]
+fn a_live_hold_rebuilds_its_pruned_suffix_during_a_split_picture_upload() {
+    use crate::{
+        HoldLine,
+        limits::ROUND_POINTS,
+        stage::{HoldPaint, LineBuf},
+    };
+    use kumochi_protocol::{
+        geometry::{DisplayRef, PhysicalRect, TrailSample},
+        message::GestureId,
+    };
+
+    let (mut rig, host, _) = opened();
+    let (one, tall) = (shape(1), long(2));
+    let (batch, from) = half(&rig, &one, &tall);
+    let size = rig.stage.direct().1.size();
+    let start = Instant::now();
+    let mut line = LineBuf::with_capacity(ROUND_POINTS);
+    line.set_hold(HoldLine {
+        gesture: GestureId(1),
+        display: DisplayRef(PhysicalRect {
+            origin: [0, 0],
+            size,
+        }),
+        start,
+        frozen_at: None,
+        samples: &[
+            TrailSample {
+                offset: [4, 4],
+                born_ms: 0,
+            },
+            TrailSample {
+                offset: [10, 10],
+                born_ms: 100,
+            },
+            TrailSample {
+                offset: [20, 10],
+                born_ms: 100,
+            },
+        ],
+        width: 8.0,
+    });
+    let last = rest(&rig, &tall, from);
+    let (yes, later) = (Outcome::Presented, Outcome::Dropped);
+    for (ms, batch, pictures, taken, indices) in [
+        (1499, Some(batch), [yes, later], Some(2), 72),
+        (1500, None, [yes, later], None, 36),
+        (1501, Some(last), [yes, yes], Some(1), 36),
+    ] {
+        let mut frame = rig.lease();
+        for (scene, view) in [(SceneId(1), &one), (SceneId(2), &tall)] {
+            assert_eq!(
+                frame.picture(scene, view.id(), None, None, None, |list| {
+                    list.push(super::filler_for(view, 0))
+                }),
+                Ok(true)
+            );
+        }
+        frame.set_line(&line);
+        rig.queue(host, frame, batch);
+        let at = start + Duration::from_millis(u64::from(ms));
+        rig.stage.turn(&|| at);
+        let event = rig.events.try_recv().expect("a frame receipt");
+        assert_eq!(
+            event.hold_frame().map(|(_, draw)| draw),
+            Some(Some(Ok(HoldPaint::Timed(ms))))
+        );
+        assert_eq!(answers(&[*event.as_report()]), [(earned(&pictures), taken)]);
+        assert_eq!(rig.stage.direct().0.line_len(), indices);
+    }
 }
 
 #[cfg(windows)]
