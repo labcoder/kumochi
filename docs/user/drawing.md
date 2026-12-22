@@ -89,6 +89,11 @@ upward, rather than a hand-drawn path. Curves draw in along those samples; funct
 as 1/x use separate branches across a discontinuity. The model still supplies the values
 and ranges: Kumochi does not calculate the function or guarantee its mathematics.
 
+To take down one drawing or screen mark and keep the rest, open the typing panel and choose
+**Dismiss one…**. Point at it without clicking and press Enter, or Tab to the list and choose it
+there. The list also works while drawings move or are still being drawn; pointing needs a still
+picture. Esc closes the picker and dismisses nothing.
+
 Drawings appear on the main display, over your other windows. They never take focus or catch
 clicks, so the app underneath keeps working. While one is on screen, Esc clears it
 (see [Esc](escape.md)). Kumochi centers each drawing in the free area beside its panel,
