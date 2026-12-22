@@ -1694,6 +1694,81 @@ fn picker_confirm(
 }
 
 #[test]
+fn the_panel_is_told_once_when_the_first_and_last_target_change_availability() {
+    use kumochi_protocol::geometry::PhysicalRect;
+    use kumochi_shell_core::presence::geometry::Position;
+
+    const AREA: PhysicalRect = PhysicalRect {
+        origin: [0, 0],
+        size: [2560, 1440],
+    };
+    let jobs = Jobs::default();
+    let (mut shell, heard, stage) = escapable(&jobs);
+    let now = Instant::now();
+    let dock =
+        DockGeometry::new(Position::BottomCenter, [0, 0, 2560, 1440], 1.0, None).expect("dock");
+    shell.drive(|driver| driver.drawings.primary = || Some((AREA, 1.0)));
+    shell.native(NativeEvent::DockPlaced(Some(dock)), now);
+    shell.native(NativeEvent::Display(Changed::default()), now);
+    open(&mut shell);
+    shell.native(NativeEvent::Typing(TypingEvent::Shown(1)), now);
+    shell.native(NativeEvent::Typing(TypingEvent::Activated(1)), now);
+    let changes = |shell: &mut Shell| {
+        let mut changed = Vec::new();
+        super::settle(shell, &mut |_| {}, &mut |event| {
+            if let Next::DismissAvailable(available) = event {
+                changed.push(available);
+            }
+        });
+        changed
+    };
+    assert_eq!(changes(&mut shell), [false; 0]);
+    dismissible_drawing(&mut shell);
+    assert_eq!(changes(&mut shell), [false; 0], "nothing is presented");
+    show_on(&mut shell, &jobs, &stage, |host, request| {
+        stage.opened_on(
+            host,
+            request,
+            kumochi_render::Opened {
+                origin: AREA.origin,
+                size: AREA.size,
+                scale: 1.0,
+                excluded: None,
+            },
+        )
+    });
+    assert_eq!(changes(&mut shell), [true]);
+    let offer = picker_offer(&mut shell, 1, now);
+    assert_eq!(
+        offered_targets(&offer),
+        [kumochi_shell_core::presenter::DismissTarget::Card(A)]
+    );
+    assert_eq!(changes(&mut shell), [false; 0], "no duplicate update");
+    drop(controls(&heard));
+    picker_confirm(
+        &mut shell,
+        offer,
+        crate::drawing::DismissChoice::Listed(kumochi_shell_core::presenter::DismissTarget::Card(
+            A,
+        )),
+        now,
+    );
+    assert_eq!(
+        controls(&heard),
+        [ControlToBrain::DismissDrawing {
+            scene: A,
+            revision: 1,
+            cut_revision: 0,
+        }]
+    );
+    assert_eq!(changes(&mut shell), [false; 0], "still on screen");
+    shell.apply(scene(1, DataToShell::ScenesRemoved { scenes: vec![A] }, 10));
+    shell.drawn();
+    assert_eq!(changes(&mut shell), [false]);
+    assert_eq!(changes(&mut shell), [false; 0]);
+}
+
+#[test]
 fn the_picker_only_selects_a_screen_mark_outside_the_panel() {
     use crate::drawing::DismissChoice;
     use kumochi_protocol::geometry::{PhysicalPoint, PhysicalRect};

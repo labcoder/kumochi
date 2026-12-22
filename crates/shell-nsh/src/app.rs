@@ -594,6 +594,7 @@ impl Component for EmptyApp {
                 Next::Post(next) => post(&next, &poster, root, marker),
                 Next::Offer(id) => offer(id, &poster, root),
                 Next::Typing(ask) => panel.ask(ask),
+                Next::DismissAvailable(available) => panel.dismiss_available.set(available),
                 Next::DismissOffer(serial, offer) => panel.dismiss_offer(serial, offer),
                 Next::DismissAgain {
                     opening,

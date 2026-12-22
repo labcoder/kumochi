@@ -232,6 +232,7 @@ pub(crate) enum EndShows {
     /// Icons in a short panel: Dismiss one…, then the host's button.
     BothIcons,
     DismissIcon,
+    WindowIcon,
     Nothing,
 }
 
@@ -269,6 +270,16 @@ impl HeaderEnd {
             }
         });
         Self { lead, tall, shows }
+    }
+
+    pub(crate) fn with_dismissal(self, available: impl Fn() -> bool + 'static) -> Self {
+        Self {
+            shows: computed(move || match self.shows.get() {
+                EndShows::BothIcons | EndShows::DismissIcon if !available() => EndShows::WindowIcon,
+                shows => shows,
+            }),
+            ..self
+        }
     }
 
     /// For a host whose button keeps its words at any height.
