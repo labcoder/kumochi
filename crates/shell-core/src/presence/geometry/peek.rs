@@ -614,10 +614,10 @@ mod tests {
             .peek_shapes([0, 0, 1440, 900], 1.0)
             .expect("the display fits it");
         for (percent, x, floor) in [
-            (100, 900.0, 400.3),
-            (150, 900.25, 400.8),
-            (200, 900.5, 370.06),
-            (225, 900.0, 357.56),
+            (100, 900.0, 300.3),
+            (150, 900.25, 300.8),
+            (200, 900.5, 270.06),
+            (225, 900.0, 257.56),
         ] {
             let width = 0.64 * f64::from(percent);
             let floor = [x, floor];
@@ -628,7 +628,8 @@ mod tests {
                     .map(|(at, from)| (f64::from(at) + 0.5 - from) / unit);
                 drawn(across, -down) * unit
             };
-            for y in 200..420 {
+            // Above the card, so a row holds nothing but him.
+            for y in 100..320 {
                 let row = shapes.row_spans(y, Visibility::Open)[0].unwrap_or([900, 900]);
                 for x in (780..row[0]).chain(row[1]..1020) {
                     assert!(
