@@ -180,19 +180,27 @@ pub(in crate::layout) fn route(
                 ));
             }
         }
-        let detour = detour(
-            object,
-            world,
-            [from, to],
-            fallback.as_ref().unwrap_or(&object.item),
-            head,
-            Obstructions {
-                nodes: &obstacles,
-                lanes: &lanes,
-            },
-            &mut blocked,
-        );
-        if let Some(points) = detour {
+        let mut search = |lanes: &[_]| {
+            detour(
+                object,
+                world,
+                [from, to],
+                fallback.as_ref().unwrap_or(&object.item),
+                head,
+                Obstructions {
+                    nodes: &obstacles,
+                    lanes,
+                },
+                &mut blocked,
+            )
+        };
+        let points = search(&lanes);
+        let points = if points.is_none() && !lanes.is_empty() {
+            search(&[])
+        } else {
+            points
+        };
+        if let Some(points) = points {
             let object = state.objects.get_mut(&id).expect("edge exists");
             original.push((id, fallback.unwrap_or_else(|| object.item.clone())));
             let size = super::chip_size(object);

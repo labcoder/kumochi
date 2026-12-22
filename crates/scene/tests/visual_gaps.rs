@@ -374,26 +374,27 @@ fn labelled_skipped_ranks_leave_room_for_separate_chips() {
     }
 }
 
+struct Proportional;
+impl TextMeasure for Proportional {
+    fn measure(
+        &mut self,
+        text: &str,
+        style: kumochi_scene::display::TextStyle,
+        max_width: Option<f32>,
+    ) -> Result<[f32; 2], kumochi_scene::display::MeasureError> {
+        let width = f32::from(u16::try_from(text.chars().count()).expect("fixture text"))
+            * 0.55
+            * style.size;
+        let limit = max_width.unwrap_or(width.max(1.0));
+        Ok([
+            width.min(limit),
+            (width / limit).ceil().max(1.0) * style.size * 1.3,
+        ])
+    }
+}
+
 #[test]
 fn a_request_and_response_keep_distinct_curves_past_a_skipped_rank() {
-    struct Proportional;
-    impl TextMeasure for Proportional {
-        fn measure(
-            &mut self,
-            text: &str,
-            style: kumochi_scene::display::TextStyle,
-            max_width: Option<f32>,
-        ) -> Result<[f32; 2], kumochi_scene::display::MeasureError> {
-            let width = f32::from(u16::try_from(text.chars().count()).expect("fixture text"))
-                * 0.55
-                * style.size;
-            let limit = max_width.unwrap_or(width.max(1.0));
-            Ok([
-                width.min(limit),
-                (width / limit).ceil().max(1.0) * style.size * 1.3,
-            ])
-        }
-    }
     let mut scene = new_scene("request_response");
     let mut budget = GlobalBudget::default();
     let before = LayoutState::new(&scene);
@@ -457,6 +458,47 @@ fn a_request_and_response_keep_distinct_curves_past_a_skipped_rank() {
     assert_eq!(next.display.items.len(), 1);
     assert_eq!(item(&next.after, "e3"), request);
     assert_eq!(item(&next.after, "e4"), response);
+}
+
+#[test]
+fn a_return_keeps_its_clear_detour_when_it_cannot_have_a_separate_lane() {
+    let mut scene = new_scene("shared_clear_return");
+    let before = LayoutState::new(&scene);
+    let picture = scene_support::prepared_with(
+        &mut scene,
+        &mut GlobalBudget::default(),
+        &before,
+        json!({"id":"return","put":[
+            {"diagram":{"id":"g","dir":"down"}},
+            {"node":{"id":"n0","label":"Cache lookup","in":"g"}},
+            {"node":{"id":"n1","label":"API gateway","in":"g"}},
+            {"node":{"id":"n2","label":"Ship it","in":"g"}},
+            {"node":{"id":"n3","label":"Review the plan","in":"g"}},
+            {"node":{"id":"n4","label":"Check","in":"g"}},
+            {"node":{"id":"n5","label":"Check","in":"g"}},
+            {"edge":{"id":"e0","from":"n0","to":"n1","in":"g"}},
+            {"edge":{"id":"e1","from":"n0","to":"n2","in":"g"}},
+            {"edge":{"id":"e2","from":"n1","to":"n3","in":"g"}},
+            {"edge":{"id":"e3","from":"n2","to":"n4","in":"g"}},
+            {"edge":{"id":"e4","from":"n4","to":"n5","in":"g"}},
+            {"edge":{"id":"e5","from":"n0","to":"n5","in":"g","label":"yes"}},
+            {"edge":{"id":"e6","from":"n5","to":"n0","in":"g"}}
+        ]}),
+        SurfaceGeometry::default(),
+        &mut Proportional,
+    );
+    let edge = item(&picture.after, "e6");
+    let Prim::Line { points, .. } = &edge.primitives[0] else {
+        panic!("return stroke");
+    };
+    near(points[8].x, 210.963_58);
+    for name in ["n2", "n4"] {
+        let node = item(&picture.after, name).bounds;
+        assert!(
+            points.iter().all(|p| p.x < node.origin.x),
+            "return stays left of {name}"
+        );
+    }
 }
 
 fn rightward_chain() -> serde_json::Value {

@@ -1909,7 +1909,8 @@ retried from the ordinary stroke, so either side can use the full gap. Only comm
 a route with clear heads and valid bounds; late paths don't change the already
 ranked group frames. Place chips on changed strokes using the same samples and
 spacing, with chips on untouched strokes already reserved. If the bounded search
-finds no safe separate lane, it keeps the prior route. If the final motion
+finds no clear separate lane, it retries with only node obstacles: a clear route
+can share a lane rather than run through a node. If the final motion
 envelope rejects late offsets, strokes and their original chip placements roll
 back together. This separates the centers of lanes, not shared ports, and does
 not promise to avoid crossings along the entire path. Group frames, title bands,
