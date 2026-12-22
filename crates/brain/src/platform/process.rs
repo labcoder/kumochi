@@ -21,7 +21,7 @@ pub use super::windows::{Container, Helper, Job, launch_detached, spawn, system_
 #[cfg(not(windows))]
 pub(crate) use unsupported::spawn_if;
 #[cfg(not(windows))]
-pub use unsupported::{Container, launch_detached, spawn, system_env};
+pub use unsupported::{Container, launch_detached, quiet_failures, spawn, system_env};
 #[cfg(not(any(windows, target_os = "macos")))]
 pub use unsupported::{Helper, Job};
 

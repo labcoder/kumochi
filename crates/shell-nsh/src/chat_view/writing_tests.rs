@@ -529,6 +529,17 @@ fn loose_steps_keep_the_space_above_their_nested_lists() {
 }
 
 #[test]
+fn only_a_blank_between_outer_blocks_spaces_later_steps_apart() {
+    for first in [
+        "- one\n  ```sh\n  a\n\n  b\n  ```",
+        "- one\n  - x\n\n  - y",
+        "- one\n\n  more",
+    ] {
+        check_list_height(&[first, "\n- two\n  - x", "\n- End"]);
+    }
+}
+
+#[test]
 fn wrapping_an_item_does_not_add_another_item_gap() {
     for separator in ["\n", "\n\n"] {
         for repeats in [11, 17] {
