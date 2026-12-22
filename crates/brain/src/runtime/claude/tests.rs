@@ -75,9 +75,9 @@ async fn a_claude_generation_change_after_the_picture_commit_rebuilds_without_th
         run: key.run,
         text: "words".into(),
         screen: Some(HeldScreen::Attached),
-        local_default: crate::config::DefaultIntent::Other,
+        local_default: crate::config::DefaultIntent::Other(None),
         local: Err(kumochi_protocol::message::ErrorKey::LocalOff.into()),
-        only_local: false,
+        audience: crate::coordinator::Audience::Any,
         replaced: None,
         generation: None,
     }));

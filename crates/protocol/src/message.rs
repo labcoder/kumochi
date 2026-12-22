@@ -1356,9 +1356,9 @@ pub enum DataToBrain {
         turn: u32,
     },
     /// A typed turn written for the model on this computer: a [`DataToBrain::TextSubmit`] with no
-    /// screen or, with `working`, a [`DataToBrain::ReplaceTask`]. If a cloud model would answer it
-    /// by the time the brain stores it, it's refused with [`ErrorKey::LocalUnsent`] and nothing of
-    /// it is kept or sent. Appended.
+    /// screen or, with `working`, a [`DataToBrain::ReplaceTask`]. If a cloud model other than
+    /// `sent_on` would answer it by the time the brain stores it, it's refused with
+    /// [`ErrorKey::LocalUnsent`] and nothing of it is kept or sent. Appended.
     LocalText {
         /// Counted with ordinary typed turns on this connection.
         turn: u32,
@@ -1366,6 +1366,8 @@ pub enum DataToBrain {
         thread: Option<ThreadId>,
         /// A confirmed replacement of one working task, as [`DataToBrain::ReplaceTask`]'s.
         working: Option<WorkingTask>,
+        /// The one cloud model the user, told whose the words were, sent them on to.
+        sent_on: Option<ScreenRecipient>,
         /// What the user typed.
         text: Content,
     },

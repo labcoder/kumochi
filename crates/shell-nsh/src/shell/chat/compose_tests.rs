@@ -2646,7 +2646,17 @@ next"
             again(&mut opened, line)[..],
             [BoxTold::Clear { .. }]
         ));
-        assert_eq!(opened.turns().len(), 1);
+        assert_eq!(
+            opened.turns(),
+            [DataToBrain::LocalText {
+                turn: 2,
+                thread: Some(KUMO),
+                working: None,
+                sent_on: Some(on("gpt-b")),
+                text: "mine".into(),
+            }],
+            "only for the model the line named"
+        );
     }
 
     /// A send let go for the local model waits for speech to end, and the default moves to a cloud
@@ -2768,6 +2778,7 @@ next"
                     turn: 1,
                     thread,
                     working: None,
+                    sent_on: None,
                     text: "mine".into(),
                 }]
             );

@@ -1,8 +1,8 @@
 //! What the core loop asks of the store thread, and the answer a failed write gets.
 
 use kumochi_protocol::message::{
-    Content, DataToShell, Deleted, EventId, HeldScreen, ModelChoice, PageOf, RunId, SceneId, Step,
-    ThreadId, ThreadTitle, UserError, WorkingTask,
+    Content, DataToShell, Deleted, EventId, HeldScreen, ModelChoice, PageOf, RunId, SceneId,
+    ScreenRecipient, Step, ThreadId, ThreadTitle, UserError, WorkingTask,
 };
 
 use std::{fmt, ops::Deref};
@@ -288,6 +288,18 @@ fn unspoken_chat_debug_redacts_text_and_bytes() {
 use super::{Input, MainChatStored};
 use crate::store::{Generation, RunEnd, SceneTarget, TitleSource};
 
+/// Who may answer a turn's words.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Audience {
+    /// Whichever model its thread has.
+    #[default]
+    Any,
+    /// Only the model on this computer, which they were written for.
+    Local,
+    /// That model, or this cloud one, which the user sent them on to by name.
+    SentOn(ScreenRecipient),
+}
+
 /// The local server a turn arrived under, with the identity it had then: a parked turn carries
 /// this, never the live server's later.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -374,8 +386,8 @@ pub enum StoreOp {
         /// What a thread with no choice of its own follows; the runtime fills it in as the write
         /// goes out, and one it left out refuses such a thread's turn.
         local_default: crate::config::DefaultIntent,
-        /// It was written for the model on this computer: refused if its route is the cloud's.
-        only_local: bool,
+        /// Who may answer it: refused if its route is another's.
+        audience: Audience,
         /// The local server when the turn arrived, which a turn for a local model is stored for, or
         /// why none was ready, which such a turn is refused with.
         local: Result<LocalArrival, UserError>,

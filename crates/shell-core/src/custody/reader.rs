@@ -85,6 +85,27 @@ impl Reader {
     }
 }
 
+/// Who the brain may give a written frame's words to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Audience {
+    /// Whichever model answers.
+    Any,
+    /// Only the model on this computer.
+    Local,
+    /// That model, or this cloud one, which the person sent its words on to.
+    SentOn(ScreenRecipient),
+}
+
+impl Audience {
+    /// Words nobody was reminded about, sent to `to`.
+    pub fn of(to: &Reader) -> Self {
+        match to {
+            Reader::Local => Self::Local,
+            Reader::Cloud(_) | Reader::Unknown { .. } => Self::Any,
+        }
+    }
+}
+
 /// One line that says a slot's words were for the model on this computer. A press carries it back,
 /// so only one made while that line showed is the person's choice to send them on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -165,15 +186,15 @@ impl Custody {
         }
     }
 
-    /// Whether `permit`'s frame, about to be written, may go to `to`. Words pressed for the model
-    /// on this computer never follow a change to a cloud one: the permit goes back through
-    /// [`Self::unsent`], and the next press is told whose they were. Otherwise the claim records
-    /// who had them.
-    pub fn goes(&mut self, permit: &Permit, to: &Reader) -> bool {
+    /// Who may have `permit`'s frame, about to be written while `to` is the reader; `None` when it
+    /// may not go. Words pressed for the model on this computer never follow a change to a cloud
+    /// one: the permit goes back through [`Self::unsent`], and the next press is told whose they
+    /// were. Otherwise the claim records whose they are.
+    pub fn goes(&mut self, permit: &Permit, to: &Reader) -> Option<Audience> {
         self.slots
             .iter_mut()
             .find(|slot| slot.reserved() == Some(permit.id))
-            .is_none_or(|slot| slot.goes(to))
+            .map_or_else(|| Some(Audience::of(to)), |slot| slot.goes(to))
     }
 
     /// The field at `source` was emptied: whose its words were goes with them.

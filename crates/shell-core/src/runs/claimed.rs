@@ -12,7 +12,7 @@ use super::{
     ATTACHED_OVERHEAD, CarryOn, RECONNECT, Refused, RepeatDecision, RepeatRefusal, Runs,
     TaskReplacement, UNKEPT, UNPROVEN,
 };
-use crate::custody::{End, Facts, Heard, Kind, Reader};
+use crate::custody::{Audience, End, Facts, Heard, Kind, Reader};
 use crate::link::SendDenied;
 use crate::presence::typing::{Admission, Pictured};
 
@@ -52,9 +52,9 @@ impl fmt::Debug for Claimed {
     }
 }
 
-/// `message`, a typed turn's words, as only the model on this computer may have them. A picture
-/// names its own model, and a repeat its stored turn.
-fn for_local(message: DataToBrain) -> DataToBrain {
+/// `message`, a typed turn's words, as only the model on this computer or the one they were
+/// `sent_on` to may have them. A picture names its own model, and a repeat its stored turn.
+fn for_local(message: DataToBrain, sent_on: Option<ScreenRecipient>) -> DataToBrain {
     match message {
         DataToBrain::TextSubmit {
             turn,
@@ -65,6 +65,7 @@ fn for_local(message: DataToBrain) -> DataToBrain {
             turn,
             thread,
             working: None,
+            sent_on,
             text,
         },
         DataToBrain::ReplaceTask {
@@ -76,6 +77,7 @@ fn for_local(message: DataToBrain) -> DataToBrain {
             turn,
             thread: target,
             working: Some(working),
+            sent_on,
             text,
         },
         other => other,
@@ -85,8 +87,8 @@ fn for_local(message: DataToBrain) -> DataToBrain {
 impl Runs {
     /// Sends `text` as `frame` says, and returns its turn. Custody holds the words from here: a
     /// refusal or an unkept end gives nothing back through [`Runs::refused`] or
-    /// `Applied::restore`. Words for the model on this computer, as `to` says, are sent as such, so
-    /// the brain never gives them to a cloud model picked before it takes them.
+    /// `Applied::restore`. Words for the model on this computer go with their `audience`, so the
+    /// brain never gives them to another cloud model picked before it takes them.
     ///
     /// # Errors
     /// [`Refused`] says why the turn wasn't sent.
@@ -95,13 +97,14 @@ impl Runs {
         text: &str,
         audio: AudioSession,
         frame: Claimed,
-        to: &Reader,
+        audience: &Audience,
         send: impl FnOnce(DataToBrain) -> Result<(), SendDenied>,
     ) -> Result<u32, Refused> {
         let send = |message| {
-            send(match to {
-                Reader::Local => for_local(message),
-                Reader::Cloud(_) | Reader::Unknown { .. } => message,
+            send(match audience {
+                Audience::Any => message,
+                Audience::Local => for_local(message, None),
+                Audience::SentOn(to) => for_local(message, Some(to.clone())),
             })
         };
         match frame {

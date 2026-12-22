@@ -396,6 +396,8 @@ not an unset selection. This replaces the old unknown-effort-to-default-model fa
   worker answers `ModelSet` with the committed `ChoiceRead` only after the write: `Found` with the
   written choice and revision, `Missing` for a hidden, missing or unrepresentable id, `Failed` for a
   failed write or an operation refused before the store. `Snapshot::model_choice` is the by-id read.
+  A change waits for a turn of its thread that isn't in the store yet, and for one sent on to a cloud
+  model by name until its first build is routed.
   An unknown effort reads as `Unavailable` and a run refuses it, matching that read; a list row still
   shows it as Medium. Neither write touches ordering, activity or history. Write failures log only
   fixed text.

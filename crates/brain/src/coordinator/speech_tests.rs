@@ -1138,7 +1138,7 @@ fn a_new_turn_while_draining_revokes_the_old_speech_and_starts_at_once() {
                 screen: None,
                 local_default: crate::config::DefaultIntent::Unknown,
                 local: Err(crate::coordinator::model_unavailable()),
-                only_local: false,
+                audience: crate::coordinator::Audience::Any,
                 replaced: Some(kumochi_protocol::message::WorkingTask { thread: T, run: R }),
                 generation: None,
             }),

@@ -192,13 +192,19 @@ impl Shell {
         let sent = {
             let mut m = self.chat.0.borrow_mut();
             let to = self.reader(&m, Route::Box);
-            m.compose.boxes.custody.goes(owed.permit(), &to)
-                && m.runs.pictured_turn(&words) == Ok(turn)
-                && (m.runs)
-                    .submit_claimed(&words, audio, Claimed::Pictured(release), &to, |message| {
-                        self.link.send_data(&session, message)
-                    })
-                    .is_ok()
+            let audience = m.compose.boxes.custody.goes(owed.permit(), &to);
+            audience.is_some_and(|audience| {
+                m.runs.pictured_turn(&words) == Ok(turn)
+                    && (m.runs)
+                        .submit_claimed(
+                            &words,
+                            audio,
+                            Claimed::Pictured(release),
+                            &audience,
+                            |message| self.link.send_data(&session, message),
+                        )
+                        .is_ok()
+            })
         };
         if !sent {
             return self.typed_refused(turn, owed, source, lease);

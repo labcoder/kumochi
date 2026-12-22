@@ -76,19 +76,31 @@ fn confirmed_replacement_appends_a_data_tag() {
 
 #[test]
 fn words_for_a_local_model_append_a_data_tag() {
-    let turn = |working| DataToBrain::LocalText {
+    let turn = |working, sent_on| DataToBrain::LocalText {
         turn: 4,
         thread: Some(ThreadId(7)),
         working,
+        sent_on,
         text: Content::from("x"),
     };
     let working = super::WorkingTask {
         thread: ThreadId(2),
         run: RunId(3),
     };
+    let luna = super::ScreenRecipient {
+        connection: super::ConnectionKind::ChatGpt,
+        slug: super::ModelSlug::new("luna").unwrap(),
+    };
     for (turn, bytes) in [
-        (turn(None), &[17, 4, 1, 7, 0, 1, b'x'][..]),
-        (turn(Some(working)), &[17, 4, 1, 7, 1, 2, 3, 1, b'x']),
+        (turn(None, None), &[17, 4, 1, 7, 0, 0, 1, b'x'][..]),
+        (
+            turn(Some(working), None),
+            &[17, 4, 1, 7, 1, 2, 3, 0, 1, b'x'],
+        ),
+        (
+            turn(None, Some(luna)),
+            &[17, 4, 1, 7, 0, 1, 0, 4, b'l', b'u', b'n', b'a', 1, b'x'],
+        ),
     ] {
         assert_eq!(postcard::to_allocvec(&turn).unwrap(), bytes);
         assert_eq!(frame::decode::<DataToBrain>(bytes).unwrap(), turn);

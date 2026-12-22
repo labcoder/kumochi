@@ -27,7 +27,7 @@ use crate::config::DefaultIntent;
 use crate::connections::local::named;
 use crate::context::ConnectionTag;
 use crate::coordinator::{
-    ClearMainKey, Input, LocalArrival, MainChatStored, ScreenGrantRefusal, StoreOp,
+    Audience, ClearMainKey, Input, LocalArrival, MainChatStored, ScreenGrantRefusal, StoreOp,
 };
 use crate::dispatch::Committed;
 use crate::platform::SessionLock;
@@ -1034,7 +1034,7 @@ fn serve_op(
             text,
             screen,
             local_default,
-            only_local,
+            audience,
             local,
             replaced,
             generation,
@@ -1047,7 +1047,7 @@ fn serve_op(
                 });
             }
             Ok(
-                match turn_route(store, thread, (local_default, only_local), local, screen)? {
+                match turn_route(store, thread, (local_default, &audience), local, screen)? {
                     Err(reason) => Input::TurnRefused { run, reason },
                     Ok(local) => {
                         let title = title.as_deref();
@@ -1086,19 +1086,20 @@ fn serve_op(
             local,
             replaced,
         } => write(store, purger, acks, run, "repeat", |store| {
-            let reason = match turn_route(store, thread, (local_default, false), local, None)? {
-                Err(reason) => reason,
-                Ok(local) => {
-                    let claim = local.as_ref().map(LocalTurn::claim);
-                    match store.begin_repeat(thread, run, event, how, claim, replaced)? {
-                        Begun::Stored => return Ok(Input::TurnStored { run }),
-                        Begun::Unrepeatable => ErrorKey::NotRepeatable.into(),
-                        Begun::LocalMoved => ErrorKey::LocalMoved.into(),
-                        Begun::LocalUnlisted => ErrorKey::LocalModelGone.into(),
-                        Begun::LocalRefused => crate::coordinator::model_unavailable(),
+            let reason =
+                match turn_route(store, thread, (local_default, &Audience::Any), local, None)? {
+                    Err(reason) => reason,
+                    Ok(local) => {
+                        let claim = local.as_ref().map(LocalTurn::claim);
+                        match store.begin_repeat(thread, run, event, how, claim, replaced)? {
+                            Begun::Stored => return Ok(Input::TurnStored { run }),
+                            Begun::Unrepeatable => ErrorKey::NotRepeatable.into(),
+                            Begun::LocalMoved => ErrorKey::LocalMoved.into(),
+                            Begun::LocalUnlisted => ErrorKey::LocalModelGone.into(),
+                            Begun::LocalRefused => crate::coordinator::model_unavailable(),
+                        }
                     }
-                }
-            };
+                };
             Ok(Input::TurnRefused { run, reason })
         }),
         StoreOp::CommitStep {
@@ -1262,12 +1263,12 @@ impl LocalTurn {
 /// nobody, with why. The thread's own choice says which, else the default. A local turn is kept
 /// only for the server it arrived under, and with a picture only when it was taken for that
 /// server, which takes pictures; a screen that went as not included is kept as it is. Under a
-/// default that can't be used and may name a local model, no turn is stored, nor is one written
-/// `only_local` whose route is the cloud's by now.
+/// default that can't be used and may name a local model, no turn is stored, nor is one whose
+/// cloud model isn't in its `audience`.
 fn turn_route(
     store: &Store,
     thread: ThreadId,
-    (local_default, only_local): (DefaultIntent, bool),
+    (local_default, audience): (DefaultIntent, &Audience),
     local: Result<LocalArrival, UserError>,
     screen: Option<HeldScreen>,
 ) -> Result<Result<Option<LocalTurn>, UserError>, StoreError> {
@@ -1275,8 +1276,16 @@ fn turn_route(
         (Some(ConnectionKind::LocalChat), _) => None,
         (None, DefaultIntent::Local(choice)) => Some(choice),
         (None, DefaultIntent::Unknown) => return Ok(Err(ErrorKey::ConfigUnreadable.into())),
-        _ if only_local => return Ok(Err(ErrorKey::LocalUnsent.into())),
-        _ => return Ok(Ok(None)),
+        (_, default) => {
+            let admitted = match audience {
+                Audience::Any => true,
+                Audience::Local => false,
+                Audience::SentOn(to) => store.runs_on(thread, default.choice().cloned(), to)?,
+            };
+            return Ok(admitted
+                .then_some(None)
+                .ok_or_else(|| ErrorKey::LocalUnsent.into()));
+        }
     };
     Ok(match local {
         Err(reason) => Err(reason),

@@ -874,6 +874,7 @@ fn a_cards_local_reply_gets_the_line_before_a_cloud_model_gets_it() {
             turn: 1,
             thread: Some(ThreadId(3)),
             working: None,
+            sent_on: None,
             text: "mine".into(),
         }),
         "marked for the local model"
@@ -914,7 +915,20 @@ fn a_cards_local_reply_gets_the_line_before_a_cloud_model_gets_it() {
         line,
     });
     assert_eq!(told, None);
-    assert_eq!(typed(&sent), [text_submit(2, 3, "mine")]);
+    assert_eq!(
+        reads(&sent),
+        [DataToBrain::LocalText {
+            turn: 2,
+            thread: Some(ThreadId(3)),
+            working: None,
+            sent_on: Some(kumochi_protocol::message::ScreenRecipient {
+                connection: ConnectionKind::ChatGpt,
+                slug: kumochi_protocol::message::ModelSlug::new("gpt-a").expect("a slug"),
+            }),
+            text: "mine".into(),
+        }],
+        "only for the model the line named"
+    );
 }
 
 /// Settings whose default model is `slug` on `connection`.
@@ -2557,6 +2571,7 @@ fn carry_on_for_a_local_model_is_marked_for_it() {
             turn: 1,
             thread: Some(ThreadId(3)),
             working: None,
+            sent_on: None,
             text: "Carry on.".into(),
         }]
     );

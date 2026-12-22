@@ -54,7 +54,7 @@ use kumochi_protocol::message::{
     SpeechDispatch, SpeechRetirement, Step, ThreadId, ThreadOp, UserError, WorkingTask,
 };
 
-use crate::config::SentDefault;
+use crate::config::DefaultIntent;
 use crate::context::ConnectionTag;
 use crate::engines::{RunRequest, TurnEvent};
 use crate::recall::control::Control as ReadControl;
@@ -77,7 +77,7 @@ pub use lease::{LeaseId, MAX_HOLD, SEND_DEADLINE, ScreenGrantRefusal, SendKey};
 pub(crate) use lease::{PictureGrant, PictureWrite};
 pub use model_choice::ModelRead;
 pub use speech::{DRAIN_STALL, QUIET_TIMEOUT, Synthesized};
-pub use store_op::{LocalArrival, ReplyText, StoreOp, SummaryText};
+pub use store_op::{Audience, LocalArrival, ReplyText, StoreOp, SummaryText};
 pub use tools::{MAX_CALLS, MAX_ROUNDS, RoundItems};
 pub use typed::{Picked, TypedPicture, TypedRead, TypedSnapshot, TypedTurn};
 mod page;
@@ -258,7 +258,8 @@ pub enum Input {
         /// What the user typed.
         text: Content,
     },
-    /// The user typed a turn for the model on this computer: refused unless that model answers it.
+    /// The user typed a turn for the model on this computer: refused unless that model answers it,
+    /// or the cloud one they sent it on to.
     LocalTurn {
         /// The submit's connection-local number.
         turn: u32,
@@ -266,6 +267,8 @@ pub enum Input {
         thread: Option<ThreadId>,
         /// The working task its confirmation named, if it replaces one.
         working: Option<WorkingTask>,
+        /// The cloud model they sent it on to.
+        sent_on: Option<kumochi_protocol::message::ScreenRecipient>,
         /// What the user typed.
         text: Content,
     },
@@ -893,8 +896,8 @@ struct Start {
     typed: Option<(availability::Arrived, Option<crate::store::Generation>)>,
     /// The model it was read for when it was sent.
     choice: Option<kumochi_protocol::message::ModelChoice>,
-    /// It was written for the model on this computer, so no other may have it.
-    only_local: bool,
+    /// Who may answer it.
+    audience: Audience,
 }
 
 /// What a new turn's user event holds: words just typed, or a stored message's words again.
@@ -920,7 +923,7 @@ struct Run {
     /// The turn's write, held until every older run's outcome is queued.
     begin: Option<StoreOp>,
     /// The default it was sent under; `None` only until the input that started it is applied.
-    default: Option<SentDefault>,
+    default: Option<DefaultIntent>,
     answering: bool,
     /// Streamed text not yet stored; it's stored with the next step or the outcome.
     unstored: ReplyText,
@@ -962,6 +965,8 @@ struct Run {
     arrived: availability::Arrived,
     /// What the run answers on, from its first admitted build on.
     route: Option<crate::context::Route>,
+    /// The user sent its words on to a cloud model by name.
+    sent_on: bool,
     /// The sources of the builds admitted since its first round's, which a key round carries on.
     sent: Vec<ThreadId>,
     key_granted: bool,
@@ -1248,7 +1253,7 @@ struct Begun {
     run: RunId,
     thread: ThreadId,
     begin: Option<StoreOp>,
-    default: Option<SentDefault>,
+    default: Option<DefaultIntent>,
     arrived: Arrived,
     control: ReadControl,
     hold: Option<HoldSnapshot>,
@@ -1492,7 +1497,7 @@ impl Coordinator {
             }
             Input::CardsRead { cards, reply } => return Ok(vec![Effect::Cards { cards, reply }]),
             Input::Turn { turn, thread, text } => {
-                self.typed(turn, thread, None, (text, false), &mut effects);
+                self.typed(turn, thread, None, (text, Audience::Any), &mut effects);
             }
             Input::ScreenTurn { turn, thread } => {
                 let owed = Some(kumochi_protocol::message::CaptureFailure::Cancelled);
@@ -1511,13 +1516,23 @@ impl Coordinator {
                 target,
                 working,
                 text,
-            } => self.typed(turn, target, Some(working), (text, false), &mut effects),
+            } => self.typed(
+                turn,
+                target,
+                Some(working),
+                (text, Audience::Any),
+                &mut effects,
+            ),
             Input::LocalTurn {
                 turn,
                 thread,
                 working,
+                sent_on,
                 text,
-            } => self.typed(turn, thread, working, (text, true), &mut effects),
+            } => {
+                let audience = sent_on.map_or(Audience::Local, Audience::SentOn);
+                self.typed(turn, thread, working, (text, audience), &mut effects);
+            }
             Input::Repeat {
                 turn,
                 thread,
@@ -2046,7 +2061,7 @@ impl Coordinator {
         &mut self,
         turn: u32,
         thread: Option<ThreadId>,
-        (text, only_local): (Content, bool),
+        (text, audience): (Content, Audience),
         effects: &mut Vec<Effect>,
     ) -> RunId {
         self.start_turn(
@@ -2054,7 +2069,7 @@ impl Coordinator {
             thread,
             Words::Typed(text),
             Start {
-                only_local,
+                audience,
                 ..Start::default()
             },
             effects,
@@ -2074,7 +2089,7 @@ impl Coordinator {
             screen,
             typed,
             choice,
-            only_local,
+            audience,
         } = start;
         debug_assert!(
             self.current.repeat().is_none(),
@@ -2132,8 +2147,8 @@ impl Coordinator {
                 run,
                 text,
                 screen: screen.as_ref().map(|screen| screen.screen.held()),
-                local_default: crate::config::DefaultIntent::Unknown,
-                only_local,
+                local_default: DefaultIntent::Unknown,
+                audience,
                 local: local.map(|local| LocalArrival {
                     screen: local_screen(ConnectionTag(local.tag)),
                     ..local
@@ -2145,7 +2160,7 @@ impl Coordinator {
                 thread,
                 run,
                 repeats: (event, how),
-                local_default: crate::config::DefaultIntent::Unknown,
+                local_default: DefaultIntent::Unknown,
                 local,
                 replaced,
             },
@@ -2156,7 +2171,7 @@ impl Coordinator {
             run,
             thread,
             begin: Some(begin),
-            default: choice.map(SentDefault::from),
+            default: choice.map(DefaultIntent::from),
             arrived,
             control,
             hold,
@@ -2203,6 +2218,13 @@ impl Coordinator {
             screen,
             finding,
         } = state;
+        let sent_on = matches!(
+            begin,
+            Some(StoreOp::BeginTurn {
+                audience: Audience::SentOn(_),
+                ..
+            })
+        );
         Run {
             control: crate::recall::control::CancelOnDrop(control),
             id: run,
@@ -2232,6 +2254,7 @@ impl Coordinator {
             build: None,
             arrived,
             route: None,
+            sent_on,
             sent: Vec::new(),
             key_granted: false,
             picture_recipient: None,
@@ -2276,7 +2299,7 @@ impl Coordinator {
 
     /// Gives the turns just started the default they were sent under, `now`. Called as each
     /// input's effects are applied, before anything can change it.
-    pub(crate) fn sent_under(&mut self, now: &SentDefault) {
+    pub(crate) fn sent_under(&mut self, now: &DefaultIntent) {
         let runs = self.ending.iter_mut().chain(self.current.owned_mut());
         for default in runs.map(|run| &mut run.default) {
             default.get_or_insert_with(|| now.clone());
@@ -2287,7 +2310,7 @@ impl Coordinator {
     }
 
     /// The default `run`'s turn was sent under.
-    pub(crate) fn default_of(&self, run: RunId) -> Option<&SentDefault> {
+    pub(crate) fn default_of(&self, run: RunId) -> Option<&DefaultIntent> {
         let mut runs = self.ending.iter().chain(self.current.owned());
         match runs.find(|held| held.id == run) {
             Some(held) => held.default.as_ref(),
@@ -2299,12 +2322,16 @@ impl Coordinator {
         }
     }
 
-    /// Whether a turn of `thread` is held back from the store.
+    /// Whether a change of `thread`'s model waits: for a turn held back from the store, or for one
+    /// the user sent on to a cloud model by name to take that model.
     fn turn_waits(&self, thread: ThreadId) -> bool {
-        self.ending
-            .iter()
-            .chain(self.current.owned())
-            .any(|run| run.thread == thread && run.begin.is_some())
+        (self.current.live())
+            .is_some_and(|run| run.thread == thread && run.sent_on && run.route.is_none())
+            || self
+                .ending
+                .iter()
+                .chain(self.current.owned())
+                .any(|run| run.thread == thread && run.begin.is_some())
             || self
                 .current
                 .repeat()

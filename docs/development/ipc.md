@@ -1025,12 +1025,13 @@ The pipe tap records only the operation and length. See [Reply mood](reply-mood.
 
 ### Words for the model on this computer
 
-`DataToBrain::LocalText { turn, thread, working, text }` appends data-to-brain tag 17. It is a
+`DataToBrain::LocalText { turn, thread, working, sent_on, text }` appends data-to-brain tag 17. It is a
 typed turn written for the local model: a `TextSubmit` with no screen or, with `working`, a
 `ReplaceTask`, and it's counted, queued and answered as they are. A switch to a cloud model on the
-control pipe can reach the brain first. If a cloud model would answer when the brain stores the
-turn, it fails with the appended `ErrorKey::LocalUnsent` (tag 71), stores nothing, makes no
-thread and sends nothing, and the shell gives the words back.
+control pipe can reach the brain first. `sent_on` names the one cloud model the user, told whose the
+words were, sent them on to. If any other cloud model would answer when the brain stores the turn,
+it fails with the appended `ErrorKey::LocalUnsent` (tag 71), stores nothing, makes no thread and
+sends nothing, and the shell gives the words back.
 
 ### Repeating a message
 

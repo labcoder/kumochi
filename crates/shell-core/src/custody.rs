@@ -17,7 +17,7 @@ mod spoken;
 #[cfg(test)]
 mod tests;
 
-pub use reader::{Reader, Reminder};
+pub use reader::{Audience, Reader, Reminder};
 use slot::{Claim, Draft, Slot};
 pub use slot::{End, Why};
 use spoken::Hold;

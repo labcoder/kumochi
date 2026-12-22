@@ -10,8 +10,8 @@ use std::time::Instant;
 use kumochi_protocol::message::{Content, GestureId, RunId, ThreadId};
 use kumochi_shell_core::attach::{self, Attachments, Press, Recipient};
 use kumochi_shell_core::custody::{
-    self, Answer, Custody, EditorId, Entered, Field, Heard, Kind, Offer, Pane, Permit, Pressed,
-    Reader, Reminder, Retirement, Shown, SlotKey, Source, Ticket, Veto, Write, WriteId,
+    self, Answer, Audience, Custody, EditorId, Entered, Field, Heard, Kind, Offer, Pane, Permit,
+    Pressed, Reader, Reminder, Retirement, Shown, SlotKey, Source, Ticket, Veto, Write, WriteId,
 };
 use kumochi_shell_core::link::Session;
 use kumochi_shell_core::presence::typing::{
@@ -808,17 +808,22 @@ impl Model {
         let session = (shell.open_session()).filter(|s| s.generation() == permit.pair());
         let session = session.filter(|_| self.runs.thread() == permit.target());
         let to = shell.reader(self, route);
-        let session = session.filter(|_| self.compose.boxes.custody.goes(&permit, &to));
+        let session =
+            session.and_then(|s| Some((s, self.compose.boxes.custody.goes(&permit, &to)?)));
         let sent = match (&session, permit.kind()) {
-            (Some(session), Kind::Attached) => {
-                self.write_attached(shell, session, &permit, (&words, &to))
+            (Some((session, audience)), Kind::Attached) => {
+                self.write_attached(shell, session, &permit, (&words, audience))
             }
-            (Some(session), Kind::Plain | Kind::Canned | Kind::Pictured) => {
+            (Some((session, audience)), Kind::Plain | Kind::Canned | Kind::Pictured) => {
                 let frame = consent.map_or(Claimed::Plain, Claimed::Replacing);
                 (self.runs)
-                    .submit_claimed(&words, shell.link.audio_session(), frame, &to, |message| {
-                        shell.link.send_data(session, message)
-                    })
+                    .submit_claimed(
+                        &words,
+                        shell.link.audio_session(),
+                        frame,
+                        audience,
+                        |message| shell.link.send_data(session, message),
+                    )
                     .map_err(refusal)
             }
             (None, _) => Err(Some(Text::TurnNotSent)),
@@ -851,7 +856,7 @@ impl Model {
         shell: &Shell,
         session: &Session,
         permit: &Permit,
-        (words, reader): (&str, &Reader),
+        (words, audience): (&str, &Audience),
     ) -> Result<u32, Option<Text>> {
         let now = shell.attach_now(self);
         let audio = shell.link.audio_session();
@@ -861,7 +866,7 @@ impl Model {
             compose.attached.send(slot, &now, |to, image| {
                 let mut image = Some(image);
                 let sent =
-                    runs.submit_claimed(words, audio, Claimed::Attached(to), reader, |message| {
+                    runs.submit_claimed(words, audio, Claimed::Attached(to), audience, |message| {
                         let sending = image.take().expect("one write a send");
                         (shell.link)
                             .send_attached(session, message, sending)

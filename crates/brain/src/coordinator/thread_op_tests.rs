@@ -200,7 +200,7 @@ fn deleting_the_main_thread_answers_not_hidden_before_anything_else() {
                 screen: None,
                 local_default: crate::config::DefaultIntent::Unknown,
                 local: Err(crate::coordinator::model_unavailable()),
-                only_local: false,
+                audience: crate::coordinator::Audience::Any,
                 replaced: Some(kumochi_protocol::message::WorkingTask {
                     thread: MAIN,
                     run: R,

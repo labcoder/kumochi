@@ -1966,7 +1966,7 @@ impl Brain {
             RunSnapshot {
                 // The build reads the run's choice and sets the tag its kind arrived with.
                 connection: ConnectionTag(0),
-                choice: sent.and_then(|sent| sent.choice.clone()).or(now.choice),
+                choice: sent.and_then(|sent| sent.choice().cloned()).or(now.choice),
                 ..now
             }
         });
@@ -1983,7 +1983,7 @@ impl Brain {
                 run, local_default, ..
             } => {
                 if let Some(sent) = self.coordinator.default_of(*run) {
-                    local_default.clone_from(&sent.intent);
+                    local_default.clone_from(sent);
                 }
             }
             StoreOp::BuildContext(build) => self.seed(build),
@@ -2064,27 +2064,12 @@ impl Brain {
     /// The default model now. An invalid one runs nothing: with no choice, a run's model check
     /// refuses it.
     fn default_model(&self) -> Option<kumochi_protocol::message::ModelChoice> {
-        match self.default_choice() {
-            crate::store::choice::StoredChoice::Absent
-            | crate::store::choice::StoredChoice::Invalid => None,
-            crate::store::choice::StoredChoice::Valid {
-                connection,
-                model,
-                effort,
-            } => Some(kumochi_protocol::message::ModelChoice {
-                connection,
-                model,
-                effort: effort.unwrap_or(kumochi_protocol::message::Effort::Low),
-            }),
-        }
+        self.default_choice().as_default()
     }
 
     /// The default a turn sent now is sent under.
-    fn sent_default(&self) -> crate::config::SentDefault {
-        crate::config::SentDefault {
-            intent: self.config.local_intent(self.default_choice()),
-            choice: self.default_model(),
-        }
+    fn sent_default(&self) -> crate::config::DefaultIntent {
+        self.config.local_intent(self.default_choice())
     }
 
     /// What a run's first build, or a job's read, takes: the names and default model now.
@@ -2771,6 +2756,7 @@ async fn read_data<const WATCH_FATAL: bool>(
                 turn,
                 thread,
                 working,
+                sent_on,
                 text,
             })) => {
                 uploads.lock().close(turn, tokio::time::Instant::now());
@@ -2778,6 +2764,7 @@ async fn read_data<const WATCH_FATAL: bool>(
                     turn,
                     thread,
                     working,
+                    sent_on,
                     text,
                 };
                 if let Some(ended) = take(turns, input) {

@@ -11,10 +11,10 @@ use kumochi_protocol::message::{
 use kumochi_protocol::message::{ConnectionKind, MAX_SLUG_BYTES, ModelSlug, ScreenRecipient};
 
 use super::{ATTACHED_OVERHEAD, Claimed, PICTURED_OVERHEAD, Refused, Runs, Stopped};
-use crate::custody::Reader;
+use crate::custody::Audience;
 use crate::presence::typing::Pictured;
 
-const CLOUD: Reader = Reader::Unknown { local: false };
+const CLOUD: Audience = Audience::Any;
 
 #[test]
 fn a_pictured_turn_s_longest_text_fills_a_data_frame_and_one_byte_more_is_too_long() {
@@ -105,7 +105,7 @@ fn an_attached_turn_names_its_model_and_is_kept_as_one_with_a_picture() {
         "look",
         AudioSession::Legacy,
         Claimed::Attached(to.clone()),
-        &Reader::Local,
+        &Audience::Local,
         |turn| {
             sent = Some(turn);
             Ok(())

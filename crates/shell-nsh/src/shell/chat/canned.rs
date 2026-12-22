@@ -2,7 +2,7 @@
 //! canned press. A refusal shows on the control that pressed it, never in a box.
 
 use kumochi_protocol::message::{EventId, RepeatHow, RunId, ThreadId};
-use kumochi_shell_core::custody::{Offer, Pressed, Reader, SlotKey, Ticket};
+use kumochi_shell_core::custody::{Audience, Offer, Pressed, Reader, SlotKey, Ticket};
 use kumochi_shell_core::presence::typing;
 use kumochi_shell_core::runs::{CarryOn, Claimed, Refused, RepeatRefusal, Target, TaskReplacement};
 use kumochi_shell_core::strings::Text;
@@ -280,12 +280,12 @@ impl Shell {
                         })
                     }
                 };
-                let to = self.canned_reader(m, target);
+                let audience = Audience::of(&self.canned_reader(m, target));
                 // Only while input still targets the permit's thread (D1).
                 let sent = match (frame, &session) {
                     (Some(frame), Some(session)) if m.runs.thread() == target => m
                         .runs
-                        .submit_claimed(&words, audio, frame, &to, |message| {
+                        .submit_claimed(&words, audio, frame, &audience, |message| {
                             self.link.send_data(session, message)
                         })
                         .map_err(refusal),

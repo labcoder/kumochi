@@ -7,10 +7,10 @@ use kumochi_protocol::message::{
 };
 
 use super::{Claimed, Refused, Runs};
-use crate::custody::Reader;
+use crate::custody::Audience;
 
 const MAIN: ThreadId = ThreadId(1);
-const CLOUD: Reader = Reader::Unknown { local: false };
+const CLOUD: Audience = Audience::Any;
 
 fn connected() -> Runs {
     let mut runs = Runs::default();
@@ -88,11 +88,22 @@ fn a_refused_send_and_stop_it_gives_its_words_back_only_unclaimed() {
     }
 }
 
-/// Words for the model on this computer go as its own, and a confirmed replacement still names the
-/// task it stops. Mutation: send them as any turn's.
+/// Words for the model on this computer go as its own, naming the cloud model the person sent them
+/// on to, and a confirmed replacement still names the task it stops. Mutations: send them as any
+/// turn's; or leave the named model out.
 #[test]
 fn words_for_the_model_on_this_computer_say_so() {
-    for replaces in [false, true] {
+    let luna = kumochi_protocol::message::ScreenRecipient {
+        connection: kumochi_protocol::message::ConnectionKind::ChatGpt,
+        slug: kumochi_protocol::message::ModelSlug::new("luna").expect("a slug"),
+    };
+    for (replaces, sent_on) in [
+        (false, None),
+        (true, None),
+        (false, Some(luna.clone())),
+        (true, Some(luna)),
+    ] {
+        let audience = sent_on.clone().map_or(Audience::Local, Audience::SentOn);
         let mut runs = connected();
         let working = WorkingTask {
             thread: ThreadId(8),
@@ -110,7 +121,7 @@ fn words_for_the_model_on_this_computer_say_so() {
             "mine",
             AudioSession::QueuedRequired,
             claim,
-            &Reader::Local,
+            &audience,
             |sent| {
                 frame = Some(sent);
                 Ok(())
@@ -123,6 +134,7 @@ fn words_for_the_model_on_this_computer_say_so() {
                 turn: 1,
                 thread: Some(if replaces { ThreadId(3) } else { MAIN }),
                 working: replaces.then_some(working),
+                sent_on,
                 text: "mine".into(),
             })
         );

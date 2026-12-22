@@ -613,6 +613,7 @@ async fn switched_while_waiting(turn: Waiting) {
                     turn,
                     thread,
                     working,
+                    sent_on: None,
                     text: text.into(),
                 }
             } else {
@@ -709,8 +710,9 @@ async fn switched_while_waiting(turn: Waiting) {
 
 /// The brain takes a switch to a cloud model before words the shell had already sent to the model
 /// on this computer, since settings come on the other pipe. The words come back to the shell: they
-/// aren't stored, their thread isn't made, and no request holds them. Mutation: take them as a
-/// turn for whichever model answers now.
+/// aren't stored, their thread isn't made, and no request holds them. The same goes for words the
+/// person sent on to one cloud model when another answers by then; the one they named gets them.
+/// Mutations: take them as a turn for whichever model answers now; or for any once sent on.
 #[tokio::test]
 async fn a_switch_the_brain_takes_first_leaves_words_for_a_local_model_unsent() {
     for (name, thread, own, replaces) in [
@@ -720,17 +722,24 @@ async fn a_switch_the_brain_takes_first_leaves_words_for_a_local_model_unsent() 
         ("new", None, false, false),
         ("replacing", Some(MAIN), false, true),
     ] {
-        Box::pin(overtaken((name, thread, own, replaces))).await;
+        for sent_on in [None, Some("claude-other"), Some(MODEL)] {
+            Box::pin(overtaken((name, thread, own, replaces), sent_on)).await;
+        }
     }
 }
 
 #[expect(clippy::too_many_lines, reason = "one scenario, read top to bottom")]
-async fn overtaken((name, thread, own, replaces): (&str, Option<ThreadId>, bool, bool)) {
-    use crate::connections::local::{endpoint::LoopbackEndpoint, named};
+async fn overtaken(
+    (name, thread, own, replaces): (&str, Option<ThreadId>, bool, bool),
+    sent_on: Option<&str>,
+) {
+    use crate::connections::local::{self, endpoint::LoopbackEndpoint};
     use crate::coordinator::StoreOp;
     use crate::runtime::Seen;
-    use kumochi_protocol::message::{ErrorKey, SettingsOp, ThreadOp, WorkingTask};
+    use kumochi_protocol::message::{ErrorKey, ScreenRecipient, SettingsOp, ThreadOp, WorkingTask};
 
+    let named = sent_on == Some(MODEL);
+    let name = format!("{name}-{}", sent_on.unwrap_or("local"));
     let scratch = Scratch::new(&format!("local-overtaken-{name}"));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
@@ -738,7 +747,7 @@ async fn overtaken((name, thread, own, replaces): (&str, Option<ThreadId>, bool,
     let port = listener.local_addr().expect("address").port();
     let server = LoopbackEndpoint::for_tests(&format!("127.0.0.1:{port}"));
     let id = LocalModelId::new("m").expect("id");
-    let slug = named(server, &id).slug;
+    let slug = local::named(server, &id).slug;
     let cloud = ModelChoice {
         model: ModelSlug::new(MODEL).expect("slug"),
         effort: Effort::Medium,
@@ -784,11 +793,15 @@ async fn overtaken((name, thread, own, replaces): (&str, Option<ThreadId>, bool,
     if replaces {
         responses.push(tool_call(SIG_1, "list_tasks", &json!({})));
     }
+    if named {
+        responses.push(answers("understood"));
+    }
     let peer = Scripted(Arc::new(Mutex::new(Script {
         responses: responses.into(),
         ..Script::default()
     })));
-    let mut brain = replay_brain(&scratch, vault, peer.clone(), 1);
+    let budget = 1 + u32::from(replaces);
+    let mut brain = replay_brain(&scratch, vault, peer.clone(), budget);
     brain.set_local_server(Some((server, id))).expect("serving");
     let round = replaces.then(|| brain.hold_store(|op| matches!(op, StoreOp::RoundItems(_))));
     let mut seen = brain.observe();
@@ -843,6 +856,10 @@ async fn overtaken((name, thread, own, replaces): (&str, Option<ThreadId>, bool,
                 thread: CLOUD_TASK,
                 run: RunId(1),
             }),
+            sent_on: sent_on.map(|slug| ScreenRecipient {
+                connection: ConnectionKind::AnthropicKey,
+                slug: ModelSlug::new(slug).expect("slug"),
+            }),
             text: KEPT.into(),
         };
         let frame = frame::encode(&typed, Pipe::Data).expect("encodes");
@@ -870,7 +887,8 @@ async fn overtaken((name, thread, own, replaces): (&str, Option<ThreadId>, bool,
                 break error;
             }
         };
-        assert_eq!(error, Some(ErrorKey::LocalUnsent.into()), "{name}");
+        let refused = (!named).then(|| ErrorKey::LocalUnsent.into());
+        assert_eq!(error, refused, "{name}");
         drop(shell);
     };
     let (ended, ()) = timeout(PATIENCE, async {
@@ -881,6 +899,11 @@ async fn overtaken((name, thread, own, replaces): (&str, Option<ThreadId>, bool,
     assert_eq!(ended, Ended::Lost);
     brain.close().await;
     let sent = posted(&peer);
+    if named {
+        let request = sent.get(usize::from(replaces)).expect("its request");
+        assert!(request.contains(KEPT), "{name}: the model it named has it");
+        return;
+    }
     keeps_quiet(&sent);
     assert_eq!(sent.len(), usize::from(replaces), "{name}");
     let store = Store::open(&scratch.db()).expect("reopen");

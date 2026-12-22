@@ -445,7 +445,7 @@ impl Coordinator {
                 hold: Some(snapshot),
                 screen,
                 typed: None,
-                only_local: false,
+                audience: crate::coordinator::Audience::Any,
             },
             &mut effects,
         );

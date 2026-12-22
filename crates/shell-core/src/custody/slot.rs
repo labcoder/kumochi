@@ -7,7 +7,7 @@ use std::mem;
 
 use kumochi_protocol::message::{Content, RunId, ScreenRecipient, ThreadId};
 
-use super::reader::{Reader, Reminded};
+use super::reader::{Audience, Reader, Reminded};
 use super::{Answer, EditorId, Field, Gen, Kind, SlotKey, Source, Write, WriteId};
 
 /// Why words came back.
@@ -137,7 +137,7 @@ struct Reserved {
     left: Option<(Draft, Gen)>,
     /// What the field would send changed since the press, so its permit may not be spent.
     recalled: bool,
-    /// The model on this computer may read what it sends.
+    /// Its words are the local model's if they come home: it may read them, or they were its own.
     local: bool,
     /// Its words were for the model on this computer when it was pressed. They leave with the
     /// permit, so nothing the field does later changes whose they are.
@@ -600,24 +600,24 @@ impl Slot {
         });
     }
 
-    /// Whether the permit's words may go to `to` now, which their claim then records.
-    pub(super) fn goes(&mut self, to: &Reader) -> bool {
+    /// Who may have the permit's words while `to` is the reader; `None` when they may not go.
+    /// Sent on to a cloud model, they're still the local one's if they come home.
+    pub(super) fn goes(&mut self, to: &Reader) -> Option<Audience> {
         let Some(reserved) = &mut self.reserved else {
-            return true;
+            return Some(Audience::of(to));
         };
-        let goes = !reserved.bound
-            || match to {
-                Reader::Local => true,
-                Reader::Cloud(to) => reserved.agreed.as_ref() == Some(to),
-                Reader::Unknown { .. } => false,
-            };
-        if goes {
-            reserved.local = to.may_be_local();
-        }
-        goes
+        let audience = match to {
+            Reader::Cloud(to) if reserved.bound => {
+                Audience::SentOn(reserved.agreed.clone().filter(|agreed| agreed == to)?)
+            }
+            Reader::Unknown { .. } if reserved.bound => return None,
+            _ => Audience::of(to),
+        };
+        reserved.local = reserved.bound || to.may_be_local();
+        Some(audience)
     }
 
-    /// Whether the model on this computer may read what the permit sends.
+    /// Whether what the permit sends is the local model's if it comes home.
     pub(super) fn sends_local(&self) -> bool {
         self.reserved.as_ref().is_some_and(|r| r.local)
     }
