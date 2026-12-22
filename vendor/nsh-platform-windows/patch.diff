@@ -6372,11 +6372,11 @@ index f0545e4..7f6e66a 100644
  
  /// Whether `state` draws its children through its shader now
 diff --git a/src/surface.rs b/src/surface.rs
-index ad903ef..5e99be2 100644
+index ad903ef..7429f8d 100644
 --- a/src/surface.rs
 +++ b/src/surface.rs
 @@ -1,3 +1,4 @@
-+// Modified for Kumochi: Windows shader recovery, idle device release, reader scroll samples, partial frames, animation cadence, and sensitive inputs (docs/development/shell-nsh.md).
++// Modified for Kumochi: Windows shader recovery, idle device release, reader scroll samples, partial frames, animation cadence, sensitive inputs, and owned file dialogs (docs/development/shell-nsh.md).
  //! One surface: an engine thread and the views it mounts on the window's
  //! (main) thread.
  //!
@@ -6434,7 +6434,15 @@ index ad903ef..5e99be2 100644
  pub(crate) struct Sink {
      /// The window to wake (an `HWND` as an integer: window handles may be
      /// used from any thread, `PostMessage` is thread-safe).
-@@ -199,6 +223,7 @@ pub(crate) struct Surface {
+@@ -193,12 +217,15 @@ pub(crate) struct Surface {
+     pub(crate) file_drop: crate::file_drop::State,
+     engine: RefCell<Option<Engine>>,
+     control: RefCell<Option<EngineControl>>,
++    /// The engine's own route for owned file dialogs' answers ([`crate::file_requests`]).
++    pub(crate) pick_backend: RefCell<Option<nsh_core::file_dialog::PickBackend>>,
+     #[cfg(test)]
+     recorded_events: RefCell<Option<Vec<(NodeId, EventKind, EventPayload)>>>,
+     /// The URLs the app was launched with, for the next engine to start
      /// ([`Surface::set_launch_links`]).
      launch_links: RefCell<Vec<String>>,
      rx: RefCell<Option<Receiver<Message>>>,
@@ -6442,7 +6450,7 @@ index ad903ef..5e99be2 100644
      pending: RefCell<Arc<AtomicBool>>,
      /// The queue is being drained ([`Surface::drain`]).
      draining: Cell<bool>,
-@@ -275,6 +300,7 @@ pub(crate) struct Surface {
+@@ -275,6 +302,7 @@ pub(crate) struct Surface {
      /// The time of the current (last) frame (seconds since the surface was
      /// made).
      now: Cell<f64>,
@@ -6450,7 +6458,7 @@ index ad903ef..5e99be2 100644
      /// The last key's time ([`Surface::event_time`]): keys never go back.
      key_time: Cell<f64>,
      epoch: std::time::Instant,
-@@ -285,11 +311,19 @@ pub(crate) struct Surface {
+@@ -285,11 +313,19 @@ pub(crate) struct Surface {
      shader_device: RefCell<ShaderDevice>,
      /// A one-shot retry of a published open that found a busy view.
      shader_retry: Cell<bool>,
@@ -6470,7 +6478,7 @@ index ad903ef..5e99be2 100644
      /// Where `asset:/` image URIs resolve ([`crate::image::set_asset_base`]).
      pub(crate) asset_base: RefCell<Option<crate::image::AssetBase>>,
      /// The engine's sounds and players ([`crate::audio`]).
-@@ -347,12 +381,15 @@ pub(crate) struct Surface {
+@@ -347,12 +383,15 @@ pub(crate) struct Surface {
  impl Surface {
      /// A surface with no app and no window yet.
      pub(crate) fn new(environment: Environment) -> Rc<Surface> {
@@ -6487,7 +6495,12 @@ index ad903ef..5e99be2 100644
              root: root.clone(),
              views: mounter.views.clone(),
              mounter: RefCell::new(mounter),
-@@ -367,6 +404,7 @@ impl Surface {
+@@ -363,10 +402,12 @@ impl Surface {
+             file_drop: Default::default(),
+             engine: RefCell::new(None),
+             control: RefCell::new(None),
++            pick_backend: RefCell::new(None),
+             #[cfg(test)]
              recorded_events: RefCell::new(None),
              launch_links: RefCell::new(Vec::new()),
              rx: RefCell::new(None),
@@ -6495,7 +6508,7 @@ index ad903ef..5e99be2 100644
              pending: RefCell::new(Arc::new(AtomicBool::new(false))),
              draining: Cell::new(false),
              drain_deferred: Cell::new(false),
-@@ -399,13 +437,21 @@ impl Surface {
+@@ -399,13 +440,21 @@ impl Surface {
              #[cfg(feature = "dev")]
              held_by: Cell::new(0.0),
              now: Cell::new(0.0),
@@ -6518,7 +6531,7 @@ index ad903ef..5e99be2 100644
              asset_base: RefCell::new(None),
              audio: Default::default(),
              image_cache: RefCell::new(None),
-@@ -449,10 +495,18 @@ impl Surface {
+@@ -449,10 +498,18 @@ impl Surface {
      /// shader's current layer is started when the device arrives; navigation
      /// never replays a transition.
      pub(crate) fn shader_renderer(&self) -> Option<Rc<Renderer>> {
@@ -6539,7 +6552,7 @@ index ad903ef..5e99be2 100644
              ShaderDevice::Unopened => {}
          }
          let (tx, result) = crossbeam_channel::bounded(1);
-@@ -475,12 +529,23 @@ impl Surface {
+@@ -475,12 +532,23 @@ impl Surface {
          None
      }
  
@@ -6564,7 +6577,7 @@ index ad903ef..5e99be2 100644
              return;
          };
          if !published.load(Ordering::Acquire) || self.shader_retry.get() {
-@@ -508,9 +573,21 @@ impl Surface {
+@@ -508,9 +576,21 @@ impl Surface {
      }
  
      fn install_shader_renderer(&self, renderer: Option<Renderer>, views: Vec<NshView>) {
@@ -6587,7 +6600,7 @@ index ad903ef..5e99be2 100644
              for view in views {
                  crate::shader::renderer_opened(self, &view, &renderer);
              }
-@@ -519,6 +596,57 @@ impl Surface {
+@@ -519,6 +599,57 @@ impl Surface {
          }
      }
  
@@ -6645,7 +6658,7 @@ index ad903ef..5e99be2 100644
      /// A worker wake never changes the engine's wake flag. A nested message
      /// during a batch or resize drain leaves delivery to its outer drain.
      pub(crate) fn shader_ready(&self) {
-@@ -527,6 +655,82 @@ impl Surface {
+@@ -527,6 +658,82 @@ impl Surface {
          }
      }
  
@@ -6728,7 +6741,7 @@ index ad903ef..5e99be2 100644
      /// Settles [`Surface::shader_renderer`] as opened without a device, as
      /// on a machine with none (tests open no GPU device).
      #[cfg(test)]
-@@ -534,6 +738,13 @@ impl Surface {
+@@ -534,6 +741,13 @@ impl Surface {
          *self.shader_device.borrow_mut() = ShaderDevice::Open(None);
      }
  
@@ -6742,7 +6755,7 @@ index ad903ef..5e99be2 100644
      /// A drawing fixture without a running message loop needs the settled
      /// device, not the fallback used during startup.
      #[cfg(test)]
-@@ -541,9 +752,11 @@ impl Surface {
+@@ -541,9 +755,11 @@ impl Surface {
          let _ = self.shader_renderer();
          let renderer = match &*self.shader_device.borrow() {
              ShaderDevice::Open(renderer) => return renderer.is_some(),
@@ -6757,7 +6770,7 @@ index ad903ef..5e99be2 100644
              ShaderDevice::Unopened => panic!("device open did not start"),
          };
          let available = renderer.is_some();
-@@ -574,6 +787,19 @@ impl Surface {
+@@ -574,6 +790,19 @@ impl Surface {
          self.key
      }
  
@@ -6777,7 +6790,7 @@ index ad903ef..5e99be2 100644
      /// The window it draws into (invalid before it has one).
      pub(crate) fn hwnd(&self) -> HWND {
          HWND(self.hwnd.load(Ordering::Acquire) as *mut _)
-@@ -704,6 +930,7 @@ impl Surface {
+@@ -704,6 +933,7 @@ impl Surface {
      /// Starts `config`'s app, replacing what ran.
      pub(crate) fn start(self: &Rc<Self>, mut config: EngineConfig) {
          self.stop();
@@ -6785,7 +6798,7 @@ index ad903ef..5e99be2 100644
          // The main window's state and the displays are known from the
          // first frame on (an embedded surface's window is the host's).
          let top_level = crate::window_state::top_level(self.hwnd());
-@@ -713,7 +940,7 @@ impl Surface {
+@@ -713,7 +943,7 @@ impl Surface {
          let displays = top_level.then(crate::window_state::displays);
          let env = self.environment.get();
          config.viewport = env.window;
@@ -6794,7 +6807,7 @@ index ad903ef..5e99be2 100644
          // A test session's app: the test's storage, network and trace.
          #[cfg(feature = "dev")]
          if let Some(model) = &*self.test_model.borrow() {
-@@ -726,6 +953,7 @@ impl Surface {
+@@ -726,6 +956,7 @@ impl Surface {
              tx,
              pending: pending.clone(),
          };
@@ -6802,17 +6815,20 @@ index ad903ef..5e99be2 100644
          *self.rx.borrow_mut() = Some(rx);
          *self.pending.borrow_mut() = pending;
          let family = crate::text::ui_family();
-@@ -735,6 +963,9 @@ impl Surface {
+@@ -735,6 +966,12 @@ impl Surface {
          let tokens = self.host_tokens.borrow().clone();
          let launch = self.launch_links.take();
          let setup = |control: &EngineControl| {
++            let backend = crate::file_requests::backend(control.clone());
++            control.set_pick_backend(backend.clone());
++            *self.pick_backend.borrow_mut() = Some(backend);
 +            if matches!(*self.shader_device.borrow(), ShaderDevice::Open(None)) {
 +                control.shaders_unavailable();
 +            }
              if tokens.is_some() {
                  control.set_tokens(tokens);
              }
-@@ -784,14 +1015,20 @@ impl Surface {
+@@ -784,14 +1021,21 @@ impl Surface {
              return;
          }
          self.stop_deferred.set(false);
@@ -6829,13 +6845,14 @@ index ad903ef..5e99be2 100644
          crate::quit_request::stopped(self);
          // Dropping the engine joins its thread.
          self.control.borrow_mut().take();
++        self.pick_backend.borrow_mut().take();
          self.engine.borrow_mut().take();
          self.rx.borrow_mut().take();
 +        crate::text_input::sensitive::retire_within(self, &self.root);
          self.mounter.borrow_mut().clear();
          self.native.clear();
          crate::system::clear(self);
-@@ -842,6 +1079,21 @@ impl Surface {
+@@ -842,6 +1086,21 @@ impl Surface {
          self.control(|c| c.dispatch_event(id, kind, payload));
      }
  
@@ -6857,7 +6874,7 @@ index ad903ef..5e99be2 100644
      /// A queue as an engine's ([`Surface::start`]'s sink) for a test
      /// without one: what it is sent wakes the window and is drained there.
      #[cfg(test)]
-@@ -895,12 +1147,30 @@ impl Surface {
+@@ -895,12 +1154,30 @@ impl Surface {
      pub(crate) fn set_environment(&self, mut environment: Environment) {
          // The embedding app's settings over the system's.
          self.host_environment.get().apply(&mut environment);
@@ -6890,7 +6907,7 @@ index ad903ef..5e99be2 100644
      /// Tells the engine the window size and scale the app sees
      /// (`windowSize()`, `pixelRatio()`, the size classes): its primary
      /// window's, the first of its own windows still open
-@@ -924,7 +1194,7 @@ impl Surface {
+@@ -924,7 +1201,7 @@ impl Surface {
          // (`set_environment` applies it again), which a live resize would
          // otherwise do on every step.
          self.environment.set(env);
@@ -6899,7 +6916,7 @@ index ad903ef..5e99be2 100644
      }
  
      /// The window's client area is `pixels` big at `scale` pixels per point.
-@@ -1137,6 +1407,7 @@ impl Surface {
+@@ -1137,6 +1414,7 @@ impl Surface {
              self.request_paint();
          }
          crate::app_window::sync_visibility(self);
@@ -6907,7 +6924,7 @@ index ad903ef..5e99be2 100644
          crate::text_input::update_blink();
          // Re-evaluate hidden shaders whenever visibility, uncloak, session, or
          // display state changes — a shell-uncloaked window still holds its
-@@ -1147,9 +1418,7 @@ impl Surface {
+@@ -1147,9 +1425,7 @@ impl Surface {
          if self.composing() {
              self.ensure_ticking();
          } else {
@@ -6918,7 +6935,7 @@ index ad903ef..5e99be2 100644
              self.keep_deadline();
          }
          let (any_paintable, any_painting) = SURFACES.with(|s| {
-@@ -1193,6 +1462,7 @@ impl Surface {
+@@ -1193,6 +1469,7 @@ impl Surface {
                  self.0.set(false);
              }
          }
@@ -6926,7 +6943,7 @@ index ad903ef..5e99be2 100644
          self.invalid.set(false);
          let deferred = {
              self.painting.set(true);
-@@ -1290,14 +1560,28 @@ impl Surface {
+@@ -1290,14 +1567,28 @@ impl Surface {
  
      /// The composed items the frame just shown drew, where they go, and
      /// the layers it drew (how many items are below each): tells them, and
@@ -6958,7 +6975,7 @@ index ad903ef..5e99be2 100644
      }
  
      /// Applies what the engine sent (`WM_NSH_WAKE`).
-@@ -1339,6 +1623,7 @@ impl Surface {
+@@ -1339,6 +1630,7 @@ impl Surface {
              .as_ref()
              .map(|_| std::time::Instant::now());
          self.pending.borrow().store(false, Ordering::Release);
@@ -6966,7 +6983,7 @@ index ad903ef..5e99be2 100644
          let messages: Vec<Message> = match &*self.rx.borrow() {
              Some(rx) => rx.try_iter().collect(),
              None => return,
-@@ -1367,6 +1652,9 @@ impl Surface {
+@@ -1367,6 +1659,9 @@ impl Surface {
      /// Handles what the engine sent; true when it applied a batch.
      fn handle(self: &Rc<Self>, message: Message) -> bool {
          match message {
@@ -6976,7 +6993,7 @@ index ad903ef..5e99be2 100644
              Message::Batch(batch) => {
                  self.apply(&batch);
                  return true;
-@@ -1390,12 +1678,16 @@ impl Surface {
+@@ -1390,12 +1685,16 @@ impl Surface {
              Message::Resized(..) => self.resize_late.set(false),
              // A module's main-thread function: this surface is current
              // while it runs (`crate::element_bounds`, `crate::presenting_window`).
@@ -6994,7 +7011,7 @@ index ad903ef..5e99be2 100644
          crate::access::prepare(batch);
          // The toasts' and the badge's COM calls to the shell may pump the
          // thread's messages (a tick, a deadline's timer, which write the
-@@ -1550,9 +1842,7 @@ impl Surface {
+@@ -1550,9 +1849,7 @@ impl Surface {
          }
          self.keep_deadline();
          if !self.composing() {
@@ -7005,10 +7022,10 @@ index ad903ef..5e99be2 100644
              return;
          }
          let mut ticker = self.ticker.borrow_mut();
-@@ -1562,6 +1852,13 @@ impl Surface {
+@@ -1562,6 +1859,13 @@ impl Surface {
          }
      }
-
+ 
 +    fn pause_ticker(&self) {
 +        self.graph_frame.set(None);
 +        if let Some(t) = &*self.ticker.borrow() {
@@ -7019,7 +7036,7 @@ index ad903ef..5e99be2 100644
      /// True when at least one registered frame client carries a finite
      /// [`Next::At`] deadline (for tests verifying scheduler registration).
      #[cfg(test)]
-@@ -1664,10 +1961,8 @@ impl Surface {
+@@ -1664,10 +1968,8 @@ impl Surface {
                  surface.frame(false);
                  // Nothing composes, so no tick of the ticker's would pause
                  // it: this frame does when it leaves nothing to do.
@@ -7032,7 +7049,7 @@ index ad903ef..5e99be2 100644
                  }
              }
              surface.keep_deadline();
-@@ -1677,12 +1972,12 @@ impl Surface {
+@@ -1677,12 +1979,12 @@ impl Surface {
      /// One frame of the ticker (`WM_NSH_TICK`).
      pub(crate) fn tick(self: &Rc<Self>) {
          self.frame(true);
@@ -7048,8 +7065,8 @@ index ad903ef..5e99be2 100644
 +            self.pause_ticker();
          }
      }
-
-@@ -1699,6 +1994,14 @@ impl Surface {
+ 
+@@ -1699,6 +2001,14 @@ impl Surface {
          if self.mounter.try_borrow_mut().is_err() {
              return;
          }
@@ -7064,7 +7081,7 @@ index ad903ef..5e99be2 100644
          let started = self
              .fps
              .borrow()
-@@ -1707,7 +2010,6 @@ impl Surface {
+@@ -1707,7 +2017,6 @@ impl Surface {
          let moved = self.anim.borrow().animating()
              || self.js_frame.get()
              || !self.frame_clients.borrow().is_empty();
@@ -7072,7 +7089,7 @@ index ad903ef..5e99be2 100644
          self.now.set(now);
          if self.anim.borrow().animating() {
              if drawn {
-@@ -1737,6 +2039,46 @@ impl Surface {
+@@ -1737,6 +2046,46 @@ impl Surface {
              fps.ticked(started.elapsed(), moved);
          }
      }
@@ -7117,9 +7134,9 @@ index ad903ef..5e99be2 100644
 +        draw || self.anim.borrow().deadline(now).is_some_and(|at| at <= now)
 +    }
  }
-
+ 
  impl Drop for Surface {
-@@ -1809,20 +2151,25 @@ pub(crate) fn items_placed(
+@@ -1809,20 +2158,25 @@ pub(crate) fn items_placed(
  /// The composed items a window's frame drew (`last`: what its last frame
  /// drew), where they go, and its layers: tells them, and the ones no
  /// longer drawn, and stacks them in `composition`
@@ -7148,7 +7165,7 @@ index ad903ef..5e99be2 100644
      }
      for item in &old {
          if !composed.iter().any(|c| Rc::ptr_eq(&c.item, item)) {
-@@ -1836,7 +2183,11 @@ pub(crate) fn composed_placed(
+@@ -1836,7 +2190,11 @@ pub(crate) fn composed_placed(
      }
      if let Some(composition) = composition {
          composition.arrange(&visuals, layers);
@@ -7160,7 +7177,7 @@ index ad903ef..5e99be2 100644
  }
  
  /// What changed in a window since its last frame: the main window's
-@@ -2195,6 +2546,66 @@ mod tests {
+@@ -2195,6 +2553,66 @@ mod tests {
          assert!(!surface.wants_frames());
      }
  
@@ -7227,7 +7244,7 @@ index ad903ef..5e99be2 100644
      #[test]
      fn a_sent_shader_wake_returns_to_the_loop_before_installing() {
          let surface = Surface::new(Environment::default());
-@@ -2288,6 +2699,18 @@ mod tests {
+@@ -2288,6 +2706,18 @@ mod tests {
              *surface.shader_device.borrow(),
              ShaderDevice::Unopened
          ));
@@ -7246,7 +7263,7 @@ index ad903ef..5e99be2 100644
      }
  
      #[test]
-@@ -2653,6 +3076,78 @@ mod tests {
+@@ -2653,6 +3083,78 @@ mod tests {
          nsh_core::prelude::view()
      }
  
@@ -7325,10 +7342,10 @@ index ad903ef..5e99be2 100644
      /// While a resize waits for the engine's layout (`await_layout`, an
      /// engine running), a wake-up a handler there pumps waits on the drain
      /// alone, the mounter free, and is asked for again after it: the
-@@ -2957,6 +3452,138 @@ mod tests {
+@@ -2957,6 +3459,138 @@ mod tests {
          assert_eq!(animated_opacity(&surface, 2), Some(1.0));
      }
-
+ 
 +    fn compositor_timing(node: u32, animation: u32, frame_rate: Option<f32>) -> MountItem {
 +        use nsh_core::animation::{AnimationOp, Driver, Easing};
 +
@@ -12229,15 +12246,154 @@ index f51d4f2..597029e 100644
          || state.style.blend_mode != BlendMode::Normal
          || has_backdrop_filter(&state)
 diff --git a/src/file_requests.rs b/src/file_requests.rs
-index 59b6821..dead91e 100644
+index 59b6821..0495d07 100644
 --- a/src/file_requests.rs
 +++ b/src/file_requests.rs
 @@ -1,3 +1,4 @@
-+// Modified for Kumochi: a file request's worker answers when its thread can't start (docs/development/shell-nsh.md).
++// Modified for Kumochi: a file request's worker answers when its thread can't start; a dialog for one window (docs/development/shell-nsh.md).
  //! Local paths ([`nsh_core::file_dialog`]): the shell's file dialogs
  //! (`IFileOpenDialog`, with `FOS_PICKFOLDERS` for folders, and
  //! `IFileSaveDialog`) owned by the surface's window, opening a file in its
-@@ -57,8 +58,18 @@ pub(crate) fn request(surface: &Rc<Surface>, id: u32, request: &FileRequest) {
+@@ -14,12 +15,12 @@ use std::{
+ 
+ use nsh_core::{
+     EventKind, EventPayload, ROOT_ID,
+-    file_dialog::{FileFilter, FileRequest, OpenDialog, SaveDialog},
++    file_dialog::{FileFilter, FileRequest, OpenDialog, PickBackend, PickTicket, SaveDialog},
+     picker::{FilePickRequest, read_picked_files},
+ };
+ use windows::{
+     Win32::{
+-        Foundation::{ERROR_CANCELLED, HWND},
++        Foundation::{E_FAIL, ERROR_CANCELLED, HWND},
+         System::Com::{
+             CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
+             CoTaskMemFree, CoUninitialize,
+@@ -27,13 +28,14 @@ use windows::{
+         UI::{
+             Shell::{
+                 Common::COMDLG_FILTERSPEC, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI,
+-                FOF_SILENT, FOFX_RECYCLEONDELETE, FOS_ALLOWMULTISELECT, FOS_FILEMUSTEXIST,
+-                FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, FileOpenDialog, FileOperation,
+-                FileSaveDialog, IFileDialog, IFileOpenDialog, IFileOperation, IFileSaveDialog,
+-                ILCreateFromPathW, ILFree, IShellItem, SHCreateItemFromParsingName,
+-                SHOpenFolderAndSelectItems, SIGDN_FILESYSPATH, ShellExecuteW,
++                FOF_SILENT, FOFX_RECYCLEONDELETE, FOS_ALLOWMULTISELECT, FOS_DONTADDTORECENT,
++                FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, FileOpenDialog,
++                FileOperation, FileSaveDialog, IFileDialog, IFileOpenDialog, IFileOperation,
++                IFileSaveDialog, ILCreateFromPathW, ILFree, IShellItem,
++                SHCreateItemFromParsingName, SHOpenFolderAndSelectItems, SIGDN_FILESYSPATH,
++                ShellExecuteW,
+             },
+-            WindowsAndMessaging::SW_SHOWNORMAL,
++            WindowsAndMessaging::{GetWindowThreadProcessId, SW_SHOWNORMAL},
+         },
+     },
+     core::{HRESULT, HSTRING, PCWSTR, w},
+@@ -41,8 +43,102 @@ use windows::{
+ 
+ use crate::surface::Surface;
+ 
++/// How an engine hears that an owned dialog is done (Modified for Kumochi).
++pub(crate) fn backend(control: nsh_engine::EngineControl) -> PickBackend {
++    std::sync::Arc::new(move |done| {
++        control.dispatch_event(ROOT_ID, EventKind::FileRequest, done);
++    })
++}
++
++/// Shows `ticket`'s dialog over the window that asked, on a thread of its own, and answers through
++/// the ticket alone. The dialog is modal and nothing outside closes it: a choice revoked meanwhile
++/// is dropped as it returns. Whatever stops the thread from starting drops the ticket, which
++/// refuses it (Modified for Kumochi).
++fn pick_owned(surface: &Rc<Surface>, ticket: PickTicket) {
++    let Some(backend) = surface.pick_backend.borrow().clone() else {
++        return;
++    };
++    let Some(window) = crate::app_window::hwnd_of(surface, ticket.owner()) else {
++        return;
++    };
++    let owner = Owner::of(window);
++    let spawned = std::thread::Builder::new()
++        .name("nsh-owned-picker".into())
++        .spawn(move || {
++            let Some(running) = ticket.start(&backend, || {}) else {
++                return;
++            };
++            let picked = with_com(|| pick_path(&owner, ticket.dialog())).and_then(|path| path);
++            if let Err(e) = &picked {
++                log::warn!("the file dialog failed: HRESULT {:#010x}", e.code().0);
++            }
++            running.finish(picked.map_err(|_| String::new()));
++        });
++    if spawned.is_err() {
++        log::warn!("cannot start the file dialog's thread");
++    }
++}
++
++/// The window an owned dialog shows over, by the thread that made it: Windows gives a closed
++/// window's handle out again (Modified for Kumochi).
++struct Owner {
++    window: isize,
++    thread: u32,
++}
++
++impl Owner {
++    fn of(window: HWND) -> Self {
++        Self {
++            window: window.0 as isize,
++            // SAFETY: a plain query of a window of this thread.
++            thread: unsafe { GetWindowThreadProcessId(window, None) },
++        }
++    }
++
++    /// The window, while it is still that thread's.
++    fn hwnd(&self) -> Option<HWND> {
++        let window = HWND(self.window as *mut _);
++        // SAFETY: a plain query; a handle no window has answers 0.
++        let thread = unsafe { GetWindowThreadProcessId(window, None) };
++        (thread != 0 && thread == self.thread).then_some(window)
++    }
++}
++
++/// The file picked in a dialog over `owner`; none when it was cancelled or `owner` is gone. It adds
++/// nothing to the system's recent files (Modified for Kumochi).
++fn pick_path(owner: &Owner, request: &OpenDialog) -> windows::core::Result<Option<PathBuf>> {
++    // SAFETY: COM calls on a dialog this thread owns until it returns.
++    unsafe {
++        let dialog: IFileOpenDialog =
++            CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
++        dialog.SetOptions(
++            dialog.GetOptions()? | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST | FOS_DONTADDTORECENT,
++        )?;
++        configure(
++            &dialog,
++            request.title.as_deref(),
++            request.button_label.as_deref(),
++            request.directory.as_ref(),
++            &request.filters,
++        )?;
++        let Some(owner) = owner.hwnd() else {
++            return Ok(None);
++        };
++        if !show(&dialog, owner)? {
++            return Ok(None);
++        }
++        // A name that isn't text is a failed choice, not a cancelled one.
++        item_path(&dialog.GetResult()?)?
++            .map(Some)
++            .ok_or_else(|| windows::core::Error::from_hresult(E_FAIL))
++    }
++}
++
+ /// Carries out request `id`.
+ pub(crate) fn request(surface: &Rc<Surface>, id: u32, request: &FileRequest) {
++    if let FileRequest::OwnedOpen(ticket) = request {
++        return pick_owned(surface, ticket.clone());
++    }
+     let mut control = None;
+     surface.control(|c| control = Some(c.clone()));
+     let Some(control) = control else { return };
+@@ -57,21 +153,36 @@ pub(crate) fn request(surface: &Rc<Surface>, id: u32, request: &FileRequest) {
                  .unwrap_or_else(|e| EventPayload::file_failed(id, e.message()));
              control.dispatch_event(ROOT_ID, EventKind::FileRequest, answer);
          });
@@ -12257,7 +12413,32 @@ index 59b6821..dead91e 100644
      }
  }
  
-@@ -83,8 +94,8 @@ fn answer(id: u32, owner: HWND, request: &FileRequest) -> EventPayload {
+ /// Runs `f` in a single-threaded COM apartment of this thread.
+ pub(crate) fn with_com<T>(f: impl FnOnce() -> T) -> windows::core::Result<T> {
+-    // SAFETY: COM is initialized for this thread and uninitialized after
+-    // `f`, which released every interface it made.
+-    unsafe {
+-        CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
+-        let result = f();
+-        CoUninitialize();
+-        Ok(result)
++    /// Uninitializes even when `f` panics (Modified for Kumochi).
++    struct Apartment;
++    impl Drop for Apartment {
++        fn drop(&mut self) {
++            // SAFETY: pairs with the initialization below, once `f` released every interface it
++            // made.
++            unsafe { CoUninitialize() }
++        }
+     }
++    // SAFETY: initializes COM for this thread; the guard undoes it.
++    unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.ok()?;
++    let _apartment = Apartment;
++    Ok(f())
+ }
+ 
+ fn answer(id: u32, owner: HWND, request: &FileRequest) -> EventPayload {
+@@ -83,8 +194,8 @@ fn answer(id: u32, owner: HWND, request: &FileRequest) -> EventPayload {
          FileRequest::OpenPath(path) => open(path).map(|()| Vec::new()),
          FileRequest::RevealPath(path) => reveal(path).map(|()| Vec::new()),
          FileRequest::MoveToTrash(path) => trash(path).map(|()| Vec::new()),
@@ -12268,7 +12449,7 @@ index 59b6821..dead91e 100644
              return EventPayload::file_failed(id, "not supported");
          }
      };
-@@ -95,7 +106,7 @@ fn answer(id: u32, owner: HWND, request: &FileRequest) -> EventPayload {
+@@ -95,7 +206,7 @@ fn answer(id: u32, owner: HWND, request: &FileRequest) -> EventPayload {
                  request,
                  FileRequest::OpenDialog(_) | FileRequest::SaveDialog(_)
              ) {
@@ -12277,7 +12458,7 @@ index 59b6821..dead91e 100644
              }
              EventPayload::file_failed(id, e.message())
          }
-@@ -334,3 +345,26 @@ fn trash(path: &Path) -> windows::core::Result<()> {
+@@ -334,3 +445,64 @@ fn trash(path: &Path) -> windows::core::Result<()> {
      }
      Ok(())
  }
@@ -12285,6 +12466,44 @@ index 59b6821..dead91e 100644
 +#[cfg(test)]
 +mod tests {
 +    use super::*;
++    use windows::Win32::UI::WindowsAndMessaging::{
++        CreateWindowExW, DestroyWindow, WINDOW_EX_STYLE, WS_POPUP,
++    };
++
++    /// A dialog's owner is its window only while the thread that made it still has it (Modified
++    /// for Kumochi). Mutation: give the handle back unchecked.
++    #[test]
++    fn an_owned_dialogs_window_counts_only_while_it_lives_on_its_thread() {
++        // SAFETY: makes a hidden popup window on this thread, destroyed below.
++        let window = unsafe {
++            CreateWindowExW(
++                WINDOW_EX_STYLE(0),
++                w!("STATIC"),
++                w!(""),
++                WS_POPUP,
++                0,
++                0,
++                10,
++                10,
++                None,
++                None,
++                None,
++                None,
++            )
++        }
++        .expect("a window");
++        let owner = Owner::of(window);
++        assert_eq!(owner.hwnd(), Some(window));
++        let another = Owner {
++            thread: owner.thread + 1,
++            ..owner
++        };
++        assert_eq!(another.hwnd(), None, "the handle is another thread's now");
++        // SAFETY: the window made above.
++        unsafe { DestroyWindow(window) }.expect("destroyed");
++        assert_eq!(owner.hwnd(), None);
++        assert_eq!(Owner::of(window).hwnd(), None, "no thread is no match");
++    }
 +
 +    /// A request whose thread can't start is answered failed at once, so
 +    /// whoever awaits it doesn't wait for good; one that started isn't
