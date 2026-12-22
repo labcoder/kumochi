@@ -141,7 +141,10 @@ fn what_is_no_flowchart_or_draws_nothing_stays_code() {
 #[test]
 fn the_limits_are_the_whole_charts_however_it_is_grouped() {
     let refused = |chart: &str| to_svg(chart, &Theme::light(), &Cancel::new()).is_none();
-    let nodes = |from: usize, to: usize| (from..to).map(|n| format!("n{n}\n")).collect::<String>();
+    let nodes = |from: usize, to: usize| {
+        let lines: Vec<_> = (from..to).map(|n| format!("n{n}\n")).collect();
+        lines.concat()
+    };
     let grouped = |n: usize| {
         let (inner, outer) = (nodes(0, 25), nodes(25, n));
         format!("flowchart LR\nsubgraph a\n{inner}subgraph b\n{outer}end\nend")

@@ -63,8 +63,9 @@ pub fn to_svg(source: &str, theme: &Theme, cancel: &Cancel) -> Option<String> {
 /// source's size, the limits below, the check and the worker bound this.
 fn laid_out(src: Source, theme: &Theme, cancel: &Cancel) -> Option<LayoutState> {
     let id = |name: &str| WireId::try_from(name.to_owned()).ok();
-    // The chart's own names share the scene with the diagram around it.
-    let around = (0..)
+    // The chart's own names share the scene with the diagram around it. No source is long enough to
+    // hold one of these for each of its bytes.
+    let around = (0..=src.as_str().len())
         .map(|n| format!("chart{n}"))
         .find(|name| !src.as_str().contains(name))?;
     let mut scene = SceneState::begin(Begin {
@@ -120,10 +121,10 @@ fn laid_out(src: Source, theme: &Theme, cancel: &Cancel) -> Option<LayoutState> 
         Arc::new(theme.clone()),
     )
     .ok()?;
-    let stop = Arc::new(AtomicBool::new(false));
-    let stopping = Arc::clone(&stop);
-    let _waking = cancel.waking(move || stopping.store(true, Ordering::Relaxed));
-    let prepared = prepare(input, &mut WideMeasure, &stop).ok()?;
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&cancelled);
+    let _waking = cancel.waking(move || flag.store(true, Ordering::Relaxed));
+    let prepared = prepare(input, &mut WideMeasure, &cancelled).ok()?;
     Some(prepared.after)
 }
 
