@@ -157,6 +157,7 @@ texts! {
     ChatTryAgain => "chat-try-again",
     ChatTryAgainWithoutImage => "chat-try-again-without-image",
     ChatAskAgain => "chat-ask-again",
+    ChatAskAgainWithoutImage => "chat-ask-again-without-image",
     ChatSending => "chat-sending",
     ChatAskedAgainBelow => "chat-asked-again-below",
     ChatRepeatBusy => "chat-repeat-busy",
