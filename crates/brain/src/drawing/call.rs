@@ -424,7 +424,7 @@ impl Drawing {
                 after_records
             }
             CompleteArgs::Checked(args) => {
-                let (records, after_records) = args.into_inputs();
+                let (records, after_records) = args.into_parts();
                 for record in records {
                     self.intake(
                         at,

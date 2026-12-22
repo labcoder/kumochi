@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use kumochi_scene::{DrawRecord, Record, StepError, TokenError, Tokenizer, parse_draw_input};
+use kumochi_scene::{DrawRecord, StepError, TokenError, Tokenizer, parse_draw_input};
 use sha2::{Digest as _, Sha256};
 
 use super::{Caller, DrawAction, Ledger, LedgerKey, Prepared, Step, Tool};
@@ -76,14 +76,7 @@ pub struct DrawRecords {
 }
 
 impl DrawRecords {
-    pub(crate) fn into_parts(self) -> (Vec<Record>, bool) {
-        (
-            self.records.into_iter().map(|input| input.record).collect(),
-            self.after_records,
-        )
-    }
-
-    pub(crate) fn into_inputs(self) -> (Vec<DrawRecord>, bool) {
+    pub(crate) fn into_parts(self) -> (Vec<DrawRecord>, bool) {
         (self.records, self.after_records)
     }
 }
@@ -192,6 +185,7 @@ pub(crate) fn record(bytes: &[u8], index: u32) -> Result<DrawRecord, CallError> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kumochi_scene::Record;
     use serde_json::json;
 
     #[test]
@@ -240,7 +234,7 @@ mod tests {
         let whole =
             format!(r#"{{"records":[{{"begin":{{"scene":"s","alt":""}}}},{body},{body}]}}"#);
         let complete = validate(whole.as_bytes()).expect("complete call").records;
-        let (inputs, after) = complete.clone().into_inputs();
+        let (inputs, after) = complete.clone().into_parts();
         let records: Vec<_> = inputs
             .into_iter()
             .map(|input| input.for_call(7, "same"))
@@ -436,7 +430,11 @@ mod tests {
         let screen = br#"{"records":[{"begin":{"scene":"screen-mark","surface":"screen","alt":"A marked control"}},{"step":{"id":"point","put":[{"highlight":{"id":"target","target":{"box":[20,30,40,50]},"style":"box"}}]}},{"end":{}}]}"#;
         assert!(matches!(
             validate(screen).expect("screen preflight").records.into_parts().0.as_slice(),
-            [Record::Begin(begin), Record::Step(_), Record::End(_)] if begin.surface == kumochi_scene::record::Surface::Screen
+            [
+                DrawRecord { record: Record::Begin(begin), .. },
+                DrawRecord { record: Record::Step(_), .. },
+                DrawRecord { record: Record::End(_), .. },
+            ] if begin.surface == kumochi_scene::record::Surface::Screen
         ));
         let written_display = br#"{"begin":{"scene":"screen-mark","surface":"screen","alt":"a","display":{"origin":[0,0],"size":[2560,1440],"dpi":96}}}"#;
         let CallError::Step(error) = record(written_display, 0).expect_err("host-only display")
@@ -475,7 +473,17 @@ mod tests {
         let (records, _) = draw.records.clone().into_parts();
         assert!(matches!(
             records.as_slice(),
-            [Record::Begin(_), .., Record::End(_)]
+            [
+                DrawRecord {
+                    record: Record::Begin(_),
+                    ..
+                },
+                ..,
+                DrawRecord {
+                    record: Record::End(_),
+                    ..
+                }
+            ]
         ));
         let steps: Vec<_> = records
             .iter()
