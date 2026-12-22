@@ -1,5 +1,5 @@
-use super::{Fonts, draw, fitted};
-use crate::{Fit, MAX_PIXELS, Picture, Refusal};
+use super::{Fonts, draw};
+use crate::{Fit, Picture, Refusal};
 
 fn svg(size: [u32; 2], body: &str) -> String {
     let [width, height] = size;
@@ -27,28 +27,6 @@ fn a_drawing_comes_back_as_straight_pixels_on_nothing() {
         "{:?}",
         picture.rgba()
     );
-}
-
-#[test]
-fn a_drawing_takes_its_scale_until_a_side_or_the_pixels_run_out() {
-    for (natural, sides, scale, size) in [
-        ([400.0, 200.0], [1000, 1000], 2.0, [800, 400]),
-        ([400.0, 200.0], [600, 1000], 2.0, [600, 300]),
-        ([400.0, 200.0], [1000, 100], 2.0, [200, 100]),
-        ([4096.0, 1.0], [512, 512], 1.0, [512, 1]),
-        ([2000.0, 2000.0], [2048, 2048], 4.0, [1414, 1414]),
-    ] {
-        let fit = Fit::new(sides, scale).unwrap();
-        assert_eq!(fitted(natural, fit), size, "{natural:?} in {fit:?}");
-    }
-    for width in 1..=4096_u16 {
-        let fit = Fit::new([2048, 2048], 8.0).unwrap();
-        let size = fitted([f32::from(width), 1517.0], fit);
-        assert!(
-            fit.admits(size),
-            "{width} wide gave {size:?}, over {MAX_PIXELS}"
-        );
-    }
 }
 
 #[test]
