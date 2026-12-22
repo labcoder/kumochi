@@ -524,6 +524,7 @@ impl Drawings {
             && self
                 .presented_pose
                 .is_some_and(|pose| pose >= self.placed_pose)
+            && !self.presenter.ink_travels()
             && self.scales_agree()
             && !self.cut
             && !self.refuse;

@@ -1953,11 +1953,93 @@ fn chat_opens_on_a_moving_drawings_first_frame_clear_of_it() {
         assert!(!drawing_card(&mut shell).intersects(panel));
         // At most the frame already out, then the moved one.
         let mut frames = 0;
-        while panel_opens(&shell) == 0 && frames < 2 {
-            frames += refresh(&mut shell, &stage);
+        for _ in 0..8 {
+            if panel_opens(&shell) == 0 && frames < 2 {
+                frames += refresh(&mut shell, &stage);
+            }
         }
         assert_eq!(panel_opens(&shell), 1, "in the way: {in_the_way}");
     }
+}
+
+/// Whether the last sample's ink lies over `panel`, wherever its card is.
+fn ink_over(shell: &mut Shell, panel: kumochi_scene::geom::Rect) -> bool {
+    let frames = shell
+        .drive(|driver| driver.presenter().frames())
+        .expect("the drawing owner");
+    let mut over = false;
+    frames.borrow().paint_with(|_, frame, _| {
+        over |= frame.items().iter().any(|item| {
+            item.primitives.iter().any(|prim| {
+                matches!(prim, kumochi_scene::display::Prim::Rect { rect, .. }
+                    if item.transform.bounds(*rect).intersects(panel))
+            })
+        });
+        Ok::<_, ()>(kumochi_shell_core::presenter::Drawn::Later)
+    });
+    over
+}
+
+/// The card rests beside Chat's place while a track holds the ink over it. Mutations: compare the
+/// cards alone; take a frame from during the motion once it ends.
+#[test]
+fn chat_waits_out_a_motion_that_carries_ink_over_its_place() {
+    use kumochi_shell_core::presence::geometry::Position;
+
+    let dock = DockGeometry::new(Position::TopLeft, [0, 0, 2560, 1440], 1.0, None)
+        .expect("the dock and panel fit");
+    let panel = dock.panel_site().bounds();
+    let crossing = |ms: u32| {
+        format!(
+            r#"{{"step":{{"id":"a","put":[
+            {{"shape":{{"id":"a","kind":"rect","box":[0,0,200,200],"enter":"none"}}}},
+            {{"anim":{{"target":"a","track":"x","ease":"linear","keys":[[0,-600],[{ms},-600],[{},0]]}}}}
+        ]}}}}"#,
+            ms + 1
+        )
+    };
+
+    let (mut shell, stage, _jobs, _heard) = step_at_dock(dock, &crossing(30_000));
+    let now = Instant::now() + Duration::from_secs(30);
+    assert!(
+        !drawing_card(&mut shell).intersects(panel),
+        "it rests clear"
+    );
+    assert!(ink_over(&mut shell, panel), "its ink doesn't");
+    shell.native(NativeEvent::OpenTyping, now);
+    shell.drawn();
+    for _ in 0..4 {
+        refresh(&mut shell, &stage);
+        assert_eq!(panel_opens(&shell), 0, "a frame that rides with a refresh");
+    }
+    if let Some(answered) = stage.answer(Outcome::Presented, None) {
+        shell.stage(answered);
+    }
+    assert_eq!(panel_opens(&shell), 0, "the newest pose's own frame");
+    shell.due(now + Duration::from_millis(99));
+    assert_eq!(panel_opens(&shell), 0);
+    shell.due(now + Duration::from_millis(100));
+    assert_eq!(panel_opens(&shell), 1, "the limit stays");
+
+    let (mut shell, stage, _jobs, _heard) = step_at_dock(dock, &crossing(200));
+    shell.native(
+        NativeEvent::OpenTyping,
+        Instant::now() + Duration::from_secs(30),
+    );
+    shell.drawn();
+    while ink_over(&mut shell, panel) {
+        assert_eq!(panel_opens(&shell), 0, "its ink is over the place");
+        refresh(&mut shell, &stage);
+    }
+    assert_eq!(panel_opens(&shell), 0, "no frame shows it back yet");
+    for _ in 0..4 {
+        refresh(&mut shell, &stage);
+    }
+    assert_eq!(
+        panel_opens(&shell),
+        1,
+        "a frame of the rested drawing opens it"
+    );
 }
 
 /// A step that lands while Chat waits replaces what the frame already out shows. Mutation: take
@@ -1983,8 +2065,10 @@ fn chat_waits_for_a_frame_of_the_step_that_landed_meanwhile() {
     assert_eq!(panel_opens(&shell), 0, "it shows the step before");
     shell.drawn();
     let mut frames = 0;
-    while panel_opens(&shell) == 0 && frames < 2 {
-        frames += refresh(&mut shell, &stage);
+    for _ in 0..8 {
+        if panel_opens(&shell) == 0 && frames < 2 {
+            frames += refresh(&mut shell, &stage);
+        }
     }
     assert!(frames > 0, "only a new frame opens it");
     assert_eq!(panel_opens(&shell), 1);
