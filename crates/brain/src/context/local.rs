@@ -100,10 +100,8 @@ fn assemble(
     for (at, segment) in runs(snapshot, items, current)?.iter().rev().enumerate() {
         let mut input = render(snapshot, run, segment, None, picture, &[], &mut reached)?;
         if at == 0 {
-            let line = picture
-                .and_then(|recipient| drawings.line_for(recipient))
-                .unwrap_or_else(|| drawings.line_on(run.connection));
-            append_drawings(&mut input, line);
+            let unseen = drawings.line_on(run.connection);
+            append_drawings(&mut input, drawings, picture, unseen);
         }
         let bytes = input.iter().map(item_bytes).sum::<usize>();
         if total + bytes > bound {
