@@ -106,7 +106,8 @@ pub(crate) struct Reader {
 /// What the stream has carried so far.
 #[derive(Default)]
 struct Round {
-    /// Whether an event arrived; a comment that only keeps the connection open isn't one.
+    /// Whether the model produced anything: reasoning, text, a call or its finish. A role or an
+    /// empty delta, which a server may send while its model loads, isn't that.
     heard: bool,
     state: State,
     text: usize,
@@ -149,7 +150,7 @@ impl Reader {
         Ok(())
     }
 
-    /// Whether the stream's first event has arrived: reasoning, text, a call or its end.
+    /// Whether the model's first output has arrived: reasoning, text, a call or its finish.
     pub(crate) fn heard(&self) -> bool {
         self.round.heard
     }
@@ -181,7 +182,6 @@ impl Round {
         if matches!(self.state, State::Done(_)) {
             return Err(Broken::Protocol);
         }
-        self.heard = true;
         if data == b"[DONE]" {
             let State::Finished(end) = self.state else {
                 return Err(Broken::Protocol);
@@ -206,7 +206,10 @@ impl Round {
                 "role" => value.is_null() || value.as_str() == Some("assistant"),
                 // A thinking model's reasoning, which isn't part of the answer, is discarded:
                 // llama-server names it `reasoning_content`, Ollama `reasoning`.
-                "reasoning_content" | "reasoning" => value.is_null() || value.is_string(),
+                "reasoning_content" | "reasoning" => {
+                    self.heard |= value.as_str().is_some_and(|text| !text.is_empty());
+                    value.is_null() || value.is_string()
+                }
                 _ => value.is_null(),
             };
             if !allowed {
@@ -218,6 +221,7 @@ impl Round {
             Value::Null => {}
             Value::String(content) if content.is_empty() => {}
             Value::String(content) if open => {
+                self.heard = true;
                 self.text += content.len();
                 if self.text > MAX_TEXT_BYTES {
                     return Err(Broken::Protocol);
@@ -240,6 +244,7 @@ impl Round {
             Value::Null => {}
             Value::String(reason) if open && reason == "length" => return Err(Broken::Incomplete),
             Value::String(reason) if open => {
+                self.heard = true;
                 self.state = State::Finished(match (reason.as_str(), self.calls.is_empty()) {
                     ("stop", true) => End::Stop,
                     ("tool_calls", false) => End::ToolCalls,
@@ -289,6 +294,7 @@ impl Round {
                 return Err(Broken::Protocol);
             }
             let call = CallId::new(id).map_err(|_| Broken::Protocol)?;
+            self.heard = true;
             self.charge(id.len() + name.len())?;
             self.calls.push(call);
             hand(on, Piece::CallStarted { index, id, name })?;

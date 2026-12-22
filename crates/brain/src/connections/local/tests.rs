@@ -390,9 +390,15 @@ fn serve_slowly(listener: TcpListener, parts: Vec<(Duration, Vec<u8>)>) -> JoinH
     })
 }
 
-/// A cold server may take longer than a whole usual round before its first event, whether it
-/// sends nothing meanwhile (Ollama) or a head and comments; from that event on the usual deadline
-/// applies, and a server that never starts still ends.
+/// What a server may send while its model still loads: a role, then deltas that say nothing.
+const ROLE: &[u8] =
+    b"data: {\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"\"}}]}\n\n\
+    data: {\"choices\":[{\"index\":0,\"delta\":{\"reasoning\":\"\"}}]}\n\n\
+    data: {\"choices\":[{\"index\":0,\"delta\":{}}]}\n\n";
+
+/// A cold server may take longer than a whole usual round before its first output, whether it
+/// sends nothing meanwhile (Ollama), a head and comments, or a role; from that output on the usual
+/// deadline applies, and a server that never starts still ends.
 #[tokio::test]
 async fn only_the_first_output_waits_past_the_rounds_deadline() {
     const LOAD: Duration = Duration::from_millis(600);
@@ -413,6 +419,12 @@ async fn only_the_first_output_waits_past_the_rounds_deadline() {
             Ok(End::Stop),
         ),
         (
+            "a role while loading",
+            BOUND,
+            vec![(Duration::ZERO, events(ROLE)), (LOAD, TEXT.to_vec())],
+            Ok(End::Stop),
+        ),
+        (
             "a stall once it began",
             BOUND,
             vec![(LOAD, events(first)), (LOAD * 2, TEXT.to_vec())],
@@ -422,6 +434,12 @@ async fn only_the_first_output_waits_past_the_rounds_deadline() {
             "never begins",
             REST,
             vec![(Duration::ZERO, head()), (LOAD, TEXT.to_vec())],
+            Err(Failure::Deadline),
+        ),
+        (
+            "never says more than a role",
+            REST,
+            vec![(Duration::ZERO, events(ROLE)), (LOAD, TEXT.to_vec())],
             Err(Failure::Deadline),
         ),
     ] {
@@ -447,27 +465,31 @@ async fn only_the_first_output_waits_past_the_rounds_deadline() {
 }
 
 /// The shipped waits let a model load for minutes, both before the head and between it and the first
-/// event, though each half outlasts the usual idle wait and both together the usual deadline.
+/// output, whether a comment or a role came with the head, though each half outlasts the usual
+/// deadline.
 #[tokio::test]
 async fn a_load_of_minutes_is_waited_for() {
     const HALF: Duration = Duration::from_secs(130);
-    let (listener, endpoint) = listener().await;
-    let server = tokio::spawn(async move {
-        let (mut stream, _) = listener.accept().await.expect("accept");
-        read_request(&mut stream).await;
-        for part in [events(b": loading\n\n"), TEXT.to_vec()] {
-            // Paused only while nothing but a timer can wake the round, so no socket races the clock.
-            tokio::time::pause();
-            tokio::time::sleep(HALF).await;
-            tokio::time::resume();
-            stream.write_all(&part).await.expect("write");
-        }
-    });
-    assert_eq!(
-        run(endpoint).await,
-        ("Hello from loopback.".to_owned(), Ok(End::Stop))
-    );
-    join(server).await;
+    for loading in [b": loading\n\n", ROLE] {
+        let (listener, endpoint) = listener().await;
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.expect("accept");
+            read_request(&mut stream).await;
+            for part in [events(loading), TEXT.to_vec()] {
+                // Paused only while nothing but a timer can wake the round, so no socket races the
+                // clock.
+                tokio::time::pause();
+                tokio::time::sleep(HALF).await;
+                tokio::time::resume();
+                stream.write_all(&part).await.expect("write");
+            }
+        });
+        assert_eq!(
+            run(endpoint).await,
+            ("Hello from loopback.".to_owned(), Ok(End::Stop))
+        );
+        join(server).await;
+    }
 }
 
 /// A sink that never takes its text, and says when it's been asked to.

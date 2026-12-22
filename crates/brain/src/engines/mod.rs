@@ -359,7 +359,7 @@ pub(crate) fn answer(asks: &Asks, key: SendKey, answer: Answer) {
 /// What an engine produces during a round.
 #[derive(Clone, PartialEq, Eq)]
 pub enum TurnEvent {
-    /// A local round's stream began, whatever it carries: the wait for its model to load is over.
+    /// A local round's model produced its first output: the wait for it to load is over.
     Began,
     /// More of the visible answer.
     TextDelta(String),

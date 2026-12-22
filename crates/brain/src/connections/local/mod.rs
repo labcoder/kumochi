@@ -36,12 +36,12 @@ use crate::connections::model::wire::{Body, Media};
 use crate::connections::model::{Lease, error};
 use crate::context::ConnectionTag;
 
-/// From asking for the grant to the stream's first event: a server that hasn't loaded its model does
+/// From asking for the grant to the model's first output: a server that hasn't loaded its model does
 /// that first, and Ollama sends nothing until the first token [guess: a recorded cold load took
 /// 137 s to its head].
 pub const FIRST_OUTPUT: Duration = Duration::from_secs(300);
-/// From the stream's first event to its last byte; trickled bytes never extend it [guess: warm
-/// recorded rounds ended in 5.4 to 13.4 s].
+/// From the model's first output to the stream's last byte; trickled bytes never extend it [guess:
+/// warm recorded rounds ended in 5.4 to 13.4 s].
 pub const ROUND_DEADLINE: Duration = Duration::from_secs(120);
 /// The longest wait for the local server to accept the connection [guess].
 pub const CONNECT_DEADLINE: Duration = Duration::from_secs(3);
@@ -193,7 +193,7 @@ pub(crate) trait Sink {
     /// [`Failure::Protocol`] before any later byte is read.
     fn piece(&mut self, piece: Piece<'_>) -> ControlFlow<()>;
 
-    /// The stream's first event arrived, whatever it carried; said once, and taken as pieces are.
+    /// The model's first output arrived, reasoning included; said once, and taken as pieces are.
     fn heard(&mut self) {}
 
     /// Waits until the pieces so far are taken, handing nothing on once `by` has passed; `Break`
@@ -233,7 +233,7 @@ impl<L: Lease> Drop for Attempt<L> {
 
 /// Sends `body` to `endpoint` once `ask` grants a lease, and hands its pieces to `out`, then says
 /// how the stream ended. [`FIRST_OUTPUT`] covers the grant, the connection, the upload and the wait
-/// for the stream's first event, which a cold server loads its model before; [`ROUND_DEADLINE`] then
+/// for the model's first output, which a cold server loads its model before; [`ROUND_DEADLINE`] then
 /// covers the rest, every wait on `out` included. Dropping the future closes the connection before
 /// the lease settles; nothing is retried or resent.
 ///

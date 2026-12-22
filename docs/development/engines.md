@@ -851,8 +851,9 @@ Ollama sends no head until the first token: one recorded cold load took 137 s. S
 absolute deadlines, one after the other. `FIRST_OUTPUT` (300 s) starts before the grant is asked for
 and covers the grant (it's checked first on every poll, and again before the budget is spent),
 connecting (at most `CONNECT_DEADLINE`, 3 s), the upload, the head and the wait for the stream's
-first event. Reasoning counts as that event; a comment that only keeps the connection open doesn't,
-and no idle wait applies until it arrives. `ROUND_DEADLINE` (120 s, a guess) then covers the rest of
+model's first output: reasoning, text, the start of a call, or the finish. A role, an empty delta or
+a comment, which a server may send while its model still loads, isn't output, and no idle wait
+applies until some arrives. `ROUND_DEADLINE` (120 s, a guess) then covers the rest of
 the body and every wait on the sink, so trickled bytes can't stretch it. The run's own wall clock
 follows: binding a local route arms it with `FIRST_OUTPUT` on top, and the round's `Began` event
 starts the usual one, once for the run. The person sees Thinking the whole time, and Stop works.
@@ -861,7 +862,7 @@ No write of the request is admitted after the send cutoff (the tuning's send wai
 `FIRST_OUTPUT`'s end if that's sooner), so a socket that turns writable late can't send more; that
 ends as `Transport`, or as `Deadline` when `FIRST_OUTPUT` is the cutoff. A connection that completes
 as its 3 s cap passes is refused too. The model tuning's send and backpressure waits apply
-throughout, and its idle wait from the first event on; a read that fails doesn't wait for the sink
+throughout, and its idle wait from the first output on; a read that fails doesn't wait for the sink
 to take its text first. A refused grant or a spent budget
 connects to nothing. Esc, Stop and delete drop the round's future, which closes the connection.
 A lease still held then (the request not yet flushed) settles after the close and is told when a

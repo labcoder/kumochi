@@ -173,7 +173,7 @@ impl Mapper {
         ControlFlow::Continue(())
     }
 
-    /// The stream's first event arrived; said ahead of the pieces it carried.
+    /// The model's first output arrived; said ahead of the pieces it came as.
     pub(crate) fn heard(&mut self) {
         self.events.push_front(TurnEvent::Began);
     }
