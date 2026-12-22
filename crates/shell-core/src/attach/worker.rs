@@ -112,6 +112,32 @@ pub fn seal_in_worker(
     seal_until(worker, fit, input, &stop)
 }
 
+/// Starts a real worker in `worker` and sends it nothing, so it waits on its first read until it's
+/// ended: only the end at `deadline` or at `cancel` returns this call.
+///
+/// # Errors
+/// `TimedOut` or `Cancelled` once the worker was ended; `Unavailable` when it didn't start.
+#[cfg(any(test, feature = "test-support"))]
+pub fn seal_unsent(
+    worker: SealWorker<'_>,
+    deadline: Instant,
+    cancel: &SealCancel,
+) -> Result<Sealed, SealError> {
+    let SealChild {
+        stdin: _unsent,
+        stdout,
+        end,
+    } = seal::start(worker.exe, SEAL_WORKER_ARG, worker.profile, &|| {
+        Some(Duration::MAX)
+    })
+    .map_err(|_| SealError::Unavailable)?;
+    let stop = Stop {
+        deadline,
+        cancel: cancel.clone(),
+    };
+    exchange(io::sink(), stdout, &end, Fit::Default, b"x", &stop)
+}
+
 /// [`seal_in_worker`], until `stop`.
 pub(super) fn seal_until(
     worker: SealWorker<'_>,
