@@ -5,7 +5,8 @@ use std::process::Command;
 use crate::notices::SHIPPED_PACKAGES;
 use anyhow::{Context as _, Result, bail, ensure};
 use kumochi_protocol::constants::{
-    BRAIN_EXE, DISPLAY_NAME, DOCUMENTS, GATE_EDITION, NSH_SHELL_EXE, ProductIdentity, SHELL_EXE,
+    BRAIN_EXE, DISPLAY_NAME, DOCUMENTS, FORGET_CONTAINERS_ARG, GATE_EDITION, NSH_SHELL_EXE,
+    ProductIdentity, SHELL_EXE,
 };
 use kumochi_protocol::voice::{NATIVE_FILES, VoicePart};
 
@@ -123,6 +124,7 @@ fn package(root: &Path, output: &Path, shell: Shell) -> Result<Sizes> {
         .arg(format!("/DSETUP_EXE={installer}"))
         .arg(format!("/DSHELL_EXE={SHELL_EXE}"))
         .arg(format!("/DBRAIN_EXE={BRAIN_EXE}"))
+        .arg(format!("/DFORGET_CONTAINERS_ARG={FORGET_CONTAINERS_ARG}"))
         .arg(root.join("xtask/windows/installer.nsi"))
         .status()
         .context("running the NSIS compiler")?;

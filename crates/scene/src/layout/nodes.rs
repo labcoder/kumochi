@@ -19,6 +19,8 @@ use std::{
 
 /// Smallest initial fit, so 15 px labels stay at least 12 px.
 const FIT_FLOOR: f32 = 0.8;
+const DIAMOND_MAX_ASPECT: f32 = 2.2;
+const DIAMOND_EDGE_CLEARANCE: f32 = 4.0;
 
 fn fit_transform(group: &Placed) -> Affine {
     if matches!(&*group.source, Op::Diagram(diagram) if diagram.parent.is_none()) {
@@ -81,8 +83,13 @@ pub(super) fn place(
                 size = Vec2::new(diameter, diameter);
             }
             NodeShape::Diamond => {
-                let extent = (text.x + text.y).max(80.0);
-                size = Vec2::new(extent, extent);
+                let height = (2.0 * text.y)
+                    .max(80.0)
+                    .max(text.y + text.x / DIAMOND_MAX_ASPECT);
+                let square = (text.x + text.y).max(80.0);
+                let widest = square + 2.0 * (diagram::NODE_GAP - DIAMOND_EDGE_CLEARANCE);
+                let width = (text.x / (1.0 - text.y / height)).clamp(80.0, widest);
+                size = Vec2::new(width, (text.y / (1.0 - text.x / width)).max(80.0));
             }
             _ => {}
         }
@@ -649,10 +656,10 @@ fn free_slot(
     };
     let mut cursor = across(viewport.origin) + 16.0;
     for occupied in &same_rank {
-        if cursor + across_size + 15.0 <= across(occupied.origin) {
+        if cursor + across_size + diagram::NODE_GAP * 0.5 <= across(occupied.origin) {
             break;
         }
-        cursor = cursor.max(across(occupied.max()) + 30.0);
+        cursor = cursor.max(across(occupied.max()) + diagram::NODE_GAP);
     }
     let center = if dir == Direction::Right {
         Vec2::new(along, cursor + across_size * 0.5)

@@ -150,6 +150,11 @@ fn parsed(markdown: &str) -> Document {
         .markdown(markdown)
 }
 
+pub(super) fn loose_item(markdown: &str) -> bool {
+    let doc = Parser::new().options(options()).markdown(markdown);
+    matches!(doc.blocks.first(), Some(Block::List { loose: true, .. }))
+}
+
 /// How many diagrams of `markdown` count toward the two its answer may show as pictures.
 fn drawable(markdown: &str) -> usize {
     if !["```", "~~~"].iter().any(|fence| markdown.contains(fence)) {
@@ -212,7 +217,7 @@ where
 }
 
 pub(super) fn prefix(
-    batches: Memo<Vec<Range<usize>>>,
+    batches: Memo<Vec<Batch>>,
     read: impl Fn(Range<usize>) -> (SharedString, f32) + 'static,
     strings: Rc<Strings>,
 ) -> impl IntoElement {
@@ -225,19 +230,42 @@ pub(super) fn prefix(
                 .gap(|| px(length(Size::LeadingBody, 20.0)))
                 .child(each(
                     batches,
-                    |range| range.start,
-                    move |range, _| {
-                        let (body, top) = read(range.get_untracked());
-                        formatted(Source::Prefix(body, top), &strings, notes, |_| {})
+                    |batch| batch.range.start,
+                    move |batch, _| {
+                        let batch = batch.get_untracked();
+                        let (body, top) = read(batch.range);
+                        formatted(
+                            Source::Prefix(body, top, batch.step, batch.loose_end),
+                            &strings,
+                            notes,
+                            |_| {},
+                        )
                     },
                 )),
         )
         .child(caption)
 }
 
+#[derive(Clone, PartialEq)]
+pub(super) struct Batch {
+    pub(super) range: Range<usize>,
+    pub(super) step: Option<Step>,
+    pub(super) loose_end: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct Step {
+    pub(super) number: Option<u32>,
+    pub(super) loose: bool,
+}
+
+pub(super) fn item_margin() -> f32 {
+    15.0 * 0.25 - length(Size::LeadingBody, 20.0)
+}
+
 enum Source {
     Settled(Memo<Document>, picture::Row),
-    Prefix(SharedString, f32),
+    Prefix(SharedString, f32, Option<Step>, bool),
 }
 
 fn styles() {
@@ -247,16 +275,22 @@ fn styles() {
     provide_context(
         parts
             .part(TextViewPart::CodeBlockHeader, |style| {
-                style.opacity(COPY_AT_REST)
+                style
+                    .relative()
+                    .self_end()
+                    .mb(px(10.0))
+                    .opacity(COPY_AT_REST)
             })
             .part(TextViewPart::CodeBlock, |style| {
                 let t = theme();
                 style
+                    .flex_col_reverse()
                     .rounded(px(length(Size::RadiusCard, 10.0)))
                     .bg(t.card)
                     .text_size(px(length(Size::TextCode, 13.0)))
                     .line_height(px(length(Size::LeadingCode, 20.0)))
             })
+            .part(TextViewPart::CodeBlockCode, |style| style.pt(px(4.0)))
             // Code in a line keeps the line's pitch: at the body's leading, the monospace face's
             // other ascent and descent would make that line taller. Its own fill and side room
             // make it a chip in either look; the pin's faint tint barely shows.
@@ -320,10 +354,27 @@ where
                     })
                 })
         }
-        Source::Prefix(markdown, top) => text_view()
+        Source::Prefix(markdown, top, None, false) => text_view()
             .mt(px(top))
             .options(options())
             .markdown(Some(markdown)),
+        Source::Prefix(markdown, top, step, loose_end) => {
+            let mut doc = Parser::new().options(options()).markdown(&markdown);
+            if let Some(step) = step
+                && let Some(Block::List { start, loose, .. }) = doc.blocks.first_mut()
+            {
+                *loose |= step.loose;
+                if let Some(number) = step.number {
+                    *start = number;
+                }
+            }
+            if loose_end && let Some(Block::List { loose, .. }) = doc.blocks.last_mut() {
+                *loose = true;
+            }
+            text_view()
+                .mt(move || px(if step.is_some() { item_margin() } else { top }))
+                .document(Some(doc))
+        }
     };
     body
         .selectable(true)
