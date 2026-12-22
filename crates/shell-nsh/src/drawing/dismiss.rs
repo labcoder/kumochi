@@ -96,6 +96,21 @@ impl Offer {
     pub(crate) fn refused_for_panel_test() -> Self {
         Self::for_panel_test().after(Refused::Moving)
     }
+
+    pub(crate) fn with_panel_test_marks(mut self, count: usize) -> Self {
+        for index in 0..count {
+            self.targets.push((
+                DismissTarget::Mark(
+                    kumochi_protocol::message::SceneId(2),
+                    kumochi_scene::Handle::new(1, index).expect("test mark"),
+                ),
+                Some(Text::Center),
+            ));
+            self.births.push(1);
+            self.names.push(Name::default());
+        }
+        self
+    }
 }
 
 impl Offer {
