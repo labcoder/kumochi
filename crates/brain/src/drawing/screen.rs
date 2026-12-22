@@ -4,7 +4,7 @@
 use kumochi_protocol::message::{RunId, SceneId};
 use kumochi_scene::record::Surface;
 use kumochi_scene::screen::{ScreenSeen, admit, check_authored_style, stamp, without_boxes};
-use kumochi_scene::{Begin, Record, Tokenizer, parse_screen_draw_record};
+use kumochi_scene::{Begin, Record, Tokenizer, parse_screen_draw_record_at};
 
 use super::{CallError, Drawing, Output, Pend, Pending, Wait};
 use crate::context::{Geometry, NoCanvas, PictureRecipient};
@@ -266,9 +266,9 @@ fn kept(args: &[u8]) -> Option<Vec<serde_json::Value>> {
     let mut input = args;
     let mut records = Vec::new();
     loop {
-        let next = tokenizer
-            .next(&mut input)
-            .map(|record| record.map(|record| parse_screen_draw_record(record.bytes)));
+        let next = tokenizer.next(&mut input).map(|record| {
+            record.map(|record| parse_screen_draw_record_at(record.bytes, record.index))
+        });
         match next {
             Ok(Some(Ok(record))) => records.push(record),
             Ok(None) if tokenizer.finish().is_ok() => break,

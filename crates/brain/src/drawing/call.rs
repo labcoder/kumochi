@@ -9,8 +9,8 @@ use kumochi_protocol::message::{
 };
 use kumochi_scene::{
     Admission, Begin, Budget, CallState, End, ErrorCode, FieldPath, Record, SceneState, Step,
-    StepError, TokenError, Tokenizer, WireId, check_overlay_draw_record, parse_draw_record,
-    parse_screen_draw_record,
+    StepError, TokenError, Tokenizer, WireId, check_overlay_draw_record,
+    parse_screen_draw_record_at,
 };
 use serde::Deserialize;
 
@@ -412,7 +412,11 @@ impl Drawing {
                     }
                 };
                 for bytes in records {
-                    self.intake(at, |surface| parse_intake(&bytes, surface), out);
+                    self.intake(
+                        at,
+                        |surface, index| parse_intake(&bytes, surface, index),
+                        out,
+                    );
                 }
                 after_records
             }
@@ -421,7 +425,7 @@ impl Drawing {
                 for record in records {
                     self.intake(
                         at,
-                        |surface| {
+                        |surface, _| {
                             if matches!(surface, RecordSurface::OverlayOnly) {
                                 check_overlay_draw_record(&record)?;
                             }
@@ -463,7 +467,11 @@ impl Drawing {
             return Err(Stale);
         }
         if let Some(at) = self.call_at(thread, run, id, out)? {
-            self.intake(at, |surface| parse_intake(bytes, surface), out);
+            self.intake(
+                at,
+                |surface, index| parse_intake(bytes, surface, index),
+                out,
+            );
         }
         Ok(())
     }
@@ -592,7 +600,7 @@ impl Drawing {
     fn intake(
         &mut self,
         at: usize,
-        record: impl FnOnce(RecordSurface) -> Result<Record, StepError>,
+        record: impl FnOnce(RecordSurface, u32) -> Result<Record, StepError>,
         out: &mut Output,
     ) {
         let run = self.calls[at].run;
@@ -621,7 +629,7 @@ impl Drawing {
             self.enqueue(job, out);
             return;
         }
-        let job = match record(surface) {
+        let job = match record(surface, call.records - 1) {
             Ok(record) => Job::Record {
                 run,
                 call: id,
@@ -1272,11 +1280,13 @@ impl Drawing {
     }
 }
 
-fn parse_intake(bytes: &[u8], surface: RecordSurface) -> Result<Record, StepError> {
-    let parsed = match surface {
-        RecordSurface::OverlayOnly => parse_draw_record(bytes),
-        RecordSurface::ScreenOffered => parse_screen_draw_record(bytes),
-    };
+fn parse_intake(bytes: &[u8], surface: RecordSurface, index: u32) -> Result<Record, StepError> {
+    let parsed = parse_screen_draw_record_at(bytes, index).and_then(|record| {
+        if matches!(surface, RecordSurface::OverlayOnly) {
+            check_overlay_draw_record(&record)?;
+        }
+        Ok(record)
+    });
     parsed.map_err(|mut error| {
         if error.step.is_none() {
             error.step = serde_json::from_slice::<Named>(bytes)

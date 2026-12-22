@@ -6,11 +6,13 @@ use crate::{
     record::{Surface, Target, Version},
 };
 
+mod ids;
+
 /// Parses the closed 2D draw-tool surface, excluding even null solid-only fields.
 /// # Errors
 /// Returns the first typed decoding failure or an unsupported surface or 3D field.
 pub fn parse_draw_record(bytes: &[u8]) -> Result<Record, StepError> {
-    parse_draw(bytes, None)
+    parse_draw(bytes, None, 0)
 }
 
 /// [`parse_draw_record`] with the screen surface and box targets admitted, as `draw` will parse
@@ -18,16 +20,29 @@ pub fn parse_draw_record(bytes: &[u8]) -> Result<Record, StepError> {
 /// # Errors
 /// As [`parse_draw_record`]; a model-written display is `Unsupported`.
 pub fn parse_screen_draw_record(bytes: &[u8]) -> Result<Record, StepError> {
-    parse_draw(bytes, Some(Surface::Screen))
+    parse_screen_draw_record_at(bytes, 0)
 }
 
-fn parse_draw(bytes: &[u8], extra: Option<Surface>) -> Result<Record, StepError> {
+/// Parses a record in a draw call, using its zero-based position when generating omitted ids.
+/// # Errors
+/// As [`parse_screen_draw_record`].
+pub fn parse_screen_draw_record_at(bytes: &[u8], index: u32) -> Result<Record, StepError> {
+    parse_draw(bytes, Some(Surface::Screen), index)
+}
+
+fn parse_draw(bytes: &[u8], extra: Option<Surface>, index: u32) -> Result<Record, StepError> {
     let record = match parse_record(bytes) {
         Err(error)
             if error.code == ErrorCode::MissingField
                 && matches!(error.path.as_str(), "v" | "surface") =>
         {
             parse_record(&draw_defaults(bytes)?)?
+        }
+        Err(error)
+            if error.code == ErrorCode::MissingField
+                && error.path.as_str().rsplit('.').next() == Some("id") =>
+        {
+            parse_record(&ids::defaults(bytes, index)?.ok_or(error)?)?
         }
         record => record?,
     };

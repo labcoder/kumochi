@@ -477,7 +477,7 @@ impl StepError {
                 .expect("writing to a string cannot fail");
             }
             None if self.code == ErrorCode::HeaderMismatch => text.push_str(
-                ": keep the listed scene, version and surface; omit size or repeat it exactly",
+                ": keep the listed scene, version and surface; screen drawings must match their picture",
             ),
             None => {}
         }

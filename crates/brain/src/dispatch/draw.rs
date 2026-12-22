@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use kumochi_scene::{Record, StepError, TokenError, Tokenizer, parse_screen_draw_record};
+use kumochi_scene::{Record, StepError, TokenError, Tokenizer, parse_screen_draw_record_at};
 use sha2::{Digest as _, Sha256};
 
 use super::{Caller, DrawAction, Ledger, LedgerKey, Prepared, Step, Tool};
@@ -17,7 +17,7 @@ pub(super) fn stream(
     let key = caller.key();
     match &action {
         super::DrawAction::Start if !ledger.start_draw(&key, caller) => return super::Step::Join,
-        super::DrawAction::Record { bytes, .. } if record(bytes).is_err() => {
+        super::DrawAction::Record { index, bytes } if record(bytes, *index).is_err() => {
             return super::Step::Answer(super::ToolOutput::Error(super::ToolError::Invalid));
         }
         super::DrawAction::Complete(_) => {
@@ -98,10 +98,6 @@ impl fmt::Debug for DrawArgs {
     }
 }
 
-pub(crate) fn validate(args: &[u8]) -> Result<DrawArgs, CallError> {
-    checked(args, parse_screen_draw_record)
-}
-
 /// Haiku sometimes sends `records` as a string holding the array and one stray closing brace.
 /// Exactly that shape reads as the envelope it meant; anything else stays malformed.
 pub(crate) fn string_records(args: &[u8]) -> Option<String> {
@@ -126,14 +122,11 @@ pub(crate) fn opens_string_records(args: &[u8]) -> bool {
     br#"{"records":""#.iter().all(|byte| bytes.next() == Some(byte))
 }
 
-fn checked(
-    args: &[u8],
-    mut parse: impl FnMut(&[u8]) -> Result<Record, StepError>,
-) -> Result<DrawArgs, CallError> {
-    let (records, after_records) = match envelope(args, &mut parse) {
+pub(crate) fn validate(args: &[u8]) -> Result<DrawArgs, CallError> {
+    let (records, after_records) = match envelope(args) {
         Err(error @ CallError::Token(TokenError::Malformed { .. })) => {
             let repaired = string_records(args).ok_or(error)?;
-            envelope(repaired.as_bytes(), &mut parse)?
+            envelope(repaired.as_bytes())?
         }
         read => read?,
     };
@@ -151,16 +144,13 @@ fn checked(
     })
 }
 
-fn envelope(
-    args: &[u8],
-    mut parse: impl FnMut(&[u8]) -> Result<Record, StepError>,
-) -> Result<(Vec<Record>, bool), CallError> {
+fn envelope(args: &[u8]) -> Result<(Vec<Record>, bool), CallError> {
     let mut tokenizer = Tokenizer::new();
     let mut rest = args;
     let mut records = Vec::new();
     loop {
         match tokenizer.next(&mut rest) {
-            Ok(Some(record)) => records.push(parsed(record.bytes, &mut parse)?),
+            Ok(Some(closed)) => records.push(record(closed.bytes, closed.index)?),
             Ok(None) => {
                 tokenizer.finish().map_err(CallError::Token)?;
                 return Ok((records, false));
@@ -171,15 +161,8 @@ fn envelope(
     }
 }
 
-pub(crate) fn record(bytes: &[u8]) -> Result<Record, CallError> {
-    parsed(bytes, parse_screen_draw_record)
-}
-
-fn parsed(
-    bytes: &[u8],
-    parse: impl FnOnce(&[u8]) -> Result<Record, StepError>,
-) -> Result<Record, CallError> {
-    parse(bytes).map_err(|mut error| {
+pub(crate) fn record(bytes: &[u8], index: u32) -> Result<Record, CallError> {
+    parse_screen_draw_record_at(bytes, index).map_err(|mut error| {
         if error.step.is_none() {
             error.step = serde_json::from_slice::<Named>(bytes)
                 .ok()
@@ -241,6 +224,35 @@ mod tests {
                 0x71, 0xb0, 0x84, 0xa2, 0x54, 0xea, 0xc7, 0xae, 0xd3, 0x97, 0x16, 0xee, 0xb6, 0x8b,
                 0xdf, 0x15, 0x4d, 0xf9,
             ]
+        );
+    }
+
+    #[test]
+    fn complete_and_stream_draw_assign_the_same_ids_by_record_position() {
+        let body = r#"{"step":{"say":"One more thing."}}"#;
+        let whole =
+            format!(r#"{{"records":[{{"begin":{{"scene":"s","alt":""}}}},{body},{body}]}}"#);
+        let complete = validate(whole.as_bytes()).expect("complete call").records;
+        let (records, after) = complete.clone().into_parts();
+        assert!(!after, "the array closed without a tail");
+        let [_, first @ Record::Step(a), second @ Record::Step(b)] = records.as_slice() else {
+            panic!("begin and two steps");
+        };
+        assert_eq!(
+            *first,
+            record(body.as_bytes(), 1).expect("first streamed step"),
+            "the whole call and stream agree on the first id"
+        );
+        assert_eq!(
+            *second,
+            record(body.as_bytes(), 2).expect("second streamed step"),
+            "the whole call and stream agree on the second id"
+        );
+        assert_ne!(a.id, b.id, "two identical anonymous steps don't collapse");
+        assert_eq!(
+            validate(whole.as_bytes()).expect("retried call").records,
+            complete,
+            "retries generate the same records"
         );
     }
 
@@ -350,7 +362,7 @@ mod tests {
             }
         }
         let overlay = br#"{"begin":{"v":1,"scene":"s","surface":"overlay","alt":"a"}}"#.as_slice();
-        assert!(record(overlay).is_ok());
+        assert!(record(overlay, 0).is_ok());
         assert!(
             validate(
                 br#"{"records":[{"begin":{"v":1,"scene":"s","surface":"overlay","alt":"a"}},{"end":{}}]}"#
@@ -358,7 +370,7 @@ mod tests {
             .is_ok()
         );
         for check in [
-            record(br#"{"begin":{"v":1,"scene":"s","surface":"inline","alt":"a"}}"#).err(),
+            record(br#"{"begin":{"v":1,"scene":"s","surface":"inline","alt":"a"}}"#, 0).err(),
             validate(
                 br#"{"records":[{"begin":{"v":1,"scene":"s","surface":"inline","alt":"a"}},{"end":{}}]}"#,
             )
@@ -378,7 +390,8 @@ mod tests {
             [Record::Begin(begin), Record::Step(_), Record::End(_)] if begin.surface == kumochi_scene::record::Surface::Screen
         ));
         let written_display = br#"{"begin":{"scene":"screen-mark","surface":"screen","alt":"a","display":{"origin":[0,0],"size":[2560,1440],"dpi":96}}}"#;
-        let CallError::Step(error) = record(written_display).expect_err("host-only display") else {
+        let CallError::Step(error) = record(written_display, 0).expect_err("host-only display")
+        else {
             panic!("typed display refusal");
         };
         assert_eq!(error.path.as_str(), "display");

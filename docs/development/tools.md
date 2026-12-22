@@ -165,6 +165,15 @@ for the caller's key. The reducer takes the typed records from complete prefligh
 decoding them again. It checks its current canvas policy in record order, then admits each
 record semantically; either check can stop a call after earlier steps have committed.
 
+Both complete and streamed calls fill in missing step and edge ids before admission.
+The ids come from the canonical JSON record and its zero-based position, with an edge's
+put slot distinguishing identical edges. Screen mark coordinates never feed the fingerprint.
+Explicit ids and the scene's duplicate and reuse
+checks still apply. Only the resulting ordinary v1 record is written, not a new record type.
+Colour aliases decode to existing palette tokens: `yellow` to `amber`, `grey` to `gray`,
+`brown` to `orange`, `navy` to `blue` and `cyan` to `teal`. A saved overlay keeps its original
+canvas when a continuation restates `size`; the screen still requires its stamped size.
+
 After `drawn`, a result names the drawn steps holding a label the shell may cut to fit its label
 page, as `; labels cut to fit: [...]`, step ids only ([scene.md](scene.md#the-brains-count)).
 

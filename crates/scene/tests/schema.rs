@@ -23,6 +23,26 @@ fn draw_schema_stays_within_its_reviewed_growth_budget() {
 }
 
 #[test]
+fn draw_schema_allows_only_the_new_optional_ids_and_known_colour_aliases() {
+    assert!(
+        valid(&json!({"step":{"put":[{"edge":{"from":"a","to":"b","color":"cyan"}}]}})),
+        "the offer allows missing step and edge ids and known colours"
+    );
+    assert!(
+        !valid(&json!({"step":{"put":[{"edge":{"from":"a"}}]}})),
+        "an edge still needs both endpoints"
+    );
+    assert!(
+        !valid(&json!({"step":{"put":[{"node":{"label":"Node"}}]}})),
+        "a node still needs its id"
+    );
+    assert!(
+        !valid(&json!({"step":{"put":[{"edge":{"from":"a","to":"b","color":"chartreuse"}}]}})),
+        "colour names are not open-ended"
+    );
+}
+
+#[test]
 fn every_two_dimensional_operation_and_mixed_form_fits_the_schema() {
     let operations = [
         json!({"line": {"id": "l", "from": [1, 2], "to": {"ref": "n"}, "color": "#01a2ff"}}),
