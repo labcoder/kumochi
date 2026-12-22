@@ -238,6 +238,7 @@ impl Brain {
         voice: Option<VoiceWrite>,
         github: Option<GitHubWrite>,
     ) {
+        self.local.saving = matches!(op, Some(SettingsOp::SetLocalServer(_)));
         #[cfg(test)]
         let gate = self.config_gate.take();
         let profile = std::sync::Arc::clone(&self.profile);
@@ -640,8 +641,10 @@ impl Brain {
                 voice_link,
             )?;
         }
-        // A removed or replaced server is retired with its settings, in the same step.
-        if self.config.local_server() != server_was {
+        // Every save checks its server, an unchanged one too: it may be running now. A removed or
+        // replaced server is retired with its settings, in the same step.
+        let saved = std::mem::take(&mut self.local.saving) && outcome == Outcome::Applied;
+        if saved || self.config.local_server() != server_was {
             let link = if answered.is_ok() {
                 link.as_deref_mut()
             } else {
