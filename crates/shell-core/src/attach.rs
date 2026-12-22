@@ -2,8 +2,8 @@
 //! crash or runaway allocation ends that worker, never the shell. It re-exports what the worker's
 //! reply carries and has no in-process seal.
 
+pub use kumochi_attach_seal::Refusal;
 pub use kumochi_attach_seal::worker::Fit;
-pub use kumochi_attach_seal::{Refusal, Sealed};
 
 mod cancel;
 mod intake;
@@ -17,7 +17,7 @@ pub use pending::{
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use worker::seal_unsent;
-pub use worker::{SealError, SealWorker, Unread, seal_in_worker};
+pub use worker::{Attachment, SealError, SealWorker, Unread, seal_in_worker};
 
 /// A sealed image for tests: three bytes of a worker's reply, 1 by 1.
 ///

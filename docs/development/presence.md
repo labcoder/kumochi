@@ -815,9 +815,14 @@ the drawings shown over that one go, through `presenter::owner::app_switched`. B
 all along, a drawing first shown while the panel is in front already has its app: the last other
 one seen. A switch before any drawing shows only moves that app.
 
-Only a drawing that was painted over the last app goes. One still being admitted, prepared or
-waiting for its first paint stays, and shows over the new app; so does the successor of a frozen
-picture, though the picture goes. A stored drawing shown again from history goes the way Hide takes
+Only a drawing that was on screen over the last app goes. `Front` carries when the platform read
+which app is in front, not when the event that prompted the read came. Each scene keeps when a
+frame of it was first presented, taken as the present returned, through later steps, cuts and
+hosts. One presented by the switch, or at the same instant, goes, at once or when that frame's receipt
+arrives, since the pump may hear the two in either order. One first presented after it stays, so a
+drawing still being admitted, prepared or painted shows over the new app; so does the successor of a
+frozen picture, though the picture goes. The platform sees a switch slightly after it happens, and a
+drawing first presented in between goes too. A stored drawing shown again from history goes the way Hide takes
 it: its row offers it again, and the brain hears nothing.
 
 Each platform only reports. There is no second listener for the window in front, and no polling:
@@ -843,7 +848,7 @@ cancels Alt+Tab. `AppSwitch` and the Windows `platform::foreground` hook, which 
 while an overlay shows, have no caller.
 
 `presenter::owner::app_switched` goes through `escape::app_switched` and the same
-`scene_effects` dispatch as Esc. The presenter clears the painted overlays with their own
+`scene_effects` dispatch as Esc. The presenter clears those overlays with their own
 admissions, remembering them across reconnects. The runs release matching snapshot
 credit first, not the hold, typed recovery or unrelated drawings. `ClearScenes` names the
 removed scenes for the brain's history. A replacement whose successor was already cleared removes

@@ -56,7 +56,7 @@ pub use show::Outcome;
 pub(crate) use show::Show;
 pub(crate) use thread::run;
 #[cfg(all(test, windows))]
-pub(crate) use thread::{HIDDEN, HOOK, NO_IMAGE, Step, TRACE, count};
+pub(crate) use thread::{HIDDEN, HOOK, NO_IMAGE, RELEASED, Step, TRACE, count};
 #[cfg(test)]
 pub(crate) use thread::{Stage, Turn};
 

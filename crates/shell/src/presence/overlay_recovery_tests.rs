@@ -850,13 +850,15 @@ fn episode(outer: &mut gpui_kit::TestAppContext, case: Case) {
     // A, C and E, five in B and D.
     // Each deferred Slot's inline backing and card fields add 48 bytes; FrameItem's buffer is
     // allocated before measurement. One slot in A, C and E; control refusal adds four in B and D.
+    // When each of those Slots was first presented adds 24 bytes (no allocation): the time (16) and
+    // the epoch that tells its receipts from an earlier drawing's of the same id (8).
     #[cfg(windows)]
     let bound = match case {
         // No case opens a host: a closed one is replaced only by the next show.
-        Case::A => [150, 46_396, 21, 8_624],
-        Case::B => [159, 46_716, 30, 8_952],
-        Case::C | Case::E => [149, 46_364, 65, 19_586],
-        Case::D => [162, 47_780, 33, 10_016],
+        Case::A => [150, 46_420, 21, 8_648],
+        Case::B => [159, 46_836, 30, 9_072],
+        Case::C | Case::E => [149, 46_388, 65, 19_610],
+        Case::D => [162, 47_900, 33, 10_136],
     };
     #[cfg(windows)]
     assert!(

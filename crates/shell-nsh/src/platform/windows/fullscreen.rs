@@ -248,6 +248,11 @@ fn front(window: HWND) -> Front {
 }
 
 pub(super) fn report() {
+    report_read(refresh_foreground);
+}
+
+/// [`report`] with `read` as its one read of what is in front.
+fn report_read(read: impl FnOnce(&mut Foreground) -> Option<()>) {
     let Some((revision, live, mut foreground)) = WATCH.with_borrow_mut(|slot| {
         let watch = slot.as_mut()?;
         watch.revision = watch.revision.wrapping_add(1);
@@ -255,7 +260,9 @@ pub(super) fn report() {
     }) else {
         return;
     };
-    let available = live && refresh_foreground(&mut foreground).is_some();
+    let available = live && read(&mut foreground).is_some();
+    // Not when the event came: it can be about the last app, and the next one's is then a repeat.
+    let at = Instant::now();
     let Some((location_live, front)) = WATCH.with_borrow_mut(|slot| {
         let watch = slot.as_mut().filter(|watch| watch.revision == revision)?;
         watch.foreground = foreground;
@@ -267,7 +274,7 @@ pub(super) fn report() {
         return;
     };
     if let Some(process) = front {
-        binding::tell(NativeEvent::Front(process.get()));
+        binding::tell(NativeEvent::Front(process.get(), at));
     }
     let primary = if available && location_live {
         foreground
@@ -557,6 +564,39 @@ mod tests {
                 "no refusal"
             );
         });
+    }
+
+    /// An event about the last app can still be at work when the next one comes forward; what was
+    /// drawn in between was over the last. Mutation: take the time before the read.
+    #[test]
+    fn a_switch_is_timed_when_the_app_in_front_was_read() {
+        use std::time::Duration;
+
+        let _turn = super::super::dock::tests::turn();
+        let (notices, told) = async_channel::unbounded();
+        binding::watch(notices);
+        let next = Window::top_level();
+        WATCH.replace(Some(Watch {
+            live: true,
+            ..Watch::default()
+        }));
+        let mut drawn = None;
+        report_read(|foreground| {
+            std::thread::sleep(Duration::from_millis(1));
+            drawn = Some(Instant::now());
+            foreground.current = next.0;
+            foreground.external = Some(External {
+                window: next.0,
+                process: NonZeroU32::new(std::process::id())?,
+            });
+            Some(())
+        });
+        let Ok(NativeEvent::Front(process, at)) = told.try_recv() else {
+            panic!("the app in front is told");
+        };
+        assert_eq!(process, std::process::id());
+        assert!(drawn.is_some_and(|drawn| drawn <= at));
+        assert!(!stop().is_some_and(|summary| summary.cleanup_refused));
     }
 
     #[test]
