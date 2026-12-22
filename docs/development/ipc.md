@@ -1772,7 +1772,7 @@ sequenceDiagram
 | held images | one, from its submit until its run takes it | a begin meanwhile is busy: its frames are dropped and its submit refused `ImageBusy` |
 | time | `IMAGE_UPLOAD_TIME` (10 s) from the reader taking the begin to the submit | the upload is zeroed and a late chunk dropped |
 | size | the JPEG header's, nonzero, at most 1568 a side, and at most 1280×720 for Claude Code | the submit is refused `ImageUnreadable` |
-| shape | the seal's own: before one scan only JFIF, comments, tables, a restart interval and one baseline frame; in the scan only stuffed bytes and restarts; then the end marker. No APP1 (Exif, XMP), APP2 (ICC, MPF), APP13 (IPTC) or other segment anywhere | the submit is refused `ImageUnreadable` |
+| shape | exactly the seal's own: the start marker and the encoder's one JFIF header (version 1.2, 1:1 aspect, no thumbnail); then only tables and one baseline frame before one scan; in the scan only stuffed bytes; then the end marker. No comment, restart interval or marker, second JFIF header, APP1 (Exif, XMP), APP2 (ICC, MPF), APP13 (IPTC) or other segment anywhere | the submit is refused `ImageUnreadable` |
 
 The data reader takes each image frame as it arrives, so frames never wait in the turn queue and
 an upload never waits behind a run. It assembles the upload in one dump-excluded buffer of exactly

@@ -25,7 +25,7 @@ fn served(request: &[u8]) -> std::io::Result<Vec<u8>> {
 fn exchange(fit: Fit, input: &[u8]) -> Result<crate::Sealed, Refusal> {
     let mut request = Vec::new();
     write_request(&mut request, fit, input).unwrap();
-    read_reply(&mut Cursor::new(served(&request).unwrap())).unwrap()
+    read_reply(&mut Cursor::new(served(&request).unwrap()), fit).unwrap()
 }
 
 #[test]
@@ -62,13 +62,17 @@ fn every_refusal_crosses_by_its_own_code() {
     ] {
         assert_eq!(code(refusal), wire, "{refusal:?}");
         assert_eq!(
-            read_reply(&mut Cursor::new([wire])).unwrap().unwrap_err(),
+            read_reply(&mut Cursor::new([wire]), Fit::Default)
+                .unwrap()
+                .unwrap_err(),
             refusal
         );
     }
     for tag in [7, u8::MAX] {
         assert_eq!(
-            read_reply(&mut Cursor::new([tag])).unwrap_err().kind(),
+            read_reply(&mut Cursor::new([tag]), Fit::Default)
+                .unwrap_err()
+                .kind(),
             ErrorKind::InvalidData
         );
     }
@@ -142,25 +146,28 @@ fn a_sealed_reply_out_of_bounds_cut_short_or_followed_by_more_is_refused() {
         (1, 1, cap + 1, 1),
     ] {
         assert_eq!(
-            read_reply(&mut Cursor::new(reply(width, height, len, body)))
-                .unwrap_err()
-                .kind(),
+            read_reply(
+                &mut Cursor::new(reply(width, height, len, body)),
+                Fit::Default
+            )
+            .unwrap_err()
+            .kind(),
             ErrorKind::InvalidData,
             "{width}x{height}, {len} bytes"
         );
     }
-    let edge = read_reply(&mut Cursor::new(reply(1568, 1568, 2, 2)))
+    let edge = read_reply(&mut Cursor::new(reply(1568, 1568, 2, 2)), Fit::Default)
         .unwrap()
         .unwrap();
     assert_eq!((edge.size(), edge.jpeg().len()), ([1568, 1568], 2));
-    let full = read_reply(&mut Cursor::new(reply(1, 1, cap, JPEG_CAP)))
+    let full = read_reply(&mut Cursor::new(reply(1, 1, cap, JPEG_CAP)), Fit::Default)
         .unwrap()
         .unwrap();
     assert_eq!(full.jpeg().len(), JPEG_CAP);
     let whole = reply(1, 1, 2, 2);
     for end in 0..whole.len() {
         assert_eq!(
-            read_reply(&mut Cursor::new(&whole[..end]))
+            read_reply(&mut Cursor::new(&whole[..end]), Fit::Default)
                 .unwrap_err()
                 .kind(),
             ErrorKind::UnexpectedEof,
@@ -168,13 +175,41 @@ fn a_sealed_reply_out_of_bounds_cut_short_or_followed_by_more_is_refused() {
         );
     }
     assert_eq!(
-        read_reply(&mut Cursor::new(reply(1, 1, 2, 3)))
+        read_reply(&mut Cursor::new(reply(1, 1, 2, 3)), Fit::Default)
             .unwrap_err()
             .kind(),
         ErrorKind::InvalidData
     );
     assert_eq!(
-        read_reply(&mut Cursor::new([1, 0])).unwrap_err().kind(),
+        read_reply(&mut Cursor::new([1, 0]), Fit::Default)
+            .unwrap_err()
+            .kind(),
         ErrorKind::InvalidData
     );
+}
+
+#[test]
+fn a_reply_must_fit_the_bounds_it_was_asked_for() {
+    let reply = |width: u32, height: u32| {
+        let mut bytes = vec![0];
+        for word in [width, height, 2] {
+            bytes.extend(word.to_le_bytes());
+        }
+        bytes.extend([0xFF, 0xD8]);
+        bytes
+    };
+    for (width, height) in [(1281, 720), (1280, 721), (1568, 1568)] {
+        assert_eq!(
+            read_reply(&mut Cursor::new(reply(width, height)), Fit::ClaudeCode)
+                .unwrap_err()
+                .kind(),
+            ErrorKind::InvalidData,
+            "{width}x{height}"
+        );
+    }
+    let edge = read_reply(&mut Cursor::new(reply(1280, 720)), Fit::ClaudeCode)
+        .unwrap()
+        .unwrap();
+    assert_eq!(edge.size(), [1280, 720]);
+    assert_eq!(Fit::Default.bounds(), [1568, 1568]);
 }
