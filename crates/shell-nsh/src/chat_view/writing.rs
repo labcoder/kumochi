@@ -39,6 +39,7 @@ struct List {
     delimiter: u8,
     step: Step,
     last: usize,
+    internal_break: bool,
 }
 
 impl List {
@@ -82,6 +83,7 @@ impl List {
                 loose: false,
             },
             last,
+            internal_break: false,
         })
     }
 }
@@ -159,7 +161,7 @@ impl Scan {
         }
     }
 
-    fn continuation(&mut self, line: &str, end: Option<usize>) -> bool {
+    fn continuation(&mut self, before: &str, line: &str, end: Option<usize>) -> bool {
         if let Some(list) = &mut self.list {
             if line.trim().is_empty() {
                 self.list_break |= end.is_some();
@@ -175,11 +177,15 @@ impl Scan {
                 {
                     list.content = next.content;
                     if list.last != self.line {
+                        // shortcut: a late blank widens earlier steps only at settle; revisit if that shift matters.
+                        list.step.loose = list.step.loose
+                            || self.list_break
+                            || (list.internal_break && answer::loose_item(&before[list.last..]));
+                        list.internal_break = false;
                         list.last = self.line;
                         if let Some(n) = &mut list.step.number {
                             *n += 1;
                         }
-                        list.step.loose |= self.list_break;
                         self.sibling = Some(Tail {
                             start: self.line,
                             kind: Kind::List,
@@ -191,7 +197,7 @@ impl Scan {
                 }
             }
             if line.starts_with([' ', '\t']) {
-                list.step.loose |= self.list_break;
+                list.internal_break |= self.list_break;
                 self.list_break = false;
                 return true;
             }
@@ -217,7 +223,8 @@ impl Scan {
         false
     }
 
-    fn inspect(&mut self, line: &str, end: Option<usize>) {
+    fn inspect(&mut self, through_line: &str, end: Option<usize>) {
+        let (before, line) = through_line.split_at(self.line);
         if let Some((mark, width)) = self.fence {
             if let Some(end) = end
                 && !line.starts_with("    ")
@@ -231,7 +238,7 @@ impl Scan {
             }
             return;
         }
-        if self.continuation(line, end) {
+        if self.continuation(before, line, end) {
             return;
         }
         if !line.starts_with("    ")
@@ -292,10 +299,10 @@ impl Scan {
         if selection == Selection::Free && source.len() > self.seen {
             for (i, _) in source[self.seen..].match_indices('\n') {
                 let at = self.seen + i;
-                self.inspect(&source[self.line..at], Some(at + 1));
+                self.inspect(&source[..at], Some(at + 1));
                 self.line = at + 1;
             }
-            self.inspect(&source[self.line..], None);
+            self.inspect(source, None);
             self.seen = source.len();
         }
         self.tail

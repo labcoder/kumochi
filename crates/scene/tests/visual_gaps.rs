@@ -374,6 +374,133 @@ fn labelled_skipped_ranks_leave_room_for_separate_chips() {
     }
 }
 
+struct Proportional;
+impl TextMeasure for Proportional {
+    fn measure(
+        &mut self,
+        text: &str,
+        style: kumochi_scene::display::TextStyle,
+        max_width: Option<f32>,
+    ) -> Result<[f32; 2], kumochi_scene::display::MeasureError> {
+        let width = f32::from(u16::try_from(text.chars().count()).expect("fixture text"))
+            * 0.55
+            * style.size;
+        let limit = max_width.unwrap_or(width.max(1.0));
+        Ok([
+            width.min(limit),
+            (width / limit).ceil().max(1.0) * style.size * 1.3,
+        ])
+    }
+}
+
+#[test]
+fn a_request_and_response_keep_distinct_curves_past_a_skipped_rank() {
+    let mut scene = new_scene("request_response");
+    let mut budget = GlobalBudget::default();
+    let before = LayoutState::new(&scene);
+    let picture = scene_support::prepared_with(
+        &mut scene,
+        &mut budget,
+        &before,
+        json!({"id":"request_response","put":[
+            {"diagram":{"id":"g","dir":"right"}},
+            {"node":{"id":"n0","label":"Check","in":"g"}},
+            {"node":{"id":"n1","label":"Store results in the archive","in":"g"}},
+            {"node":{"id":"n2","label":"Browser","in":"g"}},
+            {"node":{"id":"n3","label":"Check","in":"g"}},
+            {"edge":{"id":"e0","from":"n0","to":"n1","in":"g"}},
+            {"edge":{"id":"e1","from":"n1","to":"n2","in":"g"}},
+            {"edge":{"id":"e2","from":"n1","to":"n3","in":"g"}},
+            {"edge":{"id":"e3","from":"n0","to":"n2","in":"g","label":"request"}},
+            {"edge":{"id":"e4","from":"n2","to":"n0","in":"g","label":"response"}}
+        ]}),
+        SurfaceGeometry::default(),
+        &mut Proportional,
+    );
+    let request = item(&picture.after, "e3");
+    let response = item(&picture.after, "e4");
+    let (Prim::Line { points: a, .. }, Prim::Line { points: b, .. }) =
+        (&request.primitives[0], &response.primitives[0])
+    else {
+        panic!("edge strokes");
+    };
+    assert_eq!(a.first(), b.last());
+    assert_eq!(a.last(), b.first());
+    let separation = a
+        .iter()
+        .zip(b.iter().rev())
+        .map(|(a, b)| (a.x - b.x).hypot(a.y - b.y))
+        .fold(0.0, f32::max);
+    assert!(separation >= 4.0, "the strokes share a lane: {separation}");
+    let obstacle = item(&picture.after, "n1").bounds;
+    assert!(a[8].y < obstacle.origin.y);
+    assert!(b[8].y > obstacle.max().y);
+    for (edge, points, label) in [(&request, a, "request"), (&response, b, "response")] {
+        let Prim::Fill { points: head, .. } = &edge.primitives[1] else {
+            panic!("arrowhead");
+        };
+        assert_eq!(Some(&head[0]), points.last());
+        let center = chip(&picture.after, edge.handle).center();
+        let ink_center = ink(edge, label, &mut Proportional).center();
+        near(center.x, points[8].x);
+        near(center.y, points[8].y);
+        near(ink_center.x, center.x);
+        near(ink_center.y, center.y);
+    }
+    let next = scene_support::prepared_with(
+        &mut scene,
+        &mut budget,
+        &picture.after,
+        json!({"id":"caption","put":[{"text":{"id":"t","text":"Done","at":[0,0]}}]}),
+        SurfaceGeometry::default(),
+        &mut Proportional,
+    );
+    assert_eq!(next.display.items.len(), 1);
+    assert_eq!(item(&next.after, "e3"), request);
+    assert_eq!(item(&next.after, "e4"), response);
+}
+
+#[test]
+fn a_return_keeps_its_clear_detour_when_it_cannot_have_a_separate_lane() {
+    let mut scene = new_scene("shared_clear_return");
+    let before = LayoutState::new(&scene);
+    let picture = scene_support::prepared_with(
+        &mut scene,
+        &mut GlobalBudget::default(),
+        &before,
+        json!({"id":"return","put":[
+            {"diagram":{"id":"g","dir":"down"}},
+            {"node":{"id":"n0","label":"Cache lookup","in":"g"}},
+            {"node":{"id":"n1","label":"API gateway","in":"g"}},
+            {"node":{"id":"n2","label":"Ship it","in":"g"}},
+            {"node":{"id":"n3","label":"Review the plan","in":"g"}},
+            {"node":{"id":"n4","label":"Check","in":"g"}},
+            {"node":{"id":"n5","label":"Check","in":"g"}},
+            {"edge":{"id":"e0","from":"n0","to":"n1","in":"g"}},
+            {"edge":{"id":"e1","from":"n0","to":"n2","in":"g"}},
+            {"edge":{"id":"e2","from":"n1","to":"n3","in":"g"}},
+            {"edge":{"id":"e3","from":"n2","to":"n4","in":"g"}},
+            {"edge":{"id":"e4","from":"n4","to":"n5","in":"g"}},
+            {"edge":{"id":"e5","from":"n0","to":"n5","in":"g","label":"yes"}},
+            {"edge":{"id":"e6","from":"n5","to":"n0","in":"g"}}
+        ]}),
+        SurfaceGeometry::default(),
+        &mut Proportional,
+    );
+    let edge = item(&picture.after, "e6");
+    let Prim::Line { points, .. } = &edge.primitives[0] else {
+        panic!("return stroke");
+    };
+    near(points[8].x, 210.963_58);
+    for name in ["n2", "n4"] {
+        let node = item(&picture.after, name).bounds;
+        assert!(
+            points.iter().all(|p| p.x < node.origin.x),
+            "return stays left of {name}"
+        );
+    }
+}
+
 fn rightward_chain() -> serde_json::Value {
     json!({"id":"chain","put":[
         {"diagram":{"id":"diagram","dir":"right"}},

@@ -1756,6 +1756,21 @@ An edge's `in` must be exactly that least common diagram, or admission returns
 Preparation indexes children once and caches group depths for bottom-up placement;
 content unions retain identifier order and ranked members retain handle order.
 
+An untitled, unboxed root still fits its own layout independently. Before routing
+cross-group edges, preparation checks its nodes and nested titled frames against
+ungrouped nodes at rest. Faded-out boxes and frames still reserve their space.
+Empty space inside an unframed group is free. On overlap the new ungrouped nodes
+move together, to the right on a wide overlay or below the occupied rows. If the
+ungrouped node was there first, the root's new members move instead, to the left
+when space permits. A new nested group moves with its contents. This placement
+does not move earlier nodes, but a later glide to keep a new box in view can.
+It clears the occupied span rather than finding the nearest gap, and does not
+avoid loose tables, text or shapes. Replay follows the same rule, even if a
+later removal hides the original overlap.
+On a very tall inline drawing, separating groups can push a later step past
+the 20,000-unit coordinate limit, so the step or a saved drawing containing
+it is refused rather than crashing on reopen.
+
 The 48-node and 96-edge limits apply per diagram, not per nested drawing. Clusters
 consume the scene's existing object and depth budgets rather than its direct-node
 budget. Incremental additions keep earlier node rectangles and cluster placements
@@ -1861,7 +1876,7 @@ OutOfRange under peak scale, rotation, translation or motion; upgrade to the
 validator's peak envelope if a real scene hits this limit.
 The node-only fit can leave top-arc chips above the host margin and long self-loop
 labels past the inline host's right edge.
-Every edge whose endpoints still exist is recomputed, even after its last labelled
+Every edge whose endpoints still exist is recomputed, even after its last parallel
 partner is removed, so a formerly bowed singleton straightens. Its prepared flow
 axis is retained beside its endpoint anchors rather than read again from the host
 default. The Presenter keeps the canvas geometry and diagram flow fixed; a changed
@@ -1917,17 +1932,29 @@ After the label pass settles ports, check strokes against unrelated node bounds
 in resting world space, including labelled strokes and links across groups. A blocked stroke can shift its
 quadratic control point without moving either port. Each of the 16 drawn segments
 contributes a blocked interval of offsets for each node it can reach along that
-axis. Check the nearest clear offset on either side, on the stroke's dominant
+axis. Links sharing an unordered pair of endpoints also reserve one another's
+stroke midpoints across the chord, even without labels. A late offset can
+separate plain links or take a labelled stroke around a node without moving onto
+its partner's lane. This leaves the measured group frames and ports alone.
+When links in a pair were added in different steps, the late pass places the
+earlier link first; a later link cannot displace it by reserving a provisional
+lane. Links added in the same step keep wire-id order. Adding a second arrow can
+still move the first if the initial bow or the diagram's geometry changes.
+Check the nearest clear offset on either side, on the stroke's dominant
 axis first and then the other axis. Aligned sibling links keep their one-rank-gap
-limit in the edge's space; unaligned and cross-group links get three minimum rank
-gaps in world space. A skipped-rank sibling bow that still intersects a node is
+limit from the original chord, even if moving to the other side is a larger
+shift. Unaligned and cross-group links get three minimum rank gaps in world
+space. A skipped-rank sibling bow that still intersects a node is
 retried from the ordinary stroke, so either side can use the full gap. Only commit
 a route with clear heads and valid bounds; late paths don't change the already
 ranked group frames. Place chips on changed strokes using the same samples and
-spacing, with chips on untouched strokes already reserved. If a retry cannot
-clear the stroke or the final motion envelope rejects it, the ordinary stroke
-and its original chip placement stay together. Group frames, title bands, and
-crossings that only appear during animation are outside stroke clearance.
+spacing, with chips on untouched strokes already reserved. If the bounded search
+finds no clear separate lane, it retries with only node obstacles: a clear route
+can share a lane rather than run through a node. If the final motion
+envelope rejects late offsets, strokes and their original chip placements roll
+back together. This separates the centers of lanes, not shared ports, and does
+not promise to avoid crossings along the entire path. Group frames, title bands,
+and crossings that only appear during animation are outside stroke clearance.
 
 An unrelated root mark without new 2D motion does not redo arrow
 routing when the graph, its resting poses, and its contained items are unchanged.

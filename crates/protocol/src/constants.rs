@@ -435,6 +435,10 @@ pub const SVG_CONTAINER: &str = ProductIdentity::ACTIVE.svg_container;
 /// picture or refusal out on stdout, inside [`SVG_CONTAINER`].
 pub const SVG_WORKER_ARG: &str = "--svg-worker";
 
+/// The brain's argument that deletes this edition's worker containers and exits, for the
+/// uninstaller: they are outside the folder it removes.
+pub const FORGET_CONTAINERS_ARG: &str = "--forget-containers";
+
 /// The credential store account under [`INSTANCE_SERVICE`] holding the capability. Windows
 /// appends the session id ([`instance_entry`]), since each session runs its own brain; a Gate
 /// harness run appends its run id instead ([`run_instance_entry`]), so its item can never be a

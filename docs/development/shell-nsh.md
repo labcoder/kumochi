@@ -2128,6 +2128,7 @@ its nested items, paragraphs and fences. The gap goes between steps, not wrapped
 Across a split, retain the list's loose spacing and the displayed number, not necessarily
 the number typed in the Markdown. Apply that number after parsing so a wider number never
 changes the indentation needed by a child.
+If a list turns loose later, earlier steps keep their original spacing until the answer finishes.
 Inline marks and table rows stay literal until the block or step ends. Selecting across the two
 parts holds the split, not arriving text, so a block isn't reformatted beneath a selection.
 The row exposes one answer name on the 500 ms clock, not another name per appended word.
