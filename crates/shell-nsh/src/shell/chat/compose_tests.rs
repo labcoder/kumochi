@@ -999,7 +999,8 @@ mod picker {
         ConnectionKind::{self, ChatGpt, ClaudeCode},
         ControlToShell, DataToShell,
         Effort::{self, High, Low, Medium},
-        EffortSet, ModelChoice, ModelInfo, ModelName, ModelSlug, SavedChoice, SettingsOp, ThreadOp,
+        EffortSet, ModelChoice, ModelInfo, ModelName, ModelSlug, NoticeRevision, SavedChoice,
+        ScreenHolds, SettingsOp, ThreadOp,
     };
     use kumochi_shell_core::picker::{Click, DefaultEntry, Key};
     use kumochi_shell_core::runs::MODEL_WRITE_TIME;
@@ -1094,7 +1095,7 @@ mod picker {
 
     #[test]
     fn carry_on_does_not_ask_for_the_borrowed_tasks_screen_offer() {
-        use kumochi_protocol::message::{ScreenHolds, ScreenOff, ScreenRecipient};
+        use kumochi_protocol::message::{ScreenOff, ScreenRecipient};
 
         let kumo = choice("opus", High, ClaudeCode);
         let mut opened = offered_to(
@@ -1155,10 +1156,19 @@ mod picker {
         assert_eq!(opened.turns(), []);
     }
 
+    fn answer_selected_model(opened: &mut Opened, target: ThreadId, result: ChoiceRead) {
+        let request = controls_of(&opened.controls)
+            .into_iter()
+            .find_map(|message| match message {
+                ControlToBrain::ReadModel { request, thread } if thread == target => Some(request),
+                _ => None,
+            })
+            .expect("the selected chat's model is read");
+        opened.shell.read_answered(request, result);
+    }
+
     #[test]
     fn returning_the_loan_updates_news_chip_before_offering_its_screen() {
-        use kumochi_protocol::message::{NoticeRevision, ScreenHolds};
-
         let now = Instant::now();
         let cuts = CutView::default();
         let mut opened = offer_in(
@@ -1192,21 +1202,7 @@ mod picker {
             settle(&mut opened.shell, &mut drop, &mut drop);
         }
         assert_eq!(opened.target(), Target::Kumo);
-        let read_model = |opened: &Opened, target| {
-            controls_of(&opened.controls)
-                .into_iter()
-                .find_map(|message| match message {
-                    ControlToBrain::ReadModel { request, thread } if thread == target => {
-                        Some(request)
-                    }
-                    _ => None,
-                })
-                .expect("the selected chat's model is read")
-        };
-        let read = read_model(&opened, ThreadId(1));
-        opened
-            .shell
-            .read_answered(read, found(SavedChoice::Inherit, 0));
+        answer_selected_model(&mut opened, ThreadId(1), found(SavedChoice::Inherit, 0));
         settle(&mut opened.shell, &mut drop, &mut drop);
         let _ = opened
             .shell
@@ -1214,9 +1210,9 @@ mod picker {
         let (composer, _) = opened.carry_on();
         assert!(composer.and_then(|c| c.asking).is_some());
 
-        let read = read_model(&opened, STOPPED.0);
-        opened.shell.read_answered(
-            read,
+        answer_selected_model(
+            &mut opened,
+            STOPPED.0,
             found(SavedChoice::Chosen(choice("gpt-b", High, ChatGpt)), 1),
         );
         let _ = opened.shell.apply(LinkEvent::ScreenHolds {
@@ -1228,7 +1224,6 @@ mod picker {
                 revision: NoticeRevision::FIRST,
             },
         });
-        let tasks = Visit::new(Host::Panel(1));
         let _ = opened.shell.native(
             NativeEvent::Tasks(tasks, chat::TasksInput::Enter(String::new())),
             now,
