@@ -212,6 +212,75 @@ async fn a_cloud_model_is_never_sent_what_a_local_one_was_told_or_said() {
     assert!(sent[7].contains("Done.") && sent[7].contains("cloudbefore ask"));
 }
 
+/// A profile written before turns recorded who they were for held only cloud ones, whichever cloud
+/// model a chat or task was saved on: all of its history still goes to a cloud model, in Kumo's
+/// chat and to the tools that read tasks, and nothing is said to be left out.
+#[tokio::test]
+async fn an_older_profiles_whole_history_still_goes_to_a_cloud_model() {
+    let scratch = Scratch::new("local-words-older");
+    let older = crate::store::tests::store_at(scratch.dir(), 20);
+    rusqlite::Connection::open(&older)
+        .expect("raw open")
+        .execute_batch(
+            "INSERT INTO threads (id, title, created_ms, updated_ms, kind)
+             VALUES (1, 'Kumo', 1, 1, 'main');
+             INSERT INTO threads (id, title, created_ms, updated_ms, model, effort, connection)
+             VALUES (3, 'chosen task', 1, 1, 'claude-sonnet-5-5', 'medium', 'anthropic_key'),
+                    (4, 'default task', 1, 1, NULL, NULL, NULL);
+             INSERT INTO runs (id, thread, state, started_ms)
+             VALUES (1, 1, 'active', 1), (2, 1, 'active', 1), (3, 3, 'active', 1),
+                    (4, 4, 'active', 1);
+             INSERT INTO events (thread, run, kind, text, created_ms)
+             VALUES (1, 1, 'user', 'first ask', 1), (1, 1, 'assistant_text', 'first answer', 1),
+                    (1, 2, 'user', 'second ask', 1), (1, 2, 'assistant_text', 'second answer', 1),
+                    (3, 3, 'user', 'chosen ask', 1), (3, 3, 'assistant_text', 'chosen answer', 1),
+                    (4, 4, 'user', 'default ask', 1),
+                    (4, 4, 'assistant_text', 'default answer', 1);
+             UPDATE runs SET state = 'done', ended_ms = 1;",
+        )
+        .expect("an older profile");
+    std::fs::rename(&older, scratch.db()).expect("in place");
+    let store = seed_key(&scratch);
+    let read = |task: u64| {
+        let input = json!({"task":task,"from":1,"to":9999});
+        tool_call(SIG_1, "read_history", &input)
+    };
+    let sent = Box::pin(play(
+        &scratch,
+        store,
+        &[(1, 5, "now")],
+        vec![
+            read(3),
+            read(4),
+            tool_call(SIG_1, "list_tasks", &json!({})),
+            answers("Done."),
+        ],
+    ))
+    .await;
+    for (request, words) in [
+        (
+            0,
+            &["first ask", "first answer", "second ask", "second answer"][..],
+        ),
+        (1, &["chosen ask", "chosen answer"]),
+        (2, &["default ask", "default answer"]),
+        (3, &["chosen task", "default task"]),
+    ] {
+        for word in words {
+            assert!(sent[request].contains(word), "{word}: {}", sent[request]);
+        }
+    }
+    let lines: i64 = rusqlite::Connection::open(scratch.db())
+        .expect("raw open")
+        .query_row(
+            "SELECT count(*) FROM events WHERE kind = 'turns_left_out'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("counted");
+    assert_eq!(lines, 0);
+}
+
 /// Compacting Kumo's chat asks a cloud model to summarize the cloud's turns alone, and the next
 /// turn carries that summary and still nothing local.
 #[tokio::test]

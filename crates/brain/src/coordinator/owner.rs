@@ -48,6 +48,8 @@ pub(super) struct Repeat {
     pub(super) run: RunId,
     /// The begin, until an older outcome is written.
     pub(super) begin: Option<StoreOp>,
+    /// The default it was sent under; `None` only until the input that started it is applied.
+    pub(super) default: Option<crate::config::SentDefault>,
     /// The local server the begin was written with, which the built run keeps.
     pub(super) local: Option<super::store_op::LocalArrival>,
     /// The store has the begin.

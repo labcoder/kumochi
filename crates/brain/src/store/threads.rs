@@ -387,11 +387,14 @@ struct LocalRow {
 }
 
 /// Whether thread `t` is kept from every cloud request, its title included: its choice is local, or
-/// it's a task holding a turn that wasn't stored for the cloud. Kumo's chat can hold such turns
-/// among cloud ones, so its reads leave out the runs instead.
+/// it's a task holding a turn that wasn't stored for the cloud, or words no run wrote. Kumo's chat
+/// can hold such turns among cloud ones, so its reads leave out the runs instead. A search asks
+/// this of every hit, so both lookups have an index of their own.
 pub(super) const LOCAL_THREAD: &str = "(t.connection IS 'local_chat' OR t.kind = 'thread'
     AND (t.local_tag IS NOT NULL
-         OR EXISTS(SELECT 1 FROM runs l WHERE l.thread = t.id AND l.cloud = 0)))";
+         OR EXISTS(SELECT 1 FROM runs l WHERE l.thread = t.id AND l.cloud = 0)
+         OR EXISTS(SELECT 1 FROM events w WHERE w.thread = t.id AND w.run IS NULL
+                   AND w.kind IN ('user', 'assistant_text'))))";
 
 /// Whose requests read a thread's history. A run is read only by the ones it was stored for, and
 /// a cloud run by a local server too.

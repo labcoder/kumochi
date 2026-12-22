@@ -1951,24 +1951,35 @@ impl Brain {
         Input::SendDeadline { lease }
     }
 
-    /// A run's first build takes the names and default model as they are now, so a rename
-    /// applies from the next run.
+    /// A run's first build takes the names as they are now, so a rename applies from the next run,
+    /// and the default model its turn was sent under; one sent before there was any takes today's.
     fn seed(&self, build: &mut BuildContext) {
         let origin = build.origin;
-        build.snapshot.get_or_insert_with(|| RunSnapshot {
-            // The build reads the run's choice and sets the tag its kind arrived with.
-            connection: ConnectionTag(0),
-            ..self.snapshot(origin)
+        let sent = self.coordinator.default_of(build.key.run);
+        build.snapshot.get_or_insert_with(|| {
+            let now = self.snapshot(origin);
+            RunSnapshot {
+                // The build reads the run's choice and sets the tag its kind arrived with.
+                connection: ConnectionTag(0),
+                choice: sent.and_then(|sent| sent.choice.clone()).or(now.choice),
+                ..now
+            }
         });
     }
 
-    /// Seeds a turn's write with the default now, a build, or a job's read with the names and
+    /// Seeds a turn's write with the default it was sent under, a build, or a job's read with the names and
     /// default model now and the compaction threshold.
     fn seed_op(&self, op: &mut StoreOp) {
         match op {
-            StoreOp::BeginTurn { local_default, .. }
-            | StoreOp::BeginRepeat { local_default, .. } => {
-                *local_default = self.config.local_intent(self.default_choice());
+            StoreOp::BeginTurn {
+                run, local_default, ..
+            }
+            | StoreOp::BeginRepeat {
+                run, local_default, ..
+            } => {
+                if let Some(sent) = self.coordinator.default_of(*run) {
+                    local_default.clone_from(&sent.intent);
+                }
             }
             StoreOp::BuildContext(build) => self.seed(build),
             StoreOp::ReadJob(read) => {
@@ -2040,11 +2051,10 @@ impl Brain {
         }
     }
 
-    /// What a run's first build, or a job's read, takes: the names and default model now.
-    fn snapshot(&self, origin: Origin) -> RunSnapshot {
-        let view = self.config.view();
-        // An invalid default runs nothing: with no choice, a run's model check refuses it.
-        let choice = match self.default_choice() {
+    /// The default model now. An invalid one runs nothing: with no choice, a run's model check
+    /// refuses it.
+    fn default_model(&self) -> Option<kumochi_protocol::message::ModelChoice> {
+        match self.default_choice() {
             crate::store::choice::StoredChoice::Absent
             | crate::store::choice::StoredChoice::Invalid => None,
             crate::store::choice::StoredChoice::Valid {
@@ -2056,13 +2066,26 @@ impl Brain {
                 model,
                 effort: effort.unwrap_or(kumochi_protocol::message::Effort::Low),
             }),
-        };
+        }
+    }
+
+    /// The default a turn sent now is sent under.
+    fn sent_default(&self) -> crate::config::SentDefault {
+        crate::config::SentDefault {
+            intent: self.config.local_intent(self.default_choice()),
+            choice: self.default_model(),
+        }
+    }
+
+    /// What a run's first build, or a job's read, takes: the names and default model now.
+    fn snapshot(&self, origin: Origin) -> RunSnapshot {
+        let view = self.config.view();
         RunSnapshot {
             origin,
             assistant: view.assistant_name.clone(),
             user: view.user_name.clone(),
             help_instructions: view.help_instructions.clone(),
-            choice,
+            choice: self.default_model(),
             // shortcut: a job records no connection yet; 13b tags it with the one it used.
             connection: ConnectionTag(0),
         }
@@ -2078,6 +2101,10 @@ impl Brain {
         effects: Vec<Effect>,
         mut link: Option<&mut Link<'_, '_>>,
     ) -> Result<(), Ended> {
+        if self.coordinator.wants_default() {
+            let now = self.sent_default();
+            self.coordinator.sent_under(&now);
+        }
         let shell = link.is_some();
         let mut full = false;
         let mut broken = None;

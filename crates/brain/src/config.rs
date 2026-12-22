@@ -135,6 +135,29 @@ pub enum DefaultIntent {
     Unknown,
 }
 
+/// The default a turn was sent under. Its thread may have no model of its own, so this decides who
+/// reads its words, however long its write waits and whatever the default is by then.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SentDefault {
+    /// What it says about the local server.
+    pub(crate) intent: DefaultIntent,
+    /// The model it names, if it's one that can be used.
+    pub(crate) choice: Option<ModelChoice>,
+}
+
+impl From<ModelChoice> for SentDefault {
+    fn from(choice: ModelChoice) -> Self {
+        Self {
+            intent: if choice.connection == ConnectionKind::LocalChat {
+                DefaultIntent::Local(choice.clone())
+            } else {
+                DefaultIntent::Other
+            },
+            choice: Some(choice),
+        }
+    }
+}
+
 /// A change staged for writing. [`Pending::write_for`] blocks, so it runs off the core loop.
 pub(crate) struct Pending {
     path: PathBuf,

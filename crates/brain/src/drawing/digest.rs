@@ -141,7 +141,7 @@ impl Drawing {
             .filter(|held| held.thread == thread && self.private_visible(held))
             .filter_map(|held| match &held.author {
                 Author::Private(recipient) => Some(recipient),
-                Author::Public | Author::Local(_) | Author::Unknown => None,
+                Author::Public | Author::Local(_) | Author::Unknown | Author::Kept => None,
             })
         {
             if !screens.iter().any(|(kept, _)| kept == recipient) {

@@ -328,8 +328,16 @@ impl Drawing {
                 return false;
             }
         };
+        if let Some((after, _)) = &step.laid {
+            let work = after.paint_work();
+            let hidden = self.hidden_from(&step.author);
+            // Scenes the run may learn nothing of leave before it hears there's no room.
+            if !self.fits(&step.scene, work, &[]) && self.fits(&step.scene, work, &hidden) {
+                self.clear_scenes(&hidden, out);
+            }
+        }
         if let Some((after, _)) = &step.laid
-            && !self.fits(&step.scene, after.paint_work())
+            && !self.fits(&step.scene, after.paint_work(), &[])
         {
             self.end(at, Some(CallError::TooMuchToPaint { cleared: false }), out);
             return false;
@@ -361,8 +369,9 @@ impl Drawing {
     }
 
     /// Whether the shell can paint every counted scene once `scene` may show `work`: the scene
-    /// keeps what it may already show, and a new scene's replacement victims leave with its write.
-    fn fits(&self, scene: &Pend, work: PaintWork) -> bool {
+    /// keeps what it may already show, a new scene's replacement victims leave with its write, and
+    /// `leaving` ones already did.
+    fn fits(&self, scene: &Pend, work: PaintWork, leaving: &[SceneId]) -> bool {
         let (own, victims): (Option<SceneId>, &[SceneId]) = match scene {
             Pend::Held { scene, .. } => (Some(*scene), &[]),
             Pend::New { victims, .. } => (None, victims),
@@ -375,7 +384,7 @@ impl Drawing {
             };
             if Some(held.scene) == own {
                 charge = charge.max(paint.charge());
-            } else if !victims.contains(&held.scene) {
+            } else if !victims.contains(&held.scene) && !leaving.contains(&held.scene) {
                 others = others + paint.charge();
             }
         }

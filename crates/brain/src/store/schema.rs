@@ -337,6 +337,9 @@ UPDATE runs SET cloud = 1
     WHERE thread IN (SELECT id FROM threads WHERE connection IS NOT 'local_chat');
 UPDATE runs SET local_tag = (SELECT local_tag FROM threads WHERE threads.id = runs.thread)
     WHERE cloud = 0;
+CREATE INDEX runs_not_cloud ON runs (thread) WHERE cloud = 0;
+CREATE INDEX events_no_run ON events (thread)
+    WHERE run IS NULL AND kind IN ('user', 'assistant_text');
 ";
 
 /// Brings the schema up to date.
