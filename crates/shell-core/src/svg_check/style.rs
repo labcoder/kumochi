@@ -6,8 +6,9 @@ use roxmltree::Node;
 use super::{SvgRefusal, geometry};
 
 /// Style properties, as attributes or declarations. No `filter`, `marker` or `marker-*`,
-/// and no `white-space`, which the renderer ignores without a word.
-const PROPERTIES: [&str; 38] = [
+/// and no `white-space` or `font-variant`: the renderer ignores the first without a word, and
+/// draws the second only in a face with small capitals of its own.
+const PROPERTIES: [&str; 37] = [
     "alignment-baseline",
     "baseline-shift",
     "clip-path",
@@ -22,7 +23,6 @@ const PROPERTIES: [&str; 38] = [
     "font-size",
     "font-stretch",
     "font-style",
-    "font-variant",
     "font-weight",
     "letter-spacing",
     "mask",
@@ -53,6 +53,19 @@ const FUNCTIONS: [&str; 5] = ["hsl", "hsla", "rgb", "rgba", "url"];
 
 pub(super) fn is_property(name: &str) -> bool {
     PROPERTIES.contains(&name)
+}
+
+/// Whether the renderer draws the element `kind` as if `name` weren't on it, without a word. A
+/// `tspan` is a run of its text's letters, never a group that could be faded, cut or moved.
+pub(super) fn is_ignored(kind: &str, name: &str) -> bool {
+    match kind {
+        "text" => name == "baseline-shift",
+        "tspan" => matches!(
+            name,
+            "clip-path" | "mask" | "opacity" | "text-rendering" | "transform" | "writing-mode"
+        ),
+        _ => false,
+    }
 }
 
 /// `#id` and nothing else: no other document, no `data:`.

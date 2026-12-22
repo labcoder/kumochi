@@ -3,9 +3,7 @@
 //! the renderer uses, so a cut shape stays code instead of drawing short.
 
 use roxmltree::Node;
-use svgtypes::{
-    Length, LengthListParser, NumberListParser, SimplePathSegment, SimplifyingPathParser, Transform,
-};
+use svgtypes::{Length, LengthListParser, NumberListParser, PathParser, PathSegment, Transform};
 
 use super::SvgRefusal;
 
@@ -70,31 +68,86 @@ fn flat(points: &[[f64; 2]]) -> bool {
     })
 }
 
-fn in_range(number: f64) -> bool {
+pub(super) fn in_range(number: f64) -> bool {
     number.abs() <= MAX_COORDINATE
 }
 
-/// Every end and control point of path data, absolute.
+/// The end and control points path data gives, absolute, and one on the way along each arc. A
+/// curve's implied control point is left out. It reads each command once and expands nothing: the
+/// renderer turns one arc into as many curves as its radii ask for, so that waits for the worker.
 fn path(data: &str) -> Result<Vec<[f64; 2]>, SvgRefusal> {
     let mut points = Vec::new();
-    for segment in SimplifyingPathParser::from(ascii(data)?) {
-        match segment.map_err(|_| SvgRefusal::BadGeometry)? {
-            SimplePathSegment::MoveTo { x, y } | SimplePathSegment::LineTo { x, y } => {
-                points.push([x, y]);
+    let (mut at, mut start) = ([0.0; 2], [0.0; 2]);
+    for segment in PathParser::from(ascii(data)?) {
+        let segment = segment.map_err(|_| SvgRefusal::BadGeometry)?;
+        let [left, top] = if segment.is_abs() { [0.0; 2] } else { at };
+        let to = |x: f64, y: f64| [left + x, top + y];
+        at = match segment {
+            PathSegment::MoveTo { x, y, .. } => {
+                start = to(x, y);
+                start
             }
-            SimplePathSegment::Quadratic { x1, y1, x, y } => points.extend([[x1, y1], [x, y]]),
-            SimplePathSegment::CurveTo {
+            PathSegment::LineTo { x, y, .. } | PathSegment::SmoothQuadratic { x, y, .. } => {
+                to(x, y)
+            }
+            PathSegment::HorizontalLineTo { x, .. } => [left + x, at[1]],
+            PathSegment::VerticalLineTo { y, .. } => [at[0], top + y],
+            PathSegment::CurveTo {
                 x1,
                 y1,
                 x2,
                 y2,
                 x,
                 y,
-            } => points.extend([[x1, y1], [x2, y2], [x, y]]),
-            SimplePathSegment::ClosePath => {}
-        }
+                ..
+            } => {
+                points.extend([to(x1, y1), to(x2, y2)]);
+                to(x, y)
+            }
+            PathSegment::SmoothCurveTo { x2, y2, x, y, .. } => {
+                points.push(to(x2, y2));
+                to(x, y)
+            }
+            PathSegment::Quadratic { x1, y1, x, y, .. } => {
+                points.push(to(x1, y1));
+                to(x, y)
+            }
+            PathSegment::EllipticalArc {
+                rx,
+                ry,
+                x_axis_rotation,
+                x,
+                y,
+                ..
+            } => {
+                if ![rx, ry, x_axis_rotation].into_iter().all(in_range) {
+                    return Err(SvgRefusal::BadGeometry);
+                }
+                points.push(bulge(at, to(x, y), [rx.abs(), ry.abs()]));
+                to(x, y)
+            }
+            PathSegment::ClosePath { .. } => start,
+        };
+        points.push(at);
     }
     within(points)
+}
+
+/// A point as far off the middle of an arc's chord as the arc is sure to reach, whatever its
+/// rotation: the ellipse, grown when it's too small for the chord, never bends less than at its
+/// flattest. It may be on the wrong side, which doesn't change how flat the arc is.
+fn bulge(from: [f64; 2], to: [f64; 2], [rx, ry]: [f64; 2]) -> [f64; 2] {
+    let [across, down] = [to[0] - from[0], to[1] - from[1]];
+    let (chord, least, most) = (across.hypot(down), rx.min(ry), rx.max(ry));
+    if chord == 0.0 || least == 0.0 {
+        return to;
+    }
+    let grown = (chord / (2.0 * least)).max(1.0);
+    let off = chord * least / (8.0 * most * most * grown);
+    [
+        f64::midpoint(from[0], to[0]) - down * off,
+        f64::midpoint(from[1], to[1]) + across * off,
+    ]
 }
 
 /// The points of a `points` list, which must come in pairs.
@@ -130,7 +183,10 @@ fn transform(list: &str) -> Result<(), SvgRefusal> {
     let Transform { a, b, c, d, e, f } =
         ascii(list)?.parse().map_err(|_| SvgRefusal::BadGeometry)?;
     let least = f64::from(f32::EPSILON);
-    if [a, b, c, d, e, f].into_iter().all(in_range) && a.hypot(c) > least && b.hypot(d) > least {
+    let solid = a.hypot(c) > least
+        && b.hypot(d) > least
+        && (a * d - b * c).abs() > least * a.hypot(b) * c.hypot(d);
+    if solid && [a, b, c, d, e, f].into_iter().all(in_range) {
         Ok(())
     } else {
         Err(SvgRefusal::BadGeometry)
