@@ -124,6 +124,7 @@ chat-newer-failed = Couldn't load newer messages.
 chat-try-again = Try again
 chat-try-again-without-image = Try again without the image
 chat-ask-again = Ask again
+chat-ask-again-without-image = Ask again without the image
 chat-sending = Sending…
 chat-asked-again-below = Asked again below
 chat-repeat-busy = Couldn't send this again. Try again in a moment.

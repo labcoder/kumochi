@@ -1,7 +1,7 @@
 //! Debug builds only: `kumochid --marks-check`, the screen marks live check behind
 //! `cargo xtask live marks`. On generated pictures it asks the model to mark five named things
 //! through the screen surface's schema, at most [`BUDGET`] requests in all and none retried, checks
-//! each call with the format's own parser, stamp and admission, and prints numbers and fixed
+//! each call with the format's own parser, stamp and admission rules, and prints numbers and fixed
 //! words only: never the model's text, labels or boxes. No screen, file or log is touched.
 
 mod picture;
@@ -38,6 +38,7 @@ use super::model::{ResponsesBody, stream};
 use super::provenance::{Outcome, dev_names, output_path, usable};
 use super::vault::Vault;
 use crate::context::{InputItem, Jpeg, ModelRequest, Role, ToolSchema};
+use crate::drawing::stored_item;
 use crate::engines::responses::body;
 use crate::engines::{CallId, Opaque};
 use crate::platform::credential::admitted_store;
@@ -222,7 +223,7 @@ enum Verdict {
 }
 
 /// Checks a `draw` call's arguments as the screen surface will: the format's parser, the
-/// brain's stamp for a picture of `size`, and admission of every step.
+/// brain's stamp for a picture of `size`, and admission and authored style of each new step.
 fn check(arguments: &str, size: [u32; 2]) -> Verdict {
     let Ok(value) = serde_json::from_str::<Value>(arguments) else {
         return Verdict::Malformed;
@@ -266,6 +267,9 @@ fn check_records(
             (Ok(Record::Step(step)), Some(scene)) => {
                 match scene.admit(&step, &budget) {
                     Ok(Admission::New(candidate)) => {
+                        if let Err(error) = screen::check_authored_style(&step) {
+                            return refused(error);
+                        }
                         if scene.commit(candidate, &mut budget).is_err() {
                             return Verdict::Malformed;
                         }
@@ -290,19 +294,6 @@ fn check_records(
         return Verdict::Malformed;
     }
     Verdict::Accepted(marks)
-}
-
-/// `arguments` as the store will keep them: every step's box targets replaced through
-/// [`screen::without_boxes`].
-fn placeholders(arguments: &str) -> Option<String> {
-    let mut value = serde_json::from_str::<Value>(arguments).ok()?;
-    for record in value["records"].as_array_mut()? {
-        if let Ok(Record::Step(step)) = parse_screen_draw_record(&serde_json::to_vec(record).ok()?)
-        {
-            *record = serde_json::to_value(Record::Step(screen::without_boxes(&step))).ok()?;
-        }
-    }
-    Some(value.to_string())
 }
 
 /// Area over union of two `[x, y, w, h]` boxes.
@@ -687,7 +678,7 @@ pub fn run() -> u8 {
             let (lines, first_call, marked) = lines(number + 1, request, result, &reply, ms);
             accepted += usize::from(first_call);
             found += marked;
-            if number == 0 && result.is_ok() {
+            if number == 0 && first_call {
                 replay_of = reply.item.take();
             }
             if lines.iter().any(|line| writeln!(out, "{line}").is_err()) {
@@ -701,7 +692,10 @@ pub fn run() -> u8 {
                 _ => {}
             }
         }
-        let replay = match replay_of.and_then(|item| replay(&prepared[0].question, &item)) {
+        let replay = match replay_of
+            .and_then(|item| replay(&prepared[0].question, &item))
+            .and_then(|input| build(input, None))
+        {
             None => "not-sent",
             Some(built) => {
                 let Ok(bearer) = bearer() else {
@@ -753,29 +747,25 @@ pub fn run() -> u8 {
 }
 
 /// The second turn of a call: the question, the call as the store keeps it, a fixed result and a
-/// fixed follow-up, with no picture.
-fn replay(question: &str, item: &Value) -> Option<Built> {
-    let mut stored = item.clone();
-    stored["arguments"] = placeholders(item["arguments"].as_str()?)?.into();
+/// fixed follow-up, with no picture. Only an accepted call gets this result.
+fn replay(question: &str, item: &Value) -> Option<Vec<InputItem>> {
     let call = CallId::new(item["call_id"].as_str()?).ok()?;
-    build(
-        vec![
-            InputItem::Message {
-                role: Role::User,
-                text: question.to_owned(),
-            },
-            InputItem::Native(Opaque::new(serde_json::to_vec(&stored).ok()?).ok()?),
-            InputItem::FunctionOutput {
-                call,
-                output: DRAWN.to_owned(),
-            },
-            InputItem::Message {
-                role: Role::User,
-                text: FOLLOW_UP.to_owned(),
-            },
-        ],
-        None,
-    )
+    let item = stored_item(Opaque::new(serde_json::to_vec(item).ok()?).ok()?);
+    Some(vec![
+        InputItem::Message {
+            role: Role::User,
+            text: question.to_owned(),
+        },
+        InputItem::Native(item),
+        InputItem::FunctionOutput {
+            call,
+            output: DRAWN.to_owned(),
+        },
+        InputItem::Message {
+            role: Role::User,
+            text: FOLLOW_UP.to_owned(),
+        },
+    ])
 }
 
 fn summary(

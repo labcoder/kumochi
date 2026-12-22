@@ -181,6 +181,28 @@ pub fn admit(step: &Step, size: [f32; 2], mut seen: ScreenSeen) -> Result<(), St
     Ok(())
 }
 
+/// Checks the style fields a newly authored Screen step leaves to Kumochi.
+/// Use at model ingress, not in shared admission or replay.
+///
+/// # Errors
+/// Returns `Unsupported` at the first populated designer-owned field on a screen mark.
+pub fn check_authored_style(step: &Step) -> Result<(), StepError> {
+    for (index, op) in step.put.iter().enumerate() {
+        let field = match op {
+            Op::Highlight(mark) if mark.pad.is_some() => "pad",
+            Op::Highlight(mark) if mark.opacity.is_some() => "opacity",
+            Op::Callout(label) if label.opacity.is_some() => "opacity",
+            _ => continue,
+        };
+        return Err(StepError::in_step(
+            &step.id,
+            FieldPath::default().field("put").index(index).field(field),
+            ErrorCode::Unsupported,
+        ));
+    }
+    Ok(())
+}
+
 /// Stamps a model's screen header with the picture's pixel size and the display it shows.
 /// # Errors
 /// Refuses another surface or a model-written display as `Unsupported`, and a written size other

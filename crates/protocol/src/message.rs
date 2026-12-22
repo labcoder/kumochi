@@ -744,6 +744,13 @@ pub enum ControlToBrain {
         /// The revision of the last known effective cut, or zero.
         cut_revision: u32,
     },
+    /// The shell has already cleared exactly these scenes, without the user asking for a clear.
+    /// Unlike [`ControlToBrain::ClearDrawing`], a draw call that has stored no step goes on.
+    /// Appended.
+    ClearScenes {
+        /// The scenes cleared, at most [`MAX_VISIBLE_SCENES`]; more ends the connection.
+        scene_ids: Vec<SceneId>,
+    },
 }
 
 /// The requested change to the local Settings audition.
