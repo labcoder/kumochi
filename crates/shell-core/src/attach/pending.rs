@@ -287,6 +287,8 @@ struct Picking {
     id: AttachId,
     slot: Option<SlotKey>,
     bound: Bound,
+    /// Why no file it gives may be read. Kept once seen, though what changed may change back.
+    gone: Option<Removed>,
 }
 
 /// What the file window answered.
@@ -307,7 +309,8 @@ pub struct SealAsk {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NoPick {
     Offline,
-    /// The one it holds is still being prepared.
+    /// One is still being prepared, here or in another conversation: a worker may take 512 MiB, so
+    /// the app runs one at a time.
     Preparing,
     /// Its model isn't known yet, or not whether it takes an image.
     ModelUnknown,
@@ -403,11 +406,10 @@ impl Attachments {
 
     /// Whether an image could be picked for the shown conversation now, and why not.
     pub fn pickable(&self, now: &Context) -> Result<(), NoPick> {
-        let held = now.shown.and_then(|slot| self.at(slot));
         if now.pair.is_none() {
             return Err(NoPick::Offline);
         }
-        if matches!(held, Some(held) if matches!(held.state, State::Preparing { .. })) {
+        if (self.held.iter()).any(|held| matches!(held.state, State::Preparing { .. })) {
             return Err(NoPick::Preparing);
         }
         match now.to {
@@ -439,6 +441,7 @@ impl Attachments {
             id,
             slot: Some(slot),
             bound,
+            gone: None,
         });
         Some(id)
     }
@@ -446,12 +449,16 @@ impl Attachments {
     /// The file window `id` answered. A file replaces the chip and is to be sealed as
     /// returned; one picked for a connection, account or model that changed meanwhile isn't read.
     pub fn picked(&mut self, id: AttachId, picked: Picked<'_>, now: &Context) -> Option<SealAsk> {
-        let Picking { slot, bound, .. } = self.picking.take_if(|picking| picking.id == id)?;
-        let slot = slot?;
+        let picking = self.picking.take_if(|picking| picking.id == id)?;
+        let slot = picking.slot?;
+        let bound = picking.bound;
+        let stands = picking
+            .gone
+            .map_or_else(|| bound.stands(slot, now), Stands::No);
         let (state, ask) = match picked {
             Picked::Cancelled => return None,
             Picked::Failed => (State::Blocked(Blocked::Window), None),
-            Picked::File(path) => match bound.stands(slot, now) {
+            Picked::File(path) => match stands {
                 Stands::No(why) => (State::Blocked(Blocked::Removed(why)), None),
                 Stands::Yes | Stands::Unsure => {
                     let (fit, cancel) = (bound.fit(), SealCancel::new());
@@ -568,12 +575,18 @@ impl Attachments {
         }
     }
 
-    /// Once per settle: wipes what `now` no longer backs, and forgets a conversation `lives` says
-    /// is gone. Returns the conversations whose image it wiped with a line.
+    /// Once per settle: wipes what `now` no longer backs, spoils an open file window's pick likewise,
+    /// and forgets a conversation `lives` says is gone. Returns the conversations whose image it
+    /// wiped with a line.
     pub fn settle(&mut self, now: &Context, lives: impl Fn(SlotKey) -> bool) -> Vec<SlotKey> {
         self.held.retain(|held| lives(held.slot));
         if let Some(picking) = &mut self.picking {
             picking.slot = picking.slot.filter(|slot| lives(*slot));
+            if let (Some(slot), None) = (picking.slot, picking.gone)
+                && let Stands::No(why) = picking.bound.stands(slot, now)
+            {
+                picking.gone = Some(why);
+            }
         }
         let mut wiped = Vec::new();
         for held in &mut self.held {

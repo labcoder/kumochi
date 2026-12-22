@@ -279,10 +279,36 @@ fn a_file_window_changes_nothing_until_it_gives_a_file() {
     }
 }
 
-/// Mutation: read a file picked for a model that changed under the window.
+/// A change seen while the window was open counts even if the model is unknown or back by its answer;
+/// an unknown model alone doesn't. Mutations: read a file picked for a model that changed under the
+/// window; forget a change once it's past; take an unknown model for a change.
 #[test]
 fn a_file_picked_for_a_model_or_conversation_that_went_is_not_read() {
     let file = Picked::File(Path::new("chart.png"));
+    let (unknown, back) = (at(SlotKey::Kumo, Recipient::Unknown), now());
+    let changed = [
+        at(SlotKey::Kumo, model("b")),
+        Context {
+            account: 1,
+            ..now()
+        },
+    ];
+    for (between, answered) in changed.iter().flat_map(|c| [(c, &unknown), (c, &back)]) {
+        let mut a = Attachments::default();
+        let id = a.pick(SlotKey::Kumo, None, &now()).expect("a window");
+        assert_eq!(a.settle(between, |_| true), []);
+        assert_eq!(a.settle(answered, |_| true), []);
+        assert!(a.picking(), "the window stays until its answer");
+        assert_eq!(a.picked(id, file, answered).map(|ask| ask.fit), None);
+        let gone = Some(Blocked::Removed(Removed::Changed));
+        assert_eq!(blocked(&a, SlotKey::Kumo), gone);
+    }
+    let mut a = Attachments::default();
+    let id = a.pick(SlotKey::Kumo, None, &now()).expect("a window");
+    assert_eq!(a.settle(&unknown, |_| true), []);
+    let fit = a.picked(id, file, &now()).map(|ask| ask.fit);
+    assert_eq!(fit, Some(Fit::Default));
+
     let mut a = Attachments::default();
     let id = a.pick(SlotKey::Kumo, None, &now()).expect("a window");
     assert_eq!(
@@ -475,7 +501,7 @@ fn an_image_that_goes_while_it_is_sealed_cancels_its_seal() {
     }
 }
 
-/// Mutations: say yes with no pair, or while the held one is prepared.
+/// Mutations: say yes with no pair, or while one is prepared, here or in another conversation.
 #[test]
 fn a_picture_can_be_picked_only_for_a_known_model_that_takes_one() {
     let mut a = Attachments::default();
@@ -495,7 +521,14 @@ fn a_picture_can_be_picked_only_for_a_known_model_that_takes_one() {
     let id = picked(&mut a, &now());
     assert_eq!(a.pickable(&now()), Err(NoPick::Preparing));
     assert_eq!(a.pick(SlotKey::Kumo, Some(id), &now()), None);
-    assert_eq!(a.pickable(&at(TASK, model("a"))), Ok(()));
+    let task = at(TASK, model("a"));
+    assert_eq!(a.pickable(&task), Err(NoPick::Preparing), "one in the app");
+    assert_eq!(a.pick(TASK, None, &task), None);
     a.sealed(id, Ok(sealed_for_tests()));
     assert_eq!(a.pickable(&now()), Ok(()));
+    assert_eq!(a.pickable(&task), Ok(()));
+    let id = picked(&mut a, &now());
+    assert_eq!(a.pickable(&task), Err(NoPick::Preparing));
+    assert!(a.remove(SlotKey::Kumo, id));
+    assert_eq!(a.pickable(&task), Ok(()));
 }

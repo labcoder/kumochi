@@ -345,10 +345,12 @@ press and write checks it against a fresh `Context`:
   box asks for an image again.
 - **Picking takes three steps, each named by the image's id** (`shell-nsh/src/shell/chat/attach.rs`). The
   picture button asks (`AttachInput::Choose`), and the pump opens at most one file window in the app
-  (`Next::PickImage`). Its answer comes back as `NativeEvent::ImagePicked`: a cancelled one changes
-  nothing, and a file replaces the chip and is read and sealed off the pump's thread (`Next::SealImage`,
-  then `ImageSealed`). An answer for an image that has gone does nothing. A replaced, removed or wiped
-  image cancels its seal, which ends the reader and the worker.
+  (`Next::PickImage`), and none while an image is being prepared in any conversation. Its answer comes back
+  as `NativeEvent::ImagePicked`: a cancelled one changes nothing, and a file replaces the chip and is read
+  and sealed off the pump's thread (`Next::SealImage`, then `ImageSealed`). A file isn't read if the
+  connection, account or model changed while its window was open, even if it changed back. An answer for an
+  image that has gone does nothing. A replaced, removed or wiped image cancels its seal, which ends the
+  reader and the worker.
 - **What the box draws is `ImageShown`** in the pump's `Composer`: the chip, whether a file window is open,
   why the button is off (`NoPick`) and what a press of Send would be. It is none unless
   `Attachments::offered`, which needs `ATTACH_IMAGES` and a system that caps the sealing worker's memory
