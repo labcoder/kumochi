@@ -1739,6 +1739,7 @@ mod detail {
                 mood: None,
                 settings: None,
                 window: None,
+                dismiss_one: None,
                 kumo: None,
                 chat: Some(chat),
             }
