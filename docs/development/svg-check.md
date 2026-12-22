@@ -34,14 +34,15 @@ buy more parses. `check` refuses with a `SvgRefusal`, which names a kind and nev
 | any processing instruction, `<?xml-stylesheet` included | `ProcessingInstruction` |
 | root not `svg` in the SVG namespace or none | `RootNotSvg` |
 | an element off the list, or in another namespace | `UnlistedElement` |
-| an attribute off the list, `on*`, `xml:base`, `marker-*`, `filter`, and `pathLength`, `fr` and `white-space`, which the renderer ignores | `UnlistedAttribute` |
+| an attribute off the list, `on*`, `xml:base`, `marker-*`, `filter`, and `pathLength`, `fr`, `white-space` and `font-variant`, which the renderer ignores or may | `UnlistedAttribute` |
 | an `href`, `xlink:href` or `url(...)` that isn't `#id` (so no `data:`) | `ExternalReference` |
 | an unlisted inline style property, an escape, a comment, an unlisted function, an inherited resource, or a declaration the renderer's own reader takes otherwise | `UnsafeStyle` |
 | object-sized clip paths, masks or pattern tiles (`maskUnits` and `patternUnits` must explicitly say `userSpaceOnUse`); a flat shape stroked by a gradient sized by its box | `BoundingBoxUnits` |
 | root without both sides or a `viewBox`; a mask missing either side; an unpaired, invalid or oversized viewport or resource side | `BadSize` |
 | a circular reference, a repeated `id`, or a reference to nothing or to a kind it can't use | `Reference` |
 | an element where the renderer skips it, such as a `stop` outside a gradient or a group in a clip path | `Misplaced` |
-| malformed path data, points, lengths, dash list or transform; a number past 1,000,000; a negative dash or stroke width; text of no size; a transform that flattens | `BadGeometry` |
+| `opacity`, `clip-path`, `mask`, `transform`, `writing-mode` or `text-rendering` on a `tspan`, or `baseline-shift` on a `text`: the renderer ignores each there | `Ignored` |
+| malformed path data, points, lengths, dash list or transform; a number or a path's position past 1,000,000; a negative dash or stroke width; text of no size; a transform that flattens | `BadGeometry` |
 | nesting over 32 | `TooDeep` |
 | over 5,000 elements | `TooManyElements` |
 | over 50,000 shape points | `TooManyPoints` |
@@ -56,7 +57,9 @@ not once per declaration. Explicit `inherit` is refused for those paints, `mask`
 
 The renderer draws path data and points up to their first mistake and says nothing, so
 `svg_check/geometry.rs` reads those values whole with the renderer's own parsers (`svgtypes`,
-and `simplecss` for `style`). Their versions must move together with the renderer's.
+and `simplecss` for `style`). Their versions must move together with the renderer's. It reads each
+path command once and never expands one: the renderer turns an arc into as many curves as its
+radii ask for, and that work belongs in the worker, inside its job.
 
 On `svg`, `use`, `pattern` and `mask`, each supplied width, height and `viewBox` side must be
 finite, positive and at most 4096 (`px` allowed on width and height). Masks require both
