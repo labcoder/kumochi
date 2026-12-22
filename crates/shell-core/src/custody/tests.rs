@@ -2613,6 +2613,21 @@ fn a_second_attached_send_on_the_pair_waits_until_the_first_is_named() {
     let _ = permit(second(&mut c, Kind::Attached));
 }
 
+/// A send waiting for speech to end still names the draft it was pressed in, not the one shown
+/// since. Mutation: name the box's.
+#[test]
+fn a_permit_names_the_conversation_it_was_pressed_in() {
+    let [first, second] = [1_000, 1_001].map(|id| SlotKey::New(NewId(id)));
+    let mut c = Custody::default();
+    let _ = c.intent(Shown::Detail(first));
+    let source = typed(boxed(&mut c, 1, first), 1);
+    let pressed = permit(c.press(source, Kind::Attached, &facts()));
+    let _ = c.intent(Shown::Detail(second));
+    let _ = boxed(&mut c, 2, second);
+    assert_eq!(c.slot_of_permit(&pressed), Some(first));
+    let _ = c.unsent(pressed);
+}
+
 /// Words home from an attached send say so, whichever way they came. Mutation: say `Plain`.
 #[test]
 fn words_home_from_an_attached_send_name_its_kind() {
