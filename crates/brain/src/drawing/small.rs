@@ -1,0 +1,388 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::num::NonZeroUsize;
+
+use kumochi_scene::limits::{MAX_STEP_OPS, MAX_STEPS};
+use kumochi_scene::record::Surface;
+use kumochi_scene::text::{Bounded, Text};
+use kumochi_scene::{Op, SceneEvent, SceneState, WireId};
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::{Value, json};
+
+use super::CallError;
+use crate::dispatch::{DrawRecords, MAX_ARGS, validate_draw};
+
+#[derive(Clone, Copy)]
+pub(super) enum Target<'a> {
+    New(&'a WireId),
+    Continue(&'a SceneState),
+}
+
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+pub(super) enum SmallError {
+    #[error("Invalid drawing fields.")]
+    Invalid,
+    #[error("Drawing arguments are too large.")]
+    TooLarge,
+    #[error("Nothing to draw.")]
+    Empty,
+    #[error("Number stages in order from 1.")]
+    Stage,
+    #[error("Only a simple overlay diagram can take more links.")]
+    Target,
+    #[error("More than one box or link matches.")]
+    Ambiguous,
+    #[error(transparent)]
+    Record(#[from] CallError),
+}
+
+#[derive(Debug)]
+pub(super) struct Expansion {
+    pub(super) records: Option<DrawRecords>,
+    pub(super) notes: Vec<&'static str>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Args {
+    alt: Text,
+    #[serde(default, deserialize_with = "present")]
+    links: Option<Bounded<Link, MAX_STEP_OPS>>,
+    #[serde(default, deserialize_with = "present")]
+    shapes: Option<Bounded<Shape, MAX_STEP_OPS>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Link {
+    from: Text,
+    to: Text,
+    #[serde(default, deserialize_with = "present")]
+    stage: Option<NonZeroUsize>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Shape {
+    kind: Kind,
+    #[serde(default, deserialize_with = "present")]
+    color: Option<Color>,
+    #[serde(default)]
+    position: Position,
+    #[serde(default)]
+    size: Size,
+    #[serde(default, deserialize_with = "present")]
+    text: Option<Text>,
+}
+
+#[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum Kind {
+    Circle,
+    Square,
+    Rectangle,
+    Text,
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Color {
+    Blue,
+    Red,
+    Orange,
+    Green,
+    Purple,
+    Teal,
+    Accent,
+}
+
+#[derive(Clone, Copy, Default, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "snake_case")]
+enum Position {
+    #[default]
+    Center,
+    Left,
+    Right,
+    Top,
+    Bottom,
+}
+
+impl Position {
+    fn at(self) -> [f32; 2] {
+        match self {
+            Self::Center => [480., 300.],
+            Self::Left => [220., 300.],
+            Self::Right => [740., 300.],
+            Self::Top => [480., 140.],
+            Self::Bottom => [480., 460.],
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Size {
+    Small,
+    #[default]
+    Normal,
+    Large,
+}
+
+impl Size {
+    fn units(self) -> (f32, f32) {
+        match self {
+            Self::Small => (72., 14.),
+            Self::Normal => (150., 20.),
+            Self::Large => (270., 32.),
+        }
+    }
+}
+
+fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
+}
+
+#[derive(Default)]
+struct Ids<'a> {
+    taken: BTreeSet<&'a str>,
+    next: usize,
+}
+
+impl Ids<'_> {
+    fn fresh(&mut self) -> String {
+        loop {
+            self.next += 1;
+            let id = format!("small-{}", self.next);
+            if !self.taken.contains(id.as_str()) {
+                return id;
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+struct Graph<'a> {
+    nodes: BTreeMap<&'a str, String>,
+    edges: BTreeSet<(String, String)>,
+}
+
+impl<'a> Graph<'a> {
+    fn current(scene: &'a SceneState, ids: &mut Ids<'a>) -> Result<Self, SmallError> {
+        if scene.header().surface != Surface::Overlay || scene.is_cleared() {
+            return Err(SmallError::Target);
+        }
+        let mut graph = Self::default();
+        for event in scene.recovery_log() {
+            let SceneEvent::Step { step, .. } = event else {
+                continue;
+            };
+            ids.taken.insert(step.id.as_str());
+            if !step.set.is_empty() {
+                return Err(SmallError::Target);
+            }
+            for op in &*step.put {
+                match op {
+                    Op::Node(node) if node.parent.is_none() => {
+                        ids.taken.insert(node.id.as_str());
+                        if scene.handle(&node.id).is_some()
+                            && graph
+                                .nodes
+                                .insert(node.label.as_str(), node.id.as_str().into())
+                                .is_some()
+                        {
+                            return Err(SmallError::Ambiguous);
+                        }
+                    }
+                    Op::Edge(edge) if edge.parent.is_none() && edge.label.is_none() => {
+                        ids.taken.insert(edge.id.as_str());
+                        if scene.handle(&edge.id).is_some()
+                            && !graph
+                                .edges
+                                .insert((edge.from.as_str().into(), edge.to.as_str().into()))
+                        {
+                            return Err(SmallError::Ambiguous);
+                        }
+                    }
+                    _ => return Err(SmallError::Target),
+                }
+            }
+        }
+        Ok(graph)
+    }
+
+    fn node(
+        &mut self,
+        label: &'a Text,
+        put: &mut Vec<Value>,
+        ids: &mut Ids<'_>,
+    ) -> Result<String, SmallError> {
+        let label = label.as_str();
+        if label.is_empty() || label.trim() != label {
+            return Err(SmallError::Invalid);
+        }
+        Ok(self
+            .nodes
+            .entry(label)
+            .or_insert_with(|| {
+                let id = ids.fresh();
+                put.push(json!({"node":{"id":id,"label":label}}));
+                id
+            })
+            .clone())
+    }
+}
+
+pub(super) fn expand(raw: &[u8], target: Target<'_>) -> Result<Expansion, SmallError> {
+    if raw.len() > MAX_ARGS {
+        return Err(SmallError::TooLarge);
+    }
+    let Args { alt, links, shapes } =
+        serde_json::from_slice(raw).map_err(|_| SmallError::Invalid)?;
+    if alt.as_str().trim().is_empty() {
+        return Err(SmallError::Invalid);
+    }
+    let mut notes = Vec::new();
+    let links = nonempty(links, "Ignored empty links.", &mut notes);
+    let shapes = nonempty(shapes, "Ignored empty shapes.", &mut notes);
+    let mut ids = Ids::default();
+    let (stages, begin) = match (links, shapes, target) {
+        (Some(links), shapes, target) => {
+            if shapes.is_some() {
+                notes.push("Used links and skipped the shapes.");
+            }
+            let (graph, begin) = match target {
+                Target::New(name) => (Graph::default(), begin(name, &alt)),
+                Target::Continue(scene) => {
+                    (Graph::current(scene, &mut ids)?, json!(scene.header()))
+                }
+            };
+            (link_stages(graph, &links, &mut ids)?, begin)
+        }
+        (None, Some(shapes), Target::New(name)) => (
+            vec![shape_puts(&shapes, &mut ids, &mut notes)?],
+            begin(name, &alt),
+        ),
+        (None, Some(_), Target::Continue(_)) => return Err(SmallError::Target),
+        (None, None, _) => return Err(SmallError::Empty),
+    };
+    let mut records = vec![json!({"begin":begin})];
+    for put in stages.into_iter().filter(|put| !put.is_empty()) {
+        records.push(json!({"step":{"id":ids.fresh(),"put":put}}));
+    }
+    if records.len() == 1 {
+        notes.push("Links already shown. Nothing changed.");
+        return Ok(Expansion {
+            records: None,
+            notes,
+        });
+    }
+    records.push(json!({"end":{}}));
+    let bytes = serde_json::to_vec(&json!({"records":records})).map_err(|_| SmallError::Invalid)?;
+    if bytes.len() > MAX_ARGS {
+        return Err(SmallError::TooLarge);
+    }
+    Ok(Expansion {
+        records: Some(validate_draw(&bytes)?.records),
+        notes,
+    })
+}
+
+fn begin(name: &WireId, alt: &Text) -> Value {
+    json!({"v":1,"scene":name,"surface":"overlay","alt":alt})
+}
+
+fn nonempty<T, const N: usize>(
+    list: Option<Bounded<T, N>>,
+    note: &'static str,
+    notes: &mut Vec<&'static str>,
+) -> Option<Bounded<T, N>> {
+    list.filter(|list| {
+        if list.is_empty() {
+            notes.push(note);
+        }
+        !list.is_empty()
+    })
+}
+
+fn link_stages<'a>(
+    mut graph: Graph<'a>,
+    links: &'a [Link],
+    ids: &mut Ids<'_>,
+) -> Result<Vec<Vec<Value>>, SmallError> {
+    let mut stages = Vec::new();
+    for link in links {
+        let stage = link.stage.map_or(1, NonZeroUsize::get);
+        if stage == stages.len() + 1 && stage <= MAX_STEPS {
+            stages.push(Vec::new());
+        } else if stage != stages.len() {
+            return Err(SmallError::Stage);
+        }
+        let put = &mut stages[stage - 1];
+        let from = graph.node(&link.from, put, ids)?;
+        let to = graph.node(&link.to, put, ids)?;
+        if graph.edges.insert((from.clone(), to.clone())) {
+            put.push(json!({"edge":{"id":ids.fresh(),"from":from,"to":to}}));
+        }
+    }
+    Ok(stages)
+}
+
+fn shape_puts(
+    shapes: &[Shape],
+    ids: &mut Ids<'_>,
+    notes: &mut Vec<&'static str>,
+) -> Result<Vec<Value>, SmallError> {
+    let mut labels = BTreeMap::new();
+    for shape in shapes.iter().filter(|shape| shape.kind != Kind::Text) {
+        if let Some(label) = shape
+            .text
+            .as_ref()
+            .filter(|text| !text.as_str().trim().is_empty())
+        {
+            *labels.entry((shape.position, label.as_str())).or_insert(0) += 1;
+        }
+    }
+    let mut put = Vec::with_capacity(shapes.len());
+    for shape in shapes {
+        let text = shape.text.as_ref().map(Text::as_str);
+        if shape.kind == Kind::Text {
+            let text = text
+                .filter(|text| !text.trim().is_empty())
+                .ok_or(SmallError::Invalid)?;
+            if labels.get(&(shape.position, text)) == Some(&1) {
+                continue;
+            }
+        }
+        let id = ids.fresh();
+        let [x, y] = shape.position.at();
+        let (width, font) = shape.size.units();
+        let (kind, mut body) = match shape.kind {
+            Kind::Text => ("text", json!({"id":id,"at":[x,y],"text":text,"size":font})),
+            Kind::Circle => (
+                "shape",
+                json!({"id":id,"kind":"circle","at":[x,y],"r":width/2.,"label":text}),
+            ),
+            Kind::Square | Kind::Rectangle => {
+                let height = if shape.kind == Kind::Square {
+                    width
+                } else {
+                    width / 2.
+                };
+                (
+                    "shape",
+                    json!({"id":id,"kind":"rect","box":[x-width/2.,y-height/2.,width,height],"label":text}),
+                )
+            }
+        };
+        if let Some(color) = shape.color {
+            body["color"] = json!(color);
+        }
+        put.push(json!({(kind):body}));
+    }
+    if put.len() < shapes.len() {
+        notes.push("Merged repeated label.");
+    }
+    Ok(put)
+}
+
+#[cfg(test)]
+mod tests;

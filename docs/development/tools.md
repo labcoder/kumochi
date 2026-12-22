@@ -173,6 +173,14 @@ ids, while deliberately repeating an anonymous step in a new call creates a fres
 Screen mark coordinates never feed either fingerprint. Explicit ids and the scene's
 duplicate and reuse checks still apply; a later change needs a new step id or no written id.
 Only the resulting ordinary v1 record is written, not a new record type.
+
+The small local drawing adapter (`drawing/small.rs`) is currently test-only, with no tool offered.
+It expands links or shape presets into the same complete draw records. Labels identify boxes
+exactly, and numbered stages become ordinary steps. Empty lists are ignored; when both lists
+contain items, links win and the result says so. Adding a link already in the diagram writes
+nothing. A text shape is merged only when it repeats exactly one shape label at the same position.
+The adapter uses the current scene's live objects for additions rather than rebuilding the scene,
+so existing boxes and links keep their IDs. It does not handle whole-list edits yet.
 Colour aliases decode to existing palette tokens: `yellow` to `amber`, `grey` to `gray`,
 `brown` to `orange`, `navy` to `blue` and `cyan` to `teal`. A saved overlay keeps its original
 canvas when a continuation restates `size`; the screen still requires its stamped size.
