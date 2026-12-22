@@ -1082,7 +1082,7 @@ sequenceDiagram
         P->>L: GET /api/ps
         L-->>P: { "models": [ { "model": …, "context_length": … } ] }
     end
-    P-->>B: LocalWindow { generation, window }
+    P-->>B: LocalSized { generation, size }
     B->>B: listed: Ready under the tag, the check's fence now the server's
 ```
 
@@ -1113,7 +1113,7 @@ sequenceDiagram
   with the model's projector loaded, which reads as `Yes`, and `["text"]` without it, which
   reads as text alone. Ollama's list says nothing either way, so on Ollama only the saver's word
   decides.
-- **The context size.** After a list that serves the model, the task sends `LocalWindow` with the
+- **The context size.** After a list that serves the model, the task sends `LocalSized` with the
   list's size. Ollama's list has none, so the task then asks the same address for
   [`GET /api/ps`](https://docs.ollama.com/api/ps) under the same limits, and reads the model's
   `context_length` there. Ollama reports it only while the model is loaded, so such a server is

@@ -31,9 +31,7 @@ pub(super) struct LocalServer {
     model: LocalModelId,
     /// Its saver says its model takes pictures, and its list didn't say it reads text alone.
     pictures: bool,
-    window: Window,
-    /// Its list gave no context size, so it's asked for what the model is loaded with.
-    unsized_list: bool,
+    size: ContextSize,
     pub(super) fence: Fence,
 }
 
@@ -56,7 +54,7 @@ impl LocalServer {
             endpoint: self.endpoint,
             model: self.model.clone(),
             screen: false,
-            window: self.window,
+            window: self.size.window(),
         }
     }
 
@@ -77,6 +75,24 @@ impl LocalServer {
             images: self.pictures.then_some(slug).into_iter().collect(),
             #[cfg(any(test, debug_assertions, feature = "gate-fixture"))]
             trusted_draw: false,
+        }
+    }
+}
+
+/// What a server says its model's context size is, in tokens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ContextSize {
+    /// From its model list.
+    Listed(u32),
+    /// Its list gives none, so this is what the model was last found loaded with, if it was.
+    Loaded(Option<u32>),
+}
+
+impl ContextSize {
+    fn window(self) -> Window {
+        match self {
+            Self::Listed(size) => Window::of(Some(size)),
+            Self::Loaded(size) => Window::of(size),
         }
     }
 }
@@ -297,20 +313,15 @@ impl Brain {
             let serves = matches!(result, Ok(Listed::TextOnly | Listed::Yes));
             events.send(Event::LocalChecked { generation, result }).ok();
             if let (true, Ok((_, listed))) = (serves, found) {
-                let loaded = match listed {
-                    Some(_) => listed,
-                    None => catalog::loaded(endpoint, &probe, &budget, &model)
-                        .await
-                        .unwrap_or(None),
+                let size = match listed {
+                    Some(size) => ContextSize::Listed(size),
+                    None => ContextSize::Loaded(
+                        catalog::loaded(endpoint, &probe, &budget, &model)
+                            .await
+                            .unwrap_or(None),
+                    ),
                 };
-                let window = Window::of(loaded);
-                events
-                    .send(Event::LocalWindow {
-                        generation,
-                        window,
-                        listed: listed.is_some(),
-                    })
-                    .ok();
+                events.send(Event::LocalSized { generation, size }).ok();
             }
         });
         self.local.check = Some(LocalCheck {
@@ -378,8 +389,7 @@ impl Brain {
                         endpoint: saved.endpoint,
                         model: saved.model,
                         pictures,
-                        window: Window::of(None),
-                        unsized_list: false,
+                        size: ContextSize::Loaded(None),
                         fence,
                     }),
                 };
@@ -393,22 +403,34 @@ impl Brain {
     }
 
     /// The context size of the server checked under `generation`, for every turn that arrives from
-    /// now on; a run keeps the size it arrived with. `listed` says its model list gave it.
-    pub(super) fn local_window(&mut self, generation: u64, window: Window, listed: bool) {
+    /// now on; a run keeps the size it arrived with.
+    pub(super) fn local_sized(&mut self, generation: u64, size: ContextSize) {
         if generation != self.local.generation {
             return;
         }
         if let Some(server) = &mut self.local.server {
-            (server.window, server.unsized_list) = (window, !listed);
+            server.size = size;
             let arrival = server.arrival();
             self.coordinator.set_local_arrival(Some(arrival));
         }
     }
 
-    /// Asks a server whose list gives no context size what its model is loaded with, once a round
-    /// has had it loaded. A server that doesn't answer keeps the size it had.
-    pub(super) fn ask_local_window(&self) {
-        let Some(server) = self.local.server.as_ref().filter(|s| s.unsized_list) else {
+    /// Asks a server whose list gives no context size what its model is loaded with, once `input`
+    /// completes a round that had it loaded. A server that doesn't answer keeps the size it had.
+    pub(super) fn local_round_completed(&self, input: &Input) {
+        let completed = matches!(
+            input,
+            Input::Engine {
+                event: engines::TurnEvent::Finished(engines::Finish::Completed),
+                ..
+            }
+        );
+        let server = self.local.server.as_ref();
+        let Some(server) = server.filter(|server| {
+            completed
+                && matches!(server.size, ContextSize::Loaded(_))
+                && self.coordinator.answers_locally()
+        }) else {
             return;
         };
         let (endpoint, fence, model) =
@@ -416,14 +438,8 @@ impl Brain {
         let (generation, events) = (self.local.generation, self.account.reads_tx.clone());
         tokio::spawn(async move {
             if let Ok(size) = catalog::loaded(endpoint, &fence, &Budget::default(), &model).await {
-                let window = Window::of(size);
-                events
-                    .send(Event::LocalWindow {
-                        generation,
-                        window,
-                        listed: false,
-                    })
-                    .ok();
+                let size = ContextSize::Loaded(size);
+                events.send(Event::LocalSized { generation, size }).ok();
             }
         });
     }
@@ -475,8 +491,7 @@ impl Brain {
                 endpoint,
                 model,
                 pictures: false,
-                window: Window::of(Some(32_768)),
-                unsized_list: false,
+                size: ContextSize::Listed(32_768),
                 fence: Fence::default(),
             })
             .ready();

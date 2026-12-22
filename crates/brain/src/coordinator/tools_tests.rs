@@ -8,7 +8,7 @@ use super::{
     R, T, ack, committed, draw_call, end_run, ends_failed, engine, fresh, request, run_end,
     started, state, text,
 };
-use crate::context::{Built, ConnectionTag, ModelRequest, Origin};
+use crate::context::{Built, ConnectionTag, ModelRequest, Origin, RunSnapshot};
 use crate::coordinator::{
     BuildKey, ContextBuilt, Coordinator, Effect, Input, MAX_CALLS, MAX_ROUNDS, RoundItems, Stale,
     StoreOp,
@@ -355,7 +355,6 @@ mod repair_tests;
 
 #[test]
 fn a_typed_chatgpt_tool_round_reuses_the_first_granted_effort() {
-    use crate::context::RunSnapshot;
     use crate::coordinator::{Availability, Ready, SendKey};
     use kumochi_protocol::message::{
         AssistantName, ConnectionKind, Effort, EffortSet, ModelChoice, ModelInfo, ModelName,
@@ -1229,7 +1228,6 @@ fn round_writes_show_lengths_never_content() {
 
 #[test]
 fn a_key_round_ends_the_run_when_a_source_it_carries_on_has_gone() {
-    use crate::context::RunSnapshot;
     use crate::coordinator::{Availability, Ready};
     use kumochi_protocol::message::{
         AssistantName, ConnectionKind, Effort, ModelChoice, ModelInfo, ModelName, ModelSlug,
@@ -1310,7 +1308,6 @@ fn a_key_round_ends_the_run_when_a_source_it_carries_on_has_gone() {
 }
 
 fn admitted_key_round(sources: Vec<ThreadId>) -> Coordinator {
-    use crate::context::RunSnapshot;
     use crate::coordinator::{Availability, Ready};
     use kumochi_protocol::message::{
         AssistantName, ConnectionKind, Effort, ModelChoice, ModelInfo, ModelName, ModelSlug,

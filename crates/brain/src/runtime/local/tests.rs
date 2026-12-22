@@ -362,7 +362,7 @@ async fn a_saved_server_is_checked_as_it_was_saved() {
 /// earlier check's server changes nothing.
 #[tokio::test]
 async fn a_size_counts_only_for_the_server_that_was_asked() {
-    use crate::context::window::Window;
+    use super::ContextSize::Listed;
 
     let scratch = Scratch::new("local-size");
     let (listener, endpoint) = bound().await;
@@ -373,17 +373,16 @@ async fn a_size_counts_only_for_the_server_that_was_asked() {
     settle(&mut brain).await;
     let event = timeout(BOUND, brain.account.next()).await.expect("a size");
     brain.account_input(event, None).expect("handled");
-    let size = |brain: &Brain| brain.local.server.as_ref().expect("a server").window;
-    assert_eq!(size(&brain), Window::of(Some(16_384)));
+    let size = |brain: &Brain| brain.local.server.as_ref().expect("a server").size;
+    assert_eq!(size(&brain), Listed(16_384));
     let checked = brain.local.generation;
     for (generation, expected) in [(checked - 1, 16_384), (checked, 32_768)] {
-        let late = Event::LocalWindow {
+        let late = Event::LocalSized {
             generation,
-            window: Window::of(Some(32_768)),
-            listed: true,
+            size: Listed(32_768),
         };
         brain.account_input(late, None).expect("handled");
-        assert_eq!(size(&brain), Window::of(Some(expected)), "{generation}");
+        assert_eq!(size(&brain), Listed(expected), "{generation}");
     }
     brain.close().await;
 }

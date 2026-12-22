@@ -175,7 +175,7 @@ pub struct RefusedKey(pub(crate) ConnectionTag, pub(crate) Option<SendKey>);
 pub(crate) struct Arrived(
     PerKind<Option<ConnectionTag>>,
     bool,
-    Option<super::store_op::LocalArrival>,
+    Option<Box<super::store_op::LocalArrival>>,
 );
 
 impl Arrived {
@@ -196,7 +196,7 @@ impl Arrived {
 
     /// The local server this turn arrived under, its identity frozen then.
     pub(super) fn local(&self) -> Option<super::store_op::LocalArrival> {
-        self.2.clone()
+        self.2.as_deref().cloned()
     }
 
     /// The context size of the local server it arrived under.
@@ -219,7 +219,7 @@ impl Arrived {
     /// turn was written with.
     pub(crate) fn set_local(&mut self, local: Option<super::store_op::LocalArrival>) {
         self.0[ConnectionKind::LocalChat] = local.as_ref().map(|local| ConnectionTag(local.tag));
-        self.2 = local;
+        self.2 = local.map(Box::new);
     }
 
     pub(super) fn is_empty(&self) -> bool {
@@ -387,7 +387,7 @@ impl Coordinator {
             }
         }
         arrived.1 = self.chatgpt_fenced;
-        arrived.2.clone_from(&self.local_arrival);
+        arrived.2 = self.local_arrival.clone().map(Box::new);
         arrived
     }
 

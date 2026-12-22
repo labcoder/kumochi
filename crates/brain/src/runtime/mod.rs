@@ -62,7 +62,7 @@ use crate::context::{ConnectionTag, Origin, RunSnapshot};
 use crate::coordinator::{Availability, Ready};
 use crate::coordinator::{
     BuildContext, BuildKey, Coordinator, Effect, ImageFrame, Input, JobKey, JobKind, LeaseId,
-    MainChatStored, SendKey, StoreOp, Synthesized,
+    MainChatStored, ScreenGrantRefusal, SendKey, StoreOp, Synthesized,
 };
 use crate::engines::responses::AccessAsk;
 use crate::engines::{self, Answer, Asks, Cancel, Engine, SendGate, SendLease};
@@ -954,14 +954,7 @@ impl Brain {
 
     fn handle(&mut self, input: Input) -> Option<Vec<Effect>> {
         self.hold_fence(&input);
-        if let Input::Engine {
-            event: engines::TurnEvent::Finished(engines::Finish::Completed),
-            ..
-        } = &input
-            && self.coordinator.answers_locally()
-        {
-            self.ask_local_window();
-        }
+        self.local_round_completed(&input);
         let input = match input {
             Input::ClearMainChat {
                 request,
@@ -1030,7 +1023,6 @@ impl Brain {
                 Input::ScreenGrantStored {
                     lease,
                     result: result.and_then(|()| {
-                        use crate::coordinator::ScreenGrantRefusal;
                         if !before_deadline || !engines::waiting(&self.asks, lease.key) {
                             Err(ScreenGrantRefusal::Expired)
                         } else if stale_claude_launch {

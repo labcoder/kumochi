@@ -89,7 +89,7 @@ fn assemble(
     if !items.iter().all(|item| holds(&item.body, run.connection)) {
         return Err(BuildError::LocalContent);
     }
-    let instructions = local_instructions(run, draw.is_some());
+    let instructions = local_instructions(run, draw.as_ref());
     let tools = Vec::from_iter(draw);
     let mut total = fixed_bytes(&instructions, &tools);
     let mut kept: Vec<Vec<InputItem>> = Vec::new();

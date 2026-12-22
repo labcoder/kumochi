@@ -108,10 +108,7 @@ fn assemble(
         fixed_bytes(&instructions, &tools) + current.iter().map(item_bytes).sum::<usize>();
     let mut total = unsummarized + summary.iter().map(item_bytes).sum::<usize>();
     if total > bound {
-        let room = summary
-            .is_some()
-            .then(|| bound.checked_sub(unsummarized))
-            .flatten();
+        let room = summary.and_then(|_| bound.checked_sub(unsummarized));
         return Err(BuildError::TooLarge { room });
     }
     // A deletion note follows the last run that began before it, never splitting one, and is
@@ -694,10 +691,10 @@ pub(super) fn instructions(run: &RunSnapshot) -> String {
     instructions
 }
 
-/// [`instructions`] for a local `run`, which says so when it isn't offered the drawing tool.
-pub(super) fn local_instructions(run: &RunSnapshot, draws: bool) -> String {
+/// [`instructions`] for a local `run`, which says so when it isn't offered a tool to `draw` with.
+pub(super) fn local_instructions(run: &RunSnapshot, draw: Option<&super::ToolSchema>) -> String {
     let mut instructions = instructions(run);
-    if !draws {
+    if draw.is_none() {
         instructions.push_str("\n\n");
         instructions.push_str(NO_DRAWING.trim_end());
     }

@@ -56,7 +56,7 @@ fn started(
 
 /// Types one turn to `thread` and reads what the shell is told of it, then closes.
 async fn refused(brain: Brain, thread: Option<ThreadId>) -> Option<ErrorKey> {
-    refused_text(brain, thread, "words").await
+    Box::pin(refused_text(brain, thread, "words")).await
 }
 
 async fn refused_text(mut brain: Brain, thread: Option<ThreadId>, text: &str) -> Option<ErrorKey> {
@@ -181,7 +181,7 @@ async fn stopping_a_model_that_is_still_loading_lets_an_erase_go_ahead() {
 fn ollama(listener: TcpListener, loaded: u32) -> Arc<Mutex<Vec<String>>> {
     const TEXT: &str = include_str!("../../fixtures/local/synthetic-llama-server-text.sse");
     let asked = Arc::new(Mutex::new(Vec::<String>::new()));
-    let kept = asked.clone();
+    let kept = Arc::clone(&asked);
     tokio::spawn(async move {
         loop {
             let (mut stream, _) = listener.accept().await.expect("accept");
@@ -245,7 +245,7 @@ async fn sized(brain: &mut Brain) {
         loop {
             tokio::select! {
                 event = brain.account.next() => {
-                    let sized = matches!(event, Event::LocalWindow { .. });
+                    let sized = matches!(event, Event::LocalSized { .. });
                     brain.account_input(event, None).expect("handled");
                     if sized {
                         return;
