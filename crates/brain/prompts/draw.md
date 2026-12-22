@@ -49,7 +49,8 @@ The current turn lists Drawings on screen: each one's complete begin header and 
 as [id, kind] in the order they were put (an arrow is a line; ids like --3.0 are a
 mermaid's generated parts); "more" counts older objects left out.
 For the same subject, use the listed scene name; title and alt may change.
-Use set/remove for changes. Continuing a scene never clears other drawings. remove lists ids;
+Leave step ids out, or use new ones. Use set/remove for changes. Continuing a scene never
+clears other drawings. remove lists ids;
 it is never a put item. Set color also recolours a fill.
 To draw X behind Y, set {"target":X,"behind":Y}, with Y itself if it is a diagram, table or
 chart, else Y's lowest part. X may be new or already drawn, not a diagram, table or chart;

@@ -7,9 +7,95 @@ use serde::{Deserialize, Deserializer, Serialize, de};
 use serde_json::value::{RawValue, to_raw_value};
 use sha2::{Digest, Sha256};
 
-use crate::{ErrorCode, StepError};
+use crate::{ErrorCode, Record, StepError, WireId};
 
-pub(super) fn defaults(bytes: &[u8], index: u32) -> Result<Option<Vec<u8>>, StepError> {
+/// One draw-tool record before it takes on the durable call's identity.
+#[derive(PartialEq, Clone)]
+pub struct DrawRecord {
+    /// Parsed record, with call-local placeholders for omitted ids.
+    pub record: Record,
+    /// Ordinal shown to the model for a step that didn't have a written id.
+    pub step_position: Option<u32>,
+    edges: Vec<usize>,
+}
+
+impl fmt::Debug for DrawRecord {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("DrawRecord")
+            .field("step_position", &self.step_position)
+            .field("omitted_edges", &self.edges.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl DrawRecord {
+    /// Assigns the omitted ids to this call without changing authored ids.
+    #[must_use]
+    pub fn for_call(mut self, run: u64, call: &str) -> Record {
+        if let Record::Step(step) = &mut self.record {
+            let scope = |kind: &str, id: &WireId| {
+                let mut fingerprint = Sha256::new();
+                fingerprint.update(run.to_le_bytes());
+                fingerprint.update(id.as_str().as_bytes());
+                fingerprint.update([0]);
+                fingerprint.update(call.as_bytes());
+                let seed = seed(fingerprint);
+                format!("auto-{kind}-{seed}")
+                    .try_into()
+                    .expect("digest id fits the wire id format")
+            };
+            if self.step_position.is_some() {
+                step.id = scope("s", &step.id);
+            }
+            for index in self.edges {
+                if let Some(crate::Op::Edge(edge)) = step.put.get_mut(index) {
+                    edge.id = scope("e", &edge.id);
+                }
+            }
+        }
+        self.record
+    }
+
+    /// The omitted edge ids' put positions, in order.
+    pub fn edge_positions(&self) -> &[usize] {
+        &self.edges
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Omitted {
+    step: bool,
+    edges: Vec<usize>,
+}
+
+impl Omitted {
+    pub(super) fn step_position(&self, index: u32) -> Option<u32> {
+        self.step.then_some(index.max(1))
+    }
+
+    pub(super) fn parsed(self, record: Record, index: u32) -> DrawRecord {
+        DrawRecord {
+            record,
+            step_position: self.step_position(index),
+            edges: self.edges,
+        }
+    }
+}
+
+fn seed(hash: Sha256) -> String {
+    let mut seed = String::with_capacity(28);
+    for byte in &hash.finalize()[..14] {
+        write!(seed, "{byte:02x}").expect("writing to a string cannot fail");
+    }
+    seed
+}
+
+pub(super) fn defaults(
+    bytes: &[u8],
+    index: u32,
+    omitted: &mut Omitted,
+) -> Result<Option<Vec<u8>>, StepError> {
     let mut envelope = super::decode::<DrawStep>(bytes)?;
     let malformed = |_| StepError::new(ErrorCode::Malformed);
     let mut canonical: serde_json::Value = serde_json::from_slice(bytes).map_err(malformed)?;
@@ -34,21 +120,16 @@ pub(super) fn defaults(bytes: &[u8], index: u32) -> Result<Option<Vec<u8>>, Step
     let mut fingerprint = Sha256::new();
     fingerprint.update(index.to_le_bytes());
     fingerprint.update(serde_json::to_vec(&canonical).map_err(malformed)?);
-    let mut seed = String::with_capacity(28);
-    for byte in &fingerprint.finalize()[..14] {
-        write!(seed, "{byte:02x}").expect("writing to a string cannot fail");
-    }
+    let seed = seed(fingerprint);
 
     let fields = &mut envelope.step.0;
-    let mut changed = false;
     if let Entry::Vacant(id) = fields.entry("id".to_owned()) {
         id.insert(to_raw_value(&format!("auto-s-{seed}")).map_err(malformed)?);
-        changed = true;
+        omitted.step = true;
     }
     if let Some(put) = fields.get_mut("put")
         && let Ok(mut ops) = serde_json::from_str::<Vec<Box<RawValue>>>(put.get())
     {
-        let mut changed_put = false;
         for (slot, op) in ops.iter_mut().enumerate() {
             let Ok(mut edge) = serde_json::from_str::<DrawEdge>(op.get()) else {
                 continue;
@@ -56,15 +137,14 @@ pub(super) fn defaults(bytes: &[u8], index: u32) -> Result<Option<Vec<u8>>, Step
             if let Entry::Vacant(id) = edge.edge.0.entry("id".to_owned()) {
                 id.insert(to_raw_value(&format!("auto-e-{seed}-{slot:x}")).map_err(malformed)?);
                 *op = to_raw_value(&edge).map_err(malformed)?;
-                changed_put = true;
+                omitted.edges.push(slot);
             }
         }
-        if changed_put {
+        if !omitted.edges.is_empty() {
             *put = to_raw_value(&ops).map_err(malformed)?;
-            changed = true;
         }
     }
-    changed
+    (omitted.step || !omitted.edges.is_empty())
         .then(|| serde_json::to_vec(&envelope).map_err(malformed))
         .transpose()
 }

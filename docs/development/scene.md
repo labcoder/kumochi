@@ -75,9 +75,10 @@ the scene-state validator, not the typed parser.
 `put` accepts `line`, `arrow`, `path`, `shape`, `text`, `callout`, `highlight`,
 `diagram`, `node`, `edge`, `table`, `row`, `chart`, `series`, `anim`, `mermaid`,
 `view3d` and `solid`.
-Wire objects require model ids: there are no generated `_1` aliases. Mermaid
-compilation preserves source node and named-group ids and privately generates the
-root, anonymous-group and edge ids.
+Wire objects require ids: there are no generated `_1` aliases. At draw-tool intake, an
+omitted step or edge id gets a placeholder until the brain assigns it to the run and draw
+call, before admission. An authored id is never remapped. Mermaid compilation preserves
+source node and named-group ids and privately generates the root, anonymous-group and edge ids.
 Ids contain 1–40 ASCII letters, digits, underscores, dots or hyphens. Host handles
 are a separate, opaque `u32` identity.
 

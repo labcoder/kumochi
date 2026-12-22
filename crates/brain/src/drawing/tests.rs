@@ -595,6 +595,7 @@ fn a_stop_for_a_cleared_scene_never_says_its_drawn_steps_are_on_screen() {
         scene: Some(SceneId(1)),
         drawn: vec![wire("a")],
         shortened: Vec::new(),
+        anonymous: Vec::new(),
         error: Some(CallError::Step(StepError::new(ErrorCode::SceneCleared))),
         remaining: Remaining::Steps,
         after_records: false,
@@ -3788,6 +3789,7 @@ fn debug_and_display_never_carry_drawing_content() {
         scene: None,
         drawn: vec![wire(SECRET)],
         shortened: vec![wire(SECRET)],
+        anonymous: Vec::new(),
         error: Some(CallError::Step(StepError::in_step(
             &wire(SECRET),
             kumochi_scene::FieldPath::default(),

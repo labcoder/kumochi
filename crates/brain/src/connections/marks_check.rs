@@ -20,7 +20,7 @@ use kumochi_protocol::constants::{CREDENTIAL_SERVICE, DATA_DIR, LIVE_BUDGET_ENV}
 use kumochi_protocol::message::{ConnectionKind, Effort, ModelChoice, ModelSlug};
 use kumochi_scene::record::{HighlightStyle, ScreenDisplay, Target};
 use kumochi_scene::{
-    Admission, GlobalBudget, Op, Record, SceneState, Step, StepError, parse_screen_draw_record,
+    Admission, GlobalBudget, Op, Record, SceneState, Step, StepError, parse_screen_draw_record_at,
     screen,
 };
 use serde_json::{Value, json};
@@ -231,9 +231,12 @@ fn check(arguments: &str, size: [u32; 2]) -> Verdict {
     let Some(records) = value["records"].as_array() else {
         return Verdict::Malformed;
     };
-    let records = records.iter().map(|record| {
+    let records = records.iter().enumerate().map(|(index, record)| {
         let bytes = serde_json::to_vec(record).ok()?;
-        Some(parse_screen_draw_record(&bytes))
+        Some(parse_screen_draw_record_at(
+            &bytes,
+            u32::try_from(index).ok()?,
+        ))
     });
     check_records(records, size, |_| {})
 }
