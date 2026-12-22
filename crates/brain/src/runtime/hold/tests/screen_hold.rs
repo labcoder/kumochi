@@ -1546,6 +1546,66 @@ fn chatgpt(slug: &str) -> ModelChoice {
     }
 }
 
+#[tokio::test]
+async fn chatgpt_default_and_task_offers_use_the_ready_routes_picture_facts() {
+    use crate::context::ConnectionTag;
+    use crate::coordinator::Ready;
+    use kumochi_protocol::message::{EffortSet, ModelInfo, ModelName, ScreenOff};
+
+    let scratch = Scratch::new("screen-offer-ready");
+    let (mut brain, _rig, _keep) = desk(&scratch).await;
+    let (default, task) = (chatgpt("gpt-6-sol"), chatgpt("gpt-6-luna"));
+    brain
+        .coordinator
+        .handle(Input::Engines(
+            default.connection,
+            Availability::Ready(Ready {
+                connection: ConnectionTag(7),
+                models: [(&default, "GPT-6 Sol"), (&task, "GPT-6 Luna")]
+                    .into_iter()
+                    .map(|(choice, name)| ModelInfo {
+                        slug: choice.model.clone(),
+                        display_name: ModelName::new(name).unwrap(),
+                        supported_efforts: EffortSet::new([choice.effort]),
+                    })
+                    .collect(),
+                images: vec![task.model.clone()],
+                trusted_draw: false,
+            }),
+        ))
+        .unwrap();
+    brain.holds.opened();
+
+    let (out, mut output) = mpsc::channel(64);
+    let queue = RefCell::new(DataQueue::new(crate::runtime::window()));
+    let ready_notify = Notify::new();
+    let mut tap = Tap::from_env();
+    let mut link = Link::new(&out, &queue, &ready_notify, &mut tap);
+    brain.screen_holds_changed(&mut link).unwrap();
+    let standing = gates(&mut output);
+    let inherited = ask(&mut brain, &mut link, &mut output, None);
+    let own = ask(&mut brain, &mut link, &mut output, Some(&task));
+
+    let off = ScreenHolds::Off(ScreenOff::ModelCantSee);
+    let revision = NoticeRevision::FIRST.next();
+    assert_eq!(
+        (standing, inherited, own),
+        (
+            vec![off.clone()],
+            off,
+            offered(&task, "GPT-6 Luna", revision)
+        ),
+    );
+    held(&mut brain, Kind::Screen, ScreenPart::None);
+    brain.hold_arm(KEY, Some(revision)).unwrap();
+    assert!(matches!(part(&brain), ScreenPart::Armed));
+    assert_eq!(
+        brain.holds.pending.as_ref().unwrap().screen_recipient,
+        Some((task.connection, task.model)),
+    );
+    brain.close().await;
+}
+
 /// B2. The ask grants nothing: a hold armed under the offer for another seeing model, its thread
 /// read as the default, captures nothing and its line is `NotReady`. Mutation: the recipient
 /// check passes any choice.
