@@ -1158,3 +1158,21 @@ fn held_keys_are_spent_by_their_takeover() {
     desk.settle();
     assert_eq!(panel.draft.get_untracked(), "");
 }
+
+/// A gone box's key reaches a taker that typed: the dock leaves "Kumo abc", the window takes it and
+/// types "d", then the dock's field hears "f". Both stay (OSC-1875 B2(2)). Currently "Kumo abcd".
+#[test]
+fn a_late_key_joins_a_taker_that_typed() {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let mut desk = Desk::new();
+    let panel = desk.mount();
+    desk.show(panel, 0);
+    assert!(panel.edited("Kumo abc"));
+    let window = desk.mount();
+    desk.show(window, 1);
+    assert!(window.edited("Kumo abcd"));
+    assert!(!panel.edited_at("Kumo abcf", panel.stamp()));
+    desk.settle();
+    assert_eq!(window.draft.get_untracked(), "Kumo abcdf");
+}
