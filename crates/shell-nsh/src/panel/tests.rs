@@ -2010,11 +2010,16 @@ fn panel_at(opening: u64, area: [i32; 4], scale: f32) -> DockGeometry {
 
 struct PanelWithoutModel;
 
+#[derive(Clone, PartialEq, nsh_core::element::Props)]
+struct PanelWithoutModelProps {
+    task: Option<String>,
+}
+
 impl Component for PanelWithoutModel {
-    type Props = Option<&'static str>;
+    type Props = PanelWithoutModelProps;
     type Event = NoEvent;
 
-    fn view(task: Self::Props, _: Scope<NoEvent>) -> impl IntoElement {
+    fn view(PanelWithoutModelProps { task }: Self::Props, _: Scope<NoEvent>) -> impl IntoElement {
         use crate::platform::shell::chat::tasks::{Cards, Opened};
         use crate::platform::shell::chat::{Chat, Input};
         use kumochi_protocol::message::ThreadId;
@@ -2042,7 +2047,7 @@ impl Component for PanelWithoutModel {
             state.show_tasks(Cards {
                 open: Opened::Task {
                     id: thread,
-                    title: title.into(),
+                    title,
                     group: Some(Group::Earlier),
                     stopped: None,
                 },
@@ -2104,13 +2109,17 @@ fn mac_short_dock_keeps_recovery_reachable_at_default_text_size() {
 #[test]
 fn task_detail_recovery_shares_the_short_viewport_at_large_text() {
     let ratio = 1.0;
-    let placement = Placement::from(panel_at(1, [0, 0, 1920, 380], ratio));
+    let placement = Placement::from(panel_at(1, [0, 0, 1920, 538], ratio));
     let [_, _, width, height] = placement.points();
     let short = size(px(width), px(height));
     recovery_panel_cases(
         Os::Windows,
         ratio,
-        &[(short, 2.25, true)],
+        &[
+            (short, 2.25, true),
+            (size(px(width), px(600.0)), 2.25, false),
+            (short, 2.25, true),
+        ],
         None,
         Some("Focus check task"),
     );
@@ -2125,7 +2134,11 @@ fn mount_recovery_panel(
     core.set_tree_order_tracking(true);
     core.set_tokens(crate::ui::theme::tokens().expect("product theme"));
     resize_recovery_panel(&mut core, environment);
-    core.mount_root(&Root::new::<PanelWithoutModel>(move || task));
+    core.mount_root(&Root::new::<PanelWithoutModel>(move || {
+        PanelWithoutModelProps {
+            task: task.map(str::to_owned),
+        }
+    }));
     let mut items = settle_recovery_panel(&mut core);
     if task.is_some() {
         activate_tab(&mut core, tab_node(&items, "Tasks"));
@@ -2210,7 +2223,12 @@ fn recovery_panel_cases(
         );
         let button_height = frame_of(&items, button).size.height;
         if sharing {
-            assert!(*card_end <= px(0.5), "only the common footer scrolls");
+            assert!(
+                *card_end <= px(0.5),
+                "only the common footer scrolls: card range {card_end:?}, footer range \
+                 {footer_end:?}, action {button_height:?}, footer {:?}",
+                frame_of(&items, *footer),
+            );
         }
         if sharing && scale > 1.0 {
             assert!(button_height >= px(38.0), "the enlarged label fits");
