@@ -1698,6 +1698,7 @@ or above the primary display. `WindowRef(u64)` is an opaque HWND on Windows or C
 | Shell to brain | `FocusHint` | `gesture`, `hint`: `Region(PhysicalRect)` or `Window(WindowRef)` |
 | Shell to brain | `ExclusionLapsed` | `lease` |
 | Shell to brain | `CancelPictured` | `through`: the highest typed turn stopped before its run was named |
+| Shell to brain | `WithdrawAttached` | `turn`: the attached turn taken back before an account change ([attached images](#attached-images)) |
 | Shell to brain | `ScreenOfferFor` | optional `ScreenRecipient { connection, slug }`: the model the screen offer speaks for ([screen holds](#screen-holds)) |
 | Brain to shell | `ScreenOfferAnswered` | the requested `ScreenHolds`, distinct from the initial state and unsolicited changes |
 | Brain to shell | `CaptureDone` | `capture_for`: `Gesture(GestureId)` or `Turn(u32)` |
@@ -1805,10 +1806,12 @@ the image is in it, and wiped before that ends.
 An attached turn goes only to the sign-in it was sent for. The brain pins that when it takes the turn
 up, and the control pipe can overtake the data pipe, so until the brain names the turn's run or
 refuses it the shell remembers the turn. An erase, or any account or connection operation that fences
-held input (`changes_hold_route`), first queues `CancelPictured` through that turn, in the same step.
-The brain then refuses the turn with no reason wherever it is: not yet arrived, arriving, held or
-reading its thread. If the cancel can't be queued, neither is the change. Picture turns sent before
-it and still unanswered are stopped with it.
+held input (`changes_hold_route`), first queues `WithdrawAttached { turn }` (control tag 51) in the
+same step; if that can't be queued, neither is the change. It isn't a Stop. The brain refuses that one
+turn with no reason wherever it is before its run: not yet arrived, arriving, held or reading its
+thread. A run that began before the shell heard so goes on with the sign-in it pinned, as does every
+other turn. If the change then costs that run its image before any send, it fails with
+`ImageUnavailable`, which brings the words back as not sent.
 
 The data reader takes each image frame as it arrives, so frames never wait in the turn queue and
 an upload never waits behind a run. It assembles the upload in one dump-excluded buffer of exactly

@@ -202,7 +202,7 @@ fn an_account_change_first_takes_back_the_attached_turn_on_its_way() {
         effort: Effort::Low,
         connection: ConnectionKind::ChatGpt,
     }));
-    let cancel = ControlToBrain::CancelPictured { through: 7 };
+    let withdraw = ControlToBrain::WithdrawAttached { turn: 7 };
     for change in changes {
         let (mut link, _sent) = LinkHandle::recording();
         let told = link.record_controls();
@@ -213,7 +213,7 @@ fn an_account_change_first_takes_back_the_attached_turn_on_its_way() {
         assert!(link.send_control(&session, model.clone()));
         assert_eq!(told(), std::slice::from_ref(&model));
         assert!(link.send_control(&session, change.clone()));
-        assert_eq!(told(), [cancel.clone(), change]);
+        assert_eq!(told(), [withdraw.clone(), change]);
     }
 }
 
@@ -228,13 +228,13 @@ fn an_answered_attached_turn_is_left_to_the_brain() {
     let takes_back = |session: &Session| {
         assert!(link.send_control(session, change()));
         let first = told.try_recv().expect("told");
-        let cancelled = first == ControlToBrain::CancelPictured { through: 7 };
-        if cancelled {
+        let withdrawn = first == ControlToBrain::WithdrawAttached { turn: 7 };
+        if withdrawn {
             assert_eq!(told.try_recv(), Ok(change()));
         } else {
             assert_eq!(first, change());
         }
-        cancelled
+        withdrawn
     };
     for answered in [7, 8] {
         link.send_attached(&session, submit(7, "look"), sealed_of(&[1, 2, 3]))

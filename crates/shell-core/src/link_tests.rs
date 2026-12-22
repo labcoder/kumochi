@@ -5514,7 +5514,7 @@ fn an_attached_turn_is_taken_back_only_until_the_brain_answers_it() {
         }
         assert!(link.handle.send_control(&session, change.clone()));
         if !answered {
-            assert_eq!(told(), ControlToBrain::CancelPictured { through: turn });
+            assert_eq!(told(), ControlToBrain::WithdrawAttached { turn });
         }
         assert_eq!(told(), change);
     }

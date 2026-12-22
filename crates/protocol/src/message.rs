@@ -691,8 +691,8 @@ pub enum ControlToBrain {
         /// Whether to start or stop playback.
         action: VoicePreviewAction,
     },
-    /// Typed turns stopped before the brain named their runs, by the user or by the shell ahead of an
-    /// account change: no screen is captured or sent, and no attached image is kept, for a [`ScreenChoice::Screen`] or
+    /// The user stopped typed turns before the brain named their runs: no screen is captured or
+    /// sent, and no attached image is kept, for a [`ScreenChoice::Screen`] or
     /// [`ScreenChoice::Attached`] turn numbered at or below `through`. Appended.
     CancelPictured {
         /// The highest stopped turn on this connection.
@@ -752,6 +752,14 @@ pub enum ControlToBrain {
     ClearScenes {
         /// The scenes cleared, at most [`MAX_VISIBLE_SCENES`]; more ends the connection.
         scene_ids: Vec<SceneId>,
+    },
+    /// The shell takes back one [`ScreenChoice::Attached`] turn it has no answer to yet, ahead of a
+    /// change to the account its image could go to. The user stopped nothing: a turn whose run
+    /// hasn't begun is refused in its place, and one whose run has goes on with the sign-in it
+    /// pinned, as does every other turn. Appended.
+    WithdrawAttached {
+        /// The turn on this connection.
+        turn: u32,
     },
 }
 

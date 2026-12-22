@@ -76,11 +76,25 @@ impl Desk {
         self.brain.coordinator.handle(anew).unwrap();
     }
 
-    /// Stops the turns through `through`, as the shell does ahead of an account change.
-    fn takes_back(&mut self, through: u32) {
+    /// Takes back turn `turn`, as the shell does ahead of an account change.
+    fn takes_back(&mut self, turn: u32) {
         let mut link = Link::new(&self.out, &self.queue, &self.ready, &mut self.tap);
-        let cancel = ControlToBrain::CancelPictured { through };
-        assert!(!self.brain.hold_control(&cancel, &mut link).unwrap());
+        let withdraw = ControlToBrain::WithdrawAttached { turn };
+        assert!(!self.brain.hold_control(&withdraw, &mut link).unwrap());
+    }
+
+    /// Attached turn `turn` on its way to a send: the run its image started.
+    fn runs(&mut self, turn: u32) -> Option<kumochi_protocol::message::RunId> {
+        self.upload(turn, [8, 8]);
+        assert_eq!(self.turn(turn, SOL, Ok(())), None);
+        let on_sol = Some(choice(ConnectionKind::ChatGpt, SOL));
+        let picture = self.read(turn, Ok(on_sol)).expect("the picture");
+        let effects = self.brain.handle(picture).expect("effects");
+        let mut link = Link::new(&self.out, &self.queue, &self.ready, &mut self.tap);
+        self.brain.apply(effects, Some(&mut link)).unwrap();
+        let run = self.brain.coordinator.current_run();
+        assert!(run.is_some());
+        run
     }
 
     fn held(&self) -> Option<u32> {
@@ -394,8 +408,8 @@ enum Taken {
 
 /// An attached turn the shell took back ahead of an account change never reaches the new sign-in,
 /// though that offers the very same model: its image is dropped, and it's refused without a run
-/// wherever it was. The turn sent after the change goes to the new one. Mutation: a stop that
-/// leaves a later upload, a held image or a read alone.
+/// wherever it was. The turn sent after the change goes to the new one. Mutation: a withdrawal
+/// that leaves a later upload, a held image or a read alone.
 #[tokio::test]
 async fn a_turn_taken_back_before_a_new_sign_in_never_reaches_it() {
     let on_sol = || Ok(Some(choice(ConnectionKind::ChatGpt, SOL)));
@@ -435,4 +449,27 @@ async fn a_turn_taken_back_before_a_new_sign_in_never_reaches_it() {
         ));
         desk.brain.close().await;
     }
+}
+
+/// Taking a turn back stops no run: neither its own, begun before the shell heard so, which keeps the
+/// sign-in it pinned, nor an earlier one's while the turn itself is refused. A user's stop still ends
+/// it. Mutations: stop as `CancelPictured` does; take back every turn up to it.
+#[tokio::test]
+async fn taking_a_turn_back_stops_no_run() {
+    let scratch = Scratch::new("attached-withdrawn-run");
+    let mut desk = Desk::new(&scratch);
+    let run = desk.runs(1);
+    desk.takes_back(1);
+    assert_eq!(desk.brain.coordinator.current_run(), run, "its own run");
+    desk.takes_back(2);
+    assert_eq!(desk.brain.coordinator.current_run(), run, "an earlier run");
+    let image = desk.uploads(2, [8, 8]);
+    assert_eq!(desk.turn(2, SOL, image), Some(refused(2, None)));
+    assert_eq!(desk.brain.coordinator.current_run(), run);
+    let mut link = Link::new(&desk.out, &desk.queue, &desk.ready, &mut desk.tap);
+    let stop = ControlToBrain::CancelPictured { through: 2 };
+    assert!(!desk.brain.hold_control(&stop, &mut link).unwrap());
+    drop(link);
+    assert_eq!(desk.brain.coordinator.current_run(), None);
+    desk.brain.close().await;
 }

@@ -1967,12 +1967,12 @@ impl LinkHandle {
             // An attached turn goes to the sign-in it was sent for. The brain pins that only when it
             // takes the turn up, so one still on its way is taken back before the change is told.
             if (erase || changes_hold_route(&message))
-                && let Some(through) = shared.unnamed.on(session.generation)
+                && let Some(turn) = shared.unnamed.on(session.generation)
                 && !shared.queue_control(
                     session,
                     out,
                     input,
-                    ControlToBrain::CancelPictured { through },
+                    ControlToBrain::WithdrawAttached { turn },
                 )
             {
                 return false;

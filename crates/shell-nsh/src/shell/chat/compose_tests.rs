@@ -1844,6 +1844,7 @@ mod picker {
             (None, Why::NotSent),
             (Some(ErrorKey::LocalOff), Why::NotSent),
             (Some(ErrorKey::LocalNotAnswering), Why::NotSent),
+            (Some(ErrorKey::ImageUnavailable), Why::NotSent),
             (Some(ErrorKey::LocalMoved), Why::DeliveryUnknown),
         ] {
             let mut opened = kumo_with_image();
@@ -1900,6 +1901,53 @@ next"
             assert_eq!(kept(&opened.send("look")), [Text::AttachChoose]);
             assert_eq!(opened.turns(), []);
         }
+    }
+
+    /// The account changes after the brain began the run but before the shell hears so. The turn is
+    /// taken back, not stopped; the name that crossed it still binds the words, and the run's loss of
+    /// its image brings them back once, asking for an image. Mutations: tell the brain to stop; end
+    /// the claim with the run.
+    #[test]
+    fn an_account_change_that_crosses_the_runs_name_loses_no_words() {
+        let mut opened = kumo_with_image();
+        assert_eq!(cleared(&opened.send("look")), ["look"]);
+        drop(controls_of(&opened.controls));
+        let session = opened.shell.open_session().expect("open");
+        let change = ControlToBrain::AccountOp(AccountOp::SignIn);
+        assert!(opened.shell.link.send_control(&session, change.clone()));
+        let withdraw = ControlToBrain::WithdrawAttached { turn: 1 };
+        assert_eq!(controls_of(&opened.controls), [withdraw, change]);
+
+        let state = |phase, error| LinkEvent::RunState {
+            generation: 1,
+            run: RunId(5),
+            thread: KUMO,
+            phase,
+            error,
+            origin: Some(RunOrigin::Typed { turn: 1 }),
+        };
+        let _ = opened.shell.apply(state(Phase::Thinking, None));
+        assert!(
+            !opened
+                .box_told()
+                .iter()
+                .any(|told| matches!(told, BoxTold::Write(_)))
+        );
+        let lost = || state(Phase::Failed, Some(ErrorKey::ImageUnavailable.into()));
+        let _ = opened.shell.apply(lost());
+        let home = |told: &[BoxTold]| -> Vec<String> {
+            (told.iter())
+                .filter_map(|told| match told {
+                    BoxTold::Write(write) => Some(write.words.as_str().to_owned()),
+                    _ => None,
+                })
+                .collect()
+        };
+        assert_eq!(home(&opened.box_told()), ["look"]);
+        assert_eq!(kumo_press(&mut opened), CHOOSE);
+        let _ = opened.shell.apply(lost());
+        assert_eq!(home(&opened.box_told()), Vec::<String>::new(), "once");
+        assert_eq!(opened.turns().len(), 1, "never sent again");
     }
 
     /// The image goes with the words it was attached to, for the model it was attached for, and
