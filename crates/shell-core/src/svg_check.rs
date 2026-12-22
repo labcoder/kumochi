@@ -129,6 +129,8 @@ pub enum SvgRefusal {
     Reference,
     #[error("an element is where the renderer skips it")]
     Misplaced,
+    #[error("text has a property the renderer doesn't apply to it")]
+    Ignored,
     #[error("a shape's data, a length or a transform is malformed or out of range")]
     BadGeometry,
     #[error("the elements nest too deep")]
@@ -275,7 +277,7 @@ fn size(node: Node<'_, '_>) -> Result<(), SvgRefusal> {
             .split(|c: char| c == ',' || c.is_ascii_whitespace())
             .filter(|part| !part.is_empty())
             .map(number);
-        let (Some(_), Some(_), Some(width), Some(height), None) = (
+        let (Some(left), Some(top), Some(width), Some(height), None) = (
             values.next().transpose()?,
             values.next().transpose()?,
             values.next().transpose()?,
@@ -284,6 +286,9 @@ fn size(node: Node<'_, '_>) -> Result<(), SvgRefusal> {
         ) else {
             return Err(SvgRefusal::BadSize);
         };
+        if !geometry::in_range(left) || !geometry::in_range(top) {
+            return Err(SvgRefusal::BadSize);
+        }
         within_side(width)?;
         within_side(height)?;
     }
@@ -350,16 +355,22 @@ impl<'a, 'input> Expansion<'a, 'input> {
     fn admit(&mut self, node: Node<'a, 'input>) -> Result<(), SvgRefusal> {
         element_rules(node)?;
         let site = style::PaintSite::of(node);
+        let read = |name: &str| {
+            let ignored = style::is_ignored(node.tag_name().name(), name);
+            (!ignored).then_some(()).ok_or(SvgRefusal::Ignored)
+        };
         let mut targets = Vec::new();
         for attribute in node.attributes() {
             let (name, value) = (attribute.name(), attribute.value());
             let urls = style::url_targets(value)?;
+            read(name)?;
             match (attribute.namespace(), name) {
                 (None | Some(XLINK_NS), "href") => {
                     targets.push((Use::linked_by(node), style::fragment(value)?));
                 }
                 (None, "style") => {
                     for (name, value) in style::declarations(site, value)? {
+                        read(name)?;
                         let urls = style::url_targets(value)?;
                         targets.extend(urls.into_iter().map(|id| (Use::named(name), id)));
                     }
