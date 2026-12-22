@@ -471,3 +471,113 @@ fn adding_omits_nothing_and_a_redraw_covering_the_old_graph_also_adds() {
         SmallError::Empty
     );
 }
+
+#[test]
+fn an_addition_to_a_shapes_drawing_gets_an_addition_specific_refusal() {
+    let (mut scene, steps) =
+        records(new(r#"{"alt":"Badge","shapes":[{"kind":"circle"}]}"#).expect("one shape"));
+    commit(&mut scene, &mut GlobalBudget::default(), &steps[0]);
+    let error = continuing(
+        r#"{"alt":"Add","links":[{"from":"Park","to":"Lake"}]}"#,
+        &scene,
+    )
+    .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "This drawing can't take additional boxes or links."
+    );
+}
+
+#[test]
+fn a_redraw_that_would_lose_details_refuses_but_an_addition_keeps_them() {
+    for detail in [
+        r#""sub":"Ticket office""#,
+        r#""shape":"circle""#,
+        r#""color":"red""#,
+        r#""dash":true"#,
+    ] {
+        let (mut scene, _) =
+            records(new(r#"{"alt":"Park","links":[{"from":"Park"}]}"#).expect("begin"));
+        let (node, edge) = if detail.contains("dash") {
+            (String::new(), format!(",{detail}"))
+        } else {
+            (format!(",{detail}"), String::new())
+        };
+        let raw = format!(
+            r#"{{"step":{{"id":"map","put":[
+            {{"node":{{"id":"park","label":"Park"{node}}}}},
+            {{"node":{{"id":"lake","label":"Lake"}}}},
+            {{"edge":{{"id":"path","from":"park","to":"lake"{edge}}}}}
+            ]}}}}"#
+        );
+        let Record::Step(step) = parse_record(raw.as_bytes()).expect("styled diagram") else {
+            panic!("styled step");
+        };
+        commit(&mut scene, &mut GlobalBudget::default(), &step);
+        let old = scene.recovery_log().to_vec();
+        let error = continuing(
+            r#"{"alt":"Park","redraw":true,"links":[{"from":"Park"}]}"#,
+            &scene,
+        )
+        .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "This drawing has details the small form can't keep. It was left unchanged."
+        );
+        let add = continuing(
+            r#"{"alt":"Add Bay","links":[{"from":"Lake","to":"Bay"}]}"#,
+            &scene,
+        )
+        .expect("adding preserves the original styled objects");
+        assert!(matches!(add.plan, Plan::Draw(_)));
+        assert_eq!(scene.recovery_log(), old);
+    }
+}
+
+#[test]
+fn stopped_text_and_boxes_are_not_live_but_their_ids_stay_taken() {
+    let (mut scene, steps) = records(
+        new(r#"{"alt":"Park","links":[{"from":"Park","to":"Zoo"},{"from":"Park","to":"Lake"}]}"#)
+            .expect("prior diagram"),
+    );
+    let mut budget = GlobalBudget::default();
+    commit(&mut scene, &mut budget, &steps[0]);
+    let Record::Step(dropped) = parse_record(
+        br#"{"step":{"id":"discarded","put":[{"text":{"id":"small-7","at":[20,20],"text":"Hi"}},{"node":{"id":"small-8","label":"Bay"}}]}}"#,
+    ).expect("step with text and a box") else {
+        panic!("later step");
+    };
+    commit(&mut scene, &mut budget, &dropped);
+    let revealed = scene
+        .objects()
+        .filter(|(_, handle, _)| handle.revision() == 1)
+        .map(|(_, handle, _)| handle)
+        .collect();
+    scene
+        .stop(
+            &StopCut {
+                activated: 1,
+                revealed: Bounded::new(revealed).expect("first step handles"),
+            },
+            &mut budget,
+        )
+        .expect("drop the text and box");
+
+    let (_, added) = records(
+        continuing(
+            r#"{"alt":"Add Bay","links":[{"from":"Lake","to":"Bay"}]}"#,
+            &scene,
+        )
+        .expect("the dropped step must not prevent adding"),
+    );
+    let [Op::Node(bay), Op::Edge(link)] = &*added[0].put else {
+        panic!("Bay needs a fresh box and link");
+    };
+    assert_eq!(bay.label.as_str(), "Bay");
+    assert_eq!(link.to, bay.id);
+    assert_ne!(bay.id, id("small-7"));
+    assert_ne!(bay.id, id("small-8"));
+    commit(&mut scene, &mut budget, &added[0]);
+    assert_eq!(scene.handle(&id("small-7")), None);
+    assert_eq!(scene.handle(&id("small-8")), None);
+}

@@ -183,7 +183,8 @@ The adapter uses the current scene's live objects for additions, so existing box
 keep their IDs. Local models often can't change or remove part of a drawing correctly. The small
 form does not remove anything in place. An explicit `redraw: true` takes a nonempty final diagram
 in one stage and plans a fresh scene rather than deleting any old objects. If the list already
-includes every current box and arrow, it is just an addition. An empty list never clears a drawing.
+includes every current box and arrow, it is just an addition. A redraw that would lose styling
+or other unsupported details is refused. An empty list never clears a drawing.
 Colour aliases decode to existing palette tokens: `yellow` to `amber`, `grey` to `gray`,
 `brown` to `orange`, `navy` to `blue` and `cyan` to `teal`. A saved overlay keeps its original
 canvas when a continuation restates `size`; the screen still requires its stamped size.

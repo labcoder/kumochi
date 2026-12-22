@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroUsize;
 
 use kumochi_scene::limits::{MAX_STEP_OPS, MAX_STEPS};
-use kumochi_scene::record::{Others, Surface};
+use kumochi_scene::record::{Edge, Node, NodeShape, Others, Surface};
 use kumochi_scene::text::{Bounded, Text};
 use kumochi_scene::{Op, SceneEvent, SceneState, WireId};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -25,6 +25,10 @@ pub(super) enum SmallError {
     Stage,
     #[error("A redraw needs one current diagram and a nonempty list of links.")]
     Target,
+    #[error("This drawing can't take additional boxes or links.")]
+    AddTarget,
+    #[error("This drawing has details the small form can't keep. It was left unchanged.")]
+    Details,
     #[error("A redraw takes only one stage.")]
     RedrawStage,
     #[error("More than one box has that name.")]
@@ -173,51 +177,66 @@ impl Ids<'_> {
 struct Graph<'a> {
     nodes: BTreeMap<&'a str, String>,
     edges: BTreeSet<(String, String)>,
+    details: bool,
 }
 
 impl<'a> Graph<'a> {
     fn current(scene: &'a SceneState, ids: &mut Ids<'a>) -> Result<Self, SmallError> {
         if scene.header().surface != Surface::Overlay || scene.is_cleared() {
-            return Err(SmallError::Target);
+            return Err(SmallError::AddTarget);
         }
         let mut graph = Self::default();
         for event in scene.recovery_log() {
-            let SceneEvent::Step { step, .. } = event else {
+            let SceneEvent::Step { revision, step } = event else {
                 continue;
             };
             ids.taken.insert(step.id.as_str());
-            if !step.set.is_empty() {
-                return Err(SmallError::Target);
+            let kept = scene.step(revision - 1).is_some();
+            if kept
+                && step
+                    .set
+                    .iter()
+                    .any(|change| scene.handle(&change.target).is_some())
+            {
+                return Err(SmallError::Details);
             }
             for op in &*step.put {
+                if let Some(id) = authored_id(op) {
+                    ids.taken.insert(id.as_str());
+                    if !kept || scene.handle(id).is_none() {
+                        continue;
+                    }
+                } else if !kept {
+                    continue;
+                }
                 match op {
                     Op::Node(node) if node.parent.is_none() => {
-                        ids.taken.insert(node.id.as_str());
-                        if scene.handle(&node.id).is_some()
-                            && graph
-                                .nodes
-                                .insert(node.label.as_str(), node.id.as_str().into())
-                                .is_some()
+                        graph.details |= !plain_node(node);
+                        if graph
+                            .nodes
+                            .insert(node.label.as_str(), node.id.as_str().into())
+                            .is_some()
                         {
                             return Err(SmallError::AmbiguousBox);
                         }
                     }
-                    Op::Edge(edge) if edge.parent.is_none() && edge.label.is_none() => {
-                        ids.taken.insert(edge.id.as_str());
-                        if scene.handle(&edge.id).is_some()
-                            && !graph
-                                .edges
-                                .insert((edge.from.as_str().into(), edge.to.as_str().into()))
+                    Op::Edge(edge) if edge.parent.is_none() => {
+                        graph.details |= !plain_edge(edge);
+                        if !graph
+                            .edges
+                            .insert((edge.from.as_str().into(), edge.to.as_str().into()))
                         {
                             return Err(SmallError::AmbiguousLink);
                         }
                     }
-                    _ => return Err(SmallError::Target),
+                    Op::Anim(anim) => graph.details |= scene.handle(&anim.target).is_some(),
+                    Op::Mermaid(source) if scene.handle(&source.parent).is_none() => {}
+                    _ => return Err(SmallError::Details),
                 }
             }
         }
         if graph.nodes.is_empty() {
-            return Err(SmallError::Target);
+            return Err(SmallError::AddTarget);
         }
         Ok(graph)
     }
@@ -262,6 +281,67 @@ impl<'a> Graph<'a> {
             })
             .clone())
     }
+}
+
+fn authored_id(op: &Op) -> Option<&WireId> {
+    Some(match op {
+        Op::Line(line) | Op::Arrow(line) => &line.id,
+        Op::Path(path) => &path.id,
+        Op::Shape(shape) => &shape.id,
+        Op::Text(text) => &text.id,
+        Op::Callout(callout) => &callout.id,
+        Op::Highlight(highlight) => &highlight.id,
+        Op::Diagram(diagram) => &diagram.id,
+        Op::Node(node) => &node.id,
+        Op::Edge(edge) => &edge.id,
+        Op::Table(table) => &table.id,
+        Op::Row(row) => &row.id,
+        Op::Chart(chart) => &chart.id,
+        Op::Series(series) => &series.id,
+        Op::View3d(view) => &view.id,
+        Op::Solid(solid) => &solid.id,
+        Op::Anim(_) | Op::Mermaid(_) => return None,
+    })
+}
+
+fn plain_node(node: &Node) -> bool {
+    matches!(
+        node,
+        Node {
+            id: _,
+            parent: None,
+            delay: None,
+            at_word: None,
+            enter: None,
+            dur: None,
+            color: None,
+            opacity: None,
+            label: _,
+            sub: None,
+            shape: NodeShape::Box,
+        }
+    )
+}
+
+fn plain_edge(edge: &Edge) -> bool {
+    matches!(
+        edge,
+        Edge {
+            id: _,
+            parent: None,
+            delay: None,
+            at_word: None,
+            enter: None,
+            dur: None,
+            color: None,
+            opacity: None,
+            from: _,
+            to: _,
+            label: None,
+            dash: false,
+            flow: None,
+        }
+    )
 }
 
 pub(super) fn expand(
@@ -348,7 +428,11 @@ fn link_target<'a>(
             Ok((Graph::default(), begin(new_name, alt, Others::Clear), false))
         };
     };
-    let graph = Graph::current(current, ids)?;
+    let graph = Graph::current(current, ids).map_err(|error| match (redraw, error) {
+        (Some(_), SmallError::AddTarget) => SmallError::Target,
+        (None, SmallError::Details) => SmallError::AddTarget,
+        (_, error) => error,
+    })?;
     if let Some(links) = redraw {
         if links
             .iter()
@@ -357,6 +441,9 @@ fn link_target<'a>(
             return Err(SmallError::RedrawStage);
         }
         if !graph.covered_by(links) {
+            if graph.details {
+                return Err(SmallError::Details);
+            }
             if *new_name == current.header().scene {
                 return Err(SmallError::Target);
             }
