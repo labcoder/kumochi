@@ -21,13 +21,12 @@ pub(crate) mod picked {
     pub(crate) fn cancel<T>(_: &std::thread::JoinHandle<T>) {}
 }
 
-/// No contained worker here: sealing fails closed.
-pub(crate) mod seal {
+/// No contained worker here: what needs one fails closed.
+pub(crate) mod contained {
     use std::io;
-    use std::path::Path;
     use std::time::Duration;
 
-    use crate::platform::SealChild;
+    use crate::platform::{ContainedChild, ContainedWorker};
 
     #[derive(Debug)]
     pub(crate) enum Ender {}
@@ -40,14 +39,16 @@ pub(crate) mod seal {
         pub(crate) fn ended_within(&self, _: Duration) -> bool {
             match *self {}
         }
+
+        pub(crate) fn succeeded(&self) -> bool {
+            match *self {}
+        }
     }
 
     pub(crate) fn start(
-        _: &Path,
-        _: &str,
-        _: &str,
+        _: &ContainedWorker<'_>,
         _: &dyn Fn() -> Option<Duration>,
-    ) -> io::Result<SealChild> {
+    ) -> io::Result<ContainedChild> {
         Err(io::ErrorKind::Unsupported.into())
     }
 }

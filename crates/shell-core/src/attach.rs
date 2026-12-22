@@ -5,11 +5,10 @@
 pub use kumochi_attach_seal::worker::Fit;
 pub use kumochi_attach_seal::{Refusal, Sealed};
 
-mod cancel;
 mod intake;
 mod worker;
 
-pub use cancel::SealCancel;
+pub use crate::worker::Cancel as SealCancel;
 pub use intake::seal_file;
 #[cfg(any(test, feature = "test-support"))]
 pub use worker::seal_unsent;

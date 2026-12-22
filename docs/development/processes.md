@@ -412,13 +412,39 @@ runs off the UI thread:
 - `--seal-worker` serves nothing unless its own token is an AppContainer with no capabilities,
   and takes no other argument. It logs nothing. A scoped Gate brain takes it too, as the only
   argument other than its one shell's.
-- Erase deletes the seal profile with the voice one. It doesn't stop a seal in flight in the
+- Erase deletes the seal and drawing profiles with the voice one. It doesn't stop a seal in flight in the
   shell first: the composer that starts seals will cancel its own before an erase.
 - The shell's own starts (the brain, Gate) take `kumochi_process::spawn_lock` too, so the brain
   can't inherit a worker's pipe ends while they're inheritable. shell-core's and shell-nsh's
   `clippy.toml` ban an unlocked `Command::spawn`, `output` or `status`, as the brain's does.
 - Elsewhere the shell has no contained worker, so sealing fails closed with `Unavailable`; there
   is no in-process fallback.
+
+### The drawing worker
+
+The shell draws an SVG that [the check](svg-check.md) passed in `kumochid --svg-worker`, through
+`shell-core::svg_draw::draw_in_worker`. Nothing in chat calls it yet. It starts, contains and
+ends its worker as sealing does (`shell-core::worker`), with these differences:
+
+- Its profile is the edition's `SVG_CONTAINER`, and its job commits at most 256 MiB.
+- One worker runs at a time in the whole shell. Its slot is taken before the start and freed only
+  once the process has exited, even after the call has returned; until then a drawing is `Busy`.
+- One 2 s deadline covers the start, the request, the reply and the exit. A picture counts only
+  when the worker then exited by itself, with success. A worker that has replied whole and
+  lingers gives `TimedOut`, never its picture. A start the OS holds up can return later than the
+  deadline, and still gives no picture.
+- The request is the box to fit, a scale and the source, at most 256 KiB. The shell refuses a
+  picture that is empty, outside the box, over 2,048 pixels a side or over 2,000,000 in all
+  before it reads a pixel, then takes exactly four bytes a pixel and the end of the stream.
+- `kumochi-svg-draw`'s `draw` feature holds the renderer (resvg, on the CPU), and only `kumochid`
+  turns it on; `cargo xtask check-core` keeps it out of `shell-core`. Both image lookups answer
+  nothing. The worker loads Segoe UI and Consolas from the Windows fonts folder before it reads
+  the request; any other family falls back to Segoe UI.
+- The renderer reports most of what it leaves out as a warning. The worker counts them, never
+  formatting one, since they quote the source, and refuses the drawing on any. A character
+  neither font has is one, so Japanese text keeps a drawing as code for now.
+
+A refusal, a crash and a broken reply all leave the source as code.
 
 Resource owners can opt into a per-command dispatch receipt without changing other callers.
 The supervisor records `Dispatched(generation)` before handing the body to a writer; only

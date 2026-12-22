@@ -20,6 +20,7 @@ kumochi-process.workspace = true
 kumochi-protocol.workspace = true
 kumochi-scene.workspace = true
 kumochi-storage = { path = "../storage" }
+kumochi-svg-draw = { workspace = true, features = ["draw"] }
 getrandom.workspace = true
 # A real tokenizer for a page's metadata: total and linear over a bounded prefix.
 html5ever = "0.27"

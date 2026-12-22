@@ -15,7 +15,7 @@ pub use geometry::MAX_COORDINATE;
 use reference::Use;
 
 /// The largest block the check reads, in bytes of source.
-pub const MAX_BYTES: usize = 256 * 1024;
+pub const MAX_BYTES: usize = kumochi_svg_draw::SOURCE_CAP;
 /// The deepest element nesting, the root counting as one, with each reference's content one level
 /// below the element that refers to it.
 pub const MAX_DEPTH: usize = 32;
