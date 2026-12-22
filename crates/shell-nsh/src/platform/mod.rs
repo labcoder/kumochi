@@ -713,8 +713,9 @@ pub(crate) trait Panels {
 
     /// Gives the visible panel the keyboard, once per opening: `Activated` once it is read back
     /// in front, `Refused` when it can't be, `Shown` for an opening already tried. `None` to ask
-    /// again inside a dock turn.
-    fn show(opening: u64) -> Option<TypingEvent>;
+    /// again inside a dock turn. `field` is the panel's own input, which a platform may focus in
+    /// the same turn.
+    fn show(opening: u64, field: Option<NodeId>) -> Option<TypingEvent>;
 
     /// Whether the activated panel still holds the keyboard for `opening`, so its field counts.
     fn confirm_field(opening: u64) -> bool;

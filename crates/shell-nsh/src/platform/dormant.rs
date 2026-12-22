@@ -276,7 +276,7 @@ impl<T: DormantPanels> Panels for T {
         false
     }
 
-    fn show(opening: u64) -> Option<TypingEvent> {
+    fn show(opening: u64, _field: Option<NodeId>) -> Option<TypingEvent> {
         Some(TypingEvent::Refused(opening))
     }
 
@@ -336,7 +336,7 @@ mod tests {
                 Idle::dock_geometry(4),
                 Idle::dock_busy(),
                 Idle::frame(4, Position::BottomCenter, None).map(|frame| matches!(frame, Ok(None))),
-                Idle::show(4),
+                Idle::show(4, None),
                 Idle::lays_out_in_panel(nsh_core::ROOT_ID),
                 Idle::confirm_field(4),
                 Idle::depart(4),

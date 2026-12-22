@@ -133,7 +133,7 @@ impl crate::platform::Panels for super::Windows {
             .is_some_and(|shown| binding::panel() == Some(shown.window))
     }
 
-    fn show(opening: u64) -> Option<TypingEvent> {
+    fn show(opening: u64, _field: Option<NodeId>) -> Option<TypingEvent> {
         serving::show(opening, focus::activate, focus::foreground)
     }
 

@@ -351,7 +351,10 @@ shows that it does.
 - **Shape** has no region step: once the panel shows, takes no pointer and has its placement's
   frame, the placement is installed. The panel takes the pointer over its whole rectangle.
 - **Show** makes the passive panel key, once per opening, and reads it back: `Activated` or
-  `Refused`. A refusal stays for that opening.
+  `Refused`. A refusal stays for that opening. In the same main-thread turn it makes the panel's
+  own multi-line field first responder, so keys typed while the engine hears of the claim reach
+  the field rather than the panel's root. It never focuses a single-line, secure or sensitive field
+  this way.
 - **Departure** is `Panel` while the panel is key, `Transient` while another of this app's windows
   is key or this app is in front, and otherwise `Elsewhere`, the app in front, which never lost
   activation.

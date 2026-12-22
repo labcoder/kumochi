@@ -11,10 +11,10 @@ use std::thread::LocalKey;
 
 use async_channel::Sender;
 use kumochi_shell_core::presence::surface::{Failure, Op, Outcome, Receipt, Request, SurfaceId};
-use nsh_core::{JsonValue, ROOT_ID};
+use nsh_core::{JsonValue, NodeId, ROOT_ID};
 use nsh_platform_macos::objc2::MainThreadMarker;
 use nsh_platform_macos::objc2::rc::{Retained, Weak};
-use nsh_platform_macos::objc2_app_kit::{NSApplication, NSView, NSWindow};
+use nsh_platform_macos::objc2_app_kit::{NSApplication, NSTextView, NSView, NSWindow};
 use nsh_platform_macos::{ComponentContext, Components, NativeComponent, native_view};
 
 use super::dock;
@@ -125,6 +125,25 @@ pub(super) fn panel(mtm: MainThreadMarker) -> Option<Retained<NSWindow>> {
     let host = native_view(mtm, ROOT_ID).and_then(|root| root.window());
     let dock = DOCK.with_borrow(|life| life.as_ref()?.view.window());
     apart(window, [host.as_ref(), dock.as_ref()])
+}
+
+/// The text view of the multi-line input `node` mounts in `window`, while it's editable. Single-line,
+/// secure and sensitive fields edit in other classes, so they're never returned.
+pub(super) fn area_editor(
+    mtm: MainThreadMarker,
+    node: NodeId,
+    window: &NSWindow,
+) -> Option<Retained<NSTextView>> {
+    let mut views = vec![native_view(mtm, node)?];
+    while let Some(view) = views.pop() {
+        if view.class().name().to_bytes() == b"NshTextView" {
+            return view.downcast::<NSTextView>().ok().filter(|editor| {
+                editor.isEditable() && editor.window().as_deref() == Some(window)
+            });
+        }
+        views.extend(view.subviews().iter());
+    }
+    None
 }
 
 fn named_view(named: &'static Named) -> Option<Retained<NSView>> {

@@ -53,6 +53,42 @@ pub(crate) fn hold(opening: u64) {
     );
 }
 
+#[cfg(test)]
+type Keyed = fn(Option<NodeId>) -> bool;
+
+#[cfg(test)]
+thread_local! {
+    /// What a test has the claim's `AppKit` step do with the field it's handed.
+    static KEYED: Cell<Option<Keyed>> = const { Cell::new(None) };
+}
+
+/// Makes the visible panel key and, in the same main-thread turn, its multi-line `field` first
+/// responder: keys typed while the engine hears of the claim reach that field, not the panel's
+/// root (OSC-1875). A single-line, secure or sensitive field is never focused here.
+fn key_panel_and_field(opening: u64, field: Option<NodeId>) -> bool {
+    #[cfg(test)]
+    if let Some(keyed) = KEYED.get() {
+        return keyed(field);
+    }
+    let Some(mtm) = MainThreadMarker::new() else {
+        return false;
+    };
+    let Some(window) =
+        binding::panel(mtm).filter(|window| window.isVisible() && window.ignoresMouseEvents())
+    else {
+        return false;
+    };
+    window.makeKeyWindow();
+    if !window.isKeyWindow() {
+        return false;
+    }
+    CLAIMED.set(Some((opening, Weak::from_retained(&window))));
+    if let Some(editor) = field.and_then(|node| binding::area_editor(mtm, node, &window)) {
+        window.makeFirstResponder(Some(&editor));
+    }
+    true
+}
+
 fn key_panel(opening: u64, window: &NSWindow, mtm: MainThreadMarker) -> bool {
     let claimed = CLAIMED.with_borrow(|claim| {
         let (served, held) = claim.as_ref()?;
@@ -221,21 +257,10 @@ impl crate::platform::Panels for super::Mac {
         })
     }
 
-    fn show(opening: u64) -> Option<TypingEvent> {
+    fn show(opening: u64, field: Option<NodeId>) -> Option<TypingEvent> {
         SERVING.with(|slot| {
             serving::claim(slot, opening, dock::busy, || {
-                MainThreadMarker::new()
-                    .and_then(binding::panel)
-                    .filter(|window| window.isVisible() && window.ignoresMouseEvents())
-                    .is_some_and(|window| {
-                        window.makeKeyWindow();
-                        if !window.isKeyWindow() {
-                            return false;
-                        }
-                        CLAIMED.set(Some((opening, Weak::from_retained(&window))));
-                        true
-                    })
-                    .then_some(())
+                key_panel_and_field(opening, field).then_some(())
             })
         })
     }
@@ -375,12 +400,45 @@ mod tests {
         assert_eq!(set(), [Policy::Regular]);
     }
 
+    /// The claim is handed the panel's own field and tries it in the call that keys the panel, so
+    /// no key falls between the two (OSC-1875); a panel that won't key refuses, field or not.
+    /// Mutation: drop the field from the claim.
+    #[test]
+    fn the_claim_keys_the_panel_and_its_field_in_one_call() {
+        thread_local! {
+            static HANDED: RefCell<Vec<Option<NodeId>>> = const { RefCell::new(Vec::new()) };
+        }
+        let field: NodeId = 7;
+        KEYED.set(Some(|field| {
+            HANDED.with_borrow_mut(|handed| handed.push(field));
+            true
+        }));
+        assert!(SERVING.with(|slot| serving::serve(slot, 1, || false, ())));
+        assert_eq!(
+            <Mac as Panels>::show(1, Some(field)),
+            Some(TypingEvent::Activated(1))
+        );
+        assert_eq!(HANDED.take(), [Some(field)]);
+
+        KEYED.set(Some(|field| {
+            HANDED.with_borrow_mut(|handed| handed.push(field));
+            false
+        }));
+        assert_eq!(<Mac as Panels>::hide(&hide(1)), Some(true));
+        assert!(SERVING.with(|slot| serving::serve(slot, 2, || false, ())));
+        assert_eq!(
+            <Mac as Panels>::show(2, Some(field)),
+            Some(TypingEvent::Refused(2))
+        );
+        assert_eq!(HANDED.take(), [Some(field)]);
+    }
+
     #[test]
     fn every_typing_ask_waits_while_the_dock_is_busy() {
         assert!(
             dock::while_placing(|| <Mac as Panels>::frame(1, Position::TopCenter, None)).is_none()
         );
-        assert_eq!(dock::while_placing(|| <Mac as Panels>::show(1)), None);
+        assert_eq!(dock::while_placing(|| <Mac as Panels>::show(1, None)), None);
         assert_eq!(
             dock::while_placing(|| <Mac as Panels>::hide(&hide(1))),
             None

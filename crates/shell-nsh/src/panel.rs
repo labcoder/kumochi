@@ -898,6 +898,7 @@ impl Panel {
         let due = arrival.due;
         let panel = Rc::clone(self);
         let gate = arrival.clone();
+        let field = self.field.get().and_then(|field| field.node());
         let task = move || {
             if Os::dock_busy() {
                 return None;
@@ -906,7 +907,7 @@ impl Panel {
                 return Some(Acquired::Told(TypingEvent::Refused(opening)));
             }
             match Placement::confirmed(opening) {
-                Some(current) if current == place => Os::show(opening).map(Acquired::Told),
+                Some(current) if current == place => Os::show(opening, field).map(Acquired::Told),
                 Some(_) => Some(Acquired::Replaced),
                 None => Some(Acquired::Told(TypingEvent::Refused(opening))),
             }
