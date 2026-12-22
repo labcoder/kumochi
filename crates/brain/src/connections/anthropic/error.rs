@@ -98,7 +98,8 @@ impl ProviderFailure {
                 (ErrorKey::AnthropicKeyRejected, Some(Action::OpenSettings))
             }
             Kind::Credit => (ErrorKey::AnthropicCredit, Some(Action::OpenSettings)),
-            Kind::Retention => (ErrorKey::AnthropicRetention, Some(Action::OpenSettings)),
+            // No wire action opens the model picker; the saved message's row in Chat does.
+            Kind::Retention => (ErrorKey::AnthropicRetention, None),
             Kind::RateLimited => (ErrorKey::AnthropicRateLimited, Some(Action::Retry)),
             Kind::Overloaded | Kind::Api => (ErrorKey::AnthropicUnreachable, Some(Action::Retry)),
             Kind::InvalidRequest | Kind::Other => (ErrorKey::RequestRefused, None),

@@ -223,7 +223,7 @@ fn a_model_that_needs_data_retention_says_so_only_for_the_documented_error() {
         check(
             &Failure::Provider(refused),
             ErrorKey::AnthropicRetention,
-            &[Action::OpenSettings],
+            &[],
             Recovery::FixRequest,
         );
     }

@@ -844,7 +844,10 @@ async fn a_refused_post_leaves_the_key_unconfirmed_and_the_next_ask_unsent() {
         .await
         .expect("routed runtime finishes");
         assert_eq!(ended, Ended::Lost);
-        let open = vec![Action::OpenSettings];
+        let open = match first {
+            ErrorKey::AnthropicRetention => Vec::new(),
+            _ => vec![Action::OpenSettings],
+        };
         assert_eq!(
             outcomes,
             [

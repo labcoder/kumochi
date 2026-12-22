@@ -28,7 +28,8 @@ the user to check settings; rate limits and transient failures advise retry late
 errors map to credit exhaustion, including only the exact documented legacy HTTP 400
 `invalid_request_error` message. A 400 `invalid_request_error` with the one sentence Anthropic
 [documents](https://platform.claude.com/docs/en/api/errors) for a model that needs data retention, in
-any letter case, is `AnthropicRetention`. Unknown text stays a generic request refusal. Context
+any letter case, is `AnthropicRetention`. It carries no action, since none opens the model picker;
+the saved message's row in Chat does. Unknown text stays a generic request refusal. Context
 exhaustion in a stop reason is `Exhausted`, with an answer-limit catalog key and no Retry
 action. Premature EOF stays `Truncated`, with connection-retry advice. No error mapping
 retries, changes key state or forwards provider text. A streamed `error` event is classified
@@ -299,8 +300,8 @@ block it sends back has changed ([prefix checks](https://platform.claude.com/doc
 the 5.5 models and Fable 5.1 only might. A tool round never changes it: `Conversation` appends to
 the bytes already sent, thinking blocks with empty text included, and a later run sends no thinking
 at all. The other settings these models refuse are ones the body never has: `thinking` turned off,
-a forced `tool_choice`, sampling parameters, a prefilled answer, and schema rules that apply only
-to structured outputs or `strict` tools.
+a forced `tool_choice`, sampling parameters and a prefilled answer. They do take structured outputs
+and `strict` tools, whose schemas have rules of their own; Kumochi uses neither.
 
 Facts read 2026-12-22 from Anthropic's pages for [Fable 5.2](https://platform.claude.com/docs/en/models/fable-5-2/overview),
 [Opus 5.6](https://platform.claude.com/docs/en/models/opus-5-6/overview) and

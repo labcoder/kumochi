@@ -821,7 +821,7 @@ mod tests {
         shell.apply(fail(1, 8, ErrorKey::AnthropicRetention));
         assert_eq!(
             lines(&mut shell).map(|copy| copy.first),
-            Some("This model needs 30-day data retention.".into())
+            Some("This model needs 30-day data retention on.".into())
         );
     }
 

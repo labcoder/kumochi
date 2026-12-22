@@ -713,10 +713,11 @@ fn a_mapped_reply_continues_its_request_with_every_block_as_it_came() {
 }
 
 /// What Opus 5.6, Sonnet 5.6 and Fable 5.2 answer with a 400 unless it holds
-/// (docs/development/anthropic-messages.md): no thinking, tool-choice, sampling or strict-schema
-/// setting, an ending that isn't the assistant's, and a history a tool round only adds to, with a
-/// thinking block that streamed nothing but empty text sent back. Mutations: write any of those
-/// fields, or skip an empty thinking block.
+/// (docs/development/anthropic-messages.md): no thinking, tool-choice or sampling setting, an
+/// ending that isn't the assistant's, and a history a tool round only adds to, with a thinking
+/// block that streamed nothing but empty text sent back. They do take `strict` tools; Kumochi
+/// leaves `strict` out, so the schema rules that come with it never apply. Mutations: write any of
+/// those fields, or skip an empty thinking block.
 #[test]
 fn the_newest_models_get_only_settings_they_take_and_an_unchanged_history() {
     for model in ["claude-opus-5-6", "claude-sonnet-5-6", "claude-fable-5-2"] {
