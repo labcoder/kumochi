@@ -446,6 +446,76 @@ fn cardinal_directions_change_the_actual_node_order() {
 }
 
 #[test]
+fn a_later_chart_connects_to_the_original_nested_box_without_redefining_it() {
+    for cook in ["cook", "cook[Cook]", "cook[Chef]"] {
+        let mut scene = scene();
+        let mut budget = GlobalBudget::default();
+        let before = LayoutState::new(&scene);
+        let kitchen = graph("flowchart LR\nsubgraph Kitchen\nprep[Prep]-->cook[Cook]\nend");
+        let first = picture(&mut scene, &mut budget, &before, &kitchen);
+        let original = scene.handle(&id("cook")).expect("Cook");
+        let serve = typed(&json!({"id":"next","put":[{"mermaid":{
+            "in":"target","src":format!("flowchart LR\n{cook}-->serve[Serve]")
+        }}]}));
+        let second = picture(&mut scene, &mut budget, &first.after, &serve);
+        let items = second.after.items();
+        assert_eq!(labelled(&items, "Cook").handle, original);
+        assert_eq!(
+            labelled(&items, "Cook").parent,
+            scene.handle(&id("Kitchen"))
+        );
+        assert_eq!(
+            Some(labelled(&items, "Serve").handle),
+            scene.handle(&id("serve"))
+        );
+        assert_eq!(
+            scene.object_count(),
+            9,
+            "only root, Serve and its edge are new"
+        );
+        let frame = at_rest(&second.after);
+        let arrow = edge_handle(&second.after, &frame, "cook", "serve");
+        assert_eq!(arrow.revision(), 2);
+        let (replayed, recovered) = recover(
+            scene.header().clone(),
+            scene.recovery_log(),
+            SurfaceGeometry::default(),
+            &Arc::new(Theme::default()),
+            &mut Measure,
+            &AtomicBool::new(false),
+            None,
+        )
+        .expect("both source steps replay");
+        assert_eq!(replayed.step(1), Some(&serve));
+        assert_eq!(recovered.items(), items);
+    }
+}
+
+#[test]
+fn a_mermaid_reference_cannot_take_an_id_from_another_diagram_or_kind() {
+    let mut scene = scene();
+    let mut budget = GlobalBudget::default();
+    let before = LayoutState::new(&scene);
+    let first = typed(&json!({"id":"first","put":[
+        {"diagram":{"id":"target"}},{"diagram":{"id":"other"}},
+        {"node":{"id":"cook","in":"other","label":"Cook"}},
+        {"text":{"id":"word","at":[20,20],"text":"Cook"}}
+    ]}));
+    picture(&mut scene, &mut budget, &before, &first);
+    for name in ["cook", "word", "target"] {
+        rejected(
+            &scene,
+            &budget,
+            &typed(&json!({"id":"next","put":[{"mermaid":{
+                "in":"target","src":format!("flowchart LR\n{name}-->serve[Serve]")
+            }}]})),
+            ErrorCode::IdReused,
+            "put[0].mermaid.src",
+        );
+    }
+}
+
+#[test]
 fn root_references_do_not_override_first_closed_group_membership() {
     let mut scene = scene();
     let mut budget = GlobalBudget::default();
@@ -1110,6 +1180,35 @@ fn full_graph() -> String {
         source.push_str("end\n");
     }
     source
+}
+
+#[test]
+fn a_link_between_two_existing_boxes_charges_only_its_root_and_edge() {
+    let mut scene = scene();
+    let mut budget = GlobalBudget::default();
+    let first = graph(&full_graph().replace("n583\nn584\n", ""));
+    let Admission::New(candidate) = scene.admit(&first, &budget).expect("598 objects") else {
+        panic!("new chart");
+    };
+    scene.commit(candidate, &mut budget).expect("commit");
+    assert_eq!(scene.object_count(), 598);
+    let link = |to| {
+        typed(&json!({"id":"next","put":[{"mermaid":{
+            "in":"target","src":format!("flowchart LR\nn0-->{to}")
+        }}]}))
+    };
+    rejected(
+        &scene,
+        &budget,
+        &link("new"),
+        ErrorCode::OverBudget(Budget::LiveObjects),
+        "put[0].mermaid.src",
+    );
+    let Admission::New(candidate) = scene.admit(&link("n1"), &budget).expect("600 objects") else {
+        panic!("new link");
+    };
+    scene.commit(candidate, &mut budget).expect("commit");
+    assert_eq!(scene.object_count(), 600);
 }
 
 #[test]

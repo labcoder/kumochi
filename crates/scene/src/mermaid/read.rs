@@ -423,6 +423,7 @@ mod tests {
         let flow = super::super::parse::parse(
             "flowchart LR\n \t%% ignored --> phantom;\nA --> B; B --> styled\nstyled --> C",
             10,
+            &|_| false,
         )
         .expect("indented comments, semicolons, newlines and a style-prefixed ID");
         let nodes: Vec<_> = flow.nodes.iter().map(|node| node.id).collect();

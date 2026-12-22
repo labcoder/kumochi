@@ -86,6 +86,7 @@ pub(crate) fn expand(
     original: &Arc<Step>,
     revision: u32,
     reserved: &BTreeSet<WireId>,
+    existing: &BTreeMap<WireId, Object>,
     live: usize,
 ) -> Result<Expansion, StepError> {
     let blocks = original
@@ -123,12 +124,15 @@ pub(crate) fn expand(
     for (index, op) in original.put.iter().enumerate() {
         if let Op::Mermaid(mermaid) = op {
             names.insert(mermaid.parent.as_str());
-            let chart =
-                parse::parse(mermaid.src.as_str(), budget).map_err(|code| fail(index, code))?;
+            let chart = parse::parse(mermaid.src.as_str(), budget, &|id| {
+                existing_node(existing, &mermaid.parent, id)
+            })
+            .map_err(|code| fail(index, code))?;
+            let objects = chart.objects();
             slots = slots
-                .checked_sub(chart.objects())
+                .checked_sub(objects)
                 .ok_or_else(|| fail(index, ErrorCode::TooLong))?;
-            budget -= chart.objects();
+            budget -= objects;
             names.extend(chart.nodes.iter().map(|node| node.id));
             names.extend(chart.groups.iter().filter_map(|group| group.id));
             charts.push(chart);
@@ -179,6 +183,29 @@ pub(crate) fn expand(
         extras: Arc::new(extras),
         origins,
     })
+}
+
+fn existing_node(objects: &BTreeMap<WireId, Object>, diagram: &WireId, name: &str) -> bool {
+    if objects.is_empty() {
+        return false;
+    }
+    let Ok(id) = WireId::try_from(name.to_owned()) else {
+        return false;
+    };
+    let Some(node) = objects.get(&id).filter(|o| o.kind == Kind::Node) else {
+        return false;
+    };
+    let mut parent = node.parent.as_ref();
+    while let Some(id) = parent {
+        if id == diagram {
+            return true;
+        }
+        parent = objects
+            .get(id)
+            .filter(|o| o.kind == Kind::Diagram)
+            .and_then(|o| o.parent.as_ref());
+    }
+    false
 }
 
 impl Expansion {
@@ -265,23 +292,23 @@ fn compile(
 ) -> Result<(), ErrorCode> {
     let at = |group: Option<usize>| group.map_or(0, |group| group + 1);
     let mut counts = vec![[0_usize; 2]; chart.groups.len() + 1];
-    for node in &chart.nodes {
+    for node in chart.nodes.iter().filter(|node| !node.existing) {
         counts[at(node.owner)][0] += 1;
     }
     let common: Vec<_> = chart
         .edges
         .iter()
         .map(|edge| {
-            lca(
-                chart,
-                chart.nodes[edge.from].owner,
-                chart.nodes[edge.to].owner,
-            )
+            let from = &chart.nodes[edge.from];
+            let to = &chart.nodes[edge.to];
+            if from.existing || to.existing {
+                return None;
+            }
+            let group = lca(chart, from.owner, to.owner);
+            counts[at(group)][1] += 1;
+            Some(group)
         })
         .collect();
-    for &group in &common {
-        counts[at(group)][1] += 1;
-    }
     for [nodes, edges] in counts {
         if nodes > MAX_DIAGRAM_NODES {
             return Err(ErrorCode::OverBudget(Budget::DiagramNodes));
@@ -345,6 +372,9 @@ fn compile(
         ));
     }
     for (node, id) in chart.nodes.iter().zip(&nodes) {
+        if node.existing {
+            continue;
+        }
         put.push(Op::Node(Node {
             id: id.clone(),
             parent: Some(owner(node.owner)),
@@ -375,7 +405,7 @@ fn compile(
         }
         put.push(Op::Edge(Edge {
             id: fresh(),
-            parent: Some(owner(group)),
+            parent: group.map(owner),
             delay: None,
             at_word: None,
             enter: None,
@@ -442,7 +472,8 @@ mod tests {
             {"shape":{"id":"--1.2","kind":"rect","box":[0,0,10,10]}}
         ]}));
         let reserved = BTreeSet::from([WireId::try_from("--1.0".to_owned()).expect("reserved id")]);
-        let result = expand(&original, 1, &reserved, 598).expect("collision-free expansion");
+        let result = expand(&original, 1, &reserved, &BTreeMap::new(), 598)
+            .expect("collision-free expansion");
         let ids: Vec<_> = result
             .run
             .put
@@ -479,8 +510,9 @@ mod tests {
             {"diagram":{"id":"d"}},
             {"mermaid":{"in":"d","src":"flowchart TB\nA\n"}}
         ]});
-        let compile =
-            |value: &Value| expand(&step(value), 1, &BTreeSet::new(), 598).expect("expansion");
+        let compile = |value: &Value| {
+            expand(&step(value), 1, &BTreeSet::new(), &BTreeMap::new(), 598).expect("expansion")
+        };
         let without_reference = compile(&plain);
         let collision = generated_root(&without_reference.run).id.as_str();
         for (case, (parent, put, set, remove)) in [
@@ -548,13 +580,14 @@ mod tests {
                 {"mermaid":{"in":"d","src":src}}
             ]}))
         };
-        let result = expand(&chart(96), 1, &BTreeSet::new(), 599).expect("96 edges");
+        let result =
+            expand(&chart(96), 1, &BTreeSet::new(), &BTreeMap::new(), 599).expect("96 edges");
         assert_eq!(
             result.run.put.len(),
             100,
             "d, the root, two nodes and 96 edges"
         );
-        let error = expand(&chart(97), 1, &BTreeSet::new(), 599)
+        let error = expand(&chart(97), 1, &BTreeSet::new(), &BTreeMap::new(), 599)
             .err()
             .expect("97 edges");
         assert_eq!(
@@ -572,7 +605,8 @@ mod tests {
             {"table":{"id":"d","cols":["C"],"box":[0,0,100,40]}},
             {"mermaid":{"in":"d","src":"flowchart LR\nsubgraph g[Group]\ndirection BT\nA <==>|join| B\nend\n"}}
         ]}));
-        let result = expand(&original, 1, &BTreeSet::new(), 599).expect("expanded source");
+        let result =
+            expand(&original, 1, &BTreeSet::new(), &BTreeMap::new(), 599).expect("expanded source");
         assert_eq!(result.run.put.len(), 6);
         let Some(Extra::Group { title, reverse }) = result.extras.get(&2) else {
             panic!("group facts");

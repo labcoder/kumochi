@@ -149,6 +149,7 @@ impl SceneState {
             &original,
             revision,
             &self.reserved,
+            &self.objects,
             MAX_LIVE_OBJECTS - minimum.objects,
         )?;
         parents::resolve(&mut expansion.run, &self.objects);
