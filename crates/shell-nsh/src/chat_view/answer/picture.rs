@@ -1,13 +1,15 @@
-//! A finished diagram in a settled answer, as a picture card: its code until the picture is drawn, then
-//! the picture on a plate, with Show code under it. Nothing is asked for until the block is
-//! on screen.
+//! A finished diagram in a settled answer, as a picture card: its code until the picture is drawn,
+//! then the picture on a plate, with Show code under it. Nothing is asked for until the block is on
+//! screen.
 
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
 use kumochi_shell_core::strings::{Strings, Text};
+use kumochi_shell_core::svg_check::MAX_BLOCKS_PER_ANSWER;
 use kumochi_shell_core::svg_draw::Fit;
+use kumochi_shell_core::threads::chat::RowKey;
 use nsh_base::text_view::{Block, CustomNode, Document};
 use nsh_base::{
     TextViewClasses, TextViewCodeAction, TextViewCodeActionEvent, TextViewMenuItem, text_view,
@@ -17,12 +19,14 @@ use nsh_core::color::rgb;
 use nsh_core::element::{
     AccessibilityRole, Accessible, Element, ElementRef, Interactive, IntoElement, Memo, Owner,
     ParentElement, Styled, cleanup, computed, dark, dynamic, effect, element_ref, image,
-    pixel_ratio, px, relative, signal, spawn, stored, timer, use_context, view, watch_scroll, when,
+    pixel_ratio, px, relative, signal, spawn, stored, timer, untracked, use_context, view,
+    watch_scroll, when,
 };
 use nsh_core::geometry::{Bounds, Points};
 
+use super::super::Conversation;
 use super::super::pictures::{Form, Ink, Pictures, Shown};
-use super::{COPY_CODE, Notes, copy, copy_face, diagram};
+use super::{COPY_CODE, Names, Notes, copy, copy_face, diagram};
 use crate::ui::button::{COMPACT_LINK_INSET, Kind, compact};
 use crate::ui::theme::{Size, length};
 
@@ -55,21 +59,34 @@ fn fit(width: Points, ratio: f32) -> Option<Fit> {
     Fit::new([side(inside), side(TALLEST)], ratio)
 }
 
+/// What a card needs of the answer's row it is in.
+#[derive(Clone, Copy)]
+pub(super) struct Row {
+    pub(super) conversation: Conversation,
+    pub(super) key: RowKey,
+    pub(super) names: Names,
+}
+
 /// Shows `node`, one of [`diagram::Finished`]'s.
 pub(super) fn card(
     node: &CustomNode,
-    pictures: Pictures,
+    row: Row,
     strings: &Rc<Strings>,
     notes: Notes,
 ) -> impl IntoElement + use<> {
     let (code, copied) = (node.children.clone(), Rc::clone(strings));
     let code = move || code_block(code.clone(), &copied, notes);
-    let Some((kind, source)) = diagram::drawable(node) else {
+    let Some((place, kind, source)) = diagram::drawable(node) else {
         return view().child(code());
     };
-    let source = Arc::<str>::from(source);
+    let (source, pictures) = (Arc::<str>::from(source), row.conversation.pictures);
+    let answer = row.conversation.chat.with(|chat| chat.answer_of(row.key));
+    let above = super::drawable_above(row.conversation, row.key);
+    // An answer's first two are drawn, whatever becomes of them. Its rows can mount in any order.
+    let nth = computed(move || Some(above.get()? + place).filter(|&n| n < MAX_BLOCKS_PER_ANSWER));
     let (frame, width) = (element_ref(), signal(Points(0.0)));
     let form = computed(move || {
+        nth.get()?;
         let ink = match kind {
             diagram::Kind::Svg => Ink::Own,
             diagram::Kind::Mermaid if dark() => Ink::Dusk,
@@ -79,25 +96,46 @@ pub(super) fn card(
     });
     ask_on_screen(frame, pictures, &source, form);
 
-    let of = Arc::clone(&source);
-    let shown = computed(move || pictures.shown(&of, form.get()));
-    let of = Arc::clone(&source);
-    let reads = computed(move || pictures.reads_code(&of));
-    let (plain, words) = (strings.get(Text::ChatDiagram), Rc::clone(strings));
+    let shown = computed(move || nth.get().and_then(|_| pictures.shown(&source, form.get())));
+    let at = move || nth.get().map(|n| (answer, n));
+    let reads = computed(move || at().is_some_and(|at| pictures.reads_code(at)));
+    // The code goes only once the focus has left it, so a picture landing never drops the focus.
+    let (block, held) = (element_ref(), signal(false));
+    block.on_focus_in(move || held.set(true));
+    block.on_focus_out(move || held.set(false));
+    let plain = strings.get(Text::ChatDiagram);
+    let face = computed(move || {
+        let shown = shown.get().filter(|_| !reads.get() && !held.get())?;
+        let name = shown.title.clone().unwrap_or_else(|| plain.clone());
+        Some((shown, name))
+    });
+    effect(move || {
+        let Some((_, name)) = face.get() else {
+            return;
+        };
+        row.names.update(|names| drop(names.insert(place, name)));
+        cleanup(move || {
+            if let Some(mut names) = untracked(|| row.names.try_get()) {
+                names.remove(&place);
+                row.names.set(names);
+            }
+        });
+    });
+    let words = Rc::clone(strings);
     view()
         .w_full()
         .element_ref(&frame)
         .on_layout(move |bounds: &Bounds<Points>| width.set(bounds.size.width))
         .child(dynamic(move || {
-            shown.get().filter(|_| !reads.get()).map_or_else(
-                || code().into_element(),
-                |s| plate(s, &plain).into_element(),
+            face.get().map_or_else(
+                || view().element_ref(&block).child(code()).into_element(),
+                |(shown, name)| plate(shown, name).into_element(),
             )
         }))
         .child(when(
-            move || shown.with(Option::is_some),
+            move || face.with(Option::is_some) || (reads.get() && shown.with(Option::is_some)),
             move || {
-                let (source, words) = (Arc::clone(&source), Rc::clone(&words));
+                let words = Rc::clone(&words);
                 let label = move || {
                     words.get(if reads.get() {
                         Text::ChatShowPicture
@@ -108,7 +146,11 @@ pub(super) fn card(
                 view().flex_row().pt(px(4.0)).child(
                     compact(label, Kind::Link, || false)
                         .ml(px(-COMPACT_LINK_INSET))
-                        .on_press(move || pictures.turn(&source)),
+                        .on_press(move || {
+                            if let Some(at) = untracked(at) {
+                                pictures.turn(at);
+                            }
+                        }),
                 )
             },
         ))
@@ -127,10 +169,8 @@ fn ask_on_screen(
     };
     let of = Arc::clone(source);
     effect(move || {
-        if let Some(form) = form.get() {
-            let (life, of) = (pictures.hold(&of, form), Arc::clone(&of));
-            cleanup(move || pictures.release(life, &of, form));
-        }
+        let card = pictures.hold(&of, form.get());
+        cleanup(move || pictures.release(card));
     });
     let (owner, looking) = (Owner::current(), stored(false));
     let of = Arc::clone(source);
@@ -167,9 +207,8 @@ fn ask_on_screen(
     clippy::cast_precision_loss,
     reason = "a picture's side is at most 2,048"
 )]
-fn plate(shown: Shown, plain: &str) -> impl IntoElement + use<> {
+fn plate(shown: Shown, name: String) -> impl IntoElement + use<> {
     let [width, height] = shown.size.map(|side| side as f32);
-    let name = shown.title.unwrap_or_else(|| plain.to_owned());
     view()
         .self_start()
         .max_w(relative(1.0))

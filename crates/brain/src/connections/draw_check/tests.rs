@@ -133,8 +133,9 @@ fn the_recorded_y_squared_call_opens_upward() {
     let recorded: serde_json::Value =
         serde_json::from_str(RECORDED[1]).expect("the recorded call is JSON");
     let begin = serde_json::to_vec(&recorded["records"][0]).expect("the begin record");
-    let Record::Begin(begin) =
-        crate::dispatch::validate_draw_record(&begin).expect("a typed begin")
+    let Record::Begin(begin) = crate::dispatch::validate_draw_record(&begin, 0)
+        .expect("a typed begin")
+        .record
     else {
         panic!("the recorded scene begins");
     };
@@ -143,8 +144,9 @@ fn the_recorded_y_squared_call_opens_upward() {
     let mut view = SceneView::new(&LayoutState::new(&state), 0);
     let mut frame = Frame::new();
     let step = recorded["records"][1].to_string();
-    let Record::Step(step) =
-        crate::dispatch::validate_draw_record(step.as_bytes()).expect("a typed step")
+    let Record::Step(step) = crate::dispatch::validate_draw_record(step.as_bytes(), 1)
+        .expect("a typed step")
+        .record
     else {
         panic!("the recorded step is a step");
     };

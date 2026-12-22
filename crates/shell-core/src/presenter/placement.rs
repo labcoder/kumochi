@@ -8,7 +8,7 @@ use kumochi_scene::{
     geom::Rect,
     layout::{CardBand, CardRect, LayoutState, SurfaceGeometry},
     record::{Others, ScreenDisplay, Surface},
-    theme::Theme,
+    theme::{PLATE_OPACITY, Theme},
 };
 
 use super::{Frames, Presenter, paint::Slot, preview::restage_preview};
@@ -21,7 +21,7 @@ type Obstacle = (CardRect, CardBand);
 pub struct Backing {
     /// The card rect, the placed extent plus [`kumochi_scene::layout::CARD_PAD`] each side.
     pub card: CardRect,
-    /// Its fill: the drawing palette's surface at [`BACKING_OPACITY`].
+    /// Its fill: the drawing palette's surface at [`PLATE_OPACITY`].
     pub paint: Paint,
     /// Its corner radius.
     pub radius: f32,
@@ -29,8 +29,6 @@ pub struct Backing {
 
 /// A backing card's corner radius, in stage logical pixels [designer's number].
 pub const BACKING_RADIUS: f32 = 12.0;
-/// The backing's fill opacity: the surface, light enough to read ink over any desktop.
-const BACKING_OPACITY: f32 = 0.92;
 
 impl Backing {
     /// The backing of `view` in `theme`, or none when it isn't a standalone diagram. The card is
@@ -39,7 +37,7 @@ impl Backing {
         let card = view.card()?;
         view.layout().standalone_diagram().then_some(Self {
             card,
-            paint: Paint::from(theme.surface).faded(BACKING_OPACITY),
+            paint: Paint::from(theme.surface).faded(PLATE_OPACITY),
             radius: BACKING_RADIUS,
         })
     }

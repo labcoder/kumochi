@@ -79,6 +79,8 @@ struct Editor {
     slot: SlotKey,
     source: Source,
     field: Vec<u32>,
+    /// The words of the write it applied last, which late words are merged from.
+    took: Vec<u32>,
     mounted: bool,
     /// False while its entry waits for the writer's snapshot: the view keeps it read-only.
     ready: bool,
@@ -266,7 +268,12 @@ impl World {
         let editor = &mut self.editors[i];
         // A fill lands only on an empty field.
         let refused = self.fills.contains(&write.id) && !editor.field.is_empty();
-        if refused || write.if_at.is_some_and(|at| at != editor.source) {
+        // Late words join a field typed on since the write they name, as the box merges them.
+        let late = write.late
+            && write.if_at.is_some_and(|at| {
+                at.editor == editor.id && at.basis == editor.source.basis && editor.ready
+            });
+        if refused || !late && write.if_at.is_some_and(|at| at != editor.source) {
             editor.kept_sent |= clear;
             self.answers.push(Answered {
                 id: write.id,
@@ -276,14 +283,24 @@ impl World {
             });
             return;
         }
-        let old = std::mem::replace(&mut editor.field, parse(&write.words));
+        let words = parse(&write.words);
+        let joined: Vec<u32> = (words.iter().copied())
+            .filter(|w| late && !editor.took.contains(w) && !editor.field.contains(w))
+            .collect();
+        let field = if late {
+            editor.field.iter().copied().chain(joined.clone()).collect()
+        } else {
+            words.clone()
+        };
+        let old = std::mem::replace(&mut editor.field, field);
         editor.kept_sent = took_sent;
         editor.ready = true;
         editor.source = Source {
             editor: editor.id,
             basis: write.generation,
-            edits: 0,
+            edits: u32::from(editor.field != words),
         };
+        editor.took = words;
         let landed: Vec<u32> = editor
             .field
             .iter()
@@ -302,6 +319,9 @@ impl World {
             self.shown_twice.remove(at);
         }
         self.shown_twice.extend(&landed);
+        // A late key that joined a field may no longer go missing.
+        self.disposed.retain(|w| !joined.contains(w));
+        self.withdrawn.retain(|w| !joined.contains(w));
         self.answers.push(Answered {
             id: write.id,
             editor: write.editor,
@@ -940,6 +960,7 @@ impl World {
                 edits: 0,
             },
             kept_sent: false,
+            took: Vec::new(),
             field: Vec::new(),
             mounted,
             ready: false,

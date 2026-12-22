@@ -2,17 +2,16 @@
 //! closed. An answer that ended inside its fence can still hold a body that reads as a whole
 //! diagram, and the document keeps no trace of the missing closer, so this is told from the source.
 
-use std::cell::Cell;
+use std::collections::BTreeMap;
 
-use kumochi_shell_core::svg_check::MAX_BLOCKS_PER_ANSWER;
 use nsh_base::text_view::{
-    Block, CodeBlock, CustomNode, MarkdownPlugin, ParseContext, mdast::Node,
+    Block, CodeBlock, CustomNode, Document, Inline, MarkdownPlugin, ParseContext, mdast::Node,
 };
 
 /// The name of the node a finished diagram's code block sits in.
 pub(super) const NODE: &str = "diagram";
-/// Marks the nodes that may show as a picture, with their [`Kind`].
-const DRAWABLE: &str = "drawable";
+/// A diagram's place among those of its text, from 0. A node without one never shows as a picture.
+const PLACE: &str = "place";
 
 /// What a finished diagram is written in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -32,30 +31,66 @@ impl Kind {
             None
         }
     }
-
-    const fn name(self) -> &'static str {
-        match self {
-            Self::Svg => "svg",
-            Self::Mermaid => "mermaid",
-        }
-    }
 }
 
 /// Puts each finished diagram's code block in a node named [`NODE`], which shows, copies and reads
-/// as the code block alone does. One reads one answer, and counts the diagrams it may draw: a later one
-/// stays code unread, however the earlier ones turn out.
-#[derive(Default)]
-pub(super) struct Finished {
-    seen: Cell<usize>,
+/// as the code block alone does.
+pub(super) struct Finished;
+
+/// Numbers the diagrams of `document` in the order they are written, and returns how many there are.
+/// One in a footnote gets no number and stays code: the parser reads those last, in the order they
+/// are referred to.
+pub(super) fn number(document: &mut Document) -> usize {
+    let mut count = 0;
+    each(&mut document.blocks, &mut |node| {
+        node.attributes.insert(PLACE.into(), count.to_string());
+        count += 1;
+    });
+    count
 }
 
-/// The kind and source of a node that may show as a picture.
-pub(super) fn drawable(node: &CustomNode) -> Option<(Kind, &str)> {
+/// The place, kind and source of a numbered diagram.
+pub(super) fn drawable(node: &CustomNode) -> Option<(usize, Kind, &str)> {
+    let place = node.attributes.get(PLACE)?.parse().ok()?;
     let [Block::CodeBlock(code)] = node.children.as_slice() else {
         return None;
     };
-    let kind = Kind::of(node.attributes.get(DRAWABLE)?, &code.code)?;
-    Some((kind, &code.code))
+    let kind = Kind::of(code.language.as_deref()?, &code.code)?;
+    Some((place, kind, &code.code))
+}
+
+/// What a reader hears of `document`, with the diagrams in `shown` by the name of their picture and
+/// every other one as its code.
+pub(super) fn spoken(document: &Document, shown: &BTreeMap<usize, String>) -> String {
+    if shown.is_empty() {
+        return document.plain_text();
+    }
+    let mut document = document.clone();
+    each(&mut document.blocks, &mut |node| {
+        let name = drawable(node).and_then(|(place, ..)| shown.get(&place));
+        if let Some(text) = name.cloned() {
+            node.content = vec![Inline::Text { text }];
+        }
+    });
+    document.plain_text()
+}
+
+/// Visits the finished diagrams in `blocks`, in the order they are written.
+fn each(blocks: &mut [Block], visit: &mut dyn FnMut(&mut CustomNode)) {
+    for block in blocks {
+        match block {
+            Block::Custom(node) if node.name == NODE => visit(node),
+            Block::Blockquote { children, .. } | Block::Details { children, .. } => {
+                each(children, visit);
+            }
+            Block::List { items, .. } => {
+                for item in items {
+                    each(&mut item.children, visit);
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 impl MarkdownPlugin for Finished {
@@ -67,17 +102,15 @@ impl MarkdownPlugin for Finished {
         let Node::Code(code) = node else {
             return None;
         };
-        let kind = Kind::of(code.lang.as_deref()?, &code.value)?;
+        Kind::of(code.lang.as_deref()?, &code.value)?;
         if !closed(cx.node_source(node)?, &code.value) {
             return None;
         }
         let mut block = CodeBlock::new(code.lang.clone(), code.value.clone());
         block.meta.clone_from(&code.meta);
-        let mut node = CustomNode::new(NODE).with_children(vec![Block::CodeBlock(block)]);
-        if self.seen.replace(self.seen.get() + 1) < MAX_BLOCKS_PER_ANSWER {
-            node = node.with_attribute(DRAWABLE, kind.name());
-        }
-        Some(Block::Custom(node))
+        Some(Block::Custom(
+            CustomNode::new(NODE).with_children(vec![Block::CodeBlock(block)]),
+        ))
     }
 }
 
@@ -183,26 +216,42 @@ mod tests {
     }
 
     #[test]
-    fn an_answers_first_two_diagrams_are_drawable() {
-        let svg = |n: usize| format!("```svg\n<svg id=\"{n}\"/>\n```\n\n");
-        let mermaid = format!("```mermaid\n{CHART}\n```\n\n");
-        let whole = [svg(1), mermaid.clone(), svg(2), mermaid.clone()].concat();
-        let sources = |markdown: &str| -> Vec<(Kind, String)> {
-            read(markdown)
-                .blocks
-                .iter()
-                .filter_map(|block| match block {
-                    Block::Custom(node) => {
-                        super::drawable(node).map(|(kind, source)| (kind, source.to_owned()))
-                    }
-                    _ => None,
-                })
-                .collect()
+    fn svgs_are_numbered_as_written_and_no_other_diagram_is() {
+        let svg = |n: usize| format!("```svg\n<svg id=\"{n}\"/>\n```");
+        let whole = format!(
+            "[^late]: Noted\n\n    {}\n\n```mermaid\n{CHART}\n```\n\n- {}\n\n> {}\n\n\
+             Said[^late]\n\n{}",
+            svg(9).replace('\n', "\n    "),
+            svg(0).replace('\n', "\n  "),
+            svg(1).replace('\n', "\n> "),
+            svg(2),
+        );
+        let mut document = read(&whole);
+        let mut found = Vec::new();
+        super::each(&mut document.blocks, &mut |node| {
+            found.extend(super::drawable(node).map(|(place, source)| (place, source.to_owned())));
+        });
+        let expected = [0, 1, 2].map(|n| (n, format!("<svg id=\"{n}\"/>")));
+        assert_eq!(found, expected);
+        let [footnote] = document.footnotes.as_slice() else {
+            panic!("one footnote");
         };
-        let one = (Kind::Svg, "<svg id=\"1\"/>".to_owned());
-        let chart = (Kind::Mermaid, CHART.to_owned());
-        assert_eq!(sources(&whole), [one, chart.clone()]);
-        assert_eq!(sources(&mermaid), [chart], "each answer counts its own");
+        assert!(footnote.children.iter().all(|block| match block {
+            Block::Custom(node) => super::drawable(node).is_none(),
+            _ => true,
+        }));
+    }
+
+    #[test]
+    fn a_reader_hears_a_shown_picture_by_its_name_where_it_stands() {
+        let svg = |n: usize| format!("```svg\n<svg id=\"{n}\"/>\n```");
+        let document = read(&format!("One\n\n{}\n\nTwo\n\n{}", svg(0), svg(1)));
+        let shown = [(0, "A wheel".to_owned())].into();
+        assert_eq!(
+            super::spoken(&document, &shown),
+            "One\n\nA wheel\n\nTwo\n\n<svg id=\"1\"/>"
+        );
+        assert_eq!(super::spoken(&document, &[].into()), document.plain_text());
     }
 
     #[test]

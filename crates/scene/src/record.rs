@@ -9,6 +9,7 @@ use crate::{
     },
     text::{Bounded, Finite, Number, Source, Text},
 };
+pub(crate) use mixed::COLOR_ALIASES;
 pub use mixed::{Anchor, Cell, Color, KeyValue, Point, Rgb, ScreenDisplay, Start, Target, Token};
 use serde::{Deserialize, Serialize, Serializer, ser::SerializeStruct};
 use std::fmt;
@@ -100,7 +101,7 @@ pub struct Begin {
 impl Begin {
     /// Whether this header continues a scene stored under `stored`. Title and alt describe the
     /// drawing and may be restated differently, `others` acts only when a scene is created, and
-    /// a left-out size keeps the stored canvas; every other field identifies it.
+    /// an overlay always keeps its stored canvas. Other surfaces still check an explicit size.
     #[must_use]
     pub fn continues(&self, stored: &Self) -> bool {
         // shortcut: the stored title and alt keep their first text and can go stale after an edit; store the latest once a stale description shows.
@@ -117,7 +118,7 @@ impl Begin {
         *v == stored.v
             && *scene == stored.scene
             && *surface == stored.surface
-            && (size.is_none() || *size == stored.size)
+            && (stored.surface == Surface::Overlay || size.is_none() || *size == stored.size)
             && *display == stored.display
     }
 }

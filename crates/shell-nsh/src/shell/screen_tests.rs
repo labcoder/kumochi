@@ -43,6 +43,10 @@ const LIFETIME: Duration = Duration::from_secs(3);
 /// Where the pointer is at recognition and at release, on the test's primary display.
 const ORIGIN: PhysicalPoint = PhysicalPoint([640, 320]);
 const ACROSS: PhysicalPoint = PhysicalPoint([900, 320]);
+const PRIMARY_BOUNDS: PhysicalRect = PhysicalRect {
+    origin: [0, 0],
+    size: [2560, 1440],
+};
 /// The input counter before the cover's first answer.
 const BASE: i64 = 1_000;
 /// The slots this shell has windows in.
@@ -384,18 +388,21 @@ fn unread_on(
     link: LinkHandle,
     cuts: CutView,
 ) -> (Shell, fixture::Stage, Receiver<ControlToBrain>) {
+    unread_with(now, link, cuts, Box::new(|_| {}))
+}
+
+fn unread_with(
+    now: Instant,
+    link: LinkHandle,
+    cuts: CutView,
+    spawn: crate::drawing::Spawn,
+) -> (Shell, fixture::Stage, Receiver<ControlToBrain>) {
     let (mut shell, heard) = connected_on(now, link, cuts);
     let (painter, stage) = fixture::painter();
-    let mut drawings = Drawings::new(staged(), painter, Box::new(|_| {}), system_dark);
+    let mut drawings = Drawings::new(staged(), painter, spawn, system_dark);
     drawings.cursor = Box::new(|| None);
     drawings.display_at = |_| None;
-    drawings.primary = || {
-        let display = PhysicalRect {
-            origin: [0, 0],
-            size: [2560, 1440],
-        };
-        Some((display, 1.0))
-    };
+    drawings.primary = || Some((PRIMARY_BOUNDS, 1.0));
     shell.scenes = Scenes::Drawn(Box::new(drawings));
     // The host's display is placed once its drawings are in place, as the root reports it.
     shell.native(NativeEvent::Display(Changed::default()), now);
@@ -826,6 +833,114 @@ fn a_drawn_hold_waits_for_its_frozen_frame_and_releases_only_that_faded_ink() {
     assert!((resumed_at(before)..=resumed_at(after)).contains(&resumed));
 }
 
+fn hold_over_a_drawing() -> (Shell, Receiver<ControlToBrain>, LeaseGeneration, Instant) {
+    use crate::drawing::tests::{Jobs, queued};
+
+    let now = Instant::now();
+    let jobs = Jobs::default();
+    let (mut shell, stage, heard) = unread_with(
+        now,
+        LinkHandle::detached(),
+        CutView::default(),
+        queued(&jobs),
+    );
+    shell.drive(|driver| {
+        driver.connected();
+        driver.described(1, &Bounded::default());
+    });
+    answer_choice(&mut shell, &heard, SavedChoice::Inherit, now);
+    let dock = DockGeometry::new(Position::TopLeft, [0, 0, 2560, 1440], 1.0, None)
+        .expect("the dock fits the test display");
+    shell.native(NativeEvent::DockPlaced(Some(dock)), now);
+    shell.native(NativeEvent::Front(u32::MAX - 1, now), now);
+    super::super::drawing_tests::dismissible_drawing(&mut shell);
+    super::super::drawing_tests::show_on(&mut shell, &jobs, &stage, |host, request| {
+        stage.opened_on(
+            host,
+            request,
+            kumochi_render::Opened {
+                origin: PRIMARY_BOUNDS.origin,
+                size: PRIMARY_BOUNDS.size,
+                scale: 1.0,
+                excluded: None,
+            },
+        )
+    });
+    assert!(matches!(&shell.scenes, Scenes::Drawn(drawings) if
+        drawings.offer_dismissal(1).is_some()));
+
+    let down = Instant::now();
+    let up = down + Duration::from_millis(1);
+    let join = listening_at(&mut shell, G1, Some(ReleasePointer(ORIGIN)), down);
+    let Scenes::Drawn(drawings) = &mut shell.scenes else {
+        unreachable!("the shell draws");
+    };
+    drawings.cursor = Box::new(move || Some((ACROSS, down)));
+    shell.stage_at(stage.tick_at(down, Some(Duration::from_millis(8))), down);
+    shell.drawn();
+    shell.stage_at(stage.hold_answer(0, None).expect("moving hold frame"), down);
+    assert!(matches!(&shell.scenes, Scenes::Drawn(drawings) if
+        drawings.offer_dismissal(1).is_none()));
+    release(&mut shell, ACROSS, up);
+    shell.drawn();
+    shell.stage_at(
+        stage.hold_answer(1, Some(up)).expect("frozen hold frame"),
+        up,
+    );
+
+    let excludes = snapshots(&mut shell, up);
+    land(&mut shell, excludes, up);
+    let exclude = drawing_exclude(&stage);
+    drawing_excluded(&mut shell, &stage, exclude, up);
+    let lease = start(&mut shell).expect("the frozen frame admits the watch");
+    receipt(&mut shell, join, up);
+    assert_eq!(counts(&told(&heard)), (0, 0), "still waiting for the watch");
+    (shell, heard, lease, up)
+}
+
+#[test]
+fn an_app_switch_with_a_drawing_up_refuses_the_frozen_capture() {
+    let (mut shell, heard, lease, up) = hold_over_a_drawing();
+    let switched = up + Duration::from_millis(1);
+    shell.native(NativeEvent::Front(u32::MAX, switched), switched);
+    shell.drawn();
+    settle(&mut shell, &mut drop, &mut drop);
+    watch_started(&mut shell, lease, switched);
+
+    let sent: Vec<_> = std::iter::from_fn(|| heard.try_recv().ok()).collect();
+    assert!(sent.contains(&ControlToBrain::ClearScenes {
+        scene_ids: vec![SceneId(1)],
+    }));
+    assert_eq!(counts(&sent), (0, 1), "the words go without a picture");
+    assert!(!shell.ready_to_release(lease, switched));
+}
+
+#[test]
+fn a_drawing_can_be_listed_while_the_released_trail_fades() {
+    use kumochi_shell_core::presenter::DismissTarget;
+
+    let (mut shell, heard, lease, up) = hold_over_a_drawing();
+    let choices = |shell: &Shell| {
+        let Scenes::Drawn(drawings) = &shell.scenes else {
+            unreachable!("the shell draws");
+        };
+        drawings.offer_dismissal(1).map(|offer| offer.targets)
+    };
+    watch_started(&mut shell, lease, up);
+    assert_eq!(counts(&told(&heard)), (1, 1));
+    assert!(choices(&shell).is_none(), "still frozen during capture");
+    shell.apply(LinkEvent::CaptureDone {
+        generation: 1,
+        capture_for: CaptureFor::Gesture(G1),
+    });
+    assert!(matches!(&shell.scenes, Scenes::Drawn(drawings) if
+        drawings.hold_line().is_some_and(|line| line.frozen_at.is_none())));
+    assert!(matches!(
+        choices(&shell).as_deref(),
+        Some([(DismissTarget::Card(SceneId(1)), _)])
+    ));
+}
+
 #[test]
 fn an_opaque_hold_clears_on_its_capture_done_without_starting_a_fade() {
     let up = Instant::now();
@@ -904,6 +1019,82 @@ fn a_drawn_hold_has_two_refresh_intervals_to_freeze_or_releases_voice_only() {
     assert_eq!(counts(&told(&heard)), (0, 1));
     shell.due(bound);
     assert_eq!(counts(&told(&heard)), (0, 0));
+}
+
+#[cfg(windows)]
+#[test]
+fn an_earlier_pump_wake_keeps_the_frozen_receipt_wait_fine_during_dispatch() {
+    use kumochi_shell_core::presenter::owner::{Port as _, WakeKind};
+
+    use crate::platform::fine_held;
+
+    thread_local! {
+        static DURING_WAKE: Cell<Option<usize>> = const { Cell::new(None) };
+    }
+
+    let early = Instant::now();
+    let down = early + Duration::from_secs(60);
+    let up = down + Duration::from_millis(1);
+    let (mut shell, stage, _heard) = screen_ready(down);
+    let (_join, _) = screen_hold(&mut shell, &stage, down);
+    let Scenes::Drawn(drawings) = &mut shell.scenes else {
+        unreachable!("the shell draws");
+    };
+    drawings.cursor = Box::new(move || Some((ACROSS, down)));
+    shell.stage_at(stage.tick_at(down, Some(Duration::from_millis(8))), down);
+    shell.drawn();
+    release(&mut shell, ACROSS, up);
+    let bound = up + Duration::from_millis(16);
+    assert_eq!(shell.picture_due(), Some(bound));
+    shell.drive(|driver| driver.arm_watchdog(Some((early, WakeKind::AuthoredRest))));
+    let Scenes::Drawn(drawings) = &mut shell.scenes else {
+        unreachable!("the shell draws");
+    };
+    drawings.primary = || {
+        if DURING_WAKE.get().is_none() {
+            DURING_WAKE.set(Some(fine_held()));
+        }
+        Some((PRIMARY_BOUNDS, 1.0))
+    };
+
+    let (links, input) = async_channel::unbounded();
+    let (_natives, natives) = async_channel::unbounded();
+    let (_sink, events) = crate::drawing::route();
+    let fired = Cell::new(false);
+    let mut cx = Context::from_waker(Waker::noop());
+    let mut pumping = pin!(run(
+        shell,
+        input,
+        natives,
+        Some(Stage {
+            events,
+            timer: |at| {
+                let fired = &fired;
+                poll_fn(move |_| {
+                    if at == early && fired.replace(false) {
+                        Poll::Ready(())
+                    } else {
+                        Poll::Pending
+                    }
+                })
+            },
+        }),
+        super::super::tests::WIRED,
+        |_| {},
+        |_| {},
+    ));
+    assert!(pumping.as_mut().poll(&mut cx).is_pending());
+    assert_eq!(fine_held(), 1, "one guard before the earlier wake");
+
+    DURING_WAKE.set(None);
+    fired.set(true);
+    assert!(pumping.as_mut().poll(&mut cx).is_pending());
+    assert_eq!(DURING_WAKE.get(), Some(1), "still fine during the wake");
+    assert_eq!(fine_held(), 1, "one guard for the remaining freeze wait");
+
+    links.close();
+    assert_eq!(pumping.as_mut().poll(&mut cx), Poll::Ready(()));
+    assert_eq!(fine_held(), 0, "no guard when the pump exits");
 }
 
 #[test]
@@ -2547,6 +2738,13 @@ fn a_stable_secondary_display_releases_without_the_primary_trail() {
             assert!(start(&mut shell).is_none(), "no watch while waiting");
             shell.stage_at(accepted, now);
         }
+        let Scenes::Drawn(drawings) = &shell.scenes else {
+            unreachable!("the shell draws");
+        };
+        assert!(
+            drawings.hold_line().is_none(),
+            "the primary trail ends when the secondary release can proceed"
+        );
         let excludes = snapshots(&mut shell, now);
         land(&mut shell, excludes, now);
         let exclude = drawing_exclude(&stage);
@@ -2616,6 +2814,44 @@ fn a_refused_primary_stroke_cannot_release_on_a_stable_secondary_display() {
         assert!(start(&mut shell).is_none(), "no capture watch started");
         assert_eq!(counts(&told(&heard)), (0, 1), "voice only");
     }
+}
+
+#[test]
+fn a_fenced_primary_success_cannot_admit_a_pending_secondary_release() {
+    let now = Instant::now();
+    let (mut shell, stage, heard) = screen_ready(now);
+    let (join, _) = screen_hold(&mut shell, &stage, now);
+    let Scenes::Drawn(drawings) = &mut shell.scenes else {
+        unreachable!("the shell draws");
+    };
+    drawings.display_at = |_| {
+        Some((
+            PhysicalRect {
+                origin: [-1920, 0],
+                size: [1920, 1080],
+            },
+            1.25,
+        ))
+    };
+    drawings.cursor = Box::new(move || Some((ACROSS, now)));
+    shell.stage_at(stage.tick_at(now, None), now);
+    shell.drawn();
+    let accepted = stage.hold_answer(0, None).expect("a moving primary frame");
+    told(&heard);
+
+    let up = now + Duration::from_nanos(1);
+    release(&mut shell, PhysicalPoint([-320, 180]), up);
+    assert_eq!(shell.picture_due(), Some(up + Duration::from_millis(34)));
+    shell.drive(|driver| kumochi_shell_core::presenter::owner::Port::cut(driver));
+    shell.drawn();
+    receipt(&mut shell, join, up);
+    assert_eq!(counts(&told(&heard)), (0, 0), "still waiting for the mask");
+
+    shell.stage_at(accepted, up);
+    assert_eq!(shell.picture_due(), None);
+    assert!(exclusions(&mut shell).is_empty(), "no cover without proof");
+    assert!(start(&mut shell).is_none(), "no capture watch started");
+    assert_eq!(counts(&told(&heard)), (0, 1), "voice only");
 }
 
 #[test]

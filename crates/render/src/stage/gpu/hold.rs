@@ -2,7 +2,10 @@
 
 use std::{num::NonZeroU32, time::Instant};
 
-use kumochi_protocol::geometry::{TRAIL_FADE_MS, TRAIL_SOLID_MS, trail_first};
+use kumochi_protocol::{
+    geometry::{DisplayRef, TRAIL_FADE_MS, TRAIL_SOLID_MS, trail_first},
+    message::GestureId,
+};
 
 use super::{
     FORMAT, Gpu, GpuFailure, Held, LineOwner, PIECE_WORDS, SAMPLES, StageSlot, Surface,
@@ -53,6 +56,24 @@ struct Stamp {
     frozen: bool,
 }
 
+pub(super) struct Opaque {
+    gesture: GestureId,
+    display: DisplayRef,
+    start: Instant,
+    width_bits: u32,
+    revision: u64,
+    presented: bool,
+}
+
+impl Opaque {
+    fn matches(&self, hold: HoldLine<'_>) -> bool {
+        self.gesture == hold.gesture
+            && self.display == hold.display
+            && self.start == hold.start
+            && self.width_bits == hold.width.to_bits()
+    }
+}
+
 pub(super) struct Mask {
     pub(super) image: [u32; 2],
     pub(super) held: Held,
@@ -70,8 +91,14 @@ pub(super) struct Pipelines {
 
 impl Gpu {
     pub(crate) fn clear_live_hold(&mut self) {
-        if matches!(self.line_owner, LineOwner::Hold) || self.active_hold().is_some() {
+        if matches!(self.line_owner, LineOwner::Opaque(_)) || self.active_hold().is_some() {
             self.clear_line();
+        }
+    }
+
+    pub(crate) fn confirm_opaque_hold(&mut self) {
+        if let LineOwner::Opaque(stroke) = &mut self.line_owner {
+            stroke.presented = true;
         }
     }
 
@@ -90,18 +117,15 @@ impl Gpu {
         at: Instant,
         image: [u32; 2],
     ) -> Option<Result<HoldPaint, ()>> {
-        self.line_owner = LineOwner::Standalone;
         match self.stage_live_hold(hold, revision, at, image) {
-            Ok(elapsed) => Some(Ok(HoldPaint::Timed(elapsed))),
-            Err(failure) => {
+            Ok(elapsed) => {
+                self.line_owner = LineOwner::Standalone;
+                Some(Ok(HoldPaint::Timed(elapsed)))
+            }
+            Err(GpuFailure::Budget) => self.write_opaque_hold(mesh, hold, revision, image),
+            Err(_) => {
                 self.clear_line();
-                if failure != GpuFailure::Budget {
-                    return Some(Err(()));
-                }
-                if mesh.building() {
-                    return None;
-                }
-                Some(self.write_opaque_hold(mesh, hold, image))
+                Some(Err(()))
             }
         }
     }
@@ -110,23 +134,55 @@ impl Gpu {
         &mut self,
         mesh: &mut Mesh,
         hold: HoldLine<'_>,
+        revision: u64,
         image: [u32; 2],
-    ) -> Result<HoldPaint, ()> {
-        if !hold.samples.is_sorted_by_key(|sample| sample.born_ms) {
-            return Err(());
+    ) -> Option<Result<HoldPaint, ()>> {
+        let presented = match &self.line_owner {
+            LineOwner::Opaque(stroke) if stroke.presented && stroke.matches(hold) => {
+                Some(stroke.revision)
+            }
+            _ => None,
+        };
+        if presented == Some(revision) {
+            return Some(Ok(HoldPaint::Opaque));
         }
+        if presented.is_some_and(|old| revision < old)
+            || !hold.samples.is_sorted_by_key(|sample| sample.born_ms)
+            || hold
+                .samples
+                .iter()
+                .any(|sample| (0..2).any(|axis| u32::from(sample.offset[axis]) >= image[axis]))
+        {
+            self.clear_line();
+            return Some(Err(()));
+        }
+        if mesh.building() {
+            if hold.frozen_at.is_some() || presented.is_none() {
+                self.clear_line();
+            }
+            return None;
+        }
+        self.clear_line();
         let mut points = [[0.0; 2]; ROUND_POINTS];
         for (point, sample) in points.iter_mut().zip(hold.samples) {
-            if (0..2).any(|axis| u32::from(sample.offset[axis]) >= image[axis]) {
-                return Err(());
-            }
             *point = sample.offset.map(|at| f32::from(at) + 0.5);
         }
-        mesh.hold_line(&points[..hold.samples.len()], hold.width)
-            .map_err(|_| ())?;
-        self.write_line(mesh).map_err(|_| ())?;
-        self.line_owner = LineOwner::Hold;
-        Ok(HoldPaint::Opaque)
+        if mesh
+            .hold_line(&points[..hold.samples.len()], hold.width)
+            .is_err()
+            || self.write_line_slot(mesh).is_err()
+        {
+            return Some(Err(()));
+        }
+        self.line_owner = LineOwner::Opaque(Opaque {
+            gesture: hold.gesture,
+            display: hold.display,
+            start: hold.start,
+            width_bits: hold.width.to_bits(),
+            revision,
+            presented: false,
+        });
+        Some(Ok(HoldPaint::Opaque))
     }
 
     fn stage_live_hold(
@@ -226,7 +282,10 @@ impl Gpu {
             }
         }
         let result = self.stage_hold_mask(hold, at, image);
-        if result.is_err() {
+        if result.is_err()
+            && !(result == Err(GpuFailure::Budget)
+                && matches!(self.line_owner, LineOwner::Opaque(_)))
+        {
             self.clear_line();
         }
         result

@@ -8,7 +8,9 @@ use crate::id::Ms;
 use crate::limits::{
     MAX_COORD, MAX_ID_CHARS, MAX_MOTION_MS, MAX_SOURCE_BYTES, MAX_STEPS, MAX_TEXT_CHARS,
 };
-use crate::record::{Anchor, Cell, Color, KeyValue, Point, Start, Target, Token, Version};
+use crate::record::{
+    Anchor, COLOR_ALIASES, Cell, Color, KeyValue, Point, Start, Target, Token, Version,
+};
 use crate::text::{Bounded, Number};
 use crate::{Finite, Record, Source, Text, WireId};
 
@@ -26,6 +28,11 @@ fn envelope_schema() -> serde_json::Value {
     let mut schema = schemars::schema_for!(Envelope).to_value();
     if let Some(required) = schema["$defs"]["Begin"]["required"].as_array_mut() {
         required.retain(|field| field != "v" && field != "surface");
+    }
+    for name in ["Step", "Edge"] {
+        if let Some(required) = schema["$defs"][name]["required"].as_array_mut() {
+            required.retain(|field| field != "id");
+        }
     }
     schema
 }
@@ -112,6 +119,7 @@ schema!(Target, generator => json_schema!({"anyOf": [
 ]}));
 schema!(Color, generator => json_schema!({"anyOf": [
     generator.subschema_for::<Token>(),
+    {"enum": COLOR_ALIASES.map(|(alias, _)| alias)},
     {"type": "string", "pattern": "^#[0-9a-fA-F]{6}$"}
 ]}));
 schema!(Cell, generator => json_schema!({"anyOf": [
