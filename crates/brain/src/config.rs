@@ -26,7 +26,7 @@ use tuning::{
     ContextTuning, DrawingTuning, GitHubTuning, ModelTuning, OAuthTuning, RunTuning, TokenTuning,
 };
 
-mod local_server;
+pub(crate) mod local_server;
 pub(crate) mod tuning;
 
 const ASSISTANT_NAME: &str = "assistant_name";
@@ -525,6 +525,7 @@ impl Config {
                 table.insert(WARN_ON_WORKING_QUIT.to_owned(), Value::Boolean(enabled));
             }
             SettingsOp::SetHelpInstructions(help) => set_help(&mut table, help),
+            SettingsOp::SetLocalServer(server) => local_server::set(&mut table, server),
             SettingsOp::SetShortcut(Some(chord)) => {
                 let value =
                     Value::try_from(chord).expect("a shortcut is a table of small integers");
@@ -553,6 +554,8 @@ impl Config {
             | SettingsOp::LoadSpeechInput
             | SettingsOp::RemoveVoice(_)
             | SettingsOp::CancelVoiceInstall => return Err(ConfigError::VoiceUnavailable),
+            // Taken before it's staged: a check writes nothing.
+            SettingsOp::CheckLocalServer => {}
         }
         let view = view_of(&table, self.view.main_thread, self.in_use);
         Ok(Pending { path, table, view })

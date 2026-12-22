@@ -327,9 +327,8 @@ async fn a_saved_server_is_checked_as_it_was_saved() {
     let (listener, endpoint) = bound().await;
     serve_list(listener, LLAMA_VISION, 1);
     let mut brain = with_saved(&scratch, endpoint);
-    brain
-        .check_saved_server(|text| Ok(LoopbackEndpoint::for_tests(text)))
-        .expect("checking");
+    brain.local.endpoint = LoopbackEndpoint::switched_on;
+    brain.check_saved_server(None).expect("checking");
     let slug = named(endpoint, &id("local-model")).slug;
     let offer = |brain: &Brain| {
         super::super::screen_gate::picture_gate(
@@ -356,19 +355,6 @@ async fn a_saved_server_is_checked_as_it_was_saved() {
             revision: NoticeRevision::FIRST,
         }
     );
-    brain.close().await;
-}
-
-/// A saved address the endpoint refuses starts no check and says why.
-#[tokio::test]
-async fn a_refused_address_starts_no_check() {
-    let scratch = Scratch::new("local-saved-refused");
-    let mut brain = with_saved(&scratch, refusing().await);
-    brain
-        .check_saved_server(|_| Err(Failure::Endpoint))
-        .expect("refused");
-    assert_eq!(now(&brain), unfinished());
-    assert!(brain.local.check.is_none());
     brain.close().await;
 }
 
@@ -823,5 +809,150 @@ async fn a_replaced_server_under_the_same_tag_gets_no_request() {
             "a request reached the replacement"
         );
     }
+    brain.close().await;
+}
+
+/// Every control frame sent so far but the settings views, which only answer.
+fn told(
+    frames: &mut tokio::sync::mpsc::Receiver<Vec<u8>>,
+) -> Vec<kumochi_protocol::message::ControlToShell> {
+    use kumochi_protocol::frame;
+    use kumochi_protocol::message::ControlToShell;
+
+    std::iter::from_fn(|| frames.try_recv().ok())
+        .map(|bytes| frame::decode::<ControlToShell>(&bytes[frame::HEADER_LEN..]).expect("decodes"))
+        .filter(|frame| !matches!(frame, ControlToShell::Settings { answer: true, .. }))
+        .collect()
+}
+
+/// Changes one setting and settles its write.
+async fn change(
+    brain: &mut Brain,
+    link: &mut crate::runtime::Link<'_, '_>,
+    op: kumochi_protocol::message::SettingsOp,
+) {
+    assert!(brain.queue_settings(op, Some(link)).is_ok());
+    brain.pump_settings(Some(link)).expect("pumped");
+    while brain.config_write.is_some() {
+        let done = crate::runtime::settings::written(&mut brain.config_write).await;
+        brain.settings_done(done, Some(link)).expect("settled");
+    }
+}
+
+/// Settles the check that is out.
+async fn checked(brain: &mut Brain, link: &mut crate::runtime::Link<'_, '_>) {
+    timeout(BOUND, async {
+        while brain.local.check.is_some() {
+            let event = brain.account.next().await;
+            brain.account_input(event, Some(link)).expect("handled");
+        }
+    })
+    .await
+    .expect("the check answered");
+}
+
+/// Saving a server checks it and says where it stands; asking again checks it again; removing it
+/// retires it. While the switch is off a save is refused and nothing is written or contacted.
+#[tokio::test]
+async fn a_server_is_saved_checked_again_and_removed_from_settings() {
+    use std::cell::RefCell;
+
+    use kumochi_protocol::message::{
+        ControlToShell, LocalServer, LocalServerState, LocalServerView, LoopbackAddress, SettingsOp,
+    };
+    use tokio::sync::{Notify, mpsc};
+
+    use crate::runtime::Link;
+    use crate::runtime::data::DataQueue;
+
+    let scratch = Scratch::new("local-settings");
+    let mut brain = test_support::brain(&scratch, "");
+    let (out, mut frames) = mpsc::channel(32);
+    let queue = RefCell::new(DataQueue::new(crate::runtime::window()));
+    let ready = Notify::new();
+    let mut tap = crate::tap::Tap::from_env();
+    let mut link = Link::new(&out, &queue, &ready, &mut tap);
+    let (listener, endpoint) = bound().await;
+    let server = LocalServer {
+        address: LoopbackAddress::new(&endpoint.to_string()).expect("an address"),
+        model: id("local-model"),
+        pictures: true,
+    };
+    let standing = |state| {
+        ControlToShell::LocalServer(Some(LocalServerView {
+            server: server.clone(),
+            state,
+        }))
+    };
+
+    let save = SettingsOp::SetLocalServer(Some(server.clone()));
+    change(&mut brain, &mut link, save.clone()).await;
+    assert_eq!(
+        told(&mut frames),
+        [ControlToShell::Error(ErrorKey::LocalOff.into())]
+    );
+    assert!(brain.config.local_server().is_none());
+    assert!(timeout(QUIET, listener.accept()).await.is_err());
+
+    brain.local.endpoint = LoopbackEndpoint::switched_on;
+    serve_list(listener, LLAMA_VISION, 3);
+    change(&mut brain, &mut link, save.clone()).await;
+    assert_eq!(told(&mut frames), [standing(LocalServerState::Checking)]);
+    checked(&mut brain, &mut link).await;
+    assert_eq!(
+        told(&mut frames),
+        [standing(LocalServerState::Ready { pictures: true })]
+    );
+    let serving = fence(&brain);
+    for again in [SettingsOp::CheckLocalServer, save] {
+        change(&mut brain, &mut link, again).await;
+        checked(&mut brain, &mut link).await;
+        assert_eq!(
+            told(&mut frames),
+            [
+                standing(LocalServerState::Checking),
+                standing(LocalServerState::Ready { pictures: true })
+            ]
+        );
+        assert!(serving.open(), "an unchanged server keeps serving");
+    }
+    change(&mut brain, &mut link, SettingsOp::CheckLocalServer).await;
+    checked(&mut brain, &mut link).await;
+    assert_eq!(
+        told(&mut frames),
+        [
+            standing(LocalServerState::Checking),
+            standing(LocalServerState::Unavailable(
+                ErrorKey::LocalUnfinished.into()
+            ))
+        ]
+    );
+    let without = LocalServer {
+        pictures: false,
+        ..server.clone()
+    };
+    change(
+        &mut brain,
+        &mut link,
+        SettingsOp::SetLocalServer(Some(without.clone())),
+    )
+    .await;
+    assert_eq!(brain.config.local_server(), Some(without.clone()));
+    told(&mut frames);
+    brain.open(&mut link).expect("a shell connected");
+    assert!(
+        told(&mut frames).contains(&ControlToShell::LocalServer(Some(LocalServerView {
+            server: without,
+            state: LocalServerState::Checking,
+        }))),
+        "a new shell hears of the saved server"
+    );
+    change(&mut brain, &mut link, SettingsOp::SetLocalServer(None)).await;
+    assert_eq!(
+        told(&mut frames).last(),
+        Some(&ControlToShell::LocalServer(None))
+    );
+    assert!(brain.local.check.is_none());
+    assert!(brain.config.local_server().is_none());
     brain.close().await;
 }

@@ -232,7 +232,13 @@ pub(crate) struct Drawings {
     cut: bool,
     /// The dock's last settled placement, which drawings keep clear of.
     dock: Option<DockGeometry>,
+    /// Renewed by everything that needs a new frame.
     pose: u64,
+    /// The pose since which no ink has gone anywhere else: a frame presented from it on shows
+    /// where the drawings are, though an entrance has moved the pose on.
+    placed_pose: u64,
+    /// The presenter's moves that `placed_pose` follows.
+    moves: u64,
     presented_pose: Option<u64>,
     reserved_panel: Option<u64>,
     /// The stage drawings were last given, kept through a panel closing while they show.
@@ -315,6 +321,8 @@ impl Drawings {
             cut: false,
             dock: None,
             pose: 0,
+            placed_pose: 0,
+            moves: 0,
             presented_pose: None,
             reserved_panel: None,
             placed: None,
@@ -481,7 +489,19 @@ impl Drawings {
 
     fn change_pose(&mut self) {
         self.pose += 1;
+        self.placed_pose = self.pose;
         self.dirty = true;
+    }
+
+    /// The sample changed: a new pose, and a new place only if the presenter says ink moved.
+    fn resampled(&mut self) {
+        let moves = self.presenter.moves();
+        if std::mem::replace(&mut self.moves, moves) == moves {
+            self.pose += 1;
+            self.dirty = true;
+        } else {
+            self.change_pose();
+        }
     }
 
     fn overlaps_panel(&self, panel: kumochi_scene::geom::Rect) -> bool {
@@ -501,7 +521,10 @@ impl Drawings {
             && self.painter.unproved().is_none()
             && !self.presenter.holds_scenes();
         let presented = self.host.counted()
-            && self.presented_pose == Some(self.pose)
+            && self
+                .presented_pose
+                .is_some_and(|pose| pose >= self.placed_pose)
+            && !self.presenter.ink_travels()
             && self.scales_agree()
             && !self.cut
             && !self.refuse;
