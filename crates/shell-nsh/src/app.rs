@@ -25,6 +25,7 @@ use kumochi_shell_core::presence::kumo::Mood;
 use kumochi_shell_core::presence::surface::{Failure, Outcome};
 use kumochi_shell_core::presence::wanted::PeekEvent;
 use kumochi_shell_core::settings::TaskbarApplication;
+use kumochi_shell_core::svg_draw;
 use kumochi_shell_core::voice::gates::CutView;
 use nsh_core::access::{Capabilities, OpenUrlGrant, WindowsGrant};
 use nsh_core::desktop::{
@@ -1051,6 +1052,8 @@ fn leave(
         }
     }));
     let asked = Instant::now();
+    // The next start can be an erase, which deletes the drawing workers' profile.
+    let diagrams = blocking(move || svg_draw::close(asked + RETIRE_DEADLINE));
     let (drawn, proved) = async_channel::bounded::<()>(1);
     let told = natives.try_send(NativeEvent::QuitBegun(drawn)).is_ok();
     let natives = natives.clone();
@@ -1077,6 +1080,7 @@ fn leave(
                 let _proved =
                     before(pin!(proved.recv()), timer_until(asked + RETIRE_DEADLINE)).await;
             }
+            let _gone = diagrams.await;
             retire(&natives, cleanups).await;
             let _released = blocking(Os::release).await;
             if restart {

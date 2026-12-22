@@ -433,8 +433,9 @@ runs off the UI thread:
 - `--seal-worker` serves nothing unless its own token is an AppContainer with no capabilities,
   and takes no other argument. It logs nothing. A scoped Gate brain takes it too, as the only
   argument other than its one shell's.
-- Erase deletes the seal and drawing profiles with the voice one. It doesn't stop a seal in flight in the
-  shell first: the composer that starts seals will cancel its own before an erase.
+- Erase deletes the seal and drawing profiles with the voice one, at a start that follows the end
+  of the shell that asked. That shell stops its drawings first ([below](#the-drawing-worker)). It
+  doesn't stop a seal in flight: the composer that starts seals will cancel its own before an erase.
 - The shell's own starts (the brain, Gate) take `kumochi_process::spawn_lock` too, so the brain
   can't inherit a worker's pipe ends while they're inheritable. shell-core's and shell-nsh's
   `clippy.toml` ban an unlocked `Command::spawn`, `output` or `status`, as the brain's does.
@@ -452,6 +453,11 @@ ends its worker as sealing does (`shell-core::worker`), with these differences:
 - Its profile is the edition's `SVG_CONTAINER`, and its job commits at most 256 MiB.
 - One worker runs at a time in the whole shell. Its slot is taken before the start and freed only
   once the process has exited, even after the call has returned; until then a drawing is `Busy`.
+- On its way out, a quit or the restart an erase asks for, the shell closes that slot
+  (`svg_draw::close`): no worker starts any more, the running one is cancelled, and the shell waits
+  up to 3 s for its process to exit. A start that may erase comes only after that shell has
+  ended, so no drawing can use the profile or make it again once it is deleted. If the shell crashes
+  or the 3 s run out, its end closes the worker's job, which ends the worker.
 - One 2 s deadline covers the start, the request, the reply and the exit. A picture counts only
   when the worker then exited by itself, with success. A worker that has replied whole and
   lingers gives `TimedOut`, never its picture. The deadline bounds what counts, not when the call
