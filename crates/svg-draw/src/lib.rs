@@ -52,6 +52,13 @@ impl Fit {
                 .checked_mul(height)
                 .is_some_and(|pixels| pixels <= MAX_PIXELS)
     }
+
+    /// Whether a picture of `size` pixels fills this box one way, so a larger box may draw it
+    /// larger.
+    #[must_use]
+    pub fn limits(&self, [width, height]: [u32; 2]) -> bool {
+        width >= self.width || height >= self.height
+    }
 }
 
 /// Straight, not premultiplied, RGBA pixels: four bytes each, by rows from the top.
@@ -119,6 +126,14 @@ mod tests {
             ([1, 1], f32::INFINITY),
         ] {
             assert_eq!(Fit::new(sides, scale), None, "{sides:?} at {scale}");
+        }
+    }
+
+    #[test]
+    fn a_box_limits_a_picture_that_fills_it_one_way() {
+        let fit = Fit::new([300, 200], 1.0).unwrap();
+        for (size, limited) in [([300, 1], true), ([1, 200], true), ([299, 199], false)] {
+            assert_eq!(fit.limits(size), limited, "{size:?}");
         }
     }
 

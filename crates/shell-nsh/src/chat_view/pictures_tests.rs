@@ -405,6 +405,18 @@ fn inked([width, height]: [u32; 2], title: Option<&str>, ink: Ink) -> Drawn {
         size: [width, height],
         title: title.map(str::to_owned),
         ink,
+        limited: false,
+    })
+}
+
+/// A picture its box kept from being larger.
+fn limited(size: [u32; 2]) -> Drawn {
+    let Drawn::Picture(shown) = picture(size, None) else {
+        unreachable!("a picture");
+    };
+    Drawn::Picture(Shown {
+        limited: true,
+        ..shown
     })
 }
 
@@ -911,6 +923,100 @@ fn a_resized_card_keeps_its_old_picture_until_the_new_one_lands() {
     assert_eq!(m.images.values().collect::<Vec<_>>(), [&[40, 20]]);
     m.answer(asked, picture([30, 15], None));
     assert_eq!(m.images.values().collect::<Vec<_>>(), [&[30, 15]]);
+}
+
+#[test]
+fn larger_draws_one_picture_at_twice_its_size_in_a_plate_that_scrolls() {
+    let twice = format!("{}\n\n{}", fenced(SVG), fenced(SVG));
+    let mut m = Mounted::new(&[&twice]);
+    let asked = m.next();
+    let usual = asked.form.fit;
+    assert!(usual.admits([400, 560]) && !usual.admits([480, 1]) && !usual.admits([1, 561]));
+    m.answer(asked, limited([440, 100]));
+    assert_eq!(m.images.len(), 2);
+
+    m.press("Larger");
+    assert!(m.button("Smaller").is_some() && m.button("Larger").is_some());
+    let asked = m.next();
+    let large = asked.form.fit;
+    assert!(large.admits([800, 1_120]) && !large.admits([960, 1]) && !large.admits([1, 1_121]));
+    assert!(
+        m.images.values().all(|size| *size == [440, 100]),
+        "it waits"
+    );
+    m.answer(asked, limited([880, 200]));
+    let mut sizes: Vec<_> = m.images.values().copied().collect();
+    sizes.sort_unstable();
+    assert_eq!(sizes, [[440, 100], [880, 200]], "the other stays");
+
+    let (&image, _) = m.images.iter().find(|(_, size)| size[0] == 880).unwrap();
+    let wide = |id| m.core.measure(id).expect("it is laid out").frame.size.width;
+    assert_eq!(wide(image), Points(880.0), "at its own size");
+    let around = std::iter::successors(Some(image), |id| m.parents.get(id).copied());
+    let within = around.skip(1).map(wide).find(|width| width.0 < 880.0);
+    assert!(within.is_some_and(|width| width.0 <= 480.0), "{within:?}");
+
+    m.press("Smaller");
+    assert!(m.images.values().all(|size| *size == [440, 100]));
+    m.press("Larger");
+    assert!(m.images.values().any(|size| *size == [880, 200]));
+    m.asks_nothing();
+}
+
+#[test]
+fn only_a_shown_picture_its_box_limits_can_be_larger() {
+    let mut m = Mounted::new(&[&fenced(SVG)]);
+    let asked = m.next();
+    assert_eq!(m.button("Larger"), None, "code has no size");
+    m.answer(asked, picture([40, 20], None));
+    assert_eq!(m.button("Larger"), None, "it is at its own size");
+
+    let mut m = Mounted::new(&[&fenced(SVG)]);
+    let asked = m.next();
+    m.answer(asked, limited([440, 100]));
+    assert!(m.button("Larger").is_some());
+    m.press("Show code");
+    assert_eq!(m.button("Larger"), None);
+}
+
+#[test]
+fn a_picture_that_cannot_grow_goes_back_to_its_usual_size() {
+    for failed in [Drawn::Refused, Drawn::Unknown] {
+        let mut m = Mounted::new(&[&fenced(SVG)]);
+        let asked = m.next();
+        m.answer(asked, limited([440, 100]));
+        m.press("Larger");
+        let asked = m.next();
+        m.answer(asked, failed);
+        assert!(m.images.values().eq(&[[440, 100]]));
+        assert!(m.button("Larger").is_some() && m.button("Smaller").is_none());
+        m.asks_nothing();
+
+        m.core.set_viewport(Size::new(Points(400.0), Points(300.0)));
+        m.settle();
+        let asked = m.next();
+        assert!(!asked.form.fit.admits([400, 1]), "it is still drawn");
+        m.answer(asked, limited([340, 80]));
+        assert!(m.images.values().eq(&[[340, 80]]));
+    }
+}
+
+#[test]
+fn a_larger_picture_is_its_usual_size_after_leaving_and_coming_back() {
+    let mut m = Mounted::new(&[&fenced(SVG)]);
+    let asked = m.next();
+    let usual = asked.form;
+    m.answer(asked, limited([440, 100]));
+    m.press("Larger");
+    let out = m.next();
+    m.tell(|conversation, _| {
+        let here = conversation.chat.with(|chat| chat.stretch());
+        assert!(conversation.pictures.follow((here.0, Some(ThreadId(9)))));
+        assert!(conversation.pictures.follow(here));
+    });
+    m.answer(out, limited([880, 200]));
+    assert!(m.images.is_empty());
+    assert_eq!(m.next().form, usual);
 }
 
 fn boxed(side: u32) -> Form {

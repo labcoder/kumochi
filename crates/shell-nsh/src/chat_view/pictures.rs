@@ -92,16 +92,19 @@ pub(super) struct Shown {
     /// The title the SVG gives itself.
     pub(super) title: Option<String>,
     pub(super) ink: Ink,
+    /// Its box kept it from being larger.
+    pub(super) limited: bool,
 }
 
 impl Shown {
-    fn new(picture: Picture, title: Option<String>, ink: Ink) -> Self {
+    fn new(picture: Picture, title: Option<String>, form: Form) -> Self {
         let size @ [width, height] = picture.size();
         Self {
             image: ImageSrc::rgba(width, height, picture.into_rgba()),
             size,
             title,
-            ink,
+            ink: form.ink,
+            limited: form.fit.limits(size),
         }
     }
 }
@@ -138,6 +141,8 @@ struct Store {
     refused: HashSet<u64>,
     /// The diagrams the person turned back to code.
     read: HashSet<Place>,
+    /// The diagrams the person made larger.
+    large: HashSet<Place>,
     hasher: RandomState,
     /// The stretch of the conversation all this is from, and how many came before it, since the
     /// same thread can be read again.
@@ -223,6 +228,7 @@ impl Pictures {
             cards: Vec::new(),
             refused: HashSet::new(),
             read: HashSet::new(),
+            large: HashSet::new(),
             hasher: RandomState::new(),
             stretch: Stretch::default(),
             turns: 0,
@@ -276,6 +282,23 @@ impl Pictures {
         self.change();
     }
 
+    /// Whether the person made this diagram's picture larger.
+    pub(super) fn enlarged(self, place: Place) -> bool {
+        self.changed().get();
+        self.0.with(|store| store.large.contains(&place))
+    }
+
+    /// Makes a picture larger, or its usual size again. Nothing grows once the worker is given up
+    /// on.
+    pub(super) fn resize(self, place: Place) {
+        self.0.with(|store| {
+            if !store.large.remove(&place) && store.busy < BUSY_TRIES {
+                store.large.insert(place);
+            }
+        });
+        self.change();
+    }
+
     /// Counts a mounted card, so the picture it shows isn't dropped, until [`Self::release`] takes
     /// what this returns.
     pub(super) fn hold(self, source: &Written, form: Option<Form>) -> u64 {
@@ -308,8 +331,9 @@ impl Pictures {
     }
 
     /// Draws `source` at `form`, which a card on screen shows, unless a drawing is out or its
-    /// picture has no room. Nothing is queued: the card looks again at the next change.
-    pub(super) fn want(self, source: &Written, form: Form) {
+    /// picture has no room. Nothing is queued: the card looks again at the next change. `large` is
+    /// the diagram this makes larger, which goes back to its usual size when that fails.
+    pub(super) fn want(self, source: &Written, form: Form, large: Option<Place>) {
         let started = self.0.with(|store| {
             if store.running.is_some() || store.settled(source, form) {
                 return None;
@@ -338,12 +362,12 @@ impl Pictures {
         owner.run(|| {
             drop(spawn(async move {
                 let drawn = told.recv().await.unwrap_or(Drawn::Refused);
-                self.landed(turn, source, form, drawn);
+                self.landed(turn, source, form, large, drawn);
             }));
         });
     }
 
-    fn landed(self, turn: u64, source: Written, form: Form, drawn: Drawn) {
+    fn landed(self, turn: u64, source: Written, form: Form, large: Option<Place>, drawn: Drawn) {
         self.0.with(|store| {
             store.running = None;
             if store.turns != turn {
@@ -363,6 +387,9 @@ impl Pictures {
                         drawn: now,
                         used: now,
                     });
+                }
+                Drawn::Refused | Drawn::Unknown if large.is_some() => {
+                    store.large.retain(|place| Some(*place) != large);
                 }
                 Drawn::Refused => {
                     let key = store.hasher.hash_one(&source);
@@ -385,6 +412,7 @@ impl Pictures {
             store.kept.clear();
             store.refused.clear();
             store.read.clear();
+            store.large.clear();
             store.busy = 0;
             if let Some(cancel) = &store.running {
                 cancel.cancel();
@@ -401,8 +429,8 @@ impl Pictures {
 /// Draws in the brain's contained worker, or None when this shell can't name the brain.
 pub(super) fn in_worker() -> Option<Draw> {
     let exe = worker_exe().ok()?;
-    Some(Arc::new(move |source, Form { fit, ink }, cancel| {
-        let chart = ink.theme().map(|theme| to_svg(source, &theme, cancel));
+    Some(Arc::new(move |source, form, cancel| {
+        let chart = form.ink.theme().map(|theme| to_svg(source, &theme, cancel));
         let source = match &chart {
             None => source,
             Some(Some(svg)) => svg,
@@ -414,8 +442,8 @@ pub(super) fn in_worker() -> Option<Draw> {
         };
         let started = Instant::now();
         loop {
-            return match draw_in_worker(SvgWorker::new(&exe), svg, fit, cancel) {
-                Ok(picture) => Drawn::Picture(Shown::new(picture, svg.title(), ink)),
+            return match draw_in_worker(SvgWorker::new(&exe), svg, form.fit, cancel) {
+                Ok(picture) => Drawn::Picture(Shown::new(picture, svg.title(), form)),
                 Err(DrawError::Busy) if started.elapsed() < TIME => {
                     thread::sleep(SLOT_LOOK);
                     continue;

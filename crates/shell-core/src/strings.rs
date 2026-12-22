@@ -201,6 +201,8 @@ texts! {
     ChatDiagram => "chat-diagram",
     ChatShowCode => "chat-show-code",
     ChatShowPicture => "chat-show-picture",
+    ChatLarger => "chat-larger",
+    ChatSmaller => "chat-smaller",
     ChatCopied => "chat-copied",
     ChatCopyFailed => "chat-copy-failed",
     ChatCopiedMark => "chat-copied-mark",

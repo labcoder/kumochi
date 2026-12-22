@@ -2222,6 +2222,11 @@ flowchart LR
 - **The size** is the card's width less the plate's room and at most 560 points tall, in the
   display's pixels, never over the SVG's own size. After a resize the last picture stays, scaled,
   until the new one lands.
+- **Larger** shows beside Show code under a picture its box kept from being larger. It draws that one
+  diagram in a box twice as wide and tall, still never over the SVG's own size, and becomes Smaller. A
+  picture wider than the card then scrolls sideways in its plate. Until the larger one lands the
+  usual one stays, and if it can't be drawn the diagram goes back to its usual size and stays a
+  picture. The choice lasts as long as the conversation.
 - **Mermaid** is read and laid out by the scene crate, and `shell-core::mermaid_svg` writes that
   layout as an SVG for the same check and worker. Only its flowcharts draw
   ([scene.md](scene.md#bounded-mermaid-flowcharts)); any other diagram stays code. Labels are
