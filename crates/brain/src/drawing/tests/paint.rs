@@ -582,7 +582,8 @@ fn cancel_race(source: &str) {
 #[test]
 fn a_named_clear_leaves_a_drawing_that_is_starting_alone() {
     type Args = fn(&str, &[String]) -> Vec<u8>;
-    for (beside, begins) in [("kept", args as Args), ("replaced", replacement_args)] {
+    let cases: [(&str, Args); 2] = [("kept", args), ("replaced", replacement_args)];
+    for (beside, begins) in cases {
         for stage in ["lookup", "layout", "write"] {
             let case = format!("{beside}, {stage}");
             let mut drawing = Drawing {
