@@ -2819,6 +2819,89 @@ fn a_live_hold_rebuilds_its_pruned_suffix_during_a_split_picture_upload() {
 
 #[cfg(windows)]
 #[test]
+fn the_stage_keeps_a_presented_opaque_hold_during_a_split_picture_upload() {
+    use crate::{
+        HoldLine,
+        limits::ROUND_POINTS,
+        stage::{HoldPaint, LineBuf},
+    };
+    use kumochi_protocol::{
+        geometry::{DisplayRef, PhysicalRect, TrailSample},
+        message::GestureId,
+    };
+
+    let surface_charge = {
+        let (mut rig, _, _) = opened();
+        rig.stage.direct().0.charged()
+    };
+    let mut rig = rig();
+    rig.stage
+        .lend(Gpu::software(surface_charge).expect("Direct3D 12's software adapter"));
+    let (host, _) = open(&mut rig);
+    let opened = rig.stage.window().expect("the host is live").opened();
+    let start = Instant::now();
+    let at = start + Duration::from_millis(100);
+    let samples = [[4, 10], [10, 10], [20, 10]].map(|offset| TrailSample { offset, born_ms: 0 });
+    let hold = HoldLine {
+        gesture: GestureId(1),
+        display: DisplayRef(PhysicalRect {
+            origin: opened.origin,
+            size: opened.size,
+        }),
+        start,
+        frozen_at: None,
+        samples: &samples[..2],
+        width: 8.0,
+    };
+    let mut line = LineBuf::with_capacity(ROUND_POINTS);
+    assert!(line.set_hold(hold));
+    let mut frame = rig.lease();
+    frame.set_line(&line);
+    rig.queue(host, frame, None);
+    rig.stage.turn(&|| at);
+    let event = rig.events.try_recv().expect("the first hold frame");
+    assert_eq!(
+        event.hold_frame().map(|(_, paint)| paint),
+        Some(Some(Ok(HoldPaint::Opaque)))
+    );
+    let gpu = rig.stage.direct().0;
+    let (draws, indices) = (gpu.submitted(), gpu.line_len());
+    assert!(indices > 0, "the stage drew the first stroke");
+
+    let tall = long(1);
+    let mut batch = BatchLease::new(rig.renderer);
+    assert!(matches!(batch.add(&tall, Cursor::START), Ok(Some(_))));
+    assert!(line.set_hold(HoldLine {
+        samples: &samples,
+        ..hold
+    }));
+    let mut frame = rig.lease();
+    assert_eq!(
+        frame.picture(SceneId(1), tall.id(), None, None, None, |list| {
+            list.push(super::filler_for(&tall, 0))
+        }),
+        Ok(true)
+    );
+    frame.set_line(&line);
+    rig.queue(host, frame, Some(batch));
+    rig.stage.turn(&|| at);
+    let event = rig.events.try_recv().expect("the split frame");
+    assert_eq!(
+        answers(&[*event.as_report()]),
+        [(earned(&[Outcome::Dropped]), Some(1))]
+    );
+    assert_eq!(event.hold_frame().map(|(_, paint)| paint), Some(None));
+    let gpu = rig.stage.direct().0;
+    assert_eq!(gpu.submitted(), draws + 1);
+    assert_eq!(
+        gpu.line_len(),
+        indices,
+        "the stage kept drawing the presented stroke"
+    );
+}
+
+#[cfg(windows)]
+#[test]
 fn a_long_geometry_whose_last_upload_passes_the_budget_builds_again_only_from_its_start() {
     let (one, tall) = (shape(1), long(2));
     let both = [(1, &one, None), (2, &tall, None)];
