@@ -50092,12 +50092,13 @@ fn retaining_a_form_leaves_far_rows_culled_in_an_already_mounted_nested_scroll()
         prop: Prop::Scroll(ScrollProp::KeepContentMounted),
     })
     .unwrap();
-    c.commit().unwrap();
+    let batch = c.commit().unwrap();
     assert!(made(&c, 168));
     assert!(
-        !made(&c, 358),
-        "an existing inner scroll still culls its rows"
+        !created_in(&batch).contains(&358),
+        "retaining the outer form must not mount the inner scroll's far rows, even transiently"
     );
+    assert!(!made(&c, 358));
 }
 
 /// A scroll view of height 100 holding `rows` rows of `height` points in a

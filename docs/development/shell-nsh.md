@@ -4247,8 +4247,8 @@ its scroll keys on its own axis before the pointer fallback; native text fields 
 The scroll window still clips painting and hit testing, and hidden or disabled controls still
 take no Tab stop. The setting applies to one viewport: an outer culling walk doesn't enter
 a newly mounted retained scroll, and retaining an outer form doesn't keep an ordinary inner list.
-Chat history, Tasks and the model
-picker list keep their existing culling or virtualization. Upstream `58f2f641` still culls these
+Chat history, Tasks and the model picker list keep their existing culling or virtualization.
+Upstream `58f2f641` still culls these
 views before building the native Tab order; the opt-out is recorded in the `nsh-core` patch.
 
 For path-only file requests, the shared `EventPayload::FileRequest` formatter shows the request
