@@ -10,8 +10,8 @@ use kumochi_scene::{
 
 use super::{Broken, Cut, Effect, Out, Presenter};
 
-/// The card dismissal sent last. The brain ignores one that names an older revision, but a scene it
-/// dismisses gets no more steps, so a later step or cut says it ignored this one.
+/// The listed card's dismissal sent last. The brain ignores one that names an older revision, but a
+/// scene it dismisses gets no more steps, so one that moves on says it ignored this one.
 pub(super) struct Dismissal {
     scene: SceneId,
     birth: u64,
@@ -148,11 +148,11 @@ impl Presenter {
                         })
                 });
                 if plate {
-                    return self.all_shown(*id).then_some(DismissTarget::Card(*id));
+                    return Some(DismissTarget::Card(*id));
                 }
                 for item in slot.frame.items().iter().filter(|item| complete_mark(item)) {
                     if mark_hit(item, &item.primitives, point)? {
-                        return self.all_shown(*id).then_some(DismissTarget::Card(*id));
+                        return Some(DismissTarget::Card(*id));
                     }
                 }
                 if within(card.0, 0.0, point)
@@ -173,22 +173,26 @@ impl Presenter {
         None
     }
 
-    /// Whether the picture up is all of `id`'s drawing so far, which a pointer needs.
-    fn all_shown(&self, id: SceneId) -> bool {
+    /// Whether `target` is on screen with every step that has arrived, which a pointer needs. A
+    /// mark goes from the shell's own picture, so its later steps don't matter.
+    #[must_use]
+    pub fn dismiss_shown(&self, target: DismissTarget) -> bool {
+        let DismissTarget::Card(id) = target else {
+            return true;
+        };
         self.scenes.get(&id).is_some_and(|scene| {
             let state = scene.state.view();
-            scene.cut != Cut::Outstanding
+            self.waiting_step(id).is_none()
+                && scene.cut != Cut::Outstanding
                 && !scene.skipping
                 && (scene.view.activated()..state.revision())
                     .all(|index| state.step(index).is_none())
         })
     }
 
-    /// The newest commit and cut revisions of `id` that arrived, steps waiting to apply included.
-    fn newest_revisions(&self, id: SceneId) -> Option<(u32, u32)> {
-        let state = self.scenes.get(&id)?.state.view();
-        let waiting = self
-            .held
+    /// The last step of `id` that arrived and hasn't applied.
+    fn waiting_step(&self, id: SceneId) -> Option<u32> {
+        self.held
             .iter()
             .rev()
             .find_map(|(frame, ..)| match **frame {
@@ -198,13 +202,25 @@ impl Presenter {
             .or_else(|| {
                 let lane = self.lane.as_ref().filter(|lane| lane.scene == id)?;
                 Some(lane.index)
-            });
-        let revision = waiting.map_or(state.revision(), |index| index.saturating_add(1));
+            })
+    }
+
+    /// The newest commit revision of `id` that arrived, and its last applied cut's.
+    fn newest_revisions(&self, id: SceneId) -> Option<(u32, u32)> {
+        let state = self.scenes.get(&id)?.state.view();
+        let revision = self
+            .waiting_step(id)
+            .map_or(state.revision(), |index| index.saturating_add(1));
         Some((revision, state.cut_revision()))
     }
 
-    /// Asks for the last dismissal again, once, if a step or cut that arrived since says the brain
-    /// ignored it. A cut the brain still owes is waited for, as its revision isn't known yet.
+    /// The dismissal last asked for never went out, so no later step says anything about it.
+    pub(super) fn forget_dismissal(&mut self) {
+        self.dismissal = None;
+    }
+
+    /// Asks for the last dismissal again, once, if a newer revision that arrived since says the
+    /// brain ignored it. A cut the brain still owes is waited for, as its revision isn't known yet.
     pub(super) fn dismiss_again(&mut self, out: &mut Out) {
         let Some(Dismissal {
             scene,
@@ -230,9 +246,9 @@ impl Presenter {
         }
     }
 
-    /// Dismisses `target` as it stands now, after applying hard changes and the marks' original
-    /// deadline. The caller must first verify what it was chosen from: the exact presentation for
-    /// a pointer, its [birth](Self::dismiss_birth) for a list, never just a scene id.
+    /// Dismisses what a pointer picked, only as it was presented: never a step that arrived and
+    /// isn't [shown](Self::dismiss_shown), and never asked again. The caller must first verify its
+    /// exact presentation proof, not just a scene id.
     ///
     /// # Errors
     /// [`Broken`] if applying a pending change finds an invalid scene stream.
@@ -241,23 +257,55 @@ impl Presenter {
         target: DismissTarget,
         now: Instant,
     ) -> Result<Vec<Effect>, Broken> {
+        self.dismiss(target, now, |presenter, id| {
+            let state = presenter.scenes.get(&id)?.state.view();
+            presenter
+                .dismiss_shown(target)
+                .then(|| (state.revision(), state.cut_revision()))
+        })
+    }
+
+    /// Dismisses a listed target as it stands now, whatever steps it gained, and asks once more if
+    /// the brain had a newer one. The caller must first verify its [birth](Self::dismiss_birth).
+    ///
+    /// # Errors
+    /// [`Broken`] if applying a pending change finds an invalid scene stream.
+    pub fn dismiss_listed(
+        &mut self,
+        target: DismissTarget,
+        now: Instant,
+    ) -> Result<Vec<Effect>, Broken> {
+        self.dismiss(target, now, |presenter, scene| {
+            let birth = presenter.frames.borrow().birth(scene)?;
+            let revisions = presenter.newest_revisions(scene)?;
+            presenter.dismissal = Some(Dismissal {
+                scene,
+                birth,
+                revisions,
+            });
+            Some(revisions)
+        })
+    }
+
+    /// `revisions` are the ones a card's request names, by the rule of what chose it.
+    fn dismiss(
+        &mut self,
+        target: DismissTarget,
+        now: Instant,
+        revisions: impl FnOnce(&mut Self, SceneId) -> Option<(u32, u32)>,
+    ) -> Result<Vec<Effect>, Broken> {
         let mut out = Out::default();
         self.check_marks(now, &mut out)?;
-        let birth = self.dismiss_birth(target);
         match target {
             DismissTarget::Card(scene) => {
-                if let (Some(birth), Some(revisions)) = (birth, self.newest_revisions(scene)) {
-                    self.dismissal = Some(Dismissal {
-                        scene,
-                        birth,
-                        revisions,
-                    });
+                if let Some(revisions) = revisions(self, scene) {
                     out.effects.push(dismissal(scene, revisions));
                 }
             }
             DismissTarget::Mark(id, handle) => {
+                let up = self.dismiss_birth(target).is_some();
                 let mut frames = self.frames.borrow_mut();
-                if birth.is_some()
+                if up
                     && let Some((_, slot)) =
                         frames.slots.iter_mut().flatten().find(|(s, _)| *s == id)
                     && let Some(dismissed) = self.watch.dismiss_mark(id, handle)

@@ -206,7 +206,7 @@ pub struct Presenter {
     preview: Option<preview::Preview>,
     /// When another app was last seen to come forward: what was on screen by then goes.
     switched: Option<Instant>,
-    /// A card dismissal the brain may still ignore.
+    /// A listed card's dismissal the brain may still ignore.
     dismissal: Option<dismiss::Dismissal>,
     /// This presenter's dropper liveness in tests; `None` asks the process-wide dropper.
     #[cfg(any(test, feature = "test-support"))]

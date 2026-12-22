@@ -2024,6 +2024,37 @@ fn a_listed_drawing_that_went_is_not_dismissed_and_the_list_says_so() {
     }
 }
 
+/// A still picture hides that a step is waiting. Mutations: let the pointer take a drawing with a
+/// step it lacks; close the picker without a word; ask again after a pointer.
+#[test]
+fn a_pointer_never_dismisses_a_step_that_was_not_shown() {
+    use crate::drawing::DismissChoice;
+    use kumochi_protocol::geometry::PhysicalPoint;
+
+    for arrived in [true, false] {
+        let jobs = Jobs::default();
+        let (mut shell, heard, _stage) = picking(&jobs, &[(A, FILLED)]);
+        let now = Instant::now();
+        let over = DismissChoice::Point(PhysicalPoint([105, 55]));
+        let offer = picker_offer(&mut shell, 1, now);
+        assert_eq!(offer.notice(), None, "nothing moves");
+        let late = scene(1, commit_frame(A, 1, rect("b")), 20);
+        if arrived {
+            shell.apply(late);
+            picker_confirm(&mut shell, offer, over, now);
+            let again = picker_again(&mut shell).expect("the list");
+            assert_eq!(again.notice(), Some(Text::DismissMoving));
+            assert_eq!(controls(&heard), []);
+        } else {
+            picker_confirm(&mut shell, offer, over, now);
+            assert!(picker_again(&mut shell).is_none());
+            assert_eq!(controls(&heard), [dismissal(A)]);
+            shell.apply(late);
+            assert_eq!(controls(&heard), [], "the person never saw it");
+        }
+    }
+}
+
 /// Steps land while the person chooses and while the brain hears of it. Mutations: name the
 /// revision on screen; never ask again.
 #[test]

@@ -30,7 +30,7 @@ pub(crate) struct Offer {
 /// Why a choice dismissed nothing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Refused {
-    /// The frame the pointer was offered isn't the one on screen.
+    /// The frame the pointer was offered isn't the one on screen, or lacks a step that arrived.
     Moving,
     /// The listed target went, its id is another drawing's, or the display changed.
     Changed,
@@ -174,42 +174,50 @@ impl Driver<'_> {
         if place != Some(offer.place) {
             return Err(Refused::Changed);
         }
-        let target = match choice {
+        let presenter = &self.drawings.presenter;
+        let effects = match choice {
             Choice::Point(_)
                 if offer.frame.is_none() || self.drawings.dismiss_frame() != offer.frame =>
             {
                 return Err(Refused::Moving);
             }
-            Choice::Point(point) => logical(
-                offer.place.display,
-                f32::from_bits(offer.place.scale),
-                point,
-            )
-            .filter(|at| {
-                !self.drawings.panel_site().is_some_and(|site| {
-                    let rect = site.bounds();
-                    let max = rect.origin + rect.size;
-                    (rect.origin.x..max.x).contains(&at.x) && (rect.origin.y..max.y).contains(&at.y)
+            Choice::Point(point) => {
+                let picked = logical(
+                    offer.place.display,
+                    f32::from_bits(offer.place.scale),
+                    point,
+                )
+                .filter(|at| {
+                    !self.drawings.panel_site().is_some_and(|site| {
+                        let rect = site.bounds();
+                        let max = rect.origin + rect.size;
+                        (rect.origin.x..max.x).contains(&at.x)
+                            && (rect.origin.y..max.y).contains(&at.y)
+                    })
                 })
-            })
-            .and_then(|point| self.drawings.presenter.pick_dismissal(point))
-            .filter(|target| offer.targets.iter().any(|(listed, _)| target == listed)),
+                .and_then(|point| presenter.pick_dismissal(point))
+                .filter(|target| offer.targets.iter().any(|(listed, _)| target == listed));
+                let Some(target) = picked else {
+                    return Ok(());
+                };
+                if !presenter.dismiss_shown(target) {
+                    return Err(Refused::Moving);
+                }
+                self.drawings.presenter.dismiss_presented(target, now)
+            }
             Choice::Listed(target) => {
                 let listed = offer
                     .targets
                     .iter()
                     .zip(&offer.births)
                     .find_map(|((listed, _), birth)| (*listed == target).then_some(*birth));
-                if listed.is_none() || self.drawings.presenter.dismiss_birth(target) != listed {
+                if listed.is_none() || presenter.dismiss_birth(target) != listed {
                     return Err(Refused::Changed);
                 }
-                Some(target)
+                self.drawings.presenter.dismiss_listed(target, now)
             }
         };
-        if let Some(target) = target {
-            let effects = self.drawings.presenter.dismiss_presented(target, now);
-            owner::scene_effects(self, effects);
-        }
+        owner::scene_effects(self, effects);
         Ok(())
     }
 }
