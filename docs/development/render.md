@@ -213,7 +213,7 @@ platform module names (`platform::BACKEND`). Only the stage side names wgpu.
   textures ask wgpu for, not measured video memory. The record buffer, 6,002 records of 64
   bytes, is the first charge: the most one of the stage's lists holds
   (`limits::STAGE_RECORDS`), the hold line's record and the backing's. The line's slot comes
-  with it, 3,162,176 bytes, and the backing's, 10,368 bytes (both below).
+  with it, 3,162,176 bytes, and the backing's, 17,152 bytes (both below).
   An operation reserves its whole charge with checked arithmetic
   before it creates anything and creates inside validation and out-of-memory error scopes.
   wgpu holds a resource until the last submission that uses it, so a released charge waits for
