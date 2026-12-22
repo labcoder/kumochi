@@ -6,9 +6,10 @@
 use std::fmt;
 use std::path::Path;
 
+use kumochi_protocol::constants::ATTACH_IMAGES;
 use kumochi_protocol::message::{ConnectionKind, SavedChoice, ScreenRecipient};
 
-use super::{Attachment, Fit, Refusal, SealError, Unread};
+use super::{Attachment, Fit, Refusal, SealCancel, SealError, Unread};
 use crate::connections::Connections;
 use crate::custody::SlotKey;
 use crate::key_paste::SavedKey;
@@ -242,11 +243,27 @@ impl Blocked {
     }
 }
 
+/// Cancels the seal still running for an image as that image goes, whatever took it.
+struct Sealing(SealCancel);
+
+impl Drop for Sealing {
+    fn drop(&mut self) {
+        self.0.cancel();
+    }
+}
+
+impl fmt::Debug for Sealing {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Sealing")
+    }
+}
+
 #[derive(Debug)]
 enum State {
     Preparing {
         bound: Bound,
         name: FileLabel,
+        _sealing: Sealing,
     },
     Ready {
         bound: Bound,
@@ -280,6 +297,26 @@ pub enum Picked<'a> {
     File(&'a Path),
 }
 
+/// How to seal a picked file, cancelled once its image is removed, replaced or no longer backed.
+pub struct SealAsk {
+    pub fit: Fit,
+    pub cancel: SealCancel,
+}
+
+/// Why no image can be picked for the shown conversation now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoPick {
+    Offline,
+    /// The one it holds is still being prepared.
+    Preparing,
+    /// Its model isn't known yet, or not whether it takes an image.
+    ModelUnknown,
+    NoModel,
+    TextOnly,
+    /// The next message includes the screen, and one carries at most one picture.
+    Screen,
+}
+
 /// What a press in a conversation is, decided once for the box and for a card's reply.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Press {
@@ -306,9 +343,27 @@ pub struct Attachments {
     held: Vec<Held>,
     picking: Option<Picking>,
     next: u64,
+    #[cfg(any(test, feature = "test-support"))]
+    on: bool,
 }
 
 impl Attachments {
+    /// Whether an image can be attached at all: the release's switch, where a sealing worker's
+    /// memory can be capped.
+    pub fn offered(&self) -> bool {
+        #[cfg(any(test, feature = "test-support"))]
+        if self.on {
+            return true;
+        }
+        ATTACH_IMAGES && crate::platform::CAPS_WORKERS
+    }
+
+    /// Switched on whatever the release and the system say.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn offer_for_tests(&mut self) {
+        self.on = true;
+    }
+
     fn at(&self, slot: SlotKey) -> Option<&Held> {
         self.held.iter().find(|held| held.slot == slot)
     }
@@ -336,6 +391,33 @@ impl Attachments {
         })
     }
 
+    /// Whether a file window is open, for any conversation.
+    pub fn picking(&self) -> bool {
+        self.picking.is_some()
+    }
+
+    /// The conversation whose chip is `id`.
+    pub fn slot_of(&self, id: AttachId) -> Option<SlotKey> {
+        (self.held.iter().find(|held| held.id == id)).map(|held| held.slot)
+    }
+
+    /// Whether an image could be picked for the shown conversation now, and why not.
+    pub fn pickable(&self, now: &Context) -> Result<(), NoPick> {
+        let held = now.shown.and_then(|slot| self.at(slot));
+        if now.pair.is_none() {
+            return Err(NoPick::Offline);
+        }
+        if matches!(held, Some(held) if matches!(held.state, State::Preparing { .. })) {
+            return Err(NoPick::Preparing);
+        }
+        match now.to {
+            Recipient::Unknown => Err(NoPick::ModelUnknown),
+            Recipient::Missing => Err(NoPick::NoModel),
+            Recipient::TextOnly => Err(NoPick::TextOnly),
+            Recipient::Known(_) => Ok(()),
+        }
+    }
+
     /// Opens a file window for `slot`, pressed while its chip was `over`. None while another is
     /// open, for a chip that has changed since, or while no known model would get the image.
     pub fn pick(
@@ -347,6 +429,7 @@ impl Attachments {
         if self.picking.is_some()
             || now.shown != Some(slot)
             || self.at(slot).map(|held| held.id) != over
+            || self.pickable(now).is_err()
         {
             return None;
         }
@@ -360,25 +443,29 @@ impl Attachments {
         Some(id)
     }
 
-    /// The file window `id` answered. A file replaces the chip and is to be sealed to the fit
+    /// The file window `id` answered. A file replaces the chip and is to be sealed as
     /// returned; one picked for a connection, account or model that changed meanwhile isn't read.
-    pub fn picked(&mut self, id: AttachId, picked: Picked<'_>, now: &Context) -> Option<Fit> {
+    pub fn picked(&mut self, id: AttachId, picked: Picked<'_>, now: &Context) -> Option<SealAsk> {
         let Picking { slot, bound, .. } = self.picking.take_if(|picking| picking.id == id)?;
         let slot = slot?;
-        let (state, fit) = match picked {
+        let (state, ask) = match picked {
             Picked::Cancelled => return None,
             Picked::Failed => (State::Blocked(Blocked::Window), None),
             Picked::File(path) => match bound.stands(slot, now) {
                 Stands::No(why) => (State::Blocked(Blocked::Removed(why)), None),
                 Stands::Yes | Stands::Unsure => {
-                    let fit = bound.fit();
-                    let name = FileLabel::of(path);
-                    (State::Preparing { bound, name }, Some(fit))
+                    let (fit, cancel) = (bound.fit(), SealCancel::new());
+                    let preparing = State::Preparing {
+                        bound,
+                        name: FileLabel::of(path),
+                        _sealing: Sealing(cancel.clone()),
+                    };
+                    (preparing, Some(SealAsk { fit, cancel }))
                 }
             },
         };
         self.put(slot, id, state);
-        fit
+        ask
     }
 
     /// The seal of `id` ended. One for an image removed or replaced since is wiped here, and so is
@@ -393,7 +480,7 @@ impl Attachments {
         let Some(held) = self.held.iter_mut().find(|held| held.id == id) else {
             return;
         };
-        if let State::Preparing { bound, name } = &held.state {
+        if let State::Preparing { bound, name, .. } = &held.state {
             held.state = match result {
                 Ok(image) if held_bytes + image.jpeg().len() > HELD_CAP => {
                     State::Blocked(Blocked::Full)

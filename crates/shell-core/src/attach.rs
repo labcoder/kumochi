@@ -5,6 +5,9 @@
 pub use kumochi_attach_seal::Refusal;
 pub use kumochi_attach_seal::worker::Fit;
 
+use std::path::Path;
+use std::time::{Duration, Instant};
+
 mod intake;
 mod pending;
 mod worker;
@@ -12,11 +15,30 @@ mod worker;
 pub use crate::worker::Cancel as SealCancel;
 pub use intake::seal_file;
 pub use pending::{
-    AttachId, Attachments, Blocked, Context, FileLabel, Picked, Press, Recipient, Removed, Shown,
+    AttachId, Attachments, Blocked, Context, FileLabel, NoPick, Picked, Press, Recipient, Removed,
+    SealAsk, Shown,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use worker::seal_unsent;
 pub use worker::{Attachment, SealError, SealWorker, Unread, seal_in_worker};
+
+/// How long a picked file has to be read and sealed.
+// shortcut: a guess, not a measured time; measure a slow disk and the largest admitted input on the
+// reference machine before activation.
+const SEAL_TIME: Duration = Duration::from_secs(15);
+
+/// Reads and seals the file the user picked, in a worker of the installed brain. Blocking, so never
+/// on the UI thread.
+///
+/// # Errors
+/// [`SealError`].
+pub fn seal_picked(path: &Path, ask: &SealAsk) -> Result<Attachment, SealError> {
+    let deadline = Instant::now() + SEAL_TIME;
+    let exe = std::env::current_exe()
+        .and_then(|exe| crate::platform::brain_path(&exe))
+        .map_err(|_| SealError::Unavailable)?;
+    seal_file(SealWorker::new(&exe), path, ask.fit, deadline, &ask.cancel)
+}
 
 /// A sealed image for tests: three bytes of a worker's reply, 1 by 1.
 ///

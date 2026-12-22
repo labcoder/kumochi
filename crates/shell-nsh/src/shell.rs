@@ -202,6 +202,16 @@ pub(crate) enum NativeEvent {
     Tasks(chat::Visit, chat::TasksInput),
     /// The message box on the Chat tab of `Visit`'s host.
     Compose(chat::Visit, chat::compose::Input),
+    /// A file window's answer.
+    ImagePicked(
+        kumochi_shell_core::attach::AttachId,
+        chat::attach::FilePicked,
+    ),
+    /// A picked file was sealed, or why it wasn't.
+    ImageSealed(
+        kumochi_shell_core::attach::AttachId,
+        Result<kumochi_shell_core::attach::Attachment, kumochi_shell_core::attach::SealError>,
+    ),
     /// Physical placement read back by the UI thread, or no confirmed line.
     DockPlaced(Option<DockGeometry>),
     /// A confirmed placement pass of the dock, whose window the drawing host sits behind.
@@ -381,6 +391,8 @@ impl fmt::Debug for NativeEvent {
             Self::Chat(_, _) => "Chat",
             Self::Tasks(_, _) => "Tasks",
             Self::Compose(_, _) => "Compose",
+            Self::ImagePicked(..) => "ImagePicked",
+            Self::ImageSealed(..) => "ImageSealed",
             Self::Welcome { .. } => "Welcome",
             Self::TrayClicked => "TrayClicked",
             Self::TrayMenu(_) => "TrayMenu",
@@ -744,6 +756,10 @@ pub(crate) enum Next {
     Compose(chat::compose::Told),
     /// What the message box shows from the pump changed.
     Composer(Box<chat::compose::Composer>),
+    /// Open the file window over the box's host, which answers with [`NativeEvent::ImagePicked`].
+    PickImage(kumochi_shell_core::attach::AttachId),
+    /// Read and seal a picked file, which answers with [`NativeEvent::ImageSealed`].
+    SealImage(chat::attach::SealImage),
     DockPlaced(Option<DockGeometry>),
     Present(Presentation),
     PeekCopy(PeekCopy),
@@ -1318,6 +1334,14 @@ impl Shell {
             }
             NativeEvent::Compose(visit, input) => {
                 self.compose(&visit, input, now);
+                None
+            }
+            NativeEvent::ImagePicked(id, answer) => {
+                self.image_picked(id, answer);
+                None
+            }
+            NativeEvent::ImageSealed(id, sealed) => {
+                self.image_sealed(id, sealed);
                 None
             }
             NativeEvent::Erase(press) => {

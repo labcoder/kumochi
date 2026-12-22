@@ -301,7 +301,7 @@ another slot's claim.
 
 The image that will go with a conversation's next typed message is `attach::Attachments`
 (`shell-core/src/attach/pending.rs`), beside custody and keyed by the same `SlotKey`. Dormant: no view
-picks one while `ATTACH_IMAGES` is off.
+draws its button yet, and `ATTACH_IMAGES` is off.
 
 ~~~mermaid
 stateDiagram-v2
@@ -343,6 +343,16 @@ press and write checks it against a fresh `Context`:
   first (ipc.md, "Attached images"), which isn't a Stop. The words come home once as not sent, whether the
   brain refuses the turn or its run had begun and then lost the image unsent (`ImageUnavailable`), and the
   box asks for an image again.
+- **Picking takes three steps, each named by the image's id** (`shell-nsh/src/shell/chat/attach.rs`). The
+  picture button asks (`AttachInput::Choose`), and the pump opens at most one file window in the app
+  (`Next::PickImage`). Its answer comes back as `NativeEvent::ImagePicked`: a cancelled one changes
+  nothing, and a file replaces the chip and is read and sealed off the pump's thread (`Next::SealImage`,
+  then `ImageSealed`). An answer for an image that has gone does nothing. A replaced, removed or wiped
+  image cancels its seal, which ends the reader and the worker.
+- **What the box draws is `ImageShown`** in the pump's `Composer`: the chip, whether a file window is open,
+  why the button is off (`NoPick`) and what a press of Send would be. It is none unless
+  `Attachments::offered`, which needs `ATTACH_IMAGES` and a system that caps the sealing worker's memory
+  (`CAPS_WORKERS`, Windows only today).
 - **A key check changes no account.** An inconclusive one keeps the last model list, but the brain takes
   no image until one succeeds, so the image waits. The view names the key it found by its revision, and
   only another key, or none, wipes it. The check still revokes held input.
