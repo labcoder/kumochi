@@ -179,6 +179,19 @@ impl Mounted {
         [x, y, x + at.frame.size.width.0, y + at.frame.size.height.0]
     }
 
+    /// The closest view around both nodes.
+    fn around(&self, a: NodeId, b: NodeId) -> NodeId {
+        let path = |node| {
+            let mut path = Vec::new();
+            self.core.key_path(node, &mut path);
+            path
+        };
+        let others = path(b);
+        (path(a).into_iter())
+            .find(|node| others.contains(node))
+            .expect("one root")
+    }
+
     fn off(&self, name: &str) -> bool {
         self.disabled(self.named(name).unwrap_or_else(|| panic!("no {name:?}")))
     }
@@ -452,18 +465,22 @@ fn a_narrow_box_with_large_text_keeps_every_control_whole() {
             let id = mounted.named(&name);
             mounted.edges(id.unwrap_or_else(|| panic!("no {name:?}")))
         };
-        let send = named(strings.get(if sends {
+        let send_name = strings.get(if sends {
             Text::MessageSend
         } else {
             Text::MessageSendChoose
-        }));
+        });
+        let send = named(send_name.clone());
         let model = named(format!("{model} · Extra high"));
-        let field = (mounted.items.iter())
+        let input = (mounted.items.iter())
             .find_map(|item| match item {
-                MountItem::Input { id, .. } => Some(mounted.edges(*id)),
+                MountItem::Input { id, .. } => Some(*id),
                 _ => None,
             })
             .expect("the field");
+        let field = mounted.edges(input);
+        let card = mounted.around(input, mounted.named(&send_name).expect("Send"));
+        let card = mounted.edges(card);
         let last = if sends {
             named(strings.get(Text::AttachRemove))
         } else {
@@ -478,6 +495,10 @@ fn a_narrow_box_with_large_text_keeps_every_control_whole() {
             "{state}"
         );
         assert!(send[2] <= field[2], "{state}");
+        assert!(
+            card[1] <= last[1] && send[3] <= card[3],
+            "{state}: {card:?}"
+        );
         let whole = if full && height < 300.0 { last } else { send };
         assert!(whole[3] < height, "{state}");
     }

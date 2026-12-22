@@ -377,11 +377,9 @@ fn blocked_line(attaching: &Attaching, chip: Memo<Option<(AttachId, Chip)>>) -> 
 
 /// What the picture button does, or why it can't.
 fn button_name(c: &Composer) -> String {
-    let Some(image) = &c.image else {
-        return String::new();
-    };
-    pick_off(c, image).unwrap_or_else(|| {
-        catalog().get(match image.chip {
+    let image = c.image.as_ref();
+    (image.and_then(|image| pick_off(c, image))).unwrap_or_else(|| {
+        catalog().get(match image.and_then(|image| image.chip.as_ref()) {
             Some((_, Chip::Ready(_))) => Text::AttachReplace,
             _ => Text::AttachOpen,
         })
