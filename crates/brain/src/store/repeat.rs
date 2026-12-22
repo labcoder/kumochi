@@ -106,21 +106,25 @@ fn repeatable(
 ) -> Result<Option<String>, StoreError> {
     let row = conn
         .query_row(
-            "SELECT e.text, r.screen, r.state = 'active', r.state = 'failed',
-             CASE WHEN r.state = 'failed' THEN r.reason END
+            concat!(
+                "SELECT e.text, r.screen, r.state = 'active', r.state = 'failed', ",
+                super::history_failure::shown_reason!(),
+                "
              FROM events e
              JOIN threads t ON t.id = e.thread AND t.state = 'live'
              JOIN runs r ON r.id = e.run AND r.thread = e.thread
              WHERE e.id = ?2
-             AND e.id = (SELECT max(id) FROM events WHERE thread = ?1 AND kind = 'user')",
+             AND e.id = (SELECT max(id) FROM events WHERE thread = ?1 AND kind = 'user')"
+            ),
             params![thread, event],
             |row| {
+                let reason = row.get_ref(4)?.as_bytes_or_null()?;
+                let failed = row.get::<_, bool>(3)? || reason.is_some();
                 let (_, failure) = super::pages::user_facts(
                     row.get_ref(1)?.as_str_or_null()?,
                     row.get(2)?,
-                    row.get_ref(4)?.as_bytes_or_null()?,
+                    reason,
                 );
-                let failed: bool = row.get(3)?;
                 Ok((failed && offered(failure) == Some(how)).then_some(row.get::<_, String>(0)?))
             },
         )
