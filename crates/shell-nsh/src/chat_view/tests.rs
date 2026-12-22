@@ -3234,6 +3234,35 @@ fn not_sent(screen: Option<HeldScreen>) -> PageEventKind {
     }
 }
 
+/// A message the next one replaced before it was sent says so as the refused one below it does,
+/// with no cause: the reader sees which words never left.
+#[test]
+fn a_replaced_and_a_refused_message_both_read_not_sent_and_only_the_newest_tries_again() {
+    let never = |cause| PageEventKind::ConnectionFailed {
+        failure: HistoryFailure {
+            cause,
+            delivery: DeliveryProof::NotSent,
+        },
+        screen: None,
+    };
+    let m = stored(&[
+        (never(HistoryFailureCause::Replaced), "Older"),
+        (never(HistoryFailureCause::Refused), MINE),
+    ]);
+    let mut expected = vec![
+        "Copy",
+        "Copy",
+        "Jan 1, 1970",
+        "Not sent",
+        "Not sent",
+        "Older",
+        "Try again",
+        MINE,
+    ];
+    expected.sort_unstable();
+    assert_eq!(m.words(), expected);
+}
+
 #[test]
 fn the_newest_failed_message_offers_its_repeat_named_for_its_words() {
     use kumochi_protocol::message::RepeatHow;

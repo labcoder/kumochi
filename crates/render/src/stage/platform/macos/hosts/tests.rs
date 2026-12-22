@@ -15,15 +15,15 @@ use std::{
     time::{Duration, Instant},
 };
 
-use dispatch2::DispatchSemaphore;
+use dispatch2::{DispatchSemaphore, DispatchTime};
 use kumochi_protocol::geometry::WindowRef;
 use objc2::MainThreadMarker;
 use objc2_foundation::{NSNotification, NSNotificationCenter, ns_string};
 
-use super::{Hosts, Occlusion, Op, Opener, Panel, Posted, Remote, Reply};
+use super::{Hosts, Occlusion, Op, Opener, Panel, Posted, Remote, Reply, proof_delay};
 use crate::limits::MAIN_OP_DEADLINE;
-use crate::stage::Stack;
 use crate::stage::platform::macos::panel::Observer;
+use crate::stage::{RETIRE_PROOF_GRACE, Stack};
 
 /// What every fake panel did, in order: the act and the panel's number.
 type Log = Arc<Mutex<Vec<(&'static str, u64)>>>;
@@ -239,7 +239,7 @@ fn a_stale_place_after_a_newer_open_does_nothing() {
 }
 
 #[test]
-fn a_destroy_that_times_out_is_not_gone_and_its_late_gone_is_ignored() {
+fn a_destroy_that_times_out_closes_when_run_but_cannot_prove_timely_retirement() {
     let (queue, log, mut hosts) = (Queue::default(), Log::default(), Hosts::default());
     let mut stage = remote(&queue);
     post_open(&mut stage, opener(&log, 1));
@@ -276,6 +276,36 @@ fn a_destroy_that_times_out_is_not_gone_and_its_late_gone_is_ignored() {
         Some(Reply::Ran(true)),
         "the open's own answer"
     );
+}
+
+#[test]
+fn the_last_proof_has_time_to_answer_before_the_deadline() {
+    let now = Instant::now();
+    let ms = Duration::from_millis;
+    assert_eq!(proof_delay(now, now + RETIRE_PROOF_GRACE), Some(ms(8)));
+    assert_eq!(proof_delay(now, now + ms(8)), Some(ms(7)));
+    assert_eq!(proof_delay(now, now + ms(2)), Some(ms(1)));
+    assert_eq!(proof_delay(now, now + ms(1)), None);
+    assert_eq!(proof_delay(now, now), None);
+}
+
+#[test]
+fn retirement_proof_wakes_but_an_older_answer_cannot_overwrite_the_newer_one() {
+    let mut stage = remote(&Queue::default());
+    let wake = DispatchSemaphore::new(0);
+    stage.wake(&wake);
+    let until = Instant::now() + RETIRE_PROOF_GRACE;
+    let older = stage.begin_destroy(until);
+    let pending = stage.begin_destroy(until);
+    assert_eq!(stage.poll_destroy(pending), None);
+    stage.lane.destroyed(pending.ticket, Reply::Gone, until);
+    assert_eq!(wake.wait(DispatchTime::NOW), 0);
+    assert!(stage.news());
+    assert_eq!(stage.poll_destroy(pending), Some(true));
+    stage.lane.destroyed(older.ticket, Reply::Ran(false), until);
+    assert_ne!(wake.wait(DispatchTime::NOW), 0);
+    assert!(!stage.news());
+    assert_eq!(stage.poll_destroy(pending), Some(true));
 }
 
 #[test]

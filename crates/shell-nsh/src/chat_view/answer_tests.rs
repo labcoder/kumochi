@@ -1,7 +1,7 @@
 //! A settled answer mounted in a real text view: what untrusted Markdown can and can't reach.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
@@ -51,6 +51,7 @@ impl Component for App {
             &catalog(),
             Conversation::new(Chat::default()),
             kumochi_shell_core::threads::chat::RowKey::Answer(kumochi_protocol::message::RunId(0)),
+            signal(BTreeMap::new()),
             |_| {},
         )
     }

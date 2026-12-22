@@ -570,7 +570,9 @@ after every op and wake; while it's being found that's `Finding`, which reads as
   with `NotSent` (OSC-1872). That proves only that the current turn wasn't sent: an inline rewrite
   before it may have sent the previous summary, and a bearer may have been fetched. A specific
   cause, such as `ChatGptSignIn` with `NotSent`, keeps its own, and after that grant a refusal
-  keeps the failure it was given. The
+  keeps the failure it was given. A run that a newer turn replaces before that grant ends
+  `ReplacedUnsent`, and one replaced after it ends `Replaced`; what a page makes of the first is in
+  [store.md](store.md). The
   existing terminal outcome carries these facts to the store with the run's last events, without
   changing notices or starting a retry.
 - **A typed turn while Claude Code is being found waits** (OSC-753). A turn that arrives while

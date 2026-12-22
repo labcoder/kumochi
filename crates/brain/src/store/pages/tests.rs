@@ -1392,6 +1392,24 @@ fn stopped_notes(store: &Store) -> i64 {
         .expect("count")
 }
 
+/// A task whose message hadn't been sent yet was stopped all the same, so its note is written.
+/// Mutation: write the note only for the reason `replaced`.
+#[test]
+fn a_task_stopped_before_its_message_was_sent_still_has_its_note() {
+    let scratch = Scratch::new("pages-stopped-unsent");
+    let mut store = Store::open(&scratch.db()).expect("store");
+    store.recover().expect("recovered");
+    let main = store.main_thread().expect("main");
+    let (task, run) = working(&mut store, "Pricing notes");
+    let unsent = RunEnd::Interrupted(Interruption::ReplacedUnsent);
+    store.end_run(task, run, &[], unsent).expect("replaced");
+    let stopped = WorkingTask { thread: task, run };
+    store
+        .begin_turn_replacing(main, None, RunId(run.0 + 1), "hello", None, Some(stopped))
+        .expect("turn");
+    assert_eq!(stopped_notes(&store), 1);
+}
+
 /// The turn in Kumo's chat that stopped a task's run is followed by Kumo's note naming the task
 /// and that run by id, with no title and no text.
 #[test]

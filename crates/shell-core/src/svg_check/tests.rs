@@ -643,66 +643,37 @@ fn every_bound_holds_at_its_limit_and_refuses_one_over() {
 }
 
 #[test]
-fn an_answer_checks_two_blocks_and_counts_refused_ones() {
-    let good = svg("<rect/>");
-    let mut refused = AnswerBudget::default();
-    let inherited = svg(r#"<rect style="mask: inherit"/>"#);
+fn a_title_is_the_roots_own_on_one_line() {
+    let title = |body: &str| check(&svg(body)).expect("a sound drawing").title();
     assert_eq!(
-        refused.check(&inherited).err(),
-        Some(SvgRefusal::UnsafeStyle)
+        title("<title>\n  How a <!-- x -->message\ttravels </title><rect/>").as_deref(),
+        Some("How a message travels")
     );
+    assert_eq!(title("<rect/>"), None);
+    assert_eq!(title("<title> \n </title><rect/>"), None);
     assert_eq!(
-        refused.check(&inherited).err(),
-        Some(SvgRefusal::UnsafeStyle)
+        title("<g><title>a part</title><rect/></g>"),
+        None,
+        "a part's title doesn't name the whole"
     );
-    assert_eq!(refused.check(&good).err(), Some(SvgRefusal::TooManyBlocks));
-    let mut budget = AnswerBudget::default();
-    let verdicts = [
-        budget.check(&good).err(),
-        budget.check(&good).err(),
-        budget.check(&good).err(),
-    ];
-    assert_eq!(
-        verdicts,
-        [None, None, Some(SvgRefusal::TooManyBlocks)],
-        "two blocks, then none"
-    );
-
-    let mut budget = AnswerBudget::default();
-    let verdicts = [
-        budget.check("<svg").err(),
-        budget.check(&good).err(),
-        budget.check(&good).err(),
-    ];
-    assert_eq!(
-        verdicts,
-        [
-            Some(SvgRefusal::Malformed),
-            None,
-            Some(SvgRefusal::TooManyBlocks)
-        ],
-        "a refused block still counts"
-    );
+    let long = |n: usize| format!("<title>{}</title><rect/>", "é".repeat(n));
+    assert_eq!(title(&long(TITLE_CHARS)), Some("é".repeat(TITLE_CHARS)));
+    assert_eq!(title(&long(TITLE_CHARS + 1)), Some("é".repeat(TITLE_CHARS)));
 }
 
 #[test]
 fn a_checked_block_never_prints_its_source() {
     let marker = "SENTINEL-7f3a9c";
     let source = svg(&format!("<text>{marker}</text>"));
-    let mut budget = AnswerBudget::default();
     let bytes = format!("{:?}", marker.as_bytes());
     let bytes = bytes.trim_start_matches('[').trim_end_matches(']');
-    for debug in [
-        format!("{:?}", check(&source)),
-        format!("{:?}", budget.check(&source)),
-    ] {
-        assert!(
-            debug.starts_with("Ok(CheckedSvg"),
-            "the block passed: {debug}"
-        );
-        assert!(!debug.contains(marker), "source leaked: {debug}");
-        assert!(!debug.contains(bytes), "source bytes leaked: {debug}");
-    }
+    let debug = format!("{:?}", check(&source));
+    assert!(
+        debug.starts_with("Ok(CheckedSvg"),
+        "the block passed: {debug}"
+    );
+    assert!(!debug.contains(marker), "source leaked: {debug}");
+    assert!(!debug.contains(bytes), "source bytes leaked: {debug}");
 }
 
 /// Each value the renderer would cut short or ignore without a word, beside a sound twin.

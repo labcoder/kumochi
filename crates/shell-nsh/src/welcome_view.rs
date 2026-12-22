@@ -2,15 +2,16 @@ use std::cell::Cell;
 use std::fmt;
 use std::rc::Rc;
 
+use kumochi_shell_core::button::RING;
 use kumochi_shell_core::onboarding::{Welcome, WelcomePages};
 use kumochi_shell_core::runs::Notice;
 use kumochi_shell_core::settings::Error;
 use kumochi_shell_core::strings::{Strings, Text};
 use nsh_base::{SelectEvent, theme};
 use nsh_core::element::{
-    AccessibilityRole, Accessible, ComponentBuilder, Element, Interactive, IntoElement,
-    ParentElement, ScrollEvent, Scrollable, Signal, Styled, computed, dynamic, element_ref, px,
-    reduce_motion, scroll, signal, view,
+    AccessibilityRole, Accessible, ComponentBuilder, Element, ElementRef, Input, Interactive,
+    IntoElement, ParentElement, Scroll, ScrollEvent, Scrollable, Signal, Stored, Styled, computed,
+    dynamic, element_ref, pixel_ratio, px, reduce_motion, scroll, signal, stored, view,
 };
 use nsh_core::geometry::{Bounds, Length, Points, point};
 use nsh_core::{LiveRegion, RevealOptions, ScrollAlignment};
@@ -88,6 +89,17 @@ pub(super) fn welcome(
     let finish_later = move || tell(Press::FinishLater { window });
     let field_escape = move || escape_tell(Press::WelcomeEscape { window });
     let notice = computed(move || screen.with(|s| s.welcome.notice)).get();
+    let footer = navigation(
+        (pages, step),
+        screen,
+        notice,
+        send.clone(),
+        finish_later,
+        &strings,
+    );
+    if step == Welcome::Greeting {
+        return greeting(settings, pages, &strings, send, field_escape, footer);
+    }
     let page = element_ref();
     // Where the page last said it was. A scroll sent back there without a glide stops it in
     // place: the scroller has no other way to end a glide, and clamps a place it no longer has.
@@ -110,7 +122,7 @@ pub(super) fn welcome(
             scroller.child(match step {
                 Welcome::Language => language(&strings, notice, list_open).into_element(),
                 Welcome::Greeting | Welcome::YourName => {
-                    name_field(&strings, screen, step, send.clone(), field_escape).into_element()
+                    name_field(&strings, screen, step, send, field_escape, None).into_element()
                 }
                 Welcome::Connect => view()
                     .gap(|| px(length(Size::GapGroupHeader, 8.0)))
@@ -155,14 +167,46 @@ pub(super) fn welcome(
                 Welcome::Ready => ready_page(screen, stay, &strings).into_element(),
             }),
         )
-        .child(navigation(
-            (pages, step),
-            screen,
-            notice,
-            send,
-            finish_later,
-            &strings,
-        ))
+        .child(footer)
+}
+
+fn greeting(
+    settings: Settings,
+    pages: WelcomePages,
+    strings: &Rc<Strings>,
+    send: impl Fn(WelcomeInput) + Clone + 'static,
+    dismiss: impl Fn() + 'static,
+    footer: impl IntoElement,
+) -> nsh_core::element::View {
+    let step = Welcome::Greeting;
+    let body = GreetingBody::new();
+    let group_gap = || px(length(Size::GapGroup, 20.0));
+    let spacer = || view().h(group_gap).flex_shrink(1.0);
+    view()
+        .flex_1()
+        .min_h(px(0.0))
+        .children(progress_dots(pages, step, strings))
+        .child(spacer())
+        .child(face(step, settings))
+        .child(spacer())
+        .child(
+            body.viewport(scroll().flex_1()).child(
+                view()
+                    .gap(group_gap)
+                    .px(greeting_focus_gutter)
+                    .child(title(step, settings.screen, Rc::clone(strings)))
+                    .child(name_field(
+                        strings,
+                        settings.screen,
+                        step,
+                        send,
+                        dismiss,
+                        Some(body),
+                    )),
+            ),
+        )
+        .child(spacer())
+        .child(footer)
 }
 
 /// The short tour's tips, in order.
@@ -388,6 +432,7 @@ fn navigation(
     let go = send.clone();
     view()
         .flex_row()
+        .style_when(move || step == Welcome::Greeting, Styled::flex_wrap)
         .items_center()
         .justify_between()
         .gap(px(8.0))
@@ -484,12 +529,102 @@ fn language(strings: &Strings, notice: Option<Notice>, open: Rc<Cell<bool>>) -> 
         )
 }
 
+const NAME_FIELD_MIN_HEIGHT: f32 = 40.0;
+const NATIVE_FOCUS_REVEAL_MAX_MARGIN: f32 = 16.0;
+
+fn outward_clearance(points: f32) -> Points {
+    let ratio = pixel_ratio();
+    px((points * ratio).ceil() / ratio)
+}
+
+fn greeting_focus_gutter() -> Points {
+    outward_clearance(2.0 * RING)
+}
+
+#[derive(Clone, Copy)]
+struct GreetingBody {
+    editor: ElementRef,
+    focused: Stored<bool>,
+    padded_height: Signal<Points>,
+}
+
+impl GreetingBody {
+    fn new() -> Self {
+        let body = Self {
+            editor: element_ref(),
+            focused: stored(false),
+            padded_height: signal(Points::ZERO),
+        };
+        body.editor.on_focus_in(move || {
+            body.focused.replace(true);
+        });
+        body.editor.on_focus_out(move || {
+            body.focused.replace(false);
+        });
+        body
+    }
+
+    fn reveal(self) {
+        self.editor.reveal(
+            RevealOptions::default()
+                .vertical(ScrollAlignment::Nearest)
+                .animated(false),
+        );
+    }
+
+    fn reflow(self) {
+        if self.focused.get() {
+            self.reveal();
+        }
+    }
+
+    fn viewport(self, scroll: Scroll) -> Scroll {
+        let height = stored(Points::ZERO);
+        // shortcut: A quick edit during native focus reveal can leave the editor's edge clipped
+        // once the old destination arrives; repair reflow, not the platform's pending scroll.
+        scroll
+            .min_h(move || {
+                let gutter = greeting_focus_gutter();
+                let margin = outward_clearance(NATIVE_FOCUS_REVEAL_MAX_MARGIN);
+                (self.padded_height.get() + margin - gutter)
+                    .max(px(NAME_FIELD_MIN_HEIGHT) + margin + gutter)
+            })
+            .mx(|| -greeting_focus_gutter())
+            .on_layout(move |bounds: &Bounds<Points>| {
+                let previous = height.replace(bounds.size.height);
+                if previous == Points::ZERO && bounds.size.height > Points::ZERO {
+                    self.reveal();
+                } else if previous != bounds.size.height {
+                    self.reflow();
+                }
+            })
+    }
+
+    fn editor(self, input: Input) -> impl IntoElement {
+        view()
+            .py(greeting_focus_gutter)
+            .my(|| -greeting_focus_gutter())
+            .element_ref(&self.editor)
+            .on_layout(move |bounds: &Bounds<Points>| {
+                let measured = bounds.size.height;
+                let reserved = self.padded_height.get_untracked();
+                // Snapping both edges can change the measured height by one pixel during reflow.
+                if measured > reserved || ((reserved - measured).0 * pixel_ratio()).round() > 1.0 {
+                    self.padded_height.set(measured);
+                }
+                self.reflow();
+            })
+            .child(input)
+    }
+}
+
 fn name_field(
     strings: &Rc<Strings>,
     screen: Signal<Screen>,
     step: Welcome,
     send: impl Fn(WelcomeInput) + Clone + 'static,
     dismiss: impl Fn() + 'static,
+    greeting: Option<GreetingBody>,
 ) -> impl IntoElement {
     let editable =
         move || screen.with(|screen| screen.welcome.generation.is_some() && !screen.welcome.saving);
@@ -521,30 +656,32 @@ fn name_field(
         })
     });
     let strings = Rc::clone(strings);
-    view()
+    let input = text_input()
+        .label(label.clone())
+        .auto_focus(true)
+        .readonly(move || !editable())
+        .value(move || name.get())
+        .on_change(move |value: &str| change(WelcomeInput::Name(value.to_owned())))
+        .on_submit(move |_: &str| submit(WelcomeInput::SaveName))
+        .on_blur(move || send(WelcomeInput::SaveName))
+        .on_key_press(move |key: &str| {
+            if key == "Escape" {
+                dismiss();
+            }
+        })
+        .min_h(px(NAME_FIELD_MIN_HEIGHT))
+        .px(px(12.0))
+        .rounded_md()
+        .border_1()
+        .border_color(|| theme().input)
+        .focus_visible(focus_ring);
+    let field = view()
         .gap(px(8.0))
-        .child(body(label.clone()))
-        .child(
-            text_input()
-                .label(label)
-                .auto_focus(true)
-                .readonly(move || !editable())
-                .value(move || name.get())
-                .on_change(move |value: &str| change(WelcomeInput::Name(value.to_owned())))
-                .on_submit(move |_: &str| submit(WelcomeInput::SaveName))
-                .on_blur(move || send(WelcomeInput::SaveName))
-                .on_key_press(move |key: &str| {
-                    if key == "Escape" {
-                        dismiss();
-                    }
-                })
-                .min_h(px(40.0))
-                .px(px(12.0))
-                .rounded_md()
-                .border_1()
-                .border_color(|| theme().input)
-                .focus_visible(focus_ring),
-        )
+        .child(body(label))
+        .child(match greeting {
+            Some(greeting) => greeting.editor(input).into_element(),
+            None => input.into_element(),
+        })
         .child(help)
         .child(
             view()
@@ -560,5 +697,18 @@ fn name_field(
                     };
                     view().children(line.map(muted))
                 })),
-        )
+        );
+    if let Some(greeting) = greeting {
+        let top = stored(None);
+        field.on_layout(move |bounds: &Bounds<Points>| {
+            if top
+                .replace(Some(bounds.origin.y))
+                .is_some_and(|previous| previous != bounds.origin.y)
+            {
+                greeting.reflow();
+            }
+        })
+    } else {
+        field
+    }
 }

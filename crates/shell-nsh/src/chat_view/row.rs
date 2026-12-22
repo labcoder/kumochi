@@ -173,7 +173,9 @@ fn message(list: List, assistant: &str, key: RowKey, row: Row) -> View {
     let source = body.filter(|_| !mine);
     let rich = source.map(answer::document);
     let focus = signal(0_u64);
-    let name = names(&strings, speaker, writing, rich, body, focus, current);
+    let pictures = signal(std::collections::BTreeMap::new());
+    let spoken = rich.map(|document| (document, pictures));
+    let name = names(&strings, speaker, writing, spoken, body, focus, current);
     let target = element_ref();
     effect(move || {
         if current.get() {
@@ -194,9 +196,14 @@ fn message(list: List, assistant: &str, key: RowKey, row: Row) -> View {
                 selected: current.get(),
                 ..Default::default()
             })
-            .child(answer::rich(document, &strings, c, key, move |input| {
-                list.send(input);
-            }))
+            .child(answer::rich(
+                document,
+                &strings,
+                c,
+                key,
+                pictures,
+                move |input| list.send(input),
+            ))
             .into_element()
     } else {
         message_text(writing, body, name, focus, current, target, row)
@@ -237,13 +244,13 @@ fn message(list: List, assistant: &str, key: RowKey, row: Row) -> View {
     view().group_named(MESSAGE).child(content)
 }
 
-/// The message's name: a settled answer by its drawn words, a live one by its shown text on the
-/// accessibility clock.
+/// The message's name: a settled answer by its drawn words and its pictures' names, a live one by
+/// its shown text on the accessibility clock.
 fn names(
     strings: &Rc<Strings>,
     speaker: String,
     writing: Option<LiveText>,
-    rich: Option<Memo<Document>>,
+    rich: Option<(Memo<Document>, answer::Names)>,
     body: Option<Memo<(SharedString, bool)>>,
     focus: Signal<u64>,
     current: Memo<bool>,
@@ -260,8 +267,8 @@ fn names(
                     strings.chat_message(&speaker, s.part(live.part).0)
                 })
             })
-        } else if let Some(document) = rich {
-            document.with(|d| strings.chat_message(&speaker, &d.plain_text()))
+        } else if let Some((document, pictures)) = rich {
+            document.with(|d| strings.chat_message(&speaker, &answer::spoken(d, pictures)))
         } else {
             body.map_or_else(String::new, |body| {
                 body.with(|(s, _)| strings.chat_message(&speaker, s))
@@ -400,7 +407,7 @@ fn delivery_line(
 /// Kumo's sentence for what a failure's recorded cause was, and the move that fixes it here, if
 /// one does. Pick another model opens the box's own picker; the others lead to Settings ›
 /// Connections, where each sign-in and key is mended. A refusal has none: its reason went out on
-/// the live run state, and "Not sent" says the rest.
+/// the live run state, and "Not sent" says the rest, as it does for a replaced message.
 fn cause(cause: HistoryFailureCause) -> Option<(Text, Option<Text>)> {
     Some(match cause {
         HistoryFailureCause::ChatGptSignIn => (
@@ -425,7 +432,7 @@ fn cause(cause: HistoryFailureCause) -> Option<(Text, Option<Text>)> {
             Some(Text::AccountSignInAgain),
         ),
         HistoryFailureCause::LiveBudgetSpent => (Text::ChatCauseLiveBudgetSpent, None),
-        HistoryFailureCause::Refused => return None,
+        HistoryFailureCause::Refused | HistoryFailureCause::Replaced => return None,
     })
 }
 

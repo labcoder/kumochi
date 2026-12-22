@@ -331,6 +331,8 @@ pub enum Interruption {
     Stop,
     /// A new turn began.
     Replaced,
+    /// A new turn began before any grant could carry this one's words.
+    ReplacedUnsent,
     /// The shell went away.
     ShellLost,
     /// The shell stopped taking data.
@@ -704,6 +706,7 @@ impl Store {
                 Some(match why {
                     Interruption::Stop => "stop",
                     Interruption::Replaced => "replaced",
+                    Interruption::ReplacedUnsent => history_failure::REPLACED_UNSENT,
                     Interruption::ShellLost => "shell_lost",
                     Interruption::ViewStalled => "view_stalled",
                     Interruption::Deleted => "deleted",
@@ -1103,7 +1106,8 @@ fn note_stopped_task(
         "INSERT INTO events (thread, run, kind, body, created_ms)
          SELECT ?1, NULL, 'task_stopped', json_object('thread', s.thread, 'run', s.id), ?4
          FROM runs s JOIN threads t ON t.id = s.thread AND t.kind = 'thread'
-         WHERE s.id = ?3 AND s.thread = ?2 AND s.state = 'interrupted' AND s.reason = 'replaced'
+         WHERE s.id = ?3 AND s.thread = ?2 AND s.state = 'interrupted'
+         AND s.reason IN ('replaced', 'connection/replaced/not_sent')
          AND EXISTS (SELECT 1 FROM threads m WHERE m.id = ?1 AND m.kind = 'main')",
         params![thread, task, stopped, now],
     )?;
