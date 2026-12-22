@@ -1003,6 +1003,7 @@ mod picker {
         PlanState, SavedChoice, ScreenHolds, ScreenRecipient, SettingsOp, ThreadOp,
     };
     use kumochi_shell_core::attach::{self, Press};
+    use kumochi_shell_core::custody::Reminder;
     use kumochi_shell_core::picker::{Click, DefaultEntry, Key};
     use kumochi_shell_core::runs::MODEL_WRITE_TIME;
 
@@ -2303,38 +2304,60 @@ next"
         assert_eq!(controls_of(&opened.controls), []);
     }
 
-    /// The brain refuses every write to a chat on a local model, and to every chat while the
-    /// default is local or unread (no default here). Mutations: let a chat's chip write whatever
-    /// the default; read no default as writable; let a chat on a local model write.
+    /// The brain refuses every write to a chat that holds turns of its local model, and to every
+    /// chat while no default is read. A chat only set to a local model may still change it, and a
+    /// local default leaves other chats alone. Mutations: read no default as writable; let a kept
+    /// chat write; or hold every local choice.
     #[test]
-    fn a_chat_the_brain_takes_no_write_for_shows_a_read_only_chip() {
+    fn only_a_chat_the_brain_takes_no_write_for_shows_a_read_only_chip() {
         let local = ConnectionKind::LocalChat;
         let here = choice("here", Low, local);
         let opus = choice("opus", High, ClaudeCode);
+        let cloud = || defaulting(choice("gpt-a", High, ChatGpt));
         let here_shown = ModelShown::Model {
             name: "Here".into(),
             effort: None,
         };
-        for (default, own, shown) in [
-            (defaulting(here.clone()), &opus, model("Opus", High)),
+        for (default, own, shown, read_only) in [
             (
                 settings_at(1, DockPosition::Center),
-                &opus,
+                SavedChoice::Chosen(opus.clone()),
                 model("Opus", High),
+                true,
             ),
             (
-                defaulting(choice("gpt-a", High, ChatGpt)),
-                &here,
+                cloud(),
+                SavedChoice::Kept(here.clone()),
+                here_shown.clone(),
+                true,
+            ),
+            (
+                cloud(),
+                SavedChoice::Chosen(here.clone()),
                 here_shown,
+                false,
+            ),
+            (
+                defaulting(here),
+                SavedChoice::Chosen(opus),
+                model("Opus", High),
+                false,
             ),
         ] {
-            let mut opened = task_on(SavedChoice::Chosen(own.clone()));
+            let mut opened = task_on(own.clone());
             let _ = opened.shell.apply(catalog(local, &[("here", "Here", &[])]));
             let _ = opened.shell.apply(default);
-            let chip = opened.step().0.expect("read-only").chip;
-            assert_eq!((&chip.model, chip.read_only), (&shown, true), "{shown:?}");
+            let shows = opened.step().0;
             opened.ask(Input::Pick(PickInput::Open));
-            assert_eq!(opened.step().0, None, "no popover: {shown:?}");
+            let opens = opened.step().0;
+            assert_eq!(opens.is_none(), read_only, "{own:?}: a popover");
+            let chip = opens.or(shows).expect("a chip").chip;
+            assert_eq!(
+                (&chip.model, chip.read_only),
+                (&shown, read_only),
+                "{own:?}"
+            );
+            assert_eq!(chip.picker.is_some(), !read_only, "{own:?}");
             // The screen ask for the chat's own model may go out; no write may.
             let sent = controls_of(&opened.controls);
             assert!(
@@ -2344,6 +2367,88 @@ next"
                 "no write: {sent:?}"
             );
         }
+    }
+
+    /// Kumo's box after its turn 1, `mine`, went to a local default that refused it, with the
+    /// words back in the field.
+    fn refused_here() -> Opened {
+        let local = ConnectionKind::LocalChat;
+        let mut opened = offered(choice("here", Low, local));
+        let _ = opened.shell.apply(catalog(local, &[("here", "Here", &[])]));
+        assert!(matches!(opened.send("mine")[..], [BoxTold::Clear { .. }]));
+        assert_eq!(opened.turns().len(), 1);
+        let _ = opened.shell.apply(LinkEvent::TurnRefused {
+            generation: 1,
+            turn: 1,
+            thread: Some(ThreadId(1)),
+            reason: None,
+        });
+        let told = opened.box_told();
+        let [BoxTold::Write(write)] = told.as_slice() else {
+            panic!("the words come home: {told:?}");
+        };
+        assert_eq!(write.words.as_str(), "mine");
+        opened.at = Some(opened.apply(write));
+        opened
+    }
+
+    fn again(opened: &mut Opened, line: Reminder) -> Vec<BoxTold> {
+        let source = opened.field();
+        opened.boxed(BoxInput::PressAgain {
+            source,
+            words: "mine".into(),
+            line,
+        })
+    }
+
+    fn reminded(told: &[BoxTold]) -> (Reminder, &str) {
+        match told {
+            [BoxTold::Remind { line, model, .. }] => (*line, model),
+            other => panic!("the line, naming the model: {other:?}"),
+        }
+    }
+
+    /// Words a local model was sent go to the cloud default that replaced it only by a press under
+    /// the line naming that model. Mutations: decide a press with no reader; name no model; or take
+    /// any second press as an answer.
+    #[test]
+    fn local_words_reach_a_new_cloud_default_only_under_its_line() {
+        let mut opened = refused_here();
+        let _ = opened
+            .shell
+            .apply(defaulting(choice("gpt-a", High, ChatGpt)));
+        let told = opened.send("mine");
+        let (line, model) = reminded(&told);
+        assert_eq!(model, "Luna");
+        assert_eq!(opened.turns(), []);
+        let _ = opened
+            .shell
+            .apply(defaulting(choice("gpt-b", High, ChatGpt)));
+        let told = again(&mut opened, line);
+        let (line, model) = reminded(&told);
+        assert_eq!(model, "Terra", "another model has its own line");
+        assert_eq!(opened.turns(), []);
+        assert!(matches!(
+            again(&mut opened, line)[..],
+            [BoxTold::Clear { .. }]
+        ));
+        assert_eq!(opened.turns().len(), 1);
+    }
+
+    /// The same words go to the local model again with no line, and wait while a default just picked
+    /// has no answer. Mutation: read the default the shell shows while its write is unanswered.
+    #[test]
+    fn local_words_go_back_to_a_local_model_and_wait_for_an_unsettled_default() {
+        let mut opened = refused_here();
+        assert!(matches!(opened.send("mine")[..], [BoxTold::Clear { .. }]));
+        assert_eq!(opened.turns().len(), 1);
+
+        let mut opened = refused_here();
+        opened.ask(Input::Pick(PickInput::Open));
+        opened.ask(Input::Pick(PickInput::Model(1, Click::Double)));
+        let told = opened.send("mine");
+        assert!(matches!(told[..], [BoxTold::Kept { .. }]), "{told:?}");
+        assert_eq!(opened.turns(), []);
     }
 
     /// Mutation: keep a chat's popover through any Checking, not only its own chat's.

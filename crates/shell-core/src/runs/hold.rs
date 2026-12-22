@@ -168,7 +168,7 @@ impl Runs {
         };
         match self.model_choice() {
             Choice::Found {
-                choice: SavedChoice::Chosen(own),
+                choice: SavedChoice::Chosen(own) | SavedChoice::Kept(own),
                 ..
             } if settings.own_model(Some(&own)) => {
                 if matches!(

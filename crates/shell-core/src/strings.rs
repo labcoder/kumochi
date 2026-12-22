@@ -228,6 +228,7 @@ texts! {
     TurnUnsentRestore => "turn-unsent-restore",
     TurnUnsentHeld => "turn-unsent-held",
     TurnAlreadySent => "turn-already-sent",
+    TurnWrittenForLocal => "turn-written-for-local",
     AnotherTaskWorking => "another-task-working",
     TurnOffline => "turn-offline",
     TurnTooLong => "turn-too-long",
@@ -1411,7 +1412,7 @@ impl Strings {
         self.format("dismiss-choice-position", Some(&args))
     }
 
-    /// A screen-hold line that names the model the window goes to, as the picker shows it.
+    /// A line that names a model as the picker shows it.
     pub fn with_model(&self, text: Text, model: &str) -> String {
         let mut args = FluentArgs::new();
         args.set("model", model);

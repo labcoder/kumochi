@@ -11,7 +11,7 @@ use kumochi_protocol::message::{Content, GestureId, RunId, ThreadId};
 use kumochi_shell_core::attach::{self, Attachments, Press, Recipient};
 use kumochi_shell_core::custody::{
     self, Answer, Custody, EditorId, Entered, Field, Heard, Kind, Offer, Pane, Permit, Pressed,
-    Retirement, Shown, SlotKey, Source, Ticket, Veto, Write, WriteId,
+    Reader, Reminder, Retirement, Shown, SlotKey, Source, Ticket, Veto, Write, WriteId,
 };
 use kumochi_shell_core::link::Session;
 use kumochi_shell_core::presence::typing::{
@@ -64,6 +64,16 @@ pub(crate) enum BoxInput {
     Press {
         source: Source,
         words: String,
+    },
+    /// Enter or Send again, under the line that said whose the words were.
+    PressAgain {
+        source: Source,
+        words: String,
+        line: Reminder,
+    },
+    /// An edit left the field empty.
+    Emptied {
+        source: Source,
     },
     /// The ticket a waiting send was given, posted back behind the box's queued events.
     Resume {
@@ -118,6 +128,17 @@ impl fmt::Debug for BoxInput {
                 .field("source", source)
                 .field("len", &words.len())
                 .finish(),
+            Self::PressAgain {
+                source,
+                words,
+                line,
+            } => f
+                .debug_struct("PressAgain")
+                .field("source", source)
+                .field("len", &words.len())
+                .field("line", line)
+                .finish(),
+            Self::Emptied { source } => f.debug_struct("Emptied").field("source", source).finish(),
             Self::Confirm {
                 source,
                 words,
@@ -172,6 +193,13 @@ pub(crate) enum BoxTold {
         editor: EditorId,
         text: Text,
     },
+    /// A press sent nothing: its words were for the model on this computer, and it would have
+    /// sent them to `model`. They stay in the field, under a line that says so.
+    Remind {
+        editor: EditorId,
+        line: Reminder,
+        model: String,
+    },
     /// A card's press sent nothing, or its sent reply came back unsent, and why: its card says
     /// so, open or closed.
     Unsent {
@@ -200,6 +228,11 @@ impl fmt::Debug for BoxTold {
                 .debug_struct("Kept")
                 .field("editor", editor)
                 .field("text", text)
+                .finish(),
+            Self::Remind { editor, line, .. } => f
+                .debug_struct("Remind")
+                .field("editor", editor)
+                .field("line", line)
                 .finish(),
             Self::Unsent { thread, text } => f
                 .debug_struct("Unsent")
@@ -235,6 +268,10 @@ impl OwedPermit {
     /// The permit's id while it waits: unique to its press.
     pub(super) fn id(&self) -> Option<u64> {
         self.permit.as_ref().map(Permit::id)
+    }
+
+    pub(super) fn permit(&self) -> &Permit {
+        self.permit.as_ref().expect("an owed permit is taken once")
     }
 
     pub(super) fn take(mut self) -> Permit {
@@ -305,6 +342,8 @@ impl Boxes {
 /// How a press reached the pump.
 enum How {
     Fresh,
+    /// Under the line that said whose its words were.
+    Under(Reminder),
     Resume(Ticket),
     /// Send and stop it, with the offer it was shown for.
     Confirm(Option<Offer>),
@@ -318,14 +357,19 @@ impl super::Chat {
 
     /// A lost brain gave back a hold's words for `target`, the box's target now: they come home
     /// through custody, and a fill goes to its box.
-    pub(in crate::platform::shell) fn hold_home(&self, target: Target, words: Content) {
+    pub(in crate::platform::shell) fn hold_home(
+        &self,
+        target: Target,
+        words: Content,
+        to: &Reader,
+    ) {
         let slot = match target {
             Target::Kumo => SlotKey::Kumo,
             Target::Task(thread) => SlotKey::Task(thread),
             Target::New => return,
         };
         let mut m = self.0.borrow_mut();
-        if let Some(fill) = m.compose.boxes.custody.spoken_home(slot, words) {
+        if let Some(fill) = m.compose.boxes.custody.spoken_home(slot, words, to) {
             m.tell(BoxTold::Fill(fill));
         }
         m.refresh();
@@ -425,6 +469,16 @@ impl Model {
                     }
                 }
             }
+        }
+    }
+
+    /// Whether the box's own conversation is the one whose model the shell keeps read: a card's
+    /// reply lends that read to its task meanwhile.
+    fn reads_box(&self) -> bool {
+        match (self.runs.target(), self.compose.boxes.custody.box_slot()) {
+            (Target::Kumo, Some(SlotKey::Kumo)) | (Target::New, Some(SlotKey::New(_))) => true,
+            (Target::Task(thread), Some(SlotKey::Task(slot))) => thread == slot,
+            _ => false,
         }
     }
 
@@ -605,6 +659,24 @@ impl Model {
         } = press;
         let editor = source.editor;
         match pressed {
+            Pressed::Reminded(line) => {
+                let Reader::Cloud(to) = shell.reader(self, route) else {
+                    return Decided::Nothing;
+                };
+                let model = shell.prefs.model_choices().find(|(connection, model)| {
+                    *connection == to.connection && model.slug == to.slug
+                });
+                let model = model.map_or_else(
+                    || to.slug.as_str().to_owned(),
+                    |(_, model)| model.display_name.as_str().to_owned(),
+                );
+                self.tell(BoxTold::Remind {
+                    editor,
+                    line,
+                    model,
+                });
+                Decided::Nothing
+            }
             Pressed::Send(permit) => {
                 let kind = permit.kind();
                 let check = || {
@@ -741,8 +813,10 @@ impl Model {
     ) -> bool {
         let session = (shell.open_session()).filter(|s| s.generation() == permit.pair());
         let frame = consent.map_or(Claimed::Plain, Claimed::Replacing);
+        let to = shell.reader(self, route);
+        let goes = self.compose.boxes.custody.goes(&permit, &to);
         let sent = match &session {
-            Some(session) if self.runs.thread() == permit.target() => self
+            Some(session) if goes && self.runs.thread() == permit.target() => self
                 .runs
                 .submit_claimed(&words, shell.link.audio_session(), frame, |message| {
                     shell.link.send_data(session, message)
@@ -781,7 +855,8 @@ impl Shell {
         let now = self.attach_now(&m);
         let slot = now.shown.expect("a box");
         assert!(m.compose.attached.take(slot, &now).is_some());
-        let facts = (m.runs).facts(typing::admit(&self.link, session.as_ref()), &[]);
+        let to = self.reader(&m, Route::Box);
+        let facts = (m.runs).facts(typing::admit(&self.link, session.as_ref()), &[], to);
         let pressed = (m.compose.boxes.custody).press(source, Kind::Attached, &facts);
         let Pressed::Send(permit) = pressed else {
             panic!("it goes: {pressed:?}");
@@ -887,6 +962,7 @@ impl Shell {
                     m.close_question();
                 }
             }
+            BoxInput::Emptied { source } => custody.emptied(source),
             BoxInput::Restore { source, field } => {
                 let write = custody.restore(source, &field);
                 m.box_write(write);
@@ -894,6 +970,14 @@ impl Shell {
             BoxInput::Press { source, words } => {
                 drop(m);
                 self.box_press(visit, (source, words), How::Fresh, route, now);
+            }
+            BoxInput::PressAgain {
+                source,
+                words,
+                line,
+            } => {
+                drop(m);
+                self.box_press(visit, (source, words), How::Under(line), route, now);
             }
             BoxInput::Resume {
                 source,
@@ -995,11 +1079,7 @@ impl Shell {
     /// the shell keeps read, and a card's reply lends that read to its task meanwhile.
     pub(super) fn attach_now(&self, m: &Model) -> attach::Context {
         let shown = m.compose.boxes.custody.box_slot();
-        let read = match (m.runs.target(), shown) {
-            (Target::Kumo, Some(SlotKey::Kumo)) | (Target::New, Some(SlotKey::New(_))) => true,
-            (Target::Task(thread), Some(SlotKey::Task(slot))) => thread == slot,
-            _ => false,
-        };
+        let read = m.reads_box();
         attach::Context {
             pair: self.open_session().map(|session| session.generation()),
             account: self.link.account_revision(),
@@ -1010,6 +1090,20 @@ impl Shell {
             } else {
                 Recipient::Unknown
             },
+        }
+    }
+
+    /// Who a press on `route` goes to now. A card's task has no choice read by id, so its row
+    /// says.
+    pub(super) fn reader(&self, m: &Model, route: Route) -> Reader {
+        match route {
+            Route::Box if m.reads_box() => Reader::of(&m.runs, &self.prefs),
+            Route::Box => Reader::unknown(&self.prefs),
+            Route::Card(thread) => (m.browse.row(thread).or_else(|| m.threads.row(thread)))
+                .map_or_else(
+                    || Reader::unknown(&self.prefs),
+                    |row| Reader::of_row(row.choice.as_ref(), &self.prefs),
+                ),
         }
     }
 
@@ -1052,7 +1146,7 @@ impl Shell {
             Route::Card(thread) if m.overview.needs_you(thread) => &[thread],
             _ => &[],
         };
-        let mut facts = m.runs.facts(admission, needs_you);
+        let mut facts = m.runs.facts(admission, needs_you, self.reader(m, route));
         if let Route::Card(thread) = route {
             // Read as input will target the card's task, which it lends only once custody decides.
             facts.working = m.runs.working_beside(Some(thread));
@@ -1060,6 +1154,7 @@ impl Shell {
         let custody = &mut m.compose.boxes.custody;
         let (pressed, consent) = match how {
             How::Fresh => (custody.press(source, kind, &facts), None),
+            How::Under(line) => (custody.press_under(source, Some(line), kind, &facts), None),
             How::Resume(ticket) => (custody.resume(source, ticket, kind, &facts), None),
             How::Confirm(offer) => {
                 let Some((offer, replacement)) = m.answered(visit, source.editor, route, offer)

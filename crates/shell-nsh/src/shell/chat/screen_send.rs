@@ -16,7 +16,7 @@ use kumochi_shell_core::strings::Text;
 
 use super::super::{Admission, Scenes, Shell};
 use super::Visit;
-use super::boxed::{BoxTold, Covering, OwedPermit, refusal};
+use super::boxed::{BoxTold, Covering, OwedPermit, Route, refusal};
 
 /// A pictured send from `visit`'s box on `pair`, waiting for its cover and the watch's start.
 /// No `Debug`: it carries the words and where the pointer was.
@@ -191,7 +191,9 @@ impl Shell {
         let audio = self.link.audio_session();
         let sent = {
             let mut m = self.chat.0.borrow_mut();
-            m.runs.pictured_turn(&words) == Ok(turn)
+            let to = self.reader(&m, Route::Box);
+            m.compose.boxes.custody.goes(owed.permit(), &to)
+                && m.runs.pictured_turn(&words) == Ok(turn)
                 && (m.runs)
                     .submit_claimed(&words, audio, Claimed::Pictured(release), |message| {
                         self.link.send_data(&session, message)

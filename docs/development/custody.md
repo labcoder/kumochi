@@ -238,6 +238,8 @@ A press is decided once, from the editor's own slot and fresh `Facts`:
 | no pair, or Kumo with no main thread | `Kept(Offline)` |
 | the slot holds an unsent item | `Kept(Held)`: restore it first |
 | the field still holds sent words its clear didn't reach | `Kept(Sent)` |
+| the words were for the model on this computer and `Facts::to` is a cloud model the user hasn't sent them on to | `Reminded(Reminder)`: nothing goes, the words stay, and the box says whose they were ("Words for the model on this computer") |
+| the same words, while it isn't known who would get them | `Kept(Changed)` |
 | a permit is out for the slot, or it has a turn the brain hasn't named | `Kept(Busy)` |
 | the pair waits for `TextReady` | `Waiting`; `heard(Ready)` returns a `Ticket` the editor posts back behind its queued events, and `resume` decides it again as a press |
 | another task works | `Asked(Offer)`; `confirm` answers exactly that offer once, from the same source, pair, turn and working run |
@@ -258,6 +260,35 @@ and an unsent item or sent words in the slot's field don't hold them. They reach
 `Waiting`, `Asked` and `Send` like any press, and a sent one reserves its slot until the brain names its
 run. `confirm_canned` and `decline_canned` answer the offer by its id alone, and a waiting one is decided
 again by `resume_canned` with the ticket `heard(Ready)` returns.
+
+**Words for the model on this computer.** A slot remembers when its draft or its unsent item holds words
+that were for the local model, so they never follow a changed model to a cloud one by themselves:
+- `Reader::of` says who a press goes to now, from the brain's committed answers only: `Local`, `Cloud` with
+  its connection and model, or `Unknown` while an answer or a write is outstanding. A card's task is read
+  from its row (`Reader::of_row`).
+- A claim records whether the local model may have had its words, and every way home keeps that: the field,
+  a parked draft, the item and Restore, a lost pair, and a hold's words. `End::Unproven` marks them always,
+  since only the local server fails so. An unknown reader counts as local while a default could be.
+- A press waiting for its pair or its question marks its words too, and `goes(permit, to)` is asked just
+  before each frame is written, so a default changed in between sends nothing.
+- `Reminded` carries a `Reminder`, and the box shows "You wrote this for the model on this computer. Press
+  Send again to send it to …". Only a press that carries that line back (`press_under`) for that same model
+  sends the words; a different model brings a new line.
+- Edits keep the mark. An emptied field ends it (`emptied`), as does the clear of a sent one.
+
+```mermaid
+stateDiagram-v2
+  [*] --> Local: words for the local model come home, or wait
+  Local --> Told: press for a cloud model, nothing sent
+  Told --> Told: an edit, or another model (a new line)
+  Told --> Sent: press under that model's line
+  Local --> Sent: press for the local model
+  Local --> [*]: the field is emptied
+  Told --> [*]: the field is emptied
+```
+
+NativeShell's `BoxEditor` keeps the line and posts `PressAgain` with it. A field reports a held Enter's
+repeats as presses, so one within `HELD_ENTER` of the line or of the press before it answers nothing.
 
 **One un-named turn per slot.** Ordinary turns don't wait for the previous run: once the brain takes a
 turn it refuses it or names its run in the same step. But taking it can wait past a round trip, behind
@@ -403,8 +434,8 @@ cancel.
 as `Told::Moved`, and rolled back by the same rule.
 
 A hold's words never pass through custody while the brain has them. If the brain is lost before it stores
-the turn, shell-core's voice state gives back its copy for the box's slot, and `spoken_home(slot, words)`
-brings it home. Custody can't see a field's text, so these words never replace a draft:
+the turn, shell-core's voice state gives back its copy for the box's slot, and `spoken_home(slot, words, to)`
+brings it home, with who the hold was for. Custody can't see a field's text, so these words never replace a draft:
 - with no editor, no item, no write or permit out and nothing parked, they are parked at a fresh
   generation;
 - with a quiet writer (no item, write, permit or sent words in its field), a fill conditioned on the

@@ -4,9 +4,9 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use kumochi_protocol::message::ThreadId;
+use kumochi_protocol::message::{ConnectionKind, ModelSlug, ScreenRecipient, ThreadId};
 use kumochi_shell_core::custody::{
-    Answer, Custody, Facts, Field, Heard, Host, Kind, Pressed, Shown, SlotKey, Told, Why,
+    Answer, Custody, Facts, Field, Heard, Host, Kind, Pressed, Reader, Shown, SlotKey, Told, Why,
 };
 use kumochi_shell_core::presence::typing::Admission;
 use nsh_core::element::{Runtime, cleanup, create_root};
@@ -14,6 +14,7 @@ use nsh_core::element::{Runtime, cleanup, create_root};
 use super::*;
 
 const PAIR: u64 = 1;
+const CLOUD: Reader = Reader::Unknown { local: false };
 
 /// What a press reads; `admission` says whether the pair takes turns now.
 fn facts(admission: Admission) -> Facts<'static> {
@@ -24,6 +25,7 @@ fn facts(admission: Admission) -> Facts<'static> {
         turn: 1,
         working: None,
         needs_you: &[],
+        to: CLOUD,
     }
 }
 
@@ -93,6 +95,7 @@ impl Desk {
                         let write = self.custody.answered(id, answer);
                         self.write(write);
                     }
+                    BoxInput::Emptied { source } => self.custody.emptied(source),
                     BoxInput::Late { source, words } => {
                         let write = self.custody.late(source, words);
                         self.write(write);
@@ -106,6 +109,53 @@ impl Desk {
     fn write(&self, write: Option<Write>) {
         if let Some(write) = write {
             assert_eq!(self.editors.told(BoxTold::Write(write)), None);
+        }
+    }
+
+    /// The one press since the last look, decided for `to`: the words that went, or none under the
+    /// line.
+    fn decide_for(&mut self, to: &Reader) -> Option<String> {
+        self.settle();
+        let facts = Facts {
+            to: to.clone(),
+            ..facts(Admission::Proceed)
+        };
+        let (pressed, words, editor) = match self.pressed.as_slice() {
+            [BoxInput::Press { source, words }] => (
+                self.custody.press(*source, Kind::Plain, &facts),
+                words.clone(),
+                source.editor,
+            ),
+            [
+                BoxInput::PressAgain {
+                    source,
+                    words,
+                    line,
+                },
+            ] => (
+                (self.custody).press_under(*source, Some(*line), Kind::Plain, &facts),
+                words.clone(),
+                source.editor,
+            ),
+            other => panic!("one press: {other:?}"),
+        };
+        self.pressed.clear();
+        match pressed {
+            Pressed::Reminded(line) => {
+                let model = "Luna".to_owned();
+                let told = BoxTold::Remind {
+                    editor,
+                    line,
+                    model,
+                };
+                assert_eq!(self.editors.told(told), None);
+                None
+            }
+            Pressed::Send(permit) => {
+                drop(self.custody.sent(permit, 1, words.as_str().into()));
+                Some(words)
+            }
+            other => panic!("{other:?}"),
         }
     }
 
@@ -245,11 +295,14 @@ fn a_clear_keeps_a_draft_retyped_after_an_erase() {
         assert_eq!(field.draft.get_untracked(), retyped, "{retyped}");
         {
             let posted = desk.posted.borrow();
-            assert_eq!(posted.len(), 1, "{retyped}: one answer");
+            let answers: Vec<_> = (posted.iter())
+                .filter(|input| !matches!(input, BoxInput::Emptied { .. }))
+                .collect();
+            assert_eq!(answers.len(), 1, "{retyped}: one answer");
             let BoxInput::Answered {
                 answer: Answer::Applied(at),
                 ..
-            } = &posted[0]
+            } = answers[0]
             else {
                 panic!("{retyped}: applied: {posted:?}");
             };
@@ -694,7 +747,11 @@ fn spoken_words_fill_only_an_empty_field() {
         let _entered = runtime.enter();
         let mut desk = Desk::new();
         if let Some(parked) = parked {
-            assert_eq!(desk.custody.spoken_home(SlotKey::Kumo, parked.into()), None);
+            assert_eq!(
+                desk.custody
+                    .spoken_home(SlotKey::Kumo, parked.into(), &CLOUD),
+                None
+            );
         }
         let field = desk.mount();
         desk.show(field, 0);
@@ -702,7 +759,7 @@ fn spoken_words_fill_only_an_empty_field() {
             assert!(field.edited(typed));
         }
         let fill = (desk.custody)
-            .spoken_home(SlotKey::Kumo, "spoken".into())
+            .spoken_home(SlotKey::Kumo, "spoken".into(), &CLOUD)
             .expect("a quiet writer's field is offered the words");
         assert_eq!(desk.editors.told(BoxTold::Fill(fill)), None);
         desk.settle();
@@ -874,4 +931,108 @@ fn a_box_starts_on_a_stamp() {
     let desk = Desk::new();
     let field = desk.mount();
     assert_eq!(field.value()().stamp, 1);
+}
+
+/// A field with words that were for the model on this computer, sent to Luna once: the line shows.
+fn under_the_line(desk: &mut Desk) -> (BoxEditor, Reader) {
+    let luna = Reader::Cloud(ScreenRecipient {
+        connection: ConnectionKind::ChatGpt,
+        slug: ModelSlug::new("luna").expect("a slug"),
+    });
+    let home = (desk.custody).spoken_home(SlotKey::Kumo, "mine".into(), &Reader::Local);
+    assert_eq!(home, None, "parked");
+    let field = desk.mount();
+    desk.show(field, 0);
+    assert_eq!(field.draft.get_untracked(), "mine");
+    assert_eq!(field.reminded(), None);
+    field.press();
+    assert_eq!(desk.decide_for(&luna), None, "nothing goes");
+    assert_eq!(field.draft.get_untracked(), "mine", "the words stay");
+    (field, luna)
+}
+
+const LINE: &str =
+    "You wrote this for the model on this computer. Press Send again to send it to Luna.";
+
+/// The press under the line sends, an edit made since included. Mutation: post it as a first press,
+/// or take the line down on an edit.
+#[test]
+fn a_press_under_the_line_sends_local_words_on() {
+    for edit in [None, Some("mine, changed")] {
+        let runtime = Runtime::default();
+        let _entered = runtime.enter();
+        let mut desk = Desk::new();
+        let (field, luna) = under_the_line(&mut desk);
+        if let Some(edit) = edit {
+            assert!(field.edited(edit));
+        }
+        assert_eq!(field.reminded().as_deref(), Some(LINE), "{edit:?}");
+        field.read_for_tests();
+        field.press();
+        assert_eq!(
+            desk.decide_for(&luna).as_deref(),
+            Some(edit.unwrap_or("mine"))
+        );
+        assert_eq!(field.reminded(), None);
+    }
+}
+
+/// Enter held down repeats its press, and none of the repeats answers the line. Mutation: answer it
+/// with any press, or count from the line alone.
+#[test]
+fn a_held_enter_never_answers_the_line() {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let mut desk = Desk::new();
+    let (field, _) = under_the_line(&mut desk);
+    field.press();
+    let ago = |field: BoxEditor, by| {
+        let at = Instant::now().checked_sub(by).expect("a running clock");
+        field.reminded_at.replace(Some(at));
+    };
+    ago(field, HELD_ENTER.mul_f32(0.9));
+    field.press();
+    let at = field.reminded_at.get().expect("noted");
+    assert!(
+        at.elapsed() < HELD_ENTER / 2,
+        "each repeat starts the wait again"
+    );
+    desk.settle();
+    assert!(desk.pressed.is_empty(), "{:?}", desk.pressed);
+    assert_eq!(field.reminded().as_deref(), Some(LINE));
+    ago(field, HELD_ENTER);
+    field.press();
+    desk.settle();
+    assert!(matches!(
+        desk.pressed.as_slice(),
+        [BoxInput::PressAgain { .. }]
+    ));
+}
+
+/// Emptying the field drops the line, and what is typed next is the person's own. Mutation: post no
+/// `Emptied`, or keep the line.
+#[test]
+fn an_emptied_field_takes_the_line_down() {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let mut desk = Desk::new();
+    let (field, luna) = under_the_line(&mut desk);
+    assert!(field.edited(""));
+    assert_eq!(field.reminded(), None);
+    assert!(field.edited("new"));
+    field.press();
+    assert_eq!(desk.decide_for(&luna).as_deref(), Some("new"));
+}
+
+/// The line stands for words the field shows now: other words from custody take it down.
+#[test]
+fn a_write_takes_the_line_down() {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let mut desk = Desk::new();
+    let (field, _) = under_the_line(&mut desk);
+    let window = desk.mount();
+    desk.show(window, 1);
+    assert_eq!(window.draft.get_untracked(), "mine");
+    assert_eq!((field.reminded(), window.reminded()), (None, None));
 }

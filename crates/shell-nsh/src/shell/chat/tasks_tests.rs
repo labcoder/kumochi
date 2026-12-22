@@ -857,6 +857,70 @@ fn a_blank_reply_never_moves_the_target() {
     assert_eq!(revision(&shell), before, "no switch to the task and back");
 }
 
+/// A card's reply is told whose its words were by its task's own model, whatever the box's is.
+/// Mutation: read the box's reader for a card, or take a row with no choice for a cloud one.
+#[test]
+fn a_cards_local_reply_gets_the_line_before_a_cloud_model_gets_it() {
+    use kumochi_protocol::message::{ConnectionKind, Effort, ModelChoice, ModelSlug};
+
+    let default = |slug, connection| {
+        let mut event = settings_at(1, DockPosition::Center);
+        let LinkEvent::Settings { view, .. } = &mut event else {
+            unreachable!("settings_at gives settings");
+        };
+        view.default_model = Some(ModelChoice {
+            model: ModelSlug::new(slug).expect("a slug"),
+            effort: Effort::Low,
+            connection,
+        });
+        event
+    };
+    let (mut shell, visit, sent) = answerable();
+    let _ = shell.apply(default("here", ConnectionKind::LocalChat));
+    assert_eq!(
+        answer(&mut shell, &visit, 3, "mine"),
+        [(ThreadId(3), Submission::Sent)]
+    );
+    let _ = shell.apply(LinkEvent::TurnRefused {
+        generation: 1,
+        turn: 1,
+        thread: Some(ThreadId(3)),
+        reason: None,
+    });
+    assert_eq!(card_told(&mut shell, &visit, Does::Settle).0, [unsent()]);
+    drop(typed(&sent));
+    let _ = shell.apply(default("gpt-a", ConnectionKind::ChatGpt));
+    let (source, words) = card_field(&mut shell, &visit, ThreadId(3)).expect("the card writes");
+    assert_eq!(words, "mine");
+    let mut press = |input| {
+        let input = TasksInput::Card(ThreadId(3), input);
+        let _ = shell.native(NativeEvent::Tasks(visit.clone(), input), Instant::now());
+        shell.chat_settle(Instant::now());
+        std::mem::take(&mut shell.owed)
+            .into_iter()
+            .find_map(|owed| match owed {
+                Owed::Next(Next::Compose(Told::Box(BoxTold::Remind { line, model, .. }))) => {
+                    Some((line, model))
+                }
+                _ => None,
+            })
+    };
+    let (line, model) = press(BoxInput::Press {
+        source,
+        words: words.clone(),
+    })
+    .expect("the line");
+    assert_eq!(model, "gpt-a");
+    assert_eq!(typed(&sent), []);
+    let told = press(BoxInput::PressAgain {
+        source,
+        words,
+        line,
+    });
+    assert_eq!(told, None);
+    assert_eq!(typed(&sent), [text_submit(2, 3, "mine")]);
+}
+
 /// The card whose reply asks the one-task question, with what it asks.
 type Question = Option<CardQuestion>;
 

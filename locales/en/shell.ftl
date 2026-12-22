@@ -218,6 +218,7 @@ turn-delivery-unknown = Delivery unknown; check history.
 turn-unsent-restore = Restore
 turn-unsent-held = Restore the unsent message before sending another.
 turn-already-sent = Already sent. Change it to send again.
+turn-written-for-local = You wrote this for the model on this computer. Press Send again to send it to { $model }.
 another-task-working = Another task is working. Wait for it to finish or stop it first.
 turn-offline = Not sent: the background process isn't connected.
 turn-too-long = That message is too long to send.
