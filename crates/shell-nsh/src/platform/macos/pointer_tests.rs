@@ -1,15 +1,21 @@
 use std::sync::Arc;
 
-use kumochi_protocol::message::{DockEdge, DockPosition, Permille};
+use kumochi_protocol::message::{DockEdge, DockPosition, GestureId, Permille};
+use kumochi_shell_core::link::LinkHandle;
+use kumochi_shell_core::platform::macos::keys::MacKeys;
 use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::geometry::peek::{Action, DisplayTop, DockArea, Hit};
+use kumochi_shell_core::presence::role::Capability;
 use kumochi_shell_core::presence::wanted::PeekEvent;
+use kumochi_shell_core::voice::gates::CutView;
 
 use kumochi_shell_core::escape::SpeechEscapeOwner;
 
 use super::*;
-use crate::platform::shell::Pick;
-use crate::platform::shell::pointer::QUEUED_CHECKS;
+use crate::platform::shell::pointer::{PullInput, QUEUED_CHECKS};
+use crate::platform::shell::{HoldKey, Pick};
+use crate::platform::shortcut::tests::Ratchet;
+use crate::ui::kumo::pull_body;
 
 const AWAY: fn() -> bool = || false;
 const HELD: fn() -> bool = || true;
@@ -423,6 +429,7 @@ fn a_hidden_or_misframed_panel_cannot_synthesize_hover_beside_a_live_card() {
             confirmed(card, frame(card), Some(frame(card))),
         ],
         approach: None,
+        kumo: None,
         bounds: None,
     };
     let mut pointer = Pointer::default();
@@ -1139,4 +1146,268 @@ fn a_press_lost_before_its_preview_tells_the_hover_it_could_not() {
         (None, None)
     );
     assert_eq!(open.at(Contact::Up([768, 60]), AWAY), None, "no click");
+}
+
+/// Kumo on the open top-centre peek, above the card, and clear of the peek.
+const KUMO: [i32; 2] = [720, 40];
+const CLEAR: [i32; 2] = [100, 500];
+
+/// `g` with Kumo taking presses, as the switch will have it, and the regions that go with it.
+fn with_kumo(mut g: DockGeometry) -> (DockGeometry, Regions) {
+    g.shapes = g.shapes.with_kumo_body(pull_body(g));
+    (g, Regions::with_pull(Some(&g), true))
+}
+
+/// The switch adds Kumo's body to the open mask, inside the work area, and no other pixel; the
+/// window keeps one size. Mutations: leave his rectangle unclipped, or out of the target; keep the
+/// peek's own bounds.
+#[test]
+fn a_kumo_who_can_be_pulled_adds_only_his_body_to_the_mask() {
+    let (mut added, mut hidden) = (0, 0);
+    // Under a menu as tall as a camera housing, which hides his crown at the top.
+    let menu = |points: i32| DockArea {
+        work: [0, 40 * points, 1440 * points, 860 * points],
+        top: Some(DisplayTop {
+            width: 1440 * points,
+            cutout: None,
+        }),
+    };
+    for (scale, area) in [
+        (1.0, DockArea::from([0, 0, 1440, 900])),
+        (2.0, DockArea::from([0, 0, 2880, 1800])),
+        (1.0, menu(1)),
+        (2.0, menu(2)),
+    ] {
+        for position in [
+            Position::TopCenter,
+            Position::MiddleLeft,
+            Position::BottomRight,
+        ] {
+            let bounds = [Visibility::Rest, Visibility::Open].map(|visibility| {
+                let bare = DockGeometry::new(position, area, scale, Some(visibility)).unwrap();
+                let (g, regions) = with_kumo(bare);
+                let peek = Regions::with_pull(Some(&bare), false);
+                let bounds = regions.bounds.expect("a window");
+                let pointer = Pointer {
+                    geometry: Some(g),
+                    regions,
+                    ..Pointer::default()
+                };
+                let [x, y, width, height] = bounds;
+                for row in y..y + height {
+                    let row_of = |regions: &Regions, g| regions.spans(g, row).collect::<Vec<_>>();
+                    let [all, bare] = [row_of(&regions, &g), row_of(&peek, &bare)];
+                    for column in x..x + width {
+                        let at = [column, row];
+                        let on = |spans: &[[i32; 2]]| {
+                            spans.iter().any(|&[l, r]| (l..r).contains(&column))
+                        };
+                        let body = g.shapes.hit(at, visibility) == Some(Hit::Kumo);
+                        let his = body && contains(area.work, at);
+                        added += i32::from(his && !on(&bare));
+                        hidden += i32::from(body && !his);
+                        assert_eq!(on(&all), on(&bare) || his, "{position:?} {at:?}");
+                        let hit = pointer.target(at).map(|press| press.hit);
+                        assert_eq!(hit == Some(Hit::Kumo), his, "{position:?} {at:?}");
+                    }
+                }
+                bounds
+            });
+            assert_eq!(bounds[0], bounds[1], "{position:?}: only the pixels change");
+        }
+    }
+    assert!(added > 0 && hidden > 0, "both cases are met");
+}
+
+/// The thread's pointer on the open peek, pressed on Kumo with his hover told, the press's stamp
+/// and what the pump hears next.
+fn pressed_kumo() -> (u64, async_channel::Receiver<NativeEvent>) {
+    let (notices, heard) = async_channel::unbounded();
+    binding::watch(notices);
+    native::AT.set(Some(KUMO));
+    let stamp = press_kumo(&heard);
+    (stamp, heard)
+}
+
+/// Opens the peek afresh and presses Kumo on it.
+fn press_kumo(heard: &async_channel::Receiver<NativeEvent>) -> u64 {
+    let (g, regions) = with_kumo(placed(Visibility::Open).confirmed_after(None));
+    POINTER.with_borrow_mut(|pointer| {
+        pointer.set(Some(g), regions, Some(KUMO), AWAY);
+    });
+    hear(Contact::Down(KUMO));
+    let Ok(NativeEvent::GrabKumo(press, Origin::Dock, KUMO)) = heard.try_recv() else {
+        panic!("the press asks for its pull");
+    };
+    assert_eq!(escapes(), 0, "and takes nothing yet");
+    press.upgrade().map(|stamp| *stamp).expect("it waits")
+}
+
+/// What the pump hears of the pull, of a leave, and of any Esc, in order.
+#[derive(Debug, PartialEq, Eq)]
+enum Step {
+    Pull(u64, PullInput),
+    HoverLeft,
+    HoldEnded,
+    PlainEscape,
+}
+
+fn steps(heard: &async_channel::Receiver<NativeEvent>) -> Vec<Step> {
+    std::iter::from_fn(|| heard.try_recv().ok())
+        .filter_map(|event| match event {
+            NativeEvent::Pull(stamp, input) => Some(Step::Pull(stamp, input)),
+            NativeEvent::Pointer(PeekEvent::HoverLeft) => Some(Step::HoverLeft),
+            NativeEvent::Hold {
+                key: HoldKey::End { .. },
+                ..
+            } => Some(Step::HoldEnded),
+            NativeEvent::PlainEscape(_) => Some(Step::PlainEscape),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Mutations: hold him with no grant; drop what he missed while waiting; tell the leave during the
+/// pull; keep Esc after it.
+#[test]
+fn a_granted_pull_holds_esc_follows_the_pointer_and_tells_the_leave_as_it_ends() {
+    let (stamp, heard) = pressed_kumo();
+    hear(Contact::Dragged([700, 300]));
+    grant_pull(stamp + 1);
+    assert_eq!((steps(&heard), escapes()), (vec![], 0), "another's grant");
+    grant_pull(stamp);
+    assert_eq!(escapes(), 1);
+    native::AT.set(Some(CLEAR));
+    hear(Contact::Tracking);
+    hear(Contact::Dragged(CLEAR));
+    hear(Contact::Up(CLEAR));
+    assert_eq!(
+        steps(&heard),
+        [
+            Step::Pull(stamp, PullInput::Move([700, 300])),
+            Step::Pull(stamp, PullInput::Move(CLEAR)),
+            Step::Pull(stamp, PullInput::Up(CLEAR)),
+            Step::HoverLeft
+        ]
+    );
+    assert_eq!(escapes(), 0);
+    grant_pull(stamp);
+    assert_eq!((steps(&heard), escapes()), (vec![], 0), "a late grant");
+}
+
+/// Mutations: pull with no Esc; skip any one check; keep the Esc taken as the button went up.
+#[test]
+fn a_grant_that_finds_no_button_or_no_esc_aborts_the_press_once() {
+    let (mut stamp, heard) = pressed_kumo();
+    for refuse in [
+        || native::REFUSE.set(true),
+        || native::TRUSTED.set(false),
+        || native::PRESSED.set(false),
+        || native::LET_GO.set(true),
+    ] {
+        refuse();
+        grant_pull(stamp);
+        assert_eq!(steps(&heard), [Step::Pull(stamp, PullInput::Aborted)]);
+        assert_eq!(escapes(), 0);
+        native::REFUSE.set(false);
+        native::TRUSTED.set(true);
+        native::PRESSED.set(true);
+        stamp = press_kumo(&heard);
+    }
+}
+
+/// A press that waits is aborted and a held one lost, each once, by whatever takes the pointer or
+/// the peek from it; the same peek drawn again keeps both. Mutations: skip the pull in `cancel`, in
+/// `set` or in the watch; end it on any redraw.
+#[test]
+fn anything_that_takes_the_pointer_or_the_peek_ends_a_pull_once() {
+    let (mut stamp, heard) = pressed_kumo();
+    let (link, _requests) = LinkHandle::recording();
+    let lose: [(&str, &dyn Fn()); 7] = [
+        ("another button", &press_other),
+        ("the dock's cancel", &|| assert!(!cancel())),
+        ("a quit", &cancel_pull),
+        ("no release", &|| while watched(Left::Up) {}),
+        ("a new opening", &|| {
+            let (g, regions) = with_kumo(placed(Visibility::Open).confirmed_after(None));
+            POINTER.with_borrow_mut(|pointer| pointer.set(Some(g), regions, Some(KUMO), AWAY));
+        }),
+        ("a hidden dock", &|| drop(hide())),
+        ("a link on its way out", &|| {
+            keys::watch_with(
+                link.clone(),
+                async_channel::unbounded().0,
+                CutView::default(),
+                Capability::Available,
+                |deliver, lost| Ok(MacKeys::portless(deliver, lost)),
+            );
+            assert!(watched(Left::Down));
+            assert!(link.begin_quit());
+            assert!(!watched(Left::Down));
+        }),
+    ];
+    for (why, lose) in lose {
+        for granted in [false, true] {
+            if !granted && why == "a link on its way out" {
+                continue;
+            }
+            if granted {
+                grant_pull(stamp);
+                assert_eq!(steps(&heard), [Step::Pull(stamp, PullInput::Move(KUMO))]);
+            }
+            POINTER.with_borrow_mut(|pointer| {
+                let (g, regions) = (pointer.geometry, pointer.regions);
+                assert!(pointer.set(g, regions, Some(KUMO), AWAY).is_none());
+            });
+            assert_eq!(escapes(), u32::from(granted));
+            lose();
+            let ended = if granted {
+                PullInput::Lost
+            } else {
+                PullInput::Aborted
+            };
+            assert_eq!(steps(&heard), [Step::Pull(stamp, ended)], "{why}");
+            assert_eq!(escapes(), 0, "{why}");
+            stamp = press_kumo(&heard);
+        }
+    }
+}
+
+/// The pull's Esc cancels what the keys still track before its ending is told, and is no one
+/// else's; a press still waiting never took it, so the shown drawing hears it. Mutations: end the
+/// pull first; tell the pump a plain Esc too; swallow the drawing's.
+#[test]
+fn esc_ends_a_pull_after_the_keys_and_a_waiting_press_leaves_it_to_the_drawing() {
+    let _ratchet = Ratchet::at(0, 41);
+    let (route, heard) = async_channel::unbounded();
+    binding::watch(route.clone());
+    let (link, _requests) = LinkHandle::recording();
+    keys::watch_with(
+        link.clone(),
+        route,
+        CutView::default(),
+        Capability::Available,
+        |deliver, lost| Ok(MacKeys::portless(deliver, lost)),
+    );
+    native::AT.set(Some(KUMO));
+    let stamp = press_kumo(&heard);
+    draw(EscapeAsk::Hold);
+    escape_pressed();
+    assert_eq!(
+        steps(&heard),
+        [Step::Pull(stamp, PullInput::Aborted), Step::PlainEscape]
+    );
+    draw(EscapeAsk::Release);
+    let stamp = press_kumo(&heard);
+    draw(EscapeAsk::Hold);
+    grant_pull(stamp);
+    assert_eq!(escapes(), 1, "shared with the drawing");
+    link.track_input(GestureId(1));
+    steps(&heard);
+    escape_pressed();
+    assert_eq!(
+        steps(&heard),
+        [Step::HoldEnded, Step::Pull(stamp, PullInput::Escaped)]
+    );
+    assert_eq!(escapes(), 1, "the drawing's still");
 }

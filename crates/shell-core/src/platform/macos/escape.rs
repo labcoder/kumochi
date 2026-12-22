@@ -103,6 +103,8 @@ thread_local! {
     static SINK: Cell<[Sink; 2]> = const { Cell::new([None; 2]) };
     /// No talk Esc's give-back has failed, so the chord's keys are still seen as they are.
     static TALK_TRUSTED: Cell<bool> = const { Cell::new(true) };
+    /// No plain Esc's give-back has failed, so a pull may take it.
+    static PLAIN_TRUSTED: Cell<bool> = const { Cell::new(true) };
 }
 
 /// Plain Esc or the talk Esc, registered system-wide until dropped.
@@ -198,6 +200,12 @@ pub fn talk_trusted() -> bool {
     TALK_TRUSTED.get()
 }
 
+/// Whether no plain Esc's give-back has failed on this thread. After one the system may still hold
+/// it, so nothing that must have Esc may start.
+pub fn plain_trusted() -> bool {
+    PLAIN_TRUSTED.get()
+}
+
 impl Drop for MacEscape {
     fn drop(&mut self) {
         let mut live = LIVE.get();
@@ -207,10 +215,20 @@ impl Drop for MacEscape {
         }
         // SAFETY: a hot key `RegisterEventHotKey` gave, unregistered once, on the main thread.
         let status = unsafe { UnregisterEventHotKey(self.hot_key) };
-        if !given_back(status) {
-            tracing::warn!(status, "UnregisterEventHotKey failed");
-            TALK_TRUSTED.set(TALK_TRUSTED.get() && self.kind != TALK);
-        }
+        give_back(status, self.kind);
+    }
+}
+
+/// Distrusts `kind` for good if `status`, its give-back's, may leave the system holding it.
+fn give_back(status: OsStatus, kind: usize) {
+    if given_back(status) {
+        return;
+    }
+    tracing::warn!(status, "UnregisterEventHotKey failed");
+    if kind == PLAIN {
+        PLAIN_TRUSTED.set(false);
+    } else {
+        TALK_TRUSTED.set(false);
     }
 }
 
@@ -316,6 +334,22 @@ mod tests {
             [0, -9879, -9878, -50, 1].map(given_back),
             [true, true, false, false, false]
         );
+    }
+
+    /// Mutations: distrust on a success; trust again on a later one; distrust the other kind too.
+    #[test]
+    fn a_failed_give_back_is_remembered_for_its_own_escape_only() {
+        for (kind, trusted) in [(PLAIN, [false, true]), (TALK, [true, false])] {
+            let read = || [plain_trusted(), talk_trusted()];
+            give_back(0, kind);
+            give_back(HOT_KEY_INVALID, kind);
+            assert_eq!(read(), [true, true]);
+            give_back(-9878, kind);
+            give_back(0, kind);
+            assert_eq!(read(), trusted);
+            PLAIN_TRUSTED.set(true);
+            TALK_TRUSTED.set(true);
+        }
     }
 
     #[test]

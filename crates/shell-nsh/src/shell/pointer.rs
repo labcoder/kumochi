@@ -265,10 +265,6 @@ impl PeekPointer {
 /// Kumo's pull, the same on every input surface. A surface asks with [`Self::ask_kumo`], takes the
 /// pointer and plain Esc only when the pump's grant comes, and tells whatever [`Self::pulled`]
 /// answers; a step that ends the pull is answered once.
-#[cfg_attr(
-    not(any(windows, test)),
-    expect(dead_code, reason = "only the Windows dock pulls Kumo so far")
-)]
 impl PeekPointer {
     /// Asks the pump for a pull by the press `stamp` at `at` on `origin`: what to tell, unless
     /// the bar or Kumo already has the pointer.

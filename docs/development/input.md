@@ -139,8 +139,8 @@ on the existing proxy, so a practice check can't advance the live gesture. The M
 the same focused check on its existing run-loop timer, accounting for the focused and live
 deadlines separately. Neither timer alone is proof that the chord is down.
 
-An Esc that ends Kumo's pull on Windows still breaks continuity. The dock's proxy claims the press
-(`Keys::on_claimed_plain_escape`), so the pump hears the pull's ending and no ordinary Esc, but the
+An Esc that ends Kumo's pull still breaks continuity. The dock's pointer claims the press
+(`on_claimed_plain_escape` on each system's keys), so the pump hears the pull's ending and no ordinary Esc, but the
 keys still reset, the screen watch still hears it, the gesture's deadline is cleared and the
 router ends the lease. A key let go while the lease is suspended may never reach the gesture, so
 the gesture forgets every held key too, and only a fresh chord after the next neutral proof counts.
