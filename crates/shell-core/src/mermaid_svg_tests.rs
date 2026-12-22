@@ -5,7 +5,7 @@ use crate::svg_check::check;
 
 /// The checked SVG of `chart`.
 fn drawn(chart: &str) -> String {
-    let svg = to_svg(chart, &Theme::light()).expect("a flowchart");
+    let svg = to_svg(chart, &Theme::light(), &Cancel::new()).expect("a flowchart");
     check(&svg).expect("it passes the check a model's SVG does");
     svg
 }
@@ -113,7 +113,7 @@ fn markup_in_a_label_stays_words() {
 #[test]
 fn each_theme_colors_the_chart() {
     let inks = [Theme::light(), Theme::default()].map(|theme| {
-        let svg = to_svg("flowchart LR\nA[Start]", &theme).unwrap();
+        let svg = to_svg("flowchart LR\nA[Start]", &theme, &Cancel::new()).unwrap();
         let ink = format!("fill=\"#{:06x}\"", theme.fg.get());
         assert!(svg.contains(&ink), "the label is in the theme's ink");
         ink
@@ -130,18 +130,61 @@ fn what_is_no_flowchart_or_draws_nothing_stays_code() {
         "flowchart LR\nA[Start] --> B[Done]\nstyle A fill:red",
         "flowchart LR\nA[Start",
     ] {
-        assert_eq!(to_svg(source, &Theme::light()), None, "{source}");
+        assert_eq!(
+            to_svg(source, &Theme::light(), &Cancel::new()),
+            None,
+            "{source}"
+        );
     }
-    let nodes = |n: usize| {
-        let names = (0..n).map(|n| format!("n{n}[Step {n}]\n"));
-        format!("flowchart LR\n{}", names.collect::<String>())
+}
+
+#[test]
+fn the_limits_are_the_whole_charts_however_it_is_grouped() {
+    let refused = |chart: &str| to_svg(chart, &Theme::light(), &Cancel::new()).is_none();
+    let nodes = |from: usize, to: usize| (from..to).map(|n| format!("n{n}\n")).collect::<String>();
+    let grouped = |n: usize| {
+        let (inner, outer) = (nodes(0, 25), nodes(25, n));
+        format!("flowchart LR\nsubgraph a\n{inner}subgraph b\n{outer}end\nend")
     };
-    drawn(&nodes(48));
-    assert_eq!(to_svg(&nodes(49), &Theme::light()), None);
+    drawn(&format!("flowchart LR\n{}", nodes(0, 48)));
+    assert!(refused(&format!("flowchart LR\n{}", nodes(0, 49))));
+    drawn(&grouped(48));
+    assert!(refused(&grouped(49)), "49 nodes, 25 and 24 to a group");
+
+    let links = |n: usize| {
+        let (one, two) = ("a1 --> a2\n".repeat(48), "b1 --> b2\n".repeat(n - 48));
+        format!("flowchart LR\nsubgraph a\n{one}end\nsubgraph b\n{two}end")
+    };
+    drawn(&links(96));
+    assert!(refused(&links(97)), "97 links, 48 and 49 to a group");
+}
+
+#[test]
+fn a_chart_may_use_any_name_of_its_own() {
+    for chart in [
+        "flowchart LR\na --> b --> c --> d",
+        "flowchart LR\nsubgraph d [Title]\na\nend",
+        "flowchart LR\nchart --> chart0 --> chart1",
+        "flowchart LR\nsubgraph chart0 [Title]\nmermaid\nend",
+    ] {
+        drawn(chart);
+    }
+}
+
+#[test]
+fn a_cancelled_chart_is_not_laid_out() {
+    let cancel = Cancel::new();
+    cancel.cancel();
+    let chart = "flowchart LR\nA --> B";
+    assert_eq!(to_svg(chart, &Theme::light(), &cancel), None);
 }
 
 #[test]
 fn a_label_xml_cannot_hold_is_refused_by_the_check() {
-    let svg = to_svg("flowchart LR\nA[\"a\u{1}b\"]", &Theme::light());
+    let svg = to_svg(
+        "flowchart LR\nA[\"a\u{1}b\"]",
+        &Theme::light(),
+        &Cancel::new(),
+    );
     assert!(svg.is_none_or(|svg| check(&svg).is_err()));
 }

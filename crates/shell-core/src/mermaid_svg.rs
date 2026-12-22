@@ -4,17 +4,20 @@
 
 use std::fmt::{self, Write as _};
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use kumochi_scene::display::{Paint, Prim, TextStyle, WIDE_LINE, WideMeasure};
 use kumochi_scene::geom::{Affine, Rect, Vec2};
 use kumochi_scene::layout::{LayoutState, PrepareInput, SurfaceGeometry, prepare};
+use kumochi_scene::limits::{MAX_DIAGRAM_EDGES, MAX_DIAGRAM_NODES};
 use kumochi_scene::record::{Align, Diagram, Mermaid, Start, Surface, Version};
 use kumochi_scene::text::Bounded;
 use kumochi_scene::theme::Theme;
 use kumochi_scene::{
     Admission, Begin, GlobalBudget, Op, Others, SceneState, Source, Step, Text, WireId,
 };
+
+use crate::worker::Cancel;
 
 /// The width the layout may use before it shrinks a chart, about the widest the check passes.
 const WIDTH: f32 = 4000.0;
@@ -25,10 +28,10 @@ const MARGIN: f32 = 2.0;
 const BASELINE: f32 = 1.165;
 
 /// The flowchart in `source` as an SVG in `theme`'s colors, on nothing. None for any other
-/// diagram, one over a limit, and one that draws nothing.
-pub fn to_svg(source: &str, theme: &Theme) -> Option<String> {
+/// diagram, one over a limit, one that draws nothing, and once `cancel` is cancelled.
+pub fn to_svg(source: &str, theme: &Theme, cancel: &Cancel) -> Option<String> {
     let source = Source::try_from(source.to_owned()).ok()?;
-    let items = laid_out(source, theme)?.resting().ok()?;
+    let items = laid_out(source, theme, cancel)?.resting().ok()?;
     let (mut body, mut bounds) = (String::new(), None::<Rect>);
     for (place, item) in items.iter().filter(|(_, i)| !i.primitives.is_empty()) {
         let at = place.bounds(item.bounds);
@@ -57,9 +60,13 @@ pub fn to_svg(source: &str, theme: &Theme) -> Option<String> {
 }
 
 /// The chart alone in a scene of its own. It asks for no paint cap, which is the GPU painter's: the
-/// source's size, the chart's 48 nodes and 96 links, the check and the worker bound this.
-fn laid_out(src: Source, theme: &Theme) -> Option<LayoutState> {
+/// source's size, the limits below, the check and the worker bound this.
+fn laid_out(src: Source, theme: &Theme, cancel: &Cancel) -> Option<LayoutState> {
     let id = |name: &str| WireId::try_from(name.to_owned()).ok();
+    // The chart's own names share the scene with the diagram around it.
+    let around = (0..)
+        .map(|n| format!("chart{n}"))
+        .find(|name| !src.as_str().contains(name))?;
     let mut scene = SceneState::begin(Begin {
         v: Version::V1,
         scene: id("mermaid")?,
@@ -72,7 +79,7 @@ fn laid_out(src: Source, theme: &Theme) -> Option<LayoutState> {
     })
     .ok()?;
     let diagram = Diagram {
-        id: id("d")?,
+        id: id(&around)?,
         parent: None,
         delay: None,
         at_word: None,
@@ -84,7 +91,7 @@ fn laid_out(src: Source, theme: &Theme) -> Option<LayoutState> {
         dir: None,
     };
     let chart = Mermaid {
-        parent: id("d")?,
+        parent: id(&around)?,
         src,
     };
     let step = Step {
@@ -101,6 +108,11 @@ fn laid_out(src: Source, theme: &Theme) -> Option<LayoutState> {
     };
     let before = LayoutState::new(&scene);
     let committed = scene.commit(candidate, &mut budget).ok()?;
+    // The scene's own limits are per group, and the layout runs in the shell, with no deadline.
+    let count = |kind| scene.objects().filter(|(.., name)| *name == kind).count();
+    if count("node") > MAX_DIAGRAM_NODES || count("edge") > MAX_DIAGRAM_EDGES {
+        return None;
+    }
     let input = PrepareInput::new(
         committed.preparation,
         before,
@@ -108,7 +120,10 @@ fn laid_out(src: Source, theme: &Theme) -> Option<LayoutState> {
         Arc::new(theme.clone()),
     )
     .ok()?;
-    let prepared = prepare(input, &mut WideMeasure, &AtomicBool::new(false)).ok()?;
+    let stop = Arc::new(AtomicBool::new(false));
+    let stopping = Arc::clone(&stop);
+    let _waking = cancel.waking(move || stopping.store(true, Ordering::Relaxed));
+    let prepared = prepare(input, &mut WideMeasure, &stop).ok()?;
     Some(prepared.after)
 }
 

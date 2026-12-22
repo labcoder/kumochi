@@ -14,8 +14,8 @@ pub(super) const NODE: &str = "diagram";
 const PLACE: &str = "place";
 
 /// What a finished diagram is written in.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Kind {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(in super::super) enum Kind {
     Svg,
     Mermaid,
 }

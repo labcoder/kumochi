@@ -29,7 +29,7 @@ use crate::platform::shell::chat::{PreviewShown, previewable};
 use crate::ui::theme::{Size, Tone, length};
 
 #[path = "answer/diagram.rs"]
-mod diagram;
+pub(super) mod diagram;
 #[path = "answer/picture.rs"]
 pub(super) mod picture;
 

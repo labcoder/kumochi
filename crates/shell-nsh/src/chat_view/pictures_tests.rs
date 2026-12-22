@@ -39,6 +39,10 @@ fn fenced(source: &str) -> String {
     format!("```svg\n{source}\n```")
 }
 
+fn charted(source: &str) -> String {
+    format!("```mermaid\n{source}\n```")
+}
+
 /// A drawing the shell asked for, which waits for its answer.
 struct Asked {
     source: String,
@@ -101,6 +105,7 @@ struct Mounted {
     text: HashMap<NodeId, String>,
     parents: HashMap<NodeId, NodeId>,
     images: HashMap<NodeId, [u32; 2]>,
+    fills: HashMap<NodeId, u32>,
     applied: HashMap<NodeId, u32>,
 }
 
@@ -171,6 +176,7 @@ impl Mounted {
             text: HashMap::new(),
             parents: HashMap::new(),
             images: HashMap::new(),
+            fills: HashMap::new(),
             applied: HashMap::new(),
         };
         mounted.settle();
@@ -195,6 +201,9 @@ impl Mounted {
                 match item {
                     MountItem::ViewProps { id, props } => {
                         self.props.insert(id, props);
+                    }
+                    MountItem::ViewStyle { id, style, .. } => {
+                        self.fills.insert(id, style.background_color.0);
                     }
                     MountItem::Insert { child, parent, .. } => {
                         self.parents.insert(child, parent);
@@ -221,6 +230,7 @@ impl Mounted {
                         self.props.remove(&id);
                         self.text.remove(&id);
                         self.images.remove(&id);
+                        self.fills.remove(&id);
                         self.applied.remove(&id);
                     }
                     _ => {}
@@ -311,6 +321,15 @@ impl Mounted {
             .expect("the list")
     }
 
+    /// The color under the one picture shown, as `0xRRGGBB`.
+    fn plate(&self) -> u32 {
+        let mut images = self.images.keys();
+        let (Some(image), None) = (images.next(), images.next()) else {
+            panic!("one picture shows");
+        };
+        self.fills[&self.parents[image]] >> 8
+    }
+
     fn says(&self, words: &str) -> bool {
         self.text.values().any(|text| text.contains(words))
     }
@@ -372,7 +391,11 @@ fn serve(threads: &mut Threads, events: &[PageEvent]) {
     }
 }
 
-fn picture([width, height]: [u32; 2], title: Option<&str>) -> Drawn {
+fn picture(size: [u32; 2], title: Option<&str>) -> Drawn {
+    inked(size, title, Ink::Own)
+}
+
+fn inked([width, height]: [u32; 2], title: Option<&str>, ink: Ink) -> Drawn {
     Drawn::Picture(Shown {
         image: ImageSrc::rgba(
             width,
@@ -381,7 +404,7 @@ fn picture([width, height]: [u32; 2], title: Option<&str>) -> Drawn {
         ),
         size: [width, height],
         title: title.map(str::to_owned),
-        ink: Ink::Own,
+        ink,
     })
 }
 
@@ -494,23 +517,75 @@ fn only_a_closed_diagram_is_drawn() {
 
 #[test]
 fn a_chart_is_drawn_again_when_the_look_changes_and_keeps_its_picture_until_then() {
-    let mut m = Mounted::new(&[&format!("```mermaid\n{CHART}\n```")]);
+    let mut m = Mounted::new(&[&charted(CHART)]);
     m.core.set_appearance(Appearance::Light);
     m.settle();
     let day = m.next();
     assert_eq!((day.source.as_str(), day.form.ink), (CHART, Ink::Day));
-    m.answer(day, picture([40, 20], None));
+    m.answer(day, inked([40, 20], None, Ink::Day));
+    let [day, dusk_plate] = [Theme::light(), Theme::default()].map(|theme| theme.surface.get());
+    assert_eq!(m.plate(), day);
 
     m.core.set_appearance(Appearance::Dark);
     let dusk = m.next();
     assert_eq!(dusk.form.ink, Ink::Dusk);
     assert_eq!(m.images.len(), 1, "the Day picture stays");
-    m.answer(dusk, picture([40, 30], None));
+    assert_eq!(m.plate(), day, "on the plate it is read on");
+    m.answer(dusk, inked([40, 30], None, Ink::Dusk));
     assert!(m.images.values().eq(&[[40, 30]]));
+    assert_eq!(m.plate(), dusk_plate);
 
     m.core.set_appearance(Appearance::Light);
     m.asks_nothing();
     assert!(m.images.values().eq(&[[40, 20]]), "both are kept");
+    assert_eq!(m.plate(), day);
+}
+
+#[test]
+fn the_same_text_in_the_other_language_is_another_diagram() {
+    for (first, second) in [(Ink::Own, Ink::Day), (Ink::Day, Ink::Own)] {
+        let fence = |ink| match ink {
+            Ink::Own => fenced(CHART),
+            _ => charted(CHART),
+        };
+        let kind = |ink| match ink {
+            Ink::Own => Kind::Svg,
+            _ => Kind::Mermaid,
+        };
+        for refused in [false, true] {
+            let mut m = Mounted::new(&[
+                &format!("{}\n\n{}", fence(first), prose()),
+                &format!("Below\n\n{}", fence(second)),
+            ]);
+            m.core.set_appearance(Appearance::Light);
+            m.scroll_to(0.0);
+            let asked = m.next();
+            assert_eq!(asked.form.ink, first);
+            let drawn = if refused {
+                Drawn::Refused
+            } else {
+                inked([40, 20], None, first)
+            };
+            m.answer(asked, drawn);
+            let other = Written {
+                kind: kind(second),
+                text: CHART.into(),
+            };
+            let shown = m.ask(move |c| c.pictures.shown(&other, None).is_some());
+            assert!(!shown, "not even before its card has a size");
+
+            m.core
+                .set_viewport(Size::new(Points(480.0), Points(10_000.0)));
+            m.settle();
+            let asked = m.next();
+            assert_eq!(asked.form.ink, second, "{first:?} refused: {refused}");
+            let before = usize::from(!refused);
+            assert_eq!(m.images.len(), before);
+            assert!(m.says("A --> B"), "the other one is code until it lands");
+            m.answer(asked, inked([40, 30], None, second));
+            assert_eq!(m.images.len(), before + 1);
+        }
+    }
 }
 
 #[test]
@@ -851,7 +926,7 @@ fn kept(source: usize, form: Form, size: [u32; 2]) -> Kept {
     };
     let at = source.try_into().unwrap();
     Kept {
-        source: source.to_string().into(),
+        source: numbered(source),
         form,
         shown,
         drawn: at,
@@ -859,16 +934,23 @@ fn kept(source: usize, form: Form, size: [u32; 2]) -> Kept {
     }
 }
 
+fn numbered(source: usize) -> Written {
+    Written {
+        kind: Kind::Svg,
+        text: source.to_string().into(),
+    }
+}
+
 fn on_card(source: usize, form: Form) -> Card {
     Card {
         id: 0,
-        source: source.to_string().into(),
+        source: numbered(source),
         form: Some(form),
     }
 }
 
 fn left(store: &[Kept]) -> Vec<&str> {
-    let mut names: Vec<_> = store.iter().map(|kept| &*kept.source).collect();
+    let mut names: Vec<_> = store.iter().map(|kept| &*kept.source.text).collect();
     names.sort_unstable();
     names
 }
@@ -888,7 +970,7 @@ fn room_drops_the_picture_unseen_longest_and_never_one_a_card_shows() {
     assert!(
         store
             .iter()
-            .all(|kept| *kept.source != *"0" || kept.form == boxed(2)),
+            .all(|kept| *kept.source.text != *"0" || kept.form == boxed(2)),
         "the old size goes once the new one shows"
     );
 
@@ -913,6 +995,11 @@ fn room_counts_bytes_with_the_largest_picture_still_to_come() {
 fn a_source_the_check_refuses_starts_no_worker() {
     let draw = in_worker().expect("this test's executable");
     let fit = Fit::new([10, 10], 1.0).unwrap();
+    let cancelled = Cancel::new();
+    cancelled.cancel();
+    let form = Form { fit, ink: Ink::Day };
+    let drawn = draw(CHART, form, &cancelled);
+    assert!(matches!(drawn, Drawn::Unknown), "a cancel refuses nothing");
     for (source, ink) in [
         ("<svg><script/></svg>", Ink::Own),
         ("sequenceDiagram\nA->>B: hello", Ink::Day),

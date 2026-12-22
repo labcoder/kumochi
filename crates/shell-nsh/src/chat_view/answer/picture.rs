@@ -3,7 +3,6 @@
 //! screen.
 
 use std::rc::Rc;
-use std::sync::Arc;
 use std::time::Duration;
 
 use kumochi_shell_core::strings::{Strings, Text};
@@ -25,7 +24,7 @@ use nsh_core::element::{
 use nsh_core::geometry::{Bounds, Points};
 
 use super::super::Conversation;
-use super::super::pictures::{Form, Ink, Pictures, Shown};
+use super::super::pictures::{Form, Ink, Pictures, Shown, Written};
 use super::{COPY_CODE, Names, Notes, copy, copy_face, diagram};
 use crate::ui::button::{COMPACT_LINK_INSET, Kind, compact};
 use crate::ui::theme::{Size, length};
@@ -80,7 +79,11 @@ pub(super) fn card(
     let Some((place, kind, source)) = numbered else {
         return view().child(code());
     };
-    let (source, pictures) = (Arc::<str>::from(source), row.conversation.pictures);
+    let pictures = row.conversation.pictures;
+    let source = Written {
+        kind,
+        text: source.into(),
+    };
     let answer = row.conversation.chat.with(|chat| chat.answer_of(row.key));
     let above = super::drawable_above(row.conversation, row.key);
     // An answer's first two are drawn, whatever becomes of them. Its rows can mount in any order.
@@ -162,25 +165,25 @@ pub(super) fn card(
 fn ask_on_screen(
     frame: ElementRef,
     pictures: Pictures,
-    source: &Arc<str>,
+    source: &Written,
     form: Memo<Option<Form>>,
 ) {
     let Some(screen) = use_context::<Screen>() else {
         return;
     };
-    let of = Arc::clone(source);
+    let of = source.clone();
     effect(move || {
         let card = pictures.hold(&of, form.get());
         cleanup(move || pictures.release(card));
     });
     let (owner, looking) = (Owner::current(), stored(false));
-    let of = Arc::clone(source);
+    let of = source.clone();
     let look = Rc::new(move || {
         let ready = screen.active.get() && form.get().is_some_and(|f| !pictures.settled(&of, f));
         if !ready || looking.replace(true) {
             return;
         }
-        let of = Arc::clone(&of);
+        let of = of.clone();
         owner.run(|| {
             drop(spawn(async move {
                 timer(LOOK).await;

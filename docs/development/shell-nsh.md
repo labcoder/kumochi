@@ -2193,13 +2193,15 @@ flowchart LR
   layout as an SVG for the same check and worker. Only its flowcharts draw
   ([scene.md](scene.md#bounded-mermaid-flowcharts)); any other diagram stays code. Labels are
   sized and broken by `WideMeasure`, whose advances are at least Segoe UI's, so the text the worker
-  sets fits its box.
+  sets fits its box. The layout runs in the shell, on the diagram's thread and outside the worker's
+  deadline, so the whole chart, not each group, is held to 48 nodes and 96 links before it starts,
+  and leaving the conversation cancels it.
 - **`Pictures`** belongs to the conversation, so the panel and the window share it. It keys a picture
-  by source, size and ink, keeps at most 8 and 32 MiB, counting the largest picture still to come, and
-  drops the one unseen longest, never the one a mounted card shows, the old size included. With no
+  by source, language, size and ink, keeps at most 8 and 32 MiB, counting the largest picture still
+  to come, and drops the one unseen longest, never the one a mounted card shows, the old size included. With no
   room, a card waits as it is until another goes.
-- **A refusal** (the check, the worker, its deadline or its start) is remembered by the source's
-  hash, so scrolling never tries again. A drawing that found the worker's slot still taken is asked
+- **A refusal** (the check, the worker, its deadline or its start) is remembered by the hash
+  of the source and its language, so scrolling never tries again. A drawing that found the worker's slot still taken is asked
   for again; after three in a row, what isn't drawn stays code while the conversation is open.
 - **Leaving the conversation** drops the pictures and cancels the drawing out. So do a cleared chat,
   a lost connection and an erase, which `Model::forget` marks and tells even a hidden view. That
