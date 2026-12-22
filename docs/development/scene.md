@@ -1862,7 +1862,7 @@ quadratic control point without moving either port. Each of the 16 drawn segment
 contributes a blocked interval of offsets for each node it can reach along that
 axis. Check the nearest clear offset on either side, on the stroke's dominant
 axis first and then the other axis. Aligned sibling links keep their one-rank-gap
-limit in the edge's space; unaligned and cross-group links get two minimum rank
+limit in the edge's space; unaligned and cross-group links get three minimum rank
 gaps in world space. Any earlier bow counts toward the limit. Only commit a route
 with clear heads and valid bounds; late paths don't change the already ranked group frames.
 Keep the old stroke when these bounded candidates cannot clear it, and restore the

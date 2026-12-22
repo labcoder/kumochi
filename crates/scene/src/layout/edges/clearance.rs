@@ -158,7 +158,7 @@ fn detour(
         let bow = original[original.len() / 2] - (edge.anchors[0] + edge.anchors[1]) * 0.5;
         (LIMIT * scale, delta(world, bow))
     } else {
-        (LIMIT * 2.0, Vec2::default())
+        (LIMIT * 3.0, Vec2::default())
     };
     let chord = points[points.len() - 1] - points[0];
     let horizontal = chord.x.abs() >= chord.y.abs();
