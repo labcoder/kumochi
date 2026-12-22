@@ -3338,6 +3338,9 @@ header or taller: the overlay draws him at the side the layout starts at, at one
 the text size. Esc cancels and returns focus to the opener; leaving or
 reopening the panel cancels without pulling focus back.
 
+A visible hold trail blocks the picker while it is sampling or waiting on the capture, but
+the picker can list drawings again as soon as the trail starts fading.
+
 The drawing owner lists every card and mark on screen, whatever steps of theirs wait to be shown.
 It rechecks the connection, host, stage and display, including the display watch's generation and
 sticky change bit. Then the two ways to choose differ:

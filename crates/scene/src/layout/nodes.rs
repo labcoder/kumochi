@@ -454,7 +454,15 @@ pub(super) fn place(
                 let (id, _) = waiting.remove(index);
                 let (handle, source) = &sources[id];
                 let mut object = if matches!(&**source, Op::Edge(_)) {
-                    edges::build(source, *handle, parent, direction.0, state, build, None)?
+                    edges::build(
+                        source,
+                        *handle,
+                        (parent, direction.0),
+                        state,
+                        build,
+                        None,
+                        all.iter().map(|(_, id, _)| id),
+                    )?
                 } else {
                     build.primitive(source, *handle, parent, state, None)?
                 };

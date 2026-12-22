@@ -1,7 +1,7 @@
 //! Compound graph admission, placement and legal-cap preparation measurements.
 use kumochi_scene::{
     Admission, Budget, ErrorCode, Frame, GlobalBudget, Record, SceneState, SceneView, StopCut,
-    display::Prim,
+    display::{MeasureError, Prim, TextMeasure, TextStyle},
     geom::{Rect, Vec2},
     layout::{LayoutState, PrepareInput, SurfaceGeometry, prepare, recover, recover_all},
     parse_record,
@@ -366,6 +366,117 @@ fn a_cross_group_edge_ranks_clusters_and_routes_between_world_space_endpoints() 
         edge.transform.point(*points.last().expect("path endpoint")),
         Vec2::new(b.origin.x, b.center().y)
     );
+}
+
+struct Proportional;
+
+impl TextMeasure for Proportional {
+    fn measure(
+        &mut self,
+        text: &str,
+        style: TextStyle,
+        max_width: Option<f32>,
+    ) -> Result<[f32; 2], MeasureError> {
+        let full = text
+            .chars()
+            .map(|c| match c {
+                'i' | 'l' | 't' | 'f' | 'j' | ' ' | 'r' => 0.2783,
+                'm' | 'w' | 'M' | 'W' => 0.8331,
+                'A'..='Z' => 0.6673,
+                _ => 0.5562,
+            })
+            .sum::<f32>()
+            * style.size;
+        let width = full.min(max_width.unwrap_or(full.max(1.0))).max(1.0);
+        Ok([width, (full / width).ceil().max(1.0) * style.size * 1.3])
+    }
+}
+
+#[test]
+fn a_blocked_sibling_bow_retries_from_the_ordinary_stroke() {
+    let Record::Begin(begin) =
+        parse_record(br#"{"begin":{"v":1,"scene":"fallback","surface":"overlay","alt":""}}"#)
+            .expect("overlay header")
+    else {
+        panic!("begin fixture");
+    };
+    let mut scene = SceneState::begin(begin).expect("scene");
+    let mut budget = GlobalBudget::default();
+    let before = LayoutState::new(&scene);
+    let prepared = scene_support::prepared_with(
+        &mut scene,
+        &mut budget,
+        &before,
+        json!({"id":"graph","put":[
+            {"diagram":{"id":"g","dir":"right"}},
+            {"diagram":{"id":"h","in":"g"}},
+            {"node":{"id":"n0","label":"Start","in":"g"}},
+            {"node":{"id":"n1","label":"Is it ready?","in":"g"}},
+            {"node":{"id":"n2","label":"Collect data","in":"h"}},
+            {"node":{"id":"n3","label":"DB","in":"h"}},
+            {"node":{"id":"n4","label":"Cache lookup","in":"h"}},
+            {"node":{"id":"n5","label":"Start","in":"h"}},
+            {"node":{"id":"n6","label":"Ship it","in":"g"}},
+            {"node":{"id":"n7","label":"Ship it","in":"g"}},
+            {"edge":{"id":"e0","from":"n0","to":"n1","in":"g"}},
+            {"edge":{"id":"e1","from":"n0","to":"n2","in":"g"}},
+            {"edge":{"id":"e2","from":"n1","to":"n3","in":"g"}},
+            {"edge":{"id":"e3","from":"n3","to":"n4","in":"h"}},
+            {"edge":{"id":"e4","from":"n3","to":"n5","in":"h","label":"sends data to"}},
+            {"edge":{"id":"e5","from":"n4","to":"n6","in":"g"}},
+            {"edge":{"id":"e6","from":"n6","to":"n7","in":"g"}},
+            {"edge":{"id":"skip","from":"n0","to":"n6","in":"g"}},
+            {"edge":{"id":"e8","from":"n0","to":"n4","in":"g"}}
+        ]}),
+        SurfaceGeometry::default(),
+        &mut Proportional,
+    );
+    let handle = prepared.after.handle(&id("skip")).expect("skip");
+    let stroke = |layout: &LayoutState| {
+        let mut frame = Frame::new();
+        SceneView::new(layout, 0)
+            .frame(u64::MAX, &mut frame)
+            .expect("resting drawing");
+        let edge = frame
+            .items()
+            .iter()
+            .find(|item| item.handle == handle)
+            .expect("edge item");
+        let Prim::Line { points, .. } = &edge.primitives[0] else {
+            panic!("stroke fixture");
+        };
+        points
+            .iter()
+            .map(|&p| edge.transform.point(p))
+            .collect::<Vec<_>>()
+    };
+    let points = stroke(&prepared.after);
+    let from = bounds(&prepared.after, "n0");
+    let to = bounds(&prepared.after, "n6");
+    let start = points[0];
+    let end = points[points.len() - 1];
+    assert!((start.x - from.max().x).abs() < 0.001);
+    assert!((end.x - to.origin.x).abs() < 0.001);
+    let sibling = bounds(&prepared.after, "n1");
+    assert!(sibling.origin.y < start.y && start.y < sibling.max().y);
+    let unrelated = bounds(&prepared.after, "n4");
+    assert!(unrelated.max().y < start.y);
+    assert!(
+        points.iter().all(|point| (point.y - start.y).abs() < 0.001),
+        "when neither lane is clear, the stroke stays flat at its ports"
+    );
+    let moved = picture(
+        &mut scene,
+        &mut budget,
+        &prepared.after,
+        json!({"id":"open-lane","put":[{"anim":{"target":"n5","track":"y","keys":[[0,70]]}}]}),
+    );
+    let points = stroke(&moved.after);
+    assert_eq!(points.first(), Some(&start));
+    assert_eq!(points.last(), Some(&end));
+    let middle = points[points.len() / 2];
+    assert!(middle.y > bounds(&moved.after, "n3").max().y);
+    assert!((middle.y - start.y) <= 72.0);
 }
 
 #[test]
