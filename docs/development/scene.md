@@ -75,9 +75,10 @@ the scene-state validator, not the typed parser.
 `put` accepts `line`, `arrow`, `path`, `shape`, `text`, `callout`, `highlight`,
 `diagram`, `node`, `edge`, `table`, `row`, `chart`, `series`, `anim`, `mermaid`,
 `view3d` and `solid`.
-Wire objects require model ids: there are no generated `_1` aliases. Mermaid
-compilation preserves source node and named-group ids and privately generates the
-root, anonymous-group and edge ids.
+Wire objects require ids: there are no generated `_1` aliases. At draw-tool intake, an
+omitted step or edge id gets a placeholder until the brain assigns it to the run and draw
+call, before admission. An authored id is never remapped. Mermaid compilation preserves
+source node and named-group ids and privately generates the root, anonymous-group and edge ids.
 Ids contain 1–40 ASCII letters, digits, underscores, dots or hyphens. Host handles
 are a separate, opaque `u32` identity.
 
@@ -706,7 +707,7 @@ known step id and a repair hint, but never the rejected field value. Dimension a
 attaches a positive or nonnegative range using the shared coordinate cap. A nonpositive path
 scale instead names the cap on the composed transform, since parent and animation scales affect
 what is allowed. Decoder and other geometry errors do not guess a range. A refused
-continuation explains how to keep the current canvas.
+continuation explains which header fields identify the existing drawing.
 `Text`, `Source` and `WireId` expose lengths only; `Finite`, `Number`, `Rgb`, `Ms`, `Cell` and
 `Point` redact values, while `Step`, `Frame` and `FrameItem` summarize counts, hiding
 timings, repeat counts and word offsets along with drawing values. Do not trace records,
@@ -716,8 +717,9 @@ serialize drawing content into logs, or trace a model-facing tool reply.
 
 `SceneState::begin` validates positive optional canvas dimensions. `CallState`
 guards one call's begin/step/end order; a new call gets a fresh guard and must repeat the
-stored header's `v`, `scene` and `surface` (`Begin::continues`). It may leave out `size`,
-which keeps the stored canvas, but a size it gives must match. Its `others` is ignored,
+stored header's `v`, `scene` and `surface` (`Begin::continues`). An overlay keeps its stored
+canvas, regardless of a size in the new call. A screen scene still matches its stamped
+picture dimensions and display. A continuation's `others` is ignored,
 since only a new scene applies it. Its `title` and `alt` may be restated differently: they
 describe the drawing, and the stored header keeps its first text, so the description can go
 stale after an edit (`shortcut:`).

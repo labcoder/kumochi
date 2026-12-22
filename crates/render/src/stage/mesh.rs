@@ -4,6 +4,7 @@
 //! reveal and dashes change per frame without a rebuild.
 
 mod hold_mask;
+pub(crate) use hold_mask::HoldMesh;
 
 use std::{fmt, ops::Range};
 

@@ -2,12 +2,17 @@
 //! caps is none, the stage builds it once per change and keeps it through a barrier, its slot
 //! is charged once at open, and it draws over every picture.
 
+use kumochi_protocol::{
+    geometry::{DisplayRef, PhysicalRect, TrailSample},
+    message::GestureId,
+};
 use kumochi_shell_core::presenter::fixture::{LIVE, rect};
 use kumochi_shell_core::voice::line::{CORE, EDGE, PINK, WHITE};
+use std::time::Instant;
 
 use super::painter::{presenter_of, shown_host};
 use crate::{
-    Failure, FrameBuf, Line, Mesh, Painter, Renderer,
+    Failure, FrameBuf, HoldLine, Line, Mesh, Painter, Renderer,
     limits::{FRAME_BUFFERS, ROUND_POINTS, ROUND_WIDTH},
     stage::{HOLD_LINE, LineBuf},
 };
@@ -265,6 +270,52 @@ fn a_line_past_the_round_caps_is_no_line_and_one_at_them_is_carried_whole() {
 }
 
 #[test]
+fn one_fixed_line_reservation_carries_either_format_without_reinterpreting_old_points() {
+    let mut requested = LineBuf::with_capacity(ROUND_POINTS);
+    let mut frame = FrameBuf::new();
+    assert!(requested.set(Some(line())));
+    frame.set_line(&requested);
+    let legacy = Some((&POINTS[..], 4.0));
+    assert_eq!(frame.line().get(), legacy);
+    assert_eq!(frame.line().hold().map(|line| line.samples), None);
+
+    let samples = [TrailSample {
+        offset: [30, 41],
+        born_ms: 76,
+    }; 2];
+    let hold = HoldLine {
+        gesture: GestureId(1),
+        display: DisplayRef(PhysicalRect {
+            origin: [0; 2],
+            size: [100; 2],
+        }),
+        start: Instant::now(),
+        frozen_at: None,
+        samples: &samples,
+        width: 10.0,
+    };
+    let (changed, activity) = super::allocation::activity(|| {
+        let changed = requested.set_hold(hold);
+        frame.set_line(&requested);
+        changed
+    });
+    assert_eq!(
+        (changed, activity, requested.reserved()),
+        (true, [0, 0], 16_384)
+    );
+    assert_eq!(frame.line().get(), None);
+    assert_eq!(
+        frame.line().hold().map(|line| line.samples),
+        Some(&samples[..])
+    );
+
+    assert!(requested.set(Some(line())));
+    frame.set_line(&requested);
+    assert_eq!((frame.line().revision(), frame.line().get()), (3, legacy));
+    assert_eq!(frame.line().hold().map(|line| line.samples), None);
+}
+
+#[test]
 fn no_debug_output_carries_the_line_s_points() {
     let marked = [[31_337.5, 4_242.5]; 3];
     let (renderer, _inbox) = Renderer::linked(|| {});
@@ -489,7 +540,7 @@ mod device {
     #[test]
     fn the_line_stays_through_a_barrier_until_it_is_cleared_or_the_host_retires() {
         let (mut rig, host, _) = opened();
-        rig.warm.store(true, std::sync::atomic::Ordering::Release);
+        rig.warm.request(crate::stage::Warm::Stage);
         let one = shape(1);
         let mut line = LineBuf::with_capacity(ROUND_POINTS);
         line.set(Some(super::line()));

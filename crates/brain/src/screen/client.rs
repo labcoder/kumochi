@@ -347,7 +347,7 @@ pub(crate) async fn hold_frame(
     id: u64,
     request: Request,
 ) {
-    let Request::Display { key, .. } = request else {
+    let (Request::Display { key, .. } | Request::DisplayVisible { key, .. }) = request else {
         panic!("not a capture: {request:?}")
     };
     let meta = super::wire::FrameMeta {

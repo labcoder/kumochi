@@ -139,7 +139,8 @@ each keep a reference to the writer lock until they finish, and so does each set
 including one the removal pass starts, until its blocking write returns or panics. So neither a
 failed start nor a close that stopped waiting releases it while a writer still runs. After
 serving, it quits or closes the Brain, shuts down the Job off the async thread, and deletes the
-capability in that order.
+capability in that order. Quit and close each box their shutdown future once so the Brain's
+owned state does not enlarge every caller's async frame.
 
 Each of those steps reports what it was seen to do: Confirmed when an explicit success was
 observed before its deadline, Late when it was observed at or after it, Failed on an error, a

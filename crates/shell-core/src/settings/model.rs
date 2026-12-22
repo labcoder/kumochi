@@ -7,9 +7,11 @@ use kumochi_protocol::message::{
 use super::{Pending, Settings, SettingsOp, Slot};
 
 impl Settings {
-    /// Keeps `connection`'s catalog whole, in its order; an empty one takes it off offer.
+    /// Keeps `connection`'s catalog whole, in its order; an empty one takes it off offer. Which
+    /// of its models take an image is unknown until [`Self::set_image_models`] says.
     pub fn set_models(&mut self, connection: ConnectionKind, models: Vec<ModelInfo>) {
         self.models.retain(|(kind, _)| *kind != connection);
+        self.image_models.retain(|(kind, _)| *kind != connection);
         if !models.is_empty() {
             self.models.push((connection, models));
             self.models.sort_unstable_by_key(|(kind, _)| match kind {
@@ -19,6 +21,24 @@ impl Settings {
                 ConnectionKind::LocalChat => 3,
             });
         }
+    }
+
+    /// Keeps which of `connection`'s models take an image, as the catalog just set said; `None`
+    /// makes every one unknown.
+    pub fn set_image_models(&mut self, connection: ConnectionKind, models: Option<Vec<ModelSlug>>) {
+        self.image_models.retain(|(kind, _)| *kind != connection);
+        if let Some(models) = models {
+            self.image_models.push((connection, models));
+        }
+    }
+
+    /// Whether `choice`'s model takes an image: `None` while its connection's newest
+    /// catalog doesn't say, which is unknown, never no.
+    pub fn takes_images(&self, choice: &ModelChoice) -> Option<bool> {
+        self.image_models
+            .iter()
+            .find(|(kind, _)| *kind == choice.connection)
+            .map(|(_, models)| models.contains(&choice.model))
     }
 
     /// Every model on offer, in fixed connection order and each catalog's own model order.

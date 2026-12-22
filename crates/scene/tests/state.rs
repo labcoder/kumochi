@@ -518,15 +518,28 @@ fn call_guards_allow_typed_equal_continuations_but_not_records_after_end() {
     let different = record(
         r#"{"begin":{"v":1,"scene":"scene","surface":"overlay","alt":"","size":[600,400]}}"#,
     );
-    assert_eq!(
-        call.accept(&different, &header)
-            .expect_err("same scene needs the same canvas")
-            .code,
-        ErrorCode::HeaderMismatch
-    );
     let Record::Begin(sized) = different else {
         panic!("sized header fixture");
     };
+    CallState::default()
+        .accept(&Record::Begin(sized.clone()), &header)
+        .expect("an overlay keeps its existing canvas");
+    let screen = Begin {
+        surface: kumochi_scene::record::Surface::Screen,
+        ..header.clone()
+    };
+    let other_size = Record::Begin(Begin {
+        size: sized.size,
+        ..screen.clone()
+    });
+    assert_eq!(
+        CallState::default()
+            .accept(&other_size, &screen)
+            .expect_err("screen needs the same canvas")
+            .code,
+        ErrorCode::HeaderMismatch,
+        "the overlay rule never weakens screen header matching"
+    );
     let mut sized_call = CallState::default();
     sized_call
         .accept(
