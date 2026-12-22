@@ -34,6 +34,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{HSTRING, PCWSTR};
 
+use super::super::activation::Listener;
 use super::super::presence::struct_size;
 use super::Wake;
 use crate::input::TalkHeld;
@@ -252,6 +253,8 @@ pub trait Native {
 pub struct Win32 {
     shared: Arc<Shared>,
     hook: Option<HWINEVENTHOOK>,
+    /// Hears the first activation of a window that opened behind, which the hook misses.
+    activations: Option<Listener>,
 }
 
 impl Win32 {
@@ -352,10 +355,17 @@ impl Native for Win32 {
             )
         };
         self.hook = (!hook.is_invalid()).then_some(hook);
+        self.activations = Listener::new(super::foreground)
+            .inspect_err(|error| {
+                let code = error.code().0;
+                tracing::warn!(code, "marks may stay over a window that opened behind");
+            })
+            .ok();
         self.hook.is_some()
     }
 
     fn unhook(&mut self) -> bool {
+        self.activations = None;
         let Some(hook) = self.hook else {
             return true;
         };
@@ -414,7 +424,14 @@ impl ScreenSources {
             );
             shared.exit();
         }
-        Self::over(Win32 { shared, hook: None }, wake)
+        Self::over(
+            Win32 {
+                shared,
+                hook: None,
+                activations: None,
+            },
+            wake,
+        )
     }
 }
 
