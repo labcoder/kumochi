@@ -6,7 +6,7 @@ use std::collections::VecDeque;
 use std::ops::Range;
 use std::time::{Duration, Instant};
 
-use kumochi_protocol::message::SegmentId;
+use kumochi_protocol::message::{MAX_DRAW_STEPS_PER_RUN, MAX_SEGMENTS_PER_RUN, SegmentId};
 
 use crate::speaker::{Frontier, SEGMENT_WORDS};
 
@@ -33,6 +33,7 @@ pub struct Pacing {
     unspoken: [u64; SEGMENT_WORDS],
     /// Announced segment ends in delivered bytes, ascending by id.
     ends: Vec<(SegmentId, usize)>,
+    unsegmented: Vec<Range<usize>>,
     /// When the voice last went idle, once it has spoken.
     idle_from: Option<Instant>,
     /// When the newest started segment began, while it plays.
@@ -90,7 +91,14 @@ impl Pacing {
             return;
         }
         let end = usize::try_from(text_end).unwrap_or(usize::MAX);
-        if end > self.received || self.last.is_some_and(|(id, at)| id >= segment || at > end) {
+        if segment.0 >= MAX_SEGMENTS_PER_RUN
+            || end > self.received
+            || self.last.is_some_and(|(id, at)| id >= segment || at > end)
+            || self
+                .unsegmented
+                .last()
+                .is_some_and(|range| range.end >= end)
+        {
             self.open();
             return;
         }
@@ -98,6 +106,34 @@ impl Pacing {
         self.ends.push((segment, end));
         self.waiting.push_back((segment, end, now));
         self.reach();
+    }
+
+    pub(super) fn unsegmented(&mut self, range: Range<u32>, kept: &str) {
+        if self.state == State::Open {
+            return;
+        }
+        let (Ok(start), Ok(end)) = (usize::try_from(range.start), usize::try_from(range.end))
+        else {
+            self.open();
+            return;
+        };
+        if self.state != State::Paced
+            || start >= end
+            || end != self.received
+            || self.last.is_some_and(|(_, end)| end > start)
+            || self
+                .unsegmented
+                .last()
+                .is_some_and(|range| range.end > start)
+            || self.unsegmented.len() >= MAX_DRAW_STEPS_PER_RUN
+            || [start, end]
+                .into_iter()
+                .any(|at| at <= kept.len() && !kept.is_char_boundary(at))
+        {
+            self.open();
+            return;
+        }
+        self.unsegmented.push(start..end);
     }
 
     /// The worker's level for this run. Before pacing begins it is only remembered.
@@ -162,9 +198,8 @@ impl Pacing {
         self.state == State::Paced
     }
 
-    /// The delivered byte ranges of the reply whose segments completed with no audio presented,
-    /// ascending and merged. Empty unless the run is paced. A range is clipped to what may show,
-    /// so a bit that arrives before its segment's end or reveal names nothing yet.
+    /// The delivered ranges of silent drawing lines and segments with no audio presented, in
+    /// ascending order and merged. Empty unless paced, and clipped to what may show.
     #[must_use]
     pub fn unspoken(&self) -> Unspoken<'_> {
         Unspoken {
@@ -173,10 +208,11 @@ impl Pacing {
             } else {
                 &[]
             },
+            unsegmented: &self.unsegmented,
             bits: &self.unspoken,
             shown: self.revealed(),
-            index: 0,
             start: 0,
+            next: None,
         }
     }
 
@@ -252,47 +288,61 @@ impl Pacing {
         self.state = State::Open;
         self.waiting = VecDeque::new();
         self.hidden = VecDeque::new();
+        self.unsegmented = Vec::new();
     }
 }
 
 /// The ranges [`Pacing::unspoken`] yields, ascending and merged.
 pub struct Unspoken<'a> {
     ends: &'a [(SegmentId, usize)],
+    unsegmented: &'a [Range<usize>],
     bits: &'a [u64; SEGMENT_WORDS],
     shown: usize,
-    index: usize,
     start: usize,
+    next: Option<Range<usize>>,
+}
+
+impl Unspoken<'_> {
+    fn next_piece(&mut self) -> Option<Range<usize>> {
+        while let Some((&(id, end), ends)) = self.ends.split_first() {
+            if self.start >= self.shown {
+                break;
+            }
+            let end = end.min(self.shown);
+            let skipped = unspoken_bit(self.bits, id);
+            while let Some((marker, rest)) = self.unsegmented.split_first() {
+                if marker.end > end {
+                    break;
+                }
+                self.unsegmented = rest;
+                if !skipped {
+                    return Some(marker.clone());
+                }
+            }
+            let start = self.start;
+            self.start = end;
+            self.ends = ends;
+            if skipped && start < end {
+                return Some(start..end);
+            }
+        }
+        None
+    }
 }
 
 impl Iterator for Unspoken<'_> {
     type Item = Range<usize>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        while let Some(&(id, end)) = self.ends.get(self.index) {
-            let start = self.start;
-            self.start = end;
-            self.index += 1;
-            if !unspoken_bit(self.bits, id) {
-                continue;
+        let mut range = self.next.take().or_else(|| self.next_piece())?;
+        while let Some(piece) = self.next_piece() {
+            if range.end < piece.start {
+                self.next = Some(piece);
+                break;
             }
-            let mut range = start..end.min(self.shown);
-            if range.start >= range.end {
-                continue;
-            }
-            while let Some(&(next_id, next_end)) = self.ends.get(self.index) {
-                if !unspoken_bit(self.bits, next_id) {
-                    break;
-                }
-                self.start = next_end;
-                self.index += 1;
-                range.end = next_end.min(self.shown);
-                if range.end < next_end {
-                    break;
-                }
-            }
-            return Some(range);
+            range.end = range.end.max(piece.end);
         }
-        None
+        Some(range)
     }
 }
 

@@ -582,6 +582,48 @@ fn an_unspoken_say_between_closed_text_and_a_held_reply_is_one_paragraph() {
 }
 
 #[test]
+fn only_the_unassigned_drawing_line_has_a_range_hint_in_plain_narration() {
+    use kumochi_protocol::message::Narration;
+
+    let scratch = Scratch::new("plain-drawing-say-range");
+    let mut store = open(&scratch);
+    for (suffix, expected) in [("x", Vec::new()), ("é", vec![(0, 1025)])] {
+        let mut core = super::fresh();
+        core.register_queued_output(24_000, OutputGeneration(1), Narration::Plain)
+            .unwrap();
+        core.handle(Input::SpokenReplies { loaded: true }).unwrap();
+        core.handle(Input::Turn {
+            turn: 1,
+            thread: None,
+            text: "hi".into(),
+        })
+        .unwrap();
+        super::admit(&mut core, R);
+        let line = "猫".repeat(341) + suffix;
+        let write = step_pending(
+            &mut core,
+            &mut store,
+            &json!({"id":"s1","say":line,"put":[{"shape":{"id":"a","kind":"rect","box":[0,0,10,10]}}]}),
+        );
+        assert_eq!(say(&mut core, "Go."), []);
+        assert_eq!(sent(&mut core, TurnEvent::TextClosed), []);
+        let released = commit(&mut core, &mut store, &write);
+        let hints = released
+            .iter()
+            .filter_map(|effect| match effect {
+                Effect::Data(DataToShell::ReplyUnsegmented {
+                    run: R,
+                    text_start,
+                    text_end,
+                }) => Some((*text_start, *text_end)),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(hints, expected, "{} byte line", line.len());
+    }
+}
+
+#[test]
 fn an_oversized_silent_say_shifts_the_hint_and_both_heard_offsets() {
     use crate::voice::reply::Heard;
 
@@ -599,15 +641,40 @@ fn an_oversized_silent_say_shifts_the_hint_and_both_heard_offsets() {
     assert_eq!(say(&mut core, "Après."), []);
     assert_eq!(sent(&mut core, TurnEvent::TextClosed), []);
     let released = commit(&mut core, &mut store, &write);
-    let hinted = released.iter().find_map(|effect| match effect {
-        Effect::Data(DataToShell::ReplySegment {
-            run: R,
-            segment: SegmentId(1),
-            text_end,
-        }) => Some(*text_end),
-        _ => None,
-    });
-    assert_eq!(hinted, Some(1067));
+    let reply = released
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::Data(
+                message @ (DataToShell::AssistantText { .. }
+                | DataToShell::ReplyUnsegmented { .. }
+                | DataToShell::ReplySegment { .. }),
+            ) => Some(message),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        reply,
+        [
+            &DataToShell::AssistantText {
+                run: R,
+                delta: format!("\n\n{long}").into(),
+            },
+            &DataToShell::ReplyUnsegmented {
+                run: R,
+                text_start: 6,
+                text_end: 1058,
+            },
+            &DataToShell::AssistantText {
+                run: R,
+                delta: "\n\nAprès.".into(),
+            },
+            &DataToShell::ReplySegment {
+                run: R,
+                segment: SegmentId(1),
+                text_end: 1067,
+            },
+        ]
+    );
     assert_eq!(
         &*core.current(R).unwrap().unstored,
         format!("First.\n\n{long}\n\nAprès.")

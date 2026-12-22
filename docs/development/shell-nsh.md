@@ -2075,10 +2075,12 @@ Each stored part observes its own shown text, cut and clipped unspoken ranges to
 speech that leaves those inputs alone neither reparses the part nor rebuilds its name.
 The name is the drawn text, not the Markdown source: a stored rich part maps its unspoken ranges
 through the same parse as the rendered answer, and a range whose mapping is ambiguous (an image's
-alt text, a table) is left out rather than read as source. Text the brain adds without a segment
-(drawing narration) has no bit and no announced end, so it stays outside this name while the run
-is paced; naming it needs a wire-level range, which this correction does not add. Once the run ends
-or pacing opens (a mute, a stop or a fail-open), the name follows the whole text again.
+alt text, a table) is left out rather than read as source. For a silent drawing line added without
+a segment, the brain names the exact byte range with `ReplyUnsegmented`. Shell-core merges it
+with the skipped-segment ranges once it is visible, then clips to the retained part and rounds
+both edges inward to UTF-8 boundaries. No hint means no guessed range, and a hint cannot advance
+reveal. Once the run ends or pacing opens (a mute, a stop or a fail-open), the name follows
+the whole text again.
 
 A turn's work shows in an activity row (`chat_view/work.rs`, projected in
 [chat-rows.md](chat-rows.md#a-turns-work)): NativeShell's `collapsible` under a `button` whose

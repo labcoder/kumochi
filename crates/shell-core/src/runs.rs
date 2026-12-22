@@ -263,20 +263,23 @@ impl Shown {
         (text, self.cut && reached && range.end > self.text.len())
     }
 
-    /// The part-relative byte ranges of `part` whose segments completed with no audio presented,
-    /// while the run is paced. Empty once pacing opens, when the whole part is named. The ranges
-    /// stay inside the kept text, so a retention cut or a mid-character reveal cannot slice out of
-    /// bounds.
+    /// The part-relative ranges of visible silent text while the run is paced. Empty once pacing
+    /// opens, when the whole part is named. Final edges stay inside the retained UTF-8 text.
     pub fn unspoken(&self, part: usize) -> impl Iterator<Item = std::ops::Range<usize>> + '_ {
         let range = self.turn.part(part);
-        let available = self.part(part).0.len();
+        let (text, _) = self.part(part);
         self.pacing.unspoken().filter_map(move |silent| {
-            let start = silent.start.max(range.start).saturating_sub(range.start);
+            let start = silent.start.saturating_sub(range.start);
             let end = silent
                 .end
                 .min(range.end)
                 .saturating_sub(range.start)
-                .min(available);
+                .min(text.len());
+            if start >= end {
+                return None;
+            }
+            let start = text.ceil_char_boundary(start);
+            let end = text.floor_char_boundary(end);
             (start < end).then_some(start..end)
         })
     }
@@ -1951,6 +1954,18 @@ impl Runs {
                     shown.pacing.segment(segment, text_end, Instant::now());
                 }
             }
+            DataToShell::ReplyUnsegmented {
+                run,
+                text_start,
+                text_end,
+            } => {
+                if matches!(self.answer_text, AnswerText::HistoryPrefix)
+                    && self.shown.as_ref().is_some_and(|shown| shown.run == run)
+                    && let Some(shown) = self.view(run)
+                {
+                    shown.pacing.unsegmented(text_start..text_end, &shown.text);
+                }
+            }
             DataToShell::ReplyMood { run, mood } => self.apply_expression(run, mood),
             DataToShell::Work { run, work } => {
                 if let Some(shown) = self.view(run) {
@@ -2056,6 +2071,7 @@ fn run_of(message: &DataToShell) -> Option<RunId> {
         | DataToShell::Work { run, .. }
         | DataToShell::ReplySpeech { run, .. }
         | DataToShell::ReplySegment { run, .. }
+        | DataToShell::ReplyUnsegmented { run, .. }
         | DataToShell::ReplyMood { run, .. }
         | DataToShell::StepCommit { run, .. }
         | DataToShell::RunEnd { run }

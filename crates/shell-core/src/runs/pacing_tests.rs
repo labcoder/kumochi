@@ -326,6 +326,81 @@ fn an_idle_run_with_nothing_hidden_arms_nothing() {
     assert_eq!((pacing.revealed(), pacing.deadline()), (10, None));
 }
 
+#[test]
+fn silent_line_hints_are_ordered_bounded_and_do_not_advance_reveal() {
+    use kumochi_protocol::message::MAX_DRAW_STEPS_PER_RUN;
+
+    let now = Instant::now();
+    let mut pacing = Pacing::default();
+    pacing.spoken();
+    for end in 1..=MAX_DRAW_STEPS_PER_RUN {
+        pacing.text(end, now);
+        let end = u32::try_from(end).unwrap();
+        pacing.unsegmented(end - 1..end, "");
+        assert!(pacing.paced());
+    }
+    assert_eq!(
+        (pacing.revealed(), pacing.deadline()),
+        (0, Some(ms(now, 3000)))
+    );
+    assert_eq!(pacing.unspoken().next(), None);
+    pacing.text(65, now);
+    pacing.unsegmented(64..65, "");
+    assert_eq!((pacing.paced(), pacing.revealed()), (false, 65));
+}
+
+#[test]
+fn malformed_silent_line_hints_fail_open() {
+    let now = Instant::now();
+    let mut pacing = Pacing::default();
+    pacing.spoken();
+    pacing.text(2, now);
+    pacing.segment(SegmentId(0), 2, now);
+    pacing.text(6, now);
+    pacing.unsegmented(2..6, "é猫a");
+    assert!(pacing.paced());
+    let mut duplicate = pacing.clone();
+    duplicate.unsegmented(2..6, "é猫a");
+    assert!(!duplicate.paced());
+    pacing.segment(SegmentId(1), 6, now);
+    assert!(
+        !pacing.paced(),
+        "a covering segment must end past the marker"
+    );
+
+    let mut pacing = Pacing::default();
+    pacing.spoken();
+    pacing.text(6, now);
+    for (bad, why) in [
+        (3..6, "start inside a character"),
+        (0..5, "end before the delivered text"),
+        (0..7, "end past the delivered text"),
+        (6..6, "empty"),
+        (std::ops::Range { start: 7, end: 6 }, "backward"),
+    ] {
+        let mut copy = pacing.clone();
+        copy.unsegmented(bad, "é猫a");
+        assert_eq!((copy.paced(), copy.revealed()), (false, 6), "{why}");
+    }
+}
+
+#[test]
+fn audible_segments_do_not_join_separate_silent_lines() {
+    let now = Instant::now();
+    let mut pacing = Pacing::default();
+    pacing.spoken();
+    pacing.text(2, now);
+    pacing.unsegmented(0..2, "é");
+    pacing.text(5, now);
+    pacing.segment(SegmentId(0), 5, now);
+    pacing.text(7, now);
+    pacing.unsegmented(5..7, "éGo.é");
+    pacing.text(8, now);
+    pacing.segment(SegmentId(2), 8, now);
+    pacing.frontier(level(Some(2), Some(2)), now);
+    assert_eq!(pacing.unspoken().collect::<Vec<_>>(), [0..2, 5..7]);
+}
+
 mod ingress {
     use std::time::{Duration, Instant};
 
@@ -380,6 +455,181 @@ mod ingress {
         assert_eq!(shown(&runs), "One. ");
         runs.apply_data(DataToShell::RunEnd { run: RUN }, 1);
         assert_eq!(shown(&runs), "One. Two.");
+    }
+
+    #[test]
+    fn a_silent_drawing_prefix_is_named_without_the_audible_suffix() {
+        let mut runs = Runs::for_chat_history();
+        let line = "猫".repeat(341) + "é";
+        for message in [
+            DataToShell::ReplySpeech {
+                run: RUN,
+                spoken: true,
+            },
+            DataToShell::AssistantText {
+                run: RUN,
+                delta: line.clone().into(),
+            },
+            DataToShell::ReplyUnsegmented {
+                run: RUN,
+                text_start: 0,
+                text_end: 1025,
+            },
+            DataToShell::AssistantText {
+                run: RUN,
+                delta: "\n\nGo.".into(),
+            },
+            DataToShell::ReplySegment {
+                run: RUN,
+                segment: SegmentId(0),
+                text_end: 1030,
+            },
+        ] {
+            assert_eq!(runs.apply_data(message, 1), 0);
+        }
+        assert_eq!(
+            runs.apply_state(RUN, ThreadId(1), Phase::Answering, None)
+                .credit,
+            5
+        );
+        assert_eq!(shown(&runs), "");
+        runs.frontier(
+            crate::speaker::Frontier {
+                heard: true,
+                ..level(Some(0), Some(0))
+            },
+            Instant::now(),
+        );
+        let view = runs.shown().unwrap();
+        assert!(view.pacing.paced());
+        assert_eq!(view.part(0).0, format!("{line}\n\nGo."));
+        assert_eq!(view.part(0).0.len(), 1030);
+        let named = view.unspoken(0).collect::<Vec<_>>();
+        runs.speech_stopped(RUN);
+        assert!(!runs.shown().unwrap().pacing.paced());
+        assert_eq!(shown(&runs).len(), 1030);
+        assert_eq!(named, [0..1025]);
+    }
+
+    #[test]
+    fn a_skipped_segment_cannot_hide_a_valid_line_with_a_mid_character_start() {
+        let mut runs = Runs::for_chat_history();
+        runs.apply_state(RUN, ThreadId(1), Phase::Answering, None);
+        let line = format!("\n\n{}é", "猫".repeat(341));
+        for message in [
+            DataToShell::ReplySpeech {
+                run: RUN,
+                spoken: true,
+            },
+            DataToShell::AssistantText {
+                run: RUN,
+                delta: "Café".into(),
+            },
+            DataToShell::ReplySegment {
+                run: RUN,
+                segment: SegmentId(0),
+                text_end: 4,
+            },
+        ] {
+            assert_eq!(runs.apply_data(message, 1), 1);
+        }
+        runs.frontier(level(Some(0), None), Instant::now());
+        assert_eq!(shown(&runs), "Caf");
+        runs.frontier(
+            crate::speaker::Frontier {
+                unspoken: [2, 0, 0, 0],
+                ..level(Some(0), Some(1))
+            },
+            Instant::now(),
+        );
+        for message in [
+            DataToShell::AssistantText {
+                run: RUN,
+                delta: line.clone().into(),
+            },
+            DataToShell::ReplyUnsegmented {
+                run: RUN,
+                text_start: 5,
+                text_end: 1032,
+            },
+            DataToShell::AssistantText {
+                run: RUN,
+                delta: "\n\nGo.".into(),
+            },
+        ] {
+            assert_eq!(runs.apply_data(message, 1), 1);
+        }
+        assert_eq!(shown(&runs), "Caf");
+        runs.apply_data(
+            DataToShell::ReplySegment {
+                run: RUN,
+                segment: SegmentId(1),
+                text_end: 1037,
+            },
+            1,
+        );
+        let view = runs.shown().unwrap();
+        assert!(view.pacing.paced());
+        assert_eq!(view.part(0).0, format!("Café{line}\n\nGo."));
+        assert_eq!(view.unspoken(0).collect::<Vec<_>>(), [5..1037]);
+    }
+
+    #[test]
+    fn a_silent_line_is_rebased_and_clipped_to_its_retained_part() {
+        use kumochi_protocol::message::{MAX_PAGE_BYTES, Tool, Work};
+
+        let mut runs = Runs::for_chat_history();
+        runs.apply_state(RUN, ThreadId(1), Phase::Answering, None);
+        let split = MAX_PAGE_BYTES - 4;
+        let start = u32::try_from(split).unwrap();
+        for message in [
+            DataToShell::ReplySpeech {
+                run: RUN,
+                spoken: true,
+            },
+            DataToShell::AssistantText {
+                run: RUN,
+                delta: "p".repeat(split).into(),
+            },
+            DataToShell::ReplySegment {
+                run: RUN,
+                segment: SegmentId(0),
+                text_end: start,
+            },
+            DataToShell::Work {
+                run: RUN,
+                work: Work::CallStarted {
+                    call: 0,
+                    tool: Tool::Draw,
+                },
+            },
+            DataToShell::AssistantText {
+                run: RUN,
+                delta: "é猫".into(),
+            },
+            DataToShell::ReplyUnsegmented {
+                run: RUN,
+                text_start: start,
+                text_end: start + 5,
+            },
+            DataToShell::AssistantText {
+                run: RUN,
+                delta: "\n\nGo.".into(),
+            },
+            DataToShell::ReplySegment {
+                run: RUN,
+                segment: SegmentId(1),
+                text_end: start + 10,
+            },
+        ] {
+            runs.apply_data(message, 1);
+        }
+        runs.frontier(level(Some(1), Some(1)), Instant::now());
+        let view = runs.shown().unwrap();
+        assert!(view.pacing.paced());
+        assert_eq!(view.part(1), ("é", true));
+        assert_eq!(view.unspoken(0).next(), None);
+        assert_eq!(view.unspoken(1).collect::<Vec<_>>(), [0..2]);
     }
 
     #[test]

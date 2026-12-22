@@ -158,6 +158,10 @@ bits-only change included. The audio callback is untouched and nothing allocates
 observation after the fact: a reveal follows the first sound by the worker's step, the shell's
 wake and a paint.
 
+A silent drawing line without a segment has no speaker bit. The shell can name its explicit
+reply-text range alongside the visible skipped segments without changing the worker's evidence
+or exposing text before playback reaches it.
+
 ## Segment gate
 
 A hold blocks native staging and virtual pacing at one segment, not its predecessor.
