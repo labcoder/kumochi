@@ -19,7 +19,15 @@ pub(crate) fn dropdown(
     disabled: impl Fn() -> bool + Clone + 'static,
     choose: impl Fn(usize) + 'static,
 ) -> SelectElement {
-    picker(label, titles, placeholder, chosen, disabled, choose, false)
+    picker(
+        label,
+        titles,
+        placeholder,
+        chosen,
+        disabled,
+        choose,
+        ChoiceWidth::Natural,
+    )
 }
 
 pub(crate) fn fitting_dropdown(
@@ -30,7 +38,21 @@ pub(crate) fn fitting_dropdown(
     disabled: impl Fn() -> bool + Clone + 'static,
     choose: impl Fn(usize) + 'static,
 ) -> SelectElement {
-    picker(label, titles, placeholder, chosen, disabled, choose, true)
+    picker(
+        label,
+        titles,
+        placeholder,
+        chosen,
+        disabled,
+        choose,
+        ChoiceWidth::Fit,
+    )
+}
+
+#[derive(Clone, Copy)]
+enum ChoiceWidth {
+    Natural,
+    Fit,
 }
 
 fn picker(
@@ -40,8 +62,9 @@ fn picker(
     chosen: impl Fn() -> Option<usize> + Clone + 'static,
     disabled: impl Fn() -> bool + Clone + 'static,
     choose: impl Fn(usize) + 'static,
-    fit: bool,
+    width: ChoiceWidth,
 ) -> SelectElement {
+    let fit = matches!(width, ChoiceWidth::Fit);
     let placeholder = placeholder.into();
     let items: Vec<_> = titles
         .iter()

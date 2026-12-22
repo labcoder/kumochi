@@ -1210,8 +1210,7 @@ mod tests {
                             && arrow.origin.x >= button.origin.x
                             && arrow.right() <= button.right()
                             && arrow.size.width > Points::ZERO,
-                        "{}× rtl={rtl}: trigger {button:?}, arrow {arrow:?} in {width}pt",
-                        scale
+                        "{scale}× rtl={rtl}: trigger {button:?}, arrow {arrow:?} in {width}pt"
                     );
                     let selected = bounds(&core, label);
                     assert!(
