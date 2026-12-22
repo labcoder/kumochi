@@ -143,6 +143,7 @@ pub struct Gpu {
     line: StageSlot,
     hold: Option<hold::Mask>,
     hold_pipelines: Option<hold::Pipelines>,
+    line_owner: LineOwner,
     backing: StageSlot,
     /// Each backing card's index range in the slot, in the order the list draws them.
     plates: [Option<(u32, u32)>; BACKING_PIECES],
@@ -150,6 +151,11 @@ pub struct Gpu {
     on_cpu: bool,
     #[cfg(all(test, windows))]
     refuse_second: bool,
+}
+
+enum LineOwner {
+    Standalone,
+    Hold,
 }
 
 impl Gpu {
@@ -244,8 +250,7 @@ impl Gpu {
         if lost.load(Ordering::Acquire) {
             return Err(GpuFailure::NoDevice);
         }
-        let mut tables = Vec::with_capacity(UPLOADED);
-        tables.extend((0..UPLOADED).map(|_| Tables::new()));
+        let tables = (0..UPLOADED).map(|_| Tables::new()).collect();
         Ok(Self {
             id: DEVICES.fetch_add(1, Ordering::Relaxed),
             #[cfg(all(test, windows))]
@@ -274,6 +279,7 @@ impl Gpu {
             line,
             hold: None,
             hold_pipelines: None,
+            line_owner: LineOwner::Standalone,
             backing,
             plates: [None; BACKING_PIECES],
         })
@@ -498,6 +504,7 @@ impl Gpu {
     /// The hold line's slot draws nothing from the next submission on.
     pub(crate) fn clear_line(&mut self) {
         self.line.len = 0;
+        self.line_owner = LineOwner::Standalone;
         if let Some(mask) = &mut self.hold {
             mask.clear();
         }

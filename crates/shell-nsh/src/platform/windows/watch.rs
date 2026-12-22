@@ -148,6 +148,11 @@ impl crate::platform::Watch for super::Windows {
             scale,
         ))
     }
+
+    fn display_at(point: PhysicalPoint) -> Option<(PhysicalRect, f32)> {
+        let (origin, size, scale) = presence::monitor_at(point.0).ok()?;
+        Some((PhysicalRect { origin, size }, scale))
+    }
 }
 
 #[cfg(test)]
