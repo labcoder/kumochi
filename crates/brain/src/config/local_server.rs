@@ -114,13 +114,25 @@ mod tests {
     }
 
     #[test]
-    fn a_saved_server_takes_pictures_only_on_a_plain_true() {
+    fn a_saved_server_gets_pictures_only_on_a_yes_for_its_own_endpoint_and_model() {
         for (line, pictures) in [
             ("", false),
-            ("pictures = true", true),
-            ("pictures = false", false),
-            ("pictures = \"true\"", false),
-            ("pictures = 1", false),
+            (
+                "pictures = { endpoint = \"127.0.0.1:8080\", model = \"local-model\" }",
+                true,
+            ),
+            (
+                "pictures = { endpoint = \"127.0.0.1:8081\", model = \"local-model\" }",
+                false,
+            ),
+            (
+                "pictures = { endpoint = \"127.0.0.1:8080\", model = \"other-model\" }",
+                false,
+            ),
+            ("pictures = { endpoint = \"127.0.0.1:8080\" }", false),
+            ("pictures = { model = \"local-model\" }", false),
+            ("pictures = {}", false),
+            ("pictures = true", false),
         ] {
             assert_eq!(
                 entry(&format!(

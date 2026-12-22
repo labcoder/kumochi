@@ -87,7 +87,7 @@ pub(super) struct SavedServer {
     pub(super) endpoint: LoopbackEndpoint,
     pub(super) model: LocalModelId,
     pub(super) tag: ConnectionTag,
-    /// Whether the user said this model takes pictures. Not part of the server's identity: the
+    /// Whether the user said yes to sending it pictures. Not part of the server's identity: the
     /// model list can only take it back, and turning it off takes effect before any check answers.
     pub(super) pictures: bool,
 }

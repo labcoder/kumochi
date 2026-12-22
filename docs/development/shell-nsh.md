@@ -541,7 +541,7 @@ registers its own components under them in `Host::run`.
 | | `tooltip(text, natives)` (the root's effect, from its mount), `tray_menu(ticket, at, root, natives)` | engine |
 | `Keys` | `watch(link, route)`, `wire(route)`, `press(..)` | UI |
 | | `route(to)` | engine |
-| `Watch` | `screen_prepare`, `screen_run`, `screen_shutdown`, `fullscreen_start`, `fullscreen_stop() -> Option<Summary>`, `backdrop_start(route) -> Result<(), Unwatched>`, `backdrop_stop` | UI |
+| `Watch` | `screen_prepare`, `screen_run`, `screen_shutdown`, `fullscreen_start(route)`, `fullscreen_stop() -> Option<Summary>`, `backdrop_start(route) -> Result<(), Unwatched>`, `backdrop_stop` | UI |
 | `Panels` | the pop-out's, the typing panel's and the quit question's asks ([Open as window](#open-as-window), [The typing panel](#the-typing-panel)) | UI |
 | | `popout_reopens() -> bool`, whether the system brings a quit app's windows back | any; the root asks it on the blocking pool |
 | | `POPOUT_CAN_REOPEN`, whether it ever can; where it can't, the window-open record is neither kept nor read | const |
@@ -560,8 +560,8 @@ appearance leaves alone, and `Unsupported` says dark, the palette's default.
 
 `dormant.rs` answers `Watch`, `Login` and `Aids` for a backend marked `DormantWatch`, `DormantLogin` and
 `DormantAids`, which only `Unsupported` carries now, though its `start` refuses before the root runs.
-The Mac answers each in its own file under `platform/macos/`; its screen and fullscreen watches
-still answer as the dormant ones do, and its microphone list has its own read (`macos/aids.rs`). `Surfaces`, `Dock` and `Panels` have their own markers, `DormantSurfaces`, `DormantDock` and
+The Mac answers each in its own file under `platform/macos/`; its screen watch still answers as the
+dormant one does, its `fullscreen_start` reports only the app in front, and its microphone list has its own read (`macos/aids.rs`). `Surfaces`, `Dock` and `Panels` have their own markers, `DormantSurfaces`, `DormantDock` and
 `DormantPanels`, which only `Unsupported` carries, since the Mac binds the dock's window, shows the
 menu bar item and serves the typing panel. `Keys` answers for a backend marked `DormantKeys`:
 `Unsupported`, whose `escape` would be its own plain Esc lease if it had one. A dormant `REPORT` wires none of those roles, so the pump fails the
@@ -910,8 +910,8 @@ Accessibility → Display) is read on the main thread right after subscribing to
 `NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification` and again at each, which asks for no
 permission, so Glass falls back to Solid live. Its `cursor` and `primary_display` are read on
 shell-core's `desktop`, and its input counter is shell-core's
-`keys::input_stamp` (`CLOCK_MONOTONIC_RAW`, the brain's Mac clock); the screen and fullscreen
-watches stay dormant. The diagram below is the Windows path.
+`keys::input_stamp` (`CLOCK_MONOTONIC_RAW`, the brain's Mac clock); the screen watch stays
+dormant, and nothing there observes fullscreen. The diagram below is the Windows path.
 
 ```mermaid
 flowchart LR
@@ -1693,9 +1693,11 @@ Only the process whose window is being checked supplies location-change events. 
 switch updates that subscription and reads the new window's current bounds. While the tray
 menu or typing panel holds focus, the subscription stays with the previous app because its
 window can still affect the dock. Foreground, desktop, minimize, visibility, destroy and cloak
-events remain global.
+events remain global. The same sample tells the pump the process in front when another app takes it
+(`NativeEvent::Front`), which takes down the drawings shown over the last one
+([Clearing drawings on an app switch](presence.md#clearing-drawings-on-an-app-switch)).
 
-The pump passes the observation to `Surfaces`, which treats an unavailable reading as clear.
+The pump passes the fullscreen observation to `Surfaces`, which treats an unavailable reading as clear.
 Fullscreen hides the bar and peek, dismisses docked typing without restoring focus, and ignores
 double tap. The tray remains usable, but cannot open a docked panel over the fullscreen app.
 The dock starts each placement lifetime with an empty hit mask and draws nothing
@@ -3774,6 +3776,9 @@ machine stretches them.
   dark desktop and at 100% and 150% display scale, and the next hold's picture holding no marks
   are native rows, as are the 60-second limit by stopwatch and the "Marks skipped" line on the
   peek. The tests drive the limit through the pump's due timer with written times.
+- Drawings going on an app switch are unproved in the app: the tests hand the pump the process in
+  front. Alt+Tab, a taskbar click, the panel and back, and a switch during an answer are native rows
+  on Windows, and Command+Tab and a click into another app on the Mac.
 - The typing panel is unproved in the app: its first show, activation, focus and the foreground's
   return are native rows. The tests drive the pump's panel state, and the UI thread's once-per-opening
   activation, opening checks and dock-turn waits through a scripted activation on hidden windows of

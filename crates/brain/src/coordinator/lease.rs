@@ -124,6 +124,15 @@ pub(super) struct KeyDigest {
     pub(super) revoked: bool,
 }
 
+impl KeyDigest {
+    /// Stops watching the scenes in `left`, which the user or the shell took off the screen from
+    /// these states: the recipient was already sent them, so that withdraws nothing. One that had
+    /// changed since it was listed stays, and as it's gone it stops every later continuation.
+    pub(super) fn dismissed(&mut self, left: &[crate::drawing::PrivateScene]) {
+        self.scenes.retain(|listed| !left.contains(listed));
+    }
+}
+
 /// Which protected context a granted lease carries, apart from an attached picture.
 #[derive(Debug)]
 enum ContextGate {
@@ -326,8 +335,9 @@ impl Coordinator {
             })
     }
 
-    /// Whether the protected digest carried in `run`'s first Key request is still live, unchanged,
-    /// and never lost authority since round 1 was granted.
+    /// Whether the protected digest carried in `run`'s first Key request never lost authority since
+    /// round 1 was granted, and every scene it listed is still live and unchanged, or was until it
+    /// was cleared or closed.
     fn key_digest_current(
         &self,
         run: &super::Run,
@@ -337,11 +347,12 @@ impl Coordinator {
             !carried.revoked
                 && carried.recipient == *recipient
                 && self.pictured(carried.recipient.route, Some(&carried.recipient.model))
-                && self.drawing.private_scenes_current(
-                    run.thread,
-                    &carried.recipient,
-                    &carried.scenes,
-                )
+                && (carried.scenes.is_empty()
+                    || self.drawing.private_scenes_current(
+                        run.thread,
+                        &carried.recipient,
+                        &carried.scenes,
+                    ))
         })
     }
 
