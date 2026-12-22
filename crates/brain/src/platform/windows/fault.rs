@@ -83,8 +83,10 @@ mod tests {
     fn a_quieted_process_is_reported_without_a_dialog_or_its_heap() {
         super::quiet_failures();
         let mut flags = 0;
-        // SAFETY: the pseudo handle needs no closing and `flags` is writable.
-        let read = unsafe { WerGetFlags(GetCurrentProcess(), &raw mut flags) };
+        // SAFETY: the pseudo handle needs no closing.
+        let process = unsafe { GetCurrentProcess() };
+        // SAFETY: `process` is this process's pseudo handle and `flags` is writable.
+        let read = unsafe { WerGetFlags(process, &raw mut flags) };
         assert_eq!((read, flags), (0, WER_FAULT_REPORTING_FLAG_NOHEAP));
         let quiet = SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX;
         // SAFETY: reads this process's error mode.
