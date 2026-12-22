@@ -1,4 +1,4 @@
-// Modified for Kumochi: input write stamps; sensitive inputs (docs/development/shell-nsh.md).
+// Modified for Kumochi: input write stamps; sensitive inputs; a held return submits once (docs/development/shell-nsh.md).
 //! Text inputs: Windows' own text box, a windowless RichEdit control
 //! ([`crate::richedit`]), hosted in the input's view at the content box the
 //! core laid out (inside padding and border) and drawn with Direct2D into
@@ -3543,6 +3543,9 @@ pub(crate) fn key(surface: &Rc<Surface>, event: &KeyEvent, origin: KeyOrigin) ->
                     }
                 }
                 Some(_) if input.is_sensitive() && !before_shortcuts(event) => {}
+                // A held return submits once, and never a field the focus moved to under it
+                // (Modified for Kumochi).
+                Some(_) if event.repeat => {}
                 Some(blur) => submit(surface, &view, &input, blur),
             }
             true
