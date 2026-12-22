@@ -5440,21 +5440,27 @@ fn stopping_while_a_string_records_call_streams_draws_and_replays_nothing() {
     assert_eq!(store.drawing_scenes().expect("no scene").scenes.len(), 0);
 }
 
-/// A local round whose draw painted a closed step and then failed leaves exactly what a key
-/// round failing at the same place leaves: the step shown and stored, the scene ended
-/// incomplete, no round stored and the run over. Progressive drawing is the shared provider
-/// path; only `ToolCallReady` waits for a clean end.
+/// A local round whose draw painted closed steps and then failed, or was cut short at its length
+/// limit inside the next one, leaves exactly what a key round ending at the same place leaves: the
+/// closed steps shown and stored, the scene ended incomplete, no round stored and the run over.
+/// Progressive drawing is the shared provider path; only `ToolCallReady` waits for a clean end.
 #[test]
 fn a_failed_local_draw_round_leaves_what_a_failed_key_round_leaves() {
+    use crate::connections::{
+        anthropic::error::Failure as KeyFailure, local::Failure as LocalFailure,
+    };
     use crate::engines::EngineFailure;
     use kumochi_protocol::message::ConnectionKind;
 
-    let outcome = |kind, model: &str, failure| {
+    let two = format!(
+        r#"{PREFIX},{{"step":{{"id":"s2","put":[{{"shape":{{"id":"b","kind":"rect","box":[20,0,10,10]}}}}]}}}},{{"step":{{"id":"s3","put":[{{"shape":{{"id":"c""#
+    );
+    let outcome = |kind, model: &str, args: &str, steps: &[&str], failure| {
         let scratch = Scratch::new("provider-draw-route-failure");
         let mut store = store(&scratch);
         let mut core = offered_on(kind, model);
         start(&mut core, "drawn");
-        let painted = delta(&mut core, "drawn", PREFIX);
+        let painted = delta(&mut core, "drawn", args);
         let painted = drain(&mut core, &mut store, painted);
         let failed = send(&mut core, TurnEvent::Finished(Finish::Failed(failure)));
         let failed = drain(&mut core, &mut store, failed);
@@ -5471,7 +5477,7 @@ fn a_failed_local_draw_round_leaves_what_a_failed_key_round_leaves() {
         let stored_round = failed
             .iter()
             .any(|effect| matches!(effect, Effect::Store(StoreOp::RoundItems(_))));
-        assert_prefix(&store, &["s1"]);
+        assert_prefix(&store, steps);
         (
             shown,
             ends(&failed),
@@ -5479,18 +5485,38 @@ fn a_failed_local_draw_round_leaves_what_a_failed_key_round_leaves() {
             core.current.live().is_none(),
         )
     };
-    let key = outcome(
-        ConnectionKind::AnthropicKey,
-        "claude-sonnet-5-5",
-        EngineFailure::Anthropic(crate::connections::anthropic::error::Failure::Protocol),
-    );
-    let local = outcome(
-        ConnectionKind::LocalChat,
-        "local-model",
-        EngineFailure::Local(crate::connections::local::Failure::Protocol),
-    );
-    assert_eq!(key, (vec!["s1".to_owned()], vec![false], false, true));
-    assert_eq!(local, key);
+    for (args, steps, key, local) in [
+        (
+            PREFIX,
+            &["s1"][..],
+            KeyFailure::Protocol,
+            LocalFailure::Protocol,
+        ),
+        (
+            &two,
+            &["s1", "s2"],
+            KeyFailure::Exhausted,
+            LocalFailure::Incomplete,
+        ),
+    ] {
+        let key = outcome(
+            ConnectionKind::AnthropicKey,
+            "claude-sonnet-5-5",
+            args,
+            steps,
+            EngineFailure::Anthropic(key),
+        );
+        let local = outcome(
+            ConnectionKind::LocalChat,
+            "local-model",
+            args,
+            steps,
+            EngineFailure::Local(local),
+        );
+        let shown = steps.iter().map(|&step| step.to_owned()).collect();
+        assert_eq!(key, (shown, vec![false], false, true));
+        assert_eq!(local, key);
+    }
 }
 
 /// A streamed call's scene that the shell couldn't prepare stops the call and logs the shell's

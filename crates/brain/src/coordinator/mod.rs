@@ -955,6 +955,9 @@ struct Run {
     key_digest: Option<lease::KeyDigest>,
     /// A typed turn that arrived while Claude Code was being found, until it binds or is released.
     finding: Option<availability::Finding>,
+    /// Whether the local server may still be loading its model: until the run's first output, its
+    /// deadline holds [`FIRST_OUTPUT`](crate::connections::local::FIRST_OUTPUT) more.
+    loading: bool,
     /// The round that compacted inline since the run's last admitted build.
     compacted: Option<u32>,
     /// The draw call the engine's steps stream in, once it starts.
@@ -2198,6 +2201,7 @@ impl Coordinator {
             picture_recipient: None,
             key_digest: None,
             finding,
+            loading: false,
             compacted: None,
             draw: None,
             draw_calls: Vec::new(),
