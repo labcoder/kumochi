@@ -102,27 +102,29 @@ fn a_one_x_display_beside_a_two_x_one_maps_each_at_its_own_scale() {
     assert!(!share_a_pixel(mapped[0].bounds, mapped[1].bounds));
 }
 
-/// A point on the lower-scale display lands on that display's own pixel, and the display at the
-/// largest scale keeps points × scale. Mutation: scale the desktop-wide point alone.
+/// What a display's place adds to points × its own scale: nothing at the largest scale, and
+/// the rest of the way to its origin below it. Mutation: no offset, the desktop-wide point
+/// scaled alone.
 #[test]
-fn a_point_takes_its_displays_own_scale_and_place() {
-    let [built_in, right] = displays(&[BUILT_IN, external([1728.0, 0.0])])[..] else {
-        panic!("both displays map");
+fn a_display_below_the_largest_scale_is_offset_to_its_place() {
+    let offsets = |screens: &[Screen]| -> Vec<[i64; 2]> {
+        displays(screens).iter().map(Display::offset).collect()
     };
-    assert_eq!(built_in.physical([100.75, 1116.5]), [201.5, 2233.0]);
-    assert_eq!(right.physical([1738.5, 20.5]), [3466.5, 20.5]);
-    assert_eq!(right.physical([3647.5, 1079.5]), [5375.5, 1079.5]);
     assert_eq!(
-        right.physical([1700.0, -4.0]),
-        [3428.0, -4.0],
-        "a window hanging off its display stays on that display's scale"
+        offsets(&[BUILT_IN, external([1728.0, 0.0])]),
+        [[0, 0], [1728, 0]]
     );
-
-    let [_, left] = displays(&[BUILT_IN, external([-1920.0, 0.0])])[..] else {
-        panic!("both displays map");
-    };
-    assert_eq!(left.physical([-0.5, 0.0]), [-1920.5, 0.0]);
-    assert_eq!(left.physical([-1920.0, 1079.0]), [-3840.0, 1079.0]);
+    assert_eq!(
+        offsets(&[BUILT_IN, external([-1920.0, 0.0])]),
+        [[0, 0], [-1920, 0]]
+    );
+    assert_eq!(
+        offsets(&[BUILT_IN, external([-96.0, -1080.0])]),
+        [[0, 0], [-96, -1080]]
+    );
+    let mut right = BUILT_IN;
+    right.origin = [1920.0, 0.0];
+    assert_eq!(offsets(&[external([0.0, 0.0]), right]), [[0, 0], [0, 0]]);
 }
 
 /// One display that doesn't map takes nothing else with it. Mutation: refuse the whole desktop.

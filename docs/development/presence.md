@@ -104,8 +104,10 @@ pixel to both.
   scale maps as points times that scale everywhere.
 - A display below the largest scale leaves a gap beside and below it. A pixel there is on no
   display, like one past the desktop's edge. Nothing produces one: a point is given to its
-  display in points, before scaling, and then to that display's pixels (`Display::physical`,
-  which also holds for a window hanging off its display).
+  display in points, before scaling, and then to that display's pixels: the product is rounded
+  on the display's own scale first and `Display::offset`, whole pixels, moves it to its place
+  after, so a point at a display's edge can't round across it. The offset also holds for a
+  window hanging off its display.
 - A display that doesn't map is left out alone: a fractional scale, a mode that can't be read,
   a fractional or overflowing rectangle, or points another display already covers. The last is
   a software mirror's copy; the display at the Quartz origin is decided first, so a copy never

@@ -77,7 +77,13 @@ impl Desktop {
                 (start..start + f64::from(display.points[axis])).contains(&point[axis])
             })
         })?;
-        let [x, y] = display.physical(point).map(|side| pixel(side.floor()));
+        let scale = f64::from(display.scale);
+        let offset = display.offset();
+        // Rounded on the display's own scale first, then moved by whole pixels to its place.
+        let [x, y] = [0, 1].map(|axis| {
+            let own = pixel((point[axis] * scale).floor())?;
+            i32::try_from(i64::from(own) + offset[axis]).ok()
+        });
         Some((display, PhysicalPoint([x?, y?])))
     }
 

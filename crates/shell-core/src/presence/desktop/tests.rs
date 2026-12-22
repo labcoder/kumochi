@@ -150,6 +150,23 @@ fn a_point_on_a_display_at_another_scale_is_on_that_displays_pixels() {
     assert_eq!(desktop.physical([1738.5, 20.5]), None);
 }
 
+/// A point a hair inside a display's far edge is that display's last pixel, at one scale and at
+/// two, whatever the float product rounds to. Mutation: add the display's place before rounding.
+#[test]
+fn a_point_at_a_displays_far_edge_stays_on_that_display() {
+    let desktop = two_side_by_side();
+    let (display, point) = desktop.physical([-1e-14, 300.0]).unwrap();
+    assert_eq!((display.id, point), (2, PhysicalPoint([-1, 600])));
+
+    let one_x = screen(2, [-1920.0, 0.0], [1920.0, 1080.0], [1920, 1080]);
+    let desktop = Desktop::map(&[BUILT_IN, one_x]).unwrap();
+    let (display, point) = desktop.physical([-1e-14, 0.0]).unwrap();
+    assert_eq!((display.id, point), (2, PhysicalPoint([-1921, 0])));
+    assert!(display.bounds.contains(point));
+    let (display, point) = desktop.physical([-1920.0, 1079.5]).unwrap();
+    assert_eq!((display.id, point), (2, PhysicalPoint([-3840, 1079])));
+}
+
 #[test]
 fn displays_that_share_an_edge_are_not_an_overlap() {
     let right = screen(2, [1728.0, 0.0], [1280.0, 720.0], [2560, 1440]);

@@ -55,15 +55,15 @@ impl Display {
         POINT_DPI.saturating_mul(self.scale)
     }
 
-    /// `point`, in Quartz's global points, on this display's pixels, before any rounding. It
-    /// holds past the display's edges too, for a window that hangs off it.
+    /// The whole pixels its place adds to a Quartz point's `points × scale`: zero at the
+    /// desktop's largest scale. Round the product first and add this after, so a point at the
+    /// display's edge can't round across it. It holds past the edges too, for a window that
+    /// hangs off its display.
     #[must_use]
-    pub fn physical(&self, point: [f64; 2]) -> [f64; 2] {
-        let scale = f64::from(self.scale);
+    pub fn offset(&self) -> [i64; 2] {
         [0, 1].map(|axis| {
-            // Zero at the desktop's largest scale, where physical = points × scale everywhere.
-            let shift = f64::from(self.bounds.origin[axis]) - f64::from(self.origin[axis]) * scale;
-            point[axis] * scale + shift
+            i64::from(self.bounds.origin[axis])
+                - i64::from(self.origin[axis]) * i64::from(self.scale)
         })
     }
 }
