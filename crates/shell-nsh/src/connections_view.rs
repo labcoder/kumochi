@@ -1,20 +1,21 @@
 //! The shared Connections page and its Cancel-first consent.
 
 use kumochi_protocol::message::{RepoName, VERIFICATION_URI};
+use kumochi_shell_core::button::Size as ButtonSize;
 use kumochi_shell_core::connections::{Action, ActionKind, Line, Provider, RepoChoices, Row};
 use kumochi_shell_core::strings::Text;
 use nsh_base::{dialog, theme};
 use nsh_core::LiveRegion;
 use nsh_core::element::{
     AccessibilityRole, Accessible, Element, IntoElement, ParentElement, Signal, Styled, cleanup,
-    computed, dynamic, effect, element_ref, open_url, px, signal, spawn, view, when,
+    computed, dynamic, effect, element_ref, font_scale, open_url, px, signal, spawn, view, when,
 };
 
 use crate::platform::shell::connections::{Input, Projection, Visit};
 use crate::ui::theme::Size;
 
 use super::Settings;
-use crate::ui::button::{Kind, action, action_button, compact};
+use crate::ui::button::{Kind, action, action_button, compact, wrap_label};
 use crate::ui::dropdown::dropdown;
 use crate::ui::setting::{action_strip, title};
 use crate::ui::text::{body, heading, muted};
@@ -143,7 +144,7 @@ impl Mount {
                                 row.actions
                                     .retain(|action| action.kind() != ActionKind::Disconnect);
                             }
-                            provider_row(row, press).into_element()
+                            provider_row(row, mode, press).into_element()
                         })
                     }),
             )
@@ -217,7 +218,11 @@ impl Mount {
     }
 }
 
-fn provider_row(row: Row, press: impl Fn(Provider, Action) + Clone + 'static) -> impl IntoElement {
+fn provider_row(
+    row: Row,
+    mode: Mode,
+    press: impl Fn(Provider, Action) + Clone + 'static,
+) -> impl IntoElement {
     let strings = catalog();
     let provider = row.provider;
     view()
@@ -240,10 +245,14 @@ fn provider_row(row: Row, press: impl Fn(Provider, Action) + Clone + 'static) ->
                 .children(row.saved.map(|saved| muted(strings.get(saved))))
                 .children(row.notice.map(|notice| muted(strings.get(notice)))),
         )
-        .child(actions(row, press))
+        .child(actions(row, mode, press))
 }
 
-fn actions(row: Row, press: impl Fn(Provider, Action) + Clone + 'static) -> impl IntoElement {
+fn actions(
+    row: Row,
+    mode: Mode,
+    press: impl Fn(Provider, Action) + Clone + 'static,
+) -> impl IntoElement {
     let strings = catalog();
     let provider = row.provider;
     action_strip().children(row.actions.into_iter().map(|item| {
@@ -257,12 +266,16 @@ fn actions(row: Row, press: impl Fn(Provider, Action) + Clone + 'static) -> impl
             ActionKind::SignIn => (Kind::Primary, false),
         };
         let press = press.clone();
-        let button = if dense {
-            compact(label, kind, || false)
+        let (button, size) = if dense {
+            (compact(label, kind, || false), ButtonSize::Compact)
         } else {
-            action_button(label, kind, || false)
+            (action_button(label, kind, || false), ButtonSize::Default)
         };
         button
+            .style_when(
+                move || mode == Mode::Welcome && font_scale() > 1.0,
+                |style| wrap_label(style, size),
+            )
             .on_press(move || press(provider, item.clone()))
             .accessibility_label(name)
     }))

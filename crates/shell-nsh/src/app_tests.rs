@@ -1026,13 +1026,79 @@ impl Component for WelcomeArtPage {
     type Event = NoEvent;
 
     fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+        use crate::platform::grants_view::{GrantRow, GrantsDisplay};
+        use crate::platform::shortcut::Section;
         use crate::platform::welcome_view::Detail;
+        use kumochi_protocol::message::ShortcutView;
+        use kumochi_shell_core::grants::{Access, Grant, Offer, RowState, Seen};
+        use kumochi_shell_core::input::shortcut::binding::Binding;
         use kumochi_shell_core::onboarding::WelcomePages;
 
+        let step = WELCOME_ART_STEP.get();
+        if step == Welcome::Shortcut {
+            let mut binding = Binding::default();
+            binding.authoritative(1, ShortcutView::Default);
+            nsh_core::element::global::<Section>().set(Section::project(
+                &binding,
+                crate::platform::shell::KeysState::Armed,
+            ));
+        }
+        let grants = if step == Welcome::Permissions {
+            GrantsDisplay {
+                rows: vec![GrantRow {
+                    grant: Grant::Keys,
+                    state: RowState {
+                        seen: Seen {
+                            access: Access::Off,
+                            offer: Offer::Settings,
+                        },
+                        failed: false,
+                        prompt: false,
+                        open: None,
+                        revision: 1,
+                    },
+                    reopen: false,
+                }],
+                ..GrantsDisplay::default()
+            }
+        } else {
+            GrantsDisplay::default()
+        };
         let settings = Settings::new(super::super::shortcut_section);
+        if step == Welcome::Connect {
+            use crate::platform::shell::connections::Projection;
+            use kumochi_protocol::message::AccountView;
+            use kumochi_shell_core::connections::{Connections, Surface};
+            use kumochi_shell_core::link::LinkEvent;
+
+            let now = std::time::Instant::now();
+            let mut model = Connections::default();
+            model.set_session(Some(1));
+            model.open(Surface::Welcome, |_| false);
+            model.receive(
+                &LinkEvent::Account {
+                    generation: 1,
+                    view: AccountView::SignedOut {
+                        revocation_unconfirmed: false,
+                    },
+                },
+                now,
+                |_| false,
+            );
+            settings.connections.set(Projection {
+                rows: model.rows(now),
+                ..Projection::default()
+            });
+        }
         settings.screen.set(Screen {
             assistant: "Kumo".to_owned(),
-            page: Page::Welcome(WELCOME_ART_STEP.get()),
+            page: Page::Welcome(step),
+            grants: Arc::new(grants),
+            voice: (step == Welcome::Voice).then(|| {
+                Arc::new(crate::platform::settings_view::VoiceDisplay::not_installed(
+                    [0, 0],
+                ))
+            }),
             welcome: Detail {
                 generation: Some(1),
                 pages: WelcomePages::WithPermissions,
@@ -2739,7 +2805,11 @@ fn assert_welcome_page_reachable(step: Welcome, environment: &nsh_core::element:
         environment.font_scale,
         environment.rtl
     );
-    assert_eq!(content.width, viewport.size.width);
+    assert_eq!(
+        content.width, viewport.size.width,
+        "{step:?} at {}×, rtl={}",
+        environment.font_scale, environment.rtl
+    );
     let heading = items
         .iter()
         .find_map(|item| match item {
@@ -2770,25 +2840,13 @@ fn assert_welcome_page_reachable(step: Welcome, environment: &nsh_core::element:
     } else {
         Text::OnboardingContinue
     };
-    for label in [Text::OnboardingClose, primary]
-        .into_iter()
-        .chain((step != Welcome::Language).then_some(Text::OnboardingBack))
-    {
-        let text = ready_text(&items, &strings.get(label)).expect("the footer action label");
-        let button = ready_parent(&items, text).expect("the footer button");
-        for bounds in [frame(button), frame(text)] {
-            assert!(
-                bounds.origin.x >= Points::ZERO
-                    && bounds.right() <= size.width
-                    && bounds.origin.y >= viewport.bottom()
-                    && bounds.bottom() <= size.height,
-                "{step:?} {label:?}: {bounds:?} outside {size:?} below {viewport:?}"
-            );
-        }
-        if ordinary {
-            assert_eq!(frame(text).origin.y, Points(566.0));
-        }
-    }
+    assert_fitted_welcome_footer(
+        &items,
+        (step, primary),
+        viewport,
+        size,
+        ordinary.then_some(Points(566.0)),
+    );
     if step == Welcome::YourName {
         let editor = items
             .iter()
@@ -2804,8 +2862,101 @@ fn assert_welcome_page_reachable(step: Welcome, environment: &nsh_core::element:
         }
         let next = ready_button(&items, &strings.get(primary));
         assert_greeting_tab_stops(&core, &items, editor, next);
-        focus_greeting_editor(&mut core, (scroll, editor), position, content.height);
-        assert_greeting_focus_ring(&core, scroll, editor);
+        let (_, ring) =
+            focus_welcome_control(&mut core, (scroll, editor), position, content.height);
+        assert_eq!(ring, Points(4.0));
+        assert_welcome_focus_ring(&core, scroll, editor, ring, step);
+    } else if environment.font_scale > 2.0
+        && matches!(
+            step,
+            Welcome::Connect | Welcome::Permissions | Welcome::Voice | Welcome::Shortcut
+        )
+    {
+        assert_welcome_body_control(
+            &mut core,
+            &mut items,
+            scroll,
+            position,
+            content.height,
+            step,
+        );
+    }
+}
+
+fn assert_welcome_body_control(
+    core: &mut Core<impl nsh_core::TextEngine>,
+    items: &mut Vec<MountItem>,
+    scroll: nsh_core::NodeId,
+    position: (Points, u32),
+    content_height: Points,
+    step: Welcome,
+) {
+    use kumochi_shell_core::strings::Text;
+
+    let action = match step {
+        Welcome::Connect => Text::AccountContinue,
+        Welcome::Permissions => Text::GrantOpenSettings,
+        Welcome::Voice => Text::OnboardingVoiceCheck,
+        Welcome::Shortcut => Text::ShortcutCapture,
+        _ => unreachable!("this page has no action in the focus matrix"),
+    };
+    let action = catalog().get(action);
+    core.set_content_culling(false);
+    welcome_settled(core, items);
+    let (label, control) = items
+        .iter()
+        .find_map(|item| match item {
+            MountItem::Text { id, text, .. } if *text.text == action => ready_parent(items, *id)
+                .filter(|&parent| {
+                    items.iter().rev().any(|item| {
+                        matches!(item, MountItem::ViewProps { id, props }
+                            if *id == parent && props.focus_stop(core.listens(parent, nsh_core::EventKind::Press)))
+                    })
+                })
+                .map(|parent| (*id, parent)),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("{step:?} has a keyboard control for {action}"));
+    core.set_content_culling(true);
+    let label = welcome_frame_in_window(items, label);
+    let button = welcome_frame_in_window(items, control);
+    assert!(
+        label.origin.x >= button.origin.x && label.right() <= button.right(),
+        "{step:?}: {label:?} must fit the width of {button:?}"
+    );
+    let (_, ring) = focus_welcome_control(core, (scroll, control), position, content_height);
+    assert_welcome_focus_ring(core, scroll, control, ring, step);
+}
+
+fn assert_fitted_welcome_footer(
+    items: &[MountItem],
+    (step, primary): (Welcome, kumochi_shell_core::strings::Text),
+    viewport: nsh_core::Bounds<Points>,
+    size: Size<Points>,
+    initial_text_y: Option<Points>,
+) {
+    use kumochi_shell_core::strings::Text;
+
+    let strings = catalog();
+    let frame = |node| welcome_frame_in_window(items, node);
+    for label in [Text::OnboardingClose, primary]
+        .into_iter()
+        .chain((step != Welcome::Language).then_some(Text::OnboardingBack))
+    {
+        let text = ready_text(items, &strings.get(label)).expect("the footer action label");
+        let button = ready_parent(items, text).expect("the footer button");
+        for bounds in [frame(button), frame(text)] {
+            assert!(
+                bounds.origin.x >= Points::ZERO
+                    && bounds.right() <= size.width
+                    && bounds.origin.y >= viewport.bottom()
+                    && bounds.bottom() <= size.height,
+                "{step:?} {label:?}: {bounds:?} outside {size:?} below {viewport:?}"
+            );
+        }
+        if let Some(y) = initial_text_y {
+            assert_eq!(frame(text).origin.y, y);
+        }
     }
 }
 
@@ -2881,13 +3032,14 @@ fn assert_greeting_reachable(environment: &nsh_core::element::Environment, name:
         assert_eq!(field.origin.y, Points(220.0));
         assert_eq!(next_text.origin.y, Points(566.0));
     }
-    let resting = focus_greeting_editor(
+    let (resting, ring) = focus_welcome_control(
         &mut core,
         (scroll, editor),
         (offset, applied),
         content.height,
     );
-    assert_greeting_focus_ring(&core, scroll, editor);
+    assert_eq!(ring, Points(4.0));
+    assert_welcome_focus_ring(&core, scroll, editor, ring, Welcome::Greeting);
     if size.height <= Points(320.0) && environment.font_scale > 2.0 {
         assert_greeting_reflows_but_does_not_follow_scroll(
             &mut core,
@@ -2962,16 +3114,16 @@ fn assert_greeting_tab_stops(
     assert_eq!(stops.last(), Some(&next));
 }
 
-fn focus_greeting_editor(
+fn focus_welcome_control(
     core: &mut Core<impl nsh_core::TextEngine>,
-    (scroll, editor): (nsh_core::NodeId, nsh_core::NodeId),
+    (scroll, control): (nsh_core::NodeId, nsh_core::NodeId),
     (offset, applied): (Points, u32),
     content_height: Points,
-) -> Points {
+) -> (Points, Points) {
     use nsh_core::{EventKind, EventPayload, Point, platform::InputModality};
 
     let viewport = core.measure(scroll).expect("the body viewport");
-    let field = core.measure(editor).expect("the editor");
+    let field = core.measure(control).expect("the control");
     let top = field.page.y - viewport.page.y;
     let height = viewport.frame.size.height;
     let delta = nsh_core::scroll::reveal_focus_delta(top, top + field.frame.size.height, height);
@@ -2982,8 +3134,8 @@ fn focus_greeting_editor(
     );
     core.set_scroll_offset(scroll, Point::new(Points::ZERO, resting), applied);
     core.set_input_modality(InputModality::Keyboard);
-    core.set_states(editor, nsh_core::tailwind::state::FOCUSED);
-    core.component_event(editor, EventKind::Focus, &EventPayload::None);
+    core.set_states(control, nsh_core::tailwind::state::FOCUSED);
+    core.component_event(control, EventKind::Focus, &EventPayload::None);
     let mut focused = Vec::new();
     welcome_settled(core, &mut focused);
     assert_eq!(ready_scrolls(&focused).as_slice(), &[]);
@@ -2991,22 +3143,23 @@ fn focus_greeting_editor(
         .iter()
         .rev()
         .find_map(|item| match item {
-            MountItem::ViewStyle { id, style } if *id == editor => Some(style.outline),
+            MountItem::ViewStyle { id, style } if *id == control => Some(style.outline),
             _ => None,
         })
         .expect("keyboard focus style");
     assert!(outline.is_visible());
-    assert_eq!(outline.width + outline.offset, Points(4.0));
-    resting
+    (resting, (outline.width + outline.offset).max(Points::ZERO))
 }
 
-fn assert_greeting_focus_ring(
+fn assert_welcome_focus_ring(
     core: &Core<impl nsh_core::TextEngine>,
     scroll: nsh_core::NodeId,
-    editor: nsh_core::NodeId,
+    control: nsh_core::NodeId,
+    ring: Points,
+    step: Welcome,
 ) {
     let viewport = core.measure(scroll).expect("the viewport");
-    let field = core.measure(editor).expect("the focused editor");
+    let field = core.measure(control).expect("the focused control");
     let left = field.page.x - viewport.page.x;
     let top = field.page.y - viewport.page.y;
     let gaps = [
@@ -3016,8 +3169,8 @@ fn assert_greeting_focus_ring(
         viewport.frame.size.height - top - field.frame.size.height,
     ];
     assert!(
-        gaps.into_iter().all(|gap| gap >= Points(4.0)),
-        "{gaps:?} must clear the 4pt focus ring"
+        gaps.into_iter().all(|gap| gap >= ring),
+        "{step:?}: {gaps:?} must clear the focus ring with {ring:?} outward reach"
     );
 }
 
@@ -3044,7 +3197,7 @@ fn assert_greeting_reflows_but_does_not_follow_scroll(
         offset < position.0,
         "the shorter heading moves the editor up"
     );
-    assert_greeting_focus_ring(core, scroll, editor);
+    assert_welcome_focus_ring(core, scroll, editor, Points(4.0), Welcome::Greeting);
 
     core.set_scroll_offset(scroll, Point::new(Points::ZERO, Points::ZERO), applied);
     let mut scrolled = Vec::new();

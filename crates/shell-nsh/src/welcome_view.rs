@@ -97,7 +97,9 @@ pub(super) fn welcome(
         finish_later,
         &strings,
     );
-    let mut scroller = scroll().flex_1().min_h(heading_line);
+    let mut scroller = scroll().flex_1().min_h(|| {
+        heading_line() + outward_clearance(NATIVE_FOCUS_REVEAL_MAX_MARGIN) + focus_gutter()
+    });
     let content = match step {
         Welcome::Language => language(&strings, notice, list_open).into_element(),
         Welcome::Greeting | Welcome::YourName => {
@@ -192,7 +194,7 @@ fn welcome_layout(
             scroller.child(
                 view()
                     .gap(group_gap)
-                    .style_when(move || has_name, |style| style.px(name_focus_gutter))
+                    .style_when(move || has_name, |style| style.px(focus_gutter))
                     .child(title(step, settings.screen, Rc::clone(strings)))
                     .child(content),
             ),
@@ -533,7 +535,7 @@ fn heading_line() -> Points {
     px(length(Size::LeadingDisplay, 34.0) * font_scale())
 }
 
-fn name_focus_gutter() -> Points {
+fn focus_gutter() -> Points {
     outward_clearance(2.0 * RING)
 }
 
@@ -580,7 +582,7 @@ impl NameEditorReveal {
         // once the old destination arrives; repair reflow, not the platform's pending scroll.
         scroll
             .min_h(move || {
-                let gutter = name_focus_gutter();
+                let gutter = focus_gutter();
                 let margin = outward_clearance(NATIVE_FOCUS_REVEAL_MAX_MARGIN);
                 let minimum = (px(NAME_FIELD_MIN_HEIGHT) + margin + gutter).max(
                     if step == Welcome::Greeting {
@@ -591,7 +593,7 @@ impl NameEditorReveal {
                 );
                 (self.padded_height.get() + margin - gutter).max(minimum)
             })
-            .mx(|| -name_focus_gutter())
+            .mx(|| -focus_gutter())
             .on_layout(move |bounds: &Bounds<Points>| {
                 let previous = height.replace(bounds.size.height);
                 if previous == Points::ZERO && bounds.size.height > Points::ZERO {
@@ -604,8 +606,8 @@ impl NameEditorReveal {
 
     fn editor(self, input: Input) -> impl IntoElement {
         view()
-            .py(name_focus_gutter)
-            .my(|| -name_focus_gutter())
+            .py(focus_gutter)
+            .my(|| -focus_gutter())
             .element_ref(&self.editor)
             .on_layout(move |bounds: &Bounds<Points>| {
                 let measured = bounds.size.height;
