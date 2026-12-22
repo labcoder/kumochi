@@ -1,4 +1,4 @@
-// Modified for Kumochi: input write stamps; sensitive inputs; a held return submits once (docs/development/shell-nsh.md).
+// Modified for Kumochi: input write stamps; sensitive inputs; a held return submits once; text size changes at fixed DPI (docs/development/shell-nsh.md).
 //! Text inputs: Windows' own text box, a windowless RichEdit control
 //! ([`crate::richedit`]), hosted in the input's view at the content box the
 //! core laid out (inside padding and border) and drawn with Direct2D into
@@ -220,6 +220,14 @@ struct CachedDrawn {
     list: ID2D1CommandList,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct FormatKey {
+    scale_bits: u32,
+    height: i32,
+    spacing: i16,
+    line_pitch: i32,
+}
+
 /// The native side of an input view ([`crate::view::ViewState::input`]),
 /// and the RichEdit control it hosts.
 pub(crate) struct InputState {
@@ -253,9 +261,8 @@ pub(crate) struct InputState {
     origin: Cell<(i32, i32)>,
     client_transform: Cell<richedit::ClientTransform>,
     scale: Cell<f32>,
-    /// The scale the text's format was last pushed at, and whether a
-    /// composition held a push back.
-    applied_format: Cell<Option<u32>>,
+    /// The format last pushed onto existing text, and whether a composition held a push back.
+    applied_format: Cell<Option<FormatKey>>,
     format_push_pending: Cell<bool>,
     /// User edits reported to the engine.
     count: Cell<u32>,
@@ -1182,10 +1189,16 @@ impl InputState {
                 | TXTBIT_MAXLENGTHCHANGE
                 | TXTBIT_SCROLLBARCHANGE,
         );
-        // The props are only the default format: an existing run or
-        // paragraph keeps the one it was made with, so a scale change is
-        // pushed onto it too (#1760, #1764).
-        let key = s.to_bits();
+        // Windows text size can change the run and paragraph metrics without changing DPI.
+        let key = {
+            let p = e.props();
+            FormatKey {
+                scale_bits: s.to_bits(),
+                height: p.char_format.Base.yHeight,
+                spacing: p.char_format.sSpacing,
+                line_pitch: p.para_format.dyLineSpacing,
+            }
+        };
         match self.applied_format.get() {
             // The first apply has no text made at another scale to fix.
             None => self.applied_format.set(Some(key)),

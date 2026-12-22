@@ -4605,6 +4605,11 @@ the whole native write and restores the prior draft and selection on failure. Lo
 limit doesn't truncate a draft or block deletions. CI runs
 `text_input::sensitive` and focused ordinary RichEdit checks with the pinned gallery fonts.
 
+On Windows, changing text size need not change display scale. RichEdit keeps explicit formats
+on existing runs and paragraphs even when its defaults change. The field compares the resolved
+font size, letter spacing and line pitch as well as display scale, and reapplies changed metrics
+to the draft after any composition ends. A one-line draft then fits again when text shrinks.
+
 The `nsh-core` patch adds `Input::stamped_value` (`Prop::StampedValue`, `nsh_core::StampedValue`),
 for the message box's writes, and `Input::on_stamped_change` and `Input::on_stamped_submit`
 (`nsh_core::StampedEdit`). The core
