@@ -605,6 +605,12 @@ Code names a token and never writes a raw colour, length or timing:
   `ui::theme::Size`; each has its name in the file as `token()`. The first surface adds their
   readers, and decides what a token the theme lacks reads as.
 - The look a person picks is `ui::theme::Look`: Match system, Dusk or Day.
+- Every text field comes from `ui::theme::text_input`, which paints selected text in `foreground`
+  on the opaque `selection`: at least 4.5:1 in both looks. Unset, RichEdit tints the system
+  highlight for a light window, and Dusk's light ink fades on it. While a Windows contrast theme
+  is on, the `nsh-platform-windows` patch answers RichEdit with the system's own highlight pair
+  instead, and every field draws again when that setting changes. The Mac keeps AppKit's selection
+  (`Scheme::THEMED_SELECTION`), which AppKit resolves in the look's appearance.
 - The window's spring is `ui::motion::window`, a response (how long one swing would take
   undamped) and a damping ratio, made by NativeShell's `Spring::new(response).damping_ratio(ratio)`.
 
@@ -1933,15 +1939,18 @@ the machine (`Mine::screen`, a picture the page reads as `Attached` or `Screen`)
 monitor mark after its Copy, in a 24-point square that always shows and takes the pointer. Its note, "A screenshot of your screen was sent in
 this message. Kumochi keeps no copy.", is its accessible name and its tooltip, which shows while the
 pointer rests on it or, on Windows, the keyboard focuses it (macOS tooltips follow only the
-pointer); like Copy it's a Tab stop only under the message cursor. A turn whose picture wasn't
+pointer) and is hidden from screen readers, since the name already says it; like Copy it's a Tab stop only under the message cursor. A message with an image the user attached
+(`Image`) has a picture mark there instead, built the same way, whose note is "An image you attached may
+have been sent with this message. Kumochi does not save the image in chat history." The shell never
+decodes that image, so the row doesn't show it. A turn whose picture wasn't
 included, was withdrawn, never went (`Unsent`) or wasn't sent yet when history was read has none;
 a later read adds it only if a send may have written the picture.
 
 The thread's newest message, when its page says it failed in a way that allows it, offers a
 repeat on its delivery line: Try again for one that was never sent, whatever its hold held (a
-repeat carries no screenshot, and one whose hold reads `Unsent` is labelled Try again without the
-screenshot), and Ask again for one that may have been read (a broken-off answer, an unproven
-delivery, or no recorded delivery). Not delivered offers none: its cause's
+repeat carries no picture, and one whose hold reads `Unsent` is labelled Try again without
+the image), and Ask again for one that may have been read (a broken-off answer, an unproven
+delivery, or no recorded delivery), labelled Ask again without the image when it reads `Image`. Not delivered offers none: its cause's
 move mends it. The button's name is its label and the message's words. A press goes to the pump as
 `chat::Input::Repeat`, which asks `Runs` and presses it through custody as a canned press
 (`Custody::press_canned`, sent as `Claimed::Repeat`): it waits for its pair's `TextReady`, and
@@ -4051,6 +4060,18 @@ made the pop-out key without ever activating Kumochi, and the keyboard went back
 as the card hid (OSC-1868). The patch skips activation only when the app is active and also the
 workspace's frontmost app. It applies to `focus()`, to `show()` (which now asks in that state too),
 and to an open or save panel or alert shown alone.
+
+The macOS backend focuses an `autoFocus` input mounted by a batch at the end of that batch, in the
+same main-thread turn. Upstream waited for the next draw. That left the old field first responder
+for a frame, so keys typed right after a box switch went to a field the engine no longer had
+(OSC-1875). An input not yet in a window, or inside an anchored overlay (its panel takes the view
+after the batch), still waits for a draw, and a secret field keeps its own deferred focus. Before a typing key, or Space while a text field has the keyboard, the key
+monitor drains what the engine sent and applies every batch that waits for a frame, in order, so
+the key lands where they leave the focus. If those batches moved the keyboard to a control, that
+Space (with its release and repeats) is dropped, so it never presses a control nobody has seen yet. It does this only when something waits. It skips Command and Control keys, keys during an
+input method composition, keys while a secret field is focused (checked before the key's
+characters are read), and keys that arrive inside a batch or a frame's callbacks. A key typed after
+the engine has left a box but before it has sent the next batch still reaches the old field.
 
 The macOS backend's `tray::under_item` (OSC-1468) places an ordinary unpositioned context menu
 below the status window while the pointer is on it. That is not a deferred tray click: the

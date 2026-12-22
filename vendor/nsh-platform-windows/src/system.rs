@@ -1,4 +1,4 @@
-// Modified for Kumochi: focus cues from the system setting; a clipboard owned by a window; the system scheme under the app appearance (docs/development/shell-nsh.md).
+// Modified for Kumochi: focus cues from the system setting; a clipboard owned by a window; the system scheme under the app appearance; whether a contrast theme is on (docs/development/shell-nsh.md).
 //! Surface-wide commands and the environment: dialogs, the clipboard,
 //! exiting; the system's settings followed into
 //! [`Environment`].
@@ -124,12 +124,14 @@ use windows::{
             },
         },
         UI::{
+            Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW},
             Shell::{SetCurrentProcessExplicitAppUserModelID, ShellExecuteW},
             WindowsAndMessaging::{
                 GA_ROOT, GetAncestor, GetForegroundWindow, GetWindowThreadProcessId, IsIconic,
-                IsWindowVisible, PostMessageW, SPI_GETCLIENTAREAANIMATION, SPI_GETKEYBOARDCUES,
-                SPI_GETSCREENREADER, SW_SHOWNORMAL, SYSTEM_PARAMETERS_INFO_ACTION,
-                SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW, WM_CLOSE,
+                IsWindowVisible, PostMessageW, SPI_GETCLIENTAREAANIMATION, SPI_GETHIGHCONTRAST,
+                SPI_GETKEYBOARDCUES, SPI_GETSCREENREADER, SW_SHOWNORMAL,
+                SYSTEM_PARAMETERS_INFO_ACTION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+                SystemParametersInfoW, WM_CLOSE,
             },
         },
     },
@@ -170,6 +172,9 @@ thread_local! {
     /// Whether this thread's windows are the active app's, from the last
     /// `WM_ACTIVATEAPP` (sent per thread); unknown before the first.
     static ACTIVE: Cell<Option<bool>> = const { Cell::new(None) };
+    /// Whether a contrast theme is on, read when first asked and again
+    /// after [`settings_changed`].
+    static HIGH_CONTRAST: Cell<Option<bool>> = const { Cell::new(None) };
 }
 
 // ---------------------------------------------------------------------------
@@ -252,7 +257,9 @@ pub(crate) fn watch_environment(surface: &Rc<Surface>) {
 /// A system setting changed (`WM_SETTINGCHANGE`, `WM_THEMECHANGED`,
 /// `WM_SYSCOLORCHANGE`, `WM_DWMCOLORIZATIONCOLORCHANGED`).
 pub(crate) fn settings_changed(surface: &Rc<Surface>) {
+    // Fields record their text again for these params, and so their selection.
     crate::text::invalidate_rendering_params();
+    HIGH_CONTRAST.set(None);
     refresh_accent();
     update(surface, settings());
     // The taskbar's colors may have changed: a template tray icon follows.
@@ -606,6 +613,41 @@ fn spi_bool(action: SYSTEM_PARAMETERS_INFO_ACTION) -> Option<bool> {
     }
     .ok()
     .map(|()| value.as_bool())
+}
+
+/// True while a contrast theme is on (Settings > Accessibility > Contrast
+/// themes), whose colors win over the app's; also when the system does not
+/// answer, which leaves its colors alone.
+pub(crate) fn high_contrast() -> bool {
+    HIGH_CONTRAST.get().unwrap_or_else(|| {
+        let on = read_high_contrast();
+        HIGH_CONTRAST.set(Some(on));
+        on
+    })
+}
+
+fn read_high_contrast() -> bool {
+    let mut contrast = HIGHCONTRASTW {
+        cbSize: size_of::<HIGHCONTRASTW>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: an out value whose size is passed with it.
+    let read = unsafe {
+        SystemParametersInfoW(
+            SPI_GETHIGHCONTRAST,
+            contrast.cbSize,
+            Some(&mut contrast as *mut HIGHCONTRASTW as *mut _),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+    };
+    read.is_err() || contrast.dwFlags.contains(HCF_HIGHCONTRASTON)
+}
+
+/// Turns a contrast theme on or off for this thread, until
+/// [`settings_changed`].
+#[cfg(test)]
+pub(crate) fn simulate_high_contrast(on: bool) {
+    HIGH_CONTRAST.set(Some(on));
 }
 
 /// The text scale of `TextScaleFactor` (percent; unset means 100). Values
