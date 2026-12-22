@@ -2740,12 +2740,19 @@ mod tests {
             .collect()
     }
 
-    /// What the platform makes of an Enter in the field: `repeat` while it's held down.
+    /// An Enter going down, or a repeat of one held down.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Down {
+        Anew,
+        Held,
+    }
+
+    /// What the platform makes of an Enter in the field.
     fn enter(
         core: &mut Core<TextEngine>,
         input: nsh_core::NodeId,
         keymap: &mut std::sync::Arc<nsh_core::keymap::Keymap>,
-        repeat: bool,
+        down: Down,
     ) {
         use nsh_core::keymap::{KeyMatch, Keystroke};
         use nsh_core::{EventKind, EventPayload, PayloadValue, ROOT_ID};
@@ -2758,7 +2765,7 @@ mod tests {
             }
         }
         let stroke = Keystroke::parse("enter", nsh_core::platform::Os::Windows).expect("a key");
-        match keymap.find(stroke, true, repeat) {
+        match keymap.find(stroke, true, down == Down::Held) {
             KeyMatch::Fire(id) => {
                 let id = EventPayload::Value(PayloadValue::Number(f64::from(id)));
                 core.component_event(ROOT_ID, EventKind::KeyCommand, &id);
@@ -2800,7 +2807,7 @@ mod tests {
         core.set_states(input, nsh_core::tailwind::state::FOCUSED);
         core.run_component_tasks();
         let mut keymap = std::sync::Arc::default();
-        enter(&mut core, input, &mut keymap, false);
+        enter(&mut core, input, &mut keymap, Down::Anew);
         let editor = match &posted.take()[..] {
             [BoxInput::Press { source, .. }] => source.editor,
             other => panic!("one press: {other:?}"),
@@ -2819,10 +2826,10 @@ mod tests {
             }),
         );
         for _ in 0..3 {
-            enter(&mut core, input, &mut keymap, true);
+            enter(&mut core, input, &mut keymap, Down::Held);
         }
         assert!(posted.borrow().is_empty(), "held: {posted:?}");
-        enter(&mut core, input, &mut keymap, false);
+        enter(&mut core, input, &mut keymap, Down::Anew);
         assert!(
             matches!(&posted.take()[..], [BoxInput::PressAgain { line: under, .. }] if *under == line),
             "let go and pressed again"

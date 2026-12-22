@@ -33,9 +33,9 @@ use kumochi_protocol::frame::{HEADER_LEN, Pipe};
 use kumochi_protocol::message::{
     Action, AudioSession, Content, ControlToBrain, ControlToShell, DATA_WINDOW, DataToBrain,
     DataToShell, Deleted, ErrorKey, GestureId, Incarnation, MAX_PAGE_BYTES, MAX_PENDING_DELETES,
-    MAX_PENDING_TURNS, MAX_VISIBLE_SCENES, ModelChoice, Phase, RunId, RunOrigin, SceneDescriptor,
-    SceneId, ScreenChoice, TaskRun, TaskRunOutcome, ThreadId, ThreadKind, ThreadRow, UserError,
-    WorkingTask,
+    MAX_PENDING_TURNS, MAX_VISIBLE_SCENES, ModelChoice, Phase, RunId, RunOrigin, SavedChoice,
+    SceneDescriptor, SceneId, ScreenChoice, TaskRun, TaskRunOutcome, ThreadId, ThreadKind,
+    ThreadRow, UserError, WorkingTask,
 };
 
 #[cfg(any(test, feature = "test-support"))]
