@@ -618,7 +618,8 @@ enum HostKind {
 }
 
 /// A window with an arrow out of it.
-const AS_WINDOW: &str = r#"<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M9 4 H5 A2 2 0 0 0 3 6 V15 A2 2 0 0 0 5 17 H14 A2 2 0 0 0 16 15 V11 M12 3 H17 V8 M17 3 L9.5 10.5"/></svg>"#;
+const AS_WINDOW: &str = "M9 4 H5 A2 2 0 0 0 3 6 V15 A2 2 0 0 0 5 17 H14 A2 2 0 0 0 16 15 V11 \
+    M12 3 H17 V8 M17 3 L9.5 10.5";
 
 fn host_controls(
     host: HostKind,

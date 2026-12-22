@@ -23,7 +23,9 @@ use crate::ui::text::caption;
 use crate::words::catalog;
 
 /// Two cards, the front one crossed out.
-const ONE_OF_TWO: &str = r#"<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="6.5" width="11" height="11" rx="2"/><path d="M6.5 3 H15 A2 2 0 0 1 17 5 V13.5 M6 10 L10 14 M10 10 L6 14"/></svg>"#;
+const ONE_OF_TWO: &str = "M4.5 6.5 H11.5 A2 2 0 0 1 13.5 8.5 V15.5 A2 2 0 0 1 11.5 17.5 H4.5 \
+    A2 2 0 0 1 2.5 15.5 V8.5 A2 2 0 0 1 4.5 6.5 Z M6.5 3 H15 A2 2 0 0 1 17 5 V13.5 \
+    M6 10 L10 14 M10 10 L6 14";
 
 static SERIAL: AtomicU64 = AtomicU64::new(1);
 
@@ -401,6 +403,7 @@ mod tests {
     use std::time::Instant;
 
     use kumochi_protocol::message::SceneId;
+    use nsh_core::canvas::CanvasOp;
     use nsh_core::desktop::{
         DesktopCommand, WindowEvent, WindowKind, WindowPlacement, WindowState,
     };
@@ -795,6 +798,15 @@ mod tests {
                 .collect()
         }
 
+        /// Whether a canvas in `node` strokes a path. A picture the build can't decode mounts none.
+        fn draws(&self, node: NodeId) -> bool {
+            self.items.iter().any(|item| {
+                matches!(item, MountItem::Canvas { id, drawing }
+                    if drawing.ops.iter().any(|op| matches!(op, CanvasOp::Stroke(..)))
+                        && path_from_root(&self.items, *id).contains(&node))
+            })
+        }
+
         /// A node's left and right in the window.
         fn sides(&self, node: NodeId) -> [f32; 2] {
             let frame = frame_of(&self.items, node);
@@ -838,6 +850,7 @@ mod tests {
                     for &(ref name, node) in &shown {
                         let [left, right] = sides(node);
                         assert!((right - left - 28.0).abs() < 0.5, "{at}: {name} is an icon");
+                        assert!(panel.draws(node), "{at}: {name} draws its icon");
                         assert!(
                             left >= end + 8.0 - 0.5,
                             "{at}: {name} at {left} after {end}"
