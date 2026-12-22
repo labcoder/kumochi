@@ -422,6 +422,8 @@ fn listed(offer: &DismissOffer, index: usize) -> ButtonElement {
     let choice = words.with_words(label, &(index + 1).to_string());
     let name = place.map_or_else(|| choice.clone(), |place| whole(&choice, &place));
     compact(name, Kind::Quiet, || false)
+        .flex_row()
+        .justify_start()
 }
 
 #[cfg(test)]
@@ -645,9 +647,9 @@ mod tests {
     const LONG: &str =
         "How rain comes back from the sea, over the hills and down again, twice a year";
 
-    struct TitledPicker;
+    struct TitledPicker<const MIXED: bool = false>;
 
-    impl Component for TitledPicker {
+    impl<const MIXED: bool> Component for TitledPicker<MIXED> {
         type Props = ();
         type Event = NoEvent;
 
@@ -661,7 +663,11 @@ mod tests {
             let Ok(NativeEvent::ArmDismissal { serial, .. }) = reports.try_recv() else {
                 panic!("picker armed");
             };
-            panel.dismiss_offer(serial, Some(DismissOffer::titled_for_panel_test(LONG)));
+            let second = if MIXED { "Blue square" } else { LONG };
+            panel.dismiss_offer(
+                serial,
+                Some(DismissOffer::titled_for_panel_test(LONG, second)),
+            );
             REPORTS.set(Some(reports));
             panel.with_dismissal(view(), || None)
         }
@@ -1312,6 +1318,38 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn long_and_short_picker_names_share_a_start_and_the_places_share_an_end() {
+        for rtl in [false, true] {
+            let items = super::super::tests::mount_scaled::<TitledPicker<true>>(1.0, rtl).1;
+            let frame = |words: &str| {
+                let id = items
+                    .iter()
+                    .find_map(|item| match item {
+                        MountItem::Text { id, text, .. } if text.text.contains(words) => Some(*id),
+                        _ => None,
+                    })
+                    .expect("the row text");
+                frame_of(&items, id)
+            };
+            let start = |words| {
+                let at = frame(words);
+                if rtl { at.right() } else { at.left() }
+            };
+            let end = |words| {
+                let at = frame(words);
+                if rtl { at.left() } else { at.right() }
+            };
+            assert_eq!(start(LONG), start("Blue square"), "rtl={rtl}");
+            assert_eq!(start(LONG), start("Dismiss drawing 3"), "rtl={rtl}");
+            assert_eq!(
+                end("(Bottom center, 1)"),
+                end("(Bottom center, 2)"),
+                "rtl={rtl}"
+            );
         }
     }
 

@@ -3448,8 +3448,9 @@ readable title is left without control and direction characters. Titled drawings
 also say their side of each other (left, middle or right; upper or lower when they are further
 apart that way), and so do untitled ones. A titled one that still shares its place and side
 with any other row, a mark's included, adds its number: two long titles can be cut to the same
-words, and a title can read like a numbered name. A title is cut to its row,
-never what follows it, and the button's accessible name has all of both. A failed cursor read
+words, and a title can read like a numbered name. Names start at the same edge of their rows.
+A titled row keeps its location and number at the far end. Only the title is cut to fit, and the
+button's accessible name has all of both. A failed cursor read
 closes the picker without a selection. The instructions stand beside Kumo, in a row as tall as the
 header or taller: the overlay draws him at the side the layout starts at, at one size, whatever
 the text size. Esc cancels and returns focus to the opener, or to the

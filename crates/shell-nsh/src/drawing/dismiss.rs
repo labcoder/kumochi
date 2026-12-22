@@ -84,14 +84,14 @@ impl Offer {
         }
     }
 
-    /// Two drawings with one title on one spot, then one without a title.
-    pub(crate) fn titled_for_panel_test(title: &str) -> Self {
+    /// Two titled drawings on one spot, then one without a title.
+    pub(crate) fn titled_for_panel_test(first: &str, second: &str) -> Self {
         let targets: Vec<_> = [3, 2, 1]
             .map(|id| DismissTarget::Card(kumochi_protocol::message::SceneId(id)))
             .map(|card| (card, Some(Text::BottomCenter)))
             .to_vec();
         let points = [Some(Vec2::new(640.0, 700.0)); 3];
-        let titles = vec![Some(title.to_owned()), Some(title.to_owned()), None];
+        let titles = vec![Some(first.to_owned()), Some(second.to_owned()), None];
         Self {
             names: names(&targets, &points, titles),
             targets,
