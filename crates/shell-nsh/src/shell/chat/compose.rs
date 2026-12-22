@@ -6,6 +6,7 @@ use std::fmt;
 use std::time::Instant;
 
 use kumochi_protocol::message::{ControlToBrain, GestureId, RunId, RunOrigin, WorkingTask};
+use kumochi_shell_core::attach;
 use kumochi_shell_core::escape::{self, MovingStop};
 use kumochi_shell_core::link::{InputFence, LinkEvent, Session};
 use kumochi_shell_core::picker::Picker;
@@ -233,6 +234,8 @@ pub(super) struct Compose {
     /// The pair, turn and control of the newest Carry on sent, whose refusal says so.
     pub(super) carrying: Option<(u64, u32, Issuer)>,
     pub(super) told: Vec<Told>,
+    /// Each conversation's attached image. Dormant: no view picks one while `ATTACH_IMAGES` is off.
+    pub(super) attached: attach::Attachments,
     /// The screen check, ticked under the offer it stands for.
     pub(super) screen: Option<ScreenCheck>,
     /// A pictured send waiting for its cover and the screen watch.
@@ -558,15 +561,9 @@ impl Shell {
         }
     }
 
-    /// Closes a question or held send its visit, target, pair or task no longer backs, and owes
-    /// the box what changed.
-    pub(super) fn compose_settle(&mut self, now: Instant) {
+    /// Closes input the visit, target, pair or task no longer backs before intent follows it.
+    pub(super) fn settle_compose_input(&mut self) {
         self.screen_settle();
-        let online = self.open_session().is_some();
-        let stops = !matches!(
-            self.escape_decision(escape::Panel::Open, now),
-            escape::Escape::Dismiss
-        );
         // Read under a shared borrow: admission reads the runs too.
         let asking = {
             let m = self.chat.0.borrow();
@@ -586,7 +583,6 @@ impl Shell {
                     }
             })
         };
-        let target = self.chip_settle();
         let mut m = self.chat.0.borrow_mut();
         if !asking {
             m.close_question();
@@ -597,7 +593,21 @@ impl Shell {
         let open = self.open_session().map(|session| session.generation());
         m.box_settle(open);
         m.canned_settle();
+    }
+
+    /// Owes the box what changed, after input returned to the visible conversation.
+    pub(super) fn compose_settle(&mut self, now: Instant) {
+        let open = self.open_session().map(|session| session.generation());
+        let online = open.is_some();
+        let stops = !matches!(
+            self.escape_decision(escape::Panel::Open, now),
+            escape::Escape::Dismiss
+        );
+        let target = self.chip_settle();
+        let mut m = self.chat.0.borrow_mut();
         let boxed = m.follow_box();
+        let backing = self.attach_now(&m);
+        m.attach_settle(&backing);
         let slot = match boxed {
             custody::Shown::Chat => Some(SlotKey::Kumo),
             custody::Shown::Detail(slot) => Some(slot),
@@ -624,7 +634,7 @@ impl Shell {
             }),
             chip: pick::chat_chip(
                 &self.prefs,
-                &m.runs.model_choice(),
+                &m.chip_choice(),
                 target,
                 m.compose.picker.as_ref().map(|(_, picker)| picker),
             ),
@@ -652,6 +662,50 @@ impl Shell {
     pub(crate) fn box_slot_for_tests(&self) -> Option<(SlotKey, Pane)> {
         let m = self.chat.0.borrow();
         m.compose.shown.as_ref().and_then(|shown| shown.slot)
+    }
+
+    /// Attaches an image to `slot` as its button will while `slot` shows and its model is `to`:
+    /// being prepared, or sealed with `result`.
+    pub(crate) fn attach_for_tests(
+        &self,
+        slot: SlotKey,
+        to: &kumochi_protocol::message::ScreenRecipient,
+        result: Option<Result<attach::Attachment, attach::SealError>>,
+    ) {
+        let mut m = self.chat.0.borrow_mut();
+        let now = attach::Context {
+            shown: Some(slot),
+            to: attach::Recipient::Known(to.clone()),
+            ..self.attach_now(&m)
+        };
+        let attached = &mut m.compose.attached;
+        let over = attached.shown(slot).map(|(id, _)| id);
+        let id = attached.pick(slot, over, &now).expect("a file window");
+        let file = attach::Picked::File(std::path::Path::new("chart.png"));
+        assert!(attached.picked(id, file, &now).is_some());
+        if let Some(result) = result {
+            attached.sealed(id, result);
+        }
+        m.attach_changed(slot);
+    }
+
+    /// What a press of the box on `slot` would be now.
+    pub(crate) fn attached_for_tests(&self, slot: SlotKey) -> attach::Press {
+        let m = self.chat.0.borrow();
+        m.compose.attached.press(slot, &self.attach_now(&m))
+    }
+
+    /// Takes `slot`'s image off as its chip's button will.
+    pub(crate) fn remove_attached_for_tests(&self, slot: SlotKey) {
+        let mut m = self.chat.0.borrow_mut();
+        let (id, _) = m.compose.attached.shown(slot).expect("an image");
+        assert!(m.compose.attached.remove(slot, id));
+        m.attach_changed(slot);
+    }
+
+    /// Who an image picked in the box now would go to.
+    pub(crate) fn recipient_for_tests(&self) -> attach::Recipient {
+        self.attach_now(&self.chat.0.borrow()).to
     }
 
     /// The composer the view was last told.

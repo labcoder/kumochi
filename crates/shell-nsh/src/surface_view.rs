@@ -611,7 +611,7 @@ fn host_controls(
     state: ViewState,
     press: impl Fn(ViewPress) + 'static,
     kumo: Option<(HeaderKumo, Settings)>,
-) -> (impl IntoElement, impl IntoElement) {
+) -> (impl IntoElement, View, impl IntoElement) {
     let floating = matches!(host, HostKind::Window);
     let Header {
         navigation,
@@ -641,16 +641,11 @@ fn host_controls(
                 move || header_face(kumo.clone(), settings.appearance.saved, settings.heard),
             )
         })),
-        // Grows into the room left but never shrinks below the button; the status gives way.
-        view()
-            .flex_grow(1.0)
-            .h_full()
-            .flex_row()
-            .items_center()
-            .child(view().flex_1().h_full().window_drag(floating))
-            // A press focuses the button it lands on, except in a `focusable(false)` view: the keys
-            // typed as the box moves hosts stay in the box, and the button stays a Tab stop (B2).
-            .child(view().focusable(false).child(action)),
+        // The status sits in what drags the pop-out.
+        view().window_drag(floating),
+        // A press focuses the button it lands on, except in a `focusable(false)` view: the keys
+        // typed as the box moves hosts stay in the box, and the button stays a Tab stop (B2).
+        view().focusable(false).child(action),
     )
 }
 

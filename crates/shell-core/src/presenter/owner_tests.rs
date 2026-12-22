@@ -205,7 +205,7 @@ impl Port for Fake {
     }
 }
 
-/// A live scene, drawn and shown.
+/// A live scene, drawn, shown and painted.
 fn shown() -> (Presenter, Instant) {
     let (mut shown, now) = live();
     begin(&mut shown, LIVE, now);
@@ -216,6 +216,7 @@ fn shown() -> (Presenter, Instant) {
     shown.advance(GENERATION, now).expect("activate");
     shown.sample_at(now).expect("a sample");
     shown.frames.borrow_mut().shown = true;
+    assert!(!shown.frames.borrow().paint(|_, _| Ok::<_, ()>(())));
     (shown, now)
 }
 
@@ -243,7 +244,7 @@ fn an_app_switch_settles_only_the_overlays_credit_and_leaves_the_hold_live() {
         };
         assert_eq!(runs.apply_snapshot(GENERATION, chunk), Ok(0));
     }
-    super::app_switched(&mut fake, &mut runs, now);
+    super::app_switched(&mut fake, &mut runs, Instant::now(), now);
     assert_eq!(
         fake.log,
         [
@@ -283,7 +284,7 @@ fn a_switch_drops_a_frozen_picture_without_clearing_an_unknown_successor() {
     assert_eq!(presenter.on_screen(), [Some(LIVE), None, None, None]);
     let mut fake = Fake::new(presenter);
     let mut runs = crate::runs::Runs::default();
-    super::app_switched(&mut fake, &mut runs, now);
+    super::app_switched(&mut fake, &mut runs, Instant::now(), now);
     assert_eq!(fake.presenter.on_screen(), [None; 4]);
     assert_eq!(&fake.log[..2], &[Event::Cut, Event::Synced]);
     assert!(
@@ -291,7 +292,7 @@ fn a_switch_drops_a_frozen_picture_without_clearing_an_unknown_successor() {
         "the successor's record stays, bounded by its deadline: {:?}",
         fake.log
     );
-    super::app_switched(&mut fake, &mut runs, now);
+    super::app_switched(&mut fake, &mut runs, Instant::now(), now);
     assert_eq!(fake.log.len(), 3, "nothing more to do");
 }
 

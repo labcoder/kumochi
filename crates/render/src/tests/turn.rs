@@ -44,7 +44,7 @@ use crate::{
 use crate::{
     Drawn, FrameBuf, Gpu, HostEnd, Mesh, Swap, View,
     limits::{GPU_BUDGET, MAX_IN_FLIGHT, UPLOADED},
-    stage::{Raster, Sight, Step, TRACE, Woke, dispatch, probe},
+    stage::{RELEASED, Raster, Sight, Step, TRACE, Woke, dispatch, probe},
 };
 
 /// None in a copy of the test binary that runs one case alone: the lock is a device of its own
@@ -1301,6 +1301,40 @@ fn a_hold_is_removed_by_the_timer_and_one_that_runs_out_during_a_build_is_left_o
         Turn::Idle(None),
         "nothing shown holds"
     );
+}
+
+/// An app switch is judged by when a drawing was presented, so the cleanup after the present never
+/// counts; a tick due by the end of it still rides. Mutations: time the frame after the release;
+/// ask for the tick at the frame's time.
+#[cfg(windows)]
+#[test]
+fn a_frame_is_timed_at_its_present_and_takes_a_tick_due_once_its_cleanup_is_done() {
+    let (mut rig, host, _) = opened();
+    let (one, two) = (shape(1), shape(2));
+    let batch = rig.batch(&[&one, &two]);
+    rig.list(host, &[(1, &one, None), (2, &two, None)], Some(batch));
+    rig.turn();
+    drop(rig.reports());
+    let start = Instant::now();
+    rig.send(Control::Tick);
+    let Turn::Idle(Some(due)) = rig.stage.turn(&|| start) else {
+        panic!("a wanted tick is due");
+    };
+    let submission = rig.list(host, &[(2, &two, None)], None);
+    RELEASED.set(0);
+    rig.stage
+        .turn(&|| if RELEASED.get() == 0 { start } else { due });
+    assert_eq!(RELEASED.get(), 1, "the first picture's geometry went back");
+    let reports = rig.reports();
+    let timed = matches!(
+        reports[..],
+        [Report::Frame { submission: answered, at, outcomes, tick: Some(tick), .. }]
+            if answered == submission
+                && at == start
+                && outcomes == earned(&[Outcome::Presented])
+                && tick.at == due
+    );
+    assert!(timed, "{reports:?}");
 }
 
 #[cfg(windows)]

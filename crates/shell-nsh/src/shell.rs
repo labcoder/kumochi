@@ -21,6 +21,7 @@ use kumochi_protocol::message::{
 use kumochi_render::Event as StageEvent;
 use kumochi_scene::text::Bounded;
 use kumochi_scene::theme::Theme;
+use kumochi_shell_core::app_switch::Over;
 use kumochi_shell_core::chat_notice::Source;
 pub(crate) use kumochi_shell_core::escape::EscapeAsk;
 use kumochi_shell_core::escape::{Escape, Panel, SpeechEscapeOwner};
@@ -49,7 +50,7 @@ use kumochi_shell_core::presence::surface::{
 use kumochi_shell_core::presence::wanted::{
     Event as SurfaceEvent, Front, Generation, Landing, PeekEvent, Primary, Tab, WindowReport,
 };
-use kumochi_shell_core::presenter::{Completion, Naming, Refuser};
+use kumochi_shell_core::presenter::{Completion, Naming, Refuser, owner};
 use kumochi_shell_core::runs::{Models, RunTail};
 use kumochi_shell_core::settings::{AppearanceChange, Save, Settings, Update, VoiceModels};
 use kumochi_shell_core::strings::Text;
@@ -214,6 +215,9 @@ pub(crate) enum NativeEvent {
     Pull(u64, pointer::PullInput),
     PeekClicked,
     Fullscreen(Primary),
+    /// The process of the window now in front and when that was seen: once at the start, then as
+    /// it changes.
+    Front(u32, Instant),
     /// The UI thread answered a request.
     Receipt(Receipt),
     /// A request's answer was due: whatever is still out by now has failed.
@@ -344,6 +348,7 @@ impl fmt::Debug for NativeEvent {
             Self::Pull(..) => "Pull",
             Self::PeekClicked => "PeekClicked",
             Self::Fullscreen(_) => "Fullscreen",
+            Self::Front(..) => "Front",
             Self::Receipt(_) => "Receipt",
             Self::Due => "Due",
             Self::Destroyed(_) => "Destroyed",
@@ -947,10 +952,14 @@ pub(crate) struct Shell {
     speech: escape::Speech,
     /// The pending hold, its notice and its gates.
     hold: hold::HoldOwner,
+    screen_seen: (u64, u64),
+    screen_publish: bool,
     /// The capture exclusion's lease; this shell's one request for it is refused.
     capture: Capture,
     watch: Option<ReleaseWatch>,
     display: Option<Changed>,
+    /// The other app in front, which any drawing on screen is shown over.
+    over: Over,
     watch_failed: bool,
     /// The input counter a screen release is stamped with after its cover; none leaves every
     /// hold voice only.
@@ -1062,9 +1071,12 @@ impl Shell {
             plain_escape: EscapeRole::default(),
             speech: escape::Speech::default(),
             hold: hold::HoldOwner::sharing(cuts),
+            screen_seen: (0, 0),
+            screen_publish: false,
             capture: Capture::default(),
             watch: None,
             display: None,
+            over: Over::new(std::process::id()),
             watch_failed: false,
             counter: Os::RELEASE_COUNTER,
             drawable: Backdrop::Solid,
@@ -1153,8 +1165,22 @@ impl Shell {
     /// waits for.
     pub(crate) fn stage(&mut self, event: StageEvent) {
         self.drive(|driver| driver.stage(event));
-        self.follow_panel_placement(Instant::now());
+        let now = Instant::now();
+        self.clear_left_over(now);
+        self.follow_panel_placement(now);
         self.ask_fixture();
+    }
+
+    /// Takes down what was on screen when the last app switch was seen, a frame's receipt that
+    /// comes after the switch included.
+    fn clear_left_over(&mut self, now: Instant) {
+        if self.drive(|driver| driver.preview_left_over()) == Some(true) {
+            self.hide_drawing(None);
+        }
+        if self.drive(|driver| driver.leaves_over()) == Some(true) {
+            let chat = self.chat.clone();
+            self.drive(|driver| owner::clear_left_over(driver, &mut chat.runs_mut(), now));
+        }
     }
 
     /// The drawing stage's route ended.
@@ -1509,6 +1535,14 @@ impl Shell {
                 self.surface(SurfaceEvent::Fullscreen(primary), now);
                 None
             }
+            NativeEvent::Front(process, at) => {
+                if self.over.front(process) {
+                    let chat = self.chat.clone();
+                    self.drive(|driver| owner::app_switched(driver, &mut chat.runs_mut(), at, now));
+                    self.clear_left_over(now);
+                }
+                None
+            }
             NativeEvent::OpenTyping => {
                 self.surface(SurfaceEvent::DoubleTap, now);
                 None
@@ -1576,6 +1610,7 @@ impl Shell {
                 None
             }
             NativeEvent::KeysLost(loss) => {
+                self.screen_publish = true;
                 self.keys.state = KeysState::Lost(loss);
                 self.plain_escape.failed |= self.plain_escape.source == EscapeSource::Keys;
                 let serial = self.prefs.shortcut.route().serial;
@@ -1587,6 +1622,7 @@ impl Shell {
                 None
             }
             NativeEvent::Display(display) => {
+                self.screen_publish = true;
                 self.capture.revoke();
                 // A display placed again changed the screen under any marks, whatever it reads now.
                 if self.display.replace(display).is_some() {
@@ -1612,6 +1648,7 @@ impl Shell {
                     watch.phase = WatchPhase::Listening;
                     // Only sources gone for good take the screen from later holds.
                     self.watch_failed |= started == Err(Unstarted::Gone);
+                    self.screen_publish |= self.watch_failed;
                     let ready = started
                         .map_err(|unstarted| match unstarted {
                             Unstarted::NotNow => FailureReason::ScreenWatchNotReady,
@@ -1705,6 +1742,7 @@ impl Shell {
         self.reopen_window(now);
         let post = next.map(|request| self.post(request));
         self.publish_shortcut();
+        self.screen_moved();
         self.excluding(now);
         self.hold_settle(now);
         self.tell_kumo(now);
@@ -2164,6 +2202,7 @@ impl Shell {
                 self.quit_warning_answered(generation, answer, now);
             }
             self.sync_taskbar();
+            self.screen_recheck();
         }
     }
 
@@ -2524,7 +2563,7 @@ impl Shell {
                 answer: true,
                 ..
             } if self.replay_owed == Some(generation) => self.replay_owed = None,
-            // Whether the brain takes a hold's screen now, on this pair only; the batch follows it.
+            // Whether the brain takes a hold's screen now, on this pair only.
             LinkEvent::ScreenHolds {
                 generation,
                 ref state,
@@ -2535,6 +2574,29 @@ impl Shell {
             {
                 self.chat.runs_mut().set_screen_holds(state.clone());
                 if matches!(state, ScreenHolds::Off(ScreenOff::TurnedOff)) {
+                    #[expect(
+                        clippy::redundant_closure_for_method_calls,
+                        reason = "the method's path fixes the driver's lifetime before the borrow names it"
+                    )]
+                    self.drive(|driver| driver.marks_off());
+                }
+            }
+            LinkEvent::ScreenOfferAnswered {
+                generation,
+                ref state,
+            } if self
+                .session
+                .as_ref()
+                .is_some_and(|session| session.open() && session.generation() == generation) =>
+            {
+                let target = self.chat.screen_request_target(&self.prefs);
+                let accepted = self.chat.runs_mut().screen_answered(
+                    generation,
+                    target,
+                    state.clone(),
+                    Instant::now(),
+                );
+                if accepted && matches!(state, ScreenHolds::Off(ScreenOff::TurnedOff)) {
                     #[expect(
                         clippy::redundant_closure_for_method_calls,
                         reason = "the method's path fixes the driver's lifetime before the borrow names it"
@@ -2558,6 +2620,7 @@ impl Shell {
             {
                 self.prefs.set_models(connection, models.clone());
                 self.chat.set_models(self.prefs.model_choices());
+                self.screen_recheck();
             }
             LinkEvent::VoiceHold {
                 generation,
@@ -2865,6 +2928,7 @@ impl Shell {
             | LinkEvent::IssueRefused { .. }
             | LinkEvent::IssueUnavailable { .. }
             | LinkEvent::ScreenHolds { .. }
+            | LinkEvent::ScreenOfferAnswered { .. }
             | LinkEvent::RunState { .. }
             | LinkEvent::VoiceHold { .. }
             | LinkEvent::ThreadsChanged
@@ -2876,7 +2940,6 @@ impl Shell {
             | LinkEvent::Focus { .. }
             | LinkEvent::DrawingNotice { .. }
             // The rest answer flows this shell never starts: holds, queued audio, requests.
-            | LinkEvent::ScreenOfferAnswered { .. }
             | LinkEvent::NarrationReady(_)
             | LinkEvent::HoldScreen { .. }
             | LinkEvent::VoicePreview { .. }
@@ -2900,6 +2963,7 @@ impl Shell {
             self.drive(|driver| driver.marks_ended(run, now));
         }
         self.publish_shortcut();
+        self.screen_moved();
         self.excluding(now);
         self.hold_settle(now);
         let before = self.kumo.at(now).run;
@@ -3166,8 +3230,6 @@ pub(crate) async fn run<F: Future<Output = ()>>(
                     settle(&mut shell, &mut act, &mut post);
                 }
                 ready.attribute(ready.capacity() * size_of::<LinkEvent>());
-                shell.hold_screen_changed();
-                settle(&mut shell, &mut act, &mut post);
                 turn = Route::Native;
             }
             Heard::Link(Err(RecvError)) if shell.link_ended() => linked = false,
@@ -3285,10 +3347,12 @@ impl<T: Fn(Instant) -> F, F: Future<Output = ()>> Wake<'_, T> {
 fn settle(shell: &mut Shell, act: &mut impl FnMut(Act), post: &mut impl FnMut(Next)) {
     shell.erase_screen();
     let now = Instant::now();
+    shell.screen_moved();
     let lapse = shell.exclusion_turn(now);
     shell.tell_lapse(lapse);
     shell.connections_settle(now);
     shell.chat_settle(now);
+    shell.screen_moved();
     shell.escape_settle();
     for owed in shell.owed.drain(..) {
         match owed {
@@ -3296,6 +3360,7 @@ fn settle(shell: &mut Shell, act: &mut impl FnMut(Act), post: &mut impl FnMut(Ne
             Owed::Next(next) => post(next),
         }
     }
+    shell.screen_settled();
 }
 
 /// A route's queued event or its end, as a waiter would hear them; none while it is empty.

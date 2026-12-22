@@ -146,6 +146,16 @@ impl Driver<'_> {
         self.drawings.presenter.preview_shown()
     }
 
+    /// Whether the stored drawing was on screen at the last app switch.
+    pub(crate) fn preview_left_over(&self) -> bool {
+        self.drawings.presenter.preview_left_over()
+    }
+
+    /// Whether a live drawing that was on screen at the last app switch still stands.
+    pub(crate) fn leaves_over(&self) -> bool {
+        self.drawings.presenter.leaves_over()
+    }
+
     /// Takes the stored drawing down.
     pub(crate) fn end_preview(&mut self) {
         self.drawings.presenter.end_preview();
@@ -252,7 +262,7 @@ impl Port for Driver<'_> {
     /// inside an owner sequence. A drawing no host can show is refused there.
     fn sync(&mut self, sample: Sample) -> Result<(), Infallible> {
         if sample.changed {
-            self.drawings.change_pose();
+            self.drawings.resampled();
         }
         self.drawings.sample = Some(sample);
         Ok(())

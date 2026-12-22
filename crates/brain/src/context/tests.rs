@@ -2970,10 +2970,13 @@ fn every_engine_carries_the_help_instructions() {
                 String::from_utf8(claude_code::seed::encode(&request)).expect("utf-8")
             }
             ConnectionKind::LocalChat => String::from_utf8(
-                chat::encode(&ModelSlug::new("local-model").expect("slug"), &request)
-                    .expect("chat body")
-                    .json()
-                    .to_vec(),
+                chat::encode(
+                    &kumochi_protocol::message::LocalModelId::new("local-model").expect("id"),
+                    &request,
+                )
+                .expect("chat body")
+                .json()
+                .to_vec(),
             )
             .expect("utf-8"),
         };

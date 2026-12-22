@@ -10,8 +10,9 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use kumochi_attach_seal::worker::{Fit, read_reply, write_request};
+use kumochi_attach_seal::worker::{Fit, read_reply_in, write_request};
 use kumochi_attach_seal::{INPUT_CAP, Refusal, Sealed};
+use kumochi_process::ExcludedBytes;
 use kumochi_protocol::constants::{SEAL_CONTAINER, SEAL_WORKER_ARG};
 
 use super::cancel::{SealCancel, Stop};
@@ -68,6 +69,15 @@ pub enum Unread {
     Failed,
 }
 
+/// A sealed image the shell holds until Send: kept out of this process's crash dumps from before
+/// its first byte arrives, and wiped before that ends.
+pub type Attachment = Sealed<ExcludedBytes>;
+
+/// The reply's JPEG buffer: `len` zero bytes, excluded from crash dumps before any is read.
+pub(super) fn excluded(len: usize) -> io::Result<ExcludedBytes> {
+    ExcludedBytes::zeroed(len).map_err(|_| io::ErrorKind::OutOfMemory.into())
+}
+
 /// Where a sealing worker runs: the brain's executable, in a container profile.
 #[derive(Clone, Copy, Debug)]
 pub struct SealWorker<'a> {
@@ -104,12 +114,69 @@ pub fn seal_in_worker(
     input: &[u8],
     deadline: Instant,
     cancel: &SealCancel,
-) -> Result<Sealed, SealError> {
+) -> Result<Attachment, SealError> {
     let stop = Stop {
         deadline,
         cancel: cancel.clone(),
     };
     seal_until(worker, fit, input, &stop)
+}
+
+/// Starts a real worker in `worker` and sends it nothing, so it waits on its first read until it's
+/// ended: only the end at `deadline` or at `cancel` returns this call. Answers with the seal's
+/// result and whether the worker was still running when it was first ended, so a worker that
+/// exited by itself first can't pass for one the end stopped.
+#[cfg(any(test, feature = "test-support"))]
+pub fn seal_unsent(
+    worker: SealWorker<'_>,
+    deadline: Instant,
+    cancel: &SealCancel,
+) -> (Result<Attachment, SealError>, bool) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    /// Ends its worker, first noting whether it was still running.
+    struct Watched {
+        inner: seal::Ender,
+        ended: AtomicBool,
+        running: AtomicBool,
+    }
+
+    impl End for Watched {
+        fn end(&self) {
+            if !self.ended.swap(true, Ordering::SeqCst) {
+                let running = !self.inner.ended_within(Duration::ZERO);
+                self.running.store(running, Ordering::SeqCst);
+            }
+            self.inner.end();
+        }
+
+        fn ended_within(&self, wait: Duration) -> bool {
+            self.inner.ended_within(wait)
+        }
+    }
+
+    let started = seal::start(worker.exe, SEAL_WORKER_ARG, worker.profile, &|| {
+        Some(Duration::MAX)
+    });
+    let Ok(SealChild {
+        stdin: _unsent,
+        stdout,
+        end,
+    }) = started
+    else {
+        return (Err(SealError::Unavailable), false);
+    };
+    let watched = Watched {
+        inner: end,
+        ended: AtomicBool::new(false),
+        running: AtomicBool::new(false),
+    };
+    let stop = Stop {
+        deadline,
+        cancel: cancel.clone(),
+    };
+    let sealed = exchange(io::sink(), stdout, &watched, Fit::Default, b"x", &stop);
+    (sealed, watched.running.load(Ordering::SeqCst))
 }
 
 /// [`seal_in_worker`], until `stop`.
@@ -118,7 +185,7 @@ pub(super) fn seal_until(
     fit: Fit,
     input: &[u8],
     stop: &Stop,
-) -> Result<Sealed, SealError> {
+) -> Result<Attachment, SealError> {
     if input.len() > INPUT_CAP {
         return Err(Refusal::InputTooLarge.into());
     }
@@ -164,7 +231,7 @@ fn exchange(
     fit: Fit,
     input: &[u8],
     stop: &Stop,
-) -> Result<Sealed, SealError> {
+) -> Result<Attachment, SealError> {
     let (result, stopped) = thread::scope(|scope| {
         let (done, finished) = mpsc::channel::<()>();
         let woken = done.clone();
@@ -195,7 +262,7 @@ fn exchange(
             });
         let result = match writer {
             Ok(writer) => {
-                let reply = read_reply(&mut stdout, fit);
+                let reply = read_reply_in(&mut stdout, fit, excluded);
                 if reply.is_err() {
                     end.end();
                 }

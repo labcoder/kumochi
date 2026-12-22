@@ -19,6 +19,8 @@ pub(crate) enum Begun {
     Unrepeatable,
     /// The local task is bound to another server; nothing was written.
     LocalMoved,
+    /// The task's choice names another local server.
+    LocalUnlisted,
     /// The local task wouldn't take the turn under that server; nothing was written.
     LocalRefused,
 }
@@ -81,6 +83,7 @@ impl Store {
             match super::threads::bind_local(&tx, thread, local)? {
                 super::threads::LocalBind::Bound => {}
                 super::threads::LocalBind::Moved => return Ok(Begun::LocalMoved),
+                super::threads::LocalBind::Unlisted => return Ok(Begun::LocalUnlisted),
                 super::threads::LocalBind::Refused => return Ok(Begun::LocalRefused),
             }
         }

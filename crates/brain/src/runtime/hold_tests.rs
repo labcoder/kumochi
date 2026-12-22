@@ -961,10 +961,6 @@ async fn a_screen_hold_reaches_its_run_with_its_picture(
     let (mut brain, release, mut decoded, _fetch) =
         input(&scratch, vec![105, -5], "words and a picture").await;
     let mut rig = seeing(&mut brain);
-    brain.fixture = Some(crate::coordinator::Ready {
-        images: vec![kumochi_protocol::message::ModelSlug::new("gpt-6-sol").unwrap()],
-        ..crate::coordinator::Ready::fixture()
-    });
     let mut observed = brain.observe();
     let (seen, mut requests) = mpsc::unbounded_channel();
     let (started, mut round) = mpsc::unbounded_channel();
@@ -1090,7 +1086,11 @@ async fn a_voice_hold_uses_the_committed_task_model_and_effort() {
     let (mut brain, release, mut decoded, _fetch) =
         input(&scratch, vec![105, -5], "new spoken words").await;
     let (_, choice) = image_recipients(&mut brain);
-    assert!(brain.account.takes_images(choice.connection, &choice.model));
+    assert!(
+        brain
+            .coordinator
+            .takes_pictures(choice.connection, &choice.model)
+    );
     let (send, mut requests) = mpsc::unbounded_channel();
     brain.engine = Box::new(Requested(send));
     let ((control, data), mut shell) = duplex();
@@ -1184,19 +1184,17 @@ async fn a_screen_hold_on_a_seeing_task_under_a_blind_default_runs_its_exact_cho
         connection: ConnectionKind::ChatGpt,
     };
     set(&mut brain, SettingsOp::SetDefaultModel(blind.clone()));
-    let gate = |brain: &Brain, choice: &ModelChoice| {
-        brain.picture_gate(
+    let gate = |choice: &ModelChoice| {
+        crate::runtime::screen_gate::picture_gate(
+            &brain.coordinator,
             Some((choice.connection, &choice.model)),
             brain.holds.can_capture_display(),
             brain.show_screen_enabled(),
         )
     };
-    assert_eq!(
-        gate(&brain, &blind),
-        ScreenHolds::Off(ScreenOff::ModelCantSee)
-    );
+    assert_eq!(gate(&blind), ScreenHolds::Off(ScreenOff::ModelCantSee));
     assert!(matches!(
-        gate(&brain, &exact),
+        gate(&exact),
         ScreenHolds::On { slug, connection: ConnectionKind::ChatGpt, .. } if slug == exact.model
     ));
     let (send, mut requests) = mpsc::unbounded_channel();
@@ -1297,10 +1295,6 @@ async fn a_screen_hold_on_a_seeing_task_asked_about_under_a_blind_default_sends_
         connection: ConnectionKind::ChatGpt,
     };
     set(&mut brain, SettingsOp::SetDefaultModel(blind));
-    brain.fixture = Some(crate::coordinator::Ready {
-        images: vec![exact.model.clone()],
-        ..crate::coordinator::Ready::fixture()
-    });
     let mut observed = brain.observe();
     let (seen, mut requests) = mpsc::unbounded_channel();
     let (started, mut round) = mpsc::unbounded_channel();

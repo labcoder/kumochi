@@ -6,7 +6,7 @@ use std::collections::{BTreeSet, VecDeque};
 use std::fmt;
 use std::ops::ControlFlow;
 
-use kumochi_protocol::message::ModelSlug;
+use kumochi_protocol::message::LocalModelId;
 
 use super::anthropic::encode::NOTE;
 use super::{CallId, Opaque, ToolName, TurnEvent};
@@ -25,7 +25,7 @@ use crate::context::{InputItem, Jpeg, ModelRequest, Role};
 /// [`Refused`] for a history call, a screen draw, a native item that isn't a stored chat call, a
 /// picture or developer line that doesn't follow a user message, or a body [`ChatBody::new`]
 /// refuses.
-pub(crate) fn encode(model: &ModelSlug, request: &ModelRequest) -> Result<ChatBody, Refused> {
+pub(crate) fn encode(model: &LocalModelId, request: &ModelRequest) -> Result<ChatBody, Refused> {
     let mut parts: Vec<Part<'_>> = Vec::with_capacity(request.input.len());
     for item in &request.input {
         match item {
@@ -171,6 +171,11 @@ impl Mapper {
             }
         }
         ControlFlow::Continue(())
+    }
+
+    /// The model's first output arrived; said ahead of the pieces it came as.
+    pub(crate) fn heard(&mut self) {
+        self.events.push_front(TurnEvent::Began);
     }
 
     /// Ends the round as `end` says: after calls, each one's arguments in index order, then its

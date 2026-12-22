@@ -87,6 +87,16 @@ impl fmt::Debug for Digest {
     }
 }
 
+impl PrivateScene {
+    fn of(held: &Held) -> Self {
+        Self {
+            scene: held.scene,
+            revision: held.state.revision(),
+            log_len: held.state.recovery_log().len(),
+        }
+    }
+}
+
 impl Drawing {
     fn pending_cut(&self, held: &Held) -> bool {
         self.queue.iter().any(|job| match job {
@@ -157,11 +167,20 @@ impl Drawing {
                     && self.private_visible(held)
                     && matches!(&held.author, Author::Private(held) if held == recipient)
             })
-            .map(|held| PrivateScene {
-                scene: held.scene,
-                revision: held.state.revision(),
-                log_len: held.state.recovery_log().len(),
+            .map(PrivateScene::of)
+            .collect()
+    }
+
+    /// The private scenes `which` picks that some recipient's digest could list now.
+    pub(crate) fn listable(&self, which: impl Fn(SceneId) -> bool) -> Vec<PrivateScene> {
+        self.scenes
+            .iter()
+            .filter(|held| {
+                which(held.scene)
+                    && self.private_visible(held)
+                    && matches!(held.author, Author::Private(_))
             })
+            .map(PrivateScene::of)
             .collect()
     }
 
@@ -176,12 +195,10 @@ impl Drawing {
         !carried.is_empty()
             && carried.iter().all(|expected| {
                 self.scenes.iter().any(|held| {
-                    held.scene == expected.scene
-                        && held.thread == thread
+                    held.thread == thread
                         && self.private_visible(held)
                         && matches!(&held.author, Author::Private(held) if held == recipient)
-                        && held.state.revision() == expected.revision
-                        && held.state.recovery_log().len() == expected.log_len
+                        && PrivateScene::of(held) == *expected
                 })
             })
     }

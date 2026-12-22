@@ -67,6 +67,9 @@ fn settle<T>(
                 }
                 retried(step, code);
                 std::thread::sleep(Duration::from_millis(50));
+                if remaining().is_none() {
+                    return Err(io::ErrorKind::Interrupted.into());
+                }
             }
             Err((_, error)) => return Err(error),
         }

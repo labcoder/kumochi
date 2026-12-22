@@ -123,6 +123,14 @@ impl Presenter {
             .is_some_and(|preview| preview.shown.is_some())
     }
 
+    /// Whether the preview's still was on screen at the last app switch.
+    #[must_use]
+    pub fn preview_left_over(&self) -> bool {
+        self.preview
+            .as_ref()
+            .is_some_and(|preview| self.left_over(preview.scene))
+    }
+
     /// Ends the preview: its replay is asked to stop, and its frame and view go to the dropper.
     pub fn end_preview(&mut self) {
         let Some(preview) = self.preview.take() else {

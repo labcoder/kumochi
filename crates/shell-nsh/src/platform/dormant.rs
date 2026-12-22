@@ -135,7 +135,7 @@ impl<T: DormantWatch> Watch for T {
 
     fn screen_shutdown() {}
 
-    fn fullscreen_start() {}
+    fn fullscreen_start(_route: &Sender<NativeEvent>) {}
 
     fn fullscreen_stop() -> Option<()> {
         None
