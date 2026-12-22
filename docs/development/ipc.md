@@ -1772,17 +1772,17 @@ sequenceDiagram
 | held images | one, from its submit until its run takes it | a begin meanwhile is busy: its frames are dropped and its submit refused `ImageBusy` |
 | time | `IMAGE_UPLOAD_TIME` (10 s) from the reader taking the begin to the submit | the upload is zeroed and a late chunk dropped |
 | size | the JPEG header's, nonzero, at most 1568 a side, and at most 1280×720 for Claude Code | the submit is refused `ImageUnreadable` |
-| shape | exactly the seal's own: the start marker and the encoder's one JFIF header (version 1.2, 1:1 aspect, no thumbnail); then only tables and one baseline frame before one scan; in the scan only stuffed bytes; then the end marker. No comment, restart interval or marker, second JFIF header, APP1 (Exif, XMP), APP2 (ICC, MPF), APP13 (IPTC) or other segment anywhere | the submit is refused `ImageUnreadable` |
+| framing | the seal's marker framing: the start marker and the encoder's one JFIF header (version 1.2, 1:1 aspect, no thumbnail); then only table (DQT, DHT) and one baseline frame (SOF0) segments before one scan; in the scan's data no marker but stuffed bytes; then the end marker. No comment, restart interval or marker, second JFIF header, APP1 (Exif, XMP), APP2 (ICC, MPF), APP13 (IPTC) or other segment anywhere. The table, frame and scan segments' contents aren't checked, so this doesn't prove the seal wrote them or that the pixels decode; the worker's re-encode is what leaves no source bytes, and this is a second barrier | the submit is refused `ImageUnreadable` |
 
 The data reader takes each image frame as it arrives, so frames never wait in the turn queue and
 an upload never waits behind a run. It assembles the upload in one dump-excluded buffer of exactly
 `len` bytes in the pair's one slot, which the core shares: `Empty`, `Open` while arriving, `Ready`
 once whole and checked. Any submit, repeat, replacement or question closes an upload still
 arriving. Only the attached submit of the upload's own turn, whole, starting and ending as a JPEG,
-in the seal's own shape and with a frame header whose size fits its recipient, makes it `Ready`.
-One walk over its segments, in place and with no pixels decoded, both checks the shape and reads
-the size, so no second parser can read the segments another way; the turn queue then carries only
-the turn and whether its image is held. The core's timer, which a begin wakes, the next frame and
+in the seal's marker framing and with a frame header whose size fits its recipient, makes it
+`Ready`. One walk over its segments, in place and with no pixels decoded, both checks the
+framing and reads the size, so no second parser can read the segments another way; the turn queue
+then carries only the turn and whether its image is held. The core's timer, which a begin wakes, the next frame and
 the submit each zero an upload past its deadline. A `CancelPictured` covering the turn zeroes the
 slot at once, whether arriving or held, and keeps that turn's later upload from opening; so does
 the pair's end, before its grace. A `CancelPictured` the control leg reads during that grace still
