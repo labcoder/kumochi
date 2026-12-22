@@ -3527,6 +3527,11 @@ fn assert_greeting_reflows_but_does_not_follow_scroll(
         "the shorter heading moves the editor up"
     );
     assert_welcome_focus_ring(core, scroll, editor, Points(4.0), Welcome::Greeting);
+    let heading = ready_text(
+        &edited,
+        &catalog().with_names(kumochi_shell_core::strings::Text::OnboardingGreeting, "W"),
+    )
+    .expect("the mounted heading updates with the name");
 
     core.set_scroll_offset(scroll, Point::new(Points::ZERO, Points::ZERO), applied);
     let mut scrolled = Vec::new();
@@ -3536,12 +3541,15 @@ fn assert_greeting_reflows_but_does_not_follow_scroll(
     let viewport = core.measure(scroll).expect("the viewport");
     assert!(field.page.y >= viewport.page.y + viewport.frame.size.height);
     assert!(
-        ready_text(
-            &scrolled,
-            &catalog().with_names(kumochi_shell_core::strings::Text::OnboardingGreeting, "W")
-        )
-        .is_some()
+        !scrolled
+            .iter()
+            .any(|item| matches!(item, MountItem::Delete { id } if *id == heading)),
+        "scrolling back to the heading must not remount it"
     );
+    let heading = core.measure(heading).expect("the updated heading");
+    assert!(heading.frame.size.height > Points::ZERO);
+    assert!(heading.page.y < viewport.page.y + viewport.frame.size.height);
+    assert!(heading.page.y + heading.frame.size.height > viewport.page.y);
 }
 
 #[test]
