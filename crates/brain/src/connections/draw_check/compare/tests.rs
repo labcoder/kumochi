@@ -295,7 +295,15 @@ async fn a_right_answer_to_every_question_passes_on_both_accounts_and_costs_one_
 }
 
 /// Other ways a model may rightly answer, in the shapes the prompt teaches.
-const ALSO_RIGHT: [(&str, &str); 14] = [
+const ALSO_RIGHT: [(&str, &str); 16] = [
+    (
+        "table-and-bars",
+        r#"{"records":[{"begin":{"scene":"Fruit","alt":"Fruit"}},{"step":{"put":[{"table":{"id":"FruitTable","cols":["Fruit","Count"],"box":[0,0,360,300]}},{"row":{"id":"RowA","in":"FruitTable","cells":["Apples",4]}},{"row":{"id":"RowB","in":"FruitTable","cells":["Pears",6]}},{"chart":{"id":"Bars","kind":"bar","box":[420,0,360,300],"categories":["Apples","Pears"]}},{"series":{"id":"Counts","in":"Bars","data":[4,7]}}]}},{"step":{"set":[{"target":"RowB","cells":["Pears",7]}]}}]}"#,
+    ),
+    (
+        "two-steps",
+        r#"{"records":[{"begin":{"scene":"H","alt":"Home and Away"}},{"step":{"put":[{"node":{"id":"Home","label":"Home","shape":"circle","color":"blue","enter":"fade"}}]}},{"step":{"put":[{"node":{"id":"Away","label":"Away","color":"red"}},{"edge":{"from":"Home","to":"Away"}}]}}]}"#,
+    ),
     (
         "change-saved",
         r#"{"records":[{"begin":{"scene":"pipeline","size":[960,600],"alt":"Input, Encoder, Output"}},{"step":{"set":[{"target":"model","label":"Encoder","color":"teal"}]}}]}"#,

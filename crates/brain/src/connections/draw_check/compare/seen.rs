@@ -426,11 +426,11 @@ impl Seen {
                 } else {
                     &Value::Null
                 };
-                self.fading.extend(live.get(text(faded).as_str()));
-                put.insert(text(&fields["id"]), (kind.clone(), fields.clone()));
+                self.fading.extend(live.get(id(faded)));
+                put.insert(id(&fields["id"]).to_owned(), (kind.clone(), fields.clone()));
             }
             for change in list(&step["set"]) {
-                if let Some((_, fields)) = put.get_mut(&text(&change["target"])) {
+                if let Some((_, fields)) = put.get_mut(id(&change["target"])) {
                     for key in ["cells", "data"] {
                         if !change[key].is_null() {
                             fields[key] = change[key].clone();
@@ -451,7 +451,7 @@ impl Seen {
             }
         }
         for (kind, fields) in put.values() {
-            let Some((_, parent)) = put.get(&text(&fields["in"])) else {
+            let Some((_, parent)) = put.get(id(&fields["in"])) else {
                 continue;
             };
             match kind.as_str() {
@@ -706,6 +706,11 @@ fn is(rgb: Rgb, hue: Hue) -> bool {
 
 fn list(value: &Value) -> &[Value] {
     value.as_array().map_or(&[], Vec::as_slice)
+}
+
+/// An id as written: unlike [`text`], ids tell capital letters apart.
+fn id(value: &Value) -> &str {
+    value.as_str().unwrap_or_default()
 }
 
 fn text(value: &Value) -> String {
