@@ -589,6 +589,7 @@ fn a_replaced_unsent_message_reads_not_sent_until_a_later_turn_may_have_carried_
 /// sent until a turn that did carry them. Mutations: repeat them as the cloud's; drop the failure
 /// once any later turn is sent.
 #[test]
+#[expect(clippy::too_many_lines, reason = "one table, read top to bottom")]
 fn words_that_never_reached_a_cloud_model_are_repeated_only_for_one_named_again() {
     use kumochi_protocol::message::{ConnectionKind, LocalModelId, ModelSlug, ScreenRecipient};
 

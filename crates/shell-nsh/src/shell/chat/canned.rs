@@ -312,9 +312,7 @@ impl Shell {
                 let mut audience = Audience::of(&self.canned_reader(m, target));
                 let frame = match canned.act {
                     Act::Repeat(sent_on) => {
-                        if let Some(to) = sent_on {
-                            audience = Audience::SentOn(to);
-                        }
+                        audience = sent_on.map_or(audience, Audience::SentOn);
                         m.project();
                         let offered = (m.runs.repeat_asked()).and_then(|e| m.member().1.offered(e));
                         let confirmed = permit.replaces();

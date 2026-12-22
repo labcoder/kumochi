@@ -1790,6 +1790,8 @@ fn a_first_build_refused_before_any_grant_saves_the_turn_as_not_sent() {
 fn only_its_first_grant_makes_a_turn_sent_on_the_clouds() {
     use kumochi_protocol::message::ScreenRecipient;
 
+    type Cut = (&'static str, fn() -> Input);
+
     let to = ScreenRecipient {
         connection: KEY,
         slug: ModelSlug::new("m").expect("slug"),
@@ -1825,7 +1827,7 @@ fn only_its_first_grant_makes_a_turn_sent_on_the_clouds() {
         run: R,
         revealed: Vec::new(),
     };
-    let cuts: [(&str, fn() -> Input); 5] = [
+    let cuts: [Cut; 5] = [
         ("stopped", || Input::Stop {
             run: R,
             revealed: Vec::new(),

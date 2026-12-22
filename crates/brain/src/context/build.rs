@@ -57,6 +57,11 @@ pub(crate) fn build(
     Ok(built)
 }
 
+/// Whose request `id`'s is: its model may also read that run while its words wait to reach it.
+fn reader(run: &RunSnapshot, id: RunId) -> Reader<'_> {
+    (run.choice.as_ref()).map_or(Reader::Cloud, |model| Reader::Answering { run: id, model })
+}
+
 fn assemble(
     snapshot: &Snapshot<'_>,
     run: &RunSnapshot,
@@ -77,11 +82,7 @@ fn assemble(
     }
     let summary = supplied.summary;
     let after = summary.as_ref().map(|summary| summary.last);
-    let reader = run.choice.as_ref().map_or(Reader::Cloud, |model| {
-        let run = turn.run;
-        Reader::Answering { run, model }
-    });
-    let mut items: Vec<Item> = snapshot.conversation(turn.thread, reader, after, bound)?;
+    let mut items = snapshot.conversation(turn.thread, reader(run, turn.run), after, bound)?;
     items.extend(
         supplied
             .items

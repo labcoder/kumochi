@@ -1226,14 +1226,15 @@ async fn sent_on_then(cut: Option<Cut>, thread: Option<ThreadId>) {
 /// check only that there was one, not whom it named.
 #[tokio::test]
 async fn words_that_never_left_are_sent_again_only_to_the_model_a_new_yes_names() {
-    for (how, crashed) in [(RepeatHow::TryAgain, false), (RepeatHow::AskAgain, true)] {
+    for how in [RepeatHow::TryAgain, RepeatHow::AskAgain] {
         for thread in [MAIN, CLOUD_TASK] {
-            Box::pin(sent_again(how, crashed, thread)).await;
+            Box::pin(sent_again(how, thread)).await;
         }
     }
 }
 
-async fn sent_again(how: RepeatHow, crashed: bool, thread: ThreadId) {
+/// Try again follows a refusal, and Ask again a brain that died with the turn stored.
+async fn sent_again(how: RepeatHow, thread: ThreadId) {
     let name = format!("{how:?}-{}", thread.0);
     let scratch = Scratch::new(&format!("local-again-{name}"));
     let vault = seed_key(&scratch);
@@ -1250,7 +1251,7 @@ async fn sent_again(how: RepeatHow, crashed: bool, thread: ThreadId) {
                 Claim::SentOn(&named),
             )
             .expect("stored");
-        if !crashed {
+        if how == RepeatHow::TryAgain {
             let refused = RunEnd::Failed(crate::store::Failure::Connection(HistoryFailure {
                 cause: HistoryFailureCause::Refused,
                 delivery: DeliveryProof::NotSent,

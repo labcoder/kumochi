@@ -610,6 +610,18 @@ impl fmt::Debug for SummaryText {
 }
 
 impl StoreOp {
+    /// The cloud model the user sent the words of the turn this begins on to, when it's named.
+    pub(super) fn sent_on(&self) -> Option<ScreenRecipient> {
+        match self {
+            Self::BeginTurn { audience, .. } | Self::BeginRepeat { audience, .. } => match audience
+            {
+                Audience::SentOn(to) => Some(to.clone()),
+                Audience::Any | Audience::Local => None,
+            },
+            _ => None,
+        }
+    }
+
     /// The run a write belongs to; page reads and clears have none.
     pub fn run(&self) -> Option<RunId> {
         match self {

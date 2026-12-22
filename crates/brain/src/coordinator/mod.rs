@@ -2147,10 +2147,6 @@ impl Coordinator {
                     && self.pictured(screen.route, screen.model.as_ref())
             })
         };
-        let sent_on = match &audience {
-            Audience::SentOn(to) => Some(to.clone()),
-            Audience::Any | Audience::Local => None,
-        };
         let begin = match words {
             Words::Typed(text) => StoreOp::BeginTurn {
                 thread,
@@ -2182,8 +2178,8 @@ impl Coordinator {
         let started = self.begun(Begun {
             run,
             thread,
+            sent_on: begin.sent_on(),
             begin: Some(begin),
-            sent_on,
             default: choice.map(DefaultIntent::from),
             arrived,
             control,
