@@ -1,6 +1,7 @@
-//! What the perch reads about another app's top-level window, as plain data. The Windows reads
-//! live in the shell's `platform/windows/host.rs`; the caption rules that use them live in
-//! `presence/perch/`.
+//! What the perch reads about another app's top-level window, as plain data, and the reads
+//! themselves: the window under a point, one window again, and a watch on it. The system's side
+//! is in `platform/windows/host.rs` and `platform/macos/host.rs`; the caption rules that use the
+//! facts live in `presence/perch/`. Every call is the UI thread's.
 
 use std::fmt;
 
@@ -62,7 +63,7 @@ pub struct WatchGen(pub(crate) u64);
 /// What a watched host did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HostChange {
-    /// It moved or resized.
+    /// It moved or resized, or what a fresh [`read`] of it says may have changed another way.
     Moved,
     /// It was destroyed, hidden, minimized or cloaked.
     Gone,
@@ -115,6 +116,82 @@ impl fmt::Debug for HostFacts {
     }
 }
 
+/// What a fresh read of a watched window found.
+#[derive(Clone, Copy, Debug)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "one is read per change and passed on as the facts themselves are, by value"
+)]
+pub enum Reading {
+    /// He can show on it, if the facts have room.
+    Seen(HostFacts),
+    /// Nothing of him should show for now, but the window is still that window: it isn't on
+    /// screen here. A [`HostChange::Moved`] follows under its watch when that ends.
+    Covered,
+}
+
+/// A host's watch couldn't be installed, or as many as the system's side keeps are alive.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("can't watch the host window")]
+pub struct WatchError;
+
+#[cfg(target_os = "macos")]
+use super::macos::host as native;
+#[cfg(windows)]
+use super::windows::host as native;
+#[cfg(any(windows, target_os = "macos"))]
+pub use native::HostWatch;
+
+/// No system here has other apps' windows to watch.
+#[cfg(not(any(windows, target_os = "macos")))]
+#[derive(Debug)]
+pub struct HostWatch(std::convert::Infallible);
+
+/// The topmost window of another app under `point`, in physical screen pixels; none over the
+/// desktop, the system's own bars, or a window whose facts can't be read.
+#[must_use]
+pub fn host_at(point: [i32; 2]) -> Option<HostFacts> {
+    #[cfg(any(windows, target_os = "macos"))]
+    return native::host_at(point);
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let _: [i32; 2] = point;
+        None
+    }
+}
+
+/// Window `id`, read again: none once it's gone or no longer provably that window.
+#[must_use]
+pub fn read(id: HostId) -> Option<Reading> {
+    #[cfg(any(windows, target_os = "macos"))]
+    return native::read(id);
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let _: HostId = id;
+        None
+    }
+}
+
+/// Tells `heard` what host `id` does, tagged `w`, on the UI thread, until the watch drops. A
+/// listener may drop its own watch. Nothing runs while no watch is alive.
+///
+/// # Errors
+/// [`WatchError`] when the watch can't be installed; nothing is left watching.
+pub fn watch_host(
+    id: HostId,
+    w: WatchGen,
+    heard: impl Fn(WatchGen, HostChange) + 'static,
+) -> Result<HostWatch, WatchError> {
+    #[cfg(any(windows, target_os = "macos"))]
+    return native::watch_host(id, w, heard);
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let _: (HostId, WatchGen) = (id, w);
+        drop(heard);
+        Err(WatchError)
+    }
+}
+
 /// UTF-16 units a label keeps.
 pub const LABEL_UNITS: usize = 64;
 
@@ -163,7 +240,7 @@ pub mod fixture;
 #[cfg(test)]
 mod tests {
     use super::fixture::{assert_no_sentinel, sentinel};
-    use super::{Facts, HostFacts, HostId, LABEL_UNITS, Label, PhysicalRect};
+    use super::{Facts, HostFacts, HostId, LABEL_UNITS, Label, PhysicalRect, Reading, WatchError};
 
     #[test]
     fn a_label_keeps_at_most_its_units_and_never_half_a_pair() {
@@ -216,5 +293,7 @@ mod tests {
             ..facts
         };
         assert_eq!(text, format!("{other:?} {:?}", other.label));
+        assert_no_sentinel(&format!("{:?}", Reading::Seen(facts)));
+        assert_eq!(WatchError.to_string(), "can't watch the host window");
     }
 }

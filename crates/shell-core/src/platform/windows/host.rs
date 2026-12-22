@@ -1,12 +1,11 @@
-//! The perch's two reads of other apps' windows: what's under the pointer, and a watch that
-//! reports the host moving or going away. Both stay on the UI thread. Neither sends a message
-//! into another app's thread, so a hung app can't stall Kumochi, and neither logs anything.
+//! The perch's reads of other apps' windows: what's under the pointer, one window again, and a
+//! watch that reports the host moving or going away. All stay on the UI thread. None sends a
+//! message into another app's thread, so a hung app can't stall Kumochi, and none logs anything.
 
 use std::cell::RefCell;
 use std::marker::PhantomData;
 use std::rc::Rc;
 
-use async_channel::Sender;
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Dwm::{
     DWMWA_CAPTION_BUTTON_BOUNDS, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DWMWINDOWATTRIBUTE,
@@ -31,9 +30,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WINEVENT_OUTOFCONTEXT, WS_CAPTION, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_OVERLAPPEDWINDOW,
 };
 
-use super::presence::{PresenceError, PresenceEvent, send};
 use crate::platform::host::{
-    Facts, HostChange, HostFacts, HostId, LABEL_UNITS, Label, PhysicalRect, WatchGen,
+    Facts, HostChange, HostFacts, HostId, LABEL_UNITS, Label, PhysicalRect, Reading, WatchError,
+    WatchGen,
 };
 
 /// Top-level windows the z-order walk looks at before giving up.
@@ -76,20 +75,13 @@ pub(crate) fn host_at([x, y]: [i32; 2]) -> Option<HostFacts> {
         if !contains(frame, x, y) {
             continue;
         }
-        let mut process = 0;
-        // SAFETY: `process` outlives the call.
-        let thread = unsafe { GetWindowThreadProcessId(window, Some(&raw mut process)) };
-        if process == own {
+        let id = id_of(window);
+        if id.process == own {
             continue;
         }
         if window == shell || is_shell(window) {
             return None;
         }
-        let id = HostId {
-            window: window.0.expose_provenance(),
-            process,
-            thread,
-        };
         return Some(HostFacts {
             id,
             caption: facts(window)?,
@@ -97,6 +89,36 @@ pub(crate) fn host_at([x, y]: [i32; 2]) -> Option<HostFacts> {
         });
     }
     None
+}
+
+/// Window `id` read again, while it's still that process's and thread's, shown and not
+/// minimized or cloaked. A handle the system gave to another window of the same thread reads as
+/// that window: only the watch, which hears the destroy, tells them apart.
+pub(crate) fn read(id: HostId) -> Option<Reading> {
+    let window = handle(id.window);
+    if id_of(window) != id || !eligible(window) {
+        return None;
+    }
+    Some(Reading::Seen(HostFacts {
+        id,
+        caption: facts(window)?,
+        label: title(window),
+    }))
+}
+
+fn handle(window: usize) -> HWND {
+    HWND(std::ptr::with_exposed_provenance_mut(window))
+}
+
+fn id_of(window: HWND) -> HostId {
+    let mut process = 0;
+    // SAFETY: `process` outlives the call; a stale handle only returns zeros.
+    let thread = unsafe { GetWindowThreadProcessId(window, Some(&raw mut process)) };
+    HostId {
+        window: window.0.expose_provenance(),
+        process,
+        thread,
+    }
 }
 
 fn eligible(window: HWND) -> bool {
@@ -128,9 +150,9 @@ fn facts(window: HWND) -> Option<Facts> {
     // SAFETY: `raw` outlives the call.
     unsafe { GetWindowRect(window, &raw mut raw) }.ok()?;
     let frame = frame(window)?;
-    let frame_rect = rect_of(frame);
-    // SAFETY: `frame_rect` outlives the call.
-    let monitor = unsafe { MonitorFromRect(&raw const frame_rect, MONITOR_DEFAULTTONEAREST) };
+    let strip = rect_of(top_strip(frame));
+    // SAFETY: `strip` outlives the call.
+    let monitor = unsafe { MonitorFromRect(&raw const strip, MONITOR_DEFAULTTONEAREST) };
     let mut info = MONITORINFO {
         cbSize: u32::try_from(size_of::<MONITORINFO>()).ok()?,
         ..MONITORINFO::default()
@@ -177,6 +199,15 @@ fn facts(window: HWND) -> Option<Facts> {
         top_inset,
         button_width,
     })
+}
+
+/// The frame's top row, which picks the title bar's monitor: a window across two monitors, one
+/// above the other, is laid out against the one its title bar is on, not the one with most of it.
+fn top_strip(frame: PhysicalRect) -> PhysicalRect {
+    PhysicalRect {
+        bottom: frame.top.saturating_add(1),
+        ..frame
+    }
 }
 
 /// The top inset and caption-button width in host units at `layout_dpi`. A borderless host's
@@ -287,7 +318,7 @@ const EVENTS: [(u32, HostChange); 5] = [
 /// Watches alive at once: the armed one and the one replacing it.
 const WATCHES: usize = 2;
 
-/// Where a hook's callback sends: the host it's for, its generation and the channel.
+/// Where a hook's callback sends: the host it's for, its generation and who hears its changes.
 struct Route {
     /// Still installed; a removed hook is reset to the default handle.
     hooks: [HWINEVENTHOOK; EVENTS.len()],
@@ -295,18 +326,18 @@ struct Route {
     live: bool,
     window: HWND,
     w: WatchGen,
-    events: Sender<PresenceEvent>,
+    heard: Rc<dyn Fn(WatchGen, HostChange)>,
 }
 
 thread_local! {
     static ROUTES: RefCell<[Option<Route>; WATCHES]> = const { RefCell::new([None, None]) };
 }
 
-/// Reports the host's move, resize, minimize, hide, cloak or destroy as
-/// `PresenceEvent::HostChanged` tagged `w`, until dropped. Must be made and dropped on the UI
-/// thread, whose message loop delivers the out-of-context hooks.
+/// Reports the host's move, resize, minimize, hide, cloak or destroy to `heard`, tagged `w`,
+/// until dropped. Must be made and dropped on the UI thread, whose message loop delivers the
+/// out-of-context hooks.
 #[derive(Debug)]
-pub(crate) struct HostWatch {
+pub struct HostWatch {
     slot: usize,
     /// Drop reads this thread's `ROUTES`, so the watch can't move to or be shared with another.
     _thread: PhantomData<Rc<()>>,
@@ -317,8 +348,8 @@ pub(crate) struct HostWatch {
 pub(crate) fn watch_host(
     id: HostId,
     w: WatchGen,
-    events: Sender<PresenceEvent>,
-) -> Result<HostWatch, PresenceError> {
+    heard: impl Fn(WatchGen, HostChange) + 'static,
+) -> Result<HostWatch, WatchError> {
     let slot = ROUTES
         .with_borrow_mut(|routes| {
             for slot in routes.iter_mut() {
@@ -328,8 +359,8 @@ pub(crate) fn watch_host(
             }
             routes.iter().position(Option::is_none)
         })
-        .ok_or(PresenceError::HostWatch)?;
-    let window = HWND(std::ptr::with_exposed_provenance_mut(id.window));
+        .ok_or(WatchError)?;
+    let window = handle(id.window);
     let (live, hooks) = match install(
         |index| {
             let (event, _) = EVENTS[index];
@@ -360,12 +391,12 @@ pub(crate) fn watch_host(
                 live,
                 window,
                 w,
-                events,
+                heard: Rc::new(heard),
             });
         });
     }
     if !live {
-        return Err(PresenceError::HostWatch);
+        return Err(WatchError);
     }
     Ok(HostWatch {
         slot,
@@ -447,24 +478,19 @@ unsafe extern "system" fn on_event(
     let Some((_, change)) = EVENTS.iter().find(|(id, _)| *id == event) else {
         return;
     };
-    ROUTES.with(|routes| {
-        let Ok(routes) = routes.try_borrow() else {
-            return;
-        };
-        let route = routes
+    // Cloned out, so a listener that drops its watch finds the routes free.
+    let heard = ROUTES.with(|routes| {
+        let routes = routes.try_borrow().ok()?;
+        routes
             .iter()
             .flatten()
-            .find(|route| route.live && route.hooks.contains(&hook));
-        if let Some(route) = route.filter(|route| route.window == window) {
-            send(
-                &route.events,
-                PresenceEvent::HostChanged {
-                    w: route.w,
-                    change: *change,
-                },
-            );
-        }
+            .find(|route| route.live && route.hooks.contains(&hook))
+            .filter(|route| route.window == window)
+            .map(|route| (route.w, Rc::clone(&route.heard)))
     });
+    if let Some((w, heard)) = heard {
+        heard(w, *change);
+    }
 }
 
 #[cfg(test)]
@@ -477,10 +503,8 @@ mod tests {
         WS_CAPTION, WS_DLGFRAME, WS_EX_TOOLWINDOW, WS_OVERLAPPEDWINDOW, WS_POPUP,
     };
 
-    use super::{captioned, install, metrics, teardown, unhook_all};
-    use crate::platform::host::HostChange;
-    use crate::platform::host::fixture::assert_no_sentinel;
-    use kumochi_shell_core::presence::perch::target_fixtures::watch;
+    use super::{captioned, install, metrics, teardown, top_strip, unhook_all};
+    use crate::platform::host::PhysicalRect;
 
     #[test]
     fn only_the_whole_caption_style_counts_as_a_caption() {
@@ -596,17 +620,22 @@ mod tests {
         assert_eq!(stuck, Some(8), "a failed unhook keeps the slot taken");
     }
 
+    /// A window across two monitors, one above the other, with most of it on the lower one:
+    /// its top row is all the upper one's. Mutation: pick the monitor by the whole frame.
     #[test]
-    fn no_title_reaches_a_host_event_or_error() {
-        assert_no_sentinel(&format!(
-            "{:?}",
-            crate::platform::PresenceEvent::HostChanged {
-                w: watch(1),
-                change: HostChange::Gone,
+    fn the_title_bars_monitor_is_picked_by_the_frames_top_row() {
+        let frame = PhysicalRect {
+            left: 100,
+            top: 1000,
+            right: 900,
+            bottom: 1800,
+        };
+        assert_eq!(
+            top_strip(frame),
+            PhysicalRect {
+                bottom: 1001,
+                ..frame
             }
-        ));
-        let error = crate::platform::PresenceError::HostWatch;
-        assert_eq!(error.to_string(), "can't watch the host window");
-        assert_no_sentinel(&format!("{error} {error:?}"));
+        );
     }
 }
