@@ -1541,7 +1541,10 @@ mod picker {
         let (shown, _) = opened.shell.box_slot_for_tests().expect("a box");
         (opened.shell).attach_for_tests(shown, &on("gpt-a"), sealed());
         // An editor on the draft would keep it by itself.
-        opened.ask(Input::Box(BoxInput::Leave { source, words }));
+        opened.ask(Input::Box(BoxInput::Leave {
+            source,
+            words: words.into(),
+        }));
         let _ = opened
             .shell
             .apply(named(Phase::Failed, Some(ErrorKey::LocalOff.into())));

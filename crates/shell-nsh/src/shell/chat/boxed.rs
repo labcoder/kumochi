@@ -8,7 +8,7 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use kumochi_protocol::message::{Content, GestureId, RunId, ThreadId};
-use kumochi_shell_core::attach::{self, Press, Recipient};
+use kumochi_shell_core::attach::{self, Attachments, Press, Recipient};
 use kumochi_shell_core::custody::{
     self, Answer, Custody, EditorId, Entered, Field, Heard, Kind, Offer, Pane, Permit, Pressed,
     Retirement, Shown, SlotKey, Source, Ticket, Veto, Write, WriteId,
@@ -280,16 +280,17 @@ impl DrainSend {
 }
 
 impl Boxes {
-    /// Custody rekeyed a draft. `pictured` says the New draft shown holds an attached image, which
-    /// custody doesn't know of.
-    fn moved(&mut self, from: SlotKey, to: SlotKey, pictured: bool) {
+    /// Custody rekeyed a draft, and its image goes with it. A New draft that holds only an image
+    /// isn't empty, which custody can't know.
+    fn moved(&mut self, from: SlotKey, to: SlotKey, attached: &mut Attachments) {
         self.queued.retain(|key| *key != from);
         match (from, to) {
             (SlotKey::New(_), SlotKey::Task(_)) if self.new == Some(from) => {
                 self.new = (!self.queued.is_empty()).then(|| self.queued.remove(0));
             }
             (SlotKey::Task(_), SlotKey::New(_)) => {
-                if !pictured && self.new.is_none_or(|new| self.custody.idle(new)) {
+                let empty = |new| self.custody.idle(new) && attached.shown(new).is_none();
+                if self.new.is_none_or(empty) {
                     self.new = Some(to);
                 } else {
                     self.queued.push(to);
@@ -297,6 +298,7 @@ impl Boxes {
             }
             _ => {}
         }
+        attached.moved(from, to);
     }
 }
 
@@ -401,10 +403,7 @@ impl Model {
                     _ => self.tell(BoxTold::Resume(ticket)),
                 },
                 custody::Told::Moved { from, to } => {
-                    let (boxes, attached) = (&mut self.compose.boxes, &mut self.compose.attached);
-                    let pictured = (boxes.new).is_some_and(|new| attached.shown(new).is_some());
-                    boxes.moved(from, to, pictured);
-                    attached.moved(from, to);
+                    (self.compose.boxes).moved(from, to, &mut self.compose.attached);
                 }
                 custody::Told::Home {
                     slot,
@@ -489,10 +488,32 @@ impl Model {
         }
     }
 
-    /// What a press in `editor`'s conversation is, from the image it holds.
-    fn attach_press(&self, editor: EditorId, now: &attach::Context) -> Press {
-        (self.compose.boxes.custody.slot_of(editor))
-            .map_or(Press::Plain, |slot| self.compose.attached.press(slot, now))
+    /// What a press in `editor` sends. An image or a ticked check makes the press its kind, so
+    /// custody decides it like any press, and a resume or confirm once either came or went is
+    /// `Changed`, never plain. None when the conversation's image can't go: the box says why.
+    fn press_kind(
+        &mut self,
+        route: Route,
+        editor: EditorId,
+        now: &attach::Context,
+    ) -> Option<Kind> {
+        let slot = self.compose.boxes.custody.slot_of(editor);
+        let press = slot.map_or(Press::Plain, |slot| self.compose.attached.press(slot, now));
+        let text = match (route, press) {
+            (Route::Box, Press::Plain) if self.compose.screen.is_some() => {
+                return Some(Kind::Pictured);
+            }
+            (_, Press::Plain) => return Some(Kind::Plain),
+            (Route::Box, Press::Attached) => return Some(Kind::Attached),
+            // A card has no chip, so its reply never takes or leaves behind its task's image.
+            (Route::Card(_), Press::Attached | Press::Kept(_)) => Text::AttachInTask,
+            (Route::Box, Press::Kept(text)) => text,
+        };
+        if let Some(slot) = slot {
+            self.attach_changed(slot);
+        }
+        self.keep(route, editor, text);
+        None
     }
 
     /// `slot`'s image came, went or changed: a question asked about its words closes, and its
@@ -977,24 +998,8 @@ impl Shell {
         if !confirm && !m.compose.free() {
             return Decided::Nothing;
         }
-        let press = match (route, m.attach_press(source.editor, &self.attach_now(m))) {
-            // A card has no chip, so its reply never takes or leaves behind its task's image.
-            (Route::Card(_), Press::Attached | Press::Kept(_)) => Press::Kept(Text::AttachInTask),
-            (_, press) => press,
-        };
-        // An image or a ticked check makes the press its kind, so custody decides it like any
-        // press, and a resume or confirm once either came or went is `Changed`, never plain.
-        let kind = match press {
-            Press::Attached => Kind::Attached,
-            Press::Plain if route == Route::Box && m.compose.screen.is_some() => Kind::Pictured,
-            Press::Plain => Kind::Plain,
-            Press::Kept(text) => {
-                if let Some(slot) = m.compose.boxes.custody.slot_of(source.editor) {
-                    m.attach_changed(slot);
-                }
-                m.keep(route, source.editor, text);
-                return Decided::Nothing;
-            }
+        let Some(kind) = m.press_kind(route, source.editor, &self.attach_now(m)) else {
+            return Decided::Nothing;
         };
         let needs_you: &[ThreadId] = match route {
             Route::Card(thread) if m.overview.needs_you(thread) => &[thread],
