@@ -248,6 +248,7 @@ fn front(window: HWND) -> Front {
 }
 
 pub(super) fn report() {
+    let at = Instant::now();
     let Some((revision, live, mut foreground)) = WATCH.with_borrow_mut(|slot| {
         let watch = slot.as_mut()?;
         watch.revision = watch.revision.wrapping_add(1);
@@ -267,7 +268,7 @@ pub(super) fn report() {
         return;
     };
     if let Some(process) = front {
-        binding::tell(NativeEvent::Front(process.get()));
+        binding::tell(NativeEvent::Front(process.get(), at));
     }
     let primary = if available && location_live {
         foreground

@@ -146,9 +146,14 @@ impl Driver<'_> {
         self.drawings.presenter.preview_shown()
     }
 
-    /// Whether the stored drawing has reached the screen.
-    pub(crate) fn preview_painted(&self) -> bool {
-        self.drawings.presenter.preview_painted()
+    /// Whether the stored drawing was on screen at the last app switch.
+    pub(crate) fn preview_left_over(&self) -> bool {
+        self.drawings.presenter.preview_left_over()
+    }
+
+    /// Whether a live drawing that was on screen at the last app switch still stands.
+    pub(crate) fn leaves_over(&self) -> bool {
+        self.drawings.presenter.leaves_over()
     }
 
     /// Takes the stored drawing down.
