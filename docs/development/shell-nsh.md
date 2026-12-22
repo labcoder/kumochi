@@ -4718,9 +4718,9 @@ The reply's accessible name reads the latest body on mount and focus/selection,
 then at most every 500 ms while writing, independently of animation frames.
 Completion and privacy retirement bypass that timer. A paced reveal does not add audible words to
 the name. Silent words stay in the name across later audible segments and ordinary gaps; an
-opened run names the whole text. On Windows that name is the UIA Name of the row's Group (the
-append text view is a UIA Text with the same name), and a change raises a name property change
-in the platform's batch; on the Mac it is the group's `AXLabel` and the static text's `AXValue`.
+opened run names the whole text. The live row exposes the reply on one grouped Text (Windows
+UIA Name, macOS `AXValue`); its append copy is hidden from accessibility. A stored part exposes
+its name on the Group (Windows UIA Name, macOS `AXLabel`). Windows batches name property changes.
 Real screen-reader behavior isn't verified by the tests.
 
 The writing row has one selectable area across its texts. The Windows single-text append
