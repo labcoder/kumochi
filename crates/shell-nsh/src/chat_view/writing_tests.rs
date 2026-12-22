@@ -250,6 +250,48 @@ fn a_completed_paragraph_stays_mounted_above_the_one_that_changes() {
 }
 
 #[test]
+fn a_later_reference_definition_does_not_rewrite_an_earlier_live_paragraph() {
+    let mut m = Mounted::new(Arm::Live);
+    let start = "Read [it][ref].\n\nNext";
+    let end = "\n\n[ref]: https://example.org\n\nFollowing";
+    let first = m.frame(start);
+    let id = words(&first)
+        .find(|(_, s)| *s == "Read [it][ref].")
+        .expect("unresolved link")
+        .0;
+    let next = m.frame(end);
+    assert!(!words(&next).any(|(node, s)| node == id || s == "Read it."));
+    assert!(m.core.measure(id).is_some());
+    assert!(
+        answer::read(&format!("{start}{end}"))
+            .plain_text()
+            .starts_with("Read it.")
+    );
+}
+
+#[test]
+fn an_open_heading_already_has_its_finished_type() {
+    let mut m = Mounted::new(Arm::Live);
+    let typography = |batch: MountBatch| {
+        batch
+            .items
+            .into_iter()
+            .find_map(|item| match item {
+                MountItem::Text { text, .. } if text.text.starts_with("Build notes") => {
+                    let style = text.spans[0].style;
+                    Some((style.font_size, style.line_height, style.font_weight))
+                }
+                _ => None,
+            })
+            .expect("heading")
+    };
+    let open = typography(m.frame("# Build notes"));
+    let closed = typography(m.frame("\n\nNext"));
+    assert_eq!(open, closed);
+    assert_eq!(open, (Points(27.0), Points(33.75), 600));
+}
+
+#[test]
 fn a_list_grows_in_one_text_even_when_the_marker_arrives_in_pieces() {
     let mut m = Mounted::new(Arm::Live);
     let first = m.frame("Start\n\n- café");
@@ -381,7 +423,7 @@ fn writing_frame_cost() {
             sample(&format!("{label} {name}"), arm, &text, len / 2);
         }
     }
-    for len in [200, 1_000, 4_000] {
+    for len in [200, 500, 1_000, 4_000] {
         let text = format!("**Already bold** {}", "x".repeat(len + 60));
         for (arm, name) in [
             (Arm::Live, "append"),

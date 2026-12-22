@@ -2072,15 +2072,18 @@ Markdown, which stays the source. Both Chat hosts use `chat_view/writing.rs` whi
 The row reads only `Shown::part`, after speech pacing, never the unrevealed reply. The scan
 keeps offsets into that append-only part. A blank line, heading, list marker or fenced block
 can end the preceding paragraph. Blank lines and shorter runs inside a fence don't close it.
-Only a boundary sends a new prefix to `TextView`'s incremental Markdown reader. It uses
-the settled view's styles, safe link and image handlers and Copy code, without streaming
-repair or a Load preview request. Previews and the finished-diagram pass wait for settle.
+At a boundary, only the newly completed byte range goes to a new `TextView`. The row
+keeps earlier ranges mounted by their starts: appending to a single Markdown view would
+read its last paragraph again and could change earlier links when a definition arrived.
+The views share the settled styles, safe link and image handlers, Copy code and one status
+note. There is no marker repair. Cross-range references, previews and the finished-diagram
+pass wait for settle.
 
 The open block is one `append_text` with the caret. A heading takes the pin's heading
 metrics and code uses the mono face. Consecutive items stay in one open list: a bullet
 replaces its typed marker once the space arrives, without reformatting earlier items.
-Inline marks and table rows stay literal until the block ends. Selecting across the two parts holds the
-split, not arriving text, so a block isn't reformatted beneath a selection. Retirement still
+Inline marks and table rows stay literal until the block ends. Selecting across the two
+parts holds the split, not arriving text, so a block isn't reformatted beneath a selection. Retirement still
 clears the row. Stop and completion hand the original source to the usual reader with the
 same row key, including any reference definitions and nested markup.
 

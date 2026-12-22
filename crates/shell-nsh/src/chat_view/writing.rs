@@ -1,4 +1,5 @@
 use std::cell::Cell;
+use std::ops::Range;
 
 use nsh_base::theme;
 use nsh_core::element::{
@@ -212,8 +213,6 @@ impl Tail {
         .select_text()
         .text_color(|| theme().foreground)
         .w(relative(answer::READING_WIDTH))
-        .text_size(|| px(length(Size::TextBody, 14.0)))
-        .line_height(|| px(length(Size::LeadingBody, 20.0)))
         .child(caret());
         match self.kind {
             Kind::Code => words
@@ -240,7 +239,9 @@ impl Tail {
                     .line_height(px(size * pitch))
                     .letter_spacing(px(size * tracking))
             }
-            _ => words,
+            _ => words
+                .text_size(|| px(length(Size::TextBody, 14.0)))
+                .line_height(|| px(length(Size::LeadingBody, 20.0))),
         }
     }
 }
@@ -266,13 +267,22 @@ pub(super) fn show(
         live.with_part(|source| scan.with(|scan| scan.update(source, held)))
     });
     let end = computed(move || tail.get().start);
-    let prefix = computed(move || {
+    let closed = stored(Vec::<Range<usize>>::new());
+    let batches = computed(move || {
         let end = end.get();
-        live.with_part(|source| {
-            SharedString::from(source.get(..end).unwrap_or_default().to_owned())
+        closed.with(|ranges| {
+            let start = ranges.last().map_or(0, |range| range.end);
+            if end < start {
+                ranges.clear();
+            } else if live
+                .with_part(|source| source.get(start..end).is_some_and(|s| !s.trim().is_empty()))
+            {
+                ranges.push(start..end);
+            }
+            ranges.clone()
         })
     });
-    let visible = computed(move || prefix.with(|body| !body.trim().is_empty()));
+    let visible = computed(move || batches.with(|ranges| !ranges.is_empty()));
     let name = computed(move || SharedString::from(name()));
     view()
         .element_ref(&target)
@@ -293,7 +303,17 @@ pub(super) fn show(
         .gap(|| px(length(Size::LeadingBody, 20.0)))
         .child(when(
             move || visible.get(),
-            move || answer::prefix(prefix, &live.c.strings.get()),
+            move || {
+                answer::prefix(
+                    batches,
+                    move |range| {
+                        live.with_part(|source| {
+                            SharedString::from(source.get(range).unwrap_or_default().to_owned())
+                        })
+                    },
+                    live.c.strings.get(),
+                )
+            },
         ))
         .child(dynamic(move || {
             let words = tail
