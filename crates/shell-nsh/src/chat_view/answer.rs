@@ -811,4 +811,24 @@ mod tests {
         assert_eq!(read("<b>raw</b>").plain_text(), "<b>raw</b>");
         assert_eq!(read("").plain_text(), "");
     }
+
+    #[test]
+    fn markdown_reads_a_different_list_after_an_open_fence() {
+        let answer = read("1. Run this:\n   ```sh\n   npm i\n- Then restart\n");
+        assert!(matches!(
+            &answer.blocks[..],
+            [
+                Block::List { ordered: true, .. },
+                Block::List { ordered: false, .. }
+            ]
+        ));
+        assert_eq!(answer.plain_text(), "Run this:\nnpm i\n\nThen restart");
+    }
+
+    #[test]
+    fn markdown_keeps_an_autolink_in_a_heading_after_a_stray_underline() {
+        let answer = read("Notes\n===\n===\n<https://example.test>\n-");
+        assert_eq!(answer.plain_text(), "Notes\n\n=== https://example.test");
+        assert_eq!(link_urls(&answer), ["https://example.test"]);
+    }
 }

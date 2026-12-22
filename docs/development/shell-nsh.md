@@ -1976,8 +1976,10 @@ copy when it didn't. The caption doesn't replace the focus or press target. The 
 name says whose message it copies ("Copy your message", "Copy Kumo’s message"), so Tab doesn't
 read a long answer again. A failed message's fill dims to half, and its words keep their contrast. Its
 recorded `HistoryFailureCause` adds Kumo's sentence under the delivery line, with one move where
-one mends it here: Sign in again (ChatGPT, Claude Code) or Open Connections (an Anthropic key
-refused or out of credit). Both open Settings › Connections through the header's navigation.
+one mends it here: Sign in again (ChatGPT, Claude Code), Open Connections (an Anthropic key
+refused or out of credit) or Pick another model (a model that needs data retention the key has
+off). The first two open Settings › Connections through the header's navigation; the last opens the
+box's own picker, as the plan card's does, in Kumo's chat and in a task.
 A plan used up says so, and its moves are on the card below; a refusal (`Refused`) and no recorded
 cause add nothing. A refusal's reason went out on the live `RunState`, which a view may or may not
 have shown; its delivery line still says Not sent. The cause never offers a resend. A message whose screenshot left
@@ -2029,8 +2031,8 @@ Under the list, right above the box, a card says why Kumo can't answer now
 
 Open Connections opens Settings › Connections through the same callback as a cause's move. Pick
 another model sends `chat::Input::PickModel`, which opens the box's own picker as its chip does,
-only while the card still offers it. The press hands the focus
-to the message box, as a repeat does, so it never stays on a card that's going; the picker's
+only while the card, or a message on the page that data retention failed, still offers it. The
+press hands the focus to the message box, as a repeat does, so it never stays on a card that's going; the picker's
 search field takes it as the picker opens. The picker writes the default, whose model
 change the brain notes only in Kumo's conversation, so only Kumo's card offers it
 (`CardFacts::picks`) and a task's card has Manage usage alone. Manage usage opens ChatGPT's usage
@@ -2100,6 +2102,12 @@ spaces), so the switch only adds what formatting adds. A row reads its Markdown 
 Markdown's marks, so a long answer isn't parsed a second time on the UI thread for its name
 (OSC-1434). Each list cell is drawn from a memo of its own row's inputs, so a publish that
 leaves a row alone doesn't rebuild its text view.
+
+The workspace uses the vendored `markdown` 1.0.0 reader for NativeShell, GPUI Kit and brain
+task snippets. Its `patch.diff` keeps adjacent list items separate after an unclosed fence,
+and uses the moved opening event when a stray Setext underline becomes part of another heading.
+Both fixes keep the parsed text instead of dropping it or changing the saved answer. Remove the
+pin when a release contains both fixes and the answer regressions pass against it.
 
 ```mermaid
 flowchart LR

@@ -1,5 +1,7 @@
 //! Closed recovery from the public errors reference, read 2026-11-05:
 //! <https://platform.claude.com/docs/en/api/errors> (including 402 `billing_error`).
+//! Data retention refusal, read 2026-12-22 in that reference's "Data retention required" and in
+//! <https://platform.claude.com/docs/en/manage-claude/api-and-data-retention>.
 //! Legacy credit text: <https://platform.claude.com/docs/en/about-claude/api-credits-for-subscribers>.
 
 use std::fmt;
@@ -14,6 +16,7 @@ use zeroize::Zeroizing;
 use crate::connections::{error::Recovery, http_client::MAX_BODY_BYTES, model};
 
 const CREDIT_MESSAGE: &str = "Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits.";
+const RETENTION_MESSAGE: &str = "In order to access this model, your organization or workspace must have data retention enabled.";
 
 /// Provider categories whose text never reaches diagnostics.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,6 +31,8 @@ pub enum Kind {
     Overloaded,
     /// Billing needs attention.
     Credit,
+    /// The model runs only where data is kept for 30 days.
+    Retention,
     /// A transient provider failure.
     Api,
     /// The request cannot be used as sent.
@@ -93,6 +98,8 @@ impl ProviderFailure {
                 (ErrorKey::AnthropicKeyRejected, Some(Action::OpenSettings))
             }
             Kind::Credit => (ErrorKey::AnthropicCredit, Some(Action::OpenSettings)),
+            // No wire action opens the model picker; the saved message's row in Chat does.
+            Kind::Retention => (ErrorKey::AnthropicRetention, None),
             Kind::RateLimited => (ErrorKey::AnthropicRateLimited, Some(Action::Retry)),
             Kind::Overloaded | Kind::Api => (ErrorKey::AnthropicUnreachable, Some(Action::Retry)),
             Kind::InvalidRequest | Kind::Other => (ErrorKey::RequestRefused, None),
@@ -115,6 +122,14 @@ fn classify(status: u16, value: Option<&Value>) -> Kind {
                 == Some(CREDIT_MESSAGE) =>
         {
             Kind::Credit
+        }
+        // Anthropic's help center prints the same sentence with "Workspace".
+        (400, Some("invalid_request_error"))
+            if value
+                .and_then(|value| value["error"]["message"].as_str())
+                .is_some_and(|message| message.eq_ignore_ascii_case(RETENTION_MESSAGE)) =>
+        {
+            Kind::Retention
         }
         (429, _) | (_, Some("rate_limit_error")) => Kind::RateLimited,
         (529, _) | (_, Some("overloaded_error")) => Kind::Overloaded,
