@@ -192,6 +192,28 @@ fn draw_defaults_reject_duplicate_outer_begins_instead_of_picking_the_last() {
 }
 
 #[test]
+fn draw_bends_keep_fractions_and_limit_bows_even_without_a_known_length() {
+    let input = br#"{"step":{"id":"links","put":[
+        {"line":{"id":"a","from":[0,0],"to":[400,0],"bend":0.3}},
+        {"line":{"id":"b","from":[0,0],"to":[400,0],"bend":2}},
+        {"line":{"id":"c","from":[0,0],"to":[400,0],"bend":3}},
+        {"arrow":{"id":"d","from":[0,0],"to":[8,0],"bend":30}},
+        {"arrow":{"id":"e","from":{"ref":"a"},"to":[8,0],"bend":-30}},
+        {"line":{"id":"f","from":[0,0],"to":[0,0],"bend":-30}}
+    ]}}"#;
+    let Record::Step(step) = parse_draw_record(input).expect("draw step") else {
+        panic!("step")
+    };
+    let bends = step.put.iter().map(|op| match op {
+        kumochi_scene::Op::Line(line) | kumochi_scene::Op::Arrow(line) => {
+            line.bend.expect("specified bend").get()
+        }
+        _ => panic!("connector"),
+    });
+    assert_eq!(bends.collect::<Vec<_>>(), [0.3, 1.0, 0.03, 1.0, -1.0, -1.0]);
+}
+
+#[test]
 fn draw_defaults_fill_only_missing_step_and_edge_ids() {
     let input = r#"{"step":{"put":[{"edge":{"from":"a","to":"b"}},{"edge":{"from":"a","to":"b"}},{"edge":{"id":"chosen","from":"b","to":"a"}}]}}"#;
     let reordered = r#"{"step": {"put": [{"edge": {"to":"b","from":"a"}}, {"edge":{"to":"b","from":"a"}},{"edge":{"to":"a","from":"b","id":"chosen"}}]}}"#;
