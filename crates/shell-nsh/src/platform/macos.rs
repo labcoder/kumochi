@@ -105,7 +105,7 @@ impl Timers for Mac {
 }
 
 impl Scheme for Mac {
-    /// AppKit resolves its own in the look's appearance, in the highlight colour the person chose.
+    /// `AppKit` resolves its own in the look's appearance, in the highlight colour the person chose.
     const THEMED_SELECTION: bool = false;
 
     /// The system's appearance as System Settings keeps it, which the app's own appearance, set
