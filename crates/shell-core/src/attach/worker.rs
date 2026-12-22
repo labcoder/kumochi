@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use kumochi_attach_seal::worker::{Fit, read_reply, write_request};
 use kumochi_attach_seal::{INPUT_CAP, Refusal, Sealed};
+use kumochi_process::DumpExclusion;
 use kumochi_protocol::constants::{SEAL_CONTAINER, SEAL_WORKER_ARG};
 
 use super::cancel::{SealCancel, Stop};
@@ -68,6 +69,50 @@ pub enum Unread {
     Failed,
 }
 
+/// A sealed image the shell holds until Send: kept out of this process's crash dumps while held,
+/// and zeroed when dropped.
+pub struct Attachment {
+    /// Declared first, so the registration ends before the JPEG is freed.
+    #[cfg_attr(
+        not(all(test, windows)),
+        expect(dead_code, reason = "held for its drop, which ends the registration")
+    )]
+    dump: Option<DumpExclusion>,
+    sealed: Sealed,
+}
+
+impl Attachment {
+    fn new(sealed: Sealed) -> Self {
+        // The reply's buffer was allocated at exactly the JPEG's length.
+        let jpeg = sealed.jpeg();
+        Self {
+            dump: DumpExclusion::new(jpeg.as_ptr(), jpeg.len()),
+            sealed,
+        }
+    }
+
+    /// The sealed JPEG.
+    #[must_use]
+    pub fn jpeg(&self) -> &[u8] {
+        self.sealed.jpeg()
+    }
+
+    /// The encoded width and height.
+    #[must_use]
+    pub fn size(&self) -> [u32; 2] {
+        self.sealed.size()
+    }
+}
+
+impl std::fmt::Debug for Attachment {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Attachment")
+            .field("bytes", &self.jpeg().len())
+            .field("size", &self.size())
+            .finish()
+    }
+}
+
 /// Where a sealing worker runs: the brain's executable, in a container profile.
 #[derive(Clone, Copy, Debug)]
 pub struct SealWorker<'a> {
@@ -104,7 +149,7 @@ pub fn seal_in_worker(
     input: &[u8],
     deadline: Instant,
     cancel: &SealCancel,
-) -> Result<Sealed, SealError> {
+) -> Result<Attachment, SealError> {
     let stop = Stop {
         deadline,
         cancel: cancel.clone(),
@@ -121,7 +166,7 @@ pub fn seal_unsent(
     worker: SealWorker<'_>,
     deadline: Instant,
     cancel: &SealCancel,
-) -> (Result<Sealed, SealError>, bool) {
+) -> (Result<Attachment, SealError>, bool) {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     /// Ends its worker, first noting whether it was still running.
@@ -175,7 +220,7 @@ pub(super) fn seal_until(
     fit: Fit,
     input: &[u8],
     stop: &Stop,
-) -> Result<Sealed, SealError> {
+) -> Result<Attachment, SealError> {
     if input.len() > INPUT_CAP {
         return Err(Refusal::InputTooLarge.into());
     }
@@ -221,7 +266,7 @@ fn exchange(
     fit: Fit,
     input: &[u8],
     stop: &Stop,
-) -> Result<Sealed, SealError> {
+) -> Result<Attachment, SealError> {
     let (result, stopped) = thread::scope(|scope| {
         let (done, finished) = mpsc::channel::<()>();
         let woken = done.clone();
@@ -260,7 +305,7 @@ fn exchange(
                     .join()
                     .unwrap_or_else(|_| Err(io::ErrorKind::Other.into()));
                 match (reply, wrote) {
-                    (Ok(Ok(sealed)), Ok(())) => Ok(sealed),
+                    (Ok(Ok(sealed)), Ok(())) => Ok(Attachment::new(sealed)),
                     (Ok(Err(refusal)), Ok(())) => Err(refusal.into()),
                     _ => Err(SealError::Lost),
                 }

@@ -255,3 +255,16 @@ fn sealing_fails_closed_without_a_contained_worker() {
     );
     assert_eq!(sealed.map(drop), Err(SealError::Unavailable));
 }
+
+/// A sealed image is kept out of the shell's crash dumps while it's held. Mutation: no
+/// registration.
+#[cfg(windows)]
+#[test]
+fn a_sealed_image_is_kept_out_of_crash_dumps() {
+    let sealed = kumochi_attach_seal::worker::read_reply(&mut &SEALED[..], Fit::Default)
+        .expect("a whole reply")
+        .expect("sealed");
+    let attachment = super::Attachment::new(sealed);
+    assert!(attachment.dump.is_some());
+    assert_eq!(attachment.jpeg(), [0xFF, 0xD8]);
+}
