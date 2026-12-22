@@ -57,9 +57,11 @@ pub mod speaker;
 pub mod startup;
 pub mod strings;
 pub mod svg_check;
+pub mod svg_draw;
 pub mod tasks;
 pub mod threads;
 pub mod voice;
+mod worker;
 
 /// Pins the two constants: the brain's helper target ends half a second before the shell's Quit
 /// grace. It checks the budget only, not how long a teardown takes.

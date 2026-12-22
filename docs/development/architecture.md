@@ -139,7 +139,8 @@ each keep a reference to the writer lock until they finish, and so does each set
 including one the removal pass starts, until its blocking write returns or panics. So neither a
 failed start nor a close that stopped waiting releases it while a writer still runs. After
 serving, it quits or closes the Brain, shuts down the Job off the async thread, and deletes the
-capability in that order.
+capability in that order. Quit and close each box their shutdown future once so the Brain's
+owned state does not enlarge every caller's async frame.
 
 Each of those steps reports what it was seen to do: Confirmed when an explicit success was
 observed before its deadline, Late when it was observed at or after it, Failed on an error, a
@@ -405,6 +406,10 @@ framework is in its dependency tree, dev-dependencies included, so nothing in it
 GPUI; the shell is the crate that does. `cargo xtask check-core` holds that in CI: the core's
 direct dependencies are a list in `xtask/src/check_core.rs`, so a new one is a reviewed line,
 and the whole tree is searched for a framework's name.
+
+`kumochi-svg-draw` draws a checked SVG from an answer to bounded pixels. The shell never draws in
+its own process: `shell-core::svg_draw` hands the source to the
+[drawing worker](processes.md#the-drawing-worker) and checks what comes back.
 
 `kumochi-attach-seal` is the file-to-JPEG boundary for chat attachments. It has no shell
 runtime, accounts or UI, and the shell never runs it in its own process:

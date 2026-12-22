@@ -2,7 +2,7 @@
 //! any open and held past the last host until the warm's idle has passed, though a lost device
 //! still goes.
 
-use std::sync::{Arc, Mutex, atomic::Ordering, mpsc::sync_channel};
+use std::sync::{Arc, Mutex, mpsc::sync_channel};
 use std::time::{Duration, Instant};
 
 use super::turn::{
@@ -11,14 +11,37 @@ use super::turn::{
 use crate::{
     Event, EventSink, Gpu, HostEnd, Report, RequestId,
     limits::WARM_IDLE,
-    stage::{Control, Step, TRACE, Turn, Woke},
+    stage::{Control, Step, TRACE, Turn, Warm, Woke},
 };
 
 /// Warms `rig`'s stage and takes the one report a warm gets.
 fn warm(rig: &mut Rig) {
-    rig.warm.store(true, Ordering::Release);
+    rig.warm.request(Warm::Stage);
     rig.turn();
     assert_eq!(rig.reports(), vec![Report::Warmed], "a warm reports once");
+}
+
+#[test]
+fn a_screen_hold_warms_the_mask_before_a_host_or_any_frame() {
+    let base = super::gpu::OPEN_BYTES;
+    let mask = 24 * 16 * 8 + 16;
+    let surface = 24 * 16 * 24;
+    let exact = base + mask + surface;
+    for (limit, expected) in [(exact - 1, base), (exact, base + mask)] {
+        let mut rig = rig();
+        rig.stage
+            .lend(Gpu::software(limit).expect("software adapter"));
+        for _ in 0..2 {
+            rig.warm.request(Warm::Hold([24, 16]));
+            rig.turn();
+            let gpu = rig.stage.device().expect("warm device");
+            assert_eq!(
+                (gpu.charged(), gpu.line_len()),
+                (expected, 0),
+                "warm owns only the mask's admitted charge and draws nothing"
+            );
+        }
+    }
 }
 
 /// Each report a route took, with the steps the stage had taken when it was posted.
@@ -44,7 +67,7 @@ const JUST_SHORT: Duration = WARM_IDLE.saturating_sub(Duration::from_millis(1));
 /// Warms `rig`'s stage at `at` on the test's clock, takes the one report a warm from cold gets,
 /// and gives back what the turn left.
 fn warm_at(rig: &mut Rig, at: Instant) -> Turn {
-    rig.warm.store(true, Ordering::Release);
+    rig.warm.request(Warm::Stage);
     let turn = rig.stage.turn(&|| at);
     assert_eq!(
         rig.reports(),
@@ -84,7 +107,7 @@ fn a_second_warm_moves_the_end_and_reports_nothing() {
     let start = Instant::now();
     warm_at(&mut rig, start);
     let again = start + WARM_IDLE / 2;
-    rig.warm.store(true, Ordering::Release);
+    rig.warm.request(Warm::Stage);
     let moved = rig.stage.turn(&|| again);
     let reports = rig.reports();
     rig.stage.turn(&|| start + WARM_IDLE);
@@ -178,7 +201,7 @@ fn a_warm_stage_reports_warmed_only_once_its_device_and_raster_are_made() {
     let posted = Posted::default();
     let mut rig = rig_with(Box::new(Noting(Arc::clone(&posted))), sync_channel(1).1);
     trace();
-    rig.warm.store(true, Ordering::Release);
+    rig.warm.request(Warm::Stage);
     rig.turn();
     let device = rig.stage.device().is_some();
     drop(traced());
@@ -244,7 +267,7 @@ fn a_warm_on_a_warm_stage_that_lost_its_device_makes_a_new_one() {
             );
             let lost = rig.stage.device().is_none();
             drop(rig.reports());
-            rig.warm.store(true, Ordering::Release);
+            rig.warm.request(Warm::Stage);
             rig.turn();
             assert_eq!(
                 (lost, rig.reports(), rig.stage.device().is_some()),

@@ -395,7 +395,8 @@ picks the display, the pointer's path over the hold, and the recognition's `noti
   `ReleasePointer`'s prints no numbers. Neither message is on the tap's content-free list, so a
   recording holds only their op and length.
 - The brain admits a `ScreenHoldRecognized` as it would a voice hold and arms its screen part;
-  the `ScreenRelease` starts the capture ([screen](screen.md)). A release that starts nothing is
+  `ScreenReleaseVisible` from NativeShell and the legacy `ScreenRelease` use the same capture
+  admission ([screen](screen.md)). A release that starts nothing is
   answered `CaptureFailed` with `Unavailable`, which ends its lease. One for
   a screen hold whose capture is running is dropped unanswered instead, because that answer
   would end the running capture's lease.
@@ -405,8 +406,12 @@ instead of the opaque `PointerPath`. Each retained point has one nonzero opacity
 is empty for no ink or contains 2–2,048 points, with a maximum control payload of 22,602 bytes.
 The release pointer and its visible samples must be inside the named display. All lease, model,
 notice and deadline checks are shared. Neither release records its ink; the new variant does
-not change tag 30 or the cross-build bootstrap. The current producer still uses tag 30; the
-visible variant is for the matching trail renderer once it can attest what it showed.
+not change tag 30 or the cross-build bootstrap. NativeShell uses the visible variant even if
+it drew the budget fallback stroke: that receipt records full opacity for every point. A nonempty
+visible path keeps its trail frozen and its exclusion lease outstanding until sealing, failure
+or expiry. Empty paths and legacy `ScreenRelease` still end their lease when the worker holds the frame.
+The renderer's `TrailSample` (display-local offset and birth time) is in-process scratch,
+not part of either release payload.
 
 `HeldScreen::Screen` (tag 3) is appended for a turn that carried the screen's picture. The store
 writes it as `screen` ([store](store.md#tables)), so a turn stored as `attached` still reads as
@@ -1147,7 +1152,7 @@ database row or a pending shell turn.
 |---|---|---|
 | `AccountOp` | Control, shell to brain | `SignIn`, `CancelSignIn`, `SignOut`, `EnablePlan`, `Retry`, `CheckSavedSignIn` or `LoadModels`, with no fields, or `ForgetSavedSignIn` with the `u64` revision its view offered |
 | `Account` | Control, brain to shell | an `AccountView`: `SignedOut`, `SigningIn`, `SigningOut` (cleanup progress), `Busy`, `SignedIn` (an optional `AccountEmail`, a `PlanState` and an optional `AccountRecovery`) or `SavedSignInUnavailable` (a `SavedSignInFailure`, whether it's checkable, the optional revision Forget may give up, and whether a check is running or an earlier revocation is unconfirmed) |
-| `Models` | Data, brain to shell | the `ConnectionKind` the list belongs to, then at most 200 `ModelInfo`s in catalog order: a `ModelSlug`, a `ModelName` (one line, 1–80 characters) and optional `EffortSet`. A present set is one byte, a nonzero mask using only the five known effort bits. Absent means unknown, not all efforts. The largest postcard payload is 77,804 bytes before the frame header, under the data frame cap. This wire change requires the existing exact `BUILD_ID` match |
+| `Models` | Data, brain to shell | the `ConnectionKind` the list belongs to, then at most 200 `ModelInfo`s in catalog order: a `ModelSlug`, a `ModelName` (one line, 1–80 characters) and optional `EffortSet`. A present set is one byte, a nonzero mask using only the five known effort bits. Absent means unknown, not all efforts. A trailing optional list of at most 200 `ModelSlug`s names the models among them that take an image now; absent means unknown. The largest postcard payload is 90,807 bytes before the frame header, under the data frame cap. This wire change requires the existing exact `BUILD_ID` match |
 
 - No token, code or account identifier crosses the pipe. The only identity is the display
   email: one line, 1–254 bytes, checked on decode, and its `Debug` prints only its length.
@@ -1155,6 +1160,14 @@ database row or a pending shell turn.
 - `Models` goes out after a connection's account view, and again whenever the list changes; an
   empty one means the account no longer has one. Claude Code's is every model while a launch
   would be admitted ([claude-code](claude-code.md#a-question)). Nothing revokes it.
+- The image list in `Models` is `Coordinator::image_models`, which asks `picture_model`, the same
+  rule every other picture check uses, about each model in the catalog. It never depends on
+  whether the user shares their screen. It's absent, unknown, when the answer isn't known for every
+  model: the connection isn't ready, its picture fact is unconfirmed (an Anthropic key whose last
+  check failed keeps its catalog), or the catalog is empty. A shell reads unknown as unknown,
+  never as text-only. When only the image answer changes, the brain sends that connection's last
+  catalog again with the new one. The list is advice for the picker: the brain checks the
+  signed-in account and its own fact again before a picture goes.
 - The view is authoritative: every op is answered by one `Account`, a refused one included, and
   the shell never moves the account on its own. See [accounts](accounts.md).
 - The shell retains the current connection's Account view for Settings → Accounts. Views and
@@ -2013,7 +2026,7 @@ tags and bytes do not change. Mixed builds still fail their build-id handshake.
 | Control, brain to shell | `DrawingNotReturned` | A run whose `done` outcome is stored called `draw`, and the shell refused every step it committed, if any; fixed localized feedback for its thread/run. |
 | Control, shell to brain | `SceneFailed` | A terminal whole-scene refusal, distinct from a user clear; the brain already owns its originating run/thread. |
 | Control, shell to brain | `SceneSkipped { scene }` | The shell skipped a screen scene because the user's screen may have changed since its picture, so nothing of it was shown. Appended as tag 31, after `ScreenRelease`; it carries only the id. |
-| Control, shell to brain | `DismissDrawing { scene, revision, cut_revision }` | Appended. Retires one overlay card only if its commit and cut revisions still match. Success uses `ScenesRemoved`; stale requests do nothing. |
+| Control, shell to brain | `DismissDrawing { scene, revision, cut_revision }` | Appended. Retires one overlay card only if its commit and cut revisions still match. Success uses `ScenesRemoved`; stale requests do nothing. A newer revision of the scene arriving afterwards shows that, and the shell asks once more for a choice from the list. |
 | Control, shell to brain | `ClearScenes { scene_ids }` | Appended as tag 50. The shell's own clear of exactly these scenes, whatever their revisions; see [Scenes and recovery](#scenes-and-recovery). |
 
 The brain checks a dismissal after older queued drawing work. A newer commit or cut invalidates

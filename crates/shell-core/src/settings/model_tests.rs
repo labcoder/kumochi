@@ -654,3 +654,33 @@ fn the_standing_default_still_tracks_a_queued_pick_without_an_ask() {
         }
     );
 }
+
+/// Which models take an image is unknown until a connection's catalog says, then each model's
+/// answer; `None` makes them unknown again, and so do a catalog that doesn't say and a disconnect.
+/// Mutations: read a missing list as "no", keep a list past `None`, a new catalog or a disconnect.
+#[test]
+fn image_models_are_unknown_until_the_brain_says_and_again_once_it_cant() {
+    let mut state = Settings::default();
+    let a = choice("a", Effort::Low, ChatGpt);
+    let b = choice("b", Effort::Low, ChatGpt);
+    let other = choice("a", Effort::Low, AnthropicKey);
+    assert_eq!(state.takes_images(&a), None);
+    state.set_image_models(ChatGpt, Some(vec![ModelSlug::new("a").expect("slug")]));
+    state.set_image_models(AnthropicKey, Some(Vec::new()));
+    assert_eq!(
+        [&a, &b, &other].map(|choice| state.takes_images(choice)),
+        [Some(true), Some(false), Some(false)]
+    );
+    assert_eq!(
+        state.takes_images(&choice("a", Effort::Low, ClaudeCode)),
+        None
+    );
+    state.set_image_models(ChatGpt, None);
+    assert_eq!(state.takes_images(&a), None);
+    assert_eq!(state.takes_images(&other), Some(false));
+    state.set_models(AnthropicKey, vec![info("a")]);
+    assert_eq!(state.takes_images(&other), None);
+    state.set_image_models(AnthropicKey, Some(Vec::new()));
+    state.disconnected();
+    assert_eq!(state.takes_images(&other), None);
+}

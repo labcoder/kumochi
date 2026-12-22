@@ -39,6 +39,7 @@ pub mod speech;
 mod startup;
 pub mod store;
 mod supervise;
+pub mod svg_worker;
 mod tap;
 #[cfg(test)]
 mod test_support;

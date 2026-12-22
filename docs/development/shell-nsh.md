@@ -1200,12 +1200,13 @@ flowchart LR
   the watchdog if its deadline is past and asks after an overdue host if a painter due is.
   When the pump's next timer ends an authored rest on the shown drawing host, that wait holds
   the platform's fine-timer guard (1 ms on Windows; macOS assumes ordinary waits are on time,
-  which hasn't been measured). The guard is dropped
-  before dispatching the wake, when the wait is replaced or cancelled, or on pump shutdown or
-  host hide. Before yielding, the pump also rechecks an armed fine wait that the final shell
-  settlement may have invalidated, for example when a refused capture lapse ends the session.
-  Earlier painter, scale, or panel deadlines and ordinary watchdog deadlines keep normal
-  precision; drawing-free idle doesn't acquire a drawing guard.
+  which hasn't been measured). Waiting for the frozen key-up frame also holds that guard,
+  for at most the two-refresh admission window, even when an earlier deadline fires or rearms.
+  The guard is released when settling the wake or another event leaves no fine wait, and on pump
+  shutdown. Before yielding, the pump rechecks an armed fine wait that the final shell settlement
+  may have invalidated, for example when a refused capture lapse ends the session. Ordinary
+  deadlines, including a secondary release waiting on primary admission without frozen ink,
+  don't acquire a guard by themselves.
 - **Placement.** Each `DockPlaced` with a geometry gives the drawings their stage through
   shell-core's shared policy (`presence::stage::machine::settle`, the GPUI shell's too), then
   `Presenter::set_stage`, and a changed stage redraws. The dock's footprint is the pill's corridor
@@ -1270,13 +1271,26 @@ flowchart LR
   nothing. The handshake takes the snapshot as a value. So the profile, the preparation and the label raster
   use one text engine and one family.
 - **The hold's line.** A screen hold's `StartLine` gives `Drawings` a `Sampler` over the primary
-  display (`Watch::primary_display`: the monitor the host covers, not its work area). Each stage
-  tick samples `Watch::cursor` into it at the tick's own time (`Tick::at`), so the line eases by
-  the refresh clock however late the pump handles the tick, and hands the painter a changed line
-  (`Painter::set_line`) at the brain's edge width for that display (`2 · EDGE · shrink`). The host
+  display (`Watch::primary_display`: the monitor the host covers, not its work area). It also
+  requests mask preparation at that display's size; the stage does this without opening a host.
+  Each stage tick samples `Watch::cursor` into it on the refresh clock (`Tick::at`), and records separately
+  when the cursor read actually completed. It hands the painter the timed line
+  (`Painter::set_hold`) at the brain's edge width for that display (`2 · EDGE · shrink`). The host
   is wanted while the line has points, past the 24-logical-pixel dead zone, and ticks go on while
-  it runs, so `repaint_line` has nothing to do. `StopLine` clears the painter's line and hands the
-  sampler back for the release's path. The keys read the pointer at a recognition and at each end
+  it runs, so `repaint_line` has nothing to do. The native key-up instant sets the frozen clock
+  and starts the two-refresh-interval receipt budget, even if the pump handles a queued tick
+  before the End event. If a cursor read completed at or after that edge, or the budget already
+  ran out, a drawn hold settles voice-only. Otherwise sampling stops and only the matching
+  frozen receipt can start cover. `Watch::display_at` selects the
+  display under key-up, never the nearest one; its bounds and scale are checked through cover
+  and watch. A stable secondary receives a picture without the primary trail. If a primary frame
+  is still out at key-up, the pump stops sampling but keeps the gesture until the renderer
+  answers. Only a successful paint decision before the same deadline can start cover. Losing the
+  host or receiving a new display notification invalidates the trail even at the same bounds.
+  A matching capture completion thaws the line so it continues fading without adding a point.
+  If the mask exceeds the renderer's budget (as on a 7680×4320 primary), the confirmed
+  opaque stroke supplies the release's ink instead and clears on completion without fading.
+  The keys read the pointer at a recognition and at each end
   they deliver (`HoldKey`'s `pointer`, a `ReleasePointer` whose `Debug` prints no numbers); an end
   only the fence sees has none. `Begin` shows the screen only under the offer its key-down
   saw, still current: `current_offer` is the brain's `ScreenHolds::On` for exactly the target's
@@ -3311,10 +3325,30 @@ The picker also lists numbered choices with their approximate location. A failed
 closes the picker without a selection. Esc cancels and returns focus to the opener; leaving or
 reopening the panel cancels without pulling focus back.
 
-The drawing owner offers targets only after the painter confirms the whole current sample. It
-rechecks the connection, host, exact submission and display, including the display watch's
-generation and sticky change bit. A miss, stale action or ambiguous overlap without definite ink
-does nothing. A pointer over the typing panel cannot select ink behind it.
+The drawing owner lists every card and mark on screen, whatever steps of theirs wait to be shown.
+It rechecks the connection, host, stage and display, including the display watch's generation and
+sticky change bit. Then the two ways to choose differ:
+
+- **The pointer** is good only for the exact submission it was offered, confirmed whole by the
+  painter, and for a card with no step that has arrived and isn't shown. It names the revision on
+  screen and is never asked again. A miss or an ambiguous overlap without definite ink does
+  nothing. A pointer over the typing panel cannot select ink behind it.
+- **A listed choice** is good while the same drawing is still up, so it works while drawings move
+  and while they are still being drawn. The offer keeps each target's birth, the frame epoch its
+  scene took its slot at (`Presenter::dismiss_birth`): steps and edits keep it, and another drawing
+  under the same id has another. A mark must also still be in its scene.
+
+A listed card's dismissal names the newest step the shell has received and the last cut it has
+applied. The brain ignores a stale one and answers nothing, but a scene it dismisses gets no more
+steps. So a newer revision that arrives after the dismissal says it was ignored, and the presenter
+asks once more (`Presenter::dismiss_again`). Stopping the answer or losing focus doesn't take the
+choice back. It ends when the drawing goes, the brain reconnects, or the request never got into the
+queue, so a much later step can't take a drawing by surprise. A cut still waiting behind a step
+isn't in the first request; the second one has it.
+
+A choice that no longer holds dismisses nothing. The pump offers what is up now
+(`Next::DismissAgain`), and the picker opens again with a line, also spoken, that says why: the
+pointer is sent to the list, or the screen changed. The focus goes to the first choice.
 
 The focused picker owns plain Esc before other owners. Windows stamps it in the existing
 keys dispatcher so the shared screen watch does not see it as an invalidation or clear a

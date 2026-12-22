@@ -1,6 +1,7 @@
 use windows::Win32::Foundation::{E_FAIL, HWND, POINT, RECT};
 use windows::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint,
+    GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONULL, MONITOR_DEFAULTTOPRIMARY, MONITORINFO,
+    MonitorFromPoint,
 };
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -80,6 +81,24 @@ pub fn primary_work_area() -> windows::core::Result<[i32; 4]> {
 /// Fails when Windows can't report it.
 pub fn primary_monitor() -> windows::core::Result<([u32; 2], f32)> {
     let (monitor, info) = primary()?;
+    let (_, size, scale) = geometry(monitor, info)?;
+    Ok((size, scale))
+}
+
+/// The containing monitor, never the nearest monitor for a point outside every display.
+///
+/// # Errors
+/// Fails when Windows cannot resolve the monitor or its scale.
+pub fn monitor_at([x, y]: [i32; 2]) -> windows::core::Result<([i32; 2], [u32; 2], f32)> {
+    // SAFETY: the point is passed by value and no monitor is returned outside all displays.
+    let monitor = unsafe { MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONULL) };
+    geometry(monitor, monitor_info(monitor)?)
+}
+
+fn geometry(
+    monitor: HMONITOR,
+    info: MONITORINFO,
+) -> windows::core::Result<([i32; 2], [u32; 2], f32)> {
     let (mut dpi, mut unused) = (0, 0);
     // SAFETY: a monitor handle and two writable integers.
     unsafe { GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &raw mut dpi, &raw mut unused) }?;
@@ -91,19 +110,26 @@ pub fn primary_monitor() -> windows::core::Result<([u32; 2], f32)> {
     } = info.rcMonitor;
     let size = [right - left, bottom - top].map(i32::unsigned_abs);
     let dpi = u16::try_from(dpi).map_err(|_| windows::core::Error::from_hresult(E_FAIL))?;
-    Ok((size, f32::from(dpi) / 96.0))
+    if dpi == 0 || size.contains(&0) {
+        return Err(windows::core::Error::from_hresult(E_FAIL));
+    }
+    Ok(([left, top], size, f32::from(dpi) / 96.0))
 }
 
 fn primary() -> windows::core::Result<(HMONITOR, MONITORINFO)> {
     // SAFETY: a plain query; there is always a primary monitor.
     let monitor = unsafe { MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY) };
+    Ok((monitor, monitor_info(monitor)?))
+}
+
+fn monitor_info(monitor: HMONITOR) -> windows::core::Result<MONITORINFO> {
     let mut info = MONITORINFO {
         cbSize: struct_size::<MONITORINFO>(),
         ..MONITORINFO::default()
     };
     // SAFETY: `info` is writable for the call and names its own size.
     unsafe { GetMonitorInfoW(monitor, &raw mut info) }.ok()?;
-    Ok((monitor, info))
+    Ok(info)
 }
 
 /// Where the pointer is, `[x, y]` in physical screen pixels.

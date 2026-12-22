@@ -35,7 +35,7 @@ impl Desk {
         else {
             panic!("ChatGPT is signed in");
         };
-        ready.images = vec![sol().model, other().model];
+        ready.images = Some(vec![sol().model, other().model]);
         let images = Input::Engines(
             ConnectionKind::ChatGpt,
             crate::coordinator::Availability::Ready(ready),
@@ -534,7 +534,7 @@ async fn each_closer_retires_a_typed_capture_and_refuses_it_once() {
                     &mut blind
                 {
                     ready.connection = desk.recipient(&sol()).route.tag;
-                    ready.images.clear();
+                    ready.images = Some(Vec::new());
                 }
                 desk.brain.coordinator.handle(blind).unwrap();
                 let mut link = Link::new(&desk.out, &desk.queue, &desk.ready, &mut desk.tap);
@@ -609,7 +609,6 @@ async fn hold_and_typed_captures_exclude_each_other() {
         KEY,
         ScreenPart::Capturing {
             generation: None,
-            lease: LEASE,
             stop: Arc::default(),
             until: far,
         },
@@ -617,7 +616,7 @@ async fn hold_and_typed_captures_exclude_each_other() {
     assert_eq!(desk.turn(desk.typed(1, "words", 1, FRESH)), None);
     assert_eq!(desk.read(1, Some(sol())), Some(refused(1)));
     assert_eq!(desk.last(), Some(Err(NoScreen::Busy)));
-    drop(desk.brain.holds.take());
+    desk.brain.holds.lost();
 
     desk.capturing(2);
     screen_hold(&mut desk.brain, KEY, ScreenPart::Armed);
