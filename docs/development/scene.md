@@ -1767,6 +1767,9 @@ does not move earlier nodes, but a later glide to keep a new box in view can.
 It clears the occupied span rather than finding the nearest gap, and does not
 avoid loose tables, text or shapes. Replay follows the same rule, even if a
 later removal hides the original overlap.
+On a very tall inline drawing, separating groups can push a later step past
+the 20,000-unit coordinate limit, so the step or a saved drawing containing
+it is refused rather than crashing on reopen.
 
 The 48-node and 96-edge limits apply per diagram, not per nested drawing. Clusters
 consume the scene's existing object and depth budgets rather than its direct-node
