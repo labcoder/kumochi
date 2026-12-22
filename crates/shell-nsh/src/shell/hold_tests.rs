@@ -892,6 +892,7 @@ const PLAYING: Frontier = Frontier {
     finished: None,
     silent: false,
     heard: false,
+    unspoken: [0; kumochi_shell_core::speaker::SEGMENT_WORDS],
 };
 /// Its playback stopped, or bound with talk-back off: no sound is coming, none of it heard.
 const SILENCED: Frontier = Frontier {

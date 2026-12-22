@@ -262,6 +262,24 @@ impl Shown {
         let reached = self.pacing.revealed() >= self.text.len();
         (text, self.cut && reached && range.end > self.text.len())
     }
+
+    /// The part-relative byte ranges of `part` whose segments completed with no audio presented,
+    /// while the run is paced. Empty once pacing opens, when the whole part is named. The ranges
+    /// stay inside the kept text, so a retention cut or a mid-character reveal cannot slice out of
+    /// bounds.
+    pub fn unspoken(&self, part: usize) -> impl Iterator<Item = std::ops::Range<usize>> + '_ {
+        let range = self.turn.part(part);
+        let available = self.part(part).0.len();
+        self.pacing.unspoken().filter_map(move |silent| {
+            let start = silent.start.max(range.start).saturating_sub(range.start);
+            let end = silent
+                .end
+                .min(range.end)
+                .saturating_sub(range.start)
+                .min(available);
+            (start < end).then_some(start..end)
+        })
+    }
 }
 
 impl fmt::Debug for Shown {

@@ -3,17 +3,27 @@ use std::time::{Duration, Instant};
 use kumochi_protocol::message::{RunId, SegmentId};
 
 use super::Pacing;
-use crate::speaker::Frontier;
+use crate::speaker::{Frontier, SEGMENT_WORDS};
 
 type Case = (&'static str, fn(&mut Pacing, Instant));
 
 fn level(started: Option<u32>, finished: Option<u32>) -> Frontier {
+    level_with(started, finished, &[])
+}
+
+fn level_with(started: Option<u32>, finished: Option<u32>, unspoken: &[u32]) -> Frontier {
+    let mut bits = [0; SEGMENT_WORDS];
+    for &id in unspoken {
+        let id = usize::try_from(id).expect("test segment id");
+        bits[id / 64] |= 1_u64 << (id % 64);
+    }
     Frontier {
         run: RunId(1),
         started: started.map(SegmentId),
         finished: finished.map(SegmentId),
         silent: false,
         heard: false,
+        unspoken: bits,
     }
 }
 
@@ -51,11 +61,145 @@ fn text_shows_as_playback_reaches_each_segment() {
 fn a_segment_with_no_audio_is_passed_over_and_pacing_goes_on() {
     let t0 = Instant::now();
     let mut pacing = spoken(t0);
-    pacing.frontier(level(None, Some(0)), ms(t0, 100));
+    pacing.frontier(level_with(None, Some(0), &[0]), ms(t0, 100));
     assert_eq!(
         (pacing.revealed(), pacing.deadline()),
         (5, Some(ms(t0, 1_000)))
     );
+    assert_eq!(pacing.unspoken().collect::<Vec<_>>(), vec![0..5]);
+}
+
+#[test]
+fn an_ordinary_gap_has_no_unspoken_text() {
+    let t0 = Instant::now();
+    let mut pacing = spoken(t0);
+    pacing.frontier(level(Some(0), None), ms(t0, 100));
+    pacing.frontier(level(Some(0), Some(0)), ms(t0, 200));
+    assert_eq!(
+        pacing.unspoken().collect::<Vec<_>>(),
+        Vec::<std::ops::Range<usize>>::new()
+    );
+}
+
+#[test]
+fn a_silent_segment_stays_unspoken_when_later_speech_starts() {
+    let t0 = Instant::now();
+    let mut pacing = spoken(t0);
+    // Segment 0 had no audio, and segment 1 is already presented before the first read.
+    pacing.frontier(level_with(Some(1), Some(0), &[0]), ms(t0, 100));
+    assert_eq!(pacing.revealed(), 10);
+    assert_eq!(pacing.unspoken().collect::<Vec<_>>(), vec![0..5]);
+    pacing.frontier(level_with(Some(1), Some(1), &[0]), ms(t0, 200));
+    assert_eq!(
+        pacing.unspoken().collect::<Vec<_>>(),
+        vec![0..5],
+        "finishing the audible segment adds nothing"
+    );
+}
+
+#[test]
+fn mixed_skips_name_only_their_own_text() {
+    let t0 = Instant::now();
+    let mut pacing = Pacing::default();
+    pacing.spoken();
+    for (id, end) in [(0, 5), (1, 10), (2, 15)] {
+        pacing.text(end, t0);
+        pacing.segment(SegmentId(id), u32::try_from(end).expect("test end"), t0);
+    }
+    pacing.frontier(level_with(Some(1), Some(2), &[0, 2]), t0);
+    assert_eq!(pacing.unspoken().collect::<Vec<_>>(), [0..5, 10..15]);
+}
+
+#[test]
+fn a_zero_length_silent_segment_names_nothing() {
+    let t0 = Instant::now();
+    let mut pacing = Pacing::default();
+    pacing.spoken();
+    pacing.text(5, t0);
+    pacing.segment(SegmentId(0), 5, t0);
+    pacing.segment(SegmentId(1), 5, t0);
+    pacing.frontier(level_with(Some(0), Some(1), &[1]), t0);
+    assert_eq!(
+        pacing.unspoken().collect::<Vec<_>>(),
+        Vec::<std::ops::Range<usize>>::new()
+    );
+}
+
+#[test]
+fn name_state_only_carries_announced_unspoken_segments() {
+    let t0 = Instant::now();
+    let mut pacing = Pacing::default();
+    pacing.spoken();
+    pacing.frontier(level_with(None, Some(0), &[0, 7]), t0);
+    assert_eq!(pacing.name_state(), ([0; SEGMENT_WORDS], 0));
+    pacing.text(5, t0);
+    pacing.segment(SegmentId(0), 5, t0);
+    let (bits, ends) = pacing.name_state();
+    assert_eq!(ends, 1);
+    assert_eq!(
+        bits,
+        [1, 0, 0, 0],
+        "an unannounced segment adds no fingerprint"
+    );
+}
+
+/// A drawing narration line is added to the reply without a `ReplySegment`. The next text
+/// segment's announced end covers the line and its own text, so no bit can name the line alone.
+/// shortcut: naming it needs a wire-level range for unsegmented text, which this correction does
+/// not add; the line stays hidden while the run is paced.
+#[test]
+fn an_unsegmented_prefix_has_no_range_of_its_own() {
+    let t0 = Instant::now();
+    let mut pacing = spoken(t0);
+    pacing.text(12, t0);
+    pacing.segment(SegmentId(0), 12, t0);
+    pacing.frontier(level(Some(0), Some(0)), t0);
+    assert_eq!(pacing.revealed(), 12);
+    assert_eq!(
+        pacing.unspoken().collect::<Vec<_>>(),
+        Vec::<std::ops::Range<usize>>::new()
+    );
+}
+
+#[test]
+fn unspoken_bits_wait_for_their_segment_end() {
+    let t0 = Instant::now();
+    let mut pacing = Pacing::default();
+    pacing.spoken();
+    pacing.text(10, t0);
+    pacing.frontier(level_with(Some(1), Some(1), &[1]), t0);
+    assert_eq!(
+        pacing.unspoken().collect::<Vec<_>>(),
+        Vec::<std::ops::Range<usize>>::new()
+    );
+    pacing.segment(SegmentId(0), 5, t0);
+    pacing.segment(SegmentId(1), 10, t0);
+    assert_eq!(pacing.unspoken().collect::<Vec<_>>(), vec![5..10]);
+}
+
+#[test]
+fn unspoken_bits_before_pacing_are_remembered() {
+    let t0 = Instant::now();
+    let mut pacing = Pacing::default();
+    pacing.frontier(level_with(None, Some(0), &[0]), t0);
+    pacing.spoken();
+    pacing.text(5, t0);
+    pacing.segment(SegmentId(0), 5, t0);
+    assert_eq!(pacing.unspoken().collect::<Vec<_>>(), vec![0..5]);
+}
+
+#[test]
+fn an_end_before_the_frontier_poll_names_the_whole_reply() {
+    let t0 = Instant::now();
+    let mut pacing = spoken(t0);
+    pacing.ended();
+    pacing.frontier(level_with(Some(1), Some(1), &[0, 1]), t0);
+    assert!(!pacing.paced());
+    assert_eq!(
+        pacing.unspoken().collect::<Vec<_>>(),
+        Vec::<std::ops::Range<usize>>::new()
+    );
+    assert_eq!(pacing.revealed(), 10);
 }
 
 #[test]

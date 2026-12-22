@@ -165,6 +165,121 @@ pub(super) fn spoken(document: &Document, names: Names) -> String {
     names.with(|names| diagram::spoken(document, names))
 }
 
+/// The drawn text of each of `ranges` of the answer's Markdown `source`, as `read` renders the
+/// whole document (`full` is its `plain_text`). A range edge can fall inside a mark, so each edge
+/// is read both as written and with the streaming reader, which closes the syntax open there.
+/// A reading counts only when it is a prefix of the drawn whole. When the readers disagree, the
+/// streaming one wins only if it dropped no letters: an image's alt text or a link address is not
+/// drawn where the source puts it. A range no reading maps confidently is left out, so the name
+/// never carries source marks or another segment's words.
+pub(super) fn plain_ranges(
+    source: &str,
+    ranges: impl IntoIterator<Item = std::ops::Range<usize>>,
+    full: &str,
+) -> String {
+    let mut out = String::new();
+    for range in ranges {
+        if range.start >= range.end {
+            continue;
+        }
+        if range.start == 0 && range.end == source.len() {
+            out.push_str(full);
+            continue;
+        }
+        let normal_start = prefix_text(source, range.start, Read::Written);
+        let normal_end = prefix_text(source, range.end, Read::Written);
+        let streaming_start = prefix_text(source, range.start, Read::Streaming);
+        let streaming_end = prefix_text(source, range.end, Read::Streaming);
+        let normal = boundary_range(full, source, &range, &normal_start, &normal_end);
+        let streaming = boundary_range(full, source, &range, &streaming_start, &streaming_end);
+        let same_letters = letters(&normal_start).eq(letters(&streaming_start))
+            && letters(&normal_end).eq(letters(&streaming_end));
+        // The written reading is the parse that made `full`; when it maps, it is the answer.
+        // Streaming only repairs a boundary the written parse cannot map (an open mark), and
+        // never overrides valid written text: repair may drop a literal `*`, an emoji, a mark.
+        let drawn = match (normal, streaming) {
+            (Some(normal), _) => Some(normal),
+            (None, Some(streaming)) if same_letters => Some(streaming),
+            _ => None,
+        };
+        if let Some((start, end)) = drawn {
+            out.push_str(full.get(start..end).unwrap_or_default());
+        }
+    }
+    out
+}
+
+/// Where the drawn prefix at each end of `range` puts it in `full`. A parser trims the trailing
+/// whitespace of a prefix; the whitespace a following word shows is put back, so a range that
+/// starts or ends between two sentences keeps exactly the space the drawing has, while a block's
+/// closing newline stays syntax.
+fn boundary_range(
+    full: &str,
+    source: &str,
+    range: &std::ops::Range<usize>,
+    start_text: &str,
+    end_text: &str,
+) -> Option<(usize, usize)> {
+    let start = boundary_at(full, source, range.start, start_text)?;
+    let end = boundary_at(full, source, range.end, end_text)?;
+    (start <= end).then_some((start, end))
+}
+
+fn boundary_at(full: &str, source: &str, boundary: usize, text: &str) -> Option<usize> {
+    let trimmed = text.trim_end_matches(char::is_whitespace);
+    if !full.starts_with(trimmed) {
+        return None;
+    }
+    // Whitespace before a boundary that another word follows is drawn (a sentence's space, a
+    // kept line break). Whitespace at a block's edge is the syntax that ends it, and the drawn
+    // block does not carry it.
+    let followed_by_word = source
+        .get(boundary..)?
+        .chars()
+        .next()
+        .is_some_and(|c| !c.is_whitespace());
+    let source_space = if followed_by_word {
+        source
+            .get(..boundary)?
+            .chars()
+            .rev()
+            .take_while(|c| c.is_whitespace())
+            .map(char::len_utf8)
+            .sum::<usize>()
+    } else {
+        0
+    };
+    let full_space = full
+        .get(trimmed.len()..)?
+        .chars()
+        .take_while(|c| c.is_whitespace())
+        .map(char::len_utf8)
+        .sum::<usize>();
+    Some(trimmed.len() + source_space.min(full_space))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Read {
+    /// The source as written, for a settled answer.
+    Written,
+    /// The source with the syntax open at its end closed, as a streaming reply is drawn.
+    Streaming,
+}
+
+fn prefix_text(source: &str, end: usize, read: Read) -> String {
+    let mut options = options();
+    options.streaming = read == Read::Streaming;
+    Parser::new()
+        .options(options)
+        .plugin(diagram::Finished)
+        .markdown(source.get(..end).unwrap_or_default())
+        .plain_text()
+}
+
+fn letters(text: &str) -> impl Iterator<Item = char> + '_ {
+    text.chars().filter(|c| c.is_alphanumeric())
+}
+
 /// A settled row's answer, read again only when its body changes.
 pub(super) fn document(body: Memo<(SharedString, bool)>) -> Memo<Document> {
     computed(move || body.with(|(s, _)| read(s)))
@@ -885,5 +1000,71 @@ mod tests {
         let answer = read("Notes\n===\n===\n<https://example.test>\n-");
         assert_eq!(answer.plain_text(), "Notes\n\n=== https://example.test");
         assert_eq!(link_urls(&answer), ["https://example.test"]);
+    }
+
+    #[test]
+    fn a_range_is_named_by_its_drawn_words_not_its_marks() {
+        let source = "**Hello. World.**";
+        let full = read(source).plain_text();
+        assert_eq!(plain_ranges(source, Some(0..8), &full), "Hello.");
+        assert_eq!(plain_ranges(source, Some(8..17), &full), " World.");
+
+        let source = "[Hello. World.](https://x.example) tail. More.";
+        let full = read(source).plain_text();
+        assert_eq!(plain_ranges(source, Some(0..7), &full), "Hello.");
+        assert_eq!(plain_ranges(source, Some(7..40), &full), " World. tail.");
+        assert_eq!(plain_ranges(source, Some(40..46), &full), " More.");
+
+        let source = "`Hello. World.` tail. More.";
+        let full = read(source).plain_text();
+        assert_eq!(plain_ranges(source, Some(0..7), &full), "Hello.");
+        assert_eq!(plain_ranges(source, Some(7..21), &full), " World. tail.");
+
+        let source = "Escaped \\*star. More.";
+        let full = read(source).plain_text();
+        assert_eq!(plain_ranges(source, Some(0..15), &full), "Escaped *star.");
+    }
+
+    #[test]
+    fn a_written_reading_keeps_literal_punctuation() {
+        let source = "Use * literally and **bold**";
+        let full = read(source).plain_text();
+        assert_eq!(full, "Use * literally and bold");
+        assert_eq!(plain_ranges(source, Some(0..5), &full), "Use *");
+        assert_eq!(plain_ranges(source, Some(4..9), &full), "* lit");
+
+        let source = "a 😀 **b**";
+        let full = read(source).plain_text();
+        assert_eq!(plain_ranges(source, Some(0..6), &full), "a 😀");
+        assert_eq!(plain_ranges(source, Some(0..7), &full), "a 😀 ");
+    }
+
+    #[test]
+    fn an_unmapped_range_is_left_out_rather_than_named_by_source() {
+        let source = "![alt. text](img.png) tail. More.";
+        let full = read(source).plain_text();
+        assert_eq!(plain_ranges(source, Some(0..6), &full), "");
+        assert_eq!(plain_ranges(source, Some(6..27), &full), "");
+        assert_eq!(
+            plain_ranges(source, Some(0..27), &full),
+            "alt. text tail.",
+            "a whole image is drawn by its alt text"
+        );
+
+        let source = "| a. b | c |\n|---|---|\n| d. e | f |\n\nAfter. Text.";
+        let full = read(source).plain_text();
+        assert_eq!(plain_ranges(source, Some(0..4), &full), "");
+        assert_eq!(plain_ranges(source, Some(4..13), &full), "");
+        assert_eq!(plain_ranges(source, Some(0..36), &full), "a. b\tc\nd. e\tf");
+        assert_eq!(plain_ranges(source, Some(36..43), &full), "\n\nAfter.");
+        assert_eq!(plain_ranges(source, Some(43..49), &full), " Text.");
+    }
+
+    #[test]
+    fn a_whole_range_is_the_documents_plain_text() {
+        let source = "# Plan\n\nName: **Kumo**";
+        let full = read(source).plain_text();
+        assert_eq!(plain_ranges(source, Some(0..source.len()), &full), full);
+        assert_eq!(plain_ranges(source, Some(0..0), &full), "");
     }
 }

@@ -3,11 +3,12 @@
 //! one deadline.
 
 use std::collections::VecDeque;
+use std::ops::Range;
 use std::time::{Duration, Instant};
 
 use kumochi_protocol::message::SegmentId;
 
-use crate::speaker::Frontier;
+use crate::speaker::{Frontier, SEGMENT_WORDS};
 
 /// shortcut: the three fail-open waits are guesses, tuned at the desk on the reference machine.
 const LATE: Duration = Duration::from_secs(1);
@@ -28,6 +29,10 @@ pub struct Pacing {
     reached: usize,
     started: Option<SegmentId>,
     finished: Option<SegmentId>,
+    /// Segments the worker reports completed with no presented audio, by segment id.
+    unspoken: [u64; SEGMENT_WORDS],
+    /// Announced segment ends in delivered bytes, ascending by id.
+    ends: Vec<(SegmentId, usize)>,
     /// When the voice last went idle, once it has spoken.
     idle_from: Option<Instant>,
     /// When the newest started segment began, while it plays.
@@ -90,6 +95,7 @@ impl Pacing {
             return;
         }
         self.last = Some((segment, end));
+        self.ends.push((segment, end));
         self.waiting.push_back((segment, end, now));
         self.reach();
     }
@@ -109,6 +115,9 @@ impl Pacing {
             self.busy_from = Some(now);
         }
         self.finished = self.finished.max(level.finished);
+        for (bits, level) in self.unspoken.iter_mut().zip(level.unspoken) {
+            *bits |= level;
+        }
         // A segment that started and finished between two reads still ended a busy voice.
         if self.idle() {
             self.busy_from = None;
@@ -151,6 +160,49 @@ impl Pacing {
     #[must_use]
     pub fn paced(&self) -> bool {
         self.state == State::Paced
+    }
+
+    /// The delivered byte ranges of the reply whose segments completed with no audio presented,
+    /// ascending and merged. Empty unless the run is paced. A range is clipped to what may show,
+    /// so a bit that arrives before its segment's end or reveal names nothing yet.
+    #[must_use]
+    pub fn unspoken(&self) -> Unspoken<'_> {
+        Unspoken {
+            ends: if self.state == State::Paced {
+                &self.ends
+            } else {
+                &[]
+            },
+            bits: &self.unspoken,
+            shown: self.revealed(),
+            index: 0,
+            start: 0,
+        }
+    }
+
+    /// What the accessible name depends on while paced: the unspoken bits and how many segment
+    /// ends are known. The shell's pacing fingerprint carries this, so a skip-only change
+    /// refreshes the name even when the visible text does not move.
+    #[must_use]
+    pub fn name_state(&self) -> ([u64; SEGMENT_WORDS], usize) {
+        if self.state != State::Paced {
+            return ([0; SEGMENT_WORDS], 0);
+        }
+        // Bits for a segment no `ReplySegment` announced cannot name anything, so they do not
+        // belong in the fingerprint that decides whether to publish the row again.
+        let mut bits = [0; SEGMENT_WORDS];
+        for &(id, _) in &self.ends {
+            if !unspoken_bit(&self.unspoken, id) {
+                continue;
+            }
+            let Ok(index) = usize::try_from(id.0) else {
+                continue;
+            };
+            if let Some(word) = bits.get_mut(index / 64) {
+                *word |= 1_u64 << (index % 64);
+            }
+        }
+        (bits, self.ends.len())
     }
 
     /// When to call `tick` next.
@@ -201,6 +253,54 @@ impl Pacing {
         self.waiting = VecDeque::new();
         self.hidden = VecDeque::new();
     }
+}
+
+/// The ranges [`Pacing::unspoken`] yields, ascending and merged.
+pub struct Unspoken<'a> {
+    ends: &'a [(SegmentId, usize)],
+    bits: &'a [u64; SEGMENT_WORDS],
+    shown: usize,
+    index: usize,
+    start: usize,
+}
+
+impl Iterator for Unspoken<'_> {
+    type Item = Range<usize>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        while let Some(&(id, end)) = self.ends.get(self.index) {
+            let start = self.start;
+            self.start = end;
+            self.index += 1;
+            if !unspoken_bit(self.bits, id) {
+                continue;
+            }
+            let mut range = start..end.min(self.shown);
+            if range.start >= range.end {
+                continue;
+            }
+            while let Some(&(next_id, next_end)) = self.ends.get(self.index) {
+                if !unspoken_bit(self.bits, next_id) {
+                    break;
+                }
+                self.start = next_end;
+                self.index += 1;
+                range.end = next_end.min(self.shown);
+                if range.end < next_end {
+                    break;
+                }
+            }
+            return Some(range);
+        }
+        None
+    }
+}
+
+fn unspoken_bit(bits: &[u64; SEGMENT_WORDS], id: SegmentId) -> bool {
+    usize::try_from(id.0).is_ok_and(|id| {
+        bits.get(id / 64)
+            .is_some_and(|word| word & (1_u64 << (id % 64)) != 0)
+    })
 }
 
 #[cfg(test)]

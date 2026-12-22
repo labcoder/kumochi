@@ -2063,8 +2063,22 @@ brain's revoke, a stopped worker), silent playback, a bad hint, 1 s of idle voic
 segment waiting, 3 s of idle voice with text hidden, or 32 s with a segment started and nothing
 finishing. The output owner's changes wake the pump with a `Tick`; every settle reads the
 session's frontier and the run's one deadline, and asks to be woken at it. A run with no
-`ReplySpeech` streams as before. Not yet: while Kumochi speaks a reply, a screen reader still hears its paced
-reveals, so it can hear the reply twice (OSC-1410).
+`ReplySpeech` streams as before. The regular Windows and macOS NativeShell builds pace queued
+spoken replies when Talk back and playback are available; they do not need step-by-step drawing
+narration. While speech paces a reply, the live row starts with just its speaker's name instead
+of adding each audible reveal. The stored parts before work rows use the same rule. A segment
+that completes with no audio presented had no sound, so the voice
+will never say it: its own delivered text joins the name then, and stays there when later
+segments play or an ordinary gap passes. A segment with any presented audio adds nothing, and a
+bits-only frontier update still refreshes the name even when the revealed text does not move.
+Each stored part observes its own shown text, cut and clipped unspoken ranges together. Later
+speech that leaves those inputs alone neither reparses the part nor rebuilds its name.
+The name is the drawn text, not the Markdown source: a stored rich part maps its unspoken ranges
+through the same parse as the rendered answer, and a range whose mapping is ambiguous (an image's
+alt text, a table) is left out rather than read as source. Text the brain adds without a segment
+(drawing narration) has no bit and no announced end, so it stays outside this name while the run
+is paced; naming it needs a wire-level range, which this correction does not add. Once the run ends
+or pacing opens (a mute, a stop or a fail-open), the name follows the whole text again.
 
 A turn's work shows in an activity row (`chat_view/work.rs`, projected in
 [chat-rows.md](chat-rows.md#a-turns-work)): NativeShell's `collapsible` under a `button` whose
@@ -4666,7 +4680,12 @@ needs the text measured and laid out at one width, so while it writes the reply 
 85% of the list wide instead of shrinking to its text.
 The reply's accessible name reads the latest body on mount and focus/selection,
 then at most every 500 ms while writing, independently of animation frames.
-Completion and privacy retirement bypass that timer.
+Completion and privacy retirement bypass that timer. A paced reveal does not add audible words to
+the name. Silent words stay in the name across later audible segments and ordinary gaps; an
+opened run names the whole text. On Windows that name is the UIA Name of the row's Group (the
+append text view is a UIA Text with the same name), and a change raises a name property change
+in the platform's batch; on the Mac it is the group's `AXLabel` and the static text's `AXValue`.
+Real screen-reader behavior isn't verified by the tests.
 
 Windows retains a text selection through an append only for a named, mounted streaming answer.
 Its `nsh:append:` identity includes the conversation lifetime, thread and run. Rewriting the body,
