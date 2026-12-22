@@ -190,7 +190,7 @@ fn an_intake_before_the_deadline_returns_its_own_answer() {
     static READING: AtomicBool = AtomicBool::new(false);
     let read = until(&READING, &by(soon()), || Ok(Zeroizing::new(vec![1, 2])));
     assert_eq!(read.map(|input| input.to_vec()), Ok(vec![1, 2]));
-    let refused = until(&READING, &by(soon()), || {
+    let refused = until::<()>(&READING, &by(soon()), || {
         Err(SealError::Unreadable(Unread::Failed))
     });
     assert_eq!(
@@ -202,7 +202,7 @@ fn an_intake_before_the_deadline_returns_its_own_answer() {
 #[test]
 fn an_intake_that_panics_is_unavailable() {
     static READING: AtomicBool = AtomicBool::new(false);
-    let panicked = until(&READING, &by(soon()), || panic!("the intake failed"));
+    let panicked = until::<()>(&READING, &by(soon()), || panic!("the intake failed"));
     assert_eq!(panicked.map(drop), Err(SealError::Unavailable));
     let after = until(&READING, &by(soon()), || Ok(Zeroizing::new(vec![1])));
     assert_eq!(after.map(|input| input.to_vec()), Ok(vec![1]));
@@ -214,7 +214,7 @@ fn a_new_intake_is_busy_while_a_reader_still_runs() {
     let (began, running) = mpsc::channel::<()>();
     let (release, held) = mpsc::channel::<()>();
     let first = thread::spawn(move || {
-        until(&READING, &by(soon()), move || {
+        until::<()>(&READING, &by(soon()), move || {
             began.send(()).expect("the test listens");
             held.recv().expect("released");
             Err(SealError::Unreadable(Unread::Failed))
@@ -365,4 +365,12 @@ fn a_stopped_reader_is_cancelled_again_until_it_ends_for_a_bounded_time() {
     assert!(took >= RECANCEL && took < RECANCEL * 10, "{took:?}");
     assert!(!stuck.is_finished());
     drop(release);
+}
+
+/// Picked bytes are kept out of the shell's crash dumps while held. Mutation: no registration.
+#[test]
+fn picked_bytes_are_kept_out_of_crash_dumps() {
+    let picked = read(Cursor::new([1; 10]), 10, &by(soon())).unwrap();
+    assert_eq!(picked.excluded(), cfg!(windows));
+    assert_eq!(*picked, [1; 10]);
 }

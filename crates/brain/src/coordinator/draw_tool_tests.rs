@@ -46,7 +46,9 @@ fn offered(sources: Vec<ThreadId>) -> Coordinator {
         panic!("ready");
     };
     ready.trusted_draw = false;
-    ready.images = vec![kumochi_protocol::message::ModelSlug::new("gpt-fixture").expect("slug")];
+    let model = super::routes::info("gpt-fixture");
+    ready.images = vec![model.slug.clone()];
+    ready.models = vec![model];
     core
 }
 

@@ -3,6 +3,8 @@
 //! forward; the shell's activation message comes then too. Either one says only that the front may
 //! have changed: whoever listens reads what is in front, and `app_switch` decides what it means.
 
+use std::cell::Cell;
+
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -12,15 +14,24 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{Error, PCWSTR, Result, w};
 
+thread_local! {
+    static LISTENING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Whether a [`Listener`] runs on this thread, so a second reader needs none of its own.
+pub(super) fn listening() -> bool {
+    LISTENING.get()
+}
+
 /// A message-only window registered for the shell's messages until it is dropped.
 #[derive(Debug)]
-pub(super) struct Listener(HWND);
+pub struct Listener(HWND);
 
 impl Listener {
     /// Calls `route` on this thread, between its messages, each time a window is activated.
     /// # Errors
     /// Windows refused the shell's message number, the window or its registration.
-    pub(super) fn new(route: &'static fn()) -> Result<Self> {
+    pub fn new(route: &'static fn()) -> Result<Self> {
         if shell_message() == 0 {
             return Err(Error::from_thread());
         }
@@ -47,6 +58,7 @@ impl Listener {
         let routed = unsafe { SetWindowSubclass(window, Some(heard), 1, route) }.as_bool();
         // SAFETY: this thread's live window.
         if routed && unsafe { RegisterShellHookWindow(window) }.as_bool() {
+            LISTENING.set(true);
             Ok(listener)
         } else {
             Err(Error::from_thread())
@@ -54,8 +66,10 @@ impl Listener {
     }
 
     /// Delivers the shell's message with `code`.
-    #[cfg(test)]
-    pub(super) fn say(&self, code: u32) {
+    /// # Panics
+    /// Never: a shell code fits a message.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn say(&self, code: u32) {
         use windows::Win32::UI::WindowsAndMessaging::SendMessageW;
 
         let code = WPARAM(usize::try_from(code).expect("a small code"));
@@ -66,6 +80,7 @@ impl Listener {
 
 impl Drop for Listener {
     fn drop(&mut self) {
+        LISTENING.set(false);
         // SAFETY: this thread's own window; a registration that never happened is only refused.
         let _registered = unsafe { DeregisterShellHookWindow(self.0) };
         // SAFETY: as above, for the subclass.

@@ -13,7 +13,8 @@ use kumochi_protocol::message::{
 use kumochi_shell_core::custody::Veto;
 use kumochi_shell_core::link::{LinkEvent, PageSend, Session, policy};
 use kumochi_shell_core::presence::wanted::{Generation, Tab};
-use kumochi_shell_core::runs::{Applied, Runs, Shown, Target};
+use kumochi_shell_core::runs::{Applied, Runs, ScreenTarget, Shown, Target};
+use kumochi_shell_core::settings::Settings;
 use kumochi_shell_core::strings::{Strings, Text};
 use kumochi_shell_core::tasks::{self as task_intent, Open, Sleeping};
 use kumochi_shell_core::threads::chat::{
@@ -232,6 +233,8 @@ struct Model {
     pace_at: Option<Instant>,
     /// The model choice's deadline the pump was last asked to wake for.
     choice_at: Option<Instant>,
+    /// The screen request epoch the pump last asked under.
+    screen_asked: u64,
     /// The live reply's rows and reveal as last published, so a reveal by any path shows.
     published: Option<Paced>,
     compose: compose::Compose,
@@ -479,6 +482,7 @@ impl Chat {
             retry_at: None,
             pace_at: None,
             choice_at: None,
+            screen_asked: 0,
             published: None,
             compose: compose::Compose::default(),
             overview: tasks::Pump::default(),
@@ -640,6 +644,15 @@ impl Chat {
 
     pub(super) fn runs(&self) -> Ref<'_, Runs> {
         Ref::map(self.0.borrow(), |m| &m.runs)
+    }
+
+    /// A loan changes input routing without changing the visible conversation.
+    pub(super) fn screen_runs(&self) -> Option<Ref<'_, Runs>> {
+        Ref::filter_map(self.0.borrow(), |m| m.lent.is_none().then_some(&m.runs)).ok()
+    }
+
+    pub(super) fn screen_request_target<'a>(&self, settings: &'a Settings) -> ScreenTarget<'a> {
+        self.0.borrow().screen_request_target(settings)
     }
 
     /// The working task a hold stops once its words are sent, by name; empty when unnamed.
@@ -1109,7 +1122,6 @@ impl Shell {
 
     pub(super) fn chat_settle(&mut self, now: Instant) {
         self.send_preview_cancels();
-        self.model_settle(now);
         self.follow_drawn();
         self.pace(now);
         // A host lost this turn moves the target first, so custody follows where input is now.
@@ -1135,9 +1147,14 @@ impl Shell {
             self.owed.push(Owed::Next(Next::Wake(now)));
         }
         self.send_preview_cancels();
+        self.settle_compose_input();
+        self.follow_task_intent(now);
         self.compose_settle(now);
         self.tasks_settle(now);
         self.issues_settle();
+        // Last, once every retarget above has moved the selection: the request is scheduled
+        // from the target as it now stands, not the one the settle opened on.
+        self.model_settle(now);
         let mut model = self.chat.0.borrow_mut();
         let chat = chat == Some(true) && model.threads.open.is_some();
         let tasks = tasks == Some(true);

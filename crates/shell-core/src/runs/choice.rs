@@ -175,7 +175,9 @@ impl Tracker {
     }
 
     /// The message wasn't sent: a read is owed again, and a write leaves the choice unsettled.
-    pub(super) fn unsent(&mut self, message: &ControlToBrain) {
+    /// Both retry at the same `MODEL_READ_RETRY` deadline as a failed read, so the owner has an
+    /// instant to wake at; nothing else would wake it while the queue stays full.
+    pub(super) fn unsent(&mut self, message: &ControlToBrain, now: Instant) {
         match message {
             ControlToBrain::ReadModel { request, .. }
                 if self.read.is_some_and(|(id, ..)| id == *request) =>
@@ -183,11 +185,14 @@ impl Tracker {
                 self.read = None;
                 self.wanted = true;
             }
-            ControlToBrain::ThreadOp(ThreadOp::SetModel { request, .. }) => {
+            ControlToBrain::ThreadOp(ThreadOp::SetModel { request, .. })
+                if self.write.is_some_and(|(id, ..)| id == *request) =>
+            {
                 self.lose_write(*request);
             }
-            _ => {}
+            _ => return,
         }
+        self.retry_at = Some(now + MODEL_READ_RETRY);
     }
 
     fn lose_write(&mut self, request: u32) {
