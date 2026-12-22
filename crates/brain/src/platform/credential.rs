@@ -193,6 +193,20 @@ pub(crate) fn native_session_lock_path() -> Result<std::path::PathBuf, Credentia
     }
 }
 
+/// This user's account on this machine, for a diagnostic mode to bind an approval to.
+#[cfg(debug_assertions)]
+pub(crate) fn account_here() -> Option<String> {
+    #[cfg(windows)]
+    {
+        let user = kumochi_storage::user_sid().ok()?;
+        Some(format!("{user}\0{}", std::env::var("COMPUTERNAME").ok()?))
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
 /// Replaces the instance capability for the given session.
 ///
 /// # Errors

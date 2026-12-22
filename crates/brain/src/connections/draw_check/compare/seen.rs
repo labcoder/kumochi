@@ -10,14 +10,14 @@ use kumochi_scene::layout::{DEFAULT_CANVAS, LayoutState, SurfaceGeometry, recove
 use kumochi_scene::record::{Align, Rgb, Surface};
 use kumochi_scene::theme::Theme;
 use kumochi_scene::{
-    Admission, CallState, ErrorCode, Frame, GlobalBudget, Handle, Others, Record,
+    Admission, CallState, ErrorCode, Frame, GlobalBudget, Handle, Op, Others, Record,
     ReplacementAdmission, ReplacementDisposition, SceneEvent, SceneState, SceneView, Step,
     StepError, refuse_three_dimensional, screen,
 };
 use serde_json::Value;
 
 use super::cases::{Expected, Given, Hue};
-use crate::connections::marks_check::{DISPLAY, SCREEN_SIZE};
+use crate::connections::marks_check::{DISPLAY, SCREEN_SIZE, boxes_row};
 use crate::dispatch::validate_draw;
 use crate::drawing::CallError;
 
@@ -118,6 +118,25 @@ impl Stage {
             Bound::None => Err(StepError::new(ErrorCode::BeforeBegin).into()),
             Bound::New(_) | Bound::Held(_) => Ok(()),
         }
+    }
+
+    /// Whether all that is left on screen is one box over the asked row.
+    pub(super) fn boxes_row(&self) -> bool {
+        let mut left = self
+            .scenes
+            .iter()
+            .flat_map(|scene| scene.objects().map(move |(id, ..)| (scene, id)));
+        let (Some((scene, id)), None) = (left.next(), left.next()) else {
+            return false;
+        };
+        scene
+            .recovery_log()
+            .iter()
+            .flat_map(|event| match event {
+                SceneEvent::Step { step, .. } => step.put.iter(),
+                _ => [].iter(),
+            })
+            .any(|op| matches!(op, Op::Highlight(mark) if mark.id == *id && boxes_row(mark)))
     }
 
     /// Commits a step, a new scene's first one with the drawings it replaces, and returns the

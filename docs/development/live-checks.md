@@ -660,21 +660,34 @@ account.
 
 `cargo xtask live draw compare <tool.json>` compares the built-in `draw` tool with one read from a
 file, on eight made-up questions, over the dev ChatGPT connection (`gpt-6-luna`, low effort) and
-the dev Anthropic key (`claude-haiku-5-5`, its own default effort). Nothing the product sends
+the dev Anthropic key (`claude-sonnet-5-6`, its own default effort). Nothing the product sends
 changes: only this debug mode reads the file. It is dry by default. Run it with a budget only in a
 live turn the owner approved, from the reviewed head.
 
 ```bash
-cargo xtask live draw compare tool.json                 # builds every body, sends nothing
+cargo xtask live draw compare tool.json                 # says what's connected, sends nothing
 cargo xtask live draw compare tool.json --budget 32     # each question once per tool and account
 cargo xtask live draw compare tool.json --budget 4 --only chatgpt/group,chatgpt/group
 ```
 
+**Nothing can be sent yet.** The approval names one machine and Dev profile by digest (`PLACE` in
+`compare/ledger.rs`), and none is set. A dry run builds every request, then prints that machine's
+digest as `place=` and whether each account is connected; it opens no connection. Setting `PLACE`
+is a reviewed change to the code.
+
 - The file holds `{"description": …, "parameters": {…}}` and nothing else. Both parts reach the
   provider in place of the built-in ones; the brain still parses the same records.
-- Each question goes out twice per account, once with each tool, from the same starting state, and
-  the tool that goes first alternates. An answer is one request: a draw call gets no result and no
-  continuation. `--only` names `account/case` pairs; a pair named twice is asked twice.
+- Each question goes out twice per account, once with each tool, from the same starting state. The
+  tool that goes first alternates, and a later run goes on from there. An answer is one request: a
+  draw call gets no result and no continuation. `--only` names `account/case` pairs; a pair named
+  twice is asked twice.
+- Both accounts must be connected before anything is sent, whatever `--only` names. This reads the
+  vault only: no probe and no renewal. `sign-in-due` means the ChatGPT sign-in is about to expire;
+  `cargo xtask live account` renews it.
+- An answer may cost at most 4,096 output tokens. The Anthropic request says so, and the model's
+  thinking counts, so it can be cut before its drawing is whole. ChatGPT requests
+  carry no such limit, so its answer is cut off after 14 KiB of streamed text and arguments, about
+  4,096 tokens. Its hidden reasoning isn't in the stream, so that isn't counted.
 - An answer's draw calls are played through the product's parser, order guard, stamp, admission and
   layout. The score compares what the finished drawing shows with a fixed list in
   `compare/cases.rs`: its painted labels, what its arrows join, plain colours, table cells, bars and
@@ -693,33 +706,47 @@ cargo xtask live draw compare tool.json --budget 4 --only chatgpt/group,chatgpt/
 
 **The approval is counted on disk.** Every request adds a line to
 `%LOCALAPPDATA%\kumochi-dev-draw-compare.ledger` and flushes it before the connection opens. It
-allows 24 per account, 48 in all, across every run: a failed or repeated request counts, nothing is
-refunded, and `--budget` can only lower what one run spends. The vault's session lock keeps
-a second run out, and a line it can't read stops every later run. No build, new run folder or erased profile
-resets it. Only a person deletes it, when the owner approves another comparison. It counts one
-machine's requests, so run a comparison on one machine.
+allows 24 per account, 48 in all, across every run: a failed, cut or repeated request counts,
+nothing is refunded, and `--budget` can only lower what one run spends. The first request also
+records the place and the tool file's digest. Another machine, another profile, a changed tool file
+or a line it can't read stops every later run. The vault's session lock keeps a second run out. No
+build, new run folder or erased profile resets it. Only a person deletes it, when the owner
+approves another comparison.
 
 Nothing is retried. A refused account, a failed connection, a reply over two minutes or any other
 provider refusal ends the run, and the questions left print `result=not-run`; send those later with
-`--only`. So does the runner's 30-minute limit, which keeps the lines, drawings and count so far. A reply cut at the output limit is that answer's result, and the run goes on.
+`--only`. So does the runner's 30-minute limit, which keeps the lines, drawings and count so far. A
+reply cut at the output limit is that answer's result, and the run goes on. A question isn't
+started unless both tools can still be asked it.
 
-The brain prints one line per request, then passes per tool and what the approval has left. `input`
-is uncached input, `cached` and `written` are cache reads and writes, and a count the provider
-didn't report is `unknown`. The lines hold fixed words, counts, error codes and schema paths only.
-The run folder keeps the finished drawings as `drawings.html`, over the generated screen where there
-was one, for a person to look at.
+The brain prints one line per request, then a summary per tool and what the approval has left.
+`pairs` counts the questions both tools finished on that account, and `passed` counts only those, so
+an answer whose counterpart never finished shows in `starts` alone. `input` is uncached input,
+`cached` and `written` are cache reads and writes, and a count the provider didn't report is
+`unknown`. The lines hold fixed words, counts, error codes, digests and schema paths only. The run
+folder keeps the finished drawings as `drawings.html`, over the generated screen where there
+was one, for a person to look at. A dry run prints:
+
+```text
+summary planned=32 built-in-bytes=41288 file-bytes=12000 result=dry
+summary place=<64 hex digits> tool=<64 hex digits>
+summary account=chatgpt result=connected
+summary account=anthropic-key result=not-connected
+```
+
+A run with a budget prints the last two lines, then:
 
 ```text
 case=group account=chatgpt tool=file starts=1 input=212 cached=3712 written=0 output=418 draws=1 ms=6120 result=pass
 case=group account=anthropic-key tool=file starts=1 input=190 cached=0 written=3650 output=377 draws=1 ms=4010 result=fail missing=links
-summary account=chatgpt tool=file passed=8 starts=8
+summary account=chatgpt tool=file pairs=8 passed=8 starts=8
 summary approval chatgpt=16/24 anthropic-key=16/24 total=32/48
 ```
 
 Exit 0 means every question was worked through, not that every answer passed. 10–17 are the
-preflight, 13 also when an account this run needs isn't connected, 18 a tool file or body that
-couldn't be used, and 19 a ledger that couldn't be; all of those sent nothing. 20 and 21 are as for
-`draw`.
+preflight, 13 also when either account isn't connected, 18 a tool file or body that couldn't be
+used, and 19 an approval that doesn't cover this machine, profile or tool file, or a ledger that
+couldn't be read; all of those sent nothing. 20 and 21 are as for `draw`.
 
 ## `voice-fetch`
 

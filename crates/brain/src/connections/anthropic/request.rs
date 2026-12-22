@@ -58,6 +58,15 @@ impl MessagesBody {
         Ok(Self(Secret::new(bytes), true))
     }
 
+    /// This body with a lower output cap, for a live check's smaller allowance.
+    #[cfg(debug_assertions)]
+    pub(crate) fn capped(&self, max_tokens: u64) -> Result<Self, Failure> {
+        let mut request = literal(self.bytes()).map_err(|_| Failure::Request)?;
+        request["max_tokens"] = max_tokens.into();
+        let bytes = encode(&request, MAX_REQUEST_BYTES).map_err(|()| Failure::Request)?;
+        Ok(Self(Secret::new(bytes), self.1))
+    }
+
     /// Whether the body carries a picture, which only a lease with a picture grant may write.
     pub(super) fn pictured(&self) -> bool {
         self.1

@@ -3,6 +3,8 @@
 //! eight questions in [`cases`], through the user's own `ChatGPT` connection and Anthropic key.
 //! Each answer is one request, counted on disk before it's sent ([`ledger`]) and never retried,
 //! played as the product plays a call and scored on what the finished drawing shows ([`seen`]).
+//! The approval holds for one machine, Dev profile and tool file, and nothing is sent until it
+//! names them.
 //! It prints fixed words, counts and error codes only, never the model's text or arguments. The
 //! run's folder keeps the finished drawings as `drawings.html`; every question and screen in it
 //! is made up.
@@ -26,10 +28,12 @@ use kumochi_protocol::message::{ConnectionKind, ModelChoice, ModelSlug, RunId};
 use kumochi_scene::SceneState;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
+use sha2::{Digest as _, Sha256};
+use tokio::sync::Notify;
 use zeroize::Zeroizing;
 
 use self::cases::{CASES, Case, Given, SAVED, SAVED_ASK, Want};
-use self::ledger::{Ledger, TOTAL};
+use self::ledger::{Grant, Ledger, Refused, TOTAL, approved};
 use self::seen::{Painted, Seen, Stage};
 use super::{EFFORT, INSTRUCTIONS, REFUSED, STOPPED, UNBUILT};
 use crate::connections::anthropic::error::{Failure as KeyFailure, Kind};
@@ -41,7 +45,7 @@ use crate::connections::catalog::DEFAULT_SLUG;
 use crate::connections::clock::{Clock as _, SystemClock};
 use crate::connections::error::VaultError;
 use crate::connections::marks_check::{
-    DISPLAY, SCREEN_SIZE, account_refusal, boxes_row, error_screen, outcome, row_screen,
+    DISPLAY, SCREEN_SIZE, account_refusal, error_screen, outcome, row_screen,
 };
 use crate::connections::model::budget::Budget;
 use crate::connections::model::conn::{Connect, ModelClient, Tls};
@@ -59,15 +63,22 @@ use crate::dispatch::model_schemas;
 use crate::drawing::{CallEnd, Remaining};
 use crate::engines::anthropic::{Mapper, encode::admitted_body};
 use crate::engines::responses::{Round, body, wipe_images};
-use crate::engines::{CallId, DRAW, Finish, Tokens, TurnEvent};
-use crate::platform::credential::{admitted_store, native_session_lock_path};
+use crate::engines::{CallId, DRAW, Finish, Tokens, ToolName, TurnEvent};
+use crate::platform::credential::{account_here, admitted_store, native_session_lock_path};
 
-/// The key's model: the newest Haiku a key user can pick.
-const KEY_MODEL: &str = "claude-haiku-5-5";
-/// Exit code when the start count couldn't be read; nothing was sent.
-const UNCOUNTED: u8 = 19;
+/// The key's model.
+const KEY_MODEL: &str = "claude-sonnet-5-6";
+/// Exit code when the approval doesn't cover this run or its count couldn't be read; nothing was
+/// sent.
+const UNAPPROVED: u8 = 19;
 /// How long one answer may take. A slower one stops the run.
 const ANSWER_LIMIT: Duration = Duration::from_secs(120);
+/// The most output one answer may cost, in tokens, thinking included.
+const ANSWER_TOKENS: u64 = 4096;
+/// Where a `ChatGPT` answer is cut off, since its requests carry no output limit: about
+/// [`ANSWER_TOKENS`] of drawing JSON at 3.5 bytes each. Hidden reasoning isn't in the stream, so it
+/// isn't counted here.
+const ANSWER_BYTES: usize = 14 * 1024;
 /// The tool each arm offers: the build's own, then the file's.
 const ARMS: [&str; 2] = ["built-in", "file"];
 const PAGE: &str = "drawings.html";
@@ -184,41 +195,37 @@ enum Body {
     Key(messages::MessagesBody),
 }
 
-/// One request: a question, the account that answers it and the tool it's offered.
-struct Trial {
+/// One question on one account, with each tool's request in [`ARMS`] order.
+struct Pair {
     case: &'static Case,
     route: Route,
-    arm: usize,
-    body: Body,
+    bodies: [Body; ARMS.len()],
 }
 
-impl Trial {
-    fn label(&self) -> String {
+impl Pair {
+    fn label(&self, arm: usize) -> String {
         format!(
             "case={} account={} tool={}",
             self.case.name,
             self.route.name(),
-            ARMS[self.arm]
+            ARMS[arm]
         )
     }
 }
 
-/// Every pick with both tools, each account's first tool alternating from one pick to the next.
-fn prepare(tools: &[ToolSchema; 2], picks: &[Pick]) -> Option<Vec<Trial>> {
-    let mut trials = Vec::with_capacity(picks.len() * 2);
-    for (at, &(route, case)) in picks.iter().enumerate() {
-        let before = picks[..at].iter().filter(|pick| pick.0 == route).count();
-        for arm in [before % 2, 1 - before % 2] {
-            let request = request(case, route, tools[arm].clone())?;
-            trials.push(Trial {
+/// Every pick with both tools' requests.
+fn prepare(tools: &[ToolSchema; ARMS.len()], picks: &[Pick]) -> Option<Vec<Pair>> {
+    picks
+        .iter()
+        .map(|&(route, case)| {
+            let body = |tool: &ToolSchema| encode(&request(case, route, tool.clone())?, route);
+            Some(Pair {
                 case,
                 route,
-                arm,
-                body: encode(&request, route)?,
-            });
-        }
-    }
-    Some(trials)
+                bodies: [body(&tools[0])?, body(&tools[1])?],
+            })
+        })
+        .collect()
 }
 
 /// The question as the product would send it, with short fixed instructions: the exchange before
@@ -337,7 +344,7 @@ fn encode(request: &ModelRequest, route: Route) -> Option<Body> {
         Route::AnthropicKey => {
             let (built, _) =
                 admitted_body(request, ConnectionTag(1), PictureRoutes::SHIPPED, None).ok()?;
-            Some(Body::Key(built))
+            Some(Body::Key(built.capped(ANSWER_TOKENS).ok()?))
         }
     }
 }
@@ -346,6 +353,8 @@ fn encode(request: &ModelRequest, route: Route) -> Option<Body> {
 #[derive(Default)]
 struct Answer {
     text: String,
+    /// The calls started as `draw`. A call of any other name draws nothing in the product.
+    started: Vec<CallId>,
     draws: Vec<String>,
     tokens: Option<Tokens>,
 }
@@ -355,8 +364,13 @@ impl Answer {
         for event in events {
             match event {
                 TurnEvent::TextDelta(text) => self.text.push_str(&text),
-                // `draw` is the only tool offered; another tool's arguments won't draw.
-                TurnEvent::ToolCallReady { args, .. } => self.draws.push(args),
+                TurnEvent::ToolCallStarted {
+                    call,
+                    name: ToolName::Draw,
+                } => self.started.push(call),
+                TurnEvent::ToolCallReady { call, args } if self.started.contains(&call) => {
+                    self.draws.push(args);
+                }
                 TurnEvent::Usage(usage) => self.tokens = Some(usage.whole),
                 _ => {}
             }
@@ -384,8 +398,10 @@ impl Answer {
 enum End {
     /// Not sent: the run's budget or the approval is spent.
     NotRun,
+    /// Not sent, for this reason in fixed words, which the next request would meet too.
+    Unsent(&'static str),
     Completed,
-    /// The model reached its output limit or refused. The run goes on.
+    /// The answer reached its output limit or the model refused. The run goes on.
     Cut,
     /// The account, the request or the connection failed, which the next request would too. The
     /// run ends with this exit code, for this reason in fixed words.
@@ -458,19 +474,20 @@ impl<C: Connect, A: AnthropicConnect> Session<C, A> {
     ///
     /// # Errors
     /// The start couldn't be counted, so nothing was sent.
-    async fn ask(&mut self, trial: &Trial) -> io::Result<(Answer, End)> {
+    async fn ask(&mut self, route: Route, body: &Body) -> io::Result<(Answer, End)> {
         let mut answer = Answer::default();
         // The ledger is the count; this only keeps one start from ever sending twice.
         let (once, unlimited) = (Budget::limited(Some(1)), Budget::default());
-        let end = match &trial.body {
+        let end = match body {
             Body::ChatGpt(body) => {
                 let Some(bearer) = (self.bearer)() else {
-                    return Ok((answer, End::Stopped(STOPPED, "sign-in-stale".to_owned())));
+                    return Ok((answer, End::Unsent("sign-in-stale")));
                 };
-                if !self.ledger.start(trial.route)? {
+                if !self.ledger.start(route)? {
                     return Ok((answer, End::NotRun));
                 }
-                let mut round = Round::default();
+                let (mut round, mut read) = (Round::default(), 0);
+                let full = Notify::new();
                 let sent = stream(
                     &self.chatgpt,
                     body,
@@ -478,24 +495,37 @@ impl<C: Connect, A: AnthropicConnect> Session<C, A> {
                     std::future::ready(Some(())),
                     &once,
                     |event: &SseEvent| {
+                        read += event.value()["delta"].as_str().map_or(0, str::len);
+                        if read > ANSWER_BYTES {
+                            full.notify_one();
+                        }
                         round.event(event);
                         answer.keep(round.take());
                     },
                 );
-                match tokio::time::timeout(ANSWER_LIMIT, sent).await {
-                    Ok(Ok(())) => match round.end(Ok(Progress::Completed)) {
+                let bounded = async {
+                    tokio::select! {
+                        biased;
+                        () = full.notified() => None,
+                        result = sent => Some(result),
+                    }
+                };
+                match tokio::time::timeout(ANSWER_LIMIT, bounded).await {
+                    Err(_) => End::Stopped(STOPPED, "timeout".to_owned()),
+                    Ok(None) => End::Cut,
+                    Ok(Some(_)) if read > ANSWER_BYTES => End::Cut,
+                    Ok(Some(Ok(()))) => match round.end(Ok(Progress::Completed)) {
                         Some(TurnEvent::Finished(Finish::Completed)) => End::Completed,
                         _ => End::chatgpt(Err(Failure::Protocol)),
                     },
-                    Ok(result) => End::chatgpt(result),
-                    Err(_) => End::Stopped(STOPPED, "timeout".to_owned()),
+                    Ok(Some(result)) => End::chatgpt(result),
                 }
             }
             Body::Key(body) => {
                 let Some(key) = &self.key else {
-                    return Ok((answer, End::Stopped(STOPPED, "no-key".to_owned())));
+                    return Ok((answer, End::Unsent("no-key")));
                 };
-                if !self.ledger.start(trial.route)? {
+                if !self.ledger.start(route)? {
                     return Ok((answer, End::NotRun));
                 }
                 let mut mapper = Mapper::default();
@@ -533,70 +563,102 @@ impl<C: Connect, A: AnthropicConnect> Session<C, A> {
         Ok((answer, end))
     }
 
-    /// Asks each question in turn, printing its line and adding its picture to `page`. The first
-    /// failure that isn't the answer's own ends the sending; the rest print as not run.
+    /// Asks each question with both tools, printing a line per answer and adding its picture to
+    /// `page`. Which tool goes first alternates across every run the ledger has seen. The first
+    /// failure that isn't the answer's own ends the sending; the rest print as not run. Only a
+    /// question both tools finished counts towards a tool's `passed`.
     async fn run(
         &mut self,
-        trials: &[Trial],
+        pairs: &[Pair],
         out: &mut impl Write,
         page: &mut impl Write,
     ) -> io::Result<u8> {
         let mut exit = 0;
-        let mut tally = [[[0_u32; 2]; ARMS.len()]; Route::ALL.len()];
+        let mut tally = [Tally::default(); Route::ALL.len()];
         page.write_all(page::HEAD.as_bytes())?;
-        for trial in trials {
-            let start = Instant::now();
-            let (answer, end) = if exit == 0 {
-                self.ask(trial).await?
-            } else {
-                (Answer::default(), End::NotRun)
-            };
-            let ms = start.elapsed().as_millis();
-            let [passed, starts] = &mut tally[trial.route.index()][trial.arm];
-            let result = match end {
-                End::NotRun => {
-                    writeln!(out, "{} starts=0 result=not-run", trial.label())?;
-                    continue;
-                }
-                End::Completed => {
-                    let judged = judge(trial.case, &answer);
-                    *passed += u32::from(judged.lacks.is_none());
-                    let result = judged
-                        .lacks
-                        .as_ref()
-                        .map_or_else(|| "pass".to_owned(), |lacks| format!("fail {lacks}"));
-                    page.write_all(judged.figure(trial, &result).as_bytes())?;
-                    page.flush()?;
-                    result
-                }
-                End::Cut => "cut".to_owned(),
-                End::Stopped(code, why) => {
-                    exit = code;
-                    format!("stopped reason={why}")
-                }
-            };
-            *starts += 1;
-            writeln!(
-                out,
-                "{} starts=1 {} draws={} ms={ms} result={result}",
-                trial.label(),
-                answer.counts(),
-                answer.draws.len()
-            )?;
-        }
-        for route in Route::ALL {
-            for (arm, [passed, starts]) in tally[route.index()].iter().enumerate() {
+        for pair in pairs {
+            let tally = &mut tally[pair.route.index()];
+            let first = usize::from(!self.ledger.pairs(pair.route).is_multiple_of(2));
+            let room = self.ledger.has_pair(pair.route);
+            let mut finished = [None; ARMS.len()];
+            for arm in [first, 1 - first] {
+                let label = pair.label(arm);
+                let start = Instant::now();
+                let (answer, end) = if exit == 0 && room {
+                    self.ask(pair.route, &pair.bodies[arm]).await?
+                } else {
+                    (Answer::default(), End::NotRun)
+                };
+                let ms = start.elapsed().as_millis();
+                let result = match end {
+                    End::NotRun => {
+                        writeln!(out, "{label} starts=0 result=not-run")?;
+                        continue;
+                    }
+                    End::Unsent(why) => {
+                        exit = STOPPED;
+                        writeln!(out, "{label} starts=0 result=stopped reason={why}")?;
+                        continue;
+                    }
+                    End::Completed => {
+                        let judged = judge(pair.case, &answer);
+                        finished[arm] = Some(judged.lacks.is_none());
+                        let result = judged
+                            .lacks
+                            .as_ref()
+                            .map_or_else(|| "pass".to_owned(), |lacks| format!("fail {lacks}"));
+                        page.write_all(judged.figure(pair, arm, &result).as_bytes())?;
+                        page.flush()?;
+                        result
+                    }
+                    End::Cut => {
+                        finished[arm] = Some(false);
+                        "cut".to_owned()
+                    }
+                    End::Stopped(code, why) => {
+                        exit = code;
+                        format!("stopped reason={why}")
+                    }
+                };
+                tally.starts[arm] += 1;
                 writeln!(
                     out,
-                    "summary account={} tool={} passed={passed} starts={starts}",
+                    "{label} starts=1 {} draws={} ms={ms} result={result}",
+                    answer.counts(),
+                    answer.draws.len()
+                )?;
+            }
+            if let [Some(built_in), Some(file)] = finished {
+                tally.pairs += 1;
+                tally.passed[0] += u32::from(built_in);
+                tally.passed[1] += u32::from(file);
+            }
+        }
+        for (route, tally) in Route::ALL.into_iter().zip(tally) {
+            for (arm, name) in ARMS.into_iter().enumerate() {
+                writeln!(
+                    out,
+                    "summary account={} tool={name} pairs={} passed={} starts={}",
                     route.name(),
-                    ARMS[arm]
+                    tally.pairs,
+                    tally.passed[arm],
+                    tally.starts[arm]
                 )?;
             }
         }
         writeln!(out, "summary approval {}", self.ledger.words())?;
         Ok(exit)
     }
+}
+
+/// One account's results.
+#[derive(Clone, Copy, Default)]
+struct Tally {
+    /// Questions both tools finished, an answer cut at its limit included.
+    pairs: u32,
+    /// Those each tool passed.
+    passed: [u32; ARMS.len()],
+    starts: [u32; ARMS.len()],
 }
 
 /// An answer's score and the drawings it left.
@@ -608,7 +670,7 @@ struct Judged {
 }
 
 impl Judged {
-    fn figure(&self, trial: &Trial, result: &str) -> String {
+    fn figure(&self, pair: &Pair, arm: usize, result: &str) -> String {
         let drawn: Vec<_> = self
             .stage
             .scenes
@@ -618,11 +680,11 @@ impl Judged {
             .collect();
         let caption = format!(
             "{}, {}, {} tool: {result}",
-            trial.case.name,
-            trial.route.name(),
-            ARMS[trial.arm]
+            pair.case.name,
+            pair.route.name(),
+            ARMS[arm]
         );
-        page::figure(&caption, &drawn, screen(trial.case.given).as_deref())
+        page::figure(&caption, &drawn, screen(pair.case.given).as_deref())
     }
 }
 
@@ -641,10 +703,8 @@ fn judge(case: &Case, answer: &Answer) -> Judged {
             let missing = match &case.want {
                 Want::Drawing(_) if answer.draws.is_empty() => vec!["drawing"],
                 Want::Drawing(want) => Seen::of(&stage.scenes, painted).missing(want),
-                Want::RowBoxed => match answer.draws.as_slice() {
-                    [args] if boxes_row(args) => Vec::new(),
-                    _ => vec!["row"],
-                },
+                Want::RowBoxed if stage.boxes_row() => Vec::new(),
+                Want::RowBoxed => vec!["row"],
                 Want::Said(words) => {
                     let said = answer.text.to_lowercase().contains(words);
                     [(said, "words"), (answer.draws.is_empty(), "no-drawing")]
@@ -673,11 +733,52 @@ fn ledger_path() -> Option<PathBuf> {
     )
 }
 
+/// This user, machine and Dev profile as one digest: it names none of them.
+fn place() -> Option<String> {
+    let lock = native_session_lock_path().ok()?;
+    let profile = lock.parent()?.as_os_str().as_encoded_bytes();
+    Some(digest(&[account_here()?.as_bytes(), profile]))
+}
+
+fn digest(parts: &[&[u8]]) -> String {
+    let mut hash = Sha256::new_with_prefix(b"kumochi/draw-compare/v1");
+    for part in parts {
+        hash.update([0]);
+        hash.update(part);
+    }
+    hash.finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// Prints whether each account is connected and returns what the first one that isn't lacks. Both
+/// must be, whichever questions were picked: half a comparison would spend the approval for nothing.
+fn unready(
+    ready: [Result<(), Outcome>; Route::ALL.len()],
+    out: &mut impl Write,
+) -> io::Result<Option<Outcome>> {
+    let mut lacks = None;
+    for (route, ready) in Route::ALL.into_iter().zip(ready) {
+        let word = match ready {
+            Ok(()) => "connected",
+            Err(Outcome::NoAccount) => "not-connected",
+            Err(Outcome::Plan) => "plan-off",
+            Err(Outcome::Due) => "sign-in-due",
+            Err(_) => "unsettled",
+        };
+        writeln!(out, "summary account={} result={word}", route.name())?;
+        lacks = lacks.or(ready.err());
+    }
+    Ok(lacks)
+}
+
 /// Runs the comparison and returns its exit code: 0 when every answer was worked through, 10–17
 /// as the drawing check's preflight, 18 when the tool file or a body couldn't be used and 19 when
-/// the start count couldn't (all nothing sent), 20 once an answer couldn't be read whole or a line
-/// or a start couldn't be written, and 21 once a provider refused the account. A budget of zero
-/// builds every body, prints its size and stops there.
+/// the approval doesn't cover this run or its count couldn't be read (all nothing sent), 20 once an
+/// answer couldn't be read whole or a line or a start couldn't be written, and 21 once a provider
+/// refused the account. A budget of zero builds every body, prints this place and whether both
+/// accounts are connected, and stops there.
 pub fn run(args: &[OsString]) -> u8 {
     let folder = std::env::current_exe()
         .ok()
@@ -688,18 +789,26 @@ pub fn run(args: &[OsString]) -> u8 {
     if !dev_names(CREDENTIAL_SERVICE, DATA_DIR) {
         return Outcome::Preflight.code();
     }
-    let Some(tools) = std::fs::read_to_string(&ask.tool)
-        .ok()
-        .and_then(|file| tools(&file))
-    else {
+    let Ok(file) = std::fs::read_to_string(&ask.tool) else {
         return UNBUILT;
     };
-    let Some(trials) = prepare(&tools, &ask.picks) else {
+    let Some(tools) = tools(&file) else {
         return UNBUILT;
     };
+    let Some(pairs) = prepare(&tools, &ask.picks) else {
+        return UNBUILT;
+    };
+    let (place, tool) = (place(), digest(&[file.as_bytes()]));
     let mut out = io::stdout().lock();
+    let refused = |out: &mut io::StdoutLock<'_>, why| {
+        writeln!(out, "summary approval=refused reason={why}").map_or(STOPPED, |()| UNAPPROVED)
+    };
     if ask.budget == 0 {
-        return dry(&tools, &trials, &mut out).map_or(STOPPED, |()| 0);
+        if dry(&tools, &pairs, place.as_deref(), &tool, &mut out).is_err() {
+            return STOPPED;
+        }
+    } else if !place.as_deref().is_some_and(approved) {
+        return refused(&mut out, Refused::Place.word());
     }
     let mut vault = match admitted_store()
         .map_err(VaultError::from)
@@ -718,20 +827,15 @@ pub fn run(args: &[OsString]) -> u8 {
             SystemClock.unix_seconds(),
         )
     };
-    let needs = |route| ask.picks.iter().any(|pick| pick.0 == route);
-    for (route, ready) in [
-        (Route::ChatGpt, bearer().map(drop)),
-        (
-            Route::AnthropicKey,
-            key.as_ref().map(drop).ok_or(Outcome::NoAccount),
-        ),
-    ] {
-        if let (true, Err(outcome)) = (needs(route), ready) {
-            if writeln!(out, "summary account={} result=not-ready", route.name()).is_err() {
-                return STOPPED;
-            }
-            return outcome.code();
-        }
+    let ready = [
+        bearer().map(drop),
+        key.as_ref().map(drop).ok_or(Outcome::NoAccount),
+    ];
+    match unready(ready, &mut out) {
+        Ok(Some(outcome)) => return outcome.code(),
+        Ok(None) if ask.budget == 0 => return 0,
+        Ok(None) => {}
+        Err(_) => return STOPPED,
     }
     let (Ok(runtime), Ok(chatgpt), Ok(anthropic)) = (
         tokio::runtime::Builder::new_current_thread()
@@ -742,8 +846,13 @@ pub fn run(args: &[OsString]) -> u8 {
     ) else {
         return Outcome::NoClient.code();
     };
-    let Some(ledger) = ledger_path().and_then(|path| Ledger::open(&path, ask.budget).ok()) else {
-        return UNCOUNTED;
+    let ledger = ledger_path()
+        .zip(place)
+        .ok_or(Refused::Unreadable)
+        .and_then(|(path, place)| Ledger::open(&path, &Grant { place, tool }, ask.budget));
+    let ledger = match ledger {
+        Ok(ledger) => ledger,
+        Err(why) => return refused(&mut out, why.word()),
     };
     let mut session = Session {
         ledger,
@@ -753,22 +862,27 @@ pub fn run(args: &[OsString]) -> u8 {
         key,
     };
     let code = File::create_new(folder.join(PAGE))
-        .and_then(|mut page| runtime.block_on(session.run(&trials, &mut out, &mut page)))
+        .and_then(|mut page| runtime.block_on(session.run(&pairs, &mut out, &mut page)))
         .unwrap_or(STOPPED);
     drop(vault);
     code
 }
 
-fn dry(tools: &[ToolSchema; 2], trials: &[Trial], out: &mut impl Write) -> io::Result<()> {
-    for trial in trials {
-        writeln!(out, "{} starts=0 result=dry", trial.label())?;
-    }
+fn dry(
+    tools: &[ToolSchema; ARMS.len()],
+    pairs: &[Pair],
+    place: Option<&str>,
+    tool: &str,
+    out: &mut impl Write,
+) -> io::Result<()> {
     let [built_in, file] = tools
         .each_ref()
         .map(|tool| tool.description.len() + tool.parameters.to_string().len());
     writeln!(
         out,
         "summary planned={} built-in-bytes={built_in} file-bytes={file} result=dry",
-        trials.len()
-    )
+        pairs.len() * ARMS.len()
+    )?;
+    let place = place.unwrap_or("unknown");
+    writeln!(out, "summary place={place} tool={tool}")
 }

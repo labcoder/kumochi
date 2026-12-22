@@ -4,7 +4,7 @@
 use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -14,13 +14,14 @@ use tokio::io::AsyncWriteExt as _;
 use zeroize::Zeroizing;
 
 use super::cases::{CASES, Case};
-use super::ledger::{Ledger, PER_ACCOUNT, TOTAL};
+use super::ledger::{Grant, Ledger, Refused, TOTAL, names};
 use super::{
-    ARMS, Answer, Ask, Body, Route, Session, Trial, judge, picks, prepare, request, tools,
+    ANSWER_BYTES, Answer, Ask, Pair, Route, Session, judge, picks, prepare, request, tools, unready,
 };
 use crate::connections::anthropic::key::AnthropicKey;
 use crate::connections::anthropic::tls::{Script, Scripted};
 use crate::connections::model::conn::{Connect, ModelClient};
+use crate::connections::provenance::Outcome;
 use crate::context::Origin;
 use crate::dispatch::model_schemas;
 use crate::platform::credential::SecretBytes;
@@ -66,7 +67,7 @@ fn lacks(name: &str, text: &str, draw: Option<&str>) -> Option<String> {
     let answer = Answer {
         text: text.to_owned(),
         draws: draw.map(str::to_owned).into_iter().collect(),
-        tokens: None,
+        ..Answer::default()
     };
     judge(case(name), &answer).lacks
 }
@@ -155,18 +156,29 @@ fn session<C: Connect>(ledger: Ledger, chatgpt: C, anthropic: Scripted) -> Sessi
     }
 }
 
-fn trials(only: Option<&str>) -> Vec<Trial> {
+const GRANT: &str = "grant place=here tool=one\n";
+
+/// The ledger at `path` under [`GRANT`].
+fn open(path: &Path, budget: u32) -> Result<Ledger, Refused> {
+    let grant = Grant {
+        place: "here".to_owned(),
+        tool: "one".to_owned(),
+    };
+    Ledger::open(path, &grant, budget)
+}
+
+fn pairs(only: Option<&str>) -> Vec<Pair> {
     let tools = tools(FILE).expect("a tool file");
     prepare(&tools, &picks(only).expect("known picks")).expect("every body builds")
 }
 
 async fn run<C: Connect>(
     session: &mut Session<C, Scripted>,
-    trials: &[Trial],
+    pairs: &[Pair],
 ) -> (u8, Vec<String>, String) {
     let (mut out, mut page) = (Vec::new(), Vec::new());
     let code = session
-        .run(trials, &mut out, &mut page)
+        .run(pairs, &mut out, &mut page)
         .await
         .expect("memory takes every line");
     let out = String::from_utf8(out).expect("lines are text");
@@ -181,7 +193,7 @@ async fn run<C: Connect>(
 async fn a_right_answer_to_every_question_passes_on_both_accounts_and_costs_one_start() {
     let dir = scratch::dir("draw-compare-replay");
     let path = dir.join("starts.ledger");
-    let ledger = Ledger::open(&path, TOTAL).expect("a new ledger");
+    let ledger = open(&path, TOTAL).expect("a new ledger");
     let replies = |route| -> VecDeque<Vec<u8>> {
         right()
             .into_iter()
@@ -193,7 +205,7 @@ async fn a_right_answer_to_every_question_passes_on_both_accounts_and_costs_one_
         peer(replies(Route::AnthropicKey)),
     );
     let mut session = session(ledger, chatgpt.clone(), key.clone());
-    let (code, lines, page) = run(&mut session, &trials(None)).await;
+    let (code, lines, page) = run(&mut session, &pairs(None)).await;
     assert_eq!(code, 0);
     assert_eq!(lines.len(), 32 + 4 + 1, "{lines:#?}");
     for line in &lines[..32] {
@@ -209,13 +221,20 @@ async fn a_right_answer_to_every_question_passes_on_both_accounts_and_costs_one_
     assert_eq!(
         lines[32..],
         [
-            "summary account=chatgpt tool=built-in passed=8 starts=8",
-            "summary account=chatgpt tool=file passed=8 starts=8",
-            "summary account=anthropic-key tool=built-in passed=8 starts=8",
-            "summary account=anthropic-key tool=file passed=8 starts=8",
+            "summary account=chatgpt tool=built-in pairs=8 passed=8 starts=8",
+            "summary account=chatgpt tool=file pairs=8 passed=8 starts=8",
+            "summary account=anthropic-key tool=built-in pairs=8 passed=8 starts=8",
+            "summary account=anthropic-key tool=file pairs=8 passed=8 starts=8",
             "summary approval chatgpt=16/24 anthropic-key=16/24 total=32/48",
         ]
     );
+    for request in &key.0.lock().expect("peer").requests {
+        let request = String::from_utf8_lossy(request);
+        assert!(
+            request.contains("\"max_tokens\":4096") && !request.contains("\"max_tokens\":8192")
+        );
+        assert!(request.contains("\"model\":\"claude-sonnet-5-6\""));
+    }
     for (route, sent) in Route::ALL.into_iter().zip([chatgpt, key]) {
         let carried: Vec<_> = sent
             .0
@@ -244,6 +263,8 @@ async fn a_right_answer_to_every_question_passes_on_both_accounts_and_costs_one_
             })
             .collect();
         assert_eq!(carried.len(), 16);
+        let alternating = ["built-in", "file", "file", "built-in"];
+        assert_eq!(carried, alternating.repeat(4));
         assert_eq!(
             carried, said,
             "each line names the tool its request carried"
@@ -469,6 +490,20 @@ fn each_wrong_drawing_fails_for_what_it_lacks() {
         Some("refused=scene.BeforeBegin field=$")
     );
     assert_eq!(lacks("mark-row", "Row one.", None), missing("row"));
+    for (was, now) in [
+        (
+            "]}},{\"end\"",
+            "]}},{\"step\":{\"id\":\"two\",\"remove\":[\"mark\"]}},{\"end\"",
+        ),
+        (
+            "\"style\":\"box\"}}",
+            "\"style\":\"box\"}},{\"callout\":{\"id\":\"note\",\"target\":{\"box\":[20,20,80,20]},\"text\":\"Also\"}}",
+        ),
+    ] {
+        let wrong = ROW.replacen(was, now, 1);
+        assert_ne!(wrong, ROW, "{was}");
+        assert_eq!(lacks("mark-row", "", Some(&wrong)), missing("row"), "{now}");
+    }
     assert_eq!(lacks("read-error", "Nothing.", None), missing("words"));
     assert_eq!(
         lacks("read-error", "ACCESS DENIED", Some(ROW)),
@@ -484,14 +519,15 @@ fn the_count_outlives_a_restart_and_the_start_past_each_cap_is_refused() {
         std::fs::read_to_string(&path)
             .expect("the ledger")
             .lines()
+            .skip(1)
             .count()
     };
     for start in 1..=24 {
-        let mut ledger = Ledger::open(&path, TOTAL).expect("as the last run left it");
+        let mut ledger = open(&path, TOTAL).expect("as the last run left it");
         assert!(ledger.start(Route::ChatGpt).expect("counted"), "{start}");
         assert_eq!(count(), start);
     }
-    let mut ledger = Ledger::open(&path, TOTAL).expect("as the last run left it");
+    let mut ledger = open(&path, TOTAL).expect("as the last run left it");
     assert!(!ledger.start(Route::ChatGpt).expect("no write"));
     assert_eq!(count(), 24, "a refused start isn't one");
     for start in 1..=24 {
@@ -502,7 +538,7 @@ fn the_count_outlives_a_restart_and_the_start_past_each_cap_is_refused() {
     }
     assert!(!ledger.start(Route::AnthropicKey).expect("no write"));
     drop(ledger);
-    let mut ledger = Ledger::open(&path, TOTAL).expect("as the last run left it");
+    let mut ledger = open(&path, TOTAL).expect("as the last run left it");
     for route in Route::ALL {
         assert!(!ledger.start(route).expect("no write"));
     }
@@ -514,10 +550,11 @@ fn the_count_outlives_a_restart_and_the_start_past_each_cap_is_refused() {
 }
 
 #[test]
-fn a_run_s_spent_budget_and_a_torn_ledger_start_nothing() {
+fn a_spent_budget_a_damaged_ledger_and_another_place_or_tool_start_nothing() {
     let dir = scratch::dir("draw-compare-ledger");
     let path = dir.join("starts.ledger");
-    let mut ledger = Ledger::open(&path, 1).expect("a new ledger");
+    let mut ledger = open(&path, 1).expect("a new ledger");
+    assert!(!ledger.has_pair(Route::ChatGpt), "one start isn't a pair");
     assert!(ledger.start(Route::ChatGpt).expect("counted"));
     assert!(
         !ledger
@@ -525,16 +562,60 @@ fn a_run_s_spent_budget_and_a_torn_ledger_start_nothing() {
             .expect("the run's one start is spent")
     );
     drop(ledger);
+    let whole = std::fs::read_to_string(&path).expect("the ledger");
+    assert_eq!(whole, format!("{GRANT}chatgpt\n"));
+    for (place, tool, want) in [
+        ("there", "one", Refused::Place),
+        ("here", "two", Refused::Tool),
+    ] {
+        let grant = Grant {
+            place: place.to_owned(),
+            tool: tool.to_owned(),
+        };
+        assert_eq!(Ledger::open(&path, &grant, 1).expect_err(place), want);
+    }
     for torn in [
         "chatgpt\nchat",
         "chatgpt\nother\n",
         "chatgpt\n\n",
         "chatgpt",
     ] {
-        std::fs::write(&path, torn).expect("a damaged ledger");
+        std::fs::write(&path, format!("{GRANT}{torn}")).expect("a damaged ledger");
+        assert_eq!(open(&path, 1).expect_err(torn), Refused::Unreadable);
+    }
+    for headless in ["chatgpt\n", GRANT.trim_end(), "\n"] {
+        std::fs::write(&path, headless).expect("a ledger without its grant");
+        assert_eq!(open(&path, 1).expect_err(headless), Refused::Unreadable);
+    }
+}
+
+#[test]
+fn nothing_is_approved_without_a_named_place_and_both_accounts() {
+    assert!(names(Some("here"), "here"));
+    assert!(!names(Some("here"), "there"));
+    assert!(!names(None, "here"));
+    let none = Err(Outcome::NoAccount);
+    for (ready, lacks, said) in [
+        ([Ok(()), Ok(())], None, ["connected", "connected"]),
+        (
+            [Err(Outcome::Due), none],
+            Some(Outcome::Due),
+            ["sign-in-due", "not-connected"],
+        ),
+        (
+            [Ok(()), none],
+            Some(Outcome::NoAccount),
+            ["connected", "not-connected"],
+        ),
+    ] {
+        let mut out = Vec::new();
+        assert_eq!(unready(ready, &mut out).expect("memory"), lacks);
+        let [chatgpt, key] = said;
         assert_eq!(
-            Ledger::open(&path, 1).expect_err(torn).kind(),
-            io::ErrorKind::InvalidData
+            String::from_utf8(out).expect("text"),
+            format!(
+                "summary account=chatgpt result={chatgpt}\nsummary account=anthropic-key result={key}\n"
+            )
         );
     }
 }
@@ -558,13 +639,13 @@ async fn a_start_is_on_disk_before_it_connects_and_a_failed_one_still_counts_and
     let path = dir.join("starts.ledger");
     let seen = Arc::new(Mutex::new(Vec::new()));
     for run_number in 1..=2 {
-        let ledger = Ledger::open(&path, TOTAL).expect("the ledger");
+        let ledger = open(&path, TOTAL).expect("the ledger");
         let mut session = session(
             ledger,
             Reading(path.clone(), Arc::clone(&seen)),
             peer(Vec::new()),
         );
-        let (code, lines, _) = run(&mut session, &trials(None)).await;
+        let (code, lines, _) = run(&mut session, &pairs(None)).await;
         assert_eq!(code, 20);
         assert!(lines[0].contains(" starts=1 "), "{}", lines[0]);
         assert!(
@@ -588,35 +669,121 @@ async fn a_start_is_on_disk_before_it_connects_and_a_failed_one_still_counts_and
     }
     assert_eq!(
         *seen.lock().expect("reads"),
-        ["chatgpt\n", "chatgpt\nchatgpt\n"]
+        [
+            format!("{GRANT}chatgpt\n"),
+            format!("{GRANT}chatgpt\nchatgpt\n")
+        ]
     );
 }
 
 #[tokio::test]
-async fn a_spent_account_isn_t_connected_to() {
+async fn an_account_without_room_for_both_tools_isn_t_connected_to() {
     let dir = scratch::dir("draw-compare-spent");
     let path = dir.join("starts.ledger");
-    std::fs::write(&path, "anthropic-key\n".repeat(23)).expect("an almost spent ledger");
-    let ledger = Ledger::open(&path, TOTAL).expect("the ledger");
-    let key = peer([
-        answered(Route::AnthropicKey, "No.", None),
-        answered(Route::AnthropicKey, "No.", None),
-    ]);
-    let mut session = session(ledger, peer(Vec::new()), key.clone());
-    let (code, lines, _) = run(&mut session, &trials(Some("anthropic-key/group"))).await;
+    for (spent, ran) in [(22, 2), (23, 0)] {
+        let before = format!("{GRANT}{}", "anthropic-key\n".repeat(spent));
+        std::fs::write(&path, before).expect("an almost spent ledger");
+        let no = || answered(Route::AnthropicKey, "No.", None);
+        let key = peer([no(), no()]);
+        let ledger = open(&path, TOTAL).expect("the ledger");
+        let mut session = session(ledger, peer(Vec::new()), key.clone());
+        let (code, lines, _) = run(&mut session, &pairs(Some("anthropic-key/group"))).await;
+        assert_eq!(code, 0);
+        assert_eq!(key.0.lock().expect("peer").starts, ran, "{spent}");
+        for line in &lines[..2] {
+            let want = if ran == 0 {
+                " starts=0 result=not-run"
+            } else {
+                " result=fail missing=drawing"
+            };
+            assert!(line.ends_with(want), "{line}");
+        }
+        assert!(
+            lines[0].contains(" tool=file "),
+            "eleven pairs came before, so the order goes on from there"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_stale_sign_in_ends_the_run_and_counts_nothing() {
+    let dir = scratch::dir("draw-compare-stale");
+    let path = dir.join("starts.ledger");
+    let chatgpt = peer(Vec::new());
+    let ledger = open(&path, TOTAL).expect("the ledger");
+    let mut session = session(ledger, chatgpt.clone(), peer(Vec::new()));
+    session.bearer = Box::new(|| None);
+    let (code, lines, _) = run(&mut session, &pairs(Some("chatgpt/group"))).await;
+    assert_eq!(code, 20);
+    assert!(
+        lines[0].ends_with(" starts=0 result=stopped reason=sign-in-stale"),
+        "{}",
+        lines[0]
+    );
+    assert!(lines[1].ends_with(" result=not-run"), "{}", lines[1]);
+    assert_eq!(chatgpt.0.lock().expect("peer").starts, 0);
+    assert_eq!(std::fs::read_to_string(&path).expect("the ledger"), "");
+}
+
+#[tokio::test]
+async fn a_call_of_another_tool_isn_t_a_drawing() {
+    let dir = scratch::dir("draw-compare-other");
+    for route in Route::ALL {
+        let other = || {
+            let answer = String::from_utf8(answered(route, "Here.", Some(KITCHEN)));
+            let answer = answer.expect("the answer is text");
+            let renamed = answer.replace("\"name\":\"draw\"", "\"name\":\"drew\"");
+            assert_ne!(renamed, answer);
+            renamed.into_bytes()
+        };
+        let ledger = open(&dir.join(route.name()), TOTAL).expect("the ledger");
+        let mut session = session(ledger, peer([other(), other()]), peer([other(), other()]));
+        let only = format!("{}/group", route.name());
+        let (_, lines, _) = run(&mut session, &pairs(Some(&only))).await;
+        for line in &lines[..2] {
+            assert!(
+                line.contains(" draws=0 ") && line.ends_with(" result=fail missing=drawing"),
+                "{line}"
+            );
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_chatgpt_answer_past_the_output_limit_is_cut_off_and_the_run_goes_on() {
+    let dir = scratch::dir("draw-compare-long");
+    let (near, mut far) = tokio::io::duplex(1 << 20);
+    let over = json!({"type":"response.output_text.delta","item_id":"m","delta":"x".repeat(ANSWER_BYTES + 1)});
+    let unending = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: 1000000\r\n\r\ndata: {over}\n\n"
+    );
+    far.write_all(unending.as_bytes())
+        .await
+        .expect("the pipe takes it");
+    let whole = answered(Route::ChatGpt, &"x".repeat(ANSWER_BYTES), None);
+    let chatgpt = Scripted(Arc::new(Mutex::new(Script {
+        stream: Some(near),
+        responses: [whole].into(),
+        ..Script::default()
+    })));
+    let ledger = open(&dir.join("starts.ledger"), TOTAL).expect("the ledger");
+    let mut session = session(ledger, chatgpt, peer(Vec::new()));
+    let (code, lines, _) = run(&mut session, &pairs(Some("chatgpt/group"))).await;
     assert_eq!(code, 0);
     assert!(
-        lines[0].ends_with("result=fail missing=drawing"),
+        lines[0].contains(" starts=1 ") && lines[0].ends_with(" result=cut"),
         "{}",
         lines[0]
     );
     assert!(
-        lines[1].ends_with("starts=0 result=not-run"),
-        "{}",
+        lines[1].ends_with(" result=fail missing=drawing"),
+        "an answer at the limit is whole: {}",
         lines[1]
     );
-    assert_eq!(key.0.lock().expect("peer").starts, 1);
-    assert_eq!(PER_ACCOUNT, 24);
+    assert_eq!(
+        lines[2], "summary account=chatgpt tool=built-in pairs=1 passed=0 starts=1",
+        "a cut answer is still that tool's result"
+    );
 }
 
 #[tokio::test]
@@ -632,11 +799,11 @@ async fn a_refused_account_ends_the_run_and_a_cut_answer_doesn_t() {
         r#"{"type":"error","error":{"type":"rate_limit_error","message":"zqx"}}"#,
     );
     let dir = scratch::dir("draw-compare-refused");
-    let ledger = Ledger::open(&dir.join("starts.ledger"), TOTAL).expect("the ledger");
+    let ledger = open(&dir.join("starts.ledger"), TOTAL).expect("the ledger");
     let mut session = session(ledger, peer(Vec::new()), peer([cut, refused]));
     let (code, lines, _) = run(
         &mut session,
-        &trials(Some("anthropic-key/group,anthropic-key/parabola")),
+        &pairs(Some("anthropic-key/group,anthropic-key/parabola")),
     )
     .await;
     assert_eq!(code, 21);
@@ -651,6 +818,10 @@ async fn a_refused_account_ends_the_run_and_a_cut_answer_doesn_t() {
         lines[1]
     );
     assert!(lines[2].ends_with(" result=not-run"), "{}", lines[2]);
+    assert_eq!(
+        lines[6], "summary account=anthropic-key tool=built-in pairs=0 passed=0 starts=1",
+        "an answer whose counterpart stopped isn't compared"
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -678,14 +849,14 @@ async fn an_answer_that_trickles_past_two_minutes_ends_the_run() {
             stream: Some(near),
             ..Script::default()
         })));
-        let ledger = Ledger::open(&dir.join(route.name()), TOTAL).expect("the ledger");
+        let ledger = open(&dir.join(route.name()), TOTAL).expect("the ledger");
         let mut session = match route {
             Route::ChatGpt => session(ledger, slow, peer(Vec::new())),
             Route::AnthropicKey => session(ledger, peer(Vec::new()), slow),
         };
         let asked = tokio::time::Instant::now();
         let only = format!("{}/group", route.name());
-        let (code, lines, _) = run(&mut session, &trials(Some(&only))).await;
+        let (code, lines, _) = run(&mut session, &pairs(Some(&only))).await;
         assert_eq!(code, 20);
         assert_eq!(asked.elapsed().as_secs(), 120);
         assert!(
@@ -706,7 +877,7 @@ async fn a_line_never_holds_what_the_model_wrote() {
         .replace("\"home\"", &format!("\"{MARKER}\""))
         .replace("Home", MARKER);
     let dir = scratch::dir("draw-compare-private");
-    let ledger = Ledger::open(&dir.join("starts.ledger"), TOTAL).expect("the ledger");
+    let ledger = open(&dir.join("starts.ledger"), TOTAL).expect("the ledger");
     let mut session = session(
         ledger,
         peer([
@@ -715,7 +886,7 @@ async fn a_line_never_holds_what_the_model_wrote() {
         ]),
         peer(Vec::new()),
     );
-    let (_, lines, page) = run(&mut session, &trials(Some("chatgpt/two-steps"))).await;
+    let (_, lines, page) = run(&mut session, &pairs(Some("chatgpt/two-steps"))).await;
     assert!(lines[0].contains(" result=fail refused="), "{}", lines[0]);
     assert!(lines[1].contains(" result=fail missing="), "{}", lines[1]);
     crate::test_support::assert_no_preview(&lines.join("\n"), MARKER);
@@ -725,25 +896,25 @@ async fn a_line_never_holds_what_the_model_wrote() {
 #[test]
 fn the_page_shows_a_label_as_text_only() {
     let markup = HOME.replace("Home", "<script>Home</script>");
-    let trial = &trials(Some("chatgpt/two-steps"))[0];
+    let pair = &pairs(Some("chatgpt/two-steps"))[0];
     let answer = Answer {
         draws: vec![markup],
         ..Answer::default()
     };
-    let figure = judge(trial.case, &answer).figure(trial, "pass");
+    let figure = judge(pair.case, &answer).figure(pair, 0, "pass");
     assert!(figure.contains("&lt;script&gt;Home&lt;/script&gt;"));
     assert!(!figure.contains("<script>"));
 }
 
 #[test]
 fn the_page_shows_a_drawing_wider_than_its_canvas_whole() {
-    let trial = &trials(Some("chatgpt/water-cycle"))[0];
+    let pair = &pairs(Some("chatgpt/water-cycle"))[0];
     let (_, _, draw) = right()[1];
     let answer = Answer {
         draws: vec![draw.expect("a drawing").to_owned()],
         ..Answer::default()
     };
-    let figure = judge(trial.case, &answer).figure(trial, "pass");
+    let figure = judge(pair.case, &answer).figure(pair, 0, "pass");
     let (_, view) = figure.split_once("viewBox=\"").expect("a drawing");
     let width = view.split(' ').nth(2).expect("a width");
     let width: f32 = width.parse().expect("a number");
@@ -754,7 +925,7 @@ fn the_page_shows_a_drawing_wider_than_its_canvas_whole() {
 }
 
 #[test]
-fn both_tools_get_the_same_question_and_each_account_alternates_which_goes_first() {
+fn both_tools_get_the_same_question() {
     let offered = tools(FILE).expect("a tool file");
     let built_in = model_schemas(Origin::Kumo)
         .into_iter()
@@ -776,32 +947,7 @@ fn both_tools_get_the_same_question_and_each_account_alternates_which_goes_first
             assert!(one.choice == two.choice && one.tools != two.tools);
         }
     }
-    let trials = trials(None);
-    assert_eq!(trials.len(), 32);
-    for route in Route::ALL {
-        let order: Vec<_> = trials
-            .iter()
-            .filter(|trial| trial.route == route)
-            .map(|trial| (trial.case.name, ARMS[trial.arm]))
-            .collect();
-        let want: Vec<_> = right()
-            .iter()
-            .enumerate()
-            .flat_map(|(at, (name, ..))| {
-                let arms = if at % 2 == 0 {
-                    ["built-in", "file"]
-                } else {
-                    ["file", "built-in"]
-                };
-                arms.map(|arm| (*name, arm))
-            })
-            .collect();
-        assert_eq!(order, want);
-    }
-    assert!(trials.iter().all(|trial| matches!(
-        (trial.route, &trial.body),
-        (Route::ChatGpt, Body::ChatGpt(_)) | (Route::AnthropicKey, Body::Key(_))
-    )));
+    assert_eq!(pairs(None).len(), 16);
 }
 
 #[test]

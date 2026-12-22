@@ -11,7 +11,7 @@ use kumochi_protocol::constants::{
 use kumochi_protocol::geometry::{PhysicalPoint, PhysicalRect};
 use kumochi_protocol::message::{ConnectionKind, Effort, ModelChoice, ModelSlug};
 use kumochi_scene::Record;
-use kumochi_scene::record::HighlightStyle;
+use kumochi_scene::record::{Highlight, HighlightStyle, Target};
 
 use super::picture::{Kind, Thing, jpeg, layout, picture, shrink, text_width};
 use super::{DISPLAY, DRAWN, Verdict, account_refusal, check_records, overlap, truths};
@@ -188,9 +188,11 @@ pub(in crate::connections) fn error_screen() -> Option<Vec<u8>> {
     jpeg(&shown(Case::Fact, 1).1, SIZE)
 }
 
-/// Whether a draw call boxes the asked row of [`row_screen`] and marks nothing else.
-pub(in crate::connections) fn boxes_row(args: &str) -> bool {
-    mark(args, &layout(5)[ROW]).is_some_and(|marks| marks.on_target)
+/// Whether a highlight is a box over the asked row of [`row_screen`].
+pub(in crate::connections) fn boxes_row(mark: &Highlight) -> bool {
+    let (truth, _) = truths(&[&layout(5)[ROW]], SIZE);
+    matches!(mark.target, Target::Box(bounds) if mark.style == HighlightStyle::Box
+        && overlap(bounds.map(f32::from), truth[0]) >= 0.5)
 }
 
 fn encode(request: &ModelRequest) -> Option<ResponsesBody> {
@@ -243,10 +245,12 @@ fn mark(args: &str, thing: &Thing) -> Option<Marks> {
     if args.len() > MAX_ARGS {
         return None;
     }
-    // A missing `end` and text after the records still draw, but nothing may follow an `end`.
-    let (records, _) = validate_draw(args.as_bytes()).ok()?.records.into_parts();
-    let (_, before) = records.split_last()?;
-    if before.iter().any(|r| matches!(r.record, Record::End(_))) {
+    let (records, trailing) = validate_draw(args.as_bytes()).ok()?.records.into_parts();
+    let (end, steps) = records.split_last()?;
+    if trailing
+        || !matches!(end.record, Record::End(_))
+        || steps.iter().any(|r| matches!(r.record, Record::End(_)))
+    {
         return None;
     }
     let mut says = String::new();
