@@ -4516,11 +4516,15 @@ fn auto_focus(surface: &Rc<Surface>, input: &Rc<InputState>) {
 }
 
 /// The batch is whole: the inputs it mounted with `autoFocus` take focus in
-/// its turn, before a key typed after it arrives; one not in a window yet
-/// waits for a draw.
+/// its turn, before a key typed after it arrives. One not in a window yet, or
+/// in an anchored overlay whose panel takes its view later, waits for a draw.
 pub(crate) fn batch_applied(surface: &Rc<Surface>) {
     for input in surface.mounted_focus.take().iter().filter_map(Weak::upgrade) {
-        let shown = input.editor.borrow().responder().window().is_some();
+        let overlay = input.cx.get().is_some_and(|(_, view, _)| {
+            std::iter::successors(Some(view), NshView::parent_view)
+                .any(|v| v.state().props().overlay_anchor.is_some())
+        });
+        let shown = !overlay && input.editor.borrow().responder().window().is_some();
         if shown {
             input.focus_editor(false);
         } else {
