@@ -14,7 +14,8 @@ use kumochi_attach_seal::worker::{read_reply, write_request};
 use kumochi_brain::platform::{Container, Job};
 use kumochi_protocol::constants::SEAL_WORKER_ARG;
 use kumochi_shell_core::attach::{
-    Fit, Refusal, SealCancel, SealError, SealWorker, Sealed, seal_file, seal_in_worker, seal_unsent,
+    Attachment, Fit, Refusal, SealCancel, SealError, SealWorker, seal_file, seal_in_worker,
+    seal_unsent,
 };
 
 const WORKER: &str = env!("CARGO_BIN_EXE_kumochid");
@@ -35,7 +36,7 @@ impl Profile {
     }
 
     /// Seals `input` to `fit` in this profile, by `deadline`.
-    fn seal(&self, fit: Fit, input: &[u8], deadline: Instant) -> Result<Sealed, SealError> {
+    fn seal(&self, fit: Fit, input: &[u8], deadline: Instant) -> Result<Attachment, SealError> {
         seal_in_worker(self.worker(), fit, input, deadline, &SealCancel::new())
     }
 }
@@ -187,6 +188,73 @@ fn a_worker_that_commits_past_its_cap_seals_nothing() {
     assert!(!matches!(capped, Ok(Ok(_))), "{capped:?}");
     let uncapped = seal_in(Job::limited(1).expect("a job"));
     assert_eq!(uncapped.expect("a whole reply"), Ok([1568, 1568]));
+}
+
+/// A smooth 16-bit RGBA PNG of `width` by `height`: the decoder's widest pixels, compressed
+/// well under the input cap.
+fn wide_png(width: u32, height: u32) -> Vec<u8> {
+    let pixels = image::ImageBuffer::<image::Rgba<u16>, _>::from_fn(width, height, |x, y| {
+        let level = u16::try_from((x + y) % 65_536).expect("below 65536");
+        image::Rgba([level, level / 2, 9_000, u16::MAX])
+    });
+    let mut out = Vec::new();
+    PngEncoder::new(&mut out)
+        .write_image(
+            &sample_bytes(pixels.as_raw()),
+            width,
+            height,
+            ExtendedColorType::Rgba16,
+        )
+        .expect("the image encodes");
+    out
+}
+
+/// `words` as native-endian bytes, as the PNG encoder takes 16-bit samples.
+fn sample_bytes(words: &[u16]) -> Vec<u8> {
+    words.iter().flat_map(|word| word.to_ne_bytes()).collect()
+}
+
+/// Measures the worker's peak commit, in a job capped at the shell's 512 MiB, for the largest
+/// images the seal admits: 16 million pixels as 16-bit RGBA and as RGB, the widest decoded
+/// buffers. It prints each peak; set the cap from these on the reference machine.
+#[test]
+#[ignore = "a measurement for the reference machine, run alone on a quiet machine: cargo test --release -p kumochi-brain --test seal_worker -- --ignored --nocapture --test-threads=1 the_largest_admitted_images"]
+fn the_largest_admitted_images_peak_under_the_worker_cap() {
+    let profile = Profile::new("peak");
+    assert_eq!(
+        profile
+            .seal(Fit::Default, b"not an image", soon())
+            .map(drop),
+        Err(SealError::Refused(Refusal::UnsupportedFormat))
+    );
+    let container = Container::open(&profile.0).expect("the profile opens");
+    for (what, image) in [
+        ("16-bit RGBA PNG, 4000x4000", wide_png(4000, 4000)),
+        ("RGB PNG, 4000x4000", png(4000, 4000)),
+        ("16-bit RGBA PNG, 8000x2000", wide_png(8000, 2000)),
+    ] {
+        assert!(image.len() <= kumochi_attach_seal::INPUT_CAP, "{what}");
+        let job = Job::capped(1, 512 * 1024 * 1024).expect("a capped job");
+        let (process, pipes) =
+            Job::spawn_contained(Path::new(WORKER), SEAL_WORKER_ARG, &[&job], &container)
+                .expect("the worker starts");
+        let mut stdin = pipes.stdin;
+        write_request(&mut stdin, Fit::Default, &image).expect("the request is sent");
+        drop(stdin);
+        let mut stdout = pipes.stdout;
+        let reply =
+            read_reply(&mut stdout, Fit::Default).map(|reply| reply.map(|sealed| sealed.size()));
+        assert!(
+            process.exits_within(Duration::from_secs(60)).expect("wait"),
+            "the worker exited"
+        );
+        let peak = job.peak_memory().expect("the job's peak") / 1024;
+        println!(
+            "{what}: {} bytes in, peak {peak} KiB, {reply:?}",
+            image.len()
+        );
+        assert!(matches!(reply, Ok(Ok(_))), "{what}: {reply:?}");
+    }
 }
 
 #[test]
