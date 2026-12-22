@@ -185,6 +185,7 @@ windows-sys = { version = "0.61", features = [
     "Wdk_Foundation",
     "Win32_System_DataExchange",
     "Win32_System_Memory",
+    "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_WindowsAndMessaging",
 ] }
 kumochi-storage = { path = "../storage", features = ["test-support"] }

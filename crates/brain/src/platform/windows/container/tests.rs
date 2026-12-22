@@ -158,10 +158,11 @@ fn contained_probe() {
             let resolved = (host, 443).to_socket_addrs();
             writeln!(out, "RESOLVE {}", outcome(resolved.map(drop)))
         }
-        ("clipboard", _) => match clipboard::text() {
-            Ok(text) => writeln!(out, "CLIPBOARD {text}"),
-            Err(what) => writeln!(out, "CLIPBOARD refused: {what}"),
-        },
+        ("clipboard", "read") => {
+            let [windowless, in_front] = clipboard::attempts();
+            writeln!(out, "CLIPBOARD {windowless}\nCLIPBOARD {in_front}")
+        }
+        ("clipboard", _) => Ok(()),
         _ => panic!("an unknown probe mode"),
     }
     .expect("a String takes writes");
@@ -268,30 +269,51 @@ fn a_capped_job_starts_a_contained_child_inside_another_job() {
     );
 }
 
-/// A child reads a value off the clipboard, and the same child in a capped job is refused it,
-/// contained or not. Mutation: the capped job sets no restrictions.
+/// A child reads a value off the clipboard, and the same child in a capped job is refused it:
+/// contained or not, with the job alone or inside another, windowless or in front. What the
+/// container refuses by itself, and what an outer job that denies the desktop allows, are printed.
+/// Mutation: the capped job sets no restrictions.
 #[test]
-#[ignore = "replaces this session's clipboard: cargo test -p kumochi-brain --lib -- --ignored a_capped_job_keeps_the_clipboard"]
+#[ignore = "replaces this session's clipboard and takes its front: cargo test -p kumochi-brain --lib -- --ignored a_capped_job_keeps_the_clipboard"]
 fn a_capped_job_keeps_the_clipboard_from_its_child() {
     let profile = Profile::new();
     profile
         .container
         .grant_file(&exe())
         .expect("the test binary granted");
+    let contained = Some(&profile.container);
     let value = format!("synthetic-{}", std::process::id());
     let _held = clipboard::Held::new(&value);
-    let read = |job: io::Result<Job>, container| {
-        let lines = probe_in(&[&job.expect("a job")], container, "clipboard read");
-        line(&lines, "CLIPBOARD ").to_owned()
+    let front = clipboard::Front::new().expect("a window");
+    let read = |jobs: &[&Job], container| {
+        let own = front.take();
+        let mut lines = probe_in(jobs, container, "clipboard read");
+        lines.retain(|line| line.starts_with("CLIPBOARD "));
+        println!("this test in front: {own}; its child: {lines:?}");
+        lines
     };
-    assert_eq!(read(Job::limited(4), None), format!("CLIPBOARD {value}"));
-    println!(
-        "contained, without the restrictions: {}",
-        read(Job::limited(4), Some(&profile.container))
-    );
-    for container in [None, Some(&profile.container)] {
-        let refused = read(Job::capped(4, CAP), container);
-        assert!(refused.starts_with("CLIPBOARD refused: "), "{refused}");
+    let limited = || Job::limited(4).expect("a job");
+    let capped = || Job::capped(4, CAP).expect("a capped job");
+    println!("no container, no restrictions");
+    let open = read(&[&limited()], None);
+    assert_eq!(open[0], format!("CLIPBOARD windowless {value}"));
+    println!("contained, no restrictions");
+    read(&[&limited()], contained);
+    for container in [None, contained] {
+        println!("capped, contained: {}", container.is_some());
+        let alone = read(&[&capped()], container);
+        let nested = read(&[&limited(), &capped()], container);
+        for line in alone.iter().chain(&nested) {
+            assert!(line.contains("refused: "), "{line}");
+            assert!(!line.contains(&value), "{line}");
+        }
+        assert_eq!((alone.len(), nested.len()), (2, 2));
+    }
+    let arg = format!("--exact {PROBE} --ignored");
+    for (name, inner) in [("limited", limited()), ("capped", capped())] {
+        let started = Job::spawn_contained(&exe(), &arg, &[&capped(), &inner], &profile.container);
+        let started = started.map(drop);
+        println!("{name}, inside a job that denies the desktop itself: {started:?}");
     }
 }
 

@@ -211,9 +211,10 @@ jobs:
           # The tests' scratch folders make many durable writes, which the work disk takes 7-10x faster than C:.
           TEMP: ${{ runner.temp }}
           TMP: ${{ runner.temp }}
-      # Ignored elsewhere because it replaces the session's clipboard.
+      # Ignored elsewhere because it replaces the session's clipboard and takes its front. It runs even
+      # when the tests above fail, since it shows what the worker's boundary allows.
       - name: Test (a contained worker can't read the clipboard)
-        if: matrix.lane != 'variants' && steps.select.outputs.full == 'true'
+        if: ${{ !cancelled() && matrix.lane != 'variants' && steps.select.outputs.full == 'true' }}
         shell: bash
         run: |
           set -o pipefail

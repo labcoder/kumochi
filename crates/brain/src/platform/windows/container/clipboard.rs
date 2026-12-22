@@ -1,4 +1,5 @@
-//! The clipboard, for the test that a capped job keeps it from its child.
+//! The clipboard, for the test that a capped job keeps it from its child, and a window in front,
+//! since Windows gives a contained process more of the clipboard while the user is in its window.
 
 use std::io;
 use std::time::{Duration, Instant};
@@ -10,7 +11,12 @@ use windows_sys::Win32::System::DataExchange::{
 use windows_sys::Win32::System::Memory::{
     GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
 };
-use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, HWND_MESSAGE};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{INPUT, INPUT_MOUSE, SendInput};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    ASFW_ANY, AllowSetForegroundWindow, CreateWindowExW, DestroyWindow, DispatchMessageW,
+    GetForegroundWindow, HWND_MESSAGE, MSG, PM_REMOVE, PeekMessageW, SetForegroundWindow,
+    WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE,
+};
 
 const CF_UNICODETEXT: u32 = 13;
 
@@ -18,9 +24,9 @@ const CF_UNICODETEXT: u32 = 13;
 struct Open;
 
 impl Open {
-    /// Opens it for `owner`, waiting up to 5 s for another app to close it.
+    /// Opens it for `owner`, waiting up to 2 s for another app to close it.
     fn new(owner: HWND) -> io::Result<Self> {
-        let until = Instant::now() + Duration::from_secs(5);
+        let until = Instant::now() + Duration::from_secs(2);
         loop {
             // SAFETY: `owner` is null or a live window of this thread.
             if unsafe { OpenClipboard(owner) } != 0 {
@@ -42,9 +48,9 @@ impl Drop for Open {
     }
 }
 
-/// The clipboard's text, or the step that was refused.
-pub(super) fn text() -> Result<String, String> {
-    let _open = Open::new(std::ptr::null_mut()).map_err(|error| format!("open {error:?}"))?;
+/// The clipboard's text read for `owner`, or the step that was refused.
+fn text(owner: HWND) -> Result<String, String> {
+    let _open = Open::new(owner).map_err(|error| format!("open {error:?}"))?;
     // SAFETY: the clipboard is open on this thread.
     let data = unsafe { GetClipboardData(CF_UNICODETEXT) };
     if data.is_null() {
@@ -67,29 +73,106 @@ pub(super) fn text() -> Result<String, String> {
     ))
 }
 
+/// What this process can read: first with no window, then with one it tried to bring to the front.
+pub(super) fn attempts() -> [String; 2] {
+    let read = |owner| match text(owner) {
+        Ok(text) => text,
+        Err(what) => format!("refused: {what}"),
+    };
+    let windowless = read(std::ptr::null_mut());
+    let in_front = Front::new().map_or_else(
+        || format!("refused: window {:?}", io::Error::last_os_error()),
+        |window| {
+            let front = window.take();
+            format!("front={front} {}", read(window.0))
+        },
+    );
+    [format!("windowless {windowless}"), in_front]
+}
+
+/// A small visible window of this thread.
+pub(super) struct Front(HWND);
+
+impl Front {
+    /// None when the OS refuses the window.
+    pub(super) fn new() -> Option<Self> {
+        let window = window(
+            WS_EX_TOOLWINDOW,
+            WS_POPUP | WS_VISIBLE,
+            std::ptr::null_mut(),
+        );
+        (!window.is_null()).then_some(Self(window))
+    }
+
+    /// Brings it to the front as the shell does, after an input that moves nothing, and says
+    /// whether it got there. A child started now may take the front in turn.
+    pub(super) fn take(&self) -> bool {
+        let input = INPUT {
+            r#type: INPUT_MOUSE,
+            ..INPUT::default()
+        };
+        let size = i32::try_from(size_of::<INPUT>()).expect("small");
+        // SAFETY: one initialized INPUT, with its exact size.
+        unsafe { SendInput(1, &raw const input, size) };
+        // SAFETY: the window is this thread's and live.
+        unsafe { SetForegroundWindow(self.0) };
+        // SAFETY: takes no pointer.
+        unsafe { AllowSetForegroundWindow(ASFW_ANY) };
+        let until = Instant::now() + Duration::from_millis(500);
+        loop {
+            let mut message = MSG::default();
+            // SAFETY: `message` is writable, and a null window means any of this thread's.
+            while unsafe { PeekMessageW(&raw mut message, std::ptr::null_mut(), 0, 0, PM_REMOVE) }
+                != 0
+            {
+                // SAFETY: the message was filled in above.
+                unsafe { DispatchMessageW(&raw const message) };
+            }
+            // SAFETY: reads a handle without taking ownership.
+            let front = unsafe { GetForegroundWindow() } == self.0;
+            if front || Instant::now() >= until {
+                return front;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+impl Drop for Front {
+    fn drop(&mut self) {
+        // SAFETY: the window was made on this thread and is destroyed once.
+        unsafe { DestroyWindow(self.0) };
+    }
+}
+
+/// A 1 by 1 window of a system class, or null when the OS refuses it.
+fn window(extended: u32, style: u32, parent: HWND) -> HWND {
+    let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
+    // SAFETY: the class name outlives the call, and there is no menu or data.
+    unsafe {
+        CreateWindowExW(
+            extended,
+            class.as_ptr(),
+            std::ptr::null(),
+            style,
+            0,
+            0,
+            1,
+            1,
+            parent,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null(),
+        )
+    }
+}
+
 /// A text on the clipboard, which is emptied when this drops.
 pub(super) struct Held(HWND);
 
 impl Held {
     pub(super) fn new(text: &str) -> Self {
-        let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
-        // SAFETY: a message-only window of a system class; the name outlives the call.
-        let window = unsafe {
-            CreateWindowExW(
-                0,
-                class.as_ptr(),
-                std::ptr::null(),
-                0,
-                0,
-                0,
-                0,
-                0,
-                HWND_MESSAGE,
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                std::ptr::null(),
-            )
-        };
+        let window = window(0, 0, HWND_MESSAGE);
         assert!(!window.is_null(), "a window to own the clipboard");
         let held = Self(window);
         let units: Vec<u16> = text.encode_utf16().chain(Some(0)).collect();
