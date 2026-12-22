@@ -561,11 +561,12 @@ without its own saved choice a typed run ends with `ModelUnavailable` and Open S
 
 `local_server` is the model server on this computer the user saved. The brain checks it once as it
 starts, and never while `LOCAL_CHAT` is off (see [engines](engines.md#the-local-servers-check)).
-`tag` names that endpoint and model together, and is text because TOML's integers are signed.
+Nothing else names the server: choices and tasks carry a name worked out from that endpoint and
+model, so editing either one by hand makes it another server.
 `pictures` is the user's yes to sending screenshots to this server, whose model they say can read
 them. It holds the `endpoint` and `model` it was given for and counts only while both equal the
-table's own, so editing either one ends it. It's separate from `show_screen`, which still decides
-whether the screen's picture is taken at all. A table whose endpoint, model or tag is missing or
+table's own; putting an edited one back makes it count again. It's separate from `show_screen`, which still decides
+whether the screen's picture is taken at all. A table whose endpoint or model is missing or
 isn't readable names no server and stays on disk. Nothing in the app writes the table yet.
 
 **Names** follow one rule, checked by `AssistantName` and `UserName` in `crates/protocol` on

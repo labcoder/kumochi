@@ -1190,16 +1190,17 @@ async fn asks_to_send(
 #[tokio::test]
 async fn a_replaced_local_server_is_retired_before_its_replacement_is_heard() {
     use crate::connections::local::endpoint::LoopbackEndpoint;
-    use crate::context::ConnectionTag;
-    use kumochi_protocol::message::{LocalModelId, ModelSlug};
+    use crate::connections::local::named;
+    use kumochi_protocol::message::LocalModelId;
 
     let scratch = Scratch::new("local-server-replaced");
     let mut brain = test_support::brain(&scratch, "");
     let endpoint = LoopbackEndpoint::for_tests("127.0.0.1:1");
     let model = LocalModelId::new("local-model").expect("id");
-    let slug = ModelSlug::new("local-0000000000000005").expect("slug");
+    let named = named(endpoint, &model);
+    let (slug, tag) = (named.slug, named.tag.0);
     brain
-        .set_local_server(Some((endpoint, model.clone(), ConnectionTag(5))))
+        .set_local_server(Some((endpoint, model.clone())))
         .expect("set");
     let old = brain.local.server.as_ref().expect("a server").fence.clone();
     assert!(old.open());
@@ -1210,15 +1211,15 @@ async fn a_replaced_local_server_is_retired_before_its_replacement_is_heard() {
         model: model.clone(),
         screen: false,
     };
-    assert!(asks_to_send(&brain, Some(arrival(5)), &slug).await);
-    for local in [Some(arrival(9)), None] {
+    assert!(asks_to_send(&brain, Some(arrival(tag)), &slug).await);
+    for local in [Some(arrival(tag ^ 1)), None] {
         assert!(
             !asks_to_send(&brain, local.clone(), &slug).await,
             "{local:?}"
         );
     }
     brain
-        .set_local_server(Some((endpoint, model, ConnectionTag(9))))
+        .set_local_server(Some((LoopbackEndpoint::for_tests("127.0.0.1:2"), model)))
         .expect("replaced");
     assert!(!old.open(), "the old server is retired");
     let new = brain

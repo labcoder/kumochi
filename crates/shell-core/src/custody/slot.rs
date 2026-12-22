@@ -23,7 +23,7 @@ pub enum End {
     Done,
     /// Refused before the brain kept the turn (`UNKEPT`): a New thread was never made.
     Unkept,
-    /// A sign-in failure before answering (`RECONNECT`); the turn may already be stored.
+    /// A sign-in or local server failure before answering (`RECONNECT`); the turn may already be stored.
     SignIn,
     /// Any other end: the run, or its Retry, owns what follows.
     Other,
@@ -527,12 +527,17 @@ impl Slot {
     }
 
     /// Whether a permit on `pair` reserves the slot, and if so whether it holds a left field's
-    /// words, and the field that pressed.
-    pub(super) fn reserved_on(&self, pair: u64) -> Option<(bool, Field)> {
+    /// words, the field that pressed and what it sends.
+    pub(super) fn reserved_on(&self, pair: u64) -> Option<(bool, Field, Kind)> {
         self.reserved
             .as_ref()
             .filter(|r| r.pair == pair)
-            .map(|r| (r.left.is_some(), r.field))
+            .map(|r| (r.left.is_some(), r.field, r.kind))
+    }
+
+    /// Whether a permit for an attached image on `pair` reserves the slot.
+    pub(super) fn sends_image(&self, pair: u64) -> bool {
+        (self.reserved.as_ref()).is_some_and(|r| r.pair == pair && r.kind == Kind::Attached)
     }
 
     /// Link took the permit's frame: spends the generation it was pressed at, returning the write

@@ -96,12 +96,14 @@ const SEALED_START: [u8; 20] = [
 ];
 
 /// A sealed JPEG's width and height, read in place from its frame header without decoding
-/// pixels. Sealed is exactly the seal's own single-scan shape, from its start marker to its end:
-/// the start above; then only tables and one baseline frame; then entropy-coded data with only
-/// stuffed bytes; then the end marker. Anything else isn't sealed: source metadata (Exif, XMP,
-/// ICC, IPTC) anywhere, and comments, another JFIF header or a restart interval, which the seal
-/// never writes and which could carry source bytes. One walk over the segments both checks them
-/// and reads the size, so no second parser reads them otherwise.
+/// pixels. This checks the seal's marker framing, from its start marker to its end: the start
+/// above; then only table segments and one baseline frame segment; then one scan whose data has
+/// no marker but stuffed bytes; then the end marker. It refuses every other segment anywhere:
+/// source metadata (Exif, XMP, ICC, IPTC), comments, another JFIF header and restarts. It doesn't
+/// check what the table, frame and scan segments hold, so it doesn't prove the seal wrote them or
+/// that the pixels decode: it's a second barrier behind the worker's re-encode, which is what
+/// leaves no source bytes. One walk both checks the framing and reads the size, so no second
+/// parser reads the segments another way.
 fn sealed_size(bytes: &[u8]) -> Option<[u32; 2]> {
     if !bytes.starts_with(&SEALED_START) {
         return None;

@@ -57,7 +57,9 @@ connection's id cannot be reused before the new view arrives.
 
 The shell also retains the submitted text until its named run ends. A named Failed state
 with SessionEnded, AccountRefused, SignInNeeded, ConnectionNeeded, ClaudeCodeSignedOut,
-AnthropicKeyRejected or RenewalUnconfirmed returns that text once before Answering, only while its captured selection revision and
+AnthropicKeyRejected or RenewalUnconfirmed, or with a model server on this computer that can't take
+the turn (LocalNotAnswering, LocalModelGone, LocalMoved, LocalUnfinished, LocalRefused or
+LocalUnreadable), returns that text once before Answering, only while its captured selection revision and
 thread still match the current input target. So do ConfigUnreadable and LocalOff, which the brain
 answers before it keeps a turn; their run's thread was never made, so a New target it named is New
 again once no turn sent to that thread still waits for an answer. A run stopped before the

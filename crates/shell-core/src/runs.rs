@@ -108,8 +108,9 @@ struct PendingStop {
     control_closed: bool,
     data_ended: bool,
 }
-/// Sign-in failures that may restore a submission before its run starts answering.
-const RECONNECT: [ErrorKey; 7] = [
+/// Sign-in failures, and a server on this computer that can't take the turn, that may restore a
+/// submission before its run starts answering, whether or not the brain kept the turn.
+const RECONNECT: [ErrorKey; 13] = [
     ErrorKey::SessionEnded,
     ErrorKey::AccountRefused,
     ErrorKey::SignInNeeded,
@@ -117,6 +118,12 @@ const RECONNECT: [ErrorKey; 7] = [
     ErrorKey::ClaudeCodeSignedOut,
     ErrorKey::AnthropicKeyRejected,
     ErrorKey::RenewalUnconfirmed,
+    ErrorKey::LocalNotAnswering,
+    ErrorKey::LocalModelGone,
+    ErrorKey::LocalMoved,
+    ErrorKey::LocalUnfinished,
+    ErrorKey::LocalRefused,
+    ErrorKey::LocalUnreadable,
 ];
 /// Refusals the brain gives before it keeps a turn, so its text exists only here and a thread it
 /// named for New was never made.
@@ -1226,7 +1233,12 @@ impl Runs {
     /// # Errors
     /// [`Refused`] says why it wouldn't be sent.
     pub fn pictured_turn(&self, text: &str) -> Result<u32, Refused> {
-        let turn = self.next_turn_with(text, PICTURED_OVERHEAD)?;
+        self.unasked_turn(text, PICTURED_OVERHEAD)
+    }
+
+    /// [`Runs::next_turn_with`], refused while a working task would have to be asked about.
+    fn unasked_turn(&self, text: &str, overhead: usize) -> Result<u32, Refused> {
+        let turn = self.next_turn_with(text, overhead)?;
         if self.hold_warning().is_some() {
             return Err(Refused::Busy);
         }

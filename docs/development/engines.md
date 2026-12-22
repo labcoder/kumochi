@@ -964,9 +964,10 @@ checks, consent and dispatch are the same as on every route, and `store_round` s
 round's calls and results, which the store takes only as its calls answered once each in order.
 
 **Bound to one server.** The runtime holds at most one local server (`runtime/local.rs`): its
-endpoint, model, a generation tag and a fence. Its tag is the local route's `ConnectionTag`, so a
-local run is pinned to it at arrival like any route, and a new endpoint or model is a new server
-under a fresh tag. Replacing or removing the server revokes the old fence first, then reports the
+endpoint, model and a fence, and the tag worked out from the first two (see [Two
+names](#the-local-servers-check)). The tag is the local route's `ConnectionTag`, so a local run is
+pinned to it at arrival like any route, and a new endpoint or model is a new server under another
+tag. Replacing or removing the server revokes the old fence first, then reports the
 new availability: `Coordinator::available` ends a run bound to the old tag with
 `ErrorKey::LocalMoved`, since a task never moves to another server, a grant under it is
 refused, and a model the server no longer offers takes no send even under the same tag. The
@@ -1008,8 +1009,7 @@ server isn't running, and its copy says to start it. A connection that opens and
 
 A local server is Ready only after a check (`connections/local/catalog.rs`,
 `runtime/local.rs`). `Brain::check_local_server` takes the server its settings saved (an
-endpoint, a model, the tag the saver keeps for them, and whether the user said yes to sending it
-pictures) or `None` to remove it. As the brain starts, `Brain::check_saved_server` starts one for
+endpoint, a model, and whether the user said yes to sending it pictures) or `None` to remove it. As the brain starts, `Brain::check_saved_server` starts one for
 the server in [`local_server`](settings.md#config-keys), before it serves shell requests. While
 `LOCAL_CHAT` is off `LoopbackEndpoint::configured` refuses its address, so the route reads
 `LocalOff` and nothing is contacted. No later check starts yet: a server that wasn't running then
@@ -1019,10 +1019,16 @@ stays unavailable until a restart.
 lists it: 1 to 1,024 bytes on one line, not all spaces, with no control characters. `llama-server`
 lists a model it was given no alias for by its file path, which can hold the user's name, so the
 id stays in the settings file, the check, the request's `model` and the store's `local_tags`, and
-prints only its length. Everything else names the server by a `ModelSlug` made from its tag
-(`local-` and sixteen hex digits): choices, pages, the model list and picture recipients. So no
-message or stored choice changes shape, and a choice made for one server never names another. The
-model list shows the id itself, or only the file's name when it's a full path.
+prints only its length. Everything else names the server by what `connections::local::named` works
+out from the SHA-256 of its exact address and id: a `ModelSlug` (`local-` and the first 24 bytes in
+hex) for choices, pages, the model list and picture recipients, and the route's eight-byte tag. No
+message or stored choice changes shape, and neither name is ever saved with the server. The same
+address and id have the same name after a restart or a removal, and any other pair has another. So a
+choice made for one server never reaches the one that replaced it, not even before its task's first
+turn: the choice then names a model that isn't there, and the turn is refused as `LocalModelGone`
+with nothing kept. The model list shows the id itself, or only the file's name when it's a path:
+rooted, relative (`./`, `../`), on a drive, with a backslash, or ending in `.gguf`. An Ollama name
+keeps its registry and namespace.
 
 ```mermaid
 sequenceDiagram
@@ -1030,7 +1036,7 @@ sequenceDiagram
     participant B as Brain
     participant P as Probe task
     participant L as Local server
-    S->>B: check_local_server(endpoint, model, tag)
+    S->>B: check_local_server(endpoint, model)
     B->>B: end the previous check; retire another server; report Finding
     B->>P: spawn under the check's own fence
     P->>L: GET /v1/models (loopback, no credential)
@@ -1068,12 +1074,9 @@ sequenceDiagram
 - **Which servers keep serving.** A check always ends the one before it: it revokes that check's
   fence and aborts its task.
   - Removal retires the server and reports `LocalOff`.
-  - A zero tag retires the current server and reports `ModelUnavailable`, with no probe. A tag
-    checked under another endpoint or model retires the server that held it and checks the
-    newcomer. The check keeps no memory of tags: the store owns each tag's identity
-    (`local_tags`), a turn binds only under the identity it arrived with, and a run's engine
-    refuses a server that replaced its own under the same tag. Keeping tags unique across
-    restarts is the saver's job.
+  - Two servers could share a tag's eight bytes only by a hash clash. Nothing rests on that alone:
+    the store keeps each tag's address and id (`local_tags`), a turn binds only under the identity
+    it arrived with, and a run's engine refuses a server that differs from its own in either.
   - Another server retires the current one at once and reports `Finding` until the answer.
   - Only an unchanged server keeps serving while it's checked again.
 - **The answer.** It's taken once, and only for the check still out. A stale or repeated answer,
@@ -1086,11 +1089,14 @@ sequenceDiagram
     server. Turned off for an unchanged server, it's withdrawn at once, before the check answers;
     turned on, it waits for the answer. Either way only the picture fact changes, so no run or
     hold fails for it; a picture already admitted for a run is withdrawn as any route's is.
-  - An unlisted model (`ModelUnavailable` with Open Settings) or a failed probe (its `Failure`'s
+  - An unlisted model (`LocalModelGone`) or a failed probe (its `Failure`'s
     error) retires the server.
   - `quit` and `close` end a check that hasn't answered.
-- **A turn during the check.** While a local route is `Finding`, a turn arrives with no local
-  tag, so its store write refuses it as `LocalOff` with nothing kept.
+- **A turn with no server ready.** It arrives with no local server, so its store write refuses it
+  with nothing kept and the route's own reason: `LocalNotAnswering` for a server that wasn't running
+  or is still being checked, `LocalModelGone` for one that doesn't list the model, the failed
+  probe's error, or `LocalOff` while the switch is off or no server is saved. The shell gives the
+  words back for each ([runs](runs.md)).
 
 The fixtures `llama-server-b12774-models.http` and `ollama-0.40.19-models.http` are each server's
 recorded answer, head and body. A check, failure or removal never rewrites a task's binding.
@@ -1106,11 +1112,9 @@ given for.
 
 **Before it can be switched on.** A settings path that saves the server and checks it again, with
 the note and the separate yes above.
-The settings writer must store each endpoint and model with its tag, keep the tag only while
-both are unchanged, and draw a fresh one for any change (clearing and re-adding one included).
-It must also store the yes to pictures, as `local_server`'s `pictures`: the endpoint and model it
-was given for. When either no longer matches the server's own, pictures stay off until the user
-says yes again. The store can't stand in for that: it refuses a tag under another endpoint or
+The settings writer must store the endpoint and model, and the yes to pictures, as `local_server`'s `pictures`: the endpoint and model it
+was given for. Pictures are off while either value differs from the server's own; putting both back
+makes the saved yes count again. The store can't stand in for that: it refuses a tag under another endpoint or
 model only once a chat has stored a turn under that tag. A build that doesn't know the table
 ignores it and keeps it.
 Pictures also need:

@@ -11,13 +11,15 @@ pub mod endpoint;
 #[cfg(test)]
 pub(crate) mod tests;
 
+use std::fmt::Write as _;
 use std::future::poll_fn;
 use std::ops::ControlFlow;
 use std::pin::pin;
 use std::task::Poll;
 use std::time::Duration;
 
-use kumochi_protocol::message::{ErrorKey, UserError};
+use kumochi_protocol::message::{ErrorKey, LocalModelId, ModelSlug, UserError};
+use sha2::{Digest as _, Sha256};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
 use tokio::time::{Instant, sleep_until, timeout_at};
@@ -32,6 +34,7 @@ use crate::connections::model::conn::{ModelConn, Upload};
 use crate::connections::model::fence::{Fence, Fenced};
 use crate::connections::model::wire::{Body, Media};
 use crate::connections::model::{Lease, error};
+use crate::context::ConnectionTag;
 
 /// From asking for the grant to the stream's first event: a server that hasn't loaded its model does
 /// that first, and Ollama sends nothing until the first token [guess: a recorded cold load took
@@ -42,6 +45,33 @@ pub const FIRST_OUTPUT: Duration = Duration::from_secs(300);
 pub const ROUND_DEADLINE: Duration = Duration::from_secs(120);
 /// The longest wait for the local server to accept the connection [guess].
 pub const CONNECT_DEADLINE: Duration = Duration::from_secs(3);
+
+/// What names a local server wherever its model's own id can't go, since that can be a path: the
+/// slug choices, pages and recipients carry, and the tag its runs are pinned to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Named {
+    pub(crate) slug: ModelSlug,
+    pub(crate) tag: ConnectionTag,
+}
+
+/// The name of the server at `endpoint` serving `model`, worked out from the two alone and never
+/// saved: the same address and id always have the same name, and another server never has it, so a
+/// choice made for one can't reach another.
+pub(crate) fn named(endpoint: LoopbackEndpoint, model: &LocalModelId) -> Named {
+    // An id has no control characters, so the newline ends the address.
+    let digest = Sha256::digest(format!("{endpoint}\n{}", model.as_str()));
+    let mut slug = "local-".to_owned();
+    for byte in &digest[..24] {
+        write!(slug, "{byte:02x}").expect("a String takes writes");
+    }
+    let tag = digest[..8].try_into().expect("eight bytes");
+    Named {
+        slug: ModelSlug::new(&slug).expect("hex digits are a slug"),
+        // Zero names no server. Two servers sharing these eight bytes still differ in
+        // `local_tags`, which refuses the second.
+        tag: ConnectionTag(u64::from_be_bytes(tag).max(1)),
+    }
+}
 
 /// Why a local round didn't complete. It carries no server text, only a status.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
