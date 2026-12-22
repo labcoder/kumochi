@@ -416,6 +416,7 @@ pub(crate) fn content(
             let tell = tell.clone();
             match page.get() {
                 Page::Maintenance => scroll()
+                    .keep_content_mounted()
                     .size_full()
                     .child(
                         view()
@@ -440,6 +441,7 @@ pub(crate) fn content(
                         .into_element()
                 }
                 Page::Refused => scroll()
+                    .keep_content_mounted()
                     .size_full()
                     .child(view().p(pad).child(refused_page(screen, move || {
                         tell(Press::Close { window });
