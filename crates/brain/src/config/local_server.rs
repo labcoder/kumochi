@@ -15,7 +15,7 @@ pub(crate) struct LocalServerEntry {
     pub(crate) endpoint: String,
     pub(crate) model: ModelSlug,
     pub(crate) tag: NonZeroU64,
-    /// Whether the user said this model takes pictures; anything but `true` is no.
+    /// Whether the user said yes to sending pictures to exactly this endpoint and model.
     pub(crate) pictures: bool,
 }
 
@@ -32,11 +32,17 @@ fn read(section: &Value) -> Option<LocalServerEntry> {
     if !tag.bytes().all(|byte| byte.is_ascii_digit()) {
         return None;
     }
+    // The yes names the endpoint and model it was given for, so it ends when either is edited.
+    let pictures = section.get("pictures").is_some_and(|yes| {
+        ["endpoint", "model"]
+            .iter()
+            .all(|part| yes.get(part) == section.get(part))
+    });
     Some(LocalServerEntry {
         endpoint: section.get("endpoint")?.as_str()?.to_owned(),
         model: ModelSlug::new(section.get("model")?.as_str()?).ok()?,
         tag: tag.parse().ok()?,
-        pictures: section.get("pictures").and_then(Value::as_bool) == Some(true),
+        pictures,
     })
 }
 
@@ -61,13 +67,25 @@ mod tests {
     }
 
     #[test]
-    fn a_saved_server_takes_pictures_only_on_a_plain_true() {
+    fn a_saved_server_gets_pictures_only_on_a_yes_for_its_own_endpoint_and_model() {
         for (line, pictures) in [
             ("", false),
-            ("pictures = true", true),
-            ("pictures = false", false),
-            ("pictures = \"true\"", false),
-            ("pictures = 1", false),
+            (
+                "pictures = { endpoint = \"127.0.0.1:8080\", model = \"local-model\" }",
+                true,
+            ),
+            (
+                "pictures = { endpoint = \"127.0.0.1:8081\", model = \"local-model\" }",
+                false,
+            ),
+            (
+                "pictures = { endpoint = \"127.0.0.1:8080\", model = \"other-model\" }",
+                false,
+            ),
+            ("pictures = { endpoint = \"127.0.0.1:8080\" }", false),
+            ("pictures = { model = \"local-model\" }", false),
+            ("pictures = {}", false),
+            ("pictures = true", false),
         ] {
             assert_eq!(
                 entry(&format!(

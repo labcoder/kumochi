@@ -991,9 +991,9 @@ a cloud recovery:
 
 A local server is Ready only after a check (`connections/local/catalog.rs`,
 `runtime/local.rs`). `Brain::check_local_server` takes the server its settings saved (an
-endpoint, a model, the tag the saver keeps for them, and whether the user said the model takes
+endpoint, a model, the tag the saver keeps for them, and whether the user said yes to sending it
 pictures) or `None` to remove it. As the brain starts, `Brain::check_saved_server` starts one for
-the server in [`local_server`](settings.md#config-keys), before any shell connects. While
+the server in [`local_server`](settings.md#config-keys), before it serves shell requests. While
 `LOCAL_CHAT` is off `LoopbackEndpoint::configured` refuses its address, so the route reads
 `LocalOff` and nothing is contacted. No later check starts yet: a server that wasn't running then
 stays unavailable until a restart.
@@ -1073,14 +1073,20 @@ recorded answer, head and body. A check, failure or removal never rewrites a tas
 model proves what the server answers, not which process listens or what it forwards. So a server
 the user typed in is trusted on three terms: a numeric loopback address only, a note in Settings
 that Kumochi can't see what the server does with what it receives, and a separate yes before it
-gets a picture.
+gets a picture. That one question asks both things plainly: that this model can read pictures, and
+that screenshots may be sent to this server. A valid loopback address the user writes into
+`config.toml` by hand counts as typed in, but the yes covers only the endpoint and model it was
+given for.
 
 **Before it can be switched on.** A settings path that saves the server and checks it again, with
 the note and the separate yes above.
 The settings writer must store each endpoint and model with its tag, keep the tag only while
 both are unchanged, and draw a fresh one for any change (clearing and re-adding one included).
-It must also store whether the user said the model takes pictures, as `local_server`'s `pictures`,
-which anything but `true` turns off. A build that doesn't know the table ignores it and keeps it.
+It must also store the yes to pictures, as `local_server`'s `pictures`: the endpoint and model it
+was given for. When either no longer matches the server's own, pictures stay off until the user
+says yes again. The store can't stand in for that: it refuses a tag under another endpoint or
+model only once a chat has stored a turn under that tag. A build that doesn't know the table
+ignores it and keeps it.
 Pictures also need:
 
 - **The waits, from the recordings.** On the reference machine, a warm 2 MiB pictured round
