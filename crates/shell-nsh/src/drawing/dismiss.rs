@@ -111,7 +111,7 @@ impl Drawings {
     fn dismiss_place(&self, connection: u64) -> Option<Place> {
         if self.cut
             || self.refuse
-            || self.line_drawn()
+            || self.hold_blocks_dismissal()
             || !self.host.counted()
             || !self.scales_agree()
         {
