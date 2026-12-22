@@ -664,10 +664,13 @@ fn note_local(core: &mut Coordinator, input: &Input) {
             endpoint: crate::connections::local::endpoint::LoopbackEndpoint::for_tests(
                 "127.0.0.1:1",
             ),
-            model: ready.models.first().map_or_else(
-                || ModelSlug::new("haiku").unwrap(),
-                |model| model.slug.clone(),
-            ),
+            model: kumochi_protocol::message::LocalModelId::new(
+                ready
+                    .models
+                    .first()
+                    .map_or("haiku", |model| model.slug.as_str()),
+            )
+            .unwrap(),
             screen: false,
         }));
     }
@@ -1452,6 +1455,27 @@ fn a_local_round_that_ends_untold_is_unfinished_never_retried() {
             .map(|error| error.key()),
         Some(kumochi_protocol::message::ErrorKey::LocalUnfinished)
     );
+}
+
+/// A local server that can't be reached for a later round already had the turn in the first, so only
+/// the first says it was never reached.
+#[test]
+fn only_a_first_round_says_the_local_server_was_not_reached() {
+    let core = Coordinator::new(ThreadId(1), ThreadId(3), RunId(9), Vec::new());
+    for (round, expected) in [
+        (1, ErrorKey::LocalNotAnswering),
+        (2, ErrorKey::LocalUnfinished),
+    ] {
+        let unreached = Finish::Failed(EngineFailure::Local(
+            crate::connections::local::Failure::Unreachable,
+        ));
+        let reason = core.round_reason(BuildKey { round, ..key(1) }, unreached);
+        assert_eq!(
+            reason.map(|reason| reason.key()),
+            Some(expected),
+            "round {round}"
+        );
+    }
 }
 
 /// A Claude Code round that ends without its own reason still tells the shell it failed, so the

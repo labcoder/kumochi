@@ -53,6 +53,8 @@ pub(super) mod holds;
 mod jobs;
 #[path = "lease_tests.rs"]
 mod leases;
+#[path = "local_turn_tests.rs"]
+mod local_turns;
 #[path = "loop_tests.rs"]
 mod loops;
 #[path = "page_tests.rs"]

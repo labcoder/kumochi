@@ -2,17 +2,15 @@
 
 use std::time::Duration;
 
-use kumochi_protocol::message::{
-    Action, ConnectionKind, ErrorKey, ModelInfo, ModelName, ModelSlug, UserError,
-};
+use kumochi_protocol::message::{ConnectionKind, ErrorKey, LocalModelId, ModelInfo, ModelName};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::time::timeout;
 
 use super::{Brain, SavedServer};
-use crate::connections::local::Failure;
 use crate::connections::local::catalog::Listed;
 use crate::connections::local::endpoint::LoopbackEndpoint;
+use crate::connections::local::{Failure, Named, named};
 use crate::context::ConnectionTag;
 use crate::coordinator::{Availability, Ready};
 use crate::runtime::account::Event;
@@ -71,11 +69,14 @@ fn serve_list(listener: TcpListener, list: &'static [u8], times: usize) {
     });
 }
 
-fn saved(endpoint: LoopbackEndpoint, model: &str, tag: u64) -> SavedServer {
+fn id(model: &str) -> LocalModelId {
+    LocalModelId::new(model).expect("id")
+}
+
+fn saved(endpoint: LoopbackEndpoint, model: &str) -> SavedServer {
     SavedServer {
         endpoint,
-        model: ModelSlug::new(model).expect("slug"),
-        tag: ConnectionTag(tag),
+        model: id(model),
         pictures: false,
     }
 }
@@ -87,11 +88,13 @@ fn now(brain: &Brain) -> Availability {
         .clone()
 }
 
-fn ready(tag: u64) -> Availability {
+/// `local-model` served at `endpoint`.
+fn ready(endpoint: LoopbackEndpoint) -> Availability {
+    let Named { slug, tag } = named(endpoint, &id("local-model"));
     Availability::Ready(Ready {
-        connection: ConnectionTag(tag),
+        connection: tag,
         models: vec![ModelInfo {
-            slug: ModelSlug::new("local-model").expect("slug"),
+            slug,
             display_name: ModelName::new("local-model").expect("name"),
             supported_efforts: None,
         }],
@@ -101,14 +104,7 @@ fn ready(tag: u64) -> Availability {
 }
 
 fn unlisted() -> Availability {
-    Availability::Unavailable(
-        UserError::new(
-            ErrorKey::ModelUnavailable,
-            Vec::new(),
-            vec![Action::OpenSettings],
-        )
-        .expect("one action"),
-    )
+    Availability::Unavailable(ErrorKey::LocalModelGone.into())
 }
 
 fn unfinished() -> Availability {
@@ -141,7 +137,7 @@ fn fence(brain: &Brain) -> crate::connections::model::fence::Fence {
     brain.local.server.as_ref().expect("a server").fence.clone()
 }
 
-/// A check finds the route until its answer: a listed model is Ready under the saved tag, an
+/// A check finds the route until its answer: a listed model is Ready, an
 /// unlisted one or an unreachable server is unavailable, with no server kept.
 #[tokio::test]
 async fn a_check_makes_the_saved_server_ready_only_when_it_lists_the_model() {
@@ -150,20 +146,20 @@ async fn a_check_makes_the_saved_server_ready_only_when_it_lists_the_model() {
     let (listener, endpoint) = bound().await;
     serve(listener, 2);
     brain
-        .check_local_server(Some(saved(endpoint, "local-model", 5)), None)
+        .check_local_server(Some(saved(endpoint, "local-model")), None)
         .expect("checking");
     assert_eq!(now(&brain), Availability::Finding);
     settle(&mut brain).await;
-    assert_eq!(now(&brain), ready(5));
+    assert_eq!(now(&brain), ready(endpoint));
     assert!(fence(&brain).open());
     brain
-        .check_local_server(Some(saved(endpoint, "other-model", 6)), None)
+        .check_local_server(Some(saved(endpoint, "other-model")), None)
         .expect("checking");
     settle(&mut brain).await;
     assert_eq!(now(&brain), unlisted());
     assert!(brain.local.server.is_none());
     brain
-        .check_local_server(Some(saved(refusing().await, "local-model", 7)), None)
+        .check_local_server(Some(saved(refusing().await, "local-model")), None)
         .expect("checking");
     settle(&mut brain).await;
     assert_eq!(now(&brain), unfinished());
@@ -171,13 +167,61 @@ async fn a_check_makes_the_saved_server_ready_only_when_it_lists_the_model() {
     brain.close().await;
 }
 
-/// Its model listed as taking pictures, under `tag`.
-fn seeing(tag: u64) -> Availability {
-    let Availability::Ready(ready) = ready(tag) else {
+/// A server that isn't running is unavailable as one to start, not as a request that didn't finish.
+#[tokio::test]
+async fn a_server_that_is_not_running_is_unavailable_as_not_answering() {
+    let scratch = Scratch::new("local-check-not-running");
+    let mut brain = test_support::brain(&scratch, "");
+    let (_held, endpoint) = crate::connections::local::tests::unheard();
+    brain
+        .check_local_server(Some(saved(endpoint, "local-model")), None)
+        .expect("checking");
+    settle(&mut brain).await;
+    assert_eq!(
+        now(&brain),
+        Availability::Unavailable(ErrorKey::LocalNotAnswering.into())
+    );
+    brain.close().await;
+}
+
+/// The picker shows a model's id, but only the file's name of one that is a path, so no folder shows;
+/// an Ollama name keeps its registry and namespace.
+#[test]
+fn a_model_shows_as_its_id_or_its_files_name() {
+    let long = "é".repeat(200);
+    for (model, shown) in [
+        ("local-model", "local-model"),
+        ("openbmb/minicpm5-2b:q4_K_M", "openbmb/minicpm5-2b:q4_K_M"),
+        (r"C:\Users\Zoë\models\Qwen3.5-4B.gguf", "Qwen3.5-4B.gguf"),
+        ("D:/models/Qwen3.5-4B.gguf", "Qwen3.5-4B.gguf"),
+        ("/home/zoe/models/a b.gguf", "a b.gguf"),
+        ("~/models/a.gguf", "a.gguf"),
+        ("/models/dir/", "dir"),
+        ("./models/zoe/m.gguf", "m.gguf"),
+        ("../zoe/m", "m"),
+        (r".\zoe\m.gguf", "m.gguf"),
+        (r"C:zoe\m.gguf", "m.gguf"),
+        ("C:zoe/m", "m"),
+        (r"zoe\m", "m"),
+        ("models/zoe/m.GGUF", "m.GGUF"),
+        ("hf.co/zoe/m-GGUF:Q4_K_M", "hf.co/zoe/m-GGUF:Q4_K_M"),
+        ("zoe/m", "zoe/m"),
+        ("q:4b", "q:4b"),
+        ("///", "///"),
+        (" spaced ", "spaced"),
+        (&long, &long[..160]),
+    ] {
+        assert_eq!(super::shown(&id(model)).as_str(), shown, "{model:?}");
+    }
+}
+
+/// `local-model` at `endpoint`, listed as taking pictures.
+fn seeing(endpoint: LoopbackEndpoint) -> Availability {
+    let Availability::Ready(ready) = ready(endpoint) else {
         unreachable!("ready")
     };
     Availability::Ready(Ready {
-        images: vec![ModelSlug::new("local-model").expect("slug")],
+        images: vec![named(endpoint, &id("local-model")).slug],
         ..ready
     })
 }
@@ -192,7 +236,7 @@ async fn a_local_model_takes_pictures_only_as_its_saver_and_its_list_allow() {
     let endpoint = refusing().await;
     let pictured = |pictures| SavedServer {
         pictures,
-        ..saved(endpoint, "local-model", 5)
+        ..saved(endpoint, "local-model")
     };
     let check = |brain: &mut Brain, pictures, answered: Option<Listed>| {
         brain
@@ -206,22 +250,22 @@ async fn a_local_model_takes_pictures_only_as_its_saver_and_its_list_allow() {
     };
     assert_eq!(
         check(&mut brain, true, Some(Listed::Yes)),
-        (Availability::Finding, seeing(5))
+        (Availability::Finding, seeing(endpoint))
     );
     let serving = fence(&brain);
     assert_eq!(
         check(&mut brain, false, Some(Listed::Yes)),
-        (ready(5), ready(5)),
+        (ready(endpoint), ready(endpoint)),
         "turned off, before the answer"
     );
     assert_eq!(
         check(&mut brain, true, Some(Listed::Yes)),
-        (ready(5), seeing(5)),
+        (ready(endpoint), seeing(endpoint)),
         "turned on, only once listed"
     );
     assert_eq!(
         check(&mut brain, true, Some(Listed::TextOnly)),
-        (seeing(5), ready(5))
+        (seeing(endpoint), ready(endpoint))
     );
     assert!(serving.open());
 
@@ -231,7 +275,7 @@ async fn a_local_model_takes_pictures_only_as_its_saver_and_its_list_allow() {
         .check_local_server(
             Some(SavedServer {
                 pictures: true,
-                ..saved(endpoint, "local-model", 6)
+                ..saved(endpoint, "local-model")
             }),
             None,
         )
@@ -240,17 +284,17 @@ async fn a_local_model_takes_pictures_only_as_its_saver_and_its_list_allow() {
     while now(&brain) == Availability::Finding {
         settle(&mut brain).await;
     }
-    assert_eq!(now(&brain), ready(6));
+    assert_eq!(now(&brain), ready(endpoint));
     brain.close().await;
 }
 
-/// A brain whose settings name `endpoint` as the saved server, under tag 7, taking pictures.
+/// A brain whose settings name `endpoint` as the saved server, taking pictures.
 fn with_saved(scratch: &Scratch, endpoint: LoopbackEndpoint) -> Brain {
     std::fs::create_dir_all(scratch.dir()).expect("folder");
     std::fs::write(
         scratch.dir().join(kumochi_protocol::constants::CONFIG_FILE),
         format!(
-            "[local_server]\nendpoint = \"{endpoint}\"\nmodel = \"local-model\"\ntag = \"7\"\n\
+            "[local_server]\nendpoint = \"{endpoint}\"\nmodel = \"local-model\"\n\
              pictures = {{ endpoint = \"{endpoint}\", model = \"local-model\" }}\n"
         ),
     )
@@ -273,7 +317,7 @@ async fn a_saved_server_is_never_contacted_while_switched_off() {
     brain.close().await;
 }
 
-/// The saved address is asked for the saved model, which then serves under the saved tag with the
+/// The saved address is asked for the saved model, which then serves with the
 /// saved yes to pictures.
 #[tokio::test]
 async fn a_saved_server_is_checked_as_it_was_saved() {
@@ -286,7 +330,7 @@ async fn a_saved_server_is_checked_as_it_was_saved() {
     brain
         .check_saved_server(|text| Ok(LoopbackEndpoint::for_tests(text)))
         .expect("checking");
-    let slug = ModelSlug::new("local-model").unwrap();
+    let slug = named(endpoint, &id("local-model")).slug;
     let offer = |brain: &Brain| {
         super::super::screen_gate::picture_gate(
             &brain.coordinator,
@@ -298,7 +342,7 @@ async fn a_saved_server_is_checked_as_it_was_saved() {
     assert_eq!(now(&brain), Availability::Finding);
     assert_eq!(offer(&brain), ScreenHolds::Off(ScreenOff::NotReady));
     settle(&mut brain).await;
-    assert_eq!(now(&brain), seeing(7));
+    assert_eq!(now(&brain), seeing(endpoint));
     assert_eq!(offer(&brain), ScreenHolds::Off(ScreenOff::ModelCantSee));
     brain
         .coordinator
@@ -337,26 +381,26 @@ async fn a_stale_or_repeated_answer_changes_nothing() {
     let (listener, endpoint) = bound().await;
     serve(listener, 1);
     brain
-        .check_local_server(Some(saved(refusing().await, "local-model", 4)), None)
+        .check_local_server(Some(saved(refusing().await, "local-model")), None)
         .expect("checking");
     let first = brain.local.generation;
     brain
-        .check_local_server(Some(saved(endpoint, "local-model", 5)), None)
+        .check_local_server(Some(saved(endpoint, "local-model")), None)
         .expect("checking");
     answer(&mut brain, first, Ok(Listed::Yes));
     assert_eq!(now(&brain), Availability::Finding);
     assert!(brain.local.server.is_none());
     settle(&mut brain).await;
-    assert_eq!(now(&brain), ready(5));
+    assert_eq!(now(&brain), ready(endpoint));
     let serving = fence(&brain);
     let second = brain.local.generation;
     answer(&mut brain, first, Err(Failure::Transport));
     answer(&mut brain, second, Err(Failure::Transport));
     answer(&mut brain, second, Ok(Listed::Yes));
-    assert_eq!(now(&brain), ready(5));
+    assert_eq!(now(&brain), ready(endpoint));
     assert!(serving.open());
     brain
-        .check_local_server(Some(saved(refusing().await, "local-model", 6)), None)
+        .check_local_server(Some(saved(refusing().await, "local-model")), None)
         .expect("checking");
     settle(&mut brain).await;
     assert_eq!(now(&brain), unfinished());
@@ -368,7 +412,7 @@ async fn a_stale_or_repeated_answer_changes_nothing() {
 }
 
 /// An unchanged server keeps serving while it's checked again and stops only when the check
-/// fails; another server, or its tag under another model or endpoint, retires it at once.
+/// fails; another endpoint or model retires it at once.
 #[tokio::test]
 async fn only_an_unchanged_server_keeps_serving_while_it_is_checked() {
     let scratch = Scratch::new("local-check-same");
@@ -376,23 +420,23 @@ async fn only_an_unchanged_server_keeps_serving_while_it_is_checked() {
     let (listener, endpoint) = bound().await;
     serve(listener, 2);
     brain
-        .check_local_server(Some(saved(endpoint, "local-model", 5)), None)
+        .check_local_server(Some(saved(endpoint, "local-model")), None)
         .expect("checking");
     settle(&mut brain).await;
     let serving = fence(&brain);
     brain
-        .check_local_server(Some(saved(endpoint, "local-model", 5)), None)
+        .check_local_server(Some(saved(endpoint, "local-model")), None)
         .expect("checking");
-    assert_eq!(now(&brain), ready(5));
+    assert_eq!(now(&brain), ready(endpoint));
     assert!(serving.open());
     settle(&mut brain).await;
-    assert_eq!(now(&brain), ready(5));
+    assert_eq!(now(&brain), ready(endpoint));
     assert!(
         serving.open(),
         "an unchanged server that's listed keeps its fence"
     );
     brain
-        .check_local_server(Some(saved(endpoint, "local-model", 5)), None)
+        .check_local_server(Some(saved(endpoint, "local-model")), None)
         .expect("checking");
     assert!(serving.open());
     settle(&mut brain).await;
@@ -402,12 +446,12 @@ async fn only_an_unchanged_server_keeps_serving_while_it_is_checked() {
     let (listener, endpoint) = bound().await;
     serve(listener, 1);
     brain
-        .check_local_server(Some(saved(endpoint, "local-model", 8)), None)
+        .check_local_server(Some(saved(endpoint, "local-model")), None)
         .expect("checking");
     settle(&mut brain).await;
     let serving = fence(&brain);
     brain
-        .check_local_server(Some(saved(refusing().await, "local-model", 9)), None)
+        .check_local_server(Some(saved(refusing().await, "local-model")), None)
         .expect("checking");
     assert!(
         !serving.open(),
@@ -417,42 +461,26 @@ async fn only_an_unchanged_server_keeps_serving_while_it_is_checked() {
     brain.close().await;
 }
 
-/// The zero tag is refused before any probe. A tag checked under another endpoint or model
-/// retires the server that held it and checks the newcomer: the store's binding, not the check,
-/// decides whether a task may still send under it.
+/// Another endpoint or another model alone is another server, so it retires the one serving and is
+/// checked itself.
 #[tokio::test]
-async fn a_zero_tag_is_refused_and_a_reused_one_retires_its_server() {
-    let scratch = Scratch::new("local-check-reused");
+async fn another_endpoint_or_model_retires_the_server_and_is_checked() {
+    let scratch = Scratch::new("local-check-other");
     let mut brain = test_support::brain(&scratch, "");
     let endpoint = refusing().await;
     let (other, other_endpoint) = bound().await;
-    let model = ModelSlug::new("local-model").expect("slug");
-    brain
-        .set_local_server(Some((endpoint, model.clone(), ConnectionTag(5))))
-        .expect("serving");
-    let serving = fence(&brain);
-    brain
-        .check_local_server(Some(saved(other_endpoint, "local-model", 0)), None)
-        .expect("refused");
-    assert_eq!(now(&brain), unlisted());
-    assert!(brain.local.check.is_none(), "no probe");
-    assert!(!serving.open(), "the tag's server is retired");
-    assert!(brain.local.server.is_none());
     for saved in [
-        saved(endpoint, "other-model", 5),
-        saved(other_endpoint, "local-model", 5),
+        saved(endpoint, "other-model"),
+        saved(other_endpoint, "local-model"),
     ] {
         brain
-            .set_local_server(Some((endpoint, model.clone(), ConnectionTag(5))))
+            .set_local_server(Some((endpoint, id("local-model"))))
             .expect("serving");
         let serving = fence(&brain);
         brain
             .check_local_server(Some(saved), None)
             .expect("checking");
-        assert!(
-            !serving.open(),
-            "the tag's server is retired before its answer"
-        );
+        assert!(!serving.open(), "retired before the newcomer's answer");
         assert_eq!(
             now(&brain),
             Availability::Finding,
@@ -462,9 +490,32 @@ async fn a_zero_tag_is_refused_and_a_reused_one_retires_its_server() {
     }
     timeout(BOUND, other.accept())
         .await
-        .expect("the reused tag's probe connects")
+        .expect("the newcomer's probe connects")
         .expect("accept");
     brain.close().await;
+}
+
+/// A server's name comes from its exact address and model id alone: the same two have the same one
+/// after any restart, either one changed has another, two models sharing a file name included, and
+/// the id itself is nowhere in it.
+#[test]
+fn a_servers_name_is_its_address_and_model_id_alone() {
+    let at = LoopbackEndpoint::for_tests;
+    let first = named(at("127.0.0.1:8080"), &id("/models/one/m.gguf"));
+    assert_eq!(
+        first.slug.as_str(),
+        "local-da83050f1a646194ce4abf7b5b147a71e940e95cf9b226eb"
+    );
+    assert_eq!(first.tag, ConnectionTag(0xda83_050f_1a64_6194));
+    for (endpoint, model) in [
+        ("127.0.0.1:8080", "/models/two/m.gguf"),
+        ("127.0.0.1:8081", "/models/one/m.gguf"),
+        ("[::1]:8080", "/models/one/m.gguf"),
+    ] {
+        let other = named(at(endpoint), &id(model));
+        assert_ne!(other.slug, first.slug, "{endpoint} {model}");
+        assert_ne!(other.tag, first.tag, "{endpoint} {model}");
+    }
 }
 
 /// Removing the server, or closing or quitting the brain, ends a check that hasn't answered: its
@@ -488,7 +539,7 @@ async fn removal_and_shutdown_end_a_check_that_has_not_answered() {
             }
         });
         brain
-            .check_local_server(Some(saved(endpoint, "local-model", 5)), None)
+            .check_local_server(Some(saved(endpoint, "local-model")), None)
             .expect("checking");
         let generation = brain.local.generation;
         timeout(BOUND, accepted)
@@ -525,7 +576,7 @@ async fn removal_and_shutdown_end_a_check_that_has_not_answered() {
 /// ask with an open picture grant: every event of the round.
 fn pictured_round(
     engine: &dyn crate::engines::Engine,
-    model: &ModelSlug,
+    server: LoopbackEndpoint,
     picture: crate::context::Jpeg,
 ) -> impl Future<Output = Vec<crate::engines::TurnEvent>> + use<> {
     use std::sync::Arc;
@@ -540,7 +591,7 @@ fn pictured_round(
     let mut request = RunRequest::for_tests(RunId(7), ThreadId(2), "Be brief.");
     request.request.choice = Some(ModelChoice {
         connection: ConnectionKind::LocalChat,
-        model: model.clone(),
+        model: named(server, &id("local-model")).slug,
         effort: Effort::Low,
     });
     request.request.input = vec![
@@ -609,14 +660,13 @@ fn serve_text(listener: TcpListener) -> tokio::task::JoinHandle<Vec<u8>> {
     })
 }
 
-/// The arrival a run under `tag` carries for `endpoint` and `model`.
+/// The arrival a run under the server at `endpoint` serving `model` carries.
 fn arrival(
-    tag: ConnectionTag,
     endpoint: crate::connections::local::endpoint::LoopbackEndpoint,
-    model: &ModelSlug,
+    model: &LocalModelId,
 ) -> crate::coordinator::LocalArrival {
     crate::coordinator::LocalArrival {
-        tag: tag.0,
+        tag: named(endpoint, model).tag.0,
         endpoint,
         model: model.clone(),
         screen: false,
@@ -631,10 +681,10 @@ async fn an_engine_for_a_tag_with_no_server_is_moved_and_no_tag_stays_dormant() 
 
     let scratch = Scratch::new("local-engine-gone");
     let mut brain = test_support::brain(&scratch, "");
-    let model = ModelSlug::new("local-model").expect("slug");
+    let model = id("local-model");
     let (listener, server) = bound().await;
     brain
-        .set_local_server(Some((server, model.clone(), ConnectionTag(5))))
+        .set_local_server(Some((server, model.clone())))
         .expect("set");
     brain.set_local_server(None).expect("removed");
     let picture = crate::context::Jpeg::sealed(
@@ -643,15 +693,12 @@ async fn an_engine_for_a_tag_with_no_server_is_moved_and_no_tag_stays_dormant() 
         None,
     );
     for (tag, reason) in [
-        (
-            Some(arrival(ConnectionTag(5), server, &model)),
-            ErrorKey::LocalMoved.into(),
-        ),
+        (Some(arrival(server, &model)), ErrorKey::LocalMoved.into()),
         (None, crate::coordinator::model_unavailable()),
     ] {
         let events = pictured_round(
             &*brain.local_engine_on(tag.as_ref()),
-            &model,
+            server,
             picture.clone(),
         )
         .await;
@@ -683,15 +730,15 @@ async fn a_planted_picture_reaches_only_the_server_its_run_was_admitted_under() 
 
     let scratch = Scratch::new("local-picture-recipient");
     let mut brain = test_support::brain(&scratch, "");
-    let model = ModelSlug::new("local-model").expect("slug");
+    let model = id("local-model");
     let (old_listener, old) = bound().await;
     let (new_listener, new) = bound().await;
     brain
-        .set_local_server(Some((old, model.clone(), ConnectionTag(5))))
+        .set_local_server(Some((old, model.clone())))
         .expect("set");
-    let built_before = brain.local_engine_on(Some(&arrival(ConnectionTag(5), old, &model)));
+    let built_before = brain.local_engine_on(Some(&arrival(old, &model)));
     brain
-        .set_local_server(Some((new, model.clone(), ConnectionTag(9))))
+        .set_local_server(Some((new, model.clone())))
         .expect("replaced");
     let bytes = [&[0xFF, 0xD8][..], b"zqxplantedpicture", &[0xFF, 0xD9]].concat();
     let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes);
@@ -700,10 +747,10 @@ async fn a_planted_picture_reaches_only_the_server_its_run_was_admitted_under() 
         ("built before", built_before),
         (
             "its tag",
-            brain.local_engine_on(Some(&arrival(ConnectionTag(5), old, &model))),
+            brain.local_engine_on(Some(&arrival(old, &model))),
         ),
     ] {
-        let played = tokio::spawn(pictured_round(&*engine, &model, picture.clone()));
+        let played = tokio::spawn(pictured_round(&*engine, old, picture.clone()));
         for listener in [&old_listener, &new_listener] {
             assert!(
                 timeout(QUIET, listener.accept()).await.is_err(),
@@ -717,8 +764,8 @@ async fn a_planted_picture_reaches_only_the_server_its_run_was_admitted_under() 
         );
     }
     let server = serve_text(new_listener);
-    let engine = brain.local_engine_on(Some(&arrival(ConnectionTag(9), new, &model)));
-    let events = pictured_round(&*engine, &model, picture).await;
+    let engine = brain.local_engine_on(Some(&arrival(new, &model)));
+    let events = pictured_round(&*engine, new, picture).await;
     assert_eq!(events.last(), Some(&TurnEvent::Finished(Finish::Completed)));
     let sent = timeout(BOUND, server)
         .await
@@ -741,24 +788,27 @@ async fn a_replaced_server_under_the_same_tag_gets_no_request() {
 
     let scratch = Scratch::new("local-engine-same-tag");
     let mut brain = test_support::brain(&scratch, "");
-    let model = ModelSlug::new("local-model").expect("slug");
+    let model = id("local-model");
     let (a_listener, a) = bound().await;
     let (b_listener, b) = bound().await;
-    let other = ModelSlug::new("other-model").expect("slug");
+    let other = id("other-model");
     brain
-        .set_local_server(Some((a, model.clone(), ConnectionTag(5))))
+        .set_local_server(Some((a, model.clone())))
         .expect("set");
-    let arrived = arrival(ConnectionTag(5), a, &model);
     for (endpoint, served) in [(b, model.clone()), (a, other.clone())] {
         brain
-            .set_local_server(Some((endpoint, served.clone(), ConnectionTag(5))))
+            .set_local_server(Some((endpoint, served.clone())))
             .expect("replaced");
+        let arrived = crate::coordinator::LocalArrival {
+            tag: named(endpoint, &served).tag.0,
+            ..arrival(a, &model)
+        };
         let picture = crate::context::Jpeg::sealed(
             zeroize::Zeroizing::new(vec![0xFF, 0xD8, 0xFF, 0xD9]),
             [8, 8],
             None,
         );
-        let events = pictured_round(&*brain.local_engine_on(Some(&arrived)), &model, picture).await;
+        let events = pictured_round(&*brain.local_engine_on(Some(&arrived)), a, picture).await;
         assert_eq!(
             events.last(),
             Some(&TurnEvent::Finished(Finish::Failed(EngineFailure::Access(

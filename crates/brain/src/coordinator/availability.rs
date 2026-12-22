@@ -701,6 +701,22 @@ impl Coordinator {
         }
     }
 
+    /// The local server a turn arrived under, or why none was ready. One still being checked hasn't
+    /// answered yet.
+    pub(super) fn local_for(
+        &self,
+        arrived: &Arrived,
+    ) -> Result<super::store_op::LocalArrival, UserError> {
+        arrived
+            .local()
+            .ok_or_else(|| match self.availability_of(ConnectionKind::LocalChat) {
+                Availability::Unavailable(reason) => reason.clone(),
+                Availability::Ready(_) | Availability::Finding => {
+                    ErrorKey::LocalNotAnswering.into()
+                }
+            })
+    }
+
     /// S4: a run's model must be in its route's catalog, as its first build read it. The
     /// thread's choice is never changed, and nothing goes to another model.
     pub(super) fn unlisted(
