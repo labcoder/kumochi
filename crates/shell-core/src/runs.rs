@@ -381,6 +381,9 @@ pub struct Runs {
     /// The standing or correlated state usable on this connection.
     screen_holds: Option<kumochi_protocol::message::ScreenHolds>,
     screen_offer: offer::Offer,
+    /// Counts what can move a screen target: a selection, a choice, a pending write, the screen
+    /// state or the pair. The shell resolves the target only when it moved.
+    screen_epoch: u64,
     turns_sent: u32,
     /// The newest named run while its output may still arrive.
     live: Option<Live>,
@@ -531,6 +534,7 @@ impl Runs {
         };
         self.durable = thread.is_some();
         self.revision = self.revision.wrapping_add(1);
+        self.selection_moved();
         self.forget_texts(|_| true);
         true
     }
@@ -566,6 +570,8 @@ impl Runs {
     /// reconnect, or a write whose answer was lost. Send it on the control pipe.
     pub fn model_read(&mut self, now: Instant) -> Option<ControlToBrain> {
         self.choice.sync(self.revision, self.thread());
+        // A read, and a read's retry, move no screen target: only an answer does. Counting
+        // them would resolve the catalog again on every quiet settle.
         self.choice.read(now)
     }
 
@@ -584,18 +590,24 @@ impl Runs {
         now: Instant,
     ) -> Option<ControlToBrain> {
         self.choice.sync(self.revision, self.thread());
-        self.choice.write(choice, now)
+        let write = self.choice.write(choice, now);
+        if write.is_some() {
+            self.screen_moved();
+        }
+        write
     }
 
-    /// A model read or write wasn't sent.
-    pub fn model_unsent(&mut self, message: &ControlToBrain) {
-        self.choice.unsent(message);
+    /// A model read or write wasn't sent. It retries at `MODEL_READ_RETRY`; it moves no screen
+    /// target, since an owed or pending read already reads as unsettled.
+    pub fn model_unsent(&mut self, message: &ControlToBrain, now: Instant) {
+        self.choice.unsent(message, now);
     }
 
     /// A `ThreadModelSet` or `ThreadModelRead` from the current connection.
     pub fn apply_model(&mut self, reply: &ControlToShell, now: Instant) {
         self.choice.sync(self.revision, self.thread());
         self.choice.apply(reply, now);
+        self.screen_moved();
     }
 
     pub fn revision(&self) -> u64 {
@@ -617,6 +629,7 @@ impl Runs {
         let previous = self.thread();
         self.main = Some(main);
         if self.thread() != previous {
+            self.selection_moved();
             self.dismiss_retry();
         }
     }
@@ -627,6 +640,7 @@ impl Runs {
         self.selected_admission = None;
         self.durable = true;
         self.revision = self.revision.wrapping_add(1);
+        self.selection_moved();
         self.forget_texts(|_| true);
     }
 
@@ -1663,6 +1677,7 @@ impl Runs {
                     } else {
                         Target::Task(thread)
                     };
+                    self.selection_moved();
                 }
                 let cancelled = at < self.cancelled;
                 self.answered_one(at);
@@ -1773,6 +1788,7 @@ impl Runs {
                 && !owed
             {
                 self.target = Target::New;
+                self.selection_moved();
             }
         }
         if let Some(pending) = self.pending_stops.get_mut(&run) {

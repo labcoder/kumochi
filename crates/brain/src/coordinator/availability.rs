@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use kumochi_protocol::message::{
     Action, ConnectionKind, DeliveryProof, Effort, ErrorKey, HistoryFailureCause, ModelChoice,
-    ModelInfo, ModelSlug, RunId, UserError, effective_effort,
+    ModelInfo, ModelSlug, RunId, ScreenOff, UserError, effective_effort,
 };
 
 use super::{Coordinator, Effect, SendKey, Stale};
@@ -270,6 +270,7 @@ impl Coordinator {
     }
 
     /// Which routes may carry a picture.
+    #[cfg(test)]
     pub(crate) fn pictures(&self) -> PictureRoutes {
         self.pictures
     }
@@ -285,35 +286,61 @@ impl Coordinator {
     /// the run's own sign-in is still ready, and that sign-in's fresh fact says the model takes
     /// them.
     pub(super) fn pictured(&self, route: Route, model: Option<&ModelSlug>) -> bool {
-        matches!(self.availability_of(route.kind), Availability::Ready(ready) if ready.connection == route.tag)
-            && model.is_some_and(|model| self.takes_pictures(route.kind, model))
+        model
+            .and_then(|model| self.picture_model(route.kind, model).ok())
+            .is_some_and(|(current, _)| current == route)
     }
 
-    /// Whether `kind` may take a picture for `model` now, whatever its sign-in: by its switch
-    /// and its fresh fact. A route that lists no models, the dev fixture's included, takes none.
-    pub(crate) fn takes_pictures(&self, kind: ConnectionKind, model: &ModelSlug) -> bool {
+    /// The currently offered model and its exact route, if it is listed and takes pictures.
+    /// An empty catalog (including an unread catalog) is not evidence a model is text-only.
+    pub(crate) fn picture_model(
+        &self,
+        kind: ConnectionKind,
+        model: &ModelSlug,
+    ) -> Result<(Route, &ModelInfo), ScreenOff> {
         let Availability::Ready(ready) = self.availability_of(kind) else {
-            return false;
+            return Err(ScreenOff::NotReady);
         };
-        self.pictures.allows(kind) && ready.images.contains(model)
+        if ready.models.is_empty() {
+            return Err(ScreenOff::NotReady);
+        }
+        if !self.pictures.allows(kind) || !ready.images.contains(model) {
+            return Err(ScreenOff::ModelCantSee);
+        }
+        let model = ready
+            .models
+            .iter()
+            .find(|info| info.slug == *model)
+            .ok_or(ScreenOff::ModelCantSee)?;
+        let route = Route {
+            kind,
+            tag: ready.connection,
+        };
+        Ok((route, model))
+    }
+
+    pub(crate) fn takes_pictures(&self, kind: ConnectionKind, model: &ModelSlug) -> bool {
+        self.picture_model(kind, model).is_ok()
     }
 
     pub(super) fn picture_models(&self) -> Vec<(Route, Vec<ModelSlug>)> {
         KINDS
             .into_iter()
-            .filter_map(|kind| match self.availability_of(kind) {
-                Availability::Ready(ready)
-                    if self.pictures.allows(kind) && !ready.images.is_empty() =>
-                {
-                    Some((
-                        Route {
-                            kind,
-                            tag: ready.connection,
-                        },
-                        ready.images.clone(),
-                    ))
-                }
-                _ => None,
+            .filter_map(|kind| {
+                let Availability::Ready(ready) = self.availability_of(kind) else {
+                    return None;
+                };
+                let models: Vec<_> = ready
+                    .images
+                    .iter()
+                    .filter(|slug| self.takes_pictures(kind, slug))
+                    .cloned()
+                    .collect();
+                let route = Route {
+                    kind,
+                    tag: ready.connection,
+                };
+                (!models.is_empty()).then_some((route, models))
             })
             .collect()
     }

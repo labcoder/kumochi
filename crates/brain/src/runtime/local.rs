@@ -1,13 +1,14 @@
 //! The model server on this computer the local route answers on: its endpoint, model and
 //! generation tag, whether its model takes pictures, and the fence every engine built for it
-//! holds. A check makes it Ready: a bounded `/v1/models` read that must list the saved model. The
-//! brain starts one for the saved server as it starts, and none while [`LOCAL_CHAT`] is off
-//! (docs/development/engines.md, "The local server's check").
+//! holds. A check makes it Ready: a bounded `/v1/models` read that must list the saved model. One
+//! starts for the saved server as the brain starts, as its settings change and when the user asks,
+//! and none while [`LOCAL_CHAT`] is off (docs/development/engines.md, "The local server's check").
 //!
 //! [`LOCAL_CHAT`]: kumochi_protocol::constants::LOCAL_CHAT
 
 use kumochi_protocol::message::{
-    ConnectionKind, ErrorKey, LocalModelId, MAX_MODEL_NAME_CHARS, ModelInfo, ModelName,
+    ConnectionKind, ControlToShell, ErrorKey, LocalModelId, LocalServerState, LocalServerView,
+    LoopbackAddress, MAX_MODEL_NAME_CHARS, ModelInfo, ModelName,
 };
 use tokio::task::JoinHandle;
 
@@ -91,7 +92,7 @@ fn is_path(id: &str) -> bool {
         || id.to_ascii_lowercase().ends_with(".gguf")
 }
 
-/// The server its saved settings name.
+/// The server its saved settings name, at an endpoint that may be opened.
 #[derive(Debug)]
 pub(super) struct SavedServer {
     pub(super) endpoint: LoopbackEndpoint,
@@ -111,11 +112,24 @@ struct LocalCheck {
 }
 
 /// The local server, if one is Ready, and the check that hasn't answered, if any.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(super) struct Local {
     pub(super) server: Option<LocalServer>,
     check: Option<LocalCheck>,
     generation: u64,
+    /// Opens a saved address, or says why this build doesn't; only a test replaces it.
+    pub(super) endpoint: fn(LoopbackAddress) -> Result<LoopbackEndpoint, Failure>,
+}
+
+impl Default for Local {
+    fn default() -> Self {
+        Self {
+            server: None,
+            check: None,
+            generation: 0,
+            endpoint: LoopbackEndpoint::configured,
+        }
+    }
 }
 
 impl Local {
@@ -166,35 +180,68 @@ impl Brain {
         }
     }
 
-    /// Checks the server the settings saved, if they name one, at the address `endpoint` makes of
-    /// its text. Called at start, before the brain serves shell requests; an address it refuses is
-    /// never contacted.
+    /// Checks the server the settings name, or removes the local server when they name none. While
+    /// the switch is off its address is refused, so it's never contacted.
     pub(super) fn check_saved_server(
         &mut self,
-        endpoint: impl FnOnce(&str) -> Result<LoopbackEndpoint, Failure>,
+        mut link: Option<&mut Link<'_, '_>>,
     ) -> Result<(), Full> {
-        let Some(saved) = self.config.local_server() else {
-            return self.check_local_server(None, None);
-        };
-        match endpoint(&saved.endpoint) {
-            Ok(endpoint) => self.check_local_server(
-                Some(SavedServer {
-                    endpoint,
-                    model: saved.model,
-                    pictures: saved.pictures,
-                }),
-                None,
-            ),
+        let saved = self.config.local_server().map(|saved| {
+            let endpoint = (self.local.endpoint)(saved.address)?;
+            Ok(SavedServer {
+                endpoint,
+                model: saved.model,
+                pictures: saved.pictures,
+            })
+        });
+        match saved.transpose() {
+            Ok(saved) => self.check_local_server(saved, link),
             Err(failure) => {
-                self.report_local(Availability::Unavailable(failure.user_error()), None)
+                let failure: Failure = failure;
+                self.report_local(
+                    Availability::Unavailable(failure.user_error()),
+                    link.as_deref_mut(),
+                )?;
+                self.tell_local(link)
             }
         }
     }
 
-    /// Checks `saved` against its server, or removes the local server with `None`. A check
-    /// ends the one before it. Another server retires the current one at once; only an unchanged
-    /// one keeps serving while it's checked.
+    /// Checks `saved` against its server, or removes the local server with `None`, and tells the
+    /// shell where it stands.
     pub(super) fn check_local_server(
+        &mut self,
+        saved: Option<SavedServer>,
+        mut link: Option<&mut Link<'_, '_>>,
+    ) -> Result<(), Full> {
+        self.start_check(saved, link.as_deref_mut())?;
+        self.tell_local(link)
+    }
+
+    /// Tells the shell which server is saved and where it stands.
+    pub(super) fn tell_local(&self, link: Option<&mut Link<'_, '_>>) -> Result<(), Full> {
+        let Some(link) = link else {
+            return Ok(());
+        };
+        link.control(&ControlToShell::LocalServer(self.local_view()))
+    }
+
+    fn local_view(&self) -> Option<LocalServerView> {
+        let server = self.config.local_server()?;
+        let state = match self.coordinator.availability_of(ConnectionKind::LocalChat) {
+            _ if self.local.check.is_some() => LocalServerState::Checking,
+            Availability::Finding => LocalServerState::Checking,
+            Availability::Ready(ready) => LocalServerState::Ready {
+                pictures: !ready.images.is_empty(),
+            },
+            Availability::Unavailable(reason) => LocalServerState::Unavailable(reason.clone()),
+        };
+        Some(LocalServerView { server, state })
+    }
+
+    /// A check ends the one before it. Another server retires the current one at once; only an
+    /// unchanged one keeps serving while it's checked.
+    fn start_check(
         &mut self,
         saved: Option<SavedServer>,
         link: Option<&mut Link<'_, '_>>,
@@ -246,15 +293,25 @@ impl Brain {
         &mut self,
         generation: u64,
         result: Result<Listed, Failure>,
-        link: Option<&mut Link<'_, '_>>,
+        mut link: Option<&mut Link<'_, '_>>,
     ) -> Result<(), Full> {
-        let Some(LocalCheck { saved, fence, .. }) = self
+        let Some(check) = self
             .local
             .check
             .take_if(|check| check.generation == generation)
         else {
             return Ok(());
         };
+        self.settle_check(check, result, link.as_deref_mut())?;
+        self.tell_local(link)
+    }
+
+    fn settle_check(
+        &mut self,
+        LocalCheck { saved, fence, .. }: LocalCheck,
+        result: Result<Listed, Failure>,
+        link: Option<&mut Link<'_, '_>>,
+    ) -> Result<(), Full> {
         let reason = match result {
             Ok(Listed::No) => ErrorKey::LocalModelGone.into(),
             Ok(listed) => {

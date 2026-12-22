@@ -103,6 +103,9 @@ thread_local! {
     pub(crate) static HIDDEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// A test's next present answers `NoImage` without presenting, as a surface with no image.
     pub(crate) static NO_IMAGE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The geometries this thread's stage gave back because no list names them, for a test's
+    /// clock to read.
+    pub(crate) static RELEASED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]
@@ -911,6 +914,8 @@ impl Stage {
             if let (Some(built), Some(gpu)) = (unneeded, gpu.as_mut()) {
                 // Only another device's geometry comes back, and every one here is this device's.
                 drop(gpu.release_built(built));
+                #[cfg(test)]
+                RELEASED.set(RELEASED.get() + 1);
             }
         }
     }
@@ -977,6 +982,8 @@ impl Stage {
             });
             drawn = self.present(Show::candidate);
         }
+        // The shell compares this with an app switch, so what follows the present stays out of it.
+        let at = clock();
         match drawn {
             Presented::Shown => self.show.adopt(),
             Presented::Hidden | Presented::Failed => {
@@ -988,8 +995,7 @@ impl Stage {
             }
         }
         self.release_unneeded();
-        let at = clock();
-        let tick = self.due(at);
+        let tick = self.due(clock());
         let report = Report::Frame {
             host,
             submission: id,

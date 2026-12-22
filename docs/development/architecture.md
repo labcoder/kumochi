@@ -433,7 +433,9 @@ What this layer does not guarantee on its own, which is why it runs only in the 
   so `catch_unwind` cannot contain a panic in the codecs, and an allocation that fails aborts
   the process. Memory safety rests on the codecs, including `zune-jpeg`'s `unsafe` SIMD code.
 - **Only the output is zeroized.** The decoder's copy of the input (with its EXIF), the decoded
-  pixels and the resize buffers are freed without zeroing. There is no dump exclusion for them.
+  pixels and the resize buffers are freed without zeroing, and the worker excludes none of them
+  from dumps. The shell's own copies, the picked bytes and the sealed JPEG, are excluded
+  (processes.md).
 - **The transient memory peak is larger than the 160 MiB allocation limit.** That limit reaches
   PNG and GIF only, and PNG keeps its own 160 MiB budget besides. A 16-million-pixel 16-bit
   RGBA PNG holds the 25 MiB input, up to 160 MiB of PNG buffers and the 128 MiB decoded image,
@@ -612,7 +614,7 @@ sequenceDiagram
 ```
 
 - **Capture happens only on a recognized hold or Include screen.** A tap or double tap never captures. The screen worker refuses any request without a ticket, and no tool can mint one.
-- **Screenshots go only to the model you chose**, and every one sent is saved in the thread.
+- **Screenshots go only to the model you chose.** Kumochi holds each screenshot in memory until the reply ends and never saves it. The thread records only the send outcome, which can indicate that a screenshot may have been sent, not the screenshot itself.
 
 ## Drawings
 

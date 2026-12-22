@@ -795,12 +795,12 @@ optimized command.
 `connections/local/` sends one streamed request of the [Chat Completions
 wire](#the-chat-completions-wire) to a model server on this machine. It's
 dormant: `LOCAL_CHAT` in `protocol::constants` is `false`, and `LoopbackEndpoint::configured`,
-the only way text becomes an endpoint, refuses every input while it is. Only the
+the only way a saved address becomes an endpoint, refuses every one while it is. Only the
 [local engine](#the-local-engine) uses it, and nothing builds that engine yet.
 
 ```mermaid
 flowchart LR
-    T["settings text"] -->|"configured: refused while LOCAL_CHAT is off"| E["LoopbackEndpoint"]
+    T["LoopbackAddress"] -->|"configured: refused while LOCAL_CHAT is off"| E["LoopbackEndpoint"]
     E --> S["stream(endpoint, body, ask, budget, sink)"]
     B["chat::ChatBody"] --> S
     S -->|"pictured body: lease must carry the picture"| C["TCP to 127.0.0.1 or ::1, peer checked"]
@@ -809,8 +809,9 @@ flowchart LR
     R -->|"pieces"| K["Sink"]
 ```
 
-**Where it can connect.** `LoopbackEndpoint` holds which loopback address (`127.0.0.1` or
-`::1`) and a nonzero port, so it can't represent any other destination. Its parser accepts only
+**Where it can connect.** `LoopbackEndpoint` holds a `LoopbackAddress` (`protocol`), which holds
+which loopback address (`127.0.0.1` or `::1`) and a nonzero port, so neither can represent any other
+destination, on the wire either. Its parser accepts only
 the exact text `127.0.0.1:<port>` or `[::1]:<port>`, the port in plain decimal from 1 to 65535:
 no host names (`localhost` included), other IPv4 or IPv6 spellings, mapped addresses, zones,
 schemes, user info, paths or queries. The connection goes to that socket address directly, with
@@ -999,7 +1000,7 @@ a cloud recovery:
 | `Incomplete` | `LocalIncomplete` |
 | `Protocol` | `LocalUnreadable` |
 | `Unreachable` | `LocalNotAnswering` |
-| `Endpoint`, `Transport`, `Withheld`, `Truncated`, `Backpressure`, `Deadline` | `LocalUnfinished` |
+| `Transport`, `Withheld`, `Truncated`, `Backpressure`, `Deadline` | `LocalUnfinished` |
 
 `Unreachable` means nothing accepted the connection within its 3 s cap, so nothing was sent: the
 server isn't running, and its copy says to start it. A connection that opens and then fails is
@@ -1009,11 +1010,19 @@ server isn't running, and its copy says to start it. A connection that opens and
 
 A local server is Ready only after a check (`connections/local/catalog.rs`,
 `runtime/local.rs`). `Brain::check_local_server` takes the server its settings saved (an
-endpoint, a model, and whether the user said yes to sending it pictures) or `None` to remove it. As the brain starts, `Brain::check_saved_server` starts one for
-the server in [`local_server`](settings.md#config-keys), before it serves shell requests. While
+endpoint, a model, and whether the user said yes to sending it pictures) or `None` to remove it.
+As the brain starts, `Brain::check_saved_server` starts one for the server in
+[`local_server`](settings.md#config-keys), before it serves shell requests. While
 `LOCAL_CHAT` is off `LoopbackEndpoint::configured` refuses its address, so the route reads
-`LocalOff` and nothing is contacted. No later check starts yet: a server that wasn't running then
-stays unavailable until a restart.
+`LocalOff` and nothing is contacted. Saving, changing or removing the server in
+[settings](settings.md#config-keys) starts a check at once, and `CheckLocalServer` starts another for
+a server that wasn't running. Nothing checks again on its own.
+
+The shell follows it in `ControlToShell::LocalServer`: the saved address, model id and pictures
+answer, and `Checking`, `Ready { pictures }` or `Unavailable` with the reason. It's sent on connect
+when a server is saved and whenever a check starts or ends, and is `None` once the server is removed.
+`Ready`'s `pictures` is what the server will be sent, so it can be off when the user said yes and the
+server's list says the model reads text alone.
 
 **Two names.** The server's own id for its model is a `LocalModelId`, kept exactly as the server
 lists it: 1 to 1,024 bytes on one line, not all spaces, with no control characters. `llama-server`
@@ -1032,7 +1041,7 @@ keeps its registry and namespace.
 
 ```mermaid
 sequenceDiagram
-    participant S as Start-up, later the saver
+    participant S as Start-up or settings
     participant B as Brain
     participant P as Probe task
     participant L as Local server
@@ -1110,13 +1119,13 @@ that screenshots may be sent to this server. A valid loopback address the user w
 `config.toml` by hand counts as typed in, but the yes covers only the endpoint and model it was
 given for.
 
-**Before it can be switched on.** A settings path that saves the server and checks it again, with
-the note and the separate yes above.
-The settings writer must store the endpoint and model, and the yes to pictures, as `local_server`'s `pictures`: the endpoint and model it
-was given for. Pictures are off while either value differs from the server's own; putting both back
-makes the saved yes count again. The store can't stand in for that: it refuses a tag under another endpoint or
-model only once a chat has stored a turn under that tag. A build that doesn't know the table
+**The saved yes.** The settings writer stores the yes to pictures with the endpoint and model it was
+given for. Pictures are off while either value differs from the server's own; putting both back makes
+the saved yes count again. The store can't stand in for that: it refuses a tag under another endpoint
+or model only once a chat has stored a turn under that tag. A build that doesn't know the table
 ignores it and keeps it.
+
+**Before it can be switched on.** The Settings view, with the note and the separate yes above.
 Pictures also need:
 
 - **The waits, from the recordings.** On the reference machine, a warm 2 MiB pictured round

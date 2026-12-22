@@ -800,7 +800,6 @@ async fn dropping_the_round_closes_its_connection() {
 fn no_local_failure_offers_an_action() {
     for (failure, key) in [
         (Failure::Dormant, ErrorKey::LocalOff),
-        (Failure::Endpoint, ErrorKey::LocalUnfinished),
         (Failure::Request, ErrorKey::RequestRefused),
         (Failure::Rebuild, ErrorKey::LocalUnfinished),
         (Failure::Spent, ErrorKey::LiveBudgetSpent),

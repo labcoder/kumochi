@@ -21,6 +21,7 @@ mod error;
 #[macro_use]
 mod github;
 mod issues;
+mod local;
 mod pages;
 mod scenes;
 #[macro_use]
@@ -56,6 +57,7 @@ pub use issues::{
     LookupResult, MAX_ISSUE_BODY_BYTES, MAX_ISSUE_CARDS, MAX_ISSUE_REVIEWS, MAX_ISSUE_TITLE_CHARS,
     StateVersion,
 };
+pub use local::{LocalServer, LocalServerState, LocalServerView, LoopbackAddress, LoopbackError};
 pub use pages::{
     DeliveryProof, EventId, HistoryFailure, HistoryFailureCause, MAX_LAST_LINE_BYTES, PageEvent,
     PageEventKind, PageOf, RepeatHow, TaskCounts, TaskEdge, TaskFact, TaskResult, TaskRun,
@@ -1124,6 +1126,9 @@ pub enum ControlToShell {
     /// The one ordered answer to [`ControlToBrain::ScreenOfferFor`], distinct from an
     /// unsolicited [`Self::ScreenHolds`] even when the gate hasn't changed. Appended.
     ScreenOfferAnswered(ScreenHolds),
+    /// The saved model server on this computer and where it stands, on connect when one is saved
+    /// and on every change; `None` once it's removed. Appended.
+    LocalServer(Option<LocalServerView>),
 }
 
 /// What a screen hold carried into its turn. A picture (`Attached`, `Screen`) is told only once a

@@ -280,8 +280,8 @@ after that the offer follows that model's route: its sign-in, its catalog or Cla
 generation. The ask authorizes nothing: a picture goes only to the offered model when the hold's
 own thread reads as that model ([notice revision](#notice-revision)). It fits the shell's 64-byte
 control slot, and the tap records its op and length only. The GPUI shell never sends it, so it
-gets the default's offer as before; until NativeShell sends it, every shell does. The answer's
-payload is also redacted.
+gets the default's offer as before; a scoped Gate admits only `ScreenOfferFor(None)`, so a
+shell on one never asks about an own model. The answer's payload is also redacted.
 
 The authenticated control stream has one writer in each direction. Each queued ask is read
 once and answered synchronously in order, or the pair ends, including on failure to encode or
@@ -294,8 +294,9 @@ A debug brain using the fixture engine sends the fieldless `FixtureEngineActive`
 once after the pair opens. It doesn't change the handshake. A debug shell shows the Chat marker
 only for the current connection and clears it when the link changes.
 
-`ScreenHolds` speaks for the default model unless a shell asks about another, and no shell asks
-yet, but a turn's image goes to its run's model, which is the thread's own when it has one. So
+`ScreenHolds` speaks for the default model unless a shell asks about another: NativeShell asks
+about the shown chat's own model, while the GPUI shell never asks and keeps the default's offer.
+A turn's image goes to its run's model, which is the thread's own when it has one. So
 the shell sends `ScreenHoldRecognized` only when three
 things hold at recognition, and a hold's line and the conversation's screen note
 ([presence](presence.md#the-line-and-hit-testing)) read the same check
@@ -303,14 +304,17 @@ things hold at recognition, and a hold's line and the conversation's screen note
 reach:
 
 1. the stored state is `On { connection, slug, model }`;
-2. the target runs on the default (`ScreenTarget::Model` with `own: false`) by the brain's
-   committed answer about its choice, read by id (`Runs::model_choice`): a New chat, a chat that
-   inherits, or one whose saved choice is the default's route and slug at any effort, Kumo's main
-   chat included. Under the standing offer a different choice is `OwnModel`, listed or not.
-   A chat with no answer on this connection, an unanswered write, a missing chat or no default
-   yet is `Unsettled`. Both are voice only. The thread list's rows are never read for them;
-3. the `On`'s connection and slug are the shell's own newest default, queued before saved; the
-   notice names the brain's `model`, and display names are never compared. Between a default
+2. the offer answers the target: under the standing `ScreenHolds` it runs on the default
+   (`ScreenTarget::Model` with `own: false`) by the brain's committed answer about its choice,
+   read by id (`Runs::model_choice`): a New chat, a chat that inherits, or one whose saved
+   choice is the default's route and slug at any effort, Kumo's main chat included. A
+   different choice is `OwnModel`, listed or not, unless an answered request named it, which
+   makes it `Model` with `own: true`. A chat with no answer on this connection, an unanswered
+   write, a missing chat or no default yet is `Unsettled`. An `OwnModel` or `Unsettled` target
+   is voice only. The thread list's rows are never read for them;
+3. the `On`'s connection and slug are the shell's own newest default, queued before saved -
+   or, under an answered request, the model it named; the notice names the brain's `model`,
+   and display names are never compared. Between a default
    change the shell sent and the brain's next `ScreenHolds`, the stored `On` still names the old
    model and counts as not ready.
 
@@ -341,12 +345,12 @@ alone keeps it, and a new connection starts again from 1. A 0 doesn't decode.
 was seen under. The user's show-screen setting is the choice; `notice` binds a gesture to the
 offer that choice was under, not to anything drawn. The shell publishes its current offer for the
 native callback whenever a link event, a target change or the show-screen box changes it: the
-stored `On`'s revision, only while it names exactly the default model's route and slug, the box
-is on, and the target runs on that default by its committed answer (`Model` with `own: false`;
-[screen holds](#screen-holds)). No answer on this connection, a row read on an earlier one or the
-thread list's row is no proof either way. Turning the box off ends the published
-offer at once, before the save is sent, so a save that can't be queued or is refused never gives
-a press seen under the old offer the screen. The offer is bound to the
+stored `On`'s revision, only while it names exactly the target model's route and slug, the box
+is on, and the target runs on that model by its committed answer (`Model`, the standing default
+or an answered own-model request; [screen holds](#screen-holds)). No answer on this connection,
+a row read on an earlier one or the thread list's row is no proof either way. Turning the box
+off ends the published offer at once, before the save is sent, so a save that can't be queued
+or is refused never gives a press seen under the old offer the screen. The offer is bound to the
 connection, the choice revision and the target, and a local epoch counts every change, so an
 offer that went and came back is another one. The native callback freezes the published offer at
 the gesture's key-down, before any delivery is deferred, and keeps it only for that key-down's
@@ -871,6 +875,9 @@ goes with the old connection, its read slot is freed, and Browse reads its first
   the working-quit warning in both settings snapshots. An older brain ends the connection on the
   unknown tag instead of reading it as another setting, and the existing build check refuses a
   mixed pair first. The settings exchanges still carry only name and length in KTAP v3.
+  `SettingsOp::SetLocalServer` appends tag 24 and `CheckLocalServer` tag 25, and
+  `ControlToShell::LocalServer` (50) answers with the saved server and where its check stands
+  ([engines](engines.md#the-local-servers-check)). `SettingsView` doesn't change.
   `OnboardingStep` keeps tags 0–3 for the original pages and appends Ready, Language and
   Greeting at 4–6, then Voice at 7. Progress order is separate from tag order. The existing build check
   still refuses mismatched shells and brains, and the tap records no settings payload.

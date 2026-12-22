@@ -1052,6 +1052,19 @@ impl SceneView {
                 }))
     }
 
+    /// Whether ink may be off its resting place at `now`: a track that isn't opacity, draw or color
+    /// still runs or holds its first key, or an entrance still slides, flies or overshoots.
+    pub fn travels(&self, now: u64) -> bool {
+        now < self.deadline
+            && (self.tracks.iter().any(|live| {
+                now < live.end()
+                    && !matches!(live.track, Track::Opacity | Track::Draw | Track::Color)
+            }) || self.nodes.iter().any(|node| {
+                let (_, grown, offset) = entrance_envelope(node.timing.enter);
+                now < node.timing.end && (grown > 1.0 || offset != 0.0)
+            }))
+    }
+
     /// Whether nothing still runs or waits to start at `now`, 2D or 3D: no track ending later,
     /// no object whose timing still runs or flows, and no spin. A delayed owner keeps it false.
     pub fn at_rest(&self, now: u64) -> bool {

@@ -4,7 +4,6 @@ mod capture;
 mod clock;
 mod container;
 mod credential;
-mod dump;
 mod elements;
 #[cfg(feature = "test-support")]
 pub use elements::measurement::{WindowProbe, WindowSample, WindowSession};
@@ -31,7 +30,6 @@ pub(crate) use clock::{qpc_age, qpc_at, qpc_left};
 pub use container::Container;
 pub(crate) use credential::WindowsCredentialStore;
 pub use credential::{delete_instance, store_instance};
-pub(crate) use dump::DumpExclusion;
 pub(crate) use elements::screen_elements;
 #[cfg(debug_assertions)]
 pub(crate) use fault::call_throwing_export;

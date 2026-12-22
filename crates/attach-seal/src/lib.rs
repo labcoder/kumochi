@@ -35,16 +35,17 @@ pub const FIT: [u32; 2] = [SEALED_SIDE, SEALED_SIDE];
 /// The widest and tallest an image sealed for Claude Code is: its seed's bounds.
 pub const CLAUDE_CODE_FIT: [u32; 2] = [1280, 720];
 
-/// Newly encoded JPEG pixels, with neither source metadata nor source bytes.
-pub struct Sealed {
-    jpeg: Zeroizing<Vec<u8>>,
+/// Newly encoded JPEG pixels, with neither source metadata nor source bytes, in a buffer that
+/// zeroes them when dropped: `B`, which [`worker::read_reply_in`]'s caller chooses.
+pub struct Sealed<B = Zeroizing<Vec<u8>>> {
+    jpeg: B,
     size: [u32; 2],
 }
 
-impl Sealed {
+impl<B: AsRef<[u8]>> Sealed<B> {
     /// The sealed JPEG. Its bytes are zeroed when this value is dropped.
     pub fn jpeg(&self) -> &[u8] {
-        &self.jpeg
+        self.jpeg.as_ref()
     }
 
     /// The encoded dimensions after orientation and resizing.
@@ -53,10 +54,10 @@ impl Sealed {
     }
 }
 
-impl fmt::Debug for Sealed {
+impl<B: AsRef<[u8]>> fmt::Debug for Sealed<B> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Sealed")
-            .field("bytes", &self.jpeg.len())
+            .field("bytes", &self.jpeg.as_ref().len())
             .field("size", &self.size)
             .finish()
     }

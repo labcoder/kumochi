@@ -204,6 +204,8 @@ pub struct Presenter {
     display: Option<ScreenDisplay>,
     /// A stored drawing shown again from history, never a mirrored scene.
     preview: Option<preview::Preview>,
+    /// When another app was last seen to come forward: what was on screen by then goes.
+    switched: Option<Instant>,
     /// This presenter's dropper liveness in tests; `None` asks the process-wide dropper.
     #[cfg(any(test, feature = "test-support"))]
     dropper: Option<bool>,
@@ -244,6 +246,7 @@ impl Presenter {
             listening: false,
             display: None,
             preview: None,
+            switched: None,
             #[cfg(any(test, feature = "test-support"))]
             dropper: None,
         }

@@ -815,19 +815,27 @@ the drawings shown over that one go, through `presenter::owner::app_switched`. B
 all along, a drawing first shown while the panel is in front already has its app: the last other
 one seen. A switch before any drawing shows only moves that app.
 
-Only a drawing that was painted over the last app goes. One still being admitted, prepared or
-waiting for its first paint stays, and shows over the new app; so does the successor of a frozen
-picture, though the picture goes. A stored drawing shown again from history goes the way Hide takes
+Only a drawing that was on screen over the last app goes. `Front` carries when the platform read
+which app is in front, not when the event that prompted the read came. Each scene keeps when a
+frame of it was first presented, taken as the present returned, through later steps, cuts and
+hosts. One presented by the switch, or at the same instant, goes, at once or when that frame's receipt
+arrives, since the pump may hear the two in either order. One first presented after it stays, so a
+drawing still being admitted, prepared or painted shows over the new app; so does the successor of a
+frozen picture, though the picture goes. The platform sees a switch slightly after it happens, and a
+drawing first presented in between goes too. A stored drawing shown again from history goes the way Hide takes
 it: its row offers it again, and the brain hears nothing.
 
-Each platform only reports. There is no second listener for the window in front, and no polling:
+Each platform only reports, and nothing polls:
 
 - **Windows** reports from the dock's fullscreen watch, whose foreground hook runs for the shell's
   life ([Fullscreen](shell-nsh.md#fullscreen-on-the-primary-display)). It reads the window in front
   when an event is delivered, never the event's own window, which may since have closed or been
-  recycled, and reports a process only when it changes. When a window that opened behind the app
-  in front first comes forward, Windows may send no notice, so that switch can be missed until the
-  watch's next event.
+  recycled, and reports a process only when it changes. Windows sends no event when a window that
+  opened behind the app in front first comes forward, so the watch also owns an
+  `ActivationListener` from its start to its stop
+  ([The screen watch's sources](#the-screen-watchs-sources)). The shell's message only prompts the
+  same read, when no event has read that window yet. If the listener can't be made, a warning is
+  logged and the hooks carry on alone.
 - **The Mac** reports from `platform::macos::foreground`: the frontmost application at the start,
   then at each `NSWorkspaceDidActivateApplicationNotification`, on the main thread. It refuses to
   start on any other thread. It stops with the backdrop watch as the quit starts, which a binding
@@ -843,7 +851,7 @@ cancels Alt+Tab. `AppSwitch` and the Windows `platform::foreground` hook, which 
 while an overlay shows, have no caller.
 
 `presenter::owner::app_switched` goes through `escape::app_switched` and the same
-`scene_effects` dispatch as Esc. The presenter clears the painted overlays with their own
+`scene_effects` dispatch as Esc. The presenter clears those overlays with their own
 admissions, remembering them across reconnects. The runs release matching snapshot
 credit first, not the hold, typed recovery or unrelated drawings. `ClearScenes` names the
 removed scenes for the brain's history. A replacement whose successor was already cleared removes
@@ -1133,7 +1141,8 @@ between two activations, and the next notice names the app.
   a message-only window registered with `RegisterShellHookWindow` hears it and reads the front.
   It can only clear: another app in front sets the foreground bit, and anything else sets
   nothing. Most switches bring both signals, in either order, and either one clears. If Windows
-  refuses the window, the watch runs on the hook alone and logs a warning.
+  refuses the window, the watch runs on the hook alone and logs a warning. Under NativeShell the
+  dock's listener runs already and passes each message on, so the watch makes none.
 - **The mouse thread** (`screen_watch/sources.rs`) is spawned once with the sources and lives
   as long as the process. A mouse can report thousands of times a second, and with its own
   window as the target none of those records reaches the UI's queue or the proxy. Arming and
