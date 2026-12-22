@@ -230,8 +230,8 @@ pub const LABEL_HEIGHT: f32 = MAX_LABEL_HEIGHT;
 pub const LABEL_LINE: f32 = MAX_COORD;
 /// The most a label's atlas is rastered past its own size: the scale its picture draws it at,
 /// kept here so the page still holds a geometry's labels. A part that is its whole geometry
-/// planned past 1 is planned again at 1 when the page can't hold it, so the page's admission
-/// at a label's own size is never lost to a larger raster.
+/// is packed at 1 from the same layouts when the page can't hold it at the requested scale,
+/// so a larger raster never costs a label its admission at its own size.
 pub const MAX_LABEL_SCALE: f32 = 4.0;
 #[expect(
     clippy::as_conversions,

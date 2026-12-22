@@ -22,9 +22,9 @@ use windows::{
 };
 
 use super::source::Source;
-use crate::stage::platform::{Fit, whole};
 use crate::stage::platform::{NativeLayout, Shaped};
 use crate::stage::{Align, Weight};
+use crate::stage::{label::whole, platform::Fit};
 
 /// The sign a cut label's last kept line ends in.
 const ELLIPSIS: u16 = 0x2026;

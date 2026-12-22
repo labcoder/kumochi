@@ -8,10 +8,28 @@ use std::time::{Duration, Instant};
 use super::{CHUNK, INPUT_CAP, Refusal, SealError, Unread, read, seal_file, until};
 use zeroize::Zeroizing;
 
-use crate::attach::Fit;
+use crate::attach::cancel::Stop;
+use crate::attach::{Fit, SealCancel, SealWorker};
 
 fn soon() -> Instant {
     Instant::now() + Duration::from_secs(30)
+}
+
+/// Stops at `deadline`, or at a cancel.
+fn by(deadline: Instant) -> Stop {
+    Stop {
+        deadline,
+        cancel: SealCancel::new(),
+    }
+}
+
+/// Cancels `stop` after `wait`, from another thread.
+fn cancel_after(stop: &Stop, wait: Duration) {
+    let cancel = stop.cancel.clone();
+    thread::spawn(move || {
+        thread::sleep(wait);
+        cancel.cancel();
+    });
 }
 
 /// A source that must not be read: reading it fails, which no refusal below reports.
@@ -65,7 +83,7 @@ fn a_file_is_read_whole_across_chunks() {
         .map(|at| u8::try_from(at % 251).unwrap())
         .collect();
     let len = u64::try_from(bytes.len()).unwrap();
-    let input = read(Cursor::new(bytes.clone()), len, soon()).unwrap();
+    let input = read(Cursor::new(bytes.clone()), len, &by(soon())).unwrap();
     assert_eq!(*input, bytes);
 }
 
@@ -77,21 +95,21 @@ fn an_interrupted_read_is_read_again() {
         inner: Cursor::new(bytes.clone()),
         next: false,
     };
-    assert_eq!(*read(source, len, soon()).unwrap(), bytes);
+    assert_eq!(*read(source, len, &by(soon())).unwrap(), bytes);
 }
 
 #[test]
 fn a_file_shorter_or_longer_than_its_length_is_unreadable() {
     assert_eq!(
-        read(Cursor::new([1; 10]), 11, soon()).map(drop),
+        read(Cursor::new([1; 10]), 11, &by(soon())).map(drop),
         Err(SealError::Unreadable(Unread::Changed))
     );
     assert_eq!(
-        read(Cursor::new([1; 11]), 10, soon()).map(drop),
+        read(Cursor::new([1; 11]), 10, &by(soon())).map(drop),
         Err(SealError::Unreadable(Unread::Changed))
     );
     assert_eq!(
-        read(Failing, 10, soon()).map(drop),
+        read(Failing, 10, &by(soon())).map(drop),
         Err(SealError::Unreadable(Unread::Failed))
     );
 }
@@ -99,9 +117,9 @@ fn a_file_shorter_or_longer_than_its_length_is_unreadable() {
 #[test]
 fn a_file_at_the_cap_is_read_and_one_past_it_is_refused() {
     let cap = u64::try_from(INPUT_CAP).unwrap();
-    let whole = read(io::repeat(1).take(cap), cap, soon()).unwrap();
+    let whole = read(io::repeat(1).take(cap), cap, &by(soon())).unwrap();
     assert_eq!(whole.len(), INPUT_CAP);
-    let grown = read(io::repeat(1).take(cap + 1), cap, soon()).map(drop);
+    let grown = read(io::repeat(1).take(cap + 1), cap, &by(soon())).map(drop);
     assert_eq!(grown, Err(SealError::Refused(Refusal::InputTooLarge)));
 }
 
@@ -114,7 +132,7 @@ fn a_length_over_the_cap_or_none_is_refused_unread() {
         (0, Refusal::UnsupportedFormat),
     ] {
         assert_eq!(
-            read(Untouched, len, soon()).map(drop),
+            read(Untouched, len, &by(soon())).map(drop),
             Err(refusal.into()),
             "{len}"
         );
@@ -124,7 +142,7 @@ fn a_length_over_the_cap_or_none_is_refused_unread() {
 #[test]
 fn the_deadline_stops_the_read() {
     assert_eq!(
-        read(Untouched, 10, Instant::now()).map(drop),
+        read(Untouched, 10, &by(Instant::now())).map(drop),
         Err(SealError::TimedOut)
     );
     let len = u64::try_from(20 * CHUNK).unwrap();
@@ -132,7 +150,7 @@ fn the_deadline_stops_the_read() {
     let slow = read(
         Slow(Duration::from_millis(20)),
         len,
-        started + Duration::from_millis(100),
+        &by(started + Duration::from_millis(100)),
     );
     assert_eq!(slow.map(drop), Err(SealError::TimedOut));
     assert!(
@@ -145,7 +163,7 @@ fn the_deadline_stops_the_read() {
 #[test]
 fn the_deadline_stops_the_check_for_more() {
     let at = Instant::now() + Duration::from_millis(100);
-    let last = read(Slow(Duration::from_millis(150)), 10, at);
+    let last = read(Slow(Duration::from_millis(150)), 10, &by(at));
     assert_eq!(last.map(drop), Err(SealError::TimedOut));
 }
 
@@ -153,7 +171,7 @@ fn the_deadline_stops_the_check_for_more() {
 fn the_deadline_bounds_an_intake_that_never_returns() {
     static READING: AtomicBool = AtomicBool::new(false);
     let started = Instant::now();
-    let held = until(&READING, started + Duration::from_millis(100), || {
+    let held = until(&READING, &by(started + Duration::from_millis(100)), || {
         thread::sleep(Duration::from_secs(30));
         Ok(Zeroizing::new(vec![1]))
     });
@@ -168,9 +186,9 @@ fn the_deadline_bounds_an_intake_that_never_returns() {
 #[test]
 fn an_intake_before_the_deadline_returns_its_own_answer() {
     static READING: AtomicBool = AtomicBool::new(false);
-    let read = until(&READING, soon(), || Ok(Zeroizing::new(vec![1, 2])));
+    let read = until(&READING, &by(soon()), || Ok(Zeroizing::new(vec![1, 2])));
     assert_eq!(read.map(|input| input.to_vec()), Ok(vec![1, 2]));
-    let refused = until(&READING, soon(), || {
+    let refused = until(&READING, &by(soon()), || {
         Err(SealError::Unreadable(Unread::Failed))
     });
     assert_eq!(
@@ -182,9 +200,9 @@ fn an_intake_before_the_deadline_returns_its_own_answer() {
 #[test]
 fn an_intake_that_panics_is_unavailable() {
     static READING: AtomicBool = AtomicBool::new(false);
-    let panicked = until(&READING, soon(), || panic!("the intake failed"));
+    let panicked = until(&READING, &by(soon()), || panic!("the intake failed"));
     assert_eq!(panicked.map(drop), Err(SealError::Unavailable));
-    let after = until(&READING, soon(), || Ok(Zeroizing::new(vec![1])));
+    let after = until(&READING, &by(soon()), || Ok(Zeroizing::new(vec![1])));
     assert_eq!(after.map(|input| input.to_vec()), Ok(vec![1]));
 }
 
@@ -194,7 +212,7 @@ fn a_new_intake_is_busy_while_a_reader_still_runs() {
     let (began, running) = mpsc::channel::<()>();
     let (release, held) = mpsc::channel::<()>();
     let first = thread::spawn(move || {
-        until(&READING, soon(), move || {
+        until(&READING, &by(soon()), move || {
             began.send(()).expect("the test listens");
             held.recv().expect("released");
             Err(SealError::Unreadable(Unread::Failed))
@@ -202,7 +220,7 @@ fn a_new_intake_is_busy_while_a_reader_still_runs() {
     });
     running.recv().expect("the first reader runs");
     let (ran, started) = mpsc::channel::<()>();
-    let refused = until(&READING, soon(), move || {
+    let refused = until(&READING, &by(soon()), move || {
         ran.send(()).expect("the test listens");
         Ok(Zeroizing::new(vec![1]))
     });
@@ -214,7 +232,7 @@ fn a_new_intake_is_busy_while_a_reader_still_runs() {
         answered.map(drop),
         Err(SealError::Unreadable(Unread::Failed))
     );
-    let again = until(&READING, soon(), || Ok(Zeroizing::new(vec![2])));
+    let again = until(&READING, &by(soon()), || Ok(Zeroizing::new(vec![2])));
     assert_eq!(again.map(|input| input.to_vec()), Ok(vec![2]));
 }
 
@@ -222,7 +240,7 @@ fn a_new_intake_is_busy_while_a_reader_still_runs() {
 fn a_reader_started_after_the_deadline_opens_nothing() {
     static READING: AtomicBool = AtomicBool::new(false);
     let (ran, started) = mpsc::channel::<()>();
-    let late = until(&READING, Instant::now(), move || {
+    let late = until(&READING, &by(Instant::now()), move || {
         ran.send(()).expect("the test listens");
         Ok(Zeroizing::new(vec![1]))
     });
@@ -233,14 +251,72 @@ fn a_reader_started_after_the_deadline_opens_nothing() {
     );
 }
 
+#[test]
+fn a_cancel_stops_an_intake_that_never_returns_at_once() {
+    static READING: AtomicBool = AtomicBool::new(false);
+    let stop = by(soon());
+    cancel_after(&stop, Duration::from_millis(50));
+    let started = Instant::now();
+    let held = until(&READING, &stop, || {
+        thread::sleep(Duration::from_secs(30));
+        Ok(Zeroizing::new(vec![1]))
+    });
+    assert_eq!(held.map(drop), Err(SealError::Cancelled));
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "{:?}",
+        started.elapsed()
+    );
+}
+
+#[test]
+fn a_cancel_stops_the_read_and_one_before_the_start_reads_nothing() {
+    static READING: AtomicBool = AtomicBool::new(false);
+    let stop = by(soon());
+    cancel_after(&stop, Duration::from_millis(50));
+    let len = u64::try_from(20 * CHUNK).unwrap();
+    let slow = read(Slow(Duration::from_millis(20)), len, &stop);
+    assert_eq!(slow.map(drop), Err(SealError::Cancelled));
+    assert_eq!(
+        read(Untouched, 10, &stop).map(drop),
+        Err(SealError::Cancelled)
+    );
+    let (ran, started) = mpsc::channel::<()>();
+    let late = until(&READING, &stop, move || {
+        ran.send(()).expect("the test listens");
+        Ok(Zeroizing::new(vec![1]))
+    });
+    assert_eq!(late.map(drop), Err(SealError::Cancelled));
+    assert_eq!(
+        started.recv_timeout(Duration::from_secs(5)),
+        Err(mpsc::RecvTimeoutError::Disconnected)
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn a_range_another_app_locked_is_in_use() {
+    struct Locked;
+    impl Read for Locked {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            Err(io::Error::from_raw_os_error(33))
+        }
+    }
+    assert_eq!(
+        read(Locked, 10, &by(soon())).map(drop),
+        Err(SealError::Unreadable(Unread::InUse))
+    );
+}
+
 /// Seals the missing file `missing.png` in a fresh folder.
 fn seal_missing() -> Result<(), SealError> {
     let dir = crate::scratch::dir("intake-missing");
     seal_file(
-        Path::new("kumochid"),
+        SealWorker::in_profile(Path::new("kumochid"), "KumochiTest.never-started"),
         &dir.join("missing.png"),
         Fit::Default,
         soon(),
+        &SealCancel::new(),
     )
     .map(drop)
 }

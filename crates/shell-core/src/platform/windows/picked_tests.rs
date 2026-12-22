@@ -191,12 +191,12 @@ fn a_synced_file_opens_only_when_its_content_is_here() {
 }
 
 #[test]
-fn each_failed_open_says_why() {
+fn each_failed_open_or_read_says_why() {
     for (code, why) in [
         (2, Unread::Missing),
         (3, Unread::Missing),
-        (53, Unread::Missing),
-        (67, Unread::Missing),
+        (53, Unread::NotHere),
+        (67, Unread::NotHere),
         (5, Unread::Denied),
         (32, Unread::InUse),
         (33, Unread::InUse),
