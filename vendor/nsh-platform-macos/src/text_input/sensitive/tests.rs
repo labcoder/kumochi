@@ -177,6 +177,18 @@ fn mounted_button(surface: &Rc<Surface>, button: u32) -> NshView {
 }
 
 fn mounted_field() -> (Rc<Surface>, NshView, Retained<Field>) {
+    let mut config = InputConfig::default();
+    config.sensitive = true;
+    config.max_length = Some(6);
+    let (surface, owner) = mounted_input(config);
+    let input = owner.state().input.clone().unwrap();
+    let Editor::Sensitive(field) = input.editor.borrow().clone() else {
+        panic!("sensitive field")
+    };
+    (surface, owner, field)
+}
+
+fn mounted_input(config: InputConfig) -> (Rc<Surface>, NshView) {
     use nsh_core::{MountItem, ROOT_ID};
     let surface = crate::text::mounted_surface();
     let apply = |item| surface.mounter.borrow_mut().apply(&surface, &item);
@@ -197,19 +209,12 @@ fn mounted_field() -> (Rc<Surface>, NshView, Retained<Field>) {
     });
     insert(ROOT_ID, PARENT);
     insert(PARENT, NODE);
-    let mut config = InputConfig::default();
-    config.sensitive = true;
-    config.max_length = Some(6);
     apply(MountItem::Input {
         id: NODE,
         config: Box::new(config),
     });
     let owner = surface.mounter.borrow().views[&NODE].clone();
-    let input = owner.state().input.clone().unwrap();
-    let Editor::Sensitive(field) = input.editor.borrow().clone() else {
-        panic!("sensitive field")
-    };
-    (surface, owner, field)
+    (surface, owner)
 }
 
 #[test]
@@ -873,13 +878,11 @@ fn sensitive_held_return_submits_only_the_initial_press() {
 #[test]
 fn an_ordinary_held_return_submits_no_field_it_moves_to() {
     let _guard = crate::text::detached_views_lock();
-    let (surface, owner, _) = mounted_field();
-    let config = InputConfig {
+    let (surface, owner) = mounted_input(InputConfig {
         multiline: true,
         submit_behavior: Some(SubmitBehavior::Submit),
         ..InputConfig::default()
-    };
-    super::super::config(&surface, &owner, &config);
+    });
     owner.state_mut().events.set(EventKind::SubmitEditing, true);
     let input = owner.state().input.clone().unwrap();
     let Editor::Area { view, .. } = input.editor.borrow().clone() else {
