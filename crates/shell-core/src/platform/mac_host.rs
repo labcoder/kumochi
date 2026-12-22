@@ -55,7 +55,8 @@ pub(crate) fn under(list: &[Listed], own: i32, point: [f64; 2]) -> Option<Listed
 /// `visible` holds every screen's `visibleFrame` (`[x, y, width, height]` in bottom-left
 /// points); the work area and scale are those of the display under the title bar. A window that
 /// fills its display is full screen and has no caption. None when the title bar is on no
-/// display, or an edge doesn't fit a pixel.
+/// display, the window is too small to hold a standard bar's buttons, or an edge doesn't fit a
+/// pixel.
 pub(crate) fn facts(bounds: [f64; 4], desktop: &Desktop, visible: &[[f64; 4]]) -> Option<Facts> {
     let [x, y, width, height] = bounds;
     // The title bar's middle, else the corner that's still on a display.
@@ -92,6 +93,10 @@ pub(crate) fn facts(bounds: [f64; 4], desktop: &Desktop, visible: &[[f64; 4]]) -
         return None;
     }
     let captioned = frame != screen;
+    // Too small to hold a standard bar's buttons, so it has no such bar: a badge, not a window.
+    if captioned && (width < f64::from(BUTTONS) || height < f64::from(TITLE_BAR)) {
+        return None;
+    }
     let bar = TITLE_BAR.checked_mul(factor)?;
     let strip = |right: i32| PhysicalRect {
         left: 0,
@@ -120,8 +125,8 @@ pub(crate) fn facts(bounds: [f64; 4], desktop: &Desktop, visible: &[[f64; 4]]) -
 }
 
 /// What a fresh read of a listed window can show him on: its facts, or none while it's still
-/// that window but nothing of him should show: it's off screen, or its title bar is on no
-/// display, as it is while its Space slides away.
+/// that window but nothing of him should show: it's off screen, its title bar is on no
+/// display, as it is while its Space slides away, or it's now too small to hold a bar.
 pub(crate) fn shown(window: &Listed, desktop: &Desktop, visible: &[[f64; 4]]) -> Option<Facts> {
     window
         .on_screen
@@ -330,7 +335,10 @@ mod tests {
         );
     }
 
-    /// A 2× display with a 25-point menu bar and a 70-point Dock at the bottom.
+    /// A 2× display with a 25-point menu bar and a 70-point Dock at the bottom. A window too
+    /// small to hold a standard bar's buttons has no facts, so the bar and the buttons told are
+    /// always inside the frame. Mutations: read a short window, clipping its bar; read a narrow
+    /// one; refuse the smallest that fits.
     #[test]
     fn a_window_reads_as_a_standard_title_bar_on_its_displays_pixels() {
         let desktop = Desktop::map(&[screen(1, [0.0, 0.0], [1440.0, 900.0], 2)]).expect("maps");
@@ -351,11 +359,18 @@ mod tests {
                 button_width: 40,
             })
         );
-        let short = facts([200.0, 100.0, 420.0, 20.0], &desktop, &visible).expect("reads");
+        let least = facts([200.0, 100.0, 80.0, 28.0], &desktop, &visible).expect("reads");
+        assert_eq!(least.title_bar, Some(rect(400, 200, 560, 256)));
+        assert_eq!(least.buttons, Some(rect(0, 0, 160, 56)));
         assert_eq!(
-            short.title_bar,
-            Some(rect(400, 200, 1240, 240)),
-            "a window shorter than a title bar ends its bar at its own bottom"
+            facts([200.0, 100.0, 420.0, 27.0], &desktop, &visible),
+            None,
+            "shorter than a title bar, so it has none"
+        );
+        assert_eq!(
+            facts([200.0, 100.0, 79.0, 260.0], &desktop, &visible),
+            None,
+            "narrower than the buttons"
         );
         assert_eq!(facts([200.0, 100.0, 0.0, 260.0], &desktop, &visible), None);
         assert_eq!(

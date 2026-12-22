@@ -1289,8 +1289,10 @@ C2b-2's carry calls them; kumo.md, "The carry", says how.
   own title bar, so the facts describe a standard one: a 28-point bar across the top with the
   three buttons in its left 80 points, all on the display's physical pixels, with the work area
   and scale of the display under the title bar. A window that fills its display is full screen
-  and has no caption. A desktop that doesn't map onto physical pixels with one scale
-  (`presence::desktop`) has no hosts at all. shortcut: an app that draws its own title bar is
+  and has no caption. A window shorter than 28 points or narrower than 80 can't hold that bar,
+  so it has no facts and gets no drop; the bar and buttons told are always inside the frame. A
+  desktop that doesn't map onto physical pixels with one scale (`presence::desktop`) has no
+  hosts at all. shortcut: an app that draws its own title bar is
   read as a standard one, so on such an app Kumo may sit a little high or low, or be offered
   where the app has its own controls; and a drop can be offered on a title bar under a system
   banner. Reading the real bar needs Accessibility, which Kumochi doesn't ask for here.
