@@ -10,9 +10,9 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use kumochi_attach_seal::worker::{Fit, read_reply, write_request};
+use kumochi_attach_seal::worker::{Fit, read_reply_in, write_request};
 use kumochi_attach_seal::{INPUT_CAP, Refusal, Sealed};
-use kumochi_process::DumpExclusion;
+use kumochi_process::ExcludedBytes;
 use kumochi_protocol::constants::{SEAL_CONTAINER, SEAL_WORKER_ARG};
 
 use super::cancel::{SealCancel, Stop};
@@ -69,48 +69,13 @@ pub enum Unread {
     Failed,
 }
 
-/// A sealed image the shell holds until Send: kept out of this process's crash dumps while held,
-/// and zeroed when dropped.
-pub struct Attachment {
-    /// Declared first, so the registration ends before the JPEG is freed.
-    #[cfg_attr(
-        not(all(test, windows)),
-        expect(dead_code, reason = "held for its drop, which ends the registration")
-    )]
-    dump: Option<DumpExclusion>,
-    sealed: Sealed,
-}
+/// A sealed image the shell holds until Send: kept out of this process's crash dumps from before
+/// its first byte arrives, and wiped before that ends.
+pub type Attachment = Sealed<ExcludedBytes>;
 
-impl Attachment {
-    fn new(sealed: Sealed) -> Self {
-        // The reply's buffer was allocated at exactly the JPEG's length.
-        let jpeg = sealed.jpeg();
-        Self {
-            dump: DumpExclusion::new(jpeg.as_ptr(), jpeg.len()),
-            sealed,
-        }
-    }
-
-    /// The sealed JPEG.
-    #[must_use]
-    pub fn jpeg(&self) -> &[u8] {
-        self.sealed.jpeg()
-    }
-
-    /// The encoded width and height.
-    #[must_use]
-    pub fn size(&self) -> [u32; 2] {
-        self.sealed.size()
-    }
-}
-
-impl std::fmt::Debug for Attachment {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Attachment")
-            .field("bytes", &self.jpeg().len())
-            .field("size", &self.size())
-            .finish()
-    }
+/// The reply's JPEG buffer: `len` zero bytes, excluded from crash dumps before any is read.
+fn excluded(len: usize) -> io::Result<ExcludedBytes> {
+    ExcludedBytes::zeroed(len).map_err(|_| io::ErrorKind::OutOfMemory.into())
 }
 
 /// Where a sealing worker runs: the brain's executable, in a container profile.
@@ -297,7 +262,7 @@ fn exchange(
             });
         let result = match writer {
             Ok(writer) => {
-                let reply = read_reply(&mut stdout, fit);
+                let reply = read_reply_in(&mut stdout, fit, excluded);
                 if reply.is_err() {
                     end.end();
                 }
@@ -305,7 +270,7 @@ fn exchange(
                     .join()
                     .unwrap_or_else(|_| Err(io::ErrorKind::Other.into()));
                 match (reply, wrote) {
-                    (Ok(Ok(sealed)), Ok(())) => Ok(Attachment::new(sealed)),
+                    (Ok(Ok(sealed)), Ok(())) => Ok(sealed),
                     (Ok(Err(refusal)), Ok(())) => Err(refusal.into()),
                     _ => Err(SealError::Lost),
                 }

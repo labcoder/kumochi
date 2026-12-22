@@ -214,11 +214,88 @@ fn sample_bytes(words: &[u16]) -> Vec<u8> {
     words.iter().flat_map(|word| word.to_ne_bytes()).collect()
 }
 
-/// Measures the worker's peak commit, in a job capped at the shell's 512 MiB, for the largest
-/// images the seal admits: 16 million pixels as 16-bit RGBA and as RGB, the widest decoded
-/// buffers. It prints each peak; set the cap from these on the reference machine.
+/// An RGBA PNG of `width` by `height` of noise, which doesn't compress: the most input bytes.
+fn noise_png(width: u32, height: u32) -> Vec<u8> {
+    let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+    let len = usize::try_from(width * height * 4).expect("a test image fits memory");
+    let noise: Vec<u8> = (0..len)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state.to_le_bytes()[0]
+        })
+        .collect();
+    let mut out = Vec::new();
+    PngEncoder::new(&mut out)
+        .write_image(&noise, width, height, ExtendedColorType::Rgba8)
+        .expect("the image encodes");
+    out
+}
+
+/// A smooth RGB or RGBA image of `width` by `height`, as `channels` bytes a pixel.
+fn smooth(width: u32, height: u32, channels: u32) -> Vec<u8> {
+    let mut pixels = Vec::new();
+    for y in 0..height {
+        for x in 0..width {
+            let level = u8::try_from((x / 16 + y / 16) % 256).expect("below 256");
+            pixels.extend_from_slice(
+                &[level, level / 2, 90, 255][..usize::try_from(channels).expect("at most 4")],
+            );
+        }
+    }
+    pixels
+}
+
+/// A baseline JPEG of `width` by `height`: what our encoder writes, never progressive.
+fn jpeg(width: u32, height: u32) -> Vec<u8> {
+    let mut out = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 90)
+        .write_image(
+            &smooth(width, height, 3),
+            width,
+            height,
+            ExtendedColorType::Rgb8,
+        )
+        .expect("the image encodes");
+    out
+}
+
+/// A GIF of `width` by `height` in at most 256 colors, so its palette is exact.
+fn gif(width: u32, height: u32) -> Vec<u8> {
+    let pixels = image::RgbaImage::from_raw(width, height, smooth(width, height, 4))
+        .expect("the pixels fill the image");
+    let mut out = Vec::new();
+    image::codecs::gif::GifEncoder::new(&mut out)
+        .encode_frame(image::Frame::new(pixels))
+        .expect("the image encodes");
+    out
+}
+
+/// A lossless RGBA WebP of `width` by `height`: the only WebP our encoder writes.
+fn webp(width: u32, height: u32) -> Vec<u8> {
+    let mut out = Vec::new();
+    image::codecs::webp::WebPEncoder::new_lossless(&mut out)
+        .write_image(
+            &smooth(width, height, 4),
+            width,
+            height,
+            ExtendedColorType::Rgba8,
+        )
+        .expect("the image encodes");
+    out
+}
+
+/// Makes one test image.
+type Make = fn() -> Vec<u8>;
+
+/// Measures the worker's peak commit, in a job capped at the shell's 512 MiB, for valid images of
+/// every format the seal admits at its largest: 16 million pixels, the 8192-pixel side, and
+/// nearly the 25 MiB of input. It prints each peak; set the cap from these on the reference
+/// machine. Not covered, since none of our encoders writes them: progressive JPEG and lossy
+/// WebP. A crafted lossless WebP can allocate past any cap, which is the cap's job to stop.
 #[test]
-#[ignore = "a measurement for the reference machine, run alone on a quiet machine: cargo test --release -p kumochi-brain --test seal_worker -- --ignored --nocapture --test-threads=1 the_largest_admitted_images"]
+#[ignore = "a measurement for the reference machine: cargo test --release -p kumochi-brain --test seal_worker -- --ignored --nocapture --test-threads=1 the_largest_admitted_images"]
 fn the_largest_admitted_images_peak_under_the_worker_cap() {
     let profile = Profile::new("peak");
     assert_eq!(
@@ -228,11 +305,17 @@ fn the_largest_admitted_images_peak_under_the_worker_cap() {
         Err(SealError::Refused(Refusal::UnsupportedFormat))
     );
     let container = Container::open(&profile.0).expect("the profile opens");
-    for (what, image) in [
-        ("16-bit RGBA PNG, 4000x4000", wide_png(4000, 4000)),
-        ("RGB PNG, 4000x4000", png(4000, 4000)),
-        ("16-bit RGBA PNG, 8000x2000", wide_png(8000, 2000)),
-    ] {
+    let cases: [(&str, Make); 7] = [
+        ("16-bit RGBA PNG, 4000x4000", || wide_png(4000, 4000)),
+        ("16-bit RGBA PNG, 8192x1953", || wide_png(8192, 1953)),
+        ("RGBA PNG of noise, 2500x2500", || noise_png(2500, 2500)),
+        ("baseline JPEG, 4000x4000", || jpeg(4000, 4000)),
+        ("baseline JPEG, 8192x1953", || jpeg(8192, 1953)),
+        ("GIF, 4000x4000", || gif(4000, 4000)),
+        ("lossless RGBA WebP, 4000x4000", || webp(4000, 4000)),
+    ];
+    for (what, make) in cases {
+        let image = make();
         assert!(image.len() <= kumochi_attach_seal::INPUT_CAP, "{what}");
         let job = Job::capped(1, 512 * 1024 * 1024).expect("a capped job");
         let (process, pipes) =
@@ -253,7 +336,11 @@ fn the_largest_admitted_images_peak_under_the_worker_cap() {
             "{what}: {} bytes in, peak {peak} KiB, {reply:?}",
             image.len()
         );
-        assert!(matches!(reply, Ok(Ok(_))), "{what}: {reply:?}");
+        assert!(peak > 0, "{what}");
+        assert!(
+            matches!(reply, Ok(Ok(size)) if size.into_iter().max() == Some(1568)),
+            "{what}: {reply:?}"
+        );
     }
 }
 

@@ -345,6 +345,11 @@ and are `Interrupted` after.
 
 ### Reading a picked file
 
+The shell holds a picked image's bytes, and later its sealed JPEG, in `kumochi_process::ExcludedBytes`:
+one exact allocation, registered for dump exclusion as screen.md describes before anything is
+written to it. Dropping it, on every exit, wipes the bytes while they're still excluded, then ends
+the exclusion, then frees them; `DumpExclusion::end` asserts the wipe in debug builds.
+
 `shell-core::attach::seal_file` reads the file the user picked and seals it in the worker below.
 It blocks, so it runs off the UI thread:
 
@@ -357,8 +362,8 @@ It blocks, so it runs off the UI thread:
   fetch a placeholder's content, and checked again on the handle, whose checks also refuse a
   device. The length comes from that handle.
 - A length over 25 MiB is `InputTooLarge`, and an empty file `UnsupportedFormat`, before anything
-  is read. It reads exactly that many bytes, 64 KiB at a time, into a buffer zeroed on drop and,
-  on Windows, kept out of the shell's crash dumps while it's held (as in screen.md), checking the deadline between reads, then reads once more. A file that ends early, or has more
+  is read. It reads exactly that many bytes, 64 KiB at a time, into one `ExcludedBytes` buffer,
+  checking the deadline between reads, then reads once more. A file that ends early, or has more
   below the cap, changed while it was read and is `Unreadable(Changed)`; more at the cap is
   `InputTooLarge`.
 - The open and the reads run on their own thread, which opens nothing once the deadline has
@@ -399,11 +404,12 @@ runs off the UI thread:
   allocation past that fails inside the worker. The cap is a trial bound above the decoder's
   estimated peak, to be measured before attachments turn on: the ignored test
   `the_largest_admitted_images_peak_under_the_worker_cap` in `crates/brain/tests/seal_worker.rs`
-  seals the largest admitted shapes in a job with the same cap and prints each peak.
+  seals valid images of every admitted format at the pixel limit, the 8192-pixel side and nearly
+  the 25 MiB of input, each in a job with the same cap, and prints each peak. Progressive JPEG and
+  lossy WebP aren't in it, since none of our encoders writes them.
 - The request is the fit, a length and the input; the reply is a sealed JPEG with its size, or
-  one refusal code. The shell holds the JPEG as an `Attachment` until Send, zeroed on drop and, on
-  Windows, kept out of its crash dumps from when the reply is read whole; while the reply is read,
-  its buffer isn't yet. Each side bounds every length before reading it, the client refuses a size
+  one refusal code. The shell reads the JPEG into an `ExcludedBytes` buffer once its length is
+  checked, before its first byte, and holds it as an `Attachment` until Send. Each side bounds every length before reading it, the client refuses a size
   outside the fit it asked for and anything after the reply, and it never decodes the JPEG
   (`kumochi-attach-seal`'s `worker` module).
 - An input over the 25 MiB cap is refused before any worker starts.

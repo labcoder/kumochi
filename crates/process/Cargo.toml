@@ -7,6 +7,9 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[dependencies]
+zeroize.workspace = true
+
 [target.'cfg(windows)'.dependencies]
 kumochi-storage = { path = "../storage" }
 tracing.workspace = true

@@ -25,6 +25,16 @@ impl DumpExclusion {
         }
         Some(Self(start.addr()))
     }
+
+    /// Ends the registration of a buffer its owner has wiped, so its content is never in a dump
+    /// unexcluded.
+    pub fn end(self, wiped: &[u8]) {
+        debug_assert!(
+            wiped.iter().all(|byte| *byte == 0),
+            "a buffer's exclusion ends only once it's wiped"
+        );
+        drop(self);
+    }
 }
 
 impl Drop for DumpExclusion {

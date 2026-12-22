@@ -78,4 +78,9 @@ impl DumpExclusion {
     pub fn new(_start: *const u8, _len: usize) -> Option<Self> {
         None
     }
+
+    /// Never called: nothing is registered here.
+    pub fn end(self, _wiped: &[u8]) {
+        match self {}
+    }
 }

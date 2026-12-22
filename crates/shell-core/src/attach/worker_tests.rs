@@ -257,14 +257,19 @@ fn sealing_fails_closed_without_a_contained_worker() {
 }
 
 /// A sealed image is kept out of the shell's crash dumps while it's held. Mutation: no
-/// registration.
-#[cfg(windows)]
+/// The reply's JPEG buffer is kept out of the shell's crash dumps before its first byte is read.
+/// Mutation: no registration.
 #[test]
-fn a_sealed_image_is_kept_out_of_crash_dumps() {
-    let sealed = kumochi_attach_seal::worker::read_reply(&mut &SEALED[..], Fit::Default)
+fn a_sealed_image_is_kept_out_of_crash_dumps_from_its_first_byte() {
+    let mut asked = None;
+    let sealed =
+        kumochi_attach_seal::worker::read_reply_in(&mut &SEALED[..], Fit::Default, |len| {
+            let jpeg = super::excluded(len)?;
+            asked = Some((len, jpeg.excluded(), jpeg.iter().all(|byte| *byte == 0)));
+            Ok(jpeg)
+        })
         .expect("a whole reply")
         .expect("sealed");
-    let attachment = super::Attachment::new(sealed);
-    assert!(attachment.dump.is_some());
-    assert_eq!(attachment.jpeg(), [0xFF, 0xD8]);
+    assert_eq!(asked, Some((2, cfg!(windows), true)));
+    assert_eq!(sealed.jpeg(), [0xFF, 0xD8]);
 }

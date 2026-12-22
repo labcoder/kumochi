@@ -368,10 +368,9 @@ fn a_stopped_reader_is_cancelled_again_until_it_ends_for_a_bounded_time() {
 }
 
 /// Picked bytes are kept out of the shell's crash dumps while held. Mutation: no registration.
-#[cfg(windows)]
 #[test]
 fn picked_bytes_are_kept_out_of_crash_dumps() {
     let picked = read(Cursor::new([1; 10]), 10, &by(soon())).unwrap();
-    assert!(picked.dump.is_some());
+    assert_eq!(picked.excluded(), cfg!(windows));
     assert_eq!(*picked, [1; 10]);
 }

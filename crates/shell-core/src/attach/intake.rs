@@ -12,8 +12,7 @@ use std::time::{Duration, Instant};
 
 use kumochi_attach_seal::worker::Fit;
 use kumochi_attach_seal::{INPUT_CAP, Refusal};
-use kumochi_process::DumpExclusion;
-use zeroize::Zeroizing;
+use kumochi_process::ExcludedBytes;
 
 use super::cancel::{SealCancel, Stop};
 use super::worker::seal_until;
@@ -131,28 +130,10 @@ impl Drop for Running {
     }
 }
 
-/// Picked bytes: kept out of this process's crash dumps while held, and zeroed when dropped.
-struct Picked {
-    /// Declared first, so the registration ends before the bytes are freed.
-    #[cfg_attr(
-        not(all(test, windows)),
-        expect(dead_code, reason = "held for its drop, which ends the registration")
-    )]
-    dump: Option<DumpExclusion>,
-    bytes: Zeroizing<Vec<u8>>,
-}
-
-impl std::ops::Deref for Picked {
-    type Target = [u8];
-
-    fn deref(&self) -> &[u8] {
-        &self.bytes
-    }
-}
-
 /// Reads exactly `len` bytes from `from` until `stop`, then checks that nothing follows. A length
-/// over the input cap, or none, is refused before anything is read or held.
-fn read(mut from: impl Read, len: u64, stop: &Stop) -> Result<Picked, SealError> {
+/// over the input cap, or none, is refused before anything is read or held. The bytes are kept
+/// out of this process's crash dumps from before the first read, and wiped on every exit.
+fn read(mut from: impl Read, len: u64, stop: &Stop) -> Result<ExcludedBytes, SealError> {
     let len = usize::try_from(len)
         .ok()
         .filter(|len| *len <= INPUT_CAP)
@@ -160,13 +141,7 @@ fn read(mut from: impl Read, len: u64, stop: &Stop) -> Result<Picked, SealError>
     if len == 0 {
         return Err(Refusal::UnsupportedFormat.into());
     }
-    let mut input = Zeroizing::new(Vec::new());
-    input
-        .try_reserve_exact(len)
-        .map_err(|_| SealError::Unavailable)?;
-    input.resize(len, 0);
-    // Dropped before `input` on every path, so the registration never outlives the buffer.
-    let dump = DumpExclusion::new(input.as_ptr(), input.capacity());
+    let mut input = ExcludedBytes::zeroed(len).map_err(|_| SealError::Unavailable)?;
     let mut at = 0;
     while at < len {
         if stop.left().is_none() {
@@ -185,7 +160,7 @@ fn read(mut from: impl Read, len: u64, stop: &Stop) -> Result<Picked, SealError>
             return Err(stop.stopped());
         }
         return match from.read(&mut [0]) {
-            Ok(0) => Ok(Picked { dump, bytes: input }),
+            Ok(0) => Ok(input),
             Ok(_) if len == INPUT_CAP => Err(Refusal::InputTooLarge.into()),
             Ok(_) => Err(SealError::Unreadable(Unread::Changed)),
             Err(error) if error.kind() == ErrorKind::Interrupted => continue,
