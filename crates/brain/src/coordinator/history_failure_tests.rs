@@ -238,6 +238,8 @@ fn before_any_grant_only_a_send_that_never_started_proves_not_sent() {
         (EngineFailure::Stream(Responses::Transport), None),
     ] {
         assert_eq!(delivery(key, run, &failure), proof, "{failure:?}");
+        let later = BuildKey { round: 2, ..key };
+        assert_eq!(delivery(later, run, &failure), None, "{failure:?}");
     }
 }
 
