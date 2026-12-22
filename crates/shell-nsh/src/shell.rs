@@ -190,6 +190,7 @@ pub(crate) enum NativeEvent {
     },
     ConfirmDismissal {
         opening: u64,
+        serial: u64,
         offer: Arc<DismissOffer>,
         choice: DismissChoice,
     },
@@ -719,6 +720,12 @@ pub(crate) struct Post {
 #[derive(Debug)]
 pub(crate) enum Next {
     DismissOffer(u64, Option<DismissOffer>),
+    /// The picker's choice took nothing: it opens again on what is up now.
+    DismissAgain {
+        opening: u64,
+        serial: u64,
+        offer: Option<DismissOffer>,
+    },
     DismissEscape(u64),
     ChatChanged,
     /// What the Tasks tab shows changed.
@@ -1581,11 +1588,24 @@ impl Shell {
             }
             NativeEvent::ConfirmDismissal {
                 opening,
+                serial,
                 offer,
                 choice,
             } => {
-                if self.dismissal_connection(opening).is_some() {
-                    self.drive(|driver| driver.dismiss(&offer, choice, now));
+                let refused = self.dismissal_connection(opening).and_then(|connection| {
+                    self.drive(|driver| {
+                        let refused = driver.dismiss(&offer, choice, now).err()?;
+                        let offer = driver.drawings.offer_dismissal(connection);
+                        Some(offer.map(|offer| offer.after(refused)))
+                    })
+                    .flatten()
+                });
+                if let Some(offer) = refused {
+                    self.owed.push(Owed::Next(Next::DismissAgain {
+                        opening,
+                        serial,
+                        offer,
+                    }));
                 }
                 None
             }

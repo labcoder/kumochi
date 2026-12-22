@@ -691,6 +691,11 @@ impl super::Model {
         self.overview.asked.is_some()
     }
 
+    /// Where the card's open question was asked.
+    pub(super) fn card_question(&self) -> Option<Source> {
+        self.overview.asked.as_ref().map(|asked| asked.source)
+    }
+
     /// Esc on a card's question: it closes as its Not now does. False when none was open.
     pub(super) fn close_card_question(&mut self) -> bool {
         let asks = self.card_asks();

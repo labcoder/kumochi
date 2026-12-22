@@ -2,7 +2,7 @@
 //! of processes and nothing else, and the starts that put a helper in them.
 //! On macOS, use `posix_spawn` file actions for pipes and process-group kill for termination.
 
-use std::ffi::c_void;
+use std::ffi::{OsString, c_void};
 use std::fs::File;
 use std::io;
 use std::os::windows::ffi::OsStrExt as _;
@@ -18,10 +18,14 @@ use windows_sys::Win32::Foundation::{
 use windows_sys::Win32::Security::SECURITY_CAPABILITIES;
 use windows_sys::Win32::System::JobObjects::{
     CreateJobObjectW, IsProcessInJob, JOB_OBJECT_LIMIT_ACTIVE_PROCESS, JOB_OBJECT_LIMIT_JOB_MEMORY,
-    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
+    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOB_OBJECT_UILIMIT_DESKTOP,
+    JOB_OBJECT_UILIMIT_DISPLAYSETTINGS, JOB_OBJECT_UILIMIT_EXITWINDOWS,
+    JOB_OBJECT_UILIMIT_GLOBALATOMS, JOB_OBJECT_UILIMIT_HANDLES, JOB_OBJECT_UILIMIT_READCLIPBOARD,
+    JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS, JOB_OBJECT_UILIMIT_WRITECLIPBOARD,
+    JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JOBOBJECT_BASIC_UI_RESTRICTIONS,
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectBasicAccountingInformation,
-    JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject,
-    TerminateJobObject,
+    JobObjectBasicUIRestrictions, JobObjectExtendedLimitInformation, QueryInformationJobObject,
+    SetInformationJobObject, TerminateJobObject,
 };
 use windows_sys::Win32::System::Pipes::CreatePipe;
 use windows_sys::Win32::System::Threading::{
@@ -39,6 +43,16 @@ use crate::ChildPipes;
 
 /// Exit code given to processes a job terminates.
 const TERMINATED: u32 = 1;
+/// Every restriction a job can put on the desktop: no clipboard, no other process's windows, no
+/// global atoms, no desktop, display or system setting changed, and no sign-out.
+const NO_DESKTOP: u32 = JOB_OBJECT_UILIMIT_DESKTOP
+    | JOB_OBJECT_UILIMIT_DISPLAYSETTINGS
+    | JOB_OBJECT_UILIMIT_EXITWINDOWS
+    | JOB_OBJECT_UILIMIT_GLOBALATOMS
+    | JOB_OBJECT_UILIMIT_HANDLES
+    | JOB_OBJECT_UILIMIT_READCLIPBOARD
+    | JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS
+    | JOB_OBJECT_UILIMIT_WRITECLIPBOARD;
 /// How long [`Job::terminate`] waits for the job to empty.
 const EMPTY_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -70,12 +84,34 @@ impl Job {
     }
 
     /// Creates an empty job as [`Job::limited`] does that also refuses to commit more than `bytes`
-    /// across its processes: an allocation that would pass it fails in the process that asked.
+    /// across its processes: an allocation that would pass it fails in the process that asked. For
+    /// a worker that reads untrusted bytes, so its processes get no use of the desktop either:
+    /// neither the clipboard nor another process's windows. An `AppContainer` alone isn't enough:
+    /// it reads the clipboard once it has a window in front.
     ///
     /// # Errors
     /// As [`Job::new`].
     pub fn capped(processes: u32, bytes: usize) -> io::Result<Self> {
-        Self::with_limits(Some(processes), Some(bytes))
+        let job = Self::with_limits(Some(processes), Some(bytes))?;
+        // shortcut: Windows refuses to start a process in this job when an outer job restricts the
+        // desktop too, so there it runs no worker; a private window station needs no job, once
+        // someone runs Kumochi that way.
+        let denied = JOBOBJECT_BASIC_UI_RESTRICTIONS {
+            UIRestrictionsClass: NO_DESKTOP,
+        };
+        // SAFETY: `denied` is the struct this information class expects, with its true size.
+        let set = unsafe {
+            SetInformationJobObject(
+                job.raw(),
+                JobObjectBasicUIRestrictions,
+                (&raw const denied).cast(),
+                size_u32::<JOBOBJECT_BASIC_UI_RESTRICTIONS>(),
+            )
+        };
+        if set == FALSE {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(job)
     }
 
     fn with_limits(processes: Option<u32>, bytes: Option<usize>) -> io::Result<Self> {
@@ -164,6 +200,66 @@ impl Job {
         let limits = self.extended_limits()?;
         let capped = limits.BasicLimitInformation.LimitFlags & JOB_OBJECT_LIMIT_JOB_MEMORY != 0;
         Ok(capped.then_some(limits.JobMemoryLimit))
+    }
+
+    /// Whether this job's processes are denied every use of the desktop.
+    ///
+    /// # Errors
+    /// Fails when the OS refuses the query.
+    #[cfg(feature = "test-support")]
+    pub fn denies_desktop(&self) -> io::Result<bool> {
+        let mut denied = JOBOBJECT_BASIC_UI_RESTRICTIONS::default();
+        // SAFETY: `denied` is the struct this information class expects, with its true size.
+        let ok = unsafe {
+            QueryInformationJobObject(
+                self.raw(),
+                JobObjectBasicUIRestrictions,
+                (&raw mut denied).cast(),
+                size_u32::<JOBOBJECT_BASIC_UI_RESTRICTIONS>(),
+                std::ptr::null_mut(),
+            )
+        };
+        if ok == FALSE {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(denied.UIRestrictionsClass == NO_DESKTOP)
+    }
+
+    /// This job by a handle that may not terminate it, so [`Job::terminate`] is refused.
+    ///
+    /// # Errors
+    /// Fails when the OS refuses the handle.
+    #[cfg(feature = "test-support")]
+    pub fn without_terminate(self) -> io::Result<Self> {
+        use windows_sys::Win32::Foundation::DuplicateHandle;
+        use windows_sys::Win32::System::SystemServices::{
+            JOB_OBJECT_ASSIGN_PROCESS, JOB_OBJECT_QUERY,
+        };
+        use windows_sys::Win32::System::Threading::GetCurrentProcess;
+
+        // SAFETY: the pseudo handle needs no closing.
+        let own = unsafe { GetCurrentProcess() };
+        let mut raw = std::ptr::null_mut();
+        // SAFETY: the job handle is open, both processes are this one, and `raw` is writable.
+        let made = unsafe {
+            DuplicateHandle(
+                own,
+                self.raw(),
+                own,
+                &raw mut raw,
+                JOB_OBJECT_ASSIGN_PROCESS | JOB_OBJECT_QUERY,
+                FALSE,
+                0,
+            )
+        };
+        if made == FALSE {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Self {
+            // SAFETY: `raw` is a fresh handle owned only here.
+            handle: unsafe { OwnedHandle::from_raw_handle(raw) },
+            shut: AtomicBool::new(false),
+        })
     }
 
     /// The most this job's processes have committed at once, so far.
@@ -333,6 +429,8 @@ impl Job {
             Reserved: 0,
         });
         let environment = container.map(contained_environment).transpose()?;
+        // A contained child starts in Windows' own folder, never in whichever one this process is.
+        let folder = container.map(|_| system_folder()).transpose()?;
         let mut application: Vec<u16> = exe.as_os_str().encode_wide().chain(Some(0)).collect();
         let mut command_line: Vec<u16> = format!("\"{}\" {arg}", exe.display())
             .encode_utf16()
@@ -364,8 +462,8 @@ impl Job {
                     )
                 });
         // SAFETY: both strings are NUL-terminated and writable as CreateProcessW requires; the
-        // attribute list, its handles and capabilities, and the environment outlive the call;
-        // only the listed pipe ends inherit.
+        // attribute list, its handles and capabilities, the environment and the NUL-terminated
+        // folder outlive the call; only the listed pipe ends inherit.
         let created = unsafe {
             CreateProcessW(
                 application.as_mut_ptr(),
@@ -375,7 +473,7 @@ impl Job {
                 if stdio.is_some() { TRUE } else { FALSE },
                 EXTENDED_STARTUPINFO_PRESENT | flags,
                 block,
-                std::ptr::null(),
+                folder.as_ref().map_or(std::ptr::null(), Vec::as_ptr),
                 (&raw const startup).cast(),
                 &raw mut info,
             )
@@ -631,15 +729,26 @@ impl Drop for AttributeList {
     }
 }
 
+/// The Windows folder, from the OS and not from this process's environment.
+fn system_root() -> io::Result<OsString> {
+    super::env::system_env()?
+        .into_iter()
+        .find_map(|(name, value)| (name == "SystemRoot").then_some(value))
+        .ok_or_else(|| io::ErrorKind::NotFound.into())
+}
+
+/// The system folder, `System32`, NUL-terminated.
+fn system_folder() -> io::Result<Vec<u16>> {
+    let folder = Path::new(&system_root()?).join("System32");
+    Ok(folder.as_os_str().encode_wide().chain(Some(0)).collect())
+}
+
 /// A contained helper's whole environment: the Windows folder, and the local data folder its
 /// container's folder is in. Nothing is inherited, so no driver or loader setting reaches it.
 /// `CreateProcessW` needs `LOCALAPPDATA` for a container and points it at the container's folder,
 /// `<it>\Packages\<name>\AC`, with `TEMP` and `TMP` at that folder's `Temp`.
 fn contained_environment(container: &Container) -> io::Result<Vec<u16>> {
-    let root = super::env::system_env()?
-        .into_iter()
-        .find_map(|(name, value)| (name == "SystemRoot").then_some(value))
-        .ok_or(io::ErrorKind::NotFound)?;
+    let root = system_root()?;
     let local = container
         .folder()
         .ancestors()

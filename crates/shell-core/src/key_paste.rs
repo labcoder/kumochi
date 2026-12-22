@@ -176,6 +176,16 @@ impl KeyWriteJob {
     }
 }
 
+/// Which saved key the brain last named.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SavedKey {
+    /// Not said, as while the key is read again.
+    Unknown,
+    Missing,
+    /// The key at this authority revision.
+    At(u64),
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Removal {
     #[default]
@@ -313,6 +323,22 @@ impl KeyPaste {
             && !self.writing()
             && self.removal.is_none()
             && self.reconciliation.is_none()
+    }
+
+    /// Whether the brain says the saved key works, with none being saved, checked or removed and no
+    /// save unconfirmed.
+    pub(crate) fn settled(&self) -> bool {
+        self.available()
+            && self.view == Some(KeyView::Ready)
+            && self.failure != Some(PasteFailure::Unconfirmed)
+    }
+
+    pub(crate) fn saved_key(&self) -> SavedKey {
+        match (self.view, self.authority_revision) {
+            (Some(KeyView::Missing), _) => SavedKey::Missing,
+            (_, Some(revision)) => SavedKey::At(revision),
+            (_, None) => SavedKey::Unknown,
+        }
     }
 
     pub fn start_read(&mut self, session: u64, now: Instant) -> Option<ClipboardAttempt> {

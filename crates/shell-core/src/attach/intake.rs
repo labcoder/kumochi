@@ -14,10 +14,11 @@ use kumochi_attach_seal::worker::Fit;
 use kumochi_attach_seal::{INPUT_CAP, Refusal};
 use kumochi_process::ExcludedBytes;
 
-use super::cancel::{SealCancel, Stop};
+use super::SealCancel;
 use super::worker::seal_until;
 use super::{Attachment, SealError, SealWorker, Unread};
 use crate::platform::picked;
+use crate::worker::Stop;
 
 /// How much one read takes, so the deadline is checked between reads.
 const CHUNK: usize = 64 * 1024;
