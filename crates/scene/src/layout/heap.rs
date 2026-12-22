@@ -550,9 +550,14 @@ mod tests {
         let Record::Step(record) = parse_record(br#"{"step":{"id":"s","say":"words","put":[{"diagram":{"id":"d"}},{"mermaid":{"in":"d","src":"flowchart LR\nsubgraph g[Group]\ndirection BT\nA <==>|join| B\nend\n"}}],"start":{"after":"before","ms":0}}}"#).expect("typed record") else { panic!("step"); };
         let original = Arc::new(record);
         let ((run, facts), _, [allocated, released]) = allocation::usage(|| {
-            let expanded =
-                crate::mermaid::expand(&original, 1, &std::collections::BTreeSet::new(), 600)
-                    .expect("bounded flowchart");
+            let expanded = crate::mermaid::expand(
+                &original,
+                1,
+                &std::collections::BTreeSet::new(),
+                &std::collections::BTreeMap::new(),
+                600,
+            )
+            .expect("bounded flowchart");
             (expanded.run, expanded.extras)
         });
         assert!(!Arc::ptr_eq(&original, &run));
