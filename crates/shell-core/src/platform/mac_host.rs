@@ -59,6 +59,9 @@ pub(crate) fn under(list: &[Listed], own: i32, point: [f64; 2]) -> Option<Listed
 /// pixel.
 pub(crate) fn facts(bounds: [f64; 4], desktop: &Desktop, visible: &[[f64; 4]]) -> Option<Facts> {
     let [x, y, width, height] = bounds;
+    if !holds_a_bar(bounds) {
+        return None;
+    }
     // The title bar's middle, else the corner that's still on a display.
     let (display, _) = [x + width / 2.0, x, x + width - 1.0]
         .into_iter()
@@ -93,10 +96,6 @@ pub(crate) fn facts(bounds: [f64; 4], desktop: &Desktop, visible: &[[f64; 4]]) -
         return None;
     }
     let captioned = frame != screen;
-    // Too small to hold a standard bar's buttons, so it has no such bar: a badge, not a window.
-    if captioned && (width < f64::from(BUTTONS) || height < f64::from(TITLE_BAR)) {
-        return None;
-    }
     let bar = TITLE_BAR.checked_mul(factor)?;
     let strip = |right: i32| PhysicalRect {
         left: 0,
@@ -124,16 +123,34 @@ pub(crate) fn facts(bounds: [f64; 4], desktop: &Desktop, visible: &[[f64; 4]]) -
     })
 }
 
-/// What a fresh read of a listed window can show him on: its facts, or none while it's still
-/// that window but nothing of him should show: it's off screen, its title bar is on no
-/// display, as it is while its Space slides away, it's now too small to hold a bar, or the
-/// displays are changing under it. Each ends with a change its watch tells: of its bounds, of
-/// its being on screen, or of the displays.
-pub(crate) fn shown(window: &Listed, desktop: &Desktop, visible: &[[f64; 4]]) -> Option<Facts> {
-    window
-        .on_screen
-        .then(|| facts(window.bounds, desktop, visible))
-        .flatten()
+/// Whether a window of these bounds can hold a standard title bar and its buttons. One that
+/// can't has no such bar to sit on: a badge, not a window.
+fn holds_a_bar([_, _, width, height]: [f64; 4]) -> bool {
+    width >= f64::from(BUTTONS) && height >= f64::from(TITLE_BAR)
+}
+
+/// A fresh read of a listed window that can hold a bar.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Shown {
+    /// On screen and readable: its facts.
+    Seen(Facts),
+    /// Still that window, but nothing of him should show: it's off screen, its title bar is on
+    /// no display, as it is while its Space slides away, or the displays are changing under
+    /// it. Each ends with a change its watch tells: of its bounds, of its being on screen, or
+    /// of the displays.
+    Covered,
+}
+
+/// What a fresh read of a listed window says. None for one too small to hold a bar: that is
+/// the window's own size, not something in its way, so it's no host any more wherever it is.
+pub(crate) fn shown(window: &Listed, desktop: &Desktop, visible: &[[f64; 4]]) -> Option<Shown> {
+    holds_a_bar(window.bounds).then(|| {
+        window
+            .on_screen
+            .then(|| facts(window.bounds, desktop, visible))
+            .flatten()
+            .map_or(Shown::Covered, Shown::Seen)
+    })
 }
 
 /// A whole pixel coordinate; not a number has none.
@@ -281,7 +298,7 @@ impl Follow {
 mod tests {
     use std::time::{Duration, Instant};
 
-    use super::{Follow, LIVELY, Listed, SPACE_GRACE, facts, shown, under};
+    use super::{Follow, LIVELY, Listed, SPACE_GRACE, Shown, facts, shown, under};
     use crate::platform::host::{Facts, HostChange, PhysicalRect};
     use crate::presence::desktop::{Desktop, Screen};
 
@@ -452,16 +469,42 @@ mod tests {
         let visible = [[0.0, 0.0, 1440.0, 875.0]];
         let here = window(4, 9, 0, [200.0, 100.0, 420.0, 260.0]);
         assert_eq!(
-            shown(&here, &desktop, &visible).map(|facts| facts.frame),
-            Some(rect(400, 200, 1240, 720))
+            shown(&here, &desktop, &visible),
+            facts(here.bounds, &desktop, &visible).map(Shown::Seen)
         );
+        assert!(matches!(
+            shown(&here, &desktop, &visible),
+            Some(Shown::Seen(facts)) if facts.frame == rect(400, 200, 1240, 720)
+        ));
         let off = Listed {
             on_screen: false,
             ..here
         };
-        assert_eq!(shown(&off, &desktop, &visible), None);
+        assert_eq!(shown(&off, &desktop, &visible), Some(Shown::Covered));
         let sliding = window(4, 9, 0, [-500.0, 100.0, 420.0, 260.0]);
-        assert_eq!(shown(&sliding, &desktop, &visible), None);
+        assert_eq!(shown(&sliding, &desktop, &visible), Some(Shown::Covered));
+    }
+
+    /// A seated window resized too small to hold a bar is no host any more, on screen or off:
+    /// it reads as gone, not as covered, so he goes home instead of waiting on it.
+    /// Mutations: read it as covered; read one off screen as covered; refuse the smallest that
+    /// holds a bar.
+    #[test]
+    fn a_window_too_small_for_a_bar_reads_as_gone() {
+        let desktop = Desktop::map(&[screen(1, [0.0, 0.0], [1440.0, 900.0], 2)]).expect("maps");
+        let visible = [[0.0, 0.0, 1440.0, 875.0]];
+        let sized = |width, height| window(4, 9, 0, [200.0, 100.0, width, height]);
+        assert!(matches!(
+            shown(&sized(80.0, 28.0), &desktop, &visible),
+            Some(Shown::Seen(_))
+        ));
+        assert_eq!(shown(&sized(79.0, 200.0), &desktop, &visible), None);
+        assert_eq!(shown(&sized(200.0, 27.0), &desktop, &visible), None);
+        let away = Listed {
+            on_screen: false,
+            ..sized(79.0, 200.0)
+        };
+        assert_eq!(shown(&away, &desktop, &visible), None);
     }
 
     const AT: [f64; 4] = [10.0, 20.0, 300.0, 200.0];

@@ -1292,9 +1292,10 @@ C2b-2's carry calls them; kumo.md, "The carry", says how.
   three buttons in its left 80 points, all on the display's physical pixels, with the work area
   and scale of the display under the title bar. A window that fills its display is full screen
   and has no caption. A window shorter than 28 points or narrower than 80 can't hold that bar,
-  so it has no facts and gets no drop; the bar and buttons told are always inside the frame. A
-  desktop that doesn't map onto physical pixels with one scale (`presence::desktop`) has no
-  hosts at all. shortcut: an app that draws its own title bar is
+  so it has no facts and gets no drop; the bar and buttons told are always inside the frame.
+  A watched host resized that small reads as gone, not `Covered`: it's the window's own size,
+  not something in its way. A desktop that doesn't map onto physical pixels with one scale
+  (`presence::desktop`) has no hosts at all. shortcut: an app that draws its own title bar is
   read as a standard one, so on such an app Kumo may sit a little high or low, or be offered
   where the app has its own controls; and a drop can be offered on a title bar under a system
   banner. Reading the real bar needs Accessibility, which Kumochi doesn't ask for here.
@@ -1321,7 +1322,8 @@ C2b-2's carry calls them; kumo.md, "The carry", says how.
   same 750 ms for its notice. shortcut: a Space change inside the 750 ms for any other reason
   keeps the window too; the list can't tell the two apart. A change of the displays is told as
   `Moved` as well, since the same bounds can read as other facts, or stop being `Covered`,
-  once the screens settle. Only macOS 26.5 is measured. `HostId` is the window's number and its process, with no thread.
+  once the screens settle. Only macOS 26.5 is measured. `HostId` is the window's number and
+  its process, with no thread.
 - `presence::perch::caption` applies §10.4's caption rules. When the reported title bar and
   buttons agree, the caption is the bar left of the leftmost exclusion. Otherwise it's the
   standard band, scaled from host units by `monitor_dpi / layout_dpi` and rounded up, cut to the

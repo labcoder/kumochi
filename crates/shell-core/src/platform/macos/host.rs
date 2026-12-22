@@ -31,7 +31,7 @@ use objc2_foundation::{NSDate, NSTimer};
 
 use super::desktop::{DisplayWatch, Observer, screens};
 use crate::platform::host::{HostChange, HostFacts, HostId, Label, Reading, WatchError, WatchGen};
-use crate::platform::mac_host::{Follow, Listed, REST, facts, shown, under};
+use crate::platform::mac_host::{Follow, Listed, REST, Shown, facts, shown, under};
 use crate::presence::desktop::Desktop;
 
 /// Looks a second while a window may be changing, on a screen that doesn't say its own rate.
@@ -57,20 +57,21 @@ pub(crate) fn host_at([x, y]: [i32; 2]) -> Option<HostFacts> {
 /// Window `id` read again, while it's listed and still its process's. It's `Covered` while
 /// nothing of him should show on it: listed but off screen, which is a window on another Space
 /// as far as a read alone can tell, or with its title bar on no display, as while its Space
-/// slides away. None once it's unlisted, or on a desktop that doesn't map.
+/// slides away. None once it's unlisted or too small to hold a title bar, which is its own
+/// size and not something in its way, or on a desktop that doesn't map.
 // shortcut: a window number the system gave to a later window of the same process reads as that
 // window; numbers aren't reused soon, and the watch tells a number that went unlisted as gone.
 pub(crate) fn read(id: HostId) -> Option<Reading> {
     let mtm = MainThreadMarker::new()?;
     let window = one(id)?;
     let desktop = Desktop::map(&screens().ok()?).ok()?;
-    Some(match shown(&window, &desktop, &visible(mtm)) {
-        Some(caption) => Reading::Seen(HostFacts {
+    Some(match shown(&window, &desktop, &visible(mtm))? {
+        Shown::Seen(caption) => Reading::Seen(HostFacts {
             id,
             caption,
             label: app_name(window.owner),
         }),
-        None => Reading::Covered,
+        Shown::Covered => Reading::Covered,
     })
 }
 
