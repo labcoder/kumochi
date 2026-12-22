@@ -3668,7 +3668,8 @@ applies each call's steps at once.
   stored (voice.md, "Held words after a lost brain"). A lost link runs `hold_lost` before
   `Runs::disconnected` forgets the pair's main chat, so `lose` can still match the hold's target
   with the box's; a pair the shell ends itself (`end_session`, the drawing owner's seal) does the
-  same through `Shell::pair_lost`. Words it gives back go through custody (`Custody::spoken_home`,
+  same through `Shell::pair_lost`. The closed pair alone ends nothing: the wake that comes before the
+  link's loss leaves the hold as it is (custody.md, "The pump"). Words it gives back go through custody (`Custody::spoken_home`,
   custody.md, "The spoken path"): into the box's empty field, its idle draft, or otherwise its
   unsent item with Restore, never over a draft. The peek shows `lost` before the status, so a
   loss with no live copy (the turn was stored, revoked or dropped) shows no `HoldLost`. The
