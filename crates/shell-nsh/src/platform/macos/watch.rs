@@ -5,6 +5,7 @@
 //! screen is watched yet, so the pump fails the screen watch.
 
 use std::cell::RefCell;
+use std::time::Instant;
 
 use async_channel::Sender;
 use kumochi_protocol::geometry::{PhysicalPoint, PhysicalRect};
@@ -48,7 +49,7 @@ impl Watch for Mac {
         let route = route.clone();
         let started = foreground::start(move |process| {
             // The channel is unbounded; it is closed only once the shell has gone.
-            drop(route.try_send(NativeEvent::Front(process)));
+            drop(route.try_send(NativeEvent::Front(process, Instant::now())));
         });
         if let Err(error) = started {
             crate::platform::note_failure(move || tracing::warn!(%error, "app switches"));

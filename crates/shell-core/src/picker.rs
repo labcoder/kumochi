@@ -73,7 +73,8 @@ pub fn chip<'a>(settings: &'a Settings, choice: Option<&ModelChoice>) -> Chip<'a
 }
 
 /// The conversation's line for a committed choice: the catalog's name, else the model's id, with
-/// its level unless the catalog lists the model without levels.
+/// its level unless the catalog lists the model without levels. A local model no catalog lists has
+/// neither: its slug is a tag, not a name.
 #[must_use]
 pub fn changed_line<'a>(
     strings: &Strings,
@@ -86,6 +87,9 @@ pub fn changed_line<'a>(
     let listed = models
         .find(|(connection, model)| is(choice, *connection, model))
         .map(|(_, model)| model);
+    if listed.is_none() && choice.connection == ConnectionKind::LocalChat {
+        return strings.get(Text::ModelChangedLocal);
+    }
     let name = listed.map_or(choice.model.as_str(), |model| model.display_name.as_str());
     let model = if listed.is_some_and(|model| model.supported_efforts.is_none()) {
         name.to_owned()

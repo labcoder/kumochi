@@ -2331,12 +2331,38 @@ pub(in crate::runtime) fn sees_on_sol(
         display_name: ModelName::new(name).unwrap(),
         supported_efforts: kumochi_protocol::message::EffortSet::new([Effort::Low, Effort::High]),
     };
-    brain.account.read_catalog(
+    picture_catalog(
+        brain,
         vec![info(&sol, "GPT-6 Sol"), info(&luna, "GPT-6 Luna")],
         vec![sol.model.clone()],
     );
     set(brain, SettingsOp::SetDefaultModel(sol.clone()));
     (rig, sol, luna)
+}
+
+fn picture_catalog(
+    brain: &mut Brain,
+    models: Vec<kumochi_protocol::message::ModelInfo>,
+    images: Vec<kumochi_protocol::message::ModelSlug>,
+) {
+    use crate::coordinator::Ready;
+
+    brain.account.read_catalog(models.clone(), images.clone());
+    let ready = Ready {
+        models,
+        images,
+        ..brain.fixture.clone().unwrap_or_else(Ready::fixture)
+    };
+    if let Some(fixture) = &mut brain.fixture {
+        *fixture = ready.clone();
+    }
+    brain
+        .coordinator
+        .handle(Input::Engines(
+            kumochi_protocol::message::ConnectionKind::ChatGpt,
+            Availability::Ready(ready),
+        ))
+        .unwrap();
 }
 
 pub(in crate::runtime) fn set(brain: &mut Brain, op: SettingsOp) {
@@ -2769,7 +2795,7 @@ async fn an_expired_held_reply_releases_the_lease_as_failed_and_retires_its_work
 async fn a_pending_holds_picture_closes_once_its_recipient_stops_taking_pictures() {
     use crate::context::ConnectionTag;
     use crate::coordinator::{Availability, PictureRoutes, Ready};
-    use kumochi_protocol::message::{ConnectionKind, ModelSlug, ScreenClass};
+    use kumochi_protocol::message::{ConnectionKind, ModelInfo, ModelName, ModelSlug, ScreenClass};
     let scratch = Scratch::new("hold-picture-latch");
     let (mut brain, _release, _decoded, _fetch) =
         crate::runtime::tests::holds::input(&scratch, Vec::new(), "not submitted").await;
@@ -2784,7 +2810,11 @@ async fn a_pending_holds_picture_closes_once_its_recipient_stops_taking_pictures
             ConnectionKind::AnthropicKey,
             Availability::Ready(Ready {
                 connection: ConnectionTag(5),
-                models: Vec::new(),
+                models: vec![ModelInfo {
+                    slug: slug.clone(),
+                    display_name: ModelName::new("A model").unwrap(),
+                    supported_efforts: None,
+                }],
                 images,
                 trusted_draw: false,
             }),
@@ -2807,7 +2837,7 @@ async fn a_pending_holds_picture_closes_once_its_recipient_stops_taking_pictures
     brain.coordinator.handle(key(Vec::new())).unwrap();
     brain.screen_holds_changed(&mut link).unwrap();
     assert_eq!(part(&brain), Some(Some(ScreenClass::ModelCantSee)));
-    brain.coordinator.handle(key(vec![slug])).unwrap();
+    brain.coordinator.handle(key(vec![slug.clone()])).unwrap();
     brain.screen_holds_changed(&mut link).unwrap();
     assert_eq!(
         part(&brain),
@@ -2989,7 +3019,8 @@ async fn only_a_change_in_what_the_offer_authorizes_counts_its_revision_up() {
     };
     brain.screen_holds_changed(&mut link).unwrap();
     assert_eq!(gates(&mut output), on("GPT-6 Sol", NoticeRevision::FIRST));
-    brain.account.read_catalog(
+    picture_catalog(
+        &mut brain,
         vec![ModelInfo {
             slug: sol.model.clone(),
             display_name: ModelName::new("Sol renamed").unwrap(),

@@ -57,7 +57,9 @@ connection's id cannot be reused before the new view arrives.
 
 The shell also retains the submitted text until its named run ends. A named Failed state
 with SessionEnded, AccountRefused, SignInNeeded, ConnectionNeeded, ClaudeCodeSignedOut,
-AnthropicKeyRejected or RenewalUnconfirmed returns that text once before Answering, only while its captured selection revision and
+AnthropicKeyRejected or RenewalUnconfirmed, or with a failure of the model server on this computer
+(LocalNotAnswering, LocalModelGone, LocalMoved, LocalUnfinished, LocalRefused or LocalUnreadable),
+returns that text once before Answering, only while its captured selection revision and
 thread still match the current input target. So do ConfigUnreadable and LocalOff, which the brain
 answers before it keeps a turn; their run's thread was never made, so a New target it named is New
 again once no turn sent to that thread still waits for an answer. A run stopped before the
@@ -65,7 +67,11 @@ refusal still gets the key, so New returns without the stopped text or a notice.
 input; even whitespace is a newer draft. No frame resends a turn automatically. General
 account errors and ordinary composer turn refusals cannot restore text. A pre-run refusal of a
 confirmed task replacement can return its draft once, while that submission still owns
-the composer at the same selection and no newer turn or edit has replaced it. A Tasks card
+the composer at the same selection and no newer turn or edit has replaced it. Only LocalNotAnswering and
+LocalModelGone prove that server never had the turn; the other four answer both a turn refused
+before it was sent and one the server had read, so a claimed turn's words come back from them as
+delivery unknown. LocalNotAnswering is a run's first round only: a later round that can't connect
+ends LocalUnfinished. A Tasks card
 reply is a claimed turn, so its words come back only through custody (see Claimed turns).
 Esc, a new submit attempt, a target change, disconnect, a new brain incarnation, confirmed
 deletion, success or interruption discard the recovery content. Duplicate terminal states
@@ -644,8 +650,10 @@ These classifications have no typed reader yet, so they stay here rather than in
 
 The tools column is a ceiling, never an offer: each request's offer is built and admitted as in
 [the tool loop](#the-tool-loop). A picture switch never makes a model take pictures or skips its
-model, consent, screen grant or same-recipient checks. The adapters that own the sockets and the
-child process enforce the egress column.
+model, consent, screen grant or same-recipient checks. The coordinator's `picture_model` reads
+the current route's listed models and image support for both offers and send-side checks.
+Providers and offline fixtures publish those facts via `Ready`; none can grant a picture.
+The adapters that own the sockets and the child process enforce the egress column.
 
 ## Engines and rounds
 

@@ -164,10 +164,12 @@ pub(super) fn foreground() {
     front(Read::Notice);
 }
 
-/// The shell's activation message. What is in front now is read, as for a notice.
+/// The shell's activation message, from the watch's own listener or the one a shell runs for its
+/// whole life. What is in front now is read, as for a notice. Like [`heard`], it acts on the
+/// calling thread's watch.
 // shortcut: read once, as the message arrives, when the new window was already in front in 18 of
 // 18 switches measured; read again later if marks are seen to stay after a switch.
-pub(super) fn activated() {
+pub fn activated() {
     front(Read::Activated);
 }
 

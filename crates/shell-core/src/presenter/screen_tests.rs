@@ -1679,7 +1679,9 @@ fn an_app_switch_clears_the_overlays_with_their_admission_and_keeps_the_marks() 
     let effects = arrive(&mut presenter, step, now).expect("a step");
     let admission = only_admission(effects);
     assert!(presenter.overlays());
-    let effects = presenter.app_switched(now).expect("a switch");
+    let effects = presenter
+        .app_switched(Instant::now(), now)
+        .expect("a switch");
     let [Effect::Credit(40), Effect::Control(message)] = effects.as_slice() else {
         panic!("the step's withheld credit and one clear: {effects:?}");
     };
@@ -1692,7 +1694,9 @@ fn an_app_switch_clears_the_overlays_with_their_admission_and_keeps_the_marks() 
         .completed(admission.run(), now)
         .expect("a late answer");
     assert!(late.is_empty());
-    let effects = presenter.app_switched(now).expect("a second switch");
+    let effects = presenter
+        .app_switched(Instant::now(), now)
+        .expect("a second switch");
     assert!(effects.is_empty(), "the marks are no overlay drawing");
 }
 
@@ -1700,7 +1704,9 @@ fn an_app_switch_clears_the_overlays_with_their_admission_and_keeps_the_marks() 
 fn a_switch_leaves_a_held_overlay_to_show_and_a_later_one_takes_it_but_no_screen_or_recovery() {
     let (mut presenter, now, job) = super::recovering(vec![(LIVE, rect("a"))]);
     assert!(!presenter.overlays());
-    let stale = presenter.app_switched(now).expect("stale switch");
+    let stale = presenter
+        .app_switched(Instant::now(), now)
+        .expect("stale switch");
     assert!(stale.is_empty());
     presenter
         .completed(job.run(&mut Shaper), now)
@@ -1725,7 +1731,7 @@ fn a_switch_leaves_a_held_overlay_to_show_and_a_later_one_takes_it_but_no_screen
     ] {
         assert!(arrive(&mut presenter, frame, now).expect("held").is_empty());
     }
-    let effects = presenter.app_switched(now).expect("switch");
+    let effects = presenter.app_switched(Instant::now(), now).expect("switch");
     assert_eq!(controls(&effects), [&cleared(&[LIVE])]);
     let late = presenter.completed(admission.run(), now).expect("late");
     assert!(late.is_empty());
@@ -1740,7 +1746,9 @@ fn a_switch_leaves_a_held_overlay_to_show_and_a_later_one_takes_it_but_no_screen
     presenter.advance(GENERATION, now).expect("activate");
     presenter.sample_at(now).expect("sample");
     super::paint_shown(&mut presenter, now);
-    let effects = presenter.app_switched(now).expect("a second switch");
+    let effects = presenter
+        .app_switched(Instant::now(), now)
+        .expect("a second switch");
     assert_eq!(controls(&effects), [&cleared(&[SECOND])]);
     assert_eq!(scene_ids(&presenter), [MARKS]);
     assert!(!presenter.live_work(now));
@@ -1791,14 +1799,16 @@ fn a_switch_takes_a_frozen_picture_and_its_unshown_successor_shows_over_the_new_
             sample(&mut presenter);
         }
         assert!(presenter.overlays(), "the old picture is still up");
-        let effects = presenter.app_switched(now).expect("switch");
+        let effects = presenter.app_switched(Instant::now(), now).expect("switch");
         assert!(effects.is_empty(), "sampled: {sampled}");
         assert_eq!(scene_ids(&presenter), [SECOND]);
         assert!(!presenter.overlays(), "nothing of the last app's is left");
         sample(&mut presenter);
         super::paint_shown(&mut presenter, now);
         assert_eq!(presenter.on_screen(), [Some(SECOND), None, None, None]);
-        let effects = presenter.app_switched(now).expect("a second switch");
+        let effects = presenter
+            .app_switched(Instant::now(), now)
+            .expect("a second switch");
         assert_eq!(controls(&effects), [&cleared(&[SECOND])]);
     }
 }
@@ -1877,12 +1887,14 @@ fn a_switch_drops_the_retained_overlay_but_not_the_screen_successors_first_paint
             assert_eq!(frames.borrow().swap(), None);
             assert_eq!(switch.update(&presenter), Some(Hook::Stop));
             begin(&mut presenter, SECOND, next);
-            let late = presenter.app_switched(next).expect("late switch");
+            let late = presenter
+                .app_switched(Instant::now(), next)
+                .expect("late switch");
             assert!(late.is_empty());
             assert_eq!(scene_ids(&presenter), [MARKS, SECOND]);
             continue;
         }
-        let effects = presenter.app_switched(now).expect("switch");
+        let effects = presenter.app_switched(Instant::now(), now).expect("switch");
         if peers.contains(&survivor) {
             assert_eq!(effects.len(), 1);
             assert_eq!(controls(&effects), [&cleared(&[survivor])]);
@@ -1923,7 +1935,7 @@ fn a_switch_between_the_marker_and_the_screen_begin_keeps_the_first_paint_guard(
     };
     data(&mut presenter, marker, now).expect("replacement");
     // The switch lands in the gap: the frozen overlay goes, the successor record stays.
-    let effects = presenter.app_switched(now).expect("switch");
+    let effects = presenter.app_switched(Instant::now(), now).expect("switch");
     assert!(effects.is_empty(), "no live ID to clear");
     // The successor begins only now, with two ready steps.
     let effects = marked(&mut presenter, RUN, MARKS, now);
@@ -1990,7 +2002,12 @@ fn a_switch_keeps_the_inline_picture_in_a_mixed_replacement() {
         presenter.on_screen(),
         [Some(LIVE), Some(SECOND), None, None]
     );
-    assert!(presenter.app_switched(now).expect("switch").is_empty());
+    assert!(
+        presenter
+            .app_switched(Instant::now(), now)
+            .expect("switch")
+            .is_empty()
+    );
     assert_eq!(presenter.on_screen(), [Some(SECOND), None, None, None]);
     let swap = presenter.frames.borrow().swap().expect("inline handoff");
     assert_eq!(swap.replaced, [None, Some(SECOND), None, None]);

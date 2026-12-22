@@ -286,13 +286,12 @@ impl Coordinator {
         self.last_run = RunId(self.last_run.0 + 1);
         let run = self.last_run;
         let arrived = self.arrived_now();
-        let local = arrived.local();
         let begin = StoreOp::BeginRepeat {
             thread,
             run,
             repeats,
             local_default: self.local_default,
-            local: local.clone(),
+            local: self.local_for(&arrived),
             replaced: None,
         };
         let live = self.current.take_live();
@@ -305,7 +304,7 @@ impl Coordinator {
                     thread,
                     run,
                     begin: Some(begin),
-                    local,
+                    local: arrived.local(),
                     stored: false,
                     doomed: false,
                     stopped,

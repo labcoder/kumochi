@@ -2,8 +2,8 @@
 //! model choice. Neither change moves a thread in the list.
 
 use kumochi_protocol::message::{
-    ChoiceRead, ChoiceRev, ConnectionKind, ModelChoice, RunId, SavedChoice, ThreadId, ThreadKind,
-    ThreadTitle,
+    ChoiceRead, ChoiceRev, ConnectionKind, LocalModelId, ModelChoice, ModelSlug, RunId,
+    SavedChoice, ThreadId, ThreadKind, ThreadTitle,
 };
 use rusqlite::{OptionalExtension as _, TransactionBehavior, params};
 
@@ -224,7 +224,8 @@ impl Store {
     /// takes `tag` only while it has no runs or events beyond model-change lines, and a bound one
     /// only under the same tag. Answers [`LocalBind::Bound`] once the turn is written; otherwise
     /// nothing is written and it says why: a thread that isn't a live task with a valid saved local
-    /// choice, an unbound task with history, or another server's tag.
+    /// choice, an unbound task with history or whose choice names another server, or another
+    /// server's tag.
     ///
     /// # Errors
     /// As [`Store::begin_turn`].
@@ -260,6 +261,8 @@ pub(crate) enum LocalBind {
     Bound,
     /// The task is bound to another server. A task never moves, so this refuses.
     Moved,
+    /// The unbound task's saved choice names another server than this one, so nothing is bound.
+    Unlisted,
     /// The thread can't take this server at all: another route, a zero tag, or an unbound task
     /// with history.
     Refused,
@@ -271,7 +274,9 @@ pub(crate) enum LocalBind {
 pub(crate) struct LocalClaim<'a> {
     pub(crate) tag: ConnectionTag,
     pub(crate) endpoint: &'a str,
-    pub(crate) model: &'a str,
+    pub(crate) model: &'a LocalModelId,
+    /// What a choice of that server names it by.
+    pub(crate) slug: &'a ModelSlug,
 }
 
 /// Binds `thread` to the local server `local` names, as [`Store::begin_local_turn`] says, before
@@ -326,21 +331,24 @@ pub(super) fn bind_local(
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()?;
-    let same = recorded
-        .as_ref()
-        .is_some_and(|(endpoint, model)| endpoint == local.endpoint && model == local.model);
+    let same = recorded.as_ref().is_some_and(|(endpoint, model)| {
+        endpoint == local.endpoint && model == local.model.as_str()
+    });
     match row.bound {
         Some(bound) if bound != wanted => Ok(LocalBind::Moved),
         Some(_) if same => Ok(LocalBind::Bound),
         Some(_) => Ok(LocalBind::Moved),
         None if row.used => Ok(LocalBind::Refused),
+        None if !matches!(&row.choice, StoredChoice::Valid { model, .. } if model == local.slug) => {
+            Ok(LocalBind::Unlisted)
+        }
         None if recorded.is_some() && !same => Ok(LocalBind::Moved),
         None if recorded.is_none() && referenced(tx, &wanted)? => Ok(LocalBind::Moved),
         None => {
             if recorded.is_none() {
                 tx.execute(
                     "INSERT INTO local_tags (tag, endpoint, model) VALUES (?1, ?2, ?3)",
-                    params![wanted, local.endpoint, local.model],
+                    params![wanted, local.endpoint, local.model.as_str()],
                 )?;
             }
             tx.execute(

@@ -1460,16 +1460,25 @@ fn show_on(
 }
 
 fn drawing_at_dock(dock: DockGeometry) -> (Shell, fixture::Stage) {
+    let (shell, stage, ..) = step_at_dock(dock, STILL_A);
+    (shell, stage)
+}
+
+/// The connection ends at the first control sent once the receiver is dropped.
+fn step_at_dock(
+    dock: DockGeometry,
+    first: &str,
+) -> (Shell, fixture::Stage, Jobs, Receiver<ControlToBrain>) {
     let jobs = Jobs::default();
-    let (mut shell, _heard, stage) = escapable_with(&jobs, WIRED);
+    let (mut shell, heard, stage) = escapable_with(&jobs, WIRED);
     super::tests::profile(&mut shell, 1);
     shell.native(NativeEvent::DockPlaced(Some(dock)), Instant::now());
     shell.apply(drawing_started());
     shell.apply(scene(1, begin(A), 10));
-    shell.apply(scene(1, commit_frame(A, 0, step(STILL_A)), 20));
+    shell.apply(scene(1, commit_frame(A, 0, step(first)), 20));
     show(&mut shell, &jobs, &stage);
     shell.owed.clear();
-    (shell, stage)
+    (shell, stage, jobs, heard)
 }
 
 fn drawing_card(shell: &mut Shell) -> kumochi_scene::geom::Rect {
@@ -1899,6 +1908,169 @@ fn chat_waits_for_the_repositioned_drawing_to_be_presented() {
         panic!("only the moved pose authorizes opening");
     };
     assert!(permit.allows(opening, dock.panel_site(), now));
+    assert_eq!(panel_opens(&shell), 1);
+}
+
+/// One 60 Hz refresh of a stage whose answers wait for it, so each carries the tick that moves the
+/// drawing on; how many frames it answered.
+fn refresh(shell: &mut Shell, stage: &fixture::Stage) -> usize {
+    let interval = Duration::from_millis(17);
+    std::thread::sleep(interval);
+    drop(stage.controls());
+    let tick = Tick {
+        at: Instant::now(),
+        interval: Some(interval),
+    };
+    let answered = stage.answer(Outcome::Presented, Some(tick));
+    let frames = usize::from(answered.is_some());
+    shell.stage(answered.unwrap_or_else(|| stage.report(StageReport::Tick(tick))));
+    shell.drawn();
+    frames
+}
+
+/// A drawing still animating moves on with each answer, which doesn't undo where it was shown.
+/// Mutation: renew the proof with every sample.
+#[test]
+fn chat_opens_on_a_moving_drawings_first_frame_clear_of_it() {
+    use kumochi_shell_core::presence::geometry::Position;
+
+    const FADING: &str = r#"{"step":{"id":"a","put":[
+        {"shape":{"id":"a","kind":"rect","box":[0,0,10,10],"enter":"fade","dur":10000}}
+    ]}}"#;
+    let beside = DockGeometry::new(Position::TopLeft, [0, 0, 2560, 1440], 1.0, None)
+        .expect("the dock and panel fit");
+    for (dock, in_the_way) in [(beside, false), (overlapping_dock(), true)] {
+        let panel = dock.panel_site().bounds();
+        let (mut shell, stage, _jobs, _heard) = step_at_dock(dock, FADING);
+        let before: usize = (0..4).map(|_| refresh(&mut shell, &stage)).sum();
+        assert!(before > 1, "it is still moving");
+        assert_eq!(drawing_card(&mut shell).intersects(panel), in_the_way);
+
+        let now = Instant::now() + Duration::from_secs(30);
+        shell.native(NativeEvent::OpenTyping, now);
+        shell.drawn();
+        assert_eq!(panel_opens(&shell), usize::from(!in_the_way));
+        assert!(!drawing_card(&mut shell).intersects(panel));
+        // At most the frame already out, then the moved one.
+        let mut frames = 0;
+        for _ in 0..8 {
+            if panel_opens(&shell) == 0 && frames < 2 {
+                frames += refresh(&mut shell, &stage);
+            }
+        }
+        assert_eq!(panel_opens(&shell), 1, "in the way: {in_the_way}");
+    }
+}
+
+/// Whether the last sample's ink lies over `panel`, wherever its card is.
+fn ink_over(shell: &mut Shell, panel: kumochi_scene::geom::Rect) -> bool {
+    let frames = shell
+        .drive(|driver| driver.presenter().frames())
+        .expect("the drawing owner");
+    let mut over = false;
+    frames.borrow().paint_with(|_, frame, _| {
+        over |= frame.items().iter().any(|item| {
+            item.primitives.iter().any(|prim| {
+                matches!(prim, kumochi_scene::display::Prim::Rect { rect, .. }
+                    if item.transform.bounds(*rect).intersects(panel))
+            })
+        });
+        Ok::<_, ()>(kumochi_shell_core::presenter::Drawn::Later)
+    });
+    over
+}
+
+/// The card rests beside Chat's place while a track holds the ink over it. Mutations: compare the
+/// cards alone; take a frame from during the motion once it ends.
+#[test]
+fn chat_waits_out_a_motion_that_carries_ink_over_its_place() {
+    use kumochi_shell_core::presence::geometry::Position;
+
+    let dock = DockGeometry::new(Position::TopLeft, [0, 0, 2560, 1440], 1.0, None)
+        .expect("the dock and panel fit");
+    let panel = dock.panel_site().bounds();
+    let crossing = |ms: u32| {
+        format!(
+            r#"{{"step":{{"id":"a","put":[
+            {{"shape":{{"id":"a","kind":"rect","box":[0,0,200,200],"enter":"none"}}}},
+            {{"anim":{{"target":"a","track":"x","ease":"linear","keys":[[0,-600],[{ms},-600],[{},0]]}}}}
+        ]}}}}"#,
+            ms + 1
+        )
+    };
+
+    let (mut shell, stage, _jobs, _heard) = step_at_dock(dock, &crossing(30_000));
+    let now = Instant::now() + Duration::from_secs(30);
+    assert!(
+        !drawing_card(&mut shell).intersects(panel),
+        "it rests clear"
+    );
+    assert!(ink_over(&mut shell, panel), "its ink doesn't");
+    shell.native(NativeEvent::OpenTyping, now);
+    shell.drawn();
+    for _ in 0..4 {
+        refresh(&mut shell, &stage);
+        assert_eq!(panel_opens(&shell), 0, "a frame that rides with a refresh");
+    }
+    if let Some(answered) = stage.answer(Outcome::Presented, None) {
+        shell.stage(answered);
+    }
+    assert_eq!(panel_opens(&shell), 0, "the newest pose's own frame");
+    shell.due(now + Duration::from_millis(99));
+    assert_eq!(panel_opens(&shell), 0);
+    shell.due(now + Duration::from_millis(100));
+    assert_eq!(panel_opens(&shell), 1, "the limit stays");
+
+    let (mut shell, stage, _jobs, _heard) = step_at_dock(dock, &crossing(200));
+    shell.native(
+        NativeEvent::OpenTyping,
+        Instant::now() + Duration::from_secs(30),
+    );
+    shell.drawn();
+    while ink_over(&mut shell, panel) {
+        assert_eq!(panel_opens(&shell), 0, "its ink is over the place");
+        refresh(&mut shell, &stage);
+    }
+    assert_eq!(panel_opens(&shell), 0, "no frame shows it back yet");
+    for _ in 0..4 {
+        refresh(&mut shell, &stage);
+    }
+    assert_eq!(
+        panel_opens(&shell),
+        1,
+        "a frame of the rested drawing opens it"
+    );
+}
+
+/// A step that lands while Chat waits replaces what the frame already out shows. Mutation: take
+/// any answered frame for the proof.
+#[test]
+fn chat_waits_for_a_frame_of_the_step_that_landed_meanwhile() {
+    let (mut shell, stage, jobs, _heard) = step_at_dock(overlapping_dock(), STILL_A);
+    shell.native(
+        NativeEvent::OpenTyping,
+        Instant::now() + Duration::from_secs(30),
+    );
+    shell.drawn();
+    let moved = stage
+        .answer(Outcome::Presented, None)
+        .expect("the moved frame");
+    let mut second = rect("b");
+    second.start = kumochi_scene::record::Start::Now;
+    shell.apply(scene(1, commit_frame(A, 1, second), 20));
+    while prepare(&mut shell, &jobs) > 0 {
+        shell.drawn();
+    }
+    shell.stage(moved);
+    assert_eq!(panel_opens(&shell), 0, "it shows the step before");
+    shell.drawn();
+    let mut frames = 0;
+    for _ in 0..8 {
+        if panel_opens(&shell) == 0 && frames < 2 {
+            frames += refresh(&mut shell, &stage);
+        }
+    }
+    assert!(frames > 0, "only a new frame opens it");
     assert_eq!(panel_opens(&shell), 1);
 }
 
@@ -3004,7 +3176,17 @@ fn in_front(
     heard: &Receiver<ControlToBrain>,
     process: u32,
 ) -> Vec<ControlToBrain> {
-    let next = shell.native(NativeEvent::Front(process), Instant::now());
+    seen_in_front(shell, heard, process, Instant::now())
+}
+
+/// [`in_front`], as the platform saw it at `at` and the pump reached it now.
+fn seen_in_front(
+    shell: &mut Shell,
+    heard: &Receiver<ControlToBrain>,
+    process: u32,
+    at: Instant,
+) -> Vec<ControlToBrain> {
+    let next = shell.native(NativeEvent::Front(process, at), Instant::now());
     assert!(next.is_none(), "a switch asks no request of the binding");
     controls(heard)
 }
@@ -3123,6 +3305,134 @@ fn an_app_switch_before_the_first_paint_leaves_the_drawing_to_show_over_the_new_
         in_front(&mut shell, &heard, EDITOR),
         [ControlToBrain::ClearScenes { scene_ids: vec![A] }]
     );
+}
+
+/// Both orders of a drawing's first frame and a switch, whichever the pump hears first: only the
+/// one presented over the last app goes. Mutations: compare with when the pump heard; don't look
+/// again at a receipt.
+#[test]
+fn a_switch_takes_what_was_presented_before_it_whichever_the_pump_hears_first() {
+    use std::cmp::Ordering;
+
+    let orders = [Ordering::Less, Ordering::Equal, Ordering::Greater];
+    for (switch, frame_first) in orders.into_iter().flat_map(|o| [(o, true), (o, false)]) {
+        let case = format!("switch to frame: {switch:?}, frame heard first: {frame_first}");
+        let presented_first = switch != Ordering::Less;
+        let jobs = Jobs::default();
+        let (mut shell, heard, stage) = escapable(&jobs);
+        assert_eq!(in_front(&mut shell, &heard, EDITOR), []);
+        drawing_alone(&mut shell);
+        first_paint_out(&mut shell, &jobs, &stage);
+        drop(controls(&heard));
+        let mut frame = stage.answer(Outcome::Presented, None);
+        let Some(&StageReport::Frame { at, .. }) = frame.as_ref().map(StageEvent::as_report) else {
+            panic!("the first paint");
+        };
+        let apart = Duration::from_millis(1);
+        let seen = match switch {
+            Ordering::Less => at.checked_sub(apart).expect("a clock past its start"),
+            Ordering::Equal => at,
+            Ordering::Greater => at + apart,
+        };
+        if let Some(frame) = frame.take_if(|_| frame_first) {
+            shell.stage(frame);
+        }
+        let mut told = seen_in_front(&mut shell, &heard, BROWSER, seen);
+        if let Some(frame) = frame {
+            assert_eq!(told, [], "{case}");
+            shell.stage(frame);
+            told = controls(&heard);
+        }
+        shell.drawn();
+        let shown = shell.drive(|driver| driver.presenter().drawn());
+        assert_eq!(shown, Some(!presented_first), "{case}");
+        let mut left = in_front(&mut shell, &heard, EDITOR);
+        let clear = ControlToBrain::ClearScenes { scene_ids: vec![A] };
+        let step = ControlToBrain::StepShown {
+            run: RUN,
+            scene: A,
+            index: 0,
+        };
+        let gone = if presented_first {
+            &mut told
+        } else {
+            &mut left
+        };
+        assert_eq!(gone.pop(), Some(clear), "{case}");
+        assert_eq!((told, left), (vec![step], vec![]), "{case}");
+    }
+}
+
+/// A's clear cuts the frame B first showed in while its receipt is still queued. Mutation: record
+/// a first frame only when its receipt still counts.
+#[test]
+fn a_switch_takes_a_drawing_whose_first_receipt_the_clear_of_another_cut() {
+    let jobs = Jobs::default();
+    let (mut shell, _pair, heard, stage, _host) = drawing_with_a_pending_second_scene(&jobs);
+    assert_eq!(in_front(&mut shell, &heard, EDITOR), []);
+    prepare(&mut shell, &jobs);
+    shell.drawn();
+    let both = stage
+        .answer(Outcome::Presented, None)
+        .expect("B's first paint, beside A");
+    drop(controls(&heard));
+    assert_eq!(
+        in_front(&mut shell, &heard, BROWSER),
+        [ControlToBrain::ClearScenes { scene_ids: vec![A] }]
+    );
+    shell.drawn();
+    shell.stage(both);
+    assert_eq!(
+        controls(&heard),
+        [ControlToBrain::ClearScenes { scene_ids: vec![B] }],
+        "the cut voided the receipt, so its step isn't told"
+    );
+}
+
+/// A second step installed before the first one's receipt starts a new paint, and the drawing was
+/// still shown over the last app. Mutation: tie the first frame to the newest step's paint.
+#[test]
+fn a_switch_takes_a_drawing_whose_next_step_landed_before_its_first_receipt() {
+    for presented in [true, false] {
+        let jobs = Jobs::default();
+        let (mut shell, heard, stage) = escapable(&jobs);
+        assert_eq!(in_front(&mut shell, &heard, EDITOR), []);
+        shell.apply(drawing_started());
+        shell.apply(scene(1, begin(A), 10));
+        shell.apply(scene(1, commit_frame(A, 0, rect("a")), 20));
+        first_paint_out(&mut shell, &jobs, &stage);
+        let outcome = if presented {
+            Outcome::Presented
+        } else {
+            Outcome::Dropped
+        };
+        let first = stage.answer(outcome, None).expect("the first paint");
+        let mut second = rect("b");
+        second.start = kumochi_scene::record::Start::Now;
+        shell.apply(scene(1, commit_frame(A, 1, second), 20));
+        while prepare(&mut shell, &jobs) > 0 {
+            shell.drawn();
+        }
+        let steps = shell.drive(|driver| {
+            kumochi_shell_core::presenter::fixture::activated(driver.presenter(), A)
+        });
+        assert_eq!(steps, Some(2), "the second step is installed");
+        shell.stage(first);
+        drop(controls(&heard));
+        let left = in_front(&mut shell, &heard, BROWSER);
+        assert_eq!(left.len(), usize::from(presented), "presented: {presented}");
+    }
+}
+
+/// The host opened for A's one prepared step, with its first paint submitted and unanswered.
+fn first_paint_out(shell: &mut Shell, jobs: &Jobs, stage: &fixture::Stage) {
+    prepare(shell, jobs);
+    shell.drawn();
+    let [(host, request)] = opens(stage)[..] else {
+        panic!("the prepared step opens the host once");
+    };
+    shell.stage(stage.opened(host, request));
+    shell.drawn();
 }
 
 #[test]

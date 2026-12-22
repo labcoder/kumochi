@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::Poll;
 
-use kumochi_protocol::message::ModelSlug;
+use kumochi_protocol::message::LocalModelId;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::{Notify, oneshot};
@@ -30,7 +30,7 @@ const BOUND: Duration = Duration::from_secs(10);
 
 fn body() -> ChatBody {
     ChatBody::new(
-        &ModelSlug::new("local-model").expect("slug"),
+        &LocalModelId::new("local-model").expect("id"),
         &[Message::User {
             text: "Hi",
             picture: None,
@@ -58,8 +58,21 @@ async fn listener() -> (TcpListener, LoopbackEndpoint) {
     )
 }
 
+/// An address nothing listens on, held by the returned socket so no other process can take it.
+pub(crate) fn unheard() -> (tokio::net::TcpSocket, LoopbackEndpoint) {
+    let socket = tokio::net::TcpSocket::new_v4().expect("socket");
+    socket
+        .bind("127.0.0.1:0".parse().expect("an address"))
+        .expect("bind");
+    let port = socket.local_addr().expect("address").port();
+    (
+        socket,
+        LoopbackEndpoint::for_tests(&format!("127.0.0.1:{port}")),
+    )
+}
+
 /// The request's head and its Content-Length bytes of body.
-async fn read_request(stream: &mut TcpStream) -> Vec<u8> {
+pub(crate) async fn read_request(stream: &mut TcpStream) -> Vec<u8> {
     let mut bytes = Vec::new();
     let mut chunk = [0; 4096];
     loop {
@@ -156,6 +169,15 @@ async fn a_text_round_sends_one_uncredentialed_post_and_streams_its_text() {
     assert_eq!(
         json,
         serde_json::json!({"model": "local-model", "messages": [{"role": "user", "content": "Hi"}], "stream": true})
+    );
+}
+
+#[tokio::test]
+async fn a_round_to_a_server_that_is_not_running_says_so() {
+    let (_held, endpoint) = unheard();
+    assert_eq!(
+        run(endpoint).await,
+        (String::new(), Err(Failure::Unreachable))
     );
 }
 
@@ -516,7 +538,7 @@ async fn text_parsed_past_the_deadline_ends_the_round_by_it() {
 #[test]
 fn the_request_is_fixed_text_the_endpoint_authority_and_the_json() {
     let body = ChatBody::new(
-        &ModelSlug::new("qwen3-4b").expect("slug"),
+        &LocalModelId::new("qwen3-4b").expect("id"),
         &[
             Message::System("Be brief."),
             Message::User {
@@ -569,7 +591,7 @@ async fn a_pictured_body_under_a_lease_without_a_picture_connects_to_nothing() {
     let picture =
         crate::context::Jpeg::sealed(Zeroizing::new(vec![0xFF, 0xD8, 0xFF]), [1, 1], None);
     let body = ChatBody::new(
-        &ModelSlug::new("local-model").expect("slug"),
+        &LocalModelId::new("local-model").expect("id"),
         &[Message::User {
             text: "Look",
             picture: Some(&picture),

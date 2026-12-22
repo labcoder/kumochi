@@ -19,7 +19,7 @@ const CHATGPT: ConnectionKind = ConnectionKind::ChatGpt;
 const CLAUDE: ConnectionKind = ConnectionKind::ClaudeCode;
 const KEY: ConnectionKind = ConnectionKind::AnthropicKey;
 
-fn info(slug: &str) -> ModelInfo {
+pub(super) fn info(slug: &str) -> ModelInfo {
     ModelInfo {
         slug: ModelSlug::new(slug).expect("slug"),
         display_name: ModelName::new("A model").expect("name"),

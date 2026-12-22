@@ -541,10 +541,10 @@ fn a_named_turn_keeps_its_claim_until_answering_or_its_end() {
         pair: PAIR + 1,
         run: RunId(5),
         thread: MAIN,
-        end: End::SignIn,
+        end: End::Unsent,
     });
     assert_eq!(
-        home_write(c.heard(ended(5, MAIN, End::SignIn))).map(|write| write.words.into_string()),
+        home_write(c.heard(ended(5, MAIN, End::Unsent))).map(|write| write.words.into_string()),
         Some("x".to_owned())
     );
 
@@ -558,7 +558,26 @@ fn a_named_turn_keeps_its_claim_until_answering_or_its_end() {
         thread: MAIN,
     };
     assert_eq!(c.heard(answering), NOTHING);
-    assert_eq!(c.heard(ended(5, MAIN, End::SignIn)), NOTHING);
+    assert_eq!(c.heard(ended(5, MAIN, End::Unsent)), NOTHING);
+}
+
+/// A model server on this computer that may have had the turn is never said not to have.
+#[test]
+fn words_a_local_server_may_have_had_come_home_as_delivery_unknown() {
+    for (end, expected) in [
+        (End::Unsent, Why::NotSent),
+        (End::Unproven, Why::DeliveryUnknown),
+    ] {
+        let mut c = Custody::default();
+        let kumo = typed(boxed(&mut c, 1, SlotKey::Kumo), 1);
+        let _ = send_words(&mut c, kumo, 1, "x".into());
+        let _ = c.heard(named(1, 5, MAIN));
+        let told = c.heard(ended(5, MAIN, end));
+        let [Told::Home { why, .. }] = &told[..] else {
+            panic!("{end:?} brings the words home: {told:?}");
+        };
+        assert_eq!(*why, expected, "{end:?}");
+    }
 }
 
 /// A New draft `n` sent as turn 1 from editor 1 and left, so its slot is parked and empty.
@@ -1140,7 +1159,7 @@ fn a_sign_in_failure_restores_the_words_and_keeps_a_new_task_that_may_be_stored(
     let first = new_sent(&mut c);
     let _ = c.heard(named(1, 5, T));
     assert_eq!(
-        c.heard(ended(5, T, End::SignIn)),
+        c.heard(ended(5, T, End::Unsent)),
         [Told::Home {
             slot: SlotKey::Task(T),
             why: Why::NotSent,
@@ -1293,7 +1312,7 @@ fn a_newer_send_disposes_only_its_own_slots_named_turn_once_link_takes_it() {
     let sent = c.sent(newer, 2, "b".into());
     assert_eq!(sent.disposed, Some(1));
     let _ = apply(&mut c, &sent.clear.expect("clears"));
-    assert_eq!(c.heard(ended(5, MAIN, End::SignIn)), NOTHING);
+    assert_eq!(c.heard(ended(5, MAIN, End::Unsent)), NOTHING);
     let _ = home_write(c.heard(refused(PAIR, 2, Some(MAIN))));
 
     let mut c = Custody::default();
@@ -1307,7 +1326,7 @@ fn a_newer_send_disposes_only_its_own_slots_named_turn_once_link_takes_it() {
     assert_eq!(c.sent(replacing, 2, said(2)).disposed, None);
     assert!(
         matches!(
-            c.heard(ended(5, A, End::SignIn)).as_slice(),
+            c.heard(ended(5, A, End::Unsent)).as_slice(),
             [Told::Home {
                 slot: SlotKey::Task(A),
                 ..
@@ -1478,7 +1497,7 @@ fn two_returns_to_one_slot_join_in_its_item() {
     let pictured = typed(cleared, 1);
     let _waits = permit(c.press(pictured, Kind::Pictured, &facts()));
     assert_eq!(c.leave(pictured, "pic".into()), None);
-    let _ = c.heard(ended(5, MAIN, End::SignIn));
+    let _ = c.heard(ended(5, MAIN, End::Unsent));
     assert_eq!(c.held(SlotKey::Kumo), Some(Why::NotSent));
     let _ = c.lost(PAIR);
     let item = c.slot(SlotKey::Kumo).and_then(|slot| slot.unsent.clone());
