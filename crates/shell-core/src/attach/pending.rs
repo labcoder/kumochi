@@ -510,8 +510,12 @@ impl Attachments {
         self.held.len() != held
     }
 
-    /// What a press in `slot` is now.
+    /// What a press in `slot` is now. None goes while its file window is open: whether an image goes
+    /// with the words isn't decided yet.
     pub fn press(&self, slot: SlotKey, now: &Context) -> Press {
+        if matches!(&self.picking, Some(picking) if picking.slot == Some(slot)) {
+            return Press::Kept(Text::AttachPicking);
+        }
         let Some(held) = self.at(slot) else {
             return Press::Plain;
         };
