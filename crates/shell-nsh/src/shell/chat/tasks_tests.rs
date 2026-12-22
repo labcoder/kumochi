@@ -1267,13 +1267,14 @@ fn a_cards_send_and_stop_it_sends_nothing_once_its_task_holds_an_image() {
     drop(card_told(&mut shell, &visit, Does::Press(3, "21 to 25")));
     let image = Some(Ok(attach::sealed_for_tests()));
     shell.attach_for_tests(SlotKey::Task(ThreadId(3)), &an_image_model(), image);
+    let (_, asking) = card_told(&mut shell, &visit, Does::Settle);
+    assert_eq!(asking, Some(None), "the question closed at once");
     let replace = Does::Confirm(3, "21 to 25");
-    let (told, asking) = card_told(&mut shell, &visit, replace);
+    let (told, _) = card_told(&mut shell, &visit, replace);
     assert_eq!(
         told,
         [(ThreadId(3), Submission::Refused(Text::AttachInTask))]
     );
-    assert_eq!(asking, Some(None), "the question closed");
     assert_eq!(typed(&sent), []);
     assert_eq!(target(&shell), Target::Kumo);
 }

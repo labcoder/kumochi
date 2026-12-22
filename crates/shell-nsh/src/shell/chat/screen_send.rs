@@ -228,8 +228,8 @@ impl Shell {
         true
     }
 
-    /// Esc, or an image that came, before a pictured send went: nothing is written, the lease goes back, and the box
-    /// keeps its words and its check. False when no send was covering.
+    /// Esc, or an image that came, before a pictured send went: nothing is written, the lease goes
+    /// back, and the box keeps its words and its check. False when no send was covering.
     pub(super) fn cancel_cover(&mut self) -> bool {
         let Some(send) = self.chat.0.borrow_mut().compose.covering.take() else {
             return false;

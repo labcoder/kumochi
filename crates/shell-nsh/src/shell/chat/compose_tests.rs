@@ -1564,18 +1564,26 @@ mod picker {
     /// Mutation: take only a ready image into the press's kind.
     #[test]
     fn a_box_press_never_sends_the_words_without_the_image_it_shows() {
-        for (result, text) in [
-            (None, Text::AttachNotReady),
-            (Some(Err(attach::SealError::Lost)), Text::AttachChoose),
+        for (result, text, stays) in [
+            (None, Text::AttachNotReady, NOT_READY),
+            (
+                Some(Err(attach::SealError::Lost)),
+                Text::AttachChoose,
+                CHOOSE,
+            ),
             // Until the link can carry the image, a ready one stays too.
-            (Some(Ok(attach::sealed_for_tests())), Text::TurnNotSent),
+            (
+                Some(Ok(attach::sealed_for_tests())),
+                Text::TurnNotSent,
+                Press::Attached,
+            ),
         ] {
             let mut opened = offered(choice("gpt-a", High, ChatGpt));
             let _ = opened.field();
             (opened.shell).attach_for_tests(SlotKey::Kumo, &on("gpt-a"), result);
             assert_eq!(kept(&opened.send("look")), [text]);
             assert_eq!(opened.turns(), []);
-            assert_ne!(kumo_press(&mut opened), Press::Plain, "the image stays");
+            assert_eq!(kumo_press(&mut opened), stays, "the image stays");
         }
     }
 
