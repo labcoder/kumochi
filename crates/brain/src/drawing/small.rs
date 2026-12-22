@@ -294,7 +294,7 @@ pub(super) fn expand(
                 notes.push("Used links and skipped the shapes.");
             }
             let (graph, begin, replace) =
-                link_target(new_name, current, &alt, redraw, &links, &mut ids)?;
+                link_target(new_name, current, &alt, redraw.then_some(&*links), &mut ids)?;
             (link_stages(graph, &links, &mut ids)?, begin, replace)
         }
         (None, Some(shapes)) if !redraw => (
@@ -338,19 +338,18 @@ fn link_target<'a>(
     new_name: &WireId,
     current: Option<&'a SceneState>,
     alt: &Text,
-    redraw: bool,
-    links: &[Link],
+    redraw: Option<&[Link]>,
     ids: &mut Ids<'a>,
 ) -> Result<(Graph<'a>, Value, bool), SmallError> {
     let Some(current) = current else {
-        return if redraw {
+        return if redraw.is_some() {
             Err(SmallError::Target)
         } else {
             Ok((Graph::default(), begin(new_name, alt, Others::Clear), false))
         };
     };
     let graph = Graph::current(current, ids)?;
-    if redraw {
+    if let Some(links) = redraw {
         if links
             .iter()
             .any(|link| link.stage.map_or(1, NonZeroUsize::get) != 1)

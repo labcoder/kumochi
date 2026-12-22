@@ -68,7 +68,7 @@ fn staged_links_make_only_the_requested_nodes_and_arrows() {
         r#"{"alt":"Stages","links":[{"from":"Start","to":"Fork"},{"from":"Fork","to":"Left","stage":2},{"from":"Fork","to":"Right","stage":2}]}"#,
     )
     .expect("valid links");
-    assert_eq!(expansion.notes, [] as [&str; 0]);
+    assert_eq!(expansion.notes, Vec::<&str>::new());
     let (mut scene, steps) = records(expansion);
     let mut budget = GlobalBudget::default();
     assert_eq!(steps.len(), 2);
@@ -144,7 +144,7 @@ fn shape_text_only_merges_with_one_matching_label_at_the_same_position() {
         r#"{"alt":"Two matches","shapes":[{"kind":"circle","text":"OK"},{"kind":"square","text":"OK"},{"kind":"text","text":"OK"}]}"#,
     )
     .expect("ambiguous repeat remains authored text");
-    assert_eq!(expansion.notes, [] as [&str; 0]);
+    assert_eq!(expansion.notes, Vec::<&str>::new());
     let (_, steps) = records(expansion);
     assert!(matches!(
         &*steps[0].put,
