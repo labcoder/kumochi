@@ -2236,7 +2236,7 @@ fn held_frame_capacity_does_not_charge_or_drop_the_owed_end() {
         core.drawing_output(
             drawing::Output {
                 effects: vec![Effect::Data(frame.clone())],
-                calls: Vec::new(),
+                ..drawing::Output::default()
             },
             &mut effects,
         );
@@ -2250,7 +2250,7 @@ fn held_frame_capacity_does_not_charge_or_drop_the_owed_end() {
     core.drawing_output(
         drawing::Output {
             effects: vec![Effect::Data(frame)],
-            calls: Vec::new(),
+            ..drawing::Output::default()
         },
         &mut effects,
     );
