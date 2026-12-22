@@ -1165,6 +1165,11 @@ nonnegative dimensions for the same text/style/wrapping inputs. Preparation call
 in deterministic order and rejects failed or invalid measurements atomically. No
 painter is implemented here.
 
+A finished flowchart in a chat answer is read and laid out here too, alone in a scene of its own.
+`LayoutState::resting` gives each item with its place at rest and `WideMeasure::lines` the lines a
+label was measured in, and `shell-core::mermaid_svg` writes them as an SVG
+([shell-nsh.md](shell-nsh.md#diagram-pictures)).
+
 ### Paint work
 
 Preparation counts each new or replaced item's `display::PaintWork` once, when its primitives

@@ -427,6 +427,16 @@ impl LayoutState {
         items.sort_by_key(|item| item.handle);
         items
     }
+    /// Current prepared items in deterministic handle order, each with its place in the scene at
+    /// rest, for a still picture.
+    /// # Errors
+    /// Rejects an item whose chain of parents is broken.
+    pub fn resting(&self) -> Result<Vec<(Affine, Item)>, PrepareError> {
+        self.items()
+            .into_iter()
+            .map(|item| Ok((self.resting_transform(item.handle)?, item)))
+            .collect()
+    }
     pub(super) fn resting_transform(&self, handle: Handle) -> Result<Affine, PrepareError> {
         let mut chain = Vec::new();
         let mut next = Some(handle);

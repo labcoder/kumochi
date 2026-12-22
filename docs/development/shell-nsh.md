@@ -2200,19 +2200,19 @@ anything reads the focus.
 
 #### Diagram pictures
 
-Off until `DIAGRAM_PICTURES` turns on. Then a settled answer's first two finished SVGs show as
-pictures; Mermaid and everything else stay code. They count as written, across all the rows work
-splits an answer into and with the refused ones, whichever row mounts first. A row counts nothing
-while its answer's first rows may not be loaded, and an SVG in a footnote stays code.
+Off until `DIAGRAM_PICTURES` turns on. Then a settled answer's first two finished diagrams, SVG and
+Mermaid alike, show as pictures; everything else stays code. They count as written, across all the
+rows work splits an answer into and with the refused ones, whichever row mounts first. A row counts
+nothing while its answer's first rows may not be loaded, and a diagram in a footnote stays code.
 
 ```mermaid
 flowchart LR
   node[diagram node] --> card[answer/picture.rs: the card]
   card -->|on screen, at this size| kept[Conversation's Pictures]
-  kept -->|one at a time| thread[a thread: svg_check, then the drawing worker]
+  kept -->|one at a time| thread[a thread: a chart as SVG, svg_check, then the drawing worker]
   thread -->|pixels and title| kept
   thread -->|refused| code[stays code until the conversation closes]
-  kept --> plate[picture on a white plate, Show code under it]
+  kept --> plate[picture on a plate, Show code under it]
 ```
 
 - **Nothing starts early.** A card shows its code block and asks for a picture only when its box
@@ -2222,20 +2222,29 @@ flowchart LR
 - **The size** is the card's width less the plate's room and at most 560 points tall, in the
   display's pixels, never over the SVG's own size. After a resize the last picture stays, scaled,
   until the new one lands.
+- **Mermaid** is read and laid out by the scene crate, and `shell-core::mermaid_svg` writes that
+  layout as an SVG for the same check and worker. Only its flowcharts draw
+  ([scene.md](scene.md#bounded-mermaid-flowcharts)); any other diagram stays code. Labels are
+  sized and broken by `WideMeasure`, whose advances are at least Segoe UI's, so the text the worker
+  sets fits its box. The layout runs in the shell, on the diagram's thread and outside the worker's
+  deadline, so the whole chart, not each group, is held to 48 nodes and 96 links before it starts,
+  and leaving the conversation cancels it.
 - **`Pictures`** belongs to the conversation, so the panel and the window share it. It keys a picture
-  by source and size, keeps at most 8 and 32 MiB, counting the largest picture still to come, and
-  drops the one unseen longest, never the one a mounted card shows, the old size included. With no
+  by source, language, size and ink, keeps at most 8 and 32 MiB, counting the largest picture still
+  to come, and drops the one unseen longest, never the one a mounted card shows, the old size included. With no
   room, a card waits as it is until another goes.
-- **A refusal** (the check, the worker, its deadline or its start) is remembered by the source's
-  hash, so scrolling never tries again. A drawing that found the worker's slot still taken is asked
+- **A refusal** (the check, the worker, its deadline or its start) is remembered by the hash
+  of the source and its language, so scrolling never tries again. A drawing that found the worker's slot still taken is asked
   for again; after three in a row, what isn't drawn stays code while the conversation is open.
 - **Leaving the conversation** drops the pictures and cancels the drawing out. So do a cleared chat,
   a lost connection and an erase, which `Model::forget` marks and tells even a hidden view. That
   view takes the old rows down at once, without waiting for a frame. What a cancelled drawing still
   returns belongs to an earlier turn of `Pictures::follow` and is dropped.
-- **The plate** is white in both looks, since a diagram's ink is usually black on nothing, with the
-  card's corner and border. The picture is an Image named by the SVG's title, or Diagram. The
-  message's own name says that in place of the code, which it reads only while the card shows it.
+- **The plate** has the card's corner and border. Under an SVG it is white in both looks, since its
+  ink is usually black on nothing. A chart is drawn in the drawings' Day or Dusk palette on that
+  palette's surface; when the look changes, the old picture stays until the new one lands. The
+  picture is an Image named by the SVG's title, or Diagram, which a chart always is. The message's
+  own name says that in place of the code, which it reads only while the card shows it.
 - **The focus** inside the code, on Copy code, holds the picture back until it leaves.
 - **Show code** is an ordinary button Tab reaches. It turns the card back to its code block, with
   its Copy code, and becomes Show picture. The choice is that one diagram's and lasts as long as the
