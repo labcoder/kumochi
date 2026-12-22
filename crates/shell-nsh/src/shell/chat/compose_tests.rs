@@ -2594,7 +2594,7 @@ next"
         assert_eq!(opened.turns(), []);
     }
 
-    /// Words sent right after picking the model on this computer say they're its own, before the
+    /// Words sent right after picking the model on this computer, or a local default again, say they're its own, before the
     /// pick is saved, so the brain can't give them to the cloud model still saved. Refused, they
     /// come back as local words: the next press gets the line. Mutation: say so only once saved.
     #[test]
@@ -2602,7 +2602,8 @@ next"
         for (thread, own) in [(Some(KUMO), false), (None, false), (Some(OWN), true)] {
             let local = ConnectionKind::LocalChat;
             let here = choice("here", Low, local);
-            let mut opened = offered(choice("gpt-a", High, ChatGpt));
+            let cloud = choice("gpt-a", High, ChatGpt);
+            let mut opened = offered(if own { here.clone() } else { cloud });
             let _ = opened
                 .shell
                 .apply(catalog(local, &[("here", "Here", &[Low])]));
@@ -2615,12 +2616,12 @@ next"
             drop(opened.step());
             drop(controls_of(&opened.controls));
             opened.ask(Input::Pick(PickInput::Open));
-            opened.ask(Input::Pick(PickInput::Model(3, Click::Double)));
-            let picked = controls_of(&opened.controls);
             if own {
-                assert_eq!(picked, set(3, OWN, Some(here)));
+                opened.ask(Input::Pick(PickInput::UseDefault));
+                assert_eq!(controls_of(&opened.controls), set(3, OWN, None));
             } else {
-                assert_eq!(picked, sets(here));
+                opened.ask(Input::Pick(PickInput::Model(3, Click::Double)));
+                assert_eq!(controls_of(&opened.controls), sets(here));
             }
             assert!(matches!(opened.send("mine")[..], [BoxTold::Clear { .. }]));
             assert_eq!(
@@ -2639,9 +2640,7 @@ next"
                 generation: 1,
                 error: ErrorKey::SettingsRefused.into(),
             });
-            let _ = opened
-                .shell
-                .apply(defaulting(choice("gpt-a", High, ChatGpt)));
+            let _ = opened.shell.apply(saved(choice("gpt-a", High, ChatGpt)));
             for (phase, error) in [
                 (Phase::Thinking, None),
                 (Phase::Failed, Some(ErrorKey::LocalUnsent.into())),

@@ -881,6 +881,15 @@ fn a_cards_local_reply_gets_the_line_before_a_cloud_model_gets_it() {
         answer(&mut shell, &visit, 3, "mine"),
         [(ThreadId(3), Submission::Sent)]
     );
+    assert!(
+        reads(&sent).contains(&DataToBrain::LocalText {
+            turn: 1,
+            thread: Some(ThreadId(3)),
+            working: None,
+            text: "mine".into(),
+        }),
+        "marked for the local model"
+    );
     let _ = shell.apply(LinkEvent::TurnRefused {
         generation: 1,
         turn: 1,
@@ -888,7 +897,6 @@ fn a_cards_local_reply_gets_the_line_before_a_cloud_model_gets_it() {
         reason: None,
     });
     assert_eq!(card_told(&mut shell, &visit, Does::Settle).0, [unsent()]);
-    drop(typed(&sent));
     let _ = shell.apply(default("gpt-a", ConnectionKind::ChatGpt));
     let (source, words) = card_field(&mut shell, &visit, ThreadId(3)).expect("the card writes");
     assert_eq!(words, "mine");

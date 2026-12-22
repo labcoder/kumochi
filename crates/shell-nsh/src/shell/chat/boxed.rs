@@ -17,7 +17,7 @@ use kumochi_shell_core::link::Session;
 use kumochi_shell_core::presence::typing::{
     self, Admission, Decision, ScreenCheck, Submission, Ticked, Unpictured,
 };
-use kumochi_shell_core::runs::{Claimed, Refused, RunTail, Target, TaskReplacement};
+use kumochi_shell_core::runs::{Choice, Claimed, Refused, RunTail, Target, TaskReplacement};
 use kumochi_shell_core::strings::Text;
 use kumochi_shell_core::tasks::Open;
 
@@ -1099,8 +1099,12 @@ impl Shell {
         match route {
             Route::Box if m.reads_box() => Reader::of(&m.runs, &self.prefs),
             Route::Box => Reader::unknown(&self.prefs),
-            // The chip's own answer is newer than the list's row.
-            Route::Card(thread) if m.runs.thread() == Some(thread) => {
+            // The chip's own answer, or a pick not answered yet, is newer than the list's row.
+            Route::Card(thread)
+                if m.runs.thread() == Some(thread)
+                    && (m.runs.model_choice() != Choice::Unknown
+                        || m.runs.model_asked().is_some()) =>
+            {
                 Reader::of(&m.runs, &self.prefs)
             }
             Route::Card(thread) => (m.browse.row(thread).or_else(|| m.threads.row(thread)))
