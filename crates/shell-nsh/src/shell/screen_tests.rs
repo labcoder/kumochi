@@ -3128,7 +3128,7 @@ fn a_refused_pictured_turn_gives_its_words_back_with_its_notice() {
 }
 
 /// A ticked press that waits for the pair's registration resumes when the pair is ready; a settle
-/// that dropped the check meanwhile makes the resume `Unpictured`, never a plain send. Mutation:
+/// that dropped the check meanwhile makes the resume `Changed`, never a plain send. Mutation:
 /// let custody decide a pictured intent resumed plain as a fresh plain press.
 #[test]
 fn a_resume_that_lost_its_check_is_never_plain() {
