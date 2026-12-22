@@ -1141,8 +1141,10 @@ impl Shell {
     }
 
     /// Runs `then` on the drawing owner's port, if this shell has one, and hands the root what it
-    /// asked; a sealed session's end forgets attention, as the refuser's seal does.
+    /// asked. A pair it sealed, or dropped because the link had closed it, is lost here as the
+    /// refuser's seal is.
     fn drive<R>(&mut self, then: impl FnOnce(&mut Driver<'_>) -> R) -> Option<R> {
+        let paired = self.session.is_some();
         let Scenes::Drawn(drawings) = &mut self.scenes else {
             return None;
         };
@@ -1158,12 +1160,11 @@ impl Shell {
         for ask in asks {
             self.owed.push(Owed::Next(Next::Watch(ask)));
         }
-        for act in acts {
-            if matches!(act, Act::End(..)) {
-                self.pair_lost();
-            }
-            self.owed.push(Owed::Act(act));
+        let sealed = acts.iter().any(|act| matches!(act, Act::End(..)));
+        if sealed || paired && self.session.is_none() {
+            self.pair_lost();
         }
+        self.owed.extend(acts.into_iter().map(Owed::Act));
         for (session, sent) in told {
             self.hold.sent(session, sent);
         }
