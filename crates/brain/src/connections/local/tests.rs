@@ -446,6 +446,30 @@ async fn only_the_first_output_waits_past_the_rounds_deadline() {
     }
 }
 
+/// The shipped waits let a model load for minutes, both before the head and between it and the first
+/// event, though each half outlasts the usual idle wait and both together the usual deadline.
+#[tokio::test]
+async fn a_load_of_minutes_is_waited_for() {
+    const HALF: Duration = Duration::from_secs(130);
+    let (listener, endpoint) = listener().await;
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.expect("accept");
+        read_request(&mut stream).await;
+        for part in [events(b": loading\n\n"), TEXT.to_vec()] {
+            // Paused only while nothing but a timer can wake the round, so no socket races the clock.
+            tokio::time::pause();
+            tokio::time::sleep(HALF).await;
+            tokio::time::resume();
+            stream.write_all(&part).await.expect("write");
+        }
+    });
+    assert_eq!(
+        run(endpoint).await,
+        ("Hello from loopback.".to_owned(), Ok(End::Stop))
+    );
+    join(server).await;
+}
+
 /// A sink that never takes its text, and says when it's been asked to.
 struct Stalled(Arc<AtomicBool>);
 

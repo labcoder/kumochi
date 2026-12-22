@@ -362,7 +362,7 @@ async fn a_full_path_id_is_the_requests_model_exactly() {
     let (_, json) = sent.split_once("\r\n\r\n").expect("a head");
     assert_eq!(
         json,
-        r#"{"model":"C:\\Users\\Zoë Q\\models\\m 1.gguf","messages":[{"role":"system","content":"Be brief."},{"role":"user","content":"Hi"}],"stream":true}"#
+        r#"{"model":"C:\\Users\\Zoë Q\\models\\m 1.gguf","messages":[{"role":"system","content":"Be brief."},{"role":"user","content":"Hi"}],"max_tokens":4096,"stream":true}"#
     );
 }
 

@@ -235,11 +235,11 @@ impl<L: Lease> Drop for Attempt<L> {
     }
 }
 
-/// Sends `body` to `endpoint` once `ask` grants a lease, and hands its pieces to `out`, then says how the stream ended.
-/// [`FIRST_OUTPUT`] covers the grant, the connection, the upload and the wait for the stream's first
-/// event, which a cold server loads its model before; [`ROUND_DEADLINE`] then covers the rest, every
-/// wait on `out` included. Dropping the future closes the connection before the lease settles;
-/// nothing is retried or resent.
+/// Sends `body` to `endpoint` once `ask` grants a lease, and hands its pieces to `out`, then says
+/// how the stream ended. [`FIRST_OUTPUT`] covers the grant, the connection, the upload and the wait
+/// for the stream's first event, which a cold server loads its model before; [`ROUND_DEADLINE`] then
+/// covers the rest, every wait on `out` included. Dropping the future closes the connection before
+/// the lease settles; nothing is retried or resent.
 ///
 /// # Errors
 /// Why the round didn't complete; see [`Failure`]. A pictured body under a lease without a
