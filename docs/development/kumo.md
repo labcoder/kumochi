@@ -158,8 +158,8 @@ The cost per pixel is about 110 to 160 ns, highest in the smallest regions, like
 ## The pull
 
 NativeShell's pull is built but off: `PULL_ENABLED` in `crates/shell-nsh/src/shell/pull.rs` is
-`false`, so Kumo takes no press on the peek and the pump admits none, and no input surface asks
-for one yet.
+`false`, so Kumo takes no press on the peek and the pump admits none. Only the Windows dock can ask
+for one so far.
 
 - **One owner.** `KumoPull` holds the press's stamp, the perch it took Kumo from (`Origin`) and
   his pose. The pump decides it and the peek's view draws it, so a view that goes ends nothing
@@ -171,6 +171,12 @@ for one yet.
   for anything else. A step with another stamp does nothing.
 - **Shutdown.** `Dock::cancel_pull` gives back the pointer and Esc before the quit waits on
   anything, and the pump drops the picture at the next step it hears.
+- **On Windows** the dock's proxy takes the bar drag's capture, watch on the button and plain Esc
+  lease ([the bar's drag](shell-nsh.md#the-dock)). Only a mouse pulls: a touch or pen tap reaches
+  what Kumo stands on. The peek's leave is held back while the pull has the pointer and told as it
+  ends. A new opening of the peek, a panel over it, a moved dock and a display change each end the
+  pull as `Lost` (`DockGeometry::keeps_pull`), and so does a link on its way out, even if the pump
+  is stuck. An Esc still queued behind the release wins over it.
 - **Esc.** `Hold::pull_escape` runs before the ending is told: it ends a hold under way, or revokes
   a released one's audio tail, and wants a fresh chord either way.
 - **The body.** `Lift`, in `crates/shell-core/src/presence/kumo/lift.rs`, keeps the grabbed point
