@@ -52,6 +52,30 @@ impl Fit {
                 .checked_mul(height)
                 .is_some_and(|pixels| pixels <= MAX_PIXELS)
     }
+
+    /// The pixels a drawing of `natural` SVG units takes: its own shape, as large as this box and
+    /// [`MAX_PIXELS`] allow, and at least one pixel each way.
+    #[must_use]
+    pub fn fitted(&self, natural: [f32; 2]) -> [u32; 2] {
+        let [width, height] = natural.map(f64::from);
+        let scale = f64::from(self.scale)
+            .min(f64::from(self.width) / width)
+            .min(f64::from(self.height) / height)
+            .min((f64::from(MAX_PIXELS) / width / height).sqrt());
+        let across = whole(width * scale).clamp(1, self.width);
+        let down = whole(height * scale).clamp(1, self.height.min(MAX_PIXELS / across));
+        [across, down]
+    }
+}
+
+#[expect(
+    clippy::as_conversions,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "a rounded side, which the cast saturates and the caller clamps"
+)]
+fn whole(side: f64) -> u32 {
+    side.round() as u32
 }
 
 /// Straight, not premultiplied, RGBA pixels: four bytes each, by rows from the top.
@@ -119,6 +143,28 @@ mod tests {
             ([1, 1], f32::INFINITY),
         ] {
             assert_eq!(Fit::new(sides, scale), None, "{sides:?} at {scale}");
+        }
+    }
+
+    #[test]
+    fn a_drawing_takes_its_scale_until_a_side_or_the_pixels_run_out() {
+        for (natural, sides, scale, size) in [
+            ([400.0, 200.0], [1000, 1000], 2.0, [800, 400]),
+            ([400.0, 200.0], [600, 1000], 2.0, [600, 300]),
+            ([400.0, 200.0], [1000, 100], 2.0, [200, 100]),
+            ([4096.0, 1.0], [512, 512], 1.0, [512, 1]),
+            ([2000.0, 2000.0], [2048, 2048], 4.0, [1414, 1414]),
+        ] {
+            let fit = Fit::new(sides, scale).unwrap();
+            assert_eq!(fit.fitted(natural), size, "{natural:?} in {fit:?}");
+        }
+        for width in 1..=4096_u16 {
+            let fit = Fit::new([2048, 2048], 8.0).unwrap();
+            let size = fit.fitted([f32::from(width), 1517.0]);
+            assert!(
+                fit.admits(size),
+                "{width} wide gave {size:?}, over {MAX_PIXELS}"
+            );
         }
     }
 

@@ -2225,6 +2225,12 @@ flowchart LR
 - **The size** is the card's width less the plate's room and at most 560 points tall, in the
   display's pixels, never over the SVG's own size. After a resize the last picture stays, scaled,
   until the new one lands.
+- **Larger** shows beside Show code under a picture a larger box would draw larger, going by the size
+  the SVG gives itself. It draws that one diagram in a box twice as wide and tall, still never over
+  the SVG's own size, and becomes Smaller. A picture wider than the card then scrolls sideways in its
+  plate. Until the larger one lands the usual one stays. If it can't be drawn the diagram goes back
+  to its usual size and stays a picture, and nothing else is given up on. The choice lasts as long
+  as the conversation.
 - **Mermaid** is read and laid out by the scene crate, and `shell-core::mermaid_svg` writes that
   layout as an SVG for the same check and worker. Only its flowcharts draw
   ([scene.md](scene.md#bounded-mermaid-flowcharts)); any other diagram stays code. Labels are
@@ -3674,7 +3680,9 @@ applies each call's steps at once.
   loss with no live copy (the turn was stored, revoked or dropped) shows no `HoldLost`. The
   refresh that shows `lost` takes it, so a failed reconnect attempt or a new pair's connect
   doesn't show it again. "Your words are in the box" also stands when the box held words and
-  they wait behind Restore instead.
+  they wait behind Restore instead. A scene control refused because the link had already closed the
+  pair makes the drawing owner drop the session; `Shell::drive` sees it gone and runs `pair_lost`
+  there too.
 - **Peek.** The turn begins at Listening (`PeekEvent::TurnBegan`) and ends with the hold
   (`TurnEnded`, its ending from the last notice). A run that takes the hold over (`Answering`
   or `Done`) still releases its input there, but when its speech is bound on the open pair and
@@ -4212,6 +4220,15 @@ changes from that package, including restoring its NativeShell sibling dependenc
 same git revision. The root patches the existing `longbridge/nsh` source rather than adding
 a fork. `cargo xtask check-vendor` checks the resolved paths and patch records. On an
 upgrade, re-vendor the packages and their Apache licence, then reapply or retire the patches.
+
+Both native Tab walkers use mounted views. A bounded scrolling form must keep its offscreen
+controls mounted so Tab or Shift+Tab can reach them before native focus scrolls them into view.
+Welcome, the Settings body, confirmation and erase recovery, and the drawing dismissal choices
+use the Rust-only `Scroll::keep_content_mounted`. The scroll window still clips painting and
+hit testing, and hidden or disabled controls still take no Tab stop. The setting applies to
+one viewport: nested scrolls have their own policy, and chat history, Tasks and the model
+picker list keep their existing culling or virtualization. Upstream `58f2f641` still culls these
+views before building the native Tab order; the opt-out is recorded in the `nsh-core` patch.
 
 For path-only file requests, the shared `EventPayload::FileRequest` formatter shows the request
 ID, path count and failure status, never the paths or error text. `JsEvent` forwards to that

@@ -4978,3 +4978,41 @@ fn a_drawing_seal_still_gives_the_held_words_back() {
     let says = shell.hold.failed(Instant::now()).map(|(_, text)| text);
     assert_eq!(says, Some(Text::HoldLostRestored));
 }
+
+/// The link closes the pair and wakes the pump while a shown drawing's next step is being prepared,
+/// and its loss isn't heard yet. The step's refused control drops the session as a seal does, and
+/// gives a released hold's words back the same way, before custody ends the hold. Mutation: count
+/// only a sealed pair as lost.
+#[test]
+fn a_scene_control_refused_on_a_closed_pair_still_gives_the_held_words_back() {
+    use super::hold::tests::{ready_on, released_on};
+
+    let jobs = Jobs::default();
+    let (mut shell, heard, stage) = escapable(&jobs);
+    shell.apply(drawing_started());
+    shell.apply(scene(1, begin(A), 10));
+    shell.apply(scene(1, commit_frame(A, 0, rect("a")), 20));
+    show(&mut shell, &jobs, &stage);
+    let settings = super::tests::settings_at(1, DockPosition::Center);
+    let ready = ready_on((shell, heard), settings);
+    let (mut shell, _heard) = released_on(ready, Instant::now());
+    shell.apply(LinkEvent::Data {
+        generation: 1,
+        message: DataToShell::HoldWords {
+            gesture: GestureId(1),
+            words: "held".into(),
+        },
+        bytes: 4,
+    });
+    shell.apply(scene(1, commit_frame(A, 1, rect("a2")), 20));
+    shell.session.as_ref().expect("pair 1 is up").close();
+    shell.native(NativeEvent::Tick, Instant::now());
+    shell.chat_settle(Instant::now());
+    prepare(&mut shell, &jobs);
+    shell.drawn();
+    assert!(shell.session.is_none(), "the refusal dropped the session");
+    shell.chat_settle(Instant::now());
+    shell.apply(LinkEvent::State(LinkState::Reconnecting));
+    let says = shell.hold.failed(Instant::now()).map(|(_, text)| text);
+    assert_eq!(says, Some(Text::HoldLostRestored));
+}
