@@ -1,6 +1,8 @@
 //! Win32 implementations of the core's platform functions.
 
+pub(super) mod activation;
 pub(super) mod clipboard;
+pub(crate) mod contained;
 mod credential;
 mod folders;
 pub mod foreground;
@@ -11,7 +13,6 @@ pub(super) mod pipe;
 pub mod presence;
 mod process;
 pub(super) mod screen_watch;
-pub(crate) mod seal;
 
 #[cfg(test)]
 pub(crate) use credential::assert_offline_native_header;

@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use super::{End, Fit, INPUT_CAP, Refusal, SealError, SealWorker, exchange, seal_in_worker};
 use crate::attach::SealCancel;
-use crate::attach::cancel::Stop;
+use crate::worker::Stop;
 
 /// A whole sealed reply: a 1×1 image of two bytes.
 const SEALED: [u8; 15] = [0, 1, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 0xFF, 0xD8];
@@ -254,4 +254,22 @@ fn sealing_fails_closed_without_a_contained_worker() {
         &SealCancel::new(),
     );
     assert_eq!(sealed.map(drop), Err(SealError::Unavailable));
+}
+
+/// A sealed image is kept out of the shell's crash dumps while it's held. Mutation: no
+/// The reply's JPEG buffer is kept out of the shell's crash dumps before its first byte is read.
+/// Mutation: no registration.
+#[test]
+fn a_sealed_image_is_kept_out_of_crash_dumps_from_its_first_byte() {
+    let mut asked = None;
+    let sealed =
+        kumochi_attach_seal::worker::read_reply_in(&mut &SEALED[..], Fit::Default, |len| {
+            let jpeg = super::excluded(len)?;
+            asked = Some((len, jpeg.excluded(), jpeg.iter().all(|byte| *byte == 0)));
+            Ok(jpeg)
+        })
+        .expect("a whole reply")
+        .expect("sealed");
+    assert_eq!(asked, Some((2, cfg!(windows), true)));
+    assert_eq!(sealed.jpeg(), [0xFF, 0xD8]);
 }

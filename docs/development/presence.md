@@ -809,28 +809,53 @@ held-word recovery only for its own gesture, leaving a newer hold's copy recover
 
 ### Clearing drawings on an app switch
 
-Shell-core has the rule and both platforms' sources; no shell subscribes yet. `AppSwitch::update`
-asks for the hook from the first shown overlay picture to the last, including a frozen picture
-waiting for replacement. A screen mark, an empty scene or a snapshot still recovering isn't a
-shown overlay. The Windows UI thread's `platform::foreground::{start, stop}` reports the current
-process and then each `EVENT_SYSTEM_FOREGROUND` out of context; a notice only says the foreground
-changed, so the window in front is resolved when it is delivered, never from the event's own
-window, which may since have closed or been recycled. The Mac adapter observes
-`NSWorkspaceDidActivateApplicationNotification` on the main thread and reports the frontmost
-application's process, re-sampled on each notice, refusing to start on any other thread. This is
-not the screen watch's hook, which feeds the same comparison (`app_switch::Over`) into its own
-foreground bit ([The screen watch's sources](#the-screen-watchs-sources)). A failed unhook leaves an
-inert handle: the next stop or start retries removal, and no second hook can start over it.
+The pump keeps one `app_switch::Over` for its whole life and gives it each `NativeEvent::Front`,
+the process of the window in front. When `Over::front` says that is another app than the last one,
+the drawings shown over that one go, through `presenter::owner::app_switched`. Because it is fed
+all along, a drawing first shown while the panel is in front already has its app: the last other
+one seen. A switch before any drawing shows only moves that app.
+
+Only a drawing that was on screen over the last app goes. `Front` carries when the platform read
+which app is in front, not when the event that prompted the read came. Each scene keeps when a
+frame of it was first presented, taken as the present returned, through later steps, cuts and
+hosts. One presented by the switch, or at the same instant, goes, at once or when that frame's receipt
+arrives, since the pump may hear the two in either order. One first presented after it stays, so a
+drawing still being admitted, prepared or painted shows over the new app; so does the successor of a
+frozen picture, though the picture goes. The platform sees a switch slightly after it happens, and a
+drawing first presented in between goes too. A stored drawing shown again from history goes the way Hide takes
+it: its row offers it again, and the brain hears nothing.
+
+If clearing a drawing on an app switch cuts a hold's frozen frame before capture completes, the
+release gives up the picture and sends the words alone.
+
+Each platform only reports, and nothing polls:
+
+- **Windows** reports from the dock's fullscreen watch, whose foreground hook runs for the shell's
+  life ([Fullscreen](shell-nsh.md#fullscreen-on-the-primary-display)). It reads the window in front
+  when an event is delivered, never the event's own window, which may since have closed or been
+  recycled, and reports a process only when it changes. Windows sends no event when a window that
+  opened behind the app in front first comes forward, so the watch also owns an
+  `ActivationListener` from its start to its stop
+  ([The screen watch's sources](#the-screen-watchs-sources)). The shell's message only prompts the
+  same read, when no event has read that window yet. If the listener can't be made, a warning is
+  logged and the hooks carry on alone.
+- **The Mac** reports from `platform::macos::foreground`: the frontmost application at the start,
+  then at each `NSWorkspaceDidActivateApplicationNotification`, on the main thread. It refuses to
+  start on any other thread. It stops with the backdrop watch as the quit starts, which a binding
+  that doesn't retire in time can't skip.
+
+Neither is the screen watch's hook, which feeds the same comparison into its own foreground bit
+([The screen watch's sources](#the-screen-watchs-sources)).
 
 `front` compares known foreign processes, not windows. Neither an unknown owner (0) nor
-Kumochi's own windows change the comparison. `panel_took_front` takes the previous process
-saved at panel activation, including when the panel is already in front at hook start. Returning
-to that app doesn't dismiss the drawing. A switcher window owned by another process can count
-even if the user cancels Alt+Tab.
+Kumochi's own windows change the comparison, so the panel taking the front and handing it back
+dismisses nothing. A taskbar or switcher window owned by another process counts, even if the user
+cancels Alt+Tab. `AppSwitch` and the Windows `platform::foreground` hook, which would listen only
+while an overlay shows, have no caller.
 
 `presenter::owner::app_switched` goes through `escape::app_switched` and the same
-`scene_effects` dispatch as Esc. The presenter cancels overlay admissions and clears mirrored
-and held overlay IDs, remembering them across reconnects. The runs release matching snapshot
+`scene_effects` dispatch as Esc. The presenter clears those overlays with their own
+admissions, remembering them across reconnects. The runs release matching snapshot
 credit first, not the hold, typed recovery or unrelated drawings. `ClearScenes` names the
 removed scenes for the brain's history. A replacement whose successor was already cleared removes
 its victims without a handoff. Frozen pictures keep their surface until the successor paints:
@@ -995,12 +1020,18 @@ Points are physical desktop pixels, and the overlay covers the primary display f
 desktop's origin, so a point needs only the display's scale to become the overlay's logical
 pixels. A point is drawn at its pixel's centre, where the painter puts it.
 
-The dormant fading-trail release projector in `shell-core` uses the last acknowledged
-visible frame's clock, not the later exclusion-lease clock. The trail stays opaque for
+NativeShell freezes the sampled trail at the native key-up instant without adding the release
+pointer. A cursor read completed at or after that instant makes the release voice-only, even if
+its queued tick was due earlier. The receipt budget also begins at key-up, not when the pump
+hears the event. The trail stays opaque for
 1,000 ms and fades to zero at 1,500 ms; the newest point remains opaque. Expired points
 are removed before either drawing or sending anything derived from them. A lone point
-has no ink. The current opaque producer is unchanged; live fade requires evidence of
-the presented trail and a matching display before it can use the new release message.
+has no ink. The stage receipt must match the release's frozen frame, and the display and scale
+must still match; refused or unconfirmed ink is voice only. The frozen image remains unchanged
+until the capture seals or ends, then fading continues from the frozen clock. A valid release on
+another display captures that display without ink from the primary. If a primary frame is still
+out, the secondary release waits for the mask decision under the same key-up deadline; refusal
+or timeout is voice only. GPUI still uses the legacy opaque producer.
 
 **While the keys are down** (`presence/voice.rs`). A hold whose recognition went out as
 `ScreenHoldRecognized` starts a sampler from where the pointer was read at recognition. A hold
@@ -1111,9 +1142,16 @@ between two activations, and the next notice names the app.
 | Keys | The proxy's keyboard Raw Input, as `Keys::on_message` reduced it | Always; inert unless a watch is armed | A key goes down while another process's window is in front, unless it repeats a talk key the released hold still had down |
 | Lock, desktop switch, suspend, lost keys | The same adapter's `Reset` | Always; inert unless armed | Always |
 | Display and scaling | `WM_DISPLAYCHANGE` on the proxy, `WM_DPICHANGED` on the overlay's subclass | Always; inert unless armed | Always |
-| App in front | One `EVENT_SYSTEM_FOREGROUND` hook, out of context, so on the UI thread; `start` also reads what is in front once, which is no notice | `start` to `stop` | The process in front when the notice is delivered (never the notice's own window) is another app than the one in front at `start`, under `app_switch::Over`: the foreground bit. Any other notice from outside Kumochi sets the click bit, which refuses a pending capture and keeps shown marks; each kept notice logs `screen watch kept marks through a foreground change` with only `ours`, `unknown` or `same or first` |
+| App in front | One `EVENT_SYSTEM_FOREGROUND` hook, out of context, so on the UI thread, and the shell's activation message (`activation::Listener`); `start` also reads what is in front once, which is no notice | `start` to `stop` | The process in front when the notice is delivered (never the notice's own window) is another app than the one in front at `start`, under `app_switch::Over`: the foreground bit. Any other notice from outside Kumochi sets the click bit, which refuses a pending capture and keeps shown marks; each kept notice logs `screen watch kept marks through a foreground change` with only `ours`, `unknown` or `same or first` |
 | Mouse | Raw Input to a message-only window on the `screen-watch` thread | `start` to `stop` | The wheel turns or a button goes down while the window under the pointer is another process's; under NativeShell's `MouseTriggers::KeepShownMarksOnClick`, button clicks still invalidate pending capture without dismissing marks that are already shown. A move ends after one read and one mask |
 
+- **A window that opened behind** (`activation.rs`) gets its `EVENT_SYSTEM_FOREGROUND` as it opens
+  and none when it first really comes forward. The shell's activation message comes then too, so
+  a message-only window registered with `RegisterShellHookWindow` hears it and reads the front.
+  It can only clear: another app in front sets the foreground bit, and anything else sets
+  nothing. Most switches bring both signals, in either order, and either one clears. If Windows
+  refuses the window, the watch runs on the hook alone and logs a warning. Under NativeShell the
+  dock's listener runs already and passes each message on, so the watch makes none.
 - **The mouse thread** (`screen_watch/sources.rs`) is spawned once with the sources and lives
   as long as the process. A mouse can report thousands of times a second, and with its own
   window as the target none of those records reaches the UI's queue or the proxy. Arming and

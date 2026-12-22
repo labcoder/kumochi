@@ -6,19 +6,23 @@
 
 use std::io::{self, Read, Write};
 use std::path::Path;
-use std::sync::mpsc::{self, RecvTimeoutError};
-use std::thread;
 use std::time::{Duration, Instant};
 
-use kumochi_attach_seal::worker::{Fit, read_reply, write_request};
+use kumochi_attach_seal::worker::{Fit, read_reply_in, write_request};
 use kumochi_attach_seal::{INPUT_CAP, Refusal, Sealed};
+use kumochi_process::ExcludedBytes;
 use kumochi_protocol::constants::{SEAL_CONTAINER, SEAL_WORKER_ARG};
 
-use super::cancel::{SealCancel, Stop};
-use crate::platform::{SealChild, seal};
+use super::SealCancel;
+use crate::platform::{ContainedChild, ContainedWorker, contained};
+use crate::worker::{Cut, End, Stop, Stopped, converse};
 
 /// How long a worker that replied gets to exit before its job ends it.
 const REAP: Duration = Duration::from_secs(2);
+/// What the worker's job may commit in all.
+// shortcut: a trial bound above the decoder's 160 MiB and the 25 MiB input, not a measured
+// headroom; measure the largest admitted input on the reference machine before activation.
+const WORKER_MEMORY: usize = 512 * 1024 * 1024;
 
 /// Why sealing gave no image. It carries no path or image byte.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -48,6 +52,15 @@ pub enum SealError {
     Busy,
 }
 
+impl From<Stopped> for SealError {
+    fn from(stopped: Stopped) -> Self {
+        match stopped {
+            Stopped::TimedOut => Self::TimedOut,
+            Stopped::Cancelled => Self::Cancelled,
+        }
+    }
+}
+
 /// Why a picked file wasn't read, so the user can be told what would help. It carries no path.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Unread {
@@ -66,6 +79,15 @@ pub enum Unread {
     Changed,
     /// Opening or reading it failed for another reason.
     Failed,
+}
+
+/// A sealed image the shell holds until Send: kept out of this process's crash dumps from before
+/// its first byte arrives, and wiped before that ends.
+pub type Attachment = Sealed<ExcludedBytes>;
+
+/// The reply's JPEG buffer: `len` zero bytes, excluded from crash dumps before any is read.
+pub(super) fn excluded(len: usize) -> io::Result<ExcludedBytes> {
+    ExcludedBytes::zeroed(len).map_err(|_| io::ErrorKind::OutOfMemory.into())
 }
 
 /// Where a sealing worker runs: the brain's executable, in a container profile.
@@ -91,6 +113,15 @@ impl<'a> SealWorker<'a> {
     pub fn in_profile(exe: &'a Path, profile: &'a str) -> Self {
         Self { exe, profile }
     }
+
+    fn contained(self) -> ContainedWorker<'a> {
+        ContainedWorker {
+            exe: self.exe,
+            arg: SEAL_WORKER_ARG,
+            profile: self.profile,
+            memory: WORKER_MEMORY,
+        }
+    }
 }
 
 /// Seals `input` to `fit` in a sealing worker, ending it at `deadline` or at `cancel`. Waits to
@@ -104,12 +135,67 @@ pub fn seal_in_worker(
     input: &[u8],
     deadline: Instant,
     cancel: &SealCancel,
-) -> Result<Sealed, SealError> {
+) -> Result<Attachment, SealError> {
     let stop = Stop {
         deadline,
         cancel: cancel.clone(),
     };
     seal_until(worker, fit, input, &stop)
+}
+
+/// Starts a real worker in `worker` and sends it nothing, so it waits on its first read until it's
+/// ended: only the end at `deadline` or at `cancel` returns this call. Answers with the seal's
+/// result and whether the worker was still running when it was first ended, so a worker that
+/// exited by itself first can't pass for one the end stopped.
+#[cfg(any(test, feature = "test-support"))]
+pub fn seal_unsent(
+    worker: SealWorker<'_>,
+    deadline: Instant,
+    cancel: &SealCancel,
+) -> (Result<Attachment, SealError>, bool) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    /// Ends its worker, first noting whether it was still running.
+    struct Watched {
+        inner: contained::Ender,
+        ended: AtomicBool,
+        running: AtomicBool,
+    }
+
+    impl End for Watched {
+        fn end(&self) {
+            if !self.ended.swap(true, Ordering::SeqCst) {
+                let running = !self.inner.ended_within(Duration::ZERO);
+                self.running.store(running, Ordering::SeqCst);
+            }
+            self.inner.end();
+        }
+
+        fn ended_within(&self, wait: Duration) -> bool {
+            self.inner.ended_within(wait)
+        }
+    }
+
+    let started = contained::start(&worker.contained(), &|| Some(Duration::MAX));
+    let Ok(ContainedChild {
+        stdin: _unsent,
+        stdout,
+        end,
+    }) = started
+    else {
+        return (Err(SealError::Unavailable), false);
+    };
+    let watched = Watched {
+        inner: end,
+        ended: AtomicBool::new(false),
+        running: AtomicBool::new(false),
+    };
+    let stop = Stop {
+        deadline,
+        cancel: cancel.clone(),
+    };
+    let sealed = exchange(io::sink(), stdout, &watched, Fit::Default, b"x", &stop);
+    (sealed, watched.running.load(Ordering::SeqCst))
 }
 
 /// [`seal_in_worker`], until `stop`.
@@ -118,15 +204,15 @@ pub(super) fn seal_until(
     fit: Fit,
     input: &[u8],
     stop: &Stop,
-) -> Result<Sealed, SealError> {
+) -> Result<Attachment, SealError> {
     if input.len() > INPUT_CAP {
         return Err(Refusal::InputTooLarge.into());
     }
     if stop.left().is_none() {
         return Err(stop.stopped());
     }
-    let started = seal::start(worker.exe, SEAL_WORKER_ARG, worker.profile, &|| stop.left());
-    let SealChild { stdin, stdout, end } = started.map_err(|error| {
+    let started = contained::start(&worker.contained(), &|| stop.left());
+    let ContainedChild { stdin, stdout, end } = started.map_err(|error| {
         if error.kind() == io::ErrorKind::Interrupted && stop.left().is_none() {
             return stop.stopped();
         }
@@ -136,84 +222,30 @@ pub(super) fn seal_until(
     exchange(stdin, stdout, &end, fit, input, stop)
 }
 
-/// What ends a started worker, and whether it has exited.
-trait End: Sync {
-    /// Ends the worker now, which closes its ends of the pipes.
-    fn end(&self);
-    /// Whether the worker exited within `wait`.
-    fn ended_within(&self, wait: Duration) -> bool;
-}
-
-impl End for seal::Ender {
-    fn end(&self) {
-        seal::Ender::end(self);
-    }
-
-    fn ended_within(&self, wait: Duration) -> bool {
-        seal::Ender::ended_within(self, wait)
-    }
-}
-
-/// Sends `input` on `stdin` and reads the reply on `stdout`, which must fit `fit`. A watchdog
-/// ends the worker at `stop` and stays armed until both the read and the write are over; a
-/// broken reply ends it at once. Then the worker gets [`REAP`] to exit before it is ended.
+/// Sends `input` on `stdin` and reads the reply on `stdout`, which must fit `fit`, until `stop`
+/// ([`converse`]). Then the worker gets [`REAP`] to exit before it is ended.
 fn exchange(
     stdin: impl Write + Send,
-    mut stdout: impl Read,
+    stdout: impl Read,
     end: &impl End,
     fit: Fit,
     input: &[u8],
     stop: &Stop,
-) -> Result<Sealed, SealError> {
-    let (result, stopped) = thread::scope(|scope| {
-        let (done, finished) = mpsc::channel::<()>();
-        let woken = done.clone();
-        let _waking = stop.cancel.waking(move || {
-            woken.send(()).ok();
-        });
-        let watchdog = thread::Builder::new()
-            .name("seal watchdog".into())
-            .spawn_scoped(scope, move || {
-                let left = stop.deadline.saturating_duration_since(Instant::now());
-                let stopped = match finished.recv_timeout(left) {
-                    Err(RecvTimeoutError::Timeout) => true,
-                    Ok(()) | Err(RecvTimeoutError::Disconnected) => stop.cancel.cancelled(),
-                };
-                if stopped {
-                    end.end();
-                }
-                stopped
-            });
-        let Ok(watchdog) = watchdog else {
-            return (Err(SealError::Unavailable), false);
-        };
-        let writer = thread::Builder::new()
-            .name("seal writer".into())
-            .spawn_scoped(scope, move || {
-                let mut stdin = stdin;
-                write_request(&mut stdin, fit, input)
-            });
-        let result = match writer {
-            Ok(writer) => {
-                let reply = read_reply(&mut stdout, fit);
-                if reply.is_err() {
-                    end.end();
-                }
-                let wrote = writer
-                    .join()
-                    .unwrap_or_else(|_| Err(io::ErrorKind::Other.into()));
-                match (reply, wrote) {
-                    (Ok(Ok(sealed)), Ok(())) => Ok(sealed),
-                    (Ok(Err(refusal)), Ok(())) => Err(refusal.into()),
-                    _ => Err(SealError::Lost),
-                }
-            }
-            Err(_) => Err(SealError::Unavailable),
-        };
-        done.send(()).ok();
-        (result, watchdog.join().unwrap_or(true))
-    });
-    let result = if stopped { Err(stop.stopped()) } else { result };
+) -> Result<Attachment, SealError> {
+    let reply = converse(
+        stdin,
+        stdout,
+        end,
+        stop,
+        |stdin| write_request(stdin, fit, input),
+        |stdout| read_reply_in(stdout, fit, excluded),
+    );
+    let result = match reply {
+        Ok(reply) => reply.map_err(SealError::from),
+        Err(Cut::Unavailable) => Err(SealError::Unavailable),
+        Err(Cut::Lost) => Err(SealError::Lost),
+        Err(Cut::Stopped) => Err(stop.stopped()),
+    };
     if result.is_err() || !end.ended_within(REAP) {
         end.end();
     }

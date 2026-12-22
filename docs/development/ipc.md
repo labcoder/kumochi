@@ -280,8 +280,8 @@ after that the offer follows that model's route: its sign-in, its catalog or Cla
 generation. The ask authorizes nothing: a picture goes only to the offered model when the hold's
 own thread reads as that model ([notice revision](#notice-revision)). It fits the shell's 64-byte
 control slot, and the tap records its op and length only. The GPUI shell never sends it, so it
-gets the default's offer as before; until NativeShell sends it, every shell does. The answer's
-payload is also redacted.
+gets the default's offer as before; a scoped Gate admits only `ScreenOfferFor(None)`, so a
+shell on one never asks about an own model. The answer's payload is also redacted.
 
 The authenticated control stream has one writer in each direction. Each queued ask is read
 once and answered synchronously in order, or the pair ends, including on failure to encode or
@@ -294,8 +294,9 @@ A debug brain using the fixture engine sends the fieldless `FixtureEngineActive`
 once after the pair opens. It doesn't change the handshake. A debug shell shows the Chat marker
 only for the current connection and clears it when the link changes.
 
-`ScreenHolds` speaks for the default model unless a shell asks about another, and no shell asks
-yet, but a turn's image goes to its run's model, which is the thread's own when it has one. So
+`ScreenHolds` speaks for the default model unless a shell asks about another: NativeShell asks
+about the shown chat's own model, while the GPUI shell never asks and keeps the default's offer.
+A turn's image goes to its run's model, which is the thread's own when it has one. So
 the shell sends `ScreenHoldRecognized` only when three
 things hold at recognition, and a hold's line and the conversation's screen note
 ([presence](presence.md#the-line-and-hit-testing)) read the same check
@@ -303,14 +304,17 @@ things hold at recognition, and a hold's line and the conversation's screen note
 reach:
 
 1. the stored state is `On { connection, slug, model }`;
-2. the target runs on the default (`ScreenTarget::Model` with `own: false`) by the brain's
-   committed answer about its choice, read by id (`Runs::model_choice`): a New chat, a chat that
-   inherits, or one whose saved choice is the default's route and slug at any effort, Kumo's main
-   chat included. Under the standing offer a different choice is `OwnModel`, listed or not.
-   A chat with no answer on this connection, an unanswered write, a missing chat or no default
-   yet is `Unsettled`. Both are voice only. The thread list's rows are never read for them;
-3. the `On`'s connection and slug are the shell's own newest default, queued before saved; the
-   notice names the brain's `model`, and display names are never compared. Between a default
+2. the offer answers the target: under the standing `ScreenHolds` it runs on the default
+   (`ScreenTarget::Model` with `own: false`) by the brain's committed answer about its choice,
+   read by id (`Runs::model_choice`): a New chat, a chat that inherits, or one whose saved
+   choice is the default's route and slug at any effort, Kumo's main chat included. A
+   different choice is `OwnModel`, listed or not, unless an answered request named it, which
+   makes it `Model` with `own: true`. A chat with no answer on this connection, an unanswered
+   write, a missing chat or no default yet is `Unsettled`. An `OwnModel` or `Unsettled` target
+   is voice only. The thread list's rows are never read for them;
+3. the `On`'s connection and slug are the shell's own newest default, queued before saved -
+   or, under an answered request, the model it named; the notice names the brain's `model`,
+   and display names are never compared. Between a default
    change the shell sent and the brain's next `ScreenHolds`, the stored `On` still names the old
    model and counts as not ready.
 
@@ -341,12 +345,12 @@ alone keeps it, and a new connection starts again from 1. A 0 doesn't decode.
 was seen under. The user's show-screen setting is the choice; `notice` binds a gesture to the
 offer that choice was under, not to anything drawn. The shell publishes its current offer for the
 native callback whenever a link event, a target change or the show-screen box changes it: the
-stored `On`'s revision, only while it names exactly the default model's route and slug, the box
-is on, and the target runs on that default by its committed answer (`Model` with `own: false`;
-[screen holds](#screen-holds)). No answer on this connection, a row read on an earlier one or the
-thread list's row is no proof either way. Turning the box off ends the published
-offer at once, before the save is sent, so a save that can't be queued or is refused never gives
-a press seen under the old offer the screen. The offer is bound to the
+stored `On`'s revision, only while it names exactly the target model's route and slug, the box
+is on, and the target runs on that model by its committed answer (`Model`, the standing default
+or an answered own-model request; [screen holds](#screen-holds)). No answer on this connection,
+a row read on an earlier one or the thread list's row is no proof either way. Turning the box
+off ends the published offer at once, before the save is sent, so a save that can't be queued
+or is refused never gives a press seen under the old offer the screen. The offer is bound to the
 connection, the choice revision and the target, and a local epoch counts every change, so an
 offer that went and came back is another one. The native callback freezes the published offer at
 the gesture's key-down, before any delivery is deferred, and keeps it only for that key-down's
@@ -391,7 +395,8 @@ picks the display, the pointer's path over the hold, and the recognition's `noti
   `ReleasePointer`'s prints no numbers. Neither message is on the tap's content-free list, so a
   recording holds only their op and length.
 - The brain admits a `ScreenHoldRecognized` as it would a voice hold and arms its screen part;
-  the `ScreenRelease` starts the capture ([screen](screen.md)). A release that starts nothing is
+  `ScreenReleaseVisible` from NativeShell and the legacy `ScreenRelease` use the same capture
+  admission ([screen](screen.md)). A release that starts nothing is
   answered `CaptureFailed` with `Unavailable`, which ends its lease. One for
   a screen hold whose capture is running is dropped unanswered instead, because that answer
   would end the running capture's lease.
@@ -401,8 +406,12 @@ instead of the opaque `PointerPath`. Each retained point has one nonzero opacity
 is empty for no ink or contains 2–2,048 points, with a maximum control payload of 22,602 bytes.
 The release pointer and its visible samples must be inside the named display. All lease, model,
 notice and deadline checks are shared. Neither release records its ink; the new variant does
-not change tag 30 or the cross-build bootstrap. The current producer still uses tag 30; the
-visible variant is for the matching trail renderer once it can attest what it showed.
+not change tag 30 or the cross-build bootstrap. NativeShell uses the visible variant even if
+it drew the budget fallback stroke: that receipt records full opacity for every point. A nonempty
+visible path keeps its trail frozen and its exclusion lease outstanding until sealing, failure
+or expiry. Empty paths and legacy `ScreenRelease` still end their lease when the worker holds the frame.
+The renderer's `TrailSample` (display-local offset and birth time) is in-process scratch,
+not part of either release payload.
 
 `HeldScreen::Screen` (tag 3) is appended for a turn that carried the screen's picture. The store
 writes it as `screen` ([store](store.md#tables)), so a turn stored as `attached` still reads as
@@ -871,6 +880,9 @@ goes with the old connection, its read slot is freed, and Browse reads its first
   the working-quit warning in both settings snapshots. An older brain ends the connection on the
   unknown tag instead of reading it as another setting, and the existing build check refuses a
   mixed pair first. The settings exchanges still carry only name and length in KTAP v3.
+  `SettingsOp::SetLocalServer` appends tag 24 and `CheckLocalServer` tag 25, and
+  `ControlToShell::LocalServer` (50) answers with the saved server and where its check stands
+  ([engines](engines.md#the-local-servers-check)). `SettingsView` doesn't change.
   `OnboardingStep` keeps tags 0–3 for the original pages and appends Ready, Language and
   Greeting at 4–6, then Voice at 7. Progress order is separate from tag order. The existing build check
   still refuses mismatched shells and brains, and the tap records no settings payload.
@@ -915,7 +927,8 @@ goes with the old connection, its read slot is freed, and Browse reads its first
   A failed submit leaves that error intact. Local submission refusals are separate, shown only
   in the typing panel in preference to the retained brain error. Reconnecting or accepting a
   `SettingsView` clears the local refusal; a successful submit clears both. A new key goes at
-  the end of `ErrorKey` (the newest is `LocalMoved`, tag 60 after `NotRepeatable`'s 59), and
+  the end of `ErrorKey` (the newest is `AnthropicRetention`, tag 70 after `LocalModelGone`'s 69; an
+  older `pipe-dump` prints a recorded control frame that carries it as undecodable and goes on), and
   also in its feature's group in the catalog list,
   `error_id` in `shell-core`'s `strings.rs` (or `Text::id` for shell-only text), and
   `locales/en/shell.ftl`.
@@ -1140,7 +1153,7 @@ database row or a pending shell turn.
 |---|---|---|
 | `AccountOp` | Control, shell to brain | `SignIn`, `CancelSignIn`, `SignOut`, `EnablePlan`, `Retry`, `CheckSavedSignIn` or `LoadModels`, with no fields, or `ForgetSavedSignIn` with the `u64` revision its view offered |
 | `Account` | Control, brain to shell | an `AccountView`: `SignedOut`, `SigningIn`, `SigningOut` (cleanup progress), `Busy`, `SignedIn` (an optional `AccountEmail`, a `PlanState` and an optional `AccountRecovery`) or `SavedSignInUnavailable` (a `SavedSignInFailure`, whether it's checkable, the optional revision Forget may give up, and whether a check is running or an earlier revocation is unconfirmed) |
-| `Models` | Data, brain to shell | the `ConnectionKind` the list belongs to, then at most 200 `ModelInfo`s in catalog order: a `ModelSlug`, a `ModelName` (one line, 1–80 characters) and optional `EffortSet`. A present set is one byte, a nonzero mask using only the five known effort bits. Absent means unknown, not all efforts. The largest postcard payload is 77,804 bytes before the frame header, under the data frame cap. This wire change requires the existing exact `BUILD_ID` match |
+| `Models` | Data, brain to shell | the `ConnectionKind` the list belongs to, then at most 200 `ModelInfo`s in catalog order: a `ModelSlug`, a `ModelName` (one line, 1–80 characters) and optional `EffortSet`. A present set is one byte, a nonzero mask using only the five known effort bits. Absent means unknown, not all efforts. A trailing optional list of at most 200 `ModelSlug`s names the models among them that take an image now; absent means unknown. The largest postcard payload is 90,807 bytes before the frame header, under the data frame cap. This wire change requires the existing exact `BUILD_ID` match |
 
 - No token, code or account identifier crosses the pipe. The only identity is the display
   email: one line, 1–254 bytes, checked on decode, and its `Debug` prints only its length.
@@ -1148,6 +1161,14 @@ database row or a pending shell turn.
 - `Models` goes out after a connection's account view, and again whenever the list changes; an
   empty one means the account no longer has one. Claude Code's is every model while a launch
   would be admitted ([claude-code](claude-code.md#a-question)). Nothing revokes it.
+- The image list in `Models` is `Coordinator::image_models`, which asks `picture_model`, the same
+  rule every other picture check uses, about each model in the catalog. It never depends on
+  whether the user shares their screen. It's absent, unknown, when the answer isn't known for every
+  model: the connection isn't ready, its picture fact is unconfirmed (an Anthropic key whose last
+  check failed keeps its catalog), or the catalog is empty. A shell reads unknown as unknown,
+  never as text-only. When only the image answer changes, the brain sends that connection's last
+  catalog again with the new one. The list is advice for the picker: the brain checks the
+  signed-in account and its own fact again before a picture goes.
 - The view is authoritative: every op is answered by one `Account`, a refused one included, and
   the shell never moves the account on its own. See [accounts](accounts.md).
 - The shell retains the current connection's Account view for Settings → Accounts. Views and
@@ -1772,17 +1793,17 @@ sequenceDiagram
 | held images | one, from its submit until its run takes it | a begin meanwhile is busy: its frames are dropped and its submit refused `ImageBusy` |
 | time | `IMAGE_UPLOAD_TIME` (10 s) from the reader taking the begin to the submit | the upload is zeroed and a late chunk dropped |
 | size | the JPEG header's, nonzero, at most 1568 a side, and at most 1280×720 for Claude Code | the submit is refused `ImageUnreadable` |
-| shape | exactly the seal's own: the start marker and the encoder's one JFIF header (version 1.2, 1:1 aspect, no thumbnail); then only tables and one baseline frame before one scan; in the scan only stuffed bytes; then the end marker. No comment, restart interval or marker, second JFIF header, APP1 (Exif, XMP), APP2 (ICC, MPF), APP13 (IPTC) or other segment anywhere | the submit is refused `ImageUnreadable` |
+| framing | the seal's marker framing: the start marker and the encoder's one JFIF header (version 1.2, 1:1 aspect, no thumbnail); then only table (DQT, DHT) and one baseline frame (SOF0) segments before one scan; in the scan's data no marker but stuffed bytes; then the end marker. No comment, restart interval or marker, second JFIF header, APP1 (Exif, XMP), APP2 (ICC, MPF), APP13 (IPTC) or other segment anywhere. The table, frame and scan segments' contents aren't checked, so this doesn't prove the seal wrote them or that the pixels decode; the worker's re-encode is what leaves no source bytes, and this is a second barrier | the submit is refused `ImageUnreadable` |
 
 The data reader takes each image frame as it arrives, so frames never wait in the turn queue and
 an upload never waits behind a run. It assembles the upload in one dump-excluded buffer of exactly
 `len` bytes in the pair's one slot, which the core shares: `Empty`, `Open` while arriving, `Ready`
 once whole and checked. Any submit, repeat, replacement or question closes an upload still
 arriving. Only the attached submit of the upload's own turn, whole, starting and ending as a JPEG,
-in the seal's own shape and with a frame header whose size fits its recipient, makes it `Ready`.
-One walk over its segments, in place and with no pixels decoded, both checks the shape and reads
-the size, so no second parser can read the segments another way; the turn queue then carries only
-the turn and whether its image is held. The core's timer, which a begin wakes, the next frame and
+in the seal's marker framing and with a frame header whose size fits its recipient, makes it
+`Ready`. One walk over its segments, in place and with no pixels decoded, both checks the
+framing and reads the size, so no second parser can read the segments another way; the turn queue
+then carries only the turn and whether its image is held. The core's timer, which a begin wakes, the next frame and
 the submit each zero an upload past its deadline. A `CancelPictured` covering the turn zeroes the
 slot at once, whether arriving or held, and keeps that turn's later upload from opening; so does
 the pair's end, before its grace. A `CancelPictured` the control leg reads during that grace still
@@ -2006,7 +2027,7 @@ tags and bytes do not change. Mixed builds still fail their build-id handshake.
 | Control, brain to shell | `DrawingNotReturned` | A run whose `done` outcome is stored called `draw`, and the shell refused every step it committed, if any; fixed localized feedback for its thread/run. |
 | Control, shell to brain | `SceneFailed` | A terminal whole-scene refusal, distinct from a user clear; the brain already owns its originating run/thread. |
 | Control, shell to brain | `SceneSkipped { scene }` | The shell skipped a screen scene because the user's screen may have changed since its picture, so nothing of it was shown. Appended as tag 31, after `ScreenRelease`; it carries only the id. |
-| Control, shell to brain | `DismissDrawing { scene, revision, cut_revision }` | Appended. Retires one overlay card only if its commit and cut revisions still match. Success uses `ScenesRemoved`; stale requests do nothing. |
+| Control, shell to brain | `DismissDrawing { scene, revision, cut_revision }` | Appended. Retires one overlay card only if its commit and cut revisions still match. Success uses `ScenesRemoved`; stale requests do nothing. A newer revision of the scene arriving afterwards shows that, and the shell asks once more for a choice from the list. |
 | Control, shell to brain | `ClearScenes { scene_ids }` | Appended as tag 50. The shell's own clear of exactly these scenes, whatever their revisions; see [Scenes and recovery](#scenes-and-recovery). |
 
 The brain checks a dismissal after older queued drawing work. A newer commit or cut invalidates

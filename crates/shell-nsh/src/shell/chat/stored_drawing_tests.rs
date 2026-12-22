@@ -263,6 +263,58 @@ fn a_press_in_kumos_chat_paints_one_picture_and_esc_takes_only_it_down() {
     assert_eq!(controls(&drawn.heard), []);
 }
 
+/// Another app in front takes a shown drawing down as Hide does: the brain hears nothing, the row
+/// offers it again and it shows again. One that hasn't painted yet shows over the new app.
+#[test]
+fn an_app_switch_takes_a_shown_drawing_down_and_it_can_be_shown_again() {
+    let front = |drawn: &mut Drawn, process| {
+        let next =
+            (drawn.shell).native(NativeEvent::Front(process, Instant::now()), Instant::now());
+        assert!(next.is_none());
+        drawn.settle();
+    };
+    let mut drawn = kumo_named();
+    front(&mut drawn, u32::MAX);
+    let host = drawn.shown(KUMO);
+    front(&mut drawn, std::process::id());
+    front(&mut drawn, u32::MAX);
+    assert!(
+        drawn.preview().1,
+        "the panel took the front and gave it back"
+    );
+    front(&mut drawn, u32::MAX - 1);
+    assert_eq!(drawn.preview(), (None, false));
+    assert_eq!(drawn.ask(), None, "taken down, not failed");
+    assert!(drawn.retired(host));
+    assert_eq!(controls(&drawn.heard), []);
+    drop(drawn.stage.controls());
+    assert_eq!(drawn.press().len(), 1, "History still offers it");
+
+    let mut drawn = kumo_named();
+    front(&mut drawn, u32::MAX);
+    let host = drawn.opened(KUMO);
+    front(&mut drawn, u32::MAX - 1);
+    assert!(drawn.preview().1, "its first paint is still out");
+    let painted = answered_paint(&drawn.stage, None, (host, 1));
+    drawn.shell.stage(painted);
+    drawn.settle();
+    assert!(drawn.preview().1, "first presented over the new app");
+    front(&mut drawn, u32::MAX);
+    assert_eq!(drawn.preview(), (None, false), "shown over the last app");
+
+    // Presented over the last app, with its receipt still queued behind the switch.
+    let mut drawn = kumo_named();
+    front(&mut drawn, u32::MAX);
+    let host = drawn.opened(KUMO);
+    let painted = answered_paint(&drawn.stage, None, (host, 1));
+    front(&mut drawn, u32::MAX - 1);
+    drawn.shell.stage(painted);
+    drawn.settle();
+    assert_eq!(drawn.preview(), (None, false));
+    assert_eq!(drawn.ask(), None, "taken down, not failed");
+    assert_eq!(controls(&drawn.heard), []);
+}
+
 /// Leaving the conversation that asked takes its drawing down, and a Hide from another visit
 /// takes nothing; a replay that answers after the visit left never reaches the host.
 /// Mutations: skip the visit check; let any visit's Hide count; follow the owner only in

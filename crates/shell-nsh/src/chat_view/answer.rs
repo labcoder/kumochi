@@ -26,6 +26,9 @@ use crate::platform::shell::chat::Input;
 use crate::platform::shell::chat::{PreviewShown, previewable};
 use crate::ui::theme::{Size, Tone, length};
 
+#[path = "answer/diagram.rs"]
+mod diagram;
+
 /// The schemes an answer's link may open; the app's `openUrl` grant holds the same.
 pub(crate) const LINK_SCHEMES: [&str; 3] = ["https", "http", "mailto"];
 const COPY_CODE: &str = "copy-code";
@@ -130,7 +133,10 @@ fn options() -> MarkdownOptions {
 /// The answer's Markdown read once, for the view that shows it and the name a reader hears
 /// (its `plain_text`, without the marks).
 pub(super) fn read(markdown: &str) -> Document {
-    Parser::new().options(options()).markdown(markdown)
+    Parser::new()
+        .options(options())
+        .plugin(diagram::Finished)
+        .markdown(markdown)
 }
 
 /// A settled row's answer, read again only when its body changes.
@@ -580,6 +586,60 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_finished_diagram_shows_and_reads_as_its_code_block() {
+        const WHOLE: &str = "Before\n\n```mermaid\nflowchart LR\nA --> B\n```\n\nAfter";
+
+        struct Answer<const MARKED: bool>;
+
+        impl<const MARKED: bool> Component for Answer<MARKED> {
+            type Props = ();
+            type Event = NoEvent;
+
+            fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+                let document = computed(|| {
+                    if MARKED {
+                        read(WHOLE)
+                    } else {
+                        Parser::new().options(options()).markdown(WHOLE)
+                    }
+                });
+                mounted(document, &catalog())
+            }
+        }
+
+        let shown = |root: &Root| {
+            let mut core = Core::new(
+                TextEngine::default(),
+                Extent::new(Points(420.0), Points(400.0)),
+            );
+            core.set_tokens(tokens().expect("the product theme"));
+            core.mount_root(root);
+            let batch = core.commit().expect("the answer");
+            batch
+                .items
+                .iter()
+                .filter_map(|item| match item {
+                    MountItem::Text { id, text, .. } => {
+                        let at = core.measure(*id).expect("laid out");
+                        Some((text.text.clone(), at.page, at.frame.size))
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let marked = shown(&Root::new::<Answer<true>>(|| ()));
+        assert!(marked.iter().any(|(text, ..)| text == "Copy"));
+        assert_eq!(marked, shown(&Root::new::<Answer<false>>(|| ())));
+        assert_eq!(
+            read(WHOLE).plain_text(),
+            Parser::new()
+                .options(options())
+                .markdown(WHOLE)
+                .plain_text()
+        );
+    }
+
     /// Each link's span node with its text, underline and fill colours.
     fn links(batch: &MountBatch) -> Vec<(NodeId, u32, Option<u32>, Option<u32>)> {
         batch
@@ -750,5 +810,25 @@ mod tests {
         );
         assert_eq!(read("<b>raw</b>").plain_text(), "<b>raw</b>");
         assert_eq!(read("").plain_text(), "");
+    }
+
+    #[test]
+    fn markdown_reads_a_different_list_after_an_open_fence() {
+        let answer = read("1. Run this:\n   ```sh\n   npm i\n- Then restart\n");
+        assert!(matches!(
+            &answer.blocks[..],
+            [
+                Block::List { ordered: true, .. },
+                Block::List { ordered: false, .. }
+            ]
+        ));
+        assert_eq!(answer.plain_text(), "Run this:\nnpm i\n\nThen restart");
+    }
+
+    #[test]
+    fn markdown_keeps_an_autolink_in_a_heading_after_a_stray_underline() {
+        let answer = read("Notes\n===\n===\n<https://example.test>\n-");
+        assert_eq!(answer.plain_text(), "Notes\n\n=== https://example.test");
+        assert_eq!(link_urls(&answer), ["https://example.test"]);
     }
 }

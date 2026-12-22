@@ -28,6 +28,13 @@ drawing.**
 A standalone diagram, nodes and arrows on their own or a grouped diagram, sits on a soft card
 so its labels stay readable over whatever is behind it.
 
+A drawing that isn't marking your screen goes away when you switch to another app, on its card or
+not. That includes one you opened with **Show drawing**, which you can show again. A drawing that
+hasn't appeared yet appears over the new app. One that first appears just as you switch can go too,
+because Kumochi hears about the switch a moment later. The answer carries on, and its text stays in Chat.
+Kumochi's own windows, and another window of the same app, don't count as a switch. Opening a link,
+a folder or a sign-in page from Kumochi does, once the browser or file manager comes to the front.
+
 When Kumochi draws a 2D diagram, each step appears on screen once it is prepared, and its parts
 draw or fade in one after another unless the drawing times them itself. A newly saved step's
 narration goes to Chat if it isn't queued for speech. On Windows, a step timed to its narration
@@ -81,6 +88,11 @@ For function graphs, Kumochi asks the model for sampled values on a chart, with 
 upward, rather than a hand-drawn path. Curves draw in along those samples; functions such
 as 1/x use separate branches across a discontinuity. The model still supplies the values
 and ranges: Kumochi does not calculate the function or guarantee its mathematics.
+
+To take down one drawing or screen mark and keep the rest, open the typing panel and choose
+**Dismiss one…**. Point at it without clicking and press Enter, or Tab to the list and choose it
+there. The list also works while drawings move or are still being drawn; pointing needs a still
+picture. Esc closes the picker and dismisses nothing.
 
 Drawings appear on the main display, over your other windows. They never take focus or catch
 clicks, so the app underneath keeps working. While one is on screen, Esc clears it

@@ -234,6 +234,8 @@ pub struct Output {
     pub effects: Vec<Effect>,
     /// Calls that ended.
     pub calls: Vec<CallEnd>,
+    /// Scenes whose card the user closed, as a digest could list them just before.
+    pub(crate) dismissed: Vec<PrivateScene>,
 }
 
 /// The drawing system's state.
@@ -343,6 +345,7 @@ enum Job {
         run: RunId,
         call: CallId,
         record: Box<Record>,
+        step_position: Option<u32>,
     },
     Reject {
         run: RunId,
@@ -414,8 +417,8 @@ enum Wait {
         step: Box<StepWait>,
         write: Write,
         cancel: Arc<AtomicBool>,
-        /// How it was laid out, kept while a new scene's first step waits for an owed clear.
-        outcome: Option<Prepared>,
+        /// A new scene's first step, laid out and ready to write once no clear is owed.
+        held: bool,
     },
 }
 
@@ -426,6 +429,7 @@ struct StepWait {
     thread: ThreadId,
     scene: Pend,
     step: Arc<Step>,
+    step_position: Option<u32>,
     /// Its thread was deleted: suppress the newcomer but settle committed replacement victims.
     fenced: bool,
     clear_requested: bool,
@@ -699,7 +703,7 @@ impl Drawing {
             Input::Written { serial, reply } => self.written(serial, reply, &mut out)?,
             Input::Prepared { serial, outcome } => self.prepared(serial, outcome, &mut out)?,
         }
-        self.settle_prepared(&mut out);
+        self.release_held(&mut out);
         self.pump(&mut out);
         self.release_left(&mut out);
         Ok(out)
@@ -868,14 +872,7 @@ impl Drawing {
     /// nor is a laid-out step waiting for an owed clear.
     pub fn in_flight(&self) -> bool {
         self.pending.as_ref().is_some_and(|pending| {
-            pending.in_flight
-                && !matches!(
-                    pending.wait,
-                    Wait::Prepare {
-                        outcome: Some(_),
-                        ..
-                    }
-                )
+            pending.in_flight && !matches!(pending.wait, Wait::Prepare { held: true, .. })
         })
     }
 
@@ -897,7 +894,7 @@ impl Drawing {
         let mut out = Output::default();
         if self.clearing != pending {
             self.clearing = pending;
-            self.settle_prepared(&mut out);
+            self.release_held(&mut out);
             self.pump(&mut out);
         }
         out
@@ -945,7 +942,14 @@ impl Drawing {
                         .push(Effect::DrawingReplyText { key, text, end });
                 }
                 Job::Work { key, work } => out.effects.push(Effect::DrawingWork { key, work }),
-                Job::Record { run, call, record } => self.record(run, &call, *record, out),
+                Job::Record {
+                    run,
+                    call,
+                    record,
+                    step_position,
+                } => {
+                    self.record(run, &call, *record, step_position, out);
+                }
                 Job::Reject { run, call, error } => {
                     if let Some(at) = self.open_call(run, &call) {
                         self.fail(at, error, out);

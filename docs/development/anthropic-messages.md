@@ -26,7 +26,10 @@ ClientHello; they make no provider call.
 recovery advice and localized error keys/actions. Authentication and permission failures ask
 the user to check settings; rate limits and transient failures advise retry later. Billing
 errors map to credit exhaustion, including only the exact documented legacy HTTP 400
-`invalid_request_error` message. Unknown text stays a generic request refusal. Context
+`invalid_request_error` message. A 400 `invalid_request_error` with the one sentence Anthropic
+[documents](https://platform.claude.com/docs/en/api/errors) for a model that needs data retention, in
+any letter case, is `AnthropicRetention`. It carries no action, since none opens the model picker;
+the saved message's row in Chat does. Unknown text stays a generic request refusal. Context
 exhaustion in a stop reason is `Exhausted`, with an answer-limit catalog key and no Retry
 action. Premature EOF stays `Truncated`, with connection-retry advice. No error mapping
 retries, changes key state or forwards provider text. A streamed `error` event is classified
@@ -290,6 +293,36 @@ kept. The next model loses that reasoning, as it loses tool details the answer n
 A reply without a call, a call without exactly one result, or a repeated id within one
 call group builds nothing. A later completed group may reuse an id.
 
+### Models that refuse a changed history
+
+Fable 5.2, Opus 5.6 and Sonnet 5.6 answer a request with a 400 when anything before a thinking
+block it sends back has changed ([prefix checks](https://platform.claude.com/docs/en/build-with-claude/preserved-thinking/prefix-checks));
+the 5.5 models and Fable 5.1 only might. A tool round never changes it: `Conversation` appends to
+the bytes already sent, thinking blocks with empty text included, and a later run sends no thinking
+at all. The other settings these models refuse are ones the body never has: `thinking` turned off,
+a forced `tool_choice`, sampling parameters and a prefilled answer. They do take structured outputs
+and `strict` tools, whose schemas have rules of their own; Kumochi uses neither.
+
+Facts read 2026-12-22 from Anthropic's pages for [Fable 5.2](https://platform.claude.com/docs/en/models/fable-5-2/overview),
+[Opus 5.6](https://platform.claude.com/docs/en/models/opus-5-6/overview) and
+[Sonnet 5.6](https://platform.claude.com/docs/en/models/sonnet-5-6/overview), and from
+[effort](https://platform.claude.com/docs/en/build-with-claude/effort):
+
+| Model | Context | Output | Effort levels | Default | Pictures |
+|---|---|---|---|---|---|
+| `claude-fable-5-2` | 1M tokens | 128K tokens | low, medium, high, xhigh, max | high | yes |
+| `claude-opus-5-6` | 1M tokens | 128K tokens | low, medium, high, xhigh, max | medium | yes |
+| `claude-sonnet-5-6` | 1M tokens | 128K tokens | low, medium, high, xhigh, max | medium | yes |
+
+The table is for readers. The picker's levels and the picture answer come from the key's own
+catalog, and no code holds the token limits: the 512 KiB body and the 8,192-token output cap are
+far under them.
+
+Fable 5.2, Opus 5.6 and the older Fable 5.1 also run only where the key's organization or workspace
+keeps data for 30 days, unless Anthropic exempts it
+([data retention](https://platform.claude.com/docs/en/manage-claude/api-and-data-retention)). The catalog
+doesn't say so; the first request does, as `AnthropicRetention`.
+
 ### The live owner
 
 `live::Live` plays each key round in one call: it builds the body, binds the round's mapper to
@@ -350,9 +383,16 @@ the recipient's image fact and that every private scene its digest lists is stil
 and eligible. A true Key continuation (not a standalone inline compaction rewrite) validates the
 original round-1 carried private scenes and latched authority instead of round 2's fresh digest,
 because the continuation resends round 1's held prefix verbatim.
+A listed scene that the user or the shell clears, or whose card the user closes, is no longer
+checked if it was still as it was listed: that recipient already has it, so the answer goes on and
+the resent prefix still lists it. One that had already changed, failed, been replaced or been pushed
+out keeps stopping the run, whatever clears it afterwards, as does losing the image fact, the
+sign-in or screen sharing.
 The granted send carries a revocable grant too, checked before every write and flush poll in
 `ModelConn::upload` (zero request bytes are written if closed before the first admission; bytes
 already admitted into TLS or kernel buffers cannot be recalled), and closes when the image fact,
 the key's sign-in or the Key picture switch goes, when showing the screen is turned off (removing
 private overlays from outbound digests while keeping them visible locally), when a carried drawing
-changes or queues a failed cut, or when the run ends ([engines](engines.md), Picture grant).
+changes or queues a failed cut, or when the run ends ([engines](engines.md), Picture grant). Taking
+a listed drawing off the screen, by a clear or by closing its card, stops only a first request that
+hasn't been written yet, which is then built again without it. It never stops a continuation.

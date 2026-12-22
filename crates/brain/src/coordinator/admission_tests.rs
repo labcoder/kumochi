@@ -401,7 +401,8 @@ fn a_known_local_build_gathers_its_drawings_but_no_key_results() {
         core.handle(Input::Engines(
             ConnectionKind::ChatGpt,
             Availability::Ready(Ready {
-                images: vec![ModelSlug::new("m").expect("slug")],
+                models: vec![super::routes::info("m")],
+                images: Some(vec![ModelSlug::new("m").expect("slug")]),
                 ..Ready::fixture()
             }),
         ))
@@ -485,7 +486,8 @@ fn every_picture_route_takes_a_screen_digest_and_nothing_else_does() {
         core.handle(Input::Engines(
             kind,
             Availability::Ready(Ready {
-                images: vec![model.clone()],
+                models: vec![super::routes::info("m")],
+                images: Some(vec![model.clone()]),
                 ..Ready::fixture()
             }),
         ))

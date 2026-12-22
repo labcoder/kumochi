@@ -236,7 +236,7 @@ fn jpeg_budget_includes_the_last_byte() {
 
 #[test]
 fn sealed_debug_prints_dimensions_and_length_not_user_bytes() {
-    let sealed = Sealed {
+    let sealed: Sealed = Sealed {
         jpeg: b"PRIVATE-IMAGE".to_vec().into(),
         size: [16, 9],
     };

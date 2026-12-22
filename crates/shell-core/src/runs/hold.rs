@@ -1,4 +1,4 @@
-use kumochi_protocol::geometry::{PhysicalPoint, PointerPath, ReleasePointer};
+use kumochi_protocol::geometry::{PhysicalPoint, PointerPath, ReleasePointer, VisibleTrail};
 use kumochi_protocol::message::{
     ConnectionKind, ControlToBrain, GestureId, HeldScreen, LeaseGeneration, ModelChoice, ModelName,
     ModelSlug, NoticeRevision, Phase, RunId, RunOrigin, SavedChoice, ScreenClass, ScreenHolds,
@@ -25,10 +25,15 @@ pub enum HoldState {
 /// path is printed.
 pub struct HoldRelease {
     pub pointer: PhysicalPoint,
-    pub path: PointerPath,
+    pub ink: HoldInk,
     pub lease: LeaseGeneration,
     pub t_qpc: u64,
     pub excluded_qpc: u64,
+}
+
+pub enum HoldInk {
+    Opaque(PointerPath),
+    Visible(VisibleTrail),
 }
 
 /// What a screen hold's own line says.
@@ -444,19 +449,30 @@ impl Runs {
         });
         let HoldRelease {
             pointer,
-            path,
+            ink,
             lease,
             t_qpc,
             excluded_qpc,
         } = release;
-        Some(ControlToBrain::ScreenRelease {
-            gesture,
-            lease,
-            t_qpc,
-            excluded_qpc,
-            pointer: ReleasePointer(pointer),
-            path,
-            notice,
+        Some(match ink {
+            HoldInk::Opaque(path) => ControlToBrain::ScreenRelease {
+                gesture,
+                lease,
+                t_qpc,
+                excluded_qpc,
+                pointer: ReleasePointer(pointer),
+                path,
+                notice,
+            },
+            HoldInk::Visible(ink) => ControlToBrain::ScreenReleaseVisible {
+                gesture,
+                lease,
+                t_qpc,
+                excluded_qpc,
+                pointer: ReleasePointer(pointer),
+                ink: Box::new(ink),
+                notice,
+            },
         })
     }
 
@@ -542,6 +558,7 @@ impl Runs {
                 } else {
                     Target::Task(thread)
                 };
+                self.selection_moved();
             }
             if let Some(working) = self.hold.and_then(|hold| hold.working) {
                 self.stopped_by = Some((working.run, self.addressed(thread)));

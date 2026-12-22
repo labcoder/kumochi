@@ -77,25 +77,25 @@ It takes at most `ROUND_POINTS` (2,048) at `ROUND_WIDTH` (30, the brain's 5-pixe
 to an 8K display), whose round arcs `ROUND_VERTICES` and `ROUND_INDICES` bound; more is
 refused. A round line is built in a geometry of its own, which holds two: the caller paints
 its white edge first, then its pink core over it, as two lines on the same points. The
-stage builds the hold's own line the same way, through `Mesh::hold_line` (below). A
+opaque hold line uses the same builder, through `Mesh::hold_line` (below). A
 border is the band between a rect's outline and its inset, one quad of its own per outline
 edge. Main fills that band even-odd, which covers the same area.
 
-The analytic hold-mask builder is separate from the active Lyon hold line. It writes the
+The live NativeShell hold normally uses the analytic hold-mask builder rather than Lyon. It writes the
 pink core before the white edge so the core takes priority where both layers cover a
 sample. At joins and retraces the coverage pass must take the maximum alpha contribution
 per sample and layer before compositing, rather than blending each segment. Each pair emits one strip
 and two cap quads per layer: **16 vertices and 36 indices per pair, across both layers**.
 The mask interpolates `along` (the signed cap offset along the axis, zero on the strip)
 and `skip` (the signed offset across the axis), rejecting coverage outside the radius in
-`Piece::length`. It also interpolates `reveal`, the endpoint birth in milliseconds:
-the strip blends the two births, and each cap keeps its endpoint's birth. Coincident
-endpoints use the first birth for the whole disc. The builder reuses the reserved mesh and
+`Piece::length`. Each vertex uses `reveal`, the endpoint's fade-start clock in milliseconds,
+to compute its rounded alpha byte before interpolation. The strip blends those alphas,
+and each cap keeps its endpoint's alpha. Coincident endpoints use the first for the whole disc.
+The builder reuses the reserved mesh and
 keeps the 30 px width limit.
 
-The stage can exercise the mask without selecting it for the live hold, which still uses
-Lyon, as do picture strokes. The dormant path reuses the hold's upload slot. Its shader
-interpolates capsule offsets and hold-relative age, writing max alpha into the core and rim
+Picture strokes still use Lyon. The mask reuses the hold's upload slot. Its shader
+interpolates capsule offsets and endpoint alpha, writing max alpha into the core and rim
 channels of a four-sample RG8 coverage texture. The final draw adds the core's coverage
 and only the part of the rim's coverage above it, with alpha equal to the larger of the
 two channels. This preserves a fresh rim crossing a faded core without building up
@@ -709,10 +709,16 @@ nothing settles.
   it does with no warm. A warm on a warm stage moves the end and makes a device the stage lacks, one lost
   or never made, without reporting again. The warm also starts the
   thread, so a replacement is warmed only after the old thread's `Shutdown::is_finished`, as it
-  is opened. The wish is a flag the stage takes at the top of each turn, not a control, so it
-  takes no control slot. A warm from cold reports `Warmed` after trying the device and raster,
+  is opened. The wish is a single replaceable value the stage takes at the top of each turn,
+  not a control, so it takes no control slot. A warm from cold reports `Warmed` after trying the device and raster,
   so an owner can hold work that shouldn't wait on them until then. A device the warm can't make,
   or one lost later, is left to the next open, which makes a new one or reports why.
+  `warm_hold` adds the latest eligible screen hold's image size; an ordinary warm does not
+  overwrite it. The stage prepares the analytic pipelines and mask before drawing, without a
+  host, geometry upload, or ink. An existing surface must match the requested size; without
+  one, the budget must fit both the mask and future surface, but only the mask stays charged.
+  An active trail is never replaced by a warm. An unused mask can be evicted under pressure,
+  and a real draw still prepares missing resources and decides admission.
 - **Closed.** `closed()` says the queues are gone for good, so a none from `open` isn't read as
   waiting for a retire: after a failed start, a settled `Stopped`, a send that found a queue
   full or gone, and from `new` without a wake.
@@ -1087,12 +1093,12 @@ Windows), and the shell starts a live presenter only where it is true, so a Mac 
 presents a retained drawing as well as the replay's.
 
 - **Ops.** The stage thread's end, `Remote`, asks each op with a deadline: `open(opener, until,
-  grace)`, `ask(op, until)` and `destroy(until)`. Each posts the op to main's dispatch queue with
+  grace)`, `ask(op, until)` and `begin_destroy(until)`. Each posts the op to main's dispatch queue with
   its lane, the generation and a ticket, and the registry runs it there. The ops are `Open` (with
   the opener that makes the panel on main), `Place` and `Stack` with the anchor they read against,
   answered with where the panel reads, `Show`, `Hide` and `Destroy`. Main answers in the lane's one
-  reply slot, which holds the newest answer and the ticket it answers. A wait takes only its own
-  ticket's answer, so a late answer to an op that timed out is never read as a newer op's.
+  reply slot. A wait takes only its own ticket's answer. A deferred destroy cannot overwrite an
+  answer to a newer ticket, or prove success after its own deadline.
 - **Bound.** Each op gets `MAIN_OP_DEADLINE` (150 ms). A retire's teardown waits for three at most
   (`TEARDOWN_MAIN_OPS`): the hide its blank also is, a destroy after that hide fails, and the last
   destroy, so its ops take at most three deadlines. An open waits for five at most
@@ -1110,22 +1116,28 @@ presents a retained drawing as well as the replay's.
 - **One host.** An `Open` while the lane holds a panel is refused unrun with `Ran(false)` in
   every build, and a debug assertion then names the invariant; a second host would need a
   watermark per host.
-- **Absence.** `Destroy` closes the panel and answers `Gone` only once main no longer finds it;
-  with no panel of its generation it answers `Gone` at once. A panel main still finds stays in
-  the registry, and the next `Destroy` tries again. A `Destroy` the stage stops waiting for is
-  not gone, as on Windows.
+- **Absence.** `Destroy` closes the panel and answers `Gone` only once both proofs below pass;
+  with no panel of its generation it answers `Gone` at once. AppKit can keep the hidden panel
+  alive and registered through the current event turn. If the first proof is incomplete, a
+  windowless event in this app's queue lets AppKit finish that turn without user input. Main
+  reads the proof again on later dispatches about 8 ms apart, at most one queued recheck per
+  destroy, through the same 150 ms deadline. The stage keeps the retired window's slot and
+  control order while it waits in its normal event loop for the answer or deadline. A drawing
+  arriving meanwhile waits rather than opening a second host. A deadline without both proofs
+  leaves the window unproved.
 - **Quit.** `kumochi_render::retire_all` is the one render call at quit. The NativeShell shell
   calls it on every system in the quit's last UI-thread barrier, before the backend's release,
   and skips it with the rest of that barrier when the pump doesn't settle in time. It does
   nothing on Windows. On the Mac it closes every panel synchronously on main and drops every
-  later op but `Destroy`. A stage still waiting reads `Gone` once main reaches its op, or
-  `Ran(false)` while main still finds its panel, which stays for a later `Destroy`. It joins no
-  thread, and nothing joins main.
+  later op but `Destroy`. A stage still waiting reads `Gone` only when main proves the panel gone
+  in time; a panel still found stays for a later `Destroy`. It joins no thread, and nothing joins
+  main.
 
 Its tests (`platform/macos/hosts/tests.rs`) drive the registry through a fake main queue, a
 `VecDeque` each test drains by hand: a retire before main runs the open, a stale place after a
 newer open, a destroy that times out, a destroy's deadline, an open that times out, a failed
-opener, an unverifiable close, a second open, `retire_all` with closable and stuck panels, and
+opener, a close proved on a later turn, an unverifiable close, a proof after its deadline, a
+second open, `retire_all` with closable and stuck panels, and
 a wait that ends at its deadline or at its answer, and a second semaphore handed to a lane,
 which a debug assertion refuses. Beside them: a show keeps what the system
 reads, not a constant; a show not ordered in answers false and keeps nothing; a place and a stack
@@ -1149,7 +1161,8 @@ overwrites a newer one's.
   takes the layer off its root, orders the panel out and closes it inside an autorelease pool,
   then lets go of it and reads a weak reference to it: the panel is gone only once that reads
   nil, which proves it deallocated, and this app no longer finds a window by its number. One
-  still held stays in the registry, and the next `Destroy` reads both again.
+  still held stays in the registry while `Destroy` reads both again. It doesn't order the panel
+  back in or reattach its layer to check.
 - **`NoWindow`.** wgpu-hal's occlusion probe walks up from the metal layer and messages the first
   delegate it finds for `window`, off main. So the metal layer's delegate is `NoWindow`, an
   `NSObject` subclass whose `window` is nil and which answers no other delegate method. There is
@@ -1646,33 +1659,55 @@ pieces, a full 2,621,440-byte atlas and 4,096 labels each, and the record buffer
 
 ## The hold's line
 
-A hold's pointer line is the stage's top layer, drawn over every picture in the same pass,
-after the last picture's labels. It is no picture: it has no scene, ticket or geometry slot.
+A hold's pointer line is the stage's top layer, composited after the last picture's labels.
+It is not a picture: it has no scene, ticket or geometry slot.
 
 ```mermaid
 flowchart LR
-  A["Painter::set_line"] -->|"copied into every frame"| B["FrameBuf line + revision"]
-  B -->|"revision moved"| C["Mesh::hold_line"]
-  C --> D["Gpu::write_line: queue writes into the slot"]
-  D --> E["encode: one indexed draw after the pictures"]
+  A["Painter::set_hold"] --> B["FrameBuf trail and display"]
+  B -->|"stage or frozen clock selects the visible suffix"| C["Gpu::write_live_hold"]
+  C -->|"revision or visible suffix changed"| D["Stream hold geometry into its own slot"]
+  C --> E["One clock write on a clock-only frame"]
+  D --> F["Mask and composite"]
+  E --> F
+  C -->|"mask over budget"| O["Opaque stroke in the same line slot"]
+  F -->|"successful present only"| G["Paint mode on the matching frame receipt"]
+  O --> G
 ```
 
-- **Owner.** `Painter::set_line` copies the points into a buffer reserved at `ROUND_POINTS`.
-  A line past `ROUND_POINTS` or `ROUND_WIDTH`, or with a point not finite, is no line. Only a
-  change moves its revision and owes a frame. Every frame `paint` submits carries the current
-  line, or none, copied only into a buffer holding another revision, so a frame never depends
-  on an earlier one arriving.
-- **Stage.** `Stage::build_line` runs in each drawn frame and rebuilds only when the frame's
-  revision differs from the one built, so an unchanged line costs a compare. It reuses the
-  stage's `Mesh`, and while that mesh holds an unfinished geometry it waits: the
-  continuation comes with the next frame. A barrier keeps the line, and a host's end clears it.
+- **Owner.** A timed sample packs two display-local coordinates and its millisecond birth in
+  eight bytes. The painter and each frame buffer reserve room for `ROUND_POINTS` up front. The
+  painter retains the acknowledged trail separately. Native key-up sets the frozen clock and the
+  deadline, up to two measured refresh intervals from that edge (34 ms before a refresh is known,
+  from 8 to 68 ms with the interval clamped). Presence is covered only after that freeze's
+  matching receipt, not a queued moving frame. Subsequent paints keep the same clock and
+  samples until capture seals or terminates. A cut, hide, host loss or refusal to draw the hold
+  invalidates the frozen release.
+- **Stage.** One clock chooses the eligible suffix and the renderer acknowledges that exact
+  clock only after the swap chain accepts the frame. This is not a compositor display timestamp:
+  FIFO can retain an accepted frame before the user sees it. If the mask cannot fit the device
+  budget, the stage uses the original opaque stroke and returns that mode in the same receipt.
+  For example, a 7680×4320 surface and mask would need 1,061,683,216 bytes before the fixed
+  buffers, above the 863,371,264-byte cap. The opaque stroke uses the already charged line slot.
+  It rebuilds on each submitted hold frame and clears while a split picture build owns the
+  scratch mesh; a release without a confirmed frozen frame is voice only. Close to the budget,
+  freeing picture resources mid-hold can let a later frame use the fading mask instead. An
+  opaque frozen receipt releases the full stroke, without fading. Other failures still refuse
+  the hold; a picture cut fences older
+  presentation receipts but not a refusal for the same hold, host, and connection. A secondary
+  release with a primary frame in flight keeps its trail and waits for the primary paint decision,
+  using the same key-up deadline. A refusal or unresolved deadline is voice only; a successful
+  answer does not send primary ink to the secondary. A stroke that was not refused may freeze as a
+  valid blank. A barrier, hidden or ended host clears either kind of live hold ink.
 - **GPU.** `Gpu::open` makes the slot's vertex, index and piece buffers at the caps of an edge
   and a core, `LINE_VERTICES` and `LINE_INDICES` (2 × `ROUND_VERTICES`, 2 ×
-  `ROUND_INDICES`) and 2 pieces, and charges them to the budget: 3,162,176 bytes. A
-  `write_line` only queues writes of the used part, so nothing is created or charged per tick.
-  The line's record is the record buffer's second-to-last slot, an identity pose in target
-  pixels, staged with each present while the line draws. Points are in the target's pixels,
-  not world units.
+  `ROUND_INDICES`) and 2 pieces, and charges them to the budget: 3,162,176 bytes.
+  The timed line streams one pair at a time into the slot's mapped staging views only when its
+  geometry revision or visible suffix changes. It needs no second packed CPU mesh and uses
+  neither the picture build nor its scratch. The draw clock is a separate 16-byte uniform; only
+  the first transition to a frozen clock may rewind a queued moving frame. A repaint at the
+  same frozen clock writes neither geometry nor clock. The old opaque draw still stages the
+  record buffer's second-to-last slot. Points are in the target's pixels, not world units.
 
 ## The backing cards
 
@@ -1697,7 +1732,7 @@ flowchart LR
   picture's kept slot or the preview's request palette; `Frames::backing` is what the painter
   reads, and `Frames::card` hands over the card every placed picture was given, backed or not.
   `record` writes both into the `Picture` with the opacity the most visible diagram item
-  earns: none while every diagram item is still at zero, the backing's 0.92 as they come in,
+  earns: none while every diagram item is still at zero, the backing's 0.97 as they come in,
   and never more for unrelated art beside the diagram.
 - **Lifecycle.** `Show` carries, keeps, expires and drops a card exactly as it does its
   picture's records: a cut, a swap deadline, a failed build or a hidden candidate cannot leave
@@ -1730,9 +1765,9 @@ returns its sum, a constant (`limits::FIXED_BYTES`):
 
 | Buffer | Sized for | Bytes |
 |---|---|---|
-| Three `FrameBuf`s | 4 pictures, 3,000 64-byte records (both passes of 1,500 objects) and a hold's line of 2,048 points | 3 × 208,992 |
-| The painter's hold line | 2,048 points of 8 bytes | 16,384 |
-| The stage's two lists | 5 pictures and 6,000 records each, for its one host | 2 × 384,712 |
+| Three `FrameBuf`s | 4 pictures, 3,000 64-byte records and one shared line reservation at 2,048 points | 3 × `FrameBuf::BYTES` |
+| Painter's requested and acknowledged line | One shared line reservation per list | 32,768 |
+| The stage's two lists | 5 pictures and 6,000 records each, for its one host | `Show::BYTES` |
 | One `BuildInput` batch | 4 views with their halo paint, 1,500 objects, 27,449 primitive headers, 42,048 points, 262,144 bytes of text | 2,038,188 |
 | One `Mesh` | 165,120 28-byte vertices, 376,896 indices, 47,602 16-byte pieces, and its primitive, object and halo tables | 7,118,788 |
 | The backing cards' `Mesh` | 256 28-byte vertices, 768 indices, 4 16-byte pieces, no range tables | 10,920 |
@@ -1742,7 +1777,7 @@ returns its sum, a constant (`limits::FIXED_BYTES`):
 | The label page | 2,048 by 320 pixels, premultiplied BGRA | 2,621,440 |
 | The label raster's copy of one label | 1,600 UTF-16 units, its longest UTF-8 length | 3,200 |
 | The label raster's layout slots | 4,096 slots, up to 24 bytes each | 98,304 |
-| Total | | 16,758,700 |
+| Total | | `limits::FIXED_BYTES` |
 
 The range tables are reserved when a `Gpu` opens. The page, copy and compact paint layout slots
 are charged ahead of the raster that reserves them. The slots keep only the native layout or lines
@@ -1776,8 +1811,8 @@ lyon's tessellators grow their own working memory, which the mesh can't cap; the
 `record_allocations` test measures what they keep after builds at the fill cap against the
 allowance.
 
-The whole is held under a 16 MiB ceiling (`limits::FIXED_CEILING_BYTES`, a proposal, checked
-when the crate compiles), which leaves 18,516 bytes. The label page is its largest single
+The whole remains under the unchanged 16 MiB ceiling (`limits::FIXED_CEILING_BYTES`, checked
+when the crate compiles). The label page is its largest single
 term, and a second CPU copy of it doesn't fit, so the GPU upload reads the page where it is
 rastered. The label list's 4,096 is a reservation, not a capacity: the page fills first.
 

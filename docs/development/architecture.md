@@ -139,7 +139,8 @@ each keep a reference to the writer lock until they finish, and so does each set
 including one the removal pass starts, until its blocking write returns or panics. So neither a
 failed start nor a close that stopped waiting releases it while a writer still runs. After
 serving, it quits or closes the Brain, shuts down the Job off the async thread, and deletes the
-capability in that order.
+capability in that order. Quit and close each box their shutdown future once so the Brain's
+owned state does not enlarge every caller's async frame.
 
 Each of those steps reports what it was seen to do: Confirmed when an explicit success was
 observed before its deadline, Late when it was observed at or after it, Failed on an error, a
@@ -406,6 +407,10 @@ GPUI; the shell is the crate that does. `cargo xtask check-core` holds that in C
 direct dependencies are a list in `xtask/src/check_core.rs`, so a new one is a reviewed line,
 and the whole tree is searched for a framework's name.
 
+`kumochi-svg-draw` draws a checked SVG from an answer to bounded pixels. The shell never draws in
+its own process: `shell-core::svg_draw` hands the source to the
+[drawing worker](processes.md#the-drawing-worker) and checks what comes back.
+
 `kumochi-attach-seal` is the file-to-JPEG boundary for chat attachments. It has no shell
 runtime, accounts or UI, and the shell never runs it in its own process:
 `shell-core::attach::seal_file` reads the picked file through one checked handle (see
@@ -433,7 +438,9 @@ What this layer does not guarantee on its own, which is why it runs only in the 
   so `catch_unwind` cannot contain a panic in the codecs, and an allocation that fails aborts
   the process. Memory safety rests on the codecs, including `zune-jpeg`'s `unsafe` SIMD code.
 - **Only the output is zeroized.** The decoder's copy of the input (with its EXIF), the decoded
-  pixels and the resize buffers are freed without zeroing. There is no dump exclusion for them.
+  pixels and the resize buffers are freed without zeroing, and the worker excludes none of them
+  from dumps. The shell's own copies, the picked bytes and the sealed JPEG, are excluded
+  (processes.md).
 - **The transient memory peak is larger than the 160 MiB allocation limit.** That limit reaches
   PNG and GIF only, and PNG keeps its own 160 MiB budget besides. A 16-million-pixel 16-bit
   RGBA PNG holds the 25 MiB input, up to 160 MiB of PNG buffers and the 128 MiB decoded image,
@@ -612,7 +619,7 @@ sequenceDiagram
 ```
 
 - **Capture happens only on a recognized hold or Include screen.** A tap or double tap never captures. The screen worker refuses any request without a ticket, and no tool can mint one.
-- **Screenshots go only to the model you chose**, and every one sent is saved in the thread.
+- **Screenshots go only to the model you chose.** Kumochi holds each screenshot in memory until the reply ends and never saves it. The thread records only the send outcome, which can indicate that a screenshot may have been sent, not the screenshot itself.
 
 ## Drawings
 

@@ -4209,6 +4209,7 @@ dependencies = [
  "kumochi-session",
  "kumochi-shell-core",
  "kumochi-storage",
+ "kumochi-svg-draw",
  "libc",
  "markdown",
  "objc2 0.6.5",
@@ -4270,12 +4271,14 @@ dependencies = [
  "kumochi-storage",
  "tracing",
  "windows-sys 0.61.2",
+ "zeroize",
 ]
 
 [[package]]
 name = "kumochi-protocol"
 version = "0.1.2"
 dependencies = [
+ "bytemuck",
  "kumochi-scene",
  "postcard",
  "serde",
@@ -4289,6 +4292,7 @@ name = "kumochi-render"
 version = "0.1.2"
 dependencies = [
  "block2 0.6.2",
+ "bytemuck",
  "dispatch2",
  "kumochi-protocol",
  "kumochi-render",
@@ -4322,6 +4326,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_path_to_error",
+ "sha2 0.11.1",
  "thiserror 2.0.21",
 ]
 
@@ -4383,6 +4388,7 @@ dependencies = [
  "kumochi-scene",
  "kumochi-session",
  "kumochi-storage",
+ "kumochi-svg-draw",
  "libc",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
@@ -4393,6 +4399,8 @@ dependencies = [
  "objc2-core-graphics",
  "objc2-foundation 0.3.2",
  "roxmltree 0.21.2",
+ "simplecss",
+ "svgtypes 0.16.1",
  "thiserror 2.0.21",
  "tracing",
  "tracing-appender",
@@ -4439,6 +4447,15 @@ dependencies = [
  "tracing",
  "windows-sys 0.61.2",
  "zeroize",
+]
+
+[[package]]
+name = "kumochi-svg-draw"
+version = "0.1.2"
+dependencies = [
+ "log",
+ "resvg 0.46.0",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -4716,8 +4733,6 @@ dependencies = [
 [[package]]
 name = "markdown"
 version = "1.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a5cab8f2cadc416a82d2e783a1946388b31654d391d1c7d92cc1f03e295b1deb"
 dependencies = [
  "serde",
  "unicode-id",

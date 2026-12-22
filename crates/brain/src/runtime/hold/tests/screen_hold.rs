@@ -73,7 +73,8 @@ pub(in crate::runtime) fn image_recipients(brain: &mut Brain) -> (ModelChoice, M
     };
     let a = choice("gpt-6-sol", Effort::Low);
     let b = choice("gpt-6.1-sol", Effort::High);
-    brain.account.read_catalog(
+    picture_catalog(
+        brain,
         [&a, &b]
             .into_iter()
             .map(|choice| ModelInfo {
@@ -122,6 +123,48 @@ fn failed(gesture: GestureId) -> ControlToShell {
     }
 }
 
+fn visible_release(points: i32) -> ControlToBrain {
+    use kumochi_protocol::geometry::{
+        DisplayRef, PhysicalRect, VisiblePath, VisiblePoint, VisibleTrail,
+    };
+
+    ControlToBrain::ScreenReleaseVisible {
+        gesture: KEY.gesture,
+        lease: LEASE,
+        t_qpc: 100,
+        excluded_qpc: 200,
+        pointer: ReleasePointer(PhysicalPoint([5, 5])),
+        ink: Box::new(VisibleTrail {
+            display: DisplayRef(PhysicalRect {
+                origin: [0, 0],
+                size: [80, 80],
+            }),
+            path: VisiblePath::try_from(
+                (0..points)
+                    .map(|x| VisiblePoint {
+                        point: PhysicalPoint([5 + x, 5]),
+                        alpha: std::num::NonZeroU8::MIN,
+                    })
+                    .collect::<Vec<_>>(),
+            )
+            .unwrap(),
+        }),
+        notice: Some(kumochi_protocol::message::NoticeRevision::FIRST),
+    }
+}
+
+fn capture_terminals(output: &mut mpsc::Receiver<Vec<u8>>) -> Vec<ControlToShell> {
+    controls(output)
+        .into_iter()
+        .filter(|message| {
+            matches!(
+                message,
+                ControlToShell::CaptureDone { .. } | ControlToShell::CaptureFailed { .. }
+            )
+        })
+        .collect()
+}
+
 fn key(gesture: u32) -> HoldKey {
     HoldKey {
         gesture: GestureId(gesture),
@@ -142,7 +185,6 @@ fn held(brain: &mut Brain, kind: Kind, screen: ScreenPart) {
 fn capturing(generation: Option<Generation>, until: Instant) -> ScreenPart {
     ScreenPart::Capturing {
         generation,
-        lease: LEASE,
         stop: Arc::default(),
         until,
     }
@@ -249,7 +291,6 @@ async fn a_screen_hold_arms_at_recognition_and_captures_the_display_at_release()
         part(&brain),
         ScreenPart::Capturing {
             generation: None,
-            lease: LEASE,
             ..
         }
     ));
@@ -335,6 +376,330 @@ async fn visible_release_preserves_the_hold_gate_and_worker_opacity() {
     brain.holds.lost();
     crate::screen::release_next(&mut rig, KEY).await;
     brain.close().await;
+}
+
+#[tokio::test]
+async fn a_visible_release_waits_for_seal_only_when_it_carries_ink() {
+    type Reply = <crate::screen::Holds as crate::supervise::Kind>::Reply;
+
+    for points in [0, 2] {
+        let scratch = Scratch::new("screen-hold-visible-completion");
+        let (mut brain, mut rig, _keep) = desk(&scratch).await;
+        let (out, mut output) = mpsc::channel(16);
+        let queue = RefCell::new(DataQueue::new(crate::runtime::window()));
+        let ready_notify = Notify::new();
+        let mut tap = Tap::from_env();
+        let mut link = Link::new(&out, &queue, &ready_notify, &mut tap);
+        brain
+            .hold_control(&recognized(KEY.gesture), &mut link)
+            .unwrap();
+        prepared(&mut brain);
+        brain
+            .hold_control(&visible_release(points), &mut link)
+            .unwrap();
+        let (id, display) = rig.next().await;
+        crate::screen::hold_frame(&rig, id, display).await;
+
+        let done = [ControlToShell::CaptureDone {
+            capture_for: CaptureFor::Gesture(KEY.gesture),
+        }];
+        let (at_raw, at_seal): (&[_], &[_]) = if points == 0 {
+            (&done, &[])
+        } else {
+            (&[], &done)
+        };
+        let raw = next(&mut brain.holds).await;
+        brain.hold_event(raw, &mut link).unwrap();
+        assert_eq!(capture_terminals(&mut output), at_raw, "raw acquisition");
+
+        let (id, Request::Seal(key)) = rig.next().await else {
+            panic!("the acquired frame gets sealed");
+        };
+        rig.reply(id, &Reply::Sealed(key, ScreenContext::fixture(JPEG)))
+            .await;
+        let sealed = next(&mut brain.holds).await;
+        brain.hold_event(sealed, &mut link).unwrap();
+        assert_eq!(capture_terminals(&mut output), at_seal, "matching seal");
+        brain.close().await;
+    }
+}
+
+#[tokio::test]
+async fn a_visible_hold_completes_on_its_own_seal_not_its_raw_frame() {
+    let scratch = Scratch::new("visible-hold-seal");
+    let mut brain = test_support::brain(&scratch, "");
+    let (out, mut output) = mpsc::channel(8);
+    let queue = RefCell::new(DataQueue::new(crate::runtime::window()));
+    let ready_notify = Notify::new();
+    let mut tap = Tap::from_env();
+    let mut link = Link::new(&out, &queue, &ready_notify, &mut tap);
+    let deadline = screen_deadline();
+    held(
+        &mut brain,
+        Kind::Screen,
+        ScreenPart::Capturing {
+            generation: None,
+            stop: Arc::default(),
+            until: deadline.until,
+        },
+    );
+    brain.holds.publication = Some(Publication::new(
+        KEY,
+        LEASE,
+        deadline,
+        screen::PublicationEnd::Seal,
+    ));
+    let answer = |generation, outcome| ScreenEvent {
+        key: CaptureKey::Hold(KEY),
+        generation: Some(Generation(generation)),
+        deadline,
+        outcome,
+    };
+    brain
+        .hold_screen_event(answer(1, Outcome::Held), &mut link)
+        .unwrap();
+    assert_eq!(
+        controls(&mut output),
+        [],
+        "the raw frame does not thaw the trail"
+    );
+    let sealed = || Outcome::Sealed(ScreenContext::fixture(JPEG));
+    brain
+        .hold_screen_event(answer(2, sealed()), &mut link)
+        .unwrap();
+    assert_eq!(
+        controls(&mut output),
+        [],
+        "a stale worker cannot thaw the trail"
+    );
+    brain
+        .hold_screen_event(answer(1, sealed()), &mut link)
+        .unwrap();
+    assert_eq!(
+        controls(&mut output),
+        [ControlToShell::CaptureDone {
+            capture_for: CaptureFor::Gesture(KEY.gesture)
+        }],
+    );
+    brain.close().await;
+}
+
+#[tokio::test]
+async fn a_stalled_display_keeps_the_publication_after_lapse_until_its_raw_answer() {
+    for released in [
+        visible_release(0),
+        visible_release(2),
+        release(KEY.gesture, 100, 200, 2),
+    ] {
+        let scratch = Scratch::new("screen-hold-stalled-lapse");
+        let (mut brain, mut rig, _keep) = desk(&scratch).await;
+        let (out, mut output) = mpsc::channel(16);
+        let queue = RefCell::new(DataQueue::new(crate::runtime::window()));
+        let ready_notify = Notify::new();
+        let mut tap = Tap::from_env();
+        let mut link = Link::new(&out, &queue, &ready_notify, &mut tap);
+        link.recovery = Some(crate::runtime::Recovery::new(&[], 1024));
+        brain
+            .hold_control(&recognized(KEY.gesture), &mut link)
+            .unwrap();
+        prepared(&mut brain);
+        brain.hold_control(&released, &mut link).unwrap();
+        let (id, display) = rig.next().await;
+        brain
+            .hold_event(
+                Event::Decoded(KEY, SttResult::Text("words".into())),
+                &mut link,
+            )
+            .unwrap();
+        assert!(brain.holds.pending.as_ref().unwrap().words.is_some());
+
+        let lapse = ControlToBrain::ExclusionLapsed { lease: LEASE };
+        assert!(brain.hold_control(&lapse, &mut link).unwrap());
+        assert_eq!(
+            capture_terminals(&mut output),
+            [],
+            "uncovering the shell or opening its menu still needs a capture answer"
+        );
+        assert!(
+            brain.holds.pending.is_none(),
+            "voice must not wait for retirement"
+        );
+        assert!(matches!(
+            brain.coordinator.current_screen(),
+            Some(Screen::PictureNotIncluded(ScreenClass::NotReady))
+        ));
+        brain.hold_control(&released, &mut link).unwrap();
+        assert_eq!(
+            capture_terminals(&mut output),
+            [],
+            "the same release is still fenced"
+        );
+
+        crate::screen::hold_frame(&rig, id, display).await;
+        let event = next(&mut brain.holds).await;
+        assert!(matches!(
+            event,
+            Event::Screen(ScreenEvent {
+                outcome: Outcome::Held,
+                ..
+            })
+        ));
+        brain.hold_event(event, &mut link).unwrap();
+        assert_eq!(capture_terminals(&mut output), [failed(KEY.gesture)]);
+        crate::screen::release_next(&mut rig, KEY).await;
+        brain.hold_control(&lapse, &mut link).unwrap();
+        brain
+            .hold_event(
+                answer(
+                    Some(Generation(0)),
+                    Outcome::Sealed(ScreenContext::fixture(JPEG)),
+                ),
+                &mut link,
+            )
+            .unwrap();
+        assert_eq!(capture_terminals(&mut output), []);
+        brain.close().await;
+    }
+}
+
+#[tokio::test]
+async fn an_unanswered_lapsed_display_needs_retirement_proof_or_lease_expiry() {
+    for confirmed in [true, false] {
+        let scratch = Scratch::new("screen-hold-lapse-fallback");
+        let (mut brain, mut rig, _keep) = desk(&scratch).await;
+        let (out, mut output) = mpsc::channel(16);
+        let queue = RefCell::new(DataQueue::new(crate::runtime::window()));
+        let ready_notify = Notify::new();
+        let mut tap = Tap::from_env();
+        let mut link = Link::new(&out, &queue, &ready_notify, &mut tap);
+        brain
+            .hold_control(&recognized(KEY.gesture), &mut link)
+            .unwrap();
+        prepared(&mut brain);
+        tokio::time::pause();
+        let at = Instant::now();
+        brain.hold_control(&visible_release(2), &mut link).unwrap();
+        assert!(matches!(rig.next().await.1, Request::DisplayVisible { .. }));
+        brain
+            .hold_control(&ControlToBrain::ExclusionLapsed { lease: LEASE }, &mut link)
+            .unwrap();
+        brain
+            .hold_event(
+                Event::Decoded(KEY, SttResult::Text(String::new())),
+                &mut link,
+            )
+            .unwrap();
+        assert_eq!(capture_terminals(&mut output), []);
+
+        if confirmed {
+            crate::screen::release_next(&mut rig, KEY).await;
+        } else {
+            rig.confirm.send(false).unwrap();
+            tokio::time::advance(crate::screen::MAX_TTL + Duration::from_millis(1)).await;
+            rig.held().await;
+            let loss = next(&mut brain.holds).await;
+            assert!(matches!(
+                loss,
+                Event::Screen(ScreenEvent {
+                    outcome: Outcome::Closed(Closed::Lost(_)),
+                    ..
+                })
+            ));
+            brain.hold_event(loss, &mut link).unwrap();
+            assert_eq!(capture_terminals(&mut output), []);
+            assert!(
+                tokio::time::timeout_at(at + Duration::from_millis(2999), next(&mut brain.holds))
+                    .await
+                    .is_err(),
+                "an unconfirmed exit cannot uncover the shell before lease expiry"
+            );
+        }
+        let terminal =
+            tokio::time::timeout_at(at + Duration::from_millis(3001), next(&mut brain.holds))
+                .await
+                .expect("confirmed retirement or lease expiry settles the publication");
+        brain.hold_event(terminal, &mut link).unwrap();
+        assert_eq!(capture_terminals(&mut output), [failed(KEY.gesture)]);
+        brain
+            .hold_event(answer(Some(Generation(0)), Outcome::Held), &mut link)
+            .unwrap();
+        assert_eq!(capture_terminals(&mut output), []);
+        tokio::time::resume();
+        brain.close().await;
+    }
+}
+
+#[tokio::test]
+async fn abort_or_empty_speech_after_held_settles_the_frozen_publication_once() {
+    for status in [HoldStatus::Cancelled, HoldStatus::Empty] {
+        let scratch = Scratch::new("screen-hold-cancelled-seal");
+        let (mut brain, mut rig, _keep) = desk(&scratch).await;
+        let (out, mut output) = mpsc::channel(16);
+        let queue = RefCell::new(DataQueue::new(crate::runtime::window()));
+        let ready_notify = Notify::new();
+        let mut tap = Tap::from_env();
+        let mut link = Link::new(&out, &queue, &ready_notify, &mut tap);
+        brain
+            .hold_control(&recognized(KEY.gesture), &mut link)
+            .unwrap();
+        prepared(&mut brain);
+        brain.hold_control(&visible_release(2), &mut link).unwrap();
+        let (id, display) = rig.next().await;
+        crate::screen::hold_frame(&rig, id, display).await;
+        let event = next(&mut brain.holds).await;
+        brain.hold_event(event, &mut link).unwrap();
+        assert_eq!(
+            capture_terminals(&mut output),
+            [],
+            "an eligible frozen trail waits for seal"
+        );
+        assert!(matches!(rig.next().await.1, Request::Seal(_)));
+
+        if status == HoldStatus::Empty {
+            brain
+                .hold_event(
+                    Event::Decoded(KEY, SttResult::Text(String::new())),
+                    &mut link,
+                )
+                .unwrap();
+        } else {
+            brain
+                .hold_control(
+                    &ControlToBrain::GestureCancel {
+                        gesture: KEY.gesture,
+                    },
+                    &mut link,
+                )
+                .unwrap();
+        }
+        assert!(brain.holds.pending.is_none());
+        assert_eq!(
+            controls(&mut output),
+            [
+                ControlToShell::VoiceHoldStatus {
+                    gesture: KEY.gesture,
+                    status
+                },
+                failed(KEY.gesture),
+            ]
+        );
+        brain
+            .hold_event(
+                answer(
+                    Some(Generation(0)),
+                    Outcome::Sealed(ScreenContext::fixture(JPEG)),
+                ),
+                &mut link,
+            )
+            .unwrap();
+        brain
+            .hold_control(&ControlToBrain::ExclusionLapsed { lease: LEASE }, &mut link)
+            .unwrap();
+        assert_eq!(capture_terminals(&mut output), []);
+        assert!(brain.coordinator.current_screen().is_none());
+        crate::screen::release_next(&mut rig, KEY).await;
+        brain.close().await;
+    }
 }
 
 #[tokio::test]
@@ -1054,14 +1419,19 @@ pub(in crate::runtime) fn eligible(
 }
 
 /// The `ChatGPT` sign-in `tag`, as the coordinator hears it.
-pub(super) fn signed_in(tag: u64) -> crate::coordinator::Input {
+pub(super) fn signed_in(brain: &Brain, tag: u64) -> crate::coordinator::Input {
+    use kumochi_protocol::message::ConnectionKind;
+
+    let kind = ConnectionKind::ChatGpt;
+    let Availability::Ready(ready) = brain.coordinator.availability_of(kind) else {
+        panic!("a ready fixture");
+    };
     crate::coordinator::Input::Engines(
-        kumochi_protocol::message::ConnectionKind::ChatGpt,
+        kind,
         Availability::Ready(crate::coordinator::Ready {
             connection: crate::context::ConnectionTag(tag),
-            models: Vec::new(),
-            images: vec![kumochi_protocol::message::ModelSlug::new("gpt-6-sol").unwrap()],
             trusted_draw: false,
+            ..ready.clone()
         }),
     )
 }
@@ -1109,7 +1479,7 @@ async fn a_new_sign_in_between_recognition_and_release_captures_nothing() {
     let ready_notify = Notify::new();
     let mut tap = Tap::from_env();
     let mut link = Link::new(&out, &queue, &ready_notify, &mut tap);
-    brain.coordinator.handle(signed_in(7)).unwrap();
+    brain.coordinator.handle(signed_in(&brain, 7)).unwrap();
     brain.screen_holds_changed(&mut link).unwrap();
     controls(&mut output);
     let g = KEY.gesture;
@@ -1121,7 +1491,7 @@ async fn a_new_sign_in_between_recognition_and_release_captures_nothing() {
     );
     assert!(matches!(part(&brain), ScreenPart::Armed));
     prepared(&mut brain);
-    brain.coordinator.handle(signed_in(8)).unwrap();
+    brain.coordinator.handle(signed_in(&brain, 8)).unwrap();
     brain.screen_holds_changed(&mut link).unwrap();
     controls(&mut output);
     let released = eligible(release(g, 100, 200, 0), first);
@@ -1164,10 +1534,7 @@ async fn a_screen_hold_under_its_current_eligibility_captures() {
     assert!(matches!(request, Request::Display { .. }), "{request:?}");
     assert!(brain.hold_control(&released, &mut link).unwrap());
     assert_eq!(controls(&mut output).len(), 0);
-    assert!(matches!(
-        part(&brain),
-        ScreenPart::Capturing { lease: LEASE, .. }
-    ));
+    assert!(matches!(part(&brain), ScreenPart::Capturing { .. }));
     brain.holds.lost();
     crate::screen::release_next(&mut rig, KEY).await;
     brain.close().await;
@@ -1305,7 +1672,7 @@ async fn a_release_restamped_with_a_newer_offer_than_its_arm_captures_nothing() 
     let ready_notify = Notify::new();
     let mut tap = Tap::from_env();
     let mut link = Link::new(&out, &queue, &ready_notify, &mut tap);
-    brain.coordinator.handle(signed_in(7)).unwrap();
+    brain.coordinator.handle(signed_in(&brain, 7)).unwrap();
     brain.screen_holds_changed(&mut link).unwrap();
     controls(&mut output);
     let g = KEY.gesture;
@@ -1316,7 +1683,7 @@ async fn a_release_restamped_with_a_newer_offer_than_its_arm_captures_nothing() 
             .unwrap()
     );
     prepared(&mut brain);
-    brain.coordinator.handle(signed_in(8)).unwrap();
+    brain.coordinator.handle(signed_in(&brain, 8)).unwrap();
     brain.screen_holds_changed(&mut link).unwrap();
     controls(&mut output);
     let newer = brain.holds.notice;
@@ -1546,6 +1913,66 @@ fn chatgpt(slug: &str) -> ModelChoice {
     }
 }
 
+#[tokio::test]
+async fn chatgpt_default_and_task_offers_use_the_ready_routes_picture_facts() {
+    use crate::context::ConnectionTag;
+    use crate::coordinator::Ready;
+    use kumochi_protocol::message::{EffortSet, ModelInfo, ModelName, ScreenOff};
+
+    let scratch = Scratch::new("screen-offer-ready");
+    let (mut brain, _rig, _keep) = desk(&scratch).await;
+    let (default, task) = (chatgpt("gpt-6-sol"), chatgpt("gpt-6-luna"));
+    brain
+        .coordinator
+        .handle(Input::Engines(
+            default.connection,
+            Availability::Ready(Ready {
+                connection: ConnectionTag(7),
+                models: [(&default, "GPT-6 Sol"), (&task, "GPT-6 Luna")]
+                    .into_iter()
+                    .map(|(choice, name)| ModelInfo {
+                        slug: choice.model.clone(),
+                        display_name: ModelName::new(name).unwrap(),
+                        supported_efforts: EffortSet::new([choice.effort]),
+                    })
+                    .collect(),
+                images: Some(vec![task.model.clone()]),
+                trusted_draw: false,
+            }),
+        ))
+        .unwrap();
+    brain.holds.opened();
+
+    let (out, mut output) = mpsc::channel(64);
+    let queue = RefCell::new(DataQueue::new(crate::runtime::window()));
+    let ready_notify = Notify::new();
+    let mut tap = Tap::from_env();
+    let mut link = Link::new(&out, &queue, &ready_notify, &mut tap);
+    brain.screen_holds_changed(&mut link).unwrap();
+    let standing = gates(&mut output);
+    let inherited = ask(&mut brain, &mut link, &mut output, None);
+    let own = ask(&mut brain, &mut link, &mut output, Some(&task));
+
+    let off = ScreenHolds::Off(ScreenOff::ModelCantSee);
+    let revision = NoticeRevision::FIRST.next();
+    assert_eq!(
+        (standing, inherited, own),
+        (
+            vec![off.clone()],
+            off,
+            offered(&task, "GPT-6 Luna", revision)
+        ),
+    );
+    held(&mut brain, Kind::Screen, ScreenPart::None);
+    brain.hold_arm(KEY, Some(revision)).unwrap();
+    assert!(matches!(part(&brain), ScreenPart::Armed));
+    assert_eq!(
+        brain.holds.pending.as_ref().unwrap().screen_recipient,
+        Some((task.connection, task.model)),
+    );
+    brain.close().await;
+}
+
 /// B2. The ask grants nothing: a hold armed under the offer for another seeing model, its thread
 /// read as the default, captures nothing and its line is `NotReady`. Mutation: the recipient
 /// check passes any choice.
@@ -1601,7 +2028,7 @@ async fn an_ask_that_leaves_and_returns_never_revives_its_first_offer() {
     };
     let name = "Fixture model";
     let tag = 7;
-    brain.coordinator.handle(signed_in(tag)).unwrap();
+    brain.coordinator.handle(signed_in(&brain, tag)).unwrap();
     brain
         .coordinator
         .set_pictures(PictureRoutes::new(false, true));
@@ -1616,7 +2043,7 @@ async fn an_ask_that_leaves_and_returns_never_revives_its_first_offer() {
                     display_name: ModelName::new(name).unwrap(),
                     supported_efforts: None,
                 }],
-                images: vec![cross_route.model.clone()],
+                images: Some(vec![cross_route.model.clone()]),
                 trusted_draw: false,
             }),
         ))
@@ -1691,7 +2118,7 @@ async fn an_ask_that_moves_while_a_part_is_armed_releases_nothing() {
     let ready_notify = Notify::new();
     let mut tap = Tap::from_env();
     let mut link = Link::new(&out, &queue, &ready_notify, &mut tap);
-    brain.coordinator.handle(signed_in(7)).unwrap();
+    brain.coordinator.handle(signed_in(&brain, 7)).unwrap();
     for (g, replacement) in [
         (KEY.gesture, &other),
         (GestureId(KEY.gesture.0 + 1), &blind),
@@ -1763,7 +2190,7 @@ async fn an_ask_on_claude_code_follows_its_own_sign_in() {
                     display_name: ModelName::new("Seen").unwrap(),
                     supported_efforts: None,
                 }],
-                images: vec![seen.model.clone()],
+                images: Some(vec![seen.model.clone()]),
                 trusted_draw: false,
             }),
         )
@@ -1781,7 +2208,7 @@ async fn an_ask_on_claude_code_follows_its_own_sign_in() {
         ask(&mut brain, &mut link, &mut output, Some(&seen)),
         offered(&seen, "Seen", first)
     );
-    brain.coordinator.handle(signed_in(7)).unwrap();
+    brain.coordinator.handle(signed_in(&brain, 7)).unwrap();
     brain.screen_holds_changed(&mut link).unwrap();
     assert_eq!(gates(&mut output), []);
     brain.coordinator.handle(claude(6)).unwrap();

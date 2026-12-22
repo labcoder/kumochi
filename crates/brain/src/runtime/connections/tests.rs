@@ -744,13 +744,7 @@ async fn connection_replay_is_tagged_and_outer_carriers_redact_the_key() {
         generation,
         result: Ok(vec![]),
     });
-    assert_eq!(
-        accounts.connections.models_unsent(),
-        Some(DataToShell::Models {
-            connection: ConnectionKind::AnthropicKey,
-            models: vec![]
-        })
-    );
+    assert_eq!(accounts.connections.models_unsent(), Some(Vec::new()));
     assert_eq!(accounts.connections.models_unsent(), None);
     accounts.connections.read = Some(tokio::spawn(std::future::pending()));
     accounts.connection_event(ConnectionEvent::Checked {
@@ -811,13 +805,23 @@ async fn step(accounts: &mut Accounts) -> bool {
 
 const IMAGE_CATALOG: &str = r#"{"data":[{"type":"model","id":"claude-opus-5-5","display_name":"Opus","capabilities":{"image_input":{"supported":true}}}],"has_more":false}"#;
 
-/// The models the key's route reports may take a picture now.
-fn pictured(accounts: &Accounts) -> Vec<String> {
+/// The models the key's route reports may take a picture now; `None` while it can't say.
+fn pictured(accounts: &Accounts) -> Option<Vec<String>> {
     match accounts.connections.route_input() {
         Some(Input::Engines(_, Availability::Ready(ready))) => ready
             .images
+            .map(|images| images.iter().map(|slug| slug.as_str().to_owned()).collect()),
+        _ => panic!("the key's route isn't ready"),
+    }
+}
+
+/// The models the key's route offers for text.
+fn listed(accounts: &Accounts) -> Vec<String> {
+    match accounts.connections.route_input() {
+        Some(Input::Engines(_, Availability::Ready(ready))) => ready
+            .models
             .iter()
-            .map(|slug| slug.as_str().to_owned())
+            .map(|model| model.slug.as_str().to_owned())
             .collect(),
         _ => panic!("the key's route isn't ready"),
     }
@@ -838,13 +842,18 @@ async fn only_a_verifying_check_of_the_current_key_makes_its_picture_facts_fresh
     let (mut accounts, _) = ready_then_checking(&scratch, peer).await;
     assert_eq!(
         pictured(&accounts),
-        ["claude-opus-5-5"],
+        Some(vec!["claude-opus-5-5".to_owned()]),
         "the last conclusive fact"
     );
     let stale = accounts.connections.generation;
     settle(&mut accounts).await;
     assert_eq!(accounts.connections.view.anthropic, KeyView::Unconfirmed);
-    assert_eq!(pictured(&accounts), Vec::<String>::new(), "text only");
+    assert_eq!(pictured(&accounts), None, "unknown, never none");
+    assert_eq!(
+        listed(&accounts),
+        ["claude-opus-5-5"],
+        "the text catalog stays"
+    );
     accounts.connection_event(ConnectionEvent::Op(ConnectionOp::CheckAnthropicKey));
     assert_ne!(accounts.connections.generation, stale);
     let late = CatalogModel {
@@ -866,14 +875,13 @@ async fn only_a_verifying_check_of_the_current_key_makes_its_picture_facts_fresh
         }),
         vec![]
     );
-    assert_eq!(
-        pictured(&accounts),
-        Vec::<String>::new(),
-        "an older Check can't restore it"
-    );
+    assert_eq!(pictured(&accounts), None, "an older Check can't restore it");
     settle(&mut accounts).await;
     assert_eq!(accounts.connections.view.anthropic, KeyView::Ready);
-    assert_eq!(pictured(&accounts), ["claude-opus-5-5"]);
+    assert_eq!(
+        pictured(&accounts),
+        Some(vec!["claude-opus-5-5".to_owned()])
+    );
     accounts.connection_event(ConnectionEvent::Refused {
         tag: accounts
             .connections
@@ -897,11 +905,14 @@ async fn a_check_the_key_worker_wont_take_leaves_text_and_no_picture_fact() {
     let scratch = Scratch::new("key-picture-closed-worker");
     let (mut accounts, _) = ready_then_checking(&scratch, peer(IMAGE_CATALOG)).await;
     settle(&mut accounts).await;
-    assert_eq!(pictured(&accounts), ["claude-opus-5-5"]);
+    assert_eq!(
+        pictured(&accounts),
+        Some(vec!["claude-opus-5-5".to_owned()])
+    );
     drop(accounts.jobs.take());
     accounts.connection_event(ConnectionEvent::Op(ConnectionOp::CheckAnthropicKey));
     assert_eq!(accounts.connections.view.anthropic, KeyView::Unconfirmed);
-    assert_eq!(pictured(&accounts), Vec::<String>::new());
+    assert_eq!(pictured(&accounts), None);
     assert!(
         accounts.connections.verified.is_some(),
         "the verified key keeps its text"
@@ -1056,24 +1067,20 @@ async fn a_reconnect_is_offered_the_catalog_a_send_is_still_granted_on() {
             "the connected shell takes its update"
         );
         accounts.connections.connected();
-        let offered = accounts
-            .connections
-            .models_unsent()
-            .map(|models| match models {
-                DataToShell::Models { connection, models } => (
-                    connection,
-                    models
-                        .iter()
-                        .map(|model| {
-                            (
-                                model.slug.as_str().to_owned(),
-                                model.display_name.as_str().to_owned(),
-                            )
-                        })
-                        .collect::<Vec<_>>(),
-                ),
-                _ => panic!("only the key's models"),
-            });
+        let offered = accounts.connections.models_unsent().map(|models| {
+            (
+                ConnectionKind::AnthropicKey,
+                models
+                    .iter()
+                    .map(|model| {
+                        (
+                            model.slug.as_str().to_owned(),
+                            model.display_name.as_str().to_owned(),
+                        )
+                    })
+                    .collect::<Vec<_>>(),
+            )
+        });
         let kept = [
             ("claude-haiku-5-5".to_owned(), "Kept model".to_owned()),
             ("claude-sonnet-5-5".to_owned(), "Second model".to_owned()),
@@ -1114,10 +1121,7 @@ async fn a_pending_catalog_update_offers_no_models_once_the_fence_is_closed() {
         }
         assert_eq!(
             accounts.connections.models_unsent(),
-            Some(DataToShell::Models {
-                connection: ConnectionKind::AnthropicKey,
-                models: Vec::new(),
-            }),
+            Some(Vec::new()),
             "reconnect: {reconnect}"
         );
         assert_eq!(
@@ -1190,15 +1194,17 @@ async fn asks_to_send(
 #[tokio::test]
 async fn a_replaced_local_server_is_retired_before_its_replacement_is_heard() {
     use crate::connections::local::endpoint::LoopbackEndpoint;
-    use crate::context::ConnectionTag;
-    use kumochi_protocol::message::ModelSlug;
+    use crate::connections::local::named;
+    use kumochi_protocol::message::LocalModelId;
 
     let scratch = Scratch::new("local-server-replaced");
     let mut brain = test_support::brain(&scratch, "");
     let endpoint = LoopbackEndpoint::for_tests("127.0.0.1:1");
-    let model = ModelSlug::new("claude-sonnet-5-5").expect("model");
+    let model = LocalModelId::new("local-model").expect("id");
+    let named = named(endpoint, &model);
+    let (slug, tag) = (named.slug, named.tag.0);
     brain
-        .set_local_server(Some((endpoint, model.clone(), ConnectionTag(5))))
+        .set_local_server(Some((endpoint, model.clone())))
         .expect("set");
     let old = brain.local.server.as_ref().expect("a server").fence.clone();
     assert!(old.open());
@@ -1209,15 +1215,15 @@ async fn a_replaced_local_server_is_retired_before_its_replacement_is_heard() {
         model: model.clone(),
         screen: false,
     };
-    assert!(asks_to_send(&brain, Some(arrival(5)), &model).await);
-    for local in [Some(arrival(9)), None] {
+    assert!(asks_to_send(&brain, Some(arrival(tag)), &slug).await);
+    for local in [Some(arrival(tag ^ 1)), None] {
         assert!(
-            !asks_to_send(&brain, local.clone(), &model).await,
+            !asks_to_send(&brain, local.clone(), &slug).await,
             "{local:?}"
         );
     }
     brain
-        .set_local_server(Some((endpoint, model, ConnectionTag(9))))
+        .set_local_server(Some((LoopbackEndpoint::for_tests("127.0.0.1:2"), model)))
         .expect("replaced");
     assert!(!old.open(), "the old server is retired");
     let new = brain

@@ -22,9 +22,8 @@ fn press(shell: &mut Shell, generation: u64, input: PickInput, now: Instant) {
     shell.erase_screen();
 }
 
-fn offered(now: Instant) -> (Shell, async_channel::Receiver<ControlToBrain>) {
-    let (mut shell, heard) = active_panel(now);
-    shell.apply(LinkEvent::Data {
+fn catalog(images: Option<Vec<ModelSlug>>) -> LinkEvent {
+    LinkEvent::Data {
         generation: 1,
         message: DataToShell::Models {
             connection: ChatGpt,
@@ -33,9 +32,15 @@ fn offered(now: Instant) -> (Shell, async_channel::Receiver<ControlToBrain>) {
                 display_name: ModelName::new("Luna").expect("name"),
                 supported_efforts: EffortSet::new([Low]),
             }],
+            images,
         },
         bytes: 20,
-    });
+    }
+}
+
+fn offered(now: Instant) -> (Shell, async_channel::Receiver<ControlToBrain>) {
+    let (mut shell, heard) = active_panel(now);
+    shell.apply(catalog(None));
     shell.erase_screen();
     (shell, heard)
 }
@@ -82,6 +87,23 @@ fn the_chat_row_opens_its_own_picker_and_a_pick_writes_the_default() {
         ))]
     );
     assert_eq!(shell.screen.models.picker, None, "a double-click closes");
+}
+
+/// A catalog sent again for its image answer leaves an open picker, its keys and its pick alone.
+/// Mutation: close the picker on every catalog.
+#[test]
+fn a_catalog_resent_for_its_image_answer_keeps_an_open_picker() {
+    let now = Instant::now();
+    let (mut shell, heard) = offered(now);
+    press(&mut shell, 1, PickInput::Open, now);
+    press(&mut shell, 1, PickInput::Search("lu".into()), now);
+    let picker = shell.screen.models.picker.clone().expect("open");
+    while heard.try_recv().is_ok() {}
+
+    shell.apply(catalog(Some(Vec::new())));
+    shell.erase_screen();
+    assert_eq!(shell.screen.models.picker.as_ref(), Some(&picker));
+    assert!(heard.try_recv().is_err());
 }
 
 #[test]

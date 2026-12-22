@@ -3,6 +3,7 @@
 //! clock from the caller (docs/development/render.md).
 
 use std::{
+    ops::ControlFlow,
     sync::{Arc, mpsc::TryRecvError},
     thread,
     time::{Duration, Instant},
@@ -12,9 +13,9 @@ use kumochi_protocol::message::{LeaseGeneration, MAX_VISIBLE_SCENES, SceneId};
 
 use super::{
     BuildInput, Built, Card, Control, Cursor, Event, EventSink, Failure, FrameBuf, GeometryId, Gpu,
-    GpuFailure, HostEnd, HostFailure, HostId, Inbox, Mesh, Open, OpenFailure, Opened, Outcome,
-    Page, Part, Raster, Record, Report, RequestId, Shape, Sheet, Show, Stack, Submission, Surface,
-    Swap, Tick, View, Visibility, extent,
+    GpuFailure, HoldPaint, HostEnd, HostFailure, HostId, Inbox, Mesh, Open, OpenFailure, Opened,
+    Outcome, Page, Part, Raster, Record, Report, RequestId, Shape, Sheet, Show, Stack, Submission,
+    Surface, Swap, Tick, View, Visibility, Warm, extent,
     platform::{Signal, Timer, Window, Woke, dispatch, refresh, wait},
     ring,
     show::Geometry,
@@ -103,6 +104,9 @@ thread_local! {
     pub(crate) static HIDDEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// A test's next present answers `NoImage` without presenting, as a surface with no image.
     pub(crate) static NO_IMAGE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The geometries this thread's stage gave back because no list names them, for a test's
+    /// clock to read.
+    pub(crate) static RELEASED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]
@@ -125,6 +129,8 @@ enum Labels {
 /// before the device, and the route and the queues last.
 pub(crate) struct Stage {
     live: Option<Live>,
+    /// The retire's receipt is due only once the window proof settles.
+    retiring: Option<RequestId>,
     slots: [Option<Built>; UPLOADED],
     gpu: Option<Gpu>,
     /// How the stage opens its device: the system's choice, or the software adapter for a stage
@@ -192,6 +198,7 @@ impl Stage {
     ) -> Self {
         Self {
             live: None,
+            retiring: None,
             slots: [const { None }; UPLOADED],
             gpu: None,
             open: Gpu::open,
@@ -232,8 +239,11 @@ impl Stage {
     /// frame to ride, then one read of the device before the wait.
     pub(crate) fn turn(&mut self, clock: &impl Fn() -> Instant) -> Turn {
         self.messages();
-        if self.inbox.take_warm() {
-            self.warm(clock());
+        if let Some(until) = self.finish_retire(clock) {
+            return Turn::Idle(Some(until));
+        }
+        if let Some(wish) = self.inbox.take_warm() {
+            self.warm(clock(), wish);
         }
         if self.warm.is_some() {
             self.cool(clock());
@@ -261,7 +271,12 @@ impl Stage {
                     host,
                     lease,
                 }) => self.restore(request, host, lease),
-                Ok(Control::Retire { request, host }) => self.retire(request, host),
+                Ok(Control::Retire { request, host }) => {
+                    self.retire(request, host);
+                    if let Some(until) = self.finish_retire(clock) {
+                        return Turn::Idle(Some(until));
+                    }
+                }
                 Ok(Control::Tick) => self.want(clock()),
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => return Turn::End,
@@ -511,7 +526,7 @@ impl Stage {
     /// or the last host. Every warm makes a device the stage lacks, one lost or never made; only a
     /// warm from cold makes the raster and reports. A device that can't be made now is left to the
     /// next warm or open, which makes a new one or reports why.
-    fn warm(&mut self, now: Instant) {
+    fn warm(&mut self, now: Instant, wish: Warm) {
         let cold = self.warm.replace(now + WARM_IDLE).is_none();
         self.shed();
         if self.gpu.is_none() {
@@ -520,6 +535,16 @@ impl Stage {
         if cold {
             self.make_raster();
             self.post(Report::Warmed);
+        }
+        if let Warm::Hold(image) = wish
+            && let Some(gpu) = &mut self.gpu
+        {
+            let surface = self.live.as_ref().and_then(|live| live.surface.as_ref());
+            if let Err(GpuFailure::Lost | GpuFailure::Poisoned) =
+                gpu.prepare_hold_mask(image, surface)
+            {
+                self.shed();
+            }
         }
     }
 
@@ -622,10 +647,40 @@ impl Stage {
 
     /// A retire for a host the stage holds no window for touches nothing and answers gone.
     fn retire(&mut self, request: RequestId, host: HostId) {
-        let gone = match self.live.take_if(|live| live.id == host) {
-            Some(live) => self.teardown(live),
-            None => true,
+        if let Some(mut live) = self.live.take_if(|live| live.id == host) {
+            self.prepare_teardown(&mut live);
+            #[cfg(test)]
+            step(Step::Destroy);
+            self.live = Some(live);
+            self.retiring = Some(request);
+        } else {
+            self.retired(request, host, true);
+        }
+    }
+
+    /// Takes the final proof without waiting on the platform. Until then the closed host keeps
+    /// its slot and the next control waits behind this one.
+    fn finish_retire(&mut self, clock: &impl Fn() -> Instant) -> Option<Instant> {
+        let request = self.retiring?;
+        let live = self.live.as_mut().expect("a pending retire owns its host");
+        let host = live.id;
+        let gone = match live.window.retire(clock()) {
+            ControlFlow::Continue(until) => return Some(until),
+            ControlFlow::Break(gone) => gone,
         };
+        self.retiring = None;
+        if gone {
+            self.live = None;
+        }
+        self.retired(request, host, gone);
+        None
+    }
+
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "the retire receipt carries the platform's yes-or-no proof"
+    )]
+    fn retired(&mut self, request: RequestId, host: HostId, gone: bool) {
         self.reap();
         self.post(Report::Retired {
             request,
@@ -634,11 +689,11 @@ impl Stage {
         });
     }
 
-    /// Blanks, hides, gives the geometries and the surface back, destroys the window and reads
-    /// once that it is gone. A failed blank or hide destroys the window before the release, the
-    /// strongest blank there is, so nothing stays on screen through the release's wait. A window
-    /// that isn't gone stays held, so no other opens beside it.
-    fn teardown(&mut self, mut live: Live) -> bool {
+    /// Blanks and hides before giving the geometries and the surface back. A failed blank or
+    /// hide destroys the window before the release, the strongest blank there is, so nothing
+    /// stays on screen through the release's wait.
+    fn prepare_teardown(&mut self, live: &mut Live) {
+        live.ended = true;
         if !live.window.visual().blank() || !hide(&live.window) {
             #[cfg(test)]
             step(Step::Destroy);
@@ -650,14 +705,6 @@ impl Stage {
             step(Step::Release);
             self.release(surface);
         }
-        #[cfg(test)]
-        step(Step::Destroy);
-        let gone = live.window.destroy();
-        if !gone {
-            live.ended = true;
-            self.live = Some(live);
-        }
-        gone
     }
 
     /// The host ends unasked, once: blank, hide, give up its geometries and lists, then `Ended`. A
@@ -747,6 +794,9 @@ impl Stage {
             self.drop_frame(submission, clock());
         }
         self.cancel_build();
+        if let Some(gpu) = self.gpu.as_mut() {
+            gpu.clear_live_hold();
+        }
         self.show.keep(keep, swap, clock());
         let (cleared, failed) = match self.redraw() {
             Some(Presented::Shown | Presented::Hidden) => (true, false),
@@ -877,6 +927,11 @@ impl Stage {
         };
         live.visibility = seen;
         let host = live.id;
+        if seen == Visibility::Hidden
+            && let Some(gpu) = self.gpu.as_mut()
+        {
+            gpu.clear_live_hold();
+        }
         if self.inbox.sighted(seen) {
             self.post(Report::Visibility { host });
         }
@@ -911,6 +966,8 @@ impl Stage {
             if let (Some(built), Some(gpu)) = (unneeded, gpu.as_mut()) {
                 // Only another device's geometry comes back, and every one here is this device's.
                 drop(gpu.release_built(built));
+                #[cfg(test)]
+                RELEASED.set(RELEASED.get() + 1);
             }
         }
     }
@@ -959,8 +1016,9 @@ impl Stage {
             taken = Some(took.taken);
         }
         let mut outcomes = dropped(&buf);
+        let mut hold_paint = None;
         if drawn == Presented::Shown {
-            self.build_line(&buf);
+            hold_paint = self.prepare_line(&buf, clock());
             let Self { show, slots, .. } = &mut *self;
             outcomes = show.compose(&buf, clock(), |geometry| {
                 if slots
@@ -977,9 +1035,16 @@ impl Stage {
             });
             drawn = self.present(Show::candidate);
         }
+        // The shell compares this with an app switch, so what follows the present stays out of it.
+        let at = clock();
         match drawn {
             Presented::Shown => self.show.adopt(),
             Presented::Hidden | Presented::Failed => {
+                if buf.line().hold().is_some()
+                    && let Some(gpu) = self.gpu.as_mut()
+                {
+                    gpu.clear_live_hold();
+                }
                 for outcome in outcomes.iter_mut().flatten() {
                     if *outcome == Outcome::Presented {
                         *outcome = Outcome::Dropped;
@@ -988,8 +1053,7 @@ impl Stage {
             }
         }
         self.release_unneeded();
-        let at = clock();
-        let tick = self.due(at);
+        let tick = self.due(clock());
         let report = Report::Frame {
             host,
             submission: id,
@@ -998,7 +1062,8 @@ impl Stage {
             taken,
             tick,
         };
-        let event = Event::frame(&self.inbox, report, buf, input);
+        let hold_paint = hold_paint.filter(|_| drawn == Presented::Shown);
+        let event = Event::frame(&self.inbox, report, buf, input).with_hold(hold_paint);
         self.deliver(event);
         match drawn {
             Presented::Failed => self.end(HostEnd::Device),
@@ -1007,8 +1072,25 @@ impl Stage {
     }
 
     /// Builds the hold's line `buf` carries into the device's slot once its revision moved, or
-    /// clears the slot for none. It waits while the mesh holds an unfinished geometry, whose
-    /// next batch comes with the next frame.
+    /// clears the slot for none. The analytic mask streams without touching the picture mesh.
+    fn prepare_line(&mut self, buf: &FrameBuf, now: Instant) -> Option<Result<HoldPaint, ()>> {
+        let gpu = self.gpu.as_mut()?;
+        let Some(hold) = buf.line().hold() else {
+            gpu.clear_live_hold();
+            self.build_line(buf);
+            return None;
+        };
+        self.line = None;
+        let surface = self.live.as_ref()?.surface.as_ref()?;
+        gpu.write_live_hold(
+            &mut self.mesh,
+            hold,
+            buf.line().revision(),
+            now,
+            surface.size(),
+        )
+    }
+
     fn build_line(&mut self, buf: &FrameBuf) {
         let line = buf.line();
         let Some(gpu) = self.gpu.as_mut() else {
@@ -1487,8 +1569,14 @@ impl Drop for Stage {
     fn drop(&mut self) {
         let (host, gone) = match self.live.take() {
             None => (None, true),
-            Some(live) if !thread::panicking() => (Some(live.id), self.teardown(live)),
-            Some(mut live) => (Some(live.id), live.window.destroy()),
+            Some(mut live) => {
+                if !thread::panicking() && self.retiring.is_none() {
+                    self.prepare_teardown(&mut live);
+                    #[cfg(test)]
+                    step(Step::Destroy);
+                }
+                (Some(live.id), live.window.destroy())
+            }
         };
         self.post(Report::Stopped { host, gone });
     }

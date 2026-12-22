@@ -55,6 +55,10 @@ pub(super) struct Slot {
     painted: Cell<Option<u32>>,
     /// The painted bound already acknowledged at this epoch.
     acknowledged: Option<u32>,
+    /// The epoch the scene took this slot at: a ticket from before it is of another drawing.
+    since: u64,
+    /// When a shown overlay first presented the scene, kept through its later steps, cuts and hosts.
+    first_presented: Cell<Option<Instant>>,
     /// A primitive failed to paint, so the scene paints no more and is cleared.
     pub(super) failed: Cell<bool>,
     /// The backing of the view this frame sampled, if it shows a standalone diagram.
@@ -65,9 +69,18 @@ pub(super) struct Slot {
     /// The activation this epoch installed hasn't begun: its first sample with something to
     /// paint is kept until a shown overlay paints it.
     pending: bool,
+    /// The last sample's ink may be outside its card ([`SceneView::travels`]).
+    travels: bool,
 }
 
 impl Slot {
+    /// Keeps the first time; a paint loop reads no clock after it.
+    fn first_presented(&self, at: impl FnOnce() -> Instant) {
+        if self.first_presented.get().is_none() {
+            self.first_presented.set(Some(at()));
+        }
+    }
+
     pub(super) fn draws_ink(&self) -> bool {
         !self.failed.get() && !self.frame.items().is_empty()
     }
@@ -125,6 +138,8 @@ pub struct Frames {
     pub shown: bool,
     /// Re-placements of a sampled pose in place, by any path.
     placements: u64,
+    /// Samples since which ink may be somewhere else ([`Presenter::moves`]).
+    moves: u64,
 }
 
 impl Frames {
@@ -171,8 +186,11 @@ impl Frames {
                 wake: None,
                 painted: Cell::new(None),
                 acknowledged: None,
+                since: epoch,
+                first_presented: Cell::new(None),
                 failed: Cell::new(false),
                 pending: false,
+                travels: false,
                 backing: None,
                 card: None,
             },
@@ -355,6 +373,9 @@ impl Frames {
                 slot.card = view.card();
                 slot.backing = Backing::of(view, theme);
             }
+            let travels = view.travels(now_ms);
+            self.moves += u64::from(slot.sampled != bound || slot.travels);
+            slot.travels = travels;
             let moving = view.animating(now_ms);
             let advanced = slot.sampled_ms.is_some_and(|before| now_ms > before);
             sample.changed |= slot.sampled != bound
@@ -405,6 +426,7 @@ impl Frames {
             match result {
                 Ok(()) if live && shown && !slot.frame.items().is_empty() => {
                     slot.painted.set(slot.sampled);
+                    slot.first_presented(Instant::now);
                 }
                 Ok(()) => {}
                 Err(_) => {
@@ -470,7 +492,10 @@ impl Frames {
             };
             let result = paint(ticket, &slot.frame, &mut **slot.cache.borrow_mut());
             match result {
-                Ok(Drawn::Now) if ticket.counts => slot.painted.set(ticket.bound),
+                Ok(Drawn::Now) if ticket.counts => {
+                    slot.painted.set(ticket.bound);
+                    slot.first_presented(Instant::now);
+                }
                 Ok(_) => {}
                 Err(_) => {
                     slot.failed.set(true);
@@ -523,6 +548,24 @@ impl Frames {
             }
             _ => false,
         }
+    }
+
+    /// The ticket's picture was on screen at `at`, whether or not its answer still counts for
+    /// [`Frames::presented`]: a later step or a cut doesn't undo what was seen.
+    pub fn seen(&self, ticket: PaintTicket, at: Instant) {
+        let live = self.slots.iter().flatten();
+        if let Some((_, slot)) = live
+            .filter(|_| ticket.counts)
+            .find(|(id, slot)| *id == ticket.scene && slot.since <= ticket.epoch)
+        {
+            slot.first_presented(|| at);
+        }
+    }
+
+    /// When the scene was first on screen; none before that, or once it failed.
+    pub(super) fn first_seen(&self, scene: SceneId) -> Option<Instant> {
+        let (_, slot) = self.slots.iter().flatten().find(|(id, _)| *id == scene)?;
+        slot.first_presented.get().filter(|_| !slot.failed.get())
     }
 
     /// A later answer: the ticket's picture couldn't be drawn. Marks the live slot with its
@@ -647,6 +690,13 @@ impl Frames {
         self.epoch
     }
 
+    /// The epoch `scene` took its slot at, once a shown overlay has presented it: another drawing
+    /// under the same id has another.
+    pub(super) fn birth(&self, scene: SceneId) -> Option<u64> {
+        let (_, slot) = self.slots.iter().flatten().find(|(id, _)| *id == scene)?;
+        slot.first_presented.get().map(|_| slot.since)
+    }
+
     pub(super) fn epoch(&self, scene: SceneId) -> Option<u64> {
         let (_, slot) = self.slots.iter().flatten().find(|(id, _)| *id == scene)?;
         Some(slot.epoch)
@@ -768,7 +818,9 @@ impl Presenter {
                 Ok(mut sample) => {
                     self.reflow_selection();
                     let mut frames = self.frames.borrow_mut();
-                    sample.changed |= std::mem::take(&mut frames.invalidated);
+                    let invalidated = std::mem::take(&mut frames.invalidated);
+                    sample.changed |= invalidated;
+                    frames.moves += u64::from(invalidated);
                     for (id, scene) in &mut self.scenes {
                         scene.sampled_ms = frames.sampled_ms(*id);
                     }
@@ -783,6 +835,23 @@ impl Presenter {
                 }
             }
         }
+    }
+
+    /// Rises with each sample whose ink may be somewhere the last one's wasn't: a scene, step or
+    /// place that came, went or changed, or ink that [travelled](Self::ink_travels). A fade or
+    /// another motion that stays in its card leaves it.
+    #[must_use]
+    pub fn moves(&self) -> u64 {
+        self.frames.borrow().moves
+    }
+
+    /// Whether some picture's motion can carry its ink outside its card.
+    #[must_use]
+    pub fn ink_travels(&self) -> bool {
+        self.frames
+            .borrow()
+            .selected_slots()
+            .any(|(_, slot, _)| slot.travels)
     }
 
     /// Clears every scene whose frame failed to paint.

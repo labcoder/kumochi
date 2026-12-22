@@ -111,6 +111,17 @@ pub(crate) enum Weight {
 #[cfg(not(target_os = "macos"))]
 pub fn retire_all() {}
 
+#[cfg(not(target_os = "macos"))]
+impl Window {
+    /// The stage owns the window here, so its destruction can be proved on this turn.
+    pub(crate) fn retire(
+        &mut self,
+        _: std::time::Instant,
+    ) -> std::ops::ControlFlow<bool, std::time::Instant> {
+        std::ops::ControlFlow::Break(self.destroy())
+    }
+}
+
 /// Direct3D 12, which no build here enables, so the open answers `NoAdapter`.
 #[cfg(not(any(windows, target_os = "macos")))]
 pub(crate) const BACKEND: wgpu::Backends = wgpu::Backends::DX12;

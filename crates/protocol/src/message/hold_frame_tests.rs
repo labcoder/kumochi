@@ -121,10 +121,13 @@ fn a_repeat_and_its_page_kind_and_refusal_append_their_tags() {
         (ErrorKey::ImageUnavailable, 65),
         (ErrorKey::ImageStopped, 66),
         (ErrorKey::ImageScreenOff, 67),
+        (ErrorKey::LocalNotAnswering, 68),
+        (ErrorKey::LocalModelGone, 69),
+        (ErrorKey::AnthropicRetention, 70),
     ] {
         assert_eq!(postcard::to_allocvec(&key).unwrap(), [tag]);
     }
-    assert_eq!(ErrorKey::ALL.last(), Some(&ErrorKey::ImageScreenOff));
+    assert_eq!(ErrorKey::ALL.last(), Some(&ErrorKey::AnthropicRetention));
 }
 
 #[test]

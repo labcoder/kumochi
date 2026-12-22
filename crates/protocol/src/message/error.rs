@@ -157,6 +157,14 @@ pub enum ErrorKey {
     /// The answer was stopped because showing the screen turned off under it, after a send may
     /// already have carried its attached image. Appended.
     ImageScreenOff,
+    /// Nothing accepts connections where the model server on this computer should be. Appended.
+    LocalNotAnswering,
+    /// The model a task was set to isn't the one the model server on this computer serves now, or
+    /// the server doesn't list it. Appended.
+    LocalModelGone,
+    /// Anthropic runs the chosen model only where data is kept for 30 days, and the key's
+    /// organization or workspace has that off. Appended.
+    AnthropicRetention,
 }
 
 macro_rules! catalog {
@@ -253,6 +261,11 @@ impl ErrorKey {
         ImageUnavailable,
         ImageStopped,
         ImageScreenOff,
+
+        // This computer's newest
+        LocalNotAnswering,
+        LocalModelGone,
+        AnthropicRetention,
     }
 }
 
