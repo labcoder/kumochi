@@ -895,9 +895,10 @@ panel in place.
   → Colors → Transparency effects) on the UI thread, then reads that setting and the contrast theme
   (`SPI_GETHIGHCONTRAST`) once. The dock is Solid while a contrast theme is on, or when either
   setting can't be read.
-- Each transparency change re-reads that setting. The dock's window re-reads the contrast theme at
-  its bind, and at each `WM_SYSCOLORCHANGE` or `WM_SETTINGCHANGE` for `SPI_SETHIGHCONTRAST`. One
-  lock keeps the reads and sends in order.
+- Only the UI thread reads the settings and tells the shell. The transparency event comes on a
+  thread of Windows' own, which only posts a message to the dock's window. `WM_SYSCOLORCHANGE`,
+  and `WM_SETTINGCHANGE` for `SPI_SETHIGHCONTRAST`, make the window post itself the same one. Each
+  re-reads both settings in a turn of its own. The bind re-reads them too, for a change before it.
 - It sends `NativeEvent::Drawable` down the shell's native channel. `Shell::native` hands
   `Next::Drawable` to the root only on a change, and never once a quit is accepted (the tray's
   Quit, or the link marked quitting by a close press).
