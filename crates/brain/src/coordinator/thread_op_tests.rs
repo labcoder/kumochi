@@ -182,7 +182,7 @@ fn deleting_the_main_thread_answers_not_hidden_before_anything_else() {
                 text: "again".into(),
                 screen: None,
                 local_default: crate::config::DefaultIntent::Other,
-                local: None,
+                local: Err(crate::coordinator::model_unavailable()),
                 replaced: Some(kumochi_protocol::message::WorkingTask {
                     thread: MAIN,
                     run: R,

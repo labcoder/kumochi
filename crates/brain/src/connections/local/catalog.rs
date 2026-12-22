@@ -9,6 +9,7 @@ use std::pin::pin;
 use std::task::Poll;
 use std::time::Duration;
 
+use kumochi_protocol::message::{LocalModelId, MAX_LOCAL_MODEL_BYTES};
 use serde::Deserialize;
 use serde::de::{self, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde_json::value::RawValue;
@@ -28,8 +29,6 @@ pub(crate) const CATALOG_DEADLINE: Duration = Duration::from_secs(5);
 pub(crate) const MAX_CATALOG_BYTES: usize = 1 << 20;
 /// The most entries the list may hold, counted before any is skipped.
 pub(crate) const MAX_LISTED: usize = 64;
-/// The longest id that is kept; a longer or empty one is skipped.
-pub(crate) const MAX_ID_BYTES: usize = 256;
 
 /// What the list says of the saved model.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -52,14 +51,16 @@ pub(crate) async fn lists(
     endpoint: LoopbackEndpoint,
     fence: &Fence,
     budget: &Budget,
-    model: &str,
+    model: &LocalModelId,
 ) -> Result<Listed, Failure> {
     let entries = listed(endpoint, fence, budget, CATALOG_DEADLINE).await?;
-    Ok(match entries.iter().find(|entry| entry.id == model) {
-        None => Listed::No,
-        Some(entry) if entry.text_only => Listed::TextOnly,
-        Some(_) => Listed::Yes,
-    })
+    Ok(
+        match entries.iter().find(|entry| entry.id == model.as_str()) {
+            None => Listed::No,
+            Some(entry) if entry.text_only => Listed::TextOnly,
+            Some(_) => Listed::Yes,
+        },
+    )
 }
 
 /// The entries the server lists, in its order, each id once.
@@ -109,7 +110,7 @@ async fn read(
     });
     let io = timeout_at(connect_by, connect)
         .await
-        .map_err(|_| Failure::Transport)??;
+        .map_err(|_| Failure::Unreachable)??;
     if Instant::now() >= by {
         return Err(Failure::Deadline);
     }
@@ -152,10 +153,20 @@ struct Ids(Vec<Entry>);
 
 /// One listed model: its id, and whether its `architecture`, when given, leaves out `image` or
 /// breaks its shape.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 struct Entry {
     id: String,
     text_only: bool,
+}
+
+impl fmt::Debug for Entry {
+    /// The id's length only: it can be a path.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Entry")
+            .field("id", &self.id.len())
+            .field("text_only", &self.text_only)
+            .finish()
+    }
 }
 
 /// What `input_modalities` says: whether it names `image`, when it's given.
@@ -314,7 +325,8 @@ impl<'de> Visitor<'de> for Bounded {
             if entries > MAX_LISTED {
                 return Err(de::Error::invalid_length(entries, &self));
             }
-            if !(1..=MAX_ID_BYTES).contains(&entry.id.len()) {
+            // An id no saved model can have is skipped.
+            if !(1..=MAX_LOCAL_MODEL_BYTES).contains(&entry.id.len()) {
                 continue;
             }
             // A repeated id is kept once, as text alone when any of its entries says so.

@@ -12,6 +12,9 @@ use super::{ConnectionKind, NameError, ThreadId};
 pub const MAX_TITLE_CHARS: usize = 80;
 /// The longest model slug, in bytes.
 pub const MAX_SLUG_BYTES: usize = 64;
+/// The longest id of a model on the user's own server, in bytes [local policy]: `llama-server` lists
+/// a model it was given no alias for by its file path, and this holds any Windows `MAX_PATH` one.
+pub const MAX_LOCAL_MODEL_BYTES: usize = 1024;
 /// The most models one catalog lists [local policy].
 pub const MAX_MODELS: usize = 200;
 /// The longest model display name, in Unicode scalar values [local policy].
@@ -99,6 +102,65 @@ impl TryFrom<String> for ModelSlug {
 impl From<ModelSlug> for String {
     fn from(slug: ModelSlug) -> String {
         slug.0
+    }
+}
+
+/// A local model's id broke the rule.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "a local model's id is 1–1024 bytes on one line, not all spaces, with no control characters"
+)]
+pub struct LocalModelError;
+
+/// A model on the user's own server, by the id that server lists, kept exactly as sent:
+/// 1–[`MAX_LOCAL_MODEL_BYTES`] bytes on one line, not all spaces, with no control characters. It can
+/// be a file path that holds the user's name, so `Debug` prints only its length.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct LocalModelId(String);
+
+impl fmt::Debug for LocalModelId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "LocalModelId(len={})", self.0.len())
+    }
+}
+
+impl LocalModelId {
+    /// Checks `text` against the rule, changing nothing in it.
+    ///
+    /// # Errors
+    /// [`LocalModelError`] when it breaks the rule.
+    pub fn new(text: &str) -> Result<Self, LocalModelError> {
+        Self::try_from(text.to_owned())
+    }
+
+    /// The id, as the server lists it.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl TryFrom<String> for LocalModelId {
+    type Error = LocalModelError;
+
+    fn try_from(text: String) -> Result<Self, LocalModelError> {
+        if text.len() <= MAX_LOCAL_MODEL_BYTES
+            && !text.trim().is_empty()
+            && !text
+                .chars()
+                .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+        {
+            Ok(Self(text))
+        } else {
+            Err(LocalModelError)
+        }
+    }
+}
+
+impl From<LocalModelId> for String {
+    fn from(id: LocalModelId) -> String {
+        id.0
     }
 }
 
@@ -379,6 +441,40 @@ mod tests {
         let bytes = postcard::to_allocvec(&"Not-A-Slug").expect("encodes");
         assert_eq!(
             postcard::from_bytes::<ModelSlug>(&bytes),
+            Err(postcard::Error::SerdeDeCustom)
+        );
+    }
+
+    #[test]
+    fn a_local_models_id_is_kept_exactly_and_refused_only_by_length_or_line() {
+        for kept in [
+            "local-model",
+            "openbmb/minicpm5-2b:q4_K_M",
+            r"C:\Users\Zoë Q\models\Qwen3.5-4B-Q4_K_M.gguf",
+            " spaced ",
+            &"a".repeat(1024),
+        ] {
+            let id = LocalModelId::new(kept).expect("an id");
+            assert_eq!(id.as_str(), kept);
+            assert_eq!(
+                format!("{id:?}"),
+                format!("LocalModelId(len={})", kept.len())
+            );
+        }
+        for bad in [
+            "",
+            "  ",
+            "a\nb",
+            "a\0",
+            "a\u{85}b",
+            "a\u{2028}b",
+            &"a".repeat(1025),
+        ] {
+            assert_eq!(LocalModelId::new(bad), Err(LocalModelError), "{bad:?}");
+        }
+        let bytes = postcard::to_allocvec(&"a\nb").expect("encodes");
+        assert_eq!(
+            postcard::from_bytes::<LocalModelId>(&bytes),
             Err(postcard::Error::SerdeDeCustom)
         );
     }

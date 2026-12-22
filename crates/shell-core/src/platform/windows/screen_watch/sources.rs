@@ -34,7 +34,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{HSTRING, PCWSTR};
 
-use super::super::activation::Listener;
+use super::super::activation::{self, Listener};
 use super::super::presence::struct_size;
 use super::Wake;
 use crate::input::TalkHeld;
@@ -255,7 +255,8 @@ pub trait Native {
 pub struct Win32 {
     shared: Arc<Shared>,
     hook: Option<HWINEVENTHOOK>,
-    /// Hears the first activation of a window that opened behind, which the hook misses.
+    /// Hears the first activation of a window that opened behind, which the hook misses. None
+    /// while a shell's own listener passes them on.
     activations: Option<Listener>,
 }
 
@@ -266,6 +267,9 @@ impl Win32 {
             return false;
         }
         self.hook = Some(hook);
+        if activation::listening() {
+            return true;
+        }
         self.activations = Listener::new(&ACTIVATED)
             .inspect_err(|error| {
                 let code = error.code().0;

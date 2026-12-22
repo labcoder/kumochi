@@ -76,9 +76,9 @@ pub use settings::{
 pub use shortcut::{InvalidShortcutChord, ShortcutChord, ShortcutView};
 pub use threads::{
     ChoiceRead, ChoiceRev, Effort, EffortSet, EffortSetError, LISTED_MODELS_CALL_TOOLS,
-    MAX_MODEL_NAME_CHARS, MAX_MODELS, MAX_SLUG_BYTES, MAX_TITLE_CHARS, ModelChoice, ModelInfo,
-    ModelName, ModelSlug, SavedChoice, SlugError, ThreadKind, ThreadOp, ThreadTitle,
-    effective_effort,
+    LocalModelError, LocalModelId, MAX_LOCAL_MODEL_BYTES, MAX_MODEL_NAME_CHARS, MAX_MODELS,
+    MAX_SLUG_BYTES, MAX_TITLE_CHARS, ModelChoice, ModelInfo, ModelName, ModelSlug, SavedChoice,
+    SlugError, ThreadKind, ThreadOp, ThreadTitle, effective_effort,
 };
 pub use tuning::{HOLD_DRAIN_TIMEOUT_MS, HOLD_START_TIMEOUT_MS, ShellTuning};
 pub use voice::{

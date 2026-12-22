@@ -70,7 +70,7 @@ impl LoopbackEndpoint {
     pub(super) async fn connect(self) -> Result<TcpStream, Failure> {
         let stream = TcpStream::connect(self.address())
             .await
-            .map_err(|_| Failure::Transport)?;
+            .map_err(|_| Failure::Unreachable)?;
         self.checked(stream)
     }
 

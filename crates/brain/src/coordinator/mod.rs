@@ -2079,7 +2079,7 @@ impl Coordinator {
             .map(|hold| hold.arrived.clone())
             .or(typed.clone().map(|(arrived, _)| arrived))
             .unwrap_or_else(|| self.arrived_now());
-        let local = arrived.local();
+        let local = self.local_for(&arrived);
         let local_screen = |tag| {
             screen.as_ref().is_some_and(|screen| {
                 screen.route

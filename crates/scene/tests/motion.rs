@@ -91,6 +91,52 @@ fn transform(view: &SceneView, now: u64, name: &str) -> Affine {
 fn rect(name: &str) -> Value {
     json!({"shape":{"id":name,"kind":"rect","box":[0,0,10,10],"enter":"none"}})
 }
+/// Mutations: count every track; count only running ones; count every entrance; count none.
+#[test]
+fn only_motion_that_can_leave_the_resting_card_travels() {
+    let of = |put: Value| {
+        let (mut scene, mut budget, mut view) = fresh();
+        let step = json!({"id":"travels","put":put});
+        activate(&mut scene, &mut budget, &mut view, step, 0);
+        [0, 399, 599, 600].map(|now| view.travels(now))
+    };
+    let track = |track: &str, [from, to]: [Value; 2]| {
+        let line = json!({"line":{"id":"s","from":[0,0],"to":[10,0],"enter":"none"}});
+        let anim = json!({"anim":{"target":"s","track":track,"delay":400,
+            "keys":[[0,from],[200,to]]}});
+        of(json!([line, anim]))
+    };
+    for (name, keys) in [
+        ("x", [json!(0), json!(9)]),
+        ("y", [json!(0), json!(9)]),
+        ("pos", [json!([0, 0]), json!([9, 9])]),
+        ("scale", [json!(1), json!(2)]),
+        ("rotate", [json!(0), json!(90)]),
+    ] {
+        assert_eq!(track(name, keys), [true, true, true, false], "{name}");
+    }
+    for (name, keys) in [
+        ("opacity", [json!(0), json!(1)]),
+        ("draw", [json!(0), json!(1)]),
+        ("color", [json!("#ff0000"), json!("#0000ff")]),
+    ] {
+        assert_eq!(track(name, keys), [false; 4], "{name}");
+    }
+    for (enter, travels) in [
+        ("slide", true),
+        ("fly", true),
+        ("pop", true),
+        ("none", false),
+        ("fade", false),
+        ("draw", false),
+        ("grow", false),
+    ] {
+        let put = json!([{"shape":{"id":"s","kind":"rect","box":[0,0,10,10],
+            "enter":enter,"delay":400,"dur":200}}]);
+        assert_eq!(of(put), [travels, travels, travels, false], "{enter}");
+    }
+}
+
 /// 256 rectangles, `r0` to `r255`.
 fn rects() -> Vec<Value> {
     (0..256).map(|n| rect(&format!("r{n}"))).collect()
