@@ -19,7 +19,7 @@ use anyhow::{Context as _, Result, ensure};
 
 /// The crates the core may depend on directly, dev-dependencies included. A change that gives
 /// the core a dependency adds it here, so the new line is reviewed.
-const DEPENDENCIES: [&str; 33] = [
+const DEPENDENCIES: [&str; 35] = [
     "arc-swap",
     "async-channel",
     "block2",
@@ -46,6 +46,8 @@ const DEPENDENCIES: [&str; 33] = [
     "objc2-core-graphics",
     "objc2-foundation",
     "roxmltree",
+    "simplecss",
+    "svgtypes",
     "thiserror",
     "tracing",
     "tracing-appender",
