@@ -148,7 +148,7 @@ pub struct CallEnd {
     pub drawn: Vec<WireId>,
     /// The step ids it committed whose labels the shell cuts to fit its label page, in order.
     pub shortened: Vec<WireId>,
-    pub(super) anonymous: Vec<(WireId, u32)>,
+    pub(crate) anonymous: Vec<(WireId, u32)>,
     /// Why it stopped early.
     pub error: Option<CallError>,
     /// What the run still accepts.

@@ -267,7 +267,19 @@ async fn a_right_answer_to_every_question_passes_on_both_accounts_and_costs_one_
 }
 
 /// Other ways a model may rightly answer, in the shapes the prompt teaches.
-const ALSO_RIGHT: [(&str, &str); 11] = [
+const ALSO_RIGHT: [(&str, &str); 14] = [
+    (
+        "change-saved",
+        r#"{"records":[{"begin":{"scene":"pipeline","size":[960,600],"alt":"Input, Encoder, Output"}},{"step":{"set":[{"target":"model","label":"Encoder","color":"teal"}]}}]}"#,
+    ),
+    (
+        "two-steps",
+        r#"{"records":[{"begin":{"scene":"h","alt":"Home and Away"}},{"step":{"put":[{"node":{"id":"h","label":"Home","shape":"circle","color":"blue","enter":"fade"}}]}},{"step":{"put":[{"node":{"id":"w","label":"Away","color":"red"}},{"edge":{"from":"h","to":"w"}}]}}]}"#,
+    ),
+    (
+        "mark-row",
+        r#"{"records":[{"begin":{"scene":"m","surface":"screen","alt":"Invoice"}},{"step":{"put":[{"highlight":{"id":"h","target":{"box":[280,160,700,28]},"style":"box"}}]}}]}}"#,
+    ),
     (
         "change-saved",
         r#"{"records":[{"begin":{"scene":"encoder","alt":"Input, Encoder, Output"}},{"step":{"id":"a","put":[{"node":{"id":"i","label":"Input"}},{"node":{"id":"e","label":"Encoder","color":"teal"}},{"node":{"id":"o","label":"Output"}},{"edge":{"id":"x","from":"i","to":"e"}},{"edge":{"id":"y","from":"e","to":"o"}}]}},{"end":{}}]}"#,
@@ -438,7 +450,11 @@ fn each_wrong_drawing_fails_for_what_it_lacks() {
         );
     }
     let missing = |words: &str| Some(format!("missing={words}"));
-    let two_arrows = ALSO_RIGHT[2].1.replacen(
+    let (_, water) = ALSO_RIGHT
+        .into_iter()
+        .find(|(name, _)| *name == "water-cycle")
+        .expect("the free-form water cycle");
+    let two_arrows = water.replacen(
         r#",{"arrow":{"id":"flow","from":[560,340],"to":[420,340]}}"#,
         "",
         1,
@@ -448,6 +464,10 @@ fn each_wrong_drawing_fails_for_what_it_lacks() {
         missing("arrows")
     );
     assert_eq!(lacks("group", "Here it is.", None), missing("drawing"));
+    assert_eq!(
+        lacks("group", "", Some(r#"{"records":[]}"#)).as_deref(),
+        Some("refused=scene.BeforeBegin field=$")
+    );
     assert_eq!(lacks("mark-row", "Row one.", None), missing("row"));
     assert_eq!(lacks("read-error", "Nothing.", None), missing("words"));
     assert_eq!(

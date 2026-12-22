@@ -61,6 +61,7 @@ impl From<CallError> for Refusal {
 pub(super) struct Stage {
     pub(super) scenes: Vec<SceneState>,
     budget: GlobalBudget,
+    calls: u32,
 }
 
 /// The scene a call draws in.
@@ -74,12 +75,15 @@ enum Bound {
 
 impl Stage {
     /// Plays one complete call through the product's parser, order guard, stamp and admission. A
-    /// refusal leaves the steps before it, as the product does.
+    /// refusal leaves the steps before it, and a missing `end` is supplied, as the product does.
     pub(super) fn play(&mut self, args: &str, given: Given) -> Result<(), Refusal> {
         let (records, _) = validate_draw(args.as_bytes())?.records.into_parts();
         let mut guard = CallState::default();
         let mut bound = Bound::None;
-        for mut record in records {
+        self.calls += 1;
+        let call = self.calls.to_string();
+        for record in records {
+            let mut record = record.for_call(1, &call);
             if let (Record::Begin(begin), Bound::None) = (&mut record, &bound) {
                 if begin.surface == Surface::Screen {
                     if !matches!(given, Given::Rows | Given::Error) {
@@ -110,7 +114,10 @@ impl Stage {
                 bound = Bound::Held(self.step(bound, &step)?);
             }
         }
-        Ok(guard.finish()?)
+        match bound {
+            Bound::None => Err(StepError::new(ErrorCode::BeforeBegin).into()),
+            Bound::New(_) | Bound::Held(_) => Ok(()),
+        }
     }
 
     /// Commits a step, a new scene's first one with the drawings it replaces, and returns the

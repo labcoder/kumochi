@@ -243,12 +243,10 @@ fn mark(args: &str, thing: &Thing) -> Option<Marks> {
     if args.len() > MAX_ARGS {
         return None;
     }
-    let (records, trailing) = validate_draw(args.as_bytes()).ok()?.records.into_parts();
-    let (end, steps) = records.split_last()?;
-    if trailing
-        || !matches!(end.record, Record::End(_))
-        || steps.iter().any(|r| matches!(r.record, Record::End(_)))
-    {
+    // A missing `end` and text after the records still draw, but nothing may follow an `end`.
+    let (records, _) = validate_draw(args.as_bytes()).ok()?.records.into_parts();
+    let (_, before) = records.split_last()?;
+    if before.iter().any(|r| matches!(r.record, Record::End(_))) {
         return None;
     }
     let mut says = String::new();

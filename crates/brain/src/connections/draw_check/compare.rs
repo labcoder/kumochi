@@ -274,6 +274,7 @@ fn saved_result(call: CallId) -> Option<String> {
         scene: None,
         drawn: vec!["flow".to_owned().try_into().ok()?],
         shortened: Vec::new(),
+        anonymous: Vec::new(),
         error: None,
         remaining: Remaining::Steps,
         after_records: false,
