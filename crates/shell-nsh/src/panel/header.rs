@@ -63,6 +63,7 @@ impl Panel {
             self.header.set(Some(header));
             self.editor.set(Some(editor));
         }
+        let end = header.targets.expect("a mounted header").end;
         let chat = self.view.chat.map(|conversation| {
             let panel = Rc::clone(self);
             header.chat_mount(
@@ -89,6 +90,7 @@ impl Panel {
             mood: self.mood,
             settings: self.settings,
             window: None,
+            dismiss_one: Some(self.dismiss_one(life, header, end)),
             kumo: None,
             chat,
         }

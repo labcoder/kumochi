@@ -633,14 +633,17 @@ Settings is drawn as Paper lays it out, from five more:
   screen readers read the notes after the control's name. `ui::setting::wrapping_row` is the
   same row for a wide control in a narrow host: when the label column would fall below 160
   points, as General's 280-point help box does at the panel's width, the control takes its own
-  line under the label instead of fragmenting its title and notes. `ui::setting::title` is a
-  section's heading, at Paper's 20/26 (`text-heading`).
+  line under the label instead of fragmenting its title and notes. The Voice preview and idle
+  rows use that same rule only above 100% text. The microphone keeps a more compact label
+  column at 100% so the system default still fits beside it at the narrowest width.
+  `ui::setting::title` is a section's heading, at Paper's 20/26 (`text-heading`).
 - `ui::switch::switch` for a setting that is on or off: a 36 × 20 track that fills with `primary`
   while the thumb slides to its end, without the slide under reduced motion.
-- `ui::dropdown::dropdown` for one of a list: NativeShell's `select` behind an outlined trigger
-  that shows the choice. Its items are named by their place in the list. With none chosen, the
-  trigger shows the caller's placeholder, muted, and screen readers hear it as the value: the
-  microphone's "Choose one" when the saved one isn't connected.
+- `ui::dropdown::dropdown` for one of a list: NativeShell's `select` behind an outlined trigger.
+  The microphone uses `fitting_dropdown`: its closed trigger ellipsizes the visible choice rather
+  than moving its arrow; the list and the accessible value keep the full choice. With none chosen,
+  the trigger shows the caller's placeholder, muted, and screen readers hear it as the value:
+  the microphone's "Choose one" when the saved one isn't connected.
 - `ui::radio::card` for one of a few side by side (Theme, Backdrop): a card picturing the choice
   over a ring that fills with a `primary` dot. The card's edge turns `primary` while chosen, and
   the pointer's tint lies over the picture only, not behind the ring and label. The picture is
@@ -2222,6 +2225,12 @@ flowchart LR
 - **The size** is the card's width less the plate's room and at most 560 points tall, in the
   display's pixels, never over the SVG's own size. After a resize the last picture stays, scaled,
   until the new one lands.
+- **Larger** shows beside Show code under a picture a larger box would draw larger, going by the size
+  the SVG gives itself. It draws that one diagram in a box twice as wide and tall, still never over
+  the SVG's own size, and becomes Smaller. A picture wider than the card then scrolls sideways in its
+  plate. Until the larger one lands the usual one stays. If it can't be drawn the diagram goes back
+  to its usual size and stays a picture, and nothing else is given up on. The choice lasts as long
+  as the conversation.
 - **Mermaid** is read and laid out by the scene crate, and `shell-core::mermaid_svg` writes that
   layout as an SVG for the same check and worker. Only its flowcharts draw
   ([scene.md](scene.md#bounded-mermaid-flowcharts)); any other diagram stays code. Labels are
@@ -3427,11 +3436,28 @@ when the brain's `ScreenHolds` says the setting is off.
 
 ### Dismiss one drawing or mark
 
-The docked typing panel's **Dismiss one…** opens a focused picker. Point at the drawing or mark
-without clicking, then activate **Dismiss at pointer** with Enter, Space or an assistive action.
-The picker also lists numbered choices with their approximate location. A failed cursor read
-closes the picker without a selection. Esc cancels and returns focus to the opener; leaving or
-reopening the panel cancels without pulling focus back.
+The docked typing panel's **Dismiss one…** opens a focused picker. The button has a row of its own
+between the header and the conversation, in line with the header's button. The header stays at the
+top of the panel, where the overlay draws Kumo, and Settings and the task list keep their whole
+height. A panel under 240 points tall, by its own window's height, has no room for the row. Its
+header shows icons instead (`HeaderEnd`): **Dismiss one…**, then **Open as window**. Each keeps its
+whole name for a screen reader and in its tooltip. Where only one fits it is **Dismiss one…**, as
+the tray menu has the other. Under about 335 points wide, or 410 at 150% text, neither fits, so
+nothing there dismisses one drawing alone. Point at the drawing or mark without clicking, then
+activate **Dismiss at pointer** with Enter, Space or an assistive action.
+The picker also lists the choices with their approximate location. A drawing is named by its own
+title (`Presenter::dismiss_title`, the model's words, so never logged), or by its number when no
+readable title is left without control and direction characters. Titled drawings in the same place
+also say their side of each other (left, middle or right; upper or lower when they are further
+apart that way), and so do untitled ones. A titled one that still shares its place and side
+with any other row, a mark's included, adds its number: two long titles can be cut to the same
+words, and a title can read like a numbered name. A title is cut to its row,
+never what follows it, and the button's accessible name has all of both. A failed cursor read
+closes the picker without a selection. The instructions stand beside Kumo, in a row as tall as the
+header or taller: the overlay draws him at the side the layout starts at, at one size, whatever
+the text size. Esc cancels and returns focus to the opener, or to the
+selected tab if the opener went while the picker was open; leaving or reopening the panel
+cancels without pulling focus back.
 
 A visible hold trail blocks the picker while it is sampling or waiting on the capture, but
 the picker can list drawings again as soon as the trail starts fading.
@@ -3642,13 +3668,16 @@ applies each call's steps at once.
   stored (voice.md, "Held words after a lost brain"). A lost link runs `hold_lost` before
   `Runs::disconnected` forgets the pair's main chat, so `lose` can still match the hold's target
   with the box's; a pair the shell ends itself (`end_session`, the drawing owner's seal) does the
-  same through `Shell::pair_lost`. Words it gives back go through custody (`Custody::spoken_home`,
+  same through `Shell::pair_lost`. The closed pair alone ends nothing: the wake that comes before the
+  link's loss leaves the hold as it is (custody.md, "The pump"). Words it gives back go through custody (`Custody::spoken_home`,
   custody.md, "The spoken path"): into the box's empty field, its idle draft, or otherwise its
   unsent item with Restore, never over a draft. The peek shows `lost` before the status, so a
   loss with no live copy (the turn was stored, revoked or dropped) shows no `HoldLost`. The
   refresh that shows `lost` takes it, so a failed reconnect attempt or a new pair's connect
   doesn't show it again. "Your words are in the box" also stands when the box held words and
-  they wait behind Restore instead.
+  they wait behind Restore instead. A scene control refused because the link had already closed the
+  pair makes the drawing owner drop the session; `Shell::drive` sees it gone and runs `pair_lost`
+  there too.
 - **Peek.** The turn begins at Listening (`PeekEvent::TurnBegan`) and ends with the hold
   (`TurnEnded`, its ending from the last notice). A run that takes the hold over (`Answering`
   or `Done`) still releases its input there, but when its speech is bound on the open pair and
@@ -4186,6 +4215,15 @@ changes from that package, including restoring its NativeShell sibling dependenc
 same git revision. The root patches the existing `longbridge/nsh` source rather than adding
 a fork. `cargo xtask check-vendor` checks the resolved paths and patch records. On an
 upgrade, re-vendor the packages and their Apache licence, then reapply or retire the patches.
+
+Both native Tab walkers use mounted views. A bounded scrolling form must keep its offscreen
+controls mounted so Tab or Shift+Tab can reach them before native focus scrolls them into view.
+Welcome, the Settings body, confirmation and erase recovery, and the drawing dismissal choices
+use the Rust-only `Scroll::keep_content_mounted`. The scroll window still clips painting and
+hit testing, and hidden or disabled controls still take no Tab stop. The setting applies to
+one viewport: nested scrolls have their own policy, and chat history, Tasks and the model
+picker list keep their existing culling or virtualization. Upstream `58f2f641` still culls these
+views before building the native Tab order; the opt-out is recorded in the `nsh-core` patch.
 
 For path-only file requests, the shared `EventPayload::FileRequest` formatter shows the request
 ID, path count and failure status, never the paths or error text. `JsEvent` forwards to that

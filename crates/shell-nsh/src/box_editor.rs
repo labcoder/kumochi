@@ -12,6 +12,7 @@ use kumochi_shell_core::strings::Text;
 use nsh_core::StampedValue;
 use nsh_core::element::{Owner, Signal, Stored, create_root, signal, stored, untracked};
 
+use crate::platform::shell::chat::attach::Seen;
 use crate::platform::shell::chat::boxed::{BoxInput, BoxTold};
 use crate::platform::shell::chat::compose;
 
@@ -777,9 +778,9 @@ impl BoxEditor {
 
     /// Enter, made on the write `stamp` names: a press only on the newest, so it never sends words
     /// the field didn't show; the field is being sent them.
-    pub(crate) fn submitted(self, stamp: u64) {
+    pub(crate) fn submitted(self, stamp: u64, seen: Seen) {
         if stamp == self.written.get_untracked() {
-            self.press();
+            self.press(seen);
         }
     }
 
@@ -821,12 +822,16 @@ impl BoxEditor {
             })
     }
 
-    /// Enter or Send, with words.
-    pub(crate) fn press(self) {
+    /// Enter or Send, with words, on the image the box shows.
+    pub(crate) fn press(self, seen: Seen) {
         if self.draft.with_untracked(|d| d.trim().is_empty()) {
             return;
         }
-        if self.post_at(|source, words| BoxInput::Press { source, words }) {
+        if self.post_at(|source, words| BoxInput::Press {
+            source,
+            words,
+            seen,
+        }) {
             self.editors.pressed.replace(self.id.get());
         }
     }

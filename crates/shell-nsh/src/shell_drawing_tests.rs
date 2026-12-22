@@ -1785,6 +1785,18 @@ fn picking(
     jobs: &Jobs,
     drawings: &[(SceneId, &str)],
 ) -> (Shell, Receiver<ControlToBrain>, fixture::Stage) {
+    let untitled: Vec<_> = drawings
+        .iter()
+        .map(|&(id, step)| (id, step, None))
+        .collect();
+    picking_titled(jobs, &untitled)
+}
+
+/// [`picking`] with a title for each drawing that has one.
+fn picking_titled(
+    jobs: &Jobs,
+    drawings: &[(SceneId, &str, Option<&str>)],
+) -> (Shell, Receiver<ControlToBrain>, fixture::Stage) {
     use kumochi_protocol::geometry::PhysicalRect;
     use kumochi_protocol::message::RunId;
     use kumochi_shell_core::presence::geometry::Position;
@@ -1815,8 +1827,9 @@ fn picking(
         );
     });
     shell.apply(drawing_started());
-    for (id, first) in drawings {
-        let header = kept_header(&format!("s{}", id.0));
+    for (id, first, title) in drawings {
+        let mut header = kept_header(&format!("s{}", id.0));
+        header.begin.title = title.map(|title| title.to_owned().try_into().expect("a title"));
         shell.apply(scene(1, DataToShell::SceneBegin { scene: *id, header }, 10));
         shell.apply(scene(1, commit_frame(*id, 0, step(first)), 20));
     }
@@ -1846,6 +1859,40 @@ const RESTLESS: &str = r#"{"step":{"id":"s","put":[
     {"shape":{"id":"s","kind":"rect","box":[0,0,120,100],"fill":"blue","enter":"fade","dur":30000}},
     {"anim":{"target":"s","track":"x","ease":"linear","keys":[[0,0],[30000,40]]}}
 ]}}"#;
+
+/// Mutations: keep the title's own line breaks; print a title.
+#[test]
+fn the_list_names_a_drawing_by_its_title_on_one_line_and_never_logs_it() {
+    use kumochi_shell_core::presenter::DismissTarget;
+
+    let jobs = Jobs::default();
+    let (mut shell, _heard, _stage) = picking_titled(
+        &jobs,
+        &[
+            (A, FILLED, None),
+            (B, FILLED, None),
+            (C, FILLED, Some(" Rain\n cycle ")),
+        ],
+    );
+    let offer = picker_offer(&mut shell, 1, Instant::now());
+    let named: Vec<_> = [A, B, C]
+        .into_iter()
+        .map(|id| {
+            let at = offered_targets(&offer)
+                .iter()
+                .position(|target| *target == DismissTarget::Card(id))
+                .expect("listed");
+            let name = &offer.names[at];
+            (name.title.as_deref(), name.side)
+        })
+        .collect();
+    assert_eq!(
+        named,
+        [(None, None), (None, None), (Some("Rain cycle"), None)],
+        "each stands in a part of the display of its own"
+    );
+    assert!(!format!("{offer:?}").contains("Rain"));
+}
 
 /// The two marks [`picking`] shows, then the cards of `ids`: the picker's order.
 fn listed(ids: &[SceneId]) -> Vec<kumochi_shell_core::presenter::DismissTarget> {
@@ -4852,6 +4899,44 @@ fn a_drawing_seal_still_gives_the_held_words_back() {
     shell.apply(scene(1, begin(A), 10));
     shell.apply(scene(1, commit_frame(A, 0, step(STILL_A)), 20));
     assert!(shell.session.is_none(), "the seal ended the pair");
+    shell.apply(LinkEvent::State(LinkState::Reconnecting));
+    let says = shell.hold.failed(Instant::now()).map(|(_, text)| text);
+    assert_eq!(says, Some(Text::HoldLostRestored));
+}
+
+/// The link closes the pair and wakes the pump while a shown drawing's next step is being prepared,
+/// and its loss isn't heard yet. The step's refused control drops the session as a seal does, and
+/// gives a released hold's words back the same way, before custody ends the hold. Mutation: count
+/// only a sealed pair as lost.
+#[test]
+fn a_scene_control_refused_on_a_closed_pair_still_gives_the_held_words_back() {
+    use super::hold::tests::{ready_on, released_on};
+
+    let jobs = Jobs::default();
+    let (mut shell, heard, stage) = escapable(&jobs);
+    shell.apply(drawing_started());
+    shell.apply(scene(1, begin(A), 10));
+    shell.apply(scene(1, commit_frame(A, 0, rect("a")), 20));
+    show(&mut shell, &jobs, &stage);
+    let settings = super::tests::settings_at(1, DockPosition::Center);
+    let ready = ready_on((shell, heard), settings);
+    let (mut shell, _heard) = released_on(ready, Instant::now());
+    shell.apply(LinkEvent::Data {
+        generation: 1,
+        message: DataToShell::HoldWords {
+            gesture: GestureId(1),
+            words: "held".into(),
+        },
+        bytes: 4,
+    });
+    shell.apply(scene(1, commit_frame(A, 1, rect("a2")), 20));
+    shell.session.as_ref().expect("pair 1 is up").close();
+    shell.native(NativeEvent::Tick, Instant::now());
+    shell.chat_settle(Instant::now());
+    prepare(&mut shell, &jobs);
+    shell.drawn();
+    assert!(shell.session.is_none(), "the refusal dropped the session");
+    shell.chat_settle(Instant::now());
     shell.apply(LinkEvent::State(LinkState::Reconnecting));
     let says = shell.hold.failed(Instant::now()).map(|(_, text)| text);
     assert_eq!(says, Some(Text::HoldLostRestored));

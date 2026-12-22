@@ -19,7 +19,7 @@ use nsh_core::element::desktop::{displays, window_state};
 use nsh_core::element::{
     Accessible, AdaptiveColor, AnimatedNode, AnimatedValue, AnyElement, Element, Idiom,
     IntoElement, Memo, ParentElement, ShaderErrorEvent, Signal, Styled, View, blocking, color,
-    computed, effect, font_scale, idiom, next_frame, os, px, reduce_motion, shader,
+    computed, effect, font_scale, idiom, layout_rtl, next_frame, os, px, reduce_motion, shader,
     shaders_available, signal, spawn, timer, timer_until, untracked, view, when,
 };
 use nsh_core::geometry::{deg, percentage};
@@ -162,7 +162,7 @@ pub(crate) fn on_peek(
             Some(preset) => Some(theme().number(preset.width.token())?),
             None => None,
         };
-        DockPlacement::new(geometry, width)
+        DockPlacement::new(geometry, width, layout_rtl())
     });
     let place = computed(move || {
         if !reveal.open() && !reveal.panel_requested() && reveal.visible() <= 0.0 {

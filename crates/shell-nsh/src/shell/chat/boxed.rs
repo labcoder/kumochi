@@ -22,6 +22,7 @@ use kumochi_shell_core::strings::Text;
 use kumochi_shell_core::tasks::Open;
 
 use super::super::hold::barge::SpeechCut;
+use super::attach::Seen;
 use super::compose::{Question, Told};
 use super::{Host, Model, Shell, Visit};
 
@@ -60,10 +61,11 @@ pub(crate) enum BoxInput {
         id: WriteId,
         answer: Answer,
     },
-    /// Enter or Send.
+    /// Enter or Send, on the image the box showed.
     Press {
         source: Source,
         words: String,
+        seen: Seen,
     },
     /// The ticket a waiting send was given, posted back behind the box's queued events.
     Resume {
@@ -113,10 +115,15 @@ impl fmt::Debug for BoxInput {
                 .field("id", id)
                 .field("answer", answer)
                 .finish(),
-            Self::Press { source, words } => f
+            Self::Press {
+                source,
+                words,
+                seen,
+            } => f
                 .debug_struct("Press")
                 .field("source", source)
                 .field("len", &words.len())
+                .field("seen", seen)
                 .finish(),
             Self::Confirm {
                 source,
@@ -304,7 +311,7 @@ impl Boxes {
 
 /// How a press reached the pump.
 enum How {
-    Fresh,
+    Fresh(Seen),
     Resume(Ticket),
     /// Send and stop it, with the offer it was shown for.
     Confirm(Option<Offer>),
@@ -457,9 +464,11 @@ impl Model {
         }
     }
 
-    /// Once per settle: permits dropped unanswered go back, then only `open` is open, so what
-    /// custody holds on any other pair comes home as delivery unknown.
-    pub(super) fn box_settle(&mut self, open: Option<u64>) {
+    /// Once per settle: permits dropped unanswered go back, then only `pair` isn't lost, so what
+    /// custody holds on any other pair comes home as delivery unknown. A closed pair is lost only
+    /// once the link says so: its last frames, a hold's words or receipt among them, can still be
+    /// queued ahead of that.
+    pub(super) fn box_settle(&mut self, pair: Option<u64>) {
         let dropped = std::mem::take(&mut *self.compose.boxes.dropped.borrow_mut());
         let lost = dropped.len();
         for permit in dropped {
@@ -472,7 +481,7 @@ impl Model {
                 "box permits were dropped unanswered; their slots are freed"
             );
         }
-        let (told, retired) = self.compose.boxes.custody.paired(open);
+        let (told, retired) = self.compose.boxes.custody.paired(pair);
         self.retired(retired);
         self.box_told(told);
         debug_assert_eq!(lost, 0, "every owed permit is sent or unsent");
@@ -488,17 +497,32 @@ impl Model {
         }
     }
 
-    /// What a press in `editor` sends. An image or a ticked check makes the press its kind, so
-    /// custody decides it like any press, and a resume or confirm once either came or went is
-    /// `Changed`, never plain. None when the conversation's image can't go: the box says why.
+    /// `slot`'s image, and what a press on it is now.
+    pub(super) fn seen_now(&self, slot: SlotKey, now: &attach::Context) -> Seen {
+        let attached = &self.compose.attached;
+        Seen {
+            id: attached.shown(slot).map(|(id, _)| id),
+            press: attached.press(slot, now),
+        }
+    }
+
+    /// What a press in `editor`, on the image `seen` there, sends. An image or a ticked check makes
+    /// the press its kind, so custody decides it like any press, and a resume or confirm once
+    /// either came or went is `Changed`, never plain. None when the conversation's image can't go:
+    /// the box says why.
     fn press_kind(
         &mut self,
         route: Route,
         editor: EditorId,
+        seen: Option<Seen>,
         now: &attach::Context,
     ) -> Option<Kind> {
         let slot = self.compose.boxes.custody.slot_of(editor);
-        let press = slot.map_or(Press::Plain, |slot| self.compose.attached.press(slot, now));
+        let is = slot.map_or_else(Seen::default, |slot| self.seen_now(slot, now));
+        let press = match (route, seen) {
+            (Route::Box, Some(seen)) => seen.holds(is),
+            _ => is.press,
+        };
         let text = match (route, press) {
             (Route::Box, Press::Plain) if self.compose.screen.is_some() => {
                 return Some(Kind::Pictured);
@@ -903,9 +927,13 @@ impl Shell {
                 let write = custody.restore(source, &field);
                 m.box_write(write);
             }
-            BoxInput::Press { source, words } => {
+            BoxInput::Press {
+                source,
+                words,
+                seen,
+            } => {
                 drop(m);
-                self.box_press(visit, (source, words), How::Fresh, route, now);
+                self.box_press(visit, (source, words), How::Fresh(seen), route, now);
             }
             BoxInput::Resume {
                 source,
@@ -1057,7 +1085,11 @@ impl Shell {
         if !confirm && !m.compose.free() {
             return Decided::Nothing;
         }
-        let Some(kind) = m.press_kind(route, source.editor, &self.attach_now(m)) else {
+        let seen = match how {
+            How::Fresh(seen) => Some(seen),
+            How::Resume(_) | How::Confirm(_) => None,
+        };
+        let Some(kind) = m.press_kind(route, source.editor, seen, &self.attach_now(m)) else {
             return Decided::Nothing;
         };
         let needs_you: &[ThreadId] = match route {
@@ -1071,7 +1103,7 @@ impl Shell {
         }
         let custody = &mut m.compose.boxes.custody;
         let (pressed, consent) = match how {
-            How::Fresh => (custody.press(source, kind, &facts), None),
+            How::Fresh(_) => (custody.press(source, kind, &facts), None),
             How::Resume(ticket) => (custody.resume(source, ticket, kind, &facts), None),
             How::Confirm(offer) => {
                 let Some((offer, replacement)) = m.answered(visit, source.editor, route, offer)

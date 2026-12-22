@@ -1178,7 +1178,7 @@ pub(crate) fn run(launch: &Launch, deadline: Option<Instant>, backstop: Backstop
 
 #[cfg(test)]
 #[path = "app_tests.rs"]
-mod tests;
+pub(in crate::platform) mod tests;
 
 /// How long the admitted profile folder stays held for an open that hasn't answered, so a file
 /// request that never answers can't keep it until the root ends.

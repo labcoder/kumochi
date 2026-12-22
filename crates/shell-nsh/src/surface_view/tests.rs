@@ -4,6 +4,7 @@ use nsh_core::element::{Runtime, create_root};
 use std::time::Instant;
 
 use super::*;
+use crate::platform::shell::chat::attach::Seen;
 
 #[test]
 fn a_settings_section_follows_the_selected_tab_to_each_host() {
@@ -383,7 +384,7 @@ fn a_sent_press_clears_the_last_refusal() {
         text: Text::TurnBusy,
     }));
     assert_eq!(state.refusal.get_untracked(), Some(Text::TurnBusy));
-    field.press();
+    field.press(Seen::default());
     let BoxInput::Press { source, .. } = take() else {
         panic!("the box pressed");
     };
@@ -667,6 +668,7 @@ impl<const WINDOW: bool> nsh_core::element::Component for Worded<WINDOW> {
             row: signal(None),
             targets: None,
         };
+        let end = HeaderEnd::mounted();
         typing_view::header(
             header.navigation,
             header.admitted,
@@ -674,7 +676,7 @@ impl<const WINDOW: bool> nsh_core::element::Component for Worded<WINDOW> {
             || Some(STATUS.into()),
             (|| false, || 0),
             |_, _| {},
-            host_controls(host, header, ViewState::new(), |_| {}, None),
+            host_controls(host, header, ViewState::new(), |_| {}, None, (None, end)),
         )
     }
 }
@@ -699,6 +701,7 @@ impl<const WINDOW: bool, const RTL: bool> nsh_core::element::Component for Sized
             row: signal(None),
             targets: None,
         };
+        let end = HeaderEnd::mounted();
         view()
             .size_full()
             .flex_col()
@@ -714,7 +717,7 @@ impl<const WINDOW: bool, const RTL: bool> nsh_core::element::Component for Sized
                 || Some(STATUS.into()),
                 (|| true, || 12),
                 |_, _| {},
-                host_controls(host, header, ViewState::new(), |_| {}, None),
+                host_controls(host, header, ViewState::new(), |_| {}, None, (None, end)),
             ))
     }
 }
@@ -960,6 +963,7 @@ impl<const WINDOW: bool> nsh_core::element::Component for Counted<WINDOW> {
             row: signal(None),
             targets: None,
         };
+        let end = HeaderEnd::mounted();
         view().size_full().flex_col().child(typing_view::header(
             header.navigation,
             header.admitted,
@@ -977,6 +981,7 @@ impl<const WINDOW: bool> nsh_core::element::Component for Counted<WINDOW> {
                 ViewState::new(),
                 |_| {},
                 None,
+                (None, end),
             ),
         ))
     }

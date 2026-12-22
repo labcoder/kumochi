@@ -31,10 +31,10 @@ pub(super) mod surface;
 const BUDGET: u64 = 64 * 1024 * 1024;
 /// What every device charges at open, worked by hand: its record buffer, 6,000 records and the
 /// hold line's and the backing's one of 64 bytes each, the line's slot of 77,824 vertices of 28
-/// bytes, 245,760 indices of 4 and 2 pieces of 32, and the backing's slot of 256 vertices of 28
-/// bytes, 768 indices of 4 and 4 pieces of 32.
+/// bytes, 245,760 indices of 4 and 2 pieces of 32, and the backing's slot of 240 vertices of 28
+/// bytes, 720 indices of 4 and 8 pieces of 32.
 pub(super) const OPEN_BYTES: u64 =
-    6_002 * 64 + 77_824 * 28 + 245_760 * 4 + 2 * 32 + 256 * 28 + 768 * 4 + 4 * 32;
+    6_002 * 64 + 77_824 * 28 + 245_760 * 4 + 2 * 32 + 240 * 28 + 720 * 4 + 8 * 32;
 /// An 8 by 8 target: four samples and the resolved pixel, four bytes each.
 const TARGET_8_BYTES: u64 = 8 * 8 * 4 * 5;
 /// A 1 by 1 target.
