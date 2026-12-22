@@ -1950,6 +1950,8 @@ mod tests {
         // key typed inside a batch or a frame's callbacks (a nested run loop).
         assert!(!press(Flags::Command));
         assert!(!key(49, " ", Flags::Control));
+        // Space with no text field holding the keyboard (no window here).
+        assert!(!key(49, " ", Flags::empty()));
         assert!(!key(51, "\u{7f}", Flags::empty()));
         assert!(!key(36, "\r", Flags::empty()));
         surface.applying.set(true);
@@ -1958,21 +1960,26 @@ mod tests {
         surface.ticking.set(1);
         assert!(!press(Flags::empty()));
         surface.ticking.set(0);
-        assert!(key(49, " ", Flags::empty()));
-        assert!(surface.queued.borrow().is_empty());
-        surface.mounter.borrow_mut().views.remove(&21);
-        waiting();
-        // A batch sent but not drained yet comes too, behind the waiting one.
+        // A batch sent but not drained yet comes too, behind the waiting one:
+        // it puts a view into the view the waiting batch makes.
         let (tx, rx) = crossbeam_channel::unbounded();
         *surface.rx.borrow_mut() = Some(rx);
-        let item = MountItem::Create {
-            id: 22,
-            kind: ViewKind::View,
-        };
-        tx.send(Message::Batch(MountBatch { items: vec![item] }, None, Default::default()))
+        let items = vec![
+            MountItem::Create {
+                id: 22,
+                kind: ViewKind::View,
+            },
+            MountItem::Insert {
+                parent: 21,
+                child: 22,
+                before: None,
+            },
+        ];
+        tx.send(Message::Batch(MountBatch { items }, None, Default::default()))
             .expect("the surface's channel");
         assert!(press(Flags::empty()));
-        assert!(surface.mounter.borrow().views.contains_key(&22));
+        let parent = surface.mounter.borrow().views[&22].parent_view().map(|v| v.id());
+        assert_eq!(parent, Some(21));
         assert!(surface.queued.borrow().is_empty());
     }
 
