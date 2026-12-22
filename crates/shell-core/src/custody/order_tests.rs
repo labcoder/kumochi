@@ -676,7 +676,9 @@ impl World {
                 };
                 let facts = self.facts(Some(WORKING));
                 let before = format!("{:?}", self.c);
-                let pressed = self.c.confirm(self.editors[i].source, &offer, &facts);
+                let pressed = self
+                    .c
+                    .confirm(self.editors[i].source, &offer, Kind::Plain, &facts);
                 if matches!(pressed, Pressed::Send(_)) {
                     self.offer = None;
                 }

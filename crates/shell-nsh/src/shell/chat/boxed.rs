@@ -403,6 +403,7 @@ impl Model {
                     why,
                     write,
                     from,
+                    kind: _,
                 } => {
                     self.box_write(write);
                     if let (Field::Card, SlotKey::Task(thread)) = (from, slot) {
@@ -597,14 +598,23 @@ impl Model {
         let (kind, target) = (owed.permit.as_ref())
             .map(|permit| (permit.kind(), permit.target()))
             .expect("a drained send holds its permit");
-        if kind != Kind::Pictured {
-            return if self.write_permit(shell, owed.take(), (source, route), words, consent) {
-                Decided::Sent
-            } else {
-                Decided::Nothing
-            };
-        }
         let editor = source.editor;
+        match kind {
+            Kind::Plain | Kind::Canned => {
+                return if self.write_permit(shell, owed.take(), (source, route), words, consent) {
+                    Decided::Sent
+                } else {
+                    Decided::Nothing
+                };
+            }
+            // shortcut: the link can't carry an image yet, so nothing goes; its own write comes
+            // with the link's send, before `ATTACH_IMAGES`.
+            Kind::Attached => {
+                self.unsent(owed, editor, Some(Text::TurnNotSent));
+                return Decided::Nothing;
+            }
+            Kind::Pictured => {}
+        }
         if self.runs.thread() != target {
             self.unsent(owed, editor, Some(Text::TurnNotSent));
             return Decided::Nothing;
@@ -703,7 +713,7 @@ pub(crate) fn kept(keep: custody::Keep) -> Text {
         custody::Keep::Busy => Text::TurnBusy,
         custody::Keep::Held => Text::TurnUnsentHeld,
         custody::Keep::Sent => Text::TurnAlreadySent,
-        custody::Keep::Unpictured => Text::TurnNotSent,
+        custody::Keep::Changed => Text::TurnNotSent,
     }
 }
 
@@ -905,8 +915,8 @@ impl Shell {
         if !confirm && !m.compose.free() {
             return Decided::Nothing;
         }
-        // A ticked check presses pictured, so custody decides it like any press and a resume once
-        // a settle dropped the check is `Unpictured`, never plain.
+        // A ticked check presses pictured, so custody decides it like any press and a resume or
+        // confirm once a settle dropped the check is `Changed`, never plain.
         let kind = if route == Route::Box && m.compose.screen.is_some() {
             Kind::Pictured
         } else {
@@ -930,7 +940,10 @@ impl Shell {
                     return Decided::Nothing;
                 };
                 let custody = &mut m.compose.boxes.custody;
-                (custody.confirm(source, &offer, &facts), Some(replacement))
+                (
+                    custody.confirm(source, &offer, kind, &facts),
+                    Some(replacement),
+                )
             }
             How::Confirm(offer) => {
                 let asked = m.compose.asking.take_if(|(asked, question)| {
@@ -941,7 +954,10 @@ impl Shell {
                 let Some((_, Question::Boxed(_, offer, replacement))) = asked else {
                     return Decided::Nothing;
                 };
-                (custody.confirm(source, &offer, &facts), Some(replacement))
+                (
+                    custody.confirm(source, &offer, kind, &facts),
+                    Some(replacement),
+                )
             }
         };
         // A lent target stays on its task until the brain answers the turn sent there, so only

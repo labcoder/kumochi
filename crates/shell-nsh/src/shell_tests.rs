@@ -1841,6 +1841,7 @@ fn a_refused_chat_read_closes_its_pair_and_withdraws_history_immediately() {
 #[test]
 fn contended_chat_reads_leave_the_pair_and_slots_available_for_one_retry() {
     use kumochi_shell_core::link::fixture::{attended, connected, next, patient, with_outbox_held};
+    use kumochi_shell_core::runs::MODEL_READ_RETRY;
 
     let pipe = attended("chat-read-retry");
     let pair = connected(next(&patient(pipe.events.clone())));
@@ -1869,8 +1870,8 @@ fn contended_chat_reads_leave_the_pair_and_slots_available_for_one_retry() {
             .chat
             .read(|threads, _, _| assert!(!threads.owns_request(1)));
     });
-    let [retry]: [Instant; 1] = wakes(&shell).try_into().expect("only one retry wake");
-    assert!(retry > now);
+    let retry = now + Duration::from_millis(16);
+    assert_eq!(wakes(&shell), [now + MODEL_READ_RETRY, retry]);
     shell.chat_settle(retry);
     shell.chat.read(|threads, _, _| {
         assert!(
