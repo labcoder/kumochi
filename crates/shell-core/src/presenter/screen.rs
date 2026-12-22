@@ -402,7 +402,8 @@ impl Presenter {
         }
     }
 
-    /// A switch while an overlay is shown clears the overlay batch, never the run or screen marks.
+    /// A switch clears the overlays that were shown over the last app, never the run, screen marks
+    /// or an overlay still to show: that one shows over the new app.
     /// # Errors
     /// [`Broken`] when a frame held behind a cleared scene's admission can't be mirrored.
     pub fn app_switched(&mut self, now: Instant) -> Result<Vec<Effect>, Broken> {
@@ -411,20 +412,34 @@ impl Presenter {
         }
         self.clear_frozen_overlays();
         let mut out = Out::default();
-        let overlays = self.scenes_on(Surface::Overlay, |_| true);
-        self.clear_scenes(overlays, now, &mut out)?;
+        let shown = self.shown_overlays();
+        self.clear_scenes(shown, now, &mut out)?;
         Ok(out.finish())
     }
 
     /// Only a shown overlay or one still retained by the stage wants the hook.
     pub fn overlays(&self) -> bool {
+        self.frames.borrow().retains_overlay() || !self.shown_overlays().is_empty()
+    }
+
+    /// The live overlays on screen that a shown overlay has painted.
+    fn shown_overlays(&self) -> Vec<SceneId> {
         let frames = self.frames.borrow();
-        frames.retains_overlay()
-            || frames.on_screen().into_iter().flatten().any(|id| {
-                self.scenes
-                    .get(&id)
-                    .is_some_and(|scene| scene.state.view().header().surface == Surface::Overlay)
+        frames
+            .on_screen()
+            .into_iter()
+            .flatten()
+            .filter(|id| {
+                self.scenes.get(id).is_some_and(|scene| {
+                    let state = scene.state.view();
+                    // shortcut: a later step's paint is a new one, so one past its first step
+                    // counts as painted; keep each scene's first paint if two steps landing
+                    // before it are ever seen to lose a drawing.
+                    state.header().surface == Surface::Overlay
+                        && (frames.painted(*id).is_some() || state.activated() > 1)
+                })
             })
+            .collect()
     }
 
     /// Clears every screen scene as the shell's own clear, and lets the frames held behind one

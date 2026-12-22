@@ -87,7 +87,7 @@ pub(super) struct SavedServer {
     pub(super) endpoint: LoopbackEndpoint,
     pub(super) model: LocalModelId,
     pub(super) tag: ConnectionTag,
-    /// Whether the user said this model takes pictures. Not part of the server's identity: the
+    /// Whether the user said yes to sending it pictures. Not part of the server's identity: the
     /// model list can only take it back, and turning it off takes effect before any check answers.
     pub(super) pictures: bool,
 }
@@ -158,8 +158,8 @@ impl Brain {
     }
 
     /// Checks the server the settings saved, if they name one, at the address `endpoint` makes of
-    /// its text. Called at start, before any shell connects; an address it refuses is never
-    /// contacted.
+    /// its text. Called at start, before the brain serves shell requests; an address it refuses is
+    /// never contacted.
     pub(super) fn check_saved_server(
         &mut self,
         endpoint: impl FnOnce(&str) -> Result<LoopbackEndpoint, Failure>,

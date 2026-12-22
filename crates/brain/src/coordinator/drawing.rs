@@ -215,7 +215,7 @@ impl Coordinator {
             self.drawing_output(
                 Output {
                     effects: vec![Effect::Store(StoreOp::ClearScenes { scenes })],
-                    calls: Vec::new(),
+                    ..Output::default()
                 },
                 &mut effects,
             );
@@ -317,6 +317,7 @@ impl Coordinator {
     }
 
     fn apply_drawing_output(&mut self, output: Output, effects: &mut Vec<Effect>) {
+        self.dismiss_from_key_digest(&output.dismissed);
         for effect in output.effects {
             if let Effect::Data(message) = &effect
                 && let Some(thread) = scene_id(message).and_then(|scene| self.drawing.thread(scene))
@@ -612,18 +613,21 @@ impl Coordinator {
         }
     }
 
-    /// Some of `scenes` was cleared, so a live run whose first round carried it can't resend it.
-    pub(super) fn revoke_key_digest(&mut self, scenes: &[SceneId]) {
+    /// The user or the shell clears the scenes `cleared` picks, which are still as they were.
+    pub(super) fn clears_from_key_digest(&mut self, cleared: impl Fn(SceneId) -> bool) {
+        let left = self.drawing.listable(cleared);
+        self.dismiss_from_key_digest(&left);
+    }
+
+    /// Scenes left the screen from these states: a live run whose first round listed one so goes
+    /// on without watching it.
+    fn dismiss_from_key_digest(&mut self, left: &[crate::drawing::PrivateScene]) {
         if let Some(carried) = self
             .current
             .live_mut()
             .and_then(|run| run.key_digest.as_mut())
-            && carried
-                .scenes
-                .iter()
-                .any(|held| scenes.contains(&held.scene))
         {
-            carried.revoked = true;
+            carried.dismissed(left);
         }
     }
 
@@ -650,7 +654,7 @@ impl Coordinator {
         self.drawing_output(
             Output {
                 effects: retried,
-                calls: Vec::new(),
+                ..Output::default()
             },
             effects,
         );

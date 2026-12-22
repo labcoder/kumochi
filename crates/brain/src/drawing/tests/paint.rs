@@ -683,6 +683,61 @@ fn a_first_step_laid_out_behind_an_owed_clear_is_written_once_when_it_commits() 
 }
 
 #[test]
+fn only_a_first_step_that_will_be_written_waits_for_an_owed_clear() {
+    // Beside a kept drawing of 30 circles, 43 never fit and 13 more don't.
+    for (count, unchecked, error) in [
+        (43, false, TOO_MUCH),
+        (13, false, TOO_MUCH),
+        (12, true, None),
+    ] {
+        let mut drawing = Drawing {
+            defer_preparation: true,
+            ..Drawing::default()
+        };
+        let mut store = Store::default();
+        for (id, scene, step) in [
+            ("c1", "s1", circles("one", 0, 30)),
+            ("c2", "s2", circles("one", 0, 2)),
+        ] {
+            store.run(&mut drawing, call(1, id, args(scene, &[step])));
+        }
+        let out = drawing
+            .handle(call(1, "c3", args("s3", &[circles("one", 0, count)])))
+            .expect("a fresh call");
+        let answer = store.answer(&sent(&out).expect("the lookup").1);
+        let layout = job(&reply(&mut drawing, &out, Ok(answer)));
+        let clear = Input::ClearScenes {
+            scenes: vec![SceneId(2)],
+        };
+        drawing.handle(clear).expect("a named clear");
+        let laid = if unchecked {
+            Input::Prepared {
+                serial: layout.serial,
+                outcome: Prepared::Failed,
+            }
+        } else {
+            layout.run()
+        };
+        let out = drawing.handle(laid).expect("the layout");
+        assert_eq!(
+            trace(&out)
+                .iter()
+                .filter(|line| line.starts_with("write"))
+                .count(),
+            0
+        );
+        let ends: Vec<_> = out.calls.iter().map(|end| end.error.clone()).collect();
+        let (now, later): (&[_], &[&str]) = match error {
+            Some(_) => (&[error], &[]),
+            None => (&[], &["write step 1"]),
+        };
+        assert_eq!(ends, now, "{count}: while the clear is owed");
+        assert_eq!(drawing.settled(), later.is_empty(), "{count}");
+        assert_eq!(trace(&drawing.clears_pending(0)), later, "{count}");
+    }
+}
+
+#[test]
 fn a_first_step_held_behind_an_owed_clear_ends_at_once_when_cancelled() {
     // A deleted thread's step is dropped, so what its call still had queued comes before a begin.
     let dropped = CallError::Step(StepError::new(ErrorCode::BeforeBegin));

@@ -208,9 +208,14 @@ mod tests {
     #[test]
     fn the_hook_starts_with_the_first_drawing_and_stops_with_the_last_once_each() {
         let (presenter, _) = painter_fixture(Box::new(Charged(0)));
+        let paint = || {
+            let frames = presenter.frames();
+            frames.borrow_mut().shown = true;
+            assert!(!frames.borrow().paint(|_, _| Ok::<_, ()>(())));
+        };
         let mut switch = AppSwitch::new(OURS);
         assert_eq!(switch.update(&presenter), None);
-        presenter.frames().borrow_mut().shown = true;
+        paint();
         assert_eq!(switch.update(&presenter), Some(Hook::Start));
         assert!(!switch.front(EDITOR));
         assert_eq!(switch.update(&presenter), None);
@@ -218,7 +223,7 @@ mod tests {
         assert_eq!(switch.update(&presenter), Some(Hook::Stop));
         assert_eq!(switch.update(&presenter), None);
         assert!(!switch.front(EDITOR));
-        presenter.frames().borrow_mut().shown = true;
+        paint();
         assert_eq!(switch.update(&presenter), Some(Hook::Start));
         assert!(!switch.front(BROWSER));
         assert!(switch.front(EDITOR));
