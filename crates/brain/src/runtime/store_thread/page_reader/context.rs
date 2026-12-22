@@ -258,7 +258,7 @@ pub(super) fn read(
                                     key.run,
                                     picture.as_ref(),
                                     &drawings,
-                                    BOUND,
+                                    arrived.window().limits(snapshot.origin),
                                 ))
                             })
                             .map_err(StoreError::from);
@@ -434,6 +434,7 @@ pub(super) fn read_job(
                         JobKind::Title => Ok(read.first_ask(key.thread)?.map(|ask| JobAsk {
                             generation: ask.generation,
                             built: Built {
+                                left_out: false,
                                 request: crate::jobs::title_request(&snapshot, &ask.text),
                                 sources: vec![key.thread],
                             },

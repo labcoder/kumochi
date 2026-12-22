@@ -153,6 +153,7 @@ impl Accounts {
             | ErrorKey::LocalMoved
             | ErrorKey::LocalNotAnswering
             | ErrorKey::LocalModelGone
+            | ErrorKey::LocalTooLong
             | ErrorKey::ImageUnreadable
             | ErrorKey::ImageBusy
             | ErrorKey::ImageModelChanged

@@ -81,6 +81,7 @@ fn built_from(key: BuildKey, tools: Vec<ToolSchema>, sources: Vec<ThreadId>) -> 
             help_instructions: None,
         }),
         result: Ok(Built {
+            left_out: false,
             request: crate::context::ModelRequest {
                 tools,
                 ..super::request()

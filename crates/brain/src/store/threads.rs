@@ -103,6 +103,28 @@ impl Store {
         Ok(thread.map(|thread| ThreadId(row_id(thread))))
     }
 
+    /// Says in a live `thread` that its older turns no longer fit its local model's context, once
+    /// until its model changes. Whether it was said now.
+    ///
+    /// # Errors
+    /// Fails when SQLite fails.
+    pub(crate) fn note_older_left_out(&mut self, thread: ThreadId) -> Result<bool, StoreError> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let noted = tx.execute(
+            "INSERT INTO events (thread, run, kind, created_ms)
+             SELECT id, NULL, 'older_left_out', ?2 FROM threads
+             WHERE id = ?1 AND state = 'live'
+             AND (SELECT kind FROM events WHERE thread = ?1
+                  AND kind IN ('older_left_out', 'model_changed')
+                  ORDER BY id DESC LIMIT 1) IS NOT 'older_left_out'",
+            params![sql_id(thread.0, StoreError::NoThread)?, now_ms()],
+        )?;
+        tx.commit()?;
+        Ok(noted == 1)
+    }
+
     /// Stores a live thread's model and effort, or clears them with `None` so each later run
     /// uses the global default, and advances its revision in the same transaction. Kumo's main
     /// chat takes this write like any task, and a change leaves a line in it. Answers what was

@@ -19,6 +19,7 @@ use crate::connections::local::endpoint::LoopbackEndpoint;
 use crate::connections::local::{Failure, Named, named};
 use crate::connections::model::budget::Budget;
 use crate::connections::model::fence::Fence;
+use crate::context::window::Window;
 use crate::coordinator::{Availability, Input, LocalArrival, Ready};
 use crate::engines::local::LocalEngine;
 use crate::engines::{self, Engine, RunRequest};
@@ -30,6 +31,9 @@ pub(super) struct LocalServer {
     model: LocalModelId,
     /// Its saver says its model takes pictures, and its list didn't say it reads text alone.
     pictures: bool,
+    window: Window,
+    /// Its list gave no context size, so it's asked for what the model is loaded with.
+    unsized_list: bool,
     pub(super) fence: Fence,
 }
 
@@ -43,6 +47,17 @@ impl LocalServer {
         self.name().tag.0 == local.tag
             && self.endpoint == local.endpoint
             && self.model == local.model
+    }
+
+    /// What a turn that arrives now carries of it.
+    fn arrival(&self) -> LocalArrival {
+        LocalArrival {
+            tag: self.name().tag.0,
+            endpoint: self.endpoint,
+            model: self.model.clone(),
+            screen: false,
+            window: self.window,
+        }
     }
 
     fn name(&self) -> Named {
@@ -171,12 +186,14 @@ impl Brain {
             .local
             .server
             .as_ref()
-            .filter(|server| local.is_some_and(|local| server.matches(local)))
+            .zip(local)
+            .filter(|(server, local)| server.matches(local))
         {
-            Some(server) => Box::new(LocalEngine::new(
+            Some((server, local)) => Box::new(LocalEngine::new(
                 server.endpoint,
                 server.name().slug,
                 server.model.clone(),
+                local.window.answer(),
                 Budget::default(),
                 server.fence.clone(),
             )),
@@ -274,8 +291,27 @@ impl Brain {
         let events = self.account.reads_tx.clone();
         let (endpoint, model) = (saved.endpoint, saved.model.clone());
         let task = tokio::spawn(async move {
-            let result = catalog::lists(endpoint, &probe, &Budget::default(), &model).await;
+            let budget = Budget::default();
+            let found = catalog::lists(endpoint, &probe, &budget, &model).await;
+            let result = found.map(|(listed, _)| listed);
+            let serves = matches!(result, Ok(Listed::TextOnly | Listed::Yes));
             events.send(Event::LocalChecked { generation, result }).ok();
+            if let (true, Ok((_, listed))) = (serves, found) {
+                let loaded = match listed {
+                    Some(_) => listed,
+                    None => catalog::loaded(endpoint, &probe, &budget, &model)
+                        .await
+                        .unwrap_or(None),
+                };
+                let window = Window::of(loaded);
+                events
+                    .send(Event::LocalWindow {
+                        generation,
+                        window,
+                        listed: listed.is_some(),
+                    })
+                    .ok();
+            }
         });
         self.local.check = Some(LocalCheck {
             generation,
@@ -342,6 +378,8 @@ impl Brain {
                         endpoint: saved.endpoint,
                         model: saved.model,
                         pictures,
+                        window: Window::of(None),
+                        unsized_list: false,
                         fence,
                     }),
                 };
@@ -354,6 +392,42 @@ impl Brain {
         self.report_local(Availability::Unavailable(reason), link)
     }
 
+    /// The context size of the server checked under `generation`, for every turn that arrives from
+    /// now on; a run keeps the size it arrived with. `listed` says its model list gave it.
+    pub(super) fn local_window(&mut self, generation: u64, window: Window, listed: bool) {
+        if generation != self.local.generation {
+            return;
+        }
+        if let Some(server) = &mut self.local.server {
+            (server.window, server.unsized_list) = (window, !listed);
+            let arrival = server.arrival();
+            self.coordinator.set_local_arrival(Some(arrival));
+        }
+    }
+
+    /// Asks a server whose list gives no context size what its model is loaded with, once a round
+    /// has had it loaded. A server that doesn't answer keeps the size it had.
+    pub(super) fn ask_local_window(&self) {
+        let Some(server) = self.local.server.as_ref().filter(|s| s.unsized_list) else {
+            return;
+        };
+        let (endpoint, fence, model) =
+            (server.endpoint, server.fence.clone(), server.model.clone());
+        let (generation, events) = (self.local.generation, self.account.reads_tx.clone());
+        tokio::spawn(async move {
+            if let Ok(size) = catalog::loaded(endpoint, &fence, &Budget::default(), &model).await {
+                let window = Window::of(size);
+                events
+                    .send(Event::LocalWindow {
+                        generation,
+                        window,
+                        listed: false,
+                    })
+                    .ok();
+            }
+        });
+    }
+
     /// Tells the coordinator what the local route can do now, its hold fence applied first.
     fn report_local(
         &mut self,
@@ -361,12 +435,7 @@ impl Brain {
         link: Option<&mut Link<'_, '_>>,
     ) -> Result<(), Full> {
         let arrival = match (&now, self.local.server.as_ref()) {
-            (Availability::Ready(_), Some(server)) => Some(LocalArrival {
-                tag: server.name().tag.0,
-                endpoint: server.endpoint,
-                model: server.model.clone(),
-                screen: false,
-            }),
+            (Availability::Ready(_), Some(server)) => Some(server.arrival()),
             _ => None,
         };
         self.coordinator.set_local_arrival(arrival);
@@ -406,6 +475,8 @@ impl Brain {
                 endpoint,
                 model,
                 pictures: false,
+                window: Window::of(Some(32_768)),
+                unsized_list: false,
                 fence: Fence::default(),
             })
             .ready();

@@ -113,6 +113,7 @@ fn built(choice: Option<&str>, tools: Vec<ToolSchema>) -> Input {
             help_instructions: None,
         }),
         result: Ok(Built {
+            left_out: false,
             request: ModelRequest {
                 choice: None,
                 instructions: String::new(),
@@ -674,6 +675,7 @@ fn note_local(core: &mut Coordinator, input: &Input) {
             )
             .unwrap(),
             screen: false,
+            window: crate::context::window::Window::of(Some(32_768)),
         }));
     }
 }

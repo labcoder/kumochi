@@ -162,6 +162,9 @@ pub enum ErrorKey {
     /// The model a task was set to isn't the one the model server on this computer serves now, or
     /// the server doesn't list it. Appended.
     LocalModelGone,
+    /// The message alone is more than the context of the model on this computer holds, so nothing
+    /// was sent. Appended.
+    LocalTooLong,
 }
 
 macro_rules! catalog {
@@ -262,6 +265,7 @@ impl ErrorKey {
         // This computer's newest
         LocalNotAnswering,
         LocalModelGone,
+        LocalTooLong,
     }
 }
 

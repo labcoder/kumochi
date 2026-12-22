@@ -395,6 +395,7 @@ fn stored_rows(state: &Threads, cx: &App) -> Rc<[Row]> {
                     | PageEventKind::ModelChanged { .. }
                     | PageEventKind::TaskStopped { .. }
                     | PageEventKind::TurnsLeftOut
+                    | PageEventKind::OlderLeftOut
             )
         })
         .map(|event| {
@@ -546,7 +547,8 @@ fn row(
         | PageEventKind::ToolCall { .. }
         | PageEventKind::ModelChanged { .. }
         | PageEventKind::TaskStopped { .. }
-        | PageEventKind::TurnsLeftOut => None,
+        | PageEventKind::TurnsLeftOut
+        | PageEventKind::OlderLeftOut => None,
     };
     let text = match *kind {
         PageEventKind::TaskDeleted => strings.get(Text::ThreadDeleted),

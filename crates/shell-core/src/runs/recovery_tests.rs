@@ -11,7 +11,7 @@ use super::{Applied, Refused, Runs};
 
 /// The keys a sign-in or local server failure explains a named run's failure with, written out here
 /// rather than read from the code under test. `TurnRefused` has no run, so it isn't one.
-const RECONNECT: [ErrorKey; 13] = [
+const RECONNECT: [ErrorKey; 14] = [
     ErrorKey::SessionEnded,
     ErrorKey::AccountRefused,
     ErrorKey::SignInNeeded,
@@ -21,6 +21,7 @@ const RECONNECT: [ErrorKey; 13] = [
     ErrorKey::RenewalUnconfirmed,
     ErrorKey::LocalNotAnswering,
     ErrorKey::LocalModelGone,
+    ErrorKey::LocalTooLong,
     ErrorKey::LocalMoved,
     ErrorKey::LocalUnfinished,
     ErrorKey::LocalRefused,

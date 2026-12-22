@@ -116,7 +116,7 @@ fn a_committed_choice_or_default_tells_the_shell_its_chat_changed() {
         assert_eq!(core.handle(set(refused.clone())), Ok(vec![answer(refused)]));
     }
     assert_eq!(
-        core.handle(Input::DefaultModelNoted { thread: MAIN }),
+        core.handle(Input::LineNoted { thread: MAIN }),
         Ok(vec![Effect::Data(DataToShell::EventsChanged {
             thread: MAIN
         })])

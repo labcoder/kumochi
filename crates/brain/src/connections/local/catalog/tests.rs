@@ -8,7 +8,9 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
 
-use super::{CATALOG_DEADLINE, Entry, Listed, MAX_CATALOG_BYTES, MAX_LISTED, listed, lists};
+use super::{
+    CATALOG_DEADLINE, Entry, Listed, MAX_CATALOG_BYTES, MAX_LISTED, listed, lists, loaded,
+};
 use crate::connections::local::Failure;
 use crate::connections::local::endpoint::LoopbackEndpoint;
 use crate::connections::model::budget::Budget;
@@ -113,6 +115,7 @@ async fn each_recorded_server_lists_its_exact_ids_from_the_exact_request() {
         Ok(vec![Entry {
             id: "local-model".to_owned(),
             text_only: true,
+            context: Some(256),
         }])
     );
     let request = timeout(BOUND, server)
@@ -135,10 +138,11 @@ async fn each_recorded_server_lists_its_exact_ids_from_the_exact_request() {
     );
 }
 
-fn not_text_only(id: &str) -> Entry {
+fn not_text_only(id: &str, context: Option<u32>) -> Entry {
     Entry {
         id: id.to_owned(),
         text_only: false,
+        context,
     }
 }
 
@@ -149,13 +153,13 @@ fn not_text_only(id: &str) -> Entry {
 async fn each_recorded_vision_server_lists_its_vision_model_as_not_text_only() {
     assert_eq!(
         listing(LLAMA_VISION.to_vec()).await,
-        Ok(vec![not_text_only("local-model")])
+        Ok(vec![not_text_only("local-model", Some(16_384))])
     );
     assert_eq!(
         listing(OLLAMA_VISION.to_vec()).await,
         Ok(vec![
-            not_text_only("local-text:latest"),
-            not_text_only("local-model:latest")
+            not_text_only("local-text:latest", None),
+            not_text_only("local-model:latest", None)
         ])
     );
     assert_eq!(
@@ -179,7 +183,7 @@ async fn a_model_is_listed_only_by_its_exact_id() {
         let (listener, endpoint) = listener().await;
         let server = serve(listener, OLLAMA.to_vec());
         let found = lists(endpoint, &Fence::default(), &Budget::default(), &id(model)).await;
-        assert_eq!(found, Ok(expected), "{model}");
+        assert_eq!(found, Ok((expected, None)), "{model}");
         timeout(BOUND, server)
             .await
             .expect("served")
@@ -246,6 +250,10 @@ fn id(model: &str) -> LocalModelId {
 }
 
 async fn listed_as(response: Vec<u8>, model: &str) -> Result<Listed, Failure> {
+    sized_as(response, model).await.map(|(listed, _)| listed)
+}
+
+async fn sized_as(response: Vec<u8>, model: &str) -> Result<(Listed, Option<u32>), Failure> {
     let (listener, endpoint) = listener().await;
     let server = serve(listener, response);
     let found = lists(endpoint, &Fence::default(), &Budget::default(), &id(model)).await;
@@ -254,6 +262,100 @@ async fn listed_as(response: Vec<u8>, model: &str) -> Result<Listed, Failure> {
         .expect("served")
         .expect("server");
     found
+}
+
+/// A model's context is the size llama-server's `meta` gives its own entry, the smallest when it's
+/// listed twice; one in any other shape gives none and refuses nothing.
+#[tokio::test]
+async fn a_model_is_sized_by_its_own_meta() {
+    for (data, expected) in [
+        (
+            r#"{"id":"m","meta":{"n_ctx":8192,"n_ctx_train":131072}}"#,
+            Some(8_192),
+        ),
+        (r#"{"meta":{"n_ctx":8192},"id":"m"}"#, Some(8_192)),
+        (
+            r#"{"id":"m","meta":{"n_ctx":8192}},{"id":"m","meta":{"n_ctx":4096}}"#,
+            Some(4_096),
+        ),
+        (
+            r#"{"id":"m","meta":{"n_ctx":4096}},{"id":"m"}"#,
+            Some(4_096),
+        ),
+        (
+            r#"{"id":"m","meta":{"n_ctx":9},"meta":{"n_ctx":7}}"#,
+            Some(7),
+        ),
+        (r#"{"id":"x","meta":{"n_ctx":8192}},{"id":"m"}"#, None),
+        (r#"{"id":"m"}"#, None),
+        (r#"{"id":"m","meta":null}"#, None),
+        (r#"{"id":"m","meta":{}}"#, None),
+        (r#"{"id":"m","meta":{"n_ctx":null}}"#, None),
+        (r#"{"id":"m","meta":{"n_ctx":-1}}"#, None),
+        (r#"{"id":"m","meta":{"n_ctx":1.5}}"#, None),
+        (r#"{"id":"m","meta":{"n_ctx":4294967296}}"#, None),
+        (r#"{"id":"m","meta":{"n_ctx":"8192"}}"#, None),
+        (r#"{"id":"m","meta":[8192]}"#, None),
+    ] {
+        let found = sized_as(ok(&format!(r#"{{"data":[{data}]}}"#)), "m").await;
+        assert_eq!(found, Ok((Listed::Yes, expected)), "{data}");
+    }
+}
+
+/// Ollama's `/api/ps` in its documented shape: the loaded model's own size, asked for on the same
+/// server under the list's limits. A model that isn't loaded, or a server that isn't Ollama, gives
+/// none.
+#[tokio::test]
+async fn ollama_says_what_a_loaded_models_context_is() {
+    let documented = r#"{"models":[{"name":"m:latest","model":"m:latest","size":6591830464,"digest":"a2af6cc3eb7f","details":{"parent_model":"","format":"gguf","family":"gemma3","families":["gemma3"],"parameter_size":"4.3B","quantization_level":"Q4_K_M"},"expires_at":"2025-10-17T16:47:07.93355-07:00","size_vram":5333539264,"context_length":32768}]}"#;
+    let crowd = |count: usize| {
+        let models = vec![r#"{"model":"m:latest","context_length":7}"#; count].join(",");
+        format!(r#"{{"models":[{models}]}}"#)
+    };
+    for (body, model, expected) in [
+        (documented.to_owned(), "m:latest", Ok(Some(32_768))),
+        (documented.to_owned(), "m", Ok(None)),
+        (r#"{"models":[]}"#.to_owned(), "m:latest", Ok(None)),
+        (
+            r#"{"models":[{"model":"m:latest"}]}"#.to_owned(),
+            "m:latest",
+            Ok(None),
+        ),
+        (crowd(MAX_LISTED), "m:latest", Ok(Some(7))),
+        (crowd(MAX_LISTED + 1), "m:latest", Err(Failure::Protocol)),
+        (
+            r#"{"models":{}}"#.to_owned(),
+            "m:latest",
+            Err(Failure::Protocol),
+        ),
+        (
+            r#"{"data":[]}"#.to_owned(),
+            "m:latest",
+            Err(Failure::Protocol),
+        ),
+        (String::new(), "m:latest", Err(Failure::Protocol)),
+    ] {
+        let (listener, endpoint) = listener().await;
+        let server = serve(listener, ok(&body));
+        let found = loaded(endpoint, &Fence::default(), &Budget::default(), &id(model)).await;
+        assert_eq!(found, expected, "{model} {}", &body[..body.len().min(80)]);
+        let request = timeout(BOUND, server)
+            .await
+            .expect("served")
+            .expect("server");
+        assert!(request.starts_with(b"GET /api/ps HTTP/1.1\r\nHost: 127.0.0.1:"));
+    }
+    let (listener, endpoint) = listener().await;
+    let server = serve(
+        listener,
+        b"HTTP/1.1 404 X\r\nContent-Length: 0\r\n\r\n".to_vec(),
+    );
+    let found = loaded(endpoint, &Fence::default(), &Budget::default(), &id("m")).await;
+    assert_eq!(found, Err(Failure::Refused { status: 404 }));
+    timeout(BOUND, server)
+        .await
+        .expect("served")
+        .expect("server");
 }
 
 /// Only the saved model's own modalities, when given and naming no `image` exactly, list it as
@@ -495,6 +597,9 @@ async fn a_server_retired_mid_list_is_closed() {
 /// A listed id can be a path, so an entry prints only its length.
 #[test]
 fn a_listed_model_prints_no_id() {
-    let entry = not_text_only("/home/Zebra-7731/m.gguf");
-    assert_eq!(format!("{entry:?}"), "Entry { id: 23, text_only: false }");
+    let entry = not_text_only("/home/Zebra-7731/m.gguf", None);
+    assert_eq!(
+        format!("{entry:?}"),
+        "Entry { id: 23, text_only: false, context: None }"
+    );
 }

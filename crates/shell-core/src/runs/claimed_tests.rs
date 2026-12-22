@@ -156,6 +156,7 @@ fn custody_hears_each_end_that_returns_words_as_its_own_and_any_other_as_the_run
         ErrorKey::RenewalUnconfirmed,
         ErrorKey::LocalNotAnswering,
         ErrorKey::LocalModelGone,
+        ErrorKey::LocalTooLong,
     ];
     let unproven = [
         ErrorKey::LocalMoved,

@@ -64,6 +64,7 @@ fn built(key: BuildKey, sources: Vec<ThreadId>) -> Input {
             help_instructions: None,
         }),
         result: Ok(Built {
+            left_out: false,
             request: crate::context::ModelRequest {
                 tools: crate::context::tools(Origin::Task(T)),
                 ..super::request()

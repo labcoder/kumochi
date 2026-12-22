@@ -5,7 +5,7 @@
 
 use std::collections::BTreeSet;
 
-use kumochi_protocol::message::{ConnectionKind, ModelSlug, RunId, ThreadId};
+use kumochi_protocol::message::{ConnectionKind, ErrorKey, ModelSlug, RunId, ThreadId};
 
 use super::inline::Inline;
 use super::{Coordinator, Effect, SendKey, Stale, StoreOp};
@@ -80,6 +80,7 @@ impl ContextBuilt {
             key: build.key,
             snapshot: None,
             result: Ok(Built {
+                left_out: false,
                 request: crate::context::ModelRequest {
                     choice: None,
                     instructions: String::new(),
@@ -255,6 +256,14 @@ impl Coordinator {
             .then_some((route.tag, motion))
     }
 
+    /// Whether the current run is a local server's to answer.
+    pub(crate) fn answers_locally(&self) -> bool {
+        self.current
+            .live()
+            .and_then(|run| run.route)
+            .is_some_and(|route| route.kind == ConnectionKind::LocalChat)
+    }
+
     /// The tag of the local route the current run's admitted build answers on, while that route
     /// is still ready under it; `None` for anything else, a job included, since a local run starts
     /// none.
@@ -414,7 +423,20 @@ impl Coordinator {
             Ok(made) => Ok(made),
             Err(Unbuilt::TooLarge { room: Some(room) }) => Err(room),
             Err(Unbuilt::TooLarge { room: None }) => {
-                return self.fail(key.run, Failure::Budget, effects);
+                let local = current.snapshot.as_ref().is_some_and(|snapshot| {
+                    let choice = snapshot.choice.as_ref();
+                    choice.is_some_and(|choice| choice.connection == ConnectionKind::LocalChat)
+                });
+                // Only the first round's words never left; a later one ends an answer under way.
+                let reason = match key.round {
+                    1 => ErrorKey::LocalTooLong,
+                    _ => ErrorKey::LocalIncomplete,
+                };
+                return if local {
+                    self.fail_with(key.run, Failure::Engine, reason.into(), effects)
+                } else {
+                    self.fail(key.run, Failure::Budget, effects)
+                };
             }
             Err(Unbuilt::Failed) => return self.fail(key.run, Failure::Store, effects),
         };
@@ -494,6 +516,9 @@ impl Coordinator {
             made.request.tools.iter().any(|tool| tool.name == DRAW) || self.trusted_draw();
         let current = self.current(key.run)?;
         let thread = current.thread;
+        if made.left_out {
+            effects.push(Effect::Store(StoreOp::NoteOlderLeftOut(thread)));
+        }
         let mut request = made.request;
         if let (Some(choice), Some(effort)) = (&mut request.choice, current.effective_effort) {
             choice.effort = effort;

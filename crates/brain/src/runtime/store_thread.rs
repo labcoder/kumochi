@@ -915,9 +915,22 @@ fn serve_op(
                 .reconnect()
                 .and_then(|()| store.note_default_model(&choice))
             {
-                Ok(Some(thread)) => answer(acks, Input::DefaultModelNoted { thread }),
+                Ok(Some(thread)) => answer(acks, Input::LineNoted { thread }),
                 Ok(None) => {}
                 Err(_) => tracing::warn!("a default model's note wasn't stored"),
+            }
+            purger.op_arrived(store);
+            false
+        }
+        StoreOp::NoteOlderLeftOut(thread) => {
+            purger.op_arriving();
+            match store
+                .reconnect()
+                .and_then(|()| store.note_older_left_out(thread))
+            {
+                Ok(true) => answer(acks, Input::LineNoted { thread }),
+                Ok(false) => {}
+                Err(_) => tracing::warn!("a left-out note wasn't stored"),
             }
             purger.op_arrived(store);
             false

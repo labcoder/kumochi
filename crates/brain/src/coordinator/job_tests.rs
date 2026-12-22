@@ -129,6 +129,7 @@ fn job_built(key: JobKey, sources: &[ThreadId]) -> Input {
         result: Ok(Some(JobAsk {
             generation: G,
             built: Built {
+                left_out: false,
                 request: request(),
                 sources: sources.to_vec(),
             },
@@ -645,6 +646,7 @@ fn compact_built(key: JobKey, sources: &[ThreadId]) -> Input {
         result: Ok(Some(JobAsk {
             generation: G,
             built: Built {
+                left_out: false,
                 request: request(),
                 sources: sources.to_vec(),
             },
@@ -832,6 +834,7 @@ fn a_delete_of_a_quoted_task_voids_kumos_compaction() {
             result: Ok(Some(JobAsk {
                 generation: G,
                 built: Built {
+                    left_out: false,
                     request: request(),
                     sources: vec![MAIN, T],
                 },
@@ -1007,6 +1010,7 @@ fn run_done_on(
             help_instructions: None,
         }),
         result: Ok(Built {
+            left_out: false,
             request: request(),
             sources: vec![T],
         }),

@@ -792,6 +792,7 @@ fn a_repeat_keeps_the_identity_it_arrived_under() {
         endpoint: LoopbackEndpoint::for_tests(endpoint),
         model: kumochi_protocol::message::LocalModelId::new("local-model").expect("id"),
         screen: false,
+        window: crate::context::window::Window::of(Some(32_768)),
     };
     let a = arrival("127.0.0.1:1");
     core.handle(ready()).expect("A is ready");

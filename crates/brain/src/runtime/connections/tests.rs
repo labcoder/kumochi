@@ -1217,6 +1217,7 @@ async fn a_replaced_local_server_is_retired_before_its_replacement_is_heard() {
         endpoint,
         model: model.clone(),
         screen: false,
+        window: crate::context::window::Window::of(Some(32_768)),
     };
     assert!(asks_to_send(&brain, Some(arrival(tag)), &slug).await);
     for local in [Some(arrival(tag ^ 1)), None] {

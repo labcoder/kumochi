@@ -199,6 +199,15 @@ impl Arrived {
         self.2.clone()
     }
 
+    /// The context size of the local server it arrived under.
+    pub(crate) fn window(&self) -> crate::context::window::Window {
+        self.2
+            .as_ref()
+            .map_or(crate::context::window::Window::of(None), |local| {
+                local.window
+            })
+    }
+
     /// The tag `choice`'s kind had at arrival, which the run's stored rounds carry; `ChatGPT`'s
     /// for no choice, and `ConnectionTag(0)` when that kind had none (`RunSnapshot::connection`).
     pub(crate) fn replay(&self, choice: Option<&ModelChoice>) -> ConnectionTag {
@@ -208,7 +217,7 @@ impl Arrived {
 
     /// Replaces the local arrival, so a run built later reads the tag and identity its stored
     /// turn was written with.
-    pub(super) fn set_local(&mut self, local: Option<super::store_op::LocalArrival>) {
+    pub(crate) fn set_local(&mut self, local: Option<super::store_op::LocalArrival>) {
         self.0[ConnectionKind::LocalChat] = local.as_ref().map(|local| ConnectionTag(local.tag));
         self.2 = local;
     }

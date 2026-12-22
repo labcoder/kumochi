@@ -179,6 +179,8 @@ pub enum Notice {
     TaskStopped,
     /// The next turn leaves out the ones before it, which were for a model on this computer.
     TurnsLeftOut,
+    /// Older turns no longer fit the context of the model on this computer.
+    OlderLeftOut,
     Screen,
 }
 
@@ -756,6 +758,12 @@ fn project_event(
         PageEventKind::TurnsLeftOut => {
             return Some((
                 RowKey::Notice(Notice::TurnsLeftOut, Some(event.id)),
+                Row::Notice,
+            ));
+        }
+        PageEventKind::OlderLeftOut => {
+            return Some((
+                RowKey::Notice(Notice::OlderLeftOut, Some(event.id)),
                 Row::Notice,
             ));
         }

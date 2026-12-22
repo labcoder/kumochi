@@ -358,6 +358,36 @@ async fn a_saved_server_is_checked_as_it_was_saved() {
     brain.close().await;
 }
 
+/// The size a server's list gives reaches the turns that arrive after it; a late answer about an
+/// earlier check's server changes nothing.
+#[tokio::test]
+async fn a_size_counts_only_for_the_server_that_was_asked() {
+    use crate::context::window::Window;
+
+    let scratch = Scratch::new("local-size");
+    let (listener, endpoint) = bound().await;
+    serve_list(listener, LLAMA_VISION, 1);
+    let mut brain = with_saved(&scratch, endpoint);
+    brain.local.endpoint = LoopbackEndpoint::switched_on;
+    brain.check_saved_server(None).expect("checking");
+    settle(&mut brain).await;
+    let event = timeout(BOUND, brain.account.next()).await.expect("a size");
+    brain.account_input(event, None).expect("handled");
+    let size = |brain: &Brain| brain.local.server.as_ref().expect("a server").window;
+    assert_eq!(size(&brain), Window::of(Some(16_384)));
+    let checked = brain.local.generation;
+    for (generation, expected) in [(checked - 1, 16_384), (checked, 32_768)] {
+        let late = Event::LocalWindow {
+            generation,
+            window: Window::of(Some(32_768)),
+            listed: true,
+        };
+        brain.account_input(late, None).expect("handled");
+        assert_eq!(size(&brain), Window::of(Some(expected)), "{generation}");
+    }
+    brain.close().await;
+}
+
 /// An answer counts once, and only for the check still out: a stale or repeated one, success or
 /// failure, changes nothing.
 #[tokio::test]
@@ -656,6 +686,7 @@ fn arrival(
         endpoint,
         model: model.clone(),
         screen: false,
+        window: crate::context::window::Window::of(Some(32_768)),
     }
 }
 

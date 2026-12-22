@@ -12,6 +12,7 @@ pub(crate) mod compact;
 pub(crate) mod local;
 #[cfg(test)]
 mod tests;
+pub(crate) mod window;
 
 use std::fmt;
 use std::sync::Arc;
@@ -766,6 +767,8 @@ pub(crate) struct Built {
     pub(crate) request: ModelRequest,
     /// Sorted, each once.
     pub(crate) sources: Vec<ThreadId>,
+    /// Older turns didn't fit a local model's context, which the chat says.
+    pub(crate) left_out: bool,
 }
 
 /// Why no request was built.

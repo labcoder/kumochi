@@ -89,6 +89,18 @@ fn control() -> Control {
 
 /// A picture route that names the task's model, which a cloud build would picture.
 fn build(control: Control, connection: ConnectionKind) -> BuildContext {
+    let mut arrived = crate::coordinator::Arrived::of(connection, ConnectionTag(7));
+    if connection == ConnectionKind::LocalChat {
+        arrived.set_local(Some(crate::coordinator::LocalArrival {
+            tag: 7,
+            endpoint: crate::connections::local::endpoint::LoopbackEndpoint::for_tests(
+                "127.0.0.1:1",
+            ),
+            model: kumochi_protocol::message::LocalModelId::new("local-model").expect("id"),
+            screen: false,
+            window: crate::context::window::Window::of(Some(32_768)),
+        }));
+    }
     BuildContext {
         control,
         key: BuildKey {
@@ -100,7 +112,7 @@ fn build(control: Control, connection: ConnectionKind) -> BuildContext {
         origin: Origin::Task(TASK),
         snapshot: Some(snapshot()),
         first: true,
-        arrived: crate::coordinator::Arrived::of(connection, ConnectionTag(7)),
+        arrived,
         drawings: crate::drawing::Digest::default(),
         picture_models: vec![(
             Route {

@@ -954,6 +954,14 @@ impl Brain {
 
     fn handle(&mut self, input: Input) -> Option<Vec<Effect>> {
         self.hold_fence(&input);
+        if let Input::Engine {
+            event: engines::TurnEvent::Finished(engines::Finish::Completed),
+            ..
+        } = &input
+            && self.coordinator.answers_locally()
+        {
+            self.ask_local_window();
+        }
         let input = match input {
             Input::ClearMainChat {
                 request,

@@ -352,9 +352,10 @@ pub enum Input {
         /// What the store committed.
         result: kumochi_protocol::message::ChoiceRead,
     },
-    /// Kumo's conversation `thread` holds a new note of the default model.
-    DefaultModelNoted {
-        /// Kumo's conversation.
+    /// `thread` holds a new line: the default model's in Kumo's conversation, or that older turns
+    /// were left out.
+    LineNoted {
+        /// The conversation it landed in.
         thread: ThreadId,
     },
     /// The shell asked for a thread's committed model choice.
@@ -1557,7 +1558,7 @@ impl Coordinator {
                 thread,
                 result,
             } => self.model_set(session, request, thread, result, &mut effects),
-            Input::DefaultModelNoted { thread } => {
+            Input::LineNoted { thread } => {
                 effects.push(Effect::Data(DataToShell::EventsChanged { thread }));
             }
             Input::ReadModel { request, thread } => self.read_model(request, thread, &mut effects),

@@ -905,9 +905,28 @@ render, so a run whose own rounds pair up replays them natively (`Replay::Calls`
 do) and any other run replays as its text. The current run's turn ends with the usual `Drawings
 on screen` line: the thread's drawings this server may read, with a screen scene listed only when the run's own route
 and model are its picture's recipient and may be sent the screen now. The request is the app's
-instructions, those runs, and `draw` alone as the offer, keeping the newest whole runs that fit; nothing summarizes for a
-local model, so a current run alone over the bound fails its budget. Its only source is the thread.
+instructions, those runs, and at most `draw` as the offer, keeping the newest whole runs that fit
+(below); nothing summarizes for a local model. Its only source is the thread.
 Kumo's chat gets a role of its own (`prompts/kumo-local.md`), which says it can't reach the tasks.
+
+**What fits.** `context::window::Window` shares the server's context size, frozen on the turn as it
+arrives (`LocalArrival`), between the request and its answer:
+
+| Context | Answer (`max_tokens`) | Request, at 3 bytes a token | Drawing |
+| --- | --- | --- | --- |
+| Not reported, taken as 4,096 | 1,024 | 9,216 bytes | No |
+| 16,384 | 4,096 | 36,864 bytes | No |
+| 32,768 | 4,096 | 86,016 bytes | Yes |
+
+- The answer gets a quarter, up to `MAX_OUTPUT_TOKENS`. Three bytes a token is a guess on the low
+  side, since a server either refuses an overlong request or cuts it without saying so.
+- `window::drawing` is the one place that picks the drawing tool a request is offered: `draw`, or
+  none when its description would take over half the request. The request then says nothing of
+  drawings on screen, and `prompts/no-drawing.md` tells the model to say it can't draw here and why.
+- Older whole runs go first. The first request that leaves one out stores an `older_left_out` line
+  ([store.md](store.md)), which the chat shows once until the thread's model changes.
+- A message that doesn't fit alone fails the run as `LocalTooLong` with nothing sent. A later round
+  that no longer fits, because of the run's own calls, ends as `LocalIncomplete`.
 
 **What it draws.** A scene a local run drew in is `Author::Local` with the server's tag: only that
 server's runs get it on their `Drawings on screen` line, whoever draws in it later. Its steps are
@@ -1059,6 +1078,11 @@ sequenceDiagram
     P->>L: GET /v1/models (loopback, no credential)
     L-->>P: { "data": [ { "id": … } ] }
     P-->>B: LocalChecked { generation, listed }
+    opt the list gives no context size
+        P->>L: GET /api/ps
+        L-->>P: { "models": [ { "model": …, "context_length": … } ] }
+    end
+    P-->>B: LocalWindow { generation, window }
     B->>B: listed: Ready under the tag, the check's fence now the server's
 ```
 
@@ -1071,8 +1095,8 @@ sequenceDiagram
 - **What it reads.** Only a 200 head is read: 401 or 403 is `AuthRequired`, other 4xx and 5xx
   are `Refused`, and any other status, or a head without framing, is `Protocol`. The body may
   reach 1 MiB and not one byte more. A body that ends before its declared length is `Truncated`.
-  Serde reads only `data[].id` and `data[].architecture.input_modalities`, from objects (a
-  positional array, or a repeated `data` or `id`, is `Protocol`), and counts every entry against
+  Serde reads only `data[].id`, `data[].architecture.input_modalities` and `data[].meta.n_ctx`,
+  from objects (a positional array, or a repeated `data` or `id`, is `Protocol`), and counts every entry against
   64 as it reads, before any is skipped or repeated. `architecture` and `input_modalities` may be
   absent or null; when given, the modalities are a list of strings, and the model reads text alone
   unless one is exactly `image`. An `architecture` in any other shape (a repeated `architecture`
@@ -1080,7 +1104,8 @@ sequenceDiagram
   its own model reads text alone, and no other model's answer changes, so one odd `architecture`
   never retires the server. Nothing of them is kept but that answer. An empty id or one over 1,024
   bytes is skipped. A repeated id lists the model once, as text alone when any of its entries says
-  so. A missing `data`, a missing or non-string id, nesting deeper than 128 levels or malformed
+  so. `meta.n_ctx` is the context `llama-server` runs the model with; a `meta` in any other shape
+  gives none, and the smallest counts when several are given. A missing `data`, a missing or non-string id, nesting deeper than 128 levels or malformed
   JSON is `Protocol`. The model counts as listed only by its exact id, so Ollama's
   `local-model:latest` doesn't list `local-model`.
   The task returns only what the list says of the model (`Listed::No`, `TextOnly` or `Yes`), so
@@ -1088,6 +1113,13 @@ sequenceDiagram
   with the model's projector loaded, which reads as `Yes`, and `["text"]` without it, which
   reads as text alone. Ollama's list says nothing either way, so on Ollama only the saver's word
   decides.
+- **The context size.** After a list that serves the model, the task sends `LocalWindow` with the
+  list's size. Ollama's list has none, so the task then asks the same address for
+  [`GET /api/ps`](https://docs.ollama.com/api/ps) under the same limits, and reads the model's
+  `context_length` there. Ollama reports it only while the model is loaded, so such a server is
+  asked again each time a local round completes, and the next turn uses the answer. A server that
+  gives no size, or doesn't know `/api/ps`, is taken to have 4,096 tokens, Ollama's default on a
+  computer with under 24 GiB of graphics memory. A failed answer never makes a server unready.
 - **Which servers keep serving.** A check always ends the one before it: it revokes that check's
   fence and aborts its task.
   - Removal retires the server and reports `LocalOff`.

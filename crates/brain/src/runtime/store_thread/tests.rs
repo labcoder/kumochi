@@ -2727,6 +2727,7 @@ async fn a_local_turn_is_stored_only_bound_to_its_server() {
                 endpoint: server,
                 model: model.clone(),
                 screen,
+                window: crate::context::window::Window::of(Some(32_768)),
             })
         }),
         replaced: None,
@@ -2857,8 +2858,5 @@ async fn a_stored_default_note_names_kumos_conversation() {
             connection: ConnectionKind::ChatGpt,
         }),
     );
-    assert_eq!(
-        reply(&mut replies).await,
-        Input::DefaultModelNoted { thread: main }
-    );
+    assert_eq!(reply(&mut replies).await, Input::LineNoted { thread: main });
 }

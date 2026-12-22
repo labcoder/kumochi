@@ -922,7 +922,7 @@ goes with the old connection, its read slot is freed, and Browse reads its first
   A failed submit leaves that error intact. Local submission refusals are separate, shown only
   in the typing panel in preference to the retained brain error. Reconnecting or accepting a
   `SettingsView` clears the local refusal; a successful submit clears both. A new key goes at
-  the end of `ErrorKey` (the newest is `LocalModelGone`, tag 69 after `LocalNotAnswering`'s 68), and
+  the end of `ErrorKey` (the newest is `LocalTooLong`, tag 70 after `LocalModelGone`'s 69), and
   also in its feature's group in the catalog list,
   `error_id` in `shell-core`'s `strings.rs` (or `Text::id` for shell-only text), and
   `locales/en/shell.ftl`.
@@ -991,7 +991,9 @@ than that filter fails the page, as with `model_changed` above. NativeShell draw
 
 `TurnsLeftOut` (tag 15) is the line before a turn whose model isn't sent the ones just before it,
 which were for a model on this computer ([store.md](store.md#who-a-run-is-for)). It carries nothing.
-The tag is appended like the two above, and NativeShell draws it as a centred caption.
+`OlderLeftOut` (tag 16) says that the chat's older turns no longer fit the context of the model on
+this computer that answers it. Both tags are appended like the two above, and NativeShell draws each
+as a centred caption.
 
 ### Reply speech hints
 

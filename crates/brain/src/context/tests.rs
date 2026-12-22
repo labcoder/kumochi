@@ -2973,6 +2973,7 @@ fn every_engine_carries_the_help_instructions() {
                 chat::encode(
                     &kumochi_protocol::message::LocalModelId::new("local-model").expect("id"),
                     &request,
+                    4_096,
                 )
                 .expect("chat body")
                 .json()
