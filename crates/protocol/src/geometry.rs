@@ -28,6 +28,17 @@ pub struct PhysicalRect {
     pub size: [u32; 2],
 }
 
+impl PhysicalRect {
+    /// Tests half-open containment in physical pixels, including negative display origins.
+    #[must_use]
+    pub fn contains(self, point: PhysicalPoint) -> bool {
+        (0..2).all(|axis| {
+            let offset = i64::from(point.0[axis]) - i64::from(self.origin[axis]);
+            (0..i64::from(self.size[axis])).contains(&offset)
+        })
+    }
+}
+
 /// The physical bounds of the display containing the pointer when a hold was recognized.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DisplayRef(pub PhysicalRect);
@@ -38,6 +49,46 @@ pub struct WindowRef(pub u64);
 
 /// The most points a [`PointerPath`] carries.
 pub const MAX_PATH_POINTS: usize = 2_048;
+
+/// A live hold's millisecond clock, relative to its own start. This is not a wire sample.
+#[repr(C)]
+#[derive(Clone, Copy, PartialEq, Eq, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct TrailSample {
+    /// Display-local physical pixel in the fixed frame reservation.
+    pub offset: [u16; 2],
+    /// When the point entered the trail, on the hold's own clock.
+    pub born_ms: u32,
+}
+
+impl fmt::Debug for TrailSample {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TrailSample").finish_non_exhaustive()
+    }
+}
+
+/// How long a point remains opaque.
+pub const TRAIL_SOLID_MS: u32 = 1_000;
+/// How long a point fades after its opaque interval.
+pub const TRAIL_FADE_MS: u32 = 500;
+
+/// The first sample still eligible to form a segment, keeping the head opaque.
+#[must_use]
+pub fn trail_first(samples: &[TrailSample], at: u32) -> usize {
+    samples.split_last().map_or(0, |(_, tail)| {
+        tail.partition_point(|sample| {
+            at.saturating_sub(sample.born_ms) >= TRAIL_SOLID_MS + TRAIL_FADE_MS
+        })
+    })
+}
+
+/// The shared vertex fade, rounded to the alpha byte before interpolation.
+#[must_use]
+pub fn trail_alpha(age_ms: u32) -> u8 {
+    let remaining = (TRAIL_SOLID_MS + TRAIL_FADE_MS)
+        .saturating_sub(age_ms)
+        .min(TRAIL_FADE_MS);
+    u8::try_from((remaining * 255 + TRAIL_FADE_MS / 2) / TRAIL_FADE_MS).unwrap_or(u8::MAX)
+}
 
 /// The pointer's path over a hold, oldest point first, in physical desktop pixels. Where the
 /// user pointed is theirs, so `Debug` prints only how many points there are.

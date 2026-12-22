@@ -276,7 +276,7 @@ impl Coordinator {
                 self.provider_invalid(run, call, CallError::Exhausted, effects)?;
                 return Ok(());
             }
-            if let Err(error) = crate::dispatch::validate_draw_record(&bytes) {
+            if let Err(error) = crate::dispatch::validate_draw_record(&bytes, index) {
                 self.provider_invalid(run, call, error, effects)?;
                 return Ok(());
             }

@@ -1056,7 +1056,9 @@ fn release() -> HoldRelease {
     use kumochi_protocol::geometry::{PhysicalPoint, PointerPath};
     HoldRelease {
         pointer: PhysicalPoint([-2_345_678, 8_765_432]),
-        path: PointerPath(vec![PhysicalPoint([3_456_789, -9_876_543])]),
+        ink: crate::runs::HoldInk::Opaque(PointerPath(vec![PhysicalPoint([
+            3_456_789, -9_876_543,
+        ])])),
         lease: kumochi_protocol::message::LeaseGeneration(434_343),
         t_qpc: 616_161_616,
         excluded_qpc: 717_171_717,

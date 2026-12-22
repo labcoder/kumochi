@@ -108,7 +108,7 @@ impl Shell {
         let pair = self.open_session().map(|session| session.generation());
         let t_qpc = self.counter.and_then(|read| u64::try_from(read()).ok());
         let pointer = match &self.scenes {
-            Scenes::Drawn(drawings) => (drawings.cursor)().map(ReleasePointer),
+            Scenes::Drawn(drawings) => (drawings.cursor)().map(|(point, _)| ReleasePointer(point)),
             Scenes::Refused(_) => None,
         };
         let (Some(pair), Some(t_qpc), Some(pointer)) = (pair, t_qpc, pointer) else {

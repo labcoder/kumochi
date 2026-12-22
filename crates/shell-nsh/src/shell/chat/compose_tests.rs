@@ -1189,7 +1189,7 @@ mod picker {
         );
         let (painter, _stage) = stage::painter();
         let mut drawings = Drawings::new(staged(), painter, Box::new(|_| {}), system_dark);
-        drawings.cursor = || None;
+        drawings.cursor = Box::new(|| None);
         drawings.primary = || None;
         opened.shell.scenes = Scenes::Drawn(Box::new(drawings));
         opened.shell.counter = Some(|| 1);

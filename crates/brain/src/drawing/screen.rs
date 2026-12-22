@@ -4,7 +4,7 @@
 use kumochi_protocol::message::{RunId, SceneId};
 use kumochi_scene::record::Surface;
 use kumochi_scene::screen::{ScreenSeen, admit, check_authored_style, stamp, without_boxes};
-use kumochi_scene::{Begin, Record, Tokenizer, parse_screen_draw_record};
+use kumochi_scene::{Begin, DrawRecord, Record, Tokenizer, parse_draw_input};
 
 use super::{CallError, Drawing, Output, Pend, Pending, Wait};
 use crate::context::{ConnectionTag, Geometry, NoCanvas, PictureRecipient};
@@ -265,7 +265,7 @@ pub(crate) fn stored_item(item: Opaque) -> Opaque {
 /// every record parses as the reducer parses it with the screen surface offered, the first is a
 /// `begin`, and none names the screen. Arguments that don't read or parse whole keep nothing, text
 /// after the records array included, and so does any other envelope that isn't a screen `begin`,
-/// steps the screen surface admits for new model output and one `end` last; those steps lose
+/// steps the screen surface admits for new model output and an optional `end` last; those steps lose
 /// their boxes.
 fn kept(args: &[u8]) -> Option<Vec<serde_json::Value>> {
     let mut tokenizer = Tokenizer::new();
@@ -274,27 +274,29 @@ fn kept(args: &[u8]) -> Option<Vec<serde_json::Value>> {
     loop {
         let next = tokenizer
             .next(&mut input)
-            .map(|record| record.map(|record| parse_screen_draw_record(record.bytes)));
+            .map(|record| record.map(|record| parse_draw_input(record.bytes, record.index)));
         match next {
             Ok(Some(Ok(record))) => records.push(record),
             Ok(None) if tokenizer.finish().is_ok() => break,
             _ => return Some(Vec::new()),
         }
     }
-    let screen = |record: &Record| matches!(record, Record::Begin(begin) if begin.surface == Surface::Screen);
-    if matches!(records.first(), Some(Record::Begin(_))) && !records.iter().any(screen) {
+    let screen = |record: &DrawRecord| matches!(&record.record, Record::Begin(begin) if begin.surface == Surface::Screen);
+    if matches!(
+        records.first().map(|input| &input.record),
+        Some(Record::Begin(_))
+    ) && !records.iter().any(screen)
+    {
         return None;
     }
     let last = records.len().saturating_sub(1);
     let mut kept = Vec::new();
-    for (index, record) in records.iter().enumerate() {
+    for (index, input) in records.iter().enumerate() {
+        let record = &input.record;
         let value = match record {
-            Record::Begin(_) if index == 0 && index < last && screen(record) => {
-                serde_json::to_value(record)
-            }
+            Record::Begin(_) if index == 0 && screen(input) => serde_json::to_value(record),
             Record::Step(step)
                 if index > 0
-                    && index < last
                     && check_authored_style(step).is_ok()
                     && admit(step, [f32::INFINITY; 2], ScreenSeen::default()).is_ok() =>
             {
@@ -303,9 +305,19 @@ fn kept(args: &[u8]) -> Option<Vec<serde_json::Value>> {
             Record::End(_) if index > 0 && index == last => serde_json::to_value(record),
             _ => return Some(Vec::new()),
         };
-        let Ok(value) = value else {
+        let Ok(mut value) = value else {
             return Some(Vec::new());
         };
+        if input.step_position.is_some()
+            && let Some(step) = value["step"].as_object_mut()
+        {
+            step.remove("id");
+        }
+        for &slot in input.edge_positions() {
+            if let Some(edge) = value["step"]["put"][slot]["edge"].as_object_mut() {
+                edge.remove("id");
+            }
+        }
         kept.push(value);
     }
     Some(kept)

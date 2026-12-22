@@ -595,6 +595,7 @@ fn a_stop_for_a_cleared_scene_never_says_its_drawn_steps_are_on_screen() {
         scene: Some(SceneId(1)),
         drawn: vec![wire("a")],
         shortened: Vec::new(),
+        anonymous: Vec::new(),
         error: Some(CallError::Step(StepError::new(ErrorCode::SceneCleared))),
         remaining: Remaining::Steps,
         after_records: false,
@@ -2290,22 +2291,39 @@ fn malformed_arguments_run_nothing() {
 }
 
 #[test]
-fn a_continuing_call_repeats_the_whole_header() {
+fn a_continuing_call_keeps_the_saved_canvas_size() {
     let mut drawing = Drawing::default();
     let mut store = Store::default();
-    store.run(&mut drawing, call(1, "c1", args("s", &[text("a", "x")])));
-    let other = envelope(&sized("s"), &[text("b", "y")]);
-    let out = store.run(&mut drawing, call(1, "c2", other));
-    assert!(trace(&out).is_empty(), "nothing is written");
-    assert_eq!(error(&out.calls[0]), ErrorCode::HeaderMismatch);
-    assert_eq!(
-        out.calls[0].tool_text(),
-        format!(
-            "drawn: []; stopped: $: scene.HeaderMismatch: keep the listed scene, version and surface; omit size or repeat it exactly{RETRY}"
-        )
+    let original = sized("s");
+    store.run(
+        &mut drawing,
+        call(1, "c1", envelope(&original, &[text("a", "x")])),
     );
-    let out = store.run(&mut drawing, call(2, "c3", args("s", &[text("b", "y")])));
-    assert_eq!(trace(&out), ["write step 2", "step 1#1", "end 1 true"]);
+    let other = envelope(
+        &original.replace("[600,400]", "[800,500]"),
+        &[text("b", "y")],
+    );
+    let out = store.run(&mut drawing, call(1, "c2", other));
+    assert_eq!(
+        trace(&out),
+        ["write step 2", "step 1#1", "end 1 true"],
+        "restating size doesn't block a continuation"
+    );
+    assert_eq!(
+        drawing.scenes[0]
+            .state
+            .header()
+            .size
+            .map(|size| size.map(kumochi_scene::Finite::get)),
+        Some([600.0, 400.0]),
+        "a continuation never resizes the stored scene"
+    );
+    let out = store.run(&mut drawing, call(2, "c3", args("s", &[text("c", "z")])));
+    assert_eq!(
+        trace(&out),
+        ["write step 3", "step 1#2", "end 1 true"],
+        "leaving size out still works"
+    );
 }
 
 #[test]
@@ -2880,23 +2898,32 @@ fn a_streamed_call_s_repeated_finish_or_later_record_behind_a_write_is_stale() {
 }
 
 #[test]
-fn a_streamed_call_beginning_a_new_name_with_another_header_is_refused_once_it_exists() {
+fn competing_streamed_begins_keep_the_first_committed_canvas() {
     let mut drawing = Drawing::default();
     let mut store = Store::default();
     store.run(&mut drawing, streamed("c1", 0, &begin("s", "")));
     store.run(&mut drawing, streamed("c2", 0, &sized("s")));
     let out = store.run(&mut drawing, streamed("c1", 1, &step(&text("a", "x"))));
-    assert_eq!(out.calls.len(), 1);
     assert_eq!(
-        out.calls[0].call,
-        CallId::new("c2").expect("a short ASCII id")
+        trace(&out),
+        ["write step 1", "begin 1", "step 1#0"],
+        "the first commit opens the scene"
     );
-    assert_eq!(error(&out.calls[0]), ErrorCode::HeaderMismatch);
+    let out = store.run(&mut drawing, streamed("c2", 1, &step(&text("b", "y"))));
     assert_eq!(
-        drawing
-            .handle(streamed("c2", 1, &step(&text("b", "y"))))
-            .err(),
-        Some(Stale)
+        trace(&out),
+        ["write step 2", "step 1#1"],
+        "the rival continues that scene without changing the header"
+    );
+    assert_eq!(
+        drawing.scenes.len(),
+        1,
+        "only the winning header opens a scene"
+    );
+    assert_eq!(
+        drawing.scenes[0].state.header().size,
+        None,
+        "the winner chose the default canvas"
     );
 }
 
@@ -3764,6 +3791,7 @@ fn debug_and_display_never_carry_drawing_content() {
         scene: None,
         drawn: vec![wire(SECRET)],
         shortened: vec![wire(SECRET)],
+        anonymous: Vec::new(),
         error: Some(CallError::Step(StepError::in_step(
             &wire(SECRET),
             kumochi_scene::FieldPath::default(),

@@ -16,6 +16,7 @@ mac-bundle-dev = []
 mac-bundle-release = []
 
 [dependencies]
+bytemuck = { workspace = true, features = ["derive"] }
 kumochi-scene.workspace = true
 postcard = { version = "1", default-features = false, features = ["use-std"] }
 serde.workspace = true

@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use kumochi_scene::{Record, StepError, TokenError, Tokenizer, parse_screen_draw_record};
+use kumochi_scene::{DrawRecord, StepError, TokenError, Tokenizer, parse_draw_input};
 use sha2::{Digest as _, Sha256};
 
 use super::{Caller, DrawAction, Ledger, LedgerKey, Prepared, Step, Tool};
@@ -17,7 +17,7 @@ pub(super) fn stream(
     let key = caller.key();
     match &action {
         super::DrawAction::Start if !ledger.start_draw(&key, caller) => return super::Step::Join,
-        super::DrawAction::Record { bytes, .. } if record(bytes).is_err() => {
+        super::DrawAction::Record { index, bytes } if record(bytes, *index).is_err() => {
             return super::Step::Answer(super::ToolOutput::Error(super::ToolError::Invalid));
         }
         super::DrawAction::Complete(_) => {
@@ -71,12 +71,12 @@ pub(crate) struct DrawArgs {
 /// The typed records of a complete draw that passed preflight, before reducer admission.
 #[derive(Clone, PartialEq)]
 pub struct DrawRecords {
-    records: Vec<Record>,
+    records: Vec<DrawRecord>,
     after_records: bool,
 }
 
 impl DrawRecords {
-    pub(crate) fn into_parts(self) -> (Vec<Record>, bool) {
+    pub(crate) fn into_parts(self) -> (Vec<DrawRecord>, bool) {
         (self.records, self.after_records)
     }
 }
@@ -96,10 +96,6 @@ impl fmt::Debug for DrawArgs {
             .field("records", &self.records)
             .finish_non_exhaustive()
     }
-}
-
-pub(crate) fn validate(args: &[u8]) -> Result<DrawArgs, CallError> {
-    checked(args, parse_screen_draw_record)
 }
 
 /// Haiku sometimes sends `records` as a string holding the array and one stray closing brace.
@@ -126,19 +122,33 @@ pub(crate) fn opens_string_records(args: &[u8]) -> bool {
     br#"{"records":""#.iter().all(|byte| bytes.next() == Some(byte))
 }
 
-fn checked(
-    args: &[u8],
-    mut parse: impl FnMut(&[u8]) -> Result<Record, StepError>,
-) -> Result<DrawArgs, CallError> {
-    let (records, after_records) = match envelope(args, &mut parse) {
+pub(crate) fn validate(args: &[u8]) -> Result<DrawArgs, CallError> {
+    let (records, after_records) = match envelope(args) {
         Err(error @ CallError::Token(TokenError::Malformed { .. })) => {
             let repaired = string_records(args).ok_or(error)?;
-            envelope(repaired.as_bytes(), &mut parse)?
+            envelope(repaired.as_bytes())?
         }
         read => read?,
     };
-    let canonical = serde_json::to_vec(&records)
-        .map_err(|_| CallError::Step(StepError::new(kumochi_scene::ErrorCode::Malformed)))?;
+    let canonical = if records
+        .iter()
+        .any(|input| input.step_position.is_some() || !input.edge_positions().is_empty())
+    {
+        serde_json::to_vec(
+            &records
+                .iter()
+                .map(|input| (&input.record, input.step_position, input.edge_positions()))
+                .collect::<Vec<_>>(),
+        )
+    } else {
+        serde_json::to_vec(
+            &records
+                .iter()
+                .map(|input| &input.record)
+                .collect::<Vec<_>>(),
+        )
+    }
+    .map_err(|_| CallError::Step(StepError::new(kumochi_scene::ErrorCode::Malformed)))?;
     let mut hash = Sha256::new();
     hash.update(b"draw\0");
     hash.update(&canonical);
@@ -151,16 +161,13 @@ fn checked(
     })
 }
 
-fn envelope(
-    args: &[u8],
-    mut parse: impl FnMut(&[u8]) -> Result<Record, StepError>,
-) -> Result<(Vec<Record>, bool), CallError> {
+fn envelope(args: &[u8]) -> Result<(Vec<DrawRecord>, bool), CallError> {
     let mut tokenizer = Tokenizer::new();
     let mut rest = args;
     let mut records = Vec::new();
     loop {
         match tokenizer.next(&mut rest) {
-            Ok(Some(record)) => records.push(parsed(record.bytes, &mut parse)?),
+            Ok(Some(closed)) => records.push(record(closed.bytes, closed.index)?),
             Ok(None) => {
                 tokenizer.finish().map_err(CallError::Token)?;
                 return Ok((records, false));
@@ -171,37 +178,14 @@ fn envelope(
     }
 }
 
-pub(crate) fn record(bytes: &[u8]) -> Result<Record, CallError> {
-    parsed(bytes, parse_screen_draw_record)
-}
-
-fn parsed(
-    bytes: &[u8],
-    parse: impl FnOnce(&[u8]) -> Result<Record, StepError>,
-) -> Result<Record, CallError> {
-    parse(bytes).map_err(|mut error| {
-        if error.step.is_none() {
-            error.step = serde_json::from_slice::<Named>(bytes)
-                .ok()
-                .map(|named| named.step.id);
-        }
-        CallError::Step(error)
-    })
-}
-
-#[derive(serde::Deserialize)]
-struct Named {
-    step: NamedStep,
-}
-
-#[derive(serde::Deserialize)]
-struct NamedStep {
-    id: kumochi_scene::WireId,
+pub(crate) fn record(bytes: &[u8], index: u32) -> Result<DrawRecord, CallError> {
+    parse_draw_input(bytes, index).map_err(CallError::Step)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kumochi_scene::Record;
     use serde_json::json;
 
     #[test]
@@ -245,6 +229,62 @@ mod tests {
     }
 
     #[test]
+    fn complete_and_stream_draw_assign_the_same_ids_by_record_position() {
+        let body = r#"{"step":{"say":"One more thing."}}"#;
+        let whole =
+            format!(r#"{{"records":[{{"begin":{{"scene":"s","alt":""}}}},{body},{body}]}}"#);
+        let complete = validate(whole.as_bytes()).expect("complete call").records;
+        let (inputs, after) = complete.clone().into_parts();
+        let records: Vec<_> = inputs
+            .into_iter()
+            .map(|input| input.for_call(7, "same"))
+            .collect();
+        assert!(!after, "the array closed without a tail");
+        let [_, first @ Record::Step(a), second @ Record::Step(b)] = records.as_slice() else {
+            panic!("begin and two steps");
+        };
+        assert_eq!(
+            *first,
+            record(body.as_bytes(), 1)
+                .expect("first streamed step")
+                .for_call(7, "same"),
+            "the whole call and stream agree on the first id"
+        );
+        assert_eq!(
+            *second,
+            record(body.as_bytes(), 2)
+                .expect("second streamed step")
+                .for_call(7, "same"),
+            "the whole call and stream agree on the second id"
+        );
+        assert_ne!(a.id, b.id, "two identical anonymous steps don't collapse");
+        assert_ne!(
+            *first,
+            record(body.as_bytes(), 1)
+                .expect("step in another call")
+                .for_call(7, "different"),
+        );
+        assert_eq!(
+            validate(whole.as_bytes()).expect("retried call").records,
+            complete,
+            "retries generate the same records"
+        );
+    }
+
+    #[test]
+    fn complete_draw_does_not_treat_an_authored_placeholder_as_an_omitted_id() {
+        let omitted = validate(br#"{"records":[{"step":{"say":"Dot"}}]}"#).expect("anonymous step");
+        let authored = serde_json::to_vec(&json!({"records":[omitted.records.records[0].record]}))
+            .expect("authoring the same placeholder");
+        let authored = validate(&authored).expect("authored step");
+        assert_eq!(
+            omitted.records.records[0].record,
+            authored.records.records[0].record
+        );
+        assert_ne!(omitted.hash, authored.hash);
+    }
+
+    #[test]
     fn preflight_preserves_the_third_steps_first_typed_failure() {
         let args = serde_json::to_vec(&json!({"records":[
             {"step":{"id":"s1"}}, {"step":{"id":"s2"}},
@@ -259,6 +299,21 @@ mod tests {
         );
         assert_eq!(error.code, kumochi_scene::ErrorCode::UnknownField);
         assert_eq!(error.path.as_str(), "put[0].shape");
+    }
+
+    #[test]
+    fn preflight_points_to_an_unnamed_malformed_step_by_its_place() {
+        let args = br#"{"records":[
+            {"begin":{"scene":"example","alt":""}},
+            {"step":{"put":[{"edge":{"from":"a","to":"b","typo":true}}]}}
+        ]}"#;
+        let CallError::Step(error) = validate(args).expect_err("unexpected edge field") else {
+            panic!("expected a typed error");
+        };
+        assert_eq!(
+            error.tool_text(),
+            "step 1 of this call: put[0].edge: scene.UnknownField"
+        );
     }
 
     #[test]
@@ -350,7 +405,7 @@ mod tests {
             }
         }
         let overlay = br#"{"begin":{"v":1,"scene":"s","surface":"overlay","alt":"a"}}"#.as_slice();
-        assert!(record(overlay).is_ok());
+        assert!(record(overlay, 0).is_ok());
         assert!(
             validate(
                 br#"{"records":[{"begin":{"v":1,"scene":"s","surface":"overlay","alt":"a"}},{"end":{}}]}"#
@@ -358,7 +413,7 @@ mod tests {
             .is_ok()
         );
         for check in [
-            record(br#"{"begin":{"v":1,"scene":"s","surface":"inline","alt":"a"}}"#).err(),
+            record(br#"{"begin":{"v":1,"scene":"s","surface":"inline","alt":"a"}}"#, 0).err(),
             validate(
                 br#"{"records":[{"begin":{"v":1,"scene":"s","surface":"inline","alt":"a"}},{"end":{}}]}"#,
             )
@@ -374,11 +429,16 @@ mod tests {
         }
         let screen = br#"{"records":[{"begin":{"scene":"screen-mark","surface":"screen","alt":"A marked control"}},{"step":{"id":"point","put":[{"highlight":{"id":"target","target":{"box":[20,30,40,50]},"style":"box"}}]}},{"end":{}}]}"#;
         assert!(matches!(
-            validate(screen).expect("screen preflight").records.records.as_slice(),
-            [Record::Begin(begin), Record::Step(_), Record::End(_)] if begin.surface == kumochi_scene::record::Surface::Screen
+            validate(screen).expect("screen preflight").records.into_parts().0.as_slice(),
+            [
+                DrawRecord { record: Record::Begin(begin), .. },
+                DrawRecord { record: Record::Step(_), .. },
+                DrawRecord { record: Record::End(_), .. },
+            ] if begin.surface == kumochi_scene::record::Surface::Screen
         ));
         let written_display = br#"{"begin":{"scene":"screen-mark","surface":"screen","alt":"a","display":{"origin":[0,0],"size":[2560,1440],"dpi":96}}}"#;
-        let CallError::Step(error) = record(written_display).expect_err("host-only display") else {
+        let CallError::Step(error) = record(written_display, 0).expect_err("host-only display")
+        else {
             panic!("typed display refusal");
         };
         assert_eq!(error.path.as_str(), "display");
@@ -410,14 +470,24 @@ mod tests {
     fn the_recorded_string_records_with_one_stray_brace_read_as_the_array_and_nothing_looser() {
         let recorded = include_bytes!("../../fixtures/anthropic/draw-string-records.json");
         let draw = validate(recorded).expect("the recorded call reads as its array");
-        let records = &draw.records.records;
+        let (records, _) = draw.records.clone().into_parts();
         assert!(matches!(
             records.as_slice(),
-            [Record::Begin(_), .., Record::End(_)]
+            [
+                DrawRecord {
+                    record: Record::Begin(_),
+                    ..
+                },
+                ..,
+                DrawRecord {
+                    record: Record::End(_),
+                    ..
+                }
+            ]
         ));
         let steps: Vec<_> = records
             .iter()
-            .filter_map(|record| match record {
+            .filter_map(|record| match &record.record {
                 Record::Step(step) => Some(step.id.as_str()),
                 _ => None,
             })
