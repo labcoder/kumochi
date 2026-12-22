@@ -2140,7 +2140,7 @@ next"
         let id = choose(&mut opened).expect("a file window");
         let picking = ImageShown {
             picking: true,
-            press: NOT_READY,
+            press: Press::Kept(Text::AttachPicking),
             ..empty
         };
         assert_eq!(image_of(&opened), picking);
@@ -2220,7 +2220,7 @@ next"
                 sealed(&mut opened, id);
             }
             let id = choose(&mut opened).expect("a file window");
-            assert_eq!(kept(&opened.send("look")), [Text::AttachNotReady]);
+            assert_eq!(kept(&opened.send("look")), [Text::AttachPicking]);
             assert_eq!(answered(&mut opened, id, FilePicked::Cancelled), None);
             assert_eq!(opened.turns(), []);
             assert_eq!(cleared(&opened.send("look")), ["look"]);

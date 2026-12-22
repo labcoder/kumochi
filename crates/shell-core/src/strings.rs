@@ -239,6 +239,7 @@ texts! {
     TypedScreenFailed => "typed-screen-failed",
     TypedScreenWorking => "typed-screen-working",
     AttachNotReady => "attach-not-ready",
+    AttachPicking => "attach-picking",
     AttachChoose => "attach-choose",
     AttachOther => "attach-other",
     AttachInTask => "attach-in-task",
