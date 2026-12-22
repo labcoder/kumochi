@@ -454,6 +454,18 @@ impl Component for EmptyApp {
                 Next::Renamed(thread, notice) => shared_view.renamed(thread, notice),
                 Next::Compose(told) => shared_view.told(told),
                 Next::Composer(composer) => shared_view.composer(*composer),
+                // Dormant: no view opens a file window yet, so none is left waiting on one (OSC-857).
+                Next::PickImage(id) => {
+                    let failed = shell::chat::attach::FilePicked::Failed;
+                    drop(poster.try_send(NativeEvent::ImagePicked(id, failed)));
+                }
+                Next::SealImage(seal) => {
+                    let route = poster.clone();
+                    drop(blocking(move || {
+                        let (id, sealed) = seal.run();
+                        route.try_send(NativeEvent::ImageSealed(id, sealed)).ok();
+                    }));
+                }
                 Next::DockPlaced(placed) => {
                     geometry.set(placed);
                     panel.placed(placed);

@@ -6,9 +6,10 @@
 use std::fmt;
 use std::path::Path;
 
+use kumochi_protocol::constants::ATTACH_IMAGES;
 use kumochi_protocol::message::{ConnectionKind, SavedChoice, ScreenRecipient};
 
-use super::{Attachment, Fit, Refusal, SealError, Unread};
+use super::{Attachment, Fit, Refusal, SealCancel, SealError, Unread};
 use crate::connections::Connections;
 use crate::custody::SlotKey;
 use crate::key_paste::SavedKey;
@@ -242,11 +243,27 @@ impl Blocked {
     }
 }
 
+/// Cancels the seal still running for an image as that image goes, whatever took it.
+struct Sealing(SealCancel);
+
+impl Drop for Sealing {
+    fn drop(&mut self) {
+        self.0.cancel();
+    }
+}
+
+impl fmt::Debug for Sealing {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Sealing")
+    }
+}
+
 #[derive(Debug)]
 enum State {
     Preparing {
         bound: Bound,
         name: FileLabel,
+        _sealing: Sealing,
     },
     Ready {
         bound: Bound,
@@ -270,6 +287,8 @@ struct Picking {
     id: AttachId,
     slot: Option<SlotKey>,
     bound: Bound,
+    /// Why no file it gives may be read. Kept once seen, though what changed may change back.
+    gone: Option<Removed>,
 }
 
 /// What the file window answered.
@@ -278,6 +297,27 @@ pub enum Picked<'a> {
     Cancelled,
     Failed,
     File(&'a Path),
+}
+
+/// How to seal a picked file, cancelled once its image is removed, replaced or no longer backed.
+pub struct SealAsk {
+    pub fit: Fit,
+    pub cancel: SealCancel,
+}
+
+/// Why no image can be picked for the shown conversation now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoPick {
+    Offline,
+    /// One is still being prepared, here or in another conversation: a worker may take 512 MiB, so
+    /// the app runs one at a time.
+    Preparing,
+    /// Its model isn't known yet, or not whether it takes an image.
+    ModelUnknown,
+    NoModel,
+    TextOnly,
+    /// The next message includes the screen, and one carries at most one picture.
+    Screen,
 }
 
 /// What a press in a conversation is, decided once for the box and for a card's reply.
@@ -306,9 +346,27 @@ pub struct Attachments {
     held: Vec<Held>,
     picking: Option<Picking>,
     next: u64,
+    #[cfg(any(test, feature = "test-support"))]
+    on: bool,
 }
 
 impl Attachments {
+    /// Whether an image can be attached at all: the release's switch, where a sealing worker's
+    /// memory can be capped.
+    pub fn offered(&self) -> bool {
+        #[cfg(any(test, feature = "test-support"))]
+        if self.on {
+            return true;
+        }
+        ATTACH_IMAGES && crate::platform::CAPS_WORKERS
+    }
+
+    /// Switched on whatever the release and the system say.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn offer_for_tests(&mut self) {
+        self.on = true;
+    }
+
     fn at(&self, slot: SlotKey) -> Option<&Held> {
         self.held.iter().find(|held| held.slot == slot)
     }
@@ -336,6 +394,32 @@ impl Attachments {
         })
     }
 
+    /// Whether a file window is open, for any conversation.
+    pub fn picking(&self) -> bool {
+        self.picking.is_some()
+    }
+
+    /// The conversation whose chip is `id`.
+    pub fn slot_of(&self, id: AttachId) -> Option<SlotKey> {
+        (self.held.iter().find(|held| held.id == id)).map(|held| held.slot)
+    }
+
+    /// Whether an image could be picked for the shown conversation now, and why not.
+    pub fn pickable(&self, now: &Context) -> Result<(), NoPick> {
+        if now.pair.is_none() {
+            return Err(NoPick::Offline);
+        }
+        if (self.held.iter()).any(|held| matches!(held.state, State::Preparing { .. })) {
+            return Err(NoPick::Preparing);
+        }
+        match now.to {
+            Recipient::Unknown => Err(NoPick::ModelUnknown),
+            Recipient::Missing => Err(NoPick::NoModel),
+            Recipient::TextOnly => Err(NoPick::TextOnly),
+            Recipient::Known(_) => Ok(()),
+        }
+    }
+
     /// Opens a file window for `slot`, pressed while its chip was `over`. None while another is
     /// open, for a chip that has changed since, or while no known model would get the image.
     pub fn pick(
@@ -347,6 +431,7 @@ impl Attachments {
         if self.picking.is_some()
             || now.shown != Some(slot)
             || self.at(slot).map(|held| held.id) != over
+            || self.pickable(now).is_err()
         {
             return None;
         }
@@ -356,29 +441,38 @@ impl Attachments {
             id,
             slot: Some(slot),
             bound,
+            gone: None,
         });
         Some(id)
     }
 
-    /// The file window `id` answered. A file replaces the chip and is to be sealed to the fit
+    /// The file window `id` answered. A file replaces the chip and is to be sealed as
     /// returned; one picked for a connection, account or model that changed meanwhile isn't read.
-    pub fn picked(&mut self, id: AttachId, picked: Picked<'_>, now: &Context) -> Option<Fit> {
-        let Picking { slot, bound, .. } = self.picking.take_if(|picking| picking.id == id)?;
-        let slot = slot?;
-        let (state, fit) = match picked {
+    pub fn picked(&mut self, id: AttachId, picked: Picked<'_>, now: &Context) -> Option<SealAsk> {
+        let picking = self.picking.take_if(|picking| picking.id == id)?;
+        let slot = picking.slot?;
+        let bound = picking.bound;
+        let stands = picking
+            .gone
+            .map_or_else(|| bound.stands(slot, now), Stands::No);
+        let (state, ask) = match picked {
             Picked::Cancelled => return None,
             Picked::Failed => (State::Blocked(Blocked::Window), None),
-            Picked::File(path) => match bound.stands(slot, now) {
+            Picked::File(path) => match stands {
                 Stands::No(why) => (State::Blocked(Blocked::Removed(why)), None),
                 Stands::Yes | Stands::Unsure => {
-                    let fit = bound.fit();
-                    let name = FileLabel::of(path);
-                    (State::Preparing { bound, name }, Some(fit))
+                    let (fit, cancel) = (bound.fit(), SealCancel::new());
+                    let preparing = State::Preparing {
+                        bound,
+                        name: FileLabel::of(path),
+                        _sealing: Sealing(cancel.clone()),
+                    };
+                    (preparing, Some(SealAsk { fit, cancel }))
                 }
             },
         };
         self.put(slot, id, state);
-        fit
+        ask
     }
 
     /// The seal of `id` ended. One for an image removed or replaced since is wiped here, and so is
@@ -393,7 +487,7 @@ impl Attachments {
         let Some(held) = self.held.iter_mut().find(|held| held.id == id) else {
             return;
         };
-        if let State::Preparing { bound, name } = &held.state {
+        if let State::Preparing { bound, name, .. } = &held.state {
             held.state = match result {
                 Ok(image) if held_bytes + image.jpeg().len() > HELD_CAP => {
                     State::Blocked(Blocked::Full)
@@ -481,12 +575,18 @@ impl Attachments {
         }
     }
 
-    /// Once per settle: wipes what `now` no longer backs, and forgets a conversation `lives` says
-    /// is gone. Returns the conversations whose image it wiped with a line.
+    /// Once per settle: wipes what `now` no longer backs, spoils an open file window's pick likewise,
+    /// and forgets a conversation `lives` says is gone. Returns the conversations whose image it
+    /// wiped with a line.
     pub fn settle(&mut self, now: &Context, lives: impl Fn(SlotKey) -> bool) -> Vec<SlotKey> {
         self.held.retain(|held| lives(held.slot));
         if let Some(picking) = &mut self.picking {
             picking.slot = picking.slot.filter(|slot| lives(*slot));
+            if let (Some(slot), None) = (picking.slot, picking.gone)
+                && let Stands::No(why) = picking.bound.stands(slot, now)
+            {
+                picking.gone = Some(why);
+            }
         }
         let mut wiped = Vec::new();
         for held in &mut self.held {

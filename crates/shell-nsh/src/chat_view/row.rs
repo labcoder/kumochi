@@ -19,8 +19,8 @@ use nsh_core::canvas::{LineCap, LineJoin};
 use nsh_core::element::{
     AccessibilityRole, AccessibilityState, Accessible, AnyElement, ComponentBuilder, Element,
     ElementRef, FontWeight, Interactive, IntoElement, IntoReactive, Memo, Painter, ParentElement,
-    SharedString, Signal, Styled, TextUpdate, View, append_text, canvas, cleanup, color, computed,
-    effect, element_ref, px, relative, signal, text, view, when,
+    SharedString, Signal, Styled, TextUpdate, View, canvas, cleanup, color, computed, effect,
+    element_ref, px, relative, signal, text, view, when,
 };
 use nsh_core::geometry::{bounds, point, size};
 use nsh_core::{LiveRegion, PointerEvents};
@@ -33,6 +33,9 @@ use crate::ui::control::focus_ring;
 use crate::ui::text::body;
 use crate::ui::theme::{Size, Tone, length};
 use std::rc::Rc;
+
+#[path = "writing.rs"]
+mod writing;
 
 /// The group a message's row makes, so its Copy shows under the pointer anywhere on the row.
 const MESSAGE: &str = "message";
@@ -205,20 +208,18 @@ fn message(list: List, assistant: &str, key: RowKey, row: Row) -> View {
                 move |input| list.send(input),
             ))
             .into_element()
+    } else if let Some(live) = writing {
+        writing::show(live, name, focus, current, target)
     } else {
-        message_text(writing, body, name, focus, current, target, row)
+        message_text(body, name, current, target, row)
     };
-    // A settled answer spans the chat so its code and tables can; its prose keeps the reading width.
-    let settled_answer = !mine && writing.is_none();
-    let mut content = if settled_answer {
-        view().w_full()
-    } else if mine {
+    let mut content = if mine {
         view()
             .self_end()
             .items_end()
             .max_w(relative(answer::READING_WIDTH))
     } else {
-        view().self_start().max_w(relative(answer::READING_WIDTH))
+        view().w_full()
     }
     .gap(|| px(length(Size::GapCard, 6.0)))
     .child(bubble(row, current).child(words))
@@ -234,9 +235,6 @@ fn message(list: List, assistant: &str, key: RowKey, row: Row) -> View {
         },
         c,
     ));
-    if writing.is_some() {
-        content = content.w(relative(answer::READING_WIDTH));
-    }
     content = status_lines(content, list, &strings, (key, row), status, body);
     if let Some(body) = body.filter(|_| row != Row::Kumo(Answer::Writing)) {
         content = content.child(actions(&strings, body, assistant, current, row));
@@ -788,13 +786,9 @@ fn picture_mark(note: String, glyph: fn() -> Painter, current: Memo<bool>) -> Vi
         .child(canvas(glyph).size(px(14.0)))
 }
 
-/// The message's own text: the live answer while it writes as plain appended text, and the person's
-/// own words as they typed them. A settled answer is rich text instead.
 fn message_text(
-    writing: Option<LiveText>,
     body: Option<Memo<(SharedString, bool)>>,
     name: impl Fn() -> String + 'static,
-    focus: Signal<u64>,
     current: Memo<bool>,
     target: ElementRef,
     row: Row,
@@ -804,18 +798,7 @@ fn message_text(
         selected: current.get(),
         ..Default::default()
     };
-    let mut words = writing
-        .map_or_else(
-            || text(move || body.map_or_default(|body| body.with(|(s, _)| s.clone()))),
-            |live| {
-                append_text(move |prior| {
-                    live.c.live.get();
-                    live.read(|shown| {
-                        stream_update(prior, shown.map_or("", |s| s.part(live.part).0))
-                    })
-                })
-            },
-        )
+    let mut words = text(move || body.map_or_default(|body| body.with(|(s, _)| s.clone())))
         .element_ref(&target)
         .select_text()
         .accessible(true)
@@ -834,24 +817,17 @@ fn message_text(
             }
         });
     if row == Row::Kumo(Answer::Writing) {
-        if let Some(LiveText {
-            life: (epoch, thread),
-            run,
-            ..
-        }) = writing
-        {
-            words = words.native_id(&format!("nsh:append:{epoch}:{}:{}", thread.0, run.0));
-            words = words.on_focus(move |(): &()| focus.update(|n| *n = n.wrapping_add(1)));
-        }
-        words = words.child(
-            view()
-                .accessibility_elements_hidden(true)
-                .w(px(2.0))
-                .h(|| px(length(Size::TextBody, 14.0)))
-                .bg(|| theme().primary),
-        );
+        words = words.child(caret());
     }
     words.into_element()
+}
+
+fn caret() -> View {
+    view()
+        .accessibility_elements_hidden(true)
+        .w(px(2.0))
+        .h(|| px(length(Size::TextBody, 14.0)))
+        .bg(|| theme().primary)
 }
 
 fn delivery(fact: Delivery) -> Option<Text> {
