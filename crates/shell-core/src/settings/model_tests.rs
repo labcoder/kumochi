@@ -1,16 +1,19 @@
 use std::time::Instant;
 
 use kumochi_protocol::message::{
-    ChoiceRead, ChoiceRev,
+    AccountView, ChoiceRead, ChoiceRev,
     ConnectionKind::{self, AnthropicKey, ChatGpt, ClaudeCode},
     ControlToBrain, ControlToShell, Effort, Incarnation, ModelChoice, ModelInfo, ModelName,
-    ModelSlug, SavedChoice, ThreadId,
+    ModelSlug, PlanState, SavedChoice, ThreadId,
 };
 
 use super::{
     AssistantName, DockPosition, ErrorKey, MaxFrameRate, Settings, SettingsOp, SettingsView,
     Update, UserError,
 };
+use crate::attach::Recipient;
+use crate::connections::Connections;
+use crate::link::LinkEvent;
 use crate::runs::{Runs, ScreenNotice, ScreenTarget};
 use crate::strings::Strings;
 
@@ -537,6 +540,97 @@ fn a_correlated_default_waits_for_its_save_before_asking_again() {
         assert_eq!(runs.screen_notice(settled), ScreenNotice::On(&name));
         assert_eq!(ask(&mut runs, settled), None);
     }
+}
+
+/// Who an attached image would go to, by the brain's committed answers alone. Mutations: name the
+/// queued default; take an unlisted model as known; ignore the account's change.
+#[test]
+fn an_attached_images_recipient_is_known_only_from_committed_answers() {
+    let known = |slug| {
+        Recipient::Known(kumochi_protocol::message::ScreenRecipient {
+            connection: ChatGpt,
+            slug: ModelSlug::new(slug).expect("slug"),
+        })
+    };
+    let found = |choice| {
+        Some(ChoiceRead::Found {
+            choice,
+            revision: ChoiceRev(1),
+        })
+    };
+    let own = |slug, effort| found(SavedChoice::Chosen(choice(slug, effort, ChatGpt)));
+    let mut settings = Settings::default();
+    let mut accounts = Connections::default();
+    accounts.set_session(Some(1));
+    let account = |accounts: &mut Connections, view| {
+        let heard = LinkEvent::Account {
+            generation: 1,
+            view,
+        };
+        let _ = accounts.receive(&heard, Instant::now(), |_| true);
+    };
+    let signed_in = AccountView::SignedIn {
+        email: None,
+        plan: PlanState::Enabled,
+        recovery: None,
+    };
+    account(&mut accounts, signed_in.clone());
+    let inherits = answered(found(SavedChoice::Inherit));
+    assert_eq!(
+        Recipient::of(&inherits, &settings, &accounts),
+        Recipient::Unknown
+    );
+    settings.set_view(
+        saved(choice("m-0", Effort::Low, ChatGpt)),
+        Update::Unsolicited,
+    );
+    assert_eq!(
+        Recipient::of(&inherits, &settings, &accounts),
+        Recipient::Unknown,
+        "no catalog lists it yet"
+    );
+    settings.set_models(ChatGpt, vec![info("m-0"), info("m-1")]);
+    account(&mut accounts, AccountView::SigningIn);
+    assert_eq!(
+        Recipient::of(&inherits, &settings, &accounts),
+        Recipient::Unknown,
+        "the list may be the account before's"
+    );
+    account(&mut accounts, signed_in);
+    for (answer, to) in [
+        (found(SavedChoice::Inherit), known("m-0")),
+        (own("m-1", Effort::Low), known("m-1")),
+        (own("m-1", Effort::High), known("m-1")),
+        (own("gone", Effort::Low), Recipient::Unknown),
+        (found(SavedChoice::Unavailable), Recipient::Missing),
+        (Some(ChoiceRead::Missing), Recipient::Missing),
+        (Some(ChoiceRead::Failed), Recipient::Unknown),
+        (None, Recipient::Unknown),
+    ] {
+        let runs = answered(answer.clone());
+        assert_eq!(Recipient::of(&runs, &settings, &accounts), to, "{answer:?}");
+    }
+
+    // A default write leaves chats that follow it unknown, and one on its own model as it was.
+    let louder = choice("m-0", Effort::High, ChatGpt);
+    assert!(settings.send_model_choice(louder.clone(), |_| true));
+    assert_eq!(
+        Recipient::of(&inherits, &settings, &accounts),
+        Recipient::Unknown
+    );
+    let chosen = answered(own("m-1", Effort::Low));
+    assert_eq!(Recipient::of(&chosen, &settings, &accounts), known("m-1"));
+    settings.set_view(saved(louder), Update::Answer);
+    assert_eq!(Recipient::of(&inherits, &settings, &accounts), known("m-0"));
+    let none = SettingsView {
+        default_model: None,
+        ..saved(choice("m-0", Effort::Low, ChatGpt))
+    };
+    settings.set_view(none, Update::Unsolicited);
+    assert_eq!(
+        Recipient::of(&inherits, &settings, &accounts),
+        Recipient::Missing
+    );
 }
 
 #[test]

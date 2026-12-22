@@ -2547,3 +2547,42 @@ fn words_home_from_an_attached_send_name_its_kind() {
     assert_eq!(c.leave(kumo, "one".into()), None);
     assert_eq!(home(c.lost(PAIR).0), Kind::Attached);
 }
+
+#[test]
+fn withdrawing_a_slot_ends_its_fields_press_and_no_other() {
+    let waits = Facts {
+        admission: Admission::Wait,
+        ..facts()
+    };
+    let mut c = Custody::default();
+    let kumo = typed(boxed(&mut c, 1, SlotKey::Kumo), 1);
+    assert_eq!(c.press(kumo, Kind::Plain, &waits), Pressed::Waiting);
+    c.withdraw_slot(SlotKey::Task(A));
+    assert!(c.waiting().is_some(), "another conversation's");
+    c.withdraw_slot(SlotKey::Kumo);
+    assert_eq!(c.waiting(), None);
+    assert_eq!(c.press_canned(SlotKey::Kumo, &waits), Pressed::Waiting);
+    c.withdraw_slot(SlotKey::Kumo);
+    assert!(c.waits_canned(), "a button's own words don't change");
+}
+
+/// A permit out when its field's image changes is recalled, and going back frees the slot for a
+/// press that isn't. Mutation: end only what custody hasn't decided.
+#[test]
+fn withdrawing_a_slot_recalls_the_permit_its_field_was_given() {
+    let mut c = Custody::default();
+    let kumo = typed(boxed(&mut c, 1, SlotKey::Kumo), 1);
+    let first = permit(c.press(kumo, Kind::Plain, &facts()));
+    c.withdraw_slot(SlotKey::Task(A));
+    assert!(!c.recalled(&first), "another conversation's");
+    c.withdraw_slot(SlotKey::Kumo);
+    assert!(c.recalled(&first));
+    assert_eq!(c.unsent(first), None);
+    let second = permit(c.press(kumo, Kind::Plain, &facts()));
+    assert!(!c.recalled(&second));
+    assert_eq!(c.unsent(second), None);
+
+    let canned = permit(c.press_canned(SlotKey::Kumo, &facts()));
+    c.withdraw_slot(SlotKey::Kumo);
+    assert!(!c.recalled(&canned), "a button's own words don't change");
+}
