@@ -411,12 +411,13 @@ fn a_late_answer_from_an_older_epoch_changes_nothing() {
         assert_eq!(controls(&effects).len(), 0);
     };
     let hide = |presenter: &mut Presenter, _: Instant| presenter.frames.borrow_mut().hide();
-    let cases: [(&str, Event); 3] = [
-        ("a hide", hide),
-        ("a view replacement", replace_view),
-        ("a reconnect", reconnect),
+    // A reconnect's scene is another drawing under the same id, so nothing was seen of it.
+    let cases: [(&str, Event, bool); 3] = [
+        ("a hide", hide, true),
+        ("a view replacement", replace_view, true),
+        ("a reconnect", reconnect, false),
     ];
-    for (case, event) in cases {
+    for (case, event, seen) in cases {
         let (mut presenter, now) = recovered(vec![(LIVE, pair())]);
         sample(&mut presenter);
         let frames = presenter.frames();
@@ -426,6 +427,12 @@ fn a_late_answer_from_an_older_epoch_changes_nothing() {
         sample(&mut presenter);
         frames.borrow_mut().shown = true;
         assert!(!frames.borrow().presented(old), "{case}");
+        frames.borrow().seen(old, now);
+        assert_eq!(
+            frames.borrow().first_seen(LIVE),
+            seen.then_some(now),
+            "{case}"
+        );
         assert_eq!(frames.borrow().painted(LIVE), None, "{case}");
         assert!(!frames.borrow().mark_failed(old), "{case}");
         assert!(presenter.paint_failed().is_empty(), "{case}");

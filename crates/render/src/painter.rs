@@ -444,10 +444,11 @@ impl Painter {
         match report {
             Report::Frame {
                 submission,
+                at,
                 outcomes,
                 taken: built,
                 ..
-            } => self.answer(frames, submission, outcomes, built, &mut taken),
+            } => self.answer(frames, (submission, at), outcomes, built, &mut taken),
             Report::Barrier { request, cleared } => {
                 if let Some((_, _, stamped)) = self.barrier.filter(|&(out, ..)| out == request) {
                     self.barrier = sent.map(|next| (next, now + BARRIER_DEADLINE, self.host));
@@ -555,11 +556,11 @@ impl Painter {
     /// Moves the marks by the parts the stage took, then hands the outcomes to the presenter:
     /// failures first, then what was presented. A failure restarts its geometry, a `Dropped`
     /// clears a whole one, and a pose failure from before the latest re-placement is dropped and
-    /// owes a frame.
+    /// owes a frame. What was presented was seen even when a cut or a lost host voids the answer.
     fn answer(
         &mut self,
         frames: &Frames,
-        submission: SubmissionId,
+        (submission, at): (SubmissionId, Instant),
         outcomes: [Option<Outcome>; PICTURES],
         built: Option<u32>,
         taken: &mut Taken,
@@ -567,10 +568,18 @@ impl Painter {
         let flight = self
             .flights
             .iter_mut()
-            .find_map(|slot| slot.take_if(|flight| flight.id == submission));
+            .find_map(|slot| slot.take_if(|flight| flight.id == submission))
+            .filter(|flight| flight.connection == self.connection);
+        for (ticket, outcome) in flight
+            .iter()
+            .flat_map(|flight| flight.tickets.iter().zip(outcomes))
+        {
+            if let (Some((ticket, _)), Some(Outcome::Presented)) = (ticket, outcome) {
+                frames.seen(*ticket, at);
+            }
+        }
         let Some(flight) = flight.filter(|flight| {
-            flight.connection == self.connection
-                && self.host == Some(flight.host)
+            self.host == Some(flight.host)
                 && self.shown
                 && !self.uncertain
                 && flight.seq >= self.fence
