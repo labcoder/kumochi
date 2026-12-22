@@ -2854,12 +2854,17 @@ next"
     }
 
     fn again(opened: &mut Opened, line: Reminder) -> Vec<BoxTold> {
+        again_on(opened, line, Seen::default())
+    }
+
+    /// [`again`] on a box that showed `seen`.
+    fn again_on(opened: &mut Opened, line: Reminder, seen: Seen) -> Vec<BoxTold> {
         let source = opened.field();
         opened.boxed(BoxInput::PressAgain {
             source,
             words: "mine".into(),
             line,
-            seen: Seen::default(),
+            seen,
         })
     }
 
@@ -2905,6 +2910,35 @@ next"
             }],
             "only for the model the line named"
         );
+    }
+
+    /// A press under the line, like any press, sends only the image its box showed: one that came
+    /// since refuses it, and the words stay. Mutation: read the image of a press under the line as
+    /// it is now.
+    #[test]
+    fn a_press_under_the_line_sends_only_the_image_its_box_showed() {
+        let mut opened = refused_here();
+        opened.shell.offer_images_for_tests();
+        let _ = opened
+            .shell
+            .apply(defaulting(choice("gpt-a", High, ChatGpt)));
+        let told = opened.send("mine");
+        let (line, _) = reminded(&told);
+        let id = choose(&mut opened).expect("a file window");
+        assert_eq!(answered(&mut opened, id, a_file()), Some(id));
+        sealed(&mut opened, id);
+        assert_eq!(kept(&again(&mut opened, line)), [Text::AttachOther]);
+        assert_eq!(opened.turns(), []);
+        let ready = image_of(&opened).seen();
+        let told = again_on(&mut opened, line, ready);
+        assert!(matches!(told[..], [BoxTold::Clear { .. }]), "{told:?}");
+        assert!(matches!(
+            opened.turns()[..],
+            [DataToBrain::TextSubmit {
+                screen: ScreenChoice::Attached(_),
+                ..
+            }]
+        ));
     }
 
     /// Try again on words that never reached the cloud model they were sent on to sends nothing
