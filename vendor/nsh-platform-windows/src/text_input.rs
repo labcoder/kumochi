@@ -3851,6 +3851,54 @@ mod tests {
     }
 
     #[test]
+    fn a_draft_returns_to_one_line_after_text_size_shrinks_at_fixed_dpi() {
+        use windows::Win32::UI::Controls::RichEdit::EM_GETPARAFORMAT;
+
+        let surface = Surface::new(Default::default());
+        let (view, input) = multiline(&surface, 20.0, (460.0, 20.0));
+        let text_size = |scale: f32| {
+            let mut cfg = input.config.borrow().clone();
+            cfg.style.font_size = Points(14.0 * scale);
+            cfg.style.line_height = Points(20.0 * scale);
+            config(&surface, &view, &cfg);
+            resize(&view, (460.0, cfg.style.line_height.0));
+        };
+        let line = || {
+            assert_eq!(line_count(&input), 1);
+            let mut pf = PARAFORMAT2::default();
+            pf.Base.cbSize = size_of::<PARAFORMAT2>() as u32;
+            input.send(EM_GETPARAFORMAT, 0, &mut pf as *mut _ as isize);
+            (
+                editor(&input).position(0).y - input.client().top,
+                pf.dyLineSpacing,
+            )
+        };
+        text_size(1.0);
+        focus_editor(&input);
+        let words = "selected words and unselected words";
+        replace_selection(&input, words);
+        process(&surface, &view, &input);
+        input.send(EM_SETSEL, 0, 14);
+        let before = line();
+        assert_eq!(input.text_scroll(), Some((0, 0)));
+        for explicit in [false, true] {
+            text_size(1.5);
+            if explicit {
+                let mut pf = editor(&input).props().para_format;
+                pf.Base.dwMask = PFM_LINESPACING;
+                input.send(EM_SETPARAFORMAT, 0, &pf as *const _ as isize);
+            }
+            assert_eq!(line_count(&input), 1);
+            text_size(1.0);
+            assert_eq!(line(), before, "explicit paragraph: {explicit}");
+            assert_eq!(input.text_scroll(), Some((0, 0)), "explicit paragraph: {explicit}");
+            assert_eq!(input.selection(), (0, 14));
+            assert_eq!(input.text(), words);
+        }
+        destroyed(&surface);
+    }
+
+    #[test]
     fn multiline_scrollbars_have_native_overflow_ranges() {
         for editable in [false, true] {
             let config = InputConfig {
