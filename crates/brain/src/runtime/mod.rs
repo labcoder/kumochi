@@ -2064,7 +2064,7 @@ impl Brain {
     /// The default model now. An invalid one runs nothing: with no choice, a run's model check
     /// refuses it.
     fn default_model(&self) -> Option<kumochi_protocol::message::ModelChoice> {
-        self.default_choice().as_default()
+        self.default_choice().default_model()
     }
 
     /// The default a turn sent now is sent under.

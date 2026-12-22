@@ -412,7 +412,7 @@ impl Config {
             {
                 DefaultIntent::Unknown
             }
-            Err(Refusal::NoHome) | Ok(_) => DefaultIntent::Other(choice.as_default()),
+            Err(Refusal::NoHome) | Ok(_) => DefaultIntent::Other(choice.default_model()),
         }
     }
 
