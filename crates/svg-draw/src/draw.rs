@@ -10,7 +10,7 @@ use resvg::tiny_skia::{Pixmap, PremultipliedColorU8, Transform};
 use resvg::usvg::fontdb::{Database, Family, Query};
 use resvg::usvg::{FontResolver, ImageHrefResolver, Options, Tree};
 
-use crate::{Fit, MAX_PIXELS, Picture, Refusal, warnings};
+use crate::{Fit, Picture, Refusal, warnings};
 
 /// The only faces text is set in. A family an SVG names picks among them, never a file.
 #[derive(Clone)]
