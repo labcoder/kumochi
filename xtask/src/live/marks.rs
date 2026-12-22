@@ -22,17 +22,15 @@ const KEPT: [&str; 6] = [
     "summary ",
 ];
 
-/// Runs the brain in `folder`'s `bin` with `flag`, reported as `name`. Any exit but 0 fails.
-pub(super) fn run(folder: &Path, flag: &str, name: &str, budget: Option<u32>) -> Result<()> {
+/// Runs the brain in `folder`'s `bin` with `flag` and `args`, reported as `name`. A check with
+/// arguments prints its own summary. Any exit but 0 fails.
+pub(super) fn run(folder: &Path, flag: &str, name: &str, args: &[String]) -> Result<()> {
     platform::Job::kill_on_close()
         .and_then(platform::Job::hold_self)
         .context("putting the run in a job")?;
     refuse_running(&platform::processes()?, std::process::id())?;
     let mut command = brain_command(&folder.join("bin").join(BRAIN_EXE));
-    command.arg(flag);
-    if let Some(budget) = budget {
-        command.arg("screen-focus").arg(budget.to_string());
-    }
+    command.arg(flag).args(args);
     let child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -44,7 +42,7 @@ pub(super) fn run(folder: &Path, flag: &str, name: &str, budget: Option<u32>) ->
     for line in &lines {
         println!("{line}");
     }
-    if budget.is_none() {
+    if args.is_empty() {
         println!(
             "{}",
             summary(

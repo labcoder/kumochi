@@ -75,6 +75,7 @@ pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<()> {
             | Check::Marks
             | Check::ScreenFocus(_)
             | Check::Draw
+            | Check::DrawCompare(_)
             | Check::VoiceFetch,
         ) => {
             unreachable!("entry refuses --inner for the brain-only checks")
@@ -89,7 +90,7 @@ enum Entry {
     Inner(Check),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 enum Check {
     Account,
     SignIn,
@@ -101,6 +102,8 @@ enum Check {
     Marks,
     ScreenFocus(u32),
     Draw,
+    /// The brain's arguments: the tool file, the request budget and any `account/case` picks.
+    DrawCompare(Vec<String>),
     VoiceFetch,
     ChatGptText(u32),
 }
@@ -121,7 +124,7 @@ impl Check {
     ];
 
     /// The arguments after `live` that name it.
-    fn args(self) -> &'static [&'static str] {
+    fn args(&self) -> &'static [&'static str] {
         match self {
             Self::Account => &["account"],
             Self::SignIn => &["signin"],
@@ -134,6 +137,7 @@ impl Check {
             Self::Marks => &["marks"],
             Self::ScreenFocus(_) => &["screen-focus"],
             Self::Draw => &["draw"],
+            Self::DrawCompare(_) => &["draw", "compare"],
             Self::VoiceFetch => &["voice-fetch"],
             Self::ChatGptText(_) => &["chatgpt-text"],
         }
@@ -169,6 +173,12 @@ fn entry(identity: ProductIdentity, args: &[String]) -> Result<Entry> {
                 .context("screen-focus needs a request budget from 0 to 30")?,
             _ => bail!("usage: cargo xtask live screen-focus [--budget N]"),
         })
+    } else if let [command, compare, tool, options @ ..] = words
+        && command == "draw"
+        && compare == "compare"
+        && !inner
+    {
+        Check::DrawCompare(draw_compare(tool, options)?)
     } else {
         Check::ALL
         .into_iter()
@@ -191,7 +201,7 @@ fn entry(identity: ProductIdentity, args: &[String]) -> Result<Entry> {
                 ))
         })
         .context(
-            "usage: cargo xtask live account | signin | claude-signin [--disconnect] | claude-question | catalog-provenance | image [--diagnostic] | marks | screen-focus [--budget N] | draw | voice-fetch | chatgpt-text first-text --budget N",
+            "usage: cargo xtask live account | signin | claude-signin [--disconnect] | claude-question | catalog-provenance | image [--diagnostic] | marks | screen-focus [--budget N] | draw [compare <tool.json> [--budget N [--only <account>/<case>,...]]] | voice-fetch | chatgpt-text first-text --budget N",
         )?
     };
     Ok(if inner {
@@ -199,6 +209,29 @@ fn entry(identity: ProductIdentity, args: &[String]) -> Result<Entry> {
     } else {
         Entry::Prepare(check)
     })
+}
+
+/// The comparison's arguments for the brain, dry unless a budget is given. The brain checks the
+/// picks, and its own count on disk holds the approval whatever budget is given here.
+fn draw_compare(tool: &str, options: &[String]) -> Result<Vec<String>> {
+    let (budget, only) = match options {
+        [] => ("0", None),
+        [flag, budget] if flag == "--budget" => (budget.as_str(), None),
+        [flag, budget, pick, only] if flag == "--budget" && pick == "--only" => {
+            (budget.as_str(), Some(only))
+        }
+        _ => bail!(
+            "usage: cargo xtask live draw compare <tool.json> [--budget N [--only <account>/<case>,...]]"
+        ),
+    };
+    ensure!(
+        budget.parse::<u32>().is_ok_and(|budget| budget <= 48),
+        "draw compare needs a request budget from 0 to 48"
+    );
+    Ok([tool.to_owned(), budget.to_owned()]
+        .into_iter()
+        .chain(only.cloned())
+        .collect())
 }
 
 /// Fails while a product process other than `me` runs: a dev brain holds the pipes the harness
@@ -229,7 +262,7 @@ fn prepare(check: Check) -> Result<()> {
         _ => None,
     };
     println!("live {name}: building the dev brain (at most {BUILD_LIMIT:?})");
-    build_brain(check)?;
+    build_brain(&check)?;
     let me = std::env::current_exe()?;
     let target = me.parent().context("xtask has a folder")?;
     let stamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
@@ -254,11 +287,16 @@ fn prepare(check: Check) -> Result<()> {
     match check {
         Check::Image => return image::run(&folder, IMAGE_CHECK_ARG),
         Check::ImageDiagnostic => return image::run(&folder, IMAGE_DIAGNOSTIC_ARG),
-        Check::Marks => return marks::run(&folder, MARKS_CHECK_ARG, "marks check", None),
+        Check::Marks => return marks::run(&folder, MARKS_CHECK_ARG, "marks check", &[]),
         Check::ScreenFocus(budget) => {
-            return marks::run(&folder, MARKS_CHECK_ARG, "screen focus check", Some(budget));
+            let args = ["screen-focus".to_owned(), budget.to_string()];
+            return marks::run(&folder, MARKS_CHECK_ARG, "screen focus check", &args);
         }
-        Check::Draw => return marks::run(&folder, DRAW_CHECK_ARG, "draw check", None),
+        Check::Draw => return marks::run(&folder, DRAW_CHECK_ARG, "draw check", &[]),
+        Check::DrawCompare(mut args) => {
+            args.insert(0, "compare".to_owned());
+            return marks::run(&folder, DRAW_CHECK_ARG, "draw comparison", &args);
+        }
         Check::VoiceFetch => return voice_fetch::run(&folder),
         _ => {}
     }
@@ -282,7 +320,7 @@ fn prepare(check: Check) -> Result<()> {
 }
 
 /// Builds the dev brain, ending the build and everything it started past [`BUILD_LIMIT`].
-fn build_brain(check: Check) -> Result<()> {
+fn build_brain(check: &Check) -> Result<()> {
     let mut cargo = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
     cargo.args(["build", "--quiet", "--package", "kumochi-brain"]);
     if matches!(check, Check::ScreenFocus(0)) {
@@ -883,7 +921,7 @@ mod tests {
             let error = entry(ProductIdentity::DEV, &args(list)).expect_err("refused");
             assert_eq!(
                 format!("{error:#}"),
-                "usage: cargo xtask live account | signin | claude-signin [--disconnect] | claude-question | catalog-provenance | image [--diagnostic] | marks | screen-focus [--budget N] | draw | voice-fetch | chatgpt-text first-text --budget N"
+                "usage: cargo xtask live account | signin | claude-signin [--disconnect] | claude-question | catalog-provenance | image [--diagnostic] | marks | screen-focus [--budget N] | draw [compare <tool.json> [--budget N [--only <account>/<case>,...]]] | voice-fetch | chatgpt-text first-text --budget N"
             );
         }
     }
@@ -915,6 +953,39 @@ mod tests {
                 "screen-focus needs a request budget from 0 to 30"
             );
         }
+    }
+
+    #[test]
+    fn the_draw_comparison_is_dev_only_and_dry_unless_explicitly_budgeted() {
+        let args = |list: &[&str]| list.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
+        let compare =
+            |options: &[&str]| args(&[&["draw", "compare", "tool.json"], options].concat());
+        for identity in [ProductIdentity::RELEASE, ProductIdentity::GATE] {
+            assert!(entry(identity, &compare(&["--budget", "32"])).is_err());
+        }
+        for (options, want) in [
+            (&[][..], &["tool.json", "0"][..]),
+            (&["--budget", "48"], &["tool.json", "48"]),
+            (
+                &["--budget", "4", "--only", "chatgpt/group"],
+                &["tool.json", "4", "chatgpt/group"],
+            ),
+        ] {
+            assert_eq!(
+                entry(ProductIdentity::DEV, &compare(options)).expect("debug"),
+                Entry::Prepare(Check::DrawCompare(args(want)))
+            );
+        }
+        for options in [
+            &["--budget", "49"][..],
+            &["--budget", "-1"],
+            &["--budget"],
+            &["--only", "chatgpt/group"],
+            &["--inner"],
+        ] {
+            assert!(entry(ProductIdentity::DEV, &compare(options)).is_err());
+        }
+        assert!(entry(ProductIdentity::DEV, &args(&["draw", "compare"])).is_err());
     }
 
     #[test]

@@ -211,7 +211,7 @@ pub(crate) fn body_under(
 
 /// Starts a Messages conversation with only the effort the checked catalog permits.
 /// The lease's picture grant still decides whether a byte of its image is written.
-pub(super) fn admitted_body(
+pub(crate) fn admitted_body(
     request: &ModelRequest,
     tag: ConnectionTag,
     routes: PictureRoutes,

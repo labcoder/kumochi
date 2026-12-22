@@ -211,6 +211,10 @@ fn marks_and_screen_focus_have_distinct_diagnostic_arguments() {
             Route::BadArguments,
         ),
         (&["--marks-check", "--parent-bound"], Route::BadArguments),
+        (
+            &["--draw-check", "compare", "tool.json", "32"],
+            Route::Diagnostic(DevCheck::DrawCompare(vec!["tool.json".into(), "32".into()])),
+        ),
     ] {
         assert!(route(args.iter().map(Into::into)) == want, "{args:?}");
     }

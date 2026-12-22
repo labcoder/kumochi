@@ -35,7 +35,7 @@ use crate::platform::credential::admitted_store;
 use crate::screen::paint_pointer;
 
 const CAP: u32 = 30;
-const SIZE: [u32; 2] = [1280, 720];
+pub(in crate::connections) const SIZE: [u32; 2] = [1280, 720];
 const ERROR_TEXT: &str = "ACCESS DENIED";
 const BUTTON: usize = 0;
 const ROW: usize = 5;
@@ -91,14 +91,7 @@ fn prepare() -> Option<Vec<Trial>> {
         .find(|tool| tool.name == "draw")?;
     let mut trials = Vec::with_capacity(CASES.len() * 2);
     for (index, (case, label, question)) in CASES.into_iter().enumerate() {
-        let design = u32::try_from(index % 6).ok()?;
-        let mut things = layout(design);
-        if matches!(case, Case::Fact | Case::Elsewhere) {
-            things[ERROR].kind = Kind::Text(28);
-            things[ERROR].label = ERROR_TEXT;
-            things[ERROR].rect[2..].copy_from_slice(&[text_width(ERROR_TEXT, 28), 28]);
-        }
-        let mut rgb = shrink(&picture(design, &things), DISPLAY.size, SIZE);
+        let (things, mut rgb) = shown(case, u32::try_from(index % 6).ok()?);
         let ink = if matches!(case, Case::Pointed | Case::Elsewhere) {
             let [x, y, width, height] = things[BUTTON]
                 .rect
@@ -171,6 +164,33 @@ fn prepare() -> Option<Vec<Trial>> {
         }
     }
     Some(trials)
+}
+
+/// A case's things on layout `design`, and their picture at [`SIZE`].
+fn shown(case: Case, design: u32) -> (Vec<Thing>, Vec<u8>) {
+    let mut things = layout(design);
+    if matches!(case, Case::Fact | Case::Elsewhere) {
+        things[ERROR].kind = Kind::Text(28);
+        things[ERROR].label = ERROR_TEXT;
+        things[ERROR].rect[2..].copy_from_slice(&[text_width(ERROR_TEXT, 28), 28]);
+    }
+    let rgb = shrink(&picture(design, &things), DISPLAY.size, SIZE);
+    (things, rgb)
+}
+
+/// The screen the row question asks about, as the drawing comparison sends it too.
+pub(in crate::connections) fn row_screen() -> Option<Vec<u8>> {
+    jpeg(&shown(Case::Mark, 5).1, SIZE)
+}
+
+/// The screen the error question asks about.
+pub(in crate::connections) fn error_screen() -> Option<Vec<u8>> {
+    jpeg(&shown(Case::Fact, 1).1, SIZE)
+}
+
+/// Whether a draw call boxes the asked row of [`row_screen`] and marks nothing else.
+pub(in crate::connections) fn boxes_row(args: &str) -> bool {
+    mark(args, &layout(5)[ROW]).is_some_and(|marks| marks.on_target)
 }
 
 fn encode(request: &ModelRequest) -> Option<ResponsesBody> {

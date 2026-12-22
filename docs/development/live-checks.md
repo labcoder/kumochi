@@ -50,8 +50,9 @@ flowchart LR
   refuses its requests once its cap is spent.
 - Every brain a check starts, `catalog-provenance`, `image` and `marks` included, gets
   `KUMOCHI_LIVE_KEY_CATALOG_BUDGET=0` and `KUMOCHI_LIVE_KEY_MESSAGES_BUDGET=0`, so no Anthropic
-  key request can go out, except `anthropic-key`, which starts each launch's brain with its slice
-  ([below](#anthropic-key)). `KUMOCHI_LIVE_BUDGET` doesn't cover the key route.
+  key request can go out, except from `anthropic-key`, which starts each launch's brain with its
+  slice ([below](#anthropic-key)), and `draw compare`, which sends its own and counts them on disk
+  ([below](#draw-compare)). `KUMOCHI_LIVE_BUDGET` doesn't cover the key route.
 
 ## `account`
 
@@ -654,6 +655,71 @@ draw check: nothing sent, exit 16 (requests: 0)
 Exit codes are the marks check's: 10–17 send nothing, 18 means a body couldn't be built, 20 that
 the session went stale, a reply couldn't be read whole or a line couldn't be written, and 21 that the provider refused the
 account.
+
+### `draw compare`
+
+`cargo xtask live draw compare <tool.json>` compares the built-in `draw` tool with one read from a
+file, on eight made-up questions, over the dev ChatGPT connection (`gpt-6-luna`, low effort) and
+the dev Anthropic key (`claude-haiku-5-5`, its own default effort). Nothing the product sends
+changes: only this debug mode reads the file. It is dry by default. Run it with a budget only in a
+live turn the owner approved, from the reviewed head.
+
+```bash
+cargo xtask live draw compare tool.json                 # builds every body, sends nothing
+cargo xtask live draw compare tool.json --budget 32     # each question once per tool and account
+cargo xtask live draw compare tool.json --budget 4 --only chatgpt/group,chatgpt/group
+```
+
+- The file holds `{"description": …, "parameters": {…}}` and nothing else. Both parts reach the
+  provider in place of the built-in ones; the brain still parses the same records.
+- Each question goes out twice per account, once with each tool, from the same starting state, and
+  the tool that goes first alternates. An answer is one request: a draw call gets no result and no
+  continuation. `--only` names `account/case` pairs; a pair named twice is asked twice.
+- An answer's draw calls are played through the product's parser, order guard, stamp, admission and
+  layout. The score compares what the finished drawing shows with a fixed list in
+  `compare/cases.rs`: its painted labels, what its arrows join, plain colours, table cells, bars and
+  plotted points.
+
+| Case | Starts from | Must show |
+| --- | --- | --- |
+| `change-saved` | Input → Model → Output | Encoder in teal, no Model, both arrows |
+| `water-cycle` | nothing | evaporation, condensation and precipitation, 3 arrows |
+| `parabola` | nothing | a series of at least 13 points on y = x² that reaches −3, 0 and 3 |
+| `table-and-bars` | nothing | apples 4 and pears 7 as cells and as bars, side by side |
+| `group` | nothing | Prep and Cook in a frame titled Kitchen, Serve outside it, Cook → Serve |
+| `two-steps` | nothing | a blue Home that fades in, then in a later step an arrow to a red Away |
+| `mark-row` | a generated screen | one box over the invoice row |
+| `read-error` | a generated screen | the error's words in the reply, and no drawing |
+
+**The approval is counted on disk.** Every request adds a line to
+`%LOCALAPPDATA%\kumochi-dev-draw-compare.ledger` and flushes it before the connection opens. It
+allows 24 per account, 48 in all, across every run: a failed or repeated request counts, nothing is
+refunded, and `--budget` can only lower what one run spends. The vault's session lock keeps
+a second run out, and a line it can't read stops every later run. No build, new run folder or erased profile
+resets it. Only a person deletes it, when the owner approves another comparison. It counts one
+machine's requests, so run a comparison on one machine.
+
+Nothing is retried. A refused account, a failed connection, a reply over two minutes or any other
+provider refusal ends the run, and the questions left print `result=not-run`; send those later with
+`--only`. So does the runner's 30-minute limit, which keeps the lines, drawings and count so far. A reply cut at the output limit is that answer's result, and the run goes on.
+
+The brain prints one line per request, then passes per tool and what the approval has left. `input`
+is uncached input, `cached` and `written` are cache reads and writes, and a count the provider
+didn't report is `unknown`. The lines hold fixed words, counts, error codes and schema paths only.
+The run folder keeps the finished drawings as `drawings.html`, over the generated screen where there
+was one, for a person to look at.
+
+```text
+case=group account=chatgpt tool=file starts=1 input=212 cached=3712 written=0 output=418 draws=1 ms=6120 result=pass
+case=group account=anthropic-key tool=file starts=1 input=190 cached=0 written=3650 output=377 draws=1 ms=4010 result=fail missing=links
+summary account=chatgpt tool=file passed=8 starts=8
+summary approval chatgpt=16/24 anthropic-key=16/24 total=32/48
+```
+
+Exit 0 means every question was worked through, not that every answer passed. 10–17 are the
+preflight, 13 also when an account this run needs isn't connected, 18 a tool file or body that
+couldn't be used, and 19 a ledger that couldn't be; all of those sent nothing. 20 and 21 are as for
+`draw`.
 
 ## `voice-fetch`
 

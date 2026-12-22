@@ -136,6 +136,7 @@ fn native_executable_modes_refuse_without_touching_app_data() {
         (&[IMAGE_CHECK_ARG], 69),
         (&[MARKS_CHECK_ARG], 69),
         (&[DRAW_CHECK_ARG], 69),
+        (&[DRAW_CHECK_ARG, "compare", "tool.json", "32"], 69),
         (&[CATALOG_PROVENANCE_ARG], 69),
         (&[VOICE_FETCH_CHECK_ARG], 69),
         (&[PARENT_BOUND], bare),

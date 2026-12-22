@@ -10,6 +10,7 @@ mod screen_focus;
 mod tests;
 
 pub use screen_focus::run as run_screen_focus;
+pub(super) use screen_focus::{SIZE as SCREEN_SIZE, boxes_row, error_screen, row_screen};
 
 use std::collections::BTreeSet;
 use std::io::Write as _;
@@ -55,7 +56,7 @@ const STOPPED: u8 = 20;
 const REFUSED: u8 = 21;
 const EFFORT: Effort = Effort::Low;
 /// The display the pictures are drawn for, at 100%.
-const DISPLAY: ScreenDisplay = ScreenDisplay {
+pub(super) const DISPLAY: ScreenDisplay = ScreenDisplay {
     origin: [0, 0],
     size: [2560, 1440],
     dpi: 96,

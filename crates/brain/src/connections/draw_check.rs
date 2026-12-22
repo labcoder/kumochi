@@ -7,8 +7,11 @@
 //! the scene's begin and every step's admission. It prints numbers and fixed words only, never the
 //! model's text or arguments. No screen, file or log is touched.
 
+mod compare;
 #[cfg(test)]
 mod tests;
+
+pub use compare::run as run_compare;
 
 use std::env::VarError;
 use std::io::Write as _;

@@ -42,13 +42,15 @@ enum Route {
     Diagnostic(DevCheck),
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 enum DevCheck {
     Image,
     ImageDiagnostic,
     Marks,
     ScreenFocus(u32),
     Draw,
+    /// The drawing comparison and its own arguments, which it checks itself.
+    DrawCompare(Vec<OsString>),
     CatalogProvenance,
     VoiceFetch,
 }
@@ -117,7 +119,13 @@ fn route(mut args: impl Iterator<Item = OsString>) -> Route {
             }
             _ => Route::BadArguments,
         },
-        Some(arg) if arg == constants::DRAW_CHECK_ARG => Route::Diagnostic(DevCheck::Draw),
+        Some(arg) if arg == constants::DRAW_CHECK_ARG => {
+            Route::Diagnostic(if args.next().is_some_and(|arg| arg == "compare") {
+                DevCheck::DrawCompare(args.collect())
+            } else {
+                DevCheck::Draw
+            })
+        }
         Some(arg) if arg == constants::CATALOG_PROVENANCE_ARG => {
             Route::Diagnostic(DevCheck::CatalogProvenance)
         }
@@ -308,6 +316,7 @@ fn run_diagnostic(diagnostic: DevCheck) -> ExitCode {
         DevCheck::Marks => marks_check::run(),
         DevCheck::ScreenFocus(budget) => marks_check::run_screen_focus(budget),
         DevCheck::Draw => draw_check::run(),
+        DevCheck::DrawCompare(args) => draw_check::run_compare(&args),
         DevCheck::CatalogProvenance => provenance::run().code(),
         DevCheck::VoiceFetch => kumochi_brain::voice_gpu::fetch_check(),
     })
