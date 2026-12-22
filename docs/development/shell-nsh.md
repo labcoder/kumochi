@@ -393,7 +393,7 @@ from the root's mount, while the link is still starting.
   Control+Command+Esc (`MacEscape::register_talk`); its press ends the gesture with a `Reset`. A
   refused or lost tap tells the pump `KeysLost` and loses the hold, and a lost hold drops the tap.
   Plain Esc stays the pointer's own lease (`EscapeSource::Own`). The tap is also the shortcut
-  router's listener (`macos/shortcut.rs`), so the default chord counts only on the router's
+  router's listener (`macos/shortcut.rs`), so a chord counts only on the router's
   lease, taken at a proven neutral, as on Windows.
 - **Every other role** answers dormant (below).
 
@@ -877,8 +877,8 @@ opaque window and keeps its usual text colours.
 At rest (Ready or Quiet) the peek's first line is the shortcut hint, its words and keycaps laid
 out as one wrapping row so a line never breaks inside a word: "Hold Ctrl + Alt to speak, double
 tap to write" while voice is on, "Double tap Ctrl + Alt to write" otherwise, in the platform's key
-names (Control + Command on a Mac; see the composer below). It shows the default
-chord, the only one heard outside Settings yet, and only while the keys are `Armed`: a build whose
+names (Control + Command on a Mac; see the composer below). It shows the live
+chord, a saved custom one or the default (`Binding::named`), and only while the keys are `Armed`: a build whose
 `Report` wires no `Keys` shows no hint, and a lost one shows the shortcut failure. The second line
 is the glance row: the voice word, with a `primary` dot while voice is on, then the default model, each its own reader stop; a long
 model name truncates. While the talk keys are down and a task runs, whether it shows Thinking or
@@ -2337,8 +2337,8 @@ run leaves Send, which asks first); `Composer::trailing` picks one, and the thre
 aren't heard (`shortcut::keys_heard`: the `Report` has no `Keys` backend, or the keys were refused
 or lost), the empty box mounts neither keycaps nor their accessible name, and a later loss
 unmounts them. Otherwise the keycaps come from
-shell-core's `Strings::keycaps` for `input::shortcut::HEARD`, the chord the peek names too, and a
-screen reader hears "Hold Ctrl + Alt to speak". Every chord's keycaps and the editor's sided names
+shell-core's `Strings::keycaps` for `shortcut::heard_chord`, the live chord the peek names too, and
+a screen reader hears "Hold Ctrl + Alt to speak". A newly saved shortcut changes them in place. Every chord's keycaps and the editor's sided names
 (`Strings::shortcut_name`) come from shell-core's `platform::KEY_NAMES`, one table per keyboard:
 a PC's Ctrl, Alt and Win, or a Mac's Control, Option and Command, each with its keycap and its
 sided name, both in locales/en. So on a Mac the same line reads "Hold Control + Command to speak". The words are input
@@ -3524,7 +3524,9 @@ thread:
   its keys gave it once, at the first loss: Windows' gives plain Esc back, the Mac's drops its tap.
   The talk shortcut's state comes from the shared shortcut router, `Router<L: Listen>` in
   `src/listener.rs`, which also routes an editor's presses and focuses the armed keys on it;
-  `platform/windows/shortcut.rs` lends it the editor's window and the Raw Input focused scope.
+  `platform/windows/shortcut.rs` lends it the editor's window, the Raw Input focused scope and the
+  saved custom chord's ([input.md](input.md#a-saved-custom-chord)), whose events come to
+  `Hold::hear`; its holds take no talk Esc.
   Plain Esc, its press, and the deferred rebuild stay in `platform/windows/keys.rs`;
   `deliver` returns a double tap's open so the keys tell the pump the hold's effects, then a plain
   Esc, then the open. A hold is admitted as in the GPUI shell: on the link's generation, when
@@ -4762,9 +4764,9 @@ the host doesn't write settings or register keys. Leaving the section or its win
 editing attempt. Save and Restore read the route when pressed and stay mounted across a route
 change: a remounted, focused Save would leave the section and retire the attempt its own check
 needs. A confirmed save may still settle, but it cannot reopen or refocus the editor.
-On wired hosts custom shortcuts are available for local practice, not global recognition.
-The editor's live description warns before saving a non-default candidate that saving turns
-off the default, and points to Restore default. Welcome distinguishes practice from a real hold
+On wired hosts a saved custom shortcut is live in every app at once, and the default does nothing.
+The editor's live description says so before a non-default candidate is saved, and points to
+Restore default. Welcome distinguishes practice from a real hold
 and points to Settings → Privacy to turn screen sharing off.
 An enclosing window's Escape handler must ignore already handled or modified Escape; the section's
 named, focusable pad claims plain Escape during an attempt, but NativeShell still bubbles the

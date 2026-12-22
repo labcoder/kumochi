@@ -41,10 +41,11 @@ Restore errors don't drop selection notifications or Kumo's capture-loss/reconci
 all effects run, then the first error is reported. New bindings prune dead native handles and
 skip duplicates within their layer.
 
-The shell recognizes one shortcut, the platform's default chord: left Ctrl plus left Alt on
-Windows, with Raw Input and no low-level keyboard hook, and left Control plus left Command on a
-Mac. It also decides locally what Esc does, before the brain hears of it. Holding
-the shortcut admits voice-only input; it grants no screen capture authority.
+The shell recognizes one live shortcut: the saved custom chord, or else the platform's default,
+left Ctrl plus left Alt on Windows and left Control plus left Command on a Mac. Windows reads it
+with Raw Input and no low-level keyboard hook, the Mac with a listen-only event tap, so the keys
+always reach the app in front too. The GPUI shell hears only the default. The shell also decides
+locally what Esc does, before the brain hears of it. Holding the shortcut admits voice-only input; it grants no screen capture authority.
 
 ## Shortcut capture, practice and binding
 
@@ -52,7 +53,7 @@ the shortcut admits voice-only input; it grants no screen capture authority.
 
 The protocol's `ShortcutChord` owns only the rules a chord must meet; it names no default. Each
 platform's adapter does: shell-core's `platform::DEFAULT_CHORD`, which `input::shortcut::DEFAULT`
-and `HEARD` name, is left Ctrl + left Alt on Windows and left Control + left Command on a Mac,
+names, is left Ctrl + left Alt on Windows and left Control + left Command on a Mac,
 built with the const `ShortcutChord::new` so an invalid default fails to compile. The Mac
 avoids Control + Option because that is VoiceOver's modifier ([Apple](https://support.apple.com/guide/voiceover/commands-category-voe7adb19917/mac)):
 holding it would start VoiceOver's commands as well. A stored `ShortcutView::Default` follows
@@ -97,11 +98,9 @@ Esc during a custom tap or hold cancels the same way, and the chord's later rele
 finish it as a tap, hold or double-tap. Only a newer generation's neutral observation rearms
 the reducer.
 
-NativeShell selects custom chords only for the focused section. They don't route to the live
-hold, typing or picture paths, and never register a projected Escape. Global custom recognition
-still needs an attended physical AltGr check and a verified non-claiming cancellation path. Raw
-Input passes keys to the foreground app. The default's Escape lease and release behavior are
-unchanged.
+A custom chord never registers an Escape of its own. Any Esc the keys see cancels its tap or
+hold, but that Esc also reaches the app in front: with left Ctrl+F6 held, Esc makes Windows'
+Ctrl+Esc, which opens Start. The default's Escape lease and release behavior are unchanged.
 
 `Capture` takes one scoped press, validates the full candidate on its first proven break, and
 offers it only after the last participant releases. It never saves on a valid prefix. `Practice`
@@ -109,6 +108,10 @@ uses the same recognizer. It acknowledges a hold after the deadline and fresh pr
 participants are still down, but keeps the practice route until all keys come up or the attempt
 is cancelled. Double-tap success still waits for a clean release. Practice doesn't issue input,
 speech, capture or focus effects.
+
+`Binding` names the one live chord. Its route is `Target::Custom` for a saved custom chord and
+`Target::Default` when none is saved or the saved one is invalid, and `Binding::named` is the
+chord every hint shows: it stays the saved one while an edit suspends the route.
 
 `Binding` retires the listener route before an edit, practice or change. A check on the current
 route authorizes one `SetShortcut` on the same open Settings pair. The shell's existing Settings
@@ -118,11 +121,12 @@ override keeps the default without a migration. An unreadable profile or indeter
 unverified and cannot arm a shortcut; reconnect does not replace the brain's verified disk read.
 
 One router in shell-nsh (`listener.rs`) decides, for every system, whether the armed keys feed
-the focused section or the default chord. An editor's press passes only from the route that
+the focused section or the live chord. An editor's press passes only from the route that
 rendered it, from a window in front, and while it's the editor's newest press. Capture, practice
-and the save check then focus the keys on that window; the default route leases the chord to a
-new epoch only once the keys prove neutral. After the keys hear anything, a system tells the
-router's `heard` whether their input stayed continuous (`Continuity`); a break ends the lease
+and the save check then focus the keys on that window; a live route, which hears a custom chord
+through `Listen::listen`, leases its chord to a new epoch only once the keys prove neutral. So a
+save or Restore default takes effect without a restart, and never with a key down.
+After the keys hear anything, a system tells the router's `heard` whether their input stayed continuous (`Continuity`); a break ends the lease
 until the next neutral proof. Windows says so when a message moved its keys' shortcut epoch, which
 `Event::breaks_continuity` advances before the event is delivered; the Mac says so from that same
 rule on the event its tap delivered. Both tell the router after delivery, so the event that broke
@@ -132,8 +136,9 @@ it only its windows and its keys' focused scope through `Listen`.
 On Windows, the focused section reuses the dock's single Raw Input registration and physical
 device bank. Starting it checks that the editor is owned and in front. For each eligible record
 it checks the current layout and exact down set against the desktop's current key state. Presses
-before neutral do not count. Losing the window, layout, device or input evidence ends the attempt
-without a success or an inferred release. The section reports only the normalized candidate or a
+before neutral do not count. Practice allows for its chord's two keys changing at the same
+instant ([below](#a-saved-custom-chord)). Losing the window, layout, device or input evidence
+ends the attempt without a success or an inferred release. The section reports only the normalized candidate or a
 local outcome, never raw key text or physical identities. Windows uses a separate scoped timer
 on the existing proxy, so a practice check can't advance the live gesture. The Mac schedules
 the same focused check on its existing run-loop timer, accounting for the focused and live
@@ -146,7 +151,39 @@ can establish neutral, but doesn't wait for a UI press that never arrived. A mod
 cancels without claiming a key or restoring focus. Unmount and loss of focus revoke the
 attempt, even if the focused pad has not yet received a route from the pump.
 
-Suspending the default also retires its queued typing requests: the pump checks the binding
+### A saved custom chord
+
+`Keys::listen_shortcut` (Windows) and `MacKeys::listen_shortcut` read the saved chord beside the
+default's decoding, from any window and with no owner. Each checked edge goes to `Hold::hear`, whose
+`shortcut::Live` is practice's recognizer. From its effects on, a custom hold takes the default's
+path: the same `Fence`, gesture ids, microphone gate, screenshot and `NativeEvent`s, on the
+router's `Legacy::Custom` lease. While that lease is out, `Hold::deliver` ignores the default's
+keys.
+
+```mermaid
+stateDiagram-v2
+    Neutral --> Chord: every key proved up
+    Chord --> Keys: a chord key goes down
+    Keys --> Chord: chord up and no tap waiting
+    Keys --> Neutral: another key, Esc, right Alt or any doubt
+```
+
+After each event `Live::wants` tells the adapter what to read next:
+
+- **`Neutral`**: nothing counts until every key is proved up. Any doubt comes back here, and so
+  does a `Reset` or Esc from the shared dispatcher.
+- **`Chord`**: only the chord's own keys. Any other key returns at once, so ordinary typing costs
+  no key-state read.
+- **`Keys`**: every key, and fresh proof of the held ones at the gesture's deadline.
+
+Each chord edge is checked against the system's key state, which can be a moment ahead of the
+records when both keys go down or up together. So a press allows the chord's other key to be down
+early, and a release allows it either way. A key outside the chord, right Alt above all, must match
+exactly, and so must every key at the 300 ms deadline. An edge isn't refused for waiting in the
+queue, as an editor's is after 50 ms, since a busy UI thread must not end a hold; it still counts
+from when it happened.
+
+Suspending the live chord also retires its queued typing requests: the pump checks the binding
 serial, and the native arrival checks the same neutral lease again before opening or moving
 focus. Passing the old lease check once doesn't let it survive a later retire. An ordinary new
 typing request from the tray doesn't carry a shortcut lease.
@@ -377,6 +414,11 @@ through each system's decoder and expects the same decisions.
 
 The shortcut router's listener on the Mac is the same event tap (`macos/shortcut.rs`), so
 Settings and Welcome read a chord only while their window is key and Kumochi is the active app.
+The saved custom chord goes through the same `Focused`, from any app and without the 50 ms limit
+([above](#a-saved-custom-chord)). It tracks its function key from that key's own events, since the
+keyboard's state can be ahead of them, and lets fn stay down beside a chord with a function key:
+macOS sends F-keys as brightness and the like unless fn is held or the keyboard setting says
+otherwise.
 `MacKeys::focus_shortcut` keeps one attempt beside the tap and hands each event to
 `mac_focused::Focused` (shell-core, pure, tested on every system) first:
 
@@ -400,7 +442,7 @@ Settings and Welcome read a chord only while their window is key and Kumochi is 
   - a disabled, sleeping or resigned tap.
 
   Before neutral, only the last three of those end it.
-- **The default chord's lease.** After each delivered event the dock's keys tell the router's
+- **The live chord's lease.** After each delivered event the dock's keys tell the router's
   `heard` whether their continuity broke (`Event::breaks_continuity`: a `Reset` or Esc), and
   the router ends the lease until the next neutral proof. `ChordKeys::legacy` reads the router, so the talk chord counts only on a
   lease taken at a proven neutral, as on Windows. Each route install resets the tap's gesture
