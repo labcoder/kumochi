@@ -151,6 +151,10 @@ impl<T, const N: usize> Bounded<T, N> {
         }
         Ok(Self(values))
     }
+
+    pub(crate) fn get_mut(&mut self, index: usize) -> Option<&mut T> {
+        self.0.get_mut(index)
+    }
 }
 impl<T, const N: usize> Default for Bounded<T, N> {
     fn default() -> Self {
