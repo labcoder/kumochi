@@ -126,7 +126,9 @@ pub(crate) fn facts(bounds: [f64; 4], desktop: &Desktop, visible: &[[f64; 4]]) -
 
 /// What a fresh read of a listed window can show him on: its facts, or none while it's still
 /// that window but nothing of him should show: it's off screen, its title bar is on no
-/// display, as it is while its Space slides away, or it's now too small to hold a bar.
+/// display, as it is while its Space slides away, it's now too small to hold a bar, or the
+/// displays are changing under it. Each ends with a change its watch tells: of its bounds, of
+/// its being on screen, or of the displays.
 pub(crate) fn shown(window: &Listed, desktop: &Desktop, visible: &[[f64; 4]]) -> Option<Facts> {
     window
         .on_screen
@@ -166,6 +168,8 @@ enum Sight {
 /// app's (measured). A window still listed but off screen is on another Space there, and the
 /// Space's notice comes with it. The list alone doesn't promise that, so a window that leaves the
 /// screen with no Space change inside [`SPACE_GRACE`] is taken as gone.
+// shortcut: a Space change inside the grace for any other reason keeps the window too; the list
+// can't tell the two apart, and nothing that could needs no permission.
 ///
 /// A perch can last hours, so a still window is looked at only [`REST`] apart. The watch looks
 /// at the display's rate for [`LIVELY`] after a press, a new front app, a Space change or a
@@ -185,7 +189,8 @@ pub(crate) struct Follow {
 pub(crate) const REST: Duration = Duration::from_millis(250);
 
 impl Follow {
-    /// A watch that starts on a listed window, as first seen.
+    /// A watch that starts on a listed window, as first seen. One already off screen has had
+    /// no Space notice yet, and gets the same grace for it as one that leaves.
     pub(crate) fn new(first: &Listed, now: Instant) -> Self {
         Self {
             sight: if first.on_screen {
@@ -193,7 +198,7 @@ impl Follow {
             } else {
                 Sight::Off {
                     since: now,
-                    excused: true,
+                    excused: false,
                 }
             },
             space: None,
@@ -212,13 +217,23 @@ impl Follow {
         self.lively.is_some_and(|until| now < until)
     }
 
-    /// The active Space changed.
+    /// The active Space changed. It explains a window that left the screen only inside the
+    /// grace, whether or not a look has come since the grace ended.
     pub(crate) fn space_changed(&mut self, now: Instant) {
         self.stir(now);
         self.space = Some(now);
-        if let Sight::Off { excused, .. } = &mut self.sight {
-            *excused = true;
+        if let Sight::Off { since, excused } = &mut self.sight {
+            *excused |= now.saturating_duration_since(*since) < SPACE_GRACE;
         }
+    }
+
+    /// The displays changed, so the same window may read as other facts now: told as a move,
+    /// since a look compares only the window. Nothing once it's gone.
+    pub(crate) fn displays_changed(&mut self, now: Instant) -> Option<HostChange> {
+        (self.sight != Sight::Gone).then(|| {
+            self.stir(now);
+            HostChange::Moved
+        })
     }
 
     /// One poll: `seen` is the window's entry now, none once it's unlisted or another process's.
@@ -552,5 +567,68 @@ mod tests {
             Some(HostChange::Gone),
             "a Space change a whole grace earlier explains nothing"
         );
+    }
+
+    /// The same window can read as other facts once the displays change, so each change is told
+    /// and looked at closely, until the window is gone. Mutations: tell nothing; tell it of a
+    /// window that's gone; don't look fast after it.
+    #[test]
+    fn a_change_of_displays_is_told_as_a_move_until_the_window_is_gone() {
+        let start = Instant::now();
+        let mut follow = follow(start);
+        assert_eq!(follow.displays_changed(start), Some(HostChange::Moved));
+        assert!(follow.lively(start + LIVELY.saturating_sub(Duration::from_millis(1))));
+        assert_eq!(
+            follow.displays_changed(start),
+            Some(HostChange::Moved),
+            "each change is told"
+        );
+        assert_eq!(follow.poll(None, start), Some(HostChange::Gone));
+        assert_eq!(follow.displays_changed(start), None);
+    }
+
+    /// The grace ends whichever comes first after it, the look or a late Space notice, and a
+    /// watch that starts on a window already off screen has heard no notice for it.
+    /// Mutations: excuse a notice that comes after the grace; excuse one at its very end;
+    /// start an off-screen window excused.
+    #[test]
+    fn a_space_change_after_the_grace_explains_nothing() {
+        let start = Instant::now();
+        let off = Listed {
+            on_screen: false,
+            ..window(4, 9, 0, AT)
+        };
+        let end = start + SPACE_GRACE;
+        let tick = Duration::from_millis(1);
+        let before = start + SPACE_GRACE.saturating_sub(tick);
+        let left = |start| {
+            let mut follow = follow(start);
+            assert_eq!(follow.poll(Some(&off), start), Some(HostChange::Moved));
+            follow
+        };
+        let mut late = left(start);
+        assert_eq!(late.poll(Some(&off), before), None);
+        late.space_changed(end + tick * 50);
+        assert_eq!(
+            late.poll(Some(&off), end + tick * 250),
+            Some(HostChange::Gone),
+            "no look came between the grace's end and the notice"
+        );
+        let mut edge = left(start);
+        edge.space_changed(end);
+        assert_eq!(edge.poll(Some(&off), end), Some(HostChange::Gone));
+        let mut inside = left(start);
+        inside.space_changed(before);
+        assert_eq!(
+            inside.poll(Some(&off), end + SPACE_GRACE * 4),
+            None,
+            "heard in time"
+        );
+        let mut armed = Follow::new(&off, start);
+        assert_eq!(armed.poll(Some(&off), before), None);
+        assert_eq!(armed.poll(Some(&off), end), Some(HostChange::Gone));
+        let mut explained = Follow::new(&off, start);
+        explained.space_changed(start + tick);
+        assert_eq!(explained.poll(Some(&off), end + SPACE_GRACE), None);
     }
 }

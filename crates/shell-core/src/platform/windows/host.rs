@@ -322,11 +322,11 @@ const WATCHES: usize = 2;
 struct Route {
     /// Still installed; a removed hook is reset to the default handle.
     hooks: [HWINEVENTHOOK; EVENTS.len()],
-    /// False once dropped or rolled back: what's left only waits to be unhooked.
-    live: bool,
     window: HWND,
     w: WatchGen,
-    heard: Rc<dyn Fn(WatchGen, HostChange)>,
+    /// None once dropped or rolled back: what's left only waits to be unhooked, and holds
+    /// nothing of the listener's, so clearing it under the routes' borrow runs no one's drop.
+    heard: Option<Rc<dyn Fn(WatchGen, HostChange)>>,
 }
 
 thread_local! {
@@ -354,7 +354,7 @@ pub(crate) fn watch_host(
         .with_borrow_mut(|routes| {
             for slot in routes.iter_mut() {
                 teardown(slot, |route| {
-                    !route.live && unhook_all(&mut route.hooks, unhook)
+                    route.heard.is_none() && unhook_all(&mut route.hooks, unhook)
                 });
             }
             routes.iter().position(Option::is_none)
@@ -384,14 +384,16 @@ pub(crate) fn watch_host(
         Ok(hooks) => (true, hooks),
         Err(left) => (false, left),
     };
+    // A watch that failed to arm keeps only its hooks; its listener is released here, with
+    // the routes free.
+    let heard = live.then(|| -> Rc<dyn Fn(WatchGen, HostChange)> { Rc::new(heard) });
     if live || hooks.iter().any(|hook| !hook.is_invalid()) {
         ROUTES.with_borrow_mut(|routes| {
             routes[slot] = Some(Route {
                 hooks,
-                live,
                 window,
                 w,
-                heard: Rc::new(heard),
+                heard,
             });
         });
     }
@@ -406,12 +408,15 @@ pub(crate) fn watch_host(
 
 impl Drop for HostWatch {
     fn drop(&mut self) {
-        ROUTES.with_borrow_mut(|routes| {
-            teardown(&mut routes[self.slot], |route| {
-                route.live = false;
-                unhook_all(&mut route.hooks, unhook)
-            });
+        // The listener leaves its route under the borrow and is released after it, whether or
+        // not the hooks came off: it may own another watch, whose drop borrows the routes.
+        let heard = ROUTES.with_borrow_mut(|routes| {
+            let slot = &mut routes[self.slot];
+            let heard = slot.as_mut().and_then(|route| route.heard.take());
+            teardown(slot, |route| unhook_all(&mut route.hooks, unhook));
+            heard
         });
+        drop(heard);
     }
 }
 
@@ -484,9 +489,9 @@ unsafe extern "system" fn on_event(
         routes
             .iter()
             .flatten()
-            .find(|route| route.live && route.hooks.contains(&hook))
+            .find(|route| route.hooks.contains(&hook))
             .filter(|route| route.window == window)
-            .map(|route| (route.w, Rc::clone(&route.heard)))
+            .and_then(|route| Some((route.w, Rc::clone(route.heard.as_ref()?))))
     });
     if let Some((w, heard)) = heard {
         heard(w, *change);
@@ -496,15 +501,21 @@ unsafe extern "system" fn on_event(
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
+    use std::marker::PhantomData;
+    use std::rc::Rc;
 
+    use windows::Win32::UI::Accessibility::HWINEVENTHOOK;
     use windows::Win32::UI::HiDpi::GetSystemMetricsForDpi;
     use windows::Win32::UI::WindowsAndMessaging::{
         SM_CXPADDEDBORDER, SM_CXSIZE, SM_CYCAPTION, SM_CYSIZEFRAME, WINDOW_EX_STYLE, WS_BORDER,
         WS_CAPTION, WS_DLGFRAME, WS_EX_TOOLWINDOW, WS_OVERLAPPEDWINDOW, WS_POPUP,
     };
 
-    use super::{captioned, install, metrics, teardown, top_strip, unhook_all};
-    use crate::platform::host::PhysicalRect;
+    use super::{
+        EVENTS, HostWatch, ROUTES, Route, captioned, handle, install, metrics, teardown, top_strip,
+        unhook_all,
+    };
+    use crate::platform::host::{HostChange, PhysicalRect, WatchGen};
 
     #[test]
     fn only_the_whole_caption_style_counts_as_a_caption() {
@@ -618,6 +629,37 @@ mod tests {
         let mut stuck = Some(8);
         teardown(&mut stuck, |_| false);
         assert_eq!(stuck, Some(8), "a failed unhook keeps the slot taken");
+    }
+
+    /// A listener may own another watch and be all that keeps it alive. Dropping the outer
+    /// watch releases that listener only once the routes are free, so the inner watch's own
+    /// drop can borrow them. Mutation: release the listener under the borrow.
+    #[test]
+    fn a_dropped_watchs_listener_is_released_with_the_routes_free() {
+        let route = |heard: Rc<dyn Fn(WatchGen, HostChange)>| {
+            Some(Route {
+                hooks: [HWINEVENTHOOK::default(); EVENTS.len()],
+                window: handle(0),
+                w: WatchGen(1),
+                heard: Some(heard),
+            })
+        };
+        let watch = |slot| HostWatch {
+            slot,
+            _thread: PhantomData,
+        };
+        let inner = watch(0);
+        ROUTES.with_borrow_mut(|routes| {
+            routes[0] = route(Rc::new(|_: WatchGen, _: HostChange| {}));
+            routes[1] = route(Rc::new(move |_: WatchGen, _: HostChange| {
+                let _ = &inner;
+            }));
+        });
+        drop(watch(1));
+        assert!(
+            ROUTES.with_borrow(|routes| routes.iter().all(Option::is_none)),
+            "both routes are cleared"
+        );
     }
 
     /// A window across two monitors, one above the other, with most of it on the lower one:

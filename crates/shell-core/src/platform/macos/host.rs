@@ -29,7 +29,7 @@ use objc2_core_graphics::{
 };
 use objc2_foundation::{NSDate, NSTimer};
 
-use super::desktop::{Observer, screens};
+use super::desktop::{DisplayWatch, Observer, screens};
 use crate::platform::host::{HostChange, HostFacts, HostId, Label, Reading, WatchError, WatchGen};
 use crate::platform::mac_host::{Follow, Listed, REST, facts, shown, under};
 use crate::presence::desktop::Desktop;
@@ -77,7 +77,8 @@ pub(crate) fn read(id: HostId) -> Option<Reading> {
 /// Looks at host `id` and tells `heard` what changed, tagged `w`, until dropped: every
 /// [`REST`] while the window is still, and at the main screen's rate while a mouse button is
 /// down and for half a second after a press, a new front app, a Space change or a change told.
-/// Fails closed off the main thread or when the window isn't listed now.
+/// A change of the displays is told as a move too, since the facts read of the same bounds
+/// change with them. Fails closed off the main thread or when the window isn't listed now.
 // shortcut: a window moved or raised by the keyboard or another app is seen up to `REST` late,
 // and a dragged one trails by a frame; a notice per move needs Accessibility.
 pub(crate) fn watch_host(
@@ -95,7 +96,8 @@ pub(crate) fn watch_host(
         reason = "a frame rate is a small whole number"
     )]
     let frame = 1.0 / frames.max(1) as f64;
-    let looking = Rc::clone(&follow);
+    let heard = Rc::new(heard);
+    let (looking, telling) = (Rc::clone(&follow), Rc::clone(&heard));
     let tick = RcBlock::new(move |timer: NonNull<NSTimer>| {
         let now = Instant::now();
         // The borrow ends before the listener runs, so it may drop this watch.
@@ -106,7 +108,7 @@ pub(crate) fn watch_host(
             timer.setFireDate(&NSDate::dateWithTimeIntervalSinceNow(frame));
         }
         if let Some(change) = told {
-            heard(w, change);
+            telling(w, change);
         }
     });
     // SAFETY: the block runs on this run loop, the main thread's, where `mtm` proves it was
@@ -143,18 +145,35 @@ pub(crate) fn watch_host(
         NSEventMask::LeftMouseDown | NSEventMask::RightMouseDown | NSEventMask::OtherMouseDown,
         &press,
     );
+    let displays = {
+        let (follow, timer) = (Rc::clone(&follow), timer.clone());
+        DisplayWatch::new(
+            move || {
+                let told = follow.borrow_mut().displays_changed(Instant::now());
+                timer.setFireDate(&NSDate::now());
+                if let Some(change) = told {
+                    // Held here, so a listener that drops this watch doesn't free itself.
+                    let heard = Rc::clone(&heard);
+                    heard(w, change);
+                }
+            },
+            mtm,
+        )
+    };
     Ok(HostWatch {
         timer,
         monitor,
         _notices: notices,
+        _displays: displays,
     })
 }
 
-/// A running watch; dropping it stops the timer, the press monitor and the notices.
+/// A running watch; dropping it stops the timer, the press monitor and every notice.
 pub struct HostWatch {
     timer: Retained<NSTimer>,
     monitor: Option<Retained<AnyObject>>,
     _notices: [Observer; 2],
+    _displays: DisplayWatch,
 }
 
 impl fmt::Debug for HostWatch {
