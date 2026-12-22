@@ -198,8 +198,6 @@ struct Scope {
     front: Box<dyn Fn() -> bool>,
     tell: Box<dyn Fn(shortcut::Event, EventTime) -> Wants>,
     wants: Wants,
-    /// Reads for the saved chord: proves neutral again whenever it wants that.
-    live: bool,
 }
 
 impl Scope {
@@ -216,7 +214,7 @@ impl Scope {
     /// Tells what `raw`, stamped `stamp` and heard at `at`, means, at the time it happened.
     fn read(&mut self, raw: Raw, stamp: Option<u64>, at: Instant) {
         let seen = self.seen(stamp);
-        let event = if self.live {
+        let event = if self.focused.live {
             self.focused.hear(raw, seen, self.wants, key_down)
         } else {
             self.focused.read(raw, seen, keyboard_neutral, key_down)
@@ -239,9 +237,9 @@ impl Scope {
     }
 
     /// Proves the keys neutral for the saved chord, if it waits for that.
-    fn rearm(&mut self, stamp: Option<u64>, at: Instant) {
-        if self.live && self.wants == Wants::Neutral {
-            let seen = self.seen(stamp);
+    fn rearm(&mut self, at: Instant) {
+        if self.focused.live && self.wants == Wants::Neutral {
+            let seen = self.seen(None);
             if let Some(event) = self.focused.rearm(seen, keyboard_neutral) {
                 self.tell(event, seen, at);
             }
@@ -267,8 +265,8 @@ impl Scope {
     /// When the timer fires next for this reader: at its deadline, and while the saved chord's
     /// keys are down, at the next grant tick if that comes first.
     fn next_fire(&self, now: Instant) -> Option<Instant> {
-        let tick =
-            (self.live && matches!(self.wants, Wants::Keys(_))).then(|| now + mac_keys::TICK);
+        let tick = (self.focused.live && matches!(self.wants, Wants::Keys(_)))
+            .then(|| now + mac_keys::TICK);
         self.deadline().into_iter().chain(tick).min()
     }
 }
@@ -384,7 +382,6 @@ impl MacKeys {
             front: Box::new(front),
             tell: Box::new(move |event, at| Wants::Keys(tell(event, at.instant))),
             wants: Wants::Keys(deadline),
-            live: false,
         }));
         self.tap.schedule();
         true
@@ -406,9 +403,8 @@ impl MacKeys {
             front: Box::new(|| true),
             tell: Box::new(tell),
             wants: Wants::Neutral,
-            live: true,
         };
-        scope.rearm(None, Instant::now());
+        scope.rearm(Instant::now());
         self.tap.scope.replace(Some(scope));
         self.tap.schedule();
         true
@@ -564,7 +560,7 @@ impl Tap {
             self.deadline.set((self.deliver)(event, time));
         }
         // After the deliveries, so a `Reset` among them can't end what the proof just armed.
-        self.scoped(|scope| scope.rearm(stamp, at));
+        self.scoped(|scope| scope.rearm(Instant::now()));
         self.schedule();
     }
 
@@ -605,7 +601,7 @@ impl Tap {
         let now = Instant::now();
         self.scoped(|scope| {
             scope.fire(now);
-            scope.rearm(None, now);
+            scope.rearm(now);
         });
         if self.deadline.get().is_some_and(|due| due <= now) {
             self.hear(Raw::Deadline, None);

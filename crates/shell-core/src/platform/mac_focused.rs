@@ -47,6 +47,8 @@ pub(crate) struct Focused {
     chord: Option<ShortcutChord>,
     /// The chord's function key is down, as its own events say in their order.
     function: bool,
+    /// Reads the saved chord from any app, rather than for an editor.
+    pub(crate) live: bool,
 }
 
 /// What a key event is to the editor before the attempt's state is applied.
@@ -83,12 +85,13 @@ impl Focused {
     pub(crate) fn live(chord: ShortcutChord) -> Self {
         Self {
             chord: Some(chord),
+            live: true,
             ..Self::default()
         }
     }
 
     /// Neutral for the saved chord, when `neutral` finds the keys so and none may be hidden: only
-    /// a key stamped after the event that proved it counts.
+    /// a key stamped after this proof counts, so none still waiting for the tap does.
     pub(crate) fn rearm(&mut self, seen: Seen, neutral: impl FnOnce() -> bool) -> Option<Event> {
         if seen.secure || !neutral() {
             return None;
@@ -96,7 +99,7 @@ impl Focused {
         self.reading = true;
         self.lost = false;
         self.function = false;
-        self.origin = seen.stamp.unwrap_or(seen.now);
+        self.origin = seen.now;
         Some(Event::Neutral)
     }
 
@@ -116,13 +119,17 @@ impl Focused {
         if seen.secure {
             return Some(Event::Uncertain);
         }
+        let others = keycode(raw).is_some_and(|code| !key(code).is_some_and(|key| self.has(key)));
+        if wants == Wants::Chord && others {
+            return None;
+        }
         match self.meaning(raw, &down) {
             Meaning::Skip => None,
-            Meaning::Key(event @ Event::Key { key, edge, .. }) if self.has(key) => {
+            Meaning::Key(event @ Event::Key { key, .. }) if self.has(key) => {
                 let ordered = seen
                     .stamp
                     .is_some_and(|stamp| stamp > self.origin && stamp <= seen.now);
-                Some(if ordered && (edge == Edge::Up || self.alone(&down)) {
+                Some(if ordered && self.alone(&down) {
                     event
                 } else {
                     Event::Uncertain
@@ -166,8 +173,9 @@ impl Focused {
         }
     }
 
-    /// A focused practice deadline is evidence only while the foreground and exact down set
-    /// can still be read. It does not pass through the live gesture.
+    /// A deadline is evidence only while the foreground and exact down set can still be read. It
+    /// doesn't pass through the default's gesture. The saved chord's keys may be going up as they
+    /// are read, and it is told those still down.
     pub(crate) fn deadline(
         &mut self,
         due: Instant,
@@ -185,14 +193,24 @@ impl Focused {
         if flags.0 & FN.1 != 0 && !self.takes_fn() {
             return Some(self.lose());
         }
-        let Some(held) = held(flags, &down) else {
+        let Some(mut held) = held(flags, &down) else {
             return Some(self.lose());
         };
+        let expected = |code| PhysicalKey::new(code).is_some_and(|id| held.contains(&Some(id)));
         if !(0..128).all(|code| {
-            down(code) == PhysicalKey::new(code).is_some_and(|id| held.contains(&Some(id)))
+            down(code) == expected(code)
                 || (code == FN.0 && self.takes_fn())
+                || (self.live && expected(code))
         }) {
             return Some(self.lose());
+        }
+        if self.live {
+            let up = |id: &PhysicalKey| {
+                !(0..128).any(|code| down(code) && PhysicalKey::new(code) == Some(*id))
+            };
+            for key in &mut held {
+                key.take_if(|id| up(id));
+            }
         }
         Some(Event::Deadline {
             due,
@@ -235,11 +253,10 @@ impl Focused {
     fn meaning(&mut self, raw: Raw, down: impl Fn(u16) -> bool) -> Meaning {
         let (keycode, edge, flags) = match raw {
             Raw::TapDisabled | Raw::Lifecycle => return Meaning::Lost,
-            Raw::Deadline
-            | Raw::KeyDown { repeat: true, .. }
-            | Raw::FlagsChanged {
+            Raw::Deadline | Raw::KeyDown { repeat: true, .. } => return Meaning::Skip,
+            Raw::FlagsChanged {
                 keycode: FN_KEY, ..
-            } => return Meaning::Skip,
+            } if self.chord.is_none() || self.takes_fn() => return Meaning::Skip,
             Raw::FlagsChanged { posted: true, .. }
             | Raw::KeyDown { posted: true, .. }
             | Raw::KeyUp { posted: true, .. } => return Meaning::Distrusted,
@@ -289,6 +306,16 @@ pub(crate) fn age(stamp: u64, now: u64) -> Option<Duration> {
 pub(crate) fn neutral(flags: Flags, mut down: impl FnMut(u16) -> bool) -> bool {
     let held = SIDED.iter().fold(FN.1, |bits, &(_, bit, ..)| bits | bit);
     flags.0 & held == 0 && (0..128).all(|keycode| !down(keycode))
+}
+
+/// The key `raw` is about, if it is about one.
+fn keycode(raw: Raw) -> Option<u16> {
+    match raw {
+        Raw::FlagsChanged { keycode, .. }
+        | Raw::KeyDown { keycode, .. }
+        | Raw::KeyUp { keycode, .. } => Some(keycode),
+        Raw::TapDisabled | Raw::Lifecycle | Raw::Deadline => None,
+    }
 }
 
 /// The key at `keycode`; none for Esc and right Option, which no chord can use.

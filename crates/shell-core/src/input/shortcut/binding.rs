@@ -3,6 +3,7 @@
 use kumochi_protocol::message::{ShortcutChord, ShortcutView};
 
 use super::{Practiced, capture::Outcome};
+use crate::platform::LAST_FUNCTION;
 
 /// What the current editor asked for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -120,7 +121,7 @@ impl Binding {
     /// A view from the currently paired Settings stream. The shortcut's own write settles
     /// separately; an unrelated view cannot resolve it.
     pub fn authoritative(&mut self, pair: u64, view: ShortcutView) {
-        let view = platform_view(view);
+        let view = platform_view(view, LAST_FUNCTION);
         if self.committed == Some((pair, view))
             || self.committed.is_some_and(|(old, _)| old > pair)
             || matches!(self.stage, Stage::Writing(write) if write.pair == pair)
@@ -315,7 +316,7 @@ impl Binding {
         }
         let failed = answer.is_err();
         let view = match answer {
-            Ok(view) | Err(view) => platform_view(view),
+            Ok(view) | Err(view) => platform_view(view, LAST_FUNCTION),
         };
         let expected = if failed {
             self.stored().unwrap_or(ShortcutView::Unverified)
@@ -358,10 +359,14 @@ impl Binding {
 }
 
 /// `view` as this platform reads it: a custom chord equal to its default, as a profile from before
-/// the default changed may hold, is the default, heard outside Settings like it.
-fn platform_view(view: ShortcutView) -> ShortcutView {
+/// the default changed may hold, is the default, heard outside Settings like it. One whose function
+/// key is past `last`, as a profile from another system may hold, can't be pressed here.
+fn platform_view(view: ShortcutView, last: u8) -> ShortcutView {
     match view {
         ShortcutView::Custom(chord) if chord == super::DEFAULT => ShortcutView::Default,
+        ShortcutView::Custom(chord) if chord.function().is_some_and(|n| n > last) => {
+            ShortcutView::Invalid
+        }
         view => view,
     }
 }

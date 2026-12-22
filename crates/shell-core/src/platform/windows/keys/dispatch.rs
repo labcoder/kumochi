@@ -212,7 +212,7 @@ impl Keys {
                     focused.read(raw, decoded, &self.physical, at.instant);
                 }
                 let Some((event, physical)) = decoded else {
-                    self.rearm_shortcut(queued_keyboard_tick().saturating_sub(1), at.instant);
+                    self.rearm_shortcut();
                     return false;
                 };
                 if matches!(
@@ -238,7 +238,7 @@ impl Keys {
             }
             WM_TIMER if wparam.0 == focused::PRACTICE_TIMER => {
                 self.focused_deadline(at.instant);
-                self.rearm_shortcut(crate::platform::keyboard_ticks(), at.instant);
+                self.rearm_shortcut();
                 return true;
             }
             WM_INPUT_DEVICE_CHANGE => {
@@ -275,9 +275,8 @@ impl Keys {
             self.focused_lost(at.instant);
         }
         self.forward(hwnd, event, id, at);
-        // Last, so a reset in this message can't end what the proof arms. A press queued in this
-        // message's tick comes after it.
-        self.rearm_shortcut(queued_keyboard_tick().saturating_sub(1), at.instant);
+        // Last, so a reset in this message can't end what the proof arms.
+        self.rearm_shortcut();
         message == WM_TIMER
             || message == DESKTOP_SWITCHED
             || (message == WM_HOTKEY && self.deliver.get().is_some())

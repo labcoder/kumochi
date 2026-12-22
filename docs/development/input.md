@@ -174,14 +174,25 @@ After each event `Live::wants` tells the adapter what to read next:
   does a `Reset` or Esc from the shared dispatcher.
 - **`Chord`**: only the chord's own keys. Any other key returns at once, so ordinary typing costs
   no key-state read.
-- **`Keys`**: every key, and fresh proof of the held ones at the gesture's deadline.
+- **`Keys`**: every key, and fresh proof of the held ones at a deadline: the gesture's own, then
+  every 250 ms while a hold lasts.
 
 Each chord edge is checked against the system's key state, which can be a moment ahead of the
 records when both keys go down or up together. So a press allows the chord's other key to be down
 early, and a release allows it either way. A key outside the chord, right Alt above all, must match
-exactly, and so must every key at the 300 ms deadline. An edge isn't refused for waiting in the
+exactly, and so must every key at the 300 ms deadline. fn counts as outside on the Mac, unless the
+chord has a function key. An edge isn't refused for waiting in the
 queue, as an editor's is after 50 ms, since a busy UI thread must not end a hold; it still counts
 from when it happened.
+
+A key-up can go untold: secure input starts, or an elevated window takes the front. So a hold's keys
+are proved again every 250 ms. A chord key found up may only be a release still to be read, so the
+first such proof waits. A second in a row cancels the hold, and so does a release read only after
+that second proof was due. Another key down, secure input or a changed layout cancels at once. A
+cancelled hold sends nothing.
+
+The boundary a key must come after is the time `Neutral` itself was proved, never the stamp of the
+event that asked for the proof. Keys still queued from before a new route or a reset can't count.
 
 Suspending the live chord also retires its queued typing requests: the pump checks the binding
 serial, and the native arrival checks the same neutral lease again before opening or moving

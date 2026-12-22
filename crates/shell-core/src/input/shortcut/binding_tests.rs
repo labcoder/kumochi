@@ -239,3 +239,13 @@ fn an_unusable_saved_chord_falls_back_to_the_default() {
     assert_eq!(binding.named(), crate::input::shortcut::DEFAULT);
     assert_eq!(binding.stored(), Some(ShortcutView::Invalid));
 }
+
+/// A saved chord whose function key this platform's keyboards can't send, as a profile from
+/// another system may hold, is unusable here. Mutation: allow every portable chord.
+#[test]
+fn a_function_key_this_platform_cannot_send_is_unusable() {
+    let saved = |n| ShortcutView::Custom(ShortcutChord::new(1, Some(n)).unwrap());
+    assert_eq!(super::platform_view(saved(20), 20), saved(20));
+    assert_eq!(super::platform_view(saved(21), 20), ShortcutView::Invalid);
+    assert_eq!(super::platform_view(saved(24), 24), saved(24));
+}

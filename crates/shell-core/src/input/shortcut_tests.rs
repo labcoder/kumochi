@@ -750,3 +750,82 @@ fn a_live_key_stamped_before_the_last_event_still_ends_the_hold() {
     let ended = [None, Some(Effect::HoldEnded), Some(Effect::Resting)];
     assert_eq!((released.effects, released.cancelled), (ended, false));
 }
+
+/// A live hold proves its keys every quarter second until the release. One proof that only misses
+/// keys waits for a release still to be read; a second in a row cancels, as any other key does at
+/// once, and only a neutral starts over. Mutations: never ask again; cancel at the first miss;
+/// forgive every miss; forgive another key; keep the doubt after a proof.
+#[test]
+fn a_live_hold_whose_keys_go_missing_twice_is_cancelled() {
+    let t = Instant::now();
+    let proof = |ms, down: &[u16]| Event::Deadline {
+        due: at(t, ms),
+        held: held(down),
+    };
+    let holding = || {
+        let mut live = live(t);
+        live.observe(key(CTRL, 1, Edge::Down, &[1]), t, None);
+        live.observe(key(F6, 2, Edge::Down, &[1, 2]), t, None);
+        live.observe(proof(300, &[1, 2]), at(t, 300), None);
+        assert_eq!(live.wants(), Wants::Keys(Some(at(t, 550))));
+        live
+    };
+    let cancelled = Reduction {
+        effects: HOLD_END,
+        cancelled: true,
+        repeat: None,
+    };
+    for down in [&[][..], &[1], &[2]] {
+        let mut live = holding();
+        assert_eq!(
+            live.observe(proof(550, down), at(t, 550), None),
+            Reduction::default(),
+            "a release may still be read"
+        );
+        assert_eq!(live.wants(), Wants::Keys(Some(at(t, 800))));
+        assert_eq!(live.observe(proof(800, down), at(t, 800), None), cancelled);
+        assert_eq!(live.wants(), Wants::Neutral);
+    }
+    for doubt in [
+        proof(550, &[1, 3]),
+        proof(550, &[1, 2, 3]),
+        Event::Uncertain,
+    ] {
+        assert_eq!(holding().observe(doubt, at(t, 550), None), cancelled);
+    }
+
+    let mut live = holding();
+    live.observe(proof(550, &[1]), at(t, 550), None);
+    live.observe(proof(800, &[1, 2]), at(t, 800), None);
+    assert_eq!(
+        live.observe(proof(1050, &[1]), at(t, 1050), None),
+        Reduction::default(),
+        "a proof in between clears the doubt"
+    );
+    let release = key(F6, 2, Edge::Up, &[1]);
+    assert_eq!(live.admit(release, at(t, 1299)), release);
+    assert_eq!(live.admit(release, at(t, 1300)), Event::Uncertain);
+    let released = live.observe(release, at(t, 1060), None);
+    assert_eq!(
+        (released.effects, released.cancelled),
+        (
+            [None, Some(Effect::HoldEnded), Some(Effect::Resting)],
+            false
+        )
+    );
+    assert_eq!(live.wants(), Wants::Keys(None), "released, so not asked");
+}
+
+/// A key read while no proof is owed counts, however late. Mutation: refuse it at the due time.
+#[test]
+fn a_late_release_counts_when_no_key_was_missing() {
+    let t = Instant::now();
+    let mut live = live(t);
+    live.observe(key(CTRL, 1, Edge::Down, &[1]), t, None);
+    live.observe(key(F6, 2, Edge::Down, &[1, 2]), t, None);
+    let due = at(t, 300);
+    let held = held(&[1, 2]);
+    live.observe(Event::Deadline { due, held }, due, None);
+    let release = key(F6, 2, Edge::Up, &[1]);
+    assert_eq!(live.admit(release, at(t, 5000)), release);
+}

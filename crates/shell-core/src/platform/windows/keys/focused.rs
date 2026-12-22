@@ -169,13 +169,13 @@ impl Keys {
             tell: Box::new(tell),
         });
         self.focused.replace(Some(listening));
-        self.rearm_shortcut(crate::platform::keyboard_ticks(), now);
+        self.rearm_shortcut();
         true
     }
 
-    /// Starts the saved chord's reading, or starts it over, once every key is up. `after` is the
-    /// newest keyboard tick that doesn't count.
-    pub(super) fn rearm_shortcut(&self, after: u64, now: Instant) {
+    /// Starts the saved chord's reading, or starts it over, once every key is up. Only a key queued
+    /// after this proof counts, so none still waiting in the queue does.
+    pub(super) fn rearm_shortcut(&self) {
         let Some(listening) = (self.focused_scope())
             .filter(|scope| scope.owner.is_none() && scope.wants.get() == Wants::Neutral)
         else {
@@ -183,9 +183,10 @@ impl Keys {
         };
         if let Some(layout) = foreground_layout().filter(|_| self.shortcut_neutral()) {
             listening.layout.set(layout);
-            let behind = crate::platform::keyboard_ticks().saturating_sub(after);
-            let origin = now.checked_sub(Duration::from_millis(behind));
-            listening.origin.set((after, origin.unwrap_or(now)));
+            let now = Instant::now();
+            listening
+                .origin
+                .set((crate::platform::keyboard_ticks(), now));
             listening.state.set(State::Reading);
             listening.down.take();
             listening.observed(Event::Neutral, EventTime::new(now));
@@ -439,11 +440,23 @@ impl Focused {
             if !self.foreground_current() {
                 return None;
             }
-            let held = physical.borrow().shortcut_held()?;
-            Some(Event::Deadline {
-                due,
-                held: self.proof(held, |_, expected, down| expected == down)?,
-            })
+            let mut held = physical.borrow().shortcut_held()?;
+            // The saved chord is told which of its keys are still down, since a release may still
+            // be queued; an editor needs every one.
+            let live = self.owner.is_none();
+            if live {
+                for key in &mut held {
+                    if let Some((_, slot)) = *key
+                        && !async_down(virtual_key(slot, self.layout.get())?)
+                    {
+                        *key = None;
+                    }
+                }
+            }
+            let held = self.proof(held, |_, expected, down| {
+                expected == down || (live && expected)
+            })?;
+            Some(Event::Deadline { due, held })
         })();
         if let Some(event) = event {
             self.observed(event, EventTime::new(now));
@@ -683,13 +696,14 @@ fn borne_out(edge: Edge, chord: bool, expected: bool, down: bool) -> bool {
 /// Whether `agrees` holds for every key and its state now. The generic Ctrl, Shift and Alt codes
 /// and the gamepad range don't count.
 fn sweep(agrees: impl Fn(u16, bool) -> bool) -> bool {
-    let down = |key| {
-        // SAFETY: a read-only state query for a virtual key on the active desktop.
-        unsafe { GetAsyncKeyState(i32::from(key)) < 0 }
-    };
     std::iter::once(0x03)
         .chain(0x08..=0xFE)
         .filter(|key| ![VK_CONTROL.0, VK_SHIFT.0, VK_MENU.0].contains(key))
         .filter(|key| !(0xC3..=0xDA).contains(key))
-        .all(|key| agrees(key, down(key)))
+        .all(|key| agrees(key, async_down(key)))
+}
+
+fn async_down(key: u16) -> bool {
+    // SAFETY: a read-only state query for a virtual key on the active desktop.
+    unsafe { GetAsyncKeyState(i32::from(key)) < 0 }
 }

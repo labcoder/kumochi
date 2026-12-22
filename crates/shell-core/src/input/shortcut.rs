@@ -1,7 +1,10 @@
 //! Checked shortcut edges and the same gesture timing as the default, for a press being set, a
 //! practice attempt and the saved custom chord heard from any window.
 
-use std::{fmt, time::Instant};
+use std::{
+    fmt,
+    time::{Duration, Instant},
+};
 
 use kumochi_protocol::message::ShortcutChord;
 
@@ -12,6 +15,10 @@ pub mod capture;
 
 /// The talk chord while none is stored, which this platform's adapter chooses.
 pub const DEFAULT: ShortcutChord = crate::platform::DEFAULT_CHORD;
+
+/// How often a live hold proves its keys are still down, since a release that's never told would
+/// leave it listening.
+const RECHECK: Duration = Duration::from_millis(250);
 
 /// The sided modifiers in the normalized shortcut mask. Right Alt cannot participate.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -357,6 +364,8 @@ pub struct Live {
     generation: u64,
     /// When each held key's press was queued, in keyboard ticks, in `shortcut.held`'s order.
     queued: [Option<u64>; 4],
+    /// While holding: when its keys are proved next, and whether the last proof failed.
+    recheck: Option<(Instant, bool)>,
 }
 
 impl Live {
@@ -366,6 +375,7 @@ impl Live {
             shortcut: Shortcut::new(chord, 1),
             generation: 0,
             queued: [None; 4],
+            recheck: None,
         }
     }
 
@@ -374,7 +384,8 @@ impl Live {
         if matches!(self.shortcut.timing.phase, Phase::Blocked) {
             Wants::Neutral
         } else if self.engaged() || self.shortcut.held != TalkHeld::default() {
-            Wants::Keys(self.shortcut.deadline())
+            let recheck = self.recheck.map(|(due, _)| due);
+            Wants::Keys(self.shortcut.deadline().or(recheck))
         } else {
             Wants::Chord
         }
@@ -411,10 +422,41 @@ impl Live {
             .flatten()
     }
 
+    /// What `event` counts as when it's read at `read`: a key read once a missing one was due to be
+    /// proved again can't end the hold as a release, however late the timer runs.
+    #[must_use]
+    pub fn admit(&self, event: Event, read: Instant) -> Event {
+        match (event, self.recheck) {
+            (Event::Key { .. }, Some((due, true))) if read >= due => Event::Uncertain,
+            _ => event,
+        }
+    }
+
     /// Reads `event`, which happened at `now` and was queued at keyboard tick `queued`. Keyboard
     /// ticks can be coarser than the deadline's clock, so an event never counts as earlier than
     /// the one before it.
-    pub fn observe(&mut self, event: Event, now: Instant, queued: Option<u64>) -> Reduction {
+    ///
+    /// A hold's keys are proved again every [`RECHECK`]. The key state can show a release before
+    /// its event is read, so one proof that only misses keys waits for that event. A second in a
+    /// row cancels, as any other key down does at once.
+    pub fn observe(&mut self, mut event: Event, now: Instant, queued: Option<u64>) -> Reduction {
+        if let Event::Deadline { due, held } = event
+            && let Some((next, doubted)) = self.recheck
+            && due == next
+        {
+            let expected = self.shortcut.held;
+            let proved = same_keys(expected, held);
+            let missing = held
+                .0
+                .iter()
+                .flatten()
+                .all(|id| expected.0.contains(&Some(*id)));
+            if proved || (missing && !doubted) {
+                self.recheck = Some((now.max(due) + RECHECK, !proved));
+                return Reduction::default();
+            }
+            event = Event::Uncertain;
+        }
         if event == Event::Neutral {
             self.generation += 1;
         }
@@ -426,6 +468,11 @@ impl Live {
                 *slot = self.shortcut.held.0[index].and(queued);
             }
         }
+        let holding = matches!(
+            self.shortcut.timing.phase,
+            Phase::Active { holding: true, .. }
+        );
+        self.recheck = holding.then(|| self.recheck.unwrap_or((now + RECHECK, false)));
         reduced
     }
 }

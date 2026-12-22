@@ -495,3 +495,101 @@ fn practice_allows_both_keys_to_change_in_the_same_instant() {
         Some(key(59, LEFT_CONTROL, Edge::Up, held([])))
     );
 }
+
+/// fn pressed or down beside a chord with no function key is another key, at a press or a release,
+/// and so is any other key still down at a release. Mutations: skip fn's own event for every
+/// chord; check other keys only at a press.
+#[test]
+fn another_key_at_a_release_cancels_and_fn_is_one_without_a_function_key() {
+    let mut modifiers = Focused::live(ShortcutChord::new(1 | 4, None).expect("a chord"));
+    let start = Seen { now: ORIGIN, ..NOW };
+    modifiers.rearm(start, || true);
+    let fn_flag = 0x80_0000;
+    let pressed = flags(63, 0x1 | 0x20 | fn_flag);
+    assert_eq!(
+        modifiers.hear(pressed, NOW, ALL, |_| true),
+        Some(Event::Uncertain)
+    );
+    assert_eq!(live().hear(pressed, NOW, ALL, |_| true), None);
+    let released = flags(59, 0x20 | fn_flag);
+    assert_eq!(
+        modifiers.hear(released, NOW, ALL, |code| [58, 63].contains(&code)),
+        Some(Event::Uncertain)
+    );
+    assert_eq!(
+        live().hear(release(F6_CODE, 0x1), NOW, ALL, |code| [59, 0]
+            .contains(&code)),
+        Some(Event::Uncertain)
+    );
+}
+
+/// Ordinary typing reads no key state while the saved chord is idle. Mutation: decode the key
+/// before asking whose it is.
+#[test]
+fn another_key_reads_no_key_state_while_the_saved_chord_is_idle() {
+    for raw in [press(0, 0), release(0, 0), press(122, 0), flags(56, 0x2)] {
+        let told = live().hear(raw, NOW, Wants::Chord, |_| panic!("no key-state read"));
+        assert_eq!(told, None);
+    }
+}
+
+/// Keys pressed before the chord was proved neutral don't count, however late the tap reads them
+/// or an older event asks for the proof. Mutation: start from the asking event's stamp.
+#[test]
+fn keys_still_waiting_when_neutral_is_proved_never_count() {
+    let mut live = live();
+    let asked = Seen {
+        stamp: Some(ORIGIN + 10 * MS),
+        ..LATER
+    };
+    assert_eq!(live.rearm(asked, || true), Some(Event::Neutral));
+    let waiting = Seen {
+        stamp: NOW.stamp,
+        now: LATER.now + MS,
+        ..NOW
+    };
+    assert_eq!(
+        live.hear(flags(59, 0x1), waiting, Wants::Chord, |_| false),
+        Some(Event::Uncertain)
+    );
+    let fresh = Seen {
+        stamp: Some(LATER.now + MS),
+        ..waiting
+    };
+    assert_eq!(
+        live.hear(flags(59, 0x1), fresh, Wants::Chord, |code| code == 59),
+        Some(key(59, LEFT_CONTROL, Edge::Down, held([59])))
+    );
+}
+
+/// The saved chord's deadline tells which of its keys are still down, since a release may still
+/// wait for the tap; another key, or keys that may be hidden, end it. Mutations: end it as an
+/// editor's; let another key by; read hidden keys.
+#[test]
+fn a_saved_chord_s_deadline_tells_its_keys_still_down() {
+    let due = Instant::now();
+    let read = |seen, flags, down: &[u16]| {
+        live().deadline(due, seen, || Flags(flags), |code| down.contains(&code))
+    };
+    for (flags, down, still) in [
+        (0x1, &[59, F6_CODE][..], held([59, F6_CODE])),
+        (0x1, &[59], held([59])),
+        (0x1, &[], held([])),
+        (0, &[F6_CODE], held([F6_CODE])),
+        (0, &[], held([])),
+    ] {
+        let told = Event::Deadline { due, held: still };
+        assert_eq!(read(LATER, flags, down), Some(told));
+    }
+    let hidden = Seen {
+        secure: true,
+        ..LATER
+    };
+    for (seen, flags, down) in [
+        (LATER, 0x1, &[59, F6_CODE, 0][..]),
+        (LATER, 0x41, &[59, 61, F6_CODE]),
+        (hidden, 0x1, &[59, F6_CODE]),
+    ] {
+        assert_eq!(read(seen, flags, down), Some(Event::Uncertain));
+    }
+}

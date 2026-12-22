@@ -238,6 +238,7 @@ impl<K: ChordKeys> Hold<K> {
             Legacy::Custom(permit) => Some(permit),
             Legacy::Unwired | Legacy::Suspended | Legacy::Active(_) => None,
         };
+        let event = live.admit(event, Instant::now());
         let reduced = live.observe(event, at.instant, at.queued_press);
         self.custom.set(Some(live));
         at.held = live.held();
@@ -790,7 +791,8 @@ pub(crate) mod tests {
         let (hold, heard) = following(ready(), at);
         let due = at + Duration::from_millis(300);
         assert_eq!(custom_chord(&hold, Edge::Down, at), Wants::Keys(Some(due)));
-        assert_eq!(hear(&hold, proof(due), due), Wants::Keys(None));
+        let recheck = due + Duration::from_millis(250);
+        assert_eq!(hear(&hold, proof(due), due), Wants::Keys(Some(recheck)));
         assert!(!hold.talk_held());
         assert_eq!(custom_chord(&hold, Edge::Up, due), Wants::Chord);
         let talked = [
@@ -852,6 +854,55 @@ pub(crate) mod tests {
             ));
             CUSTOM.set(None);
         }
+    }
+
+    /// A custom hold whose release is never told ends cancelled, so nothing it heard is sent.
+    /// Mutations: never ask for the keys again; end it as released.
+    #[test]
+    fn a_custom_hold_whose_release_is_lost_is_cancelled() {
+        let at = Instant::now();
+        let (hold, heard) = following(ready(), at);
+        custom_chord(&hold, Edge::Down, at);
+        let mut due = at + Duration::from_millis(300);
+        let mut wants = hear(&hold, proof(due), due);
+        outcome(&heard);
+        for _ in 0..2 {
+            assert_eq!(outcome(&heard), (vec![], vec![]));
+            due += Duration::from_millis(250);
+            assert_eq!(wants, Wants::Keys(Some(due)));
+            let held = TalkHeld::default();
+            wants = hear(&hold, custom::Event::Deadline { due, held }, due);
+        }
+        assert_eq!(
+            outcome(&heard),
+            (vec![KeyEffect::Ended(GestureId(1))], vec![true])
+        );
+        assert_eq!(wants, Wants::Neutral);
+        assert!(!hold.current());
+        CUSTOM.set(None);
+    }
+
+    /// A release read only after its missing key was due to be proved again cancels the hold.
+    /// Mutation: take the release.
+    #[test]
+    fn a_release_read_after_the_grace_ends_the_custom_hold_cancelled() {
+        let Some(at) = Instant::now().checked_sub(Duration::from_secs(5)) else {
+            return;
+        };
+        let (hold, heard) = following(ready(), at);
+        custom_chord(&hold, Edge::Down, at);
+        let due = at + Duration::from_millis(300);
+        hear(&hold, proof(due), due);
+        let due = due + Duration::from_millis(250);
+        let held = TalkHeld::default();
+        hear(&hold, custom::Event::Deadline { due, held }, due);
+        outcome(&heard);
+        custom_chord(&hold, Edge::Up, due);
+        assert_eq!(
+            outcome(&heard),
+            (vec![KeyEffect::Ended(GestureId(1))], vec![true])
+        );
+        CUSTOM.set(None);
     }
 
     /// Without its lease a custom chord neither talks nor opens Chat. Mutations: start without
