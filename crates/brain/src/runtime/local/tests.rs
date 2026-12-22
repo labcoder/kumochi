@@ -896,7 +896,16 @@ async fn a_server_is_saved_checked_again_and_removed_from_settings() {
     .await;
     assert_eq!(
         brain.config.local_server().map(|saved| saved.server),
-        Some(without)
+        Some(without.clone())
+    );
+    told(&mut frames);
+    brain.open(&mut link).expect("a shell connected");
+    assert!(
+        told(&mut frames).contains(&ControlToShell::LocalServer(Some(LocalServerView {
+            server: without,
+            state: LocalServerState::Checking,
+        }))),
+        "a new shell hears of the saved server"
     );
     change(&mut brain, &mut link, SettingsOp::SetLocalServer(None)).await;
     assert_eq!(

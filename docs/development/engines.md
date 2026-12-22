@@ -791,12 +791,12 @@ optimized command.
 `connections/local/` sends one streamed request of the [Chat Completions
 wire](#the-chat-completions-wire) to a model server on this machine. It's
 dormant: `LOCAL_CHAT` in `protocol::constants` is `false`, and `LoopbackEndpoint::configured`,
-the only way text becomes an endpoint, refuses every input while it is. Only the
+the only way a saved address becomes an endpoint, refuses every one while it is. Only the
 [local engine](#the-local-engine) uses it, and nothing builds that engine yet.
 
 ```mermaid
 flowchart LR
-    T["settings text"] -->|"configured: refused while LOCAL_CHAT is off"| E["LoopbackEndpoint"]
+    T["LoopbackAddress"] -->|"configured: refused while LOCAL_CHAT is off"| E["LoopbackEndpoint"]
     E --> S["stream(endpoint, body, ask, budget, sink)"]
     B["chat::ChatBody"] --> S
     S -->|"pictured body: lease must carry the picture"| C["TCP to 127.0.0.1 or ::1, peer checked"]
@@ -805,8 +805,9 @@ flowchart LR
     R -->|"pieces"| K["Sink"]
 ```
 
-**Where it can connect.** `LoopbackEndpoint` holds which loopback address (`127.0.0.1` or
-`::1`) and a nonzero port, so it can't represent any other destination. Its parser accepts only
+**Where it can connect.** `LoopbackEndpoint` holds a `LoopbackAddress` (`protocol`), which holds
+which loopback address (`127.0.0.1` or `::1`) and a nonzero port, so neither can represent any other
+destination, on the wire either. Its parser accepts only
 the exact text `127.0.0.1:<port>` or `[::1]:<port>`, the port in plain decimal from 1 to 65535:
 no host names (`localhost` included), other IPv4 or IPv6 spellings, mapped addresses, zones,
 schemes, user info, paths or queries. The connection goes to that socket address directly, with
@@ -987,7 +988,7 @@ a cloud recovery:
 | `Incomplete` | `LocalIncomplete` |
 | `Protocol` | `LocalUnreadable` |
 | `Unreachable` | `LocalNotAnswering` |
-| `Endpoint`, `Transport`, `Withheld`, `Truncated`, `Backpressure`, `Deadline` | `LocalUnfinished` |
+| `Transport`, `Withheld`, `Truncated`, `Backpressure`, `Deadline` | `LocalUnfinished` |
 
 `Unreachable` means nothing accepted the connection within its 3 s cap, so nothing was sent: the
 server isn't running, and its copy says to start it. A connection that opens and then fails is
