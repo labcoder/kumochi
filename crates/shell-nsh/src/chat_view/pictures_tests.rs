@@ -43,7 +43,8 @@ struct Asked {
 
 struct App;
 
-type Told = Box<dyn FnOnce(Conversation)>;
+/// Told the conversation and whether its host is active.
+type Told = Box<dyn FnOnce(Conversation, Signal<bool>)>;
 type Fixture = (Chat, Option<Draw>, Receiver<Told>);
 
 thread_local! {
@@ -57,9 +58,10 @@ impl Component for App {
     fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
         let (chat, draw, told) = FIXTURE.take().expect("one mounted conversation");
         let conversation = Conversation::with_pictures(chat, Pictures::new(draw));
+        let active = signal(true);
         spawn(async move {
             while let Ok(tell) = told.recv().await {
-                tell(conversation);
+                tell(conversation, active);
             }
         });
         let visit = signal(None);
@@ -67,7 +69,7 @@ impl Component for App {
         content(
             conversation,
             element_ref(),
-            || true,
+            move || active.get(),
             visit,
             |_, _| {},
             || {},
@@ -276,13 +278,13 @@ impl Mounted {
         self.settle();
     }
 
-    fn tell(&mut self, tell: impl FnOnce(Conversation) + 'static) {
+    fn tell(&mut self, tell: impl FnOnce(Conversation, Signal<bool>) + 'static) {
         self.tell.try_send(Box::new(tell)).expect("it is mounted");
         self.settle();
     }
 
     fn scroll_to(&mut self, y: f32) {
-        self.tell(|conversation| conversation.reading.set(Reading::Paused));
+        self.tell(|conversation, _| conversation.reading.set(Reading::Paused));
         let list = self.list();
         let applied = self.applied.get(&list).copied().unwrap_or_default();
         self.core
@@ -379,6 +381,15 @@ fn a_drawing_starts_once_it_is_on_screen_and_its_code_shows_until_it_lands() {
 }
 
 #[test]
+fn a_hidden_host_asks_for_nothing_until_it_shows() {
+    let mut m = Mounted::new(&[&fenced(SVG)]);
+    m.tell(|_, active| active.set(false));
+    m.asks_nothing();
+    m.tell(|_, active| active.set(true));
+    assert_eq!(m.next().source, SVG);
+}
+
+#[test]
 fn a_waiting_card_is_laid_out_as_the_code_block_it_stands_for() {
     let answer = format!("Before\n\n{}\n\nAfter", fenced(SVG));
     let laid_out = |switch| {
@@ -460,7 +471,7 @@ fn leaving_the_conversation_ends_its_drawing_and_drops_its_pictures() {
     let out = m.next();
     assert_eq!(m.images.len(), 1);
 
-    m.tell(|conversation| conversation.pictures.clear());
+    m.tell(|conversation, _| conversation.pictures.clear());
     assert!(m.images.is_empty());
     assert!(out.cancel.cancelled(), "the worker is ended");
     m.answer(out, picture([50, 20], None));

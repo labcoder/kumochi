@@ -195,3 +195,16 @@ fn code_block(blocks: Vec<Block>, strings: &Strings, notes: Notes) -> impl IntoE
             }
         })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_picture_gets_the_card_less_the_plate_and_at_most_560_points_of_height() {
+        assert_eq!(fit(Points(480.0), 1.0), Fit::new([454, 560], 1.0));
+        assert_eq!(fit(Points(480.0), 1.5), Fit::new([681, 840], 1.5));
+        assert_eq!(fit(Points(27.0), 1.0), Fit::new([1, 560], 1.0));
+        assert_eq!(fit(Points(26.0), 1.0), None, "no room inside the plate");
+    }
+}
