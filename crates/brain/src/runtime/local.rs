@@ -8,28 +8,26 @@
 
 use kumochi_protocol::message::{
     ConnectionKind, ControlToShell, ErrorKey, LocalModelId, LocalServerState, LocalServerView,
-    LoopbackAddress, MAX_MODEL_NAME_CHARS, ModelInfo, ModelName, ModelSlug,
+    LoopbackAddress, MAX_MODEL_NAME_CHARS, ModelInfo, ModelName,
 };
 use tokio::task::JoinHandle;
 
 use super::account::Event;
 use super::{Brain, Full, Link};
-use crate::connections::local::Failure;
 use crate::connections::local::catalog::{self, Listed};
 use crate::connections::local::endpoint::LoopbackEndpoint;
+use crate::connections::local::{Failure, Named, named};
 use crate::connections::model::budget::Budget;
 use crate::connections::model::fence::Fence;
-use crate::context::ConnectionTag;
-use crate::coordinator::{Availability, Input, LocalArrival, Ready, model_unavailable};
+use crate::coordinator::{Availability, Input, LocalArrival, Ready};
 use crate::engines::local::LocalEngine;
 use crate::engines::{self, Engine, RunRequest};
 
-/// One configured local server. A new endpoint or model is a new server under a fresh tag.
+/// One configured local server. A new endpoint or model is a new server with another name.
 #[derive(Debug)]
 pub(super) struct LocalServer {
     endpoint: LoopbackEndpoint,
     model: LocalModelId,
-    tag: ConnectionTag,
     /// Its saver says its model takes pictures, and its list didn't say it reads text alone.
     pictures: bool,
     pub(super) fence: Fence,
@@ -37,19 +35,25 @@ pub(super) struct LocalServer {
 
 impl LocalServer {
     fn is(&self, saved: &SavedServer) -> bool {
-        self.tag == saved.tag && self.endpoint == saved.endpoint && self.model == saved.model
+        self.endpoint == saved.endpoint && self.model == saved.model
     }
 
     /// Whether this is the server `local` arrived under: its tag, endpoint and model all.
     fn matches(&self, local: &LocalArrival) -> bool {
-        self.tag.0 == local.tag && self.endpoint == local.endpoint && self.model == local.model
+        self.name().tag.0 == local.tag
+            && self.endpoint == local.endpoint
+            && self.model == local.model
+    }
+
+    fn name(&self) -> Named {
+        named(self.endpoint, &self.model)
     }
 
     /// Its one model, under its tag, listed as taking pictures only while it does.
     fn ready(&self) -> Ready {
-        let slug = slug(self.tag);
+        let Named { slug, tag } = self.name();
         Ready {
-            connection: self.tag,
+            connection: tag,
             models: vec![ModelInfo {
                 slug: slug.clone(),
                 display_name: shown(&self.model),
@@ -62,23 +66,30 @@ impl LocalServer {
     }
 }
 
-/// What choices, pages and recipients name the server under `tag` by: its model's own id can be a
-/// path, so it stays with the server and is never a slug.
-fn slug(tag: ConnectionTag) -> ModelSlug {
-    ModelSlug::new(&format!("local-{:016x}", tag.0)).expect("hex digits are a slug")
-}
-
-/// What the picker shows for `model`: its id, or only the file's name when the id is a full path,
-/// cut to fit a [`ModelName`].
+/// What the picker shows for `model`: its id, or only the file's name when the id is a path, cut to
+/// fit a [`ModelName`].
 fn shown(model: &LocalModelId) -> ModelName {
     let id = model.as_str();
-    let path = id.starts_with(['/', '\\', '~']) || matches!(id.get(1..3), Some(":\\" | ":/"));
     let name = id
         .rsplit(['/', '\\'])
-        .find(|part| path && !part.trim().is_empty())
+        .find(|part| is_path(id) && !part.trim().is_empty())
         .unwrap_or(id);
     let cut: String = name.trim().chars().take(MAX_MODEL_NAME_CHARS).collect();
     ModelName::new(&cut).expect("a checked id's part is one line and not all spaces")
+}
+
+/// Whether `id` names a file by its path, whose folders can hold the user's name: rooted, relative,
+/// on a drive, or a model file's own. An Ollama name's slashes separate its registry and namespace,
+/// and its list gives every name a tag, so none reads as one.
+fn is_path(id: &str) -> bool {
+    let drive = id.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+        && id.as_bytes().get(1) == Some(&b':');
+    id.starts_with(['/', '~'])
+        || id.starts_with("./")
+        || id.starts_with("../")
+        || id.contains('\\')
+        || drive
+        || id.to_ascii_lowercase().ends_with(".gguf")
 }
 
 /// The server its saved settings name, at an endpoint that may be opened.
@@ -86,7 +97,6 @@ fn shown(model: &LocalModelId) -> ModelName {
 pub(super) struct SavedServer {
     pub(super) endpoint: LoopbackEndpoint,
     pub(super) model: LocalModelId,
-    pub(super) tag: ConnectionTag,
     /// Whether the user said yes to sending it pictures. Not part of the server's identity: the
     /// model list can only take it back, and turning it off takes effect before any check answers.
     pub(super) pictures: bool,
@@ -158,7 +168,7 @@ impl Brain {
         {
             Some(server) => Box::new(LocalEngine::new(
                 server.endpoint,
-                slug(server.tag),
+                server.name().slug,
                 server.model.clone(),
                 Budget::default(),
                 server.fence.clone(),
@@ -177,12 +187,11 @@ impl Brain {
         mut link: Option<&mut Link<'_, '_>>,
     ) -> Result<(), Full> {
         let saved = self.config.local_server().map(|saved| {
-            let endpoint = (self.local.endpoint)(saved.server.address)?;
+            let endpoint = (self.local.endpoint)(saved.address)?;
             Ok(SavedServer {
                 endpoint,
-                model: saved.server.model,
-                tag: ConnectionTag(saved.tag.get()),
-                pictures: saved.server.pictures,
+                model: saved.model,
+                pictures: saved.pictures,
             })
         });
         match saved.transpose() {
@@ -218,7 +227,7 @@ impl Brain {
     }
 
     fn local_view(&self) -> Option<LocalServerView> {
-        let server = self.config.local_server()?.server;
+        let server = self.config.local_server()?;
         let state = match self.coordinator.availability_of(ConnectionKind::LocalChat) {
             _ if self.local.check.is_some() => LocalServerState::Checking,
             Availability::Finding => LocalServerState::Checking,
@@ -230,9 +239,8 @@ impl Brain {
         Some(LocalServerView { server, state })
     }
 
-    /// A check ends the one before it. Another server, or the same tag under another endpoint or
-    /// model, retires the current one at once; only an unchanged server keeps serving while it's
-    /// checked.
+    /// A check ends the one before it. Another server retires the current one at once; only an
+    /// unchanged one keeps serving while it's checked.
     fn start_check(
         &mut self,
         saved: Option<SavedServer>,
@@ -249,10 +257,6 @@ impl Brain {
             .server
             .as_ref()
             .is_some_and(|server| server.is(&saved));
-        if saved.tag.0 == 0 {
-            self.local.retire();
-            return self.report_local(Availability::Unavailable(model_unavailable()), link);
-        }
         let (generation, pictures) = (self.local.generation, saved.pictures);
         let fence = Fence::default();
         let probe = fence.clone();
@@ -309,7 +313,7 @@ impl Brain {
         link: Option<&mut Link<'_, '_>>,
     ) -> Result<(), Full> {
         let reason = match result {
-            Ok(Listed::No) => model_unavailable(),
+            Ok(Listed::No) => ErrorKey::LocalModelGone.into(),
             Ok(listed) => {
                 let pictures = saved.pictures && listed == Listed::Yes;
                 let server = match self
@@ -326,7 +330,6 @@ impl Brain {
                     None => self.local.server.insert(LocalServer {
                         endpoint: saved.endpoint,
                         model: saved.model,
-                        tag: saved.tag,
                         pictures,
                         fence,
                     }),
@@ -348,7 +351,7 @@ impl Brain {
     ) -> Result<(), Full> {
         let arrival = match (&now, self.local.server.as_ref()) {
             (Availability::Ready(_), Some(server)) => Some(LocalArrival {
-                tag: server.tag.0,
+                tag: server.name().tag.0,
                 endpoint: server.endpoint,
                 model: server.model.clone(),
                 screen: false,
@@ -376,10 +379,10 @@ impl Brain {
     /// then is the change reported, its hold fence applied before this returns.
     pub(super) fn set_local_server(
         &mut self,
-        server: Option<(LoopbackEndpoint, LocalModelId, ConnectionTag)>,
+        server: Option<(LoopbackEndpoint, LocalModelId)>,
     ) -> Result<(), Full> {
         self.local.retire();
-        let Some((endpoint, model, tag)) = server else {
+        let Some((endpoint, model)) = server else {
             return self.report_local(Availability::Unavailable(ErrorKey::LocalOff.into()), None);
         };
         let ready = self
@@ -388,7 +391,6 @@ impl Brain {
             .insert(LocalServer {
                 endpoint,
                 model,
-                tag,
                 pictures: false,
                 fence: Fence::default(),
             })

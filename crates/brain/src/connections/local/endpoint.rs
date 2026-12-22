@@ -35,6 +35,7 @@ impl LoopbackEndpoint {
 
     /// The endpoint at `address`, bypassing the switch.
     #[cfg(test)]
+    #[expect(clippy::unnecessary_wraps, reason = "it stands in for `configured`")]
     pub(crate) fn switched_on(address: LoopbackAddress) -> Result<Self, Failure> {
         Ok(Self(address))
     }

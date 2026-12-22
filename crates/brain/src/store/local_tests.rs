@@ -1,12 +1,19 @@
 //! A local task's binding to the server its first stored turn arrived under.
 
-use kumochi_protocol::message::{RunId, ThreadId};
+use std::sync::LazyLock;
+
+use kumochi_protocol::message::{LocalModelId, ModelSlug, RunId, ThreadId};
 use rusqlite::{Connection, params};
 
 use super::tests::store_at;
 use super::{LocalBind, LocalClaim, Store, StoreError};
 use crate::context::ConnectionTag;
 use crate::test_support::Scratch;
+
+static MODEL: LazyLock<LocalModelId> =
+    LazyLock::new(|| LocalModelId::new("local-model").expect("id"));
+/// What [`fresh`]'s choice names its server by.
+static CHOSEN: LazyLock<ModelSlug> = LazyLock::new(|| ModelSlug::new("local-model").expect("slug"));
 
 fn opened(scratch: &Scratch) -> Store {
     let mut store = Store::open(&scratch.db()).expect("store");
@@ -36,7 +43,8 @@ fn claim(tag: ConnectionTag) -> LocalClaim<'static> {
     LocalClaim {
         tag,
         endpoint: "127.0.0.1:1",
-        model: "local-model",
+        model: &MODEL,
+        slug: &CHOSEN,
     }
 }
 
@@ -315,8 +323,61 @@ fn claim_on(tag: ConnectionTag, endpoint: &'static str) -> LocalClaim<'static> {
     LocalClaim {
         tag,
         endpoint,
-        model: "local-model",
+        model: &MODEL,
+        slug: &CHOSEN,
     }
+}
+
+/// A task keeps the server it was set to before its first turn too: a server its choice doesn't
+/// name binds nothing, keeps nothing and leaves the task to the one it does name.
+#[test]
+fn an_unused_choice_binds_only_to_the_server_it_names() {
+    let scratch = Scratch::new("local-bind-choice");
+    let mut store = opened(&scratch);
+    fresh(store.conn_for_tests(), 2, "local_chat");
+    let slug = ModelSlug::new("local-other").expect("slug");
+    let other = LocalClaim {
+        slug: &slug,
+        ..claim(ConnectionTag(9))
+    };
+    assert_eq!(
+        store
+            .begin_local_turn(ThreadId(2), other, RunId(1), "first", None)
+            .expect("refused"),
+        LocalBind::Unlisted
+    );
+    let conn = store.conn_for_tests();
+    assert_eq!(tag_of(conn, 2), None);
+    for table in ["local_tags", "runs", "events"] {
+        assert_eq!(
+            count(conn, &format!("SELECT count(*) FROM {table}")),
+            0,
+            "{table}"
+        );
+    }
+    assert_eq!(
+        store
+            .begin_local_turn(
+                ThreadId(2),
+                claim(ConnectionTag(7)),
+                RunId(1),
+                "first",
+                None
+            )
+            .expect("stored"),
+        LocalBind::Bound
+    );
+}
+
+/// A model's id can be a path, so a claim never prints it.
+#[test]
+fn a_claim_prints_no_model() {
+    let model = LocalModelId::new("/home/Zebra-7731/m.gguf").expect("id");
+    let claim = LocalClaim {
+        model: &model,
+        ..claim(ConnectionTag(7))
+    };
+    assert!(!format!("{claim:?}").contains("Zebra"), "{claim:?}");
 }
 
 /// The parked-turn race: a task binds to A, B is then checked under the same tag at another

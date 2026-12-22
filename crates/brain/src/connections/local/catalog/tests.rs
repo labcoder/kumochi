@@ -491,3 +491,10 @@ async fn a_server_retired_mid_list_is_closed() {
         0
     );
 }
+
+/// A listed id can be a path, so an entry prints only its length.
+#[test]
+fn a_listed_model_prints_no_id() {
+    let entry = not_text_only("/home/Zebra-7731/m.gguf");
+    assert_eq!(format!("{entry:?}"), "Entry { id: 23, text_only: false }");
+}

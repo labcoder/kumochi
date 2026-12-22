@@ -1,0 +1,158 @@
+//! Turns typed to a model on this computer that can't answer them, as the shell hears it.
+
+use kumochi_protocol::constants::CONFIG_FILE;
+use kumochi_protocol::frame::{self, Pipe};
+use kumochi_protocol::message::{
+    ConnectionKind, DataToBrain, ErrorKey, LocalModelId, Phase, RunId, ScreenChoice, ThreadId,
+};
+use tokio::io::AsyncWriteExt as _;
+use tokio::net::TcpListener;
+use tokio::time::timeout;
+
+use super::{PATIENCE, duplex};
+use crate::connections::local::endpoint::LoopbackEndpoint;
+use crate::connections::local::named;
+use crate::coordinator::Availability;
+use crate::runtime::account::Event;
+use crate::runtime::{Brain, Ended};
+use crate::store::Store;
+use crate::tap::Tap;
+use crate::test_support::{self, Scratch};
+
+/// How long a test waits to be sure something didn't happen.
+const QUIET: std::time::Duration = std::time::Duration::from_millis(200);
+const TASK: ThreadId = ThreadId(2);
+
+fn id(model: &str) -> LocalModelId {
+    LocalModelId::new(model).expect("id")
+}
+
+/// A brain started on settings that name `server` serving `model`, with `rest` after them, and on
+/// a store whose one task has an unused choice of `chosen` there.
+fn started(
+    scratch: &Scratch,
+    server: LoopbackEndpoint,
+    [model, chosen]: [&str; 2],
+    rest: &str,
+) -> Brain {
+    std::fs::create_dir_all(scratch.dir()).expect("folder");
+    let settings = format!("[local_server]\nendpoint = \"{server}\"\nmodel = \"{model}\"\n{rest}");
+    std::fs::write(scratch.dir().join(CONFIG_FILE), settings).expect("written");
+    let store = Store::open(&scratch.db()).expect("store");
+    store
+        .conn_for_tests()
+        .execute(
+            "INSERT INTO threads (id, title, created_ms, updated_ms, model, effort, connection)
+             VALUES (2, 'local', 1, 1, ?1, 'low', 'local_chat')",
+            [named(server, &id(chosen)).slug.as_str()],
+        )
+        .expect("a task with an unused choice");
+    drop(store);
+    test_support::brain(scratch, "")
+}
+
+/// Types one turn to `thread` and reads what the shell is told of it, then closes.
+async fn refused(mut brain: Brain, thread: Option<ThreadId>) -> Option<ErrorKey> {
+    let ((control, data), mut shell) = duplex();
+    let mut tap = Tap::from_env();
+    let client = async {
+        shell.scenes().await;
+        let turn = DataToBrain::TextSubmit {
+            turn: 1,
+            screen: ScreenChoice::None,
+            thread,
+            text: "words".into(),
+        };
+        let turn = frame::encode(&turn, Pipe::Data).expect("encodes");
+        shell.data_out.write_all(&turn).await.expect("sent");
+        assert_eq!(shell.notice().await, (RunId(1), Phase::Thinking, None));
+        let (run, phase, error) = shell.notice().await;
+        assert_eq!((run, phase), (RunId(1), Phase::Failed));
+        drop(shell);
+        error.map(|error| error.key())
+    };
+    let (ended, told) = tokio::join!(brain.serve(control, data, &mut tap), client);
+    assert_eq!(ended, Ended::Lost);
+    brain.close().await;
+    told
+}
+
+/// Nothing of a refused turn is stored, and the task is bound to no server.
+fn kept_nothing(scratch: &Scratch) {
+    let store = Store::open(&scratch.db()).expect("reopen");
+    let rows: (i64, i64, i64) = store
+        .conn_for_tests()
+        .query_row(
+            "SELECT (SELECT count(*) FROM runs), (SELECT count(*) FROM local_tags),
+             (SELECT count(*) FROM threads WHERE local_tag IS NOT NULL)",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .expect("counted");
+    assert_eq!(rows, (0, 0, 0));
+}
+
+/// A saved server that wasn't running as the brain started is told as one to start, not as a build
+/// that can't answer.
+#[tokio::test]
+async fn a_turn_to_a_server_that_was_down_at_startup_says_it_is_not_answering() {
+    let scratch = Scratch::new("local-turn-down");
+    let (_held, server) = crate::connections::local::tests::unheard();
+    let mut brain = started(&scratch, server, ["m", "m"], "");
+    brain.local.endpoint = LoopbackEndpoint::switched_on;
+    brain.check_saved_server(None).expect("checking");
+    timeout(PATIENCE, async {
+        loop {
+            let event = brain.account.next().await;
+            let checked = matches!(event, Event::LocalChecked { .. });
+            brain.account_input(event, None).expect("handled");
+            if checked {
+                return;
+            }
+        }
+    })
+    .await
+    .expect("the check answered");
+    assert_eq!(
+        Box::pin(refused(brain, Some(TASK))).await,
+        Some(ErrorKey::LocalNotAnswering)
+    );
+    kept_nothing(&scratch);
+}
+
+/// A task set to one model and never used, then a restart with another behind the same address,
+/// even one whose file has the same name: the first turn is refused, reaches neither that model
+/// nor a cloud one, and leaves the task's choice as it was.
+#[tokio::test]
+async fn an_unused_choice_never_reaches_the_model_that_replaced_it() {
+    const ONE: &str = "/models/one/m.gguf";
+    const TWO: &str = "/models/two/m.gguf";
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let port = listener.local_addr().expect("address").port();
+    let server = LoopbackEndpoint::for_tests(&format!("127.0.0.1:{port}"));
+    let default = format!(
+        "[default_model]\nconnection = \"LocalChat\"\nmodel = \"{}\"\neffort = \"Low\"\n",
+        named(server, &id(ONE)).slug.as_str()
+    );
+    for (name, rest, thread, told) in [
+        ("task", "", Some(TASK), ErrorKey::LocalModelGone),
+        // No thread follows a local default yet, whichever server it names.
+        ("default", default.as_str(), None, ErrorKey::LocalOff),
+    ] {
+        let scratch = Scratch::new(&format!("local-turn-replaced-{name}"));
+        let mut brain = started(&scratch, server, [TWO, ONE], rest);
+        brain
+            .set_local_server(Some((server, id(TWO))))
+            .expect("serving");
+        assert!(matches!(
+            brain.coordinator.availability_of(ConnectionKind::LocalChat),
+            Availability::Ready(_)
+        ));
+        assert_eq!(Box::pin(refused(brain, thread)).await, Some(told), "{name}");
+        kept_nothing(&scratch);
+        assert!(
+            timeout(QUIET, listener.accept()).await.is_err(),
+            "{name}: the model that replaced it was asked"
+        );
+    }
+}

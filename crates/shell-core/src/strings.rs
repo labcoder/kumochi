@@ -1491,6 +1491,7 @@ const fn error_id(key: ErrorKey) -> &'static str {
         ErrorKey::LocalUnreadable => "error-local-unreadable",
         ErrorKey::LocalMoved => "error-local-moved",
         ErrorKey::LocalNotAnswering => "error-local-not-answering",
+        ErrorKey::LocalModelGone => "error-local-model-gone",
         ErrorKey::ImageUnreadable => "error-image-unreadable",
         ErrorKey::ImageBusy => "error-image-busy",
         ErrorKey::ImageModelChanged => "error-image-model-changed",

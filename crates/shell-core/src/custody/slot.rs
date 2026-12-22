@@ -23,7 +23,7 @@ pub enum End {
     Done,
     /// Refused before the brain kept the turn (`UNKEPT`): a New thread was never made.
     Unkept,
-    /// A sign-in failure before answering (`RECONNECT`); the turn may already be stored.
+    /// A sign-in or local server failure before answering (`RECONNECT`); the turn may already be stored.
     SignIn,
     /// Any other end: the run, or its Retry, owns what follows.
     Other,
