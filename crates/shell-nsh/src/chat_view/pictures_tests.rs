@@ -395,29 +395,20 @@ fn picture(size: [u32; 2], title: Option<&str>) -> Drawn {
     inked(size, title, Ink::Own)
 }
 
-fn inked([width, height]: [u32; 2], title: Option<&str>, ink: Ink) -> Drawn {
-    Drawn::Picture(Shown {
-        image: ImageSrc::rgba(
-            width,
-            height,
-            vec![255; bytes_of([width, height]).try_into().unwrap()],
-        ),
-        size: [width, height],
-        title: title.map(str::to_owned),
-        ink,
-        limited: false,
-    })
+fn inked(size: [u32; 2], title: Option<&str>, ink: Ink) -> Drawn {
+    drawn_in([u32::MAX, u32::MAX], size, title, ink)
 }
 
 /// A picture its box kept from being larger.
 fn limited(size: [u32; 2]) -> Drawn {
-    let Drawn::Picture(shown) = picture(size, None) else {
-        unreachable!("a picture");
-    };
-    Drawn::Picture(Shown {
-        limited: true,
-        ..shown
-    })
+    drawn_in(size, size, None, Ink::Own)
+}
+
+fn drawn_in(within: [u32; 2], size: [u32; 2], title: Option<&str>, ink: Ink) -> Drawn {
+    let fit = Fit::new(within, 1.0).unwrap();
+    let rgba = vec![255; bytes_of(size).try_into().unwrap()];
+    let title = title.map(str::to_owned);
+    Drawn::Picture(Shown::new(size, rgba, title, Form { fit, ink }))
 }
 
 fn prose() -> String {

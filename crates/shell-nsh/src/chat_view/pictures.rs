@@ -12,7 +12,7 @@ use kumochi_scene::theme::Theme;
 use kumochi_shell_core::mermaid_svg::to_svg;
 use kumochi_shell_core::svg_check::check;
 use kumochi_shell_core::svg_draw::{
-    Cancel, DrawError, Fit, MAX_PIXELS, Picture, SvgWorker, TIME, draw_in_worker, worker_exe,
+    Cancel, DrawError, Fit, MAX_PIXELS, SvgWorker, TIME, draw_in_worker, worker_exe,
 };
 use kumochi_shell_core::threads::chat::RowKey;
 use nsh_core::element::{ImageSrc, Owner, Signal, Stored, signal, spawn, stored};
@@ -97,10 +97,10 @@ pub(super) struct Shown {
 }
 
 impl Shown {
-    fn new(picture: Picture, title: Option<String>, form: Form) -> Self {
-        let size @ [width, height] = picture.size();
+    fn new(size: [u32; 2], rgba: Vec<u8>, title: Option<String>, form: Form) -> Self {
+        let [width, height] = size;
         Self {
-            image: ImageSrc::rgba(width, height, picture.into_rgba()),
+            image: ImageSrc::rgba(width, height, rgba),
             size,
             title,
             ink: form.ink,
@@ -443,7 +443,10 @@ pub(super) fn in_worker() -> Option<Draw> {
         let started = Instant::now();
         loop {
             return match draw_in_worker(SvgWorker::new(&exe), svg, form.fit, cancel) {
-                Ok(picture) => Drawn::Picture(Shown::new(picture, svg.title(), form)),
+                Ok(picture) => {
+                    let size = picture.size();
+                    Drawn::Picture(Shown::new(size, picture.into_rgba(), svg.title(), form))
+                }
                 Err(DrawError::Busy) if started.elapsed() < TIME => {
                     thread::sleep(SLOT_LOOK);
                     continue;
