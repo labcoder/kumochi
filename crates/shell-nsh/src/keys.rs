@@ -870,8 +870,8 @@ pub(crate) mod tests {
             assert_eq!(outcome(&heard), (vec![], vec![]));
             due += Duration::from_millis(250);
             assert_eq!(wants, Wants::Keys(Some(due)));
-            let held = TalkHeld::default();
-            wants = hear(&hold, custom::Event::Deadline { due, held }, due);
+            let none = TalkHeld::default();
+            wants = hear(&hold, custom::Event::Deadline { due, held: none }, due);
         }
         assert_eq!(
             outcome(&heard),
@@ -894,8 +894,8 @@ pub(crate) mod tests {
         let due = at + Duration::from_millis(300);
         hear(&hold, proof(due), due);
         let due = due + Duration::from_millis(250);
-        let held = TalkHeld::default();
-        hear(&hold, custom::Event::Deadline { due, held }, due);
+        let none = TalkHeld::default();
+        hear(&hold, custom::Event::Deadline { due, held: none }, due);
         outcome(&heard);
         custom_chord(&hold, Edge::Up, due);
         assert_eq!(

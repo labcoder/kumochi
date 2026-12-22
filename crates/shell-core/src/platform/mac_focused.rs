@@ -33,13 +33,22 @@ pub(crate) struct Seen {
     pub(crate) now: u64,
 }
 
+/// Whether keys count yet.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum State {
+    /// Not before every key is proved up.
+    #[default]
+    AwaitingNeutral,
+    Reading,
+    Lost,
+}
+
 /// One focused attempt: nothing counts before the keys are proved neutral, and anything it can't
 /// trust ends it with `Uncertain`, once. The saved chord's reading instead starts over at the next
 /// neutral.
 #[derive(Debug, Default)]
 pub(crate) struct Focused {
-    reading: bool,
-    lost: bool,
+    state: State,
     /// The keyboard clock when the attempt started reading: a key stamped at or before it was
     /// pressed for something else.
     origin: u64,
@@ -68,8 +77,11 @@ impl Focused {
     pub(crate) fn start(now: u64, neutral: impl FnOnce() -> bool) -> (Self, Option<Event>) {
         let neutral = neutral();
         let focused = Self {
-            reading: neutral,
-            lost: false,
+            state: if neutral {
+                State::Reading
+            } else {
+                State::AwaitingNeutral
+            },
             origin: now,
             ..Self::default()
         };
@@ -96,8 +108,7 @@ impl Focused {
         if seen.secure || !neutral() {
             return None;
         }
-        self.reading = true;
-        self.lost = false;
+        self.state = State::Reading;
         self.function = false;
         self.origin = seen.now;
         Some(Event::Neutral)
@@ -151,7 +162,7 @@ impl Focused {
         neutral: impl FnOnce() -> bool,
         down: impl Fn(u16) -> bool,
     ) -> Option<Event> {
-        if self.lost {
+        if self.state == State::Lost {
             return None;
         }
         let meaning = if !seen.front || seen.secure {
@@ -163,10 +174,12 @@ impl Focused {
             Meaning::Skip => None,
             Meaning::Lost => Some(self.lose()),
             // Before neutral only the proof counts: Esc held on entry may still go up.
-            _ if !self.reading => {
-                self.reading = neutral();
+            _ if self.state == State::AwaitingNeutral => {
                 self.origin = seen.now;
-                self.reading.then_some(Event::Neutral)
+                neutral().then(|| {
+                    self.state = State::Reading;
+                    Event::Neutral
+                })
             }
             Meaning::Key(event) if self.covers(seen) => Some(event),
             Meaning::Distrusted | Meaning::Key(_) => Some(self.lose()),
@@ -183,7 +196,7 @@ impl Focused {
         flags: impl FnOnce() -> Flags,
         down: impl Fn(u16) -> bool,
     ) -> Option<Event> {
-        if self.lost || !self.reading {
+        if self.state != State::Reading {
             return None;
         }
         if !seen.front || seen.secure {
@@ -227,7 +240,7 @@ impl Focused {
     }
 
     fn lose(&mut self) -> Event {
-        self.lost = true;
+        self.state = State::Lost;
         Event::Uncertain
     }
 
