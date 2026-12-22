@@ -39,7 +39,7 @@ fn local_date(utc: time::UtcDateTime) -> Option<time::Date> {
 pub(crate) mod chat_view;
 #[path = "../check_source.rs"]
 mod check_source;
-#[cfg(all(test, windows))]
+#[cfg(test)]
 #[expect(
     unsafe_code,
     reason = "the test build's allocator forwards to the system's"

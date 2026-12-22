@@ -1,9 +1,8 @@
-//! A finished SVG in a settled answer, as a picture card: its code until the picture is drawn, then
-//! the picture on a white plate, with Show code under it. Nothing is asked for until the block is
-//! on screen.
+//! A finished diagram in a settled answer, as a picture card: its code until the picture is drawn,
+//! then the picture on a plate, with Show code under it. Nothing is asked for until the block is on
+//! screen.
 
 use std::rc::Rc;
-use std::sync::Arc;
 use std::time::Duration;
 
 use kumochi_shell_core::strings::{Strings, Text};
@@ -15,16 +14,17 @@ use nsh_base::{
     TextViewClasses, TextViewCodeAction, TextViewCodeActionEvent, TextViewMenuItem, text_view,
     theme,
 };
-use nsh_core::color::white;
+use nsh_core::color::rgb;
 use nsh_core::element::{
     AccessibilityRole, Accessible, Element, ElementRef, Interactive, IntoElement, Memo, Owner,
-    ParentElement, Styled, cleanup, computed, dynamic, effect, element_ref, image, pixel_ratio, px,
-    relative, signal, spawn, stored, timer, untracked, use_context, view, watch_scroll, when,
+    ParentElement, Styled, cleanup, computed, dark, dynamic, effect, element_ref, image,
+    pixel_ratio, px, relative, signal, spawn, stored, timer, untracked, use_context, view,
+    watch_scroll, when,
 };
 use nsh_core::geometry::{Bounds, Points};
 
 use super::super::Conversation;
-use super::super::pictures::{Pictures, Shown};
+use super::super::pictures::{Form, Ink, Pictures, Shown, Written};
 use super::{COPY_CODE, Names, Notes, copy, copy_face, diagram};
 use crate::ui::button::{COMPACT_LINK_INSET, Kind, compact};
 use crate::ui::theme::{Size, length};
@@ -75,20 +75,32 @@ pub(super) fn card(
 ) -> impl IntoElement + use<> {
     let (code, copied) = (node.children.clone(), Rc::clone(strings));
     let code = move || code_block(code.clone(), &copied, notes);
-    let numbered = diagram::drawable(node).filter(|&(place, _)| place < MAX_BLOCKS_PER_ANSWER);
-    let Some((place, source)) = numbered else {
+    let numbered = diagram::drawable(node).filter(|&(place, ..)| place < MAX_BLOCKS_PER_ANSWER);
+    let Some((place, kind, source)) = numbered else {
         return view().child(code());
     };
-    let (source, pictures) = (Arc::<str>::from(source), row.conversation.pictures);
+    let pictures = row.conversation.pictures;
+    let source = Written {
+        kind,
+        text: source.into(),
+    };
     let answer = row.conversation.chat.with(|chat| chat.answer_of(row.key));
     let above = super::drawable_above(row.conversation, row.key);
     // An answer's first two are drawn, whatever becomes of them. Its rows can mount in any order.
     let nth = computed(move || Some(above.get()? + place).filter(|&n| n < MAX_BLOCKS_PER_ANSWER));
     let (frame, width) = (element_ref(), signal(Points(0.0)));
-    let fit = computed(move || nth.get().and_then(|_| fit(width.get(), pixel_ratio())));
-    ask_on_screen(frame, pictures, &source, fit);
+    let form = computed(move || {
+        nth.get()?;
+        let ink = match kind {
+            diagram::Kind::Svg => Ink::Own,
+            diagram::Kind::Mermaid if dark() => Ink::Dusk,
+            diagram::Kind::Mermaid => Ink::Day,
+        };
+        fit(width.get(), pixel_ratio()).map(|fit| Form { fit, ink })
+    });
+    ask_on_screen(frame, pictures, &source, form);
 
-    let shown = computed(move || nth.get().and_then(|_| pictures.shown(&source, fit.get())));
+    let shown = computed(move || nth.get().and_then(|_| pictures.shown(&source, form.get())));
     let at = move || nth.get().map(|n| (answer, n));
     let reads = computed(move || at().is_some_and(|at| pictures.reads_code(at)));
     // The code goes only once the focus has left it, so a picture landing never drops the focus.
@@ -149,35 +161,40 @@ pub(super) fn card(
 }
 
 /// Asks for the picture once `frame` is inside its conversation's list, looking when the list
-/// moves, its contents or the card's size change, or a drawing ends.
-fn ask_on_screen(frame: ElementRef, pictures: Pictures, source: &Arc<str>, fit: Memo<Option<Fit>>) {
+/// moves, its contents or the picture's form change, or a drawing ends.
+fn ask_on_screen(
+    frame: ElementRef,
+    pictures: Pictures,
+    source: &Written,
+    form: Memo<Option<Form>>,
+) {
     let Some(screen) = use_context::<Screen>() else {
         return;
     };
-    let of = Arc::clone(source);
+    let of = source.clone();
     effect(move || {
-        let card = pictures.hold(&of, fit.get());
+        let card = pictures.hold(&of, form.get());
         cleanup(move || pictures.release(card));
     });
     let (owner, looking) = (Owner::current(), stored(false));
-    let of = Arc::clone(source);
+    let of = source.clone();
     let look = Rc::new(move || {
-        let ready = screen.active.get() && fit.get().is_some_and(|f| !pictures.settled(&of, f));
+        let ready = screen.active.get() && form.get().is_some_and(|f| !pictures.settled(&of, f));
         if !ready || looking.replace(true) {
             return;
         }
-        let of = Arc::clone(&of);
+        let of = of.clone();
         owner.run(|| {
             drop(spawn(async move {
                 timer(LOOK).await;
                 let (block, list) = (frame.measure().await, screen.list.measure().await);
                 looking.replace(false);
-                if let (Some(block), Some(list), Some(fit)) = (block, list, fit.get_untracked())
+                if let (Some(block), Some(list), Some(form)) = (block, list, form.get_untracked())
                     && screen.active.get_untracked()
                     && block.page.y < list.page.y + list.frame.size.height
                     && list.page.y < block.page.y + block.frame.size.height
                 {
-                    pictures.want(&of, fit);
+                    pictures.want(&of, form);
                 }
             }));
         });
@@ -187,8 +204,8 @@ fn ask_on_screen(frame: ElementRef, pictures: Pictures, source: &Arc<str>, fit: 
     watch_scroll(move || screen.list.node(), move |_| moved());
 }
 
-/// The picture at its own size, or as wide as the card when that is less, on a plate that is white
-/// in both looks, since a diagram's ink is usually black on nothing.
+/// The picture at its own size, or as wide as the card when that is less, on the plate its
+/// [`Ink`] is read on.
 #[expect(
     clippy::as_conversions,
     clippy::cast_precision_loss,
@@ -203,7 +220,7 @@ fn plate(shown: Shown, name: String) -> impl IntoElement + use<> {
         .border(px(BORDER))
         .border_color(|| theme().border)
         .rounded(|| px(length(Size::RadiusCard, 10.0)))
-        .bg(white())
+        .bg(rgb(shown.ink.plate()))
         .child(
             image(shown.image)
                 .accessible(true)
