@@ -985,7 +985,7 @@ unsatisfiable, and its 1 s open, retire and present deadlines.
 | Deadline | Value | Why |
 |---|---|---|
 | `OPEN_DEADLINE` | 3 s | an open can wait behind a release of about 2 s |
-| `RETIRE_DEADLINE` | 3 s | the same release |
+| `RETIRE_DEADLINE` | Windows: 3 s; macOS: 5 s | the same release, plus the separate 2 s macOS cutoff for proving the panel is gone |
 | `PRESENT_DEADLINE` | 1.5 s | the image wait and a draw; RB-4c sets it from a cold at-limit build |
 | `BARRIER_DEADLINE` | 1.5 s | a barrier presents once, as a frame does |
 
