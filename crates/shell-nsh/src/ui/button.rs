@@ -68,6 +68,30 @@ pub(crate) fn compact(
     sized(label, kind, Size::Compact.metrics(), disabled)
 }
 
+/// A compact quiet button in a list, named `name` and then `detail`. A name too long for its row is
+/// cut, never the detail, and a screen reader hears `whole` of both.
+pub(crate) fn compact_named(
+    name: String,
+    detail: Option<String>,
+    whole: impl FnOnce(&str, &str) -> String,
+) -> ButtonElement {
+    let kind = Kind::Quiet;
+    let said = detail
+        .as_deref()
+        .map_or_else(|| name.clone(), |detail| whole(&name, detail));
+    frame(kind, Size::Compact.metrics(), || false)
+        .accessibility_label(said)
+        .flex_row()
+        .gap_1()
+        .child(
+            button_label(name, kind, || false)
+                .flex_shrink(1.0)
+                .min_w(px(0.0))
+                .truncate(),
+        )
+        .children(detail.map(|detail| button_label(detail, kind, || false).flex_shrink(0.0)))
+}
+
 pub(crate) fn wrap_label(style: StyleRefinement, size: Size) -> StyleRefinement {
     style
         .h(auto())

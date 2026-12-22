@@ -27,6 +27,7 @@ use super::super::super::{Scenes, Session};
 use super::*;
 use crate::drawing::Drawings;
 use crate::drawing::tests::{staged, system_dark};
+use crate::platform::shell::chat::attach::Seen;
 
 const RUN: RunId = RunId(5);
 const LATER: RunId = RunId(6);
@@ -170,7 +171,14 @@ impl VoiceBox {
         }
         let source = Source { edits: 1, ..at };
         let words = words.into();
-        self.deliver(boxed(BoxInput::Press { source, words }), now);
+        self.deliver(
+            boxed(BoxInput::Press {
+                seen: Seen::default(),
+                source,
+                words,
+            }),
+            now,
+        );
         self.shell.owed.clear();
         let turns = std::iter::from_fn(|| self.data.try_recv().ok())
             .filter(|frame| matches!(frame, DataToBrain::TextSubmit { turn: 1, .. }))

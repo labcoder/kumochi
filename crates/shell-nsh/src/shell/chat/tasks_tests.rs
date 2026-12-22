@@ -15,6 +15,7 @@ use kumochi_shell_core::runs::Target;
 use kumochi_shell_core::strings::Text;
 
 use super::*;
+use crate::platform::shell::chat::attach::Seen;
 use crate::platform::shell::chat::boxed::{BoxInput, BoxTold};
 use crate::platform::shell::chat::compose::{self, Told};
 use crate::platform::shell::chat::tasks::{
@@ -445,7 +446,7 @@ fn the_overview_and_a_search_carry_no_words_into_debug() {
     };
     let answer = || {
         let words = MARK.into();
-        TasksInput::Card(ThreadId(2), BoxInput::Press { source, words })
+        replied(ThreadId(2), source, words)
     };
     let shown = [
         format!("{:?}", answer()),
@@ -809,7 +810,7 @@ fn two_posted_replies_to_one_draft_send_once_even_if_the_run_finishes_between_th
     let source = card_typed(&mut shell, &visit, ThreadId(3), "21 to 25").expect("the card writes");
     for _ in 0..2 {
         let words = "21 to 25".into();
-        let reply = TasksInput::Card(ThreadId(3), BoxInput::Press { source, words });
+        let reply = replied(ThreadId(3), source, words);
         native
             .try_send(NativeEvent::Tasks(visit.clone(), reply))
             .expect("unbounded");
@@ -978,6 +979,21 @@ fn card_words(thread: u64) -> String {
     })
 }
 
+/// A reply's press on `words` from `thread`'s card.
+fn replied(
+    thread: ThreadId,
+    source: kumochi_shell_core::custody::Source,
+    words: String,
+) -> TasksInput {
+    let seen = Seen::default();
+    let press = BoxInput::Press {
+        source,
+        words,
+        seen,
+    };
+    TasksInput::Card(thread, press)
+}
+
 /// What the pump told card replies after `does`, each field applying custody's writes, and the
 /// question the overview, if posted again, shows.
 fn card_told(
@@ -991,7 +1007,7 @@ fn card_told(
             PRESSED.set(Some(thread));
             card_typed(shell, visit, thread, words).map(|source| {
                 let words = words.into();
-                TasksInput::Card(thread, BoxInput::Press { source, words })
+                replied(thread, source, words)
             })
         }
         Does::NotNow(thread) => {
@@ -2159,6 +2175,7 @@ fn box_press_at(
 ) {
     let source = kumochi_shell_core::custody::Source { edits: 1, ..at };
     let press = BoxInput::Press {
+        seen: Seen::default(),
         source,
         words: words.into(),
     };

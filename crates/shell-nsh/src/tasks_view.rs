@@ -18,6 +18,7 @@ use nsh_core::{LiveRegion, StampedEdit, SubmitBehavior};
 
 use crate::platform::box_editor::{BoxEditor, Editors, Phase as Writing};
 use crate::platform::shell::chat::TasksInput;
+use crate::platform::shell::chat::attach::Seen;
 use crate::platform::shell::chat::boxed::BoxTold;
 use crate::platform::shell::chat::compose;
 use crate::platform::shell::chat::tasks::{Card, CardLine, Cards, Opened};
@@ -880,7 +881,7 @@ fn reply<S: Fn(TasksInput) + Clone + 'static>(
                         })
                         .on_stamped_submit(move |edit: &StampedEdit| {
                             if sendable() {
-                                editor.submitted(edit.stamp);
+                                editor.submitted(edit.stamp, Seen::default());
                             }
                         })
                         .on_key_press(move |key: &str| {
@@ -902,7 +903,7 @@ fn reply<S: Fn(TasksInput) + Clone + 'static>(
                     })
                     .on_press(move || {
                         if sendable() {
-                            editor.press();
+                            editor.press(Seen::default());
                         }
                     }),
                 ),
