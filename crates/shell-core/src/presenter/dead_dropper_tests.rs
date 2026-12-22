@@ -6,9 +6,8 @@ use kumochi_protocol::message::{DataToShell, SceneFailure, SceneId};
 use kumochi_scene::deferred::Deferred;
 
 use super::{
-    Effect, FRAME, GENERATION, LIVE, RUN, Shaper, begin, clear_drawing, commit, controls,
-    described, failed, header, jobs, live, ms, only_job, presenter, recovering_exhausted, rect,
-    snapshot,
+    Effect, FRAME, GENERATION, LIVE, RUN, Shaper, begin, clear_scenes, commit, controls, described,
+    failed, header, jobs, live, ms, only_job, presenter, recovering_exhausted, rect, snapshot,
 };
 
 const OTHER: SceneId = SceneId(21);
@@ -163,7 +162,7 @@ fn a_dead_dropper_starts_no_waiting_recovery_and_its_deadline_clears_it() {
     assert_eq!(presenter.workers(), 7);
     assert_eq!(presenter.deadline(), Some(ms(now, 2_000)));
     let effects = presenter.tick(ms(now, 2_000)).expect("a tick");
-    assert_eq!(controls(&effects), [&clear_drawing(vec![recovered])]);
+    assert_eq!(controls(&effects), [&clear_scenes(vec![recovered])]);
     assert!(
         effects
             .iter()

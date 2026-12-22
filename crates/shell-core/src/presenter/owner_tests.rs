@@ -248,7 +248,7 @@ fn an_app_switch_settles_only_the_overlays_credit_and_leaves_the_hold_live() {
         fake.log,
         [
             Event::Credit(17),
-            Event::Sent(ControlToBrain::ClearDrawing {
+            Event::Sent(ControlToBrain::ClearScenes {
                 scene_ids: vec![SceneId(20)],
             }),
             Event::Cut,

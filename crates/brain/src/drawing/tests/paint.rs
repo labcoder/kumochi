@@ -579,6 +579,175 @@ fn cancel_race(source: &str) {
     assert!(drawing.settled(), "{source}");
 }
 
+#[test]
+fn a_named_clear_leaves_a_drawing_that_is_starting_alone() {
+    type Args = fn(&str, &[String]) -> Vec<u8>;
+    let cases: [(&str, Args); 2] = [("kept", args), ("replaced", replacement_args)];
+    for (beside, begins) in cases {
+        for stage in ["lookup", "layout", "write"] {
+            let case = format!("{beside}, {stage}");
+            let mut drawing = Drawing {
+                defer_preparation: true,
+                ..Drawing::default()
+            };
+            let mut store = Store::default();
+            store.run(
+                &mut drawing,
+                call(1, "c1", args("s1", &[circles("one", 0, 2)])),
+            );
+            let mut out = drawing
+                .handle(call(1, "c2", begins("s2", &[circles("two", 2, 2)])))
+                .expect("a fresh call");
+            if stage != "lookup" {
+                let answer = store.answer(&sent(&out).expect("the lookup").1);
+                out = reply(&mut drawing, &out, Ok(answer));
+            }
+            if stage == "write" {
+                out = drawing.handle(job(&out).run()).expect("the layout");
+                assert_eq!(trace(&out), ["write step 1"], "{case}");
+            }
+            for _ in 0..2 {
+                let clear = Input::ClearScenes {
+                    scenes: vec![SceneId(1)],
+                };
+                merge(&mut out, drawing.handle(clear).expect("a named clear"));
+            }
+            let out = store.settle(&mut drawing, out);
+            let ends: Vec<_> = out.calls.iter().map(|end| end.error.clone()).collect();
+            assert_eq!(ends, [None], "{case}");
+            let visible: Vec<_> = store.visible().iter().map(|row| row.scene).collect();
+            assert_eq!(visible, [SceneId(2)], "{case}");
+            let removed = trace(&out)
+                .iter()
+                .filter(|line| *line == "removed 1")
+                .count();
+            assert_eq!(removed, 1, "{case}: the shell hears it once");
+            assert!(drawing.settled(), "{case}");
+        }
+    }
+}
+
+/// Scene 1 cleared while `begins`' new scene was being laid out, and that layout answered before
+/// the clear was: what's written so far, which must be nothing of the new scene.
+fn laid_out_behind_a_clear(begins: fn(&str, &[String]) -> Vec<u8>) -> (Drawing, Store) {
+    let mut drawing = Drawing {
+        defer_preparation: true,
+        ..Drawing::default()
+    };
+    let mut store = Store::default();
+    store.run(
+        &mut drawing,
+        call(1, "c1", args("s1", &[circles("one", 0, 2)])),
+    );
+    let out = drawing
+        .handle(call(1, "c2", begins("s2", &[circles("two", 2, 2)])))
+        .expect("a fresh call");
+    let answer = store.answer(&sent(&out).expect("the lookup").1);
+    let layout = job(&reply(&mut drawing, &out, Ok(answer)));
+    let clear = Input::ClearScenes {
+        scenes: vec![SceneId(1)],
+    };
+    let out = drawing.handle(clear).expect("a named clear");
+    assert_eq!(trace(&out), ["removed 1", "clear 1"]);
+    let out = drawing.handle(layout.run()).expect("the layout");
+    assert_eq!(trace(&out), Vec::<String>::new(), "the clear isn't durable");
+    assert_eq!(out.calls.len(), 0);
+    // The clear's write failed, so it's owed again.
+    let out = drawing.clears_pending(1);
+    assert_eq!(trace(&out), Vec::<String>::new());
+    assert!(!drawing.settled());
+    assert!(!drawing.in_flight(), "nothing is out for a quit to wait on");
+    (drawing, store)
+}
+
+#[test]
+fn a_first_step_laid_out_behind_an_owed_clear_is_written_once_when_it_commits() {
+    for begins in [args, replacement_args] {
+        let (mut drawing, mut store) = laid_out_behind_a_clear(begins);
+        store.cleared.push(SceneId(1));
+        let mut out = drawing.clears_pending(0);
+        assert_eq!(trace(&out), ["write step 1"]);
+        merge(&mut out, drawing.clears_pending(0));
+        let out = store.settle(&mut drawing, out);
+        let steps = trace(&out)
+            .iter()
+            .filter(|line| line.starts_with("write step"))
+            .count();
+        assert_eq!(steps, 1);
+        let ends: Vec<_> = out.calls.iter().map(|end| end.error.clone()).collect();
+        assert_eq!(ends, [None]);
+        let visible: Vec<_> = store.visible().iter().map(|row| row.scene).collect();
+        assert_eq!(visible, [SceneId(2)]);
+        assert!(drawing.settled());
+    }
+}
+
+#[test]
+fn a_first_step_held_behind_an_owed_clear_ends_at_once_when_cancelled() {
+    // A deleted thread's step is dropped, so what its call still had queued comes before a begin.
+    let dropped = CallError::Step(StepError::new(ErrorCode::BeforeBegin));
+    for (source, input, end) in [
+        ("stopped", closed(1), CallError::Interrupted),
+        (
+            "cleared",
+            Input::Clear { scenes: Vec::new() },
+            CallError::Interrupted,
+        ),
+        ("quit", Input::ClearVisible, CallError::Interrupted),
+        ("deleted", Input::ThreadDeleted { thread: THREAD }, dropped),
+    ] {
+        let (mut drawing, _store) = laid_out_behind_a_clear(args);
+        let out = drawing.handle(input).expect("a cancel");
+        let ends: Vec<_> = out.calls.iter().map(|end| end.error.clone()).collect();
+        assert_eq!(ends, [Some(end)], "{source}");
+        assert!(drawing.settled(), "{source}: before the clear commits");
+        let out = drawing.clears_pending(0);
+        assert_eq!(trace(&out), Vec::<String>::new(), "{source}");
+    }
+}
+
+#[test]
+fn a_named_clear_ends_a_drawing_into_its_scene_as_the_users_clear_does() {
+    for stage in ["layout", "write"] {
+        let [asked, named] = [
+            Input::Clear {
+                scenes: vec![SceneId(1)],
+            },
+            Input::ClearScenes {
+                scenes: vec![SceneId(1)],
+            },
+        ]
+        .map(|clear| {
+            let mut drawing = Drawing {
+                defer_preparation: true,
+                ..Drawing::default()
+            };
+            let mut store = Store::default();
+            store.run(
+                &mut drawing,
+                call(1, "c1", args("s1", &[circles("one", 0, 2)])),
+            );
+            let mut out = drawing
+                .handle(call(
+                    1,
+                    "c2",
+                    args("s1", &[circles("two", 2, 2), circles("three", 4, 2)]),
+                ))
+                .expect("a continuation");
+            if stage == "write" {
+                out = drawing.handle(job(&out).run()).expect("the layout");
+            }
+            merge(&mut out, drawing.handle(clear).expect("a clear"));
+            let out = store.settle(&mut drawing, out);
+            assert_eq!(out.calls.len(), 1, "{stage}");
+            assert_eq!(error(&out.calls[0]), ErrorCode::SceneCleared, "{stage}");
+            assert_eq!(store.visible().len(), 0, "{stage}");
+            trace(&out)
+        });
+        assert_eq!(named, asked, "{stage}");
+    }
+}
+
 /// What every counted scene's layouts retain.
 fn retained(drawing: &Drawing) -> usize {
     drawing

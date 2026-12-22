@@ -527,7 +527,7 @@ fn a_scene_that_comes_before_the_hold_s_run_is_named_is_never_the_hold_s(cx: &mu
     mark(&watching, MARKS, RUN + 1, DISPLAY, cx);
     assert_eq!(
         told(&watching),
-        [Told::Sent(ControlToBrain::ClearDrawing {
+        [Told::Sent(ControlToBrain::ClearScenes {
             scene_ids: vec![OTHER],
         })]
     );
@@ -1241,7 +1241,7 @@ fn mark_up(watching: &Watching, answering: bool, cx: &mut TestAppContext) {
 fn taken() -> [Told; 3] {
     [
         Told::Stop,
-        Told::Sent(ControlToBrain::ClearDrawing {
+        Told::Sent(ControlToBrain::ClearScenes {
             scene_ids: vec![MARKS],
         }),
         Told::Sent(ControlToBrain::Stop {
@@ -1330,7 +1330,7 @@ fn cancel() -> Told {
 fn gone() -> [Told; 2] {
     [
         Told::Stop,
-        Told::Sent(ControlToBrain::ClearDrawing {
+        Told::Sent(ControlToBrain::ClearScenes {
             scene_ids: vec![MARKS],
         }),
     ]
@@ -3228,7 +3228,7 @@ fn a_press_that_takes_an_ended_answer_s_marks_stops_no_other_run(cx: &mut TestAp
         told(&watching),
         [
             Told::Stop,
-            Told::Sent(ControlToBrain::ClearDrawing {
+            Told::Sent(ControlToBrain::ClearScenes {
                 scene_ids: vec![MARKS]
             }),
         ]
@@ -3294,7 +3294,7 @@ fn shown_marks_are_timed_from_their_answer_s_end_and_one_esc_clears_them(cx: &mu
         told(&watching),
         [
             Told::Stop,
-            Told::Sent(ControlToBrain::ClearDrawing {
+            Told::Sent(ControlToBrain::ClearScenes {
                 scene_ids: vec![MARKS]
             }),
         ]
