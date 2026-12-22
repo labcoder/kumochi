@@ -1734,7 +1734,8 @@ Tasks and Settings tabs as one nsh-base `Tabs` switch, and Kumo's state word, wh
 while he is ready. Short of room, the state word gives way first: it shrinks and is cut to one
 line with an ellipsis, down to nothing if need be. The host's button, Open as window or Back to
 the dock, keeps its width, and at large text sizes wraps to a second row of the header, which
-grows to hold it; Kumo's place stays in the first.
+grows to hold it; Kumo's place stays in the first. A host under 240 points tall keeps one row, so
+the message box keeps its room.
 `presence::navigation::Navigation` holds the tab and Settings section;
 every opening starts on Chat with the cursor in the field. The tabs take no input, and Ctrl+,
 does nothing, until the opening is activated. Input admission ends when the opening starts to
