@@ -1087,12 +1087,12 @@ Windows), and the shell starts a live presenter only where it is true, so a Mac 
 presents a retained drawing as well as the replay's.
 
 - **Ops.** The stage thread's end, `Remote`, asks each op with a deadline: `open(opener, until,
-  grace)`, `ask(op, until)` and `destroy(until)`. Each posts the op to main's dispatch queue with
+  grace)`, `ask(op, until)` and `begin_destroy(until)`. Each posts the op to main's dispatch queue with
   its lane, the generation and a ticket, and the registry runs it there. The ops are `Open` (with
   the opener that makes the panel on main), `Place` and `Stack` with the anchor they read against,
   answered with where the panel reads, `Show`, `Hide` and `Destroy`. Main answers in the lane's one
-  reply slot, which holds the newest answer and the ticket it answers. A wait takes only its own
-  ticket's answer, so a late answer to an op that timed out is never read as a newer op's.
+  reply slot. A wait takes only its own ticket's answer. A deferred destroy cannot overwrite an
+  answer to a newer ticket, or prove success after its own deadline.
 - **Bound.** Each op gets `MAIN_OP_DEADLINE` (150 ms). A retire's teardown waits for three at most
   (`TEARDOWN_MAIN_OPS`): the hide its blank also is, a destroy after that hide fails, and the last
   destroy, so its ops take at most three deadlines. An open waits for five at most
@@ -1110,22 +1110,28 @@ presents a retained drawing as well as the replay's.
 - **One host.** An `Open` while the lane holds a panel is refused unrun with `Ran(false)` in
   every build, and a debug assertion then names the invariant; a second host would need a
   watermark per host.
-- **Absence.** `Destroy` closes the panel and answers `Gone` only once main no longer finds it;
-  with no panel of its generation it answers `Gone` at once. A panel main still finds stays in
-  the registry, and the next `Destroy` tries again. A `Destroy` the stage stops waiting for is
-  not gone, as on Windows.
+- **Absence.** `Destroy` closes the panel and answers `Gone` only once both proofs below pass;
+  with no panel of its generation it answers `Gone` at once. AppKit can keep the hidden panel
+  alive and registered through the current event turn. If the first proof is incomplete, a
+  windowless event in this app's queue lets AppKit finish that turn without user input. Main
+  reads the proof again on later dispatches about 8 ms apart, at most one queued recheck per
+  destroy, through the same 150 ms deadline. The stage keeps the retired window's slot and
+  control order while it waits in its normal event loop for the answer or deadline. A drawing
+  arriving meanwhile waits rather than opening a second host. A deadline without both proofs
+  leaves the window unproved.
 - **Quit.** `kumochi_render::retire_all` is the one render call at quit. The NativeShell shell
   calls it on every system in the quit's last UI-thread barrier, before the backend's release,
   and skips it with the rest of that barrier when the pump doesn't settle in time. It does
   nothing on Windows. On the Mac it closes every panel synchronously on main and drops every
-  later op but `Destroy`. A stage still waiting reads `Gone` once main reaches its op, or
-  `Ran(false)` while main still finds its panel, which stays for a later `Destroy`. It joins no
-  thread, and nothing joins main.
+  later op but `Destroy`. A stage still waiting reads `Gone` only when main proves the panel gone
+  in time; a panel still found stays for a later `Destroy`. It joins no thread, and nothing joins
+  main.
 
 Its tests (`platform/macos/hosts/tests.rs`) drive the registry through a fake main queue, a
 `VecDeque` each test drains by hand: a retire before main runs the open, a stale place after a
 newer open, a destroy that times out, a destroy's deadline, an open that times out, a failed
-opener, an unverifiable close, a second open, `retire_all` with closable and stuck panels, and
+opener, a close proved on a later turn, an unverifiable close, a proof after its deadline, a
+second open, `retire_all` with closable and stuck panels, and
 a wait that ends at its deadline or at its answer, and a second semaphore handed to a lane,
 which a debug assertion refuses. Beside them: a show keeps what the system
 reads, not a constant; a show not ordered in answers false and keeps nothing; a place and a stack
@@ -1149,7 +1155,8 @@ overwrites a newer one's.
   takes the layer off its root, orders the panel out and closes it inside an autorelease pool,
   then lets go of it and reads a weak reference to it: the panel is gone only once that reads
   nil, which proves it deallocated, and this app no longer finds a window by its number. One
-  still held stays in the registry, and the next `Destroy` reads both again.
+  still held stays in the registry while `Destroy` reads both again. It doesn't order the panel
+  back in or reattach its layer to check.
 - **`NoWindow`.** wgpu-hal's occlusion probe walks up from the metal layer and messages the first
   delegate it finds for `window`, off main. So the metal layer's delegate is `NoWindow`, an
   `NSObject` subclass whose `window` is nil and which answers no other delegate method. There is
