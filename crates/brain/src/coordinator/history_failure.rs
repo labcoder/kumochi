@@ -18,21 +18,39 @@ pub(super) fn from_finish(key: BuildKey, run: &Run, finish: &Finish) -> Failure 
     let Finish::Failed(failure) = finish else {
         return Failure::Engine;
     };
-    let Some((cause, first)) = cause(failure) else {
+    let Some(cause) = cause(failure) else {
         return Failure::Engine;
     };
-    let first = match first {
-        Some(DeliveryProof::NotSent) if key.round == 1 && run.progress.first_grant.is_none() => {
-            first
-        }
-        Some(DeliveryProof::NotAccepted)
-            if key.round == 1 && run.progress.first_grant == Some(key) =>
+    from_evidence(run, cause, delivery(key, run, failure))
+}
+
+/// What `failure`, which ended the round `key` started, proves became of the request that first
+/// carried the user's turn. It never looks at the cause, so a failure with none to save has its
+/// proof too. `None` proves nothing.
+pub(super) fn delivery(key: BuildKey, run: &Run, failure: &EngineFailure) -> Option<DeliveryProof> {
+    if key.round != 1 {
+        return None;
+    }
+    let (proof, first) = match failure {
+        EngineFailure::Access(_)
+        | EngineFailure::Stream(Responses::Spent)
+        | EngineFailure::Anthropic(Anthropic::Spent)
+        | EngineFailure::Local(Local::Spent) => (DeliveryProof::NotSent, None),
+        EngineFailure::Stream(Responses::Unreachable)
+        | EngineFailure::Anthropic(Anthropic::Unreachable) => (DeliveryProof::NotSent, Some(key)),
+        EngineFailure::Stream(Responses::Provider(error))
+            if error.origin == RejectionOrigin::AfterUpload =>
         {
-            first
+            (DeliveryProof::NotAccepted, Some(key))
         }
-        _ => None,
+        EngineFailure::Anthropic(Anthropic::Provider(error))
+            if error.origin == RejectionOrigin::AfterUpload =>
+        {
+            (DeliveryProof::NotAccepted, Some(key))
+        }
+        _ => return None,
     };
-    from_evidence(run, cause, first)
+    (run.progress.first_grant == first).then_some(proof)
 }
 
 /// `outcome`, saying so when a newer turn replaced `run` before any grant could carry its words.
@@ -48,57 +66,43 @@ pub(super) fn proven_end(run: &Run, outcome: RunEnd) -> RunEnd {
     outcome
 }
 
-/// The cause a failed finish proves, with the first attempt's delivery when it proves one.
-pub(super) fn cause(
-    failure: &EngineFailure,
-) -> Option<(HistoryFailureCause, Option<DeliveryProof>)> {
-    let pair = match failure {
-        EngineFailure::Access(Some(notice)) if needs_chatgpt_sign_in(notice.key()) => (
-            HistoryFailureCause::ChatGptSignIn,
-            Some(DeliveryProof::NotSent),
-        ),
+/// The cause a failed finish proves.
+pub(super) fn cause(failure: &EngineFailure) -> Option<HistoryFailureCause> {
+    let cause = match failure {
+        EngineFailure::Access(Some(notice)) if needs_chatgpt_sign_in(notice.key()) => {
+            HistoryFailureCause::ChatGptSignIn
+        }
         EngineFailure::Stream(Responses::Provider(error)) => {
             let attempt = belongs_to_attempt(error.status, error.origin);
-            let cause = match (error.code, error.status) {
+            match (error.code, error.status) {
                 (Some(Code::UsageLimit), _) => HistoryFailureCause::ChatGptUsageLimit,
                 (Some(Code::InvalidUser), _) | (None | Some(Code::Other), 401) if attempt => {
                     HistoryFailureCause::ChatGptSignIn
                 }
                 _ => return None,
-            };
-            (cause, http_rejection(error.status).filter(|_| attempt))
+            }
         }
         EngineFailure::Anthropic(Anthropic::Provider(error))
             if belongs_to_attempt(error.status(), error.origin) =>
         {
-            let cause = match error.kind() {
+            match error.kind() {
                 Kind::Authentication => HistoryFailureCause::AnthropicKeyRejected,
                 Kind::Credit => HistoryFailureCause::AnthropicCredit,
                 Kind::Retention => HistoryFailureCause::AnthropicRetention,
                 _ => return None,
-            };
-            (cause, http_rejection(error.status()))
+            }
         }
-        EngineFailure::ClaudeSignedOut { .. } => (HistoryFailureCause::ClaudeCodeSignedOut, None),
+        EngineFailure::ClaudeSignedOut { .. } => HistoryFailureCause::ClaudeCodeSignedOut,
         EngineFailure::Stream(Responses::Spent)
         | EngineFailure::Anthropic(Anthropic::Spent)
-        | EngineFailure::Local(Local::Spent) => (
-            HistoryFailureCause::LiveBudgetSpent,
-            Some(DeliveryProof::NotSent),
-        ),
+        | EngineFailure::Local(Local::Spent) => HistoryFailureCause::LiveBudgetSpent,
         _ => return None,
     };
-    Some(pair)
+    Some(cause)
 }
 
 fn belongs_to_attempt(status: u16, origin: RejectionOrigin) -> bool {
     status == 200 || origin == RejectionOrigin::AfterUpload
-}
-
-fn http_rejection(status: u16) -> Option<DeliveryProof> {
-    (400..500)
-        .contains(&status)
-        .then_some(DeliveryProof::NotAccepted)
 }
 
 pub(super) fn from_evidence(

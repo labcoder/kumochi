@@ -116,8 +116,9 @@ or a connection opens. A refusal before any poll was admitted ends the send as `
 nothing written, and the round as `ReceiptOrdered`, so the unsent receipt decides what follows
 and the stream's end can't read as a truncation. A refusal after an admitted poll ends it as
 `Withheld` and settles it as written, and the coordinator ends the run by why the grant first
-closed; a connection that fails on its own stays `Transport`. The reservation orders writes only:
-it doesn't check who receives the bytes, and it can't recall bytes an admitted poll already handed
+closed; a connection that fails on its own after a write was attempted stays `Transport`. One
+that never opens in time, or closes before any write, ends as `Unreachable`: nothing was sent.
+The reservation orders writes only: it doesn't check who receives the bytes, and it can't recall bytes an admitted poll already handed
 to TLS or the kernel.
 
 Headers and body reads have a 60-second byte-idle deadline; pings reset it. A separate

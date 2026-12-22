@@ -755,10 +755,43 @@ async fn a_deadline_while_connecting_settles_unsent() {
     tokio::time::advance(super::SEND_DEADLINE).await;
     assert!(matches!(
         poll(&mut call),
-        Poll::Ready((Err(Failure::Transport), _))
+        Poll::Ready((Err(Failure::Unreachable), _))
     ));
     assert_eq!(harness.accepts(), 0);
     assert_eq!(harness.settled(), settled_once(true));
+}
+
+/// Mutation: end every failed send as `Transport`.
+#[tokio::test]
+async fn a_host_that_refuses_or_closes_before_any_write_is_unreachable() {
+    #[derive(Clone, Copy, Debug)]
+    enum Host {
+        Refuses,
+        Closes,
+    }
+    impl Connect for Host {
+        type Io = DuplexStream;
+
+        async fn connect(&self) -> io::Result<DuplexStream> {
+            match self {
+                Self::Refuses => Err(io::ErrorKind::ConnectionRefused.into()),
+                Self::Closes => Ok(tokio::io::duplex(1 << 20).0),
+            }
+        }
+    }
+
+    for host in [Host::Refuses, Host::Closes] {
+        let result = stream(
+            &ModelClient::new(host),
+            &body("hello"),
+            &Secret::new(Zeroizing::new(BEARER.to_owned())),
+            std::future::ready(Some(())),
+            &Budget::limited(None),
+            |_: &SseEvent| {},
+        )
+        .await;
+        assert_eq!(result, Err(Failure::Unreachable), "{host:?}");
+    }
 }
 
 #[tokio::test]
@@ -1714,7 +1747,7 @@ async fn observation_counts_the_reserved_failed_connect_not_a_denied_or_spent_as
             Failure::Spent,
             &["ready", "reserve", "no_io", "final"][..],
         ),
-        (2, Failure::Transport, &["ready"][..]),
+        (2, Failure::Unreachable, &["ready"][..]),
     ] {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let out = Arc::clone(&seen);
@@ -1723,7 +1756,7 @@ async fn observation_counts_the_reserved_failed_connect_not_a_denied_or_spent_as
         let budget = Budget::limited(Some(budget));
         for (grant, expected) in [
             (None, Failure::Rebuild),
-            (Some(()), Failure::Transport),
+            (Some(()), Failure::Unreachable),
             (Some(()), last),
         ] {
             assert_eq!(

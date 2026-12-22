@@ -219,7 +219,8 @@ sequenceDiagram
   closed, never pooled, because an admitted poll may have written even when it was pending,
   partial or failed. Only a picture grant refuses, so the coordinator ends that run by why the
   grant first closed (see Picture grant), on an ordinary or an inline round alike, never as the
-  connection failing; a connection that fails on its own still ends as `Transport`. Closing wins
+  connection failing; a connection that fails on its own after a write still ends as `Transport`,
+  and one that fails before any as `Unreachable`. Closing wins
   only against new admissions: bytes an admitted poll already handed to TLS or the kernel may
   continue, so this orders writes, not the first byte at the peer, and nothing here proves the
   peer received any of the request. Connecting and the TLS handshake are not request writes. A

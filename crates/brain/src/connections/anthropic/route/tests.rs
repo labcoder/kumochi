@@ -150,7 +150,7 @@ async fn a_failed_start_is_not_refunded() {
                 |_: &SseEvent| {}
             )
             .await,
-        Err(Failure::Transport)
+        Err(Failure::Unreachable)
     ));
     assert!(matches!(
         transport
@@ -213,7 +213,7 @@ async fn a_capped_launch_counts_responses_and_messages_against_one_allowance() {
         };
 
         if messages_first {
-            assert!(matches!(send_messages().await, Err(Failure::Transport)));
+            assert!(matches!(send_messages().await, Err(Failure::Unreachable)));
             assert!(matches!(
                 send_responses().await,
                 Err(model::error::Failure::Spent)
@@ -221,7 +221,7 @@ async fn a_capped_launch_counts_responses_and_messages_against_one_allowance() {
         } else {
             assert!(matches!(
                 send_responses().await,
-                Err(model::error::Failure::Transport)
+                Err(model::error::Failure::Unreachable)
             ));
             assert_eq!(send_messages().await, Err(Failure::Spent));
         }

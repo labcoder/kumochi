@@ -34,12 +34,19 @@ struct Attempt<Io, L: Lease> {
     lease: Option<L>,
 }
 
+impl<Io, L: Lease> Attempt<Io, L> {
+    /// Whether a write of the request was attempted, so any of it may have gone out.
+    fn may_have_written(&self) -> bool {
+        self.conn.as_ref().is_some_and(|conn| conn.may_have_written)
+    }
+}
+
 impl<Io, L: Lease> Drop for Attempt<Io, L> {
     /// A lease still held here is told of a write once one was attempted on its connection;
     /// otherwise it settles unsent.
     fn drop(&mut self) {
-        if let Some(lease) = &mut self.lease
-            && self.conn.as_ref().is_some_and(|conn| conn.may_have_written)
+        if self.may_have_written()
+            && let Some(lease) = &mut self.lease
         {
             lease.wrote();
         }
@@ -90,7 +97,7 @@ pub async fn stream<C: AnthropicConnect, L: Lease>(
     };
     let tuning = client.tuning;
     let by = Instant::now() + tuning.send;
-    timeout_at(by, async {
+    let sent = timeout_at(by, async {
         let io = crate::platform::connect_scope(by, None, client.connect.connect())
             .await
             .map_err(|_| Failure::Transport)?;
@@ -105,7 +112,11 @@ pub async fn stream<C: AnthropicConnect, L: Lease>(
         }
     })
     .await
-    .map_err(|_| Failure::Transport)??;
+    .unwrap_or(Err(Failure::Transport));
+    if sent == Err(Failure::Transport) && !attempt.may_have_written() {
+        return Err(Failure::Unreachable);
+    }
+    sent?;
     if let Some(mut lease) = attempt.lease.take() {
         lease.wrote();
     }

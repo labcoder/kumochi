@@ -170,6 +170,9 @@ pub enum Failure {
     /// The live-check request budget is spent; nothing was sent.
     #[error("the request budget is spent")]
     Spent,
+    /// No connection opened in time, or it failed before a write was attempted; nothing was sent.
+    #[error("the model host couldn't be reached")]
+    Unreachable,
     /// The connection failed or stalled. Once a byte was written the request may have arrived,
     /// so it's never sent again on its own.
     #[error("the model connection failed")]
@@ -196,9 +199,11 @@ impl Failure {
     pub fn user_error(self) -> UserError {
         let (key, action) = match self {
             Self::Provider(error) => error.recovery(),
-            Self::Incomplete | Self::Truncated | Self::Rebuild | Self::Transport => {
-                (ErrorKey::AccountOffline, Some(Action::Retry))
-            }
+            Self::Incomplete
+            | Self::Truncated
+            | Self::Rebuild
+            | Self::Unreachable
+            | Self::Transport => (ErrorKey::AccountOffline, Some(Action::Retry)),
             Self::Protocol => (ErrorKey::ResponseUnreadable, Some(Action::Retry)),
             Self::Withheld => (ErrorKey::ScreenPictureStopped, None),
             Self::Spent => (ErrorKey::LiveBudgetSpent, None),

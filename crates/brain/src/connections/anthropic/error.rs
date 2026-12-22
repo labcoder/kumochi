@@ -168,7 +168,9 @@ pub enum Failure {
     Rebuild,
     /// A request budget has been spent.
     Spent,
-    /// I/O failed or stalled.
+    /// No connection opened in time, or it failed before a write was attempted; nothing was sent.
+    Unreachable,
+    /// I/O failed or stalled after a write may have sent some of the request.
     Transport,
     /// The send's own lease stopped admitting writes after one may have written. Only its
     /// picture's grant refuses, so the coordinator names why; it's never sent again on its own.
@@ -214,7 +216,8 @@ impl Failure {
     pub fn recovery(&self) -> Recovery {
         match self {
             Self::Provider(error) => error.recovery(),
-            Self::Transport
+            Self::Unreachable
+            | Self::Transport
             | Self::Truncated
             | Self::Rebuild
             | Self::Protocol
@@ -231,7 +234,11 @@ impl Failure {
             Self::Credential => {
                 user_error(ErrorKey::AnthropicKeyRejected, Some(Action::OpenSettings))
             }
-            Self::Transport | Self::Truncated | Self::Rebuild | Self::BackpressureTimeout => {
+            Self::Unreachable
+            | Self::Transport
+            | Self::Truncated
+            | Self::Rebuild
+            | Self::BackpressureTimeout => {
                 user_error(ErrorKey::AnthropicUnreachable, Some(Action::Retry))
             }
             Self::Protocol => user_error(ErrorKey::ResponseUnreadable, Some(Action::Retry)),
@@ -255,6 +262,7 @@ impl From<model::error::Failure> for Failure {
             model::error::Failure::Credential => Self::Credential,
             model::error::Failure::Rebuild => Self::Rebuild,
             model::error::Failure::Spent => Self::Spent,
+            model::error::Failure::Unreachable => Self::Unreachable,
             model::error::Failure::Transport => Self::Transport,
             model::error::Failure::Withheld => Self::Withheld,
             model::error::Failure::Incomplete | model::error::Failure::Truncated => Self::Truncated,
@@ -271,6 +279,7 @@ impl fmt::Debug for Failure {
             Self::Credential => f.write_str("Credential"),
             Self::Rebuild => f.write_str("Rebuild"),
             Self::Spent => f.write_str("Spent"),
+            Self::Unreachable => f.write_str("Unreachable"),
             Self::Transport => f.write_str("Transport"),
             Self::Withheld => f.write_str("Withheld"),
             Self::Protocol => f.write_str("Protocol"),

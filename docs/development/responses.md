@@ -63,7 +63,8 @@ if its body budget would otherwise run longer.
 request as `Transport`: it may have arrived, so it's never sent again on its own. The one
 reconnect is before the write. An idle connection is checked with a single non-blocking read
 first, and if bytes, an end or an error are waiting, it's closed and a new one opens under the
-same lease and budget unit.
+same lease and budget unit. When no connection opens in time, or it closes before a write is
+attempted, the request ends as `Unreachable` instead: nothing was sent.
 
 **Reuse.** One idle connection is kept, for at most 50 s. A connection goes back only when its
 request was fully written, its response framing was read to the end (`response.completed` isn't
@@ -160,7 +161,7 @@ first, then the status:
 | no known code: 429, 5xx, or inside the stream | `AccountOffline` | Retry |
 | `response.incomplete`, an early end | `AccountOffline` | Retry |
 | unreadable | `ResponseUnreadable` | Retry |
-| the connection failed or stalled, or Rebuild | `AccountOffline` | Retry |
+| the host couldn't be reached, the connection failed or stalled, or Rebuild | `AccountOffline` | Retry |
 | a refused body, or a spent live-check budget | `RequestRefused` | none |
 | a bearer that isn't a header value | `AccountRefused` | Sign in |
 

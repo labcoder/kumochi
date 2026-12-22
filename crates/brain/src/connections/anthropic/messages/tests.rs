@@ -407,6 +407,22 @@ async fn refusal_body_bound_is_inclusive_without_forwarding_body_bytes() {
     }
 }
 
+/// Mutation: end every failed send as `Transport`.
+#[tokio::test]
+async fn a_peer_that_closes_before_any_write_is_unreachable() {
+    let harness = Harness::new(Vec::new());
+    {
+        let mut state = harness.state.lock().expect("peer state");
+        state.early = true;
+        state.eof = true;
+    }
+    assert_eq!(
+        harness.call(&Budget::default(), &Budget::default()).await,
+        Err(Failure::Unreachable)
+    );
+    assert_eq!(harness.state.lock().expect("peer state").write_polls, 0);
+}
+
 #[tokio::test(start_paused = true)]
 async fn connect_write_and_flush_deadlines_close_before_settling() {
     for held in 0..3 {
@@ -422,10 +438,12 @@ async fn connect_write_and_flush_deadlines_close_before_settling() {
         let mut call = Box::pin(harness.call(&run, &live));
         assert!(poll(call.as_mut()).is_pending());
         tokio::time::advance(Duration::from_secs(10)).await;
-        assert!(matches!(
-            poll(call.as_mut()),
-            Poll::Ready(Err(Failure::Transport))
-        ));
+        let expected = if held == 0 {
+            Failure::Unreachable
+        } else {
+            Failure::Transport
+        };
+        assert_eq!(poll(call.as_mut()), Poll::Ready(Err(expected)));
         let state = harness.state.lock().expect("peer state");
         assert_eq!(state.closes, if held == 0 { vec![] } else { vec![0] });
         assert_eq!(state.settled, 1);
