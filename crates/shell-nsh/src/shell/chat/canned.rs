@@ -9,7 +9,7 @@ use kumochi_shell_core::strings::Text;
 
 use super::super::Shell;
 use super::Visit;
-use super::boxed::{kept, refusal};
+use super::boxed::{Route, kept, refusal};
 use super::compose::Question;
 use crate::words::catalog;
 
@@ -272,7 +272,10 @@ impl Shell {
                         })
                     }
                 };
-                let to = Reader::of(&m.runs, &self.prefs);
+                let to = target.map_or_else(
+                    || Reader::unknown(&self.prefs),
+                    |thread| self.reader(m, Route::Card(thread)),
+                );
                 // Only while input still targets the permit's thread (D1).
                 let sent = match (frame, &session) {
                     (Some(frame), Some(session)) if m.runs.thread() == target => m

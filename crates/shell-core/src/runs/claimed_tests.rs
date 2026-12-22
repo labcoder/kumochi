@@ -88,6 +88,47 @@ fn a_refused_send_and_stop_it_gives_its_words_back_only_unclaimed() {
     }
 }
 
+/// Words for the model on this computer go as its own, and a confirmed replacement still names the
+/// task it stops. Mutation: send them as any turn's.
+#[test]
+fn words_for_the_model_on_this_computer_say_so() {
+    for replaces in [false, true] {
+        let mut runs = connected();
+        let working = WorkingTask {
+            thread: ThreadId(8),
+            run: RunId(2),
+        };
+        let mut claim = Claimed::Plain;
+        if replaces {
+            runs.apply_state(working.run, working.thread, Phase::Thinking, None);
+            assert!(runs.select_thread(Some(ThreadId(3))));
+            let offer = runs.offer_task_replacement("mine").expect("admitted");
+            claim = Claimed::Replacing(offer.expect("a task works"));
+        }
+        let mut frame = None;
+        let sent = runs.submit_claimed(
+            "mine",
+            AudioSession::QueuedRequired,
+            claim,
+            &Reader::Local,
+            |sent| {
+                frame = Some(sent);
+                Ok(())
+            },
+        );
+        assert_eq!(sent, Ok(1));
+        assert_eq!(
+            frame,
+            Some(DataToBrain::LocalText {
+                turn: 1,
+                thread: Some(if replaces { ThreadId(3) } else { MAIN }),
+                working: replaces.then_some(working),
+                text: "mine".into(),
+            })
+        );
+    }
+}
+
 #[test]
 fn an_unkept_or_sign_in_end_restores_nothing_of_a_claimed_turn() {
     for key in [ErrorKey::ConfigUnreadable, ErrorKey::SignInNeeded] {

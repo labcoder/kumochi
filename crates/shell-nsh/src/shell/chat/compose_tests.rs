@@ -2584,7 +2584,10 @@ next"
     fn local_words_go_back_to_a_local_model_and_wait_for_an_unsettled_default() {
         let mut opened = refused_here();
         assert!(matches!(opened.send("mine")[..], [BoxTold::Clear { .. }]));
-        assert_eq!(opened.turns().len(), 1);
+        assert!(matches!(
+            opened.turns()[..],
+            [DataToBrain::LocalText { turn: 2, .. }]
+        ));
 
         let mut opened = refused_here();
         opened.ask(Input::Pick(PickInput::Open));
