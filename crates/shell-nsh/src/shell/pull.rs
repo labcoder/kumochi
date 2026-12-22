@@ -294,11 +294,16 @@ mod tests {
         assert_eq!(pulls.sample(now, FULL), (None, false));
     }
 
-    /// Mutation: end the pull as the dock changes, before its surface tells its one ending.
+    /// Mutations: end the pull as the dock changes, before its surface tells its one ending; send
+    /// him to the dock's new place meanwhile.
     #[test]
     fn a_dock_change_leaves_a_held_pull_to_its_surface() {
         let now = Instant::now();
+        let later = now + Duration::from_secs(1);
         let pulls = pulled(now);
+        let held = pulls.sample(later, FULL).0;
+        pulls.placed(peek(Position::BottomCenter), now);
+        assert_eq!(pulls.sample(later, FULL).0, held, "still in the hand");
         pulls.placed(None, now);
         assert_eq!(pulls.held(), Some(7));
         pulls.step(PullInput::Lost, now);

@@ -279,6 +279,31 @@ A pull needs to tell its own button's release from capture being taken away, and
 
 Tests cover stamps that never repeat across presses, losses and cancel modes, a nested press giving the outer stamp back, a capture change naming the button only during its release, a cancel mode naming none, a loss with no release running, and a loss drained inside nested releases, which is due exactly once, when the outermost returns. Through the real subclass, on a hidden window with a stub beneath it, they cover a loss drained inside a nested release: each loss names the release it came in, the outer button is restored after the inner release, and one `Reconcile` follows, including when the window is destroyed during the release, which frees the subclass's data. A `WM_CANCELMODE` carries no button, even during a release. Through the presence channel and `bridge`, the adapter the presence drains with, a loss is drained inside a forward nested in the left button's release: nothing ends before the outer forward returns, the outer button is restored after the inner one, and one `Reconcile` follows. With the release reaching GPUI first the drag ends once, `Released`; without it, it ends `Lost` only at the reconcile.
 
+## The puff trail
+
+`Trail`, in `crates/shell-core/src/presence/kumo/trail.rs`, is the puffs a pulled Kumo leaves
+behind him in NativeShell: at most three small clouds with no face, in place of a stretched
+line. It owns the travel that earns them and their expiry, and nothing of the drag. No view uses
+it yet.
+
+- **Its owner** calls `accept` with where the pulled body shows, `end` when the pull ends, however
+  it ends, and `sample` on each frame while `has_puffs`. Lengths are logical points in one space
+  that stays put for the whole pull, such as the desktop's, so a window that moves with Kumo can't
+  be that space. `bounds` is the area a puff may start in.
+- **Earning.** A puff takes 25 points of travel and at least 52 ms since the last one. A step under
+  0.55 points is jitter, and a pause of 120 ms starts the travel again. A puff starts behind him,
+  clear of his face, and isn't made within 9 points of the bounds' sides or 8 of their top or
+  bottom.
+- **Fading.** A puff drifts and fades over 305 ms. Turning back retires the earlier ones in 86 ms,
+  and one the body comes back over goes at once. With three out, a new one takes the oldest's
+  place only in its last 40 ms. Day's puffs start bigger, show sooner and keep further off than
+  Dusk's.
+- **Rest.** After `end`, what's out fades and nothing more is earned. Once `has_puffs` is false
+  there's nothing to draw. With reduced motion there is no trail.
+
+The numbers are the approved study's. The tests compare against what its own motion code gave.
+`sample` returns a fixed array and allocates nothing.
+
 ## Expressions
 
 `Presenter::present` takes what the surface was told (`Told`: the current facts, and what follows a
