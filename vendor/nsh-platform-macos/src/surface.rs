@@ -1,4 +1,4 @@
-// Modified for Kumochi: committed reader scroll samples and sensitive inputs (docs/development/shell-nsh.md).
+// Modified for Kumochi: committed reader scroll samples, sensitive inputs and waiting batches a typed key applies (docs/development/shell-nsh.md).
 //! One surface: an engine thread and the views it mounts on the main
 //! thread.
 //!
@@ -1909,6 +1909,42 @@ mod tests {
         assert_eq!(retry_after(Some(11), false), Next::Done);
         assert_eq!(retry_after(Some(ROOT_ID), false), Next::Done);
         assert_eq!(retry_after(None, true), Next::Done);
+    }
+
+    #[test]
+    fn a_typed_key_applies_the_batches_waiting_for_a_frame_first() {
+        use nsh_core::{MountBatch, MountItem, ViewKind};
+        use objc2_app_kit::NSEventModifierFlags as Flags;
+
+        use super::Message;
+
+        let _guard = crate::text::detached_views_lock();
+        let surface = crate::text::mounted_surface();
+        let item = MountItem::Create {
+            id: 21,
+            kind: ViewKind::View,
+        };
+        surface.queued.borrow_mut().push_back(Message::Batch(
+            MountBatch { items: vec![item] },
+            None,
+            Default::default(),
+        ));
+        let press = |flags| {
+            let key = crate::keyboard::test_key(0, "a", "a", flags);
+            crate::keyboard::press(&surface, &key);
+            surface.mounter.borrow().views.contains_key(&21)
+        };
+        // A shortcut leaves them waiting, and so does a key typed inside a
+        // batch or a frame's callbacks (a nested run loop).
+        assert!(!press(Flags::Command));
+        surface.applying.set(true);
+        assert!(!press(Flags::empty()));
+        surface.applying.set(false);
+        surface.ticking.set(1);
+        assert!(!press(Flags::empty()));
+        surface.ticking.set(0);
+        assert!(press(Flags::empty()));
+        assert!(surface.queued.borrow().is_empty());
     }
 
     #[test]

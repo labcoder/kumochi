@@ -4061,6 +4061,16 @@ as the card hid (OSC-1868). The patch skips activation only when the app is acti
 workspace's frontmost app. It applies to `focus()`, to `show()` (which now asks in that state too),
 and to an open or save panel or alert shown alone.
 
+The macOS backend focuses an `autoFocus` input mounted by a batch at the end of that batch, in the
+same main-thread turn. Upstream waited for the next draw. That left the old field first responder
+for a frame, so keys typed right after a box switch went to a field the engine no longer had
+(OSC-1875). An input not yet in a window still waits for a draw, and a secret field keeps its own
+deferred focus. The key monitor also applies batches waiting for a frame before a typing key, so
+the key lands where they leave the focus. It skips Command and Control keys, keys during an input
+method composition, keys while a secret field is focused, and keys that arrive inside a batch or a
+frame's callbacks. A key typed after the engine has left a box but before its next batch reaches
+the main thread still reaches the old field.
+
 The macOS backend's `tray::under_item` (OSC-1468) places an ordinary unpositioned context menu
 below the status window while the pointer is on it. That is not a deferred tray click: the
 pointer can move during admission, and a status window's bottom need not be the menu bar's.

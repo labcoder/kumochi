@@ -1,4 +1,4 @@
-// Modified for Kumochi: isolate sensitive keystrokes (docs/development/shell-nsh.md).
+// Modified for Kumochi: isolate sensitive keystrokes; apply waiting batches before a typed key (docs/development/shell-nsh.md).
 //! Raw hardware key transitions for focused custom views: `on_key_down` /
 //! `on_key_up`, and the capture rules mounted on them
 //! (`capture_keys`, `ViewProps::key_capture`).
@@ -188,7 +188,7 @@ impl KeyboardState {
 }
 
 /// The monitor's decision: whether `event` is consumed.
-fn press(surface: &Rc<Surface>, event: &NSEvent) -> bool {
+pub(crate) fn press(surface: &Rc<Surface>, event: &NSEvent) -> bool {
     match event.r#type() {
         NSEventType::KeyDown => {
             let window = event.window(surface.mtm);

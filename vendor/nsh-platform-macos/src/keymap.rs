@@ -1,3 +1,4 @@
+// Modified for Kumochi: the composition check the key monitor shares (docs/development/shell-nsh.md).
 //! The app's keyboard shortcuts (`nsh/keymap`): the table the engine
 //! mounts ([`MountItem::Keymap`](nsh_core::MountItem::Keymap)) and the
 //! match of every key against it on the spot.
