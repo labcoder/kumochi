@@ -1,9 +1,8 @@
 //! The model server on this computer the local route answers on: its endpoint, model and
 //! generation tag, whether its model takes pictures, and the fence every engine built for it
-//! holds. An explicit check makes it Ready: a bounded `/v1/models` read that must list the saved
-//! model. Nothing in a shipped build
-//! starts one while [`LOCAL_CHAT`] is off (docs/development/engines.md, "The local server's
-//! check").
+//! holds. A check makes it Ready: a bounded `/v1/models` read that must list the saved model. The
+//! brain starts one for the saved server as it starts, and none while [`LOCAL_CHAT`] is off
+//! (docs/development/engines.md, "The local server's check").
 //!
 //! [`LOCAL_CHAT`]: kumochi_protocol::constants::LOCAL_CHAT
 
@@ -70,7 +69,7 @@ pub(super) struct SavedServer {
     pub(super) endpoint: LoopbackEndpoint,
     pub(super) model: ModelSlug,
     pub(super) tag: ConnectionTag,
-    /// Whether the user said this model takes pictures. Not part of the server's identity: the
+    /// Whether the user said yes to sending it pictures. Not part of the server's identity: the
     /// model list can only take it back, and turning it off takes effect before any check answers.
     pub(super) pictures: bool,
 }
@@ -84,8 +83,7 @@ struct LocalCheck {
     task: JoinHandle<()>,
 }
 
-/// The local server, if one is Ready, the check that hasn't answered, if any, and the server each
-/// tag was first checked for.
+/// The local server, if one is Ready, and the check that hasn't answered, if any.
 #[derive(Debug, Default)]
 pub(super) struct Local {
     pub(super) server: Option<LocalServer>,
@@ -140,13 +138,35 @@ impl Brain {
         }
     }
 
+    /// Checks the server the settings saved, if they name one, at the address `endpoint` makes of
+    /// its text. Called at start, before the brain serves shell requests; an address it refuses is
+    /// never contacted.
+    pub(super) fn check_saved_server(
+        &mut self,
+        endpoint: impl FnOnce(&str) -> Result<LoopbackEndpoint, Failure>,
+    ) -> Result<(), Full> {
+        let Some(saved) = self.config.local_server() else {
+            return Ok(());
+        };
+        match endpoint(&saved.endpoint) {
+            Ok(endpoint) => self.check_local_server(
+                Some(SavedServer {
+                    endpoint,
+                    model: saved.model,
+                    tag: ConnectionTag(saved.tag.get()),
+                    pictures: saved.pictures,
+                }),
+                None,
+            ),
+            Err(failure) => {
+                self.report_local(Availability::Unavailable(failure.user_error()), None)
+            }
+        }
+    }
+
     /// Checks `saved` against its server, or removes the local server with `None`. A check
     /// ends the one before it. Another server, or the same tag under another endpoint or model,
     /// retires the current one at once; only an unchanged server keeps serving while it's checked.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "Settings or a server Kumochi runs starts a check")
-    )]
     pub(super) fn check_local_server(
         &mut self,
         saved: Option<SavedServer>,

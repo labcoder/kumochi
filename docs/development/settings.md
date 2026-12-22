@@ -459,6 +459,7 @@ than growing the window with the text. The existing Settings content region owns
 | `onboarding_from` | `welcome`, `language`, `greeting`, `your_name`, `accounts`, `permissions`, `voice`, `shortcut` or `ready` | absent or invalid: `welcome` |
 | `max_frame_rate` | 30, 60, 72, 120 or 144, or absent | absent (Automatic) |
 | `default_model` | a table: `connection` (`ChatGpt`, `ClaudeCode` or `AnthropicKey`; absent means `ChatGpt`), `model` (a model slug) and `effort` (`Low` to `Max`, any case), or absent | absent until a catalog is read, or until Claude Code is the only connection |
+| `local_server` | a table: `endpoint` (`127.0.0.1:<port>` or `[::1]:<port>`), `model` (a model slug), `tag` (a nonzero 64-bit number as decimal text) and `pictures` (a table: the `endpoint` and `model` the yes was given for; absent means no), or absent | absent |
 | `dock_position` | `top_left`, `top_center`, `top_right`, `middle_left`, `center`, `middle_right`, `bottom_left`, `bottom_center`, `bottom_right`, or an along-edge table | `top_center` |
 | `show_in_taskbar` | boolean | `false` |
 | `[appearance] look` | `match_system`, `dusk` or `day` | `match_system` |
@@ -557,6 +558,15 @@ without its own saved choice a typed run ends with `ModelUnavailable` and Open S
 `SignInNeeded` while signed out, as it does while `config.toml` is unreadable; a hold ends with
 `ChoiceChanged` after recognition (`NoConnection` when no account is ready), and title and summary jobs stop quietly. An invalid
 `default_model` is never rewritten; remove the key to reset it.
+
+`local_server` is the model server on this computer the user saved. The brain checks it once as it
+starts, and never while `LOCAL_CHAT` is off (see [engines](engines.md#the-local-servers-check)).
+`tag` names that endpoint and model together, and is text because TOML's integers are signed.
+`pictures` is the user's yes to sending screenshots to this server, whose model they say can read
+them. It holds the `endpoint` and `model` it was given for and counts only while both equal the
+table's own, so editing either one ends it. It's separate from `show_screen`, which still decides
+whether the screen's picture is taken at all. A table whose endpoint, model or tag is missing or
+isn't readable names no server and stays on disk. Nothing in the app writes the table yet.
 
 **Names** follow one rule, checked by `AssistantName` and `UserName` in `crates/protocol` on
 both sides: trimmed, 1–24 Unicode scalar values, one line, with no control characters and no
