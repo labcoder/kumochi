@@ -691,8 +691,8 @@ pub enum ControlToBrain {
         /// Whether to start or stop playback.
         action: VoicePreviewAction,
     },
-    /// The user stopped typed turns before the brain named their runs: no screen is captured or
-    /// sent, and no attached image is kept, for a [`ScreenChoice::Screen`] or
+    /// Typed turns stopped before the brain named their runs, by the user or by the shell ahead of an
+    /// account change: no screen is captured or sent, and no attached image is kept, for a [`ScreenChoice::Screen`] or
     /// [`ScreenChoice::Attached`] turn numbered at or below `through`. Appended.
     CancelPictured {
         /// The highest stopped turn on this connection.

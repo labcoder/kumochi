@@ -794,6 +794,7 @@ struct Shared {
     choice: AtomicU64,
     /// Counts the erases and the operations [`changes_account`] names.
     account: AtomicU64,
+    unnamed: attached::Unnamed,
     quit_sent: AtomicBool,
     gate_quit_by: OnceLock<Instant>,
     /// The control pipe while connected, so Quit can bound its writes.
@@ -1963,6 +1964,19 @@ impl LinkHandle {
             {
                 return true;
             }
+            // An attached turn goes to the sign-in it was sent for. The brain pins that only when it
+            // takes the turn up, so one still on its way is taken back before the change is told.
+            if (erase || changes_hold_route(&message))
+                && let Some(through) = shared.unnamed.on(session.generation)
+                && !shared.queue_control(
+                    session,
+                    out,
+                    input,
+                    ControlToBrain::CancelPictured { through },
+                )
+            {
+                return false;
+            }
             if erase || changes_account(&message) {
                 shared.account.fetch_add(1, Ordering::AcqRel);
             }
@@ -2199,10 +2213,14 @@ impl LinkHandle {
     ) -> Result<(), (SendDenied, Attachment)> {
         let attached =
             attached::Attached::new(submit, image).map_err(|image| (SendDenied::Busy, image))?;
-        let turn = Some(attached.turn());
+        let turn = attached.turn();
         let mut out = Some(DataOut::Attached(Some(Box::new(attached))));
-        self.queue_data(session, &mut out, turn, None)
+        // Before it's queued, so no answer or account change can come between.
+        let unnamed = &self.shared.unnamed;
+        let before = unnamed.replace(Some((session.generation, turn)));
+        self.queue_data(session, &mut out, Some(turn), None)
             .map_err(|denied| {
+                unnamed.replace(before);
                 let Some(DataOut::Attached(kept)) = &mut out else {
                     unreachable!("a refused item is given back")
                 };
@@ -3650,6 +3668,9 @@ fn watch<const SCOPED: bool>(
                 error,
                 origin,
             })) => {
+                if let Some(RunOrigin::Typed { turn }) = origin {
+                    shared.unnamed.answered(generation, turn);
+                }
                 // The speaker plays a run's frames only once control has named it.
                 if run > named.0 {
                     named = (run, thread);
@@ -3835,6 +3856,7 @@ fn watch<const SCOPED: bool>(
                 thread,
                 reason,
             })) => {
+                shared.unnamed.answered(generation, turn);
                 if queued.is_some() {
                     shared.output.queued_refused(generation, turn);
                 }
@@ -4364,8 +4386,14 @@ fn write_data<const SCOPED: bool>(
                 })
             }
             DataOut::Attached(attached) => attached.iter().try_for_each(|attached| {
-                attached
-                    .frames(|message| write_data_frame(&mut writer, message, &mut encoded, || true))
+                let mut image = attached::Guarded::for_frames();
+                attached.frames(|message| {
+                    let encoded = match message {
+                        DataToBrain::ImageChunk { .. } => &mut image.bytes,
+                        _ => &mut encoded,
+                    };
+                    write_data_frame(&mut writer, message, encoded, || true)
+                })
             }),
             DataOut::Credit => Ok(()),
         };

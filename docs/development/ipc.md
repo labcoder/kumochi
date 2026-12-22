@@ -1798,7 +1798,17 @@ The shell queues the image and its submit as one item (`link/attached.rs`), so a
 both and gives the image back. A `TextSubmit` naming an attached image is refused anywhere else. The
 data writer expands the item into its frames with nothing between them: microphone packets and credit
 wait for at most one image. An item that fails part way ends the connection, since the brain ends one
-that begins another upload over an open one.
+that begins another upload over an open one. A chunk's two copies on the way out, the message and its
+encoded frame, are each written into one buffer registered as a `DumpExclusion` before any byte of
+the image is in it, and wiped before that ends.
+
+An attached turn goes only to the sign-in it was sent for. The brain pins that when it takes the turn
+up, and the control pipe can overtake the data pipe, so until the brain names the turn's run or
+refuses it the shell remembers the turn. An erase, or any account or connection operation that fences
+held input (`changes_hold_route`), first queues `CancelPictured` through that turn, in the same step.
+The brain then refuses the turn with no reason wherever it is: not yet arrived, arriving, held or
+reading its thread. If the cancel can't be queued, neither is the change. Picture turns sent before
+it and still unanswered are stopped with it.
 
 The data reader takes each image frame as it arrives, so frames never wait in the turn queue and
 an upload never waits behind a run. It assembles the upload in one dump-excluded buffer of exactly

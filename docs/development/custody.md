@@ -309,6 +309,8 @@ press and write checks it against a fresh `Context`:
   for, but the shell lists the old account's models until the brain answers. So `Recipient::of` names no
   model until `Connections::settled` says the account works with no change asked for, running or
   unconfirmed, and no image can be picked for it or go to it meanwhile.
+- **A sent image follows the same rule.** A change queued before the brain answers the turn takes it back
+  first (ipc.md, "Attached images"). The words come home as not sent and the box asks for an image again.
 - **A key check changes no account.** An inconclusive one keeps the last model list, but the brain takes
   no image until one succeeds, so the image waits. The view names the key it found by its revision, and
   only another key, or none, wipes it. The check still revokes held input.

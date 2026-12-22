@@ -3,11 +3,13 @@ use std::io;
 use async_channel::bounded;
 use kumochi_protocol::frame::{self, Pipe};
 use kumochi_protocol::message::{
-    ConnectionKind, DataToBrain, Incarnation, MAX_IMAGE_BYTES, MAX_IMAGE_CHUNK, ModelSlug,
-    ScreenChoice, ScreenRecipient,
+    AccountOp, ConnectionKind, ConnectionOp, ControlToBrain, DataToBrain, Effort, ImageBytes,
+    Incarnation, MAX_IMAGE_BYTES, MAX_IMAGE_CHUNK, ModelChoice, ModelSlug, ScreenChoice,
+    ScreenRecipient, SettingsOp,
 };
+use zeroize::Zeroizing;
 
-use super::attached::Attached;
+use super::attached::{Attached, Guarded};
 use super::reader::DataEnd;
 use super::{DataOut, LinkHandle, SendDenied, Session, write_data};
 use crate::attach::sealed_of;
@@ -176,4 +178,91 @@ fn a_queued_attached_turn_prints_neither_words_nor_image() {
     assert!(!printed.contains("synthetic"), "{printed}");
     let bytes = format!("{:?}", b"synthetic-image");
     assert!(!printed.contains(&bytes[1..bytes.len() - 1]), "{printed}");
+}
+
+/// An attached turn the brain hasn't answered is taken back ahead of anything that could put
+/// another sign-in behind its model, a key's replacement and a key check among them; a model write
+/// leaves it be. Mutations: tell the change first; leave the erase or the key check out.
+#[test]
+fn an_account_change_first_takes_back_the_attached_turn_on_its_way() {
+    let erase = ControlToBrain::EraseProfile {
+        request: 1,
+        remove_models: false,
+    };
+    let changes = [
+        ControlToBrain::AccountOp(AccountOp::SignIn),
+        ControlToBrain::AccountOp(AccountOp::SignOut),
+        ControlToBrain::Connection(ConnectionOp::CommitAnthropicKey { request: 1 }),
+        ControlToBrain::Connection(ConnectionOp::CheckAnthropicKey),
+        ControlToBrain::Connection(ConnectionOp::DisconnectClaudeCode),
+        erase,
+    ];
+    let model = ControlToBrain::Settings(SettingsOp::SetDefaultModel(ModelChoice {
+        model: ModelSlug::new("synthetic-model").expect("a slug"),
+        effort: Effort::Low,
+        connection: ConnectionKind::ChatGpt,
+    }));
+    let cancel = ControlToBrain::CancelPictured { through: 7 };
+    for change in changes {
+        let (mut link, _sent) = LinkHandle::recording();
+        let told = link.record_controls();
+        let told = || std::iter::from_fn(|| told.try_recv().ok()).collect::<Vec<_>>();
+        let session = Session::detached(1, Incarnation(1));
+        link.send_attached(&session, submit(7, "look"), sealed_of(&[1, 2, 3]))
+            .expect("it goes");
+        assert!(link.send_control(&session, model.clone()));
+        assert_eq!(told(), std::slice::from_ref(&model));
+        assert!(link.send_control(&session, change.clone()));
+        assert_eq!(told(), [cancel.clone(), change]);
+    }
+}
+
+/// Only its own pair's turn, and only until the brain answers it or a later one. Mutations: let an
+/// earlier turn's answer clear it; let another pair's change take it back.
+#[test]
+fn an_answered_attached_turn_is_left_to_the_brain() {
+    let (mut link, _sent) = LinkHandle::recording();
+    let told = link.record_controls();
+    let session = Session::detached(1, Incarnation(1));
+    let change = || ControlToBrain::AccountOp(AccountOp::SignOut);
+    let takes_back = |session: &Session| {
+        assert!(link.send_control(session, change()));
+        let first = told.try_recv().expect("told");
+        let cancelled = first == ControlToBrain::CancelPictured { through: 7 };
+        if cancelled {
+            assert_eq!(told.try_recv(), Ok(change()));
+        } else {
+            assert_eq!(first, change());
+        }
+        cancelled
+    };
+    for answered in [7, 8] {
+        link.send_attached(&session, submit(7, "look"), sealed_of(&[1, 2, 3]))
+            .expect("it goes");
+        link.shared.unnamed.answered(1, 6);
+        link.shared.unnamed.answered(2, 7);
+        assert!(!takes_back(&Session::detached(2, Incarnation(1))));
+        assert!(takes_back(&session));
+        link.shared.unnamed.answered(1, answered);
+        assert!(!takes_back(&session));
+    }
+}
+
+/// The longest chunk frame is written in the allocation that was kept out of crash dumps: growing
+/// would move it to one that isn't. Mutation: leave out the room for the frame's own bytes.
+#[test]
+fn the_longest_chunk_frame_fits_its_guarded_buffer() {
+    let mut guarded = Guarded::for_frames();
+    let (start, room) = (guarded.bytes.as_ptr(), guarded.bytes.capacity());
+    let bytes = ImageBytes(Zeroizing::new(jpeg(MAX_IMAGE_CHUNK)));
+    let chunk = DataToBrain::ImageChunk {
+        turn: u32::MAX,
+        bytes,
+    };
+    frame::encode_into(&chunk, Pipe::Data, &mut guarded.bytes).expect("encodes");
+    assert!(guarded.bytes.len() > MAX_IMAGE_CHUNK);
+    assert_eq!(
+        (guarded.bytes.as_ptr(), guarded.bytes.capacity()),
+        (start, room)
+    );
 }
