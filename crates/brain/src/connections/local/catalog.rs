@@ -193,8 +193,8 @@ async fn read(
 
 /// `{ "data": [ { "id": …, "architecture": { "input_modalities": [ … ] } }, … ] }`, objects at
 /// every level; `architecture` and `input_modalities` may be absent or null, every other member but
-/// `meta` is ignored, and a repeated `data` or `id` is refused. An `architecture` in any other shape, or a
-/// repeated one, says its model reads text alone, so it can only narrow.
+/// `meta` is ignored, and a repeated `data` or `id` is refused. An `architecture` in any other
+/// shape, or a repeated one, says its model reads text alone, so it can only narrow.
 struct Listing {
     data: Ids,
 }
