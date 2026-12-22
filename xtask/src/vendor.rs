@@ -3,7 +3,7 @@
 //! unused, and Cargo only warns, so the patched behavior would quietly disappear. A crate that
 //! records its changes as `patch.diff`, a unified diff against the published crate, also fails
 //! unless that diff still applies in reverse to the copy, and unless every file it changes says so
-//! on its first line (Apache-2.0 §4(b)); the GPU recovery patches require theirs.
+//! on its first line (required by Apache-2.0 §4(b) for the Apache-licensed copies).
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -76,8 +76,9 @@ const PATCH: &str = "patch.diff";
 /// What the first line of a file the record changes says (Apache-2.0 §4(b)).
 const NOTICE: &str = "Modified for Kumochi";
 
-/// A copy without `patch.diff` has lost its recovery fix's record.
+/// Copies whose local changes must be recorded in `patch.diff`.
 const RECORDED: &[&str] = &[
+    "markdown",
     "wgpu-core",
     "nsh-core",
     "nsh-engine",

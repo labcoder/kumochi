@@ -1,11 +1,19 @@
-//! Dormant analytic hold renderer. It shares only the hold slot and packed mesh with Lyon.
+//! Analytic hold renderer. Its streamed geometry never interrupts a picture build.
 
 use std::{num::NonZeroU32, time::Instant};
 
-use super::{
-    FORMAT, Gpu, GpuFailure, Held, Mesh, SAMPLES, StageSlot, VERTEX_LAYOUT, scoped, stage,
+use kumochi_protocol::{
+    geometry::{DisplayRef, TRAIL_FADE_MS, TRAIL_SOLID_MS, trail_first},
+    message::GestureId,
 };
-use crate::limits::ROUND_POINTS;
+
+use super::{
+    FORMAT, Gpu, GpuFailure, Held, LineOwner, PIECE_WORDS, SAMPLES, StageSlot, Surface,
+    VERTEX_LAYOUT, VERTEX_WORDS, piece_words, scoped, stage, surface::surface_bytes, vertex_words,
+};
+use crate::limits::{ROUND_POINTS, ROUND_WIDTH};
+use crate::stage::mesh::HoldMesh;
+use crate::stage::{HoldLine, HoldPaint, Mesh};
 
 const COVERAGE: wgpu::TextureFormat = wgpu::TextureFormat::Rg8Unorm;
 const MAX_MS: u32 = 1 << 24;
@@ -34,6 +42,9 @@ pub(crate) struct Hold<'a> {
     pub(crate) points: &'a [[f32; 2]],
     pub(crate) births: &'a [u32],
     pub(crate) width: f32,
+    pub(crate) first: usize,
+    pub(crate) plateau_ms: u32,
+    pub(crate) frozen: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -41,6 +52,26 @@ struct Stamp {
     revision: u64,
     clock: Clock,
     elapsed: u32,
+    first: usize,
+    frozen: bool,
+}
+
+pub(super) struct Opaque {
+    gesture: GestureId,
+    display: DisplayRef,
+    start: Instant,
+    width_bits: u32,
+    revision: u64,
+    presented: bool,
+}
+
+impl Opaque {
+    fn matches(&self, hold: HoldLine<'_>) -> bool {
+        self.gesture == hold.gesture
+            && self.display == hold.display
+            && self.start == hold.start
+            && self.width_bits == hold.width.to_bits()
+    }
 }
 
 pub(super) struct Mask {
@@ -59,6 +90,18 @@ pub(super) struct Pipelines {
 }
 
 impl Gpu {
+    pub(crate) fn clear_live_hold(&mut self) {
+        if matches!(self.line_owner, LineOwner::Opaque(_)) || self.active_hold().is_some() {
+            self.clear_line();
+        }
+    }
+
+    pub(crate) fn confirm_opaque_hold(&mut self) {
+        if let LineOwner::Opaque(stroke) = &mut self.line_owner {
+            stroke.presented = true;
+        }
+    }
+
     pub(super) fn active_hold(&self) -> Option<(&Mask, &Pipelines)> {
         let mask = self.hold.as_ref().filter(|mask| mask.active())?;
         self.hold_pipelines
@@ -66,32 +109,183 @@ impl Gpu {
             .map(|pipelines| (mask, pipelines))
     }
 
-    /// Admits a revision or advances its clock without rebuilding or rewriting its mesh.
-    /// The live stage still calls `write_line`; a future producer must provide the revisions.
-    #[cfg_attr(
-        not(all(test, windows)),
-        expect(dead_code, reason = "not selected by the live hold")
-    )]
-    pub(crate) fn write_hold_mask(
+    pub(crate) fn write_live_hold(
         &mut self,
         mesh: &mut Mesh,
+        hold: HoldLine<'_>,
+        revision: u64,
+        at: Instant,
+        image: [u32; 2],
+    ) -> Option<Result<HoldPaint, ()>> {
+        match self.stage_live_hold(hold, revision, at, image) {
+            Ok(elapsed) => {
+                self.line_owner = LineOwner::Standalone;
+                Some(Ok(HoldPaint::Timed(elapsed)))
+            }
+            Err(GpuFailure::Budget) => self.write_opaque_hold(mesh, hold, revision, image),
+            Err(_) => {
+                self.clear_line();
+                Some(Err(()))
+            }
+        }
+    }
+
+    fn write_opaque_hold(
+        &mut self,
+        mesh: &mut Mesh,
+        hold: HoldLine<'_>,
+        revision: u64,
+        image: [u32; 2],
+    ) -> Option<Result<HoldPaint, ()>> {
+        let presented = match &self.line_owner {
+            LineOwner::Opaque(stroke) if stroke.presented && stroke.matches(hold) => {
+                Some(stroke.revision)
+            }
+            _ => None,
+        };
+        if presented == Some(revision) {
+            return Some(Ok(HoldPaint::Opaque));
+        }
+        if presented.is_some_and(|old| revision < old)
+            || !hold.samples.is_sorted_by_key(|sample| sample.born_ms)
+            || hold
+                .samples
+                .iter()
+                .any(|sample| (0..2).any(|axis| u32::from(sample.offset[axis]) >= image[axis]))
+        {
+            self.clear_line();
+            return Some(Err(()));
+        }
+        if mesh.building() {
+            if hold.frozen_at.is_some() || presented.is_none() {
+                self.clear_line();
+            }
+            return None;
+        }
+        self.clear_line();
+        let mut points = [[0.0; 2]; ROUND_POINTS];
+        for (point, sample) in points.iter_mut().zip(hold.samples) {
+            *point = sample.offset.map(|at| f32::from(at) + 0.5);
+        }
+        if mesh
+            .hold_line(&points[..hold.samples.len()], hold.width)
+            .is_err()
+            || self.write_line_slot(mesh).is_err()
+        {
+            return Some(Err(()));
+        }
+        self.line_owner = LineOwner::Opaque(Opaque {
+            gesture: hold.gesture,
+            display: hold.display,
+            start: hold.start,
+            width_bits: hold.width.to_bits(),
+            revision,
+            presented: false,
+        });
+        Some(Ok(HoldPaint::Opaque))
+    }
+
+    fn stage_live_hold(
+        &mut self,
+        hold: HoldLine<'_>,
+        revision: u64,
+        at: Instant,
+        image: [u32; 2],
+    ) -> Result<u32, GpuFailure> {
+        let clock = Clock {
+            start: hold.start,
+            fade_ms: NonZeroU32::new(TRAIL_FADE_MS).ok_or(GpuFailure::Mismatch)?,
+        };
+        let at = hold.frozen_at.unwrap_or(at);
+        let elapsed = clock.elapsed(at).ok_or(GpuFailure::Mismatch)?;
+        if elapsed == MAX_MS
+            || hold.display.0.size != image
+            || !(0.0 < hold.width && hold.width <= ROUND_WIDTH)
+            || hold.samples.len() > ROUND_POINTS
+            || hold
+                .samples
+                .last()
+                .is_some_and(|sample| sample.born_ms > elapsed)
+        {
+            return Err(GpuFailure::Mismatch);
+        }
+        let first = trail_first(hold.samples, elapsed);
+        let samples = &hold.samples[first..];
+        if samples.len() < 2 {
+            if hold.samples.len() >= 2 {
+                self.ensure_hold_mask(image, 0)?;
+            }
+            self.clear_line();
+            return Ok(elapsed);
+        }
+        let mut points = [[0.0; 2]; ROUND_POINTS];
+        let mut births = [0; ROUND_POINTS];
+        let mut len = 0;
+        if !self.has_hold_mesh(revision, first) {
+            if !hold.samples.is_sorted_by_key(|sample| sample.born_ms) {
+                return Err(GpuFailure::Mismatch);
+            }
+            for sample in samples {
+                if [0, 1]
+                    .into_iter()
+                    .any(|axis| u32::from(sample.offset[axis]) >= image[axis])
+                {
+                    return Err(GpuFailure::Mismatch);
+                }
+                points[len] = sample.offset.map(|at| f32::from(at) + 0.5);
+                births[len] = sample.born_ms;
+                len += 1;
+            }
+        }
+        self.write_hold_mask(
+            Hold {
+                revision,
+                clock,
+                points: &points[..len],
+                births: &births[..len],
+                width: hold.width,
+                first,
+                plateau_ms: TRAIL_SOLID_MS,
+                frozen: hold.frozen_at.is_some(),
+            },
+            at,
+            image,
+        )
+        .map(|()| elapsed)
+    }
+
+    fn has_hold_mesh(&self, revision: u64, first: usize) -> bool {
+        self.hold
+            .as_ref()
+            .and_then(|mask| mask.stamp)
+            .is_some_and(|stamp| stamp.revision == revision && stamp.first == first)
+    }
+
+    /// Admits a revision or advances its clock without rebuilding or rewriting its mesh.
+    pub(crate) fn write_hold_mask(
+        &mut self,
         hold: Hold<'_>,
         at: Instant,
         image: [u32; 2],
     ) -> Result<(), GpuFailure> {
-        if let Some(old) = self.hold.as_ref().and_then(|mask| mask.stamp)
-            && (hold.revision < old.revision
-                || (hold.revision == old.revision && hold.clock != old.clock)
-                || (hold.clock == old.clock
-                    && hold
-                        .clock
-                        .elapsed(at)
-                        .is_some_and(|time| time < old.elapsed)))
-        {
-            return Err(GpuFailure::Mismatch);
+        if let Some(old) = self.hold.as_ref().and_then(|mask| mask.stamp) {
+            let same = hold.revision == old.revision;
+            let freeze = hold.frozen && !old.frozen;
+            let elapsed = hold.clock.elapsed(at).ok_or(GpuFailure::Mismatch)?;
+            if hold.revision < old.revision
+                || (same
+                    && (hold.clock != old.clock
+                        || (old.frozen && (!hold.frozen || elapsed != old.elapsed))))
+                || (!freeze && hold.clock == old.clock && elapsed < old.elapsed)
+            {
+                return Err(GpuFailure::Mismatch);
+            }
         }
-        let result = self.stage_hold_mask(mesh, hold, at, image);
-        if result.is_err() {
+        let result = self.stage_hold_mask(hold, at, image);
+        if result.is_err()
+            && !(result == Err(GpuFailure::Budget)
+                && matches!(self.line_owner, LineOwner::Opaque(_)))
+        {
             self.clear_line();
         }
         result
@@ -99,7 +293,6 @@ impl Gpu {
 
     fn stage_hold_mask(
         &mut self,
-        mesh: &mut Mesh,
         hold: Hold<'_>,
         at: Instant,
         image: [u32; 2],
@@ -110,63 +303,44 @@ impl Gpu {
             revision: hold.revision,
             clock: hold.clock,
             elapsed,
+            first: hold.first,
+            frozen: hold.frozen,
         };
-        let old = self.hold.as_ref();
-        let rebuild = old
-            .and_then(|mask| mask.stamp)
-            .is_none_or(|old| old.revision != stamp.revision);
-        let resize = old.is_none_or(|mask| mask.image != image);
-        if rebuild {
-            if mesh.building()
-                || hold.points.len() > ROUND_POINTS
+        let rebuild = !self.has_hold_mesh(hold.revision, hold.first);
+        let mut adjusted = [0; ROUND_POINTS];
+        let mesh = if rebuild {
+            if hold.points.len() > ROUND_POINTS
                 || hold.births.len() != hold.points.len()
                 || hold.births.last().is_some_and(|&born| born > elapsed)
                 || !hold.births.is_sorted()
             {
                 return Err(GpuFailure::Mismatch);
             }
-            mesh.hold_mask(hold.points, hold.births, hold.width)
-                .map_err(|_| GpuFailure::Mismatch)?;
-            if mesh.indices().is_empty() {
+            let births = if hold.plateau_ms > 0 && !hold.births.is_empty() {
+                let timed = &mut adjusted[..hold.births.len()];
+                for (birth, &recorded) in timed.iter_mut().zip(hold.births) {
+                    *birth = recorded.saturating_add(hold.plateau_ms).min(MAX_MS);
+                }
+                if let Some(head) = timed.last_mut() {
+                    *head = MAX_MS;
+                }
+                &*timed
+            } else {
+                hold.births
+            };
+            let mesh =
+                HoldMesh::new(hold.points, births, hold.width).map_err(|_| GpuFailure::Mismatch)?;
+            if mesh.counts()[1] == 0 {
                 self.clear_line();
                 return Ok(());
             }
-        }
-        if resize {
-            self.release_hold();
-            let [width, height] = image;
-            let most = self.device.limits().max_texture_dimension_2d;
-            if width == 0 || height == 0 || width > most || height > most {
-                return Err(GpuFailure::Size);
-            }
-            let bytes = u64::from(width)
-                .checked_mul(u64::from(height))
-                .and_then(|pixels| pixels.checked_mul(2 * u64::from(SAMPLES)))
-                .and_then(|coverage| coverage.checked_add(PARAMS_BYTES))
-                .ok_or(GpuFailure::Budget)?;
-            self.reserve(bytes)?;
-            if self.hold_pipelines.is_none() {
-                let made = scoped(&self.device, || Pipelines::new(&self.device));
-                self.hold_pipelines = Some(
-                    self.live()
-                        .and(made)
-                        .inspect_err(|_| self.budget.refund(bytes))?,
-                );
-            }
-            let made = scoped(&self.device, || {
-                self.hold_pipelines
-                    .as_ref()
-                    .map(|pipelines| Mask::new(&self.device, &self.line, image, bytes, pipelines))
-            });
-            self.hold = Some(
-                self.live()
-                    .and(made)
-                    .and_then(|mask| mask.ok_or(GpuFailure::Refused))
-                    .inspect_err(|_| self.budget.refund(bytes))?,
-            );
-        }
-        if rebuild {
-            self.write_line_slot(mesh)?;
+            Some(mesh)
+        } else {
+            None
+        };
+        self.ensure_hold_mask(image, 0)?;
+        if let Some(mesh) = mesh {
+            self.upload_hold_mesh(&mesh)?;
         }
         let mask = self.hold.as_mut().ok_or(GpuFailure::Mismatch)?;
         let clock_changed = mask
@@ -182,6 +356,88 @@ impl Gpu {
             });
             self.staged(staged)?;
         }
+        Ok(())
+    }
+
+    /// Prepares resources without replacing a live trail or taking space its surface needs.
+    pub(crate) fn prepare_hold_mask(
+        &mut self,
+        image: [u32; 2],
+        surface: Option<&Surface>,
+    ) -> Result<(), GpuFailure> {
+        self.usable()?;
+        if surface.is_some_and(|surface| surface.size() != image)
+            || self.hold.as_ref().is_some_and(Mask::active)
+        {
+            return Ok(());
+        }
+        let headroom = if surface.is_none() {
+            surface_bytes(image)?
+        } else {
+            0
+        };
+        self.ensure_hold_mask(image, headroom)
+    }
+
+    fn ensure_hold_mask(&mut self, image: [u32; 2], headroom: u64) -> Result<(), GpuFailure> {
+        if self.hold.as_ref().is_some_and(|mask| mask.image == image) {
+            return Ok(());
+        }
+        let [width, height] = image;
+        let most = self.device.limits().max_texture_dimension_2d;
+        if width == 0 || height == 0 || width > most || height > most {
+            return Err(GpuFailure::Size);
+        }
+        self.release_hold();
+        let bytes = u64::from(width)
+            .checked_mul(u64::from(height))
+            .and_then(|pixels| pixels.checked_mul(2 * u64::from(SAMPLES)))
+            .and_then(|coverage| coverage.checked_add(PARAMS_BYTES))
+            .ok_or(GpuFailure::Budget)?;
+        self.reserve(bytes.checked_add(headroom).ok_or(GpuFailure::Budget)?)?;
+        self.budget.refund(headroom);
+        if self.hold_pipelines.is_none() {
+            let made = scoped(&self.device, || Pipelines::new(&self.device));
+            self.hold_pipelines = Some(
+                self.live()
+                    .and(made)
+                    .inspect_err(|_| self.budget.refund(bytes))?,
+            );
+        }
+        let made = scoped(&self.device, || {
+            self.hold_pipelines
+                .as_ref()
+                .map(|pipelines| Mask::new(&self.device, &self.line, image, bytes, pipelines))
+        });
+        self.hold = Some(
+            self.live()
+                .and(made)
+                .and_then(|mask| mask.ok_or(GpuFailure::Refused))
+                .inspect_err(|_| self.budget.refund(bytes))?,
+        );
+        Ok(())
+    }
+
+    fn upload_hold_mesh(&mut self, mesh: &HoldMesh<'_>) -> Result<(), GpuFailure> {
+        self.line.len = 0;
+        let [vertices, indices, pieces] = mesh.counts();
+        let staged = scoped(&self.device, || {
+            stage::<VERTEX_WORDS>(
+                &self.queue,
+                &self.line.vertices,
+                vertices,
+                mesh.vertices().flat_map(|vertex| vertex_words(&vertex)),
+            )?;
+            stage::<1>(&self.queue, &self.line.indices, indices, mesh.indices())?;
+            stage::<PIECE_WORDS>(
+                &self.queue,
+                &self.line.pieces,
+                pieces,
+                mesh.pieces().flat_map(|piece| piece_words(&piece)),
+            )
+        });
+        self.staged(staged)?;
+        self.line.len = u32::try_from(indices).map_err(|_| GpuFailure::Budget)?;
         Ok(())
     }
 }

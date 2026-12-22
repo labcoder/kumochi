@@ -825,6 +825,9 @@ frozen picture, though the picture goes. The platform sees a switch slightly aft
 drawing first presented in between goes too. A stored drawing shown again from history goes the way Hide takes
 it: its row offers it again, and the brain hears nothing.
 
+If clearing a drawing on an app switch cuts a hold's frozen frame before capture completes, the
+release gives up the picture and sends the words alone.
+
 Each platform only reports, and nothing polls:
 
 - **Windows** reports from the dock's fullscreen watch, whose foreground hook runs for the shell's
@@ -1017,12 +1020,18 @@ Points are physical desktop pixels, and the overlay covers the primary display f
 desktop's origin, so a point needs only the display's scale to become the overlay's logical
 pixels. A point is drawn at its pixel's centre, where the painter puts it.
 
-The dormant fading-trail release projector in `shell-core` uses the last acknowledged
-visible frame's clock, not the later exclusion-lease clock. The trail stays opaque for
+NativeShell freezes the sampled trail at the native key-up instant without adding the release
+pointer. A cursor read completed at or after that instant makes the release voice-only, even if
+its queued tick was due earlier. The receipt budget also begins at key-up, not when the pump
+hears the event. The trail stays opaque for
 1,000 ms and fades to zero at 1,500 ms; the newest point remains opaque. Expired points
 are removed before either drawing or sending anything derived from them. A lone point
-has no ink. The current opaque producer is unchanged; live fade requires evidence of
-the presented trail and a matching display before it can use the new release message.
+has no ink. The stage receipt must match the release's frozen frame, and the display and scale
+must still match; refused or unconfirmed ink is voice only. The frozen image remains unchanged
+until the capture seals or ends, then fading continues from the frozen clock. A valid release on
+another display captures that display without ink from the primary. If a primary frame is still
+out, the secondary release waits for the mask decision under the same key-up deadline; refusal
+or timeout is voice only. GPUI still uses the legacy opaque producer.
 
 **While the keys are down** (`presence/voice.rs`). A hold whose recognition went out as
 `ScreenHoldRecognized` starts a sampler from where the pointer was read at recognition. A hold

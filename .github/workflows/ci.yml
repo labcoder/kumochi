@@ -211,6 +211,19 @@ jobs:
           # The tests' scratch folders make many durable writes, which the work disk takes 7-10x faster than C:.
           TEMP: ${{ runner.temp }}
           TMP: ${{ runner.temp }}
+      # Ignored elsewhere because it replaces the session's clipboard and takes its front. It runs even
+      # when the tests above fail, since it shows what the worker's boundary allows.
+      - name: Test (a contained worker can't read the clipboard)
+        if: ${{ !cancelled() && matrix.lane != 'variants' && steps.select.outputs.full == 'true' }}
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test -p kumochi-brain --locked --lib -- --ignored --nocapture a_capped_job_keeps_the_clipboard 2>&1 \
+            | tee "$RUNNER_TEMP/clipboard.log"
+          grep -qE 'running [1-9][0-9]* tests?' "$RUNNER_TEMP/clipboard.log"
+        env:
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
       - name: Test (GPUI shell only)
         if: matrix.lane != 'variants' && steps.select.outputs.full == 'false' && steps.select.outputs.gpui == 'true'
         run: cargo test -p kumochi-shell --locked
@@ -243,7 +256,6 @@ jobs:
             text_input::sensitive text_input::tests::rich_text_ \
             text_input::tests::a_scale_change_reaches_explicitly_formatted_text \
             text_input::tests::an_explicit_selection_color_ \
-            text_input::tests::an_app_values_fate_follows_its_text_then_its_count \
             text_input::tests::an_edit_reports_the_stamp_of_the_value_the_field_shows \
             text_input::tests::a_value_held_by_a_composition_is_dropped_once_the_commit_changed_the_text \
             richedit::tests::try_selection_and_try_set_selection keymap::tests:: \

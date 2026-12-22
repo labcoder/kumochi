@@ -1194,6 +1194,8 @@ pub struct Coordinator {
     chatgpt_fenced: bool,
     /// Which routes may carry a picture.
     pictures: availability::PictureRoutes,
+    /// The kinds whose availability changed since the runtime last took them.
+    images_owed: crate::connections::facts::PerKind<bool>,
     /// The one background job.
     job: Option<job::Job>,
     /// The signed-in account's generation, while one can send.
@@ -1292,6 +1294,7 @@ impl Coordinator {
             chatgpt_fenced: false,
             local_arrival: None,
             pictures: availability::PictureRoutes::SHIPPED,
+            images_owed: crate::connections::facts::PerKind::default(),
             job: None,
             account: None,
             signed_out: None,
@@ -2364,6 +2367,7 @@ impl Coordinator {
         notify: Notify,
         effects: &mut Vec<Effect>,
     ) {
+        let outcome = history_failure::proven_end(&run, outcome);
         if let RunEnd::Failed(failure) = outcome {
             log_failure(run.id, failure, run.finish);
         }
@@ -2395,7 +2399,10 @@ impl Coordinator {
         let drew_nothing = outcome == RunEnd::Done && self.drawing.drew_nothing(run.id);
         let loss = match outcome {
             RunEnd::Interrupted(
-                Interruption::Stop | Interruption::Replaced | Interruption::Deleted,
+                Interruption::Stop
+                | Interruption::Replaced
+                | Interruption::ReplacedUnsent
+                | Interruption::Deleted,
             ) => crate::drawing::Loss::Drop,
             RunEnd::Done
             | RunEnd::Interrupted(Interruption::ShellLost | Interruption::ViewStalled)

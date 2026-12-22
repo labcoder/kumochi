@@ -126,6 +126,44 @@ fn events(store: &Store, thread: ThreadId, before: Option<EventId>) -> DataToShe
         .expect("page")
 }
 
+#[test]
+fn a_saved_markdown_answer_with_an_open_fence_can_be_reopened() {
+    const ANSWER: &str = "1. Run this:\n   ```sh\n   npm i\n- Then restart\n";
+    let scratch = Scratch::new("saved-open-fence");
+    let mut store = crate::store::actions_tests::opened(&scratch);
+    let thread = ThreadId(store.main_thread().unwrap().0 + 1);
+    let run = RunId(1);
+    store
+        .begin_turn(thread, Some("Setup"), run, "How?")
+        .unwrap();
+    store
+        .end_run(
+            thread,
+            run,
+            &[NewEvent {
+                kind: EventKind::AssistantText,
+                text: Some(ANSWER),
+                body: None,
+            }],
+            RunEnd::Done,
+        )
+        .unwrap();
+    drop(store);
+
+    let store = Store::open(&scratch.db()).unwrap();
+    let DataToShell::ThreadList { threads, .. } = list(&store, None, None) else {
+        panic!("thread list");
+    };
+    let row = threads.iter().find(|row| row.id == thread).unwrap();
+    assert_eq!(row.last_line, "Run this:");
+    let DataToShell::Page { events: rows, .. } = events(&store, thread, None) else {
+        panic!("history page");
+    };
+    assert_eq!(rows[0].kind, PageEventKind::AssistantText);
+    assert_eq!(rows[0].text, ANSWER);
+    assert!(!rows[0].cut);
+}
+
 pub(super) fn task_rows(store: &Store, search: Option<&str>, now: i64) -> Vec<ThreadRow> {
     let page = PageOf::Threads {
         search: search.map(str::to_owned),
@@ -1352,6 +1390,24 @@ fn stopped_notes(store: &Store) -> i64 {
             |row| row.get(0),
         )
         .expect("count")
+}
+
+/// A task whose message hadn't been sent yet was stopped all the same, so its note is written.
+/// Mutation: write the note only for the reason `replaced`.
+#[test]
+fn a_task_stopped_before_its_message_was_sent_still_has_its_note() {
+    let scratch = Scratch::new("pages-stopped-unsent");
+    let mut store = Store::open(&scratch.db()).expect("store");
+    store.recover().expect("recovered");
+    let main = store.main_thread().expect("main");
+    let (task, run) = working(&mut store, "Pricing notes");
+    let unsent = RunEnd::Interrupted(Interruption::ReplacedUnsent);
+    store.end_run(task, run, &[], unsent).expect("replaced");
+    let stopped = WorkingTask { thread: task, run };
+    store
+        .begin_turn_replacing(main, None, RunId(run.0 + 1), "hello", None, Some(stopped))
+        .expect("turn");
+    assert_eq!(stopped_notes(&store), 1);
 }
 
 /// The turn in Kumo's chat that stopped a task's run is followed by Kumo's note naming the task

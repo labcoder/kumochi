@@ -6,18 +6,17 @@ use kumochi_shell_core::threads::chat::Card;
 use nsh_base::theme;
 use nsh_core::LiveRegion;
 use nsh_core::element::{
-    Accessible, FontWeight, Memo, ParentElement, Styled, View, open_url, px, signal, spawn, view,
-    when,
+    Accessible, FontWeight, ParentElement, Styled, View, open_url, px, signal, spawn, view, when,
 };
 
+use super::List;
 use super::row::caption;
-use super::{Input, List};
 use crate::ui::button::{Kind, compact};
 use crate::ui::text::{body, muted};
 
 /// Open Connections goes to Settings; Pick another model opens the box's own picker, whose pick
 /// lands as this chat's model change; Manage usage opens one browser tab until it answers.
-pub(super) fn card(list: List, card: Card, manage_usage: Memo<bool>) -> View {
+pub(super) fn card(list: List, card: Card) -> View {
     let strings = list
         .conversation
         .strings
@@ -43,6 +42,7 @@ pub(super) fn card(list: List, card: Card, manage_usage: Memo<bool>) -> View {
             ],
         ),
         Card::PlanUsedUp { pick } => {
+            let manage_usage = list.moves.get().manage_usage;
             let blocked = move || inactive() || !manage_usage.get();
             let usage = compact(strings.get(Text::AccountManageUsage), Kind::Link, blocked)
                 .on_press(move || {
@@ -60,19 +60,7 @@ pub(super) fn card(list: List, card: Card, manage_usage: Memo<bool>) -> View {
                         }));
                     }
                 });
-            let another = pick.then(|| {
-                compact(
-                    strings.get(Text::ChatPickAnotherModel),
-                    Kind::Link,
-                    inactive,
-                )
-                .on_press(move || {
-                    if list.accepts(visit) {
-                        list.send(Input::PickModel);
-                        list.field.focus();
-                    }
-                })
-            });
+            let another = pick.then(|| list.pick_model(visit));
             (
                 Text::ChatPlanUsedUpTitle,
                 Text::ChatPlanUsedUpBody,

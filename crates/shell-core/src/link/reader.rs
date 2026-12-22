@@ -79,6 +79,8 @@ pub(super) enum DataEnd {
     Eof,
     Cancelled,
     Failed,
+    /// An attached turn stopped part way on a pipe that still works, so this side must end it.
+    Partial,
 }
 
 impl DataEnd {

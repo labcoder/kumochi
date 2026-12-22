@@ -753,6 +753,14 @@ pub enum ControlToBrain {
         /// The scenes cleared, at most [`MAX_VISIBLE_SCENES`]; more ends the connection.
         scene_ids: Vec<SceneId>,
     },
+    /// The shell takes back one [`ScreenChoice::Attached`] turn it has no answer to yet, ahead of a
+    /// change to the account its image could go to. The user stopped nothing: a turn whose run
+    /// hasn't begun is refused in its place, and one whose run has goes on with the sign-in it
+    /// pinned, as does every other turn. Appended.
+    WithdrawAttached {
+        /// The turn on this connection.
+        turn: u32,
+    },
 }
 
 /// The requested change to the local Settings audition.
@@ -1482,6 +1490,11 @@ pub enum DataToShell {
         connection: ConnectionKind,
         /// At most [`MAX_MODELS`], in the catalog's order.
         models: Vec<ModelInfo>,
+        /// Which of `models` take an image now, in their order: by the route's own switch and its
+        /// sign-in's fresh fact, never by whether the user shares their screen. A model left out
+        /// takes none. `None` when that isn't known for every one of them, so each is unknown.
+        /// When only this changes, the catalog is sent again with it.
+        images: Option<Vec<ModelSlug>>,
     },
     /// What a hold said.
     Transcript(Transcript),
@@ -2356,13 +2369,43 @@ mod tests {
         };
         let models = DataToShell::Models {
             connection: super::ConnectionKind::ClaudeCode,
+            images: Some(vec![model.slug.clone(); MAX_MODELS]),
             models: vec![model; MAX_MODELS],
         };
         // Tag, the connection's tag and a two-byte count, then 200 times a one-byte slug length,
-        // 64 bytes of slug, a two-byte name length, 80 four-byte characters and Some(mask).
-        assert_eq!(payload(&models, Pipe::Data), 77_804);
+        // 64 bytes of slug, a two-byte name length, 80 four-byte characters and Some(mask); then
+        // Some, a two-byte count and 200 times a one-byte length and 64 bytes of slug.
+        assert_eq!(
+            payload(&models, Pipe::Data),
+            77_804 + 1 + 2 + MAX_MODELS * 65
+        );
         let bytes = postcard::to_allocvec(&models).expect("encode catalog");
         assert_eq!(postcard::from_bytes::<DataToShell>(&bytes), Ok(models));
+    }
+
+    /// Which models take an image trails the catalog: unknown is one byte, a list names slugs.
+    #[test]
+    fn a_catalogs_image_answer_trails_it() {
+        let one = |images| DataToShell::Models {
+            connection: super::ConnectionKind::AnthropicKey,
+            models: vec![ModelInfo {
+                slug: ModelSlug::new("m").expect("valid"),
+                display_name: ModelName::new("M").expect("valid"),
+                supported_efforts: None,
+            }],
+            images,
+        };
+        let encode = |message: &DataToShell| postcard::to_allocvec(message).expect("encodes");
+        let catalog = [13, 1, 1, 1, b'm', 1, b'M', 0];
+        assert_eq!(encode(&one(None)), [&catalog[..], &[0]].concat());
+        assert_eq!(
+            encode(&one(Some(vec![ModelSlug::new("m").expect("valid")]))),
+            [&catalog[..], &[1, 1, 1, b'm']].concat()
+        );
+        assert_eq!(
+            encode(&one(Some(Vec::new()))),
+            [&catalog[..], &[1, 0]].concat()
+        );
     }
 
     /// Every slot of the shell's 64-slot control queues is as large as the largest variant.

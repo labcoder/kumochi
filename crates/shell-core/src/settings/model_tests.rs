@@ -543,7 +543,8 @@ fn a_correlated_default_waits_for_its_save_before_asking_again() {
 }
 
 /// Who an attached image would go to, by the brain's committed answers alone. Mutations: name the
-/// queued default; take an unlisted model as known; ignore the account's change.
+/// queued default; take an unlisted model as known; ignore the account's change; read an unsaid
+/// answer on images as yes, or as no.
 #[test]
 fn an_attached_images_recipient_is_known_only_from_committed_answers() {
     let known = |slug| {
@@ -597,6 +598,18 @@ fn an_attached_images_recipient_is_known_only_from_committed_answers() {
         "the list may be the account before's"
     );
     account(&mut accounts, signed_in);
+    assert_eq!(
+        Recipient::of(&inherits, &settings, &accounts),
+        Recipient::Unknown,
+        "the brain hasn't said which take an image"
+    );
+    settings.set_image_models(ChatGpt, Some(vec![ModelSlug::new("m-1").expect("slug")]));
+    assert_eq!(
+        Recipient::of(&inherits, &settings, &accounts),
+        Recipient::TextOnly
+    );
+    let both = ["m-0", "m-1"].map(|slug| ModelSlug::new(slug).expect("slug"));
+    settings.set_image_models(ChatGpt, Some(both.to_vec()));
     for (answer, to) in [
         (found(SavedChoice::Inherit), known("m-0")),
         (own("m-1", Effort::Low), known("m-1")),
@@ -653,4 +666,34 @@ fn the_standing_default_still_tracks_a_queued_pick_without_an_ask() {
             own: false,
         }
     );
+}
+
+/// Which models take an image is unknown until a connection's catalog says, then each model's
+/// answer; `None` makes them unknown again, and so do a catalog that doesn't say and a disconnect.
+/// Mutations: read a missing list as "no", keep a list past `None`, a new catalog or a disconnect.
+#[test]
+fn image_models_are_unknown_until_the_brain_says_and_again_once_it_cant() {
+    let mut state = Settings::default();
+    let a = choice("a", Effort::Low, ChatGpt);
+    let b = choice("b", Effort::Low, ChatGpt);
+    let other = choice("a", Effort::Low, AnthropicKey);
+    assert_eq!(state.takes_images(&a), None);
+    state.set_image_models(ChatGpt, Some(vec![ModelSlug::new("a").expect("slug")]));
+    state.set_image_models(AnthropicKey, Some(Vec::new()));
+    assert_eq!(
+        [&a, &b, &other].map(|choice| state.takes_images(choice)),
+        [Some(true), Some(false), Some(false)]
+    );
+    assert_eq!(
+        state.takes_images(&choice("a", Effort::Low, ClaudeCode)),
+        None
+    );
+    state.set_image_models(ChatGpt, None);
+    assert_eq!(state.takes_images(&a), None);
+    assert_eq!(state.takes_images(&other), Some(false));
+    state.set_models(AnthropicKey, vec![info("a")]);
+    assert_eq!(state.takes_images(&other), None);
+    state.set_image_models(AnthropicKey, Some(Vec::new()));
+    state.disconnected();
+    assert_eq!(state.takes_images(&other), None);
 }

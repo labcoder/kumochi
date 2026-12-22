@@ -395,7 +395,8 @@ picks the display, the pointer's path over the hold, and the recognition's `noti
   `ReleasePointer`'s prints no numbers. Neither message is on the tap's content-free list, so a
   recording holds only their op and length.
 - The brain admits a `ScreenHoldRecognized` as it would a voice hold and arms its screen part;
-  the `ScreenRelease` starts the capture ([screen](screen.md)). A release that starts nothing is
+  `ScreenReleaseVisible` from NativeShell and the legacy `ScreenRelease` use the same capture
+  admission ([screen](screen.md)). A release that starts nothing is
   answered `CaptureFailed` with `Unavailable`, which ends its lease. One for
   a screen hold whose capture is running is dropped unanswered instead, because that answer
   would end the running capture's lease.
@@ -405,8 +406,12 @@ instead of the opaque `PointerPath`. Each retained point has one nonzero opacity
 is empty for no ink or contains 2–2,048 points, with a maximum control payload of 22,602 bytes.
 The release pointer and its visible samples must be inside the named display. All lease, model,
 notice and deadline checks are shared. Neither release records its ink; the new variant does
-not change tag 30 or the cross-build bootstrap. The current producer still uses tag 30; the
-visible variant is for the matching trail renderer once it can attest what it showed.
+not change tag 30 or the cross-build bootstrap. NativeShell uses the visible variant even if
+it drew the budget fallback stroke: that receipt records full opacity for every point. A nonempty
+visible path keeps its trail frozen and its exclusion lease outstanding until sealing, failure
+or expiry. Empty paths and legacy `ScreenRelease` still end their lease when the worker holds the frame.
+The renderer's `TrailSample` (display-local offset and birth time) is in-process scratch,
+not part of either release payload.
 
 `HeldScreen::Screen` (tag 3) is appended for a turn that carried the screen's picture. The store
 writes it as `screen` ([store](store.md#tables)), so a turn stored as `attached` still reads as
@@ -922,7 +927,8 @@ goes with the old connection, its read slot is freed, and Browse reads its first
   A failed submit leaves that error intact. Local submission refusals are separate, shown only
   in the typing panel in preference to the retained brain error. Reconnecting or accepting a
   `SettingsView` clears the local refusal; a successful submit clears both. A new key goes at
-  the end of `ErrorKey` (the newest is `LocalModelGone`, tag 69 after `LocalNotAnswering`'s 68), and
+  the end of `ErrorKey` (the newest is `AnthropicRetention`, tag 70 after `LocalModelGone`'s 69; an
+  older `pipe-dump` prints a recorded control frame that carries it as undecodable and goes on), and
   also in its feature's group in the catalog list,
   `error_id` in `shell-core`'s `strings.rs` (or `Text::id` for shell-only text), and
   `locales/en/shell.ftl`.
@@ -1147,7 +1153,7 @@ database row or a pending shell turn.
 |---|---|---|
 | `AccountOp` | Control, shell to brain | `SignIn`, `CancelSignIn`, `SignOut`, `EnablePlan`, `Retry`, `CheckSavedSignIn` or `LoadModels`, with no fields, or `ForgetSavedSignIn` with the `u64` revision its view offered |
 | `Account` | Control, brain to shell | an `AccountView`: `SignedOut`, `SigningIn`, `SigningOut` (cleanup progress), `Busy`, `SignedIn` (an optional `AccountEmail`, a `PlanState` and an optional `AccountRecovery`) or `SavedSignInUnavailable` (a `SavedSignInFailure`, whether it's checkable, the optional revision Forget may give up, and whether a check is running or an earlier revocation is unconfirmed) |
-| `Models` | Data, brain to shell | the `ConnectionKind` the list belongs to, then at most 200 `ModelInfo`s in catalog order: a `ModelSlug`, a `ModelName` (one line, 1–80 characters) and optional `EffortSet`. A present set is one byte, a nonzero mask using only the five known effort bits. Absent means unknown, not all efforts. The largest postcard payload is 77,804 bytes before the frame header, under the data frame cap. This wire change requires the existing exact `BUILD_ID` match |
+| `Models` | Data, brain to shell | the `ConnectionKind` the list belongs to, then at most 200 `ModelInfo`s in catalog order: a `ModelSlug`, a `ModelName` (one line, 1–80 characters) and optional `EffortSet`. A present set is one byte, a nonzero mask using only the five known effort bits. Absent means unknown, not all efforts. A trailing optional list of at most 200 `ModelSlug`s names the models among them that take an image now; absent means unknown. The largest postcard payload is 90,807 bytes before the frame header, under the data frame cap. This wire change requires the existing exact `BUILD_ID` match |
 
 - No token, code or account identifier crosses the pipe. The only identity is the display
   email: one line, 1–254 bytes, checked on decode, and its `Debug` prints only its length.
@@ -1155,6 +1161,14 @@ database row or a pending shell turn.
 - `Models` goes out after a connection's account view, and again whenever the list changes; an
   empty one means the account no longer has one. Claude Code's is every model while a launch
   would be admitted ([claude-code](claude-code.md#a-question)). Nothing revokes it.
+- The image list in `Models` is `Coordinator::image_models`, which asks `picture_model`, the same
+  rule every other picture check uses, about each model in the catalog. It never depends on
+  whether the user shares their screen. It's absent, unknown, when the answer isn't known for every
+  model: the connection isn't ready, its picture fact is unconfirmed (an Anthropic key whose last
+  check failed keeps its catalog), or the catalog is empty. A shell reads unknown as unknown,
+  never as text-only. When only the image answer changes, the brain sends that connection's last
+  catalog again with the new one. The list is advice for the picker: the brain checks the
+  signed-in account and its own fact again before a picture goes.
 - The view is authoritative: every op is answered by one `Account`, a refused one included, and
   the shell never moves the account on its own. See [accounts](accounts.md).
 - The shell retains the current connection's Account view for Settings → Accounts. Views and
@@ -1685,6 +1699,7 @@ or above the primary display. `WindowRef(u64)` is an opaque HWND on Windows or C
 | Shell to brain | `FocusHint` | `gesture`, `hint`: `Region(PhysicalRect)` or `Window(WindowRef)` |
 | Shell to brain | `ExclusionLapsed` | `lease` |
 | Shell to brain | `CancelPictured` | `through`: the highest typed turn stopped before its run was named |
+| Shell to brain | `WithdrawAttached` | `turn`: the attached turn taken back before an account change ([attached images](#attached-images)) |
 | Shell to brain | `ScreenOfferFor` | optional `ScreenRecipient { connection, slug }`: the model the screen offer speaks for ([screen holds](#screen-holds)) |
 | Brain to shell | `ScreenOfferAnswered` | the requested `ScreenHolds`, distinct from the initial state and unsolicited changes |
 | Brain to shell | `CaptureDone` | `capture_for`: `Gesture(GestureId)` or `Turn(u32)` |
@@ -1780,6 +1795,24 @@ sequenceDiagram
 | time | `IMAGE_UPLOAD_TIME` (10 s) from the reader taking the begin to the submit | the upload is zeroed and a late chunk dropped |
 | size | the JPEG header's, nonzero, at most 1568 a side, and at most 1280×720 for Claude Code | the submit is refused `ImageUnreadable` |
 | framing | the seal's marker framing: the start marker and the encoder's one JFIF header (version 1.2, 1:1 aspect, no thumbnail); then only table (DQT, DHT) and one baseline frame (SOF0) segments before one scan; in the scan's data no marker but stuffed bytes; then the end marker. No comment, restart interval or marker, second JFIF header, APP1 (Exif, XMP), APP2 (ICC, MPF), APP13 (IPTC) or other segment anywhere. The table, frame and scan segments' contents aren't checked, so this doesn't prove the seal wrote them or that the pixels decode; the worker's re-encode is what leaves no source bytes, and this is a second barrier | the submit is refused `ImageUnreadable` |
+
+The shell queues the image and its submit as one item (`link/attached.rs`), so a full queue refuses
+both and gives the image back. A `TextSubmit` naming an attached image is refused anywhere else. The
+data writer expands the item into its frames with nothing between them: microphone packets and credit
+wait for at most one image. An item that fails part way ends the connection, since the brain ends one
+that begins another upload over an open one. A chunk's two copies on the way out, the message and its
+encoded frame, are each written into one buffer registered as a `DumpExclusion` before any byte of
+the image is in it, and wiped before that ends.
+
+An attached turn goes only to the sign-in it was sent for. The brain pins that when it takes the turn
+up, and the control pipe can overtake the data pipe, so until the brain names the turn's run or
+refuses it the shell remembers the turn. An erase, or any account or connection operation that fences
+held input (`changes_hold_route`), first queues `WithdrawAttached { turn }` (control tag 51) in the
+same step; if that can't be queued, neither is the change. It isn't a Stop. The brain refuses that one
+turn with no reason wherever it is before its run: not yet arrived, arriving, held or reading its
+thread. A run that began before the shell heard so goes on with the sign-in it pinned, as does every
+other turn. If the change then costs that run its image before any send, it fails with
+`ImageUnavailable`, which brings the words back as not sent.
 
 The data reader takes each image frame as it arrives, so frames never wait in the turn queue and
 an upload never waits behind a run. It assembles the upload in one dump-excluded buffer of exactly

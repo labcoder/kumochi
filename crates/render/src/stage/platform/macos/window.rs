@@ -21,6 +21,7 @@ use super::{
     panel::{self, Handed},
 };
 use crate::limits::MAIN_OP_DEADLINE;
+use crate::stage::RETIRE_PROOF_GRACE;
 use crate::stage::{HostFailure, OpenFailure, Opened, Stack};
 
 #[cfg(test)]
@@ -43,7 +44,7 @@ thread_local! {
     static STAGE: RefCell<Remote<fn(Posted)>> = RefCell::new(Remote::new(hosts::post));
 }
 
-/// Hands the stage thread's `semaphore` to its remote, so main's occlusion notes wake its wait.
+/// Hands the stage thread's `semaphore` to its remote, so main's host notes wake its wait.
 pub(super) fn wake(semaphore: &DispatchRetained<DispatchSemaphore>) {
     STAGE.with_borrow(|remote| remote.wake(semaphore));
 }
@@ -318,7 +319,7 @@ impl Window {
         STAGE.with_borrow_mut(|remote| {
             let pending = *self
                 .retiring
-                .get_or_insert_with(|| remote.begin_destroy(now + MAIN_OP_DEADLINE));
+                .get_or_insert_with(|| remote.begin_destroy(now + RETIRE_PROOF_GRACE));
             if let Some(gone) = remote.poll_destroy(pending) {
                 self.retiring = None;
                 self.gone = gone;

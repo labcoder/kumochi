@@ -5,12 +5,11 @@
 pub use kumochi_attach_seal::Refusal;
 pub use kumochi_attach_seal::worker::Fit;
 
-mod cancel;
 mod intake;
 mod pending;
 mod worker;
 
-pub use cancel::SealCancel;
+pub use crate::worker::Cancel as SealCancel;
 pub use intake::seal_file;
 pub use pending::{
     AttachId, Attachments, Blocked, Context, FileLabel, Picked, Press, Recipient, Removed, Shown,
@@ -25,7 +24,15 @@ pub use worker::{Attachment, SealError, SealWorker, Unread, seal_in_worker};
 /// Never: the reply is whole.
 #[cfg(any(test, feature = "test-support"))]
 pub fn sealed_for_tests() -> Attachment {
-    let reply = [0, 1, 0, 0, 0, 1, 0, 0, 0, 3, 0, 0, 0, 0xFF, 0xD8, 0xA7];
+    sealed_of(&[0xFF, 0xD8, 0xA7])
+}
+
+/// `jpeg` as a worker's 1×1 reply gives it, whatever its bytes are.
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn sealed_of(jpeg: &[u8]) -> Attachment {
+    let mut reply = vec![0, 1, 0, 0, 0, 1, 0, 0, 0];
+    reply.extend(u32::try_from(jpeg.len()).expect("a length").to_le_bytes());
+    reply.extend_from_slice(jpeg);
     kumochi_attach_seal::worker::read_reply_in(
         &mut reply.as_slice(),
         Fit::Default,

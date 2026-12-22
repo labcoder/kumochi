@@ -26,7 +26,7 @@ mod repeat;
 mod reply_mood;
 pub mod turn;
 use hold::Hold;
-pub use hold::{HoldRelease, HoldState, ScreenLine, ScreenNotice, ScreenTarget};
+pub use hold::{HoldInk, HoldRelease, HoldState, ScreenLine, ScreenNotice, ScreenTarget};
 pub use repeat::{Asking, RepeatDecision, RepeatRefusal};
 
 use kumochi_protocol::frame::{HEADER_LEN, Pipe};
@@ -109,8 +109,9 @@ struct PendingStop {
     data_ended: bool,
 }
 /// Failures that may restore a submission before its run starts answering, whether or not the brain
-/// kept the turn: a sign-in's, and a server on this computer the turn never reached.
-const RECONNECT: [ErrorKey; 9] = [
+/// kept the turn: a sign-in's, a server on this computer the turn never reached, and an attached
+/// image that could no longer go before any send.
+const RECONNECT: [ErrorKey; 10] = [
     ErrorKey::SessionEnded,
     ErrorKey::AccountRefused,
     ErrorKey::SignInNeeded,
@@ -120,6 +121,7 @@ const RECONNECT: [ErrorKey; 9] = [
     ErrorKey::RenewalUnconfirmed,
     ErrorKey::LocalNotAnswering,
     ErrorKey::LocalModelGone,
+    ErrorKey::ImageUnavailable,
 ];
 /// Failures of the server on this computer that restore a submission as [`RECONNECT`]'s do, but
 /// that it may have received first: the same key answers a turn that was never sent.

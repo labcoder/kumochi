@@ -2,6 +2,7 @@
 //! when the core depends on a crate that is not on its list, when a UI framework enters its
 //! tree, when its test support reaches a binary that ships, or when a test gate in the core is
 //! written in a form the shell's tests could miss: they build the core without `cfg(test)`.
+//! It fails too when the SVG renderer, which only the drawing worker may run, enters the core.
 //! It holds `kumochi-render` too, and the attachment seal's direct dependencies. On every
 //! target: only listed direct dependencies (normal, build and dev edges) and no UI framework
 //! in its tree. On `x86_64-pc-windows-msvc`'s normal
@@ -19,7 +20,7 @@ use anyhow::{Context as _, Result, ensure};
 
 /// The crates the core may depend on directly, dev-dependencies included. A change that gives
 /// the core a dependency adds it here, so the new line is reviewed.
-const DEPENDENCIES: [&str; 35] = [
+const DEPENDENCIES: [&str; 36] = [
     "arc-swap",
     "async-channel",
     "block2",
@@ -36,6 +37,7 @@ const DEPENDENCIES: [&str; 35] = [
     "kumochi-scene",
     "kumochi-session",
     "kumochi-storage",
+    "kumochi-svg-draw",
     "libc",
     "objc2",
     "objc2-app-kit",
@@ -66,7 +68,8 @@ const ATTACH_SEAL_DEPENDENCIES: [&str; 3] = ["image", "thiserror", "zeroize"];
 /// for them, because a listed dependency could bring one in.
 const FRAMEWORKS: [&str; 2] = ["gpui", "nsh"];
 
-/// The crates the renderer may depend on directly, dev-dependencies included. `windows` is the
+/// The crates the renderer may depend on directly, dev-dependencies included. `bytemuck` lets the
+/// two mutually exclusive line formats share a fixed scratch reservation. `windows` is the
 /// stage side's platform module's: the compositor visual, and the Direct3D calls wgpu doesn't wrap;
 /// `windows-core` is what its `#[implement]` expands to; `windows-numerics` holds the point
 /// Direct2D draws text at; `objc2-core-foundation`, `objc2-core-text` and `objc2-core-graphics`
@@ -75,8 +78,9 @@ const FRAMEWORKS: [&str; 2] = ["gpui", "nsh"];
 /// their completion handler and the stage thread's one semaphore; `objc2-app-kit`,
 /// `objc2-foundation` and `objc2-quartz-core` are the Mac's host panel, owned on main, and the
 /// layers it hosts.
-const RENDER_DEPENDENCIES: [&str; 21] = [
+const RENDER_DEPENDENCIES: [&str; 22] = [
     "block2",
+    "bytemuck",
     "dispatch2",
     "kumochi-protocol",
     "kumochi-render",
@@ -156,6 +160,21 @@ const MIXED: &str = "this file has test-support gates, so the shell's tests use 
 const LINT: &str = "cfg_attr on a test gate may only carry expect(...) or allow(...)";
 const UNCLOSED: &str = "this cfg has no closing parenthesis";
 
+/// Fails when the core holds the SVG renderer, which only the drawing worker may run.
+fn no_renderer(root: &Path) -> Result<()> {
+    let core = tree(
+        root,
+        "all",
+        &["--package", "kumochi-shell-core", "--edges", "normal"],
+    )?;
+    ensure!(
+        !core.lines().any(|line| crate_name(line) == Some("resvg")),
+        "kumochi-shell-core may not hold the SVG renderer: only the drawing worker's binary turns \
+         on kumochi-svg-draw's draw feature"
+    );
+    Ok(())
+}
+
 pub(crate) fn run() -> Result<()> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
@@ -219,6 +238,7 @@ pub(crate) fn run() -> Result<()> {
          holds: {}",
         found.join(", ")
     );
+    no_renderer(root)?;
     let shipped = tree(
         root,
         "all",

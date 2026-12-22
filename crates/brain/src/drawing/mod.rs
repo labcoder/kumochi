@@ -16,6 +16,8 @@ mod reaccount;
 mod ready;
 mod scenes;
 mod screen;
+#[cfg(test)]
+mod small;
 mod snapshot;
 #[cfg(test)]
 pub(crate) mod tests;
@@ -345,6 +347,7 @@ enum Job {
         run: RunId,
         call: CallId,
         record: Box<Record>,
+        step_position: Option<u32>,
     },
     Reject {
         run: RunId,
@@ -428,6 +431,7 @@ struct StepWait {
     thread: ThreadId,
     scene: Pend,
     step: Arc<Step>,
+    step_position: Option<u32>,
     /// Its thread was deleted: suppress the newcomer but settle committed replacement victims.
     fenced: bool,
     clear_requested: bool,
@@ -940,7 +944,14 @@ impl Drawing {
                         .push(Effect::DrawingReplyText { key, text, end });
                 }
                 Job::Work { key, work } => out.effects.push(Effect::DrawingWork { key, work }),
-                Job::Record { run, call, record } => self.record(run, &call, *record, out),
+                Job::Record {
+                    run,
+                    call,
+                    record,
+                    step_position,
+                } => {
+                    self.record(run, &call, *record, step_position, out);
+                }
                 Job::Reject { run, call, error } => {
                     if let Some(at) = self.open_call(run, &call) {
                         self.fail(at, error, out);

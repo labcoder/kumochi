@@ -164,7 +164,8 @@ impl Component for RowView {
                     c.live.get();
                     live.with_part(answer::read)
                 });
-                answer::rich(doc, &strings, c, key, |_| {}).into_element()
+                let pictures = signal(std::collections::BTreeMap::new());
+                answer::rich(doc, &strings, c, key, pictures, |_| {}).into_element()
             }
         };
         view().w_full().child(row)

@@ -696,6 +696,7 @@ fn the_picker_offers_a_checked_key_catalog_and_sends_its_choice(cx: &mut TestApp
             generation: 7,
             message: DataToShell::Models {
                 connection,
+                images: None,
                 models: vec![info(slug)],
             },
             bytes: 0,

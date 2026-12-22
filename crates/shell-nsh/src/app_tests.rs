@@ -2575,27 +2575,44 @@ fn welcome_voice_stays_still_if_motion_is_reduced_before_the_first_art() {
 
 struct Greeting;
 
+#[derive(Clone, PartialEq, nsh_core::element::Props)]
+struct GreetingName {
+    name: String,
+}
+
 impl Component for Greeting {
-    type Props = ();
+    type Props = GreetingName;
     type Event = NoEvent;
 
-    fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+    fn view(GreetingName { name }: GreetingName, _: Scope<NoEvent>) -> impl IntoElement {
         use kumochi_shell_core::onboarding::Welcome;
 
         let screen = signal(Screen {
-            assistant: "Kumo".to_owned(),
+            page: Page::Welcome(Welcome::Greeting),
+            assistant: name.clone(),
+            welcome_name: name,
+            welcome: super::super::welcome_view::Detail {
+                generation: Some(1),
+                ..Default::default()
+            },
             ..Screen::default()
         });
-        super::super::welcome_view::welcome(
-            Welcome::Greeting,
+        erase_view::content(
             0,
             Settings {
                 screen,
                 ..Settings::new(super::super::shortcut_section)
             },
             |_| {},
-            |_, _, _, _| {},
-            Rc::default(),
+            move |_, _, _, input| {
+                if let super::super::welcome_view::WelcomeInput::Name(name) = input {
+                    screen.update(|screen| {
+                        screen.assistant.clone_from(&name);
+                        screen.welcome_name = name;
+                    });
+                }
+            },
+            |_| {},
         )
     }
 }
@@ -2614,7 +2631,9 @@ fn the_greeting_editor_resolves_readable_ink_and_caret_in_each_look() {
         );
         core.set_tokens(theme::tokens().expect("the product theme"));
         core.set_appearance(theme::appearance(look));
-        core.mount_root(&Root::new::<Greeting>(|| ()));
+        core.mount_root(&Root::new::<Greeting>(|| GreetingName {
+            name: "Kumo".to_owned(),
+        }));
         let mounted = core.commit().expect("the greeting mounted");
         let config = mounted
             .items
@@ -2632,6 +2651,285 @@ fn the_greeting_editor_resolves_readable_ink_and_caret_in_each_look() {
             "{look:?} caret"
         );
     }
+}
+
+#[test]
+fn welcome_greeting_keeps_name_and_continue_reachable() {
+    use nsh_core::element::Environment;
+
+    for rtl in [false, true] {
+        for (width, height) in [(360.0, 320.0), (440.0, 620.0)] {
+            for (scale, pixel_ratio) in [(1.0, 1.0), (1.5, 1.0), (2.25, 1.0), (2.25, 1.125)] {
+                assert_greeting_reachable(
+                    &Environment {
+                        window: Size::new(Points(width), Points(height)),
+                        font_scale: scale,
+                        pixel_ratio,
+                        rtl,
+                        ..Environment::default()
+                    },
+                    if height > 320.0 && scale < 1.5 {
+                        "Kumo"
+                    } else {
+                        "WWWWW WWWWW WWWWWW WWWWW"
+                    },
+                );
+            }
+        }
+    }
+}
+
+fn assert_greeting_reachable(environment: &nsh_core::element::Environment, name: &'static str) {
+    use kumochi_shell_core::strings::Text;
+    use nsh_core::AccessibilityRole;
+
+    let size = environment.window;
+    let mut core = Core::new(nsh_core::ApproxTextEngine, size);
+    core.set_tokens(theme::tokens().expect("the product theme"));
+    core.set_font_scale(environment.font_scale);
+    core.set_environment(*environment);
+    core.set_tree_order_tracking(true);
+    core.mount_root(&Root::new::<Greeting>(move || GreetingName {
+        name: name.to_owned(),
+    }));
+    let mut items = Vec::new();
+    let (offset, applied) = greeting_commit_reveal(&mut core, &mut items, (Points::ZERO, 0));
+    let (scroll, content) = items
+        .iter()
+        .rev()
+        .find_map(|item| match item {
+            MountItem::ScrollContent { id, size } => Some((*id, *size)),
+            _ => None,
+        })
+        .expect("the body viewport");
+    let (editor, config) = items
+        .iter()
+        .rev()
+        .find_map(|item| match item {
+            MountItem::Input { id, config } => Some((*id, config)),
+            _ => None,
+        })
+        .expect("the name field mounts without user scrolling");
+    assert!(config.editable && config.auto_focus);
+    assert_eq!(config.rtl, environment.rtl);
+    assert!(items.iter().any(|item| matches!(item,
+        MountItem::InputValue { id, text, .. } if *id == editor && text == name
+    )));
+    let greeting = catalog().with_names(Text::OnboardingGreeting, name);
+    let heading = ready_text(&items, &greeting).expect("the full greeting");
+    assert!(items.iter().any(|item| matches!(item,
+        MountItem::ViewProps { id, props }
+            if *id == heading && props.accessibility.role == AccessibilityRole::Header
+    )));
+    assert!(items.iter().any(|item| matches!(item,
+        MountItem::Text { id, text, .. } if *id == heading && text.max_lines == 0
+    )));
+    let next_text =
+        ready_text(&items, &catalog().get(Text::OnboardingContinue)).expect("the Continue label");
+    let next = ready_parent(&items, next_text).expect("the Continue button");
+    assert_greeting_tab_stops(&core, &items, editor, next);
+
+    let frame = |id| welcome_frame_in_window(&items, id);
+    let viewport = frame(scroll);
+    let field = frame(editor);
+    let next_bounds = frame(next);
+    let heading = frame(heading);
+    let next_text = frame(next_text);
+    assert!(heading.origin.y >= viewport.origin.y && heading.bottom() <= field.origin.y);
+    assert!(next_bounds.origin.y >= viewport.bottom() && next_bounds.bottom() <= size.height);
+    assert!(next_bounds.origin.x >= Points::ZERO && next_bounds.right() <= size.width);
+    assert!(
+        next_text.origin.x >= Points::ZERO
+            && next_text.right() <= size.width
+            && next_text.origin.y >= viewport.bottom()
+            && next_text.bottom() <= size.height,
+        "{next_text:?} must fit below {viewport:?} in {size:?}"
+    );
+    if name == "Kumo" {
+        assert_eq!(offset, Points::ZERO);
+        assert_eq!(heading.origin.y, Points(138.0));
+        assert_eq!(field.origin.y, Points(220.0));
+        assert_eq!(next_text.origin.y, Points(566.0));
+    }
+    let resting = focus_greeting_editor(
+        &mut core,
+        (scroll, editor),
+        (offset, applied),
+        content.height,
+    );
+    assert_greeting_focus_ring(&core, scroll, editor);
+    if size.height <= Points(320.0) && environment.font_scale > 2.0 {
+        assert_greeting_reflows_but_does_not_follow_scroll(
+            &mut core,
+            (scroll, editor),
+            (resting, applied),
+        );
+    }
+}
+
+fn greeting_commit_reveal(
+    core: &mut Core<impl nsh_core::TextEngine>,
+    items: &mut Vec<MountItem>,
+    (offset, applied): (Points, u32),
+) -> (Points, u32) {
+    use nsh_core::{Command, Point};
+
+    welcome_settled(core, items);
+    let scrolls = ready_scrolls(items);
+    match scrolls.as_slice() {
+        [] => (offset, applied),
+        [
+            (
+                id,
+                Command::ScrollTo {
+                    x,
+                    y,
+                    animated: false,
+                },
+            ),
+        ] => {
+            core.set_scroll_offset(*id, Point::new(*x, *y), applied + 1);
+            welcome_settled(core, items);
+            assert_eq!(ready_scrolls(items), scrolls);
+            (*y, applied + 1)
+        }
+        _ => panic!("expected at most one layout reveal: {scrolls:?}"),
+    }
+}
+
+fn assert_greeting_tab_stops(
+    core: &Core<impl nsh_core::TextEngine>,
+    items: &[MountItem],
+    editor: nsh_core::NodeId,
+    next: nsh_core::NodeId,
+) {
+    let order = items
+        .iter()
+        .rev()
+        .find_map(|item| match item {
+            MountItem::TreeOrder(order) => Some(order),
+            _ => None,
+        })
+        .expect("tab traversal order");
+    let stops: Vec<_> = order
+        .iter()
+        .copied()
+        .filter(|node| {
+            *node == editor
+                || items
+                    .iter()
+                    .rev()
+                    .find_map(|item| match item {
+                        MountItem::ViewProps { id, props } if id == node => {
+                            Some(props.focus_stop(core.listens(*node, nsh_core::EventKind::Press)))
+                        }
+                        _ => None,
+                    })
+                    .unwrap_or(false)
+        })
+        .collect();
+    assert_eq!(stops.first(), Some(&editor));
+    assert_eq!(stops.last(), Some(&next));
+}
+
+fn focus_greeting_editor(
+    core: &mut Core<impl nsh_core::TextEngine>,
+    (scroll, editor): (nsh_core::NodeId, nsh_core::NodeId),
+    (offset, applied): (Points, u32),
+    content_height: Points,
+) -> Points {
+    use nsh_core::{EventKind, EventPayload, Point, platform::InputModality};
+
+    let viewport = core.measure(scroll).expect("the body viewport");
+    let field = core.measure(editor).expect("the editor");
+    let top = field.page.y - viewport.page.y;
+    let height = viewport.frame.size.height;
+    let delta = nsh_core::scroll::reveal_focus_delta(top, top + field.frame.size.height, height);
+    let resting = Points(
+        (offset + delta)
+            .0
+            .clamp(0.0, (content_height - height).0.max(0.0)),
+    );
+    core.set_scroll_offset(scroll, Point::new(Points::ZERO, resting), applied);
+    core.set_input_modality(InputModality::Keyboard);
+    core.set_states(editor, nsh_core::tailwind::state::FOCUSED);
+    core.component_event(editor, EventKind::Focus, &EventPayload::None);
+    let mut focused = Vec::new();
+    welcome_settled(core, &mut focused);
+    assert_eq!(ready_scrolls(&focused).as_slice(), &[]);
+    let outline = focused
+        .iter()
+        .rev()
+        .find_map(|item| match item {
+            MountItem::ViewStyle { id, style } if *id == editor => Some(style.outline),
+            _ => None,
+        })
+        .expect("keyboard focus style");
+    assert!(outline.is_visible());
+    assert_eq!(outline.width + outline.offset, Points(4.0));
+    resting
+}
+
+fn assert_greeting_focus_ring(
+    core: &Core<impl nsh_core::TextEngine>,
+    scroll: nsh_core::NodeId,
+    editor: nsh_core::NodeId,
+) {
+    let viewport = core.measure(scroll).expect("the viewport");
+    let field = core.measure(editor).expect("the focused editor");
+    let left = field.page.x - viewport.page.x;
+    let top = field.page.y - viewport.page.y;
+    let gaps = [
+        left,
+        top,
+        viewport.frame.size.width - left - field.frame.size.width,
+        viewport.frame.size.height - top - field.frame.size.height,
+    ];
+    assert!(
+        gaps.into_iter().all(|gap| gap >= Points(4.0)),
+        "{gaps:?} must clear the 4pt focus ring"
+    );
+}
+
+fn assert_greeting_reflows_but_does_not_follow_scroll(
+    core: &mut Core<impl nsh_core::TextEngine>,
+    (scroll, editor): (nsh_core::NodeId, nsh_core::NodeId),
+    position: (Points, u32),
+) {
+    use nsh_core::{EventKind, EventPayload, Point};
+
+    core.input_changed(editor, "W", 1);
+    assert!(core.component_event(
+        editor,
+        EventKind::ChangeText,
+        &EventPayload::Text {
+            text: "W".into(),
+            count: 1,
+            stamp: 0,
+        }
+    ));
+    let mut edited = Vec::new();
+    let (offset, applied) = greeting_commit_reveal(core, &mut edited, position);
+    assert!(
+        offset < position.0,
+        "the shorter heading moves the editor up"
+    );
+    assert_greeting_focus_ring(core, scroll, editor);
+
+    core.set_scroll_offset(scroll, Point::new(Points::ZERO, Points::ZERO), applied);
+    let mut scrolled = Vec::new();
+    welcome_settled(core, &mut scrolled);
+    assert_eq!(ready_scrolls(&scrolled).as_slice(), &[]);
+    let field = core.measure(editor).expect("the same editor");
+    let viewport = core.measure(scroll).expect("the viewport");
+    assert!(field.page.y >= viewport.page.y + viewport.frame.size.height);
+    assert!(
+        ready_text(
+            &scrolled,
+            &catalog().with_names(kumochi_shell_core::strings::Text::OnboardingGreeting, "W")
+        )
+        .is_some()
+    );
 }
 
 #[test]
@@ -2875,7 +3173,7 @@ fn ready_press(core: &mut Core<crate::platform::TextEngine>, button: nsh_core::N
 
 /// Commits until the page is at rest, running what each commit's layout and events owe it, and
 /// adds what that mounted to `items`.
-fn ready_settled(core: &mut Core<crate::platform::TextEngine>, items: &mut Vec<MountItem>) {
+fn welcome_settled(core: &mut Core<impl nsh_core::TextEngine>, items: &mut Vec<MountItem>) {
     use nsh_core::element::JsEvent;
 
     for _ in 0..8 {
@@ -2902,7 +3200,7 @@ fn ready_settled(core: &mut Core<crate::platform::TextEngine>, items: &mut Vec<M
             }
         }
     }
-    panic!("Ready never came to rest");
+    panic!("Welcome never came to rest");
 }
 
 /// The scrolls `items` ask of the platform, in order: of which view, and where to.
@@ -3070,14 +3368,14 @@ fn ready_s_short_tour_scrolls_to_its_tips_and_keeps_its_button_in_view() {
             ..Default::default()
         };
         let (mut core, mut items) = ready_mounted(width, &environment);
-        ready_settled(&mut core, &mut items);
+        welcome_settled(&mut core, &mut items);
         let (tour, body) = (
             ready_button(&items, "Take a short tour"),
             ready_body(&items),
         );
         let idle = items.len();
         ready_press(&mut core, tour);
-        ready_settled(&mut core, &mut items);
+        welcome_settled(&mut core, &mut items);
         let [_, region] = tip_a_reader_hears(&items, idle, READY_TIPS);
         let [button, shown] = [tour, body].map(|node| welcome_frame_in_window(&items, node));
         the_page_keeps_the_tour_in_view(
@@ -3093,7 +3391,7 @@ fn ready_s_short_tour_scrolls_to_its_tips_and_keeps_its_button_in_view() {
         core.set_scroll_offset(body, nsh_core::geometry::Point::default(), applied);
         let settled = items.len();
         core.set_viewport(Size::new(Points(width - 40.0), Points(520.0)));
-        ready_settled(&mut core, &mut items);
+        welcome_settled(&mut core, &mut items);
         let [_, region] = tip_a_reader_hears(&items, idle, READY_TIPS);
         let shown = welcome_frame_in_window(&items, body);
         assert_eq!(
@@ -3126,7 +3424,7 @@ fn hiding_ready_s_short_tour_leaves_the_page_where_it_is() {
         ..Default::default()
     };
     let (mut core, mut items) = ready_mounted(360.0, &environment);
-    ready_settled(&mut core, &mut items);
+    welcome_settled(&mut core, &mut items);
     let (tour, body) = (
         ready_button(&items, "Take a short tour"),
         ready_body(&items),
@@ -3141,7 +3439,7 @@ fn hiding_ready_s_short_tour_leaves_the_page_where_it_is() {
     };
     let height = Points(620.0) + past(&items) - Points(80.0);
     core.set_viewport(Size::new(Points(360.0), height));
-    ready_settled(&mut core, &mut items);
+    welcome_settled(&mut core, &mut items);
     let short = past(&items);
     assert!(
         short > Points(40.0),
@@ -3152,7 +3450,7 @@ fn hiding_ready_s_short_tour_leaves_the_page_where_it_is() {
     // and from the tips' end, which it hasn't.
     for read_to in [None, Some(Points(20.0)), Some(Points(f32::INFINITY))] {
         ready_press(&mut core, tour);
-        ready_settled(&mut core, &mut items);
+        welcome_settled(&mut core, &mut items);
         let long = past(&items);
         assert!(long > short, "the tips make the page longer: {long:?}");
         let at = read_to.map_or(Points(0.0), |to| Points(to.0.min(long.0)));
@@ -3164,11 +3462,11 @@ fn hiding_ready_s_short_tour_leaves_the_page_where_it_is() {
                 EventKind::Scroll,
                 &EventPayload::Scroll(point(Points(0.0), at)),
             );
-            ready_settled(&mut core, &mut items);
+            welcome_settled(&mut core, &mut items);
         }
         let shown = items.len();
         ready_press(&mut core, tour);
-        ready_settled(&mut core, &mut items);
+        welcome_settled(&mut core, &mut items);
         let stay = nsh_core::Command::ScrollTo {
             x: Points(0.0),
             y: at,

@@ -1,13 +1,14 @@
 //! A settled answer drawn as rich text: the pin's Markdown view over the stored text, with every way
 //! that text could reach outside the app closed or routed through Kumochi's own checks.
 
+use std::collections::BTreeMap;
 use std::ops::Range;
 use std::rc::Rc;
 use std::time::Duration;
 
 use kumochi_shell_core::strings::{Strings, Text};
 use kumochi_shell_core::threads::chat::RowKey;
-use nsh_base::text_view::{Block, Document, Image, Inline, Parser};
+use nsh_base::text_view::{Block, CustomNode, Document, Image, Inline, Parser};
 use nsh_base::{
     MarkdownOptions, TextViewClasses, TextViewCodeAction, TextViewCodeActionEvent,
     TextViewContextMenuSelectEvent, TextViewImageContext, TextViewLinkPressEvent, TextViewLinks,
@@ -16,9 +17,10 @@ use nsh_base::{
 use nsh_core::LiveRegion;
 use nsh_core::canvas::{LineCap, LineJoin};
 use nsh_core::element::{
-    Accessible, AdaptiveColor, ClipboardWrite, InContext, IntoElement, Memo, Painter,
-    ParentElement, SharedString, Signal, Styled, canvas, color, computed, dynamic, each, open_url,
-    provide_context, px, relative, set_clipboard_text, set_timeout, signal, spawn, text, view,
+    Accessible, AdaptiveColor, ClipboardWrite, FluentBuilder, InContext, IntoElement, Memo,
+    Painter, ParentElement, SharedString, Signal, Styled, canvas, color, computed, dynamic, each,
+    open_url, provide_context, px, relative, set_clipboard_text, set_timeout, signal, spawn, text,
+    untracked, view,
 };
 use nsh_core::geometry::{Length, bounds, point, size};
 
@@ -29,6 +31,8 @@ use crate::ui::theme::{Size, Tone, length};
 
 #[path = "answer/diagram.rs"]
 mod diagram;
+#[path = "answer/picture.rs"]
+pub(super) mod picture;
 
 /// The schemes an answer's link may open; the app's `openUrl` grant holds the same.
 pub(crate) const LINK_SCHEMES: [&str; 3] = ["https", "http", "mailto"];
@@ -134,10 +138,32 @@ fn options() -> MarkdownOptions {
 /// The answer's Markdown read once, for the view that shows it and the name a reader hears
 /// (its `plain_text`, without the marks).
 pub(super) fn read(markdown: &str) -> Document {
+    let mut document = parsed(markdown);
+    diagram::number(&mut document);
+    document
+}
+
+fn parsed(markdown: &str) -> Document {
     Parser::new()
         .options(options())
         .plugin(diagram::Finished)
         .markdown(markdown)
+}
+
+/// How many SVGs of `markdown` count toward the two its answer may show as pictures.
+fn drawable(markdown: &str) -> usize {
+    if !["```", "~~~"].iter().any(|fence| markdown.contains(fence)) {
+        return 0;
+    }
+    diagram::number(&mut parsed(markdown))
+}
+
+/// The pictures an answer's row shows now: their names, by their diagrams' places in the row.
+pub(super) type Names = Signal<BTreeMap<usize, String>>;
+
+/// What a reader hears of a settled answer, which is what its row shows.
+pub(super) fn spoken(document: &Document, names: Names) -> String {
+    names.with(|names| diagram::spoken(document, names))
 }
 
 /// A settled row's answer, read again only when its body changes.
@@ -153,6 +179,7 @@ pub(super) fn rich<S>(
     strings: &Rc<Strings>,
     conversation: super::Conversation,
     key: RowKey,
+    names: Names,
     send: S,
 ) -> impl IntoElement + use<S>
 where
@@ -164,7 +191,14 @@ where
     let preview_strings = Rc::clone(strings);
     view()
         .child(formatted(
-            Source::Settled(document),
+            Source::Settled(
+                document,
+                picture::Row {
+                    conversation,
+                    key,
+                    names,
+                },
+            ),
             strings,
             notes,
             move |url| {
@@ -202,7 +236,7 @@ pub(super) fn prefix(
 }
 
 enum Source {
-    Settled(Memo<Document>),
+    Settled(Memo<Document>, picture::Row),
     Prefix(SharedString, f32),
 }
 
@@ -273,11 +307,18 @@ where
             .with_label(strings.get(Text::ChatCopyLink)),
     ];
     let body = match source {
-        Source::Settled(document) => {
+        Source::Settled(document, row) => {
             menu.push(
                 TextViewMenuItem::new(LOAD_PREVIEW).with_label(strings.get(Text::ChatLoadPreview)),
             );
-            text_view().document(move || Some(document.with(Clone::clone)))
+            let card_strings = Rc::clone(strings);
+            text_view()
+                .document(move || Some(document.with(Clone::clone)))
+                .when(row.conversation.pictures.on(), |answer| {
+                    answer.render_custom(move |node: &CustomNode| {
+                        picture::card(node, row, &card_strings, notes)
+                    })
+                })
         }
         Source::Prefix(markdown, top) => text_view()
             .mt(px(top))
@@ -339,6 +380,22 @@ where
         .text_size(|| px(length(Size::TextBody, 14.0)))
         .line_height(|| px(length(Size::LeadingBody, 20.0)))
         .text_color(|| theme().foreground)
+}
+
+/// How many SVGs the rows above `key`'s hold of its answer, or None while its first rows may not be
+/// loaded. Those rows are settled, so each is read once.
+fn drawable_above(conversation: super::Conversation, key: RowKey) -> Memo<Option<usize>> {
+    let rows = computed(move || {
+        conversation.page.with(|_| ());
+        conversation
+            .chat
+            .with(|chat| chat.read(|threads, rows, _| rows.answer_above(threads, key)))
+    });
+    computed(move || {
+        let rows = rows.get()?;
+        let count = |&row: &RowKey| drawable(&untracked(|| conversation.body(row)).0);
+        Some(rows.iter().map(count).sum())
+    })
 }
 
 /// The previews of the links asked about in this answer, under its text.
@@ -610,6 +667,7 @@ mod tests {
             strings,
             super::super::Conversation::new(Chat::default()),
             RowKey::Answer(kumochi_protocol::message::RunId(0)),
+            signal(BTreeMap::new()),
             |_| {},
         )
     }
@@ -866,5 +924,25 @@ mod tests {
         );
         assert_eq!(read("<b>raw</b>").plain_text(), "<b>raw</b>");
         assert_eq!(read("").plain_text(), "");
+    }
+
+    #[test]
+    fn markdown_reads_a_different_list_after_an_open_fence() {
+        let answer = read("1. Run this:\n   ```sh\n   npm i\n- Then restart\n");
+        assert!(matches!(
+            &answer.blocks[..],
+            [
+                Block::List { ordered: true, .. },
+                Block::List { ordered: false, .. }
+            ]
+        ));
+        assert_eq!(answer.plain_text(), "Run this:\nnpm i\n\nThen restart");
+    }
+
+    #[test]
+    fn markdown_keeps_an_autolink_in_a_heading_after_a_stray_underline() {
+        let answer = read("Notes\n===\n===\n<https://example.test>\n-");
+        assert_eq!(answer.plain_text(), "Notes\n\n=== https://example.test");
+        assert_eq!(link_urls(&answer), ["https://example.test"]);
     }
 }

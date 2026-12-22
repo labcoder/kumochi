@@ -1,8 +1,8 @@
 # SVG blocks in answers
 
 `shell-core::svg_check` decides whether an SVG block in a model's answer may be drawn. It is
-pure: no UI framework, no I/O. The checker is not yet wired into chat. When wired, a block it
-refuses stays a normal code block. It is the first of two layers; the second is the renderer's
+pure: no UI framework, no I/O. Chat runs it off the UI thread before each drawing, while
+`DIAGRAM_PICTURES` is on; a block it refuses stays a normal code block. It is the first of two layers; the second is the renderer's
 own bounds (no resources folder, no `<image>` fetches, no script engine, bounded raster). The
 checker rejects scripts and external references and limits expansion of local references.
 It can't bound the drawing's cost: a short dashed line can take seconds and hundreds of
@@ -14,17 +14,19 @@ a word, and the checker refuses the ones listed below; the source stays the auth
 
 ```mermaid
 flowchart LR
-  svg[SVG block source] --> budget[AnswerBudget::check: first two blocks]
-  budget --> check[check: allowlist and limits]
+  svg[SVG block source] --> count[answer::diagram: the answer's first two]
+  count --> check[check: allowlist and limits]
   check -->|CheckedSvg| draw[renderer draws it]
   check -->|SvgRefusal| code[stays a code block]
-  budget -->|TooManyBlocks| code
+  count -->|a later one| code
 ```
 
 ## The check
 
-`AnswerBudget` checks at most two blocks per answer; a refused block counts, so an answer can't
-buy more parses. `check` refuses with a `SvgRefusal`, which names a kind and never any text:
+Only an answer's first two finished blocks (`MAX_BLOCKS_PER_ANSWER`) are ever checked. They count in
+the order they are written, across the rows work splits the answer into, since cards ask in the
+order they are seen. A refused block counts, so an answer can't buy more checks. `CheckedSvg::title` gives the SVG's own
+title on one line, for a screen reader. `check` refuses with a `SvgRefusal`, which names a kind and never any text:
 
 | Rule | Refusal |
 |---|---|

@@ -63,7 +63,9 @@ use super::backstop::{Backstop, Order};
 use super::capture::{
     Answer, Ask, Capture, Held, Op as CaptureOp, Refusal, Reply, Route as Toward, Stand,
 };
-use crate::drawing::{Anchor, Bound, DismissChoice, DismissOffer, Drawings, Driver, Events};
+use crate::drawing::{
+    Anchor, Bound, DismissChoice, DismissOffer, Drawings, Driver, Events, ReleaseTarget,
+};
 use crate::platform::erase::{Page, Press, Screen};
 use crate::platform::shortcut::{
     Event as ShortcutEvent, Lease as ShortcutLease, PairedLease, Section as ShortcutSection,
@@ -453,6 +455,8 @@ pub(crate) enum HoldKey {
     End {
         gesture: GestureId,
         cancelled: bool,
+        /// The native edge, before this event waited on the pump's route.
+        released_at: Instant,
         qpc: u64,
         /// Where the pointer was as the keys came up; none for an end the keys didn't see.
         pointer: Option<ReleasePointer>,
@@ -607,7 +611,7 @@ pub(crate) enum WindowAsk {
 
 /// Whether the hold a capture is for was admitted as a screen hold, or a typed send's check
 /// asked for the screen.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 enum Admission {
     /// Only the tests ask for a capture no hold admitted.
     #[cfg_attr(
@@ -615,7 +619,7 @@ enum Admission {
         expect(dead_code, reason = "every capture here is a screen hold's release")
     )]
     NoVoiceOwner,
-    Screen(TalkHeld),
+    Screen(TalkHeld, Option<ReleaseTarget>),
     /// A typed send's: no talk key is down through it.
     Typed,
 }
@@ -658,6 +662,7 @@ struct ReleaseWatch {
     display: Changed,
     unchanged: Unchanged,
     phase: WatchPhase,
+    target: Option<ReleaseTarget>,
 }
 
 /// What says the screen hasn't changed since a release, chosen once per release.
@@ -1171,9 +1176,13 @@ impl Shell {
     /// One of the drawing stage's events; its warm, or its stop, may be what the replay's question
     /// waits for.
     pub(crate) fn stage(&mut self, event: StageEvent) {
+        self.stage_at(event, Instant::now());
+    }
+
+    fn stage_at(&mut self, event: StageEvent, now: Instant) {
         self.drive(|driver| driver.stage(event));
-        let now = Instant::now();
         self.clear_left_over(now);
+        self.settle_picture(now);
         self.follow_panel_placement(now);
         self.ask_fixture();
     }
@@ -1197,12 +1206,14 @@ impl Shell {
             reason = "the method's path fixes the driver's lifetime before the borrow names it"
         )]
         self.drive(|driver| driver.stage_ended());
+        self.settle_picture(Instant::now());
         self.ask_fixture();
     }
 
     /// The drawing's deadline came.
     pub(crate) fn due(&mut self, now: Instant) {
         self.drive(|driver| driver.due(now));
+        self.settle_picture(now);
         self.follow_panel_placement(now);
     }
 
@@ -1218,13 +1229,16 @@ impl Shell {
         at.flatten()
             .into_iter()
             .chain(self.follow_panel_placement(Instant::now()))
+            .chain(self.picture_due())
             .min()
     }
 
     fn fine_drawing_wait(&self, at: Instant) -> bool {
         match &self.scenes {
             Scenes::Drawn(drawings) => {
-                drawings.fine_deadline(self.session.as_ref().map(Session::generation)) == Some(at)
+                self.frozen_picture_pending()
+                    || drawings.fine_deadline(self.session.as_ref().map(Session::generation))
+                        == Some(at)
             }
             Scenes::Refused(_) => false,
         }
@@ -1646,6 +1660,7 @@ impl Shell {
                 self.capture.revoke();
                 // A display placed again changed the screen under any marks, whatever it reads now.
                 if self.display.replace(display).is_some() {
+                    self.stop_line();
                     #[expect(
                         clippy::redundant_closure_for_method_calls,
                         reason = "the method's path fixes the driver's lifetime before the borrow names it"
@@ -1763,6 +1778,7 @@ impl Shell {
         let post = next.map(|request| self.post(request));
         self.publish_shortcut();
         self.screen_moved();
+        self.settle_picture(now);
         self.excluding(now);
         self.hold_settle(now);
         self.tell_kumo(now);
@@ -2241,9 +2257,9 @@ impl Shell {
         admitted: Admission,
         now: Instant,
     ) -> Result<(), Refusal> {
-        let held = match admitted {
-            Admission::Screen(held) => held,
-            Admission::Typed => TalkHeld::default(),
+        let (held, target) = match admitted {
+            Admission::Screen(held, target) => (held, target),
+            Admission::Typed => (TalkHeld::default(), None),
             Admission::NoVoiceOwner => return Err(Refusal::NoAdmission),
         };
         if self.quit || self.peek.is_none() {
@@ -2285,6 +2301,7 @@ impl Shell {
                 Scenes::Refused(_) => Unchanged::Own(Changed::default()),
             },
             phase: WatchPhase::Covering(held, None),
+            target,
         });
         self.excluding(now);
         Ok(())
@@ -2322,7 +2339,13 @@ impl Shell {
             (self.watch_failed, FailureReason::ScreenWatchNotStarted),
             (!self.keys.heard(), FailureReason::ScreenKeysLost),
             (watch.display.is_set(), FailureReason::ScreenDisplayChanged),
-            (!unchanged, FailureReason::ScreenWatchChanged),
+            (
+                !unchanged
+                    || watch.target.is_some_and(|target| {
+                        !matches!(&self.scenes, Scenes::Drawn(drawings) if drawings.release_current(target))
+                    }),
+                FailureReason::ScreenWatchChanged,
+            ),
             (
                 !self.session.as_ref().is_some_and(Session::open),
                 FailureReason::ScreenSessionClosed,
@@ -2352,6 +2375,7 @@ impl Shell {
         };
         let live = (watch.phase.gesture()).is_none_or(|gesture| self.hold.state.live(gesture));
         if live
+            && self.watch_holds(&watch).is_ok()
             && matches!(watch.phase, WatchPhase::Covering(..))
             && self.capture.stand() == Stand::Acquiring
         {
@@ -2365,12 +2389,14 @@ impl Shell {
         };
         if current.is_ok() {
             if let WatchPhase::Covering(held, ticket) = watch.phase {
-                let ticket = match ticket {
-                    Some(ticket) => match self.hold_covered(ticket, Ok(watch.lease), now) {
-                        Some(ticket) => Some(ticket),
-                        None => return self.capture.revoke(),
-                    },
-                    None => None,
+                let ticket = if let Some(ticket) = ticket {
+                    let Some(covered) = self.hold_covered(ticket, Ok(watch.lease), now) else {
+                        self.fade_picture(watch.input, now);
+                        return self.capture.revoke();
+                    };
+                    Some(covered)
+                } else {
+                    None
                 };
                 if let CaptureFor::Turn(turn) = watch.input
                     && !self.typed_covered(turn)
@@ -2408,6 +2434,7 @@ impl Shell {
             return;
         }
         let started = !matches!(watch.phase, WatchPhase::Covering(..));
+        self.fade_picture(watch.input, now);
         match watch.phase {
             WatchPhase::Covering(_, Some(ticket)) => {
                 self.hold_covered(ticket, Err(Error::Busy), now);
@@ -2631,6 +2658,7 @@ impl Shell {
                     DataToShell::Models {
                         connection,
                         ref models,
+                        ref images,
                     },
                 ..
             } if self
@@ -2639,6 +2667,7 @@ impl Shell {
                 .is_some_and(|session| session.generation() == generation) =>
             {
                 self.prefs.set_models(connection, models.clone());
+                self.prefs.set_image_models(connection, images.clone());
                 self.chat.set_models(self.prefs.model_choices());
                 self.screen_recheck();
             }
@@ -3285,7 +3314,7 @@ pub(crate) async fn run<F: Future<Output = ()>>(
                 settle(&mut shell, &mut act, &mut post);
             }
             Heard::Due => {
-                wake.clear(due.as_mut());
+                wake.disarm(due.as_mut());
                 shell.due(Instant::now());
                 wake.settle(&mut shell, due.as_mut());
                 settle(&mut shell, &mut act, &mut post);
@@ -3345,21 +3374,27 @@ impl<T: Fn(Instant) -> F, F: Future<Output = ()>> Wake<'_, T> {
     /// Settles the drawing; rearms only when the deadline or its precision changes.
     fn settle(&mut self, shell: &mut Shell, mut due: Pin<&mut Option<F>>) {
         let next = shell.drawn().map(|at| (at, shell.fine_drawing_wait(at)));
-        let Some(timer) = self.timer.filter(|_| next != self.armed) else {
+        let Some(timer) = self.timer else {
             return;
         };
-        self.clear(due.as_mut());
-        self.armed = next;
-        if let Some((at, fine)) = next {
+        let fine = next.is_some_and(|(_, fine)| fine);
+        if fine != self.fine.is_some() {
             self.fine = fine.then(Os::fine);
-            due.set(Some(timer(at)));
+        }
+        if next != self.armed {
+            self.armed = next;
+            due.set(next.map(|(at, _)| timer(at)));
         }
     }
 
-    fn clear(&mut self, mut due: Pin<&mut Option<F>>) {
+    fn disarm(&mut self, mut due: Pin<&mut Option<F>>) {
         due.set(None);
-        self.fine = None;
         self.armed = None;
+    }
+
+    fn clear(&mut self, due: Pin<&mut Option<F>>) {
+        self.disarm(due);
+        self.fine = None;
     }
 }
 

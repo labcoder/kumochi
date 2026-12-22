@@ -18,13 +18,15 @@ pub use event::{
     BatchLease, Event, EventSink, FrameLease, HostEnd, HostFailure, HostId, Open, OpenFailure,
     Opened, Report, RequestId, Stack, SubmissionId, Tick,
 };
-pub(crate) use event::{Control, Inbox, Sight, Submission, Visibility, fresh, queues};
-pub(crate) use frame::LineBuf;
+pub(crate) use event::{
+    Control, Inbox, Sight, Submission, Visibility, Warm, Warmth, fresh, queues,
+};
 /// The stage's overlap test, re-exported so a test can pin it to the scene's own.
 #[cfg(test)]
 pub(crate) use frame::overlaps;
 pub(crate) use frame::{Card, Carded};
-pub use frame::{FrameBuf, Line, Picture, Record, Swap};
+pub use frame::{FrameBuf, HoldLine, Line, Picture, Record, Swap};
+pub(crate) use frame::{HoldPaint, LineBuf};
 #[cfg(test)]
 pub(crate) use gpu::label_words;
 pub use gpu::{Built, Drawn, Gpu, GpuFailure, Page, Released, Surface, Target, View};
@@ -45,7 +47,7 @@ pub use mesh::{Layer, Mesh, Piece, Vertex};
 #[cfg(test)]
 pub(crate) use platform::Timer;
 pub use platform::{HOSTS, retire_all};
-pub(crate) use platform::{Raster, Shaper, Signal, Weight};
+pub(crate) use platform::{RETIRE_PROOF_GRACE, Raster, Shaper, Signal, Weight};
 #[cfg(all(test, windows))]
 pub(crate) use platform::{
     Visual, Window, Woke, dispatch, join, leave, probe, read_source, refresh, wait,
@@ -54,6 +56,8 @@ pub(crate) use platform::{
 pub(crate) use show::Geometry;
 pub use show::Outcome;
 pub(crate) use show::Show;
+#[cfg(all(test, windows))]
+pub(crate) use thread::RETIRE_WAIT;
 pub(crate) use thread::run;
 #[cfg(all(test, windows))]
 pub(crate) use thread::{HIDDEN, HOOK, NO_IMAGE, RELEASED, Step, TRACE, count};

@@ -13,6 +13,8 @@ use crate::{
 };
 use std::{collections::BTreeMap, sync::Arc};
 
+pub(super) mod clearance;
+
 /// Where a ray from `rect`'s center toward `toward` leaves the outline of the node `id`: its
 /// diamond or ellipse inscribed in `rect`, else `rect` itself.
 fn port(state: &LayoutState, id: &crate::WireId, rect: Rect, toward: Vec2) -> Vec2 {
@@ -38,14 +40,14 @@ fn port(state: &LayoutState, id: &crate::WireId, rect: Rect, toward: Vec2) -> Ve
     }
 }
 
-pub(super) fn build(
+pub(super) fn build<'a>(
     source: &Arc<Op>,
     handle: Handle,
-    parent: Option<Handle>,
-    direction: Direction,
+    (parent, direction): (Option<Handle>, Direction),
     state: &LayoutState,
     build: &mut Build<'_>,
     cached: Option<&Placed>,
+    siblings: impl IntoIterator<Item = &'a WireId>,
 ) -> Result<Placed, PrepareError> {
     let Op::Edge(edge) = &**source else {
         unreachable!("edge builder receives an edge");
@@ -66,7 +68,12 @@ pub(super) fn build(
         };
         Arc::clone(points)
     } else {
-        curve([a, b], direction, 0.0)
+        let bow = if edge.label.is_none() {
+            skipped_bow(state, edge, [a, b], parent, direction, siblings)?
+        } else {
+            0.0
+        };
+        curve([a, b], direction, bow)
     };
     let (head, thick) = match state.extra(handle) {
         Some(Extra::Link { head, thick }) => (*head, *thick),
@@ -292,15 +299,27 @@ pub(super) struct Label {
     pub opposite: Option<Handle>,
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "the indexed edge pairs and labels are updated in one routing pass"
+)]
 pub(super) fn route(
     state: &mut LayoutState,
     build: &Build<'_>,
-) -> Result<Vec<Label>, PrepareError> {
+) -> Result<(Vec<Label>, Vec<Handle>), PrepareError> {
     let mut pairs = BTreeMap::<_, Vec<_>>::new();
     let mut incident = BTreeMap::new();
+    let mut nodes = BTreeMap::<_, Vec<_>>::new();
     let mut labels = Vec::new();
+    let mut skipped = Vec::new();
     for (id, object) in &state.objects {
         let Op::Edge(edge) = &*object.source else {
+            if matches!(&*object.source, Op::Node(_)) {
+                nodes
+                    .entry(object.item.parent)
+                    .or_default()
+                    .push(&state.handles[&object.item.handle]);
+            }
             continue;
         };
         if edge.label.is_some() {
@@ -326,6 +345,7 @@ pub(super) fn route(
         }
     }
     for ((from, to), ids) in pairs {
+        let siblings = nodes.get(&state.objects[from].item.parent);
         let lane_height = ids
             .iter()
             .filter_map(|&id| chip_size(&state.objects[id]))
@@ -351,19 +371,38 @@ pub(super) fn route(
                 unreachable!("edge pair")
             };
             let direction = object.edge_direction;
-            let from = reference(state, &edge.from, object.item.parent)?;
-            let to = reference(state, &edge.to, object.item.parent)?;
+            let parent = object.item.parent;
             let is_loop = edge.from == edge.to;
-            let bow = if parallel && !is_loop {
+            let bow = if is_loop {
+                0.0
+            } else if parallel {
+                let from = reference(state, &edge.from, parent)?;
+                let to = reference(state, &edge.to, parent)?;
                 let lane = f32::from(u16::try_from(index / 2 + 1).expect("edge cap fits u16"));
                 lane_bow(from, to, direction) * lane * if index % 2 == 0 { -1.0 } else { 1.0 }
             } else {
-                skipped_bow(state, object, direction)?
+                let bow = skipped_bow(
+                    state,
+                    edge,
+                    object.anchors,
+                    parent,
+                    direction,
+                    siblings.into_iter().flatten().copied(),
+                )?;
+                if bow != 0.0 && edge.label.is_none() {
+                    skipped.push(object.item.handle);
+                }
+                bow
             };
             let chip_size = chip_size(object);
             let points = if is_loop {
                 // shortcut: the node-only fit can leave long loop labels past the host's right edge; include edge bounds or flip lanes when the native painter proves clipping.
-                self_loop(from, chip_size, lane_height, index)
+                self_loop(
+                    reference(state, &edge.from, parent)?,
+                    chip_size,
+                    lane_height,
+                    index,
+                )
             } else if let Some(shift) = shift {
                 if let Ok(i) = labels.binary_search_by(|label| label.id.cmp(id)) {
                     labels[i].opposite = Some(state.objects[ids[1 - index]].item.handle);
@@ -380,7 +419,8 @@ pub(super) fn route(
             }
         }
     }
-    Ok(labels)
+    skipped.sort_unstable();
+    Ok((labels, skipped))
 }
 
 fn head_style(state: &LayoutState, handle: Handle) -> Head {
@@ -509,24 +549,17 @@ fn repaint_curve(
     })
 }
 
-fn skipped_bow(
+fn skipped_bow<'a>(
     state: &LayoutState,
-    object: &Placed,
+    edge: &crate::record::Edge,
+    [a, b]: [Vec2; 2],
+    parent: Option<Handle>,
     direction: Direction,
+    siblings: impl IntoIterator<Item = &'a WireId>,
 ) -> Result<f32, PrepareError> {
-    let Op::Edge(edge) = &*object.source else {
-        unreachable!("edge bow")
-    };
     let from = &state.objects[&edge.from];
     let to = &state.objects[&edge.to];
-    let [a, b] = object.anchors;
-    let straight = if direction == Direction::Right {
-        (a.y - b.y).abs() <= f32::EPSILON
-    } else {
-        (a.x - b.x).abs() <= f32::EPSILON
-    };
-    if edge.label.is_none()
-        || !straight
+    if !aligned([a, b], direction)
         || from.item.parent != to.item.parent
         || from
             .rank
@@ -535,34 +568,50 @@ fn skipped_bow(
     {
         return Ok(0.0);
     }
+    let axes = |p: Vec2| match direction {
+        Direction::Right => p,
+        Direction::Down => Vec2::new(p.y, p.x),
+    };
+    let siblings = siblings.into_iter().filter(|&id| {
+        id != &edge.from
+            && id != &edge.to
+            && state.objects.get(id).is_some_and(|node| {
+                node.item.parent == from.item.parent
+                    && matches!(&*node.source, Op::Node(_))
+                    && (edge.label.is_some() || node.item.opacity > 0.0)
+            })
+    });
+    let obstacles = siblings.map(|id| reference(state, id, parent));
+    if edge.label.is_none() {
+        return clearance::aligned(
+            [a, b].map(axes),
+            obstacles.map(|bounds| {
+                bounds.map(|rect| Rect {
+                    origin: axes(rect.origin),
+                    size: axes(rect.size),
+                })
+            }),
+        );
+    }
     let span = Rect::centered(
         (a + b) * 0.5,
         Vec2::new((b.x - a.x).abs(), (b.y - a.y).abs()),
     );
-    let mut extent = 0.0_f32;
-    for (id, node) in &state.objects {
-        if id == &edge.from
-            || id == &edge.to
-            || node.item.parent != from.item.parent
-            || !matches!(&*node.source, Op::Node(_))
-        {
-            continue;
-        }
-        let bounds = reference(state, id, object.item.parent)?;
+    let mut bow = 0.0_f32;
+    for bounds in obstacles {
+        let bounds = bounds?;
         if span.intersects(bounds) {
-            extent = extent.max(if direction == Direction::Right {
-                bounds.size.y
-            } else {
-                bounds.size.x
-            });
+            bow = bow.max(axes(bounds.size).y * 0.5 + 12.0);
         }
     }
-    // shortcut: only straight skipped-rank links and parallel pairs bow; general node/title routing waits until after D1.
-    Ok(if extent > 0.0 {
-        -(extent * 0.5 + 12.0)
-    } else {
-        0.0
-    })
+    Ok(-bow)
+}
+
+fn aligned([a, b]: [Vec2; 2], direction: Direction) -> bool {
+    match direction {
+        Direction::Right => (a.y - b.y).abs() <= f32::EPSILON,
+        Direction::Down => (a.x - b.x).abs() <= f32::EPSILON,
+    }
 }
 
 #[cfg(test)]

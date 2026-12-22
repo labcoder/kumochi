@@ -20,7 +20,7 @@ use kumochi_protocol::message::{ConnectionKind, Effort, ModelChoice, ModelSlug};
 use kumochi_scene::record::Surface;
 use kumochi_scene::{
     Admission, ErrorCode, GlobalBudget, Record, SceneState, StepError, TokenError, Tokenizer,
-    parse_screen_draw_record, refuse_three_dimensional,
+    parse_screen_draw_record_at, refuse_three_dimensional,
 };
 use zeroize::Zeroizing;
 
@@ -158,7 +158,7 @@ fn check(arguments: &[u8]) -> Verdict {
     let mut ended = false;
     loop {
         let parsed = match tokenizer.next(&mut rest) {
-            Ok(Some(record)) => parse_screen_draw_record(record.bytes),
+            Ok(Some(record)) => parse_screen_draw_record_at(record.bytes, record.index),
             Ok(None) => match tokenizer.finish() {
                 Ok(()) => break,
                 Err(error) => return token(error),

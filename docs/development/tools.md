@@ -165,8 +165,34 @@ for the caller's key. The reducer takes the typed records from complete prefligh
 decoding them again. It checks its current canvas policy in record order, then admits each
 record semantically; either check can stop a call after earlier steps have committed.
 
+Both complete and streamed calls fill in missing step and edge ids before admission.
+The parser tracks which ids were omitted and assigns placeholders based on the canonical
+record, its position, and the edge's put slot. The drawing reducer scopes these placeholders
+to the stored run and call identity before admission. Retrying the same call resolves the same
+ids, while deliberately repeating an anonymous step in a new call creates a fresh step.
+Screen mark coordinates never feed either fingerprint. Explicit ids and the scene's
+duplicate and reuse checks still apply; a later change needs a new step id or no written id.
+Only the resulting ordinary v1 record is written, not a new record type.
+
+The small local drawing adapter (`drawing/small.rs`) is currently test-only, with no tool offered.
+It expands links or shape presets into the same complete draw records. Labels identify boxes
+exactly, and numbered stages become ordinary steps. Empty lists are ignored; when both lists
+contain items, links win and the result says so. Adding a link already in the diagram writes
+nothing. A text shape is merged only when it repeats exactly one shape label at the same position.
+The adapter uses the current scene's live objects for additions, so existing boxes and links
+keep their IDs. Local models often can't change or remove part of a drawing correctly. The small
+form does not remove anything in place. An explicit `redraw: true` takes a nonempty final diagram
+in one stage and plans a fresh scene rather than deleting any old objects. If the list already
+includes every current box and arrow, it is just an addition. A redraw that would lose styling
+or other unsupported details is refused. An empty list never clears a drawing.
+Colour aliases decode to existing palette tokens: `yellow` to `amber`, `grey` to `gray`,
+`brown` to `orange`, `navy` to `blue` and `cyan` to `teal`. A saved overlay keeps its original
+canvas when a continuation restates `size`; the screen still requires its stamped size.
+
 After `drawn`, a result names the drawn steps holding a label the shell may cut to fit its label
-page, as `; labels cut to fit: [...]`, step ids only ([scene.md](scene.md#the-brains-count)).
+page, as `; labels cut to fit: [...]` ([scene.md](scene.md#the-brains-count)). Drawn steps,
+cut-label notices and step errors use written ids where given, otherwise the step's position
+in the call. The result never quotes a generated step id.
 
 A call that drew every record ends with `; complete: drawn lists step ids, not object ids; every
 object those steps put was accepted for drawing; don't add an unsolicited recap of the drawing,
@@ -353,8 +379,9 @@ preflight and prompt offer the overlay and the screen.
   permission to draw can be withdrawn after the boxes exist. It reads the whole envelope first and
   parses each record as the reducer does: a call that opens with a `begin` and names no screen
   surface is stored as it came, box targets included; one screen scene, a screen `begin`, steps
-  that pass both `scene::screen::admit` and `scene::screen::check_authored_style`, and one `end`
-  last, keeps its records with every box replaced. Anything else, such as unreadable arguments,
+  that pass both `scene::screen::admit` and `scene::screen::check_authored_style`, and an optional
+  `end` last, keeps its records with every box replaced. Omitted ids stay omitted in this model
+  history, while the stored scene steps keep their admitted ids. Anything else, such as unreadable arguments,
   content after the records array, a second `begin`, an early `end`, or an unsupported screen
   field, is stored as `{"records":[]}`. Other runs store their items as they came. Every result of
   a call in a screen scene ends with "the marks' positions are not kept after this turn".

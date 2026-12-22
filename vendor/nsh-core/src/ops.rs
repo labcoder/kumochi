@@ -3710,6 +3710,32 @@ pub struct StampedValue {
     pub stamp: u64,
 }
 
+/// What an app's value does to an input, on every platform.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ValueFate {
+    /// The input already shows the text: it takes the stamp and nothing else.
+    Shown,
+    /// The input shows the text from now on.
+    Apply,
+    /// The user typed since the app saw the input's edits: it keeps its text and its stamp, and
+    /// reports nothing again (it reported that text already).
+    Stale,
+}
+
+impl ValueFate {
+    /// A value sent when the core had seen `count` of the input's edits, to an input the user
+    /// edited `typed` times; `equal` when the input already shows its text.
+    pub fn of(count: u32, typed: u32, equal: bool) -> Self {
+        if equal {
+            Self::Shown
+        } else if count < typed {
+            Self::Stale
+        } else {
+            Self::Apply
+        }
+    }
+}
+
 /// An edit of an input bound with [`StampedValue`]: its whole text, and the stamp of the last
 /// value the input showed when the user made it.
 #[derive(Clone, PartialEq, Eq)]

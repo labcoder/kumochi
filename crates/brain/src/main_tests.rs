@@ -42,7 +42,7 @@ fn scoped_gate_requires_one_canonical_shell_pid_and_no_other_mode() {
 }
 
 #[test]
-fn a_scoped_gate_brain_runs_only_its_shell_or_that_shells_sealing_worker() {
+fn a_scoped_gate_brain_runs_only_its_shell_or_that_shells_contained_workers() {
     let parse = |args: &[&str]| {
         let args: Vec<std::ffi::OsString> = args.iter().map(Into::into).collect();
         super::gated(&args)
@@ -56,10 +56,12 @@ fn a_scoped_gate_brain_runs_only_its_shell_or_that_shells_sealing_worker() {
         parse(&[constants::SEAL_WORKER_ARG]),
         Some(super::Gated::Seal)
     );
+    assert_eq!(parse(&[constants::SVG_WORKER_ARG]), Some(super::Gated::Svg));
     for bad in [
         &[][..],
         &[constants::SEAL_WORKER_ARG, constants::SEAL_WORKER_ARG],
         &[constants::SEAL_WORKER_ARG, "--gate-shell=7"],
+        &[constants::SVG_WORKER_ARG, constants::SEAL_WORKER_ARG],
         &[super::VOICE_WORKER],
         &[super::SCREEN_WORKER],
     ] {
@@ -94,6 +96,8 @@ fn only_the_first_flag_selects_a_route() {
         (&["--voice"], Route::Voice),
         (&["--seal-worker"], Route::Seal),
         (&["--seal-worker", "--parent-bound"], Route::BadArguments),
+        (&["--svg-worker"], Route::Svg),
+        (&["--svg-worker", "a.svg"], Route::BadArguments),
         (&["--mcp-bridge"], Route::Bridge(String::new())),
         (
             &["--mcp-bridge", "--parent-bound"],

@@ -162,6 +162,9 @@ pub enum ErrorKey {
     /// The model a task was set to isn't the one the model server on this computer serves now, or
     /// the server doesn't list it. Appended.
     LocalModelGone,
+    /// Anthropic runs the chosen model only where data is kept for 30 days, and the key's
+    /// organization or workspace has that off. Appended.
+    AnthropicRetention,
 }
 
 macro_rules! catalog {
@@ -262,6 +265,7 @@ impl ErrorKey {
         // This computer's newest
         LocalNotAnswering,
         LocalModelGone,
+        AnthropicRetention,
     }
 }
 

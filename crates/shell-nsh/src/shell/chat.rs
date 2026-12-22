@@ -7,8 +7,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 use kumochi_protocol::message::{
-    ConnectionKind, DataToShell, DraftId, EventId, GestureId, ModelInfo, PageEventKind, Phase,
-    RunId, SceneId, SettingsView, TaskRun, TaskRunOutcome, ThreadId, ThreadRow, WorkingTask,
+    ConnectionKind, DataToShell, DraftId, EventId, GestureId, HistoryFailureCause, ModelInfo,
+    PageEventKind, Phase, RunId, SceneId, SettingsView, TaskRun, TaskRunOutcome, ThreadId,
+    ThreadRow, WorkingTask,
 };
 use kumochi_shell_core::custody::Veto;
 use kumochi_shell_core::link::{LinkEvent, PageSend, Session, policy};
@@ -19,7 +20,7 @@ use kumochi_shell_core::strings::{Strings, Text};
 use kumochi_shell_core::tasks::{self as task_intent, Open, Sleeping};
 use kumochi_shell_core::threads::chat::{
     Answer, AnswerHandoff, Card, CardFacts, ChatRows, Connected, Day, LiveAnswer, Mapping,
-    MineFacts, Reading, RunPreview,
+    MineFacts, Reading, RowKey, RunPreview,
 };
 use kumochi_shell_core::threads::{HistoryEdge, MainHistoryInvalidation, Threads, Turn};
 
@@ -95,7 +96,8 @@ pub(crate) enum Input {
     Scrolled(Mapping, Reading, HistoryEdge),
     Latest,
     Retry,
-    /// The card's Pick another model: open the box's picker.
+    /// Pick another model, on the card or on a message its model's data retention failed: open the
+    /// box's picker.
     PickModel,
     /// A message's Try again or Ask again, as its row offered it.
     Repeat(
@@ -122,10 +124,13 @@ pub(crate) enum Input {
     IssueCancel(issues::Ticket),
     /// The link context menu's Load preview, for `url` in the answer under `key`.
     LoadPreview {
-        key: kumochi_shell_core::threads::chat::RowKey,
+        key: RowKey,
         url: String,
     },
 }
+
+/// How often the conversation was forgotten, and the thread read.
+pub(crate) type Stretch = (u64, Option<ThreadId>);
 
 /// The Tasks tab's visit: Browse lists tasks only while a tab shows it. Its Debug prints no
 /// searched words.
@@ -225,6 +230,9 @@ struct Model {
     visit: Option<Visit>,
     version: u64,
     retired_at: u64,
+    /// Counts the clears, lost connections and erases, which nothing drawn from the conversation
+    /// outlives.
+    forgotten: u64,
     project: bool,
     changed: bool,
     requests: bool,
@@ -330,6 +338,13 @@ impl Model {
         self.retiring.waiting.extend(cancels);
     }
 
+    /// Marks everything drawn from the conversation until now as gone, and tells the view even
+    /// while no host shows it: a cleared chat keeps its thread, so nothing else says so.
+    fn forget(&mut self) {
+        self.forgotten = self.forgotten.wrapping_add(1);
+        self.changed = true;
+    }
+
     fn answer(&self) -> Option<LiveAnswer> {
         let shown = self.runs.shown()?;
         self.phase.filter(|answer| {
@@ -431,7 +446,7 @@ impl Model {
         if had_history {
             self.refresh();
             self.retired_at = self.version;
-            self.changed = true;
+            self.forget();
             self.project();
         }
     }
@@ -476,6 +491,7 @@ impl Chat {
             visit: None,
             version: 0,
             retired_at: 0,
+            forgotten: 0,
             project: true,
             changed: false,
             requests: false,
@@ -528,12 +544,7 @@ impl Chat {
 
     /// Test fixture: what `key`'s answer shows for `url`, as if the brain had answered.
     #[cfg(test)]
-    pub(crate) fn fixture_preview(
-        &self,
-        key: kumochi_shell_core::threads::chat::RowKey,
-        url: &str,
-        shown: preview::PreviewShown,
-    ) {
+    pub(crate) fn fixture_preview(&self, key: RowKey, url: &str, shown: preview::PreviewShown) {
         let mut m = self.0.borrow_mut();
         let reading = m.reading();
         let key = m.owner_key(key);
@@ -542,10 +553,7 @@ impl Chat {
     }
 
     /// The previews `key`'s answer shows, by URL.
-    pub(crate) fn previews(
-        &self,
-        key: kumochi_shell_core::threads::chat::RowKey,
-    ) -> Vec<(String, PreviewShown)> {
+    pub(crate) fn previews(&self, key: RowKey) -> Vec<(String, PreviewShown)> {
         self.0.borrow().preview_of(key)
     }
 
@@ -584,6 +592,19 @@ impl Chat {
         )
     }
 
+    /// Whether the shown conversation's page holds a message its model's data retention failed,
+    /// whose row offers Pick another model.
+    fn retention_failed(&self) -> bool {
+        self.0.borrow().member().0.events.iter().any(|event| {
+            matches!(
+                event.kind,
+                PageEventKind::ConnectionFailed { failure, .. }
+                    | PageEventKind::Repeated { failure: Some(failure), .. }
+                    if failure.cause == HistoryFailureCause::AnthropicRetention
+            )
+        })
+    }
+
     pub(crate) fn models<T>(&self, f: impl FnOnce(&[(ConnectionKind, ModelInfo)]) -> T) -> T {
         f(&self.0.borrow().models)
     }
@@ -607,6 +628,18 @@ impl Chat {
 
     pub(crate) fn version(&self) -> u64 {
         self.0.borrow().version
+    }
+
+    /// Which stretch of a conversation this is: another thread or connection is a new one, and so is
+    /// the same thread after a clear or an erase.
+    pub(crate) fn stretch(&self) -> Stretch {
+        let model = self.0.borrow();
+        (model.forgotten, model.reading().map(|(_, thread)| thread))
+    }
+
+    /// The answer `key`'s row is part of, whichever of its rows or forms that is.
+    pub(crate) fn answer_of(&self, key: RowKey) -> RowKey {
+        self.0.borrow().owner_key(key)
     }
 
     pub(crate) fn reading_life(&self) -> Option<(u64, ThreadId)> {
@@ -695,7 +728,7 @@ impl Chat {
         self.0.borrow_mut().compose.boxes.custody.withdraw();
     }
 
-    pub(super) fn take_change(&self) -> bool {
+    pub(crate) fn take_change(&self) -> bool {
         std::mem::take(&mut self.0.borrow_mut().changed)
     }
 
@@ -812,6 +845,7 @@ impl Chat {
         m.refresh();
         let cancels = m.previews.clear();
         m.retiring.waiting.extend(cancels);
+        m.forget();
     }
 
     /// Something the overview reads may have changed.
@@ -855,6 +889,18 @@ impl Chat {
         let mut m = self.0.borrow_mut();
         m.browse.rows = rows;
         m.browse.listed = true;
+    }
+
+    /// Shows `thread`'s conversation with `events` read, as opening it from Tasks does.
+    #[cfg(test)]
+    pub(crate) fn fixture_task(
+        &self,
+        thread: ThreadId,
+        events: Vec<kumochi_protocol::message::PageEvent>,
+    ) {
+        let mut m = self.0.borrow_mut();
+        m.browse.open = Some(thread);
+        m.browse.events = events;
     }
 
     #[cfg(test)]
@@ -1015,7 +1061,9 @@ impl Shell {
         } else if let Input::HideDrawing(ask) = input {
             self.hide_drawing(Some((&visit, ask)));
         } else if let Input::PickModel = input {
-            if self.chat.card() == Some(Card::PlanUsedUp { pick: true }) {
+            if self.chat.card() == Some(Card::PlanUsedUp { pick: true })
+                || self.chat.retention_failed()
+            {
                 let pick = compose::Input::Pick(pick::PickInput::Open);
                 self.compose(&visit, pick, Instant::now());
             }

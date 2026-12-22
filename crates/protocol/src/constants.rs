@@ -115,6 +115,8 @@ pub struct ProductIdentity {
     pub voice_container: &'static str,
     /// The attachment sealing worker's `AppContainer` profile.
     pub seal_container: &'static str,
+    /// The SVG drawing worker's `AppContainer` profile.
+    pub svg_container: &'static str,
 }
 
 /// Builds one edition's names from its display literal, its lowercase prefix, its shell's app id
@@ -132,6 +134,7 @@ macro_rules! identity {
             shell_app_id: $app_id,
             voice_container: concat!($container, ".Voice"),
             seal_container: concat!($container, ".Seal"),
+            svg_container: concat!($container, ".Svg"),
         }
     };
 }
@@ -424,6 +427,14 @@ pub const SEAL_CONTAINER: &str = ProductIdentity::ACTIVE.seal_container;
 /// stdin, one sealed JPEG or refusal out on stdout, inside [`SEAL_CONTAINER`].
 pub const SEAL_WORKER_ARG: &str = "--seal-worker";
 
+/// The SVG drawing worker's `AppContainer` profile for this edition
+/// ([`ProductIdentity::svg_container`]).
+pub const SVG_CONTAINER: &str = ProductIdentity::ACTIVE.svg_container;
+
+/// The brain's argument that runs it as the SVG drawing worker: one checked SVG in on stdin, one
+/// picture or refusal out on stdout, inside [`SVG_CONTAINER`].
+pub const SVG_WORKER_ARG: &str = "--svg-worker";
+
 /// The credential store account under [`INSTANCE_SERVICE`] holding the capability. Windows
 /// appends the session id ([`instance_entry`]), since each session runs its own brain; a Gate
 /// harness run appends its run id instead ([`run_instance_entry`]), so its item can never be a
@@ -655,6 +666,11 @@ pub const TYPED_SCREEN: bool = false;
 /// together when it ships (OSC-857).
 // shortcut: dormant until the attached image reaches its run and the shell can pick one (OSC-857).
 pub const ATTACH_IMAGES: bool = false;
+
+/// Whether a finished SVG in an answer shows as a picture. Off: every diagram stays its code
+/// block and no drawing worker starts (OSC-959).
+// shortcut: dormant until erase sees the last worker gone and the Windows 11 check passes (OSC-959).
+pub const DIAGRAM_PICTURES: bool = false;
 
 /// Dev builds only: the most model requests the brain may send, set by `cargo xtask live`.
 /// A value that isn't a count allows none.

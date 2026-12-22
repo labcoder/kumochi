@@ -878,9 +878,9 @@ fn reply<S: Fn(TasksInput) + Clone + 'static>(
                                 editor.not_now(None);
                             }
                         })
-                        .on_submit(move |_: &str| {
+                        .on_stamped_submit(move |edit: &StampedEdit| {
                             if sendable() {
-                                editor.press();
+                                editor.submitted(edit.stamp);
                             }
                         })
                         .on_key_press(move |key: &str| {

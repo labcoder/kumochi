@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use kumochi_protocol::constants::{
     AUTHORITY_FILE, CLAUDE_CODE_DIR, CLAUDE_CODE_LOCK, CONFIG_FILE, LEGACY_STORE_FILE, LOGS_DIR,
-    SEAL_CONTAINER, SESSION_LOCK, SHELL_LOCK, STORE_FILE, VOICE_CONTAINER,
+    SEAL_CONTAINER, SESSION_LOCK, SHELL_LOCK, STORE_FILE, SVG_CONTAINER, VOICE_CONTAINER,
 };
 use kumochi_protocol::message::{Category, Remaining, ThreadId};
 use kumochi_protocol::voice::{MODELS_DIR, VoicePart};
@@ -283,8 +283,8 @@ fn publish_remove_proof(
     }
 }
 
-/// Deletes the voice and sealing workers' container profiles through `delete`, each even when the
-/// other fails.
+/// Deletes the voice, sealing and drawing workers' container profiles through `delete`, each even
+/// when another fails.
 ///
 /// # Errors
 /// The first failure.
@@ -293,7 +293,8 @@ pub(crate) fn forget_containers(
 ) -> std::io::Result<()> {
     let voice = delete(VOICE_CONTAINER);
     let seal = delete(SEAL_CONTAINER);
-    voice.and(seal)
+    let svg = delete(SVG_CONTAINER);
+    voice.and(seal).and(svg)
 }
 
 fn left(category: Category) -> Remaining {

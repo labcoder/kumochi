@@ -1,7 +1,7 @@
 use std::sync::{Arc, Mutex};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use kumochi_protocol::message::{Action, ErrorKey, KeyView, ScreenChoice};
+use kumochi_protocol::message::{Action, ConnectionKind, ErrorKey, KeyView, ScreenChoice};
 use serde_json::{Value, json};
 
 use super::*;
@@ -98,7 +98,26 @@ async fn play(
     turns: &[(u32, u64, &str)],
     responses: Vec<Vec<u8>>,
 ) -> Vec<String> {
-    let catalog = json!({"data":[{"type":"model","id":MODEL,"display_name":"Synthetic model"}],"has_more":false});
+    Box::pin(play_among(&[MODEL], scratch, store, turns, responses)).await
+}
+
+fn listing(ids: &[&str]) -> Value {
+    let entries: Vec<Value> = ids
+        .iter()
+        .map(|id| json!({"type":"model","id":id,"display_name":"Synthetic model"}))
+        .collect();
+    json!({"data":entries,"has_more":false})
+}
+
+/// [`play`] on a key whose catalog lists `offered`.
+async fn play_among(
+    offered: &[&str],
+    scratch: &Scratch,
+    store: FakeStore,
+    turns: &[(u32, u64, &str)],
+    responses: Vec<Vec<u8>>,
+) -> Vec<String> {
+    let catalog = listing(offered);
     let count = u32::try_from(responses.len()).expect("small");
     let peer = Scripted(Arc::new(Mutex::new(Script {
         responses: std::iter::once(http("application/json", &catalog.to_string()))
@@ -121,15 +140,15 @@ async fn play(
                 break;
             }
         }
-        let DataToShell::Models { connection, models } = shell.data().await else {
+        let DataToShell::Models {
+            connection, models, ..
+        } = shell.data().await
+        else {
             panic!("the verified catalog did not arrive");
         };
-        assert_eq!(
-            connection,
-            kumochi_protocol::message::ConnectionKind::AnthropicKey
-        );
-        assert_eq!(models.len(), 1);
-        assert_eq!(models[0].slug.as_str(), MODEL);
+        assert_eq!(connection, ConnectionKind::AnthropicKey);
+        let slugs: Vec<_> = models.iter().map(|model| model.slug.as_str()).collect();
+        assert_eq!(slugs, offered);
         for &(turn, id, text) in turns {
             let run = RunId(id);
             let message = DataToBrain::TextSubmit {
@@ -195,6 +214,31 @@ async fn play(
                 .to_owned()
         })
         .collect()
+}
+
+/// A saved choice of an older model still runs on that model when the key lists newer ones first.
+#[tokio::test]
+async fn a_saved_older_model_keeps_answering_beside_the_newest_ones() {
+    let scratch = Scratch::new("offline-key-older-model");
+    let store = seed_key(&scratch);
+    let sent = Box::pin(play_among(
+        &[
+            "claude-opus-5-6",
+            "claude-sonnet-5-6",
+            "claude-fable-5-2",
+            MODEL,
+        ],
+        &scratch,
+        store,
+        &[(1, 1, "start")],
+        vec![answers("Done.")],
+    ))
+    .await;
+    let models: Vec<Value> = sent
+        .iter()
+        .map(|body| serde_json::from_str::<Value>(body).expect("a body")["model"].clone())
+        .collect();
+    assert_eq!(models, [MODEL]);
 }
 
 #[tokio::test]
@@ -714,6 +758,15 @@ async fn a_refused_post_leaves_the_key_unconfirmed_and_the_next_ask_unsent() {
             ErrorKey::AnthropicCredit,
             Some(HistoryFailureCause::AnthropicCredit),
         ),
+        (
+            400,
+            r#"{"type":"error","error":{"type":"invalid_request_error","message":"In order to access this model, your organization or workspace must have data retention enabled."}}"#,
+            KeyView::Ready,
+            3,
+            ErrorKey::AnthropicRetention,
+            ErrorKey::AnthropicRetention,
+            Some(HistoryFailureCause::AnthropicRetention),
+        ),
     ] {
         let scratch = Scratch::new(&format!("offline-key-refused-post-{status}"));
         let store = seed_key(&scratch);
@@ -791,7 +844,10 @@ async fn a_refused_post_leaves_the_key_unconfirmed_and_the_next_ask_unsent() {
         .await
         .expect("routed runtime finishes");
         assert_eq!(ended, Ended::Lost);
-        let open = vec![Action::OpenSettings];
+        let open = match first {
+            ErrorKey::AnthropicRetention => Vec::new(),
+            _ => vec![Action::OpenSettings],
+        };
         assert_eq!(
             outcomes,
             [
@@ -820,7 +876,7 @@ async fn a_refused_post_leaves_the_key_unconfirmed_and_the_next_ask_unsent() {
         assert_eq!(
             rows[0].kind,
             match status {
-                402 => kind,
+                400 | 402 => kind,
                 // The rejected key's next ask is refused before any post, so it's saved as not sent.
                 401 => PageEventKind::ConnectionFailed {
                     failure: HistoryFailure {
@@ -1104,6 +1160,150 @@ async fn a_title_never_posts_to_a_saved_model_the_catalog_does_not_offer() {
         "the catalog and the run's round, and no title"
     );
     assert_eq!(script.responses.len(), 1, "the title never connected");
+}
+
+/// The key's catalog tells the shell which models take an image, once for each check: unknown
+/// after a recheck that couldn't verify the key, the list again after one that did. Mutations:
+/// answer "none" on a failed recheck, or send the old catalog again beside the owed one.
+#[tokio::test]
+async fn a_failed_recheck_makes_the_catalogs_image_answer_unknown_until_a_good_one() {
+    use crate::coordinator::PictureRoutes;
+    use kumochi_protocol::message::{ConnectionOp, ModelSlug};
+
+    let scratch = Scratch::new("offline-key-image-answer");
+    let store = seed_key(&scratch);
+    let catalog = json!({
+        "data": [{"type": "model", "id": MODEL, "display_name": "Synthetic model",
+                  "capabilities": {"image_input": {"supported": true}}}],
+        "has_more": false
+    })
+    .to_string();
+    let failed = b"HTTP/1.1 500 Synthetic\r\nContent-Length: 2\r\n\r\n{}".to_vec();
+    let peer = Scripted(Arc::new(Mutex::new(Script {
+        responses: [
+            http("application/json", &catalog),
+            failed,
+            http("application/json", &catalog),
+        ]
+        .into(),
+        ..Script::default()
+    })));
+    let lock = scratch.db().with_file_name("offline-key-runtime.lock");
+    let worker = Worker::new(
+        Box::new(move || Vault::with_service(store.clone(), "offline-key-runtime", &lock)),
+        Arc::new(FixedClock(0)),
+    );
+    let mut accounts = Accounts::spawn_unconfigured(worker, test_support::net()).expect("worker");
+    accounts
+        .connections
+        .use_test_transport(Transport::offline(peer, 3, 0));
+    let mut brain = test_support::brain_with(&scratch, "", accounts);
+    brain
+        .coordinator
+        .set_pictures(PictureRoutes::new(true, false));
+    let ((control, data), mut shell) = duplex();
+    let mut tap = Tap::from_env();
+    let client = async {
+        let mut heard = Vec::new();
+        for check in [false, true, true] {
+            if check {
+                shell
+                    .send(&ControlToBrain::Connection(ConnectionOp::CheckAnthropicKey))
+                    .await;
+            }
+            loop {
+                if let DataToShell::Models {
+                    connection: ConnectionKind::AnthropicKey,
+                    models,
+                    images,
+                } = shell.data().await
+                {
+                    assert_eq!(models.len(), 1, "the same catalog each time");
+                    heard.push(images);
+                    break;
+                }
+            }
+        }
+        drop(shell);
+        heard
+    };
+    let (ended, heard) = timeout(PATIENCE, async {
+        tokio::join!(brain.serve(control, data, &mut tap), client)
+    })
+    .await
+    .expect("routed runtime finishes");
+    assert_eq!(ended, Ended::Lost);
+    let listed = Some(vec![ModelSlug::new(MODEL).expect("valid")]);
+    assert_eq!(heard, [listed.clone(), None, listed]);
+    brain.close().await;
+}
+
+/// When only the image answer changes, here because the key's worker is gone and no recheck can
+/// confirm it, the same catalog is sent again with the new answer. Mutation: skip the resend.
+#[tokio::test]
+async fn a_catalog_is_sent_again_when_only_its_image_answer_changes() {
+    use crate::coordinator::PictureRoutes;
+    use kumochi_protocol::message::{ConnectionOp, ModelSlug};
+
+    let scratch = Scratch::new("offline-key-image-resend");
+    let store = seed_key(&scratch);
+    let catalog = json!({
+        "data": [{"type": "model", "id": MODEL, "display_name": "Synthetic model",
+                  "capabilities": {"image_input": {"supported": true}}}],
+        "has_more": false
+    });
+    let peer = Scripted(Arc::new(Mutex::new(Script {
+        responses: [http("application/json", &catalog.to_string())].into(),
+        ..Script::default()
+    })));
+    let mut brain = replay_brain(&scratch, store, peer, 0);
+    brain
+        .coordinator
+        .set_pictures(PictureRoutes::new(true, false));
+    timeout(PATIENCE, async {
+        while brain.account.connections.anthropic() != KeyView::Ready {
+            let event = brain.account.next().await;
+            brain.account_input(event, None).expect("account event");
+        }
+    })
+    .await
+    .expect("the offline catalog is ready");
+    drop(brain.account.jobs.take());
+    let ((control, data), mut shell) = duplex();
+    let mut tap = Tap::from_env();
+    let client = async {
+        let mut heard = Vec::new();
+        while !matches!(heard.last(), Some((_, None))) {
+            if let DataToShell::Models {
+                connection: ConnectionKind::AnthropicKey,
+                models,
+                images,
+            } = shell.data().await
+            {
+                if heard.is_empty() {
+                    shell
+                        .send(&ControlToBrain::Connection(ConnectionOp::CheckAnthropicKey))
+                        .await;
+                }
+                heard.push((models, images));
+            }
+        }
+        drop(shell);
+        heard
+    };
+    let (ended, heard) = timeout(PATIENCE, async {
+        tokio::join!(brain.serve(control, data, &mut tap), client)
+    })
+    .await
+    .expect("the resend arrives");
+    assert_eq!(ended, Ended::Lost);
+    let [(first, listed), .., (again, _)] = heard.as_slice() else {
+        panic!("the catalog, then the same one again")
+    };
+    assert_eq!(first.len(), 1);
+    assert_eq!(first, again);
+    assert_eq!(listed, &Some(vec![ModelSlug::new(MODEL).expect("valid")]));
+    brain.close().await;
 }
 
 /// A Check's catalog read and a Messages post can both be refused on the same key. Whichever
