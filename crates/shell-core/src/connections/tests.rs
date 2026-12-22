@@ -2458,3 +2458,70 @@ fn a_pasted_key_reaches_no_row_debug_op_or_log_on_save_failure_or_expiry() {
     assert!(seen.contains("BeginAnthropicKeyStage"), "{seen}");
     assert!(seen.contains("AnthropicKeyStaged"), "{seen}");
 }
+
+/// Who a listed model belongs to is known only between an account's changes: not while one is
+/// asked for, runs or went unanswered. Mutations: ask only the brain's view; let a save that timed
+/// out count as answered.
+#[test]
+fn an_account_is_settled_only_between_its_changes() {
+    use kumochi_protocol::message::ConnectionKind::{AnthropicKey, ChatGpt, ClaudeCode, LocalChat};
+
+    let now = Instant::now();
+    let mut model = opened();
+    model.admit_key_paste();
+    let settled = |model: &Connections| {
+        [ChatGpt, ClaudeCode, AnthropicKey, LocalChat].map(|kind| model.settled(kind))
+    };
+    let working = |model: &mut Connections| {
+        model.receive(&account(CURRENT, CHAT_READY), now, unexpected);
+        let ready = claude(CURRENT, CLAUDE_READY, KeyView::Ready);
+        model.receive(&ready, now, unexpected);
+    };
+    assert_eq!(
+        settled(&model),
+        [false, false, false, true],
+        "nothing heard"
+    );
+    working(&mut model);
+    assert_eq!(settled(&model), [true; 4]);
+
+    for provider in [Provider::ChatGptPlan, Provider::ClaudePlan] {
+        let control = action(&model, now, provider, ActionKind::Disconnect);
+        assert!(model.disconnect_confirmed(&control, |_| true));
+    }
+    assert_eq!(settled(&model), [false, false, true, true], "asked for");
+    model.receive(&account(CURRENT, AccountView::SigningIn), now, unexpected);
+    model.receive(
+        &claude(CURRENT, CLAUDE_OUT, KeyView::Ready),
+        now,
+        unexpected,
+    );
+    assert_eq!(settled(&model), [false, false, true, true], "running");
+    working(&mut model);
+    assert_eq!(settled(&model), [true; 4]);
+
+    let check = action(&model, now, Provider::ClaudeKey, ActionKind::Check);
+    assert!(model.check(&check, |_| true));
+    assert!(!model.settled(AnthropicKey), "a check rereads the key");
+    let read = ControlToShell::AnthropicKeyReconciled {
+        request: 1,
+        read: Some(KeyRecoveryRead::Present {
+            revision: 11,
+            rejection: None,
+        }),
+    };
+    model.receive(&key_reply(CURRENT, read), now, unexpected);
+    assert!(model.settled(AnthropicKey));
+
+    let paste = action(&model, now, Provider::ClaudeKey, ActionKind::PasteKey);
+    let at = (model.enter_key(&paste, kumochi_protocol::Secret::new(pasted()), now, |_| {
+        true
+    }))
+    .expect("an attempt");
+    let job = (model.receive(&key_reply(CURRENT, planned(2)), now, unexpected)).expect("a write");
+    model.key_written(&job.simulate_write(now), now, |_| true);
+    assert!(!model.settled(AnthropicKey), "saving");
+    assert!(model.expire_key(at.deadline));
+    working(&mut model);
+    assert_eq!(settled(&model), [true, true, false, true], "unconfirmed");
+}

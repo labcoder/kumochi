@@ -995,11 +995,11 @@ fn the_box_ends_in_the_talk_keys_until_it_holds_words_and_in_stop_while_it_works
 
 mod picker {
     use kumochi_protocol::message::{
-        AccountOp, ChoiceRead, ChoiceRev,
-        ConnectionKind::{self, ChatGpt, ClaudeCode},
+        AccountOp, AccountView, ChoiceRead, ChoiceRev,
+        ConnectionKind::{self, AnthropicKey, ChatGpt, ClaudeCode},
         ControlToShell, DataToShell,
         Effort::{self, High, Low, Medium},
-        EffortSet, ErrorKey, ModelChoice, ModelInfo, ModelName, ModelSlug, SavedChoice,
+        EffortSet, ErrorKey, ModelChoice, ModelInfo, ModelName, ModelSlug, PlanState, SavedChoice,
         ScreenRecipient, SettingsOp, ThreadOp,
     };
     use kumochi_shell_core::attach::{self, Press};
@@ -1088,6 +1088,14 @@ mod picker {
             .shell
             .apply(catalog(ClaudeCode, &[("opus", "Opus", &[Medium, High])]));
         opened.shell.read_answered(1, found(kumo, 0));
+        let _ = opened.shell.apply(LinkEvent::Account {
+            generation: 1,
+            view: AccountView::SignedIn {
+                email: None,
+                plan: PlanState::Enabled,
+                recovery: None,
+            },
+        });
         opened
     }
 
@@ -1471,6 +1479,85 @@ mod picker {
         assert_eq!(kumo_press(&mut opened), CHOOSE);
         assert_eq!(kept(&opened.send("look")), [Text::AttachChoose]);
         assert_eq!(opened.turns(), []);
+    }
+
+    /// While a key is being replaced the shell still lists the old key's models, so an image picked
+    /// then has no known recipient; it has one again once the brain says the new key works.
+    /// Mutation: read the recipient from the model list alone.
+    #[test]
+    fn an_image_has_no_recipient_while_its_key_is_being_replaced() {
+        use kumochi_protocol::Secret;
+        use kumochi_protocol::message::{
+            ClaudeCodeView, ConnectionOp, ConnectionsView, KeyStageId, KeyStagePlan, KeyView,
+        };
+        use kumochi_shell_core::attach::Recipient;
+        use kumochi_shell_core::connections::{ActionKind, Surface};
+
+        const PLAN: KeyStageId = KeyStageId([17; 16]);
+        let ready = || LinkEvent::Connections {
+            generation: 1,
+            view: ConnectionsView {
+                anthropic: KeyView::Ready,
+                anthropic_revision: Some(1),
+                claude_code: ClaudeCodeView::NotFound,
+            },
+        };
+        let key_stage = |reply| LinkEvent::KeyStage {
+            generation: 1,
+            reply,
+        };
+        let sonnet = || catalog(AnthropicKey, &[("sonnet", "Sonnet", &[High])]);
+        let known = Recipient::Known(ScreenRecipient {
+            connection: AnthropicKey,
+            slug: ModelSlug::new("sonnet").expect("slug"),
+        });
+        let now = Instant::now();
+        let mut opened = offered(choice("sonnet", High, AnthropicKey));
+        let shell = &mut opened.shell;
+        let _ = shell.apply(sonnet());
+        let _ = shell.apply(ready());
+        assert_eq!(shell.recipient_for_tests(), known);
+
+        let model = shell.connections_for_tests();
+        model.admit_key_paste();
+        model.open(Surface::Settings, |_| true);
+        let paste = (model.rows(now)[2].actions.iter())
+            .find(|action| action.kind() == ActionKind::PasteKey)
+            .expect("the admitted Paste")
+            .clone();
+        let key = Secret::new(format!("sk-ant-api{}", "a".repeat(90)).into());
+        assert!(model.enter_key(&paste, key, now, |_| true).is_some());
+        shell.owed.clear();
+        let _ = shell.apply(key_stage(ControlToShell::AnthropicKeyStage {
+            request: 1,
+            result: Ok(KeyStagePlan { id: PLAN, len: 100 }),
+        }));
+        let job = (shell.owed.drain(..))
+            .find_map(|owed| match owed {
+                Owed::Next(Next::WriteKey(write)) => Some(write.0),
+                _ => None,
+            })
+            .expect("a write");
+        drop(controls_of(&opened.controls));
+        let account = shell.link.account_revision();
+        let _ = shell.native(NativeEvent::KeyWritten(job.simulate_write(now)), now);
+        assert_eq!(
+            controls_of(&opened.controls),
+            [ControlToBrain::Connection(
+                ConnectionOp::AnthropicKeyStaged { plan: PLAN }
+            )]
+        );
+        assert_eq!(shell.link.account_revision(), account + 1);
+        assert_eq!(shell.recipient_for_tests(), Recipient::Unknown, "saving");
+        let _ = shell.apply(key_stage(ControlToShell::AnthropicKeyStageDone {
+            plan: PLAN,
+            result: Ok(()),
+        }));
+        let _ = shell.apply(catalog(AnthropicKey, &[]));
+        let _ = shell.apply(sonnet());
+        assert_eq!(shell.recipient_for_tests(), Recipient::Unknown, "checking");
+        let _ = shell.apply(ready());
+        assert_eq!(shell.recipient_for_tests(), known);
     }
 
     /// Whatever state the image is in, a press of the box never sends the words without it.

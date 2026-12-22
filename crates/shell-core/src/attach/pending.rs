@@ -9,6 +9,7 @@ use std::path::Path;
 use kumochi_protocol::message::{ConnectionKind, SavedChoice, ScreenRecipient};
 
 use super::{Fit, Refusal, SealError, Sealed, Unread};
+use crate::connections::Connections;
 use crate::custody::SlotKey;
 use crate::runs::{Choice, Runs};
 use crate::settings::Settings;
@@ -21,7 +22,8 @@ pub struct AttachId(u64);
 /// Which model the shown conversation's next message goes to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Recipient {
-    /// Not answered yet, a write to it is unanswered, or no catalog lists it now.
+    /// Not answered yet, a write to it is unanswered, no catalog lists it now, or its account is
+    /// changing.
     Unknown,
     /// The conversation has none.
     Missing,
@@ -30,7 +32,7 @@ pub enum Recipient {
 
 impl Recipient {
     /// The current target's, from the brain's committed answers only.
-    pub fn of(runs: &Runs, settings: &Settings) -> Self {
+    pub fn of(runs: &Runs, settings: &Settings, connections: &Connections) -> Self {
         let choice = match runs.model_choice() {
             Choice::Unknown => return Self::Unknown,
             Choice::Found {
@@ -59,7 +61,7 @@ impl Recipient {
         let listed = settings
             .model_choices()
             .any(|(route, model)| route == choice.connection && model.slug == choice.model);
-        if !listed {
+        if !listed || !connections.settled(choice.connection) {
             return Self::Unknown;
         }
         Self::Known(ScreenRecipient {
@@ -183,6 +185,8 @@ pub enum Blocked {
     /// The file window couldn't open.
     Window,
     Refused(SealError),
+    /// The images other conversations hold leave no room for it.
+    Full,
     Removed(Removed),
 }
 
@@ -203,6 +207,7 @@ impl Blocked {
             Self::Refused(SealError::Unreadable(Unread::Denied)) => Text::AttachDenied,
             Self::Refused(SealError::Busy) => Text::AttachBusy,
             Self::Window
+            | Self::Full
             | Self::Refused(
                 SealError::Unavailable
                 | SealError::Lost
@@ -273,8 +278,10 @@ pub enum Shown<'a> {
     Blocked(Blocked),
 }
 
-/// Every conversation's attached image: at most one each, of at most 2 MiB.
-// shortcut: nothing caps how many conversations hold one; add a cap if the beta shows a need.
+/// The most bytes the ready images hold together: 24 of the largest a seal gives.
+const HELD_CAP: usize = 48 * 1024 * 1024;
+
+/// Every conversation's attached image: at most one each, and [`HELD_CAP`] in all.
 #[derive(Debug, Default)]
 pub struct Attachments {
     held: Vec<Held>,
@@ -355,13 +362,23 @@ impl Attachments {
         fit
     }
 
-    /// The seal of `id` ended. One for an image removed or replaced since is wiped here.
+    /// The seal of `id` ended. One for an image removed or replaced since is wiped here, and so is
+    /// one past [`HELD_CAP`], which never costs a conversation the image it holds.
     pub fn sealed(&mut self, id: AttachId, result: Result<Sealed, SealError>) {
+        let held_bytes: usize = (self.held.iter())
+            .filter_map(|held| match &held.state {
+                State::Ready { image, .. } => Some(image.jpeg().len()),
+                State::Preparing { .. } | State::Blocked(_) => None,
+            })
+            .sum();
         let Some(held) = self.held.iter_mut().find(|held| held.id == id) else {
             return;
         };
         if let State::Preparing { bound, name } = &held.state {
             held.state = match result {
+                Ok(image) if held_bytes + image.jpeg().len() > HELD_CAP => {
+                    State::Blocked(Blocked::Full)
+                }
                 Ok(image) => State::Ready {
                     bound: bound.clone(),
                     name: name.clone(),

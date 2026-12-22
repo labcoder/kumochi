@@ -315,6 +315,14 @@ impl KeyPaste {
             && self.reconciliation.is_none()
     }
 
+    /// Whether the saved key is one the brain has answered for: none is being saved, checked or
+    /// removed, and no save is unconfirmed.
+    pub(crate) fn settled(&self) -> bool {
+        self.available()
+            && self.view != Some(KeyView::Checking)
+            && self.failure != Some(PasteFailure::Unconfirmed)
+    }
+
     pub fn start_read(&mut self, session: u64, now: Instant) -> Option<ClipboardAttempt> {
         if !self.can_paste() {
             return None;

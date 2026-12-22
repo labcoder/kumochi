@@ -114,6 +114,8 @@ struct Reserved {
     /// The pressing field's words, when it left at exactly the pressed source, with the
     /// generation the leave left the slot at: they refill the field only while it stands.
     left: Option<(Content, Gen)>,
+    /// What the field would send changed since the press, so its permit may not be spent.
+    recalled: bool,
 }
 
 #[derive(Clone)]
@@ -514,11 +516,23 @@ impl Slot {
             kind,
             field,
             left: None,
+            recalled: false,
         });
     }
 
     pub(super) fn reserved(&self) -> Option<u64> {
         self.reserved.as_ref().map(|r| r.id)
+    }
+
+    /// Recalls the permit of a press made from a field; a canned press has its own words.
+    pub(super) fn recall(&mut self) {
+        if let Some(reserved) = self.reserved.as_mut().filter(|r| r.source.is_some()) {
+            reserved.recalled = true;
+        }
+    }
+
+    pub(super) fn recalled(&self, permit: u64) -> bool {
+        (self.reserved.as_ref()).is_some_and(|r| r.id == permit && r.recalled)
     }
 
     /// The pair of the permit that reserves the slot.

@@ -690,6 +690,19 @@ impl Shell {
         m.compose.attached.press(slot, &self.attach_now(&m))
     }
 
+    /// Takes `slot`'s image off as its chip's button will.
+    pub(crate) fn remove_attached_for_tests(&self, slot: SlotKey) {
+        let mut m = self.chat.0.borrow_mut();
+        let (id, _) = m.compose.attached.shown(slot).expect("an image");
+        assert!(m.compose.attached.remove(slot, id));
+        m.attach_changed(slot);
+    }
+
+    /// Who an image picked in the box now would go to.
+    pub(crate) fn recipient_for_tests(&self) -> attach::Recipient {
+        self.attach_now(&self.chat.0.borrow()).to
+    }
+
     /// The composer the view was last told.
     pub(crate) fn composer_for_tests(&self) -> Option<Composer> {
         self.chat.0.borrow().compose.shown.clone()

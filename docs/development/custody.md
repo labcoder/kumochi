@@ -293,7 +293,7 @@ An image is bound to what it was picked for: the pair, the link's `account_revis
 | Now | The image | A press |
 |---|---|---|
 | the same pair, account and model | ready | `Attached` |
-| the model is unanswered, a default write is out, no catalog lists it, or another conversation shows | kept | kept: not ready |
+| the model is unanswered, a default write is out, no catalog lists it, its account is changing, or another conversation shows | kept | kept: not ready |
 | another model, or none | wiped, with a line | kept: choose |
 | another pair, or none | wiped, with a line | kept: choose |
 | `account_revision` moved | every conversation's wiped, with a line | kept: choose |
@@ -303,10 +303,18 @@ An image is bound to what it was picked for: the pair, the link's `account_revis
   chat's model and hold-to-talk off, none of which changes who gets the image. The link counts the first
   only for an erase and the account and connection operations that could (`changes_account`). A model or
   settings write is judged by the brain's answer instead: the same model makes the image ready again.
+- **An account in the middle of a change is nobody yet.** `account_revision` moves when a change is asked
+  for, but the shell lists the old account's models until the brain answers. So `Recipient::of` names no
+  model while `Connections::settled` says the account's change is asked for, running or unconfirmed, and
+  no image can be picked for it or go to it meanwhile.
 - **The words never go alone.** `Attachments::press` decides once for the box and a card's reply, on a
   fresh press, a resume and a confirm. Only a conversation with no image at all sends plain words; a
   refused or wiped image keeps blocking until the user chooses another or goes on without it. A card has
   no place to show the image, so its reply is kept and says to open the task.
+- **A changed image takes its conversation's send back.** `attach_changed` runs whenever an image comes,
+  goes or is replaced. It closes a question and an undecided press, and recalls a permit already given
+  (`Custody::recalled`), so a send waiting for speech to end or for its cover goes back unsent and its
+  words stay in the field.
 - **One attached send a pair.** The brain holds one image until its run takes it and refuses a second, so
   another attached press on that pair is `Kept(Busy)`, in any conversation, until the first is named.
 - **No replacement.** `ReplaceTask` carries no image, so an attached press that would ask is refused.
@@ -318,7 +326,8 @@ An image is bound to what it was picked for: the pair, the link's `account_revis
   conversation gets a line instead and they can't be sent alone by accident.
 - The file's name is kept for the chip alone, without its folder; no `Debug` prints it.
 
-Shortcut: nothing caps how many conversations hold an image, of at most 2 MiB each.
+Each image is at most 2 MiB, and all of them together 48 MiB. A new one that doesn't fit is refused; none
+already held is dropped.
 
 ## A sent turn's outcomes
 

@@ -687,9 +687,19 @@ impl Custody {
     }
 
     /// What `slot`'s field would send changed: a press of its words waiting or asking there ends
-    /// unsent. A canned press has its own words, so it stays.
+    /// unsent, and one already let go is [`Self::recalled`]. A canned press has its own words, so
+    /// it stays.
     pub fn withdraw_slot(&mut self, slot: SlotKey) {
         self.close_pending(|intent| intent.slot == slot && intent.source.is_some());
+        if let Some(slot) = self.slot_mut(slot) {
+            slot.recall();
+        }
+    }
+
+    /// Whether what `permit`'s field would send changed since its press. Whoever waits with it
+    /// gives it back through [`Self::unsent`] instead of sending.
+    pub fn recalled(&self, permit: &Permit) -> bool {
+        self.slots.iter().any(|slot| slot.recalled(permit.id))
     }
 
     /// The pending intent, which a Stop pressed now takes back.

@@ -228,7 +228,7 @@ impl Shell {
         true
     }
 
-    /// Esc before a pictured send went: nothing is written, the lease goes back, and the box
+    /// Esc, or an image that came, before a pictured send went: nothing is written, the lease goes back, and the box
     /// keeps its words and its check. False when no send was covering.
     pub(super) fn cancel_cover(&mut self) -> bool {
         let Some(send) = self.chat.0.borrow_mut().compose.covering.take() else {
@@ -243,13 +243,17 @@ impl Shell {
     }
 
     /// The check stands only under a current offer in the context it was ticked in, and a covering
-    /// send only while its visit and pair do.
+    /// send only while its visit and pair do and its image doesn't change.
     pub(super) fn screen_settle(&mut self) {
         let m = self.chat.0.borrow();
         if m.compose.screen.is_none() && m.compose.covering.is_none() {
             return;
         }
+        let recalled = (m.compose.covering.as_ref()).is_some_and(|send| m.recalled(&send.owed));
         drop(m);
+        if recalled {
+            self.cancel_cover();
+        }
         let now = self.screen_now();
         let pair = self.open_session().map(|session| session.generation());
         let ended = {

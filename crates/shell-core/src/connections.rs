@@ -5,8 +5,8 @@ use std::time::Instant;
 
 use kumochi_protocol::Secret;
 use kumochi_protocol::message::{
-    AccountOp, AccountView, ClaudeCodeView, Cleanup, ConnectionOp, ControlToBrain, ControlToShell,
-    ErrorKey, GitHubOp, GitHubView, KeyView, PlanState, UserError,
+    AccountOp, AccountView, ClaudeCodeView, Cleanup, ConnectionKind, ConnectionOp, ControlToBrain,
+    ControlToShell, ErrorKey, GitHubOp, GitHubView, KeyView, PlanState, UserError,
 };
 use zeroize::Zeroizing;
 
@@ -438,6 +438,23 @@ impl Connections {
     /// The key row's paste, for readers outside Connections: a write in flight holds the erase.
     pub fn key_paste(&self) -> &KeyPaste {
         &self.key
+    }
+
+    /// Whether `kind`'s account is the one its listed models are for. While a change to it is
+    /// asked for, running or unconfirmed, the lists held here may still be the account before.
+    pub fn settled(&self, kind: ConnectionKind) -> bool {
+        match kind {
+            ConnectionKind::ChatGpt => {
+                self.chatgpt.waiting.is_none()
+                    && matches!(self.chatgpt.view, Some(AccountView::SignedIn { .. }))
+            }
+            ConnectionKind::ClaudeCode => {
+                self.claude.pending().is_none()
+                    && matches!(self.claude.view, Some(ClaudeCodeView::Ready { .. }))
+            }
+            ConnectionKind::AnthropicKey => self.key.settled(),
+            ConnectionKind::LocalChat => true,
+        }
     }
 
     /// The public link waits for the next account snapshot, not for sign-in to finish.

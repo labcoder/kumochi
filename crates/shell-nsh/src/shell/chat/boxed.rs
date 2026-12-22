@@ -517,7 +517,7 @@ impl Model {
     }
 
     /// `slot`'s image came, went or changed: a question asked about its words closes, and its
-    /// waiting send is taken back, as an edit does.
+    /// send is taken back, whether it waits to be decided, for speech to end or for its cover.
     pub(super) fn attach_changed(&mut self, slot: SlotKey) {
         let on = |m: &Self, editor| m.compose.boxes.custody.slot_of(editor) == Some(slot);
         if matches!(&self.compose.asking, Some((_, Question::Boxed(at, ..))) if on(self, at.editor))
@@ -528,6 +528,11 @@ impl Model {
             self.close_card_question();
         }
         self.compose.boxes.custody.withdraw_slot(slot);
+    }
+
+    /// Whether the image of the conversation `owed` was pressed in changed since.
+    pub(super) fn recalled(&self, owed: &OwedPermit) -> bool {
+        (owed.permit.as_ref()).is_some_and(|permit| self.compose.boxes.custody.recalled(permit))
     }
 
     /// Takes the question a Send and stop it pressed in `editor` answers, where `route` asked it.
@@ -981,7 +986,7 @@ impl Shell {
             account: self.link.account_revision(),
             shown,
             to: if read {
-                Recipient::of(&m.runs, &self.prefs)
+                Recipient::of(&m.runs, &self.prefs, self.accounts())
             } else {
                 Recipient::Unknown
             },
@@ -1100,9 +1105,11 @@ impl Shell {
     }
 
     /// Whether a send waiting on the drain is still to go. A custody box's goes only on its own
-    /// pair while input still targets its thread (D1); its words are custody's, whatever shows.
+    /// pair while input still targets its thread (D1) and its image is the one it was pressed
+    /// with; its words are custody's, whatever shows.
     pub(in crate::platform::shell) fn typed_live(&self, send: &DrainSend) -> bool {
         !self.link.is_quitting()
+            && !self.chat.0.borrow().recalled(&send.owed)
             && self
                 .open_session()
                 .is_some_and(|s| s.generation() == send.pair)

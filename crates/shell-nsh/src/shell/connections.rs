@@ -233,6 +233,16 @@ impl Shell {
         self.connections.model.no_engine(Instant::now())
     }
 
+    pub(super) fn accounts(&self) -> &Connections {
+        &self.connections.model
+    }
+
+    /// The accounts, for a test to offer Paste on and press.
+    #[cfg(test)]
+    pub(super) fn connections_for_tests(&mut self) -> &mut Connections {
+        &mut self.connections.model
+    }
+
     pub(super) fn connections_heard(&mut self, event: &LinkEvent) {
         let session = match event {
             LinkEvent::Connected(session) => Some(session),

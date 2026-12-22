@@ -2,7 +2,7 @@ use std::path::Path;
 
 use kumochi_protocol::message::{ConnectionKind, ModelSlug, ScreenRecipient, ThreadId};
 
-use super::super::{Fit, Refusal, SealError, Unread, sealed_for_tests};
+use super::super::{Fit, Refusal, SealError, Unread, sealed_for_tests, sealed_of_len_for_tests};
 use super::*;
 use crate::custody::Custody;
 
@@ -54,6 +54,34 @@ fn blocked(a: &Attachments, slot: SlotKey) -> Option<Blocked> {
 
 const GONE: Press = Press::Kept(Text::AttachChoose);
 const WAITS: Press = Press::Kept(Text::AttachNotReady);
+
+/// An image that would take the held bytes past the cap is refused, one that just fits isn't, and
+/// no conversation loses the image it holds. Mutations: allow one byte more; drop the oldest.
+#[test]
+fn an_image_past_the_held_cap_is_refused_and_none_is_dropped() {
+    const LARGEST: usize = 2 * 1024 * 1024;
+    let slot = |n| SlotKey::Task(ThreadId(n));
+    let hold = |a: &mut Attachments, n, len| {
+        let id = picked(a, &at(slot(n), model("a")));
+        a.sealed(id, Ok(sealed_of_len_for_tests(len)));
+    };
+    let mut a = Attachments::default();
+    for n in 1..=23 {
+        hold(&mut a, n, LARGEST);
+    }
+    hold(&mut a, 24, LARGEST - 3);
+    hold(&mut a, 25, 4);
+    assert_eq!(blocked(&a, slot(25)), Some(Blocked::Full));
+    assert_eq!(Blocked::Full.text(), Text::AttachFailed);
+    hold(&mut a, 25, 3);
+    for n in 1..=25 {
+        let press = a.press(slot(n), &at(slot(n), model("a")));
+        assert_eq!(press, Press::Attached, "{n}");
+    }
+    assert!(a.remove(slot(1), a.shown(slot(1)).expect("held").0));
+    hold(&mut a, 26, LARGEST);
+    assert_eq!(blocked(&a, slot(26)), None, "room came back");
+}
 
 /// Mutation: let a press go plain while the image is prepared or was refused.
 #[test]

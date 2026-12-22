@@ -2777,6 +2777,33 @@ fn a_ticked_box_press_custody_sends_goes_pictured() {
     assert!(!typed.checked(), "the check was used");
 }
 
+/// An image that comes while a pictured send waits for its cover takes that send back, as Esc
+/// does: nothing goes, and the words and the image stay. Mutation: let only Esc end a cover.
+#[test]
+fn an_image_attached_while_a_pictured_send_is_covered_takes_it_back() {
+    use kumochi_protocol::message::{ConnectionKind, ModelSlug, ScreenRecipient};
+    use kumochi_shell_core::attach::{Press, sealed_for_tests};
+    use kumochi_shell_core::custody::SlotKey;
+
+    let now = Instant::now();
+    let mut typed = typed_ready(now);
+    typed.send_pictured(WORDS, now);
+    assert!(typed.shell.covering());
+    let to = ScreenRecipient {
+        connection: ConnectionKind::ChatGpt,
+        slug: ModelSlug::new("gpt-a").expect("slug"),
+    };
+    let image = Some(Ok(sealed_for_tests()));
+    typed.shell.attach_for_tests(SlotKey::Kumo, &to, image);
+    assert!(
+        typed.told_box(now).is_empty(),
+        "the words stay in the field"
+    );
+    assert!(!typed.shell.covering(), "the cover ends");
+    assert_eq!(typed.turns(), []);
+    assert_ne!(typed.shell.attached_for_tests(SlotKey::Kumo), Press::Plain);
+}
+
 /// F3: a ticked press from a box that already left is stale to custody and sends nothing.
 /// Mutation: take the pictured path before custody.
 #[test]
