@@ -2993,6 +2993,77 @@ fn plain_escape_is_asked_for_while_a_drawing_is_shown_and_its_press_never_dismis
     assert_eq!(controls(&heard), [], "a late press does nothing");
 }
 
+/// The process now in front, as the platform reports it, and what the brain is then told.
+fn in_front(
+    shell: &mut Shell,
+    heard: &Receiver<ControlToBrain>,
+    process: u32,
+) -> Vec<ControlToBrain> {
+    let next = shell.native(NativeEvent::Front(process), Instant::now());
+    assert!(next.is_none(), "a switch asks no request of the binding");
+    controls(heard)
+}
+
+const EDITOR: u32 = u32::MAX - 1;
+const BROWSER: u32 = u32::MAX;
+
+#[test]
+fn another_app_in_front_takes_the_drawing_down_once_and_our_own_window_never_does() {
+    let jobs = Jobs::default();
+    let (mut shell, heard, _stage) = presented(&jobs);
+    let drawn = |shell: &mut Shell| {
+        shell
+            .drive(|driver| driver.presenter().drawn())
+            .expect("the drawing owner")
+    };
+    // The first report is the app the drawing is shown over; our own window comes and goes.
+    for process in [EDITOR, std::process::id(), 0, EDITOR] {
+        assert_eq!(in_front(&mut shell, &heard, process), [], "{process}");
+        assert!(drawn(&mut shell), "{process}");
+    }
+    assert_eq!(in_front(&mut shell, &heard, std::process::id()), []);
+    assert_eq!(
+        in_front(&mut shell, &heard, BROWSER),
+        [ControlToBrain::ClearScenes { scene_ids: vec![A] }]
+    );
+    shell.drawn();
+    assert!(!drawn(&mut shell));
+    assert_eq!(in_front(&mut shell, &heard, BROWSER), [], "told twice");
+    assert_eq!(in_front(&mut shell, &heard, EDITOR), [], "nothing is shown");
+}
+
+#[test]
+fn an_app_switch_before_a_drawing_shows_is_the_app_it_is_shown_over() {
+    let jobs = Jobs::default();
+    let (mut shell, heard, stage) = escapable(&jobs);
+    for process in [EDITOR, BROWSER, std::process::id()] {
+        assert_eq!(in_front(&mut shell, &heard, process), []);
+    }
+    drawing_alone(&mut shell);
+    show(&mut shell, &jobs, &stage);
+    drop(controls(&heard));
+    assert_eq!(in_front(&mut shell, &heard, BROWSER), [], "back to it");
+    assert_eq!(
+        in_front(&mut shell, &heard, EDITOR),
+        [ControlToBrain::ClearScenes { scene_ids: vec![A] }]
+    );
+}
+
+#[test]
+fn an_app_switch_during_an_answer_takes_its_drawings_and_leaves_it_running() {
+    let jobs = Jobs::default();
+    let (mut shell, _pair, heard, _stage, _host) = drawing_with_a_pending_second_scene(&jobs);
+    assert_eq!(in_front(&mut shell, &heard, EDITOR), []);
+    assert_eq!(
+        in_front(&mut shell, &heard, BROWSER),
+        [ControlToBrain::ClearScenes {
+            scene_ids: vec![A, B]
+        }],
+        "no Stop"
+    );
+    assert!(shell.chat.runs().working());
+}
+
 #[test]
 fn plain_escape_needs_only_its_own_role_and_outlives_the_hold_chord() {
     let jobs = Jobs::default();

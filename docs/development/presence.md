@@ -809,24 +809,32 @@ held-word recovery only for its own gesture, leaving a newer hold's copy recover
 
 ### Clearing drawings on an app switch
 
-Shell-core has the rule and both platforms' sources; no shell subscribes yet. `AppSwitch::update`
-asks for the hook from the first shown overlay picture to the last, including a frozen picture
-waiting for replacement. A screen mark, an empty scene or a snapshot still recovering isn't a
-shown overlay. The Windows UI thread's `platform::foreground::{start, stop}` reports the current
-process and then each `EVENT_SYSTEM_FOREGROUND` out of context; a notice only says the foreground
-changed, so the window in front is resolved when it is delivered, never from the event's own
-window, which may since have closed or been recycled. The Mac adapter observes
-`NSWorkspaceDidActivateApplicationNotification` on the main thread and reports the frontmost
-application's process, re-sampled on each notice, refusing to start on any other thread. This is
-not the screen watch's hook, which feeds the same comparison (`app_switch::Over`) into its own
-foreground bit ([The screen watch's sources](#the-screen-watchs-sources)). A failed unhook leaves an
-inert handle: the next stop or start retries removal, and no second hook can start over it.
+The pump keeps one `app_switch::Over` for its whole life and gives it each `NativeEvent::Front`,
+the process of the window in front. When `Over::front` says that is another app than the last one,
+the drawings shown over that one go, through `presenter::owner::app_switched`. Because it is fed
+all along, a drawing first shown while the panel is in front already has its app: the last other
+one seen. A switch before any drawing shows only moves that app.
+
+Each platform only reports; it adds no listener and never polls:
+
+- **Windows** reports from the dock's fullscreen watch, whose foreground hook runs for the shell's
+  life ([Fullscreen](shell-nsh.md#fullscreen-on-the-primary-display)). It reads the window in front
+  when an event is delivered, never the event's own window, which may since have closed or been
+  recycled, and reports a process only when it changes. When a window that opened behind the app
+  in front first comes forward, Windows may send no notice, so that switch can be missed until the
+  watch's next event.
+- **The Mac** reports from `platform::macos::foreground`: the frontmost application at the start,
+  then at each `NSWorkspaceDidActivateApplicationNotification`, on the main thread. It refuses to
+  start on any other thread.
+
+Neither is the screen watch's hook, which feeds the same comparison into its own foreground bit
+([The screen watch's sources](#the-screen-watchs-sources)).
 
 `front` compares known foreign processes, not windows. Neither an unknown owner (0) nor
-Kumochi's own windows change the comparison. `panel_took_front` takes the previous process
-saved at panel activation, including when the panel is already in front at hook start. Returning
-to that app doesn't dismiss the drawing. A switcher window owned by another process can count
-even if the user cancels Alt+Tab.
+Kumochi's own windows change the comparison, so the panel taking the front and handing it back
+dismisses nothing. A taskbar or switcher window owned by another process counts, even if the user
+cancels Alt+Tab. `AppSwitch` and the Windows `platform::foreground` hook, which would listen only
+while an overlay shows, have no caller.
 
 `presenter::owner::app_switched` goes through `escape::app_switched` and the same
 `scene_effects` dispatch as Esc. The presenter cancels overlay admissions and clears mirrored
