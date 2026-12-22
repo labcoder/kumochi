@@ -664,10 +664,13 @@ fn note_local(core: &mut Coordinator, input: &Input) {
             endpoint: crate::connections::local::endpoint::LoopbackEndpoint::for_tests(
                 "127.0.0.1:1",
             ),
-            model: ready.models.first().map_or_else(
-                || ModelSlug::new("haiku").unwrap(),
-                |model| model.slug.clone(),
-            ),
+            model: kumochi_protocol::message::LocalModelId::new(
+                ready
+                    .models
+                    .first()
+                    .map_or("haiku", |model| model.slug.as_str()),
+            )
+            .unwrap(),
             screen: false,
         }));
     }
@@ -1340,6 +1343,7 @@ fn trusted_drawing_alone_takes_no_pictures_and_only_a_listed_model_does() {
     core.handle(Input::Engines(
         chatgpt,
         Availability::Ready(Ready {
+            models: vec![info("synthetic-image"), info("synthetic-text")],
             images: vec![image.clone()],
             ..Ready::fixture()
         }),
@@ -1347,6 +1351,31 @@ fn trusted_drawing_alone_takes_no_pictures_and_only_a_listed_model_does() {
     .expect("never stale");
     assert!(core.takes_pictures(chatgpt, &image));
     assert!(!core.takes_pictures(chatgpt, &text));
+}
+
+#[test]
+fn an_image_claim_for_an_unlisted_model_grants_no_picture_eligibility() {
+    let kind = ConnectionKind::ChatGpt;
+    let tag = ConnectionTag(7);
+    let absent = ModelSlug::new("unlisted-image").unwrap();
+    let mut core = Coordinator::new(ThreadId(1), ThreadId(3), RunId(9), Vec::new());
+    core.handle(Input::Engines(
+        kind,
+        Availability::Ready(Ready {
+            connection: tag,
+            models: vec![info("listed-text")],
+            images: vec![absent.clone()],
+            trusted_draw: false,
+        }),
+    ))
+    .unwrap();
+    assert_eq!(
+        (
+            core.pictured(Route { kind, tag }, Some(&absent)),
+            core.picture_models(),
+        ),
+        (false, Vec::new()),
+    );
 }
 
 /// A turn that arrives while the account fences `ChatGPT`'s history, whether its check is pending
@@ -1426,6 +1455,27 @@ fn a_local_round_that_ends_untold_is_unfinished_never_retried() {
             .map(|error| error.key()),
         Some(kumochi_protocol::message::ErrorKey::LocalUnfinished)
     );
+}
+
+/// A local server that can't be reached for a later round already had the turn in the first, so only
+/// the first says it was never reached.
+#[test]
+fn only_a_first_round_says_the_local_server_was_not_reached() {
+    let core = Coordinator::new(ThreadId(1), ThreadId(3), RunId(9), Vec::new());
+    for (round, expected) in [
+        (1, ErrorKey::LocalNotAnswering),
+        (2, ErrorKey::LocalUnfinished),
+    ] {
+        let unreached = Finish::Failed(EngineFailure::Local(
+            crate::connections::local::Failure::Unreachable,
+        ));
+        let reason = core.round_reason(BuildKey { round, ..key(1) }, unreached);
+        assert_eq!(
+            reason.map(|reason| reason.key()),
+            Some(expected),
+            "round {round}"
+        );
+    }
 }
 
 /// A Claude Code round that ends without its own reason still tells the shell it failed, so the

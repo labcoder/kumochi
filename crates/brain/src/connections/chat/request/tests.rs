@@ -4,8 +4,8 @@ use serde_json::json;
 
 use super::*;
 
-fn model() -> ModelSlug {
-    ModelSlug::new("qwen3-4b").expect("slug")
+fn model() -> LocalModelId {
+    LocalModelId::new("qwen3-4b").expect("id")
 }
 
 fn user(text: &str) -> Message<'_> {

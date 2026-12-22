@@ -142,11 +142,11 @@ fn a_refused_claimed_send_keeps_the_older_recovery_and_its_turn() {
 }
 
 #[test]
-fn custody_hears_unkept_and_sign_in_ends_as_their_own_and_any_other_as_the_runs() {
+fn custody_hears_each_end_that_returns_words_as_its_own_and_any_other_as_the_runs() {
     use crate::custody::{End, Heard};
 
     let unkept = [ErrorKey::ConfigUnreadable, ErrorKey::LocalOff];
-    let sign_in = [
+    let unsent = [
         ErrorKey::SessionEnded,
         ErrorKey::AccountRefused,
         ErrorKey::SignInNeeded,
@@ -154,6 +154,14 @@ fn custody_hears_unkept_and_sign_in_ends_as_their_own_and_any_other_as_the_runs(
         ErrorKey::ClaudeCodeSignedOut,
         ErrorKey::AnthropicKeyRejected,
         ErrorKey::RenewalUnconfirmed,
+        ErrorKey::LocalNotAnswering,
+        ErrorKey::LocalModelGone,
+    ];
+    let unproven = [
+        ErrorKey::LocalMoved,
+        ErrorKey::LocalUnfinished,
+        ErrorKey::LocalRefused,
+        ErrorKey::LocalUnreadable,
     ];
     let retry =
         UserError::new(ErrorKey::AccountOffline, Vec::new(), vec![Action::Retry]).expect("bounded");
@@ -175,10 +183,17 @@ fn custody_hears_unkept_and_sign_in_ends_as_their_own_and_any_other_as_the_runs(
             "{key:?}"
         );
     }
-    for key in sign_in {
+    for key in unsent {
         assert_eq!(
             ended(Some(key.into()), Phase::Failed),
-            end(End::SignIn),
+            end(End::Unsent),
+            "{key:?}"
+        );
+    }
+    for key in unproven {
+        assert_eq!(
+            ended(Some(key.into()), Phase::Failed),
+            end(End::Unproven),
             "{key:?}"
         );
     }

@@ -1603,6 +1603,10 @@ it observes the activation's first paint. `first_appearance()` is the earliest i
 object the view's own step put appears with something to paint, clipped to the deadline, or
 `None` when it put none.
 
+`travels(t)` is true while a position, scale or rotation track, a glide, or a slide, fly or pop
+entrance can still hold ink outside its resting card, delays included. Opacity, draw, color, fade
+and grow never do.
+
 After painting at `t`, request another frame when `animating(t)` is true, otherwise
 wake at `next_wake(t)`. This paints the final frame without continuously polling
 holds. A delayed track is not animating until its moving interval starts; the next

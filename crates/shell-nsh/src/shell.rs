@@ -215,8 +215,9 @@ pub(crate) enum NativeEvent {
     Pull(u64, pointer::PullInput),
     PeekClicked,
     Fullscreen(Primary),
-    /// The process of the window now in front: once at the start, then as it changes.
-    Front(u32),
+    /// The process of the window now in front and when that was seen: once at the start, then as
+    /// it changes.
+    Front(u32, Instant),
     /// The UI thread answered a request.
     Receipt(Receipt),
     /// A request's answer was due: whatever is still out by now has failed.
@@ -347,7 +348,7 @@ impl fmt::Debug for NativeEvent {
             Self::Pull(..) => "Pull",
             Self::PeekClicked => "PeekClicked",
             Self::Fullscreen(_) => "Fullscreen",
-            Self::Front(_) => "Front",
+            Self::Front(..) => "Front",
             Self::Receipt(_) => "Receipt",
             Self::Due => "Due",
             Self::Destroyed(_) => "Destroyed",
@@ -1164,8 +1165,22 @@ impl Shell {
     /// waits for.
     pub(crate) fn stage(&mut self, event: StageEvent) {
         self.drive(|driver| driver.stage(event));
-        self.follow_panel_placement(Instant::now());
+        let now = Instant::now();
+        self.clear_left_over(now);
+        self.follow_panel_placement(now);
         self.ask_fixture();
+    }
+
+    /// Takes down what was on screen when the last app switch was seen, a frame's receipt that
+    /// comes after the switch included.
+    fn clear_left_over(&mut self, now: Instant) {
+        if self.drive(|driver| driver.preview_left_over()) == Some(true) {
+            self.hide_drawing(None);
+        }
+        if self.drive(|driver| driver.leaves_over()) == Some(true) {
+            let chat = self.chat.clone();
+            self.drive(|driver| owner::clear_left_over(driver, &mut chat.runs_mut(), now));
+        }
     }
 
     /// The drawing stage's route ended.
@@ -1520,13 +1535,11 @@ impl Shell {
                 self.surface(SurfaceEvent::Fullscreen(primary), now);
                 None
             }
-            NativeEvent::Front(process) => {
+            NativeEvent::Front(process, at) => {
                 if self.over.front(process) {
-                    if self.drive(|driver| driver.preview_painted()) == Some(true) {
-                        self.hide_drawing(None);
-                    }
                     let chat = self.chat.clone();
-                    self.drive(|driver| owner::app_switched(driver, &mut chat.runs_mut(), now));
+                    self.drive(|driver| owner::app_switched(driver, &mut chat.runs_mut(), at, now));
+                    self.clear_left_over(now);
                 }
                 None
             }
