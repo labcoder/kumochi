@@ -21,7 +21,7 @@ use crate::voice::stt::{SttHandle, held_for_runtime_checked, pending_results, ru
 
 const G: GestureId = GestureId(17);
 
-struct Requested(mpsc::UnboundedSender<crate::engines::RunRequest>);
+pub(super) struct Requested(pub(super) mpsc::UnboundedSender<crate::engines::RunRequest>);
 
 impl std::fmt::Debug for Requested {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

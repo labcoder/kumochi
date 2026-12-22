@@ -105,6 +105,7 @@ impl Tapped for ControlToBrain {
             Self::LinkPreview { .. } => "LinkPreview",
             Self::CancelLinkPreview { .. } => "CancelLinkPreview",
             Self::DismissDrawing { .. } => "DismissDrawing",
+            Self::ClearScenes { .. } => "ClearScenes",
         }
     }
 
@@ -149,6 +150,7 @@ impl Tapped for ControlToBrain {
                 }
                 | Self::CancelPictured { through: _ }
                 | Self::CancelLinkPreview { request: _ }
+                | Self::ClearScenes { scene_ids: _ }
         )
     }
 }

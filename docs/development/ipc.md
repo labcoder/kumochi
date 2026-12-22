@@ -1184,18 +1184,26 @@ four scenes are visible; [processes](processes.md) has the rule that keeps that 
 |---|---|---|
 | `Scenes` | Control, brain to shell, once per connection | up to four `SceneDescriptor`s: `scene`, `revision` (every step committed, never goes back), `committed` (the steps kept after any Stop) |
 | `SceneSnapshot` | Data, brain to shell | `scene`, `revision`, `chunk` of whole steps, `last` |
-| `ClearDrawing` | Control, shell to brain | `scene_ids`, at most four; five or more end the connection as broken |
+| `ClearDrawing` | Control, shell to brain | the user's clear: `scene_ids`, at most four; five or more end the connection as broken |
+| `ClearScenes` | Control, shell to brain | the shell's own clear of exactly `scene_ids`, under the same cap |
 
 - **The connect barrier.** Each connection starts awaiting `Scenes`. The brain serves `Stop`,
-  `ClearDrawing` and `Pong` but takes no turn, and sends `Scenes` only once the visible set has
-  settled: no earlier connection's run still ending and no clear still being written. If it
-  hasn't settled within 2 s [guess], the brain ends the connection as unavailable and the shell
-  reconnects; it never sends a partial list.
+  `ClearDrawing`, `ClearScenes` and `Pong` but takes no turn, and sends `Scenes` only once the
+  visible set has settled: no earlier connection's run still ending and no clear still being
+  written. If it hasn't settled within 2 s [guess], the brain ends the connection as unavailable
+  and the shell reconnects; it never sends a partial list.
 - **Snapshots.** After `Scenes`, each scene's kept steps go out in chunks of whole steps packed up
   to 32 KiB [guess], one at a time whenever the data queue has room, ahead of engine events. A
   step bigger than the target goes alone. Turns are taken only after `Scenes`, so no live step
-  belongs to a scene in recovery. A `ClearDrawing` stops the cleared scenes' chunks that haven't
+  belongs to a scene in recovery. Either clear stops the cleared scenes' chunks that haven't
   started writing, queued ones included. Snapshot frames are data, so the tap never records them.
+- **Two clears.** `ClearDrawing` is the user's Esc or Clear, or a Stop during recovery. When the
+  brain receives it, it also ends every open draw call that is starting a new scene and hasn't stored
+  its first step; one adding to a scene it doesn't name goes on. `ClearScenes` is
+  sent when the shell clears scenes on its own: screen marks that go, an app switch, a scene that
+  can't be recovered or kept, and a remembered id sent again. It names what goes, so a draw call
+  that is only starting goes on, and one drawing into a named scene ends as it does for
+  `ClearDrawing`. Everything below holds for both, and a second receipt changes nothing.
 - **Clears.** A cleared scene leaves the visible set at once, so no later `Scenes` lists it, and
   counts as cleared once its write commits. A failed write, a clear's or a late Stop's kept
   selection, is retried with the next store operation, at the next connect barrier, and on a
@@ -1205,7 +1213,7 @@ four scenes are visible; [processes](processes.md) has the rule that keeps that 
   recovers lets typing go on without the user doing anything, and one that keeps failing is
   tried rarely, not constantly. An id that isn't visible changes nothing.
 - **Owed writes hold back turns.** While eight scenes [guess] have a clear or a kept selection
-  owed, new turns wait; Stop, `ClearDrawing` and `Pong` are still served, and nothing owed is
+  owed, new turns wait; Stop, both clears and `Pong` are still served, and nothing owed is
   ever dropped. A scene counts once even when both are owed, as when it's cleared while its
   selection is being written. Eight is a watermark, not a cap: after turns stop, debt can come
   only from scenes that already exist, the four visible ones and one for each admitted run, the
@@ -1236,7 +1244,7 @@ stateDiagram-v2
   recover yet, so it doesn't count as a drawing: the press goes on down the Esc order. Once `Scenes` has arrived, Esc clears the shown and recovering
   scenes at once and leaves no intent, so a later scene is never cleared by it.
 - **Cleared ids.** The shell remembers the newest 64 cleared ids [guess]. One that `Scenes` lists
-  again, after a clear the brain never got, is sent again and never shown.
+  again, after a clear the brain never got, is sent again in `ClearScenes` and never shown.
 - **Validation.** More than four descriptors, a repeated id, counts outside `committed ≤
   revision ≤ 64`, a label over 256 bytes, or more steps than `committed` end the connection as
   broken input. Counts are checked before a step is kept, and errors name sizes, never labels.
@@ -1535,8 +1543,8 @@ owed one: the brain answers a second request `Busy` whatever became of the first
 send that goes through the outbox (control, data, microphone packets, Talk Back), the fence, the
 debt and the queue change together under its lock, so none queued after the erase gets past it,
 and an erase that couldn't be queued owes nothing. `Stop`, `StopScenes`, `ClearDrawing`,
-`DismissDrawing` and `SceneFailed` skip that lock and check the fence only before they queue.
-Maintenance's unasked `Erasing` or `Incomplete`, the first frame after `ShellTuning`, is the only thing that makes a
+`ClearScenes`, `DismissDrawing` and `SceneFailed` skip that lock and check the fence only before
+they queue. Maintenance's unasked `Erasing` or `Incomplete`, the first frame after `ShellTuning`, is the only thing that makes a
 maintenance connection: one later on the connection, or one that answers a request, changes
 nothing, and the unasked `Complete` an ordinary connection may get first is only a notice. On a maintenance connection, an `Incomplete` with
 its request lets the next Try again go out. `Restarting`, or an ordinary erase ending
@@ -1764,15 +1772,16 @@ sequenceDiagram
 | held images | one, from its submit until its run takes it | a begin meanwhile is busy: its frames are dropped and its submit refused `ImageBusy` |
 | time | `IMAGE_UPLOAD_TIME` (10 s) from the reader taking the begin to the submit | the upload is zeroed and a late chunk dropped |
 | size | the JPEG header's, nonzero, at most 1568 a side, and at most 1280×720 for Claude Code | the submit is refused `ImageUnreadable` |
-| metadata | no APP1 (Exif, XMP), APP2 (ICC, MPF) or APP13 (IPTC) segment before the scan, which a seal strips | the submit is refused `ImageUnreadable` |
+| shape | the seal's own: before one scan only JFIF, comments, tables, a restart interval and one baseline frame; in the scan only stuffed bytes and restarts; then the end marker. No APP1 (Exif, XMP), APP2 (ICC, MPF), APP13 (IPTC) or other segment anywhere | the submit is refused `ImageUnreadable` |
 
 The data reader takes each image frame as it arrives, so frames never wait in the turn queue and
 an upload never waits behind a run. It assembles the upload in one dump-excluded buffer of exactly
 `len` bytes in the pair's one slot, which the core shares: `Empty`, `Open` while arriving, `Ready`
 once whole and checked. Any submit, repeat, replacement or question closes an upload still
 arriving. Only the attached submit of the upload's own turn, whole, starting and ending as a JPEG,
-with no source metadata and a frame header whose size fits its recipient (read in place once its
-segments are checked, no pixels decoded), makes it `Ready`; the turn queue then carries only
+in the seal's own shape and with a frame header whose size fits its recipient, makes it `Ready`.
+One walk over its segments, in place and with no pixels decoded, both checks the shape and reads
+the size, so no second parser can read the segments another way; the turn queue then carries only
 the turn and whether its image is held. The core's timer, which a begin wakes, the next frame and
 the submit each zero an upload past its deadline. A `CancelPictured` covering the turn zeroes the
 slot at once, whether arriving or held, and keeps that turn's later upload from opening; so does
@@ -1794,12 +1803,14 @@ before any send fails the run with `ImageUnavailable` (its turn reads `unsent`),
 stopped taking pictures, the first build found another sign-in, or the store refused its turn.
 Once a send may have carried it, the run ends with `ImageStopped` instead, which says the image
 may already have reached the model; neither ever names a screenshot. Turning showing
-the screen off withdraws desktop captures only, not an attached image. The request carries the
+the screen off withdraws desktop captures only, not an attached image. It still ends a Claude Code
+run whose send also carried protected drawing context; once that send may have carried the image
+too, the run ends with `ImageScreenOff`, which says so. The request carries the
 `image-attached` developer line, never a screenshot's, and no canvas is ever drawn on it. A later
 Try again sends the words only.
 
 Each refusal answers its turn in place with `TurnRefused { reason }`, appended error keys 61 to
-65 (66, `ImageStopped`, ends a run only): `ImageUnreadable` (no whole upload, not a sealed JPEG, or
+65 (66 `ImageStopped` and 67 `ImageScreenOff` end a run only): `ImageUnreadable` (no whole upload, not a sealed JPEG, or
 out of fit), `ImageBusy`,
 `ImageModelChanged` (the read choice isn't the shown kind and slug, or there's none),
 `ImageModelCantSee`, and `ImageUnavailable` (the read failed, nothing is signed in for it, or the
@@ -1996,6 +2007,7 @@ tags and bytes do not change. Mixed builds still fail their build-id handshake.
 | Control, shell to brain | `SceneFailed` | A terminal whole-scene refusal, distinct from a user clear; the brain already owns its originating run/thread. |
 | Control, shell to brain | `SceneSkipped { scene }` | The shell skipped a screen scene because the user's screen may have changed since its picture, so nothing of it was shown. Appended as tag 31, after `ScreenRelease`; it carries only the id. |
 | Control, shell to brain | `DismissDrawing { scene, revision, cut_revision }` | Appended. Retires one overlay card only if its commit and cut revisions still match. Success uses `ScenesRemoved`; stale requests do nothing. |
+| Control, shell to brain | `ClearScenes { scene_ids }` | Appended as tag 50. The shell's own clear of exactly these scenes, whatever their revisions; see [Scenes and recovery](#scenes-and-recovery). |
 
 The brain checks a dismissal after older queued drawing work. A newer commit or cut invalidates
 the request. On success the chosen scene leaves, its paint charges are released, and its original
@@ -2167,7 +2179,7 @@ A debug brain records the control frames it sends and receives, and both handsha
 `KUMOCHI_PIPE_TAP` names a file that doesn't exist yet; an existing file is left alone and
 nothing is recorded. The tap fails closed. Each record holds the frame's op name and length, and
 its fields only when the op is on the content-free list in `crates/protocol/src/tap.rs`
-(`Quitting`, `Stop`, `Pong`, `ClearDrawing` and `DeleteThread` from the shell; `Welcome`,
+(`Quitting`, `Stop`, `Pong`, `ClearDrawing`, `ClearScenes` and `DeleteThread` from the shell; `Welcome`,
 `RunState`, `Ping`, `Scenes`, `ThreadDeleted`, `TurnRefused` and `Error` from the brain). Anything
 else, `Hello`, `Settings` and `ThreadOp` included, is never serialized for the tap, and a new op stays
 redacted until someone lists it. `cargo xtask pipe-dump <file>` prints one line per frame: the

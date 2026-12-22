@@ -1901,6 +1901,7 @@ impl LinkHandle {
             ControlToBrain::Stop { .. }
                 | ControlToBrain::StopScenes { .. }
                 | ControlToBrain::ClearDrawing { .. }
+                | ControlToBrain::ClearScenes { .. }
                 | ControlToBrain::DismissDrawing { .. }
                 | ControlToBrain::SceneFailed { .. }
         ) {
