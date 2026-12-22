@@ -197,6 +197,65 @@ fn a_cancel_stops_a_drawing_at_once_even_after_its_reply() {
     }
 }
 
+/// A worker whose end fails keeps its pipes open, here for a while: the call returns once they
+/// close, never with a picture, and the slot is still held until the process is gone.
+#[test]
+fn a_worker_whose_end_fails_gives_no_picture_and_keeps_its_slot() {
+    /// Its end is refused; the test closes its pipes later.
+    #[derive(Clone)]
+    struct Stubborn(Fake);
+
+    impl End for Stubborn {
+        fn end(&self) {
+            self.0.ended.store(true, Ordering::SeqCst);
+        }
+
+        fn ended_within(&self, wait: Duration) -> bool {
+            self.0.ended_within(wait)
+        }
+    }
+
+    impl Exit for Stubborn {
+        fn succeeded(&self) -> bool {
+            false
+        }
+    }
+
+    static SLOT: Slot = Slot::new();
+    assert!(SLOT.take());
+    let (worker_in, stdin) = std::io::pipe().unwrap();
+    let (stdout, worker_out) = std::io::pipe().unwrap();
+    let fake = Fake {
+        ends: Arc::new(Mutex::new(Some((worker_in, Some(worker_out))))),
+        ended: Arc::default(),
+        gone: Arc::default(),
+        succeeds: false,
+    };
+    let stubborn = Stubborn(fake.clone());
+    let (sent, outcome) = mpsc::channel();
+    std::thread::spawn(move || {
+        let stop = within(Duration::from_millis(50));
+        let drawn = exchange(stdin, stdout, &stubborn, &small(), fit(), &stop);
+        retire(&SLOT, stubborn);
+        sent.send(drawn.map(drop)).unwrap();
+    });
+    let until = Instant::now() + Duration::from_secs(5);
+    while !fake.ended.load(Ordering::SeqCst) {
+        assert!(Instant::now() < until, "never ended");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(outcome.recv_timeout(Duration::from_millis(100)).is_err());
+    fake.end();
+    let drawn = outcome.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(drawn, Err(DrawError::TimedOut));
+    assert!(!SLOT.take(), "the process still runs");
+    fake.gone.store(true, Ordering::SeqCst);
+    while !SLOT.take() {
+        assert!(Instant::now() < until, "the slot is never freed");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 /// The worker is ended when its drawing is over, but its slot waits for the process itself.
 #[test]
 fn a_slot_is_freed_only_once_its_process_is_gone() {

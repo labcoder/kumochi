@@ -4,8 +4,8 @@
 
 use std::io;
 use std::path::Path;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use kumochi_process::{Container, Helper, Job};
@@ -25,15 +25,28 @@ static STALE: AtomicBool = AtomicBool::new(false);
 /// The worker's job and process. Dropping it closes the job, which ends anything still in it.
 #[derive(Debug)]
 pub(crate) struct Ender {
-    job: Job,
+    /// None once ending the job failed and its handle was closed instead.
+    job: Mutex<Option<Job>>,
     process: Helper,
 }
 
 impl Ender {
-    /// Ends the worker now; a failure leaves it to the job's close.
+    fn new(job: Job, process: Helper) -> Self {
+        Self {
+            job: Mutex::new(Some(job)),
+            process,
+        }
+    }
+
+    /// Ends the worker now. If its job can't be ended, or isn't empty 5 s later, the job's only
+    /// handle closes here, so Windows ends it even while another thread waits on its pipes.
+    // shortcut: a worker that survives that too keeps its caller's thread blocked on its pipes;
+    // give the pipes cancellable reads if one is ever seen.
     pub(crate) fn end(&self) {
-        if let Err(error) = self.job.terminate() {
-            tracing::warn!(kind = ?error.kind(), "couldn't end the contained worker");
+        let mut job = self.job.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(Err(error)) = job.as_ref().map(Job::terminate) {
+            tracing::warn!(kind = ?error.kind(), "couldn't end the contained worker, so its job closes");
+            *job = None;
         }
     }
 
@@ -112,7 +125,7 @@ fn start_with(
     Ok(ContainedChild {
         stdin: pipes.stdin,
         stdout: pipes.stdout,
-        end: Ender { job, process },
+        end: Ender::new(job, process),
     })
 }
 
@@ -133,7 +146,58 @@ mod tests {
             })
             .expect("the job");
             assert_eq!(job.memory_cap().expect("the query"), Some(memory));
+            assert!(job.denies_desktop().expect("the query"));
         }
+    }
+
+    const SILENT: &str = "platform::windows::contained::tests::a_silent_child";
+
+    #[test]
+    #[ignore = "only runs as the next test's child"]
+    fn a_silent_child() {
+        if std::env::args().any(|arg| arg == "silent-child") {
+            std::thread::sleep(std::time::Duration::from_secs(60));
+        }
+    }
+
+    /// The caller reads a child that never writes, and the job refuses to be ended, so only
+    /// closing its last handle ends the child and lets go of the pipes. Mutation: a failed end
+    /// keeps the job.
+    #[test]
+    fn a_job_that_cant_be_ended_is_closed_under_a_blocked_reader() {
+        use std::io::Read as _;
+        use std::time::{Duration, Instant};
+
+        use kumochi_process::Job;
+
+        use crate::worker::{Cancel, Cut, Stop, converse};
+
+        let job = Job::limited(4).expect("the job");
+        let job = job.without_terminate().expect("the handle");
+        assert!(job.terminate().is_err(), "the job refuses");
+        let arg = format!("--exact {SILENT} --ignored --nocapture silent-child");
+        let exe = std::env::current_exe().expect("test executable");
+        let (process, pipes) = Job::spawn_piped(&exe, &arg, &[&job]).expect("the child starts");
+        let end = super::Ender::new(job, process);
+        let started = Instant::now();
+        let stop = Stop {
+            deadline: started + Duration::from_millis(500),
+            cancel: Cancel::new(),
+        };
+        let stopped = converse(
+            pipes.stdin,
+            pipes.stdout,
+            &end,
+            &stop,
+            |_| Ok(()),
+            |stdout| stdout.read_to_end(&mut Vec::new()),
+        );
+        assert_eq!(stopped, Err(Cut::Stopped));
+        assert!(
+            end.ended_within(Duration::from_secs(5)),
+            "the child is gone"
+        );
+        assert!(started.elapsed() < Duration::from_secs(30));
     }
 
     /// A start that fails past its deadline, after its grant, leaves the next start to grant

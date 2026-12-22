@@ -211,6 +211,18 @@ jobs:
           # The tests' scratch folders make many durable writes, which the work disk takes 7-10x faster than C:.
           TEMP: ${{ runner.temp }}
           TMP: ${{ runner.temp }}
+      # Ignored elsewhere because it replaces the session's clipboard.
+      - name: Test (a contained worker can't read the clipboard)
+        if: matrix.lane != 'variants' && steps.select.outputs.full == 'true'
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test -p kumochi-brain --locked --lib -- --ignored --nocapture a_capped_job_keeps_the_clipboard 2>&1 \
+            | tee "$RUNNER_TEMP/clipboard.log"
+          grep -qE 'running [1-9][0-9]* tests?' "$RUNNER_TEMP/clipboard.log"
+        env:
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
       - name: Test (GPUI shell only)
         if: matrix.lane != 'variants' && steps.select.outputs.full == 'false' && steps.select.outputs.gpui == 'true'
         run: cargo test -p kumochi-shell --locked

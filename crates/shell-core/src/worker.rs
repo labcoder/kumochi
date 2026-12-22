@@ -109,7 +109,8 @@ pub(crate) enum Stopped {
 
 /// What ends a started worker, and whether it has exited.
 pub(crate) trait End: Sync {
-    /// Ends the worker now, which closes its ends of the pipes.
+    /// Ends the worker now, which closes its ends of the pipes. It may take seconds, and the pipes
+    /// may outlast it.
     fn end(&self);
     /// Whether the worker exited within `wait`.
     fn ended_within(&self, wait: Duration) -> bool;

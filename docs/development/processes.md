@@ -398,7 +398,8 @@ runs off the UI thread:
   toward the caller's deadline, each checked again after its waits. The last check is when the
   spawn lock is taken: a deadline or cancel that comes while the pipes and the launch are made
   still starts the worker, and the watchdog below ends it at once. The worker inherits only its stdin and stdout, and its environment is only the
-  Windows folder and its profile's own folder, as for every contained worker.
+  Windows folder and its profile's own folder, as for every contained worker, which also starts in
+  the system folder and not in whichever folder the shell is.
 - The worker's job, made with `Job::capped`, ends it when its last handle closes (so the shell's
   death ends it too), runs at most one process and caps what it commits at 512 MiB, so an
   allocation past that fails inside the worker. The cap is a trial bound above the decoder's
@@ -412,6 +413,9 @@ runs off the UI thread:
   checked, before its first byte, and holds it as an `Attachment` until Send. Each side bounds every length before reading it, the client refuses a size
   outside the fit it asked for and anything after the reply, and it never decodes the JPEG
   (`kumochi-attach-seal`'s `worker` module).
+- `Job::capped` also denies its processes the desktop, with every restriction a job has: they can't
+  read or set the clipboard, reach another process's windows or global atoms, or change a desktop,
+  display or system setting. A start that can't have them fails.
 - An input over the 25 MiB cap is refused before any worker starts.
 - A watchdog thread ends the job at the caller's deadline or cancel, and stays armed until both
   the read of the reply and the write of the request are over, so a worker that replies but never
@@ -441,8 +445,12 @@ ends its worker as sealing does (`shell-core::worker`), with these differences:
   once the process has exited, even after the call has returned; until then a drawing is `Busy`.
 - One 2 s deadline covers the start, the request, the reply and the exit. A picture counts only
   when the worker then exited by itself, with success. A worker that has replied whole and
-  lingers gives `TimedOut`, never its picture. A start the OS holds up can return later than the
-  deadline, and still gives no picture.
+  lingers gives `TimedOut`, never its picture. The deadline bounds what counts, not when the call
+  returns: a start the OS holds up can run past it, and ending the worker can take up to 5 s more.
+  Never call it on a thread that can't wait that long.
+- If ending the job fails, or it isn't empty after those 5 s, the shell closes the job's only
+  handle instead, so Windows ends the worker and its pipes let go. A worker that survived even that
+  would keep the calling thread waiting and the slot taken.
 - The request is the box to fit, a scale and the source, at most 256 KiB. The shell refuses a
   picture that is empty, outside the box, over 2,048 pixels a side or over 2,000,000 in all
   before it reads a pixel, then takes exactly four bytes a pixel and the end of the stream.

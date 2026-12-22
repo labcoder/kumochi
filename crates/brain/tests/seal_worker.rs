@@ -356,7 +356,8 @@ fn the_worker_serves_nothing_outside_its_container() {
         .expect("the worker starts");
     drop(spawning);
     let mut stdin = worker.stdin.take().expect("piped");
-    write_request(&mut stdin, Fit::Default, &png(8, 8)).expect("the request fits the pipe");
+    // It may exit before it reads anything, which breaks this write.
+    write_request(&mut stdin, Fit::Default, &png(8, 8)).ok();
     drop(stdin);
     let output = worker.wait_with_output().expect("the worker ends");
     assert_eq!((output.status.code(), output.stdout.len()), (Some(1), 0));

@@ -32,7 +32,12 @@ const OPEN_MARK: &str = "open-probe";
 /// The five variables a contained child gets, and nothing else.
 const ENVIRONMENT: [&str; 5] = ["LOCALAPPDATA", "SystemRoot", "TEMP", "TMP", "windir"];
 
+/// Enough for the probe in a capped job.
+const CAP: usize = 256 * 1024 * 1024;
+
 static NEXT: AtomicU32 = AtomicU32::new(0);
+
+mod clipboard;
 
 /// A profile of this test's own, deleted when it drops, so a failed test leaves none behind.
 struct Profile {
@@ -69,10 +74,17 @@ fn exe() -> PathBuf {
 
 /// Runs the probe in `container` with `mode` and returns its report lines.
 fn probe(container: &Container, mode: &str) -> Vec<String> {
-    let job = Job::new().expect("job");
+    probe_in(&[&Job::new().expect("job")], Some(container), mode)
+}
+
+/// [`probe`] in `jobs`, outermost first, and uncontained without a `container`.
+fn probe_in(jobs: &[&Job], container: Option<&Container>, mode: &str) -> Vec<String> {
     let arg = format!("--exact {PROBE} --ignored --nocapture -q --test-threads=1 {MARK} {mode}");
-    let (process, pipes) =
-        Job::spawn_contained(&exe(), &arg, &[&job], container).expect("a contained start");
+    let (process, pipes) = match container {
+        Some(container) => Job::spawn_contained(&exe(), &arg, jobs, container),
+        None => Job::spawn_piped(&exe(), &arg, jobs),
+    }
+    .expect("the probe starts");
     drop(pipes.stdin);
     let mut stdout = pipes.stdout;
     let (done, ended) = mpsc::channel();
@@ -85,13 +97,20 @@ fn probe(container: &Container, mode: &str) -> Vec<String> {
     let text = ended
         .recv_timeout(Duration::from_secs(30))
         .expect("the probe reports and ends");
-    job.terminate().expect("the job ends");
+    jobs[0].terminate().expect("the job ends");
     drop(process);
     text.lines()
         .filter(|line| {
-            ["ENV ", "TOKEN ", "CONNECT ", "RESOLVE "]
-                .iter()
-                .any(|p| line.starts_with(p))
+            [
+                "ENV ",
+                "FOLDER ",
+                "TOKEN ",
+                "CONNECT ",
+                "RESOLVE ",
+                "CLIPBOARD ",
+            ]
+            .iter()
+            .any(|p| line.starts_with(p))
         })
         .map(str::to_owned)
         .collect()
@@ -116,6 +135,8 @@ fn contained_probe() {
     for (name, value) in std::env::vars_os() {
         writeln!(out, "ENV {}={}", name.display(), value.display()).expect("a String takes writes");
     }
+    let folder = std::env::current_dir().expect("a working folder");
+    writeln!(out, "FOLDER {}", folder.display()).expect("a String takes writes");
     writeln!(
         out,
         "TOKEN appcontainer={} capabilities={}",
@@ -137,6 +158,10 @@ fn contained_probe() {
             let resolved = (host, 443).to_socket_addrs();
             writeln!(out, "RESOLVE {}", outcome(resolved.map(drop)))
         }
+        ("clipboard", _) => match clipboard::text() {
+            Ok(text) => writeln!(out, "CLIPBOARD {text}"),
+            Err(what) => writeln!(out, "CLIPBOARD refused: {what}"),
+        },
         _ => panic!("an unknown probe mode"),
     }
     .expect("a String takes writes");
@@ -202,6 +227,12 @@ fn a_contained_child_has_no_capabilities_its_own_environment_and_no_loopback() {
             format!("ENV TMP={own}\\Temp"),
         ]
     );
+    let system = PathBuf::from(std::env::var_os("SystemRoot").expect("Windows")).join("System32");
+    let folder = line(&lines, "FOLDER ").trim_start_matches("FOLDER ");
+    assert!(
+        folder.eq_ignore_ascii_case(&system.display().to_string()),
+        "started in {folder}"
+    );
     assert_eq!(
         line(&lines, "TOKEN "),
         "TOKEN appcontainer=1 capabilities=0"
@@ -212,6 +243,56 @@ fn a_contained_child_has_no_capabilities_its_own_environment_and_no_loopback() {
         Err(io::ErrorKind::WouldBlock)
     );
     TcpStream::connect(address).expect("the brain's own connection");
+}
+
+/// The shell can itself be in a job, such as a terminal's, so the job that denies the desktop has
+/// to work inside another.
+#[test]
+fn a_capped_job_starts_a_contained_child_inside_another_job() {
+    let profile = Profile::new();
+    profile
+        .container
+        .grant_file(&exe())
+        .expect("the test binary granted");
+    let outer = Job::new().expect("the outer job");
+    let capped = Job::capped(4, CAP).expect("the capped job");
+    assert!(capped.denies_desktop().expect("the query"));
+    let lines = probe_in(
+        &[&outer, &capped],
+        Some(&profile.container),
+        "clipboard none",
+    );
+    assert_eq!(
+        line(&lines, "TOKEN "),
+        "TOKEN appcontainer=1 capabilities=0"
+    );
+}
+
+/// A child reads a value off the clipboard, and the same child in a capped job is refused it,
+/// contained or not. Mutation: the capped job sets no restrictions.
+#[test]
+#[ignore = "replaces this session's clipboard: cargo test -p kumochi-brain --lib -- --ignored a_capped_job_keeps_the_clipboard"]
+fn a_capped_job_keeps_the_clipboard_from_its_child() {
+    let profile = Profile::new();
+    profile
+        .container
+        .grant_file(&exe())
+        .expect("the test binary granted");
+    let value = format!("synthetic-{}", std::process::id());
+    let _held = clipboard::Held::new(&value);
+    let read = |job: io::Result<Job>, container| {
+        let lines = probe_in(&[&job.expect("a job")], container, "clipboard read");
+        line(&lines, "CLIPBOARD ").to_owned()
+    };
+    assert_eq!(read(Job::limited(4), None), format!("CLIPBOARD {value}"));
+    println!(
+        "contained, without the restrictions: {}",
+        read(Job::limited(4), Some(&profile.container))
+    );
+    for container in [None, Some(&profile.container)] {
+        let refused = read(Job::capped(4, CAP), container);
+        assert!(refused.starts_with("CLIPBOARD refused: "), "{refused}");
+    }
 }
 
 /// A grant is read and run, inherited by what the folder holds, and the chain check still holds
