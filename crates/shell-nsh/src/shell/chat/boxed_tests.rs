@@ -5,6 +5,7 @@ use kumochi_protocol::message::{ErrorKey, UserError};
 use kumochi_shell_core::custody::{Answer, EditorId, Entered, Offer, Pane, Source, Write};
 
 use super::*;
+use crate::platform::shell::chat::attach::Seen;
 use crate::platform::shell::chat::boxed::{BoxInput, BoxTold};
 
 const MARK: &str = "kumochi-box-sentinel";
@@ -75,6 +76,7 @@ impl Opened {
             ..source
         };
         let told = self.boxed(BoxInput::Press {
+            seen: Seen::default(),
             source: typed,
             words: words.into(),
         });
@@ -156,6 +158,7 @@ fn a_new_pair_with_no_close_heard_brings_the_old_pairs_turn_home_and_the_next_pr
     assert_eq!(write.if_at, Some(cleared));
     let restored = chat.apply(write);
     let told = chat.boxed(BoxInput::Press {
+        seen: Seen::default(),
         source: restored,
         words: "lost".into(),
     });
@@ -211,6 +214,7 @@ fn a_press_that_would_stop_a_task_asks_and_its_confirm_sends_the_replacement() {
     drop(chat.step());
     let typed = Source { edits: 1, ..field };
     let told = chat.boxed(BoxInput::Press {
+        seen: Seen::default(),
         source: typed,
         words: "stop it".into(),
     });
@@ -260,6 +264,7 @@ fn a_held_item_shows_on_the_projection_and_restore_brings_it_first() {
     let (fresh, draft) = chat.mount(2);
     assert_eq!(draft, "second");
     let told = chat.boxed(BoxInput::Press {
+        seen: Seen::default(),
         source: fresh,
         words: draft.clone(),
     });
@@ -289,11 +294,13 @@ fn box_inputs_and_tells_print_no_words() {
     let (field, _) = chat.mount(1);
     let typed = Source { edits: 1, ..field };
     let press = BoxInput::Press {
+        seen: Seen::default(),
         source: typed,
         words: MARK.into(),
     };
     let printed = format!("{:?}", Input::Box(press));
     let told = chat.boxed(BoxInput::Press {
+        seen: Seen::default(),
         source: typed,
         words: MARK.into(),
     });
@@ -363,6 +370,7 @@ fn a_press_decided_for_a_target_the_pump_has_left_sends_nothing() {
     let told = chat.boxed(BoxInput::Press {
         source: Source { edits: 1, ..field },
         words: "for kumo".into(),
+        seen: Seen::default(),
     });
     assert!(
         matches!(
@@ -416,6 +424,7 @@ fn not_now_closes_the_question_and_sends_nothing() {
     let typed = Source { edits: 1, ..field };
     assert!(
         chat.boxed(BoxInput::Press {
+            seen: Seen::default(),
             source: typed,
             words: "not yet".into(),
         })
@@ -632,6 +641,7 @@ fn asking(chat: &mut Opened, words: &str) -> Source {
     let typed = Source { edits: 1, ..field };
     assert!(
         chat.boxed(BoxInput::Press {
+            seen: Seen::default(),
             source: typed,
             words: words.into(),
         })
@@ -678,6 +688,7 @@ fn typing_on_closes_the_boxs_question_and_its_answers_still_find_it() {
     assert_eq!(chat.turns(), [], "and sends nothing");
     assert!(
         chat.boxed(BoxInput::Press {
+            seen: Seen::default(),
             source: typed_on,
             words: "one two".into(),
         })
@@ -693,6 +704,7 @@ fn a_press_while_a_question_stands_waits_for_it() {
     let again = Source { edits: 2, ..typed };
     assert!(
         chat.boxed(BoxInput::Press {
+            seen: Seen::default(),
             source: again,
             words: "one two".into(),
         })
@@ -728,6 +740,7 @@ fn a_box_press_leaves_a_repeats_question_to_the_repeat() {
         chat.boxed(BoxInput::Press {
             source: Source { edits: 1, ..field },
             words: "hello".into(),
+            seen: Seen::default(),
         })
         .is_empty()
     );
@@ -755,6 +768,7 @@ fn a_send_the_runs_refuse_frees_the_slot_for_the_next_press() {
     assert_eq!(asked, Ok(()));
     let typed = Source { edits: 1, ..field };
     let told = chat.boxed(BoxInput::Press {
+        seen: Seen::default(),
         source: typed,
         words: "later".into(),
     });
@@ -776,6 +790,7 @@ fn a_send_the_runs_refuse_frees_the_slot_for_the_next_press() {
     });
     drop(chat.step());
     let told = chat.boxed(BoxInput::Press {
+        seen: Seen::default(),
         source: typed,
         words: "later".into(),
     });
@@ -799,6 +814,7 @@ fn a_press_while_a_carry_on_holds_the_target_frees_the_slot_for_after() {
     drop(chat.turns());
     let typed = Source { edits: 1, ..field };
     let told = chat.boxed(BoxInput::Press {
+        seen: Seen::default(),
         source: typed,
         words: "after".into(),
     });
@@ -816,6 +832,7 @@ fn a_press_while_a_carry_on_holds_the_target_frees_the_slot_for_after() {
     let _ = chat.shell.apply(run_state(STOPPED.0.0, 6, Phase::Done));
     drop(chat.step());
     let told = chat.boxed(BoxInput::Press {
+        seen: Seen::default(),
         source: typed,
         words: "after".into(),
     });
@@ -837,6 +854,7 @@ fn a_press_with_no_brain_keeps_its_words_as_offline() {
     let told = chat.boxed(BoxInput::Press {
         source: Source { edits: 1, ..field },
         words: "later".into(),
+        seen: Seen::default(),
     });
     assert!(
         matches!(
@@ -877,6 +895,7 @@ fn pressed_over_speech(t0: Instant) -> (Opened, Source) {
     let typed = Source { edits: 1, ..field };
     chat.ask_at(
         Input::Box(BoxInput::Press {
+            seen: Seen::default(),
             source: typed,
             words: "over speech".into(),
         }),
@@ -922,6 +941,7 @@ fn a_drained_press_goes_nowhere_once_input_left_its_target() {
         "nothing comes back to a field that kept its words"
     );
     let told = chat.boxed(BoxInput::Press {
+        seen: Seen::default(),
         source: typed,
         words: "over speech".into(),
     });
@@ -965,6 +985,7 @@ fn an_image_attached_while_a_send_waits_for_speech_takes_that_send_back() {
             assert_ne!(chat.shell.attached_for_tests(slot), Press::Plain);
             chat.shell.remove_attached_for_tests(slot);
             let told = chat.boxed(BoxInput::Press {
+                seen: Seen::default(),
                 source: typed,
                 words: "over speech".into(),
             });
@@ -1150,6 +1171,7 @@ fn a_waiting_canned_press_is_taken_back() {
             let told = chat.boxed(BoxInput::Press {
                 source: Source { edits: 1, ..field },
                 words: "after".into(),
+                seen: Seen::default(),
             });
             assert!(
                 matches!(told.as_slice(), [BoxTold::Clear { .. }]),
@@ -1169,6 +1191,7 @@ fn a_waiting_press_resumes_at_its_pairs_text_ready_and_sends_once() {
     registering(&chat, Some(1));
     let typed = Source { edits: 1, ..field };
     let press = BoxInput::Press {
+        seen: Seen::default(),
         source: typed,
         words: "held".into(),
     };
@@ -1207,6 +1230,7 @@ fn a_waiting_press_resumes_only_on_its_own_pane() {
     registering(&chat, Some(1));
     let typed = Source { edits: 1, ..field };
     let press = BoxInput::Press {
+        seen: Seen::default(),
         source: typed,
         words: "held".into(),
     };
@@ -1235,6 +1259,7 @@ fn a_waiting_press_resumes_only_on_its_own_pane() {
     let told = chat.boxed(BoxInput::Press {
         source: Source { edits: 1, ..field },
         words: "held".into(),
+        seen: Seen::default(),
     });
     assert!(
         matches!(told.as_slice(), [BoxTold::Clear { .. }]),
@@ -1252,6 +1277,7 @@ fn taken_back(chat: &mut Opened, typed: Source, t0: Instant) {
     assert_eq!(chat.turns(), [], "no send follows the cancel");
     drop(chat.box_told());
     let told = chat.boxed(BoxInput::Press {
+        seen: Seen::default(),
         source: typed,
         words: "over speech".into(),
     });
@@ -1353,6 +1379,7 @@ fn a_drained_press_refused_at_its_deadline_frees_the_slot_and_says_so() {
     speak(&chat.shell, None);
     pair_reads(&chat, TurnBlock::Open, None);
     let told = chat.boxed(BoxInput::Press {
+        seen: Seen::default(),
         source: typed,
         words: "over speech".into(),
     });
@@ -1377,6 +1404,7 @@ fn a_press_that_asks_over_speech_cuts_nothing() {
         Input::Box(BoxInput::Press {
             source: Source { edits: 1, ..field },
             words: "stop it".into(),
+            seen: Seen::default(),
         }),
         t0,
     );
@@ -1420,6 +1448,7 @@ fn a_confirmed_replacement_over_queued_speech_goes_once_the_pair_takes_turns() {
     drop(chat.step());
     let typed = Source { edits: 1, ..field };
     let told = chat.boxed(BoxInput::Press {
+        seen: Seen::default(),
         source: typed,
         words: "stop it".into(),
     });
@@ -1458,6 +1487,7 @@ fn a_press_the_runs_refuse_stops_no_speech() {
     let told = chat.boxed(BoxInput::Press {
         source: Source { edits: 1, ..field },
         words: too_long,
+        seen: Seen::default(),
     });
     assert!(
         matches!(
@@ -1473,6 +1503,7 @@ fn a_press_the_runs_refuse_stops_no_speech() {
     let told = chat.boxed(BoxInput::Press {
         source: Source { edits: 2, ..field },
         words: "  ".into(),
+        seen: Seen::default(),
     });
     assert!(told.is_empty(), "a blank press says nothing: {told:?}");
     assert_eq!(speaker_stops(&chat.shell), []);
@@ -1490,6 +1521,7 @@ fn a_press_while_stopped_speech_drains_joins_the_drain() {
     let first = chat.boxed(BoxInput::Press {
         source: Source { edits: 1, ..kumo },
         words: "first".into(),
+        seen: Seen::default(),
     });
     assert!(first.is_empty(), "{first:?}");
     assert_eq!(speaker_stops(&chat.shell), [(RunId(7), true)]);
@@ -1499,6 +1531,7 @@ fn a_press_while_stopped_speech_drains_joins_the_drain() {
     let (field, _) = chat.mount(2);
     let typed = Source { edits: 1, ..field };
     let told = chat.boxed(BoxInput::Press {
+        seen: Seen::default(),
         source: typed,
         words: "second".into(),
     });
@@ -1526,6 +1559,7 @@ fn a_drained_press_the_pump_forgot_frees_its_slot_at_the_next_settle_and_fails_i
     speak(&chat.shell, None);
     pair_reads(&chat, TurnBlock::Open, None);
     let told = chat.boxed(BoxInput::Press {
+        seen: Seen::default(),
         source: typed,
         words: "over speech".into(),
     });
@@ -1562,6 +1596,7 @@ fn a_press_of_words_already_sent_says_so() {
     let (field, _) = chat.mount(1);
     let typed = Source { edits: 1, ..field };
     let told = chat.boxed(BoxInput::Press {
+        seen: Seen::default(),
         source: typed,
         words: "once".into(),
     });
@@ -1576,6 +1611,7 @@ fn a_press_of_words_already_sent_says_so() {
     let told = chat.boxed(BoxInput::Press {
         source: Source { edits: 2, ..field },
         words: "once".into(),
+        seen: Seen::default(),
     });
     assert!(
         matches!(
@@ -1617,6 +1653,7 @@ fn a_press_that_would_ask_while_input_is_lent_is_kept_busy() {
     let told = chat.boxed(BoxInput::Press {
         source: Source { edits: 1, ..field },
         words: "stop it".into(),
+        seen: Seen::default(),
     });
     assert!(
         matches!(
@@ -1646,6 +1683,7 @@ fn a_pair_blocked_by_other_than_speech_keeps_a_press_busy() {
     let told = chat.boxed(BoxInput::Press {
         source: Source { edits: 1, ..field },
         words: "replace".into(),
+        seen: Seen::default(),
     });
     assert!(!chat.shell.asking(), "nothing asks");
     assert!(
@@ -1754,6 +1792,7 @@ fn a_duplicate_stop_leaves_a_send_pressed_again_on_the_drain() {
     drop(chat.box_told());
     chat.ask_at(
         Input::Box(BoxInput::Press {
+            seen: Seen::default(),
             source: typed,
             words: "over speech".into(),
         }),

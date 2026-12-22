@@ -84,6 +84,45 @@ pub(crate) struct ImageShown {
     pub(crate) press: Press,
 }
 
+impl ImageShown {
+    pub(crate) fn seen(&self) -> Seen {
+        Seen {
+            id: self.chip.as_ref().map(|(id, _)| *id),
+            press: self.press,
+        }
+    }
+}
+
+/// The image a box showed as its press was made, and what that press would be. The pump sends only
+/// what the user saw.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Seen {
+    pub(super) id: Option<AttachId>,
+    pub(super) press: Press,
+}
+
+/// A box that shows no image.
+impl Default for Seen {
+    fn default() -> Self {
+        Self {
+            id: None,
+            press: Press::Plain,
+        }
+    }
+}
+
+impl Seen {
+    /// What a press on this is once the pump has it, now that it would be `now`: only what was
+    /// shown goes, and what was refused stays refused, for the reason shown.
+    pub(super) fn holds(self, now: Self) -> Press {
+        match (self.press, now.press) {
+            (Press::Kept(why), _) | (_, Press::Kept(why)) => Press::Kept(why),
+            _ if self == now => now.press,
+            _ => Press::Kept(Text::AttachOther),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Chip {
     Preparing,
@@ -130,6 +169,7 @@ impl Shell {
                 if m.compose.screen.is_none()
                     && let Some(id) = m.compose.attached.pick(slot, over, &now)
                 {
+                    m.attach_changed(slot);
                     self.owed.push(Owed::Next(Next::PickImage(id)));
                 }
             }
@@ -172,6 +212,13 @@ impl Shell {
 
 #[cfg(test)]
 impl Shell {
+    /// The box's image as its view would show it now.
+    pub(crate) fn seen_for_tests(&self) -> Seen {
+        let m = self.chat.0.borrow();
+        let slot = m.compose.boxes.custody.box_slot();
+        slot.map_or_else(Seen::default, |slot| m.seen_now(slot, &self.attach_now(&m)))
+    }
+
     /// Lets this shell attach images, as `ATTACH_IMAGES` will on Windows.
     pub(crate) fn offer_images_for_tests(&self) {
         self.chat.0.borrow_mut().compose.attached.offer_for_tests();

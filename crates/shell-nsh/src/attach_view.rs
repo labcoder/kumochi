@@ -9,13 +9,13 @@ use std::rc::Rc;
 use kumochi_shell_core::attach::{AttachId, NoPick, Press};
 use kumochi_shell_core::strings::Text;
 use nsh_base::{button, theme};
-use nsh_core::{EllipsizeMode, LiveRegion};
 use nsh_core::element::desktop::{WindowRef, current_window};
 use nsh_core::element::{
     Accessible, Element, ElementRef, Interactive, IntoElement, Memo, ParentElement, SharedString,
     Signal, Stored, Styled, View, canvas, computed, effect, element_ref, px, reduce_motion,
     request_animation_frame, stored, text, view, when,
 };
+use nsh_core::{EllipsizeMode, LiveRegion};
 
 use crate::platform::shell::chat::attach::{AttachInput, Chip, ImageShown};
 use crate::platform::shell::chat::compose::{self, Composer};
@@ -72,7 +72,11 @@ impl Attaching {
         let (composer, admitted) = (self.composer, self.admitted);
         move || {
             !admitted.get()
-                || composer.with(|c| c.image.as_ref().is_none_or(|image| pick_off(c, image).is_some()))
+                || composer.with(|c| {
+                    c.image
+                        .as_ref()
+                        .is_none_or(|image| pick_off(c, image).is_some())
+                })
         }
     }
 
@@ -310,7 +314,11 @@ fn blocked_line(attaching: &Attaching, chip: Memo<Option<(AttachId, Chip)>>) -> 
     let (choose, leave, off) = (attaching.clone(), attaching.clone(), attaching.off());
     let composer = attaching.composer;
     let why_off = move || {
-        composer.with(|c| (c.image.as_ref()).and_then(|image| pick_off(c, image)).unwrap_or_default())
+        composer.with(|c| {
+            (c.image.as_ref())
+                .and_then(|image| pick_off(c, image))
+                .unwrap_or_default()
+        })
     };
     let why = move || match chip.get() {
         Some((_, Chip::Blocked(why))) => SharedString::from(catalog().get(why)),
@@ -339,9 +347,7 @@ fn blocked_line(attaching: &Attaching, chip: Memo<Option<(AttachId, Chip)>>) -> 
                         compact(catalog().get(Text::AttachChooseAgain), Kind::Secondary, off)
                             .accessibility_label(move || {
                                 let name = match why_off() {
-                                    why if why.is_empty() => {
-                                        catalog().get(Text::AttachChooseAgain)
-                                    }
+                                    why if why.is_empty() => catalog().get(Text::AttachChooseAgain),
                                     why => why,
                                 };
                                 Some(SharedString::from(name))

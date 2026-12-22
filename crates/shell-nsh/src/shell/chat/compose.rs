@@ -18,7 +18,7 @@ use kumochi_shell_core::strings::Text;
 use kumochi_shell_core::custody::{self, Heard, Offer, Pane, SlotKey, Source, Veto, Why};
 
 use super::super::{Next, Owed, Scenes, Shell};
-use super::attach::{AttachInput, Chip, ImageShown};
+use super::attach::{AttachInput, Chip, ImageShown, Seen};
 use super::boxed::{BoxInput, BoxTold, Boxes};
 use super::canned::{Canned, Issuer};
 use super::model::ChipTarget;
@@ -148,6 +148,14 @@ pub(crate) enum Trailing {
 }
 
 impl Composer {
+    /// The image this shows, as a press made on it carries it.
+    pub(crate) fn seen(&self) -> Seen {
+        self.image
+            .as_ref()
+            .map(ImageShown::seen)
+            .unwrap_or_default()
+    }
+
     /// Stop while this chat's turn works; otherwise the keys until the box holds words or an image,
     /// then Send.
     pub(crate) fn trailing(&self, draft: &str) -> Trailing {

@@ -681,7 +681,7 @@ fn field_input(
             })
             .on_stamped_submit(move |edit: &StampedEdit| {
                 if admitted.get_untracked() {
-                    editor.submitted(edit.stamp);
+                    editor.submitted(edit.stamp, composer.with_untracked(Composer::seen));
                 }
             })
             .on_key_press({
@@ -797,7 +797,7 @@ fn send_row(
     .accessibility_label(move || Some(catalog().get(off().unwrap_or(Text::MessageSend)).into()))
     .on_press(move || {
         if shows(Trailing::Send)() && sendable() {
-            editor.press();
+            editor.press(composer.with_untracked(Composer::seen));
         }
         field.focus();
     });

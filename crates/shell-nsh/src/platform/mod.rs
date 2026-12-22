@@ -41,7 +41,7 @@ pub(crate) mod attach_view;
 pub(crate) mod chat_view;
 #[path = "../check_source.rs"]
 mod check_source;
-#[cfg(all(test, windows))]
+#[cfg(test)]
 #[expect(
     unsafe_code,
     reason = "the test build's allocator forwards to the system's"

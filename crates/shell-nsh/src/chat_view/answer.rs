@@ -2,6 +2,7 @@
 //! that text could reach outside the app closed or routed through Kumochi's own checks.
 
 use std::collections::BTreeMap;
+use std::ops::Range;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -17,7 +18,7 @@ use nsh_core::LiveRegion;
 use nsh_core::canvas::{LineCap, LineJoin};
 use nsh_core::element::{
     Accessible, AdaptiveColor, ClipboardWrite, FluentBuilder, InContext, IntoElement, Memo,
-    Painter, ParentElement, SharedString, Signal, Styled, canvas, color, computed, dynamic,
+    Painter, ParentElement, SharedString, Signal, Styled, canvas, color, computed, dynamic, each,
     open_url, provide_context, px, relative, set_clipboard_text, set_timeout, signal, spawn, text,
     untracked, view,
 };
@@ -29,7 +30,7 @@ use crate::platform::shell::chat::{PreviewShown, previewable};
 use crate::ui::theme::{Size, Tone, length};
 
 #[path = "answer/diagram.rs"]
-mod diagram;
+pub(super) mod diagram;
 #[path = "answer/picture.rs"]
 pub(super) mod picture;
 
@@ -149,7 +150,7 @@ fn parsed(markdown: &str) -> Document {
         .markdown(markdown)
 }
 
-/// How many SVGs of `markdown` count toward the two its answer may show as pictures.
+/// How many diagrams of `markdown` count toward the two its answer may show as pictures.
 fn drawable(markdown: &str) -> usize {
     if !["```", "~~~"].iter().any(|fence| markdown.contains(fence)) {
         return 0;
@@ -173,10 +174,6 @@ pub(super) fn document(body: Memo<(SharedString, bool)>) -> Memo<Document> {
 /// The stored answer, as `read` made it, as one text view, with the note under it. Raw HTML shows
 /// as its text, a picture as a line of text, and a link or picture press only reports, to
 /// Kumochi's opener.
-#[expect(
-    clippy::too_many_lines,
-    reason = "one text view with its menu, actions, previews and note"
-)]
 pub(super) fn rich<S>(
     document: Memo<Document>,
     strings: &Rc<Strings>,
@@ -188,9 +185,62 @@ pub(super) fn rich<S>(
 where
     S: Fn(Input) + 'static,
 {
+    styles();
     let notes = Notes::new(NOTE_FOR);
     let links = computed(move || document.with(link_urls));
-    let load = move |url: String| send(Input::LoadPreview { key, url });
+    let preview_strings = Rc::clone(strings);
+    view()
+        .child(formatted(
+            Source::Settled(
+                document,
+                picture::Row {
+                    conversation,
+                    key,
+                    names,
+                },
+            ),
+            strings,
+            notes,
+            move |url| {
+                send(Input::LoadPreview { key, url });
+            },
+        ))
+        .child(dynamic(move || {
+            previews(conversation, links, key, &preview_strings)
+        }))
+        .child(notes.caption(Rc::clone(strings)))
+}
+
+pub(super) fn prefix(
+    batches: Memo<Vec<Range<usize>>>,
+    read: impl Fn(Range<usize>) -> (SharedString, f32) + 'static,
+    strings: Rc<Strings>,
+) -> impl IntoElement {
+    styles();
+    let notes = Notes::new(NOTE_FOR);
+    let caption = notes.caption(Rc::clone(&strings));
+    view()
+        .child(
+            view()
+                .gap(|| px(length(Size::LeadingBody, 20.0)))
+                .child(each(
+                    batches,
+                    |range| range.start,
+                    move |range, _| {
+                        let (body, top) = read(range.get_untracked());
+                        formatted(Source::Prefix(body, top), &strings, notes, |_| {})
+                    },
+                )),
+        )
+        .child(caption)
+}
+
+enum Source {
+    Settled(Memo<Document>, picture::Row),
+    Prefix(SharedString, f32),
+}
+
+fn styles() {
     let parts = PROSE.into_iter().fold(TextViewParts::new(), |parts, part| {
         parts.part(part, |style| style.max_w(relative(READING_WIDTH)))
     });
@@ -237,93 +287,102 @@ where
                 style.border_r(px(0.0)).pl(px(0.0)).pr(px(16.0)).py(px(6.0))
             }),
     );
+}
+
+fn formatted<S>(
+    source: Source,
+    strings: &Rc<Strings>,
+    notes: Notes,
+    load: S,
+) -> impl IntoElement + use<S>
+where
+    S: Fn(String) + 'static,
+{
     let pictures = Rc::clone(strings);
-    let preview_strings = Rc::clone(strings);
-    let card_strings = Rc::clone(strings);
-    view()
-        .child(
+    let mut menu = vec![
+        TextViewMenuItem::new(TextViewMenuItem::COPY),
+        TextViewMenuItem::new(TextViewMenuItem::OPEN_LINK)
+            .with_label(strings.get(Text::ChatOpenLink)),
+        TextViewMenuItem::new(TextViewMenuItem::COPY_LINK)
+            .with_label(strings.get(Text::ChatCopyLink)),
+    ];
+    let body = match source {
+        Source::Settled(document, row) => {
+            menu.push(
+                TextViewMenuItem::new(LOAD_PREVIEW).with_label(strings.get(Text::ChatLoadPreview)),
+            );
+            let card_strings = Rc::clone(strings);
             text_view()
                 .document(move || Some(document.with(Clone::clone)))
-                .selectable(true)
-                .links(TextViewLinks::Report)
-                // A part's styles have no hover or focus state, its classes do. A link tints under
-                // the pointer, deepens while pressed and fills when Tab reaches it. Copy code shows
-                // quietly at rest and in full under the pointer or with the focus.
-                // shortcut: the pinned Copy code button draws no focus ring of its own, and a ring on
-                // its header would also follow a click, until the pin rings the action (OSC-1477).
-                .classes(TextViewClasses {
-                    link: Some(
-                        "transition-colors hover:bg-secondary active:bg-foreground/20 active:text-foreground focus-visible:bg-info focus-visible:text-primary-foreground"
-                            .into(),
-                    ),
-                    code_block_header: Some("focus-within:opacity-100".into()),
-                    ..TextViewClasses::default()
-                })
-                // shortcut: nsh shows an app's menu items everywhere in the view, so Load
-                // preview also appears on plain text and does nothing there; scoping items to a
-                // hit-tested link is the nsh extension tracked in OSC-1803.
-                .context_menu(vec![
-                    TextViewMenuItem::new(TextViewMenuItem::COPY),
-                    TextViewMenuItem::new(TextViewMenuItem::OPEN_LINK)
-                        .with_label(strings.get(Text::ChatOpenLink)),
-                    TextViewMenuItem::new(TextViewMenuItem::COPY_LINK)
-                        .with_label(strings.get(Text::ChatCopyLink)),
-                    TextViewMenuItem::new(LOAD_PREVIEW)
-                        .with_label(strings.get(Text::ChatLoadPreview)),
-                ])
-                .on_context_menu_select(move |event: &TextViewContextMenuSelectEvent| {
-                    if event.id.as_ref() == LOAD_PREVIEW
-                        && let Some(url) = &event.url
-                        && previewable(url)
-                    {
-                        load(url.to_string());
-                    }
-                })
-                .code_block_actions(vec![
-                    TextViewCodeAction::new(COPY_CODE).with_label(strings.get(Text::ChatCopyCode)),
-                ])
-                .render_code_block_action({
-                    let word = strings.get(Text::ChatCopy);
-                    move |_: &TextViewCodeAction| copy_face(word.clone())
-                })
-                .render_image(
-                    move |InContext(image, around): &InContext<Image, TextViewImageContext>| {
-                        let address = around.link.as_ref().map_or(image.src.as_str(), |l| &l.url);
-                        text("")
-                            .text_color(|| theme().muted_foreground)
-                            .child(text(format!("{} ", pictures.picture(&image.alt))))
-                            .child(text(shown_address(address)).underline())
-                    },
-                )
-                .when(conversation.pictures.on(), |answer| {
+                .when(row.conversation.pictures.on(), |answer| {
                     answer.render_custom(move |node: &CustomNode| {
-                        let row = picture::Row {
-                            conversation,
-                            key,
-                            names,
-                        };
                         picture::card(node, row, &card_strings, notes)
                     })
                 })
-                .on_link_press(move |press: &TextViewLinkPressEvent| open(&press.url, notes))
-                .on_image_press(move |image: &Image| open(&image.src, notes))
-                .on_code_block_action(move |action: &TextViewCodeActionEvent| {
-                    if action.id == COPY_CODE {
-                        copy(action.code.code.clone(), notes);
-                    }
-                })
-                .gap(|| px(length(Size::LeadingBody, 20.0)))
-                .text_size(|| px(length(Size::TextBody, 14.0)))
-                .line_height(|| px(length(Size::LeadingBody, 20.0)))
-                .text_color(|| theme().foreground),
+        }
+        Source::Prefix(markdown, top) => text_view()
+            .mt(px(top))
+            .options(options())
+            .markdown(Some(markdown)),
+    };
+    body
+        .selectable(true)
+        .links(TextViewLinks::Report)
+        // A part's styles have no hover or focus state, its classes do. A link tints under
+        // the pointer, deepens while pressed and fills when Tab reaches it. Copy code shows
+        // quietly at rest and in full under the pointer or with the focus.
+        // shortcut: the pinned Copy code button draws no focus ring of its own, and a ring on
+        // its header would also follow a click, until the pin rings the action (OSC-1477).
+        .classes(TextViewClasses {
+            link: Some(
+                "transition-colors hover:bg-secondary active:bg-foreground/20 active:text-foreground focus-visible:bg-info focus-visible:text-primary-foreground"
+                    .into(),
+            ),
+            code_block_header: Some("focus-within:opacity-100".into()),
+            ..TextViewClasses::default()
+        })
+        // shortcut: nsh shows an app's menu items everywhere in the view, so Load
+        // preview also appears on plain text and does nothing there; scoping items to a
+        // hit-tested link is the nsh extension tracked in OSC-1803.
+        .context_menu(menu)
+        .on_context_menu_select(move |event: &TextViewContextMenuSelectEvent| {
+            if event.id.as_ref() == LOAD_PREVIEW
+                && let Some(url) = &event.url
+                && previewable(url)
+            {
+                load(url.to_string());
+            }
+        })
+        .code_block_actions(vec![
+            TextViewCodeAction::new(COPY_CODE).with_label(strings.get(Text::ChatCopyCode)),
+        ])
+        .render_code_block_action({
+            let word = strings.get(Text::ChatCopy);
+            move |_: &TextViewCodeAction| copy_face(word.clone())
+        })
+        .render_image(
+            move |InContext(image, around): &InContext<Image, TextViewImageContext>| {
+                let address = around.link.as_ref().map_or(image.src.as_str(), |l| &l.url);
+                text("")
+                    .text_color(|| theme().muted_foreground)
+                    .child(text(format!("{} ", pictures.picture(&image.alt))))
+                    .child(text(shown_address(address)).underline())
+            },
         )
-        .child(dynamic(move || {
-            previews(conversation, links, key, &preview_strings)
-        }))
-        .child(notes.caption(Rc::clone(strings)))
+        .on_link_press(move |press: &TextViewLinkPressEvent| open(&press.url, notes))
+        .on_image_press(move |image: &Image| open(&image.src, notes))
+        .on_code_block_action(move |action: &TextViewCodeActionEvent| {
+            if action.id == COPY_CODE {
+                copy(action.code.code.clone(), notes);
+            }
+        })
+        .gap(|| px(length(Size::LeadingBody, 20.0)))
+        .text_size(|| px(length(Size::TextBody, 14.0)))
+        .line_height(|| px(length(Size::LeadingBody, 20.0)))
+        .text_color(|| theme().foreground)
 }
 
-/// How many SVGs the rows above `key`'s hold of its answer, or None while its first rows may not be
+/// How many diagrams the rows above `key`'s hold of its answer, or None while its first rows may not be
 /// loaded. Those rows are settled, so each is read once.
 fn drawable_above(conversation: super::Conversation, key: RowKey) -> Memo<Option<usize>> {
     let rows = computed(move || {
