@@ -108,8 +108,8 @@ fn repeatable(
     let row = conn
         .query_row(
             concat!(
-                "SELECT e.text, r.screen, r.state = 'active', r.state = 'failed', ",
-                super::history_failure::shown_reason!(),
+                "SELECT e.text, r.screen, r.state = 'active', r.reason, ",
+                super::history_failure::shown_failed!(),
                 "
              FROM events e
              JOIN threads t ON t.id = e.thread AND t.state = 'live'
@@ -119,13 +119,12 @@ fn repeatable(
             ),
             params![thread, event],
             |row| {
-                let reason = row.get_ref(4)?.as_bytes_or_null()?;
-                let failed = row.get::<_, bool>(3)? || reason.is_some();
                 let (_, failure) = super::pages::user_facts(
                     row.get_ref(1)?.as_str_or_null()?,
                     row.get(2)?,
-                    reason,
+                    row.get_ref(3)?.as_bytes_or_null()?,
                 );
+                let failed: bool = row.get(4)?;
                 Ok((failed && offered(failure) == Some(how)).then_some(row.get::<_, String>(0)?))
             },
         )

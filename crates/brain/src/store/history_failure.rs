@@ -6,21 +6,20 @@ pub(super) const MAX_REASON_BYTES: u32 = 48;
 /// not `failed`, so its task still reads as stopped.
 pub(super) const REPLACED_UNSENT: &str = "connection/replaced/not_sent";
 
-/// SQL for the recorded failure a page may show for the user event `e` of run `r`: a failed run's
-/// reason, and [`REPLACED_UNSENT`] while no later turn of the thread may have sent the message as
-/// history. A later turn recorded as not sent carried nothing, and a repeated message is left out
-/// of the history.
-macro_rules! shown_reason {
+/// SQL for whether a page marks the user event `e` of run `r` as failed: the run failed, or was
+/// replaced unsent. A message recorded as not sent is marked only while no later turn of the
+/// thread may have sent it as history. A later turn recorded as not sent carried nothing, and a
+/// repeated message is left out of the history.
+macro_rules! shown_failed {
     () => {
-        "CASE WHEN r.state = 'failed' THEN r.reason
-              WHEN r.state = 'interrupted' AND r.reason = 'connection/replaced/not_sent' AND (
-                  EXISTS (SELECT 1 FROM runs x WHERE x.repeats = e.id)
-                  OR NOT EXISTS (SELECT 1 FROM runs l WHERE l.thread = r.thread AND l.id > r.id
-                                 AND coalesce(l.reason, '') NOT GLOB 'connection/*/not_sent'))
-              THEN r.reason END"
+        "(r.state = 'failed' OR r.reason IS 'connection/replaced/not_sent') AND (
+             coalesce(r.reason, '') NOT GLOB 'connection/*/not_sent'
+             OR EXISTS (SELECT 1 FROM runs x WHERE x.repeats = e.id)
+             OR NOT EXISTS (SELECT 1 FROM runs l WHERE l.thread = r.thread AND l.id > r.id
+                            AND coalesce(l.reason, '') NOT GLOB 'connection/*/not_sent'))"
     };
 }
-pub(super) use shown_reason;
+pub(super) use shown_failed;
 
 pub(super) fn encode(failure: HistoryFailure) -> String {
     let cause = match failure.cause {

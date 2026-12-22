@@ -550,3 +550,76 @@ fn a_replaced_unsent_message_reads_not_sent_until_a_later_turn_may_have_carried_
         }
     );
 }
+
+/// Every cause recorded as not sent stops saying so once a later turn of its thread may have sent
+/// the message as history, as a replaced message does; another unsent turn, an earlier one or the
+/// message's own repeat changes nothing, and any other delivery keeps its record.
+/// Mutation: apply the later-turn check to replaced messages alone, or to every delivery.
+#[test]
+fn a_message_recorded_as_not_sent_reads_so_only_until_a_later_turn_may_have_carried_it() {
+    let scratch = Scratch::new("not-sent-carried");
+    let mut store = Store::open(&scratch.db()).expect("store");
+    let turn = |store: &mut Store, thread, end| {
+        let (_, run) = next(store);
+        store.begin_turn(thread, None, run, "more").expect("turn");
+        store.end_run(thread, run, &[], end).expect("ended");
+        newest(store, thread)
+    };
+    let kind = |store: &Store, thread, event| {
+        let (rows, _) = store.pages().events_page(thread, None, 10).expect("page");
+        let row = rows.into_iter().find(|row| row.id == event);
+        row.expect("the message").kind
+    };
+    for cause in [
+        HistoryFailureCause::ChatGptSignIn,
+        HistoryFailureCause::ChatGptUsageLimit,
+        HistoryFailureCause::AnthropicKeyRejected,
+        HistoryFailureCause::AnthropicCredit,
+        HistoryFailureCause::ClaudeCodeSignedOut,
+        HistoryFailureCause::LiveBudgetSpent,
+        HistoryFailureCause::Refused,
+        HistoryFailureCause::AnthropicRetention,
+    ] {
+        for delivery in [
+            DeliveryProof::NotSent,
+            DeliveryProof::NotAccepted,
+            DeliveryProof::PartialAnswer,
+            DeliveryProof::Unproven,
+        ] {
+            let recorded = HistoryFailure { cause, delivery };
+            let end = || RunEnd::Failed(Failure::Connection(recorded));
+            let said = PageEventKind::ConnectionFailed {
+                failure: recorded,
+                screen: None,
+            };
+            let (thread, _) = ended(&mut store, None, None, RunEnd::Done);
+            let event = turn(&mut store, thread, end());
+            assert_eq!(kind(&store, thread, event), said);
+            turn(&mut store, thread, failure(DeliveryProof::NotSent));
+            assert_eq!(kind(&store, thread, event), said, "nothing sent since");
+            turn(&mut store, thread, RunEnd::Done);
+            let carried = if delivery == DeliveryProof::NotSent {
+                PageEventKind::User
+            } else {
+                said
+            };
+            assert_eq!(kind(&store, thread, event), carried, "{recorded:?}");
+        }
+        let failure = HistoryFailure {
+            cause,
+            delivery: DeliveryProof::NotSent,
+        };
+        let end = RunEnd::Failed(Failure::Connection(failure));
+        let (thread, event) = ended(&mut store, None, None, end);
+        let how = RepeatHow::TryAgain;
+        assert_eq!(repeat(&mut store, thread, event, how), Begun::Stored);
+        assert_eq!(
+            kind(&store, thread, event),
+            PageEventKind::Repeated {
+                how,
+                failure: Some(failure),
+                screen: None,
+            }
+        );
+    }
+}

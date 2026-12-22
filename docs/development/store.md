@@ -443,7 +443,8 @@ A new completion can briefly take the bar ahead of that saved ordering. Its read
 exact committed run and returns nothing if that run is no longer the latest awake Done.
 
 A page marks a user event as failed only if that event's own run is stored as failed, or was
-replaced before anything could carry it (below).
+replaced before anything could carry it. A message recorded as not sent loses that mark once a
+later turn may have carried it (below).
 The existing run-end transaction can save a closed connection cause and delivery proof
 in `runs.reason` along with the last events, as `connection/{cause}/{delivery}`. It
 distinguishes a request that never left the app, an explicit rejection before any answer or
@@ -457,12 +458,15 @@ decoder reads that reason as a generic failure that offers Ask again, as every s
 before.
 
 A run that a newer turn replaced before that grant stays `interrupted`, with the reason
-`connection/replaced/not_sent`. The model's context sends a replaced message with the next turn of
-its thread, so its page reads Not sent only while every later run of the thread is recorded as not
-sent too (`shown_reason`). Once one is working, answered, stopped or unproven, the message reads as
-an ordinary one. A repeated message is left out of that context, so it keeps its failure. A run
-replaced after its grant keeps the reason `replaced` and makes no claim, as does an older build,
-which reads no reason of an interrupted run.
+`connection/replaced/not_sent`. A run replaced after its grant keeps the reason `replaced` and makes
+no claim, as does an older build, which reads no reason of an interrupted run.
+
+The model's context sends a thread's earlier messages with its next turn, one that was never sent
+included. So a message whose reason ends in `not_sent`, whatever the cause, reads Not sent only
+while every later run of the thread is recorded as not sent too (`shown_failed`). Once one is
+working, answered, stopped or failed with any other record, the message reads as an ordinary one,
+with no cause. A repeated message is left out of that context, so it keeps its failure. The stored
+reason never changes.
 
 History projects the typed values only onto that run's user event, keeping its held-screen
 metadata and any partial assistant reply. Older, unknown, and unproven outcomes, including
