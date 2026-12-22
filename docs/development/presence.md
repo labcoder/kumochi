@@ -824,14 +824,17 @@ frozen picture, though the picture goes. The platform sees a switch slightly aft
 drawing first presented in between goes too. A stored drawing shown again from history goes the way Hide takes
 it: its row offers it again, and the brain hears nothing.
 
-Each platform only reports. There is no second listener for the window in front, and no polling:
+Each platform only reports, and nothing polls:
 
 - **Windows** reports from the dock's fullscreen watch, whose foreground hook runs for the shell's
   life ([Fullscreen](shell-nsh.md#fullscreen-on-the-primary-display)). It reads the window in front
   when an event is delivered, never the event's own window, which may since have closed or been
-  recycled, and reports a process only when it changes. When a window that opened behind the app
-  in front first comes forward, Windows may send no notice, so that switch can be missed until the
-  watch's next event.
+  recycled, and reports a process only when it changes. Windows sends no event when a window that
+  opened behind the app in front first comes forward, so the watch also owns an
+  `ActivationListener` from its start to its stop
+  ([The screen watch's sources](#the-screen-watchs-sources)). The shell's message only prompts the
+  same read, when no event has read that window yet. If the listener can't be made, a warning is
+  logged and the hooks carry on alone.
 - **The Mac** reports from `platform::macos::foreground`: the frontmost application at the start,
   then at each `NSWorkspaceDidActivateApplicationNotification`, on the main thread. It refuses to
   start on any other thread. It stops with the backdrop watch as the quit starts, which a binding
@@ -1137,7 +1140,8 @@ between two activations, and the next notice names the app.
   a message-only window registered with `RegisterShellHookWindow` hears it and reads the front.
   It can only clear: another app in front sets the foreground bit, and anything else sets
   nothing. Most switches bring both signals, in either order, and either one clears. If Windows
-  refuses the window, the watch runs on the hook alone and logs a warning.
+  refuses the window, the watch runs on the hook alone and logs a warning. Under NativeShell the
+  dock's listener runs already and passes each message on, so the watch makes none.
 - **The mouse thread** (`screen_watch/sources.rs`) is spawned once with the sources and lives
   as long as the process. A mouse can report thousands of times a second, and with its own
   window as the target none of those records reaches the UI's queue or the proxy. Arming and

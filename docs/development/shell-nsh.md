@@ -1678,7 +1678,8 @@ the next failure asks a new offer. A refused re-add while waiting quits, so a du
 ### Fullscreen on the primary display
 
 The Windows adapter takes one sample at startup, then resamples on foreground, candidate-window
-and display changes. Its WinEvent callbacks run on the existing UI message loop and are removed
+and display changes, and when the shell says a window was activated that no event announced. Its
+WinEvent callbacks run on the existing UI message loop and are removed
 at quit; there is no fullscreen poll. The foreground application's client area must match
 the full primary monitor rectangle in device pixels, not the work area. If the window retains
 its maximized style, its outer rectangle must also match the monitor. Chromium sets those bounds

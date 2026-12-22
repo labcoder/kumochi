@@ -9,6 +9,7 @@ use std::time::Instant;
 use kumochi_protocol::constants::GATE_IDENTITY;
 use kumochi_shell_core::escape::Front;
 use kumochi_shell_core::platform::presence::{focus, struct_size};
+use kumochi_shell_core::platform::{ActivationListener, screen_watch};
 use kumochi_shell_core::presence::wanted::Primary;
 use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
@@ -35,6 +36,9 @@ const EVENTS: [(u32, u32); 5] = [
     (EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE),
     (EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED),
 ];
+
+/// Where the shell's activation messages go.
+static ACTIVATED: fn() = activated;
 
 #[derive(Clone, Copy)]
 struct External {
@@ -96,6 +100,8 @@ impl Drop for LocationHook {
 #[derive(Default)]
 struct Watch {
     hooks: [HWINEVENTHOOK; EVENTS.len()],
+    /// Hears the first activation of a window that opened behind, which the hooks miss.
+    activations: Option<ActivationListener>,
     location: LocationHook,
     live: bool,
     revision: u64,
@@ -115,8 +121,17 @@ pub(super) fn start() {
     let mut hooks = EVENTS.map(|(first, last)| hook(first, last, 0));
     let live = hooks.iter().all(|hook| !hook.is_invalid());
     let cleanup_refused = !live && unhook(&mut hooks);
+    let activations = live
+        .then(|| ActivationListener::new(&ACTIVATED))
+        .transpose()
+        .unwrap_or_else(|error| {
+            let code = error.code().0;
+            tracing::warn!(code, "a drawing may stay over a window that opened behind");
+            None
+        });
     WATCH.replace(Some(Watch {
         hooks,
+        activations,
         live,
         cleanup_refused,
         ..Watch::default()
@@ -223,6 +238,21 @@ unsafe extern "system" fn on_event(
             front(focus::foreground())
         };
         super::keys::foreground(ahead);
+        report();
+    }
+}
+
+/// The shell's activation message: a prompt to read what is in front, for the screen marks and
+/// here, unless an event already did.
+fn activated() {
+    screen_watch::activated();
+    let current = focus::foreground();
+    let unread = WATCH.with_borrow(|slot| {
+        slot.as_ref()
+            .is_some_and(|watch| watch.live && watch.foreground.current != current)
+    });
+    if unread {
+        super::keys::foreground(front(current));
         report();
     }
 }
@@ -447,7 +477,7 @@ impl crate::platform::Log for Summary {
 mod tests {
     use super::*;
     use windows::Win32::UI::WindowsAndMessaging::{
-        SetWindowLongPtrW, WS_CAPTION, WS_POPUP, WS_THICKFRAME,
+        HSHELL_WINDOWACTIVATED, SetWindowLongPtrW, WS_CAPTION, WS_POPUP, WS_THICKFRAME,
     };
 
     use super::super::binding::tests::Window;
@@ -557,6 +587,38 @@ mod tests {
                 std::iter::from_fn(|| told.try_recv().ok()).next().is_none(),
                 "no refusal"
             );
+        });
+    }
+
+    /// Windows sends no event when a window that opened behind another first comes forward.
+    #[test]
+    fn the_shell_s_activation_prompts_a_read_only_when_no_event_did() {
+        use super::super::keys::tests::{plain_id, ready, wired};
+        use super::super::keys::{self, KeysUi};
+        use crate::platform::shell::EscapeAsk;
+
+        super::super::dock::tests::on_private_desktop(|| {
+            let _told = wired(ready());
+            let ui = KeysUi::new().expect("wired");
+            ui.escape.arm(HWND::default());
+            keys::escape(EscapeAsk::Hold);
+            let ours = Window::top_level();
+            start();
+            // Out of the watch, which its route borrows.
+            let listener = WATCH
+                .with_borrow_mut(|watch| watch.as_mut().expect("watching").activations.take())
+                .expect("the dock's watch listens");
+            WATCH.with_borrow_mut(|watch| {
+                watch.as_mut().expect("watching").foreground.current = ours.0;
+            });
+            let read = || {
+                keys::foreground(Front::Ours);
+                listener.say(HSHELL_WINDOWACTIVATED);
+                plain_id(&ui.keys).is_some()
+            };
+            assert!(read(), "ours is no longer in front");
+            assert!(!read(), "that window was read already");
+            assert!(!stop().is_some_and(|summary| summary.cleanup_refused));
         });
     }
 
