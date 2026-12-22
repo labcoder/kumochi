@@ -106,7 +106,7 @@ pub(crate) struct Assembler {
     scenes: BTreeMap<SceneId, Pending>,
     bytes: usize,
     delivered: bool,
-    clear_intent: bool,
+    pub(super) clear_intent: bool,
     cleared: VecDeque<SceneId>,
 }
 

@@ -142,6 +142,32 @@ fn a_clear_leaves_the_set_at_once_and_counts_only_once_durable() {
 }
 
 #[test]
+fn a_named_clear_leaves_the_set_like_the_users_and_a_second_receipt_writes_nothing() {
+    let mut core =
+        Coordinator::ready_for_tests(ThreadId(1), ThreadId(3), RunId(9), visible(&[1, 2]));
+    let clear = || Input::ClearScenes {
+        scenes: vec![SceneId(1)],
+    };
+    let revoke = Effect::RevokeScenes {
+        scenes: vec![SceneId(1)],
+    };
+    assert_eq!(
+        core.handle(clear()),
+        Ok(vec![revoke.clone(), clear_scenes(&[1])])
+    );
+    assert_eq!(ids(&core), [2]);
+    assert_eq!(core.handle(clear()), Ok(vec![revoke.clone()]));
+    core.handle(Input::ScenesCleared {
+        scenes: vec![SceneId(1)],
+        ok: true,
+    })
+    .expect("never stale");
+    assert!(core.settled());
+    assert_eq!(core.handle(clear()), Ok(vec![revoke]), "already durable");
+    assert_eq!(ids(&core), [2]);
+}
+
+#[test]
 fn a_failed_clear_is_retried_at_the_barrier_and_quit_clears_it_with_the_visible_set() {
     let mut core =
         Coordinator::ready_for_tests(ThreadId(1), ThreadId(3), RunId(9), visible(&[1, 2, 3]));

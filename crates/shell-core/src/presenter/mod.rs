@@ -329,6 +329,7 @@ impl Presenter {
     ) -> Result<Vec<Effect>, Broken> {
         let mut out = Out::default();
         if self.generation == Some(generation) {
+            out.asked = self.assembler.clear_intent;
             let cleared: Vec<_> = scenes
                 .iter()
                 .filter(|named| self.cleared.contains(&named.scene))
@@ -619,6 +620,7 @@ impl Presenter {
         let run = self.fenced.map_or(run, |fenced| fenced.max(run));
         self.fenced = Some(run);
         if self.recovery_incomplete() {
+            out.asked = true;
             self.abandon(now, &mut out)?;
         } else if !matches!(self.phase, Phase::Live) {
             out.credit(self.assembler.clear().credit);
@@ -743,7 +745,10 @@ impl Presenter {
         let successor = self.frames.borrow().successor();
         self.discard_replacement();
         self.stopped_begins = [None; MAX_VISIBLE_SCENES];
-        let mut out = Out::default();
+        let mut out = Out {
+            asked: true,
+            ..Out::default()
+        };
         if self.recovery_incomplete() {
             self.abandon(now, &mut out)?;
         } else if !matches!(self.phase, Phase::Live) {

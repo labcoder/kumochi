@@ -1184,7 +1184,8 @@ four scenes are visible; [processes](processes.md) has the rule that keeps that 
 |---|---|---|
 | `Scenes` | Control, brain to shell, once per connection | up to four `SceneDescriptor`s: `scene`, `revision` (every step committed, never goes back), `committed` (the steps kept after any Stop) |
 | `SceneSnapshot` | Data, brain to shell | `scene`, `revision`, `chunk` of whole steps, `last` |
-| `ClearDrawing` | Control, shell to brain | `scene_ids`, at most four; five or more end the connection as broken |
+| `ClearDrawing` | Control, shell to brain | the user's clear: `scene_ids`, at most four; five or more end the connection as broken |
+| `ClearScenes` | Control, shell to brain | the shell's own clear of exactly `scene_ids`, under the same cap |
 
 - **The connect barrier.** Each connection starts awaiting `Scenes`. The brain serves `Stop`,
   `ClearDrawing` and `Pong` but takes no turn, and sends `Scenes` only once the visible set has
@@ -1196,6 +1197,12 @@ four scenes are visible; [processes](processes.md) has the rule that keeps that 
   step bigger than the target goes alone. Turns are taken only after `Scenes`, so no live step
   belongs to a scene in recovery. A `ClearDrawing` stops the cleared scenes' chunks that haven't
   started writing, queued ones included. Snapshot frames are data, so the tap never records them.
+- **Two clears.** `ClearDrawing` is the user's Esc or Clear, or a Stop during recovery. It also ends
+  every open draw call that has stored no step, so nothing begins after the press. `ClearScenes` is
+  sent when the shell clears scenes on its own: screen marks that go, an app switch, a scene that
+  can't be recovered or kept, and a remembered id sent again. It names what goes, so a draw call
+  that is only starting goes on, and one drawing into a named scene ends as it does for
+  `ClearDrawing`. Everything below holds for both, and a second receipt changes nothing.
 - **Clears.** A cleared scene leaves the visible set at once, so no later `Scenes` lists it, and
   counts as cleared once its write commits. A failed write, a clear's or a late Stop's kept
   selection, is retried with the next store operation, at the next connect barrier, and on a
@@ -1236,7 +1243,7 @@ stateDiagram-v2
   recover yet, so it doesn't count as a drawing: the press goes on down the Esc order. Once `Scenes` has arrived, Esc clears the shown and recovering
   scenes at once and leaves no intent, so a later scene is never cleared by it.
 - **Cleared ids.** The shell remembers the newest 64 cleared ids [guess]. One that `Scenes` lists
-  again, after a clear the brain never got, is sent again and never shown.
+  again, after a clear the brain never got, is sent again in `ClearScenes` and never shown.
 - **Validation.** More than four descriptors, a repeated id, counts outside `committed ≤
   revision ≤ 64`, a label over 256 bytes, or more steps than `committed` end the connection as
   broken input. Counts are checked before a step is kept, and errors name sizes, never labels.
@@ -1535,8 +1542,8 @@ owed one: the brain answers a second request `Busy` whatever became of the first
 send that goes through the outbox (control, data, microphone packets, Talk Back), the fence, the
 debt and the queue change together under its lock, so none queued after the erase gets past it,
 and an erase that couldn't be queued owes nothing. `Stop`, `StopScenes`, `ClearDrawing`,
-`DismissDrawing` and `SceneFailed` skip that lock and check the fence only before they queue.
-Maintenance's unasked `Erasing` or `Incomplete`, the first frame after `ShellTuning`, is the only thing that makes a
+`ClearScenes`, `DismissDrawing` and `SceneFailed` skip that lock and check the fence only before
+they queue. Maintenance's unasked `Erasing` or `Incomplete`, the first frame after `ShellTuning`, is the only thing that makes a
 maintenance connection: one later on the connection, or one that answers a request, changes
 nothing, and the unasked `Complete` an ordinary connection may get first is only a notice. On a maintenance connection, an `Incomplete` with
 its request lets the next Try again go out. `Restarting`, or an ordinary erase ending
@@ -1999,6 +2006,7 @@ tags and bytes do not change. Mixed builds still fail their build-id handshake.
 | Control, shell to brain | `SceneFailed` | A terminal whole-scene refusal, distinct from a user clear; the brain already owns its originating run/thread. |
 | Control, shell to brain | `SceneSkipped { scene }` | The shell skipped a screen scene because the user's screen may have changed since its picture, so nothing of it was shown. Appended as tag 31, after `ScreenRelease`; it carries only the id. |
 | Control, shell to brain | `DismissDrawing { scene, revision, cut_revision }` | Appended. Retires one overlay card only if its commit and cut revisions still match. Success uses `ScenesRemoved`; stale requests do nothing. |
+| Control, shell to brain | `ClearScenes { scene_ids }` | Appended as tag 50. The shell's own clear of exactly these scenes, whatever their revisions; see [Scenes and recovery](#scenes-and-recovery). |
 
 The brain checks a dismissal after older queued drawing work. A newer commit or cut invalidates
 the request. On success the chosen scene leaves, its paint charges are released, and its original
@@ -2170,7 +2178,7 @@ A debug brain records the control frames it sends and receives, and both handsha
 `KUMOCHI_PIPE_TAP` names a file that doesn't exist yet; an existing file is left alone and
 nothing is recorded. The tap fails closed. Each record holds the frame's op name and length, and
 its fields only when the op is on the content-free list in `crates/protocol/src/tap.rs`
-(`Quitting`, `Stop`, `Pong`, `ClearDrawing` and `DeleteThread` from the shell; `Welcome`,
+(`Quitting`, `Stop`, `Pong`, `ClearDrawing`, `ClearScenes` and `DeleteThread` from the shell; `Welcome`,
 `RunState`, `Ping`, `Scenes`, `ThreadDeleted`, `TurnRefused` and `Error` from the brain). Anything
 else, `Hello`, `Settings` and `ThreadOp` included, is never serialized for the tap, and a new op stays
 redacted until someone lists it. `cargo xtask pipe-dump <file>` prints one line per frame: the

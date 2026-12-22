@@ -2241,7 +2241,7 @@ waiting. Tick and completion reject at the same exact boundary. An admission tim
 only the affected scene, including any recovered rest, and releases only its previously
 mirrored semantic usage. The shell immediately sends `SceneFailed`. The tombstone
 survives failed delivery; if the scene is still in the next connection's membership,
-the shell sends `ClearDrawing` then. Late answers, commits and cut acknowledgements
+the shell sends `ClearScenes` then. Late answers, commits and cut acknowledgements
 cannot restore that scene or release its charge twice. A timely current validation or
 apply error still ends the connection; it is not converted into this timeout policy.
 
@@ -2641,7 +2641,8 @@ stateDiagram-v2
   bit, and the shown scene's picture is not kept. The successor takes the place only by
   showing that run's first mark. The watch ends if it is another run's, is no screen scene,
   leaves first, or the run ends without it. A scene whose run has ended passes nothing on.
-- **Clears** use the shell's own `ClearDrawing`: a change while a scene is shown; the time
+- **Clears** use the shell's own `ClearScenes`, which leaves a drawing that is only starting
+  alone: a change while a scene is shown, Esc's key press included; the time
   limit, `MARKS_KEPT` (60 seconds) from `run_ended` for the shown run, carried by
   `deadline` and `tick`; `screen_off`, when the setting goes off; and the next release.
   A cleared or skipped scene takes its own admission with it: the admission is cancelled,

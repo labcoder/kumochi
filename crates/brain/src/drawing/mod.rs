@@ -165,8 +165,14 @@ pub enum Input {
         /// The cut at the last activated revision.
         cut: StopCut,
     },
-    /// The user cleared these scenes; ids the drawing system doesn't hold are ignored.
+    /// The user cleared these scenes, and calls that have stored no step end with them; ids the
+    /// drawing system doesn't hold are ignored.
     Clear {
+        /// The scenes.
+        scenes: Vec<SceneId>,
+    },
+    /// The shell cleared exactly these scenes on its own; every other call goes on.
+    ClearScenes {
         /// The scenes.
         scenes: Vec<SceneId>,
     },
@@ -664,6 +670,7 @@ impl Drawing {
                 }
             }
             Input::Clear { scenes } => self.clear(&scenes, &mut out),
+            Input::ClearScenes { scenes } => self.clear_scenes(&scenes, &mut out),
             Input::Dismiss {
                 scene,
                 revision,
@@ -1044,6 +1051,7 @@ impl fmt::Debug for Input {
             Self::ReadyWait => "ReadyWait",
             Self::StepFailed { .. } => "StepFailed",
             Self::Clear { .. } => "Clear",
+            Self::ClearScenes { .. } => "ClearScenes",
             Self::Dismiss { .. } => "Dismiss",
             Self::SceneFailed { .. } => "SceneFailed",
             Self::SceneSkipped { .. } => "SceneSkipped",
