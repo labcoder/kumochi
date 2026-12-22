@@ -496,6 +496,136 @@ fn a_confirmed_delete_hands_the_focus_to_the_tasks_tab() {
     assert_eq!(focused.last(), Some(&tasks));
 }
 
+#[test]
+fn an_overflowing_task_delete_question_has_a_keyboard_reading_stop() {
+    let (mut core, mut items) = mount_desktop_question::<TaskOpenPanel>(2.25, 600.0);
+    activate_tab(&mut core, tab_node(&items, "Tasks"));
+    items.extend(turn(&mut core));
+    let delete = question_button(&items, "Delete…");
+    activate_tab(&mut core, delete);
+    items.extend(turn(&mut core));
+    let text = items_text(
+        &items,
+        &catalog().delete_body(kumochi_protocol::constants::DEFAULT_ASSISTANT_NAME),
+    );
+    assert_readable_question(&mut core, &items, text);
+}
+
+#[test]
+fn clear_chat_adds_a_reading_stop_only_when_the_question_overflows() {
+    use kumochi_shell_core::strings::Text;
+
+    let words = catalog().get(Text::ClearChatOutside);
+    for (scale, height, overflows) in [(1.0, 600.0, false), (2.25, 360.0, true)] {
+        let (mut core, mut items) = mount_desktop_question::<OfferedPrivacy>(scale, height);
+        activate_tab(&mut core, labelled(&items, "Clear Kumo’s chat, Clear…"));
+        items.extend(turn(&mut core));
+        let tail = items_text(&items, &words);
+        if overflows {
+            assert_readable_question(&mut core, &items, tail);
+        } else {
+            let (scroll, content) = question_viewport(&items, tail);
+            assert_eq!(content.height, frame_of(&items, scroll).size.height);
+            assert!(!question_is_focusable(&items, scroll));
+        }
+    }
+}
+
+fn mount_desktop_question<C: Component<Props = ()>>(
+    scale: f32,
+    height: f32,
+) -> (Core<TextEngine>, Vec<MountItem>) {
+    let extent = size(px(520.0), px(height));
+    let mut core = Core::new(TextEngine::default(), extent);
+    core.set_tokens(crate::ui::theme::tokens().expect("product theme"));
+    core.set_font_scale(scale);
+    core.set_environment(Environment {
+        font_scale: scale,
+        idiom: nsh_core::platform::Idiom::Desktop,
+        ..shown_at(Os::Windows, extent, 1.0)
+    });
+    core.mount_root(&Root::new::<C>(|| ()));
+    let items = turn(&mut core);
+    (core, items)
+}
+
+fn question_button(items: &[MountItem], label: &str) -> NodeId {
+    path_from_root(items, items_text(items, label))
+        .into_iter()
+        .rev()
+        .find(|node| {
+            items.iter().any(|item| {
+                matches!(item,
+                    MountItem::ViewProps { id, props }
+                        if id == node && props.accessibility.role == AccessibilityRole::Button
+                )
+            })
+        })
+        .unwrap_or_else(|| panic!("{label} is a button"))
+}
+
+fn question_viewport(items: &[MountItem], text: NodeId) -> (NodeId, Size<Points>) {
+    path_from_root(items, text)
+        .into_iter()
+        .rev()
+        .find_map(|node| {
+            items.iter().rev().find_map(|item| match item {
+                MountItem::ScrollContent { id, size } if *id == node => Some((node, *size)),
+                _ => None,
+            })
+        })
+        .expect("the question body has a scroll")
+}
+
+fn question_is_focusable(items: &[MountItem], scroll: NodeId) -> bool {
+    items
+        .iter()
+        .rev()
+        .find_map(|item| match item {
+            MountItem::ViewProps { id, props } if *id == scroll => Some(props.focus_stop(false)),
+            _ => None,
+        })
+        .expect("the question has native props")
+}
+
+fn assert_readable_question(core: &mut Core<TextEngine>, items: &[MountItem], text: NodeId) {
+    use nsh_core::{platform::InputModality, tailwind::state::FOCUSED};
+
+    let (scroll, content) = question_viewport(items, text);
+    let clip = frame_of(items, scroll);
+    let end = content.height - clip.size.height;
+    assert!(end > px(0.0) && frame_of(items, text).bottom() > clip.bottom());
+    assert!(
+        question_is_focusable(items, scroll),
+        "overflowing question text needs a keyboard reading stop",
+    );
+    let cancel = question_button(items, "Cancel");
+    assert_eq!(
+        items.iter().rev().find_map(|item| match item {
+            MountItem::Command {
+                id,
+                command: Command::Focus,
+            } => Some(*id),
+            _ => None,
+        }),
+        Some(cancel),
+        "the Cancel button still takes initial focus"
+    );
+    core.set_input_modality(InputModality::Keyboard);
+    core.set_states(scroll, FOCUSED);
+    let focused = turn(core);
+    assert!(focused.iter().any(|item| matches!(item,
+        MountItem::ViewStyle { id, style } if *id == scroll && style.outline.is_visible()
+    )));
+    core.set_scroll_offset(scroll, point(px(0.0), end), 0);
+    let paragraph = core.measure(text).expect("the text stays mounted");
+    assert!(paragraph.page.y + paragraph.frame.size.height <= clip.bottom() + px(0.5));
+    assert_eq!(
+        core.measure(cancel).expect("Cancel stays mounted").page.y,
+        frame_of(items, cancel).top()
+    );
+}
+
 /// An active panel on Chat whose one message `ChatGPT` turned down for a lapsed sign-in.
 #[cfg(windows)]
 struct FailedChatPanel;
