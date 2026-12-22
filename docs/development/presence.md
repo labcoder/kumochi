@@ -88,10 +88,12 @@ screen-parameters notification, so the reader refuses as `Lagging` a primary scr
 isn't Quartz's primary display at the origin, and the dock reads again on that notification
 (`DisplayWatch`). One read gives the work area, the scale and the primary display's height in
 points, which flips the dock's frame back to AppKit's bottom-left points. The mapping takes Quartz
-displays (top-left global points, each mode's pixel size and whether it mirrors) and maps them onto physical pixels with one integer scale. It refuses the
-same arrangements the screen worker's `capture/layout.rs` refuses: none, mirrored, a fractional
-or mixed scale, a fractional or overflowing rectangle, or overlapping displays. It also refuses an
-arrangement with no display at the Quartz origin. So the shell never places onto a desktop whose
+displays (top-left global points, each mode's pixel size and whether it mirrors) and maps them onto physical pixels with one integer scale. It is
+one function, `kumochi_protocol::geometry::quartz::displays`, which the screen worker's
+`capture/layout.rs` calls too, so a physical point names the same pixel to both. It refuses a
+mirrored display, a fractional
+or mixed scale, a fractional or overflowing rectangle, or overlapping displays. The shell also refuses an
+arrangement with no display at the Quartz origin, and the worker one with no display. So the shell never places onto a desktop whose
 picture the worker would refuse. A pointer is given to its display in points, before scaling. The same mapping gives the
 NativeShell hold its pointer (`cursor`, a null-source `CGEvent`'s location) and the primary
 display with the desktop's scale (`primary_display`), each read from Quartz on any thread with no
