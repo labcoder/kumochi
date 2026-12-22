@@ -561,6 +561,86 @@ fn a_new_motion_peak_rechecks_a_detour_even_with_the_same_resting_pose() {
 }
 
 #[test]
+fn a_motion_peak_restores_a_labelled_arrow_as_one_item() {
+    const PEAK: f32 = 18_716.0;
+    let graph = |opacity| {
+        json!({"id":"graph","put":[
+            {"diagram":{"id":"g","dir":"down"}},
+            {"diagram":{"id":"h","in":"g"}},
+            {"node":{"id":"n0","label":"Cache lookup","in":"g","shape":"circle","opacity":opacity}},
+            {"node":{"id":"n1","label":"Notify the owner","in":"g"}},
+            {"node":{"id":"n2","label":"Check","in":"h"}},
+            {"edge":{"id":"e0","from":"n0","to":"n1","in":"g"}},
+            {"edge":{"id":"e1","from":"n1","to":"n2","in":"g","label":"x"}},
+            {"edge":{"id":"e6","from":"n2","to":"n0","in":"g"}}
+        ]})
+    };
+    let initial = |scene: &mut SceneState, budget: &mut GlobalBudget, opacity| {
+        scene_support::prepared_with(
+            scene,
+            budget,
+            &LayoutState::new(scene),
+            graph(opacity),
+            SurfaceGeometry::Inline { width: 2400.0 },
+            &mut Proportional,
+        )
+    };
+    let mut scene = scene();
+    let mut budget = GlobalBudget::default();
+    let first = initial(&mut scene, &mut budget, 1);
+    let ordinary = initial(
+        &mut named_scene("ordinary"),
+        &mut GlobalBudget::default(),
+        0,
+    );
+    let edge = |layout: &LayoutState| {
+        let handle = layout.handle(&id("e1")).expect("labelled arrow");
+        layout
+            .items()
+            .into_iter()
+            .find(|item| item.handle == handle)
+            .expect("whole arrow item")
+    };
+    let ordinary = edge(&ordinary.after);
+    let detoured = edge(&first.after);
+    let Prim::Rect { rect: chip, .. } = ordinary.primitives[2] else {
+        panic!("ordinary label chip");
+    };
+    let Prim::Rect {
+        rect: moved_chip, ..
+    } = detoured.primitives[2]
+    else {
+        panic!("detoured label chip");
+    };
+    let Prim::Line { points, .. } = &detoured.primitives[0] else {
+        panic!("detoured stroke");
+    };
+    assert_ne!(ordinary.primitives[0], detoured.primitives[0]);
+    assert_ne!(chip, moved_chip);
+    assert!(points.iter().all(|p| p.x + PEAK < 20_000.0));
+    assert!(moved_chip.max().x + PEAK > 20_000.0);
+    let moving = scene_support::prepared_with(
+        &mut scene,
+        &mut budget,
+        &first.after,
+        json!({"id":"move","put":[
+            {"anim":{"target":"g","track":"pos","keys":[[0,[0,0]],[400,[PEAK,0]],[800,[0,0]]]}}
+        ]}),
+        SurfaceGeometry::Inline { width: 360.0 },
+        &mut Proportional,
+    );
+    assert_eq!(edge(&moving.after), ordinary);
+    assert_eq!(
+        moving
+            .display
+            .items
+            .iter()
+            .find(|item| item.handle == ordinary.handle),
+        Some(&ordinary),
+    );
+}
+
+#[test]
 fn a_blocked_sibling_bow_retries_from_the_ordinary_stroke() {
     let Record::Begin(begin) =
         parse_record(br#"{"begin":{"v":1,"scene":"fallback","surface":"overlay","alt":""}}"#)

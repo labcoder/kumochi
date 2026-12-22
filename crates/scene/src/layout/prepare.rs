@@ -372,11 +372,11 @@ pub fn prepare(
     let undetoured = if motions.is_empty() && edges::clearance::reuse(&mut after, &before) {
         Vec::new()
     } else {
-        let (mut labels, skipped) = edges::route(&mut after, &build)?;
+        let mut routes = edges::route(&mut after, &build)?;
         update_group_bounds(&mut after);
-        let ink = edge_labels::separate(&mut after, &before, &mut labels, &build)?;
-        let undetoured = edges::clearance::route(&mut after, &build, &skipped)?;
-        edge_labels::follow_detours(&mut after, &labels, &ink, &undetoured, &build)?;
+        let ink = edge_labels::separate(&mut after, &before, &mut routes.labels, &build)?;
+        let undetoured = edges::clearance::route(&mut after, &build, &routes)?;
+        edge_labels::follow_detours(&mut after, &routes.labels, &ink, &undetoured, &build)?;
         undetoured
     };
     for ((id, property), motion) in motions {
