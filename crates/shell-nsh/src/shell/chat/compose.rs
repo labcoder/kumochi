@@ -610,8 +610,7 @@ impl Shell {
         if m.visit.is_none() {
             m.compose.picker = None;
         }
-        let open = self.open_session().map(|session| session.generation());
-        m.box_settle(open);
+        m.box_settle(self.session.as_ref().map(Session::generation));
         m.canned_settle();
     }
 
