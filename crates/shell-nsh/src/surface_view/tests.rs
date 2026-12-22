@@ -934,10 +934,11 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
-/// The pop-out's header with a task count a test can change while it stays mounted.
-struct Counted;
+/// A host's header, the pop-out's when `WINDOW`, with a task count a test can change while it
+/// stays mounted.
+struct Counted<const WINDOW: bool>;
 
-impl nsh_core::element::Component for Counted {
+impl<const WINDOW: bool> nsh_core::element::Component for Counted<WINDOW> {
     type Props = ();
     type Event = nsh_core::element::NoEvent;
 
@@ -962,7 +963,17 @@ impl nsh_core::element::Component for Counted {
             || Some(STATUS.into()),
             (|| false, move || count.get()),
             |_, _| {},
-            host_controls(HostKind::Window, header, ViewState::new(), |_| {}, None),
+            host_controls(
+                if WINDOW {
+                    HostKind::Window
+                } else {
+                    HostKind::Panel
+                },
+                header,
+                ViewState::new(),
+                |_| {},
+                None,
+            ),
         ))
     }
 }
@@ -987,7 +998,7 @@ fn the_task_count_never_moves_the_host_button_to_another_row() {
             );
             core.set_tokens(crate::ui::theme::tokens().expect("the product theme"));
             at_text_size(&mut core, f32::from(width), scale);
-            core.mount_root(&nsh_core::element::Root::new::<Counted>(|| ()));
+            core.mount_root(&nsh_core::element::Root::new::<Counted<true>>(|| ()));
             let mut items = core.commit().expect("the header").items;
             let label = items
                 .iter()
@@ -999,9 +1010,9 @@ fn the_task_count_never_moves_the_host_button_to_another_row() {
                 })
                 .expect("the host's label");
             let button = parent(&items, label).expect("the label's button");
-            // The button, then the wrapper, its lane and the header.
+            // The button, then the wrapper, the word's and button's item and the header.
             let lane = parent(&items, parent(&items, button).expect("the wrapper"))
-                .expect("the button's lane");
+                .expect("the button's item");
             let header = parent(&items, lane).expect("the header");
             let mut seen = Vec::new();
             for count in [0, 1, 12, 100, 0] {
@@ -1056,6 +1067,86 @@ fn the_task_count_never_moves_the_host_button_to_another_row() {
             scale > 1.0,
             "{scale}×: the widths cross the wrap point"
         );
+    }
+}
+
+/// The rows of a docked header at `width` and text size `scale`, after each of `counts`: how many
+/// rows its two items make, its height, and the host button's left and right.
+fn docked_rows(width: f32, scale: f32, counts: &[u32]) -> Vec<(usize, f32, (f32, f32))> {
+    use nsh_core::{Core, MountItem, Points, Size as Extent};
+    let (send, sent) = async_channel::unbounded();
+    COUNTS.set(Some(sent));
+    let mut core = Core::new(
+        crate::platform::TextEngine::default(),
+        Extent::new(Points(width), Points(600.0)),
+    );
+    core.set_tokens(crate::ui::theme::tokens().expect("the product theme"));
+    at_text_size(&mut core, width, scale);
+    core.mount_root(&nsh_core::element::Root::new::<Counted<false>>(|| ()));
+    let mut items = core.commit().expect("the header").items;
+    let label = items
+        .iter()
+        .find_map(|item| match item {
+            MountItem::Text { id, text, .. } if text.text == "Open as window" => Some(*id),
+            _ => None,
+        })
+        .expect("the host's label");
+    let button = parent(&items, label).expect("the label's button");
+    let end = parent(&items, parent(&items, button).expect("the wrapper")).expect("its item");
+    let header = parent(&items, end).expect("the header");
+    let lead = items
+        .iter()
+        .find_map(|item| match item {
+            MountItem::Insert { parent, child, .. } if *parent == header && *child != end => {
+                Some(*child)
+            }
+            _ => None,
+        })
+        .expect("Kumo's place and the tabs");
+    counts
+        .iter()
+        .map(|&count| {
+            send.try_send(count).expect("the header listens");
+            core.run_component_tasks();
+            items.extend(core.commit().into_iter().flat_map(|mounted| mounted.items));
+            let frame = |node| {
+                items
+                    .iter()
+                    .rev()
+                    .find_map(|item| match item {
+                        MountItem::Frame { id, frame } if *id == node => Some(*frame),
+                        _ => None,
+                    })
+                    .expect("laid out")
+            };
+            let below = frame(end).origin.y >= frame(lead).origin.y + frame(lead).size.height;
+            (
+                1 + usize::from(below),
+                frame(header).size.height.0,
+                placed(&items, button),
+            )
+        })
+        .collect()
+}
+
+/// A portrait dock at default text: a first waiting task never adds a row. Mutation: wrap at
+/// every text size.
+#[test]
+fn a_narrow_dock_keeps_one_row_at_default_text() {
+    for (rows, height, _) in docked_rows(476.0, 1.0, &[0, 1, 0]) {
+        assert_eq!(rows, 1);
+        assert!((height - 60.0).abs() < 0.5, "{height}");
+    }
+}
+
+/// The narrowest docks at the largest text: the word and the button share the second row, never a
+/// third. Mutation: let the word and the button wrap apart.
+#[test]
+fn a_narrow_dock_at_the_largest_text_takes_two_rows_and_keeps_the_button_inside() {
+    for (rows, height, (left, right)) in docked_rows(340.0, 2.25, &[0, 1, 0]) {
+        assert_eq!(rows, 2, "{height}");
+        assert!(height <= 120.0, "{height}");
+        assert!(left >= 0.0 && right <= 340.0, "{left}..{right}");
     }
 }
 

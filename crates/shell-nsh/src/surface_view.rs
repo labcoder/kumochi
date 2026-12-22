@@ -643,16 +643,9 @@ fn host_controls(
         })),
         // The status sits in what drags the pop-out.
         view().window_drag(floating),
-        // Never shrinks below the button, and takes the whole row when it wraps onto one.
-        view()
-            .flex_grow(1.0)
-            .h(px(44.0))
-            .flex_row()
-            .items_center()
-            .child(view().flex_1().h_full().window_drag(floating))
-            // A press focuses the button it lands on, except in a `focusable(false)` view: the keys
-            // typed as the box moves hosts stay in the box, and the button stays a Tab stop (B2).
-            .child(view().focusable(false).child(action)),
+        // A press focuses the button it lands on, except in a `focusable(false)` view: the keys
+        // typed as the box moves hosts stay in the box, and the button stays a Tab stop (B2).
+        view().focusable(false).child(action),
     )
 }
 

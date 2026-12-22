@@ -231,28 +231,45 @@ pub(crate) fn header(
         impl Fn() -> u32 + Copy + 'static,
     ),
     choose: impl Fn(Tab, Intent) + Clone + 'static,
-    (leading, status, trailing): (impl IntoElement, View, impl IntoElement),
+    (leading, status, action): (impl IntoElement, View, impl IntoElement),
 ) -> impl IntoElement {
-    // Large text wraps the host's button onto a second row. The word is cut before it can force
-    // that: its basis is nothing at default text, and above it only enough to take the word down
-    // with the button rather than leave it a sliver. Its height holds the first row at the
-    // header's, where the overlay draws Kumo.
+    // The word lies over the status's space, so it has no width of its own: it is cut, down to
+    // nothing, before anything wraps, and it wraps only with the host's button.
     let status = status
-        .flex_grow(1000.0)
-        .basis(|| px(if font_scale() > 1.0 { 32.0 } else { 0.0 }))
+        .flex_1()
         .min_w(px(0.0))
-        .h(header_height)
-        .flex_row()
-        .items_center();
+        .self_stretch()
+        .relative()
+        .pr(px(12.0))
+        .child(
+            view()
+                .absolute()
+                .top(px(0.0))
+                .bottom(px(0.0))
+                .left(px(0.0))
+                .right(px(12.0))
+                .flex_row()
+                .items_center()
+                .child(
+                    text(move || word().unwrap_or_default())
+                        .flex_shrink(1.0)
+                        .min_w(px(0.0))
+                        .truncate()
+                        .accessibility_live_region(|| LiveRegion::Polite)
+                        .text_size(px(12.0))
+                        .line_height(px(16.0))
+                        .text_color(|| theme().muted_foreground),
+                ),
+        );
     view()
         .flex_row()
-        // shortcut: a host too short for a second row keeps one, which a narrow one overflows;
-        // only a work area under 240 points tall gets there.
+        // shortcut: default text, and a host under 240 points tall, keep one row, so a first
+        // waiting task never adds one; a dock too narrow for it clips the host's button.
         .style_with(|s| {
-            if nsh_core::element::window().height < px(WRAP_FROM) {
-                s
-            } else {
+            if font_scale() > 1.0 && nsh_core::element::window().height >= px(WRAP_FROM) {
                 s.flex_wrap()
+            } else {
+                s
             }
         })
         .items_center()
@@ -260,7 +277,9 @@ pub(crate) fn header(
         .min_h(header_height)
         .flex_shrink_0()
         .px(|| px(theme().number(Size::PadPanel.token()).unwrap_or(16.0)))
-        // One item, so the tabs never take a row of their own under Kumo's.
+        // Two items, so there is never a third row: Kumo's place with the tabs, then the word
+        // with the button. The first holds its row at the header's height, where the overlay
+        // draws Kumo.
         .child(
             view()
                 .flex_row()
@@ -276,17 +295,15 @@ pub(crate) fn header(
                 )),
         )
         .child(
-            status.child(
-                text(move || word().unwrap_or_default())
-                    .flex_shrink(1.0)
-                    .truncate()
-                    .accessibility_live_region(|| LiveRegion::Polite)
-                    .text_size(px(12.0))
-                    .line_height(px(16.0))
-                    .text_color(|| theme().muted_foreground),
-            ),
+            view()
+                .flex_grow(1.0)
+                .min_h(px(44.0))
+                .self_stretch()
+                .flex_row()
+                .items_center()
+                .child(status)
+                .child(action),
         )
-        .child(trailing)
 }
 
 /// A tab's accessible name: its label, or what its mark says with it.
