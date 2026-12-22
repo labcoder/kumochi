@@ -801,6 +801,17 @@ fn a_long_status_is_cut_to_one_line_and_the_host_button_stays_inside() {
     }
 }
 
+/// Sets the text size as a platform does: for measuring, and for what the views read.
+fn at_text_size(core: &mut nsh_core::Core<crate::platform::TextEngine>, width: f32, scale: f32) {
+    use nsh_core::{Points, Size as Extent};
+    core.set_font_scale(scale);
+    core.set_environment(nsh_core::element::Environment {
+        window: Extent::new(Points(width), Points(600.0)),
+        font_scale: scale,
+        ..Default::default()
+    });
+}
+
 /// The header's frame and those of everything in it: Kumo's place, the three tabs, the status and
 /// the host's button, as laid out at text size `scale`.
 fn header_frames(
@@ -820,7 +831,7 @@ fn header_frames(
         Extent::new(Points(width), Points(600.0)),
     );
     core.set_tokens(tokens);
-    core.set_font_scale(scale);
+    at_text_size(&mut core, width, scale);
     core.mount_root(&match (window, rtl) {
         (false, false) => nsh_core::element::Root::new::<Sized<false, false>>(|| ()),
         (false, true) => nsh_core::element::Root::new::<Sized<false, true>>(|| ()),
@@ -870,7 +881,8 @@ fn header_frames(
         parent(&items, row).expect("the tab")
     };
     let list = parent(&items, tab(Text::PanelChat)).expect("the tab list");
-    let header = parent(&items, list).expect("the header");
+    let lead = parent(&items, list).expect("Kumo's place and the tabs");
+    let header = parent(&items, lead).expect("the header");
     let mut parts = vec![(String::from(&*label), frame(button))];
     for word in [Text::PanelChat, Text::Threads, Text::Settings] {
         parts.push((String::from(&*strings.get(word)), frame(tab(word))));
@@ -908,12 +920,140 @@ fn the_header_keeps_every_control_inside_at_every_text_size() {
                     }
                 }
             }
-            if scale < 1.25 && header.size.height.0 > 60.0 {
+            if scale < 1.25 && (header.size.height.0 - 60.0).abs() > 0.5 {
                 wrong.push(format!("{at}: one row became {header:?}"));
             }
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+thread_local! {
+    /// The task counts the next [`Counted`] header is sent.
+    static COUNTS: std::cell::RefCell<Option<async_channel::Receiver<u32>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// The pop-out's header with a task count a test can change while it stays mounted.
+struct Counted;
+
+impl nsh_core::element::Component for Counted {
+    type Props = ();
+    type Event = nsh_core::element::NoEvent;
+
+    fn view((): (), _: nsh_core::element::Scope<Self::Event>) -> impl IntoElement {
+        let count = signal(0);
+        let counts = COUNTS.take().expect("the test's counts");
+        nsh_core::element::spawn(async move {
+            while let Ok(next) = counts.recv().await {
+                count.set(next);
+            }
+        });
+        let header = Header {
+            navigation: signal(Navigation::default()),
+            admitted: signal(true),
+            row: signal(None),
+            targets: None,
+        };
+        view().size_full().flex_col().child(typing_view::header(
+            header.navigation,
+            header.admitted,
+            std::array::from_fn(|_| nsh_core::element::element_ref()),
+            || Some(STATUS.into()),
+            (|| false, move || count.get()),
+            |_, _| {},
+            host_controls(HostKind::Window, header, ViewState::new(), |_| {}, None),
+        ))
+    }
+}
+
+/// A task that starts or stops needing you never moves the host's button or resizes the header,
+/// at any width around where the button wraps. Mutation: give the count its place only while it
+/// shows.
+#[test]
+fn the_task_count_never_moves_the_host_button_to_another_row() {
+    use nsh_core::{Core, MountItem, Points, Size as Extent};
+    for scale in [1.0, 1.25, 1.5, 2.25] {
+        let (mut one_row, mut two_rows) = (false, false);
+        for width in (520_u16..=920).step_by(2) {
+            let (send, counts) = async_channel::unbounded();
+            COUNTS.set(Some(counts));
+            let mut core = Core::new(
+                crate::platform::TextEngine::default(),
+                Extent::new(Points(f32::from(width)), Points(600.0)),
+            );
+            core.set_tokens(crate::ui::theme::tokens().expect("the product theme"));
+            at_text_size(&mut core, f32::from(width), scale);
+            core.mount_root(&nsh_core::element::Root::new::<Counted>(|| ()));
+            let mut items = core.commit().expect("the header").items;
+            let label = items
+                .iter()
+                .find_map(|item| match item {
+                    MountItem::Text { id, text, .. } if text.text == "Back to the dock" => {
+                        Some(*id)
+                    }
+                    _ => None,
+                })
+                .expect("the host's label");
+            let button = parent(&items, label).expect("the label's button");
+            // The button, then the wrapper, its lane and the header.
+            let lane = parent(&items, parent(&items, button).expect("the wrapper"))
+                .expect("the button's lane");
+            let header = parent(&items, lane).expect("the header");
+            let mut seen = Vec::new();
+            for count in [0, 1, 12, 100, 0] {
+                send.try_send(count).expect("the header listens");
+                core.run_component_tasks();
+                // A count that changes nothing has nothing to commit.
+                items.extend(core.commit().into_iter().flat_map(|mounted| mounted.items));
+                if count > 0 {
+                    let digits = if count < 100 {
+                        count.to_string()
+                    } else {
+                        "99+".into()
+                    };
+                    assert!(
+                        items.iter().any(|item| matches!(
+                            item,
+                            MountItem::Text { text, .. } if text.text == digits
+                        )),
+                        "the count {digits} shows"
+                    );
+                }
+                let frame = |node| {
+                    items
+                        .iter()
+                        .rev()
+                        .find_map(|item| match item {
+                            MountItem::Frame { id, frame } if *id == node => Some(*frame),
+                            _ => None,
+                        })
+                        .expect("laid out")
+                };
+                seen.push((
+                    frame(header).size.height,
+                    frame(lane).origin.y,
+                    placed(&items, button),
+                ));
+            }
+            assert!(
+                seen.windows(2).all(|pair| pair[0] == pair[1]),
+                "{scale}× at {width}: {seen:?}"
+            );
+            let height = seen[0].0.0;
+            one_row |= (height - 60.0).abs() < 0.5;
+            two_rows |= height > 60.5;
+            if scale < 1.25 {
+                assert!((height - 60.0).abs() < 0.5, "{width}: {height}");
+            }
+        }
+        assert!(one_row, "{scale}×: the widths reach one row");
+        assert_eq!(
+            two_rows,
+            scale > 1.0,
+            "{scale}×: the widths cross the wrap point"
+        );
+    }
 }
 
 /// B2: a click on the host's button (Open as window, Back to the dock) leaves the keyboard where it
