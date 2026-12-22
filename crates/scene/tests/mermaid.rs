@@ -1174,6 +1174,131 @@ fn group_labels_and_edge_heads_survive_set_cut_and_recovery() {
 }
 
 #[test]
+fn plain_kitchen_groups_prep_and_cook_but_not_serve() {
+    for nested in [false, true] {
+        let mut scene = scene();
+        let mut budget = GlobalBudget::default();
+        let before = LayoutState::new(&scene);
+        let parent = nested.then_some("flow");
+        let mut put = vec![
+            json!({"diagram":{"id":"kitchen","in":parent,"title":"Kitchen"}}),
+            json!({"node":{"id":"prep","in":"kitchen","label":"Prep"}}),
+            json!({"node":{"id":"cook","in":"kitchen","label":"Cook"}}),
+            json!({"node":{"id":"serve","in":parent,"label":"Serve"}}),
+            json!({"edge":{"id":"inside","from":"prep","to":"cook"}}),
+            json!({"edge":{"id":"outside","from":"cook","to":"serve"}}),
+        ];
+        if nested {
+            put.insert(0, json!({"diagram":{"id":"flow"}}));
+        }
+        let step = typed(&json!({"id":"start","put":put}));
+        let first = picture(&mut scene, &mut budget, &before, &step);
+        let items = first.after.items();
+        let group = labelled(&items, "Kitchen");
+        assert_eq!(Some(group.handle), scene.handle(&id("kitchen")));
+        assert!(matches!(
+            &*group.primitives,
+            [
+                Prim::Rect {
+                    border: Some(_),
+                    ..
+                },
+                Prim::Text { .. }
+            ]
+        ));
+        let kitchen = bounds(&first.after, "kitchen");
+        for name in ["prep", "cook"] {
+            assert_eq!(kitchen.union(bounds(&first.after, name)), kitchen);
+        }
+        assert!(!kitchen.intersects(bounds(&first.after, "serve")));
+        assert_eq!(
+            Some(edge_handle(
+                &first.after,
+                &at_rest(&first.after),
+                "cook",
+                "serve"
+            )),
+            scene.handle(&id("outside"))
+        );
+        let (_, replay) = recover(
+            scene.header().clone(),
+            scene.recovery_log(),
+            SurfaceGeometry::default(),
+            &Arc::new(Theme::default()),
+            &mut Measure,
+            &AtomicBool::new(false),
+            None,
+        )
+        .expect("recover Kitchen");
+        assert_eq!(replay.items(), items);
+    }
+}
+
+#[test]
+fn a_plain_long_title_and_its_frame_grow_like_a_mermaid_subgraph() {
+    let title = "A title that is intentionally longer than the node";
+    let plain = typed(&json!({"id":"start","put":[
+        {"diagram":{"id":"target"}},
+        {"diagram":{"id":"chart","in":"target","dir":"down"}},
+        {"diagram":{"id":"g","in":"chart","title":title}},
+        {"node":{"id":"A","in":"g","label":"A"}}
+    ]}));
+    let mermaid = graph(&format!("flowchart TB\nsubgraph g[{title}]\nA\nend"));
+    let grow = typed(&json!({"id":"grow","put":[
+        {"node":{"id":"B","in":"g","label":"B"}},
+        {"edge":{"id":"next","from":"A","to":"B"}}
+    ]}));
+    let render = |step: &Step| {
+        let mut scene = scene();
+        let mut budget = GlobalBudget::default();
+        let before = LayoutState::new(&scene);
+        let first = picture(&mut scene, &mut budget, &before, step);
+        let second = picture(&mut scene, &mut budget, &first.after, &grow);
+        assert_rect(bounds(&first.after, "g"), [82.0, 32.0, 196.0, 82.0]);
+        assert_rect(bounds(&second.after, "g"), [8.0, 32.0, 220.0, 194.0]);
+        [first.after.items(), second.after.items()]
+    };
+    assert_eq!(render(&plain), render(&mermaid));
+}
+
+#[test]
+fn a_plain_diagram_needs_only_a_title_for_a_frame() {
+    let mut scene = scene();
+    let before = LayoutState::new(&scene);
+    let step = typed(&json!({"id":"start","put":[{"diagram":{"id":"d","title":"Kitchen"}}]}));
+    let prepared = picture(&mut scene, &mut GlobalBudget::default(), &before, &step);
+    assert_eq!(scene.object_count(), 1);
+    assert_rect(bounds(&prepared.after, "d"), [144.0, 32.0, 72.0, 42.0]);
+    let items = prepared.after.items();
+    assert!(matches!(
+        &*labelled(&items, "Kitchen").primitives,
+        [
+            Prim::Rect {
+                border: Some(_),
+                ..
+            },
+            Prim::Text { .. }
+        ]
+    ));
+}
+
+#[test]
+fn a_boxed_diagram_keeps_its_title_inside_the_given_viewport() {
+    let mut scene = scene();
+    let before = LayoutState::new(&scene);
+    let step = typed(&json!({"id":"start","put":[
+        {"diagram":{"id":"d","box":[30,60,320,240],"title":"Kitchen"}},
+        {"node":{"id":"a","in":"d","label":"Cook"}}
+    ]}));
+    let prepared = picture(&mut scene, &mut GlobalBudget::default(), &before, &step);
+    assert_rect(bounds(&prepared.after, "d"), [142.0, 76.0, 96.0, 82.0]);
+    assert_eq!(
+        world_title_origin(&prepared.after, "Kitchen"),
+        Vec2::new(100.0, 84.0)
+    );
+}
+
+#[test]
 fn nested_title_bands_have_the_recorded_literal_geometry() {
     let mut scene = scene();
     let before = LayoutState::new(&scene);

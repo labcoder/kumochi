@@ -157,7 +157,7 @@ fn op_bytes(op: &Op) -> usize {
                 + callout.text.as_str().len()
         }
         Op::Highlight(highlight) => target(&highlight.target),
-        Op::Diagram(_) => 0,
+        Op::Diagram(diagram) => optional(diagram.title.as_ref()),
         Op::Node(node) => node.label.as_str().len() + optional(node.sub.as_ref()),
         Op::Edge(edge) => {
             edge.from.as_str().len() + edge.to.as_str().len() + optional(edge.label.as_ref())

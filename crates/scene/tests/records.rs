@@ -30,6 +30,23 @@ fn error(json: &str) -> StepError {
     }
 }
 #[test]
+fn diagram_titles_round_trip_without_adding_a_field_to_untitled_json() {
+    let old = br#"{"step":{"id":"s","put":[{"diagram":{"id":"d"}}]}}"#;
+    let untitled = parse_record(old).expect("old stored diagram");
+    let saved = serde_json::to_value(&untitled).expect("save diagram");
+    assert_eq!(saved["step"]["put"][0]["diagram"].get("title"), None);
+    round_trip(&untitled);
+    let titled = parse_draw_record(
+        br#"{"step":{"id":"s","put":[{"diagram":{"id":"d","title":"Kitchen"}}]}}"#,
+    )
+    .expect("draw a titled diagram");
+    let saved = serde_json::to_value(&titled).expect("save titled diagram");
+    assert_eq!(saved["step"]["put"][0]["diagram"]["title"], "Kitchen");
+    round_trip(&titled);
+    assert!(!format!("{titled:?}").contains("Kitchen"));
+}
+
+#[test]
 fn strict_records() {
     assert_eq!(
         error(r#"{"begin":{"v":2,"scene":"s","surface":"overlay","alt":""}}"#).code,

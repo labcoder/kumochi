@@ -382,6 +382,7 @@ fn compile(
             opacity: None,
             bounds: None,
             dir,
+            title: None,
         })
     };
     if chart.flow.reverse {

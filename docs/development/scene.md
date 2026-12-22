@@ -1735,7 +1735,13 @@ Inline defaults to downwards flow at the host's narrow width (360 logical pixels
 default); overlay defaults to rightwards flow. Explicit diagram direction and bounds
 win. Inline `begin.size` overrides host dimensions when present.
 
-A boxless diagram directly inside another diagram is a ranked cluster. Preparation
+A diagram can name a group with `{"diagram":{"id":"kitchen","title":"Kitchen"}}`.
+Its `title` is optional `Text` (up to 400 Unicode scalar values). It puts the
+same heading and frame as a Mermaid subgraph on the diagram's own handle, even
+when the group is empty. A diagram without a title stays unframed.
+
+A boxless diagram directly inside another diagram is a ranked cluster. So is a
+titled boxless diagram at the root, where it ranks beside ungrouped nodes. Preparation
 measures its nodes, edges, child clusters and preplaced containers before placing it
 among its parent's nodes and other clusters;
 boxed nested diagrams keep their explicit placement. Unspecified directions inherit
@@ -1753,7 +1759,6 @@ budget. Incremental additions keep earlier node rectangles and cluster placement
 stable; a cluster can grow into its siblings or off-screen on a later step because
 it neither moves nor glides to bring new contents into view. Moving siblings would
 also require rebuilding their cached edge anchors and cross-object references.
-Groups have no frame or label in the plain diagram vocabulary.
 New text, shapes, lines, paths, highlights and callouts inside a cluster contribute
 to its ranked size in a step that places the cluster or adds a node to it, when all
 their anchors are absolute or refer to placed objects strictly inside its subtree.
@@ -1766,8 +1771,14 @@ placement. References to the cluster itself, its ancestors, siblings or outside
 objects are also drawn late, so they do not contribute to its ranked size. Keep
 cached cross-group anchors until a motion-owned reflow policy can replace them.
 Changed objects retain the later-growth behavior above.
-Private Mermaid group titles reserve the band described above before parent ranking;
-their text belongs to the group handle, not a synthetic child.
+Plain titles and private Mermaid group titles reserve the same band before parent
+ranking. In an explicit `box`, placement makes room for the band above the nodes.
+Adding a node later recomputes the frame from the contents, not the old frame.
+
+Stored steps are JSON. A missing `diagram.title` reads as none and stays omitted
+on write, so untitled diagrams keep their old representation. Older builds reject
+a present `title` as an unknown field; on recovery they skip and clear that scene.
+Neither the layout version nor the drawing record version changes.
 
 RL and BT mirror the initial rank coordinates along the inherited right/down axis.
 A nested group that declares its own direction replaces both the axis and its reversal;
