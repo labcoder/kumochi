@@ -32,12 +32,7 @@ fn can_reuse(before: &LayoutState, after: &LayoutState) -> bool {
         {
             return false;
         }
-        if let Op::Edge(edge) = &*object.source {
-            if edge.label.is_some() {
-                return false;
-            }
-            has_edges = true;
-        }
+        has_edges |= matches!(&*object.source, Op::Edge(_));
     }
     has_edges && old.next().is_none()
 }
@@ -112,7 +107,7 @@ pub(in crate::layout) fn route(
         .objects
         .iter()
         .filter(|(_, object)| {
-            matches!(&*object.source, Op::Edge(edge) if edge.label.is_none())
+            matches!(&*object.source, Op::Edge(_))
                 && object.item.opacity > 0.0
                 && object.item.transform == Affine::default()
         })
@@ -140,7 +135,7 @@ pub(in crate::layout) fn route(
         build.check_cancel()?;
         let object = &state.objects[&id];
         let Op::Edge(edge) = &*object.source else {
-            unreachable!("unlabelled edge");
+            unreachable!("edge collected by the routing pass");
         };
         let [Some(from), Some(to)] = [&edge.from, &edge.to].map(|id| state.objects.get(id)) else {
             continue;
@@ -171,7 +166,8 @@ pub(in crate::layout) fn route(
         if let Some(points) = detour {
             let object = state.objects.get_mut(&id).expect("edge exists");
             original.push((id, fallback.unwrap_or_else(|| object.item.clone())));
-            super::set_curve(&mut object.item, &points, head, None)?;
+            let size = super::chip_size(object);
+            super::set_curve(&mut object.item, &points, head, size)?;
         } else if let Some(fallback) = fallback {
             state.objects.get_mut(&id).expect("edge exists").item = fallback;
         }
