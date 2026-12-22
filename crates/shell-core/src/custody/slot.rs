@@ -78,10 +78,13 @@ enum Purpose {
     Resync,
     /// A carrying write whose item a veto dropped: applied, it is undone by a resync.
     Withdrawn,
-    /// Late words from the field that left, for the editor that took its words, still untouched.
+    /// Late words from the field that left, for the editor that took its words: it merges them
+    /// onto what it typed since.
     Late,
     /// A takeover whose words late ones replaced after it went out: applied, a late write follows.
     Overtaken,
+    /// Late words that newer ones replaced after they went out: applied, a late write follows.
+    Followed,
     /// A lost brain's spoken words, for a field still empty at its source. They join the item
     /// only once the field didn't take them, so nothing that comes home meanwhile is spent with them.
     Fill,
@@ -205,6 +208,7 @@ impl Slot {
             generation: self.generation,
             if_at: None,
             words,
+            late: false,
         }
     }
 
@@ -286,7 +290,7 @@ impl Slot {
                             out.words,
                         ));
                     }
-                    Purpose::Overtaken => {
+                    Purpose::Overtaken | Purpose::Followed => {
                         let (id, generation) = fresh();
                         self.late_at(generation);
                         let words = out.words;
@@ -397,6 +401,11 @@ impl Slot {
                         own = true;
                         words
                     }
+                    // Late words join typing only in the field; here they'd replace it.
+                    Purpose::Late | Purpose::Followed if source.edits > 0 => {
+                        own = true;
+                        words
+                    }
                     _ => out.words,
                 }
             }
@@ -443,8 +452,10 @@ impl Slot {
 
     /// The whole field of the writer that left, edited after its leave. Taken only after a leave
     /// that parked that field's own snapshot, from its source with more edits than any taken, while
-    /// the slot stands where the leave left it: as the parked words, or for the editor that took
-    /// them, while it's untouched since. Anything else changes nothing.
+    /// the slot stands where the leave left it, or where the late write out takes it: as the parked
+    /// words, or for the editor that took them, which merges them onto what it typed since, after
+    /// the late write out if one is and not while a press waits to send. Anything else changes
+    /// nothing.
     pub(super) fn late(
         &mut self,
         source: Source,
@@ -452,7 +463,11 @@ impl Slot {
         fresh: impl FnOnce() -> (WriteId, Gen),
     ) -> Option<Write> {
         let (left, at) = self.last_leave?;
-        if source.edits <= left.edits || at != self.generation {
+        let standing = match &self.out {
+            Some(out) if matches!(out.purpose, Purpose::Late | Purpose::Followed) => out.generation,
+            _ => self.generation,
+        };
+        if source.edits <= left.edits || at != standing {
             return None;
         }
         self.last_leave = Some((source, at));
@@ -469,7 +484,13 @@ impl Slot {
                 out.words = words;
                 None
             }
-            (Some(editor), None) => {
+            (Some(_), Some(out)) if matches!(out.purpose, Purpose::Late | Purpose::Followed) => {
+                out.purpose = Purpose::Followed;
+                out.words = words;
+                None
+            }
+            // The words a press sends were typed before these: merged in, they'd come back.
+            (Some(editor), None) if self.reserved.is_none() => {
                 let (id, generation) = fresh();
                 self.late_at(generation);
                 let cond = Source {
@@ -486,7 +507,8 @@ impl Slot {
                     Content::default(),
                 ))
             }
-            // shortcut: keys typed while a late write is out are lost; queue them if that bites.
+            // shortcut: keys typed while another write is out or a press waits are lost; queue
+            // them if that bites.
             _ => None,
         }
     }
@@ -589,6 +611,7 @@ impl Slot {
             generation,
             if_at: Some(cond),
             words: words.clone(),
+            late: purpose == Purpose::Late,
         };
         let carried = (self.unsent.as_ref())
             .filter(|_| purpose == Purpose::Carry)

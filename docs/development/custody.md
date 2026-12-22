@@ -159,15 +159,22 @@ at that generation:
 
 - with no writer, they replace the parked words and move the generation;
 - while the takeover of those words is still out, they replace its words, and once it is applied a
-  write conditional on the taker's fresh source follows;
-- once the taker applied its takeover, that conditional write goes out at once.
+  late write conditional on the taker's fresh source follows;
+- while a late write is out, they wait for its answer, the newest whole field only: applied, they
+  follow it as the next late write; declined, they're dropped;
+- once the taker applied its takeover, a late write goes out at once, unless a press waits to send:
+  merged in, the late words would bring back the sent ones, so they're dropped.
 
-Each applied late write moves the generation the next late edit waits on. Anything else changes nothing:
-a taker that typed declines the write, and a later send, write or leave moves the slot past the leave. So
-late words never reach another conversation's draft, never replace newer typing, and never bring back
-sent words or replace words coming home. A key the taker typed before the late write showed
-in its field is made on an older stamp, so it joins the late words ("The write handshake"). Shortcuts: keys typed while a late write is out, or after a leave that
-kept no record, are lost; queue or merge them if that bites.
+A write marked `late` lands on a taker still at the generation its source names, typed on since or
+not: the box merges the late words onto its draft from the words of the write it applied there, as it
+merges an old-stamp edit, and declines only where both changed the same words. It answers where its
+field then stands, so the next late write names that. Each applied late write moves the generation the
+next late edit waits on. Anything else changes nothing: a later send, write or leave moves the slot
+past the leave. So late words never reach another conversation's draft, never replace newer typing, and
+never bring back sent words or replace words coming home. A key the taker typed before the late write
+showed in its field is made on an older stamp, so it joins the late words ("The write handshake").
+Shortcuts: keys typed while another write is out or a press waits, or after a leave that kept no
+record, are lost; queue or merge them if that bites.
 
 ~~~mermaid
 sequenceDiagram
@@ -180,7 +187,7 @@ sequenceDiagram
   Note over P: the leave's source, newer, slot still where the leave left it
   B->>P: answered(Applied(fresh))
   P->>B: Write { if_at: fresh, "hello, late" }
-  Note over B: applies only while untouched since its takeover
+  Note over B: merged onto what it typed since its takeover
 ~~~
 
 A move to another conversation makes NativeShell's field again (`BoxState::seat`), and NativeShell
@@ -230,8 +237,9 @@ already merges.
   that stamp showed, and send the draft again over it. Take Enter only on the newest stamp.
 - Post an edit a field hears after its editor left as `late`, from the source it left at with one more
   edit each time, until a write lands; change nothing of the field's own draft.
-- Apply a conditional write only while the field is still at its source. A box's clear also lands on a
-  field typed on since the press: one emptied after that source and retyped keeps the new draft whole;
+- Apply a conditional write only while the field is still at its source. A late one also lands on a
+  field typed on since at the same generation, merged from the words of the write applied there. A
+  box's clear also lands on a field typed on since the press: one emptied after that source and retyped keeps the new draft whole;
   otherwise, while it still begins with the sent words, the clear takes those off and keeps the rest.
   Any other field declines.
 - Post a `Resume` for a `Ticket` only from the editor that pressed, with its current source and words.
