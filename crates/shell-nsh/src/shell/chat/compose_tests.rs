@@ -1089,6 +1089,66 @@ mod picker {
         opened
     }
 
+    #[test]
+    fn carry_on_does_not_ask_for_the_borrowed_tasks_screen_offer() {
+        use kumochi_protocol::message::{ScreenHolds, ScreenOff, ScreenRecipient};
+
+        let kumo = choice("opus", High, ClaudeCode);
+        let mut opened = offered_to(
+            choice("gpt-a", High, ChatGpt),
+            SavedChoice::Chosen(kumo.clone()),
+        );
+        let _ = opened.field();
+        opened.noted();
+        let _ = opened
+            .shell
+            .apply(run_state(TASK.thread.0, TASK.run.0, Phase::Thinking));
+        assert!(opened.listed(&[stopped_row("Pricing notes", STOPPED.1)]));
+        let ask_main = ControlToBrain::ScreenOfferFor(Some(ScreenRecipient {
+            connection: ClaudeCode,
+            slug: kumo.model.clone(),
+        }));
+        assert_eq!(controls_of(&opened.controls), [ask_main.clone()]);
+
+        let (composer, _) = opened.carry_on();
+        assert!(composer.and_then(|c| c.asking).is_some());
+        assert_eq!(opened.target(), Target::Task(STOPPED.0));
+        assert_eq!(kumo_box(&opened.shell).0, SlotKey::Kumo);
+        assert_eq!(
+            controls_of(&opened.controls),
+            [ControlToBrain::ReadModel {
+                request: 2,
+                thread: STOPPED.0,
+            }]
+        );
+        opened.shell.read_answered(
+            2,
+            found(SavedChoice::Chosen(choice("gpt-b", High, ChatGpt)), 1),
+        );
+        let _ = opened.shell.apply(LinkEvent::ScreenOfferAnswered {
+            generation: 1,
+            state: ScreenHolds::Off(ScreenOff::ModelCantSee),
+        });
+        drop(opened.step());
+        assert_eq!(controls_of(&opened.controls), [], "no ask on the loan");
+
+        opened.not_now();
+        drop(opened.step());
+        assert_eq!(opened.target(), Target::Kumo);
+        opened
+            .shell
+            .read_answered(3, found(SavedChoice::Chosen(kumo), 0));
+        drop(opened.step());
+        assert_eq!(
+            controls_of(&opened.controls)
+                .into_iter()
+                .filter(|message| matches!(message, ControlToBrain::ScreenOfferFor(_)))
+                .collect::<Vec<_>>(),
+            [ask_main]
+        );
+        assert_eq!(opened.turns(), []);
+    }
+
     fn sets(choice: ModelChoice) -> [ControlToBrain; 1] {
         [ControlToBrain::Settings(SettingsOp::SetDefaultModel(
             choice,
@@ -1529,7 +1589,10 @@ mod picker {
         );
 
         let opus = choice("opus", High, ClaudeCode);
-        let mut opened = offered_to(choice("gpt-a", High, ChatGpt), SavedChoice::Chosen(opus));
+        let mut opened = offered_to(
+            choice("gpt-a", High, ChatGpt),
+            SavedChoice::Chosen(opus.clone()),
+        );
         assert_eq!(
             opened.step().0.map(|c| c.chip.model),
             Some(model("Opus", High)),
@@ -1546,10 +1609,20 @@ mod picker {
         );
         opened.ask(Input::Pick(PickInput::Model(1, Click::Double)));
         let terra = choice("gpt-b", High, ChatGpt);
+        // Kumo's own choice is asked about before the write it edits.
+        let (asked, writes): (Vec<_>, Vec<_>) = controls_of(&opened.controls)
+            .into_iter()
+            .partition(|control| matches!(control, ControlToBrain::ScreenOfferFor(_)));
         assert_eq!(
-            controls_of(&opened.controls),
-            set(2, KUMO, Some(terra.clone()))
+            asked,
+            [ControlToBrain::ScreenOfferFor(Some(
+                kumochi_protocol::message::ScreenRecipient {
+                    connection: ClaudeCode,
+                    slug: opus.model,
+                }
+            ))]
         );
+        assert_eq!(writes, set(2, KUMO, Some(terra.clone())).to_vec());
         let _ = opened
             .shell
             .apply(written(2, KUMO, found(SavedChoice::Chosen(terra), 1)));
@@ -1665,7 +1738,14 @@ mod picker {
             assert_eq!((&chip.model, chip.read_only), (&shown, true), "{shown:?}");
             opened.ask(Input::Pick(PickInput::Open));
             assert_eq!(opened.step().0, None, "no popover: {shown:?}");
-            assert_eq!(controls_of(&opened.controls), []);
+            // The screen ask for the chat's own model may go out; no write may.
+            let sent = controls_of(&opened.controls);
+            assert!(
+                !sent
+                    .iter()
+                    .any(|sent| matches!(sent, ControlToBrain::ThreadOp(_))),
+                "no write: {sent:?}"
+            );
         }
     }
 

@@ -947,6 +947,8 @@ pub(crate) struct Shell {
     speech: escape::Speech,
     /// The pending hold, its notice and its gates.
     hold: hold::HoldOwner,
+    screen_seen: u64,
+    screen_publish: bool,
     /// The capture exclusion's lease; this shell's one request for it is refused.
     capture: Capture,
     watch: Option<ReleaseWatch>,
@@ -1062,6 +1064,8 @@ impl Shell {
             plain_escape: EscapeRole::default(),
             speech: escape::Speech::default(),
             hold: hold::HoldOwner::sharing(cuts),
+            screen_seen: 0,
+            screen_publish: false,
             capture: Capture::default(),
             watch: None,
             display: None,
@@ -1576,6 +1580,7 @@ impl Shell {
                 None
             }
             NativeEvent::KeysLost(loss) => {
+                self.screen_publish = true;
                 self.keys.state = KeysState::Lost(loss);
                 self.plain_escape.failed |= self.plain_escape.source == EscapeSource::Keys;
                 let serial = self.prefs.shortcut.route().serial;
@@ -1587,6 +1592,7 @@ impl Shell {
                 None
             }
             NativeEvent::Display(display) => {
+                self.screen_publish = true;
                 self.capture.revoke();
                 // A display placed again changed the screen under any marks, whatever it reads now.
                 if self.display.replace(display).is_some() {
@@ -1612,6 +1618,7 @@ impl Shell {
                     watch.phase = WatchPhase::Listening;
                     // Only sources gone for good take the screen from later holds.
                     self.watch_failed |= started == Err(Unstarted::Gone);
+                    self.screen_publish |= self.watch_failed;
                     let ready = started
                         .map_err(|unstarted| match unstarted {
                             Unstarted::NotNow => FailureReason::ScreenWatchNotReady,
@@ -1705,6 +1712,7 @@ impl Shell {
         self.reopen_window(now);
         let post = next.map(|request| self.post(request));
         self.publish_shortcut();
+        self.screen_moved();
         self.excluding(now);
         self.hold_settle(now);
         self.tell_kumo(now);
@@ -2164,6 +2172,7 @@ impl Shell {
                 self.quit_warning_answered(generation, answer, now);
             }
             self.sync_taskbar();
+            self.screen_recheck();
         }
     }
 
@@ -2524,7 +2533,7 @@ impl Shell {
                 answer: true,
                 ..
             } if self.replay_owed == Some(generation) => self.replay_owed = None,
-            // Whether the brain takes a hold's screen now, on this pair only; the batch follows it.
+            // Whether the brain takes a hold's screen now, on this pair only.
             LinkEvent::ScreenHolds {
                 generation,
                 ref state,
@@ -2535,6 +2544,29 @@ impl Shell {
             {
                 self.chat.runs_mut().set_screen_holds(state.clone());
                 if matches!(state, ScreenHolds::Off(ScreenOff::TurnedOff)) {
+                    #[expect(
+                        clippy::redundant_closure_for_method_calls,
+                        reason = "the method's path fixes the driver's lifetime before the borrow names it"
+                    )]
+                    self.drive(|driver| driver.marks_off());
+                }
+            }
+            LinkEvent::ScreenOfferAnswered {
+                generation,
+                ref state,
+            } if self
+                .session
+                .as_ref()
+                .is_some_and(|session| session.open() && session.generation() == generation) =>
+            {
+                let target = self.chat.screen_request_target(&self.prefs);
+                let accepted = self.chat.runs_mut().screen_answered(
+                    generation,
+                    target,
+                    state.clone(),
+                    Instant::now(),
+                );
+                if accepted && matches!(state, ScreenHolds::Off(ScreenOff::TurnedOff)) {
                     #[expect(
                         clippy::redundant_closure_for_method_calls,
                         reason = "the method's path fixes the driver's lifetime before the borrow names it"
@@ -2558,6 +2590,7 @@ impl Shell {
             {
                 self.prefs.set_models(connection, models.clone());
                 self.chat.set_models(self.prefs.model_choices());
+                self.screen_recheck();
             }
             LinkEvent::VoiceHold {
                 generation,
@@ -2865,6 +2898,7 @@ impl Shell {
             | LinkEvent::IssueRefused { .. }
             | LinkEvent::IssueUnavailable { .. }
             | LinkEvent::ScreenHolds { .. }
+            | LinkEvent::ScreenOfferAnswered { .. }
             | LinkEvent::RunState { .. }
             | LinkEvent::VoiceHold { .. }
             | LinkEvent::ThreadsChanged
@@ -2876,7 +2910,6 @@ impl Shell {
             | LinkEvent::Focus { .. }
             | LinkEvent::DrawingNotice { .. }
             // The rest answer flows this shell never starts: holds, queued audio, requests.
-            | LinkEvent::ScreenOfferAnswered { .. }
             | LinkEvent::NarrationReady(_)
             | LinkEvent::HoldScreen { .. }
             | LinkEvent::VoicePreview { .. }
@@ -2900,6 +2933,7 @@ impl Shell {
             self.drive(|driver| driver.marks_ended(run, now));
         }
         self.publish_shortcut();
+        self.screen_moved();
         self.excluding(now);
         self.hold_settle(now);
         let before = self.kumo.at(now).run;
@@ -3166,8 +3200,6 @@ pub(crate) async fn run<F: Future<Output = ()>>(
                     settle(&mut shell, &mut act, &mut post);
                 }
                 ready.attribute(ready.capacity() * size_of::<LinkEvent>());
-                shell.hold_screen_changed();
-                settle(&mut shell, &mut act, &mut post);
                 turn = Route::Native;
             }
             Heard::Link(Err(RecvError)) if shell.link_ended() => linked = false,
@@ -3285,10 +3317,12 @@ impl<T: Fn(Instant) -> F, F: Future<Output = ()>> Wake<'_, T> {
 fn settle(shell: &mut Shell, act: &mut impl FnMut(Act), post: &mut impl FnMut(Next)) {
     shell.erase_screen();
     let now = Instant::now();
+    shell.screen_moved();
     let lapse = shell.exclusion_turn(now);
     shell.tell_lapse(lapse);
     shell.connections_settle(now);
     shell.chat_settle(now);
+    shell.screen_settled();
     shell.escape_settle();
     for owed in shell.owed.drain(..) {
         match owed {

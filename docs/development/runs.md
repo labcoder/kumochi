@@ -916,27 +916,41 @@ in words that are true of either.
 
 ### Screen offers
 
-No product shell sends [an offer request](ipc.md#screen-holds) yet. Without one the default
-uses the standing `ScreenHolds` as before. A shell asking for per-chat offers uses
+NativeShell sends [an offer request](ipc.md#screen-holds) from its pump; GPUI never does, so it
+keeps the standing `ScreenHolds`. A shell asking for per-chat offers uses
 `screen_request_target` for observations, asks and replies. Unlike the standing hold path, it
-looks up a different model by route and slug even for the first ask. Call `observe_screen_target`
-on every target change, even between sends in one batch. `screen_ask` also observes the target,
-then queues a request only if owed. An own model asks by route and
+looks up a different model by route and slug even for the first ask. Resolve it only when
+something that can move it changed (`Runs::screen_epoch`), never on every frame or tick: a
+catalog scan per settle is not free. A settings or catalog change is such a move even when the
+runs did not change (`Runs::screen_recheck`): it can settle a target that left an ask owed with
+no timer. A read is not a move, nor is a refused one that retries at its deadline. Call
+`observe_screen_target` on every target change, even between sends in one batch, and before
+exclusion can advance a release; `screen_ask` also observes the target, then queues a request
+only if owed. A scoped Gate's control pipe admits
+only `ScreenOfferFor(None)` (`brain/src/runtime/controls.rs`), so an own-model ask is never
+sent there: `screen_ask_for::<true>` leaves the offer inert instead, and the default is still
+asked. An own model asks by route and
 slug; returning to the default asks with `None`. That request reads the brain's saved default,
 so while a default pick is saving, a correlated default target is unsettled. It drains any
 superseded answer and asks again only after the last save succeeds or is refused. A shell that
 never asks still follows its newest queued default. Unsettled, unavailable and unlisted choices
 send nothing. Neither a display name nor an effort identifies a recipient.
+While Carry on or a card borrows input for another task, NativeShell leaves the screen
+unsettled: it asks for neither the borrowed task nor the conversation still on screen.
 
 An accepted request owns the next `ScreenOfferAnswered` on that pair. `screen_answered`
-checks the pair, current target and deadline, and for `On`, its route and slug. A refused
+checks the pair, current target and deadline, and for `On`, its route and slug; it reports
+whether it accepted the reply, and only an accepted reply may clear the shown marks. A refused
 queue entry can retry after `MODEL_READ_RETRY`; a request that reached `MODEL_READ_TIME` or
 lost its target must drain before another can go. `screen_ask_due` supplies the wake for
-either timer. Reconnecting clears both the outstanding request and the answer.
+either timer, and `Runs::model_due` for a read or write the queue refused, which retries at the
+same deadline. Reconnecting clears both the outstanding request and the answer.
 
 Until answered the notice is `NotReady`, except that unsupported capture stays hidden and
 the user's switch stays authoritative. An anonymous `ScreenHolds` can't settle a request.
 Once answered, a changed offer withdraws that answer and makes another ask due. Losing the
 target or the offer ends the current hold's screen release immediately, even if the same
-model returns before dispatch, including while the screen watch starts. A label change alone
+model returns before dispatch, including while the screen watch starts. A committed
+selection change is such a loss even when the same target returns: it withdraws an answer
+and drains a request, so the next settle may ask again. A label change alone
 keeps the revision and the hold.

@@ -634,6 +634,7 @@ impl super::Model {
         }
         if self.lent.is_some() && !stands && !self.holds_carry_on() && !self.runs.turn_owed() {
             self.lent = None;
+            self.runs.screen_recheck();
             let tab = if self.tasks.is_some() {
                 Tab::Tasks
             } else {
@@ -676,7 +677,9 @@ impl super::Model {
                 .custody
                 .decline(asked.source, &asked.offer);
         }
-        self.lent = None;
+        if self.lent.take().is_some() {
+            self.runs.screen_recheck();
+        }
         self.intend(Tab::Tasks);
     }
 
