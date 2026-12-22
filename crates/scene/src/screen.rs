@@ -51,11 +51,19 @@ pub const LEADER_STROKE: f32 = 1.0;
 /// A label's inner padding, in logical pixels [placeholder].
 pub const LABEL_PAD: [f32; 2] = [8.0, 5.0];
 
-fn hidden_screen_label_char(ch: char) -> bool {
-    // Unicode 17.0.0: keep Variation_Selector (PropList.txt) out of the
-    // Default_Ignorable_Code_Point ranges (DerivedCoreProperties.txt).
-    if matches!(ch, '\u{180b}'..='\u{180d}' | '\u{180f}' | '\u{fe00}'..='\u{fe0f}' | '\u{e0100}'..='\u{e01ef}')
-    {
+/// Whether `ch` only picks the form of the character before it: Unicode 17.0.0's
+/// `Variation_Selector` (PropList.txt).
+#[must_use]
+pub fn variation_selector(ch: char) -> bool {
+    matches!(ch, '\u{180b}'..='\u{180d}' | '\u{180f}' | '\u{fe00}'..='\u{fe0f}' | '\u{e0100}'..='\u{e01ef}')
+}
+
+/// Whether `ch` is one a screen label can't hold because it draws nothing.
+#[must_use]
+pub fn hidden_screen_label_char(ch: char) -> bool {
+    // Unicode 17.0.0: keep variation selectors out of the Default_Ignorable_Code_Point ranges
+    // (DerivedCoreProperties.txt).
+    if variation_selector(ch) {
         return false;
     }
     ch.is_control()

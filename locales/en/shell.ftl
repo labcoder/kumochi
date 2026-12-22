@@ -231,7 +231,9 @@ typed-screen-failed = Your screen couldn't be included. Nothing was sent.
 typed-screen-working = Stop the task first to include your screen.
 # A press while the box holds an attached image that can't go with it.
 attach-not-ready = The image isn't ready to send yet. Nothing was sent.
+attach-picking = Finish choosing an image first. Nothing was sent.
 attach-choose = Choose an image, or continue without it. Nothing was sent.
+attach-other = The image changed as you sent. Check it, then send again. Nothing was sent.
 attach-in-task = An image is waiting in this task. Open the task to send or remove it.
 attach-working = Stop the task first to send your image.
 # Why the box holds no image though one was attached. It stays until the user chooses.
@@ -1185,8 +1187,17 @@ dismiss-one = Dismiss one…
 dismiss-instructions = Point to a drawing or screen mark and activate Dismiss at pointer, or choose one from the list below.
 dismiss-point = Dismiss at pointer
 dismiss-card = Dismiss drawing { $words }
+# The marks around the title keep a right-to-left one from turning the words beside it.
+dismiss-titled = Dismiss “{ "\u2068" }{ $words }{ "\u2069" }”
 dismiss-mark = Dismiss screen mark { $words }
-dismiss-choice-position = { $choice } ({ $position })
+dismiss-choice-position = { $choice } { $position }
+dismiss-place = ({ $place })
+dismiss-place-more = { $first }, { $second }
+dismiss-left = left
+dismiss-middle = middle
+dismiss-right = right
+dismiss-upper = upper
+dismiss-lower = lower
 dismiss-cancel = Cancel
 dismiss-checking = Checking what’s on screen…
 dismiss-unavailable = There’s no drawing or mark ready to dismiss.

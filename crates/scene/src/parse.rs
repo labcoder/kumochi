@@ -3,7 +3,7 @@
 use crate::{
     ErrorCode, FieldPath, Op, Record, StepError, WireId,
     limits::MAX_RECORD_BYTES,
-    record::{Surface, Target, Version},
+    record::{Anchor, Surface, Target, Version},
 };
 
 mod ids;
@@ -86,7 +86,7 @@ fn parse_draw(
     index: u32,
     omitted: &mut ids::Omitted,
 ) -> Result<Record, StepError> {
-    let record = match parse_record(bytes) {
+    let mut record = match parse_record(bytes) {
         Err(error)
             if error.code == ErrorCode::MissingField
                 && matches!(error.path.as_str(), "v" | "surface") =>
@@ -109,8 +109,9 @@ fn parse_draw(
             ErrorCode::Unsupported,
         ));
     }
-    if let Record::Step(step) = &record {
+    if let Record::Step(step) = &mut record {
         crate::refuse_three_dimensional(step)?;
+        normalize_bends(step);
     }
     check_draw_surface(&record, extra)?;
     if let Record::Step(step) = &record
@@ -130,6 +131,27 @@ fn parse_draw(
         }
     }
     Ok(record)
+}
+
+fn normalize_bends(step: &mut crate::Step) {
+    for index in 0..step.put.len() {
+        let Some(Op::Line(line) | Op::Arrow(line)) = step.put.get_mut(index) else {
+            continue;
+        };
+        let Some(bend) = &mut line.bend else {
+            continue;
+        };
+        let mut value = bend.get();
+        if value.abs() > 2.0
+            && let (Anchor::At(a), Anchor::At(b)) = (&line.from, &line.to)
+        {
+            let length = (b[0].get() - a[0].get()).hypot(b[1].get() - a[1].get());
+            if length > 0.0 {
+                value = 4.0 * value / length;
+            }
+        }
+        *bend = value.clamp(-1.0, 1.0).try_into().expect("bounded bend");
+    }
 }
 
 /// Applies the overlay-only restriction to a draw record already checked by

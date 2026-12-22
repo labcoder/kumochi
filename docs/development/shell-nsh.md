@@ -633,14 +633,17 @@ Settings is drawn as Paper lays it out, from five more:
   screen readers read the notes after the control's name. `ui::setting::wrapping_row` is the
   same row for a wide control in a narrow host: when the label column would fall below 160
   points, as General's 280-point help box does at the panel's width, the control takes its own
-  line under the label instead of fragmenting its title and notes. `ui::setting::title` is a
-  section's heading, at Paper's 20/26 (`text-heading`).
+  line under the label instead of fragmenting its title and notes. The Voice preview and idle
+  rows use that same rule only above 100% text. The microphone keeps a more compact label
+  column at 100% so the system default still fits beside it at the narrowest width.
+  `ui::setting::title` is a section's heading, at Paper's 20/26 (`text-heading`).
 - `ui::switch::switch` for a setting that is on or off: a 36 × 20 track that fills with `primary`
   while the thumb slides to its end, without the slide under reduced motion.
-- `ui::dropdown::dropdown` for one of a list: NativeShell's `select` behind an outlined trigger
-  that shows the choice. Its items are named by their place in the list. With none chosen, the
-  trigger shows the caller's placeholder, muted, and screen readers hear it as the value: the
-  microphone's "Choose one" when the saved one isn't connected.
+- `ui::dropdown::dropdown` for one of a list: NativeShell's `select` behind an outlined trigger.
+  The microphone uses `fitting_dropdown`: its closed trigger ellipsizes the visible choice rather
+  than moving its arrow; the list and the accessible value keep the full choice. With none chosen,
+  the trigger shows the caller's placeholder, muted, and screen readers hear it as the value:
+  the microphone's "Choose one" when the saved one isn't connected.
 - `ui::radio::card` for one of a few side by side (Theme, Backdrop): a card picturing the choice
   over a ring that fills with a `primary` dot. The card's edge turns `primary` while chosen, and
   the pointer's tint lies over the picture only, not behind the ring and label. The picture is
@@ -3434,8 +3437,17 @@ when the brain's `ScreenHolds` says the setting is off.
 
 The docked typing panel's **Dismiss one…** opens a focused picker. Point at the drawing or mark
 without clicking, then activate **Dismiss at pointer** with Enter, Space or an assistive action.
-The picker also lists numbered choices with their approximate location. A failed cursor read
-closes the picker without a selection. Esc cancels and returns focus to the opener; leaving or
+The picker also lists the choices with their approximate location. A drawing is named by its own
+title (`Presenter::dismiss_title`, the model's words, so never logged), or by its number when no
+readable title is left without control and direction characters. Titled drawings in the same place
+also say their side of each other (left, middle or right; upper or lower when they are further
+apart that way), and so do untitled ones. A titled one that still shares its place and side
+with any other row, a mark's included, adds its number: two long titles can be cut to the same
+words, and a title can read like a numbered name. A title is cut to its row,
+never what follows it, and the button's accessible name has all of both. A failed cursor read
+closes the picker without a selection. The instructions stand beside Kumo, in a row as tall as the
+header or taller: the overlay draws him at the side the layout starts at, at one size, whatever
+the text size. Esc cancels and returns focus to the opener; leaving or
 reopening the panel cancels without pulling focus back.
 
 A visible hold trail blocks the picker while it is sampling or waiting on the capture, but

@@ -324,6 +324,7 @@ press and write checks it against a fresh `Context`:
 | Now | The image | A press |
 |---|---|---|
 | the same pair, account and model | ready | `Attached` |
+| its own file window is open | as it was | kept: finish choosing, also without an image |
 | the model is unanswered, a default write is out, no catalog lists it, the brain hasn't said whether it takes an image, its account is changing or its key unconfirmed, or another conversation shows | kept | kept: not ready |
 | another model, none, or one that takes no image | wiped, with a line | kept: choose |
 | another pair, or none | wiped, with a line | kept: choose |
@@ -331,6 +332,10 @@ press and write checks it against a fresh `Context`:
 | a check found another Anthropic key, or none | every one picked for the old key wiped, with a line | kept: choose |
 | its conversation was deleted or erased | wiped, no line | — |
 
+- **A press sends what its box showed.** Each box press carries `Seen`: the image the box showed and what
+  a press on it would have been. `press_kind` compares it with the image now: a refusal the box showed
+  stays refused though the image has become ready since, and a press on an image that went, came or
+  changed is refused (`AttachOther`). Neither ever goes as plain words.
 - **`account_revision` is not `choice_revision`.** The second also rises for an effort change, another
   chat's model and hold-to-talk off, none of which changes who gets the image. The link counts the first
   only for an erase and the account and connection operations that could (`changes_account`). A model or

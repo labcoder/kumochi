@@ -128,6 +128,11 @@ const SPREAD: [f32; 2] = [0.93, 0.06];
 /// its rise and its drop. The light fades to nothing inside it.
 const BOX: [f32; 3] = [2.1, 2.4, 1.1];
 const HEADER_UNIT: f32 = 40.0 / BODY;
+/// Where Kumo's floor sits in an open panel, from the side the layout starts at and from the top.
+/// Text size doesn't move him.
+const HEADER_FLOOR: [f32; 2] = [40.0, 41.0];
+/// The width at that side of the panel that Kumo stands in, with the gap to what is beside him.
+pub(crate) const HEADER_ROOM: f32 = 68.0;
 
 const PUFF_WIDTH: f32 = 15.0;
 const PUFF_SCALE: f32 = 1.5;
@@ -180,7 +185,11 @@ struct DockPlacement {
 }
 
 impl DockPlacement {
-    fn new(geometry: DockGeometry, width: Option<f32>) -> Option<Self> {
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "the layout's direction, as the platform gives it"
+    )]
+    fn new(geometry: DockGeometry, width: Option<f32>, rtl: bool) -> Option<Self> {
         let local = |rect| geometry.local_shape(RoundedRect { rect, radius: 0.0 });
         let [square_left, _, square_width, ..] = local(geometry.shapes.kumo());
         let width = width.unwrap_or(square_width);
@@ -197,7 +206,11 @@ impl DockPlacement {
             square_left + square_width / 2.0,
             (top + SINK * peek_unit).max(HEAD * peek_unit),
         ];
-        let head = [px + 40.0_f32.min(pw * 0.5), py + 41.0_f32.min(ph)];
+        let lead = HEADER_FLOOR[0].min(pw * 0.5);
+        let head = [
+            px + if rtl { pw - lead } else { lead },
+            py + HEADER_FLOOR[1].min(ph),
+        ];
         let card_near = if bar[1] < top {
             [peek[0], peek[1] - 1.014 * peek_unit]
         } else if bar[1] > top + card_height {
@@ -285,6 +298,13 @@ impl DockPlacement {
             header,
         }
     }
+}
+
+/// How far Kumo reaches at his widest and lowest in an open panel, from the side the layout starts
+/// at and from the top.
+#[cfg(test)]
+pub(crate) fn header_reach() -> [f32; 2] {
+    std::array::from_fn(|i| HEADER_FLOOR[i] + SPREAD[i] * HEADER_UNIT)
 }
 
 fn trail(near: [f32; 2], bar: [f32; 2], travel: f32) -> [[f32; 4]; 3] {

@@ -86,6 +86,12 @@ Points are logical pixels of the drawing's canvas, not of the overlay display.
 Anchors are `[x,y]` or `{"ref":"object-id"}`. Coordinates must be finite and
 within ±20,000. Chart data uses finite f64 values instead of coordinate-bounded
 numbers. Composed transforms and domain-specific ranges are admission checks.
+For a `line` or `arrow`, the quadratic's midpoint bows by `bend × length / 4`.
+At draw-tool intake, a magnitude above 2 would bow farther than half the span,
+so for two distinct points it is read as signed canvas pixels of bow instead.
+Intake then caps the fraction at ±1 (a quarter-span bow), also for references
+or coincident points where no length is available. Waypoints still take precedence.
+The stored record reader never reinterprets a bend.
 When a `line` or `arrow` references a shape, it starts or stops at the shape's
 outline, not its label or bounding box. Preparation trims the ends of the authored
 waypoint or bend path and aims arrowheads along the remaining stroke, just as
@@ -846,7 +852,7 @@ undoing a link, needs a remove and a new put (`shortcut:`, until someone asks fo
 ### Bounded Mermaid flowcharts
 
 `{"mermaid":{"in":"d","src":"flowchart LR\nA[Start] --> B[Done]"}}`
-adds a self-contained flowchart inside diagram `d`. The target may be declared later
+adds a flowchart inside diagram `d`. The target may be declared later
 in the same step, but it must be a diagram, not another container. The parser consumes
 the complete source, including its suffix; it never commits a valid prefix.
 
@@ -863,6 +869,18 @@ scope update its label and shape; explicitly shaped or labelled declarations in
 different scopes are refused. Bare membership mentions are references, not
 redefinitions. A quoted multiword header creates a fresh anonymous group; a quoted
 one-word header keeps its valid source id. Reopening a named group is unsupported.
+
+In a later step, a node id already live in `d` or its nested diagrams names the
+original box. A repeated label or shape does not change the box or move it into
+the new source. A link to it uses the nearest common diagram of its actual
+endpoints, like a plain edge without `in`. A link already live at the start of
+the step is skipped only when its ordered endpoints, arrowheads, stroke and
+current label all match. A stroke detached from either box by Stop is not a
+live link. Repeated new links in the same step stay separate.
+Each source checks at most 600 link pairs, including skipped ones, before or
+during fan-out. Other diagrams' ids, non-node ids and retired ids remain
+unavailable. Only new objects consume slots. The log retains
+the original source, so recovery resolves the same references in step order.
 
 Symbolic directions and BR, minimum-length links, edge ids, group endpoints,
 other shapes or heads, configuration, styling, interactions, HTML, entity codes,
@@ -1874,8 +1892,8 @@ placement and making extra routing room are deferred until after D1. Collision
 avoidance is for resting geometry, not crossings introduced by later animation.
 The pass revisits every label, so its cost grows quadratically with label count; add a spatial index when any legal scene's measured preparation exceeds 50 ms or preparation appears on the critical path in the M2 or B9 gates.
 
-After the label pass, check unlabelled strokes against unrelated node bounds in
-resting world space, including across groups. A blocked stroke can shift its
+After the label pass settles ports, check strokes against unrelated node bounds
+in resting world space, including labelled strokes and links across groups. A blocked stroke can shift its
 quadratic control point without moving either port. Each of the 16 drawn segments
 contributes a blocked interval of offsets for each node it can reach along that
 axis. Check the nearest clear offset on either side, on the stroke's dominant
@@ -1884,18 +1902,18 @@ limit in the edge's space; unaligned and cross-group links get three minimum ran
 gaps in world space. A skipped-rank sibling bow that still intersects a node is
 retried from the ordinary stroke, so either side can use the full gap. Only commit
 a route with clear heads and valid bounds; late paths don't change the already
-ranked group frames. Keep the ordinary stroke when a retry cannot clear it or the
-final motion envelope rejects the retry; other late detours roll back to their
-previous stroke. Labelled strokes,
-group frames, title bands, and crossings that only appear during animation
-are outside this pass.
+ranked group frames. Place chips on changed strokes using the same samples and
+spacing, with chips on untouched strokes already reserved. If a retry cannot
+clear the stroke or the final motion envelope rejects it, the ordinary stroke
+and its original chip placement stay together. Group frames, title bands, and
+crossings that only appear during animation are outside stroke clearance.
 
-An unrelated root mark without new 2D motion does not redo unlabelled arrow
+An unrelated root mark without new 2D motion does not redo arrow
 routing when the graph, its resting poses, and its contained items are unchanged.
-Preparation keeps the previous curves and the group frames measured before late
-detours; it still validates the new picture. A cut, changed routing input, or a
-labelled edge sends the drawing through the same routing and label passes as
-before. After validation, an edge whose final item is unchanged shares the old
+Preparation keeps the previous curves and chips and the group frames measured
+before late detours; it still validates the new picture. A cut, changed routing
+input, or new 2D motion sends the drawing through routing and label placement
+again. After validation, an edge whose final item is unchanged shares the old
 geometry instead of being sent as a replacement.
 
 The host paints `Frame::paint_items()` batches in order: ordinary geometry first,

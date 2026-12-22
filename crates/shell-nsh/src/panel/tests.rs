@@ -602,6 +602,46 @@ pub(super) fn mount<C: Component<Props = ()>>() -> (Core<TextEngine>, Vec<MountI
     mount_on::<C>(Os::Windows)
 }
 
+/// Mounts at text size `scale`, right to left when `rtl`, as a platform sets both.
+#[expect(
+    clippy::fn_params_excessive_bools,
+    reason = "the layout's direction, as the platform gives it"
+)]
+pub(super) fn mount_scaled<C: Component<Props = ()>>(
+    scale: f32,
+    rtl: bool,
+) -> (Core<TextEngine>, Vec<MountItem>) {
+    let extent = size(px(520.0), px(600.0));
+    let mut core = Core::new(TextEngine::default(), extent);
+    core.set_tokens(crate::ui::theme::tokens().expect("product theme"));
+    core.set_font_scale(scale);
+    core.set_environment(Environment {
+        window: extent,
+        font_scale: scale,
+        rtl,
+        ..Environment::default()
+    });
+    core.mount_root(&Root::new::<C>(|| ()));
+    let items = core.commit().expect("mounted panel").items;
+    (core, items)
+}
+
+/// Where `id` sits in the root: its frame moved by every parent's origin.
+pub(super) fn frame_of(items: &[MountItem], id: NodeId) -> nsh_core::Bounds<Points> {
+    let mut frames = path_from_root(items, id).into_iter().filter_map(|node| {
+        items.iter().rev().find_map(|item| match item {
+            MountItem::Frame { id, frame } if *id == node => Some(*frame),
+            _ => None,
+        })
+    });
+    let first = frames.next().expect("laid out");
+    frames.fold(first, |outer, mut frame| {
+        frame.origin.x.0 += outer.origin.x.0;
+        frame.origin.y.0 += outer.origin.y.0;
+        frame
+    })
+}
+
 fn mount_on<C: Component<Props = ()>>(os: Os) -> (Core<TextEngine>, Vec<MountItem>) {
     mount_at::<C>(os, size(px(520.0), px(600.0)), 1.0)
 }

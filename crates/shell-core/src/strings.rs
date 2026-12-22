@@ -241,7 +241,9 @@ texts! {
     TypedScreenFailed => "typed-screen-failed",
     TypedScreenWorking => "typed-screen-working",
     AttachNotReady => "attach-not-ready",
+    AttachPicking => "attach-picking",
     AttachChoose => "attach-choose",
+    AttachOther => "attach-other",
     AttachInTask => "attach-in-task",
     AttachWorking => "attach-working",
     AttachTooLarge => "attach-too-large",
@@ -301,6 +303,12 @@ texts! {
     DismissInstructions => "dismiss-instructions",
     DismissPoint => "dismiss-point",
     DismissCard => "dismiss-card",
+    DismissTitled => "dismiss-titled",
+    DismissLeft => "dismiss-left",
+    DismissMiddle => "dismiss-middle",
+    DismissRight => "dismiss-right",
+    DismissUpper => "dismiss-upper",
+    DismissLower => "dismiss-lower",
     DismissMark => "dismiss-mark",
     DismissCancel => "dismiss-cancel",
     DismissChecking => "dismiss-checking",
@@ -1406,14 +1414,33 @@ impl Strings {
         self.format(text.id(), Some(&args))
     }
 
-    pub fn dismiss_target(&self, text: Text, index: usize, position: Option<Text>) -> String {
-        let choice = self.with_words(text, &index.to_string());
-        let Some(position) = position else {
-            return choice;
-        };
+    /// Where a listed target is, then its `side` and its `number` where others read the same.
+    pub fn dismiss_place(
+        &self,
+        position: Option<Text>,
+        side: Option<Text>,
+        number: Option<usize>,
+    ) -> Option<String> {
+        let words = [position, side].into_iter().flatten();
+        let parts = words
+            .map(|text| self.get(text))
+            .chain(number.map(|number| number.to_string()));
+        let place = parts.reduce(|first, second| {
+            let mut args = FluentArgs::new();
+            args.set("first", first);
+            args.set("second", second);
+            self.format("dismiss-place-more", Some(&args))
+        })?;
+        let mut args = FluentArgs::new();
+        args.set("place", place);
+        Some(self.format("dismiss-place", Some(&args)))
+    }
+
+    /// A listed target's whole name, as a screen reader says it.
+    pub fn dismiss_target(&self, choice: &str, position: &str) -> String {
         let mut args = FluentArgs::new();
         args.set("choice", choice);
-        args.set("position", self.get(position));
+        args.set("position", position);
         self.format("dismiss-choice-position", Some(&args))
     }
 

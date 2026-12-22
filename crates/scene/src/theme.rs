@@ -10,6 +10,9 @@ pub(crate) const HALO_OPACITY: f32 = 0.9;
 /// How opaque the palette's surface is in the plate under a standalone diagram: enough that words
 /// behind it don't mix with the diagram's own.
 pub const PLATE_OPACITY: f32 = 0.97;
+/// How opaque the palette's line color is in the plate's edge: enough to find the plate over a
+/// window of nearly its own color, and quieter than the diagram's own lines.
+pub const PLATE_LINE_OPACITY: f32 = 0.35;
 
 /// The host-selected scene palette and default text size: [`Theme::default`] is the dark one, for
 /// Dusk, and [`Theme::light`] is Day's. Both keep the same size, so a palette never moves layout.
@@ -287,6 +290,18 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    /// A desktop of the plate's own color is where the plate alone disappears.
+    /// Mutation: no edge, where the ratio is 1.
+    #[test]
+    fn a_drawings_plate_keeps_a_visible_edge_over_its_own_color() {
+        for (name, theme) in [("Dusk", Theme::default()), ("Day", Theme::light())] {
+            let surface = channels(theme.surface);
+            let edge = over(channels(theme.line), f64::from(PLATE_LINE_OPACITY), surface);
+            let ratio = contrast(edge, surface);
+            assert!(ratio >= 1.5, "{name}: {ratio:.2}");
         }
     }
 
