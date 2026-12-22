@@ -31,6 +31,7 @@ use super::shell::chat::{
 };
 use crate::ui::button::{FLOATING_HEIGHT, Kind, compact, floating};
 use crate::ui::control::focus_ring;
+use crate::ui::focus::keep_focus;
 use crate::ui::question::question;
 use crate::ui::text::{body, muted};
 use crate::words::catalog;
@@ -497,7 +498,8 @@ impl List {
     }
 
     /// Pick another model, on the card or a failed message: opens the box's own picker, and can't
-    /// be pressed while the box's chip can't.
+    /// be pressed while the box's chip can't. Disabled with the focus on it, it hands the focus to
+    /// the message box.
     fn pick_model(self, visit: Option<u64>) -> nsh_base::ButtonElement {
         let label = self
             .conversation
@@ -505,12 +507,26 @@ impl List {
             .with(|strings| strings.get(Text::ChatPickAnotherModel));
         let moves = self.moves.get();
         let blocked = move || !self.active.get() || !moves.pick_model.get();
-        compact(label, Kind::Link, blocked).on_press(move || {
-            if self.accepts(visit) {
-                self.send(Input::PickModel);
-                self.field.focus();
-            }
-        })
+        let part = element_ref();
+        // A list going inactive isn't the link's own doing, so it hands on nothing.
+        let waits = move || self.active.get() && !moves.pick_model.get();
+        keep_focus(
+            part,
+            move || !waits(),
+            move || {
+                if self.accepts(visit) {
+                    self.field.focus();
+                }
+            },
+        );
+        compact(label, Kind::Link, blocked)
+            .element_ref(&part)
+            .on_press(move || {
+                if self.accepts(visit) {
+                    self.send(Input::PickModel);
+                    self.field.focus();
+                }
+            })
     }
 
     fn observe_layout(self, mapping: Memo<Mapping>) {

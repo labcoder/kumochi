@@ -769,6 +769,14 @@ impl Mounted {
         })
     }
 
+    /// The node with this accessible name, whatever its role.
+    fn control_labelled(&self, label: &str) -> NodeId {
+        self.props
+            .iter()
+            .find_map(|(&id, p)| (p.accessibility.label.as_deref() == Some(label)).then_some(id))
+            .expect("the named node is mounted")
+    }
+
     fn press_node(&mut self, node: NodeId) {
         assert!(
             self.core.component_event(
@@ -3143,12 +3151,23 @@ fn pick_another_model_is_disabled_while_the_boxs_chip_is() {
         HistoryFailureCause::AnthropicRetention,
     ] {
         let mut m = stored(&[(not_accepted(cause), MINE)]);
+        m.focused.clear();
+        let link = m.button("Pick another model").expect("the link shows");
         for picks in [false, true] {
             m.change(Change::Picks(picks));
-            let link = m.button("Pick another model").expect("the link stays");
+            assert!(m.words().contains(&"Pick another model"), "the link stays");
             let disabled = m.props[&link].accessibility.state.disabled;
             assert_eq!(disabled, !picks, "{cause:?}");
         }
+        assert!(m.focused.is_empty(), "{cause:?}: the focus was elsewhere");
+        m.core
+            .component_event(link, EventKind::Focus, &EventPayload::None);
+        m.settle();
+        m.change(Change::Picks(false));
+        let field = m.control_labelled("Message box");
+        assert_eq!(m.focused, [field], "{cause:?}: the box takes the focus");
+        m.change(Change::Picks(true));
+        assert_eq!(m.focused, [field], "{cause:?}: and keeps it");
     }
 }
 
