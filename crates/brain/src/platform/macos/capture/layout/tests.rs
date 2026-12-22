@@ -58,11 +58,11 @@ fn a_display_at_another_scale_is_captured_at_its_own_dpi() {
         scale: 1,
     };
     assert_eq!(display_at(&screens, PhysicalPoint([2880, 0])), Ok(one_x));
+    assert_eq!(display_at(&screens, PhysicalPoint([4799, 1079])), Ok(one_x));
     assert_eq!(
-        display_at(&screens, PhysicalPoint([4799, 1079])),
-        Ok(one_x)
+        covering(&screens, 2, one_x.bounds),
+        Some((one_x.bounds, 96))
     );
-    assert_eq!(covering(&screens, 2, one_x.bounds), Some((one_x.bounds, 96)));
     assert_eq!(
         display_at(&screens, PhysicalPoint([2879, 1079])).map(|display| display.dpi()),
         Ok(192)
