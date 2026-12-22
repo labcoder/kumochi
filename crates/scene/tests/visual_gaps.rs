@@ -1,7 +1,7 @@
 //! Literal geometry for alignment, initial fitting and incremental diagram views.
 use kumochi_scene::{
     GlobalBudget, StopCut,
-    display::{Item, Prim, TextMeasure},
+    display::{Item, Prim, TextMeasure, WideMeasure},
     geom::{Affine, Rect, Vec2},
     layout::{LayoutState, SurfaceGeometry},
     record::Align,
@@ -444,12 +444,13 @@ fn a_long_horizontal_edge_label_widens_the_second_rank_origin() {
 }
 
 #[test]
-fn a_long_diamond_label_enlarges_both_square_dimensions() {
+fn a_long_diamond_label_needs_width_not_height() {
     let mut scene = new_scene("diamond_size");
     let before = LayoutState::new(&scene);
     let mut fixture = json!({"id":"diamond","put":[
         {"diagram":{"id":"diagram","box":[0,0,360,300]}},
-        {"node":{"id":"diamond","in":"diagram","label":"abcdefghij","shape":"diamond"}}
+        {"node":{"id":"diamond","in":"diagram","label":"abcdefghij","shape":"diamond"}},
+        {"shape":{"id":"authored","kind":"polygon","points":[[80,5],[110,15],[80,25],[50,15]]}}
     ]});
     let long = prepared(
         &mut scene,
@@ -460,19 +461,117 @@ fn a_long_diamond_label_enlarges_both_square_dimensions() {
     let mut scene = new_scene("short_diamond");
     let before = LayoutState::new(&scene);
     fixture["put"][1]["node"]["label"] = json!("A");
-    let short = prepared(&mut scene, &mut GlobalBudget::default(), &before, fixture);
+    let short = prepared(
+        &mut scene,
+        &mut GlobalBudget::default(),
+        &before,
+        fixture.clone(),
+    );
+    let mut scene = new_scene("wide_diamond");
+    let before = LayoutState::new(&scene);
+    let wide_label = "abcdefghijklmnopqr";
+    fixture["put"][1]["node"]["label"] = json!(wide_label);
+    let wide = prepared(&mut scene, &mut GlobalBudget::default(), &before, fixture);
     let long_node = item(&long.after, "diamond");
     let short_node = item(&short.after, "diamond");
-    assert!(long_node.bounds.size.x > short_node.bounds.size.x);
-    assert!(long_node.bounds.size.y > short_node.bounds.size.y);
-    near(long_node.bounds.size.x, long_node.bounds.size.y);
-    let label = ink(&long_node, "abcdefghij", &mut scene_support::Measure);
-    let center = long_node.bounds.center();
-    for x in [label.origin.x - 12.0, label.max().x + 12.0] {
-        for y in [label.origin.y - 10.0, label.max().y + 10.0] {
-            assert!((x - center.x).abs() + (y - center.y).abs() <= long_node.bounds.size.x * 0.5);
+    let wide_node = item(&wide.after, "diamond");
+    assert_eq!(short_node.bounds.size, Vec2::new(80.0, 80.0));
+    near(long_node.bounds.size.x, 166.4);
+    near(long_node.bounds.size.y, 80.0);
+    near(wide_node.bounds.size.x / wide_node.bounds.size.y, 2.2);
+    assert_eq!(
+        item(&long.after, "authored").bounds,
+        Rect {
+            origin: Vec2::new(50.0, 5.0),
+            size: Vec2::new(60.0, 20.0),
+        }
+    );
+    for (node, text) in [(long_node, "abcdefghij"), (wide_node, wide_label)] {
+        let label = ink(&node, text, &mut scene_support::Measure);
+        let center = node.bounds.center();
+        for x in [label.origin.x - 12.0, label.max().x + 12.0] {
+            for y in [label.origin.y - 10.0, label.max().y + 10.0] {
+                near(
+                    (x - center.x).abs() / (node.bounds.size.x * 0.5)
+                        + (y - center.y).abs() / (node.bounds.size.y * 0.5),
+                    1.0,
+                );
+            }
         }
     }
+}
+
+#[test]
+fn a_wrapped_diamond_keeps_a_gap_to_a_hand_placed_box() {
+    let mut scene = new_scene("diamond_neighbor");
+    let before = LayoutState::new(&scene);
+    let text = "Recording has already started now";
+    let picture = scene_support::prepared_with(
+        &mut scene,
+        &mut GlobalBudget::default(),
+        &before,
+        json!({"id":"diamond","put":[
+            {"diagram":{"id":"diagram","box":[180,150,600,400]}},
+            {"node":{"id":"decision","in":"diagram","label":text,"shape":"diamond"}},
+            {"shape":{"id":"hand","kind":"rect","box":[644.5,235.5,80,80]}}
+        ]}),
+        SurfaceGeometry::Inline { width: 960.0 },
+        &mut WideMeasure,
+    );
+    let decision = item(&picture.after, "decision");
+    let hand = item(&picture.after, "hand");
+    assert_eq!(
+        hand.bounds,
+        Rect {
+            origin: Vec2::new(644.5, 235.5),
+            size: Vec2::new(80.0, 80.0),
+        },
+    );
+    near(hand.bounds.origin.x - decision.bounds.max().x, 4.0);
+    let label = ink(&decision, text, &mut WideMeasure);
+    near(label.size.y, 45.0);
+    let half = decision.bounds.size * 0.5;
+    near(
+        (label.size.x * 0.5 + 12.0) / half.x + (label.size.y * 0.5 + 10.0) / half.y,
+        1.0,
+    );
+}
+
+#[test]
+fn a_two_line_diamond_keeps_its_diagonal_port_on_the_outline() {
+    let mut scene = new_scene("diamond_lines");
+    let before = LayoutState::new(&scene);
+    let label = "Needs the\nscreen?";
+    let picture = scene_support::prepared_with(
+        &mut scene,
+        &mut GlobalBudget::default(),
+        &before,
+        json!({"id":"diamond","put":[
+            {"diagram":{"id":"diagram","dir":"down","box":[0,0,400,400]}},
+            {"node":{"id":"decision","in":"diagram","label":label,"shape":"diamond"}},
+            {"node":{"id":"done","in":"diagram","label":"Done"}},
+            {"edge":{"id":"arrow","in":"diagram","from":"decision","to":"done"}},
+            {"anim":{"target":"done","track":"pos","keys":[[0,[80,0]]]}}
+        ]}),
+        SurfaceGeometry::Inline { width: 4000.0 },
+        &mut WideMeasure,
+    );
+    let decision = item(&picture.after, "decision");
+    let label = ink(&decision, label, &mut WideMeasure);
+    assert_eq!(label.size.y.to_bits(), 45.0_f32.to_bits());
+    let half = decision.bounds.size * 0.5;
+    assert!(half.x > half.y);
+    near(
+        (label.size.x * 0.5 + 12.0) / half.x + (label.size.y * 0.5 + 10.0) / half.y,
+        1.0,
+    );
+    let arrow = item(&picture.after, "arrow");
+    let Prim::Line { points, .. } = &arrow.primitives[0] else {
+        panic!("arrow stroke");
+    };
+    let delta = points[0] - decision.bounds.center();
+    assert!(delta.x > 0.0 && delta.y > 0.0);
+    near(delta.x / half.x + delta.y / half.y, 1.0);
 }
 
 #[test]
