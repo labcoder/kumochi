@@ -40,6 +40,8 @@ use super::Wake;
 use crate::input::TalkHeld;
 use crate::platform::screen_watch::{Changed, MouseTriggers, Sources, Unstarted};
 
+/// Where the shell's activation messages go.
+static ACTIVATED: fn() = super::activated;
 /// Posted to the mouse window: arm it for the oldest watch whose bit waits in [`Shared`].
 const ARM: u32 = WM_APP + 1;
 /// Posted to the mouse window: its watch stopped.
@@ -258,6 +260,21 @@ pub struct Win32 {
 }
 
 impl Win32 {
+    /// Keeps the `hook` Windows gave and hears activations beside it, or neither if it gave none.
+    fn hooked(&mut self, hook: HWINEVENTHOOK) -> bool {
+        if hook.is_invalid() {
+            return false;
+        }
+        self.hook = Some(hook);
+        self.activations = Listener::new(&ACTIVATED)
+            .inspect_err(|error| {
+                let code = error.code().0;
+                tracing::warn!(code, "marks may stay over a window that opened behind");
+            })
+            .ok();
+        true
+    }
+
     fn post(&self, message: u32, lparam: LPARAM) -> bool {
         let Some(target) = self.shared.window() else {
             return false;
@@ -354,14 +371,7 @@ impl Native for Win32 {
                 WINEVENT_OUTOFCONTEXT,
             )
         };
-        self.hook = (!hook.is_invalid()).then_some(hook);
-        self.activations = Listener::new(super::foreground)
-            .inspect_err(|error| {
-                let code = error.code().0;
-                tracing::warn!(code, "marks may stay over a window that opened behind");
-            })
-            .ok();
-        self.hook.is_some()
+        self.hooked(hook)
     }
 
     fn unhook(&mut self) -> bool {

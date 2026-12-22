@@ -205,30 +205,44 @@ fn the_shells_activation_clears_the_marks_when_no_notice_comes() {
     super::super::FRONT.set(in_front);
     let ours = std::process::id();
     let (editor, opened_behind) = (ours.wrapping_add(4), ours.wrapping_add(8));
-    let (events, _wakes) = super::super::tests::wake();
+    let (events, wakes) = super::super::tests::wake();
     let mut native = Win32 {
         shared: Arc::default(),
         hook: None,
         activations: None,
     };
+    assert!(!native.hooked(HWINEVENTHOOK::default()));
+    assert!(
+        native.activations.is_none(),
+        "a refused hook leaves nothing"
+    );
     assert!(native.hook());
     let bit = Changed::default();
     IN_FRONT.set(editor);
     super::super::arm(bit.clone(), events, TalkHeld::default());
     super::super::seed();
-    let cleared = |front, code| {
+    let say = |front, code| {
         IN_FRONT.set(front);
         if let Some(activations) = &native.activations {
             activations.say(code);
         }
-        bit.take_foreground()
+        (bit.is_set(), wakes.len())
     };
-    assert!(!cleared(ours, HSHELL_WINDOWACTIVATED), "our own window");
-    assert!(!cleared(editor, HSHELL_WINDOWACTIVATED), "back to the app");
-    assert!(!cleared(opened_behind, HSHELL_WINDOWCREATED), "only opened");
-    assert!(
-        cleared(opened_behind, HSHELL_WINDOWACTIVATED),
+    assert_eq!(say(ours, HSHELL_WINDOWACTIVATED), (false, 0), "our window");
+    assert_eq!(say(editor, HSHELL_WINDOWACTIVATED), (false, 0), "a return");
+    assert_eq!(
+        say(opened_behind, HSHELL_WINDOWCREATED),
+        (false, 0),
+        "only opened"
+    );
+    assert_eq!(
+        say(opened_behind, HSHELL_WINDOWACTIVATED),
+        (true, 1),
         "came forward"
+    );
+    assert!(
+        bit.take_foreground() && !bit.is_set(),
+        "only the foreground bit"
     );
     super::super::disarm();
     assert!(native.unhook());

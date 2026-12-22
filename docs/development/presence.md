@@ -1116,10 +1116,10 @@ between two activations, and the next notice names the app.
 
 - **A window that opened behind** (`activation.rs`) gets its `EVENT_SYSTEM_FOREGROUND` as it opens
   and none when it first really comes forward. The shell's activation message comes then too, so
-  a message-only window registered with `RegisterShellHookWindow` hears it, and the front is read
-  as for the hook's notice. Most switches bring both, in either order; the second changes
-  nothing, or logs one more kept notice. If Windows refuses the window, the watch runs on the
-  hook alone and logs a warning.
+  a message-only window registered with `RegisterShellHookWindow` hears it and reads the front.
+  It can only clear: another app in front sets the foreground bit, and anything else sets
+  nothing. Most switches bring both signals, in either order, and either one clears. If Windows
+  refuses the window, the watch runs on the hook alone and logs a warning.
 - **The mouse thread** (`screen_watch/sources.rs`) is spawned once with the sources and lives
   as long as the process. A mouse can report thousands of times a second, and with its own
   window as the target none of those records reaches the UI's queue or the proxy. Arming and

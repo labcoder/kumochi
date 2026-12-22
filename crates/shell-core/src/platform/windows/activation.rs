@@ -14,15 +14,16 @@ use windows::core::{Error, PCWSTR, Result, w};
 
 /// A message-only window registered for the shell's messages until it is dropped.
 #[derive(Debug)]
-pub(super) struct Listener {
-    window: HWND,
-    /// Read by the window's subclass, so it outlives the window.
-    route: Box<fn()>,
-}
+pub(super) struct Listener(HWND);
 
 impl Listener {
     /// Calls `route` on this thread, between its messages, each time a window is activated.
-    pub(super) fn new(route: fn()) -> Result<Self> {
+    /// # Errors
+    /// Windows refused the shell's message number, the window or its registration.
+    pub(super) fn new(route: &'static fn()) -> Result<Self> {
+        if shell_message() == 0 {
+            return Err(Error::from_thread());
+        }
         // SAFETY: a message-only window of a system class, with no menu or data.
         let window = unsafe {
             CreateWindowExW(
@@ -40,12 +41,9 @@ impl Listener {
                 None,
             )
         }?;
-        let listener = Self {
-            window,
-            route: Box::new(route),
-        };
-        let route = (&raw const *listener.route).expose_provenance();
-        // SAFETY: this thread's new window, which the listener destroys before `route` is freed.
+        let listener = Self(window);
+        let route = std::ptr::from_ref(route).expose_provenance();
+        // SAFETY: this thread's new window; `route` is a static, so it outlives any window.
         let routed = unsafe { SetWindowSubclass(window, Some(heard), 1, route) }.as_bool();
         // SAFETY: this thread's live window.
         if routed && unsafe { RegisterShellHookWindow(window) }.as_bool() {
@@ -62,18 +60,19 @@ impl Listener {
 
         let code = WPARAM(usize::try_from(code).expect("a small code"));
         // SAFETY: this thread's own window; the message carries no pointer.
-        unsafe { SendMessageW(self.window, shell_message(), Some(code), None) };
+        unsafe { SendMessageW(self.0, shell_message(), Some(code), None) };
     }
 }
 
 impl Drop for Listener {
     fn drop(&mut self) {
         // SAFETY: this thread's own window; a registration that never happened is only refused.
-        let _registered = unsafe { DeregisterShellHookWindow(self.window) };
+        let _registered = unsafe { DeregisterShellHookWindow(self.0) };
         // SAFETY: as above, for the subclass.
-        let _routed = unsafe { RemoveWindowSubclass(self.window, Some(heard), 1) };
-        // SAFETY: this thread made the window and destroys it once.
-        if let Err(error) = unsafe { DestroyWindow(self.window) } {
+        let _routed = unsafe { RemoveWindowSubclass(self.0, Some(heard), 1) };
+        // SAFETY: this thread made the window and destroys it once. One that Windows refuses to
+        // destroy is already unregistered, and its route is a static, so nothing dangles.
+        if let Err(error) = unsafe { DestroyWindow(self.0) } {
             let code = error.code().0;
             tracing::warn!(code, "the activation listener's window stays");
         }
@@ -98,8 +97,7 @@ unsafe extern "system" fn heard(
     let activated =
         u32::try_from(code.0).is_ok_and(|code| code & !HSHELL_HIGHBIT == HSHELL_WINDOWACTIVATED);
     if activated && message == shell_message() {
-        // SAFETY: the listener's own `route`, alive while its window is; copied before the call,
-        // which may drop the listener.
+        // SAFETY: `Listener::new` exposed this address from a `&'static fn()`.
         let route = unsafe { *std::ptr::with_exposed_provenance::<fn()>(route) };
         route();
         return LRESULT(0);
