@@ -942,16 +942,20 @@ pub(crate) fn kept(keep: custody::Keep) -> Text {
 }
 
 impl Shell {
+    /// Whether `visit` still shows the box or card on `route`.
+    fn box_current(&self, visit: &Visit, route: Route) -> bool {
+        let m = self.chat.0.borrow();
+        let shown = match route {
+            Route::Box => &m.visit,
+            Route::Card(_) => &m.tasks,
+        };
+        self.admits_chat(visit.host()) && shown.as_ref() == Some(visit)
+    }
+
     /// A box's event. Leaves, late words and write answers count whatever the visit, so no words are lost
     /// with it; custody ignores a stale one itself.
     pub(super) fn box_input(&mut self, visit: &Visit, input: BoxInput, route: Route, now: Instant) {
-        let current = self.admits_chat(visit.host()) && {
-            let m = self.chat.0.borrow();
-            match route {
-                Route::Box => m.visit.as_ref() == Some(visit),
-                Route::Card(_) => m.tasks.as_ref() == Some(visit),
-            }
-        };
+        let current = self.box_current(visit, route);
         let mut m = self.chat.0.borrow_mut();
         let custody = &mut m.compose.boxes.custody;
         match input {
