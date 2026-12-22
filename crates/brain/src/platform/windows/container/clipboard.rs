@@ -69,7 +69,9 @@ fn holds(owner: HWND, expected: &str) -> Result<bool, String> {
     let same = fits
         && expected.iter().enumerate().all(|(at, unit)| {
             // SAFETY: the locked block is at least as long as `expected`.
-            *unit == unsafe { start.add(at).read() }
+            let held = unsafe { start.add(at) };
+            // SAFETY: in the block, as above, and nothing writes to it while it's locked.
+            *unit == unsafe { held.read() }
         });
     // SAFETY: locked once above.
     unsafe { GlobalUnlock(data) };

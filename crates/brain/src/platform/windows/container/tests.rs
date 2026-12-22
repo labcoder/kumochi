@@ -8,7 +8,7 @@ use std::net::{TcpListener, TcpStream, ToSocketAddrs as _};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{CloseHandle, ERROR_NOT_SUPPORTED, HANDLE};
 use windows_sys::Win32::Security::{
@@ -248,7 +248,7 @@ fn a_contained_child_has_no_capabilities_its_own_environment_and_no_loopback() {
 
 /// The shell can itself be in a job, such as a terminal's, so the job that denies the desktop has
 /// to work inside another. Windows refuses that only when the outer job restricts the desktop too,
-/// and then nothing starts.
+/// and then no process is left.
 #[test]
 fn a_capped_job_starts_a_contained_child_inside_another_job() {
     let profile = Profile::new();
@@ -272,7 +272,12 @@ fn a_capped_job_starts_a_contained_child_inside_another_job() {
         refused.map(drop).map_err(|error| error.raw_os_error()),
         Err(Some(ERROR_NOT_SUPPORTED.cast_signed()))
     );
-    assert_eq!(outer.active_processes().expect("the query"), 0);
+    // The refused start can count in the outer job for a moment while Windows takes it down.
+    let until = Instant::now() + Duration::from_secs(5);
+    while outer.active_processes().expect("the query") > 0 {
+        assert!(Instant::now() < until, "a process stayed in the outer job");
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 /// A child reads a value off the clipboard, and the same child in a capped job is refused it:
