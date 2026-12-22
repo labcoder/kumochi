@@ -33,12 +33,16 @@ fn get(state: &LayoutState, handle: Handle) -> Option<&Placed> {
 
 /// Whether the parent diagram's ranking places this object.
 pub(super) fn is_cluster(state: &LayoutState, object: &Placed) -> bool {
-    matches!(&*object.source, Op::Diagram(diagram) if diagram.bounds.is_none())
-        && object
-            .item
-            .parent
-            .and_then(|parent| get(state, parent))
-            .is_some_and(|parent| matches!(&*parent.source, Op::Diagram(_)))
+    let Op::Diagram(diagram) = &*object.source else {
+        return false;
+    };
+    diagram.bounds.is_none()
+        && match object.item.parent {
+            Some(parent) => {
+                get(state, parent).is_some_and(|p| matches!(&*p.source, Op::Diagram(_)))
+            }
+            None => diagram.title.is_some(),
+        }
 }
 
 /// The nearest declared direction among diagram ancestors, else the surface default, and
