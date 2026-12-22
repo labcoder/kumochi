@@ -350,8 +350,15 @@ shows that it does.
   admits it at the placed position (`dock::admit_panel`), which draws the panel's glass.
 - **Shape** has no region step: once the panel shows, takes no pointer and has its placement's
   frame, the placement is installed. The panel takes the pointer over its whole rectangle.
-- **Show** makes the passive panel key, once per opening, and reads it back: `Activated` or
-  `Refused`. A refusal stays for that opening.
+- **Show** makes the passive panel key once per opening. `Activated` reports the key window, not
+  a focused composer. For a Chat landing, if the mounted multiline field writes or still shows
+  the same Chat draft, AppKit can also give it first responder in that turn. The engine confirms
+  that responder without blurring it, so a marked-text composition keeps its candidates.
+  A new, read-only or differently addressed editor can fall back to focus after admission; an
+  eligible focus attempt AppKit refuses uses the regular handshake. Other landings do not take
+  the composer early. A refusal to make the panel key stays for that opening. Run the real
+  responder check on an available Mac desktop with
+  `cargo test -p kumochi-shell-nsh --test mac_dock_focus -- --appkit`.
 - **Departure** is `Panel` while the panel is key, `Transient` while another of this app's windows
   is key or this app is in front, and otherwise `Elsewhere`, the app in front, which never lost
   activation.

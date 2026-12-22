@@ -6,7 +6,7 @@ use std::time::Instant;
 
 use async_channel::Sender;
 use kumochi_protocol::message::ThreadId;
-use kumochi_shell_core::custody::Field;
+use kumochi_shell_core::custody::{Field, SlotKey};
 use kumochi_shell_core::link::InputFence;
 use kumochi_shell_core::presence::kumo::Mood;
 use kumochi_shell_core::presence::navigation::{
@@ -95,11 +95,11 @@ impl ViewState {
         self.tasks.renamed(thread, notice);
     }
 
-    fn box_state(self, admitted: Signal<bool>) -> typing_view::BoxState {
+    fn box_state(self, admitted: Signal<bool>, editor: BoxEditor) -> typing_view::BoxState {
         let (navigation, cards) = (self.navigation, self.tasks.cards);
         let strings = catalog();
         typing_view::BoxState {
-            editor: BoxEditor::new(self.tasks.editors),
+            editor,
             admitted,
             composer: self.composer,
             refusal: self.refusal,
@@ -119,6 +119,17 @@ impl ViewState {
                         _ => strings.get(Text::MessageHint),
                     },
                 )
+            }),
+        }
+    }
+
+    pub(super) fn dock_slot(self, tab: Tab) -> Option<SlotKey> {
+        match self.tasks.cards.with(|c| addressed(tab, &c.open))? {
+            Target::Kumo => Some(SlotKey::Kumo),
+            Target::Task(id) => Some(SlotKey::Task(id)),
+            Target::New => self.composer.with(|c| {
+                let (slot, _) = c.slot?;
+                matches!(slot, SlotKey::New(_)).then_some(slot)
             }),
         }
     }
@@ -269,6 +280,7 @@ pub(super) enum ViewPress {
 pub(super) struct Mount {
     pub(super) header: Header,
     pub(super) field: ElementRef,
+    pub(super) editor: BoxEditor,
     pub(super) state: ViewState,
     pub(super) mood: Option<Signal<Mood>>,
     pub(super) settings: Option<Settings>,
@@ -668,6 +680,7 @@ impl Mount {
         let Self {
             header,
             field,
+            editor,
             state,
             mood,
             settings,
@@ -721,7 +734,7 @@ impl Mount {
         });
         let (move_host, mount) = (press.clone(), chat.as_ref());
         let compose = ChatMount::composing(mount, state.editors());
-        let boxed = state.box_state(admitted);
+        let boxed = state.box_state(admitted, editor);
         // A box whose last entry was refused enters again as its host's visit begins.
         let visit = mount.map(|m| m.visit);
         effect(move || {

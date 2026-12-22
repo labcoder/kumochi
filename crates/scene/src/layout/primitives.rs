@@ -20,6 +20,8 @@ use std::{
     },
 };
 
+mod connectors;
+
 pub(super) fn layout_error(code: ErrorCode) -> PrepareError {
     PrepareError::Layout(StepError::new(code))
 }
@@ -59,6 +61,40 @@ fn shape_radius(shape: &Shape, size: Vec2) -> f32 {
         .radius
         .map_or(0.0, crate::Finite::get)
         .min(size.x.min(size.y) * 0.5)
+}
+
+fn shape_rect(shape: &Shape, at: Vec2) -> Rect {
+    let rect = shape.bounds.map_or_else(
+        || {
+            let size = shape.size.map_or_else(
+                || {
+                    let radius = shape.r.map_or(40.0, crate::Finite::get);
+                    Vec2::new(radius * 2.0, radius * 2.0)
+                },
+                |size| Vec2::new(size[0].get(), size[1].get()),
+            );
+            Rect::centered(at, size)
+        },
+        rect,
+    );
+    if shape.kind == ShapeKind::Circle {
+        let diameter = rect.size.x.min(rect.size.y);
+        Rect::centered(rect.center(), Vec2::new(diameter, diameter))
+    } else {
+        rect
+    }
+}
+
+fn shape_contour(shape: &Shape, rect: Rect) -> Arc<[Vec2]> {
+    match shape.kind {
+        ShapeKind::Rect => rounded_rect(rect, shape_radius(shape, rect.size)),
+        ShapeKind::Circle | ShapeKind::Ellipse => ellipse(rect, path::ELLIPSE_SEGMENTS),
+        ShapeKind::Polygon => shape
+            .points
+            .iter()
+            .map(|point| Vec2::new(point[0].get(), point[1].get()))
+            .collect(),
+    }
 }
 
 fn label_backing(shape: &Shape, size: Vec2, mut label: Vec2, width: f32) -> Option<Color> {
@@ -143,8 +179,8 @@ impl Build<'_> {
         let geometry = match &**source {
             Op::Text(value) => self.text(value, state, parent, cached)?,
             Op::Path(value) => self.path(value, handle, state, parent, cached)?,
-            Op::Line(value) => self.line(value, Head::None, state, parent, cached)?,
-            Op::Arrow(value) => self.line(value, Head::End, state, parent, cached)?,
+            Op::Line(value) => connectors::line(self, value, Head::None, state, parent, cached)?,
+            Op::Arrow(value) => connectors::line(self, value, Head::End, state, parent, cached)?,
             Op::Shape(value) => self.shape(value, state, parent, cached)?,
             Op::Highlight(value) => self.highlight(value, handle, state, parent, cached)?,
             Op::Callout(value) => {
@@ -305,86 +341,6 @@ impl Build<'_> {
         })
     }
 
-    fn line(
-        &mut self,
-        line: &crate::record::Line,
-        default_head: Head,
-        state: &LayoutState,
-        parent: Option<Handle>,
-        cached: Option<&Placed>,
-    ) -> Result<Geometry, PrepareError> {
-        let anchors;
-        let mut output = Vec::new();
-        let bounds = {
-            anchors = if let Some(previous) = cached {
-                previous.anchors
-            } else {
-                [
-                    anchor(state, &line.from, parent)?.0,
-                    anchor(state, &line.to, parent)?.0,
-                ]
-            };
-            let mut points = vec![anchors[0]];
-            if !line.via.is_empty() {
-                points.extend(
-                    line.via
-                        .iter()
-                        .map(|point| Vec2::new(point[0].get(), point[1].get())),
-                );
-            } else if let Some(bend) = line.bend.filter(|bend| bend.get().abs() > 0.001) {
-                let delta = anchors[1] - anchors[0];
-                let middle = (anchors[0] + anchors[1]) * 0.5;
-                let control = middle + Vec2::new(-delta.y, delta.x) * (bend.get() * 0.5);
-                for index in 1..path::PROCEDURAL_CURVE_PIECES {
-                    let t =
-                        f32::from(u16::try_from(index).expect("procedural curve count fits u16"))
-                            / f32::from(
-                                u16::try_from(path::PROCEDURAL_CURVE_PIECES)
-                                    .expect("procedural curve count fits u16"),
-                            );
-                    points.push(
-                        anchors[0] * (1.0 - t).powi(2)
-                            + control * (2.0 * (1.0 - t) * t)
-                            + anchors[1] * t.powi(2),
-                    );
-                }
-            }
-            points.push(anchors[1]);
-            let color = self.color(line.color.as_ref());
-            let head = line.head.unwrap_or(default_head);
-            let mut extent = point_bounds(&points)?;
-            if matches!(head, Head::Start | Head::Both) {
-                let head = arrow_head(points[1], points[0]);
-                extent = extent.union(point_bounds(&head)?);
-                output.push(Prim::Fill {
-                    points: head.into(),
-                    color,
-                });
-            }
-            if matches!(head, Head::End | Head::Both) {
-                let head = arrow_head(points[points.len() - 2], points[points.len() - 1]);
-                extent = extent.union(point_bounds(&head)?);
-                output.push(Prim::Fill {
-                    points: head.into(),
-                    color,
-                });
-            }
-            output.push(Prim::Line {
-                points: points.into(),
-                closed: false,
-                color,
-                width: line.width.map_or(2.0, crate::Finite::get),
-                dashed: line.dash,
-            });
-            extent
-        };
-        Ok(Geometry {
-            bounds,
-            anchors,
-            primitives: output,
-        })
-    }
-
     fn shape(
         &mut self,
         shape: &Shape,
@@ -395,10 +351,8 @@ impl Build<'_> {
         let mut anchors = [Vec2::default(); 2];
         let mut output;
         let bounds = {
-            let rect = if let Some(bounds) = shape.bounds {
-                rect(bounds)
-            } else {
-                let at = if let Some(previous) = cached {
+            if shape.bounds.is_none() {
+                anchors[0] = if let Some(previous) = cached {
                     previous.anchors[0]
                 } else {
                     shape
@@ -408,22 +362,8 @@ impl Build<'_> {
                         .transpose()?
                         .unwrap_or_default()
                 };
-                anchors[0] = at;
-                let size = shape.size.map_or_else(
-                    || {
-                        let radius = shape.r.map_or(40.0, crate::Finite::get);
-                        Vec2::new(radius * 2.0, radius * 2.0)
-                    },
-                    |size| Vec2::new(size[0].get(), size[1].get()),
-                );
-                Rect::centered(at, size)
-            };
-            let rect = if shape.kind == ShapeKind::Circle {
-                let diameter = rect.size.x.min(rect.size.y);
-                Rect::centered(rect.center(), Vec2::new(diameter, diameter))
-            } else {
-                rect
-            };
+            }
+            let rect = shape_rect(shape, anchors[0]);
             let width = shape.width.map_or(2.0, crate::Finite::get);
             let (mut bounds, outline) = self.shape_outline(shape, rect, width)?;
             output = outline;
@@ -598,7 +538,7 @@ impl Build<'_> {
                 });
                 if outlined && shape.dash {
                     output.push(Prim::Line {
-                        points: rounded_rect(rect, radius),
+                        points: shape_contour(shape, rect),
                         closed: true,
                         color,
                         width,
@@ -606,34 +546,14 @@ impl Build<'_> {
                     });
                 }
             }
-            ShapeKind::Circle | ShapeKind::Ellipse => {
-                let points = ellipse(rect, path::ELLIPSE_SEGMENTS);
-                if let Some(color) = fill {
-                    output.push(Prim::Fill {
-                        points: Arc::clone(&points),
-                        color,
-                    });
+            ShapeKind::Circle | ShapeKind::Ellipse | ShapeKind::Polygon => {
+                let points = shape_contour(shape, rect);
+                if shape.kind == ShapeKind::Polygon {
+                    if points.len() < 3 {
+                        return Err(layout_error(ErrorCode::OutOfRange));
+                    }
+                    bounds = point_bounds(&points)?;
                 }
-                if outlined {
-                    output.push(Prim::Line {
-                        points,
-                        closed: true,
-                        color,
-                        width,
-                        dashed: shape.dash,
-                    });
-                }
-            }
-            ShapeKind::Polygon => {
-                let points: Arc<[Vec2]> = shape
-                    .points
-                    .iter()
-                    .map(|point| Vec2::new(point[0].get(), point[1].get()))
-                    .collect();
-                if points.len() < 3 {
-                    return Err(layout_error(ErrorCode::OutOfRange));
-                }
-                bounds = point_bounds(&points)?;
                 if let Some(color) = fill {
                     output.push(Prim::Fill {
                         points: Arc::clone(&points),
@@ -749,6 +669,13 @@ pub(super) fn reference(
         .objects
         .get(id)
         .ok_or_else(|| layout_error(ErrorCode::UnknownRef))?;
+    reference_bounds(state, object, parent)
+}
+fn reference_bounds(
+    state: &LayoutState,
+    object: &Placed,
+    parent: Option<Handle>,
+) -> Result<Rect, PrepareError> {
     let bounds = if parent == object.item.parent {
         object
             .item
@@ -806,17 +733,22 @@ pub(super) fn ellipse(rect: Rect, pieces: usize) -> Arc<[Vec2]> {
         })
         .collect()
 }
-fn rounded_rect(rect: Rect, radius: f32) -> Arc<[Vec2]> {
+fn rect_corners(rect: Rect) -> [Vec2; 4] {
     let origin = rect.origin;
     let max = rect.max();
+    [
+        origin,
+        Vec2::new(max.x, origin.y),
+        max,
+        Vec2::new(origin.x, max.y),
+    ]
+}
+fn rounded_rect(rect: Rect, radius: f32) -> Arc<[Vec2]> {
     if radius <= f32::EPSILON {
-        return Arc::from([
-            origin,
-            Vec2::new(max.x, origin.y),
-            max,
-            Vec2::new(origin.x, max.y),
-        ]);
+        return Arc::from(rect_corners(rect));
     }
+    let origin = rect.origin;
+    let max = rect.max();
     let mut points = Vec::with_capacity(28);
     for (center, start) in [
         (

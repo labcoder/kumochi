@@ -1715,6 +1715,7 @@ mod detail {
             Mount {
                 header,
                 field: element_ref(),
+                editor: crate::platform::box_editor::BoxEditor::new(state.editors()),
                 state,
                 mood: None,
                 settings: None,
