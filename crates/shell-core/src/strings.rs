@@ -157,6 +157,7 @@ texts! {
     ChatTryAgain => "chat-try-again",
     ChatTryAgainWithoutImage => "chat-try-again-without-image",
     ChatAskAgain => "chat-ask-again",
+    ChatAskAgainWithoutImage => "chat-ask-again-without-image",
     ChatSending => "chat-sending",
     ChatAskedAgainBelow => "chat-asked-again-below",
     ChatRepeatBusy => "chat-repeat-busy",
@@ -1494,6 +1495,7 @@ const fn error_id(key: ErrorKey) -> &'static str {
         ErrorKey::ImageModelCantSee => "error-image-model-cant-see",
         ErrorKey::ImageUnavailable => "error-image-unavailable",
         ErrorKey::ImageStopped => "error-image-stopped",
+        ErrorKey::ImageScreenOff => "error-image-screen-off",
         ErrorKey::NotRepeatable => "error-not-repeatable",
         ErrorKey::RenewalUnconfirmed => "error-renewal-unconfirmed",
 
