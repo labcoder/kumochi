@@ -298,7 +298,9 @@ impl Shapes {
         self
     }
 
-    /// The columns Kumo's body owns in row `y`: from its leftmost part there to its rightmost.
+    /// The columns Kumo's body owns in row `y`: from its leftmost part there to its rightmost, the
+    /// gaps between them too. The parts are the drawn body's without its soft joins, so on the
+    /// peek, at up to 225%, neither outline is over a physical pixel outside the other.
     fn kumo_span(&self, y: i32) -> Option<[i32; 2]> {
         let Body {
             floor: [x, floor],
@@ -586,7 +588,66 @@ mod tests {
         }
     }
 
-    /// Kumo takes only the pixels his body is drawn on, over all but the bar, and only when a
+    /// `kumo.wgsl`'s `sd_body`, in its units: how far a point is outside the drawn body.
+    fn drawn(x: f64, y: f64) -> f64 {
+        let smin = |a: f64, b: f64, k: f64| {
+            let h = (k - (a - b).abs()).max(0.0) / k;
+            a.min(b) - h * h * k * 0.25
+        };
+        let q = [(x - 0.01).abs() - 0.54, (y - 0.19).abs() - 0.17];
+        let base = q[0].max(0.0).hypot(q[1].max(0.0)) + q[0].max(q[1]).min(0.0) - 0.02;
+        let lobes = [
+            [-0.542, 0.365, 0.365],
+            [-0.021, 0.542, 0.542],
+            [0.5625, 0.333, 0.354],
+        ];
+        let body = lobes.into_iter().fold(base, |body, [cx, cy, radius]| {
+            smin(body, (x - cx).hypot(y - cy) - radius, 0.05)
+        });
+        -smin(-body, y, 0.03)
+    }
+
+    /// Mutations: a lobe's radius; the floor a row lower.
+    #[test]
+    fn kumo_s_rows_keep_within_a_pixel_of_the_drawn_body() {
+        let side = Position::MiddleLeft
+            .peek_shapes([0, 0, 1440, 900], 1.0)
+            .expect("the display fits it");
+        for (percent, x, floor) in [
+            (100, 900.0, 400.3),
+            (150, 900.25, 400.8),
+            (200, 900.5, 370.06),
+            (225, 900.0, 357.56),
+        ] {
+            let width = 0.64 * f64::from(percent);
+            let floor = [x, floor];
+            let shapes = side.with_kumo_body(Some(Body { floor, width }));
+            let unit = width / 1.82;
+            let outside = |x: i32, y: i32| {
+                let [across, down] = [(x, floor[0]), (y, floor[1])]
+                    .map(|(at, from)| (f64::from(at) + 0.5 - from) / unit);
+                drawn(across, -down) * unit
+            };
+            for y in 200..420 {
+                let row = shapes.row_spans(y, Visibility::Open)[0].unwrap_or([900, 900]);
+                for x in (780..row[0]).chain(row[1]..1020) {
+                    assert!(
+                        outside(x, y) >= -1.0,
+                        "drawn, not his: {x}, {y} at {percent}%"
+                    );
+                }
+                if row[0] < row[1] {
+                    let ends = [row[0], row[1] - 1].map(|x| outside(x, y));
+                    assert!(
+                        ends[0].max(ends[1]) <= 1.0,
+                        "his, not drawn: {y} at {percent}%"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Kumo takes only the pixels of his body's outline, over all but the bar, and only when a
     /// body is given. Mutations: his square; the card before him; him before the bar; him at rest.
     #[test]
     fn kumo_owns_his_drawn_body_on_the_open_peek_only_where_he_is_given() {

@@ -6,6 +6,7 @@ use std::f64::consts::TAU;
 use std::time::Instant;
 
 use super::Motion;
+use crate::presence::geometry::peek::{KUMO_SILHOUETTE, KUMO_UNITS};
 
 /// Kumo's width on the open peek, in the hand and on another app, in logical pixels.
 pub const PEEK_WIDTH: f64 = 64.0;
@@ -15,8 +16,6 @@ pub const PERCH_WIDTH: f64 = 32.0;
 /// Kumo's spring: how long it takes to respond, in seconds, and its damping.
 const RESPONSE: f64 = 0.30;
 const DAMPING: f64 = 0.50;
-/// The drawn cloud's height, in widths.
-const TALL: f64 = 0.6;
 /// What is left of a move, in physical pixels, once it no longer shows.
 const REST: f64 = 0.25;
 
@@ -51,12 +50,11 @@ pub struct Lift {
 
 impl Lift {
     /// Grabs the body `shown`, at rest or still on its way home, by the point `at`, to carry it
-    /// `width` wide. A press beside the body, as on the perch it hasn't reached, takes hold of its
-    /// nearest edge, which springs to the pointer.
+    /// `width` wide. A press beside the body, as on the perch it hasn't reached, takes hold of the
+    /// cloud's nearest point, which springs to the pointer.
     pub fn grab(shown: Body, at: [i32; 2], width: f64, now: Instant) -> Self {
         let at = at.map(f64::from);
-        let [across, up] = [0, 1].map(|i| (at[i] - shown.floor[i]) / shown.width);
-        let grip = [across.clamp(-0.5, 0.5), up.clamp(-TALL, 0.0)];
+        let grip = nearest([0, 1].map(|i| (at[i] - shown.floor[i]) / shown.width));
         Self::toward(Aim::Hand { at, grip, width }, shown, now)
     }
 
@@ -83,15 +81,17 @@ impl Lift {
 
     /// Lets go: the body returns to `home` from the pose it has at `now`.
     pub fn return_to(&mut self, home: Body, now: Instant) {
-        *self = Self {
-            motion: self.motion,
-            ..Self::toward(Aim::Home(home), self.body(now), now)
-        };
+        let motion = self.motion;
+        *self = Self::toward(Aim::Home(home), self.body(now), now);
+        self.set_motion(motion);
     }
 
-    /// Reduced motion takes every pose straight to its aim.
+    /// Reduced motion takes every pose straight to its aim, and full motion goes on from there.
     pub fn set_motion(&mut self, motion: Motion) {
         self.motion = motion;
+        if motion == Motion::Reduced {
+            self.left = [0.0; 3];
+        }
     }
 
     /// Where it is going back to, once let go.
@@ -103,10 +103,7 @@ impl Lift {
     }
 
     pub fn body(&self, now: Instant) -> Body {
-        let part = match self.motion {
-            Motion::Full => spring(self.elapsed(now)),
-            Motion::Reduced => 0.0,
-        };
+        let part = spring(self.elapsed(now));
         let [x, y, wider] = self.left.map(|left| left * part);
         let (floor, width) = match self.aim {
             Aim::Hand { at, grip, width } => {
@@ -125,12 +122,32 @@ impl Lift {
     pub fn settled(&self, now: Instant) -> bool {
         let [x, y, wider] = self.left;
         let swing = (-decay() * self.elapsed(now)).exp() / (1.0 - DAMPING * DAMPING).sqrt();
-        self.motion == Motion::Reduced || x.hypot(y).max(wider.abs()) * swing < REST
+        x.hypot(y).max(wider.abs()) * swing < REST
     }
 
     fn elapsed(&self, now: Instant) -> f64 {
         now.saturating_duration_since(self.since).as_secs_f64()
     }
+}
+
+/// The point of the cloud nearest to `point`, which is `point` itself on the cloud: both across and
+/// down from the floor's centre, in widths.
+fn nearest(point: [f64; 2]) -> [f64; 2] {
+    let units = f64::from(KUMO_UNITS);
+    let [x, y] = [point[0] * units, -point[1] * units];
+    let (_, [x, y]) = KUMO_SILHOUETTE
+        .map(|part| {
+            let [cx, cy, half, radius] = part.map(f64::from);
+            let core = x.clamp(cx - (half - radius), cx + (half - radius));
+            let (dx, dy) = (x - core, y - cy);
+            let far = dx.hypot(dy);
+            let kept = (radius / far).min(1.0);
+            (far - radius, [core + dx * kept, cy + dy * kept])
+        })
+        .into_iter()
+        .min_by(|(a, _), (b, _)| a.total_cmp(b))
+        .expect("the cloud has parts");
+    [x / units, -y / units]
 }
 
 fn decay() -> f64 {
@@ -232,19 +249,43 @@ mod tests {
         }
     }
 
-    /// Mutation: hold him by a point off his body.
+    /// Mutations: hold him by a point off his body; by a corner of the box around him.
     #[test]
-    fn a_grab_beside_the_body_brings_its_nearest_edge_to_the_pointer() {
+    fn a_grab_beside_the_body_brings_the_edge_of_its_nearest_lobe_to_the_pointer() {
         let start = Instant::now();
         let shown = Body {
             floor: [900.0, 400.0],
             width: 50.0,
         };
-        let lift = Lift::grab(shown, [720, 410], 48.0, start);
-        assert!(near(lift.body(start), shown));
-        let body = lift.body(after(start, 1000));
-        let [x, floor] = body.floor;
-        assert!((x - body.width / 2.0 - 720.0).abs() < 0.25 && (floor - 410.0).abs() < 0.25);
+        // Level with him, the left lobe is nearest; from above on the left, the crown.
+        let lobes = [
+            ([720, 410], [-0.542, 0.365, 0.365]),
+            ([720, 60], [-0.021, 0.542, 0.542]),
+        ];
+        for (at, [across, up, radius]) in lobes {
+            let lift = Lift::grab(shown, at, 48.0, start);
+            assert!(near(lift.body(start), shown));
+            let body = lift.body(after(start, 1000));
+            let unit = body.width / 1.82;
+            let lobe = [body.floor[0] + across * unit, body.floor[1] - up * unit];
+            let [x, y] = [0, 1].map(|i| f64::from(at[i]) - lobe[i]);
+            assert!((x.hypot(y) - radius * unit).abs() < 0.25, "{at:?}");
+        }
+    }
+
+    /// Mutation: keep the distance reduced motion skipped, and spring it again.
+    #[test]
+    fn full_motion_goes_on_from_the_pose_reduced_motion_went_to() {
+        let start = Instant::now();
+        let mut lift = Lift::grab(HOME, [720, 70], 48.0, start);
+        lift.set_motion(Motion::Reduced);
+        lift.set_motion(Motion::Full);
+        let held = Body {
+            width: 48.0,
+            ..HOME
+        };
+        let soon = after(start, 50);
+        assert!(near(lift.body(soon), held) && lift.settled(soon));
     }
 
     #[test]
