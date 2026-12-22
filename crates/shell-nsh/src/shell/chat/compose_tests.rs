@@ -18,6 +18,7 @@ use kumochi_shell_core::voice::barge::{RECHECK, WAIT};
 use super::escape::{press, speak, speaker_stops, tick};
 use super::*;
 use crate::drawing::tests::{staged, system_dark};
+use crate::platform::shell::chat::attach::Seen;
 use crate::platform::shell::chat::boxed::{BoxInput, BoxTold};
 use crate::platform::shell::chat::compose::{Asking, Composer, Input, Told, Trailing};
 use crate::platform::shell::chat::pick::{ChipShown, ModelShown};
@@ -211,6 +212,11 @@ impl Opened {
 
     /// [`Opened::press`] at `now`.
     fn press_at(&mut self, words: &str, now: Instant) {
+        self.press_on(words, self.shell.seen_for_tests(), now);
+    }
+
+    /// [`Opened::press_at`] on a box that showed `seen`.
+    fn press_on(&mut self, words: &str, seen: Seen, now: Instant) {
         let at = self.field();
         let source = Source {
             edits: at.edits + 1,
@@ -218,7 +224,14 @@ impl Opened {
         };
         self.at = Some(source);
         let words = words.into();
-        self.ask_at(Input::Box(BoxInput::Press { source, words }), now);
+        self.ask_at(
+            Input::Box(BoxInput::Press {
+                source,
+                words,
+                seen,
+            }),
+            now,
+        );
     }
 
     /// [`Opened::press`], then what the box was told; a clear is applied.
@@ -2098,6 +2111,13 @@ next"
         owed
     }
 
+    /// The seal of `id` ends well.
+    fn sealed(opened: &mut Opened, id: AttachId) {
+        let sealed = NativeEvent::ImageSealed(id, Ok(attach::sealed_for_tests()));
+        let _ = opened.shell.native(sealed, Instant::now());
+        drop(opened.step());
+    }
+
     fn a_file() -> FilePicked {
         FilePicked::File("plans/chart.png".into())
     }
@@ -2120,6 +2140,7 @@ next"
         let id = choose(&mut opened).expect("a file window");
         let picking = ImageShown {
             picking: true,
+            press: Press::Kept(Text::AttachPicking),
             ..empty
         };
         assert_eq!(image_of(&opened), picking);
@@ -2135,9 +2156,7 @@ next"
         assert_eq!(image_of(&opened), preparing);
         assert_eq!(kept(&opened.send("look")), [Text::AttachNotReady]);
 
-        let sealed = NativeEvent::ImageSealed(id, Ok(attach::sealed_for_tests()));
-        let _ = opened.shell.native(sealed, Instant::now());
-        drop(opened.step());
+        sealed(&mut opened, id);
         let shown = image_of(&opened);
         let Some((shown_id, Chip::Ready(name))) = &shown.chip else {
             panic!("{shown:?}");
@@ -2186,6 +2205,75 @@ next"
             drop(opened.step());
             assert_eq!(image_of(&opened).chip.is_some(), left);
         }
+    }
+
+    /// The words can't go while the user is choosing their image: neither alone nor with the image
+    /// before it, also when they were pressed first and wait for speech. Closing the window lets them
+    /// go. Mutations: let a press go under an open window; keep the waiting send.
+    #[test]
+    fn nothing_is_sent_while_its_file_window_is_open() {
+        for held in [false, true] {
+            let mut opened = attaching();
+            if held {
+                let id = choose(&mut opened).expect("a file window");
+                assert_eq!(answered(&mut opened, id, a_file()), Some(id));
+                sealed(&mut opened, id);
+            }
+            let id = choose(&mut opened).expect("a file window");
+            assert_eq!(kept(&opened.send("look")), [Text::AttachPicking]);
+            assert_eq!(answered(&mut opened, id, FilePicked::Cancelled), None);
+            assert_eq!(opened.turns(), []);
+            assert_eq!(cleared(&opened.send("look")), ["look"]);
+            let sent = opened.turns();
+            let [DataToBrain::TextSubmit { screen, .. }] = sent.as_slice() else {
+                panic!("{sent:?}");
+            };
+            assert_eq!(matches!(screen, ScreenChoice::Attached(_)), held);
+        }
+
+        let t0 = Instant::now();
+        let mut opened = attaching();
+        speak(&opened.shell, Some((7, t0 + NEVER)));
+        pair_reads(&opened, TurnBlock::Speech, Some(ActiveRun::Ended(RunId(7))));
+        opened.press_at("look", t0);
+        choose(&mut opened).expect("a file window");
+        pair_reads(&opened, TurnBlock::Open, None);
+        tick(&mut opened.shell, t0 + RECHECK);
+        drop(opened.step());
+        assert_eq!(opened.turns(), []);
+    }
+
+    /// A press sends only what its box showed: one made while the image was prepared stays refused
+    /// though the seal ends first, and one on an image that went, or came, says so. Mutations: ask
+    /// only what a press would be now; compare no id.
+    #[test]
+    fn a_press_sends_only_the_image_its_box_showed() {
+        let mut opened = attaching();
+        drop(opened.step());
+        let none = image_of(&opened).seen();
+        let id = choose(&mut opened).expect("a file window");
+        assert_eq!(answered(&mut opened, id, a_file()), Some(id));
+        let preparing = image_of(&opened).seen();
+        sealed(&mut opened, id);
+        let ready = image_of(&opened).seen();
+        let told = |opened: &mut Opened, seen| {
+            opened.press_on("look", seen, Instant::now());
+            opened.box_told()
+        };
+        assert_eq!(kept(&told(&mut opened, preparing)), [Text::AttachNotReady]);
+        assert_eq!(kept(&told(&mut opened, none)), [Text::AttachOther]);
+
+        let slot = SlotKey::Kumo;
+        opened.ask(Input::Attach(AttachInput::Remove { slot, id }));
+        assert_eq!(kept(&told(&mut opened, ready)), [Text::AttachOther]);
+        let id = choose(&mut opened).expect("a file window");
+        assert_eq!(answered(&mut opened, id, a_file()), Some(id));
+        sealed(&mut opened, id);
+        assert_eq!(kept(&told(&mut opened, ready)), [Text::AttachOther]);
+        assert_eq!(opened.turns(), []);
+        let ready = image_of(&opened).seen();
+        assert_eq!(cleared(&told(&mut opened, ready)), ["look"]);
+        assert_eq!(opened.turns().len(), 1);
     }
 
     /// While images can't be attached the box is told of none and the button's press does nothing.
@@ -2957,6 +3045,7 @@ fn an_accepted_send_gives_the_waiting_one_s_place_up() {
     let told = chat.boxed(BoxInput::Press {
         source: Source { edits: 1, ..second },
         words: "second".into(),
+        seen: Seen::default(),
     });
     assert_eq!(cleared(&told), ["second"]);
     assert_eq!(written(&chat), ["second"]);

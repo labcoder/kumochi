@@ -852,7 +852,7 @@ undoing a link, needs a remove and a new put (`shortcut:`, until someone asks fo
 ### Bounded Mermaid flowcharts
 
 `{"mermaid":{"in":"d","src":"flowchart LR\nA[Start] --> B[Done]"}}`
-adds a self-contained flowchart inside diagram `d`. The target may be declared later
+adds a flowchart inside diagram `d`. The target may be declared later
 in the same step, but it must be a diagram, not another container. The parser consumes
 the complete source, including its suffix; it never commits a valid prefix.
 
@@ -869,6 +869,18 @@ scope update its label and shape; explicitly shaped or labelled declarations in
 different scopes are refused. Bare membership mentions are references, not
 redefinitions. A quoted multiword header creates a fresh anonymous group; a quoted
 one-word header keeps its valid source id. Reopening a named group is unsupported.
+
+In a later step, a node id already live in `d` or its nested diagrams names the
+original box. A repeated label or shape does not change the box or move it into
+the new source. A link to it uses the nearest common diagram of its actual
+endpoints, like a plain edge without `in`. A link already live at the start of
+the step is skipped only when its ordered endpoints, arrowheads, stroke and
+current label all match. A stroke detached from either box by Stop is not a
+live link. Repeated new links in the same step stay separate.
+Each source checks at most 600 link pairs, including skipped ones, before or
+during fan-out. Other diagrams' ids, non-node ids and retired ids remain
+unavailable. Only new objects consume slots. The log retains
+the original source, so recovery resolves the same references in step order.
 
 Symbolic directions and BR, minimum-length links, edge ids, group endpoints,
 other shapes or heads, configuration, styling, interactions, HTML, entity codes,

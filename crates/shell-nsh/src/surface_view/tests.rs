@@ -4,6 +4,7 @@ use nsh_core::element::{Runtime, create_root};
 use std::time::Instant;
 
 use super::*;
+use crate::platform::shell::chat::attach::Seen;
 
 #[test]
 fn a_settings_section_follows_the_selected_tab_to_each_host() {
@@ -383,7 +384,7 @@ fn a_sent_press_clears_the_last_refusal() {
         text: Text::TurnBusy,
     }));
     assert_eq!(state.refusal.get_untracked(), Some(Text::TurnBusy));
-    field.press();
+    field.press(Seen::default());
     let BoxInput::Press { source, .. } = take() else {
         panic!("the box pressed");
     };

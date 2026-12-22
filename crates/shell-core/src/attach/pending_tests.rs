@@ -58,6 +58,7 @@ fn blocked(a: &Attachments, slot: SlotKey) -> Option<Blocked> {
 
 const GONE: Press = Press::Kept(Text::AttachChoose);
 const WAITS: Press = Press::Kept(Text::AttachNotReady);
+const CHOOSING: Press = Press::Kept(Text::AttachPicking);
 
 /// An image that would take the held bytes past the cap is refused, one that just fits isn't, and
 /// no conversation loses the image it holds. Mutations: allow one byte more; drop the oldest.
@@ -260,7 +261,9 @@ fn a_file_window_changes_nothing_until_it_gives_a_file() {
         None,
         "one window at a time"
     );
-    assert_eq!(a.press(SlotKey::Kumo, &now()), Press::Attached);
+    assert_eq!(a.press(SlotKey::Kumo, &now()), CHOOSING);
+    let task = at(TASK, model("a"));
+    assert_eq!(a.press(TASK, &task), Press::Plain, "another's words go");
     assert_eq!(
         a.picked(id, Picked::Cancelled, &now()).map(|ask| ask.fit),
         None
@@ -337,7 +340,12 @@ fn an_image_follows_its_draft_to_its_task_and_ends_with_it() {
     let id = a.pick(new, a.shown(new).map(|(id, _)| id), &at(new, model("a")));
     a.moved(new, TASK);
     assert_eq!(a.press(new, &at(new, model("a"))), Press::Plain);
-    assert_eq!(a.press(TASK, &at(TASK, model("a"))), Press::Attached);
+    assert!(matches!(a.shown(TASK), Some((_, Shown::Ready(_)))));
+    assert_eq!(
+        a.press(TASK, &at(TASK, model("a"))),
+        CHOOSING,
+        "its window too"
+    );
     let file = Picked::File(Path::new("other.png"));
     let fit = a
         .picked(id.expect("a window"), file, &at(TASK, model("a")))
