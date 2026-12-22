@@ -4728,7 +4728,8 @@ fn a_key_answer_goes_on_after_a_drawing_its_first_request_listed_is_cleared() {
     use crate::coordinator::SendKey;
     use kumochi_protocol::message::{ConnectionKind::AnthropicKey, RunId, SceneId};
 
-    let clears: [(&str, fn(SceneId) -> Input); 3] = [
+    type Clear = fn(SceneId) -> Input;
+    let clears: [(&str, Clear); 3] = [
         ("asked", |scene| Input::Clear {
             scenes: vec![scene],
         }),
