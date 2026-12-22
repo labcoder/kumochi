@@ -4622,6 +4622,12 @@ both types prints only the length and stamp. The core's tests, `stamp` in its li
 the pinned source tree with the patches applied, as above; the backends' run in CI's Windows text
 input step.
 
+The Windows and macOS backends' patches submit a field only on a fresh Return. Upstream submits on a
+held key's repeats too, so one long press sent twice, or pressed a button that hands the focus to a
+field and then submitted that field. A repeat that would submit is taken and does nothing; one that
+breaks a line (Shift+Return, or a field that doesn't submit) still does.
+`an_ordinary_held_return_submits_no_field_it_moves_to` holds both to it.
+
 The `nsh-core` patch finishes a computation that a read earlier in its own run disposed, such as a
 list letting a row go while one of the row's memos catches up (OSC-1727). Upstream stops that run
 with `resume_unwind`, and Kumochi's release profile is `panic = "abort"`, so the shell ended there.

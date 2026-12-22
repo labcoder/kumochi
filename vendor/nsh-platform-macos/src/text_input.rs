@@ -1,4 +1,4 @@
-// Modified for Kumochi: input write stamps; sensitive inputs; auto focus as its batch ends (docs/development/shell-nsh.md).
+// Modified for Kumochi: input write stamps; sensitive inputs; auto focus as its batch ends; a held return submits once (docs/development/shell-nsh.md).
 //! Text inputs: an `NSTextField` (single line; `NSSecureTextField` for
 //! `secureTextEntry`) or an `NSTextView` in an `NSScrollView`
 //! (`multiline`) at the content box the core laid out (inside padding and
@@ -1071,6 +1071,9 @@ impl Ctx {
         match behavior {
             SubmitBehavior::Newline => false,
             _ if multiline && shift => false,
+            // A held return submits once, and never a field the focus moved to under it
+            // (Modified for Kumochi).
+            _ if crate::navigation::current_repeat() => true,
             SubmitBehavior::Submit => {
                 self.submitted(false);
                 true

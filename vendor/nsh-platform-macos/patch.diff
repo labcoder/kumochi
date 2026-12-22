@@ -2101,11 +2101,11 @@ index c6ec59a..7cb1546 100644
  }
  
 diff --git a/src/text_input.rs b/src/text_input.rs
-index c6bf889..91833fb 100644
+index c6bf889..6c4823b 100644
 --- a/src/text_input.rs
 +++ b/src/text_input.rs
 @@ -1,3 +1,4 @@
-+// Modified for Kumochi: input write stamps; sensitive inputs; auto focus as its batch ends (docs/development/shell-nsh.md).
++// Modified for Kumochi: input write stamps; sensitive inputs; auto focus as its batch ends; a held return submits once (docs/development/shell-nsh.md).
  //! Text inputs: an `NSTextField` (single line; `NSSecureTextField` for
  //! `secureTextEntry`) or an `NSTextView` in an `NSScrollView`
  //! (`multiline`) at the content box the core laid out (inside padding and
@@ -2424,7 +2424,17 @@ index c6bf889..91833fb 100644
          }
      }
  
-@@ -1040,6 +1116,9 @@ impl Ctx {
+@@ -995,6 +1071,9 @@ impl Ctx {
+         match behavior {
+             SubmitBehavior::Newline => false,
+             _ if multiline && shift => false,
++            // A held return submits once, and never a field the focus moved to under it
++            // (Modified for Kumochi).
++            _ if crate::navigation::current_repeat() => true,
+             SubmitBehavior::Submit => {
+                 self.submitted(false);
+                 true
+@@ -1040,6 +1119,9 @@ impl Ctx {
          let Some(input) = self.user_edit() else {
              return true;
          };
@@ -2434,7 +2444,7 @@ index c6bf889..91833fb 100644
          let Some(replacement) = replacement else {
              // Attribute changes only.
              return true;
-@@ -1174,10 +1253,7 @@ impl Ctx {
+@@ -1174,10 +1256,7 @@ impl Ctx {
          if backward || command == sel!(insertTab:) || command == sel!(selectNextKeyView:) {
              // Tab and Control+Tab move the focus (in a text view too, as
              // in a single-line field), within the newest modal.
@@ -2446,7 +2456,7 @@ index c6bf889..91833fb 100644
              if let Some(surface) = self.surface.upgrade() {
                  tab(&surface, &from, backward);
              }
-@@ -3051,6 +3127,10 @@ define_class!(
+@@ -3051,6 +3130,10 @@ define_class!(
  );
  
  impl InputState {
@@ -2457,7 +2467,7 @@ index c6bf889..91833fb 100644
      fn clear_undo(&self, editor: &Editor) {
          let fallback = self.undo_manager.borrow().clone();
          if let Some(manager) = editor.clear_undo(fallback.as_ref()) {
-@@ -3137,12 +3217,17 @@ impl InputState {
+@@ -3137,12 +3220,17 @@ impl InputState {
          self.cx.caret_later();
      }
  
@@ -2480,7 +2490,7 @@ index c6bf889..91833fb 100644
      }
  
      /// The text color: an animated one over the config's.
-@@ -3310,10 +3395,12 @@ pub(crate) fn create(surface: &Rc<Surface>, view: &NshView) {
+@@ -3310,10 +3398,12 @@ pub(crate) fn create(surface: &Rc<Surface>, view: &NshView) {
              placeholder,
              config: RefCell::new(InputConfig::default()),
              configured: Cell::new(false),
@@ -2493,7 +2503,7 @@ index c6bf889..91833fb 100644
              applying: Cell::new(false),
              clipping: Cell::new(false),
              marking: Cell::new(false),
-@@ -3606,6 +3693,9 @@ fn new_editor(
+@@ -3606,6 +3696,9 @@ fn new_editor(
  
  impl Drop for InputState {
      fn drop(&mut self) {
@@ -2503,7 +2513,7 @@ index c6bf889..91833fb 100644
          let fallback = self.undo_manager.get_mut().clone();
          self.editor.get_mut().clear_undo(fallback.as_ref());
          // A pad hosted above the transforms around its input would outlive
-@@ -3683,7 +3773,12 @@ pub(crate) fn config(surface: &Rc<Surface>, view: &NshView, config: &InputConfig
+@@ -3683,7 +3776,12 @@ pub(crate) fn config(surface: &Rc<Surface>, view: &NshView, config: &InputConfig
      let Some(input) = view.state().input.clone() else {
          return;
      };
@@ -2516,7 +2526,7 @@ index c6bf889..91833fb 100644
          Editor::Line { secure, .. } => config.multiline || *secure != config.secure,
          Editor::Area { .. } => !config.multiline,
      };
-@@ -3725,6 +3820,7 @@ pub(crate) fn config(surface: &Rc<Surface>, view: &NshView, config: &InputConfig
+@@ -3725,6 +3823,7 @@ pub(crate) fn config(surface: &Rc<Surface>, view: &NshView, config: &InputConfig
          NSWritingDirection::Natural
      };
      match &editor {
@@ -2524,7 +2534,7 @@ index c6bf889..91833fb 100644
          Editor::Line { field, .. } => {
              let editing = field.currentEditor().is_some();
              let composing = editor.marked_text().is_some();
-@@ -3859,6 +3955,9 @@ pub(crate) fn deleted(view: &NshView) {
+@@ -3859,6 +3958,9 @@ pub(crate) fn deleted(view: &NshView) {
          return;
      };
      let editor = input.editor.borrow().clone();
@@ -2534,7 +2544,7 @@ index c6bf889..91833fb 100644
      input.clear_undo(&editor);
  }
  
-@@ -4357,9 +4456,84 @@ fn placeholder(
+@@ -4357,9 +4459,84 @@ fn placeholder(
      }
  }
  
@@ -2619,7 +2629,7 @@ index c6bf889..91833fb 100644
      let weak = Rc::downgrade(input);
      let mut frames = 0;
      surface.add_draw_callback(move |_, _| {
-@@ -4368,11 +4542,21 @@ fn auto_focus(surface: &Rc<Surface>, input: &Rc<InputState>) {
+@@ -4368,11 +4545,21 @@ fn auto_focus(surface: &Rc<Surface>, input: &Rc<InputState>) {
              return false;
          };
          let editor = input.editor.borrow().clone();
@@ -2643,7 +2653,7 @@ index c6bf889..91833fb 100644
          false
      });
  }
-@@ -4489,7 +4673,103 @@ fn surroundings(view: &NshView, bounds: Bounds<Points>, content: Bounds<Points>)
+@@ -4489,7 +4676,103 @@ fn surroundings(view: &NshView, bounds: Bounds<Points>, content: Bounds<Points>)
  
  fn set_hidden(input: &InputState, hidden: bool) {
      if input.pad.isHidden() != hidden {
@@ -2747,7 +2757,7 @@ index c6bf889..91833fb 100644
      }
  }
  
-@@ -4550,6 +4830,7 @@ fn place(view: &NshView, input: &InputState) {
+@@ -4550,6 +4833,7 @@ fn place(view: &NshView, input: &InputState) {
      }
      let editor = input.editor.borrow();
      match &*editor {
@@ -2755,7 +2765,7 @@ index c6bf889..91833fb 100644
          Editor::Line { field, .. } => {
              // One line, centered in the box as UIKit centers it; a box
              // shorter than the line grows around its center. The cell
-@@ -5056,18 +5337,21 @@ pub(crate) fn current_text(view: &NshView) -> Option<String> {
+@@ -5056,18 +5340,21 @@ pub(crate) fn current_text(view: &NshView) -> Option<String> {
  /// `InputValue`: JS's text, unless the user typed since JS saw `count`;
  /// during a composition it waits for the composition to end. True when it
  /// is dropped as stale now: a selection JS set with it is stale too.
@@ -2780,7 +2790,7 @@ index c6bf889..91833fb 100644
      stale
  }
  
-@@ -5084,6 +5368,7 @@ pub(crate) fn animated(view: &NshView) {
+@@ -5084,6 +5371,7 @@ pub(crate) fn animated(view: &NshView) {
      }
      let color = input.text_color();
      match &*input.editor.borrow() {
@@ -2788,7 +2798,7 @@ index c6bf889..91833fb 100644
          Editor::Line { field, .. } => {
              field.setTextColor(Some(&color));
              match field.currentEditor() {
-@@ -5125,18 +5410,39 @@ pub(crate) fn accessibility_element(view: &NshView) -> Retained<NSView> {
+@@ -5125,18 +5413,39 @@ pub(crate) fn accessibility_element(view: &NshView) -> Retained<NSView> {
          .input
          .as_ref()
          .map(|i| i.editor.borrow().clone());
@@ -2833,7 +2843,7 @@ index c6bf889..91833fb 100644
      }
  }
  
-@@ -5144,6 +5450,7 @@ pub(crate) fn focus(view: &NshView) {
+@@ -5144,6 +5453,7 @@ pub(crate) fn focus(view: &NshView) {
  pub(crate) fn blur(view: &NshView) {
      let input = view.state().input.clone();
      if let Some(input) = input {
@@ -2841,7 +2851,7 @@ index c6bf889..91833fb 100644
          input.cx.unfocus();
      }
  }
-@@ -5151,6 +5458,11 @@ pub(crate) fn blur(view: &NshView) {
+@@ -5151,6 +5461,11 @@ pub(crate) fn blur(view: &NshView) {
  /// Unfocuses whatever input of the surface has focus, in any of its
  /// windows (the main one and the app's own).
  pub(crate) fn blur_all(surface: &Rc<Surface>) {
@@ -2853,7 +2863,7 @@ index c6bf889..91833fb 100644
      let roots = std::iter::once(surface.root.clone()).chain(crate::window::roots(surface));
      for root in roots {
          if let Some(window) = root.ns().window()
-@@ -5245,9 +5557,11 @@ pub(crate) fn editing_in(root: &NshView) -> bool {
+@@ -5245,9 +5560,11 @@ pub(crate) fn editing_in(root: &NshView) -> bool {
      else {
          return false;
      };
@@ -2868,7 +2878,7 @@ index c6bf889..91833fb 100644
  }
  
  /// Clips a replacement to the characters left by the selected range.
-@@ -5308,6 +5622,10 @@ pub(crate) fn paste(view: &NshView) {
+@@ -5308,6 +5625,10 @@ pub(crate) fn paste(view: &NshView) {
      let Some(input) = view.state().input.clone() else {
          return;
      };
@@ -3770,10 +3780,10 @@ index 0000000..01e6046
 +mod tests;
 diff --git a/src/text_input/sensitive/tests.rs b/src/text_input/sensitive/tests.rs
 new file mode 100644
-index 0000000..389bb00
+index 0000000..52c9c6a
 --- /dev/null
 +++ b/src/text_input/sensitive/tests.rs
-@@ -0,0 +1,1413 @@
+@@ -0,0 +1,1459 @@
 +// Added for Kumochi: sensitive inputs (docs/development/shell-nsh.md).
 +use super::*;
 +
@@ -4642,6 +4652,52 @@ index 0000000..389bb00
 +        )]
 +    );
 +    assert!(input.focused.get());
++}
++
++/// A return held while the focus moves to an ordinary field, as from a button that hands it over,
++/// submits nothing there; a fresh press submits.
++#[test]
++fn an_ordinary_held_return_submits_no_field_it_moves_to() {
++    let _guard = crate::text::detached_views_lock();
++    let (surface, owner, _) = mounted_field();
++    let config = InputConfig {
++        multiline: true,
++        submit_behavior: Some(SubmitBehavior::Submit),
++        ..InputConfig::default()
++    };
++    super::super::config(&surface, &owner, &config);
++    owner.state_mut().events.set(EventKind::SubmitEditing, true);
++    let input = owner.state().input.clone().unwrap();
++    let Editor::Area { view, .. } = input.editor.borrow().clone() else {
++        panic!("a text area")
++    };
++    let submits = |repeat| {
++        let key = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
++            NSEventType::KeyDown,
++            NSPoint::default(),
++            NSEventModifierFlags::empty(),
++            0.0,
++            0,
++            None,
++            &NSString::from_str("\r"),
++            &NSString::from_str("\r"),
++            repeat,
++            36,
++        )
++        .unwrap();
++        let handled = crate::navigation::with_key_event(&key, || {
++            input.cx.command(&view, sel!(insertNewline:), true)
++        });
++        assert!(handled);
++        (surface.detached_events.take().iter())
++            .filter(|(_, kind, _)| *kind == EventKind::SubmitEditing)
++            .count()
++    };
++    assert_eq!(
++        [true, true, false, true].map(submits),
++        [0, 0, 1, 0],
++        "only the fresh press"
++    );
 +}
 +
 +#[test]
@@ -6993,11 +7049,11 @@ index 64e28e1..150e346 100644
  }
 
 diff --git a/src/navigation.rs b/src/navigation.rs
-index 653cf5b..11d448f 100644
+index 653cf5b..72c3630 100644
 --- a/src/navigation.rs
 +++ b/src/navigation.rs
 @@ -1,3 +1,4 @@
-+// Modified for Kumochi: sensitive screen departure (docs/development/shell-nsh.md).
++// Modified for Kumochi: sensitive screen departure; which key is a repeat (docs/development/shell-nsh.md).
  //! Navigation stacks, screens, modals.
  //!
  //! A stack's screens are its child views; only the top one shows (and the
@@ -7023,7 +7079,7 @@ index 653cf5b..11d448f 100644
 @@ -393,10 +393,6 @@ pub(crate) struct Nav {
      shaders: FxHashMap<NodeId, nsh_core::NavShader>,
  }
-
+ 
 -fn dark(surface: &Surface) -> bool {
 -    surface.environment.get().color_scheme == ColorScheme::Dark
 -}
@@ -7033,7 +7089,7 @@ index 653cf5b..11d448f 100644
          origin: Point {
 @@ -683,9 +679,9 @@ fn keep_last(parent: &NSView, tail: &[Retained<NSView>]) {
  }
-
+ 
  impl ScreenNav {
 -    fn new(view: &NshView, dark: bool) -> Self {
 -        let backdrop = new_backdrop(view);
@@ -7051,12 +7107,12 @@ index 653cf5b..11d448f 100644
 -            .or_insert_with(|| ScreenNav::new(view, dark(surface)))
 +            .or_insert_with(|| ScreenNav::new(surface, view))
      }
-
+ 
      /// Ends the transitions `which` selects at once.
 @@ -789,6 +785,13 @@ impl Nav {
          }
      }
-
+ 
 +    pub(crate) fn finish_retired(&mut self, surface: &Surface) {
 +        self.finish(
 +            surface,
@@ -7114,7 +7170,7 @@ index 653cf5b..11d448f 100644
 @@ -1516,6 +1532,45 @@ pub(crate) fn go_back(surface: &Rc<Surface>) -> bool {
      go_back_in(surface, &root)
  }
-
+ 
 +#[cfg(test)]
 +pub(crate) fn test_back(surface: &Rc<Surface>, stack: NodeId) {
 +    surface.nav.borrow_mut().back(surface, stack);
@@ -7157,7 +7213,44 @@ index 653cf5b..11d448f 100644
  fn go_back_in(surface: &Rc<Surface>, root: &NshView) -> bool {
      match surface.nav.try_borrow_mut() {
          Ok(mut nav) => crate::surface::quiet(|| nav.go_back(surface, root)),
-@@ -1926,9 +1981,15 @@ pub(crate) fn surface_resized(surface: &Surface, _width: f32, _height: f32) {
+@@ -1557,6 +1612,8 @@ thread_local! {
+     /// Whether the `KeyDown` currently being dispatched by an NSH window or
+     /// text editor is an unmodified Escape (`None` outside key dispatch).
+     static CURRENT_BARE_ESCAPE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
++    /// Whether that `KeyDown` is a held key's repeat (Modified for Kumochi).
++    static CURRENT_REPEAT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+ }
+ 
+ /// True for an unmodified Escape `KeyDown` event.
+@@ -1576,16 +1633,25 @@ pub(crate) fn with_key_event<R>(event: &NSEvent, f: impl FnOnce() -> R) -> R {
+     if event.r#type() != NSEventType::KeyDown {
+         return f();
+     }
+-    struct Guard(Option<bool>);
++    struct Guard(Option<bool>, bool);
+     impl Drop for Guard {
+         fn drop(&mut self) {
+             CURRENT_BARE_ESCAPE.set(self.0);
++            CURRENT_REPEAT.set(self.1);
+         }
+     }
+-    let _guard = Guard(CURRENT_BARE_ESCAPE.replace(Some(is_bare_escape(event))));
++    let _guard = Guard(
++        CURRENT_BARE_ESCAPE.replace(Some(is_bare_escape(event))),
++        CURRENT_REPEAT.replace(event.isARepeat()),
++    );
+     f()
+ }
+ 
++/// Whether the key being handled is a held one's repeat (Modified for Kumochi).
++pub(crate) fn current_repeat() -> bool {
++    CURRENT_REPEAT.get()
++}
++
+ /// Whether the event currently triggering `cancelOperation:` is a bare Escape.
+ pub(crate) fn current_bare_escape(mtm: MainThreadMarker) -> bool {
+     CURRENT_BARE_ESCAPE.get().unwrap_or_else(|| {
+@@ -1926,9 +1992,15 @@ pub(crate) fn surface_resized(surface: &Surface, _width: f32, _height: f32) {
  pub(crate) fn end_batch(surface: &Rc<Surface>) {
      let mut nav = surface.nav.borrow_mut();
      nav.follow_appearance(surface);
