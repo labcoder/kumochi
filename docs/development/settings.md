@@ -564,7 +564,7 @@ starts, after each save and when asked again, and never while `LOCAL_CHAT` is of
 `tag` names that endpoint and model together, and is text because TOML's integers are signed.
 `pictures` is the user's yes to sending screenshots to this server, whose model they say can read
 them. It holds the `endpoint` and `model` it was given for and counts only while both equal the
-table's own, so editing either one ends it. It's separate from `show_screen`, which still decides
+table's own; putting an edited one back makes it count again. It's separate from `show_screen`, which still decides
 whether the screen's picture is taken at all. A table whose endpoint, model or tag is missing or
 isn't readable names no server and stays on disk.
 

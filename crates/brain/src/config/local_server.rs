@@ -38,7 +38,7 @@ fn saved(section: &Value) -> Option<LocalServerEntry> {
     if !tag.bytes().all(|byte| byte.is_ascii_digit()) {
         return None;
     }
-    // The yes names the endpoint and model it was given for, so it ends when either is edited.
+    // The yes names the endpoint and model it was given for, so it counts only while both match.
     let pictures = section.get(PICTURES).is_some_and(|yes| {
         [ENDPOINT, MODEL]
             .iter()
