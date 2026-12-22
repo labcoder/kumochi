@@ -9,9 +9,9 @@ use kumochi_protocol::message::{
 
 use super::{Applied, Refused, Runs};
 
-/// The keys a sign-in failure explains a named run's failure with, written out here rather than
+/// The keys a sign-in or local server failure explains a named run's failure with, written out here rather than
 /// read from the code under test. `TurnRefused` has no run, so it isn't one.
-const RECONNECT: [ErrorKey; 7] = [
+const RECONNECT: [ErrorKey; 13] = [
     ErrorKey::SessionEnded,
     ErrorKey::AccountRefused,
     ErrorKey::SignInNeeded,
@@ -19,6 +19,12 @@ const RECONNECT: [ErrorKey; 7] = [
     ErrorKey::ClaudeCodeSignedOut,
     ErrorKey::AnthropicKeyRejected,
     ErrorKey::RenewalUnconfirmed,
+    ErrorKey::LocalNotAnswering,
+    ErrorKey::LocalModelGone,
+    ErrorKey::LocalMoved,
+    ErrorKey::LocalUnfinished,
+    ErrorKey::LocalRefused,
+    ErrorKey::LocalUnreadable,
 ];
 
 const MARKER: &str = "kumochi-sentinel-7f3a";

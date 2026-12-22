@@ -41,7 +41,7 @@ fn a_repeat_starts_a_run_whose_turn_the_store_writes_from_the_event() {
                 run,
                 repeats: (EventId(5), RepeatHow::AskAgain),
                 local_default: crate::config::DefaultIntent::Other,
-                local: None,
+                local: Err(crate::coordinator::model_unavailable()),
                 replaced: None,
             }),
             thinking,
@@ -124,7 +124,7 @@ fn a_repeat_behind_a_live_run_writes_its_begin_first_and_leaves_the_run_current(
             run: repeat_run,
             repeats: (EventId(5), RepeatHow::AskAgain),
             local_default: crate::config::DefaultIntent::Other,
-            local: None,
+            local: Err(crate::coordinator::model_unavailable()),
             replaced: None,
         })]),
         "the begin is written while the other run keeps running"

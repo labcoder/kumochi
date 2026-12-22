@@ -131,7 +131,7 @@ fn new_hold_allocates_only_at_submit_with_real_origin_and_no_typed_watermark() {
             text: "exact recognized words".into(),
             screen: None,
             local_default: crate::config::DefaultIntent::Other,
-            local: None,
+            local: Err(crate::coordinator::model_unavailable()),
             replaced: None,
             generation: None,
         })
@@ -733,7 +733,7 @@ fn a_held_turn_stores_its_screen_before_any_build_can_start() {
                 text: "words".into(),
                 screen: held,
                 local_default: crate::config::DefaultIntent::Other,
-                local: None,
+                local: Err(crate::coordinator::model_unavailable()),
                 replaced: None,
                 generation: None,
             })
@@ -1099,7 +1099,7 @@ fn local_arrival(effects: &[Effect]) -> crate::coordinator::LocalArrival {
     effects
         .iter()
         .find_map(|effect| match effect {
-            Effect::Store(StoreOp::BeginTurn { local, .. }) => local.clone(),
+            Effect::Store(StoreOp::BeginTurn { local, .. }) => local.clone().ok(),
             _ => None,
         })
         .expect("a BeginTurn")
@@ -1575,7 +1575,7 @@ fn a_turn_still_queued_behind_an_older_run_is_stored_withdrawn() {
             text: "second".into(),
             screen: Some(HeldScreen::Withdrawn),
             local_default: crate::config::DefaultIntent::Other,
-            local: None,
+            local: Err(crate::coordinator::model_unavailable()),
             replaced: Some(kumochi_protocol::message::WorkingTask { thread: T, run: R }),
             generation: None,
         })),
@@ -1609,7 +1609,7 @@ fn a_turn_still_queued_when_its_run_ends_is_stored_with_no_picture() {
             text: "second".into(),
             screen: Some(HeldScreen::Unsent),
             local_default: crate::config::DefaultIntent::Other,
-            local: None,
+            local: Err(crate::coordinator::model_unavailable()),
             replaced: Some(kumochi_protocol::message::WorkingTask { thread: T, run: R }),
             generation: None,
         })),
@@ -2158,7 +2158,14 @@ fn a_typed_picture_starts_its_run_as_its_read_saw_it() {
         }) => Some((local.clone(), *generation, screen.is_some())),
         _ => None,
     });
-    assert_eq!(begun, Some((None, Some(Generation(5)), true)));
+    assert_eq!(
+        begun,
+        Some((
+            Err(kumochi_protocol::message::ErrorKey::LocalNotAnswering.into()),
+            Some(Generation(5)),
+            true
+        ))
+    );
     assert!(matches!(
         core.current_screen(),
         Some(crate::context::Screen::Picture(..))

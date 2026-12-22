@@ -159,7 +159,7 @@ fn attention_follows_committed_run_boundaries_and_disappears_at_delete() {
             text: "again".into(),
             screen: None,
             local_default: DefaultIntent::Other,
-            local: None,
+            local: Err(kumochi_protocol::message::ErrorKey::LocalOff.into()),
             replaced: None,
             generation: None,
         },

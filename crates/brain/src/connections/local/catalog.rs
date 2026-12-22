@@ -153,10 +153,20 @@ struct Ids(Vec<Entry>);
 
 /// One listed model: its id, and whether its `architecture`, when given, leaves out `image` or
 /// breaks its shape.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 struct Entry {
     id: String,
     text_only: bool,
+}
+
+impl fmt::Debug for Entry {
+    /// The id's length only: it can be a path.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Entry")
+            .field("id", &self.id.len())
+            .field("text_only", &self.text_only)
+            .finish()
+    }
 }
 
 /// What `input_modalities` says: whether it names `image`, when it's given.

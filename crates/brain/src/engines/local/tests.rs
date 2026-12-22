@@ -337,6 +337,35 @@ async fn what_a_chat_body_cannot_carry_is_refused_before_any_connection() {
     }
 }
 
+/// The server's own id reaches it exactly as it listed it, a Windows path included; nothing the
+/// engine prints holds it.
+#[tokio::test]
+async fn a_full_path_id_is_the_requests_model_exactly() {
+    let (listener, endpoint) = listener().await;
+    let server = serve(listener, TEXT);
+    let engine = LocalEngine::new(
+        endpoint,
+        ModelSlug::new(SLUG).expect("slug"),
+        LocalModelId::new(r"C:\Users\Zoë Q\models\m 1.gguf").expect("id"),
+        Budget::default(),
+        Fence::default(),
+    );
+    assert!(!format!("{engine:?}").contains("Zo"), "{engine:?}");
+    let request = request(vec![message(Role::User, "Hi")]);
+    let gate = granting(&request);
+    played(&engine, request, gate, Duration::ZERO).await;
+    let sent = timeout(BOUND, server)
+        .await
+        .expect("served")
+        .expect("server");
+    let sent = String::from_utf8(sent).expect("text");
+    let (_, json) = sent.split_once("\r\n\r\n").expect("a head");
+    assert_eq!(
+        json,
+        r#"{"model":"C:\\Users\\Zoë Q\\models\\m 1.gguf","messages":[{"role":"system","content":"Be brief."},{"role":"user","content":"Hi"}],"stream":true}"#
+    );
+}
+
 /// A task's stored round and the draw offer go out as the wire's documented shape, and a call
 /// streamed in pieces comes back started, in pieces, then ready with its stored item.
 #[tokio::test]
