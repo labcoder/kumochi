@@ -12,7 +12,10 @@ use kumochi_shell_core::svg_check::check;
 use kumochi_shell_core::svg_draw::{
     Cancel, DrawError, Fit, MAX_PIXELS, Picture, SvgWorker, TIME, draw_in_worker, worker_exe,
 };
+use kumochi_shell_core::threads::chat::RowKey;
 use nsh_core::element::{ImageSrc, Owner, Signal, Stored, signal, spawn, stored};
+
+use crate::platform::shell::chat::Stretch;
 
 /// The most pictures kept, and the most bytes of pixels they hold between them.
 const MOST: usize = 8;
@@ -21,6 +24,9 @@ const MOST_BYTES: u32 = 32 * 1024 * 1024;
 const LARGEST: u32 = MAX_PIXELS * 4;
 /// How often a drawing looks again for the worker's slot, which one just ended can still hold.
 const SLOT_LOOK: Duration = Duration::from_millis(50);
+/// The drawings in a row that may find the slot taken, each after waiting [`TIME`] for it. Then
+/// every diagram not yet drawn stays code while the conversation is open.
+const BUSY_TRIES: u8 = 3;
 
 /// What became of a drawing.
 pub(super) enum Drawn {
@@ -55,61 +61,92 @@ impl Shown {
     }
 }
 
-/// One source at one size.
+/// A drawn source at one size.
 struct Kept {
     source: Arc<str>,
     fit: Fit,
-    shown: Option<Shown>,
-    /// The mounted cards at this size; a picture none shows is dropped first.
-    cards: usize,
-    wanted: bool,
+    shown: Shown,
+    /// When it was drawn, and when a card last showed it, by [`Store::tick`].
+    drawn: u64,
     used: u64,
 }
 
+/// A mounted card, and the size it wants once it is laid out.
+struct Card {
+    id: u64,
+    source: Arc<str>,
+    fit: Option<Fit>,
+}
+
+/// A diagram's place: its answer, and how many of the answer's come before it.
+pub(super) type Place = (RowKey, usize);
+
 struct Store {
     draw: Option<Draw>,
-    /// Bumped by every change a card shows.
+    /// Bumped by every change a card shows or waits for.
     changed: Signal<u64>,
-    /// Which stretch of the conversation this is, so nothing from an earlier one lands in it.
-    life: Signal<u64>,
     /// Outlives the card that asked, as the drawing does.
     owner: Owner,
     kept: Vec<Kept>,
-    /// Sources that stay code, and those the person turned back to code, by hash.
+    cards: Vec<Card>,
+    /// Sources that stay code, by hash.
     refused: HashSet<u64>,
-    read: HashSet<u64>,
+    /// The diagrams the person turned back to code.
+    read: HashSet<Place>,
     hasher: RandomState,
+    /// The stretch of the conversation all this is from.
+    stretch: Stretch,
     running: Option<Cancel>,
+    /// Drawings in a row that found the worker's slot taken.
+    busy: u8,
+    /// A card found no room.
+    starved: bool,
     clock: u64,
 }
 
 impl Store {
-    fn at(&mut self, source: &str, fit: Fit) -> Option<&mut Kept> {
-        self.kept
-            .iter_mut()
-            .find(|kept| kept.fit == fit && *kept.source == *source)
-    }
-
     fn tick(&mut self) -> u64 {
         self.clock += 1;
         self.clock
     }
+
+    fn drawn(&self, source: &str, fit: Fit) -> bool {
+        self.kept
+            .iter()
+            .any(|kept| kept.fit == fit && *kept.source == *source)
+    }
+
+    fn settled(&self, source: &str, fit: Fit) -> bool {
+        self.busy >= BUSY_TRIES
+            || self.refused.contains(&self.hasher.hash_one(source))
+            || self.drawn(source, fit)
+    }
+}
+
+/// Which picture a card shows: the one at its size, or the last drawn at another.
+fn face(kept: &[Kept], source: &str, fit: Option<Fit>) -> Option<usize> {
+    kept.iter()
+        .enumerate()
+        .filter(|(_, kept)| *kept.source == *source)
+        .max_by_key(|(_, kept)| (Some(kept.fit) == fit, kept.drawn))
+        .map(|(at, _)| at)
 }
 
 /// Drops the pictures used longest ago that no card shows until one more fits.
-fn room(kept: &mut Vec<Kept>) -> bool {
+fn room(kept: &mut Vec<Kept>, cards: &[Card]) -> bool {
     loop {
-        let sizes = kept.iter().filter_map(|kept| kept.shown.as_ref());
-        let (count, bytes) = sizes.fold((0, 0), |(count, bytes), shown| {
-            (count + 1, bytes + bytes_of(shown.size))
-        });
-        if count < MOST && bytes + LARGEST <= MOST_BYTES {
+        let bytes: u32 = kept.iter().map(|kept| bytes_of(kept.shown.size)).sum();
+        if kept.len() < MOST && bytes + LARGEST <= MOST_BYTES {
             return true;
         }
+        let faces: Vec<_> = cards
+            .iter()
+            .filter_map(|card| face(kept, &card.source, card.fit))
+            .collect();
         let oldest = kept
             .iter()
             .enumerate()
-            .filter(|(_, kept)| kept.cards == 0 && kept.shown.is_some())
+            .filter(|(at, _)| !faces.contains(at))
             .min_by_key(|(_, kept)| kept.used)
             .map(|(at, _)| at);
         let Some(oldest) = oldest else {
@@ -134,13 +171,16 @@ impl Pictures {
         Self(stored(Store {
             draw,
             changed: signal(0),
-            life: signal(0),
             owner: Owner::current(),
             kept: Vec::new(),
+            cards: Vec::new(),
             refused: HashSet::new(),
             read: HashSet::new(),
             hasher: RandomState::new(),
+            stretch: Stretch::default(),
             running: None,
+            busy: 0,
+            starved: false,
             clock: 0,
         }))
     }
@@ -153,137 +193,93 @@ impl Pictures {
         self.0.with(|store| store.changed)
     }
 
-    fn life(self) -> Signal<u64> {
-        self.0.with(|store| store.life)
+    fn change(self) {
+        self.changed().update(|n| *n = n.wrapping_add(1));
     }
 
     /// The picture of `source` at `fit`, or its last one at another size until that is drawn.
     pub(super) fn shown(self, source: &str, fit: Option<Fit>) -> Option<Shown> {
         self.changed().get();
         self.0.with(|store| {
-            let drawn = |kept: &&Kept| kept.shown.is_some() && *kept.source == *source;
-            store
-                .kept
-                .iter()
-                .filter(drawn)
-                .max_by_key(|kept| (Some(kept.fit) == fit, kept.used))
-                .and_then(|kept| kept.shown.clone())
+            let at = face(&store.kept, source, fit)?;
+            Some(store.kept[at].shown.clone())
         })
     }
 
     /// Whether asking for `source` at `fit` can change nothing: it is drawn, or stays code.
     pub(super) fn settled(self, source: &str, fit: Fit) -> bool {
         self.changed().get();
-        self.0.with(|store| {
-            store.refused.contains(&store.hasher.hash_one(source))
-                || store.at(source, fit).is_some_and(|k| k.shown.is_some())
-        })
+        self.0.with(|store| store.settled(source, fit))
     }
 
-    /// Whether the person turned this picture back to its code.
-    pub(super) fn reads_code(self, source: &str) -> bool {
+    /// Whether the person turned this diagram's picture back to its code.
+    pub(super) fn reads_code(self, place: Place) -> bool {
         self.changed().get();
-        self.0
-            .with(|store| store.read.contains(&store.hasher.hash_one(source)))
+        self.0.with(|store| store.read.contains(&place))
     }
 
     /// Shows the code of a picture, or its picture again.
-    pub(super) fn turn(self, source: &str) {
+    pub(super) fn turn(self, place: Place) {
         self.0.with(|store| {
-            let key = store.hasher.hash_one(source);
-            if !store.read.remove(&key) {
-                store.read.insert(key);
+            if !store.read.remove(&place) {
+                store.read.insert(place);
             }
         });
-        self.changed().update(|n| *n += 1);
+        self.change();
     }
 
-    /// Counts a card mounted at this size, and returns what [`Self::release`] takes back.
-    pub(super) fn hold(self, source: &Arc<str>, fit: Fit) -> u64 {
+    /// Counts a mounted card, so the picture it shows isn't dropped, until [`Self::release`] takes
+    /// what this returns.
+    pub(super) fn hold(self, source: &Arc<str>, fit: Option<Fit>) -> u64 {
         self.0.with(|store| {
-            if let Some(kept) = store.at(source, fit) {
-                kept.cards += 1;
-            } else {
-                store.kept.push(Kept {
-                    source: Arc::clone(source),
-                    fit,
-                    shown: None,
-                    cards: 1,
-                    wanted: false,
-                    used: 0,
-                });
-            }
-        });
-        self.life().get()
+            let id = store.tick();
+            store.cards.push(Card {
+                id,
+                source: Arc::clone(source),
+                fit,
+            });
+            id
+        })
     }
 
-    /// Takes back a [`Self::hold`] of `life`, which may make room for a waiting drawing.
-    pub(super) fn release(self, life: u64, source: &str, fit: Fit) {
-        if self.0.try_with(|store| store.life.get_untracked()) != Some(life) {
-            return;
-        }
-        self.0.with(|store| {
+    /// Lets go of a card, which may make the room another waits for.
+    pub(super) fn release(self, id: u64) {
+        let starved = self.0.try_with(|store| {
             let used = store.tick();
-            if let Some(kept) = store.at(source, fit) {
-                kept.cards = kept.cards.saturating_sub(1);
-                kept.used = used;
+            if let Some(at) = store.cards.iter().position(|card| card.id == id) {
+                let card = store.cards.swap_remove(at);
+                if let Some(at) = face(&store.kept, &card.source, card.fit) {
+                    store.kept[at].used = used;
+                }
             }
-            store
-                .kept
-                .retain(|kept| kept.cards > 0 || kept.shown.is_some());
+            std::mem::take(&mut store.starved)
         });
-        self.next();
-    }
-
-    /// Asks for `source` at `fit`, which a card on screen shows.
-    pub(super) fn want(self, source: &str, fit: Fit) {
-        if self.settled(source, fit) {
-            return;
+        if starved == Some(true) {
+            self.change();
         }
-        self.0.with(|store| {
-            if let Some(kept) = store.at(source, fit) {
-                kept.wanted = true;
-            }
-        });
-        self.next();
     }
 
-    /// Drops everything and ends the drawing out, when the conversation is left.
-    pub(super) fn clear(self) {
-        self.0.with(|store| {
-            store.kept.clear();
-            store.refused.clear();
-            store.read.clear();
-            if let Some(cancel) = &store.running {
-                cancel.cancel();
-            }
-        });
-        self.life().update(|n| *n += 1);
-        self.changed().update(|n| *n += 1);
-    }
-
-    /// Starts the next wanted drawing, once none is out and its picture has room.
-    fn next(self) {
+    /// Draws `source` at `fit`, which a card on screen shows, unless a drawing is out or its
+    /// picture has no room. Nothing is queued: the card looks again at the next change.
+    pub(super) fn want(self, source: &Arc<str>, fit: Fit) {
         let started = self.0.with(|store| {
-            if store.running.is_some() || !store.kept.iter().any(|kept| kept.wanted) {
+            if store.running.is_some() || store.settled(source, fit) {
                 return None;
             }
-            if !room(&mut store.kept) {
+            if !room(&mut store.kept, &store.cards) {
+                store.starved = true;
                 return None;
             }
-            let kept = store.kept.iter_mut().find(|kept| kept.wanted)?;
-            kept.wanted = false;
+            let draw = store.draw.clone()?;
             let cancel = Cancel::new();
             store.running = Some(cancel.clone());
-            let (source, fit) = (Arc::clone(&kept.source), kept.fit);
-            Some((store.draw.clone()?, store.owner, source, fit, cancel))
+            Some((draw, store.owner, store.stretch, cancel))
         });
-        let Some((draw, owner, source, fit, cancel)) = started else {
+        let Some((draw, owner, stretch, cancel)) = started else {
             return;
         };
-        let life = self.life().get_untracked();
         let (tell, told) = async_channel::bounded(1);
-        let asked = Arc::clone(&source);
+        let (source, asked) = (Arc::clone(source), Arc::clone(source));
         // A thread that never starts, or ends without a word, drops `tell`, and the block stays code.
         let working = thread::Builder::new()
             .name("diagram".into())
@@ -294,46 +290,61 @@ impl Pictures {
         owner.run(|| {
             drop(spawn(async move {
                 let drawn = told.recv().await.unwrap_or(Drawn::Refused);
-                self.landed(life, source, fit, drawn);
+                self.landed(stretch, source, fit, drawn);
             }));
         });
     }
 
-    fn landed(self, life: u64, source: Arc<str>, fit: Fit, drawn: Drawn) {
-        let current = self.life().get_untracked() == life;
+    fn landed(self, stretch: Stretch, source: Arc<str>, fit: Fit, drawn: Drawn) {
         self.0.with(|store| {
             store.running = None;
-            if !current {
+            if store.stretch != stretch {
                 return;
             }
+            store.busy = match &drawn {
+                Drawn::Unknown => store.busy.saturating_add(1),
+                _ => 0,
+            };
             match drawn {
                 Drawn::Picture(shown) => {
-                    let (used, shown) = (store.tick(), Some(shown));
-                    if let Some(kept) = store.at(&source, fit) {
-                        (kept.shown, kept.used, kept.wanted) = (shown, used, false);
-                    } else {
-                        store.kept.push(Kept {
-                            source,
-                            fit,
-                            shown,
-                            cards: 0,
-                            wanted: false,
-                            used,
-                        });
-                    }
+                    let now = store.tick();
+                    store.kept.push(Kept {
+                        source,
+                        fit,
+                        shown,
+                        drawn: now,
+                        used: now,
+                    });
                 }
                 Drawn::Refused => {
                     let key = store.hasher.hash_one(&*source);
                     store.refused.insert(key);
-                    for kept in store.kept.iter_mut().filter(|k| k.source == source) {
-                        kept.wanted = false;
-                    }
                 }
                 Drawn::Unknown => {}
             }
         });
-        self.changed().update(|n| *n += 1);
-        self.next();
+        self.change();
+    }
+
+    /// Follows the conversation to `stretch`: anything from an earlier one is dropped, and its
+    /// drawing ended, whose answer is then dropped too.
+    pub(super) fn follow(self, stretch: Stretch) {
+        let left = self.0.with(|store| {
+            if std::mem::replace(&mut store.stretch, stretch) == stretch {
+                return false;
+            }
+            store.kept.clear();
+            store.refused.clear();
+            store.read.clear();
+            store.busy = 0;
+            if let Some(cancel) = &store.running {
+                cancel.cancel();
+            }
+            true
+        });
+        if left {
+            self.change();
+        }
     }
 }
 

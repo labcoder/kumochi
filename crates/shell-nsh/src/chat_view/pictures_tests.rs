@@ -8,14 +8,17 @@ use std::time::SystemTime;
 
 use async_channel::Receiver;
 use kumochi_protocol::message::{
-    DataToBrain, DataToShell, EventId, PageEvent, PageEventKind, PageOf, ThreadId,
+    CallOutcome, ClearChatOutcome, DataToBrain, DataToShell, EraseState, EventId, Incarnation,
+    PageEvent, PageEventKind, PageOf, Phase, RunId, ThreadId, Tool, Work,
 };
+use kumochi_shell_core::link::{LinkEvent, LinkHandle, Session};
+use kumochi_shell_core::threads::Threads;
 use kumochi_shell_core::threads::chat::Reading;
 use nsh_core::element::{
     Component, IntoElement, JsEvent, NoEvent, Root, Scope, effect, element_ref,
 };
 use nsh_core::geometry::{Points, Size, point};
-
+use nsh_core::tailwind::state::FOCUSED;
 use nsh_core::time::{Clock, ClockGuard};
 use nsh_core::{
     AccessibilityRole, ApproxTextEngine, Command, Core, EventKind, EventPayload, MountItem, NodeId,
@@ -24,6 +27,7 @@ use nsh_core::{
 
 use super::super::{Conversation, content};
 use super::*;
+use crate::platform::shell::Shell;
 use crate::platform::shell::chat::{Chat, Host, Input, Visit};
 
 const SVG: &str = "<svg viewBox=\"0 0 40 20\"><rect/></svg>";
@@ -79,6 +83,7 @@ impl Component for App {
 }
 
 struct Mounted {
+    shell: Shell,
     core: Core<ApproxTextEngine>,
     clock: Clock,
     _time: ClockGuard,
@@ -100,36 +105,28 @@ impl Mounted {
 
     /// The same, with the pictures `switch` leaves on.
     fn drawing(answers: &[&str], switch: fn(Draw) -> Option<Draw>) -> Self {
-        let chat = Chat::default();
+        let events = (1..).zip(answers).map(|(id, text)| PageEvent {
+            id: EventId(id),
+            created_ms: 0,
+            run: None,
+            kind: PageEventKind::AssistantText,
+            text: (*text).to_owned(),
+            cut: false,
+        });
+        Self::of(events.collect(), switch)
+    }
+
+    /// The conversation of `events`, oldest first.
+    fn of(mut events: Vec<PageEvent>, switch: fn(Draw) -> Option<Draw>) -> Self {
+        events.reverse();
+        let mut shell = Shell::new(LinkHandle::detached());
+        let _ = shell.apply(LinkEvent::Connected(Session::detached(1, Incarnation(1))));
+        let chat = shell.chat.clone();
         chat.fixture_update(|threads, runs| {
             runs.settings(MAIN);
             threads.connected();
             threads.show_for(Some(MAIN));
-            for message in threads.requests() {
-                if let DataToBrain::PageRequest {
-                    request,
-                    page: PageOf::Events { thread, .. },
-                } = message
-                {
-                    let events = (1..).zip(answers).map(|(id, text)| PageEvent {
-                        id: EventId(id),
-                        created_ms: 0,
-                        run: None,
-                        kind: PageEventKind::AssistantText,
-                        text: (*text).to_owned(),
-                        cut: false,
-                    });
-                    let mut events: Vec<_> = events.collect();
-                    events.reverse();
-                    let page = DataToShell::Page {
-                        request,
-                        thread,
-                        events,
-                        next: None,
-                    };
-                    threads.receive(page, 1);
-                }
-            }
+            serve(threads, &events);
         });
         chat.fixture_input(&Input::Enter);
         let (ask, asked) = mpsc::channel();
@@ -155,6 +152,7 @@ impl Mounted {
         core.set_tokens(crate::ui::theme::tokens().expect("product theme"));
         core.mount_root(&Root::new::<App>(|| ()));
         let mut mounted = Self {
+            shell,
             core,
             clock,
             _time: time,
@@ -283,6 +281,12 @@ impl Mounted {
         self.settle();
     }
 
+    fn ask<R: 'static>(&mut self, ask: impl FnOnce(Conversation) -> R + 'static) -> R {
+        let (tell, told) = mpsc::channel();
+        self.tell(move |conversation, _| drop(tell.send(ask(conversation))));
+        told.recv().expect("it answers at once")
+    }
+
     fn scroll_to(&mut self, y: f32) {
         self.tell(|conversation, _| conversation.reading.set(Reading::Paused));
         let list = self.list();
@@ -338,6 +342,25 @@ impl Mounted {
         let id = around.into_iter().find(button).expect("a button reads it");
         assert!(self.props[&id].focus_stop(true), "Tab stops at {label}");
         Some(id)
+    }
+}
+
+/// Answers every read of the history with `events`, newest first.
+fn serve(threads: &mut Threads, events: &[PageEvent]) {
+    for message in threads.requests() {
+        if let DataToBrain::PageRequest {
+            request,
+            page: PageOf::Events { thread, .. },
+        } = message
+        {
+            let page = DataToShell::Page {
+                request,
+                thread,
+                events: events.to_vec(),
+                next: None,
+            };
+            threads.receive(page, 1);
+        }
     }
 }
 
@@ -474,59 +497,334 @@ fn drawings_go_one_at_a_time() {
     assert_eq!(m.images.len(), 2);
 }
 
-#[test]
-fn leaving_the_conversation_ends_its_drawing_and_drops_its_pictures() {
+/// Two answers, one drawn and shown and one still being drawn, in a conversation no host shows.
+fn hidden() -> (Mounted, Asked) {
     let other = SVG.replace("40", "50");
     let mut m = Mounted::new(&[&fenced(SVG), &fenced(&other)]);
     let first = m.next();
     m.answer(first, picture([40, 20], None));
     let out = m.next();
     assert_eq!(m.images.len(), 1);
+    m.shell.chat.fixture_input(&Input::Leave);
+    m.tell(|_, active| active.set(false));
+    (m, out)
+}
 
-    m.tell(|conversation, _| conversation.pictures.clear());
-    assert!(m.images.is_empty());
+/// Lets the shell hear `event`, and the view what the shell's pump would post of it.
+fn hear(m: &mut Mounted, event: LinkEvent) {
+    m.shell.chat.take_change();
+    let _ = m.shell.apply(event);
+    assert!(m.shell.chat.take_change(), "a hidden view is told too");
+    m.tell(|conversation, _| conversation.changed());
+}
+
+/// Checks that nothing from before is kept, `out`'s late picture included.
+fn forgotten(m: &mut Mounted, out: Asked) {
+    let keeps = |m: &mut Mounted| {
+        m.ask(|conversation| {
+            let Pictures(store) = conversation.pictures;
+            store.with(|store| store.kept.len())
+        })
+    };
+    assert_eq!(keeps(m), 0);
     assert!(out.cancel.cancelled(), "the worker is ended");
     m.answer(out, picture([50, 20], None));
-    assert!(
-        m.images.is_empty(),
-        "an old drawing never lands in a new visit"
+    assert_eq!(keeps(m), 0, "a late picture is thrown away");
+    assert!(m.images.is_empty());
+}
+
+#[test]
+fn a_cleared_chat_keeps_no_picture_even_while_hidden() {
+    let (mut m, out) = hidden();
+    m.shell.chat.fixture_update(|_, runs| {
+        assert_eq!(runs.confirm_clear_main_chat(|_| true), Ok(()));
+    });
+    let cleared = LinkEvent::MainChatCleared {
+        generation: 1,
+        request: 1,
+        thread: MAIN,
+        outcome: ClearChatOutcome::CleanupPending { last_run: None },
+    };
+    hear(&mut m, cleared);
+    forgotten(&mut m, out);
+}
+
+#[test]
+fn an_erase_keeps_no_picture_even_while_hidden() {
+    let (mut m, out) = hidden();
+    let erasing = LinkEvent::ProfileErase {
+        generation: 1,
+        request: None,
+        state: EraseState::Erasing,
+        maintenance: true,
+    };
+    hear(&mut m, erasing);
+    forgotten(&mut m, out);
+}
+
+#[test]
+fn hiding_the_host_starts_no_drawing_after_the_one_out() {
+    let other = SVG.replace("40", "50");
+    let mut m = Mounted::new(&[&fenced(SVG), &fenced(&other)]);
+    let out = m.next();
+    m.look();
+    m.tell(|_, active| active.set(false));
+    m.answer(out, picture([40, 20], None));
+    m.asks_nothing();
+    m.tell(|_, active| active.set(true));
+    let second = m.next();
+    m.answer(second, picture([50, 20], None));
+    assert_eq!(m.images.len(), 2);
+}
+
+#[test]
+fn a_worker_that_stays_busy_is_tried_three_times() {
+    let mut m = Mounted::new(&[&fenced(SVG)]);
+    for _ in 0..3 {
+        let asked = m.next();
+        m.answer(asked, Drawn::Unknown);
+    }
+    m.asks_nothing();
+    assert!(m.says("<rect/>"));
+}
+
+#[test]
+fn an_answers_first_two_svgs_are_drawn_however_work_splits_it() {
+    let svg = |n: u64| format!("<svg viewBox=\"0 0 4{n} 20\"><rect/></svg>");
+    let said = |id, run, text: String| PageEvent {
+        id: EventId(id),
+        created_ms: 0,
+        run: Some(RunId(run)),
+        kind: PageEventKind::AssistantText,
+        text,
+        cut: false,
+    };
+    let work = |id| PageEvent {
+        kind: PageEventKind::ToolCall {
+            call: 0,
+            tool: Tool::Draw,
+            outcome: CallOutcome::Done,
+        },
+        ..said(id, 1, String::new())
+    };
+    let mut m = Mounted::of(
+        vec![
+            said(1, 1, fenced(&svg(1))),
+            work(2),
+            said(3, 1, fenced("<svg><script/></svg>")),
+            work(4),
+            said(5, 1, fenced(&svg(5))),
+            said(6, 2, fenced(&svg(6))),
+        ],
+        Some,
+    );
+    m.core
+        .set_viewport(Size::new(Points(480.0), Points(1_200.0)));
+    m.settle();
+    let mut asked = Vec::new();
+    for _ in 0..3 {
+        let next = m.next();
+        asked.push(next.source.clone());
+        m.answer(next, Drawn::Refused);
+    }
+    m.asks_nothing();
+    asked.sort_unstable();
+    assert_eq!(
+        asked,
+        [svg(1), svg(6), "<svg><script/></svg>".to_owned()],
+        "a refused one counts, and the next answer counts its own"
     );
 }
 
-fn kept(source: usize, cards: usize, size: [u32; 2]) -> Kept {
+#[test]
+fn an_answer_just_written_counts_its_svgs_once_history_takes_its_rows() {
+    let run = RunId(7);
+    let svgs = ["40", "50", "60"].map(|wide| SVG.replace("40", wide));
+    let mut m = Mounted::new(&["Earlier"]);
+    m.core
+        .set_viewport(Size::new(Points(480.0), Points(1_200.0)));
+    m.tell(|_, active| active.set(false));
+    let parts = svgs.clone().map(|svg| fenced(&svg));
+    let texts = parts.clone();
+    m.shell.chat.fixture_update(|_, runs| {
+        runs.apply_state(run, MAIN, Phase::Answering, None);
+        for (call, text) in (0..).zip(texts) {
+            let tool = Tool::Draw;
+            let outcome = CallOutcome::Done;
+            for work in [
+                Work::CallStarted { call, tool },
+                Work::CallEnded { call, outcome },
+            ] {
+                runs.apply_data(DataToShell::Work { run, work }, 1);
+            }
+            let delta = text.into();
+            runs.apply_data(DataToShell::AssistantText { run, delta }, 1);
+        }
+    });
+    m.tell(|conversation, _| conversation.changed());
+    m.shell.chat.fixture_update(|threads, runs| {
+        runs.apply_state(run, MAIN, Phase::Done, None);
+        runs.apply_data(DataToShell::RunEnd { run }, 1);
+        threads.settled(MAIN, run);
+        threads.run_state(MAIN);
+        let event = |id, kind, text| PageEvent {
+            id: EventId(id),
+            created_ms: 0,
+            run: Some(run),
+            kind,
+            text,
+            cut: false,
+        };
+        let mut events = Vec::new();
+        for (n, text) in (0..).zip(parts) {
+            let call = PageEventKind::ToolCall {
+                call: n,
+                tool: Tool::Draw,
+                outcome: CallOutcome::Done,
+            };
+            let id = u64::from(n) * 2 + 2;
+            events.insert(0, event(id, call, String::new()));
+            events.insert(0, event(id + 1, PageEventKind::AssistantText, text));
+        }
+        serve(threads, &events);
+    });
+    m.tell(|conversation, _| conversation.changed());
+    let live = m.ask(|conversation| conversation.page.with(|page| page.alias.is_some()));
+    assert!(live, "the list keeps the live rows' keys");
+    m.tell(|_, active| active.set(true));
+    let mut asked = Vec::new();
+    for _ in 0..2 {
+        let next = m.next();
+        asked.push(next.source.clone());
+        m.answer(next, Drawn::Refused);
+    }
+    m.asks_nothing();
+    asked.sort_unstable();
+    assert_eq!(asked, svgs[..2]);
+}
+
+#[test]
+fn a_reader_hears_a_picture_by_its_name_and_its_code_once_shown() {
+    let mut m = Mounted::new(&[&format!("Before\n\n{}\n\nAfter", fenced(SVG))]);
+    let heard = |m: &Mounted| {
+        let labels = m.props.values().filter_map(|props| {
+            let label = props.accessibility.label.as_deref()?;
+            label.contains("Before").then(|| label.to_owned())
+        });
+        let [label] = labels.collect::<Vec<_>>().try_into().expect("one message");
+        label
+    };
+    let code = format!("Kumo: Before\n\n{SVG}\n\nAfter");
+    let asked = m.next();
+    assert_eq!(heard(&m), code);
+    m.answer(asked, picture([40, 20], Some("How it travels")));
+    assert_eq!(heard(&m), "Kumo: Before\n\nHow it travels\n\nAfter");
+    m.press("Show code");
+    assert_eq!(heard(&m), code);
+    m.press("Show picture");
+    assert_eq!(heard(&m), "Kumo: Before\n\nHow it travels\n\nAfter");
+}
+
+#[test]
+fn a_picture_waits_for_the_focus_to_leave_the_code_it_replaces() {
+    let mut m = Mounted::new(&[&fenced(SVG)]);
+    let asked = m.next();
+    let copy = m.named(AccessibilityRole::Button, "Copy code").unwrap();
+    m.core.set_states(copy, FOCUSED);
+    m.settle();
+    m.answer(asked, picture([40, 20], None));
+    assert!(m.images.is_empty() && m.props.contains_key(&copy));
+    assert_eq!(m.button("Show code"), None);
+
+    m.core.set_states(copy, 0);
+    m.settle();
+    assert_eq!(m.images.len(), 1);
+    assert!(!m.says("<rect/>"));
+}
+
+#[test]
+fn show_code_turns_one_of_two_identical_diagrams() {
+    let twice = format!("{}\n\n{}", fenced(SVG), fenced(SVG));
+    let mut m = Mounted::new(&[&twice, &fenced(SVG)]);
+    let asked = m.next();
+    m.answer(asked, picture([40, 20], None));
+    m.asks_nothing();
+    assert_eq!(m.images.len(), 3, "one drawing serves them all");
+    m.press("Show code");
+    assert_eq!(m.images.len(), 2);
+    m.press("Show picture");
+    assert_eq!(m.images.len(), 3);
+}
+
+#[test]
+fn a_resized_card_keeps_its_old_picture_until_the_new_one_lands() {
+    let mut m = Mounted::new(&[&fenced(SVG)]);
+    let asked = m.next();
+    let old = asked.fit;
+    m.answer(asked, picture([40, 20], None));
+    m.core.set_viewport(Size::new(Points(400.0), Points(300.0)));
+    m.settle();
+    let asked = m.next();
+    assert_ne!(asked.fit, old);
+    assert_eq!(m.images.values().collect::<Vec<_>>(), [&[40, 20]]);
+    m.answer(asked, picture([30, 15], None));
+    assert_eq!(m.images.values().collect::<Vec<_>>(), [&[30, 15]]);
+}
+
+fn boxed(side: u32) -> Fit {
+    Fit::new([side, side], 1.0).unwrap()
+}
+
+fn kept(source: usize, fit: Fit, size: [u32; 2]) -> Kept {
     let Drawn::Picture(shown) = picture(size, None) else {
         unreachable!("a picture");
     };
+    let at = source.try_into().unwrap();
     Kept {
         source: source.to_string().into(),
-        fit: Fit::new([1, 1], 1.0).unwrap(),
-        shown: Some(shown),
-        cards,
-        wanted: false,
-        used: source.try_into().unwrap(),
+        fit,
+        shown,
+        drawn: at,
+        used: at,
+    }
+}
+
+fn on_card(source: usize, fit: Fit) -> Card {
+    Card {
+        id: 0,
+        source: source.to_string().into(),
+        fit: Some(fit),
     }
 }
 
 fn left(store: &[Kept]) -> Vec<&str> {
-    store.iter().map(|kept| &*kept.source).collect()
+    let mut names: Vec<_> = store.iter().map(|kept| &*kept.source).collect();
+    names.sort_unstable();
+    names
 }
 
 #[test]
-fn room_drops_the_picture_unseen_longest_and_never_one_on_a_card() {
-    let mut store = Vec::new();
-    store.extend((0..MOST).map(|n| kept(n, usize::from(n == 0), [1, 1])));
-    assert!(room(&mut store));
-    let mut names = left(&store);
-    names.sort_unstable();
-    assert_eq!(names, ["0", "2", "3", "4", "5", "6", "7"]);
-    assert!(room(&mut store), "seven leave room for one");
+fn room_drops_the_picture_unseen_longest_and_never_one_a_card_shows() {
+    let mut store: Vec<_> = (0..MOST).map(|n| kept(n, boxed(1), [1, 1])).collect();
+    // Card 0 was resized: it shows the old size until the new one is drawn.
+    let mut cards = vec![on_card(0, boxed(2))];
+    assert!(room(&mut store, &cards));
+    assert_eq!(left(&store), ["0", "2", "3", "4", "5", "6", "7"]);
+    assert!(room(&mut store, &cards), "seven leave room for one");
     assert_eq!(store.len(), MOST - 1);
 
-    for kept in &mut store {
-        kept.cards = 1;
-    }
-    store.push(kept(9, 1, [1, 1]));
-    assert!(!room(&mut store), "every picture is on a card");
+    store.push(kept(0, boxed(2), [1, 1]));
+    assert!(room(&mut store, &cards));
+    assert!(
+        store
+            .iter()
+            .all(|kept| *kept.source != *"0" || kept.fit == boxed(2)),
+        "the old size goes once the new one shows"
+    );
+
+    store.push(kept(9, boxed(1), [1, 1]));
+    cards.extend((2..10).map(|n| on_card(n, boxed(1))));
+    assert!(!room(&mut store, &cards), "every picture is on a card");
     assert_eq!(store.len(), MOST);
 }
 
@@ -534,11 +832,11 @@ fn room_drops_the_picture_unseen_longest_and_never_one_on_a_card() {
 fn room_counts_bytes_with_the_largest_picture_still_to_come() {
     assert_eq!((LARGEST, MOST_BYTES), (8_000_000, 33_554_432));
     let spare = (MOST_BYTES - LARGEST) / 4;
-    let mut store = Vec::new();
-    store.push(kept(0, 1, [spare, 1]));
-    assert!(room(&mut store), "exactly full");
-    store.push(kept(1, 1, [1, 1]));
-    assert!(!room(&mut store), "one pixel over");
+    let cards = [on_card(0, boxed(1)), on_card(1, boxed(1))];
+    let mut store = vec![kept(0, boxed(1), [spare, 1])];
+    assert!(room(&mut store, &cards), "exactly full");
+    store.push(kept(1, boxed(1), [1, 1]));
+    assert!(!room(&mut store, &cards), "one pixel over");
 }
 
 #[test]

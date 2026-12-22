@@ -2151,7 +2151,9 @@ anything reads the focus.
 #### Diagram pictures
 
 Off until `DIAGRAM_PICTURES` turns on. Then a settled answer's first two finished SVGs show as
-pictures; Mermaid and everything else stay code.
+pictures; Mermaid and everything else stay code. They count as written, across all the rows work
+splits an answer into and with the refused ones, whichever row mounts first. A row counts nothing
+while its answer's first rows may not be loaded, and an SVG in a footnote stays code.
 
 ```mermaid
 flowchart LR
@@ -2165,22 +2167,28 @@ flowchart LR
 
 - **Nothing starts early.** A card shows its code block and asks for a picture only when its box
   overlaps the list on an active host. It looks 150 ms after the list moves, its contents or width
-  change or a drawing ends, not at each step of a scroll.
+  change or a drawing ends, not at each step of a scroll. Nothing is queued, so a card that was
+  hidden or scrolled away meanwhile starts nothing.
 - **The size** is the card's width less the plate's room and at most 560 points tall, in the
   display's pixels, never over the SVG's own size. After a resize the last picture stays, scaled,
   until the new one lands.
 - **`Pictures`** belongs to the conversation, so the panel and the window share it. It keys a picture
   by source and size, keeps at most 8 and 32 MiB, counting the largest picture still to come, and
-  drops the one unseen longest, never one on a mounted card. With no room, the block waits as code.
+  drops the one unseen longest, never the one a mounted card shows, the old size included. With no
+  room, a card waits as it is until another goes.
 - **A refusal** (the check, the worker, its deadline or its start) is remembered by the source's
-  hash, so scrolling never tries again. A cancelled drawing, or one that found the worker's slot
-  still taken, is asked for again.
-- **Leaving the conversation** drops the pictures and cancels the drawing out. What a cancelled one
-  still returns belongs to an earlier life and is dropped.
+  hash, so scrolling never tries again. A drawing that found the worker's slot still taken is asked
+  for again; after three in a row, what isn't drawn stays code while the conversation is open.
+- **Leaving the conversation** drops the pictures and cancels the drawing out. So do a cleared chat,
+  a lost connection and an erase, which `Model::forget` marks and tells even a hidden view. What a
+  cancelled drawing still returns belongs to an earlier `Chat::stretch` and is dropped.
 - **The plate** is white in both looks, since a diagram's ink is usually black on nothing, with the
-  card's corner and border. The picture is an Image named by the SVG's title, or Diagram.
+  card's corner and border. The picture is an Image named by the SVG's title, or Diagram. The
+  message's own name says that in place of the code, which it reads only while the card shows it.
+- **The focus** inside the code, on Copy code, holds the picture back until it leaves.
 - **Show code** is an ordinary button Tab reaches. It turns the card back to its code block, with
-  its Copy code, and becomes Show picture; the choice lasts as long as the conversation.
+  its Copy code, and becomes Show picture. The choice is that one diagram's and lasts as long as the
+  conversation.
 
 #### Issue cards
 

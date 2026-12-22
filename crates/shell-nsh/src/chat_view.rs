@@ -178,6 +178,7 @@ impl Conversation {
 
     fn with_pictures(chat: Chat, pictures: Pictures) -> Self {
         let page = signal(Self::page(&chat));
+        pictures.follow(chat.stretch());
         let today = signal(chat.day(now_ms()));
         Self {
             page,
@@ -244,6 +245,8 @@ impl Conversation {
     }
 
     pub(crate) fn changed(self) {
+        // Before any frame, which a hidden host doesn't draw.
+        self.pictures.follow(self.chat.with(|chat| chat.stretch()));
         let (life, writing) = self.chat.with(|chat| (chat.reading_life(), chat.writing()));
         if life.is_none()
             || self
@@ -289,7 +292,6 @@ impl Conversation {
                 self.known_end.replace(None);
                 self.reading.set(Reading::Following);
                 self.passage.replace(None);
-                self.pictures.clear();
             } else {
                 if let Some(alias) = page.alias.as_ref().filter(|alias| {
                     self.page
