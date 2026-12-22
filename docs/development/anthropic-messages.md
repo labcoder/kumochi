@@ -350,9 +350,11 @@ the recipient's image fact and that every private scene its digest lists is stil
 and eligible. A true Key continuation (not a standalone inline compaction rewrite) validates the
 original round-1 carried private scenes and latched authority instead of round 2's fresh digest,
 because the continuation resends round 1's held prefix verbatim.
-A listed scene that a clear, or closing its card, takes off the screen is no longer checked: that
-recipient already has it, so the answer goes on and the resent prefix still lists it. Losing the
-image fact, the sign-in or screen sharing afterwards still stops the run.
+A listed scene that the user or the shell clears, or whose card the user closes, is no longer
+checked if it was still as it was listed: that recipient already has it, so the answer goes on and
+the resent prefix still lists it. One that had already changed, failed, been replaced or been pushed
+out keeps stopping the run, whatever clears it afterwards, as does losing the image fact, the
+sign-in or screen sharing.
 The granted send carries a revocable grant too, checked before every write and flush poll in
 `ModelConn::upload` (zero request bytes are written if closed before the first admission; bytes
 already admitted into TLS or kernel buffers cannot be recalled), and closes when the image fact,

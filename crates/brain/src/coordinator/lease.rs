@@ -14,9 +14,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
-use kumochi_protocol::message::{
-    ConnectionKind, Deleted, Effort, HeldScreen, RunId, SceneId, ThreadId,
-};
+use kumochi_protocol::message::{ConnectionKind, Deleted, Effort, HeldScreen, RunId, ThreadId};
 use tokio::time::Instant;
 
 use super::availability::sign_in_needed;
@@ -127,10 +125,11 @@ pub(super) struct KeyDigest {
 }
 
 impl KeyDigest {
-    /// Stops watching the scenes the user or the shell took off the screen. That withdraws nothing
-    /// from the recipient, which was already sent them.
-    pub(super) fn dismissed(&mut self, cleared: impl Fn(SceneId) -> bool) {
-        self.scenes.retain(|held| !cleared(held.scene));
+    /// Stops watching the scenes in `left`, which the user or the shell took off the screen from
+    /// these states: the recipient was already sent them, so that withdraws nothing. One that had
+    /// changed since it was listed stays, and as it's gone it stops every later continuation.
+    pub(super) fn dismissed(&mut self, left: &[crate::drawing::PrivateScene]) {
+        self.scenes.retain(|listed| !left.contains(listed));
     }
 }
 
@@ -337,8 +336,8 @@ impl Coordinator {
     }
 
     /// Whether the protected digest carried in `run`'s first Key request never lost authority since
-    /// round 1 was granted, and every scene it listed is still live and unchanged, or was cleared
-    /// or closed.
+    /// round 1 was granted, and every scene it listed is still live and unchanged, or was until it
+    /// was cleared or closed.
     fn key_digest_current(
         &self,
         run: &super::Run,

@@ -237,7 +237,8 @@ sequenceDiagram
   screen scenes and drops private overlays out of outbound digests while leaving them visible
   locally), when a carried drawing changes or queues a failed cut, when the run ends, or, on a
   true key continuation (not a standalone inline rewrite), when any round-1 carried private scene
-  changes, leaves other than by a clear or its card being closed, or loses authority in between.
+  changes, loses authority or leaves in between. Leaving by the user's or the shell's clear, or by
+  its card being closed, doesn't count if it was still unchanged then.
   Claude Code writes a digest-carrying text seed through the same granted chunks as its pictured seed, so the grant
   admits each chunk and the send counts as written. Because a launch resends its written digest on every native turn,
   turning showing the screen off ends a run that holds a Claude Code digest grant, written or not.

@@ -463,7 +463,8 @@ impl Drawing {
             && state.revision() == revision
             && state.cut_revision() == cut_revision
         {
-            out.dismissed.push(scene);
+            out.dismissed
+                .extend(self.listable(|closed| closed == scene));
             self.clear_scenes(&[scene], out);
         }
     }

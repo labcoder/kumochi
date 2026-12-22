@@ -234,8 +234,8 @@ pub struct Output {
     pub effects: Vec<Effect>,
     /// Calls that ended.
     pub calls: Vec<CallEnd>,
-    /// Scenes whose card the user closed, at the revision they were at.
-    pub dismissed: Vec<SceneId>,
+    /// Scenes whose card the user closed, as a digest could list them just before.
+    pub(crate) dismissed: Vec<PrivateScene>,
 }
 
 /// The drawing system's state.

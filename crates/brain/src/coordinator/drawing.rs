@@ -317,7 +317,7 @@ impl Coordinator {
     }
 
     fn apply_drawing_output(&mut self, output: Output, effects: &mut Vec<Effect>) {
-        self.dismiss_from_key_digest(|scene| output.dismissed.contains(&scene));
+        self.dismiss_from_key_digest(&output.dismissed);
         for effect in output.effects {
             if let Effect::Data(message) = &effect
                 && let Some(thread) = scene_id(message).and_then(|scene| self.drawing.thread(scene))
@@ -613,15 +613,21 @@ impl Coordinator {
         }
     }
 
-    /// Scenes were cleared or closed: a live run whose first round listed one goes on without
-    /// watching it.
-    pub(super) fn dismiss_from_key_digest(&mut self, cleared: impl Fn(SceneId) -> bool) {
+    /// The user or the shell clears the scenes `cleared` picks, which are still as they were.
+    pub(super) fn clears_from_key_digest(&mut self, cleared: impl Fn(SceneId) -> bool) {
+        let left = self.drawing.listable(cleared);
+        self.dismiss_from_key_digest(&left);
+    }
+
+    /// Scenes left the screen from these states: a live run whose first round listed one so goes
+    /// on without watching it.
+    fn dismiss_from_key_digest(&mut self, left: &[crate::drawing::PrivateScene]) {
         if let Some(carried) = self
             .current
             .live_mut()
             .and_then(|run| run.key_digest.as_mut())
         {
-            carried.dismissed(cleared);
+            carried.dismissed(left);
         }
     }
 

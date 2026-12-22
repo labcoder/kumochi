@@ -1675,12 +1675,12 @@ impl Coordinator {
                 }
             }
             Input::Clear { scenes } => {
-                self.dismiss_from_key_digest(|scene| scenes.contains(&scene));
+                self.clears_from_key_digest(|scene| scenes.contains(&scene));
                 self.drawing_clear(scenes.clone(), &mut effects);
                 self.clear(&scenes, &mut effects);
             }
             Input::ClearScenes { scenes } => {
-                self.dismiss_from_key_digest(|scene| scenes.contains(&scene));
+                self.clears_from_key_digest(|scene| scenes.contains(&scene));
                 let input = crate::drawing::Input::ClearScenes {
                     scenes: scenes.clone(),
                 };
@@ -1690,7 +1690,7 @@ impl Coordinator {
             Input::ScenesCleared { scenes, ok: true } => self.cleared(&scenes),
             Input::ScenesCleared { scenes, ok: false } => self.clear_failed(&scenes),
             Input::ClearVisible => {
-                self.dismiss_from_key_digest(|_| true);
+                self.clears_from_key_digest(|_| true);
                 self.drawing_input(crate::drawing::Input::ClearVisible, &mut effects)?;
                 self.clear_visible(&mut effects);
             }

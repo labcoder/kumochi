@@ -3508,17 +3508,40 @@ fn a_key_continuation_validates_round_one_scenes_and_latched_authority() {
     use crate::drawing::{Input as DrawInput, Reply, Write};
     use kumochi_protocol::message::{ConnectionKind::AnthropicKey, RunId, SceneId};
 
-    let cases = [
-        ("intact_with_new_scene", true),
-        ("scene_a_failed", false),
-        ("scene_a_edited", false),
-        ("scene_a_replaced", false),
-        ("scene_a_evicted", false),
-        ("fact_drop_and_return", false),
+    type Leaves = fn(SceneId) -> Input;
+    let clear: Leaves = |scene| Input::Clear {
+        scenes: vec![scene],
+    };
+    let named: Leaves = |scene| Input::ClearScenes {
+        scenes: vec![scene],
+    };
+    let visible: Leaves = |_| Input::ClearVisible;
+    // At the revision the edit left it at.
+    let close: Leaves = |scene| {
+        Input::Drawing(DrawInput::Dismiss {
+            scene,
+            revision: 2,
+            cut_revision: 0,
+        })
+    };
+    let cases: [(&str, &[Leaves], bool); 6] = [
+        ("intact_with_new_scene", &[], true),
+        ("scene_a_failed", &[clear, named, visible], false),
+        ("scene_a_edited", &[clear, named, visible, close], false),
+        ("scene_a_replaced", &[clear, named, visible], false),
+        ("scene_a_evicted", &[clear, named, visible], false),
+        ("fact_drop_and_return", &[clear, named, visible], false),
     ];
+    // Each case alone, then with scene A taken off the screen after it: too late to excuse it.
+    let cases = cases.into_iter().flat_map(|(case, leaves, should_grant)| {
+        std::iter::once(None)
+            .chain(leaves.iter().map(Some))
+            .enumerate()
+            .map(move |(at, leave)| (case, at, leave, should_grant))
+    });
 
-    for (case, should_grant) in cases {
-        let scratch = Scratch::new(&format!("key-cont-prefix-{case}"));
+    for (case, at, leave, should_grant) in cases {
+        let scratch = Scratch::new(&format!("key-cont-prefix-{case}-{at}"));
         let (mut core, mut store, snapshot, recipient, scene_a) =
             seed_private_overlay_only(&scratch, AnthropicKey);
         let next = RunId(R.0 + 1);
@@ -3700,6 +3723,12 @@ fn a_key_continuation_validates_round_one_scenes_and_latched_authority() {
                 .unwrap();
             }
             _ => unreachable!(),
+        }
+        let case = format!("{case}, {at}");
+        if let Some(leave) = leave {
+            core.handle(leave(scene_a)).unwrap();
+            let left = core.drawing.digest(T);
+            assert!(!left.as_str().contains("digest_copy_private"), "{case}");
         }
 
         let effects = core
