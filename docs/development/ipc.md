@@ -1537,7 +1537,8 @@ block. Once connected, each pipe gets a writer thread and data gets a reader thr
 thread sends on bounded channels and never waits: with no connection or a full channel the send
 fails at once, so a typed turn shows it wasn't sent, and `Stop` or `ClearDrawing` is logged as
 unsent after its local effect already happened. `DismissDrawing` is a one-shot request: if the
-queue refuses it, the shell leaves the connection and the drawing alone and does not retry.
+queue refuses it, the shell leaves the connection and the drawing alone. A later step or cut of the
+scene says the brain didn't take it, and the shell then asks once more at the newest revision.
 
 After `EraseProfile` on an ordinary connection, the link takes only `Quitting` there until the
 answer to that request is `Busy`, `Failed`, `TooOld` or `SettingsUnreadable`, which change nothing else. It owes the
@@ -2010,7 +2011,7 @@ tags and bytes do not change. Mixed builds still fail their build-id handshake.
 | Control, brain to shell | `DrawingNotReturned` | A run whose `done` outcome is stored called `draw`, and the shell refused every step it committed, if any; fixed localized feedback for its thread/run. |
 | Control, shell to brain | `SceneFailed` | A terminal whole-scene refusal, distinct from a user clear; the brain already owns its originating run/thread. |
 | Control, shell to brain | `SceneSkipped { scene }` | The shell skipped a screen scene because the user's screen may have changed since its picture, so nothing of it was shown. Appended as tag 31, after `ScreenRelease`; it carries only the id. |
-| Control, shell to brain | `DismissDrawing { scene, revision, cut_revision }` | Appended. Retires one overlay card only if its commit and cut revisions still match. Success uses `ScenesRemoved`; stale requests do nothing. |
+| Control, shell to brain | `DismissDrawing { scene, revision, cut_revision }` | Appended. Retires one overlay card only if its commit and cut revisions still match. Success uses `ScenesRemoved`; stale requests do nothing, and the scene's next step or cut tells the shell. |
 | Control, shell to brain | `ClearScenes { scene_ids }` | Appended as tag 50. The shell's own clear of exactly these scenes, whatever their revisions; see [Scenes and recovery](#scenes-and-recovery). |
 
 The brain checks a dismissal after older queued drawing work. A newer commit or cut invalidates

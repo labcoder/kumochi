@@ -91,8 +91,8 @@ and ranges: Kumochi does not calculate the function or guarantee its mathematics
 
 To take down one drawing or screen mark and keep the rest, open the typing panel and choose
 **Dismiss one…**. Point at it without clicking and press Enter, or Tab to the list and choose it
-there. If something is moving or changing, use the list: pointing needs a still picture. Esc closes
-the picker and dismisses nothing.
+there. The list also works while drawings move or are still being drawn; pointing needs a still
+picture. Esc closes the picker and dismisses nothing.
 
 Drawings appear on the main display, over your other windows. They never take focus or catch
 clicks, so the app underneath keeps working. While one is on screen, Esc clears it

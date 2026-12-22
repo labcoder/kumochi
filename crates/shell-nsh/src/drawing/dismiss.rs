@@ -23,8 +23,8 @@ pub(crate) struct Offer {
     /// Why the choice before this offer took nothing.
     refused: Option<Refused>,
     pub(crate) targets: Vec<(DismissTarget, Option<Text>)>,
-    /// The revisions each target was listed at.
-    revisions: Vec<(u32, u32)>,
+    /// Each target's `Presenter::dismiss_birth`, which a later drawing under its id doesn't share.
+    births: Vec<u64>,
 }
 
 /// Why a choice dismissed nothing.
@@ -32,7 +32,7 @@ pub(crate) struct Offer {
 pub(crate) enum Refused {
     /// The frame the pointer was offered isn't the one on screen.
     Moving,
-    /// The listed target went or changed, or the display did.
+    /// The listed target went, its id is another drawing's, or the display changed.
     Changed,
 }
 
@@ -59,7 +59,7 @@ impl Offer {
                 DismissTarget::Card(kumochi_protocol::message::SceneId(1)),
                 Some(Text::Center),
             )],
-            revisions: vec![(1, 0)],
+            births: vec![1],
         }
     }
 
@@ -137,17 +137,17 @@ impl Drawings {
 
     pub(crate) fn offer_dismissal(&self, connection: u64) -> Option<Offer> {
         let place = self.dismiss_place(connection)?;
-        let (targets, revisions): (Vec<_>, _) = self
+        let (targets, births): (Vec<_>, _) = self
             .presenter
             .dismiss_targets()
             .into_iter()
             .filter_map(|target| {
-                let revision = self.presenter.dismiss_revision(target)?;
+                let birth = self.presenter.dismiss_birth(target)?;
                 let position = self
                     .presenter
                     .dismiss_target_position(target)
                     .and_then(|point| location(place, point));
-                Some(((target, position), revision))
+                Some(((target, position), birth))
             })
             .unzip();
         (!targets.is_empty()).then_some(Offer {
@@ -155,7 +155,7 @@ impl Drawings {
             frame: self.dismiss_frame(),
             refused: None,
             targets,
-            revisions,
+            births,
         })
     }
 }
@@ -195,16 +195,12 @@ impl Driver<'_> {
             .and_then(|point| self.drawings.presenter.pick_dismissal(point))
             .filter(|target| offer.targets.iter().any(|(listed, _)| target == listed)),
             Choice::Listed(target) => {
-                let presenter = &self.drawings.presenter;
                 let listed = offer
                     .targets
                     .iter()
-                    .zip(&offer.revisions)
-                    .find_map(|((listed, _), at)| (*listed == target).then_some(*at));
-                if listed.is_none()
-                    || presenter.dismiss_revision(target) != listed
-                    || !presenter.dismiss_targets().contains(&target)
-                {
+                    .zip(&offer.births)
+                    .find_map(|((listed, _), birth)| (*listed == target).then_some(*birth));
+                if listed.is_none() || self.drawings.presenter.dismiss_birth(target) != listed {
                     return Err(Refused::Changed);
                 }
                 Some(target)

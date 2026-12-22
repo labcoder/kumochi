@@ -1,10 +1,10 @@
 //! Placement follows the presenter's real install, cut, recovery and resample paths.
 use super::{
-    GENERATION, LIVE, Presenter, RUN, Shaper, Witness, acknowledge, begin, bound_everywhere,
-    commit, controls, data, described, header, kept, live, ms, only_job, painted_rects, presenter,
-    recovering, recovery, rect, snapshot, step,
+    GENERATION, LIVE, Presenter, RUN, Shaper, Witness, acknowledge, arrive, begin,
+    bound_everywhere, commit, commit_frame, controls, data, described, header, kept, live, ms,
+    only_job, painted_rects, presenter, recovering, recovery, rect, settle, snapshot, step,
 };
-use crate::presenter::BACKING_RADIUS;
+use crate::presenter::{BACKING_RADIUS, Effect};
 use kumochi_protocol::message::{ControlToBrain, DataToShell, MAX_VISIBLE_SCENES, SceneId};
 use kumochi_scene::{
     Frame, WireId,
@@ -1545,23 +1545,102 @@ fn a_third_and_fourth_kept_drawing_each_find_room_beside_every_older_card() {
     );
 }
 
+/// Mutations: let the pointer take it; leave it off the list; name the revision on screen.
 #[test]
-fn a_card_cannot_be_dismissed_with_a_committed_step_the_user_never_saw() {
+fn a_step_the_user_never_saw_stops_the_pointer_but_not_the_list() {
     use crate::presenter::DismissTarget;
 
     let (mut presenter, now) = live();
-    presenter.set_stage(at(0.0, 0.0, 600.0, 300.0));
-    draw(&mut presenter, LIVE, Others::Clear, [120, 80], now);
+    presenter.set_stage(at(0.0, 0.0, 1000.0, 400.0));
+    draw_diagram(&mut presenter, LIVE, Others::Clear, now);
     shown_cards(&mut presenter);
     let target = DismissTarget::Card(LIVE);
+    assert_eq!(presenter.dismiss_birth(target), None, "never on screen");
+    assert!(!presenter.frames.borrow().paint(|_, _| Ok::<_, ()>(())));
+    let point = {
+        let frames = presenter.frames.borrow();
+        let backing = frames.backing(LIVE).expect("diagram plate");
+        backing.card.0.max() - Vec2::new(backing.radius, backing.radius)
+    };
+    let birth = presenter.dismiss_birth(target).expect("on screen");
+    assert_eq!(presenter.pick_dismissal(point), Some(target));
+
+    commit(&mut presenter, LIVE, 1, loose("later"), now).expect("committed, not activated");
+    assert_eq!(presenter.pick_dismissal(point), None);
     assert_eq!(presenter.dismiss_targets(), [target]);
-    let later = step(
-        r#"{"step":{"id":"later","put":[{"shape":{"id":"later","kind":"rect","box":[0,40,60,40]}}]}}"#,
-    );
-    commit(&mut presenter, LIVE, 1, later, now).expect("committed, not activated");
-    let refused = presenter.dismiss_presented(target, now).expect("dismissal");
-    assert_eq!(controls(&refused), Vec::<&ControlToBrain>::new());
-    assert_eq!(presenter.dismiss_targets(), Vec::<DismissTarget>::new());
+    assert_eq!(presenter.dismiss_birth(target), Some(birth));
+    let taken = presenter.dismiss_presented(target, now).expect("dismissal");
+    assert_eq!(controls(&taken), [&dismissed(2, 0)]);
+}
+
+/// Mutations: never ask again; ask after every step; ask while the brain still owes the cut.
+#[test]
+fn a_dismissal_the_brain_ignored_is_asked_again_once_at_the_newest_revision() {
+    use crate::presenter::DismissTarget;
+
+    let up = || {
+        let (mut presenter, now) = live();
+        presenter.set_stage(at(0.0, 0.0, 600.0, 300.0));
+        draw(&mut presenter, LIVE, Others::Clear, [120, 80], now);
+        shown_cards(&mut presenter);
+        assert!(!presenter.frames.borrow().paint(|_, _| Ok::<_, ()>(())));
+        (presenter, now)
+    };
+    let asked = |effects: &[Effect]| -> Vec<ControlToBrain> {
+        let dismissals = controls(effects)
+            .into_iter()
+            .filter(|control| matches!(control, ControlToBrain::DismissDrawing { .. }));
+        dismissals.cloned().collect()
+    };
+    let dismiss = |presenter: &mut Presenter, now| {
+        let effects = presenter.dismiss_presented(DismissTarget::Card(LIVE), now);
+        asked(&effects.expect("dismissal"))
+    };
+
+    let (mut presenter, now) = up();
+    assert_eq!(dismiss(&mut presenter, now), [dismissed(1, 0)]);
+    let effects = commit(&mut presenter, LIVE, 1, loose("b"), now).expect("a step on the way");
+    assert_eq!(asked(&effects), [dismissed(2, 0)]);
+    let effects = commit(&mut presenter, LIVE, 2, loose("c"), now).expect("another");
+    assert_eq!(asked(&effects), [], "once");
+
+    let (mut presenter, now) = up();
+    commit(&mut presenter, LIVE, 1, loose("b"), now).expect("a step");
+    presenter.stop(RUN, now).expect("a stop");
+    assert_eq!(dismiss(&mut presenter, now), [dismissed(2, 0)]);
+    let cut = presenter.scenes[&LIVE].cut_now();
+    let late = commit_frame(LIVE, 2, loose("c"));
+    let late = arrive(&mut presenter, late, now).expect("a step before the cut");
+    assert_eq!(asked(&late), [], "the cut's revision isn't known yet");
+    let behind = DataToShell::SceneCutApplied {
+        scene: LIVE,
+        revision: 3,
+        cut,
+    };
+    let behind = arrive(&mut presenter, behind, now).expect("the cut waits for the step");
+    assert_eq!(asked(&behind), []);
+    let effects = settle(&mut presenter, late, now).expect("both apply");
+    assert_eq!(asked(&effects), [dismissed(3, 3)]);
+
+    let (mut presenter, now) = up();
+    assert_eq!(dismiss(&mut presenter, now), [dismissed(1, 0)]);
+    let scenes = vec![LIVE];
+    let effects = data(&mut presenter, DataToShell::ScenesRemoved { scenes }, now).expect("gone");
+    assert_eq!(asked(&effects), [], "the brain took it");
+}
+
+fn loose(id: &str) -> kumochi_scene::Step {
+    step(&format!(
+        r#"{{"step":{{"id":"{id}","put":[{{"shape":{{"id":"{id}","kind":"rect","box":[0,40,60,40]}}}}]}}}}"#
+    ))
+}
+
+fn dismissed(revision: u32, cut_revision: u32) -> ControlToBrain {
+    ControlToBrain::DismissDrawing {
+        scene: LIVE,
+        revision,
+        cut_revision,
+    }
 }
 
 #[test]

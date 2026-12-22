@@ -3311,15 +3311,22 @@ The picker also lists numbered choices with their approximate location. A failed
 closes the picker without a selection. Esc cancels and returns focus to the opener; leaving or
 reopening the panel cancels without pulling focus back.
 
-The drawing owner lists only targets a shown overlay has painted at their current step. It
-rechecks the connection, host, stage and display, including the display watch's generation and
+The drawing owner lists every card and mark on screen, whatever steps of theirs wait to be shown.
+It rechecks the connection, host, stage and display, including the display watch's generation and
 sticky change bit. Then the two ways to choose differ:
 
 - **The pointer** is good only for the exact submission it was offered, confirmed whole by the
-  painter. A miss or an ambiguous overlap without definite ink does nothing. A pointer over the
-  typing panel cannot select ink behind it.
-- **A listed choice** is good while its target is still up at the commit and cut revisions it was
-  listed at, so it works while drawings move.
+  painter, and for a card with no step waiting to be shown. A miss or an ambiguous overlap without
+  definite ink does nothing. A pointer over the typing panel cannot select ink behind it.
+- **A listed choice** is good while the same drawing is still up, so it works while drawings move
+  and while they are still being drawn. The offer keeps each target's birth, the frame epoch its
+  scene took its slot at (`Presenter::dismiss_birth`): steps and edits keep it, and another drawing
+  under the same id has another. A mark must also still be in its scene.
+
+A card's dismissal names the newest revision the shell has received. The brain ignores one that is
+already stale and answers nothing, but a scene it dismisses gets no more steps. So a step or cut
+that arrives after the dismissal says it was ignored, and the presenter asks once more at the
+newest revision (`Presenter::dismiss_again`).
 
 A choice that no longer holds dismisses nothing. The pump offers what is up now
 (`Next::DismissAgain`), and the picker opens again with a line, also spoken, that says why: the

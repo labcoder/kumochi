@@ -1,6 +1,6 @@
 use std::time::Instant;
 
-use kumochi_protocol::message::{ControlToBrain, SceneId};
+use kumochi_protocol::message::{ControlToBrain, DataToShell, SceneId};
 use kumochi_scene::{
     FrameItem, Handle,
     display::{DASH, Prim},
@@ -9,6 +9,14 @@ use kumochi_scene::{
 };
 
 use super::{Broken, Cut, Effect, Out, Presenter};
+
+/// The card dismissal sent last. The brain ignores one that names an older revision, but a scene it
+/// dismisses gets no more steps, so a later step or cut says it ignored this one.
+pub(super) struct Dismissal {
+    scene: SceneId,
+    birth: u64,
+    revisions: (u32, u32),
+}
 
 /// A live picture's contained card or a single screen mark.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -20,7 +28,8 @@ pub enum DismissTarget {
 }
 
 impl Presenter {
-    /// Keyboard targets in the sample the host has proved it is showing.
+    /// Keyboard targets in the sample the host has proved it is showing. A drawing still being
+    /// drawn is one, whatever steps wait to be shown.
     pub fn dismiss_targets(&self) -> Vec<DismissTarget> {
         let frames = self.frames.borrow();
         if !frames.shown || frames.handing_off().is_some() {
@@ -40,20 +49,30 @@ impl Presenter {
                         .filter(|item| complete_mark(item))
                         .map(|item| DismissTarget::Mark(*id, item.handle)),
                 );
-            } else if frames.card(*id).is_some() && self.card_dismissal(*id).is_some() {
+            } else if frames.card(*id).is_some() && self.scenes.contains_key(id) {
                 targets.push(DismissTarget::Card(*id));
             }
         }
         targets
     }
 
-    /// The commit and cut revisions `target`'s scene stands at, once a shown overlay painted it.
+    /// What tells `target`'s drawing from another under the same id, through its later steps. None
+    /// for one that is gone or was never on screen.
     #[must_use]
-    pub fn dismiss_revision(&self, target: DismissTarget) -> Option<(u32, u32)> {
-        let (DismissTarget::Card(id) | DismissTarget::Mark(id, _)) = target;
-        self.frames.borrow().painted(id)?;
-        let state = self.scenes.get(&id)?.state.view();
-        Some((state.revision(), state.cut_revision()))
+    pub fn dismiss_birth(&self, target: DismissTarget) -> Option<u64> {
+        let id = match target {
+            DismissTarget::Card(id) => id,
+            DismissTarget::Mark(id, handle) => {
+                let mut sources = self.scenes.get(&id)?.view.paint_sources();
+                if !self.watch.shows(id)
+                    || !sources.any(|(mark, prims)| mark == handle && !prims.is_empty())
+                {
+                    return None;
+                }
+                id
+            }
+        };
+        self.frames.borrow().birth(id)
     }
 
     /// A sampled position to help distinguish targets in the keyboard list.
@@ -129,11 +148,11 @@ impl Presenter {
                         })
                 });
                 if plate {
-                    return self.card_dismissal(*id).map(|_| DismissTarget::Card(*id));
+                    return self.all_shown(*id).then_some(DismissTarget::Card(*id));
                 }
                 for item in slot.frame.items().iter().filter(|item| complete_mark(item)) {
                     if mark_hit(item, &item.primitives, point)? {
-                        return self.card_dismissal(*id).map(|_| DismissTarget::Card(*id));
+                        return self.all_shown(*id).then_some(DismissTarget::Card(*id));
                     }
                 }
                 if within(card.0, 0.0, point)
@@ -154,25 +173,66 @@ impl Presenter {
         None
     }
 
-    fn card_dismissal(&self, id: SceneId) -> Option<ControlToBrain> {
-        let scene = self.scenes.get(&id)?;
-        let state = scene.state.view();
-        let revision = state.revision();
-        if scene.cut == Cut::Outstanding
-            || scene.skipping
-            || (scene.view.activated()..revision).any(|index| state.step(index).is_some())
-        {
-            return None;
-        }
-        Some(ControlToBrain::DismissDrawing {
-            scene: id,
-            revision,
-            cut_revision: state.cut_revision(),
+    /// Whether the picture up is all of `id`'s drawing so far, which a pointer needs.
+    fn all_shown(&self, id: SceneId) -> bool {
+        self.scenes.get(&id).is_some_and(|scene| {
+            let state = scene.state.view();
+            scene.cut != Cut::Outstanding
+                && !scene.skipping
+                && (scene.view.activated()..state.revision())
+                    .all(|index| state.step(index).is_none())
         })
     }
 
-    /// Rechecks membership after applying hard changes and the marks' original deadline.
-    /// The caller must first verify its exact presentation proof, not just a scene id.
+    /// The newest commit and cut revisions of `id` that arrived, steps waiting to apply included.
+    fn newest_revisions(&self, id: SceneId) -> Option<(u32, u32)> {
+        let state = self.scenes.get(&id)?.state.view();
+        let waiting = self
+            .held
+            .iter()
+            .rev()
+            .find_map(|(frame, ..)| match **frame {
+                DataToShell::SceneStepCommit { scene, index, .. } if scene == id => Some(index),
+                _ => None,
+            })
+            .or_else(|| {
+                let lane = self.lane.as_ref().filter(|lane| lane.scene == id)?;
+                Some(lane.index)
+            });
+        let revision = waiting.map_or(state.revision(), |index| index.saturating_add(1));
+        Some((revision, state.cut_revision()))
+    }
+
+    /// Asks for the last dismissal again, once, if a step or cut that arrived since says the brain
+    /// ignored it. A cut the brain still owes is waited for, as its revision isn't known yet.
+    pub(super) fn dismiss_again(&mut self, out: &mut Out) {
+        let Some(Dismissal {
+            scene,
+            birth,
+            revisions,
+        }) = self.dismissal
+        else {
+            return;
+        };
+        let newest = (self.frames.borrow().birth(scene) == Some(birth))
+            .then(|| self.newest_revisions(scene))
+            .flatten();
+        let owed = self
+            .scenes
+            .get(&scene)
+            .is_some_and(|scene| scene.cut == Cut::Outstanding);
+        if newest == Some(revisions) || (newest.is_some() && owed) {
+            return;
+        }
+        self.dismissal = None;
+        if let Some(revisions) = newest {
+            out.effects.push(dismissal(scene, revisions));
+        }
+    }
+
+    /// Dismisses `target` as it stands now, after applying hard changes and the marks' original
+    /// deadline. The caller must first verify what it was chosen from: the exact presentation for
+    /// a pointer, its [birth](Self::dismiss_birth) for a list, never just a scene id.
     ///
     /// # Errors
     /// [`Broken`] if applying a pending change finds an invalid scene stream.
@@ -183,34 +243,23 @@ impl Presenter {
     ) -> Result<Vec<Effect>, Broken> {
         let mut out = Out::default();
         self.check_marks(now, &mut out)?;
-        if !out.effects.is_empty() || !out.clear.is_empty() {
-            return Ok(out.finish());
-        }
-        let mut frames = self.frames.borrow_mut();
-        if !frames.shown || frames.handing_off().is_some() {
-            return Ok(out.finish());
-        }
+        let birth = self.dismiss_birth(target);
         match target {
-            DismissTarget::Card(id) => {
-                if frames.card(id).is_some()
-                    && frames
-                        .slots
-                        .iter()
-                        .flatten()
-                        .any(|(s, slot)| *s == id && slot.draws_ink())
-                    && let Some(control) = self.card_dismissal(id)
-                {
-                    out.effects.push(Effect::Control(control));
+            DismissTarget::Card(scene) => {
+                if let (Some(birth), Some(revisions)) = (birth, self.newest_revisions(scene)) {
+                    self.dismissal = Some(Dismissal {
+                        scene,
+                        birth,
+                        revisions,
+                    });
+                    out.effects.push(dismissal(scene, revisions));
                 }
             }
             DismissTarget::Mark(id, handle) => {
-                if let Some((_, slot)) = frames.slots.iter_mut().flatten().find(|(s, _)| *s == id)
-                    && slot.draws_ink()
-                    && slot
-                        .frame
-                        .items()
-                        .iter()
-                        .any(|item| item.handle == handle && complete_mark(item))
+                let mut frames = self.frames.borrow_mut();
+                if birth.is_some()
+                    && let Some((_, slot)) =
+                        frames.slots.iter_mut().flatten().find(|(s, _)| *s == id)
                     && let Some(dismissed) = self.watch.dismiss_mark(id, handle)
                 {
                     slot.frame.hide_items(dismissed);
@@ -218,10 +267,17 @@ impl Presenter {
                 }
             }
         }
-        drop(frames);
         self.retire_exhausted_marks(now, &mut out)?;
         Ok(out.finish())
     }
+}
+
+fn dismissal(scene: SceneId, (revision, cut_revision): (u32, u32)) -> Effect {
+    Effect::Control(ControlToBrain::DismissDrawing {
+        scene,
+        revision,
+        cut_revision,
+    })
 }
 
 fn complete_mark(item: &FrameItem) -> bool {
