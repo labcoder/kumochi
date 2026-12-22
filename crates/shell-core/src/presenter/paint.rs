@@ -136,6 +136,8 @@ pub struct Frames {
     pub shown: bool,
     /// Re-placements of a sampled pose in place, by any path.
     placements: u64,
+    /// Samples since which ink may be somewhere else ([`Presenter::moves`]).
+    moves: u64,
 }
 
 impl Frames {
@@ -368,6 +370,7 @@ impl Frames {
                 slot.card = view.card();
                 slot.backing = Backing::of(view, theme);
             }
+            self.moves += u64::from(slot.sampled != bound);
             let moving = view.animating(now_ms);
             let advanced = slot.sampled_ms.is_some_and(|before| now_ms > before);
             sample.changed |= slot.sampled != bound
@@ -803,7 +806,9 @@ impl Presenter {
                 Ok(mut sample) => {
                     self.reflow_selection();
                     let mut frames = self.frames.borrow_mut();
-                    sample.changed |= std::mem::take(&mut frames.invalidated);
+                    let invalidated = std::mem::take(&mut frames.invalidated);
+                    sample.changed |= invalidated;
+                    frames.moves += u64::from(invalidated);
                     for (id, scene) in &mut self.scenes {
                         scene.sampled_ms = frames.sampled_ms(*id);
                     }
@@ -818,6 +823,13 @@ impl Presenter {
                 }
             }
         }
+    }
+
+    /// Rises with each sample whose ink may be somewhere the last one's wasn't: a scene, step or
+    /// place that came, went or changed. An entrance or motion playing in the same card leaves it.
+    #[must_use]
+    pub fn moves(&self) -> u64 {
+        self.frames.borrow().moves
     }
 
     /// Clears every scene whose frame failed to paint.

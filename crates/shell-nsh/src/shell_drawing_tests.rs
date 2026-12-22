@@ -1460,16 +1460,25 @@ fn show_on(
 }
 
 fn drawing_at_dock(dock: DockGeometry) -> (Shell, fixture::Stage) {
+    let (shell, stage, ..) = step_at_dock(dock, STILL_A);
+    (shell, stage)
+}
+
+/// The connection ends at the first control sent once the receiver is dropped.
+fn step_at_dock(
+    dock: DockGeometry,
+    first: &str,
+) -> (Shell, fixture::Stage, Jobs, Receiver<ControlToBrain>) {
     let jobs = Jobs::default();
-    let (mut shell, _heard, stage) = escapable_with(&jobs, WIRED);
+    let (mut shell, heard, stage) = escapable_with(&jobs, WIRED);
     super::tests::profile(&mut shell, 1);
     shell.native(NativeEvent::DockPlaced(Some(dock)), Instant::now());
     shell.apply(drawing_started());
     shell.apply(scene(1, begin(A), 10));
-    shell.apply(scene(1, commit_frame(A, 0, step(STILL_A)), 20));
+    shell.apply(scene(1, commit_frame(A, 0, step(first)), 20));
     show(&mut shell, &jobs, &stage);
     shell.owed.clear();
-    (shell, stage)
+    (shell, stage, jobs, heard)
 }
 
 fn drawing_card(shell: &mut Shell) -> kumochi_scene::geom::Rect {
@@ -1899,6 +1908,85 @@ fn chat_waits_for_the_repositioned_drawing_to_be_presented() {
         panic!("only the moved pose authorizes opening");
     };
     assert!(permit.allows(opening, dock.panel_site(), now));
+    assert_eq!(panel_opens(&shell), 1);
+}
+
+/// One 60 Hz refresh of a stage whose answers wait for it, so each carries the tick that moves the
+/// drawing on; how many frames it answered.
+fn refresh(shell: &mut Shell, stage: &fixture::Stage) -> usize {
+    let interval = Duration::from_millis(17);
+    std::thread::sleep(interval);
+    drop(stage.controls());
+    let tick = Tick {
+        at: Instant::now(),
+        interval: Some(interval),
+    };
+    let answered = stage.answer(Outcome::Presented, Some(tick));
+    let frames = usize::from(answered.is_some());
+    shell.stage(answered.unwrap_or_else(|| stage.report(StageReport::Tick(tick))));
+    shell.drawn();
+    frames
+}
+
+/// A drawing still animating moves on with each answer, which doesn't undo where it was shown.
+/// Mutation: renew the proof with every sample.
+#[test]
+fn chat_opens_on_a_moving_drawings_first_frame_clear_of_it() {
+    use kumochi_shell_core::presence::geometry::Position;
+
+    const FADING: &str = r#"{"step":{"id":"a","put":[
+        {"shape":{"id":"a","kind":"rect","box":[0,0,10,10],"enter":"fade","dur":10000}}
+    ]}}"#;
+    let beside = DockGeometry::new(Position::TopLeft, [0, 0, 2560, 1440], 1.0, None)
+        .expect("the dock and panel fit");
+    for (dock, in_the_way) in [(beside, false), (overlapping_dock(), true)] {
+        let panel = dock.panel_site().bounds();
+        let (mut shell, stage, _jobs, _heard) = step_at_dock(dock, FADING);
+        let before: usize = (0..4).map(|_| refresh(&mut shell, &stage)).sum();
+        assert!(before > 1, "it is still moving");
+        assert_eq!(drawing_card(&mut shell).intersects(panel), in_the_way);
+
+        let now = Instant::now() + Duration::from_secs(30);
+        shell.native(NativeEvent::OpenTyping, now);
+        shell.drawn();
+        assert_eq!(panel_opens(&shell), usize::from(!in_the_way));
+        assert!(!drawing_card(&mut shell).intersects(panel));
+        // At most the frame already out, then the moved one.
+        let mut frames = 0;
+        while panel_opens(&shell) == 0 && frames < 2 {
+            frames += refresh(&mut shell, &stage);
+        }
+        assert_eq!(panel_opens(&shell), 1, "in the way: {in_the_way}");
+    }
+}
+
+/// A step that lands while Chat waits replaces what the frame already out shows. Mutation: take
+/// any answered frame for the proof.
+#[test]
+fn chat_waits_for_a_frame_of_the_step_that_landed_meanwhile() {
+    let (mut shell, stage, jobs, _heard) = step_at_dock(overlapping_dock(), STILL_A);
+    shell.native(
+        NativeEvent::OpenTyping,
+        Instant::now() + Duration::from_secs(30),
+    );
+    shell.drawn();
+    let moved = stage
+        .answer(Outcome::Presented, None)
+        .expect("the moved frame");
+    let mut second = rect("b");
+    second.start = kumochi_scene::record::Start::Now;
+    shell.apply(scene(1, commit_frame(A, 1, second), 20));
+    while prepare(&mut shell, &jobs) > 0 {
+        shell.drawn();
+    }
+    shell.stage(moved);
+    assert_eq!(panel_opens(&shell), 0, "it shows the step before");
+    shell.drawn();
+    let mut frames = 0;
+    while panel_opens(&shell) == 0 && frames < 2 {
+        frames += refresh(&mut shell, &stage);
+    }
+    assert!(frames > 0, "only a new frame opens it");
     assert_eq!(panel_opens(&shell), 1);
 }
 

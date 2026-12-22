@@ -262,7 +262,7 @@ impl Port for Driver<'_> {
     /// inside an owner sequence. A drawing no host can show is refused there.
     fn sync(&mut self, sample: Sample) -> Result<(), Infallible> {
         if sample.changed {
-            self.drawings.change_pose();
+            self.drawings.resampled();
         }
         self.drawings.sample = Some(sample);
         Ok(())
