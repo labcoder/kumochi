@@ -7,7 +7,12 @@ use std::fmt;
 
 use roxmltree::{Document, Node, NodeId, NodeType};
 
+mod geometry;
+mod reference;
 mod style;
+
+pub use geometry::MAX_COORDINATE;
+use reference::Use;
 
 /// The largest block the check reads, in bytes of source.
 pub const MAX_BYTES: usize = 256 * 1024;
@@ -51,8 +56,9 @@ const ELEMENTS: [&str; 21] = [
     "use",
 ];
 
-/// Attributes that are not style properties. `href` and `style` have their own rules.
-const ATTRIBUTES: [&str; 41] = [
+/// Attributes that are not style properties. `href` and `style` have their own rules. The renderer
+/// ignores `pathLength` and `fr` without a word, so neither is here.
+const ATTRIBUTES: [&str; 39] = [
     "class",
     "clipPathUnits",
     "cx",
@@ -60,7 +66,6 @@ const ATTRIBUTES: [&str; 41] = [
     "d",
     "dx",
     "dy",
-    "fr",
     "fx",
     "fy",
     "gradientTransform",
@@ -71,7 +76,6 @@ const ATTRIBUTES: [&str; 41] = [
     "maskContentUnits",
     "maskUnits",
     "offset",
-    "pathLength",
     "patternContentUnits",
     "patternTransform",
     "patternUnits",
@@ -117,12 +121,18 @@ pub enum SvgRefusal {
     ExternalReference,
     #[error("a style declaration is not allowed")]
     UnsafeStyle,
-    #[error("a clip path, mask or pattern is sized by its object")]
+    #[error("a clip path, mask, pattern or flat shape's paint is sized by its object")]
     BoundingBoxUnits,
     #[error("a size is missing, not finite, zero or over the limit")]
     BadSize,
-    #[error("a reference is circular or its id is not unique")]
+    #[error("a reference is circular, its id is not unique, or nothing it can use has that id")]
     Reference,
+    #[error("an element is where the renderer skips it")]
+    Misplaced,
+    #[error("text has a property the renderer doesn't apply to it")]
+    Ignored,
+    #[error("a shape's data, a length or a transform is malformed or out of range")]
+    BadGeometry,
     #[error("the elements nest too deep")]
     TooDeep,
     #[error("the block has too many elements")]
@@ -223,6 +233,9 @@ fn element_rules(node: Node<'_, '_>) -> Result<(), SvgRefusal> {
     if !in_svg(node) || !ELEMENTS.contains(&name) {
         return Err(SvgRefusal::UnlistedElement);
     }
+    if !reference::placed(node) {
+        return Err(SvgRefusal::Misplaced);
+    }
     match name {
         "svg" | "use" => size(node),
         "clipPath" => user_space(node, "clipPathUnits"),
@@ -264,7 +277,7 @@ fn size(node: Node<'_, '_>) -> Result<(), SvgRefusal> {
             .split(|c: char| c == ',' || c.is_ascii_whitespace())
             .filter(|part| !part.is_empty())
             .map(number);
-        let (Some(_), Some(_), Some(width), Some(height), None) = (
+        let (Some(left), Some(top), Some(width), Some(height), None) = (
             values.next().transpose()?,
             values.next().transpose()?,
             values.next().transpose()?,
@@ -273,6 +286,9 @@ fn size(node: Node<'_, '_>) -> Result<(), SvgRefusal> {
         ) else {
             return Err(SvgRefusal::BadSize);
         };
+        if !geometry::in_range(left) || !geometry::in_range(top) {
+            return Err(SvgRefusal::BadSize);
+        }
         within_side(width)?;
         within_side(height)?;
     }
@@ -331,7 +347,7 @@ enum Visit {
 #[derive(Default)]
 struct Expansion<'a, 'input> {
     ids: HashMap<&'a str, Node<'a, 'input>>,
-    references: HashMap<NodeId, Vec<&'a str>>,
+    references: HashMap<NodeId, Vec<(Use, &'a str)>>,
     visits: HashMap<NodeId, Visit>,
 }
 
@@ -339,15 +355,31 @@ impl<'a, 'input> Expansion<'a, 'input> {
     fn admit(&mut self, node: Node<'a, 'input>) -> Result<(), SvgRefusal> {
         element_rules(node)?;
         let site = style::PaintSite::of(node);
+        let read = |name: &str| {
+            let ignored = style::is_ignored(node.tag_name().name(), name);
+            (!ignored).then_some(()).ok_or(SvgRefusal::Ignored)
+        };
         let mut targets = Vec::new();
         for attribute in node.attributes() {
             let (name, value) = (attribute.name(), attribute.value());
-            style::url_targets(value, &mut targets)?;
+            let urls = style::url_targets(value)?;
+            read(name)?;
             match (attribute.namespace(), name) {
-                (None | Some(XLINK_NS), "href") => targets.push(style::fragment(value)?),
-                (None, "style") => style::declarations(site, value)?,
-                (None, _) if ATTRIBUTES.contains(&name) => {}
-                (None, _) if style::is_property(name) => style::property(site, name, value)?,
+                (None | Some(XLINK_NS), "href") => {
+                    targets.push((Use::linked_by(node), style::fragment(value)?));
+                }
+                (None, "style") => {
+                    for (name, value) in style::declarations(site, value)? {
+                        read(name)?;
+                        let urls = style::url_targets(value)?;
+                        targets.extend(urls.into_iter().map(|id| (Use::named(name), id)));
+                    }
+                }
+                (None, _) if ATTRIBUTES.contains(&name) => geometry::attribute(name, value)?,
+                (None, _) if style::is_property(name) => {
+                    style::property(site, name, value)?;
+                    targets.extend(urls.into_iter().map(|id| (Use::named(name), id)));
+                }
                 (Some(XML_NS), "space" | "lang") => {}
                 _ => return Err(SvgRefusal::UnlistedAttribute),
             }
@@ -381,9 +413,12 @@ impl<'a, 'input> Expansion<'a, 'input> {
             points: points(node),
             height: 1,
         };
-        let referenced: Vec<_> = (self.references.get(&node.id()).into_iter().flatten())
-            .filter_map(|id| self.ids.get(id).copied())
-            .collect();
+        let referenced = (self.references.get(&node.id()).into_iter().flatten())
+            .map(|(by, id)| {
+                let target = *self.ids.get(id).ok_or(SvgRefusal::Reference)?;
+                by.check(node, target).map(|()| target)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         for part in node.children().filter(Node::is_element).chain(referenced) {
             let cost = self.cost(part, depth + 1)?;
             total.elements = total.elements.saturating_add(cost.elements);

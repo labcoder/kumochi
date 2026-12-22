@@ -53,6 +53,8 @@ pub(super) mod holds;
 mod jobs;
 #[path = "lease_tests.rs"]
 mod leases;
+#[path = "local_turn_tests.rs"]
+mod local_turns;
 #[path = "loop_tests.rs"]
 mod loops;
 #[path = "page_tests.rs"]
@@ -613,6 +615,7 @@ impl<S: AsyncRead + AsyncWrite> Shell<S> {
                 Some(
                     ControlToShell::Account(_)
                     | ControlToShell::Connections(_)
+                    | ControlToShell::LocalServer(_)
                     | ControlToShell::ScreenHolds(_),
                 ) => {}
                 other => return other,
@@ -658,6 +661,7 @@ impl<S: AsyncRead + AsyncWrite> Shell<S> {
                 ControlToShell::Settings { view, .. } => self.views.push(view),
                 ControlToShell::Account(_)
                 | ControlToShell::Connections(_)
+                | ControlToShell::LocalServer(_)
                 | ControlToShell::ScreenHolds(_) => {}
                 other => panic!("unexpected {other:?}"),
             }

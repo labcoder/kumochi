@@ -9,7 +9,7 @@ use std::fmt;
 use std::ops::ControlFlow;
 use std::time::Duration;
 
-use kumochi_protocol::message::{ConnectionKind, ModelSlug};
+use kumochi_protocol::message::{ConnectionKind, LocalModelId, ModelSlug};
 use tokio::sync::mpsc;
 use tokio::time::{Instant, timeout_at};
 
@@ -28,7 +28,10 @@ use crate::context::ModelRequest;
 #[derive(Clone)]
 pub(crate) struct LocalEngine {
     endpoint: LoopbackEndpoint,
-    model: ModelSlug,
+    /// What a run's choice names this server and model by.
+    slug: ModelSlug,
+    /// What the server lists the model as.
+    model: LocalModelId,
     budget: Budget,
     fence: Fence,
 }
@@ -36,12 +39,14 @@ pub(crate) struct LocalEngine {
 impl LocalEngine {
     pub(crate) fn new(
         endpoint: LoopbackEndpoint,
-        model: ModelSlug,
+        slug: ModelSlug,
+        model: LocalModelId,
         budget: Budget,
         fence: Fence,
     ) -> Self {
         Self {
             endpoint,
+            slug,
             model,
             budget,
             fence,
@@ -83,15 +88,14 @@ async fn round(
     gate: SendGate,
     mapper: &mut Mapper,
 ) -> Finish {
-    let model = &engine.model;
     let failed = |failure| Finish::Failed(EngineFailure::Local(failure));
     let pinned = request.choice.as_ref().is_some_and(|choice| {
-        choice.connection == ConnectionKind::LocalChat && choice.model == *model
+        choice.connection == ConnectionKind::LocalChat && choice.model == engine.slug
     });
     if !pinned {
         return failed(Failure::Request);
     }
-    let Ok(body) = encode(model, request) else {
+    let Ok(body) = encode(&engine.model, request) else {
         return failed(Failure::Request);
     };
     let ask = async {

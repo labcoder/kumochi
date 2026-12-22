@@ -1,49 +1,55 @@
-//! `[local_server]`: the model server on this computer the user saved, with the tag its saver keeps
-//! for it (docs/development/settings.md, "Config keys").
+//! `[local_server]`: the model server on this computer the user saved
+//! (docs/development/settings.md, "Config keys").
 
-use std::num::NonZeroU64;
-
-use kumochi_protocol::message::ModelSlug;
-use toml::Value;
+use kumochi_protocol::message::{LocalModelId, LocalServer, LoopbackAddress};
+use toml::{Table, Value};
 
 use super::{Config, invalid};
 
 const LOCAL_SERVER: &str = "local_server";
-
-/// The saved server as the file spells it. No `Debug`: nothing has checked the endpoint's text yet.
-pub(crate) struct LocalServerEntry {
-    pub(crate) endpoint: String,
-    pub(crate) model: ModelSlug,
-    pub(crate) tag: NonZeroU64,
-    /// Whether the user said yes to sending pictures to exactly this endpoint and model.
-    pub(crate) pictures: bool,
-}
+const ENDPOINT: &str = "endpoint";
+const MODEL: &str = "model";
+const PICTURES: &str = "pictures";
 
 impl Config {
-    /// The server `[local_server]` names; none when its endpoint, model or tag is missing or bad.
-    pub(crate) fn local_server(&self) -> Option<LocalServerEntry> {
+    /// The server `[local_server]` names; none when its endpoint or model is missing or bad.
+    pub(crate) fn local_server(&self) -> Option<LocalServer> {
         let section = self.table.as_ref().ok()?.get(LOCAL_SERVER)?;
         read(section).or_else(|| invalid(LOCAL_SERVER))
     }
 }
 
-fn read(section: &Value) -> Option<LocalServerEntry> {
-    let tag = section.get("tag")?.as_str()?;
-    if !tag.bytes().all(|byte| byte.is_ascii_digit()) {
-        return None;
-    }
-    // The yes names the endpoint and model it was given for, so it ends when either is edited.
-    let pictures = section.get("pictures").is_some_and(|yes| {
-        ["endpoint", "model"]
+fn read(section: &Value) -> Option<LocalServer> {
+    // The yes names the endpoint and model it was given for, so it counts only while both match.
+    let pictures = section.get(PICTURES).is_some_and(|yes| {
+        [ENDPOINT, MODEL]
             .iter()
             .all(|part| yes.get(part) == section.get(part))
     });
-    Some(LocalServerEntry {
-        endpoint: section.get("endpoint")?.as_str()?.to_owned(),
-        model: ModelSlug::new(section.get("model")?.as_str()?).ok()?,
-        tag: tag.parse().ok()?,
+    Some(LocalServer {
+        address: LoopbackAddress::new(section.get(ENDPOINT)?.as_str()?).ok()?,
+        model: LocalModelId::new(section.get(MODEL)?.as_str()?).ok()?,
         pictures,
     })
+}
+
+/// Saves `server` in `table`, or removes it.
+pub(super) fn set(table: &mut Table, server: Option<LocalServer>) {
+    let Some(server) = server else {
+        table.remove(LOCAL_SERVER);
+        return;
+    };
+    let mut section = Table::new();
+    section.insert(
+        ENDPOINT.to_owned(),
+        Value::String(server.address.to_string()),
+    );
+    section.insert(MODEL.to_owned(), Value::String(server.model.into()));
+    if server.pictures {
+        let yes = section.clone();
+        section.insert(PICTURES.to_owned(), Value::Table(yes));
+    }
+    table.insert(LOCAL_SERVER.to_owned(), Value::Table(section));
 }
 
 #[cfg(test)]
@@ -52,15 +58,14 @@ mod tests {
 
     use super::*;
 
-    fn entry(text: &str) -> Option<(String, String, u64, bool)> {
+    fn entry(text: &str) -> Option<(String, String, bool)> {
         Config::parse(text, ThreadId(1))
             .expect("parses")
             .local_server()
             .map(|saved| {
                 (
-                    saved.endpoint,
+                    saved.address.to_string(),
                     saved.model.as_str().to_owned(),
-                    saved.tag.get(),
                     saved.pictures,
                 )
             })
@@ -90,12 +95,11 @@ mod tests {
             assert_eq!(
                 entry(&format!(
                     "[local_server]\nendpoint = \"127.0.0.1:8080\"\nmodel = \"local-model\"\n\
-                     tag = \"18446744073709551615\"\n{line}\n"
+                     {line}\n"
                 )),
                 Some((
                     "127.0.0.1:8080".to_owned(),
                     "local-model".to_owned(),
-                    18_446_744_073_709_551_615,
                     pictures
                 )),
                 "{line:?}"
@@ -107,20 +111,14 @@ mod tests {
     fn a_server_with_a_missing_or_bad_part_is_none() {
         let endpoint = "endpoint = \"127.0.0.1:8080\"\n";
         let model = "model = \"local-model\"\n";
-        let tag = "tag = \"7\"\n";
         for fields in [
             String::new(),
-            format!("{model}{tag}"),
-            format!("{endpoint}{tag}"),
-            format!("{endpoint}{model}"),
-            format!("endpoint = 8080\n{model}{tag}"),
-            format!("{endpoint}model = \"\"\n{tag}"),
-            format!("{endpoint}model = 1\n{tag}"),
-            format!("{endpoint}{model}tag = 7\n"),
-            format!("{endpoint}{model}tag = \"\"\n"),
-            format!("{endpoint}{model}tag = \"0\"\n"),
-            format!("{endpoint}{model}tag = \"+7\"\n"),
-            format!("{endpoint}{model}tag = \"18446744073709551616\"\n"),
+            endpoint.to_owned(),
+            model.to_owned(),
+            format!("endpoint = 8080\n{model}"),
+            format!("endpoint = \"localhost:8080\"\n{model}"),
+            format!("{endpoint}model = \"\"\n"),
+            format!("{endpoint}model = 1\n"),
         ] {
             assert_eq!(
                 entry(&format!("[local_server]\n{fields}")),
@@ -130,5 +128,26 @@ mod tests {
         }
         assert_eq!(entry("local_server = \"127.0.0.1:8080\""), None);
         assert_eq!(entry(""), None);
+    }
+
+    /// Every save replaces the whole table, so no earlier address, model or yes is left in it.
+    #[test]
+    fn a_saved_server_reads_back_and_a_removed_one_is_gone() {
+        let server = |address, model, pictures| LocalServer {
+            address: LoopbackAddress::new(address).expect("an address"),
+            model: LocalModelId::new(model).expect("an id"),
+            pictures,
+        };
+        let mut table = Table::new();
+        for saved in [
+            Some(server("127.0.0.1:8080", "a", true)),
+            Some(server("127.0.0.1:8080", "a", false)),
+            Some(server("[::1]:8081", "b", true)),
+            None,
+        ] {
+            set(&mut table, saved.clone());
+            assert_eq!(table.get(LOCAL_SERVER).and_then(read), saved);
+        }
+        assert!(table.is_empty());
     }
 }

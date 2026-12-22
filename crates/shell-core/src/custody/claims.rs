@@ -68,9 +68,15 @@ impl Custody {
             Heard::Ended {
                 pair,
                 run,
-                end: End::SignIn,
+                end: End::Unsent,
                 ..
             } => (pair, run, Some(Why::NotSent)),
+            Heard::Ended {
+                pair,
+                run,
+                end: End::Unproven,
+                ..
+            } => (pair, run, Some(Why::DeliveryUnknown)),
             Heard::Ended {
                 pair,
                 run,
