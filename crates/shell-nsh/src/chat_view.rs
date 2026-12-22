@@ -16,7 +16,7 @@ use nsh_core::element::{
     AccessibilityRole, Accessible, ComponentBuilder, Element, ElementRef, Interactive, IntoElement,
     ListLayout, Memo, ParentElement, ReaderScrollEvent, Scrollable, SharedString, Signal, Stored,
     Styled, Viewability, ViewableItems, computed, dynamic, effect, element_ref, list,
-    provide_context, px, request_animation_frame, signal, spawn, stored, timer, view, when,
+    provide_context, px, request_animation_frame, scroll, signal, spawn, stored, timer, view, when,
 };
 use nsh_core::geometry::{Bounds, Points, Size, deg, percentage};
 use nsh_core::{
@@ -41,6 +41,7 @@ mod answer;
 #[path = "chat_view/card.rs"]
 mod card;
 pub(crate) use answer::LINK_SCHEMES;
+pub(crate) use card::recovery_viewport_min;
 use pictures::Pictures;
 #[path = "chat_view/pictures.rs"]
 mod pictures;
@@ -800,8 +801,8 @@ pub(crate) fn content(
     authority: Signal<Option<Visit>>,
     send: impl Fn(Visit, Input) + 'static,
     connections: impl Fn() + 'static,
-    moves: Moves,
-) -> impl IntoElement {
+    (moves, shares_footer): (Moves, impl Fn() -> bool + Copy + 'static),
+) -> (impl IntoElement, impl IntoElement) {
     let active = computed(active);
     let life = conversation.life;
     let scope = computed(move || {
@@ -854,20 +855,39 @@ pub(crate) fn content(
     conversation.follow_today();
     list.observe_cursor();
     list.observe_layout(mapping);
-    view()
+    let recovery = computed(move || {
+        active
+            .get()
+            .then(|| conversation.page.with(|p| p.card))
+            .flatten()
+    });
+    let history = view()
         .size_full()
         .flex_col()
         .child(view().flex_1().min_h(px(0.0)).child(list.rows()))
-        .child(latest(list))
-        .child(dynamic(move || {
-            conversation
-                .page
-                .with(|p| p.card)
-                .map(|shown| card::card(list, shown))
-        }))
+        .child(when(
+            move || recovery.with(Option::is_none),
+            move || latest(list),
+        ))
         .child(dynamic(move || {
             question.get().map(|shown| issue_question(list, shown))
-        }))
+        }));
+    let footer = dynamic(move || {
+        recovery.get().map(|shown| {
+            scroll()
+                .keep_content_mounted()
+                .min_h(card::recovery_viewport_min)
+                .flex_shrink(move || f32::from(!shares_footer()))
+                .child(
+                    view()
+                        .flex_col()
+                        .flex_shrink(0.0)
+                        .child(latest(list))
+                        .child(card::card(list, shown, shares_footer)),
+                )
+        })
+    });
+    (history, footer)
 }
 
 /// Latest's slot below the list keeps its height while Latest comes and goes: a slot that came

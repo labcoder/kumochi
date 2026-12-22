@@ -30,7 +30,7 @@ use nsh_core::element::{
     Accessible, ComponentBuilder, Element, ElementRef, FontWeight, Interactive, IntoElement,
     IntoElements, Memo, ParentElement, SharedString, Signal, Styled, View, after_render, cleanup,
     computed, dynamic, effect, element_ref, font_scale, px, reduce_motion, request_animation_frame,
-    signal, stored, text, untracked, view, when,
+    scroll, signal, stored, text, untracked, view, when,
 };
 use nsh_core::overlay::Placement;
 use nsh_core::{LiveRegion, PressEvent, StampedEdit, SubmitBehavior};
@@ -565,6 +565,7 @@ pub(crate) fn field(
     state: BoxState,
     wide: impl Fn() -> bool + Copy + 'static,
     conversation: impl IntoElements,
+    (recovery, shares_footer): (impl IntoElements, impl Fn() -> bool + 'static),
     events: BoxEvents<
         impl Fn(&str) + 'static,
         impl Fn() + 'static,
@@ -572,12 +573,7 @@ pub(crate) fn field(
         impl Fn(compose::Input) + Clone + 'static,
     >,
 ) -> impl IntoElement {
-    let BoxState {
-        admitted,
-        composer,
-        editor,
-        ..
-    } = state;
+    let (admitted, composer, editor) = (state.admitted, state.composer, state.editor);
     let BoxEvents {
         changed,
         focused,
@@ -592,13 +588,29 @@ pub(crate) fn field(
         })
     };
     let (offline, refusal) = notice_rows(state, inset);
+    let footer = element_ref();
+    let had_focus = stored(false);
+    field.on_focus_in(move || {
+        had_focus.replace(true);
+    });
+    field.on_focus_out(move || {
+        had_focus.replace(false);
+    });
+    effect(move || {
+        if shares_footer() && had_focus.get() {
+            footer.scroll_to_end(false);
+        }
+    });
     let events = BoxEvents {
         changed: closing_on_edit(composer, compose.clone(), changed),
-        focused,
+        focused: move || {
+            footer.scroll_to_end(false);
+            focused();
+        },
         dismiss,
         compose: compose.clone(),
     };
-    editor.connect(compose.clone());
+    editor.connect(compose);
     // A shown box enters the slot the pump projects; a hidden one keeps what it had (B2).
     effect(move || {
         if admitted.get() {
@@ -650,30 +662,52 @@ pub(crate) fn field(
                 .min_h(px(RING_SPACE))
                 .children(conversation.into_elements()),
         )
-        .child(question(state, field, inset))
-        .child(held_row(state, inset))
-        .child(refusal)
         .child(
-            view()
-                .mx(inset)
-                .min_h(move || field_min() + px(ACTION_HEIGHT + ACTION_GAP_MIN + 2.0))
+            scroll()
+                .element_ref(&footer)
+                .keep_content_mounted()
+                .min_h(px(0.0))
                 .flex_shrink(1.0)
-                .flex_col()
-                .rounded(px(16.0))
-                .border_1()
-                .border_color(|| theme().border)
-                .bg(|| theme().card)
-                // The ring is the box's, so it goes around Send and Stop and keeps the card's corners.
-                .focus_within(|s| {
-                    s.outline(px(2.0))
-                        .outline_offset(px(2.0))
-                        .outline_color(|| theme().primary)
-                })
-                .child(field_input(field, state, events))
-                .child(send_row(state, field, compose))
-                .child(view().h(px(8.0)).min_h(px(ACTION_GAP_MIN)).flex_shrink(1.0)),
+                .children(recovery.into_elements())
+                .child(question(state, field, inset))
+                .child(held_row(state, inset))
+                .child(refusal)
+                .child(composer_plate(field, state, inset, had_focus, events))
+                .child(view().h(inset).min_h(px(RING_SPACE)).flex_shrink(1.0)),
         )
-        .child(view().h(inset).min_h(px(RING_SPACE)).flex_shrink(1.0))
+}
+
+fn composer_plate(
+    field: ElementRef,
+    state: BoxState,
+    inset: impl Fn() -> nsh_core::Points + Copy + 'static,
+    had_focus: nsh_core::element::Stored<bool>,
+    events: BoxEvents<
+        impl Fn(&str) + 'static,
+        impl Fn() + 'static,
+        impl Fn() + 'static,
+        impl Fn(compose::Input) + Clone + 'static,
+    >,
+) -> impl IntoElement {
+    let compose = events.compose.clone();
+    view()
+        .mx(inset)
+        .min_h(composer_min)
+        .flex_shrink(1.0)
+        .flex_col()
+        .rounded(px(16.0))
+        .border_1()
+        .border_color(|| theme().border)
+        .bg(|| theme().card)
+        // The ring is the box's, so it goes around Send and Stop and keeps the card's corners.
+        .focus_within(|s| {
+            s.outline(px(2.0))
+                .outline_offset(px(2.0))
+                .outline_color(|| theme().primary)
+        })
+        .child(field_input(field, state, had_focus, events))
+        .child(send_row(state, field, compose))
+        .child(view().h(px(8.0)).min_h(px(ACTION_GAP_MIN)).flex_shrink(1.0))
 }
 
 fn leading() -> nsh_core::Points {
@@ -684,11 +718,20 @@ fn field_min() -> nsh_core::Points {
     leading() * nsh_core::element::font_scale() + px(2.0 * FIELD_PAD)
 }
 
+fn composer_min() -> nsh_core::Points {
+    field_min() + px(ACTION_HEIGHT + ACTION_GAP_MIN + 2.0)
+}
+
+pub(crate) fn minimum_room() -> nsh_core::Points {
+    composer_min() + px(2.0 * RING_SPACE)
+}
+
 /// The native field, made again for each address the box takes (`BoxState::seat`) once its box
 /// left the old one. The new field takes the focus the old one had.
 fn field_input(
     field: ElementRef,
     state: BoxState,
+    had_focus: nsh_core::element::Stored<bool>,
     events: BoxEvents<
         impl Fn(&str) + 'static,
         impl Fn() + 'static,
@@ -711,15 +754,6 @@ fn field_input(
         ..
     } = events;
     let (changed, focused, dismiss) = (Rc::new(changed), Rc::new(focused), Rc::new(dismiss));
-    let had_focus = Rc::new(std::cell::Cell::new(false));
-    field.on_focus_in({
-        let had_focus = Rc::clone(&had_focus);
-        move || had_focus.set(true)
-    });
-    field.on_focus_out({
-        let had_focus = Rc::clone(&had_focus);
-        move || had_focus.set(false)
-    });
     dynamic(move || {
         text_input()
             // Each address gets its own native field, so no undo or composition crosses them.
@@ -1361,6 +1395,7 @@ mod tests {
                     BoxState::fixture("", signal(true)),
                     || false,
                     (),
+                    ((), || false),
                     quiet(),
                 ),
             ))
@@ -1446,6 +1481,7 @@ mod tests {
                     BoxState::fixture("Ag", signal(true)),
                     || false,
                     (),
+                    ((), || false),
                     quiet(),
                 ),
             )
@@ -1690,6 +1726,7 @@ mod tests {
                 state,
                 || false,
                 (),
+                ((), || false),
                 BoxEvents {
                     changed: |_: &str| {},
                     focused: || {},
@@ -2060,6 +2097,7 @@ mod tests {
                     state,
                     || false,
                     (),
+                    ((), || false),
                     BoxEvents {
                         changed: |_: &str| {},
                         focused: || {},
@@ -2195,6 +2233,7 @@ mod tests {
                     state,
                     || false,
                     (),
+                    ((), || false),
                     BoxEvents {
                         changed: |_: &str| {},
                         focused: || {},
@@ -2426,7 +2465,14 @@ mod tests {
                     state.refusal.set(refusal);
                 }
             });
-            field(element_ref(), state, || false, text(HISTORY), quiet())
+            field(
+                element_ref(),
+                state,
+                || false,
+                text(HISTORY),
+                ((), || false),
+                quiet(),
+            )
         }
     }
 
@@ -2619,7 +2665,7 @@ mod tests {
                         },
                     };
                     let state = BoxState::fixture("draft", signal(true));
-                    field(element_ref(), state, || false, (), events)
+                    field(element_ref(), state, || false, (), ((), || false), events)
                 },
             ))
         }
@@ -2698,7 +2744,7 @@ mod tests {
                     ASKED.with_borrow_mut(|all| all.push(asked));
                 },
             };
-            field(element_ref(), state, || false, (), events)
+            field(element_ref(), state, || false, (), ((), || false), events)
         }
     }
 
@@ -2778,7 +2824,7 @@ mod tests {
                 seat: computed(move || seat.get()),
                 ..BoxState::fixture("", signal(true))
             };
-            field(element_ref(), state, || false, (), quiet())
+            field(element_ref(), state, || false, (), ((), || false), quiet())
         }
     }
 

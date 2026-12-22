@@ -8,9 +8,7 @@ use kumochi_shell_core::presence::navigation::{Intent, Row, Section, SettingsTar
 use kumochi_shell_core::runs::Models;
 use kumochi_shell_core::settings::{AppearanceChange, Settings as Prefs, Update};
 use nsh_core::desktop::{WindowPlacement, WindowState};
-#[cfg(windows)]
-use nsh_core::element::JsEvent;
-use nsh_core::element::{Component, Environment, NoEvent, Root, Runtime, Scope};
+use nsh_core::element::{Component, Environment, JsEvent, NoEvent, Root, Runtime, Scope};
 use nsh_core::keymap::{KeyFocus, KeyMatch, Keystroke, Modifiers};
 use nsh_core::platform::Os;
 use nsh_core::{
@@ -2008,6 +2006,401 @@ fn panel_at(opening: u64, area: [i32; 4], scale: f32) -> DockGeometry {
         panel: Some(opening),
         ..DockGeometry::new(Position::TopCenter, area, scale, None).expect("the area fits a dock")
     }
+}
+
+struct PanelWithoutModel;
+
+impl Component for PanelWithoutModel {
+    type Props = Option<&'static str>;
+    type Event = NoEvent;
+
+    fn view(task: Self::Props, _: Scope<NoEvent>) -> impl IntoElement {
+        use crate::platform::shell::chat::tasks::{Cards, Opened};
+        use crate::platform::shell::chat::{Chat, Input};
+        use kumochi_protocol::message::ThreadId;
+        use kumochi_shell_core::tasks::Group;
+
+        let thread = if task.is_some() {
+            ThreadId(4)
+        } else {
+            ThreadId(1)
+        };
+        let chat = Chat::default();
+        chat.fixture_update(|threads, runs| {
+            runs.settings(ThreadId(1));
+            threads.connected();
+            threads.show_for(Some(thread));
+        });
+        chat.fixture_input(&Input::Enter);
+        chat.set_connected(kumochi_shell_core::threads::chat::Connected::Nothing);
+        let state = ViewState::with_chat(crate::platform::chat_view::Conversation::new(chat), None);
+        state.composer(crate::platform::shell::chat::compose::Composer {
+            online: true,
+            ..Default::default()
+        });
+        if let Some(title) = task {
+            state.show_tasks(Cards {
+                open: Opened::Task {
+                    id: thread,
+                    title: title.into(),
+                    group: Some(Group::Earlier),
+                    stopped: None,
+                },
+                ..Cards::default()
+            });
+        }
+        let panel = Panel::make(
+            async_channel::unbounded().0,
+            Owner::current(),
+            None,
+            None,
+            Some(Settings::new(crate::platform::shortcut_section)),
+            state,
+        );
+        panel.window_life.set(Some(1));
+        let field = element_ref();
+        panel.field.set(Some(field));
+        let now = Instant::now();
+        let (_arrival, _stopped) = panel.begin(1, now);
+        let bodies = panel.bodies(1, field);
+        panel.finish(1, TypingEvent::Activated(1), now);
+        bodies
+    }
+}
+
+#[test]
+fn recovery_and_composer_share_the_short_viewport_without_replacing_the_editor() {
+    let ratio = 3.0;
+    let placement = Placement::from(panel_at(1, [0, 0, 1280, 696], ratio));
+    let [_, _, width, height] = placement.points();
+    let short = size(px(width), px(height));
+    let near = size(px(width), px(195.0));
+    let tall = size(px(520.0), px(600.0));
+    recovery_panel_cases(
+        Os::Windows,
+        ratio,
+        &[
+            (short, 2.25, true),
+            (near, 1.0, false),
+            (near, 2.25, true),
+            (tall, 2.25, false),
+            (short, 2.25, true),
+        ],
+        Some("first\nsecond\nthird\nfourth\nfifth"),
+        None,
+    );
+}
+
+#[test]
+fn mac_short_dock_keeps_recovery_reachable_at_default_text_size() {
+    let ratio = 2.0;
+    let placement = Placement::from(panel_at(1, [0, 0, 854, 464], ratio));
+    let [_, _, width, height] = placement.points();
+    let short = size(px(width), px(height));
+    assert_eq!(short, size(px(403.0), px(184.0)));
+    recovery_panel_cases(Os::MacOs, ratio, &[(short, 1.0, true)], None, None);
+}
+
+#[test]
+fn task_detail_recovery_shares_the_short_viewport_at_large_text() {
+    let ratio = 1.0;
+    let placement = Placement::from(panel_at(1, [0, 0, 1920, 380], ratio));
+    let [_, _, width, height] = placement.points();
+    let short = size(px(width), px(height));
+    recovery_panel_cases(
+        Os::Windows,
+        ratio,
+        &[(short, 2.25, true)],
+        None,
+        Some("Focus check task"),
+    );
+}
+
+fn mount_recovery_panel(
+    environment: &Environment,
+    task: Option<&'static str>,
+) -> (Core<TextEngine>, Vec<MountItem>) {
+    let mut core = Core::new(TextEngine::default(), environment.window);
+    core.set_content_culling(true);
+    core.set_tree_order_tracking(true);
+    core.set_tokens(crate::ui::theme::tokens().expect("product theme"));
+    resize_recovery_panel(&mut core, environment);
+    core.mount_root(&Root::new::<PanelWithoutModel>(move || task));
+    let mut items = settle_recovery_panel(&mut core);
+    if task.is_some() {
+        activate_tab(&mut core, tab_node(&items, "Tasks"));
+        items.extend(settle_recovery_panel(&mut core));
+        items.extend(next_frame(&mut core));
+        items.extend(settle_recovery_panel(&mut core));
+    }
+    (core, items)
+}
+
+fn recovery_panel_cases(
+    os: Os,
+    ratio: f32,
+    cases: &[(Size<Points>, f32, bool)],
+    draft: Option<&str>,
+    task: Option<&'static str>,
+) {
+    let (extent, scale, _) = cases[0];
+    let environment = |extent, font_scale| Environment {
+        font_scale,
+        ..shown_at(os, extent, ratio)
+    };
+    let (mut core, mut items) = mount_recovery_panel(&environment(extent, scale), task);
+    let label = items_text(&items, "Open Connections");
+    let button_path = path_from_root(&items, label);
+    let button = button_path
+        .iter()
+        .rev()
+        .copied()
+        .find(|node| {
+            items.iter().any(|item| {
+                matches!(item, MountItem::ViewProps { id, props }
+                if id == node && props.accessibility.role == AccessibilityRole::Button && props.focus_stop(true))
+            })
+        })
+        .expect("Open Connections button");
+    let hint = task.map_or_else(|| "Message Kumo".into(), |title| format!("Message {title}"));
+    let input = labelled(&items, &hint);
+    let input_path = path_from_root(&items, input);
+    let composer = input_path[input_path.len() - 2];
+    let header = tab_node(&items, "Settings");
+    let task_heading = task.map(|title| items_text(&items, title));
+    if let Some(draft) = draft {
+        core.input_changed(input, draft, 1);
+        assert!(core.component_event(
+            input,
+            EventKind::ChangeText,
+            &EventPayload::Text {
+                text: draft.into(),
+                count: 1,
+                stamp: core.input_stamp(input),
+            }
+        ));
+        items.extend(settle_recovery_panel(&mut core));
+    }
+    for (index, &(extent, scale, sharing)) in cases.iter().enumerate() {
+        resize_recovery_panel(&mut core, &environment(extent, scale));
+        let resized = settle_recovery_panel(&mut core);
+        assert!(!resized.iter().any(|item| matches!(item,
+            MountItem::Remove { id } | MountItem::Delete { id } | MountItem::InputValue { id, .. }
+            | MountItem::Command { id, command: Command::Focus | Command::Blur | Command::SetSelection { .. } }
+            if *id == input
+        )), "resizing must not reset the native editor");
+        items.extend(resized);
+        let chain = recovery_scroll_chain(&items, &button_path);
+        let recovery_bottom = chain.first().map_or_else(
+            || frame_of(&items, label).bottom(),
+            |(card, _)| frame_of(&items, *card).bottom(),
+        );
+        assert!(
+            recovery_bottom <= frame_of(&items, composer).top(),
+            "the recovery action must not paint over or past the composer",
+        );
+        let [(card, card_end), (footer, footer_end)] = chain.as_slice() else {
+            panic!("the recovery card and editor need bounded viewports");
+        };
+        assert!(input_path.contains(footer) && !input_path.contains(card));
+        assert_eq!(
+            *footer_end > px(0.5),
+            sharing,
+            "{os:?}, {extent:?}, {scale}"
+        );
+        let button_height = frame_of(&items, button).size.height;
+        if sharing {
+            assert!(*card_end <= px(0.5), "only the common footer scrolls");
+        }
+        if sharing && scale > 1.0 {
+            assert!(button_height >= px(38.0), "the enlarged label fits");
+        } else {
+            assert_eq!(
+                button_height,
+                px(28.0),
+                "the card keeps its compact action when the label fits"
+            );
+        }
+        assert_recovery_order(&items, [header, button, input]);
+        let anchored_header = visible_frame(&core, header);
+        let anchored_task = task_heading.map(|node| visible_frame(&core, node));
+        assert_recovery_reveal(&mut core, &chain, button, label);
+        assert_composer_reveal(&mut core, (*footer, *footer_end), input, composer);
+        assert_eq!(visible_frame(&core, header), anchored_header);
+        assert_eq!(
+            task_heading.map(|node| visible_frame(&core, node)),
+            anchored_task
+        );
+        if index + 1 == cases.len() {
+            press_recovery(&mut core, &items, (*footer, *footer_end), button, header);
+        }
+    }
+}
+
+fn recovery_scroll_chain(items: &[MountItem], button_path: &[NodeId]) -> Vec<(NodeId, Points)> {
+    button_path
+        .iter()
+        .rev()
+        .filter_map(|node| {
+            items.iter().rev().find_map(|item| match item {
+                MountItem::ScrollContent { id, size } if id == node => Some((
+                    *id,
+                    (size.height - frame_of(items, *id).size.height).max(px(0.0)),
+                )),
+                _ => None,
+            })
+        })
+        .collect()
+}
+
+fn resize_recovery_panel(core: &mut Core<TextEngine>, environment: &Environment) {
+    core.set_viewport(environment.window);
+    core.set_font_scale(environment.font_scale);
+    core.set_environment(*environment);
+}
+
+fn visible_frame(core: &Core<TextEngine>, node: NodeId) -> nsh_core::Bounds<Points> {
+    let m = core
+        .measure(node)
+        .unwrap_or_else(|| panic!("node {node} lost its geometry"));
+    nsh_core::Bounds::new(m.page, m.frame.size)
+}
+
+fn assert_recovery_order(items: &[MountItem], stops: [NodeId; 3]) {
+    let order = items
+        .iter()
+        .rev()
+        .find_map(|item| match item {
+            MountItem::TreeOrder(order) => Some(order),
+            _ => None,
+        })
+        .expect("mounted keyboard order");
+    let [before, action, after] = stops.map(|node| {
+        order
+            .iter()
+            .position(|&id| id == node)
+            .expect("mounted stop")
+    });
+    assert!(before < action && action < after);
+}
+
+fn assert_recovery_reveal(
+    core: &mut Core<TextEngine>,
+    chain: &[(NodeId, Points)],
+    button: NodeId,
+    label: NodeId,
+) {
+    let ring = px(2.0 * kumochi_shell_core::button::RING);
+    for from_end in [false, true] {
+        for &(id, end) in chain {
+            core.set_scroll_offset(id, point(px(0.0), if from_end { end } else { px(0.0) }), 0);
+        }
+        for &(id, end) in chain {
+            let view = visible_frame(core, id);
+            let focus = visible_frame(core, button);
+            let delta = nsh_core::scroll::reveal_focus_delta(
+                focus.top() - view.top(),
+                focus.bottom() - view.top(),
+                view.size.height,
+            );
+            let before = if from_end { end } else { px(0.0) };
+            core.set_scroll_offset(id, point(px(0.0), (before + delta).clamp(px(0.0), end)), 0);
+        }
+        let target = visible_frame(core, button);
+        let label = visible_frame(core, label);
+        for &(id, _) in chain {
+            let clip = visible_frame(core, id);
+            assert!(clip.top() <= (target.top() - ring).min(label.top()) + px(0.5));
+            assert!(clip.bottom() >= (target.bottom() + ring).max(label.bottom()) - px(0.5));
+        }
+    }
+}
+
+fn assert_composer_reveal(
+    core: &mut Core<TextEngine>,
+    (footer, end): (NodeId, Points),
+    input: NodeId,
+    composer: NodeId,
+) {
+    assert!(core.component_event(input, EventKind::Focus, &EventPayload::None));
+    let focused = settle_recovery_panel(core);
+    if end > px(0.5) {
+        assert!(
+            focused.iter().any(|item| matches!(item,
+                MountItem::Command { id, command: Command::ScrollTo { y, animated: false, .. } }
+                if *id == footer && (*y - end).abs() < px(0.5)
+            )),
+            "focusing the editor returns to the end of the footer"
+        );
+    }
+    core.set_scroll_offset(footer, point(px(0.0), end), 0);
+    let view = visible_frame(core, footer);
+    let box_frame = visible_frame(core, composer);
+    assert!(view.top() <= box_frame.top() && box_frame.bottom() <= view.bottom());
+}
+
+fn press_recovery(
+    core: &mut Core<TextEngine>,
+    items: &[MountItem],
+    (footer, end): (NodeId, Points),
+    button: NodeId,
+    settings: NodeId,
+) {
+    let view = visible_frame(core, footer);
+    let ring = px(2.0 * kumochi_shell_core::button::RING);
+    let offset = (frame_of(items, button).top() - view.top() - px(16.0)).clamp(px(0.0), end);
+    core.set_scroll_offset(footer, point(px(0.0), offset), 0);
+    let target = visible_frame(core, button);
+    assert!(view.top() <= target.top() - ring && view.bottom() >= target.bottom() + ring);
+    assert!(core.component_event(
+        button,
+        EventKind::Press,
+        &EventPayload::Press(PressEvent {
+            page_position: target.center(),
+            clicks: 1,
+            ..Default::default()
+        })
+    ));
+    let selected = settle_recovery_panel(core);
+    assert!(
+        selected
+            .iter()
+            .any(|item| matches!(item, MountItem::ViewProps { id, props }
+                if *id == settings && props.accessibility.state.selected
+            )),
+        "Open Connections takes the user to Settings"
+    );
+}
+
+fn settle_recovery_panel(core: &mut Core<TextEngine>) -> Vec<MountItem> {
+    let mut items = Vec::new();
+    for _ in 0..12 {
+        core.run_component_tasks();
+        let batch = core.commit();
+        let mut events = Vec::new();
+        core.take_events(&mut events);
+        if batch.is_none() && events.is_empty() {
+            return items;
+        }
+        items.extend(batch.into_iter().flat_map(|batch| batch.items));
+        for event in events {
+            match event {
+                JsEvent::Event(id, kind, payload) => {
+                    core.component_event(id, kind, &payload);
+                }
+                JsEvent::LayoutListener {
+                    host,
+                    id,
+                    listener,
+                    frame,
+                } => {
+                    core.component_layout(host, id, &listener, frame);
+                }
+                _ => {}
+            }
+        }
+    }
+    panic!("the recovery layout did not settle");
 }
 
 #[test]

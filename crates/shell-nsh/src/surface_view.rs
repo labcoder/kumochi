@@ -413,7 +413,8 @@ impl ChatMount {
         field: ElementRef,
         moves: chat_view::Moves,
         connections: impl Fn() + 'static,
-    ) -> impl IntoElement {
+        shares_footer: impl Fn() -> bool + Copy + 'static,
+    ) -> (impl IntoElement, impl IntoElement) {
         let Self {
             conversation,
             visit,
@@ -430,21 +431,25 @@ impl ChatMount {
                 && caught_up.get()
                 && visit.with(Option::is_some)
         };
-        view()
-            .size_full()
-            .style_with(move |s| if active() { s } else { s.hidden() })
-            .accessibility_elements_hidden(move || !active())
-            .child(chat_view::content(
-                conversation,
-                field,
-                active,
-                visit,
-                move |visit, input| {
-                    drop(natives.try_send(NativeEvent::Chat(visit, input)));
-                },
-                connections,
-                moves,
-            ))
+        let (history, recovery) = chat_view::content(
+            conversation,
+            field,
+            active,
+            visit,
+            move |visit, input| {
+                drop(natives.try_send(NativeEvent::Chat(visit, input)));
+            },
+            connections,
+            (moves, shares_footer),
+        );
+        (
+            view()
+                .size_full()
+                .style_with(move |s| if active() { s } else { s.hidden() })
+                .accessibility_elements_hidden(move || !active())
+                .child(history),
+            recovery,
+        )
     }
 }
 
@@ -828,6 +833,29 @@ impl Mount {
                 n.settings(Some(SettingsTarget::Section(Section::Connections)))
             });
         };
+        let room = signal(None);
+        let shares_footer = computed(move || {
+            room.with(|height| {
+                height.is_some_and(|height| {
+                    height < typing_view::minimum_room() + chat_view::recovery_viewport_min()
+                })
+            })
+        });
+        let shares_footer = move || shares_footer.get();
+        let (history, recovery) = chat
+            .map(|mount| {
+                mount.content(
+                    header,
+                    field,
+                    chat_view::Moves {
+                        manage_usage: manage_usage(settings),
+                        pick_model: picks(boxed.composer),
+                    },
+                    open_connections,
+                    shares_footer,
+                )
+            })
+            .unzip();
         let settings_panel = settings.map(|settings| {
             let (save, delete, connect) = (press.clone(), press.clone(), press);
             let accepts = move || admitted.get() && !inactive(Tab::Settings);
@@ -904,34 +932,34 @@ impl Mount {
                                         tasks_view::stopped_line(tasks, carry.clone(), field)
                                     }))
                                     .child(
-                                        view().flex_1().min_h(px(0.0)).child(typing_view::field(
-                                            field,
-                                            boxed,
-                                            wide,
-                                            view()
-                                                .size_full()
-                                                .children(chat.map(|mount| {
-                                                    mount.content(
-                                                        header,
-                                                        field,
-                                                        chat_view::Moves {
-                                                            manage_usage: manage_usage(settings),
-                                                            pick_model: picks(boxed.composer),
-                                                        },
-                                                        open_connections,
-                                                    )
-                                                }))
-                                                .child(when(
+                                        view()
+                                            .flex_1()
+                                            .min_h(px(0.0))
+                                            .on_layout(
+                                                move |frame: &nsh_core::Bounds<
+                                                    nsh_core::Points,
+                                                >| {
+                                                    if frame.size.height > px(0.0) {
+                                                        room.set(Some(frame.size.height));
+                                                    }
+                                                },
+                                            )
+                                            .child(typing_view::field(
+                                                field,
+                                                boxed,
+                                                wide,
+                                                view().size_full().children(history).child(when(
                                                     move || fresh.is_some_and(|fresh| fresh.get()),
                                                     tasks_view::new_prompt,
                                                 )),
-                                            typing_view::BoxEvents {
-                                                changed: move |_: &str| state.edited(),
-                                                focused,
-                                                dismiss: move || dismiss(),
-                                                compose,
-                                            },
-                                        )),
+                                                (recovery, shares_footer),
+                                                typing_view::BoxEvents {
+                                                    changed: move |_: &str| state.edited(),
+                                                    focused,
+                                                    dismiss: move || dismiss(),
+                                                    compose,
+                                                },
+                                            )),
                                     ),
                             ),
                     )
