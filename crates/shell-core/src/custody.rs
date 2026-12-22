@@ -435,6 +435,12 @@ impl Custody {
         self.slot(slot).is_some()
     }
 
+    /// The conversation `permit` was pressed in, while its slot is held for it.
+    pub fn slot_of_permit(&self, permit: &Permit) -> Option<SlotKey> {
+        let mut slots = self.slots.iter();
+        (slots.find(|slot| slot.reserved() == Some(permit.id))).map(|slot| slot.key)
+    }
+
     /// The conversation box presses go to.
     pub fn box_slot(&self) -> Option<SlotKey> {
         match self.shown {

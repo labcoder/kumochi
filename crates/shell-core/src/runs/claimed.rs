@@ -4,8 +4,8 @@
 use std::fmt;
 
 use kumochi_protocol::message::{
-    AudioSession, DataToBrain, Phase, RepeatHow, RunId, RunOrigin, ScreenChoice, ThreadId,
-    ThreadRow, UserError, WorkingTask,
+    AudioSession, DataToBrain, Phase, RepeatHow, RunId, RunOrigin, ScreenChoice, ScreenRecipient,
+    ThreadId, ThreadRow, UserError, WorkingTask,
 };
 
 use super::{
@@ -23,6 +23,8 @@ pub enum Claimed {
     Replacing(TaskReplacement),
     /// With the screen its cover released.
     Pictured(Pictured),
+    /// With the image the link uploads before it, for the model it was attached for.
+    Attached(ScreenRecipient),
     /// The stopped task's Carry on, as `task` showed it, with the replacement confirmed if it
     /// stops another task.
     CarryOn {
@@ -43,6 +45,7 @@ impl fmt::Debug for Claimed {
             Self::Plain => "Plain",
             Self::Replacing(_) => "Replacing",
             Self::Pictured(_) => "Pictured",
+            Self::Attached(_) => "Attached",
             Self::CarryOn { .. } => "CarryOn",
             Self::Repeat { .. } => "Repeat",
         })
@@ -107,6 +110,9 @@ impl Runs {
             Claimed::Pictured(Pictured(release)) => {
                 let screen = ScreenChoice::Screen(Box::new(release));
                 self.submit_typed(text, audio, screen, send)?;
+            }
+            Claimed::Attached(to) => {
+                self.submit_typed(text, audio, ScreenChoice::Attached(to), send)?;
             }
             Claimed::CarryOn {
                 task,

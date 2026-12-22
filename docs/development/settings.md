@@ -159,8 +159,8 @@ so native placement doesn't wait for a settings snapshot that can be lost on dis
 the settings model, which keeps one per connection and drops them on disconnect.
 `set_image_models` keeps the image answer that came with a catalog, and `takes_images` says
 whether a choice's model takes an image: `None`, unknown, when that connection's newest catalog
-doesn't say, and after a disconnect. NativeShell hands the answer over; nothing reads it yet, the
-image picker will (OSC-857). Core presents
+doesn't say, and after a disconnect. An attached image goes only to a model that does
+([custody](custody.md#an-attached-image)). Core presents
 the offered catalogs in a fixed order (ChatGPT, Anthropic API key, Claude Code) and preserves each
 catalog's model ranking. It checks the newest queued or saved choice by connection and slug, so
 moving rows or showing the same slug on two connections doesn't change what's checked. General

@@ -753,6 +753,14 @@ pub enum ControlToBrain {
         /// The scenes cleared, at most [`MAX_VISIBLE_SCENES`]; more ends the connection.
         scene_ids: Vec<SceneId>,
     },
+    /// The shell takes back one [`ScreenChoice::Attached`] turn it has no answer to yet, ahead of a
+    /// change to the account its image could go to. The user stopped nothing: a turn whose run
+    /// hasn't begun is refused in its place, and one whose run has goes on with the sign-in it
+    /// pinned, as does every other turn. Appended.
+    WithdrawAttached {
+        /// The turn on this connection.
+        turn: u32,
+    },
 }
 
 /// The requested change to the local Settings audition.

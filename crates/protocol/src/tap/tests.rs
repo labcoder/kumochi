@@ -144,7 +144,7 @@ fn a_named_clear_appends_a_recorded_tag_and_an_older_reader_shows_it_undecoded()
 
     // A reader whose catalog ends before this tag refuses it as this one refuses the next.
     let mut unread = payload;
-    unread[0] = 51;
+    unread[0] = 52;
     let unread = Record {
         payload: Some(unread),
         ..record.clone()
