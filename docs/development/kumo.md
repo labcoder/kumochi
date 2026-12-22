@@ -164,8 +164,9 @@ cannot request capture or take plain Esc.
 `Lift`, in `crates/shell-core/src/presence/kumo/lift.rs`, is NativeShell's body off his perch. It
 keeps the grabbed point under the pointer while his width springs to 48 points, then springs him
 home from the pose he had. A pose is worked out from the instant, so no frame rate changes it, and
-reduced motion goes straight to the end. `Presenter::set_carried` keeps frames coming while the body
-moves beside a resting pose. No view uses either yet.
+reduced motion goes straight to the end. A grab on the way home holds the point it took on the body as
+shown. `Presenter::set_carried` draws every refresh while the body moves, whatever Kumo's rate and
+even beside a resting pose. No view uses either yet.
 
 The following sections describe the GPUI adapter.
 
