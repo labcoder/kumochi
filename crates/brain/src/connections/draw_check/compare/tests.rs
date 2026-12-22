@@ -14,7 +14,7 @@ use tokio::io::AsyncWriteExt as _;
 use zeroize::Zeroizing;
 
 use super::cases::{CASES, Case};
-use super::ledger::{Grant, Ledger, Refused, TOTAL, names};
+use super::ledger::{Grant, Ledger, Refused, TOTAL};
 use super::{
     ANSWER_BYTES, Answer, Ask, Pair, Route, Session, judge, picks, prepare, request, tools, unready,
 };
@@ -158,6 +158,12 @@ fn session<C: Connect>(ledger: Ledger, chatgpt: C, anthropic: Scripted) -> Sessi
 
 const GRANT: &str = "grant place=here tool=one\n";
 
+/// A grant a person wrote at `path`.
+fn granted(path: PathBuf) -> PathBuf {
+    std::fs::write(&path, GRANT).expect("the grant");
+    path
+}
+
 /// The ledger at `path` under [`GRANT`].
 fn open(path: &Path, budget: u32) -> Result<Ledger, Refused> {
     let grant = Grant {
@@ -192,7 +198,7 @@ async fn run<C: Connect>(
 #[tokio::test]
 async fn a_right_answer_to_every_question_passes_on_both_accounts_and_costs_one_start() {
     let dir = scratch::dir("draw-compare-replay");
-    let path = dir.join("starts.ledger");
+    let path = granted(dir.join("starts.ledger"));
     let ledger = open(&path, TOTAL).expect("a new ledger");
     let replies = |route| -> VecDeque<Vec<u8>> {
         right()
@@ -496,6 +502,7 @@ fn each_wrong_drawing_fails_for_what_it_lacks() {
             "]}},{\"end\"",
             "]}},{\"step\":{\"id\":\"two\",\"remove\":[\"mark\"]}},{\"end\"",
         ),
+        ("\"surface\":\"screen\",", ""),
         (
             "\"style\":\"box\"}}",
             "\"style\":\"box\"}},{\"callout\":{\"id\":\"note\",\"target\":{\"box\":[20,20,80,20]},\"text\":\"Also\"}}",
@@ -515,7 +522,7 @@ fn each_wrong_drawing_fails_for_what_it_lacks() {
 #[test]
 fn the_count_outlives_a_restart_and_the_start_past_each_cap_is_refused() {
     let dir = scratch::dir("draw-compare-cap");
-    let path = dir.join("starts.ledger");
+    let path = granted(dir.join("starts.ledger"));
     let count = || {
         std::fs::read_to_string(&path)
             .expect("the ledger")
@@ -551,9 +558,9 @@ fn the_count_outlives_a_restart_and_the_start_past_each_cap_is_refused() {
 }
 
 #[test]
-fn a_spent_budget_a_damaged_ledger_and_another_place_or_tool_start_nothing() {
+fn a_spent_budget_a_damaged_ledger_and_a_grant_missing_or_for_another_run_start_nothing() {
     let dir = scratch::dir("draw-compare-ledger");
-    let path = dir.join("starts.ledger");
+    let path = granted(dir.join("starts.ledger"));
     let mut ledger = open(&path, 1).expect("a new ledger");
     assert!(!ledger.has_pair(Route::ChatGpt), "one start isn't a pair");
     assert!(ledger.start(Route::ChatGpt).expect("counted"));
@@ -588,13 +595,16 @@ fn a_spent_budget_a_damaged_ledger_and_another_place_or_tool_start_nothing() {
         std::fs::write(&path, headless).expect("a ledger without its grant");
         assert_eq!(open(&path, 1).expect_err(headless), Refused::Unreadable);
     }
+    std::fs::write(&path, "").expect("an empty file");
+    assert_eq!(open(&path, 1).expect_err("empty"), Refused::Missing);
+    assert_eq!(std::fs::read_to_string(&path).expect("still there"), "");
+    std::fs::remove_file(&path).expect("no file");
+    assert_eq!(open(&path, 1).expect_err("missing"), Refused::Missing);
+    assert!(!path.exists(), "a missing grant isn't written");
 }
 
 #[test]
-fn nothing_is_approved_without_a_named_place_and_both_accounts() {
-    assert!(names(Some("here"), "here"));
-    assert!(!names(Some("here"), "there"));
-    assert!(!names(None, "here"));
+fn each_account_is_reported_and_the_first_one_missing_is_the_answer() {
     let none = Err(Outcome::NoAccount);
     for (ready, lacks, said) in [
         ([Ok(()), Ok(())], None, ["connected", "connected"]),
@@ -637,7 +647,7 @@ impl Connect for Reading {
 #[tokio::test]
 async fn a_start_is_on_disk_before_it_connects_and_a_failed_one_still_counts_and_ends_the_run() {
     let dir = scratch::dir("draw-compare-before");
-    let path = dir.join("starts.ledger");
+    let path = granted(dir.join("starts.ledger"));
     let seen = Arc::new(Mutex::new(Vec::new()));
     for run_number in 1..=2 {
         let ledger = open(&path, TOTAL).expect("the ledger");
@@ -680,7 +690,7 @@ async fn a_start_is_on_disk_before_it_connects_and_a_failed_one_still_counts_and
 #[tokio::test]
 async fn an_account_without_room_for_both_tools_isn_t_connected_to() {
     let dir = scratch::dir("draw-compare-spent");
-    let path = dir.join("starts.ledger");
+    let path = granted(dir.join("starts.ledger"));
     for (spent, ran) in [(22, 2), (23, 0)] {
         let before = format!("{GRANT}{}", "anthropic-key\n".repeat(spent));
         std::fs::write(&path, before).expect("an almost spent ledger");
@@ -709,7 +719,7 @@ async fn an_account_without_room_for_both_tools_isn_t_connected_to() {
 #[tokio::test]
 async fn a_stale_sign_in_ends_the_run_and_counts_nothing() {
     let dir = scratch::dir("draw-compare-stale");
-    let path = dir.join("starts.ledger");
+    let path = granted(dir.join("starts.ledger"));
     let chatgpt = peer(Vec::new());
     let ledger = open(&path, TOTAL).expect("the ledger");
     let mut session = session(ledger, chatgpt.clone(), peer(Vec::new()));
@@ -723,7 +733,7 @@ async fn a_stale_sign_in_ends_the_run_and_counts_nothing() {
     );
     assert!(lines[1].ends_with(" result=not-run"), "{}", lines[1]);
     assert_eq!(chatgpt.0.lock().expect("peer").starts, 0);
-    assert_eq!(std::fs::read_to_string(&path).expect("the ledger"), "");
+    assert_eq!(std::fs::read_to_string(&path).expect("the ledger"), GRANT);
 }
 
 #[tokio::test]
@@ -737,7 +747,7 @@ async fn a_call_of_another_tool_isn_t_a_drawing() {
             assert_ne!(renamed, answer);
             renamed.into_bytes()
         };
-        let ledger = open(&dir.join(route.name()), TOTAL).expect("the ledger");
+        let ledger = open(&granted(dir.join(route.name())), TOTAL).expect("the ledger");
         let mut session = session(ledger, peer([other(), other()]), peer([other(), other()]));
         let only = format!("{}/group", route.name());
         let (_, lines, _) = run(&mut session, &pairs(Some(&only))).await;
@@ -767,7 +777,7 @@ async fn a_chatgpt_answer_past_the_output_limit_is_cut_off_and_the_run_goes_on()
         responses: [whole].into(),
         ..Script::default()
     })));
-    let ledger = open(&dir.join("starts.ledger"), TOTAL).expect("the ledger");
+    let ledger = open(&granted(dir.join("starts.ledger")), TOTAL).expect("the ledger");
     let mut session = session(ledger, chatgpt, peer(Vec::new()));
     let (code, lines, _) = run(&mut session, &pairs(Some("chatgpt/group"))).await;
     assert_eq!(code, 0);
@@ -800,7 +810,7 @@ async fn a_refused_account_ends_the_run_and_a_cut_answer_doesn_t() {
         r#"{"type":"error","error":{"type":"rate_limit_error","message":"zqx"}}"#,
     );
     let dir = scratch::dir("draw-compare-refused");
-    let ledger = open(&dir.join("starts.ledger"), TOTAL).expect("the ledger");
+    let ledger = open(&granted(dir.join("starts.ledger")), TOTAL).expect("the ledger");
     let mut session = session(ledger, peer(Vec::new()), peer([cut, refused]));
     let (code, lines, _) = run(
         &mut session,
@@ -850,7 +860,7 @@ async fn an_answer_that_trickles_past_two_minutes_ends_the_run() {
             stream: Some(near),
             ..Script::default()
         })));
-        let ledger = open(&dir.join(route.name()), TOTAL).expect("the ledger");
+        let ledger = open(&granted(dir.join(route.name())), TOTAL).expect("the ledger");
         let mut session = match route {
             Route::ChatGpt => session(ledger, slow, peer(Vec::new())),
             Route::AnthropicKey => session(ledger, peer(Vec::new()), slow),
@@ -878,7 +888,7 @@ async fn a_line_never_holds_what_the_model_wrote() {
         .replace("\"home\"", &format!("\"{MARKER}\""))
         .replace("Home", MARKER);
     let dir = scratch::dir("draw-compare-private");
-    let ledger = open(&dir.join("starts.ledger"), TOTAL).expect("the ledger");
+    let ledger = open(&granted(dir.join("starts.ledger")), TOTAL).expect("the ledger");
     let mut session = session(
         ledger,
         peer([

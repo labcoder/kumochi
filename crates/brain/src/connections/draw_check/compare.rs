@@ -3,8 +3,8 @@
 //! eight questions in [`cases`], through the user's own `ChatGPT` connection and Anthropic key.
 //! Each answer is one request, counted on disk before it's sent ([`ledger`]) and never retried,
 //! played as the product plays a call and scored on what the finished drawing shows ([`seen`]).
-//! The approval holds for one machine, Dev profile and tool file, and nothing is sent until it
-//! names them.
+//! Nothing is sent without a grant a person wrote beforehand for this machine, Dev profile and
+//! tool file.
 //! It prints fixed words, counts and error codes only, never the model's text or arguments. The
 //! run's folder keeps the finished drawings as `drawings.html`; every question and screen in it
 //! is made up.
@@ -34,7 +34,7 @@ use tokio::sync::Notify;
 use zeroize::Zeroizing;
 
 use self::cases::{CASES, Case, Given, SAVED, SAVED_ASK, Want};
-use self::ledger::{Grant, Ledger, Refused, TOTAL, approved};
+use self::ledger::{Grant, Ledger, Refused, TOTAL};
 use self::seen::{Painted, Seen, Stage};
 use super::{EFFORT, INSTRUCTIONS, REFUSED, STOPPED, UNBUILT};
 use crate::connections::anthropic::error::{Failure as KeyFailure, Kind};
@@ -69,16 +69,15 @@ use crate::platform::credential::{account_here, admitted_store, native_session_l
 
 /// The key's model.
 const KEY_MODEL: &str = "claude-sonnet-5-6";
-/// Exit code when the approval doesn't cover this run or its count couldn't be read; nothing was
-/// sent.
+/// Exit code when no grant covers this run or its count couldn't be read; nothing was sent.
 const UNAPPROVED: u8 = 19;
 /// How long one answer may take. A slower one stops the run.
 const ANSWER_LIMIT: Duration = Duration::from_secs(120);
-/// The most output one answer may cost, in tokens, thinking included.
+/// The most output an Anthropic answer may cost, in tokens, thinking included.
 const ANSWER_TOKENS: u64 = 4096;
-/// Where a `ChatGPT` answer is cut off, since its requests carry no output limit: about
-/// [`ANSWER_TOKENS`] of drawing JSON at 3.5 bytes each. Hidden reasoning isn't in the stream, so it
-/// isn't counted here.
+/// Where this check stops reading a `ChatGPT` answer, whose request can carry no output limit:
+/// about [`ANSWER_TOKENS`] of drawing JSON at 3.5 bytes each. The provider may still generate and
+/// count more, hidden reasoning included.
 const ANSWER_BYTES: usize = 14 * 1024;
 /// The tool each arm offers: the build's own, then the file's.
 const ARMS: [&str; 2] = ["built-in", "file"];
@@ -777,7 +776,7 @@ fn unready(
 
 /// Runs the comparison and returns its exit code: 0 when every answer was worked through, 10–17
 /// as the drawing check's preflight, 18 when the tool file or a body couldn't be used and 19 when
-/// the approval doesn't cover this run or its count couldn't be read (all nothing sent), 20 once an
+/// no grant covers this run or its count couldn't be read (all nothing sent), 20 once an
 /// answer couldn't be read whole or a line or a start couldn't be written, and 21 once a provider
 /// refused the account. A budget of zero builds every body, prints this place and whether both
 /// accounts are connected, and stops there.
@@ -802,15 +801,8 @@ pub fn run(args: &[OsString]) -> u8 {
     };
     let (place, tool) = (place(), digest(&[file.as_bytes()]));
     let mut out = io::stdout().lock();
-    let refused = |out: &mut io::StdoutLock<'_>, why| {
-        writeln!(out, "summary approval=refused reason={why}").map_or(STOPPED, |()| UNAPPROVED)
-    };
-    if ask.budget == 0 {
-        if dry(&tools, &pairs, place.as_deref(), &tool, &mut out).is_err() {
-            return STOPPED;
-        }
-    } else if !place.as_deref().is_some_and(approved) {
-        return refused(&mut out, Refused::Place.word());
+    if ask.budget == 0 && dry(&tools, &pairs, place.as_deref(), &tool, &mut out).is_err() {
+        return STOPPED;
     }
     let mut vault = match admitted_store()
         .map_err(VaultError::from)
@@ -850,11 +842,14 @@ pub fn run(args: &[OsString]) -> u8 {
     };
     let ledger = ledger_path()
         .zip(place)
-        .ok_or(Refused::Unreadable)
+        .ok_or(Refused::Place)
         .and_then(|(path, place)| Ledger::open(&path, &Grant { place, tool }, ask.budget));
     let ledger = match ledger {
         Ok(ledger) => ledger,
-        Err(why) => return refused(&mut out, why.word()),
+        Err(why) => {
+            return writeln!(out, "summary approval=refused reason={}", why.word())
+                .map_or(STOPPED, |()| UNAPPROVED);
+        }
     };
     let mut session = Session {
         ledger,

@@ -129,14 +129,14 @@ impl Stage {
         let (Some((scene, id)), None) = (left.next(), left.next()) else {
             return false;
         };
-        scene
-            .recovery_log()
-            .iter()
-            .flat_map(|event| match event {
-                SceneEvent::Step { step, .. } => step.put.iter(),
-                SceneEvent::Stop(_) => [].iter(),
-            })
-            .any(|op| matches!(op, Op::Highlight(mark) if mark.id == *id && boxes_row(mark)))
+        let log = scene.recovery_log().iter();
+        scene.header().surface == Surface::Screen
+            && log
+                .flat_map(|event| match event {
+                    SceneEvent::Step { step, .. } => step.put.iter(),
+                    SceneEvent::Stop(_) => [].iter(),
+                })
+                .any(|op| matches!(op, Op::Highlight(mark) if mark.id == *id && boxes_row(mark)))
     }
 
     /// Commits a step, a new scene's first one with the drawings it replaces, and returns the

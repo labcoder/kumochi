@@ -661,9 +661,9 @@ account.
 
 `cargo xtask live draw compare <tool.json>` compares the built-in `draw` tool with one read from a
 file, on eight made-up questions, over the dev ChatGPT connection (`gpt-6-luna`) and the dev
-Anthropic key (`claude-sonnet-5-6`), both at low effort. Nothing the product sends
-changes: only this debug mode reads the file. It is dry by default. Run it with a budget only in a
-live turn the owner approved, from the reviewed head.
+Anthropic key (`claude-sonnet-5-6`), both at low effort. Nothing the product sends changes: only
+this debug mode reads the file. It is dry by default. Run it with a budget only in a live turn the
+owner approved, from the reviewed head.
 
 ```bash
 cargo xtask live draw compare tool.json                 # says what's connected, sends nothing
@@ -671,10 +671,9 @@ cargo xtask live draw compare tool.json --budget 32     # each question once per
 cargo xtask live draw compare tool.json --budget 4 --only chatgpt/group,chatgpt/group
 ```
 
-**Nothing can be sent yet.** The approval names one machine and Dev profile by digest (`PLACE` in
-`compare/ledger.rs`), and none is set. A dry run builds every request, then prints that machine's
-digest as `place=` and whether each account is connected; it opens no connection. Setting `PLACE`
-is a reviewed change to the code.
+**A run with a budget needs a grant file**, which a person writes beforehand (below). A dry run
+builds every request, then prints the digests the grant must name and whether each account is
+connected. It opens no connection.
 
 - The file holds `{"description": …, "parameters": {…}}` and nothing else. Both parts reach the
   provider in place of the built-in ones; the brain still parses the same records.
@@ -685,10 +684,11 @@ is a reviewed change to the code.
 - Both accounts must be connected before anything is sent, whatever `--only` names. This reads the
   vault only: no probe and no renewal. `sign-in-due` means the ChatGPT sign-in is about to expire;
   `cargo xtask live account` renews it.
-- An answer may cost at most 4,096 output tokens. The Anthropic request says so, and the model's
-  thinking counts, so it can be cut before its drawing is whole. ChatGPT requests
-  carry no such limit, so its answer is cut off after 14 KiB of streamed text and arguments, about
-  4,096 tokens. Its hidden reasoning isn't in the stream, so that isn't counted.
+- Anthropic requests ask for at most 4,096 output tokens, the model's thinking included, so an
+  answer can be cut before its drawing is whole.
+- **ChatGPT has no output limit this check can set.** It stops reading an answer after 14 KiB of
+  streamed text and arguments, about 4,096 tokens, and closes the connection. That is a local
+  cut-off: the provider may have generated and counted more, hidden reasoning included.
 - An answer's draw calls are played through the product's parser, order guard, stamp, admission and
   layout. The score compares what the finished drawing shows with a fixed list in
   `compare/cases.rs`: its painted labels, what its arrows join, plain colours, table cells, bars and
@@ -705,14 +705,18 @@ is a reviewed change to the code.
 | `mark-row` | a generated screen | one box over the invoice row |
 | `read-error` | a generated screen | the error's words in the reply, and no drawing |
 
-**The approval is counted on disk.** Every request adds a line to
-`%LOCALAPPDATA%\kumochi-dev-draw-compare.ledger` and flushes it before the connection opens. It
-allows 24 per account, 48 in all, across every run: a failed, cut or repeated request counts,
-nothing is refunded, and `--budget` can only lower what one run spends. The first request also
-records the place and the tool file's digest. Another machine, another profile, a changed tool file
-or a line it can't read stops every later run. The vault's session lock keeps a second run out. No
-build, new run folder or erased profile resets it. Only a person deletes it, when the owner
-approves another comparison.
+**The grant and the count are one file**, `%LOCALAPPDATA%\kumochi-dev-draw-compare.ledger`. Its
+first line is the grant, ending in a line feed, with the two digests a dry run prints:
+
+```text
+grant place=<machine, user and Dev profile> tool=<tool file>
+```
+
+If the file is missing or empty, names another place or tool file, or holds a line the check can't
+read, nothing is sent, and the check never creates or repairs it. Every request adds a line and
+flushes it before the connection opens. The grant allows 24 per account, 48 in all, across every
+run: a failed, cut or repeated request counts, nothing is refunded, and `--budget` can only lower
+what one run spends. The vault's session lock keeps a second run out.
 
 Nothing is retried. A refused account, a failed connection, a reply over two minutes or any other
 provider refusal ends the run, and the questions left print `result=not-run`; send those later with
@@ -746,8 +750,8 @@ summary approval chatgpt=16/24 anthropic-key=16/24 total=32/48
 
 Exit 0 means every question was worked through, not that every answer passed. 10–17 are the
 preflight, 13 also when either account isn't connected, 18 a tool file or body that couldn't be
-used, and 19 an approval that doesn't cover this machine, profile or tool file, or a ledger that
-couldn't be read; all of those sent nothing. 20 and 21 are as for `draw`.
+used, and 19 no grant for this machine, profile and tool file, or a count that couldn't be read; all
+of those sent nothing. 20 and 21 are as for `draw`.
 
 ## `voice-fetch`
 
