@@ -4,10 +4,10 @@
 use std::io;
 use std::time::{Duration, Instant};
 
-use windows_sys::Win32::Foundation::HWND;
+use windows_sys::Win32::Foundation::{ERROR_SUCCESS, HWND, SetLastError};
 use windows_sys::Win32::System::DataExchange::{
-    CloseClipboard, CountClipboardFormats, EmptyClipboard, GetClipboardData, GetClipboardOwner,
-    OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
+    CloseClipboard, EmptyClipboard, EnumClipboardFormats, GetClipboardData, GetClipboardOwner,
+    GetClipboardSequenceNumber, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
 };
 use windows_sys::Win32::System::Memory::{
     GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
@@ -20,6 +20,16 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 const CF_UNICODETEXT: u32 = 13;
+/// A child's answers when it read nothing: the clipboard isn't the test's any more, or the child
+/// couldn't tell.
+pub(super) const CHANGED: &str = "not read: changed";
+pub(super) const UNKNOWN: &str = "not read: unknown";
+
+/// The clipboard's sequence number, which every change moves on; 0 when this process may not know it.
+fn sequence() -> u32 {
+    // SAFETY: takes no pointer.
+    unsafe { GetClipboardSequenceNumber() }
+}
 
 /// The clipboard, open on this thread until dropped.
 struct Open;
@@ -49,19 +59,25 @@ impl Drop for Open {
     }
 }
 
-/// Whether the clipboard, read for `owner`, holds exactly `expected`, or the step that was refused.
-/// Another app can put its own text there at any time, so what it holds never leaves this function.
-fn holds(owner: HWND, expected: &str) -> Result<bool, String> {
-    let _open = Open::new(owner).map_err(|error| format!("open {error:?}"))?;
+/// Whether the clipboard, read for `owner`, holds exactly `expected`, or why it wasn't read. It is
+/// read only while its sequence number is still `sequence`, the one the test's own text got: anything
+/// else on it is someone else's. What it holds never leaves this function.
+fn holds(owner: HWND, expected: &str, sequence: u32) -> Result<bool, String> {
+    let _open = Open::new(owner).map_err(|error| format!("refused: open {error:?}"))?;
+    match self::sequence() {
+        now if now == sequence => {}
+        0 => return Err(UNKNOWN.to_owned()),
+        _ => return Err(CHANGED.to_owned()),
+    }
     // SAFETY: the clipboard is open on this thread.
     let data = unsafe { GetClipboardData(CF_UNICODETEXT) };
     if data.is_null() {
-        return Err(format!("read {:?}", io::Error::last_os_error()));
+        return Err(format!("refused: read {:?}", io::Error::last_os_error()));
     }
     // SAFETY: the clipboard's global handle is live while the clipboard is open.
     let start = unsafe { GlobalLock(data) }.cast::<u16>().cast_const();
     if start.is_null() {
-        return Err(format!("lock {:?}", io::Error::last_os_error()));
+        return Err(format!("refused: lock {:?}", io::Error::last_os_error()));
     }
     let expected: Vec<u16> = expected.encode_utf16().chain(Some(0)).collect();
     // SAFETY: the handle is live, as above.
@@ -79,13 +95,14 @@ fn holds(owner: HWND, expected: &str) -> Result<bool, String> {
     Ok(same)
 }
 
-/// Whether this process can read `expected` off the clipboard: first with no window, then with one
-/// it tried to bring to the front. Says only which it was, never what the clipboard held.
-pub(super) fn attempts(expected: &str) -> [String; 2] {
-    let read = |owner| match holds(owner, expected) {
+/// Whether this process can read `expected` off the clipboard, put there as `sequence`: first with no
+/// window, then with one it tried to bring to the front. Says only which it was, never what the
+/// clipboard held.
+pub(super) fn attempts(expected: &str, sequence: u32) -> [String; 2] {
+    let read = |owner| match holds(owner, expected, sequence) {
         Ok(true) => "read".to_owned(),
         Ok(false) => "read something else".to_owned(),
-        Err(what) => format!("refused: {what}"),
+        Err(why) => why,
     };
     let windowless = read(std::ptr::null_mut());
     let in_front = Front::new().map_or_else(
@@ -176,39 +193,75 @@ fn window(extended: u32, style: u32, parent: HWND) -> HWND {
 }
 
 /// A text on the clipboard, which is emptied when this drops if the text is still there.
-pub(super) struct Held(HWND);
+pub(super) struct Held {
+    window: HWND,
+    /// The clipboard's sequence number once the text was on it.
+    sequence: u32,
+}
 
 impl Held {
-    /// Refuses a clipboard that holds anything, without reading or changing it.
+    /// Refuses a clipboard that holds anything, or may, without reading or changing it.
     pub(super) fn new(text: &str) -> Self {
-        let window = window(0, 0, HWND_MESSAGE);
-        assert!(!window.is_null(), "a window to own the clipboard");
-        let held = Self(window);
-        let _open = Open::new(window).expect("the clipboard opens");
-        // SAFETY: takes no pointer.
-        let formats = unsafe { CountClipboardFormats() };
-        assert_eq!(
-            formats, 0,
-            "the clipboard isn't empty, so it was left untouched"
-        );
-        // SAFETY: the clipboard is open on this thread.
-        assert_ne!(unsafe { EmptyClipboard() }, 0, "the clipboard empties");
         // Windows keeps what has this format beside it out of its clipboard history and sync.
         let name: Vec<u16> = "ExcludeClipboardContentFromMonitorProcessing\0"
             .encode_utf16()
             .collect();
         // SAFETY: the name is NUL-terminated and outlives the call.
         let unkept = unsafe { RegisterClipboardFormatW(name.as_ptr()) };
+        assert_ne!(unkept, 0, "the format that keeps the text out of history");
+        let window = window(0, 0, HWND_MESSAGE);
+        assert!(!window.is_null(), "a window to own the clipboard");
+        let mut held = Self {
+            window,
+            sequence: 0,
+        };
+        let open = Open::new(window).expect("the clipboard opens");
+        // SAFETY: clears this thread's last error, so only the next call can set one.
+        unsafe { SetLastError(ERROR_SUCCESS) };
+        // SAFETY: the clipboard is open on this thread.
+        let first = unsafe { EnumClipboardFormats(0) };
+        let error = io::Error::last_os_error().raw_os_error();
+        assert_eq!(
+            (first, error),
+            (0, Some(0)),
+            "the clipboard isn't known to be empty, so it was left untouched"
+        );
+        // SAFETY: the clipboard is open on this thread.
+        assert_ne!(unsafe { EmptyClipboard() }, 0, "the clipboard empties");
         put(unkept, &[0]);
         let units: Vec<u16> = text.encode_utf16().chain(Some(0)).collect();
         put(CF_UNICODETEXT, &units);
+        drop(open);
+        held.sequence = sequence();
+        assert_ne!(held.sequence, 0, "the clipboard's sequence number");
+        // The owner is asked after the number, so the number is this text's.
+        assert!(held.ours(), "another app copied something first");
         held
+    }
+
+    /// The clipboard's sequence number while it holds this text.
+    pub(super) const fn sequence(&self) -> u32 {
+        self.sequence
     }
 
     /// Whether the clipboard still holds this text: another app's copy takes it over.
     pub(super) fn ours(&self) -> bool {
         // SAFETY: takes no pointer.
-        unsafe { GetClipboardOwner() == self.0 }
+        unsafe { GetClipboardOwner() == self.window }
+    }
+
+    /// Empties the clipboard if this text is still on it.
+    pub(super) fn clear(&self) -> Result<(), &'static str> {
+        let _open = Open::new(self.window)
+            .map_err(|_| "the clipboard didn't open, so the test's text may still be on it")?;
+        if !self.ours() {
+            return Err("the clipboard isn't the test's, so it was left alone");
+        }
+        // SAFETY: the clipboard is open on this thread.
+        if unsafe { EmptyClipboard() } == 0 {
+            return Err("the clipboard didn't empty, so the test's text may still be on it");
+        }
+        Ok(())
     }
 }
 
@@ -230,16 +283,10 @@ fn put(format: u32, units: &[u16]) {
 
 impl Drop for Held {
     fn drop(&mut self) {
-        if let Ok(_open) = Open::new(self.0)
-            && self.ours()
-        {
-            // SAFETY: the clipboard is open on this thread.
-            let emptied = unsafe { EmptyClipboard() } != 0;
-            println!("the test's text is off the clipboard: {emptied}");
-        } else {
-            println!("the clipboard isn't the test's, so it was left alone");
+        if let Err(why) = self.clear() {
+            println!("{why}");
         }
         // SAFETY: the window was made on this thread and is destroyed once.
-        unsafe { DestroyWindow(self.0) };
+        unsafe { DestroyWindow(self.window) };
     }
 }

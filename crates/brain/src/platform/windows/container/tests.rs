@@ -170,7 +170,8 @@ fn contained_probe() {
             writeln!(out, "RESOLVE {}", outcome(resolved.map(drop)))
         }
         ("clipboard", expected) => {
-            let [windowless, in_front] = clipboard::attempts(expected);
+            let sequence = args[at + 3].parse().expect("the sequence number");
+            let [windowless, in_front] = clipboard::attempts(expected, sequence);
             writeln!(out, "CLIPBOARD {windowless}\nCLIPBOARD {in_front}")
         }
         ("token", _) => Ok(()),
@@ -299,7 +300,8 @@ fn a_capped_job_starts_a_contained_child_inside_another_job() {
 /// contained or not, with the job alone or inside another, windowless or in front. The container by
 /// itself refuses it only until the child has a window in front, which is printed. It starts only on
 /// an empty clipboard and leaves one behind.
-/// Mutation: the capped job sets no restrictions.
+/// A child told of another sequence number reads nothing. Mutations: the capped job sets no
+/// restrictions; a child doesn't look at the sequence number.
 #[test]
 #[ignore = "uses this session's clipboard, which must be empty, and takes its front: cargo test -p kumochi-brain --lib -- --ignored a_capped_job_keeps_the_clipboard"]
 fn a_capped_job_keeps_the_clipboard_from_its_child() {
@@ -312,19 +314,36 @@ fn a_capped_job_keeps_the_clipboard_from_its_child() {
     let value = format!("synthetic-{}", std::process::id());
     let held = clipboard::Held::new(&value);
     let front = clipboard::Front::new().expect("a window");
-    let read = |jobs: &[&Job], container| {
+    let ask = |jobs: &[&Job], container, sequence: u32| {
         assert!(
             held.ours(),
             "another app copied something, so nothing more is read"
         );
         let own = front.take();
-        let mut lines = probe_in(jobs, container, &format!("clipboard {value}"));
+        let mode = format!("clipboard {value} {sequence}");
+        let mut lines = probe_in(jobs, container, &mode);
         lines.retain(|line| line.starts_with("CLIPBOARD "));
         println!("this test in front: {own}; its child: {lines:?}");
+        assert!(held.ours(), "another app copied something as the child ran");
+        lines
+    };
+    let read = |jobs: &[&Job], container| {
+        let lines = ask(jobs, container, held.sequence());
+        for line in &lines {
+            let skipped = [clipboard::CHANGED, clipboard::UNKNOWN];
+            assert!(!skipped.iter().any(|why| line.ends_with(why)), "{line}");
+        }
         lines
     };
     let limited = || Job::limited(4).expect("a job");
     let capped = || Job::capped(4, CAP).expect("a capped job");
+    println!("no container, no restrictions, told of another copy");
+    let told = ask(&[&limited()], None, held.sequence().wrapping_add(1));
+    assert_eq!(told.len(), 2);
+    assert!(
+        told.iter().all(|line| line.ends_with(clipboard::CHANGED)),
+        "{told:?}"
+    );
     println!("no container, no restrictions");
     let open = read(&[&limited()], None);
     assert_eq!(open[0], "CLIPBOARD windowless read");
@@ -339,6 +358,7 @@ fn a_capped_job_keeps_the_clipboard_from_its_child() {
         }
         assert_eq!((alone.len(), nested.len()), (2, 2));
     }
+    assert_eq!(held.clear(), Ok(()));
 }
 
 /// A grant is read and run, inherited by what the folder holds, and the chain check still holds
