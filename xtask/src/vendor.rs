@@ -95,7 +95,7 @@ fn recorded_changes_apply(root: &Path, dir: &Path, name: &str) -> Result<bool> {
     if !patch.exists() {
         ensure!(
             !RECORDED.contains(&name),
-            "{} must carry its recorded changes as {PATCH}",
+            "{} must carry its recorded change as {PATCH} (docs/development/render.md)",
             dir.display()
         );
         return Ok(false);
