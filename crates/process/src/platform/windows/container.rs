@@ -50,6 +50,7 @@ const SETTLE: Duration = Duration::from_secs(2);
 fn settle<T>(
     mut once: impl FnMut() -> Result<T, (&'static str, io::Error)>,
     retried: &mut dyn FnMut(&str, HRESULT),
+    remaining: &dyn Fn() -> Option<Duration>,
 ) -> io::Result<T> {
     let settled = Instant::now() + SETTLE;
     loop {
@@ -61,8 +62,14 @@ fn settle<T>(
                     tracing::warn!(step, code = %format_args!("{code:#010x}"), "a profile never settled");
                     return Err(error);
                 }
+                if remaining().is_none() {
+                    return Err(io::ErrorKind::Interrupted.into());
+                }
                 retried(step, code);
                 std::thread::sleep(Duration::from_millis(50));
+                if remaining().is_none() {
+                    return Err(io::ErrorKind::Interrupted.into());
+                }
             }
             Err((_, error)) => return Err(error),
         }
@@ -90,7 +97,16 @@ impl Container {
     /// # Errors
     /// Returns the OS's refusal.
     pub fn open(name: &str) -> io::Result<Self> {
-        Self::open_with(name, &mut |_, _| {})
+        Self::open_with(name, &mut |_, _| {}, &|| Some(Duration::MAX))
+    }
+
+    /// [`Container::open`], waiting for this process's other profile work and for a half-made
+    /// profile only while `remaining` gives time left.
+    ///
+    /// # Errors
+    /// As [`Container::open`], and `Interrupted` once `remaining` gives none.
+    pub fn open_until(name: &str, remaining: &dyn Fn() -> Option<Duration>) -> io::Result<Self> {
+        Self::open_with(name, &mut |_, _| {}, remaining)
     }
 
     /// [`Container::open`], telling `retried` the step and code of each failure it tried again
@@ -100,13 +116,17 @@ impl Container {
     /// As [`Container::open`].
     #[cfg(feature = "test-support")]
     pub fn open_noting(name: &str, retried: &mut dyn FnMut(&str, HRESULT)) -> io::Result<Self> {
-        Self::open_with(name, retried)
+        Self::open_with(name, retried, &|| Some(Duration::MAX))
     }
 
-    fn open_with(name: &str, retried: &mut dyn FnMut(&str, HRESULT)) -> io::Result<Self> {
-        let _profiles = profiles();
+    fn open_with(
+        name: &str,
+        retried: &mut dyn FnMut(&str, HRESULT),
+        remaining: &dyn Fn() -> Option<Duration>,
+    ) -> io::Result<Self> {
+        let _profiles = crate::platform::lock_until(&PROFILES, remaining)?;
         let name = wide(OsStr::new(name));
-        settle(|| Self::open_once(&name), retried)
+        settle(|| Self::open_once(&name), retried, remaining)
     }
 
     /// One try at [`Container::open`]; a failure names the step that failed.

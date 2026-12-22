@@ -205,7 +205,7 @@ impl Port for Fake {
     }
 }
 
-/// A live scene, drawn and shown.
+/// A live scene, drawn, shown and painted.
 fn shown() -> (Presenter, Instant) {
     let (mut shown, now) = live();
     begin(&mut shown, LIVE, now);
@@ -216,6 +216,7 @@ fn shown() -> (Presenter, Instant) {
     shown.advance(GENERATION, now).expect("activate");
     shown.sample_at(now).expect("a sample");
     shown.frames.borrow_mut().shown = true;
+    assert!(!shown.frames.borrow().paint(|_, _| Ok::<_, ()>(())));
     (shown, now)
 }
 

@@ -1,7 +1,8 @@
 //! Sealing in a worker process: the shell sends the picked bytes to `kumochid --seal-worker`,
 //! which decodes them where a codec's crash or runaway allocation can't reach the shell, and
-//! reads back a sealed JPEG or a refusal. The worker is ended at the deadline, or at once when
-//! its reply is broken, and reaped before the call returns. Blocking, so never on the UI thread.
+//! reads back a sealed JPEG or a refusal. The worker is ended at the deadline or a cancel, or at
+//! once when its reply is broken, and reaped before the call returns. Blocking, so never on the
+//! UI thread.
 
 use std::io::{self, Read, Write};
 use std::path::Path;
@@ -13,6 +14,7 @@ use kumochi_attach_seal::worker::{Fit, read_reply, write_request};
 use kumochi_attach_seal::{INPUT_CAP, Refusal, Sealed};
 use kumochi_protocol::constants::{SEAL_CONTAINER, SEAL_WORKER_ARG};
 
+use super::cancel::{SealCancel, Stop};
 use crate::platform::{SealChild, seal};
 
 /// How long a worker that replied gets to exit before its job ends it.
@@ -37,6 +39,9 @@ pub enum SealError {
     /// The deadline passed first, and the worker was ended.
     #[error("the sealing worker ran out of time")]
     TimedOut,
+    /// The seal was cancelled, and its reader or worker ended.
+    #[error("sealing was cancelled")]
+    Cancelled,
     /// Another picked file is still being read, perhaps by a reader the OS couldn't cancel; one
     /// is read at a time.
     #[error("another picked file is still being read")]
@@ -63,26 +68,129 @@ pub enum Unread {
     Failed,
 }
 
-/// Seals `input` to `fit` in a sealing worker started from the brain's `exe`, ending it at
-/// `deadline`.
+/// Where a sealing worker runs: the brain's executable, in a container profile.
+#[derive(Clone, Copy, Debug)]
+pub struct SealWorker<'a> {
+    exe: &'a Path,
+    profile: &'a str,
+}
+
+impl<'a> SealWorker<'a> {
+    /// The brain's `exe`, in the product's seal profile.
+    #[must_use]
+    pub fn new(exe: &'a Path) -> Self {
+        Self {
+            exe,
+            profile: SEAL_CONTAINER,
+        }
+    }
+
+    /// `exe` in the profile `profile`, so a test never starts one in the product's.
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn in_profile(exe: &'a Path, profile: &'a str) -> Self {
+        Self { exe, profile }
+    }
+}
+
+/// Seals `input` to `fit` in a sealing worker, ending it at `deadline` or at `cancel`. Waits to
+/// start it count toward the deadline too.
 ///
 /// # Errors
 /// [`SealError`].
 pub fn seal_in_worker(
-    exe: &Path,
+    worker: SealWorker<'_>,
     fit: Fit,
     input: &[u8],
     deadline: Instant,
+    cancel: &SealCancel,
+) -> Result<Sealed, SealError> {
+    let stop = Stop {
+        deadline,
+        cancel: cancel.clone(),
+    };
+    seal_until(worker, fit, input, &stop)
+}
+
+/// Starts a real worker in `worker` and sends it nothing, so it waits on its first read until it's
+/// ended: only the end at `deadline` or at `cancel` returns this call. Answers with the seal's
+/// result and whether the worker was still running when it was first ended, so a worker that
+/// exited by itself first can't pass for one the end stopped.
+#[cfg(any(test, feature = "test-support"))]
+pub fn seal_unsent(
+    worker: SealWorker<'_>,
+    deadline: Instant,
+    cancel: &SealCancel,
+) -> (Result<Sealed, SealError>, bool) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    /// Ends its worker, first noting whether it was still running.
+    struct Watched {
+        inner: seal::Ender,
+        ended: AtomicBool,
+        running: AtomicBool,
+    }
+
+    impl End for Watched {
+        fn end(&self) {
+            if !self.ended.swap(true, Ordering::SeqCst) {
+                let running = !self.inner.ended_within(Duration::ZERO);
+                self.running.store(running, Ordering::SeqCst);
+            }
+            self.inner.end();
+        }
+
+        fn ended_within(&self, wait: Duration) -> bool {
+            self.inner.ended_within(wait)
+        }
+    }
+
+    let started = seal::start(worker.exe, SEAL_WORKER_ARG, worker.profile, &|| {
+        Some(Duration::MAX)
+    });
+    let Ok(SealChild {
+        stdin: _unsent,
+        stdout,
+        end,
+    }) = started
+    else {
+        return (Err(SealError::Unavailable), false);
+    };
+    let watched = Watched {
+        inner: end,
+        ended: AtomicBool::new(false),
+        running: AtomicBool::new(false),
+    };
+    let stop = Stop {
+        deadline,
+        cancel: cancel.clone(),
+    };
+    let sealed = exchange(io::sink(), stdout, &watched, Fit::Default, b"x", &stop);
+    (sealed, watched.running.load(Ordering::SeqCst))
+}
+
+/// [`seal_in_worker`], until `stop`.
+pub(super) fn seal_until(
+    worker: SealWorker<'_>,
+    fit: Fit,
+    input: &[u8],
+    stop: &Stop,
 ) -> Result<Sealed, SealError> {
     if input.len() > INPUT_CAP {
         return Err(Refusal::InputTooLarge.into());
     }
-    let SealChild { stdin, stdout, end } = seal::start(exe, SEAL_WORKER_ARG, SEAL_CONTAINER)
-        .map_err(|error| {
-            tracing::warn!(kind = ?error.kind(), "the sealing worker didn't start");
-            SealError::Unavailable
-        })?;
-    exchange(stdin, stdout, &end, fit, input, deadline)
+    if stop.left().is_none() {
+        return Err(stop.stopped());
+    }
+    let started = seal::start(worker.exe, SEAL_WORKER_ARG, worker.profile, &|| stop.left());
+    let SealChild { stdin, stdout, end } = started.map_err(|error| {
+        if error.kind() == io::ErrorKind::Interrupted && stop.left().is_none() {
+            return stop.stopped();
+        }
+        tracing::warn!(kind = ?error.kind(), "the sealing worker didn't start");
+        SealError::Unavailable
+    })?;
+    exchange(stdin, stdout, &end, fit, input, stop)
 }
 
 /// What ends a started worker, and whether it has exited.
@@ -103,28 +211,35 @@ impl End for seal::Ender {
     }
 }
 
-/// Sends `input` on `stdin` and reads the reply on `stdout`. A watchdog ends the worker at
-/// `deadline` and stays armed until both the read and the write are over; a broken reply ends it
-/// at once. Then the worker gets [`REAP`] to exit before it is ended.
+/// Sends `input` on `stdin` and reads the reply on `stdout`, which must fit `fit`. A watchdog
+/// ends the worker at `stop` and stays armed until both the read and the write are over; a
+/// broken reply ends it at once. Then the worker gets [`REAP`] to exit before it is ended.
 fn exchange(
     stdin: impl Write + Send,
     mut stdout: impl Read,
     end: &impl End,
     fit: Fit,
     input: &[u8],
-    deadline: Instant,
+    stop: &Stop,
 ) -> Result<Sealed, SealError> {
-    let (result, timed_out) = thread::scope(|scope| {
+    let (result, stopped) = thread::scope(|scope| {
         let (done, finished) = mpsc::channel::<()>();
+        let woken = done.clone();
+        let _waking = stop.cancel.waking(move || {
+            woken.send(()).ok();
+        });
         let watchdog = thread::Builder::new()
             .name("seal watchdog".into())
             .spawn_scoped(scope, move || {
-                let left = deadline.saturating_duration_since(Instant::now());
-                let expired = finished.recv_timeout(left) == Err(RecvTimeoutError::Timeout);
-                if expired {
+                let left = stop.deadline.saturating_duration_since(Instant::now());
+                let stopped = match finished.recv_timeout(left) {
+                    Err(RecvTimeoutError::Timeout) => true,
+                    Ok(()) | Err(RecvTimeoutError::Disconnected) => stop.cancel.cancelled(),
+                };
+                if stopped {
                     end.end();
                 }
-                expired
+                stopped
             });
         let Ok(watchdog) = watchdog else {
             return (Err(SealError::Unavailable), false);
@@ -137,7 +252,7 @@ fn exchange(
             });
         let result = match writer {
             Ok(writer) => {
-                let reply = read_reply(&mut stdout);
+                let reply = read_reply(&mut stdout, fit);
                 if reply.is_err() {
                     end.end();
                 }
@@ -152,14 +267,10 @@ fn exchange(
             }
             Err(_) => Err(SealError::Unavailable),
         };
-        drop(done);
+        done.send(()).ok();
         (result, watchdog.join().unwrap_or(true))
     });
-    let result = if timed_out {
-        Err(SealError::TimedOut)
-    } else {
-        result
-    };
+    let result = if stopped { Err(stop.stopped()) } else { result };
     if result.is_err() || !end.ended_within(REAP) {
         end.end();
     }

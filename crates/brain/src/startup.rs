@@ -6,7 +6,7 @@ use std::sync::{Arc, atomic::AtomicBool};
 
 use kumochi_protocol::BUILD_ID;
 use kumochi_protocol::constants::{
-    CREDENTIAL_SERVICE, SCOPED_GATE, SESSION_LOCK, SHELL_EXE, STORE_FILE, VOICE_CONTAINER,
+    CREDENTIAL_SERVICE, SCOPED_GATE, SESSION_LOCK, SHELL_EXE, STORE_FILE,
 };
 use kumochi_protocol::message::{
     CAPABILITY_LEN, Capability, Category, EraseState, Incarnation, Remaining, RunId, ThreadId,
@@ -607,7 +607,7 @@ fn erase_profile(
                 credentials,
                 stage,
                 CREDENTIAL_SERVICE,
-                || platform::Container::delete(VOICE_CONTAINER),
+                || erase::forget_containers(platform::Container::delete),
                 finalization,
             )
         }

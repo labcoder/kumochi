@@ -21,6 +21,7 @@ use kumochi_protocol::message::{
 use kumochi_render::Event as StageEvent;
 use kumochi_scene::text::Bounded;
 use kumochi_scene::theme::Theme;
+use kumochi_shell_core::app_switch::Over;
 use kumochi_shell_core::chat_notice::Source;
 pub(crate) use kumochi_shell_core::escape::EscapeAsk;
 use kumochi_shell_core::escape::{Escape, Panel, SpeechEscapeOwner};
@@ -49,7 +50,7 @@ use kumochi_shell_core::presence::surface::{
 use kumochi_shell_core::presence::wanted::{
     Event as SurfaceEvent, Front, Generation, Landing, PeekEvent, Primary, Tab, WindowReport,
 };
-use kumochi_shell_core::presenter::{Completion, Naming, Refuser};
+use kumochi_shell_core::presenter::{Completion, Naming, Refuser, owner};
 use kumochi_shell_core::runs::{Models, RunTail};
 use kumochi_shell_core::settings::{AppearanceChange, Save, Settings, Update, VoiceModels};
 use kumochi_shell_core::strings::Text;
@@ -214,6 +215,8 @@ pub(crate) enum NativeEvent {
     Pull(u64, pointer::PullInput),
     PeekClicked,
     Fullscreen(Primary),
+    /// The process of the window now in front: once at the start, then as it changes.
+    Front(u32),
     /// The UI thread answered a request.
     Receipt(Receipt),
     /// A request's answer was due: whatever is still out by now has failed.
@@ -344,6 +347,7 @@ impl fmt::Debug for NativeEvent {
             Self::Pull(..) => "Pull",
             Self::PeekClicked => "PeekClicked",
             Self::Fullscreen(_) => "Fullscreen",
+            Self::Front(_) => "Front",
             Self::Receipt(_) => "Receipt",
             Self::Due => "Due",
             Self::Destroyed(_) => "Destroyed",
@@ -953,6 +957,8 @@ pub(crate) struct Shell {
     capture: Capture,
     watch: Option<ReleaseWatch>,
     display: Option<Changed>,
+    /// The other app in front, which any drawing on screen is shown over.
+    over: Over,
     watch_failed: bool,
     /// The input counter a screen release is stamped with after its cover; none leaves every
     /// hold voice only.
@@ -1069,6 +1075,7 @@ impl Shell {
             capture: Capture::default(),
             watch: None,
             display: None,
+            over: Over::new(std::process::id()),
             watch_failed: false,
             counter: Os::RELEASE_COUNTER,
             drawable: Backdrop::Solid,
@@ -1511,6 +1518,16 @@ impl Shell {
             }
             NativeEvent::Fullscreen(primary) => {
                 self.surface(SurfaceEvent::Fullscreen(primary), now);
+                None
+            }
+            NativeEvent::Front(process) => {
+                if self.over.front(process) {
+                    if self.drive(|driver| driver.preview_painted()) == Some(true) {
+                        self.hide_drawing(None);
+                    }
+                    let chat = self.chat.clone();
+                    self.drive(|driver| owner::app_switched(driver, &mut chat.runs_mut(), now));
+                }
                 None
             }
             NativeEvent::OpenTyping => {
