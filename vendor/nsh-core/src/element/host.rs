@@ -1,4 +1,4 @@
-// Modified for Kumochi: input write stamps; sensitive inputs (docs/development/shell-nsh.md).
+// Modified for Kumochi: input write stamps; sensitive inputs; retained scroll content (docs/development/shell-nsh.md).
 //! The host elements beyond views, texts and images: inputs, scroll views,
 //! navigation stacks and their screens, modals, canvases, web views, videos
 //! and the embedder's native components, with their props and typed events. Their props are the
@@ -1048,6 +1048,12 @@ impl Input {
 }
 
 impl Scroll {
+    /// Keeps this viewport's content mounted, including offscreen focus stops.
+    /// Set once for a bounded form; nested scroll views keep their own policy.
+    pub fn keep_content_mounted(self) -> Self {
+        self.set(Prop::Scroll(ScrollProp::KeepContentMounted))
+    }
+
     /// Scrolls horizontally.
     pub fn horizontal(self) -> Self {
         self.set(Prop::Horizontal(true))

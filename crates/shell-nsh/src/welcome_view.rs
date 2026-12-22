@@ -97,7 +97,7 @@ pub(super) fn welcome(
         finish_later,
         &strings,
     );
-    let mut scroller = scroll().flex_1().min_h(|| {
+    let mut scroller = scroll().keep_content_mounted().flex_1().min_h(|| {
         heading_line() + outward_clearance(NATIVE_FOCUS_REVEAL_MAX_MARGIN) + focus_gutter()
     });
     let content = match step {

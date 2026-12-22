@@ -258,45 +258,51 @@ impl Panel {
             .child(dynamic(move || {
                 view().children(notice().map(|notice| caption(catalog().get(notice))))
             }))
-            .child(scroll().flex_1().min_h(px(0.0)).child(dynamic(move || {
-                let words = catalog();
-                shown.with(|p| match p.as_ref().map(|p| &p.state) {
-                    Some(State::Ready(offer)) => view().flex_col().gap_1().children(
-                        offer
-                            .targets
-                            .iter()
-                            .copied()
-                            .enumerate()
-                            .map(|(index, (target, position))| {
-                                let label = match target {
-                                    DismissTarget::Card(_) => Text::DismissCard,
-                                    DismissTarget::Mark(..) => Text::DismissMark,
-                                };
-                                let choose = Rc::clone(&choose);
-                                let row = compact(
-                                    words.dismiss_target(label, index + 1, position),
-                                    Kind::Quiet,
-                                    || false,
-                                )
-                                .on_press(move || {
-                                    choose.choose_dismissal(serial, || {
-                                        Some(DismissChoice::Listed(target))
-                                    });
-                                });
-                                if index == 0 {
-                                    row.element_ref(&first)
-                                } else {
-                                    row
-                                }
-                            })
-                            .collect::<Vec<_>>(),
-                    ),
-                    Some(State::Checking) => {
-                        view().child(caption(words.get(Text::DismissChecking)))
-                    }
-                    _ => view().child(caption(words.get(Text::DismissUnavailable))),
-                })
-            })))
+            .child(
+                scroll()
+                    .keep_content_mounted()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .child(dynamic(move || {
+                        let words = catalog();
+                        shown.with(|p| match p.as_ref().map(|p| &p.state) {
+                            Some(State::Ready(offer)) => view().flex_col().gap_1().children(
+                                offer
+                                    .targets
+                                    .iter()
+                                    .copied()
+                                    .enumerate()
+                                    .map(|(index, (target, position))| {
+                                        let label = match target {
+                                            DismissTarget::Card(_) => Text::DismissCard,
+                                            DismissTarget::Mark(..) => Text::DismissMark,
+                                        };
+                                        let choose = Rc::clone(&choose);
+                                        let row = compact(
+                                            words.dismiss_target(label, index + 1, position),
+                                            Kind::Quiet,
+                                            || false,
+                                        )
+                                        .on_press(move || {
+                                            choose.choose_dismissal(serial, || {
+                                                Some(DismissChoice::Listed(target))
+                                            });
+                                        });
+                                        if index == 0 {
+                                            row.element_ref(&first)
+                                        } else {
+                                            row
+                                        }
+                                    })
+                                    .collect::<Vec<_>>(),
+                            ),
+                            Some(State::Checking) => {
+                                view().child(caption(words.get(Text::DismissChecking)))
+                            }
+                            _ => view().child(caption(words.get(Text::DismissUnavailable))),
+                        })
+                    })),
+            )
     }
 }
 
@@ -306,13 +312,16 @@ mod tests {
     use std::rc::Rc;
     use std::time::Instant;
 
-    use nsh_core::element::{Component, IntoElement, NoEvent, Owner, Runtime, Scope, spawn, view};
+    use nsh_core::element::{
+        Component, IntoElement, NoEvent, Owner, Root, Runtime, Scope, spawn, view,
+    };
     use nsh_core::{
         AccessibilityRole, Command, Core, EventKind, EventPayload, MountItem, NodeId, PressEvent,
     };
 
     use super::{
-        DismissChoice, DismissOffer, NativeEvent, Panel, PhysicalPoint, State, Text, catalog,
+        DismissChoice, DismissOffer, DismissTarget, NativeEvent, Panel, PhysicalPoint, State, Text,
+        catalog,
     };
     use crate::platform::shell::TypingEvent;
 
@@ -322,9 +331,9 @@ mod tests {
     }
 
     const POINTER: PhysicalPoint = PhysicalPoint([350, 42]);
-    struct MountedPicker<const FOUND: bool>;
+    struct MountedPicker<const FOUND: bool, const MARKS: usize = 0>;
 
-    impl<const FOUND: bool> Component for MountedPicker<FOUND> {
+    impl<const FOUND: bool, const MARKS: usize> Component for MountedPicker<FOUND, MARKS> {
         type Props = ();
         type Event = NoEvent;
 
@@ -343,7 +352,17 @@ mod tests {
             let Ok(NativeEvent::ArmDismissal { serial, .. }) = reports.try_recv() else {
                 panic!("picker armed");
             };
-            panel.dismiss_offer(serial, Some(DismissOffer::for_panel_test()));
+            let mut offer = DismissOffer::for_panel_test();
+            offer.targets.extend((0..MARKS).map(|index| {
+                (
+                    DismissTarget::Mark(
+                        kumochi_protocol::message::SceneId(2),
+                        kumochi_scene::Handle::new(1, index).expect("test mark"),
+                    ),
+                    Some(Text::Center),
+                )
+            }));
+            panel.dismiss_offer(serial, Some(offer));
             REPORTS.set(Some(reports));
             let (again, refused) = async_channel::unbounded();
             AGAIN.set(Some(again));
@@ -356,6 +375,42 @@ mod tests {
             });
             panel.with_dismissal(1, view(), || FOUND.then_some(POINTER))
         }
+    }
+
+    #[test]
+    fn tab_reaches_offscreen_drawing_dismissal_choices() {
+        use nsh_core::{Points, Size, element::Environment};
+
+        let choices: Vec<_> = (2..=12)
+            .map(|n| format!("Dismiss screen mark {n} (Center)"))
+            .collect();
+        let expected: Vec<_> = ["Dismiss at pointer", "Cancel", "Dismiss drawing 1 (Center)"]
+            .into_iter()
+            .chain(choices.iter().map(String::as_str))
+            .collect();
+        let window = Size::new(Points(520.0), Points(320.0));
+        let mut core = Core::new(nsh_core::ApproxTextEngine, window);
+        core.set_content_culling(true);
+        core.set_font_scale(2.25);
+        core.set_environment(Environment {
+            window,
+            font_scale: 2.25,
+            ..Environment::default()
+        });
+        core.set_tokens(crate::ui::theme::tokens().expect("the product theme"));
+        core.set_tree_order_tracking(true);
+        core.mount_root(&Root::new::<MountedPicker<true, 11>>(|| ()));
+        let mut items = Vec::new();
+        for _ in 0..8 {
+            core.run_component_tasks();
+            items.extend(core.commit().into_iter().flat_map(|batch| batch.items));
+        }
+        crate::platform::app::tests::assert_mounted_tabs(
+            &core,
+            &items,
+            &expected,
+            "drawing dismissal",
+        );
     }
 
     #[test]
