@@ -23,6 +23,21 @@ the device observation or privacy launch that page started; a later visit can't 
 check ([voice.md](voice.md#welcomes-microphone-check)) opens only on a press of **Check
 microphone**, and Kumo above the Voice page listens with it, its light following the level.
 
+### Greeting at large text sizes
+
+Greeting puts its full personalized heading, name editor, help and status in one scroll
+body. The navigation stays outside it and wraps when the buttons do not fit on one row.
+At ordinary sizes the heading, editor and footer keep their positions. When space is tight,
+the gaps between sections shrink before the body loses the space reserved for the editor
+and its focus outline. The outline gutter and NativeShell's focus margin round outward to
+whole device pixels.
+
+The body reveals the editor on entry so it can mount and take its usual initial focus. A reflow
+reveals the editor only if it still holds focus and its padded box no longer fits in view.
+Scrolling alone never pulls the page back to the editor. If an edit rewraps the heading during
+a native keyboard reveal, the pending destination can still leave the editor's edge clipped;
+the app does not chase that destination.
+
 ### Welcome motion
 
 Language keeps the existing introduction order: Kumo first appears in “Hi, I’m Kumo.”
