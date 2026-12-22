@@ -1,0 +1,336 @@
+use std::path::Path;
+
+use kumochi_protocol::message::{ConnectionKind, ModelSlug, ScreenRecipient, ThreadId};
+
+use super::super::{Fit, Refusal, SealError, Unread, sealed_for_tests};
+use super::*;
+use crate::custody::Custody;
+
+const TASK: SlotKey = SlotKey::Task(ThreadId(3));
+
+fn model(slug: &str) -> Recipient {
+    Recipient::Known(ScreenRecipient {
+        connection: ConnectionKind::ChatGpt,
+        slug: ModelSlug::new(slug).expect("a slug"),
+    })
+}
+
+/// The box shows `slot`, whose model is `to`.
+fn at(slot: SlotKey, to: Recipient) -> Context {
+    Context {
+        pair: Some(1),
+        account: 0,
+        shown: Some(slot),
+        to,
+    }
+}
+
+fn now() -> Context {
+    at(SlotKey::Kumo, model("a"))
+}
+
+/// Picks a file for `now`'s conversation, whose image is being prepared.
+fn picked(a: &mut Attachments, now: &Context) -> AttachId {
+    let slot = now.shown.expect("a box");
+    let over = a.shown(slot).map(|(id, _)| id);
+    let id = a.pick(slot, over, now).expect("a file window");
+    let file = Picked::File(Path::new("/home/me/secret-plans/chart.png"));
+    assert_eq!(a.picked(id, file, now), Some(Fit::Default));
+    id
+}
+
+fn ready(a: &mut Attachments, now: &Context) -> AttachId {
+    let id = picked(a, now);
+    a.sealed(id, Ok(sealed_for_tests()));
+    id
+}
+
+fn blocked(a: &Attachments, slot: SlotKey) -> Option<Blocked> {
+    match a.shown(slot) {
+        Some((_, Shown::Blocked(why))) => Some(why),
+        _ => None,
+    }
+}
+
+const GONE: Press = Press::Kept(Text::AttachChoose);
+const WAITS: Press = Press::Kept(Text::AttachNotReady);
+
+/// Mutation: let a press go plain while the image is prepared or was refused.
+#[test]
+fn only_a_ready_image_goes_and_only_no_image_goes_plain() {
+    let mut a = Attachments::default();
+    assert_eq!(a.press(SlotKey::Kumo, &now()), Press::Plain);
+    let id = picked(&mut a, &now());
+    assert_eq!(a.press(SlotKey::Kumo, &now()), WAITS);
+    assert!(a.take(SlotKey::Kumo, &now()).is_none());
+    a.sealed(id, Ok(sealed_for_tests()));
+    assert_eq!(a.press(SlotKey::Kumo, &now()), Press::Attached);
+    assert_eq!(a.press(TASK, &now()), Press::Plain, "another conversation");
+    let (to, image) = a.take(SlotKey::Kumo, &now()).expect("it goes");
+    assert_eq!((Recipient::Known(to), image.jpeg().len()), (model("a"), 3));
+    assert_eq!(a.shown(SlotKey::Kumo), None, "the shell keeps no copy");
+
+    let id = picked(&mut a, &now());
+    a.sealed(id, Err(SealError::Lost));
+    assert_eq!(a.press(SlotKey::Kumo, &now()), GONE);
+}
+
+/// Mutations: compare the connection kind only; leave the pair or the account out of the binding.
+#[test]
+fn a_new_pair_account_or_model_wipes_the_image_and_keeps_the_words_waiting() {
+    let away = |change: fn(&mut Context)| {
+        let mut now = now();
+        change(&mut now);
+        now
+    };
+    for (now_is, why) in [
+        (away(|now| now.pair = Some(2)), Removed::Reconnected),
+        (away(|now| now.pair = None), Removed::Reconnected),
+        (away(|now| now.account = 1), Removed::Changed),
+        (away(|now| now.to = model("b")), Removed::Changed),
+        (away(|now| now.to = Recipient::Missing), Removed::Changed),
+    ] {
+        for prepared in [true, false] {
+            let mut a = Attachments::default();
+            let id = picked(&mut a, &now());
+            if prepared {
+                a.sealed(id, Ok(sealed_for_tests()));
+                assert_eq!(a.press(SlotKey::Kumo, &now_is), GONE, "before any settle");
+                assert!(a.take(SlotKey::Kumo, &now_is).is_none());
+            }
+            assert_eq!(a.settle(&now_is, |_| true), [SlotKey::Kumo]);
+            assert_eq!(blocked(&a, SlotKey::Kumo), Some(Blocked::Removed(why)));
+            a.sealed(id, Ok(sealed_for_tests()));
+            assert_eq!(a.press(SlotKey::Kumo, &now()), GONE, "it never comes back");
+            assert_eq!(a.settle(&now_is, |_| true), [], "wiped once");
+        }
+    }
+}
+
+/// An account change wipes every conversation's image, shown or not. Mutation: check only the
+/// shown one's account.
+#[test]
+fn an_account_change_wipes_the_images_no_box_shows() {
+    let mut a = Attachments::default();
+    ready(&mut a, &now());
+    ready(&mut a, &at(TASK, model("b")));
+    let changed = Context {
+        account: 1,
+        ..now()
+    };
+    assert_eq!(a.settle(&changed, |_| true), [SlotKey::Kumo, TASK]);
+}
+
+/// Mutations: treat an unknown model as unchanged; treat it as a change.
+#[test]
+fn an_unknown_model_holds_the_image_until_it_is_known_again() {
+    let mut a = Attachments::default();
+    ready(&mut a, &now());
+    let unknown = at(SlotKey::Kumo, Recipient::Unknown);
+    assert_eq!(a.settle(&unknown, |_| true), []);
+    assert_eq!(a.press(SlotKey::Kumo, &unknown), WAITS);
+    assert!(a.take(SlotKey::Kumo, &unknown).is_none());
+    assert_eq!(a.press(SlotKey::Kumo, &now()), Press::Attached);
+
+    // Another conversation's model says nothing of this one's.
+    let elsewhere = at(TASK, model("b"));
+    assert_eq!(a.settle(&elsewhere, |_| true), []);
+    assert_eq!(a.press(SlotKey::Kumo, &elsewhere), WAITS);
+    assert_eq!(a.press(SlotKey::Kumo, &now()), Press::Attached);
+}
+
+/// Mutations: ignore the id a button carries, or a late seal's.
+#[test]
+fn an_action_or_result_for_an_older_image_changes_nothing() {
+    let mut a = Attachments::default();
+    let old = picked(&mut a, &now());
+    let new = picked(&mut a, &now());
+    a.sealed(old, Ok(sealed_for_tests()));
+    assert_eq!(
+        a.press(SlotKey::Kumo, &now()),
+        WAITS,
+        "the new one isn't ready"
+    );
+    assert!(!a.remove(SlotKey::Kumo, old));
+    assert!(!a.remove(TASK, new), "another conversation's");
+    assert_eq!(a.pick(SlotKey::Kumo, Some(old), &now()), None);
+    assert_eq!(a.pick(SlotKey::Kumo, None, &now()), None);
+    assert!(a.remove(SlotKey::Kumo, new));
+    a.sealed(new, Ok(sealed_for_tests()));
+    assert_eq!(a.press(SlotKey::Kumo, &now()), Press::Plain);
+}
+
+#[test]
+fn a_file_window_changes_nothing_until_it_gives_a_file() {
+    let mut a = Attachments::default();
+    let held = ready(&mut a, &now());
+    let id = a.pick(SlotKey::Kumo, Some(held), &now()).expect("a window");
+    assert_eq!(
+        a.pick(SlotKey::Kumo, Some(held), &now()),
+        None,
+        "one window at a time"
+    );
+    assert_eq!(a.press(SlotKey::Kumo, &now()), Press::Attached);
+    assert_eq!(a.picked(id, Picked::Cancelled, &now()), None);
+    assert_eq!(a.press(SlotKey::Kumo, &now()), Press::Attached);
+
+    let id = a.pick(SlotKey::Kumo, Some(held), &now()).expect("a window");
+    assert_eq!(a.picked(id, Picked::Failed, &now()), None);
+    assert_eq!(blocked(&a, SlotKey::Kumo), Some(Blocked::Window));
+    for to in [Recipient::Unknown, Recipient::Missing] {
+        let mut a = Attachments::default();
+        assert_eq!(a.pick(SlotKey::Kumo, None, &at(SlotKey::Kumo, to)), None);
+    }
+}
+
+/// Mutation: read a file picked for a model that changed under the window.
+#[test]
+fn a_file_picked_for_a_model_or_conversation_that_went_is_not_read() {
+    let file = Picked::File(Path::new("chart.png"));
+    let mut a = Attachments::default();
+    let id = a.pick(SlotKey::Kumo, None, &now()).expect("a window");
+    assert_eq!(a.picked(id, file, &at(SlotKey::Kumo, model("b"))), None);
+    assert_eq!(
+        blocked(&a, SlotKey::Kumo),
+        Some(Blocked::Removed(Removed::Changed))
+    );
+
+    let mut a = Attachments::default();
+    let id = a.pick(SlotKey::Kumo, None, &now()).expect("a window");
+    assert_eq!(a.settle(&now(), |_| false), []);
+    assert_eq!(a.picked(id, file, &now()), None);
+    assert_eq!(a.shown(SlotKey::Kumo), None);
+}
+
+/// Mutations: skip `moved`; keep an entry whose conversation is gone.
+#[test]
+fn an_image_follows_its_draft_to_its_task_and_ends_with_it() {
+    let new = Custody::default().new_draft();
+    let mut a = Attachments::default();
+    ready(&mut a, &at(new, model("a")));
+    let id = a.pick(new, a.shown(new).map(|(id, _)| id), &at(new, model("a")));
+    a.moved(new, TASK);
+    assert_eq!(a.press(new, &at(new, model("a"))), Press::Plain);
+    assert_eq!(a.press(TASK, &at(TASK, model("a"))), Press::Attached);
+    let file = Picked::File(Path::new("other.png"));
+    let fit = a.picked(id.expect("a window"), file, &at(TASK, model("a")));
+    assert_eq!(fit, Some(Fit::Default));
+    assert_eq!(a.press(TASK, &at(TASK, model("a"))), WAITS, "it moved too");
+    a.moved(TASK, new);
+    assert!(a.shown(new).is_some());
+    assert_eq!(a.settle(&at(new, model("a")), |_| false), []);
+    assert_eq!(a.shown(new), None);
+}
+
+#[test]
+fn words_that_came_back_wait_for_a_choice_unless_a_newer_image_is_held() {
+    let mut a = Attachments::default();
+    a.came_back(SlotKey::Kumo);
+    assert_eq!(a.press(SlotKey::Kumo, &now()), GONE);
+    let (id, _) = a.shown(SlotKey::Kumo).expect("a line");
+    assert!(a.remove(SlotKey::Kumo, id), "Continue without it");
+    assert_eq!(a.press(SlotKey::Kumo, &now()), Press::Plain);
+    ready(&mut a, &now());
+    a.came_back(SlotKey::Kumo);
+    assert_eq!(a.press(SlotKey::Kumo, &now()), Press::Attached);
+}
+
+#[test]
+fn claude_code_gets_its_own_fit() {
+    let to = Recipient::Known(ScreenRecipient {
+        connection: ConnectionKind::ClaudeCode,
+        slug: ModelSlug::new("a").expect("a slug"),
+    });
+    let now = at(SlotKey::Kumo, to);
+    let mut a = Attachments::default();
+    let id = a.pick(SlotKey::Kumo, None, &now).expect("a window");
+    let file = Picked::File(Path::new("chart.png"));
+    assert_eq!(a.picked(id, file, &now), Some(Fit::ClaudeCode));
+}
+
+#[test]
+fn every_refusal_says_what_would_help() {
+    use Refusal::*;
+    let refused = |why| Blocked::Refused(why).text();
+    assert_eq!(
+        [
+            InputTooLarge,
+            UnsupportedFormat,
+            Dimensions,
+            Decode,
+            Encode,
+            OutputTooLarge
+        ]
+        .map(|why| refused(SealError::Refused(why))),
+        [
+            Text::AttachTooLarge,
+            Text::AttachNotAnImage,
+            Text::AttachTooManyPixels,
+            Text::AttachDamaged,
+            Text::AttachFailed,
+            Text::AttachFailed,
+        ]
+    );
+    assert_eq!(
+        [
+            Unread::Missing,
+            Unread::NotHere,
+            Unread::NotAFile,
+            Unread::InUse,
+            Unread::Denied,
+            Unread::Changed,
+            Unread::Failed,
+        ]
+        .map(|why| refused(SealError::Unreadable(why))),
+        [
+            Text::AttachMissing,
+            Text::AttachNotHere,
+            Text::AttachNotAnImage,
+            Text::AttachInUse,
+            Text::AttachDenied,
+            Text::AttachFailed,
+            Text::AttachFailed,
+        ]
+    );
+    assert_eq!(
+        [
+            SealError::Busy,
+            SealError::Unavailable,
+            SealError::Lost,
+            SealError::TimedOut
+        ]
+        .map(refused),
+        [
+            Text::AttachBusy,
+            Text::AttachFailed,
+            Text::AttachFailed,
+            Text::AttachFailed
+        ]
+    );
+    assert_eq!(Blocked::Window.text(), Text::AttachFailed);
+}
+
+#[test]
+fn a_label_drops_the_folder_and_characters_that_disguise_a_name() {
+    let label = |path: &str| FileLabel::of(Path::new(path)).as_str().to_owned();
+    assert_eq!(label("/home/me/plans/chart one.png"), "chart one.png");
+    assert_eq!(
+        label("a\u{202e}gnp.exe\n\u{2066}b\u{200f}.png"),
+        "agnp.exeb.png"
+    );
+    assert_eq!(label("/"), "");
+}
+
+#[test]
+fn no_debug_prints_a_name_a_path_or_an_images_bytes() {
+    let mut a = Attachments::default();
+    let id = picked(&mut a, &now());
+    let preparing = format!("{a:?} {:?}", a.shown(SlotKey::Kumo));
+    a.sealed(id, Ok(sealed_for_tests()));
+    let ready = format!("{a:?} {:?}", a.shown(SlotKey::Kumo));
+    for shown in [preparing, ready] {
+        for secret in ["chart", "secret", "99, 104, 97", "255, 216"] {
+            assert!(!shown.contains(secret), "{secret} in {shown}");
+        }
+    }
+}

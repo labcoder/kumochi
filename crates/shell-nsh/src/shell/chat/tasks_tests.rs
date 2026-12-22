@@ -8,6 +8,7 @@ use kumochi_shell_core::tasks::{self, Group, List, Open, Pending, Sleeping};
 use kumochi_shell_core::threads::Turn;
 
 use kumochi_protocol::message::{RunOrigin, ScreenChoice};
+use kumochi_shell_core::attach::{self, Press};
 use kumochi_shell_core::custody::{Answer, EditorId, Entered, SlotKey, Source, Write};
 use kumochi_shell_core::presence::typing::{Admission, Submission};
 use kumochi_shell_core::runs::Target;
@@ -1233,6 +1234,55 @@ fn a_cards_send_and_stop_it_replaces_the_working_task_once() {
         }]
     );
     assert_eq!(target(&shell), Target::Task(ThreadId(3)));
+}
+
+/// A card's reply never goes while its task's image waits in its own box, whatever the image's
+/// state, and never takes it. Mutation: choose the press's kind for the box only.
+#[test]
+fn a_cards_reply_waits_while_its_task_holds_an_image() {
+    const TASK: SlotKey = SlotKey::Task(ThreadId(3));
+    let (mut shell, visit, sent) = answerable();
+    drop(card_field(&mut shell, &visit, ThreadId(3)));
+    for result in [
+        None,
+        Some(Err(attach::SealError::Lost)),
+        Some(Ok(attach::sealed_for_tests())),
+    ] {
+        shell.attach_for_tests(TASK, &an_image_model(), result);
+        assert_eq!(
+            answer(&mut shell, &visit, 3, "21 to 25"),
+            [(ThreadId(3), Submission::Refused(Text::AttachInTask))]
+        );
+        assert_eq!(typed(&sent), []);
+        assert_eq!(target(&shell), Target::Kumo, "input was lent to no task");
+        assert_ne!(shell.attached_for_tests(TASK), Press::Plain, "it stays");
+    }
+}
+
+/// A card asks about its plain reply, then its task gets an image: Send and stop it sends nothing.
+/// Mutation: answer the question with the kind it was asked under, and leave it open.
+#[test]
+fn a_cards_send_and_stop_it_sends_nothing_once_its_task_holds_an_image() {
+    let (mut shell, visit, sent) = answerable_over_task_4();
+    drop(card_told(&mut shell, &visit, Does::Press(3, "21 to 25")));
+    let image = Some(Ok(attach::sealed_for_tests()));
+    shell.attach_for_tests(SlotKey::Task(ThreadId(3)), &an_image_model(), image);
+    let replace = Does::Confirm(3, "21 to 25");
+    let (told, asking) = card_told(&mut shell, &visit, replace);
+    assert_eq!(
+        told,
+        [(ThreadId(3), Submission::Refused(Text::AttachInTask))]
+    );
+    assert_eq!(asking, Some(None), "the question closed");
+    assert_eq!(typed(&sent), []);
+    assert_eq!(target(&shell), Target::Kumo);
+}
+
+fn an_image_model() -> kumochi_protocol::message::ScreenRecipient {
+    kumochi_protocol::message::ScreenRecipient {
+        connection: kumochi_protocol::message::ConnectionKind::ChatGpt,
+        slug: kumochi_protocol::message::ModelSlug::new("a").expect("a slug"),
+    }
 }
 
 /// A card's question closes once the task it would stop no longer works, input returns to Kumo,

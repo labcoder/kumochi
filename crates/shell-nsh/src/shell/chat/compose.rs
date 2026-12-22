@@ -6,6 +6,7 @@ use std::fmt;
 use std::time::Instant;
 
 use kumochi_protocol::message::{ControlToBrain, GestureId, RunId, RunOrigin, WorkingTask};
+use kumochi_shell_core::attach;
 use kumochi_shell_core::escape::{self, MovingStop};
 use kumochi_shell_core::link::{InputFence, LinkEvent, Session};
 use kumochi_shell_core::picker::Picker;
@@ -233,6 +234,8 @@ pub(super) struct Compose {
     /// The pair, turn and control of the newest Carry on sent, whose refusal says so.
     pub(super) carrying: Option<(u64, u32, Issuer)>,
     pub(super) told: Vec<Told>,
+    /// Each conversation's attached image. Dormant: no view picks one while `ATTACH_IMAGES` is off.
+    pub(super) attached: attach::Attachments,
     /// The screen check, ticked under the offer it stands for.
     pub(super) screen: Option<ScreenCheck>,
     /// A pictured send waiting for its cover and the screen watch.
@@ -598,6 +601,8 @@ impl Shell {
         m.box_settle(open);
         m.canned_settle();
         let boxed = m.follow_box();
+        let backing = self.attach_now(&m);
+        m.attach_settle(&backing);
         let slot = match boxed {
             custody::Shown::Chat => Some(SlotKey::Kumo),
             custody::Shown::Detail(slot) => Some(slot),
@@ -652,6 +657,37 @@ impl Shell {
     pub(crate) fn box_slot_for_tests(&self) -> Option<(SlotKey, Pane)> {
         let m = self.chat.0.borrow();
         m.compose.shown.as_ref().and_then(|shown| shown.slot)
+    }
+
+    /// Attaches an image to `slot` as its button will while `slot` shows and its model is `to`:
+    /// being prepared, or sealed with `result`.
+    pub(crate) fn attach_for_tests(
+        &self,
+        slot: SlotKey,
+        to: &kumochi_protocol::message::ScreenRecipient,
+        result: Option<Result<attach::Sealed, attach::SealError>>,
+    ) {
+        let mut m = self.chat.0.borrow_mut();
+        let now = attach::Context {
+            shown: Some(slot),
+            to: attach::Recipient::Known(to.clone()),
+            ..self.attach_now(&m)
+        };
+        let attached = &mut m.compose.attached;
+        let over = attached.shown(slot).map(|(id, _)| id);
+        let id = attached.pick(slot, over, &now).expect("a file window");
+        let file = attach::Picked::File(std::path::Path::new("chart.png"));
+        assert!(attached.picked(id, file, &now).is_some());
+        if let Some(result) = result {
+            attached.sealed(id, result);
+        }
+        m.attach_changed(slot);
+    }
+
+    /// What a press of the box on `slot` would be now.
+    pub(crate) fn attached_for_tests(&self, slot: SlotKey) -> attach::Press {
+        let m = self.chat.0.borrow();
+        m.compose.attached.press(slot, &self.attach_now(&m))
     }
 
     /// The composer the view was last told.

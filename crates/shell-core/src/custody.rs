@@ -415,7 +415,18 @@ impl Custody {
         self.slot(slot).is_none_or(Slot::idle) && !self.claims.iter().any(|c| c.slot == slot)
     }
 
-    fn box_slot(&self) -> Option<SlotKey> {
+    /// The conversation `editor` is mounted on.
+    pub fn slot_of(&self, editor: EditorId) -> Option<SlotKey> {
+        (self.editors.iter().find(|m| m.editor == editor)).map(|m| m.slot)
+    }
+
+    /// Whether custody still has `slot`: a delete or an erase takes it.
+    pub fn has(&self, slot: SlotKey) -> bool {
+        self.slot(slot).is_some()
+    }
+
+    /// The conversation box presses go to.
+    pub fn box_slot(&self) -> Option<SlotKey> {
         match self.shown {
             Shown::Chat => Some(SlotKey::Kumo),
             Shown::Detail(key) => Some(key),
@@ -673,6 +684,12 @@ impl Custody {
     /// words stay where they are. A question's intent waits for its own answer.
     pub fn withdraw(&mut self) {
         self.close_pending(|intent| intent.asking.is_none());
+    }
+
+    /// What `slot`'s field would send changed: a press of its words waiting or asking there ends
+    /// unsent. A canned press has its own words, so it stays.
+    pub fn withdraw_slot(&mut self, slot: SlotKey) {
+        self.close_pending(|intent| intent.slot == slot && intent.source.is_some());
     }
 
     /// The pending intent, which a Stop pressed now takes back.

@@ -2528,3 +2528,21 @@ fn words_home_from_an_attached_send_name_its_kind() {
     assert_eq!(c.leave(kumo, "one".into()), None);
     assert_eq!(home(c.lost(PAIR).0), Kind::Attached);
 }
+
+#[test]
+fn withdrawing_a_slot_ends_its_fields_press_and_no_other() {
+    let waits = Facts {
+        admission: Admission::Wait,
+        ..facts()
+    };
+    let mut c = Custody::default();
+    let kumo = typed(boxed(&mut c, 1, SlotKey::Kumo), 1);
+    assert_eq!(c.press(kumo, Kind::Plain, &waits), Pressed::Waiting);
+    c.withdraw_slot(SlotKey::Task(A));
+    assert!(c.waiting().is_some(), "another conversation's");
+    c.withdraw_slot(SlotKey::Kumo);
+    assert_eq!(c.waiting(), None);
+    assert_eq!(c.press_canned(SlotKey::Kumo, &waits), Pressed::Waiting);
+    c.withdraw_slot(SlotKey::Kumo);
+    assert!(c.waits_canned(), "a button's own words don't change");
+}
