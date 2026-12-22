@@ -46,6 +46,10 @@ fn kumo_never_recalls_a_local_task() {
         Err(Error::NotHere)
     );
     assert_eq!(select(&store, Origin::Kumo, &read), Err(Error::NotHere));
+    let events = Snapshot::begin(&store.conn)
+        .unwrap()
+        .recall_events(2, 10, 10, Origin::Kumo, 1);
+    assert!(events.unwrap().is_empty(), "the read itself refuses it too");
     let tasks = select(&store, Origin::Kumo, &Query::Tasks).unwrap();
     let (listed, sources) = render(&store, Origin::Kumo, &tasks);
     assert_eq!(

@@ -231,6 +231,45 @@ fn no_title_or_summary_is_read_for_a_local_task() {
     }
 }
 
+/// A task saved on a cloud model gets no title or summary from it while one of its turns may have
+/// been a local model's: one stored for a local server, or one of unknown origin.
+#[test]
+fn no_cloud_job_reads_a_task_that_holds_a_local_turn() {
+    for (origin, titled) in [
+        ("cloud = 1, local_tag = NULL", true),
+        ("cloud = 0, local_tag = x'0000000000000007'", false),
+        ("cloud = 0, local_tag = NULL", false),
+    ] {
+        for kind in [JobKind::Title, JobKind::Compact] {
+            let scratch = Scratch::new("page-local-turn-jobs");
+            let store = task_on(&scratch, ConnectionKind::AnthropicKey);
+            let marked = store
+                .conn_for_tests()
+                .execute(&format!("UPDATE runs SET {origin} WHERE id = 1"), [])
+                .expect("marked");
+            assert_eq!(marked, 1);
+            let side = store.side();
+            let read = ReadJob {
+                control: control(),
+                key: JobKey {
+                    thread: TASK,
+                    serial: 1,
+                },
+                kind,
+                origin: Origin::Task(TASK),
+                snapshot: Some(snapshot()),
+                compact_at: 0,
+            };
+            let job = super::context::read_job(Some(&side), read, ContextTuning::default(), || ());
+            let found = job.result.expect("read").is_some();
+            assert!(titled || !found, "{origin} {kind:?}");
+            if kind == JobKind::Title {
+                assert_eq!(found, titled, "{origin}");
+            }
+        }
+    }
+}
+
 /// An inline rewrite reads nothing of a task stored as local, even for a run pinned to a cloud
 /// choice.
 #[test]
