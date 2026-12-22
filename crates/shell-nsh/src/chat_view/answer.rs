@@ -137,12 +137,16 @@ fn options() -> MarkdownOptions {
 /// The answer's Markdown read once, for the view that shows it and the name a reader hears
 /// (its `plain_text`, without the marks).
 pub(super) fn read(markdown: &str) -> Document {
-    let mut document = Parser::new()
-        .options(options())
-        .plugin(diagram::Finished)
-        .markdown(markdown);
+    let mut document = parsed(markdown);
     diagram::number(&mut document);
     document
+}
+
+fn parsed(markdown: &str) -> Document {
+    Parser::new()
+        .options(options())
+        .plugin(diagram::Finished)
+        .markdown(markdown)
 }
 
 /// How many SVGs of `markdown` count toward the two its answer may show as pictures.
@@ -150,7 +154,7 @@ fn drawable(markdown: &str) -> usize {
     if !["```", "~~~"].iter().any(|fence| markdown.contains(fence)) {
         return 0;
     }
-    diagram::number(&mut read(markdown))
+    diagram::number(&mut parsed(markdown))
 }
 
 /// The pictures an answer's row shows now: their names, by their diagrams' places in the row.

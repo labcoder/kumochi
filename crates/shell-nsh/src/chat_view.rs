@@ -246,10 +246,11 @@ impl Conversation {
     }
 
     pub(crate) fn changed(self) {
-        // Before any frame, which a hidden host doesn't draw.
-        self.pictures.follow(self.chat.with(|chat| chat.stretch()));
+        let left = self.pictures.follow(self.chat.with(|chat| chat.stretch()));
         let (life, writing) = self.chat.with(|chat| (chat.reading_life(), chat.writing()));
-        if life.is_none()
+        // What was left goes before any frame, which a hidden host doesn't draw.
+        if left
+            || life.is_none()
             || self
                 .page
                 .with_untracked(|page| page.life != life || (page.writing && !writing))

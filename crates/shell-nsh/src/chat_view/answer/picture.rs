@@ -75,7 +75,8 @@ pub(super) fn card(
 ) -> impl IntoElement + use<> {
     let (code, copied) = (node.children.clone(), Rc::clone(strings));
     let code = move || code_block(code.clone(), &copied, notes);
-    let Some((place, source)) = diagram::drawable(node) else {
+    let numbered = diagram::drawable(node).filter(|&(place, _)| place < MAX_BLOCKS_PER_ANSWER);
+    let Some((place, source)) = numbered else {
         return view().child(code());
     };
     let (source, pictures) = (Arc::<str>::from(source), row.conversation.pictures);

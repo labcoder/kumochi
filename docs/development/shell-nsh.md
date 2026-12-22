@@ -2190,8 +2190,9 @@ flowchart LR
   hash, so scrolling never tries again. A drawing that found the worker's slot still taken is asked
   for again; after three in a row, what isn't drawn stays code while the conversation is open.
 - **Leaving the conversation** drops the pictures and cancels the drawing out. So do a cleared chat,
-  a lost connection and an erase, which `Model::forget` marks and tells even a hidden view. What a
-  cancelled drawing still returns belongs to an earlier `Chat::stretch` and is dropped.
+  a lost connection and an erase, which `Model::forget` marks and tells even a hidden view. That
+  view takes the old rows down at once, without waiting for a frame. What a cancelled drawing still
+  returns belongs to an earlier turn of `Pictures::follow` and is dropped.
 - **The plate** is white in both looks, since a diagram's ink is usually black on nothing, with the
   card's corner and border. The picture is an Image named by the SVG's title, or Diagram. The
   message's own name says that in place of the code, which it reads only while the card shows it.

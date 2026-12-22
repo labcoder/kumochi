@@ -87,6 +87,8 @@ impl Component for App {
 
 struct Mounted {
     shell: Shell,
+    /// No display frame is drawn, as while no host shows.
+    held: bool,
     core: Core<ApproxTextEngine>,
     clock: Clock,
     _time: ClockGuard,
@@ -156,6 +158,7 @@ impl Mounted {
         core.mount_root(&Root::new::<App>(|| ()));
         let mut mounted = Self {
             shell,
+            held: false,
             core,
             clock,
             _time: time,
@@ -181,7 +184,7 @@ impl Mounted {
             self.core.take_events(&mut events);
             if batch.is_none()
                 && events.is_empty()
-                && !self.core.wants_frame()
+                && (self.held || !self.core.wants_frame())
                 && !self.woken.load(Ordering::Relaxed)
             {
                 return;
@@ -237,7 +240,7 @@ impl Mounted {
                     _ => {}
                 }
             }
-            if self.core.wants_frame() {
+            if !self.held && self.core.wants_frame() {
                 self.core.run_frame(nsh_core::time::now());
             }
         }
@@ -515,24 +518,33 @@ fn hidden() -> (Mounted, Asked) {
 
 /// Lets the shell hear `event`, and the view what the shell's pump would post of it.
 fn hear(m: &mut Mounted, event: LinkEvent) {
+    m.held = true;
     m.shell.chat.take_change();
     let _ = m.shell.apply(event);
     assert!(m.shell.chat.take_change(), "a hidden view is told too");
     m.tell(|conversation, _| conversation.changed());
 }
 
-/// Checks that nothing from before is kept, `out`'s late picture included.
+/// Checks that nothing from before is left, `out`'s late picture included, though no frame has
+/// been drawn since.
 fn forgotten(m: &mut Mounted, out: Asked) {
     let keeps = |m: &mut Mounted| {
         m.ask(|conversation| {
             let Pictures(store) = conversation.pictures;
-            store.with(|store| store.kept.len())
+            store.with(|store| (store.kept.len(), store.cards.len()))
         })
     };
-    assert_eq!(keeps(m), 0);
+    assert_eq!(keeps(m), (0, 0), "no picture, and no mounted source");
+    assert!(m.images.is_empty() && !m.says("<rect/>"));
+    let labels = |m: &Mounted| {
+        let labels = m.props.values();
+        let labels = labels.filter_map(|props| props.accessibility.label.clone());
+        labels.collect::<Vec<_>>().join("\n")
+    };
+    assert!(!labels(m).contains("<rect/>") && !labels(m).contains("Diagram"));
     assert!(out.cancel.cancelled(), "the worker is ended");
     m.answer(out, picture([50, 20], None));
-    assert_eq!(keeps(m), 0, "a late picture is thrown away");
+    assert_eq!(keeps(m), (0, 0), "a late picture is thrown away");
     assert!(m.images.is_empty());
 }
 
@@ -563,6 +575,23 @@ fn an_erase_keeps_no_picture_even_while_hidden() {
     };
     hear(&mut m, erasing);
     forgotten(&mut m, out);
+}
+
+#[test]
+fn a_drawing_cancelled_by_leaving_never_lands_on_coming_back() {
+    let mut m = Mounted::new(&[&fenced(SVG)]);
+    let out = m.next();
+    m.tell(|conversation, _| {
+        let here = conversation.chat.with(|chat| chat.stretch());
+        assert!(conversation.pictures.follow((here.0, Some(ThreadId(9)))));
+        assert!(conversation.pictures.follow(here));
+    });
+    assert!(out.cancel.cancelled());
+    m.answer(out, picture([40, 20], None));
+    assert!(m.images.is_empty());
+    let again = m.next();
+    m.answer(again, picture([40, 20], None));
+    assert_eq!(m.images.len(), 1);
 }
 
 #[test]
