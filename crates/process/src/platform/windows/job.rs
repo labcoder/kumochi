@@ -245,7 +245,7 @@ impl Job {
     /// # Errors
     /// Fails when pipes or the process can't be created or configured, or a job was shut down.
     pub fn spawn_piped(exe: &Path, arg: &str, jobs: &[&Self]) -> io::Result<(Helper, ChildPipes)> {
-        Self::piped(exe, arg, jobs, None)
+        Self::piped(exe, arg, jobs, None, crate::spawn_lock())
     }
 
     /// As [`Job::spawn_piped`], in `container` with no capabilities, so the OS refuses it every
@@ -259,17 +259,33 @@ impl Job {
         jobs: &[&Self],
         container: &Container,
     ) -> io::Result<(Helper, ChildPipes)> {
-        Self::piped(exe, arg, jobs, Some(container))
+        Self::piped(exe, arg, jobs, Some(container), crate::spawn_lock())
     }
 
+    /// [`Job::spawn_contained`], waiting for the spawn lock only while `remaining` gives time
+    /// left.
+    ///
+    /// # Errors
+    /// As [`Job::spawn_piped`], and `Interrupted` once `remaining` gives none.
+    pub fn spawn_contained_until(
+        exe: &Path,
+        arg: &str,
+        jobs: &[&Self],
+        container: &Container,
+        remaining: &dyn Fn() -> Option<std::time::Duration>,
+    ) -> io::Result<(Helper, ChildPipes)> {
+        let spawning = crate::spawn_lock_until(remaining)?;
+        Self::piped(exe, arg, jobs, Some(container), spawning)
+    }
+
+    /// Taking `spawning` first makes it drop last, after the child ends, on every error path too.
     fn piped(
         exe: &Path,
         arg: &str,
         jobs: &[&Self],
         container: Option<&Container>,
+        spawning: std::sync::MutexGuard<'static, ()>,
     ) -> io::Result<(Helper, ChildPipes)> {
-        // Taken first so it drops last, after the child ends, on every error path too.
-        let spawning = crate::spawn_lock();
         let (child_stdin, stdin) = anonymous_pipe()?;
         let (stdout, child_stdout) = anonymous_pipe()?;
         let inherited = [child_stdin.as_raw_handle(), child_stdout.as_raw_handle()];

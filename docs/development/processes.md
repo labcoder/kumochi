@@ -273,7 +273,9 @@ brain's. A profile is per user, so `Container::open` serializes a process's own 
 and tries again every 50 ms for up to 2 s when creating the profile or finding its folder fails,
 as it can while another process makes or deletes the same one. A half-made profile has answered
 with at least six codes, so any failure at those two steps counts; one that outlasts the 2 s logs
-the step and code, and nothing else.
+the step and code, and nothing else. `Container::open_until` and `Job::spawn_contained_until`
+wait for that lock, a half-made profile and the spawn lock only while a caller's time is left,
+and are `Interrupted` after.
 
 - **The brain job** has `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, and only the brain holds its handle.
   When the brain exits or is killed, Windows ends everything in it.
@@ -360,15 +362,19 @@ It blocks, so it runs off the UI thread:
   below the cap, changed while it was read and is `Unreadable(Changed)`; more at the cap is
   `InputTooLarge`.
 - The open and the reads run on their own thread, which opens nothing once the deadline has
-  passed, and the caller waits for it only until the deadline. Then that thread's blocking open
-  or read is cancelled (`CancelSynchronousIo` on Windows) and the caller gets `TimedOut` at once.
+  passed or the seal was cancelled, and the caller waits for it only until then. Then that
+  thread's blocking open or read is cancelled (`CancelSynchronousIo` on Windows) and the caller
+  gets `TimedOut` or `Cancelled` at once. A `SealCancel` from any thread wakes that wait, and the
+  worker's watchdog below, at once.
   An open or read the OS can't cancel, such as a stalled disk served by a user-mode driver, ends
   on its own later; what it read is zeroed then. Until it ends, another intake is `Busy`
-  and starts no thread, so stalled readers don't pile up. The deadline also bounds the seal.
-- A refused or failed open says why, as `Unreadable` with an `Unread` reason the composer can
-  turn into advice: `Missing`, `NotHere` (a placeholder, an offline file, or a share or mapped
-  drive), `NotAFile` (a folder, link or device), `InUse` (another app is writing it), `Denied`,
-  `Changed` or `Failed`. The reason carries no path.
+  and starts no thread, so stalled readers don't pile up. The deadline also bounds the seal,
+  the worker's start included.
+- A refused or failed open or read says why, as `Unreadable` with an `Unread` reason the composer
+  can turn into advice: `Missing`, `NotHere` (a placeholder, an offline file, a share or mapped
+  drive, or an unreachable server or share, Windows errors 53 and 67), `NotAFile` (a folder,
+  link or device), `InUse` (another app is writing it, or has locked a range a read met, 32 and
+  33), `Denied`, `Changed` or `Failed`. The reason carries no path.
 - Elsewhere the open fails closed, as `Unavailable`.
 
 ### The sealing worker
@@ -377,26 +383,33 @@ The shell seals a picked image in `kumochid --seal-worker`, its own child and ne
 so the image stays with the shell until Send. `shell-core::attach::seal_in_worker` blocks, so it
 runs off the UI thread:
 
-- It starts the worker with `Job::spawn_contained` in the edition's `SEAL_CONTAINER` profile, an
-  AppContainer with no capabilities, granted read and run on `kumochid.exe` where its DACL can
-  change. The worker inherits only its stdin and stdout, and its environment is only the Windows
-  folder and its profile's own folder, as for every contained worker.
+- It starts the worker with `Job::spawn_contained_until` in the edition's `SEAL_CONTAINER`
+  profile (a test passes its own through `SealWorker::in_profile`), an AppContainer with no
+  capabilities, granted read and run on `kumochid.exe` where its DACL can change, once per profile
+  in each shell process and never two grants at once there. The waits for the profile and the
+  spawn lock count toward the caller's deadline, and nothing starts once it has passed or the seal
+  was cancelled. The worker inherits only its stdin and stdout, and its environment is only the
+  Windows folder and its profile's own folder, as for every contained worker.
 - The worker's job, made with `Job::capped`, ends it when its last handle closes (so the shell's
   death ends it too), runs at most one process and caps what it commits at 512 MiB, so an
   allocation past that fails inside the worker. The cap is a trial bound above the decoder's
   estimated peak, to be measured before attachments turn on.
 - The request is the fit, a length and the input; the reply is a sealed JPEG with its size, or
-  one refusal code. Each side bounds every length before reading it, and the client refuses
-  anything after the reply (`kumochi-attach-seal`'s `worker` module).
+  one refusal code. Each side bounds every length before reading it, the client refuses a size
+  outside the fit it asked for and anything after the reply, and it never decodes the JPEG
+  (`kumochi-attach-seal`'s `worker` module).
 - An input over the 25 MiB cap is refused before any worker starts.
-- A watchdog thread ends the job at the caller's deadline, and stays armed until both the read
-  of the reply and the write of the request are over, so a worker that replies but never reads
-  can't hold the call. A broken reply ends the worker at once. After a whole reply the worker
-  gets 2 s to exit before its job ends it, and the call returns only after that. A worker that
-  crashes, runs out of memory or breaks the exchange is `Lost`; one past its deadline is
-  `TimedOut`.
+- A watchdog thread ends the job at the caller's deadline or cancel, and stays armed until both
+  the read of the reply and the write of the request are over, so a worker that replies but never
+  reads can't hold the call. A broken reply ends the worker at once. After a whole reply the
+  worker gets 2 s to exit before its job ends it, and the call returns only after that. A worker
+  that crashes, runs out of memory or breaks the exchange is `Lost`; one past its deadline is
+  `TimedOut`, and one cancelled is `Cancelled`.
 - `--seal-worker` serves nothing unless its own token is an AppContainer with no capabilities,
-  and takes no other argument. It logs nothing.
+  and takes no other argument. It logs nothing. A scoped Gate brain takes it too, as the only
+  argument other than its one shell's.
+- Erase deletes the seal profile with the voice one. It doesn't stop a seal in flight in the
+  shell first: the composer that starts seals will cancel its own before an erase.
 - The shell's own starts (the brain, Gate) take `kumochi_process::spawn_lock` too, so the brain
   can't inherit a worker's pipe ends while they're inheritable. shell-core's and shell-nsh's
   `clippy.toml` ban an unlocked `Command::spawn`, `output` or `status`, as the brain's does.

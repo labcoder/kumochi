@@ -365,24 +365,12 @@ pub(crate) fn sealed_jpeg(width: u32, height: u32) -> Vec<u8> {
     jpeg
 }
 
-/// `jpeg` grown to exactly `len` bytes by comment segments after its start marker, so it stays a
-/// valid JPEG of the same size.
+/// `jpeg` grown to exactly `len` bytes by filler at the end of its scan, before its end marker:
+/// a sealed JPEG's shape and size, for the byte caps, though its pixels may no longer decode.
 pub(crate) fn padded_jpeg(jpeg: &[u8], len: usize) -> Vec<u8> {
-    let mut grown = jpeg[..2].to_vec();
-    let mut left = len - jpeg.len();
-    while left > 0 {
-        // A segment is its marker, then a two-byte length counting itself, then its text.
-        let mut segment = left.min(65_537);
-        if (1..4).contains(&(left - segment)) {
-            segment = left - 4;
-        }
-        let declared = u16::try_from(segment - 2).expect("a segment's length fits");
-        grown.extend_from_slice(&[0xFF, 0xFE]);
-        grown.extend_from_slice(&declared.to_be_bytes());
-        grown.resize(grown.len() + segment - 4, b'c');
-        left -= segment;
-    }
-    grown.extend_from_slice(&jpeg[2..]);
-    assert_eq!(grown.len(), len);
+    let (scan, end) = jpeg.split_at(jpeg.len() - 2);
+    let mut grown = scan.to_vec();
+    grown.resize(len - end.len(), b'c');
+    grown.extend_from_slice(end);
     grown
 }
