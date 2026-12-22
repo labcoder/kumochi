@@ -21,8 +21,16 @@ pub fn spawn_lock() -> MutexGuard<'static, ()> {
 pub fn spawn_lock_until(
     remaining: &dyn Fn() -> Option<Duration>,
 ) -> std::io::Result<MutexGuard<'static, ()>> {
+    lock_until(&SPAWN, remaining)
+}
+
+/// Takes `lock`, waiting only while `remaining` gives time left; a poisoned lock is taken too.
+fn lock_until<'a>(
+    lock: &'a Mutex<()>,
+    remaining: &dyn Fn() -> Option<Duration>,
+) -> std::io::Result<MutexGuard<'a, ()>> {
     loop {
-        let guard = match SPAWN.try_lock() {
+        let guard = match lock.try_lock() {
             Ok(guard) => Some(guard),
             Err(TryLockError::Poisoned(error)) => Some(error.into_inner()),
             Err(TryLockError::WouldBlock) => None,

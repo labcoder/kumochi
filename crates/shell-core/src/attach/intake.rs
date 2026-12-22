@@ -1,8 +1,9 @@
 //! Reading a picked file for sealing: one checked handle, its length bounded before anything is
 //! read, then exactly that many bytes and nothing more. The open and the reads run on their own
-//! thread, so the deadline bounds them too.
+//! thread, so the deadline and a cancel bound them too.
 
 use std::io::{ErrorKind, Read};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -13,7 +14,9 @@ use kumochi_attach_seal::worker::Fit;
 use kumochi_attach_seal::{INPUT_CAP, Refusal, Sealed};
 use zeroize::Zeroizing;
 
-use super::{SealError, Unread, seal_in_worker};
+use super::cancel::{SealCancel, Stop};
+use super::worker::seal_until;
+use super::{SealError, SealWorker, Unread};
 use crate::platform::picked;
 
 /// How much one read takes, so the deadline is checked between reads.
@@ -21,51 +24,61 @@ const CHUNK: usize = 64 * 1024;
 /// Set while a picked reader runs, so a reader the OS couldn't cancel isn't joined by another.
 static READING: AtomicBool = AtomicBool::new(false);
 
-/// Reads the file at `path`, as the user picked it, and seals it to `fit` in a sealing worker
-/// started from the brain's `exe`, ending at `deadline`: during the open, a read or the seal.
-/// Blocking, so never on the UI thread. One file is read at a time across the process: a call
-/// while another's reader still runs, even one that has timed out, is `Busy` and reads nothing.
+/// Reads the file at `path`, as the user picked it, and seals it to `fit` in `worker`, ending at
+/// `deadline` or at `cancel`: during the open, a read, the worker's start or the seal. Blocking,
+/// so never on the UI thread. One file is read at a time across the process: a call while
+/// another's reader still runs, even one that has stopped waiting for it, is `Busy` and reads
+/// nothing.
 ///
 /// # Errors
 /// [`SealError`].
 pub fn seal_file(
-    exe: &Path,
+    worker: SealWorker<'_>,
     path: &Path,
     fit: Fit,
     deadline: Instant,
+    cancel: &SealCancel,
 ) -> Result<Sealed, SealError> {
+    let stop = Stop {
+        deadline,
+        cancel: cancel.clone(),
+    };
     let path = path.to_owned();
-    let input = until(&READING, deadline, move || {
+    let reading = stop.clone();
+    let input = until(&READING, &stop, move || {
         let (file, len) = picked::open(&path)
             .inspect_err(|error| tracing::warn!(?error, "a picked file wasn't opened"))?;
-        read(file, len, deadline)
+        read(file, len, &reading)
     })?;
-    seal_in_worker(exe, fit, &input, deadline)
+    seal_until(worker, fit, &input, &stop)
 }
 
-/// Runs `intake` on its own thread, unless the deadline has passed by the time it starts, and
-/// waits for it until `deadline`. Then that thread's blocking open or read is cancelled and this
-/// returns `TimedOut` without waiting for it: an open or read the OS can't cancel ends on its own,
-/// and what it read is zeroed when it does. While `reading` shows a reader still running, this is
-/// `Busy` and starts none.
+/// Runs `intake` on its own thread, unless `stop` has come by the time it starts, and waits for it
+/// until `stop`. Then that thread's blocking open or read is cancelled and this returns why it
+/// stopped without waiting for it: an open or read the OS can't cancel ends on its own, and what
+/// it read is zeroed when it does. While `reading` shows a reader still running, this is `Busy`
+/// and starts none.
 fn until(
     reading: &'static AtomicBool,
-    deadline: Instant,
+    stop: &Stop,
     intake: impl FnOnce() -> Result<Zeroizing<Vec<u8>>, SealError> + Send + 'static,
 ) -> Result<Zeroizing<Vec<u8>>, SealError> {
     if reading.swap(true, Ordering::AcqRel) {
         return Err(SealError::Busy);
     }
-    let (sent, got) = mpsc::sync_channel(1);
+    let (sent, got) = mpsc::sync_channel(2);
+    let cancelled = sent.clone();
+    let starting = stop.clone();
     let reader = thread::Builder::new()
         .name("picked reader".into())
         .spawn(move || {
             let read = {
                 let _running = Running(reading);
-                if Instant::now() >= deadline {
-                    Err(SealError::TimedOut)
+                if starting.left().is_none() {
+                    Err(starting.stopped())
                 } else {
-                    intake()
+                    // The cancel's wake holds a sender too, so a panic must still answer.
+                    catch_unwind(AssertUnwindSafe(intake)).unwrap_or(Err(SealError::Unavailable))
                 }
             };
             // The guard has cleared, so a caller that gets this answer can start the next intake.
@@ -75,7 +88,14 @@ fn until(
             reading.store(false, Ordering::Release);
             SealError::Unavailable
         })?;
-    match got.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+    let _waking = stop
+        .cancel
+        .waking(move || drop(cancelled.try_send(Err(SealError::Cancelled))));
+    match got.recv_timeout(stop.deadline.saturating_duration_since(Instant::now())) {
+        Ok(Err(SealError::Cancelled)) => {
+            picked::cancel(&reader);
+            Err(SealError::Cancelled)
+        }
         Ok(read) => read,
         Err(RecvTimeoutError::Timeout) => {
             picked::cancel(&reader);
@@ -94,9 +114,9 @@ impl Drop for Running {
     }
 }
 
-/// Reads exactly `len` bytes from `from`, then checks that nothing follows. A length over the
-/// input cap, or none, is refused before anything is read or held.
-fn read(mut from: impl Read, len: u64, deadline: Instant) -> Result<Zeroizing<Vec<u8>>, SealError> {
+/// Reads exactly `len` bytes from `from` until `stop`, then checks that nothing follows. A length
+/// over the input cap, or none, is refused before anything is read or held.
+fn read(mut from: impl Read, len: u64, stop: &Stop) -> Result<Zeroizing<Vec<u8>>, SealError> {
     let len = usize::try_from(len)
         .ok()
         .filter(|len| *len <= INPUT_CAP)
@@ -111,27 +131,27 @@ fn read(mut from: impl Read, len: u64, deadline: Instant) -> Result<Zeroizing<Ve
     input.resize(len, 0);
     let mut at = 0;
     while at < len {
-        if Instant::now() >= deadline {
-            return Err(SealError::TimedOut);
+        if stop.left().is_none() {
+            return Err(stop.stopped());
         }
         let end = len.min(at + CHUNK);
         match from.read(&mut input[at..end]) {
             Ok(0) => return Err(SealError::Unreadable(Unread::Changed)),
             Ok(read) => at += read,
             Err(error) if error.kind() == ErrorKind::Interrupted => {}
-            Err(_) => return Err(SealError::Unreadable(Unread::Failed)),
+            Err(error) => return Err(picked::unread(&error)),
         }
     }
     loop {
-        if Instant::now() >= deadline {
-            return Err(SealError::TimedOut);
+        if stop.left().is_none() {
+            return Err(stop.stopped());
         }
         return match from.read(&mut [0]) {
             Ok(0) => Ok(input),
             Ok(_) if len == INPUT_CAP => Err(Refusal::InputTooLarge.into()),
             Ok(_) => Err(SealError::Unreadable(Unread::Changed)),
             Err(error) if error.kind() == ErrorKind::Interrupted => continue,
-            Err(_) => Err(SealError::Unreadable(Unread::Failed)),
+            Err(error) => Err(picked::unread(&error)),
         };
     }
 }

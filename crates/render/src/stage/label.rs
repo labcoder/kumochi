@@ -20,13 +20,26 @@ pub(crate) trait LabelPage {
         text: &str,
         shape: Shape,
         halo: Option<Color>,
-        scale: f32,
-    ) -> Option<([u16; 2], Label, Self::Layout)>;
+    ) -> Option<LabelPlan<Self::Layout>>;
 
     fn paint(&mut self, placed: &[Placed], layouts: &[Self::Layout]) -> Result<(), Failure>;
 
     #[cfg(all(test, not(any(windows, target_os = "macos"))))]
     fn wipe(&mut self) -> bool;
+}
+
+#[cfg(any(windows, target_os = "macos", test))]
+pub(crate) struct LabelPlan<T> {
+    pub(crate) size: [u16; 2],
+    pub(crate) scaled: Option<ScaleCell>,
+    pub(crate) label: Label,
+    pub(crate) layout: T,
+}
+
+#[cfg(any(windows, target_os = "macos", test))]
+pub(crate) struct ScaleCell {
+    pub(crate) size: [f32; 2],
+    pub(crate) ascent: f32,
 }
 
 /// Plans the requested scale before painting, falling back to 1× only for a fit refusal.
@@ -38,19 +51,7 @@ pub(crate) fn draw_labels<P: LabelPage + ?Sized>(
     part: Part<'_>,
     scale: f32,
 ) -> Result<(), Failure> {
-    sheet.raster(page, input, part, scale, (scale > 1.0).then_some(1.0))
-}
-
-/// Probes an exact scale without falling back.
-#[cfg(all(test, any(windows, target_os = "macos")))]
-pub(crate) fn draw_labels_at(
-    page: &mut impl LabelPage,
-    sheet: &mut Sheet,
-    input: &BuildInput,
-    part: Part<'_>,
-    scale: f32,
-) -> Result<(), Failure> {
-    sheet.raster(page, input, part, scale, None)
+    sheet.raster(page, input, part, fixed(scale))
 }
 
 /// What drawing a label takes besides its cell.
@@ -106,6 +107,50 @@ impl Placed {
             cell: [x, y, w, h],
             label,
         })
+    }
+
+    // Until packed, the tail holds both sizes in `cell` and the scaled baseline in `label.scale`.
+    #[cfg(any(windows, target_os = "macos", test))]
+    fn pending(
+        prim: u32,
+        [w, h]: [u16; 2],
+        mut label: Label,
+        scaled: Option<ScaleCell>,
+        at: f32,
+    ) -> Self {
+        let ([sw, sh], baseline) = if label.halo == LabelHalo::Off {
+            scaled
+                .and_then(|cell| {
+                    let scaled = crate::limits::label_cell(cell.size.map(|side| side * at), 0)?;
+                    Some((scaled.size, baseline(cell.ascent * at, scaled.inset[1])?))
+                })
+                .unwrap_or(([0, 0], 0))
+        } else {
+            ([w, h], 0)
+        };
+        label.scale = baseline;
+        Self {
+            prim,
+            cell: [w, h, sw, sh],
+            label,
+        }
+    }
+
+    #[cfg(any(windows, target_os = "macos", test))]
+    fn pack_pending(self, packer: &mut Shelf, scale: Option<u16>) -> Result<Self, Failure> {
+        let [w, h, sw, sh] = self.cell;
+        let mut label = self.label;
+        label.scale = 256;
+        let size = if let Some(scale) = scale {
+            if label.halo == LabelHalo::Off {
+                label.baseline = self.label.scale;
+                label.scale = scale;
+            }
+            [sw, sh]
+        } else {
+            [w, h]
+        };
+        Self::pack(packer, self.prim, size, label)
     }
 }
 
@@ -186,11 +231,28 @@ pub(crate) fn fixed(scale: f32) -> u16 {
     (scale.clamp(1.0, crate::limits::MAX_LABEL_SCALE) * 256.0).round() as u16
 }
 
-/// The scale a stored 8.8 fixed value is, exactly as the label shader decodes it: a raster
-/// shapes at this, not at the scale before storing, so the cell and the draw agree.
+/// The scale a stored 8.8 fixed value is, exactly as the label shader decodes it.
 #[cfg(any(windows, target_os = "macos", test))]
 pub(crate) fn unfixed(value: u16) -> f32 {
     f32::from(value) / 256.0
+}
+
+#[cfg(any(windows, target_os = "macos", test))]
+pub(crate) fn baseline(ascent: f32, top: u16) -> Option<u16> {
+    whole(ascent.round() + f32::from(top))
+}
+
+#[cfg(any(windows, target_os = "macos", test))]
+#[expect(
+    clippy::as_conversions,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "a whole value, checked to be in range first"
+)]
+pub(crate) fn whole(value: f32) -> Option<u16> {
+    (0.0..=f32::from(u16::MAX))
+        .contains(&value)
+        .then_some(value as u16)
 }
 
 /// Rings each haloed label of `placed` in `halo`, in place on the page's `pixels`, `stride` bytes a
@@ -428,19 +490,11 @@ impl Sheet {
         page: &mut P,
         input: &BuildInput,
         part: Part<'_>,
-        scale: f32,
-        fallback: Option<f32>,
+        scale: u16,
     ) -> Result<(), Failure> {
         let start = self.placed.len();
         let mut layouts = std::mem::take(page.layouts());
-        let mut fit = self.plan(page, &mut layouts, input, part, scale);
-        if let Some(fallback) = fallback
-            && fit == Err(Failure::Label)
-        {
-            self.discard_from(start);
-            layouts.clear();
-            fit = self.plan(page, &mut layouts, input, part, fallback);
-        }
+        let fit = self.plan(page, &mut layouts, input, part, scale);
         let result = fit.and_then(|(packer, next)| {
             if !layouts.is_empty() {
                 page.paint(&self.placed[start..], &layouts)?;
@@ -465,9 +519,11 @@ impl Sheet {
         layouts: &mut Vec<P::Layout>,
         input: &BuildInput,
         part: Part<'_>,
-        scale: f32,
+        scale: u16,
     ) -> Result<(Shelf, u32), Failure> {
+        let start = self.placed.len();
         let (mut packer, mut next) = (self.packer, self.next_prim);
+        let density = unfixed(scale);
         Self::walk(input, part, &mut next, |prim, shape| {
             let Shape::Text { text, .. } = shape else {
                 return Err(Failure::Build);
@@ -479,14 +535,32 @@ impl Sheet {
                 .text(text)
                 .and_then(|bytes| std::str::from_utf8(bytes).ok())
                 .ok_or(Failure::Build)?;
-            let (size, label, layout) = page
-                .shape(text, shape, part.halo, scale)
-                .ok_or(Failure::Label)?;
-            self.placed
-                .push(Placed::pack(&mut packer, prim, size, label)?);
+            let LabelPlan {
+                size,
+                scaled,
+                label,
+                layout,
+            } = page.shape(text, shape, part.halo).ok_or(Failure::Label)?;
+            let placed = if scale == 256 {
+                Placed::pack(&mut packer, prim, size, label)?
+            } else {
+                Placed::pending(prim, size, label, scaled, density)
+            };
+            self.placed.push(placed);
             layouts.push(layout);
             Ok(())
         })?;
+        if scale > 256 {
+            let pending = &mut self.placed[start..];
+            let mut preview = packer;
+            let scaled = pending.iter().all(|label| {
+                let [_, _, w, h] = label.cell;
+                w != 0 && preview.place([w, h]).is_some()
+            });
+            for label in pending {
+                *label = label.pack_pending(&mut packer, scaled.then_some(scale))?;
+            }
+        }
         Ok((packer, next))
     }
 
