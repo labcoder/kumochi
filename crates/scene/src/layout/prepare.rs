@@ -309,6 +309,12 @@ pub fn prepare(
             .or_insert(glide);
     }
     update_group_bounds(&mut after);
+    if sources.values().any(|(handle, op)| {
+        handle.revision() == ticket.revision && matches!(&**op, Op::Node(_) | Op::Diagram(_))
+    }) && compound::separate_roots(&mut after, surface)?
+    {
+        update_group_bounds(&mut after);
+    }
     let mut pending: Vec<_> = order
         .iter()
         .filter(|id| !prebuilt.contains(*id))
