@@ -2068,11 +2068,32 @@ history drops an old row as a new one arrives. A native overscroll remains under
 #### Answers as rich text
 
 A settled answer (`chat_view/answer.rs`) is drawn by NativeShell's `TextView` over the stored
-Markdown, which stays the source. The answer being written stays on the plain `append_text`
-path: the pin's view rebuilds its whole last block every frame, so streaming through it would
-lay out the growing block again on each frame. The live answer turns into rich text in the same
-row once it settles (the handoff keeps the key); live formatting waits on an append path in the
-pin (OSC-1402). Plain paragraphs keep the body's 14/20 type and a blank line's spacing (inline code
+Markdown, which stays the source. Both Chat hosts use `chat_view/writing.rs` while it grows.
+The row reads only `Shown::part`, after speech pacing, never the unrevealed reply. The scan
+keeps offsets into that append-only part. A blank line, heading, list marker or fenced block
+can end the preceding paragraph. Blank lines and shorter runs inside a fence don't close it.
+Only a boundary sends a new prefix to `TextView`'s incremental Markdown reader. It uses
+the settled view's styles, safe link and image handlers and Copy code, without streaming
+repair or a Load preview request. Previews and the finished-diagram pass wait for settle.
+
+The open block is one `append_text` with the caret. A heading takes the pin's heading
+metrics and code uses the mono face. Consecutive items stay in one open list: a bullet
+replaces its typed marker once the space arrives, without reformatting earlier items.
+Inline marks and table rows stay literal until the block ends. Selecting across the two parts holds the
+split, not arriving text, so a block isn't reformatted beneath a selection. Retirement still
+clears the row. Stop and completion hand the original source to the usual reader with the
+same row key, including any reference definitions and nested markup.
+
+For a headless comparison on each desktop, run `cargo test -p kumochi-shell-nsh --locked
+--release writing_frame_cost -- --ignored --nocapture --test-threads=1`. This times the
+answer in a 520 × 600 core, from synthetic delivery through publication and commit, not the
+GPU or screen reader. Compare the retained plain and split paths at the same scale, including
+the 16–32 KiB growth case, after 24 warm frames over 120 changes (p95 target 0.37 ms).
+It reports peak allocation requests on the test thread, marker-removal height changes and
+first display separately. The whole-paragraph comparison uses the finished reader as a
+cost estimate, not a shipped threshold or a measurement of styled append.
+
+Plain paragraphs keep the body's 14/20 type and a blank line's spacing (inline code
 gets a shorter leading, so its monospace face can't make its line taller), and the
 pin's `preserve_line_breaks` option keeps single line breaks (standard Markdown joins them with
 spaces), so the switch only adds what formatting adds. A row reads its Markdown once
@@ -4566,7 +4587,7 @@ changing the viewport. A stale mapping carries only direction; a partial mount c
 authorize paging. The handler may measure the offset only when the engine installed it and
 no newer command superseded it. The ordinary coalesced `on_scroll` is unchanged.
 
-The active assistant reply binds the append-only history preview to its own raw text node.
+The open part of the active assistant reply binds its append-only preview to a raw text node.
 Each append copies only the new suffix into that node. The core keeps at most three
 attributed snapshots per opted-in text and extends only an unshared snapshot, keeping
 mounted text immutable. Rebinding, replacement, style or attachment changes rebuild
@@ -4576,14 +4597,15 @@ reply's settled lines and typesets again only its last few; each cut it settles 
 checked against a standalone layout of the same text. Each frame's layout shares those
 settled lines rather than copying them, and drawing skips the lines the window doesn't show.
 Right-to-left text, bidi controls, a new width or a replacement take the full path. Reuse
-needs the text measured and laid out at one width, so while it writes the reply row is
-85% of the list wide instead of shrinking to its text.
+needs the text measured and laid out at one width, so open prose is 85% of the list wide
+instead of shrinking to its text; code can use the full width. CoreText takes the normal
+preparation path for the open block.
 The reply's accessible name reads the latest body on mount and focus/selection,
 then at most every 500 ms while writing, independently of animation frames.
 Completion and privacy retirement bypass that timer.
 
-Windows retains a text selection through an append only for a named, mounted streaming answer.
-Its `nsh:append:` identity includes the conversation lifetime, thread and run. Rewriting the body,
+The writing row has one selectable area across its texts. The Windows single-text append
+identity `nsh:append:` includes the conversation lifetime, thread, run, part and start. Rewriting the body,
 changing that identity, hiding the selected text or closing its window clears the selection
 and Copy target. Keyboard and menu Copy resolve only within the receiving window. Showing
 a previously hidden window or tab does not restore its retired selection.

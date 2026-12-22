@@ -147,10 +147,6 @@ pub(super) fn document(body: Memo<(SharedString, bool)>) -> Memo<Document> {
 /// The stored answer, as `read` made it, as one text view, with the note under it. Raw HTML shows
 /// as its text, a picture as a line of text, and a link or picture press only reports, to
 /// Kumochi's opener.
-#[expect(
-    clippy::too_many_lines,
-    reason = "one text view with its menu, actions, previews and note"
-)]
 pub(super) fn rich<S>(
     document: Memo<Document>,
     strings: &Rc<Strings>,
@@ -161,9 +157,42 @@ pub(super) fn rich<S>(
 where
     S: Fn(Input) + 'static,
 {
-    let notes = Notes::new(NOTE_FOR);
     let links = computed(move || document.with(link_urls));
-    let load = move |url: String| send(Input::LoadPreview { key, url });
+    let preview_strings = Rc::clone(strings);
+    formatted(
+        Source::Settled(document),
+        strings,
+        move |url| send(Input::LoadPreview { key, url }),
+        Some(dynamic(move || {
+            previews(conversation, links, key, &preview_strings)
+        })),
+    )
+}
+
+pub(super) fn prefix(body: Memo<SharedString>, strings: &Rc<Strings>) -> impl IntoElement + use<> {
+    formatted(Source::Prefix(body), strings, |_| {}, None)
+}
+
+#[derive(Clone, Copy)]
+enum Source {
+    Settled(Memo<Document>),
+    Prefix(Memo<SharedString>),
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "one text view with its menu, actions, previews and note"
+)]
+fn formatted<S>(
+    source: Source,
+    strings: &Rc<Strings>,
+    load: S,
+    previews: Option<nsh_core::element::AnyElement>,
+) -> impl IntoElement + use<S>
+where
+    S: Fn(String) + 'static,
+{
+    let notes = Notes::new(NOTE_FOR);
     let parts = PROSE.into_iter().fold(TextViewParts::new(), |parts, part| {
         parts.part(part, |style| style.max_w(relative(READING_WIDTH)))
     });
@@ -211,11 +240,27 @@ where
             }),
     );
     let pictures = Rc::clone(strings);
-    let preview_strings = Rc::clone(strings);
+    let mut menu = vec![
+        TextViewMenuItem::new(TextViewMenuItem::COPY),
+        TextViewMenuItem::new(TextViewMenuItem::OPEN_LINK)
+            .with_label(strings.get(Text::ChatOpenLink)),
+        TextViewMenuItem::new(TextViewMenuItem::COPY_LINK)
+            .with_label(strings.get(Text::ChatCopyLink)),
+    ];
+    let body = match source {
+        Source::Settled(document) => {
+            menu.push(
+                TextViewMenuItem::new(LOAD_PREVIEW).with_label(strings.get(Text::ChatLoadPreview)),
+            );
+            text_view().document(move || Some(document.with(Clone::clone)))
+        }
+        Source::Prefix(markdown) => text_view()
+            .options(options())
+            .markdown(move || Some(markdown.get())),
+    };
     view()
         .child(
-            text_view()
-                .document(move || Some(document.with(Clone::clone)))
+            body
                 .selectable(true)
                 .links(TextViewLinks::Report)
                 // A part's styles have no hover or focus state, its classes do. A link tints under
@@ -234,15 +279,7 @@ where
                 // shortcut: nsh shows an app's menu items everywhere in the view, so Load
                 // preview also appears on plain text and does nothing there; scoping items to a
                 // hit-tested link is the nsh extension tracked in OSC-1803.
-                .context_menu(vec![
-                    TextViewMenuItem::new(TextViewMenuItem::COPY),
-                    TextViewMenuItem::new(TextViewMenuItem::OPEN_LINK)
-                        .with_label(strings.get(Text::ChatOpenLink)),
-                    TextViewMenuItem::new(TextViewMenuItem::COPY_LINK)
-                        .with_label(strings.get(Text::ChatCopyLink)),
-                    TextViewMenuItem::new(LOAD_PREVIEW)
-                        .with_label(strings.get(Text::ChatLoadPreview)),
-                ])
+                .context_menu(menu)
                 .on_context_menu_select(move |event: &TextViewContextMenuSelectEvent| {
                     if event.id.as_ref() == LOAD_PREVIEW
                         && let Some(url) = &event.url
@@ -279,9 +316,7 @@ where
                 .line_height(|| px(length(Size::LeadingBody, 20.0)))
                 .text_color(|| theme().foreground),
         )
-        .child(dynamic(move || {
-            previews(conversation, links, key, &preview_strings)
-        }))
+        .children(previews)
         .child(notes.caption(Rc::clone(strings)))
 }
 
