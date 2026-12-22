@@ -10,7 +10,7 @@ use kumochi_protocol::message::{
 
 use super::{
     ATTACHED_OVERHEAD, CarryOn, RECONNECT, Refused, RepeatDecision, RepeatRefusal, Runs,
-    TaskReplacement, UNKEPT,
+    TaskReplacement, UNKEPT, UNPROVEN,
 };
 use crate::custody::{End, Facts, Heard, Kind};
 use crate::link::SendDenied;
@@ -159,7 +159,8 @@ impl Runs {
             Phase::Interrupted => End::Other,
             Phase::Failed => match error.map(UserError::key) {
                 Some(key) if UNKEPT.contains(&key) => End::Unkept,
-                Some(key) if RECONNECT.contains(&key) => End::SignIn,
+                Some(key) if RECONNECT.contains(&key) => End::Unsent,
+                Some(key) if UNPROVEN.contains(&key) => End::Unproven,
                 _ => End::Other,
             },
         };
