@@ -7,8 +7,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 use kumochi_protocol::message::{
-    ConnectionKind, DataToShell, DraftId, EventId, GestureId, ModelInfo, PageEventKind, Phase,
-    RunId, SceneId, SettingsView, TaskRun, TaskRunOutcome, ThreadId, ThreadRow, WorkingTask,
+    ConnectionKind, DataToShell, DraftId, EventId, GestureId, HistoryFailureCause, ModelInfo,
+    PageEventKind, Phase, RunId, SceneId, SettingsView, TaskRun, TaskRunOutcome, ThreadId,
+    ThreadRow, WorkingTask,
 };
 use kumochi_shell_core::custody::Veto;
 use kumochi_shell_core::link::{LinkEvent, PageSend, Session, policy};
@@ -95,7 +96,8 @@ pub(crate) enum Input {
     Scrolled(Mapping, Reading, HistoryEdge),
     Latest,
     Retry,
-    /// The card's Pick another model: open the box's picker.
+    /// Pick another model, on the card or on a message its model's data retention failed: open the
+    /// box's picker.
     PickModel,
     /// A message's Try again or Ask again, as its row offered it.
     Repeat(
@@ -590,6 +592,19 @@ impl Chat {
         )
     }
 
+    /// Whether the shown conversation's page holds a message its model's data retention failed,
+    /// whose row offers Pick another model.
+    fn retention_failed(&self) -> bool {
+        self.0.borrow().member().0.events.iter().any(|event| {
+            matches!(
+                event.kind,
+                PageEventKind::ConnectionFailed { failure, .. }
+                    | PageEventKind::Repeated { failure: Some(failure), .. }
+                    if failure.cause == HistoryFailureCause::AnthropicRetention
+            )
+        })
+    }
+
     pub(crate) fn models<T>(&self, f: impl FnOnce(&[(ConnectionKind, ModelInfo)]) -> T) -> T {
         f(&self.0.borrow().models)
     }
@@ -876,6 +891,18 @@ impl Chat {
         m.browse.listed = true;
     }
 
+    /// Shows `thread`'s conversation with `events` read, as opening it from Tasks does.
+    #[cfg(test)]
+    pub(crate) fn fixture_task(
+        &self,
+        thread: ThreadId,
+        events: Vec<kumochi_protocol::message::PageEvent>,
+    ) {
+        let mut m = self.0.borrow_mut();
+        m.browse.open = Some(thread);
+        m.browse.events = events;
+    }
+
     #[cfg(test)]
     pub(crate) fn box_pane_for_tests(&self) -> kumochi_shell_core::custody::Pane {
         self.0.borrow().compose.boxes.custody.pane()
@@ -1034,7 +1061,9 @@ impl Shell {
         } else if let Input::HideDrawing(ask) = input {
             self.hide_drawing(Some((&visit, ask)));
         } else if let Input::PickModel = input {
-            if self.chat.card() == Some(Card::PlanUsedUp { pick: true }) {
+            if self.chat.card() == Some(Card::PlanUsedUp { pick: true })
+                || self.chat.retention_failed()
+            {
                 let pick = compose::Input::Pick(pick::PickInput::Open);
                 self.compose(&visit, pick, Instant::now());
             }

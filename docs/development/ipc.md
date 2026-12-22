@@ -927,7 +927,8 @@ goes with the old connection, its read slot is freed, and Browse reads its first
   A failed submit leaves that error intact. Local submission refusals are separate, shown only
   in the typing panel in preference to the retained brain error. Reconnecting or accepting a
   `SettingsView` clears the local refusal; a successful submit clears both. A new key goes at
-  the end of `ErrorKey` (the newest is `LocalModelGone`, tag 69 after `LocalNotAnswering`'s 68), and
+  the end of `ErrorKey` (the newest is `AnthropicRetention`, tag 70 after `LocalModelGone`'s 69; an
+  older `pipe-dump` prints a recorded control frame that carries it as undecodable and goes on), and
   also in its feature's group in the catalog list,
   `error_id` in `shell-core`'s `strings.rs` (or `Text::id` for shell-only text), and
   `locales/en/shell.ftl`.

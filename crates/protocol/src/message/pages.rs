@@ -289,6 +289,8 @@ pub enum HistoryFailureCause {
     /// Kumochi refused the turn before any request could carry it: nothing connected, the
     /// model or the screen unavailable. Its notice said why at the time.
     Refused,
+    /// Anthropic runs the chosen model only where data is kept for 30 days. Appended.
+    AnthropicRetention,
 }
 
 /// What is known about a saved failure's delivery.
@@ -492,6 +494,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one table of every saved failure kind and its exact bytes"
+    )]
     fn saved_failure_kinds_append_their_wire_tags_and_round_trip() {
         use crate::frame::{self, Pipe};
         use crate::message::HeldScreen;
@@ -559,6 +565,16 @@ mod tests {
                     screen: None,
                 },
                 &[9, 6, 0, 0],
+            ),
+            (
+                PageEventKind::ConnectionFailed {
+                    failure: HistoryFailure {
+                        cause: HistoryFailureCause::AnthropicRetention,
+                        delivery: DeliveryProof::NotAccepted,
+                    },
+                    screen: None,
+                },
+                &[9, 7, 1, 0],
             ),
         ];
         let events = kinds

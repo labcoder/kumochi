@@ -981,6 +981,16 @@ impl Input {
         )
     }
 
+    /// The return (enter) key was pressed in an input bound with [`Self::stamped_value`]: its text
+    /// and the stamp of the last value it showed ([`crate::StampedEdit`]).
+    pub fn on_stamped_submit<M>(self, listener: impl IntoListener<crate::StampedEdit, M>) -> Self {
+        self.listen(
+            EventKind::SubmitEditing,
+            listener.into_listener(),
+            events::stamped_edit,
+        )
+    }
+
     /// The return (enter) key was pressed (the text).
     pub fn on_submit<M>(self, listener: impl IntoListener<str, M>) -> Self {
         self.listen(

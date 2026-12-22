@@ -1038,7 +1038,14 @@ impl Stage {
         // The shell compares this with an app switch, so what follows the present stays out of it.
         let at = clock();
         match drawn {
-            Presented::Shown => self.show.adopt(),
+            Presented::Shown => {
+                if hold_paint == Some(Ok(HoldPaint::Opaque))
+                    && let Some(gpu) = self.gpu.as_mut()
+                {
+                    gpu.confirm_opaque_hold();
+                }
+                self.show.adopt();
+            }
             Presented::Hidden | Presented::Failed => {
                 if buf.line().hold().is_some()
                     && let Some(gpu) = self.gpu.as_mut()

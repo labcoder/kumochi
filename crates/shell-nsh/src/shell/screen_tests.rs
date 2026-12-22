@@ -879,6 +879,8 @@ fn hold_over_a_drawing() -> (Shell, Receiver<ControlToBrain>, LeaseGeneration, I
     shell.stage_at(stage.tick_at(down, Some(Duration::from_millis(8))), down);
     shell.drawn();
     shell.stage_at(stage.hold_answer(0, None).expect("moving hold frame"), down);
+    assert!(matches!(&shell.scenes, Scenes::Drawn(drawings) if
+        drawings.offer_dismissal(1).is_none()));
     release(&mut shell, ACROSS, up);
     shell.drawn();
     shell.stage_at(

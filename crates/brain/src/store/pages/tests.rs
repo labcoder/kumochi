@@ -126,6 +126,44 @@ fn events(store: &Store, thread: ThreadId, before: Option<EventId>) -> DataToShe
         .expect("page")
 }
 
+#[test]
+fn a_saved_markdown_answer_with_an_open_fence_can_be_reopened() {
+    const ANSWER: &str = "1. Run this:\n   ```sh\n   npm i\n- Then restart\n";
+    let scratch = Scratch::new("saved-open-fence");
+    let mut store = crate::store::actions_tests::opened(&scratch);
+    let thread = ThreadId(store.main_thread().unwrap().0 + 1);
+    let run = RunId(1);
+    store
+        .begin_turn(thread, Some("Setup"), run, "How?")
+        .unwrap();
+    store
+        .end_run(
+            thread,
+            run,
+            &[NewEvent {
+                kind: EventKind::AssistantText,
+                text: Some(ANSWER),
+                body: None,
+            }],
+            RunEnd::Done,
+        )
+        .unwrap();
+    drop(store);
+
+    let store = Store::open(&scratch.db()).unwrap();
+    let DataToShell::ThreadList { threads, .. } = list(&store, None, None) else {
+        panic!("thread list");
+    };
+    let row = threads.iter().find(|row| row.id == thread).unwrap();
+    assert_eq!(row.last_line, "Run this:");
+    let DataToShell::Page { events: rows, .. } = events(&store, thread, None) else {
+        panic!("history page");
+    };
+    assert_eq!(rows[0].kind, PageEventKind::AssistantText);
+    assert_eq!(rows[0].text, ANSWER);
+    assert!(!rows[0].cut);
+}
+
 pub(super) fn task_rows(store: &Store, search: Option<&str>, now: i64) -> Vec<ThreadRow> {
     let page = PageOf::Threads {
         search: search.map(str::to_owned),
