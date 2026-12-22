@@ -8,11 +8,9 @@ use kumochi_protocol::message::{
     DataToShell, MAX_DRAW_STEPS_PER_RUN, RunId, SceneHeader, SceneId, ThreadId,
 };
 use kumochi_scene::{
-    Admission, Begin, Budget, CallState, End, ErrorCode, FieldPath, Record, SceneState, Step,
-    StepError, TokenError, Tokenizer, WireId, check_overlay_draw_record, parse_draw_record,
-    parse_screen_draw_record,
+    Admission, Begin, Budget, CallState, DrawRecord, End, ErrorCode, FieldPath, Record, SceneState,
+    Step, StepError, TokenError, Tokenizer, WireId, check_overlay_draw_record, parse_draw_input,
 };
-use serde::Deserialize;
 
 use kumochi_scene::record::Surface;
 use kumochi_scene::screen::without_boxes;
@@ -47,7 +45,7 @@ const DRAWN_RETRY_HINT: &str = "; the steps in drawn are on screen, and earlier 
 const AFTER_RECORDS_NOTE: &str = "; text after the records array was ignored";
 /// Follows a call that drew all its records, so step ids aren't read as the only parts drawn
 /// and the step says aren't repeated as a recap.
-const COMPLETE_NOTE: &str = "; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing; don't add an unsolicited recap of the drawing, and still answer anything else the user asked";
+const COMPLETE_NOTE: &str = "; every object those steps put was accepted for drawing; don't add an unsolicited recap of the drawing, and still answer anything else the user asked";
 /// Follows a model error once the run drew its whole step budget but still takes calls.
 const FULL_HINT: &str = "; no further step can be drawn in this turn";
 /// What everything on screen together can paint, in shapes a model can plan with. The draw
@@ -150,6 +148,7 @@ pub struct CallEnd {
     pub drawn: Vec<WireId>,
     /// The step ids it committed whose labels the shell cuts to fit its label page, in order.
     pub shortened: Vec<WireId>,
+    pub(super) anonymous: Vec<(WireId, u32)>,
     /// Why it stopped early.
     pub error: Option<CallError>,
     /// What the run still accepts.
@@ -183,10 +182,19 @@ impl CallEnd {
     /// never rejected field values.
     /// It carries the model's ids, so it's never logged.
     pub fn tool_text(&self) -> String {
-        let drawn: Vec<&str> = self.drawn.iter().map(WireId::as_str).collect();
+        let name = |id: &WireId| {
+            self.anonymous
+                .iter()
+                .find(|(drawn, _)| drawn == id)
+                .map_or_else(
+                    || id.as_str().to_owned(),
+                    |(_, position)| format!("step {position} of this call"),
+                )
+        };
+        let drawn: Vec<_> = self.drawn.iter().map(name).collect();
         let mut text = format!("drawn: [{}]", drawn.join(", "));
         if !self.shortened.is_empty() {
-            let shortened: Vec<&str> = self.shortened.iter().map(WireId::as_str).collect();
+            let shortened: Vec<_> = self.shortened.iter().map(name).collect();
             text.push_str("; labels cut to fit: [");
             text.push_str(&shortened.join(", "));
             text.push(']');
@@ -247,6 +255,11 @@ impl CallEnd {
                 _ => "",
             });
         } else {
+            text.push_str(if self.anonymous.is_empty() {
+                "; complete: drawn lists step ids, not object ids"
+            } else {
+                "; complete: drawn identifies steps, not objects"
+            });
             text.push_str(COMPLETE_NOTE);
         }
         if self.picture.is_some() {
@@ -272,6 +285,7 @@ pub(super) struct Call {
     drawn: Vec<WireId>,
     /// The drawn steps whose labels the shell cuts to fit its label page.
     shortened: Vec<WireId>,
+    anonymous: Vec<(WireId, u32)>,
     /// It started after a failed call of its run: the run's one repair round.
     repair: bool,
     /// A record didn't parse or was past [`MAX_CALL_RECORDS`]: later ones are skipped unparsed.
@@ -364,17 +378,6 @@ impl RunLedger {
     }
 }
 
-/// The step id a record that didn't parse still names, for the tool result.
-#[derive(Deserialize)]
-struct Named {
-    step: NamedStep,
-}
-
-#[derive(Deserialize)]
-struct NamedStep {
-    id: WireId,
-}
-
 impl Drawing {
     pub(super) fn rejected_call(
         &mut self,
@@ -420,7 +423,11 @@ impl Drawing {
                     }
                 };
                 for bytes in records {
-                    self.intake(at, |surface| parse_intake(&bytes, surface), out);
+                    self.intake(
+                        at,
+                        |surface, index| parse_intake(&bytes, surface, index),
+                        out,
+                    );
                 }
                 after_records
             }
@@ -429,9 +436,10 @@ impl Drawing {
                 for record in records {
                     self.intake(
                         at,
-                        |surface| {
+                        |surface, _| {
                             if matches!(surface, RecordSurface::OverlayOnly) {
-                                check_overlay_draw_record(&record)?;
+                                check_overlay_draw_record(&record.record)
+                                    .map_err(|error| error.for_draw_step(record.step_position))?;
                             }
                             Ok(record)
                         },
@@ -471,7 +479,11 @@ impl Drawing {
             return Err(Stale);
         }
         if let Some(at) = self.call_at(thread, run, id, out)? {
-            self.intake(at, |surface| parse_intake(bytes, surface), out);
+            self.intake(
+                at,
+                |surface, index| parse_intake(bytes, surface, index),
+                out,
+            );
         }
         Ok(())
     }
@@ -550,6 +562,7 @@ impl Drawing {
                 scene: None,
                 drawn: Vec::new(),
                 shortened: Vec::new(),
+                anonymous: Vec::new(),
                 error: Some(CallError::Exhausted),
                 remaining: Remaining::Nothing,
                 after_records: false,
@@ -567,6 +580,7 @@ impl Drawing {
             records: 0,
             drawn: Vec::new(),
             shortened: Vec::new(),
+            anonymous: Vec::new(),
             repair,
             refused: false,
             done: false,
@@ -600,7 +614,7 @@ impl Drawing {
     fn intake(
         &mut self,
         at: usize,
-        record: impl FnOnce(RecordSurface) -> Result<Record, StepError>,
+        record: impl FnOnce(RecordSurface, u32) -> Result<DrawRecord, StepError>,
         out: &mut Output,
     ) {
         let run = self.calls[at].run;
@@ -629,11 +643,12 @@ impl Drawing {
             self.enqueue(job, out);
             return;
         }
-        let job = match record(surface) {
+        let job = match record(surface, call.records - 1) {
             Ok(record) => Job::Record {
                 run,
+                step_position: record.step_position,
+                record: Box::new(record.for_call(run.0, id.as_str())),
                 call: id,
-                record: Box::new(record),
             },
             Err(error) => {
                 call.refused = true;
@@ -648,7 +663,14 @@ impl Drawing {
     }
 
     /// Runs one record of an open call.
-    pub(super) fn record(&mut self, run: RunId, id: &CallId, record: Record, out: &mut Output) {
+    pub(super) fn record(
+        &mut self,
+        run: RunId,
+        id: &CallId,
+        record: Record,
+        step_position: Option<u32>,
+        out: &mut Output,
+    ) {
         let Some(at) = self.open_call(run, id) else {
             return;
         };
@@ -669,12 +691,18 @@ impl Drawing {
             }
             record => record,
         };
-        if let Err(error) = self.apply(at, record, out) {
-            self.fail(at, CallError::Step(error), out);
+        if let Err(error) = self.apply(at, record, step_position, out) {
+            self.fail(at, CallError::Step(error.for_draw_step(step_position)), out);
         }
     }
 
-    fn apply(&mut self, at: usize, record: Record, out: &mut Output) -> Result<(), StepError> {
+    fn apply(
+        &mut self,
+        at: usize,
+        record: Record,
+        step_position: Option<u32>,
+        out: &mut Output,
+    ) -> Result<(), StepError> {
         if let Record::Begin(begin) = record {
             if matches!(self.calls[at].scene, Bound::None) {
                 return self.begin(at, begin, out);
@@ -683,7 +711,7 @@ impl Drawing {
         }
         self.guard(at, &record)?;
         match record {
-            Record::Step(step) => self.step(at, step, out),
+            Record::Step(step) => self.step(at, step, step_position, out),
             Record::Begin(_) | Record::End(_) => Ok(()),
         }
     }
@@ -790,7 +818,13 @@ impl Drawing {
         clippy::too_many_lines,
         reason = "the stored write and its pending settlement share one read of the run's recipient"
     )]
-    fn step(&mut self, at: usize, step: Step, out: &mut Output) -> Result<(), StepError> {
+    fn step(
+        &mut self,
+        at: usize,
+        step: Step,
+        step_position: Option<u32>,
+        out: &mut Output,
+    ) -> Result<(), StepError> {
         let (run, thread) = (self.calls[at].run, self.calls[at].thread);
         let existing = match &self.calls[at].scene {
             Bound::Held(scene) => Some(*scene),
@@ -808,6 +842,7 @@ impl Drawing {
                     run,
                     call: self.calls[at].id.clone(),
                     record: Box::new(Record::Step(step)),
+                    step_position,
                 };
                 self.queue.push_front(job);
                 return Ok(());
@@ -820,6 +855,7 @@ impl Drawing {
                 run,
                 call: self.calls[at].id.clone(),
                 record: Box::new(Record::Step(step)),
+                step_position,
             };
             self.clear_scenes(&self.hidden_from(&author), out);
             self.queue.push_front(job);
@@ -897,6 +933,7 @@ impl Drawing {
             thread,
             scene,
             step,
+            step_position,
             fenced: false,
             clear_requested: false,
             loss_suppressed,
@@ -971,7 +1008,15 @@ impl Drawing {
     }
 
     /// A step's write committed: the call drew it, in the scene it now holds.
-    pub(super) fn drew(&mut self, run: RunId, id: &CallId, scene: SceneId, step: &Step, fit: Fit) {
+    pub(super) fn drew(
+        &mut self,
+        run: RunId,
+        id: &CallId,
+        scene: SceneId,
+        step: &Step,
+        step_position: Option<u32>,
+        fit: Fit,
+    ) {
         if let Some(ledger) = self.runs.iter_mut().find(|ledger| ledger.run == run) {
             ledger.steps += 1;
         }
@@ -981,6 +1026,9 @@ impl Drawing {
         if let Some(at) = self.open_call(run, id) {
             let call = &mut self.calls[at];
             call.drawn.push(step.id.clone());
+            if let Some(position) = step_position {
+                call.anonymous.push((step.id.clone(), position));
+            }
             if fit == Fit::Cut {
                 call.shortened.push(step.id.clone());
             }
@@ -1040,7 +1088,7 @@ impl Drawing {
         };
         let after_records = error == Some(CallError::Token(TokenError::AfterRecords));
         if (error.is_none() || after_records) && self.calls[at].guard.finish().is_err() {
-            self.record(run, id, Record::End(End {}), out);
+            self.record(run, id, Record::End(End {}), None, out);
         }
         let Some(at) = self.open_call(run, id) else {
             return;
@@ -1115,6 +1163,7 @@ impl Drawing {
             scene,
             drawn: mem::take(&mut call.drawn),
             shortened: mem::take(&mut call.shortened),
+            anonymous: mem::take(&mut call.anonymous),
             error,
             remaining,
             after_records: false,
@@ -1276,7 +1325,10 @@ impl Drawing {
 
     /// `job` would write a new scene's first step.
     pub(super) fn begins_scene(&self, job: &Job) -> bool {
-        let Job::Record { run, call, record } = job else {
+        let Job::Record {
+            run, call, record, ..
+        } = job
+        else {
             return false;
         };
         matches!(**record, Record::Step(_))
@@ -1354,18 +1406,13 @@ impl Drawing {
     }
 }
 
-fn parse_intake(bytes: &[u8], surface: RecordSurface) -> Result<Record, StepError> {
-    let parsed = match surface {
-        RecordSurface::OverlayOnly => parse_draw_record(bytes),
-        RecordSurface::ScreenOffered => parse_screen_draw_record(bytes),
-    };
-    parsed.map_err(|mut error| {
-        if error.step.is_none() {
-            error.step = serde_json::from_slice::<Named>(bytes)
-                .ok()
-                .map(|named| named.step.id);
+fn parse_intake(bytes: &[u8], surface: RecordSurface, index: u32) -> Result<DrawRecord, StepError> {
+    parse_draw_input(bytes, index).and_then(|record| {
+        if matches!(surface, RecordSurface::OverlayOnly) {
+            check_overlay_draw_record(&record.record)
+                .map_err(|error| error.for_draw_step(record.step_position))?;
         }
-        error
+        Ok(record)
     })
 }
 

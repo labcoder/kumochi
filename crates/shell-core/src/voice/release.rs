@@ -3,7 +3,7 @@
 //! before the one `ScreenRelease` goes. Whatever stops it short leaves the hold voice only, and
 //! its line says why (voice.md).
 
-use kumochi_protocol::geometry::{PhysicalPoint, PointerPath};
+use kumochi_protocol::geometry::{PhysicalPoint, PointerPath, VisibleTrail};
 use kumochi_protocol::message::{GestureId, LeaseGeneration};
 
 use super::line::Sampler;
@@ -11,7 +11,7 @@ use super::owner::{Ctx, Owner, Step, Steps};
 use super::{FailureReason, FailureStage, Offer, Release, Stamp, VoiceOnly};
 use crate::link::Session;
 use crate::presence::exclusion::machine::Error;
-use crate::runs::{HoldRelease, ScreenTarget};
+use crate::runs::{HoldInk, HoldRelease, ScreenTarget};
 use crate::strings::Text;
 
 /// What a release rechecks, read fresh from the host at each check.
@@ -30,7 +30,7 @@ pub struct Screen<'a> {
     pub offer: Option<Offer>,
 }
 
-/// A screen release waiting for the host to stop the line and cover presence. No `Debug`: it
+/// A screen release waiting for the host to settle the line and cover presence. No `Debug`: it
 /// carries where the pointer was.
 #[must_use]
 pub struct Cover {
@@ -38,6 +38,12 @@ pub struct Cover {
     pub session: Session,
     pointer: PhysicalPoint,
     qpc: u64,
+}
+
+impl Cover {
+    pub const fn pointer(&self) -> PhysicalPoint {
+        self.pointer
+    }
 }
 
 /// A covered release waiting for the host to start the screen watch.
@@ -146,6 +152,46 @@ impl Owner<'_> {
         cover: Option<(Result<LeaseGeneration, Error>, impl FnOnce() -> i64)>,
         target: ScreenTarget<'_>,
     ) -> (Steps, Option<Watch>) {
+        self.covered_with(cx, ticket, cover, target, |pointer| {
+            let path = sampler
+                .filter(|sampler| {
+                    let size = sampler.display();
+                    [0, 1]
+                        .into_iter()
+                        .all(|axis| u32::try_from(pointer.0[axis]).is_ok_and(|at| at < size[axis]))
+                })
+                .map_or_else(
+                    || PointerPath(Vec::new()),
+                    |sampler| sampler.finish(pointer),
+                );
+            Some(HoldInk::Opaque(path))
+        })
+    }
+
+    /// Settles a `NativeShell` release from the frame that really presented its trail, or leaves it
+    /// voice only. It cannot substitute an opaque path.
+    pub fn covered_visible(
+        &mut self,
+        cx: &mut Ctx<'_>,
+        ticket: Cover,
+        ink: Option<VisibleTrail>,
+        cover: Option<(Result<LeaseGeneration, Error>, impl FnOnce() -> i64)>,
+        target: ScreenTarget<'_>,
+    ) -> (Steps, Option<Watch>) {
+        self.covered_with(cx, ticket, cover, target, |pointer| {
+            ink.filter(|ink| ink.display.0.contains(pointer))
+                .map(HoldInk::Visible)
+        })
+    }
+
+    fn covered_with(
+        &mut self,
+        cx: &mut Ctx<'_>,
+        ticket: Cover,
+        cover: Option<(Result<LeaseGeneration, Error>, impl FnOnce() -> i64)>,
+        target: ScreenTarget<'_>,
+        ink: impl FnOnce(PhysicalPoint) -> Option<HoldInk>,
+    ) -> (Steps, Option<Watch>) {
         let mut steps = Steps::default();
         let Cover {
             gesture,
@@ -182,21 +228,15 @@ impl Owner<'_> {
                 return (steps, None);
             }
         };
-        // The line was drawn on the overlay's display, so a picture of another one carries none.
-        let path = sampler
-            .filter(|sampler| {
-                let size = sampler.display();
-                [0, 1]
-                    .into_iter()
-                    .all(|axis| u32::try_from(pointer.0[axis]).is_ok_and(|at| at < size[axis]))
-            })
-            .map_or_else(
-                || PointerPath(Vec::new()),
-                |sampler| sampler.finish(pointer),
-            );
+        let Some(ink) = ink(pointer) else {
+            cx.runs.hold_screen_refused(gesture);
+            steps.push(release_failed(gesture, lease, FailureReason::StaleReceipt));
+            self.settled(gesture, &mut steps);
+            return (steps, None);
+        };
         let release = HoldRelease {
             pointer,
-            path,
+            ink,
             lease,
             t_qpc: qpc,
             excluded_qpc,

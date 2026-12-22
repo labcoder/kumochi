@@ -395,7 +395,8 @@ picks the display, the pointer's path over the hold, and the recognition's `noti
   `ReleasePointer`'s prints no numbers. Neither message is on the tap's content-free list, so a
   recording holds only their op and length.
 - The brain admits a `ScreenHoldRecognized` as it would a voice hold and arms its screen part;
-  the `ScreenRelease` starts the capture ([screen](screen.md)). A release that starts nothing is
+  `ScreenReleaseVisible` from NativeShell and the legacy `ScreenRelease` use the same capture
+  admission ([screen](screen.md)). A release that starts nothing is
   answered `CaptureFailed` with `Unavailable`, which ends its lease. One for
   a screen hold whose capture is running is dropped unanswered instead, because that answer
   would end the running capture's lease.
@@ -405,8 +406,12 @@ instead of the opaque `PointerPath`. Each retained point has one nonzero opacity
 is empty for no ink or contains 2–2,048 points, with a maximum control payload of 22,602 bytes.
 The release pointer and its visible samples must be inside the named display. All lease, model,
 notice and deadline checks are shared. Neither release records its ink; the new variant does
-not change tag 30 or the cross-build bootstrap. The current producer still uses tag 30; the
-visible variant is for the matching trail renderer once it can attest what it showed.
+not change tag 30 or the cross-build bootstrap. NativeShell uses the visible variant even if
+it drew the budget fallback stroke: that receipt records full opacity for every point. A nonempty
+visible path keeps its trail frozen and its exclusion lease outstanding until sealing, failure
+or expiry. Empty paths and legacy `ScreenRelease` still end their lease when the worker holds the frame.
+The renderer's `TrailSample` (display-local offset and birth time) is in-process scratch,
+not part of either release payload.
 
 `HeldScreen::Screen` (tag 3) is appended for a turn that carried the screen's picture. The store
 writes it as `screen` ([store](store.md#tables)), so a turn stored as `attached` still reads as

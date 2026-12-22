@@ -15,16 +15,15 @@ use async_channel::{RecvError, Sender, TryRecvError};
 use atomic_waker::AtomicWaker;
 use concurrent_queue::{ConcurrentQueue, PopError, PushError};
 use kumochi_protocol::constants::StartMode;
-use kumochi_protocol::geometry::{PhysicalPoint, PhysicalRect, WindowRef};
+use kumochi_protocol::geometry::{PhysicalPoint, PhysicalRect, TrailSample, WindowRef};
 use kumochi_protocol::message::{GestureId, Look};
 use kumochi_render::limits::{PICTURES, ROUND_POINTS, SINK_EVENTS};
-use kumochi_render::{Event, EventSink, HostId, Line, Painter, Report, RequestId, Stack, Stager};
+use kumochi_render::{Event, EventSink, HostId, Painter, Report, RequestId, Stack, Stager};
 use kumochi_scene::display::TextMeasure;
 #[cfg(test)]
 use kumochi_scene::geom::Rect;
 use kumochi_scene::layout::{DEFAULT_CANVAS, SurfaceGeometry};
 use kumochi_scene::theme::Theme;
-use kumochi_shell_core::input::path::PathRecorder;
 use kumochi_shell_core::link::Session;
 use kumochi_shell_core::link::policy::Sent;
 use kumochi_shell_core::presence::drawing_host::machine::{
@@ -36,7 +35,6 @@ use kumochi_shell_core::presence::role::{Capability, Report as Roles, Role};
 use kumochi_shell_core::presence::stage::machine::{Placed, settle};
 use kumochi_shell_core::presenter::owner::{self, Port, WakeKind};
 use kumochi_shell_core::presenter::{Completion, Presenter, Sample};
-use kumochi_shell_core::voice::line::{EDGE, Sampler, shrink};
 #[cfg(test)]
 use kumochi_shell_core::{link::LinkHandle, settings::Settings};
 
@@ -47,6 +45,7 @@ use crate::platform::{Os, Watch};
 mod cover;
 mod dismiss;
 mod driver;
+mod hold;
 mod marks;
 mod paint_stamps;
 mod prepare;
@@ -55,6 +54,8 @@ pub(crate) use cover::Bound;
 use cover::{Covers, HostDriver, answer};
 pub(crate) use dismiss::{Choice as DismissChoice, Offer as DismissOffer};
 pub(crate) use driver::Driver;
+use hold::HeldLine;
+pub(crate) use hold::{Freeze, ReleaseTarget};
 
 pub(crate) use prepare::text_profiles;
 
@@ -270,12 +271,15 @@ pub(crate) struct Drawings {
     /// The draw-timing fixture's stamp of the frame whose paint is being counted.
     presented: Option<paint_stamps::Presented>,
     /// The running screen hold's line, sampled on each of the stage's ticks.
-    line: Option<Sampler>,
+    line: Option<HeldLine>,
+    line_gesture: Option<GestureId>,
+    hold_interval: Duration,
     /// The line's points as the painter takes them, reserved once.
-    points: Vec<[f32; 2]>,
+    points: Vec<TrailSample>,
     /// Where the pointer is, and the primary display the host covers.
-    pub(crate) cursor: fn() -> Option<PhysicalPoint>,
+    pub(crate) cursor: Box<dyn Fn() -> Option<(PhysicalPoint, Instant)>>,
     pub(crate) primary: fn() -> Option<(PhysicalRect, f32)>,
+    pub(crate) display_at: fn(PhysicalPoint) -> Option<(PhysicalRect, f32)>,
     /// The presenter's screen sources, as asks for the UI thread.
     relay: marks::Relay,
     /// The hold whose release the screen watch was last told of.
@@ -340,9 +344,12 @@ impl Drawings {
             system_dark,
             presented: None,
             line: None,
+            line_gesture: None,
+            hold_interval: Duration::from_millis(17),
             points: Vec::with_capacity(ROUND_POINTS),
-            cursor: Os::cursor,
+            cursor: Box::new(|| Os::cursor().map(|point| (point, Instant::now()))),
             primary: Os::primary_display,
+            display_at: Os::display_at,
             relay,
             watched: None,
         };
@@ -597,47 +604,6 @@ impl Drawings {
         assert_eq!(opened, Ok(()), "the open is sent");
     }
 
-    /// Starts a screen hold's line at `origin` on the primary display, which the host covers;
-    /// none when that display can't be read. The stage ticks for it; the hold's start woke it.
-    pub(crate) fn start_line(&mut self, gesture: GestureId, origin: PhysicalPoint) {
-        let Some((display, scale)) = (self.primary)() else {
-            return;
-        };
-        let recorder = PathRecorder::new(origin, scale, display);
-        self.line = Some(Sampler::new(gesture, recorder));
-        self.painter.want_tick();
-    }
-
-    /// Stops the line: the painter draws none, and the sampler goes to the release.
-    pub(crate) fn stop_line(&mut self) -> Option<Sampler> {
-        self.painter.set_line(None);
-        self.line.take()
-    }
-
-    /// Samples the pointer into a running line at `now`, the tick's clock, and hands the painter a
-    /// line that changed; whether one runs.
-    fn follow_line(&mut self, now: Instant) -> bool {
-        let Some(sampler) = self.line.as_mut() else {
-            return false;
-        };
-        if (self.cursor)().is_some_and(|point| sampler.sample(point, now)) {
-            let line = sampler.line();
-            self.points.clear();
-            self.points.extend(line.iter().map(|at| [at.x, at.y]));
-            let width = 2.0 * EDGE * shrink(sampler.display());
-            let points = &self.points;
-            self.painter.set_line(Some(Line { points, width }));
-        }
-        true
-    }
-
-    /// Whether a running line has anything to draw, which keeps the host wanted.
-    fn line_drawn(&self) -> bool {
-        self.line
-            .as_ref()
-            .is_some_and(|sampler| !sampler.line().is_empty())
-    }
-
     /// What the host machine is called with now.
     fn terms(&self, now: Instant) -> Terms {
         Terms {
@@ -675,6 +641,11 @@ impl Driver<'_> {
             self.drawings.restack = Restack::Sent(sent);
         }
         if let Some(report) = taken.report {
+            if matches!(report, Report::Ended { host, .. } if self.drawings.host.tracked() == Some(host))
+                || matches!(report, Report::Stopped { .. })
+            {
+                self.drawings.stop_line();
+            }
             self.receipt(report, now);
         }
         if taken.failed || taken.counted {
@@ -897,6 +868,7 @@ impl Driver<'_> {
     /// included, is refused at the next settle. After a `Stopped` it finds nothing more to refuse.
     pub(crate) fn stage_ended(&mut self) {
         let drawings = &mut *self.drawings;
+        drawings.stop_line();
         let terms = drawings.terms(Instant::now());
         let frames = drawings.presenter.frames();
         let port = &mut HostDriver(&mut drawings.painter, &mut drawings.bound);
@@ -1005,6 +977,10 @@ impl Driver<'_> {
     /// One tick, its refresh due `at`: the line's sample at that time and a frame, and another
     /// tick while the line runs or the drawing moves.
     fn frame(&mut self, at: Instant, refresh: Option<Duration>) {
+        if let Some(refresh) = refresh {
+            self.drawings.hold_interval =
+                refresh.clamp(Duration::from_millis(4), Duration::from_millis(34));
+        }
         let line = self.drawings.follow_line(at);
         let now = Instant::now();
         if let Some(stamps) = &self.drawings.presented {

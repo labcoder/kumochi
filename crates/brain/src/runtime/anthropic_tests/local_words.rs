@@ -475,7 +475,7 @@ struct Waiting {
 }
 
 /// A turn sent to the model on this computer waits to be stored behind the outcome of the run it
-/// follows, and the task's own model or the default moves to a cloud one meanwhile. It's still
+/// follows, and the chat's own model or the default moves to a cloud one meanwhile. It's still
 /// answered here, and no cloud request ever holds its words or the title made from them.
 #[tokio::test]
 async fn a_switch_never_overtakes_a_turn_already_sent_to_a_local_model() {
@@ -486,6 +486,7 @@ async fn a_switch_never_overtakes_a_turn_already_sent_to_a_local_model() {
         ("default", Some(CLOUD_TASK), false, Nothing),
         ("default-switched", Some(CLOUD_TASK), false, Default),
         ("new-switched", None, false, Default),
+        ("kumo-switched", Some(MAIN), false, Default),
     ] {
         Box::pin(switched_while_waiting(Waiting {
             name,
@@ -504,7 +505,7 @@ async fn switched_while_waiting(turn: Waiting) {
     use crate::connections::local::tests::read_request;
     use crate::coordinator::StoreOp;
     use crate::runtime::Seen;
-    use kumochi_protocol::message::{SettingsOp, ThreadOp};
+    use kumochi_protocol::message::{SettingsOp, ThreadOp, WorkingTask};
     const ANSWER: &[u8] =
         include_bytes!("../../../fixtures/local/llama-server-b12774-tool-result-answer.sse");
 
@@ -514,6 +515,12 @@ async fn switched_while_waiting(turn: Waiting) {
         own,
         switch,
     } = turn;
+    // The turn before it, in another chat, which goes to a cloud model.
+    let first = if thread == Some(MAIN) {
+        CLOUD_TASK
+    } else {
+        MAIN
+    };
     let scratch = Scratch::new(&format!("local-words-{name}"));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
@@ -533,12 +540,6 @@ async fn switched_while_waiting(turn: Waiting) {
         assert_eq!(store.main_thread().expect("main"), MAIN);
         let conn = store.conn_for_tests();
         conn.execute(
-            "UPDATE threads SET model = ?1, effort = 'medium', connection = 'anthropic_key'
-             WHERE id = 1",
-            [MODEL],
-        )
-        .expect("a cloud model of its own");
-        conn.execute(
             "INSERT INTO threads (id, title, created_ms, updated_ms, model, effort, connection)
              VALUES (3, 'task', 1, 1, ?1, ?2, ?3)",
             rusqlite::params![
@@ -548,6 +549,12 @@ async fn switched_while_waiting(turn: Waiting) {
             ],
         )
         .expect("an unused task");
+        conn.execute(
+            "UPDATE threads SET model = ?1, effort = 'medium', connection = 'anthropic_key'
+             WHERE id = ?2",
+            (MODEL, first.0.cast_signed()),
+        )
+        .expect("a cloud model of its own");
     }
     let vault = seed_key(&scratch);
     if !own {
@@ -596,12 +603,24 @@ async fn switched_while_waiting(turn: Waiting) {
         while !matches!(shell.data().await, DataToShell::Models { connection, .. }
             if connection == ConnectionKind::AnthropicKey)
         {}
-        for (turn, thread, text) in [(1, Some(MAIN), "now"), (2, thread, KEPT)] {
-            let typed = DataToBrain::TextSubmit {
-                turn,
-                screen: ScreenChoice::None,
-                thread,
-                text: text.into(),
+        for (turn, thread, text) in [(1, Some(first), "now"), (2, thread, KEPT)] {
+            let typed = if (turn, first) == (2, CLOUD_TASK) {
+                DataToBrain::ReplaceTask {
+                    turn,
+                    target: thread,
+                    working: WorkingTask {
+                        thread: first,
+                        run: RunId(1),
+                    },
+                    text: text.into(),
+                }
+            } else {
+                DataToBrain::TextSubmit {
+                    turn,
+                    screen: ScreenChoice::None,
+                    thread,
+                    text: text.into(),
+                }
             };
             let frame = frame::encode(&typed, Pipe::Data).expect("encodes");
             shell.data_out.write_all(&frame).await.expect("submitted");
@@ -670,7 +689,7 @@ async fn switched_while_waiting(turn: Waiting) {
     keeps_quiet(&sent);
     assert_eq!(sent.len(), 1, "{name}: only the first turn went to a cloud");
     let store = Store::open(&scratch.db()).expect("reopen");
-    let kept: (bool, bool, String) = store
+    let kept: (bool, bool, Option<String>) = store
         .conn_for_tests()
         .query_row(
             "SELECT r.cloud, r.local_tag IS NOT NULL, t.connection
@@ -679,5 +698,10 @@ async fn switched_while_waiting(turn: Waiting) {
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
         .expect("the turn");
-    assert_eq!(kept, (false, true, "local_chat".to_owned()), "{name}");
+    let tied = (thread != Some(MAIN)).then(|| "local_chat".to_owned());
+    assert_eq!(
+        kept,
+        (false, true, tied),
+        "{name}: only a task is tied to it"
+    );
 }

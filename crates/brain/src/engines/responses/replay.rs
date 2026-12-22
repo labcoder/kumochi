@@ -578,7 +578,10 @@ mod tests {
         const STAGED_AT: u64 = 1900;
         let recorded: Value = serde_json::from_str(RECORDED).unwrap();
         let bytes = serde_json::to_vec(&recorded["records"][0]).unwrap();
-        let Record::Begin(begin) = crate::dispatch::validate_draw_record(&bytes).unwrap() else {
+        let Record::Begin(begin) = crate::dispatch::validate_draw_record(&bytes, 0)
+            .unwrap()
+            .record
+        else {
             panic!("recorded scene begins");
         };
         let mut state = SceneState::begin(begin).unwrap();
@@ -589,8 +592,9 @@ mod tests {
             (0, recorded["records"][1].to_string()),
             (STAGED_AT, STAGED[0].to_owned()),
         ] {
-            let Record::Step(step) =
-                crate::dispatch::validate_draw_record(args.as_bytes()).unwrap()
+            let Record::Step(step) = crate::dispatch::validate_draw_record(args.as_bytes(), 1)
+                .unwrap()
+                .record
             else {
                 panic!("typed fixture step");
             };

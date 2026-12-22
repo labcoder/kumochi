@@ -26,7 +26,7 @@ mod repeat;
 mod reply_mood;
 pub mod turn;
 use hold::Hold;
-pub use hold::{HoldRelease, HoldState, ScreenLine, ScreenNotice, ScreenTarget};
+pub use hold::{HoldInk, HoldRelease, HoldState, ScreenLine, ScreenNotice, ScreenTarget};
 pub use repeat::{Asking, RepeatDecision, RepeatRefusal};
 
 use kumochi_protocol::frame::{HEADER_LEN, Pipe};

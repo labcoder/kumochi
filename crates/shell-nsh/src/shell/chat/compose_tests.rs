@@ -1189,7 +1189,7 @@ mod picker {
         );
         let (painter, _stage) = stage::painter();
         let mut drawings = Drawings::new(staged(), painter, Box::new(|_| {}), system_dark);
-        drawings.cursor = || None;
+        drawings.cursor = Box::new(|| None);
         drawings.primary = || None;
         opened.shell.scenes = Scenes::Drawn(Box::new(drawings));
         opened.shell.counter = Some(|| 1);
@@ -2434,6 +2434,48 @@ next"
             [BoxTold::Clear { .. }]
         ));
         assert_eq!(opened.turns().len(), 1);
+    }
+
+    /// A send let go for the local model waits for speech to end, and the default moves to a cloud
+    /// one meanwhile: it isn't written, and the next press gets the line. Mutation: write the frame
+    /// whoever would read it now.
+    #[test]
+    fn a_drained_local_send_never_goes_to_the_cloud_default_that_came_meanwhile() {
+        let t0 = Instant::now();
+        let here = choice("here", Low, ConnectionKind::LocalChat);
+        let mut opened = offer_in(speaking_box(t0), here, SavedChoice::Inherit);
+        opened.press_at("mine", t0);
+        assert_eq!(opened.box_told().len(), 0, "the words wait in the field");
+        let _ = opened
+            .shell
+            .apply(defaulting(choice("gpt-a", High, ChatGpt)));
+        pair_reads(&opened, TurnBlock::Open, None);
+        tick(&mut opened.shell, t0 + RECHECK);
+        let told = opened.box_told();
+        assert!(matches!(told[..], [BoxTold::Kept { .. }]), "{told:?}");
+        assert_eq!(opened.turns(), []);
+        let source = opened.field();
+        let words = "mine".into();
+        let told = opened.boxed(BoxInput::Press { source, words });
+        assert_eq!(reminded(&told).1, "Luna");
+        assert_eq!(opened.turns(), []);
+    }
+
+    /// While Carry on lends input to a stopped task, Kumo's box is told nothing about that task's
+    /// model. Mutation: read the lent task's choice for the box.
+    #[test]
+    fn a_lent_tasks_model_is_never_named_over_kumos_box() {
+        let mut opened = refused_here();
+        opened.noted();
+        assert!(opened.listed(&[stopped_row("Pricing notes", STOPPED.1)]));
+        opened.carry_on();
+        assert_eq!(opened.target(), Target::Task(STOPPED.0));
+        let theirs = SavedChoice::Chosen(choice("gpt-b", High, ChatGpt));
+        answer_selected_model(&mut opened, STOPPED.0, found(theirs, 1));
+        let source = opened.field();
+        let words = "mine".into();
+        let told = opened.boxed(BoxInput::Press { source, words });
+        assert!(matches!(told[..], [BoxTold::Kept { .. }]), "{told:?}");
     }
 
     /// The same words go to the local model again with no line, and wait while a default just picked

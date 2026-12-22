@@ -4278,6 +4278,7 @@ dependencies = [
 name = "kumochi-protocol"
 version = "0.1.2"
 dependencies = [
+ "bytemuck",
  "kumochi-scene",
  "postcard",
  "serde",
@@ -4291,6 +4292,7 @@ name = "kumochi-render"
 version = "0.1.2"
 dependencies = [
  "block2 0.6.2",
+ "bytemuck",
  "dispatch2",
  "kumochi-protocol",
  "kumochi-render",
@@ -4324,6 +4326,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_path_to_error",
+ "sha2 0.11.1",
  "thiserror 2.0.21",
 ]
 
