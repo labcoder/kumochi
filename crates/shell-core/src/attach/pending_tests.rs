@@ -261,7 +261,7 @@ fn a_file_window_changes_nothing_until_it_gives_a_file() {
         None,
         "one window at a time"
     );
-    assert_eq!(a.press(SlotKey::Kumo, &now()), WAITS, "still choosing");
+    assert_eq!(a.press(SlotKey::Kumo, &now()), CHOOSING);
     let task = at(TASK, model("a"));
     assert_eq!(a.press(TASK, &task), Press::Plain, "another's words go");
     assert_eq!(
