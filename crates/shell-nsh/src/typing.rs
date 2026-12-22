@@ -233,12 +233,13 @@ pub(crate) fn header(
     choose: impl Fn(Tab, Intent) + Clone + 'static,
     (leading, status, trailing): (impl IntoElement, View, impl IntoElement),
 ) -> impl IntoElement {
-    // Large text wraps the host's button onto a second row. The word's basis is nothing, so it
-    // is cut before it can force that, and its height holds the first row at the header's, where
-    // the overlay draws Kumo.
+    // Large text wraps the host's button onto a second row. The word is cut before it can force
+    // that: its basis is nothing at default text, and above it only enough to take the word down
+    // with the button rather than leave it a sliver. Its height holds the first row at the
+    // header's, where the overlay draws Kumo.
     let status = status
         .flex_grow(1000.0)
-        .basis(px(0.0))
+        .basis(|| px(if font_scale() > 1.0 { 32.0 } else { 0.0 }))
         .min_w(px(0.0))
         .h(header_height)
         .flex_row()

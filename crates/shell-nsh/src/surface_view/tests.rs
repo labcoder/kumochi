@@ -975,7 +975,10 @@ fn the_task_count_never_moves_the_host_button_to_another_row() {
     use nsh_core::{Core, MountItem, Points, Size as Extent};
     for scale in [1.0, 1.25, 1.5, 2.25] {
         let (mut one_row, mut two_rows) = (false, false);
-        for width in (520_u16..=920).step_by(2) {
+        // Large text also sweeps below the pop-out's smallest width, to reach the wrap point with
+        // either text engine.
+        let narrowest = if scale > 1.0 { 360_u16 } else { 520 };
+        for width in (narrowest..=920).step_by(2) {
             let (send, counts) = async_channel::unbounded();
             COUNTS.set(Some(counts));
             let mut core = Core::new(
