@@ -8,7 +8,9 @@ use super::{Custody, Keep, Kind, Permit, Pressed, SlotKey};
 use crate::runs::{Choice, Runs};
 use crate::settings::Settings;
 
-/// Who a send would go to now, from the brain's committed answers only.
+/// Who a send would go to now, from the brain's committed answers. A pick of the model on this
+/// computer counts from the moment it's made: the send says so, and the brain refuses it if the
+/// pick didn't hold.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Reader {
     /// The model on this computer.
@@ -33,7 +35,14 @@ impl Reader {
             Choice::Found { choice, .. } => choice
                 .own()
                 .map_or_else(|| Self::unknown(settings), Self::to),
-            Choice::Unknown | Choice::Missing => Self::unknown(settings),
+            Choice::Unknown => match runs
+                .model_asked()
+                .map(|asked| Self::of_row(asked.own(), settings))
+            {
+                Some(Self::Local) => Self::Local,
+                _ => Self::unknown(settings),
+            },
+            Choice::Missing => Self::unknown(settings),
         }
     }
 
@@ -45,7 +54,9 @@ impl Reader {
     fn by_default(settings: &Settings) -> Self {
         settings
             .default_model_choice()
-            .filter(|_| !settings.model_saving())
+            .filter(|choice| {
+                !settings.model_saving() || choice.connection == ConnectionKind::LocalChat
+            })
             .map_or_else(|| Self::unknown(settings), Self::to)
     }
 
@@ -71,6 +82,27 @@ impl Reader {
     /// Whether the model on this computer may read what is sent now.
     pub(super) fn may_be_local(&self) -> bool {
         matches!(self, Self::Local | Self::Unknown { local: true })
+    }
+}
+
+/// Who the brain may give a written frame's words to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Audience {
+    /// Whichever model answers.
+    Any,
+    /// Only the model on this computer.
+    Local,
+    /// That model, or this cloud one, which the person sent its words on to.
+    SentOn(ScreenRecipient),
+}
+
+impl Audience {
+    /// Words nobody was reminded about, sent to `to`.
+    pub fn of(to: &Reader) -> Self {
+        match to {
+            Reader::Local => Self::Local,
+            Reader::Cloud(_) | Reader::Unknown { .. } => Self::Any,
+        }
     }
 }
 
@@ -124,9 +156,10 @@ impl Slot {
         (!reminded.agreed).then_some(reminded.line)
     }
 
-    pub(super) fn agreed(&self, to: &Reader) -> bool {
-        matches!(to, Reader::Cloud(to)
-            if self.reminded.as_ref().is_some_and(|told| told.agreed && told.to == *to))
+    /// The cloud model the person sent the draft on to.
+    pub(super) fn agreed(&self) -> Option<ScreenRecipient> {
+        let told = self.reminded.as_ref().filter(|told| told.agreed)?;
+        Some(told.to.clone())
     }
 }
 
@@ -153,15 +186,15 @@ impl Custody {
         }
     }
 
-    /// Whether `permit`'s frame, about to be written, may go to `to`. Words pressed for the model
-    /// on this computer never follow a change to a cloud one: the permit goes back through
-    /// [`Self::unsent`], and the next press is told whose they were. Otherwise the claim records
-    /// who had them.
-    pub fn goes(&mut self, permit: &Permit, to: &Reader) -> bool {
+    /// Who may have `permit`'s frame, about to be written while `to` is the reader; `None` when it
+    /// may not go. Words pressed for the model on this computer never follow a change to a cloud
+    /// one: the permit goes back through [`Self::unsent`], and the next press is told whose they
+    /// were. Otherwise the claim records whose they are.
+    pub fn goes(&mut self, permit: &Permit, to: &Reader) -> Option<Audience> {
         self.slots
             .iter_mut()
             .find(|slot| slot.reserved() == Some(permit.id))
-            .is_none_or(|slot| slot.goes(to))
+            .map_or_else(|| Some(Audience::of(to)), |slot| slot.goes(to))
     }
 
     /// The field at `source` was emptied: whose its words were goes with them.

@@ -800,6 +800,13 @@ fn an_open_reply_field_is_named_for_its_task_and_sends_its_words_there() {
         core.component_event(field, EventKind::ChangeText, &typed);
         core.component_event(field, EventKind::SubmitEditing, &typed);
     }
+    // An Enter made on words older than the box's newest write presses nothing.
+    let older = EventPayload::Text {
+        text: "21 to 25".into(),
+        count: 1,
+        stamp: core.input_stamp(field) - 1,
+    };
+    core.component_event(field, EventKind::SubmitEditing, &older);
     drop(core.commit());
     let send = pressable(&core, &items, "Send");
     assert!(core.component_event(
@@ -1709,6 +1716,7 @@ mod detail {
             Mount {
                 header,
                 field: element_ref(),
+                editor: crate::platform::box_editor::BoxEditor::new(state.editors()),
                 state,
                 mood: None,
                 settings: None,

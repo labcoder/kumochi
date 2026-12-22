@@ -1852,7 +1852,7 @@ fn local_intent_follows_the_saved_default() {
         let config = Config::load(dir, ThreadId(1));
         config.local_intent(config.default_choice())
     };
-    assert_eq!(intent(None), DefaultIntent::Other);
+    assert_eq!(intent(None), DefaultIntent::Other(None));
     for (text, local) in [
         (
             "[default_model]\nconnection = \"LocalChat\"\nmodel = \"m\"\neffort = \"Low\"\n",
@@ -1872,9 +1872,17 @@ fn local_intent_follows_the_saved_default() {
         ),
         (
             "[default_model]\nconnection = \"ChatGpt\"\nmodel = \"m\"\n",
-            DefaultIntent::Other,
+            DefaultIntent::Other(None),
         ),
-        ("", DefaultIntent::Other),
+        (
+            "[default_model]\nconnection = \"ChatGpt\"\nmodel = \"m\"\neffort = \"Low\"\n",
+            DefaultIntent::Other(Some(kumochi_protocol::message::ModelChoice {
+                connection: kumochi_protocol::message::ConnectionKind::ChatGpt,
+                model: ModelSlug::new("m").expect("valid"),
+                effort: Effort::Low,
+            })),
+        ),
+        ("", DefaultIntent::Other(None)),
         (
             "[default_model]\nconnection = \"LocalChat\"\nmodel = {",
             DefaultIntent::Unknown,

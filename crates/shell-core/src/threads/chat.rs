@@ -261,6 +261,37 @@ impl ChatRows {
         handoff
     }
 
+    /// The rows above `key`'s that hold the same answer's text, oldest first: work splits an answer
+    /// into several. None when its first rows may not be loaded.
+    pub fn answer_above(&self, threads: &Threads, key: RowKey) -> Option<Vec<RowKey>> {
+        let stored = |id: EventId| threads.events.iter().find(|event| event.id == id);
+        let run = match key {
+            RowKey::Answer(run) | RowKey::AnswerAfter(run, _) => run,
+            RowKey::Event(id) => match stored(id)?.run {
+                Some(run) => run,
+                None => return Some(Vec::new()),
+            },
+            _ => return None,
+        };
+        let oldest = threads.events.last().and_then(|event| event.run);
+        if threads.before.is_some() && oldest == Some(run) {
+            return None;
+        }
+        let same = |key: RowKey| match key {
+            RowKey::Answer(of) | RowKey::AnswerAfter(of, _) => of == run,
+            RowKey::Event(id) => stored(id).is_some_and(|event| event.run == Some(run)),
+            _ => false,
+        };
+        let end = self.rows.iter().position(|(at, _)| *at == key)?;
+        Some(
+            self.rows[..end]
+                .iter()
+                .filter(|(at, row)| matches!(row, Row::Kumo(_)) && same(*at))
+                .map(|(at, _)| *at)
+                .collect(),
+        )
+    }
+
     /// Resolve a current measurement to the nearest stored message. For a decoration or a
     /// live-only row, snap to that message's start rather than carrying another row's offset.
     pub fn measured_anchor(

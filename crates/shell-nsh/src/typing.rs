@@ -4,7 +4,7 @@
 
 use std::rc::Rc;
 
-use crate::platform::box_editor::{BoxEditor, Phase};
+use crate::platform::box_editor::{BoxEditor, Phase, answers};
 use crate::platform::shell::chat::compose::{self, Composer, Trailing};
 use crate::ui::{
     button::{Kind, action_button, compact},
@@ -581,6 +581,11 @@ pub(crate) fn field(
                         .outline_color(|| theme().primary)
                 })
                 .child(field_input(field, state, events))
+                .child(answers(state.editor, field, move || {
+                    if state.admitted.get_untracked() {
+                        state.editor.press();
+                    }
+                }))
                 .child(send_row(state, field, compose))
                 .child(view().h(px(8.0)).min_h(px(ACTION_GAP_MIN)).flex_shrink(1.0)),
         )
@@ -649,7 +654,7 @@ fn field_input(
                 let changed = Rc::clone(&changed);
                 move |edit: &StampedEdit| {
                     if editor.edited_at(&edit.text, edit.stamp) {
-                        changed(&edit.text);
+                        changed(&editor.draft.get_untracked());
                     }
                 }
             })
@@ -657,9 +662,9 @@ fn field_input(
                 let focused = Rc::clone(&focused);
                 move || focused()
             })
-            .on_submit(move |_: &str| {
+            .on_stamped_submit(move |edit: &StampedEdit| {
                 if admitted.get_untracked() {
-                    editor.press();
+                    editor.submitted(edit.stamp);
                 }
             })
             .on_key_press({
@@ -2264,6 +2269,26 @@ mod tests {
         assert_eq!(ASKED.with_borrow(Clone::clone), ["Send(hello)"]);
     }
 
+    /// Enter made on words older than the box's newest write asks nothing: the field doesn't show
+    /// the draft yet. Mutation: press on any Enter.
+    #[test]
+    fn enter_on_older_words_asks_nothing() {
+        use nsh_core::{EventKind, EventPayload};
+
+        DRAFT.set(Some("for task 4".into()));
+        let (mut core, input, _) = sending(compose::Composer {
+            online: true,
+            ..compose::Composer::default()
+        });
+        let submit = EventPayload::Text {
+            text: "for task".into(),
+            count: 1,
+            stamp: core.input_stamp(input) - 1,
+        };
+        core.component_event(input, EventKind::SubmitEditing, &submit);
+        assert_eq!(ASKED.with_borrow(Clone::clone), Vec::<String>::new());
+    }
+
     /// Enter presses the box's own draft whatever words the native submit carried, as a late
     /// submit of the words another pane showed; the press's source lets custody refuse a stale
     /// one. Mutation: send the submit's own words.
@@ -2713,6 +2738,143 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    /// An Enter going down, or a repeat of one held down.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Down {
+        Anew,
+        Held,
+    }
+
+    /// What the platform makes of an Enter in the field.
+    fn enter(
+        core: &mut Core<TextEngine>,
+        input: nsh_core::NodeId,
+        keymap: &mut std::sync::Arc<nsh_core::keymap::Keymap>,
+        down: Down,
+    ) {
+        use nsh_core::keymap::{KeyMatch, Keystroke};
+        use nsh_core::{EventKind, EventPayload, PayloadValue, ROOT_ID};
+
+        if let Some(batch) = core.commit() {
+            for item in batch.items {
+                if let MountItem::Keymap(next) = item {
+                    *keymap = next;
+                }
+            }
+        }
+        let stroke = Keystroke::parse("enter", nsh_core::platform::Os::Windows).expect("a key");
+        match keymap.find(stroke, true, down == Down::Held) {
+            KeyMatch::Fire(id) => {
+                let id = EventPayload::Value(PayloadValue::Number(f64::from(id)));
+                core.component_event(ROOT_ID, EventKind::KeyCommand, &id);
+            }
+            KeyMatch::Held => {}
+            _ => {
+                let text = EventPayload::Text {
+                    text: "mine".into(),
+                    count: 0,
+                    stamp: core.input_stamp(input),
+                };
+                core.component_event(input, EventKind::SubmitEditing, &text);
+            }
+        }
+        core.run_component_tasks();
+    }
+
+    /// Enter sends once and brings the line up; held down, its repeats never answer the line; let
+    /// go and pressed again, it does. Mutation: bind no key under the line, bind one that repeats,
+    /// or let the field's Enter answer.
+    #[test]
+    fn only_an_enter_pressed_anew_answers_the_line() {
+        use crate::platform::shell::chat::boxed::{BoxInput, BoxTold};
+
+        let (mut core, input) = relinking();
+        take_over(&mut core, "mine");
+        let posted: Rc<std::cell::RefCell<Vec<BoxInput>>> = Rc::default();
+        let post = Rc::clone(&posted);
+        step(
+            &mut core,
+            Box::new(move |_, _, editor| {
+                editor.connect(move |input| {
+                    if let compose::Input::Box(input) = input {
+                        post.borrow_mut().push(input);
+                    }
+                });
+            }),
+        );
+        core.set_states(input, nsh_core::tailwind::state::FOCUSED);
+        core.run_component_tasks();
+        let mut keymap = std::sync::Arc::default();
+        enter(&mut core, input, &mut keymap, Down::Anew);
+        let editor = match &posted.take()[..] {
+            [BoxInput::Press { source, .. }] => source.editor,
+            other => panic!("one press: {other:?}"),
+        };
+        let line = a_line();
+        step(
+            &mut core,
+            Box::new(move |editors, _, _| {
+                let model = "Luna".to_owned();
+                let told = BoxTold::Remind {
+                    editor,
+                    line,
+                    model,
+                };
+                assert_eq!(editors.told(told), None);
+            }),
+        );
+        for _ in 0..3 {
+            enter(&mut core, input, &mut keymap, Down::Held);
+        }
+        assert!(posted.borrow().is_empty(), "held: {posted:?}");
+        enter(&mut core, input, &mut keymap, Down::Anew);
+        assert!(
+            matches!(&posted.take()[..], [BoxInput::PressAgain { line: under, .. }] if *under == line),
+            "let go and pressed again"
+        );
+    }
+
+    /// The line custody shows for a local model's words about to go to a cloud one.
+    fn a_line() -> kumochi_shell_core::custody::Reminder {
+        use kumochi_protocol::message::{ConnectionKind, ModelSlug, ScreenRecipient, ThreadId};
+        use kumochi_shell_core::custody::{
+            Answer, Custody, EditorId, Entered, Facts, Field, Host, Kind, Pressed, Reader, SlotKey,
+            Source,
+        };
+
+        let mut custody = Custody::default();
+        let _ = custody.spoken_home(SlotKey::Kumo, "mine".into(), &Reader::Local);
+        let pane = custody.pane();
+        let editor = EditorId(1);
+        let Entered::Took { write, .. } =
+            custody.enter(editor, Host(0), Field::Box, SlotKey::Kumo, pane)
+        else {
+            panic!("a free slot takes its box");
+        };
+        let at = Source {
+            editor,
+            basis: write.generation,
+            edits: 0,
+        };
+        let _ = custody.answered(write.id, Answer::Applied(at));
+        let facts = Facts {
+            pair: Some(1),
+            admission: kumochi_shell_core::presence::typing::Admission::Proceed,
+            main: Some(ThreadId(1)),
+            turn: 1,
+            working: None,
+            needs_you: &[],
+            to: Reader::Cloud(ScreenRecipient {
+                connection: ConnectionKind::ChatGpt,
+                slug: ModelSlug::new("luna").expect("a slug"),
+            }),
+        };
+        match custody.press(at, Kind::Plain, &facts) {
+            Pressed::Reminded(line) => line,
+            other => panic!("the line: {other:?}"),
+        }
     }
 
     /// Custody moves the box to Task 3's slot; then, before its takeover lands, the read-only

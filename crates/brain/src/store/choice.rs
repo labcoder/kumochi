@@ -76,6 +76,23 @@ impl StoredChoice {
         }
     }
 
+    /// The model a saved default names: one with an unknown effort runs at the lowest, and an
+    /// invalid one runs nothing.
+    pub(crate) fn as_default(self) -> Option<ModelChoice> {
+        match self {
+            Self::Absent | Self::Invalid => None,
+            Self::Valid {
+                connection,
+                model,
+                effort,
+            } => Some(ModelChoice {
+                connection,
+                model,
+                effort: effort.unwrap_or(Effort::Low),
+            }),
+        }
+    }
+
     /// The choice a run executes: the saved one on any connection, else `default`; admission
     /// decides whether its connection can answer. An unknown effort is refused, as the by-id read
     /// calls it unavailable.

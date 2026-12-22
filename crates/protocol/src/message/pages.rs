@@ -289,6 +289,10 @@ pub enum HistoryFailureCause {
     /// Kumochi refused the turn before any request could carry it: nothing connected, the
     /// model or the screen unavailable. Its notice said why at the time.
     Refused,
+    /// Anthropic runs the chosen model only where data is kept for 30 days. Appended.
+    AnthropicRetention,
+    /// A newer turn replaced the turn before any request could carry it. Appended.
+    Replaced,
 }
 
 /// What is known about a saved failure's delivery.
@@ -341,7 +345,8 @@ pub enum PageEventKind {
         /// The image, or why not.
         screen: super::HeldScreen,
     },
-    /// A failed user turn with a known connection reason and delivery evidence.
+    /// A failed user turn, or one replaced before it was sent, with a known reason and delivery
+    /// evidence.
     ConnectionFailed {
         /// The recorded outcome.
         failure: HistoryFailure,
@@ -498,6 +503,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one table of every saved failure kind and its exact bytes"
+    )]
     fn saved_failure_kinds_append_their_wire_tags_and_round_trip() {
         use crate::frame::{self, Pipe};
         use crate::message::HeldScreen;
@@ -565,6 +574,26 @@ mod tests {
                     screen: None,
                 },
                 &[9, 6, 0, 0],
+            ),
+            (
+                PageEventKind::ConnectionFailed {
+                    failure: HistoryFailure {
+                        cause: HistoryFailureCause::AnthropicRetention,
+                        delivery: DeliveryProof::NotAccepted,
+                    },
+                    screen: None,
+                },
+                &[9, 7, 1, 0],
+            ),
+            (
+                PageEventKind::ConnectionFailed {
+                    failure: HistoryFailure {
+                        cause: HistoryFailureCause::Replaced,
+                        delivery: DeliveryProof::NotSent,
+                    },
+                    screen: None,
+                },
+                &[9, 8, 0, 0],
             ),
         ];
         let events = kinds

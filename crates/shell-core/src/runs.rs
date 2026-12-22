@@ -33,9 +33,9 @@ use kumochi_protocol::frame::{HEADER_LEN, Pipe};
 use kumochi_protocol::message::{
     Action, AudioSession, Content, ControlToBrain, ControlToShell, DATA_WINDOW, DataToBrain,
     DataToShell, Deleted, ErrorKey, GestureId, Incarnation, MAX_PAGE_BYTES, MAX_PENDING_DELETES,
-    MAX_PENDING_TURNS, MAX_VISIBLE_SCENES, ModelChoice, Phase, RunId, RunOrigin, SceneDescriptor,
-    SceneId, ScreenChoice, TaskRun, TaskRunOutcome, ThreadId, ThreadKind, ThreadRow, UserError,
-    WorkingTask,
+    MAX_PENDING_TURNS, MAX_VISIBLE_SCENES, ModelChoice, Phase, RunId, RunOrigin, SavedChoice,
+    SceneDescriptor, SceneId, ScreenChoice, TaskRun, TaskRunOutcome, ThreadId, ThreadKind,
+    ThreadRow, UserError, WorkingTask,
 };
 
 #[cfg(any(test, feature = "test-support"))]
@@ -109,8 +109,9 @@ struct PendingStop {
     data_ended: bool,
 }
 /// Failures that may restore a submission before its run starts answering, whether or not the brain
-/// kept the turn: a sign-in's, and one for a server on this computer that the turn never reached.
-const RECONNECT: [ErrorKey; 10] = [
+/// kept the turn: a sign-in's, a server on this computer the turn never reached, and an attached
+/// image that could no longer go before any send.
+const RECONNECT: [ErrorKey; 11] = [
     ErrorKey::SessionEnded,
     ErrorKey::AccountRefused,
     ErrorKey::SignInNeeded,
@@ -121,6 +122,7 @@ const RECONNECT: [ErrorKey; 10] = [
     ErrorKey::LocalNotAnswering,
     ErrorKey::LocalModelGone,
     ErrorKey::LocalTooLong,
+    ErrorKey::ImageUnavailable,
 ];
 /// Failures of the server on this computer that restore a submission as [`RECONNECT`]'s do, but
 /// that it may have received first: the same key answers a turn that was never sent.
@@ -132,7 +134,11 @@ const UNPROVEN: [ErrorKey; 4] = [
 ];
 /// Refusals the brain gives before it keeps a turn, so its text exists only here and a thread it
 /// named for New was never made.
-const UNKEPT: [ErrorKey; 2] = [ErrorKey::ConfigUnreadable, ErrorKey::LocalOff];
+const UNKEPT: [ErrorKey; 3] = [
+    ErrorKey::ConfigUnreadable,
+    ErrorKey::LocalOff,
+    ErrorKey::LocalUnsent,
+];
 
 /// Why a turn wasn't sent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -565,6 +571,11 @@ impl Runs {
             return Choice::Unknown;
         }
         self.choice.choice(self.revision, self.thread())
+    }
+
+    /// What a write not settled yet asks for on the target; `None` while none is out.
+    pub fn model_asked(&self) -> Option<SavedChoice> {
+        self.choice.asked(self.revision, self.thread())
     }
 
     /// The read the target's choice is owed: after focus, promotion, Kumo's id arriving,

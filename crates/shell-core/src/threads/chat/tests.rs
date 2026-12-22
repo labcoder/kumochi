@@ -2215,3 +2215,39 @@ fn an_issue_event_projects_its_own_draft() {
         ))
     );
 }
+
+#[test]
+fn an_answers_rows_above_are_its_own_text_and_unknown_while_older_ones_may_be() {
+    let said = |id, run: Option<u64>, kind| PageEvent {
+        run: run.map(RunId),
+        kind,
+        ..event(id, 1)
+    };
+    let text = || PageEventKind::AssistantText;
+    let work = PageEventKind::NoVisual { scene: SceneId(1) };
+    let newest_first = vec![
+        said(7, None, text()),
+        said(6, Some(2), text()),
+        said(5, Some(1), text()),
+        said(4, Some(1), work),
+        said(3, Some(1), text()),
+        said(2, Some(1), PageEventKind::User),
+        said(1, Some(2), text()),
+    ];
+    let above = |events: &[PageEvent], next, id| {
+        let mut threads = open();
+        let (asked, _) = request(&mut threads);
+        page(&mut threads, asked, events.to_vec(), next);
+        let mut chat = ChatRows::default();
+        update(&mut chat, &threads);
+        chat.answer_above(&threads, RowKey::Event(EventId(id)))
+    };
+    let row = |id| RowKey::Event(EventId(id));
+    assert_eq!(above(&newest_first, None, 5), Some(vec![row(3)]));
+    assert_eq!(above(&newest_first, None, 3), Some(vec![]));
+    assert_eq!(above(&newest_first, None, 7), Some(vec![]));
+    assert_eq!(above(&newest_first[..3], Some(5), 5), None);
+    assert_eq!(above(&newest_first[..3], Some(5), 6), Some(vec![]));
+    assert_eq!(above(&newest_first[..3], None, 5), Some(vec![]));
+    assert_eq!(above(&newest_first, None, 9), None, "no such row");
+}

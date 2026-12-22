@@ -57,16 +57,30 @@ engine's next mount batch, and NativeShell's input on Windows and macOS drops an
 when the user typed since the engine last saw the field, so a key typed in that gap leaves the field
 showing its older text plus the key. So the field says which write it shows: each value carries the
 box's stamp (`StampedValue`), a new stamp reaches the field even with unchanged words, and every edit
-reports the stamp the field showed when it was made (`StampedEdit`). An edit made on an older stamp
-changes no draft and counts no edit; the box sends its draft again under a new stamp, so the field
-shows the write's words and the next key is made on them. The key in the gap is lost, never the
-write's words, whether a takeover's, a late write's, a clear's or a fill's. Without it a move back to
-the dock on the Windows desk, with keys 22 to 39 ms after the click, turned a takeover of words the
-window had shown (`kumo abc`) into the dock's older field plus the keys (`kumo adef`) (OSC-939).
+reports the stamp the field showed when it was made (`StampedEdit`). The box remembers the words each
+stamp showed, a write's until the field reports an edit under it and that edit's text after, so an
+edit made on an older stamp is merged: the field's change to those words goes onto the draft as one
+edit, and the box sends the draft again under a new stamp. Every later edit under that stamp is merged
+from the same two texts again, the words it showed and the draft the first was merged onto, until a
+write sets the draft, so a Backspace or a composition step never moves the written words. The
+write's words and the keys both stay,
+once each and in order, whether a takeover's, a late write's, a clear's or a fill's: where both
+changed the same place the write's words come first, and elsewhere each keeps its place. A box still
+waiting for its takeover holds such edits and merges them onto the takeover's words when it lands.
+Enter made on an older stamp sends nothing, since the field doesn't show the draft yet. Without the
+stamp a move back to the dock on the Windows desk, with keys 22 to 39 ms after the click, turned a
+takeover of words the window had shown (`kumo abc`) into the dock's older field plus the keys
+(`kumo adef`); with a drop and re-send in its place, keys typed at once kept only the first
+(`kumo abcd`) (OSC-939).
 
-The same edit from a box that doesn't write, made on the stamp it left with, is still late words for
-the draft it left (below), and is sent the box's own field again too: a pane change empties the field
-under a new stamp while a key made on the words it left with is already on its way. A field is made
+Shortcut: when the field and a write changed the same words, the write's stand and the field's
+change is lost; merge within the words if that bites. The box remembers its last eight writes'
+words the field hasn't reported on, and an edit on an older one is sent the draft again unmerged.
+
+An edit made on the words a box left with, while it is gone or has entered another conversation, is
+late words for the draft it left (below), and the box's own field is sent its words again. An edit under any stamp from before the box
+entered its current conversation, the box's re-sends of the words it left included, never reaches
+that conversation's draft: a box can enter another slot while such a key is already on its way. A field is made
 again for each conversation, and a new field gets the box's stamp with its first value even while its
 words are empty, so its first key is made on the newest write; a box's stamps start at 1, and 0 is a
 plain value's.
@@ -139,22 +153,31 @@ source it left at and posts each such edit as `late(source, words)`, its whole f
 The slot remembers its last writer's leave and the generation that leave left it at, but only when the
 leave parked that field's own snapshot. A leave at a write's source parks what that write makes (a
 clear's nothing, a carrying write's item), and one at a waiting permit's source hands the words to the
-permit; then the field's text isn't the draft, so the slot keeps no record and takes no late words. It
-takes late words only from the recorded source, with more edits than any it took, while it still stands
-at that generation:
+permit; then the field's text isn't the draft, so the slot keeps no record and takes no late words. The
+exception is a late write's source on a field typed on since: late words merge only in the field, so
+its own snapshot is parked and recorded, and the late write's words are lost. It takes late words
+only from the recorded source, with more edits than any it took, while it still stands at that
+generation:
 
 - with no writer, they replace the parked words and move the generation;
 - while the takeover of those words is still out, they replace its words, and once it is applied a
-  write conditional on the taker's fresh source follows;
-- once the taker applied its takeover, that conditional write goes out at once.
+  late write conditional on the taker's fresh source follows;
+- while a late write is out, they wait for its answer, the newest whole field only: applied, they
+  follow it as the next late write; declined, they're dropped;
+- once the taker applied its takeover, a late write goes out at once, unless a press waits to send:
+  merged in, the late words would bring back the sent ones, so they're dropped.
 
-Each applied late write moves the generation the next late edit waits on. Anything else changes nothing:
-a taker that typed declines the write, and a later send, write or leave moves the slot past the leave. So
-late words never reach another conversation's draft, never replace newer typing, and never bring back
-sent words or replace words coming home. One exception, a key either way: a key the taker typed before
-the late write showed in its field is made on an older stamp, so the late words stand and that key is
-lost ("The write handshake"). Shortcuts: keys typed while a late write is out, or after a leave that
-kept no record, are lost; queue or merge them if that bites.
+A write marked `late` lands on a taker still at the generation its source names, typed on since or
+not: the box merges the late words onto its draft from the words of the write it applied there, as it
+merges an old-stamp edit, and declines only where both changed the same words. It answers where its
+field then stands, so the next late write names that. Each applied late write moves the generation the
+next late edit waits on. Anything else changes nothing: a later send, write or leave moves the slot
+past the leave. So late words never reach another conversation's draft, never replace newer typing, and
+never bring back sent words or replace words coming home. A key the taker typed before the late write
+showed in its field is made on an older stamp, so it joins the late words ("The write handshake").
+Shortcuts: keys typed while another write is out or a press waits, after a leave that kept no record,
+or in a late write a taker that typed leaves before applying, are lost; queue or merge them if that
+bites.
 
 ~~~mermaid
 sequenceDiagram
@@ -167,7 +190,7 @@ sequenceDiagram
   Note over P: the leave's source, newer, slot still where the leave left it
   B->>P: answered(Applied(fresh))
   P->>B: Write { if_at: fresh, "hello, late" }
-  Note over B: applies only while untouched since its takeover
+  Note over B: merged onto what it typed since its takeover
 ~~~
 
 A move to another conversation makes NativeShell's field again (`BoxState::seat`), and NativeShell
@@ -176,6 +199,12 @@ moves, its editor leaves while the old field still listens and still takes keys,
 next display frame, a turn of the engine after that commit, is the field made again, with the
 editor entering the new slot and taking the focus (`typing::field`, `typing::focus_box`). A key the
 old field hears until then is late words for the draft it left.
+
+Reopening a dock is different from leaving an active box: keys on arrival belong to the chosen
+landing, not the editor retained by the hidden dock. Until the admitted box shows that slot, only
+stamped words already belonging to it can be edited. A landing without a composer keeps the old
+box read-only. The opening's stamp floor also keeps keys already queued for the other draft from
+becoming late words or a send after the dock is shown.
 
 ~~~mermaid
 sequenceDiagram
@@ -194,9 +223,9 @@ sequenceDiagram
 A key the platform delivers only after the field is made again reaches the new field, which is read-only
 until its takeover lands, so it is dropped and never written anywhere. Shortcut: on a tab switch the
 Windows desk lost one only when keys shared an input batch with the click, and none at any delay from
-0 ms up; a move between hosts loses that batch's first key too, and a key that reaches the field
-before its takeover shows is lost rather than the takeover's words ("The write handshake"). Upgrade:
-with the field's stamps a waiting field could take keys and its takeover land in front of them.
+0 ms up. A key that reaches the field before it turns read-only is held and merged onto the
+takeover's words ("The write handshake"). Upgrade: let a waiting field take keys, which the box
+already merges.
 
 ### The view's duties
 
@@ -213,12 +242,13 @@ with the field's stamps a waiting field could take keys and its takeover land in
 - After erase or a delete, mount again: those vetoes forget every editor on what they cleared.
 - Show every write that sets the field's words, even when they are empty or unchanged: an editor
   that took over must not leave a late edit it refused on screen under its own draft. Send each write
-  with its stamp, and take an edit only when it was made on the newest one; send the draft again over
-  any other.
+  with its stamp, take an edit made on the newest one, merge one made on an older one from the words
+  that stamp showed, and send the draft again over it. Take Enter only on the newest stamp.
 - Post an edit a field hears after its editor left as `late`, from the source it left at with one more
   edit each time, until a write lands; change nothing of the field's own draft.
-- Apply a conditional write only while the field is still at its source. A box's clear also lands on a
-  field typed on since the press: one emptied after that source and retyped keeps the new draft whole;
+- Apply a conditional write only while the field is still at its source. A late one also lands on a
+  field typed on since at the same generation, merged from the words of the write applied there. A
+  box's clear also lands on a field typed on since the press: one emptied after that source and retyped keeps the new draft whole;
   otherwise, while it still begins with the sent words, the clear takes those off and keeps the rest.
   Any other field declines.
 - Post a `Resume` for a `Ticket` only from the editor that pressed, with its current source and words.
@@ -263,14 +293,23 @@ again by `resume_canned` with the ticket `heard(Ready)` returns.
 
 **Words for the model on this computer.** A slot remembers when its draft or its unsent item holds words
 that were for the local model, so they never follow a changed model to a cloud one by themselves:
-- `Reader::of` says who a press goes to now, from the brain's committed answers only: `Local`, `Cloud` with
-  its connection and model, or `Unknown` while an answer or a write is outstanding. A card's task is read
-  from its row (`Reader::of_row`).
+- `Reader::of` says who a press goes to now, from the brain's committed answers: `Local`, `Cloud` with its
+  connection and model, or `Unknown` while an answer or a write is outstanding. A pick of the local model is
+  `Local` from the moment it's made, since the brain checks such a send again. A card's task is read from
+  its row (`Reader::of_row`).
+- A plain turn or a confirmed replacement whose reader is `Local` goes as `LocalText`
+  ([ipc](ipc.md)). Settings and turns come on different pipes, so the brain may take a switch to a cloud
+  model first; it then refuses the turn with `LocalUnsent`, and the words come home as local ones.
+- Words sent on under the line go as `LocalText` too, naming that cloud model (`Audience::SentOn`), so the
+  brain refuses them for any other. That yes is for one send: if it comes home, the words are the local
+  model's again and the next press gets the line, for the same model too.
 - A claim records whether the local model may have had its words, and every way home keeps that: the field,
   a parked draft, the item and Restore, a lost pair, and a hold's words. `End::Unproven` marks them always,
   since only the local server fails so. An unknown reader counts as local while a default could be.
 - A press waiting for its pair or its question marks its words too, and `goes(permit, to)` is asked just
-  before each frame is written, so a default changed in between sends nothing.
+  before each frame is written, so a default changed in between sends nothing. The permit keeps whose its
+  words were, and the model the user sent them on to, from the press: emptying, retyping or leaving the
+  field meanwhile changes only the draft.
 - `Reminded` carries a `Reminder`, and the box shows "You wrote this for the model on this computer. Press
   Send again to send it to …". Only a press that carries that line back (`press_under`) for that same model
   sends the words; a different model brings a new line.
@@ -287,8 +326,10 @@ stateDiagram-v2
   Told --> [*]: the field is emptied
 ```
 
-NativeShell's `BoxEditor` keeps the line and posts `PressAgain` with it. A field reports a held Enter's
-repeats as presses, so one within `HELD_ENTER` of the line or of the press before it answers nothing.
+NativeShell's `BoxEditor` keeps the line and posts `PressAgain` with it. Only a separate press answers it: a
+click on Send, or an Enter let go and pressed again. A field reports a held Enter's repeats as presses, so
+under the line its Enter answers nothing (`submitted`), and a window key bound while the line shows over the
+focused field (`answers`), which drops a held key's repeats, takes the new press.
 
 **One un-named turn per slot.** Ordinary turns don't wait for the previous run: once the brain takes a
 turn it refuses it or names its run in the same step. But taking it can wait past a round trip, behind
@@ -302,7 +343,7 @@ another slot's claim.
 
 The image that will go with a conversation's next typed message is `attach::Attachments`
 (`shell-core/src/attach/pending.rs`), beside custody and keyed by the same `SlotKey`. Dormant: no view
-picks one while `ATTACH_IMAGES` is off, and the link can't send one yet.
+picks one while `ATTACH_IMAGES` is off.
 
 ~~~mermaid
 stateDiagram-v2
@@ -325,8 +366,8 @@ press and write checks it against a fresh `Context`:
 | Now | The image | A press |
 |---|---|---|
 | the same pair, account and model | ready | `Attached` |
-| the model is unanswered, a default write is out, no catalog lists it, its account is changing or its key unconfirmed, or another conversation shows | kept | kept: not ready |
-| another model, or none | wiped, with a line | kept: choose |
+| the model is unanswered, a default write is out, no catalog lists it, the brain hasn't said whether it takes an image, its account is changing or its key unconfirmed, or another conversation shows | kept | kept: not ready |
+| another model, none, or one that takes no image | wiped, with a line | kept: choose |
 | another pair, or none | wiped, with a line | kept: choose |
 | `account_revision` moved | every conversation's wiped, with a line | kept: choose |
 | a check found another Anthropic key, or none | every one picked for the old key wiped, with a line | kept: choose |
@@ -340,6 +381,10 @@ press and write checks it against a fresh `Context`:
   for, but the shell lists the old account's models until the brain answers. So `Recipient::of` names no
   model until `Connections::settled` says the account works with no change asked for, running or
   unconfirmed, and no image can be picked for it or go to it meanwhile.
+- **A sent image follows the same rule.** A change queued before the brain answers the turn takes it back
+  first (ipc.md, "Attached images"), which isn't a Stop. The words come home once as not sent, whether the
+  brain refuses the turn or its run had begun and then lost the image unsent (`ImageUnavailable`), and the
+  box asks for an image again.
 - **A key check changes no account.** An inconclusive one keeps the last model list, but the brain takes
   no image until one succeeds, so the image waits. The view names the key it found by its revision, and
   only another key, or none, wipes it. The check still revokes held input.
@@ -351,6 +396,9 @@ press and write checks it against a fresh `Context`:
   goes or is replaced. It closes a question and an undecided press, and recalls a permit already given
   (`Custody::recalled`), so a send waiting for speech to end or for its cover goes back unsent and its
   words stay in the field.
+- **The write takes the image last.** `Attachments::send` offers it to the write, and it leaves its
+  conversation only once the link has queued it with its words (`LinkHandle::send_attached`). A send the
+  runs or the link refuse leaves both where they were.
 - **One attached send a pair.** The brain holds one image until its run takes it and refuses a second, so
   another attached press on that pair is `Kept(Busy)`, in any conversation, until the first is named.
 - **No replacement.** `ReplaceTask` carries no image, so an attached press that would ask is refused.

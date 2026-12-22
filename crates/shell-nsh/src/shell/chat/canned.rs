@@ -2,15 +2,15 @@
 //! canned press. A refusal shows on the control that pressed it, never in a box.
 
 use kumochi_protocol::message::{EventId, RepeatHow, RunId, ThreadId};
-use kumochi_shell_core::custody::{Offer, Pressed, Reader, SlotKey, Ticket};
+use kumochi_shell_core::custody::{Audience, Offer, Pressed, Reader, SlotKey, Ticket};
 use kumochi_shell_core::presence::typing;
 use kumochi_shell_core::runs::{CarryOn, Claimed, Refused, RepeatRefusal, Target, TaskReplacement};
 use kumochi_shell_core::strings::Text;
 
 use super::super::Shell;
-use super::Visit;
-use super::boxed::{kept, refusal};
+use super::boxed::{Route, kept, refusal};
 use super::compose::Question;
+use super::{Model, Visit};
 use crate::words::catalog;
 
 /// The control a canned press came from: where its refusal shows.
@@ -222,6 +222,14 @@ impl Shell {
         }
     }
 
+    /// Who a canned press's own words go to now.
+    fn canned_reader(&self, m: &Model, target: Option<ThreadId>) -> Reader {
+        target.map_or_else(
+            || Reader::unknown(&self.prefs),
+            |thread| self.reader(m, Route::Card(thread)),
+        )
+    }
+
     /// Decides a canned press, then writes its frame, asks, waits for its pair or says why not.
     fn canned_press(&mut self, canned: Canned, how: How) {
         let session = self.open_session();
@@ -272,11 +280,12 @@ impl Shell {
                         })
                     }
                 };
+                let audience = Audience::of(&self.canned_reader(m, target));
                 // Only while input still targets the permit's thread (D1).
                 let sent = match (frame, &session) {
                     (Some(frame), Some(session)) if m.runs.thread() == target => m
                         .runs
-                        .submit_claimed(&words, audio, frame, |message| {
+                        .submit_claimed(&words, audio, frame, &audience, |message| {
                             self.link.send_data(session, message)
                         })
                         .map_err(refusal),

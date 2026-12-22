@@ -26,6 +26,7 @@ const RECONNECT: [ErrorKey; 14] = [
     ErrorKey::LocalUnfinished,
     ErrorKey::LocalRefused,
     ErrorKey::LocalUnreadable,
+    ErrorKey::ImageUnavailable,
 ];
 
 const MARKER: &str = "kumochi-sentinel-7f3a";

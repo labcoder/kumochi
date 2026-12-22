@@ -1108,7 +1108,9 @@ fn of_two_turns_typed_while_claude_code_is_found_only_the_newer_waits_and_is_rel
         .expect("a turn is never stale");
     assert_eq!(
         end_of(&effects, R),
-        Some(RunEnd::Interrupted(crate::store::Interruption::Replaced))
+        Some(RunEnd::Interrupted(
+            crate::store::Interruption::ReplacedUnsent
+        ))
     );
     core.handle(Input::TurnStored { run: R2 }).expect("current");
     assert_eq!(
@@ -1247,6 +1249,54 @@ fn a_choice_changed_during_the_wait_routes_as_the_new_choice() {
         core.handle(keyed(built_on(key, "haiku"), R, 2)),
         Ok(failed(Some(model_unavailable())))
     );
+}
+
+/// A turn sent on to a cloud model by name keeps that model until its first build is routed: a
+/// change of its thread's model waits for that, even through the wait for Claude Code, and any
+/// other turn's doesn't. Mutation: let the change through once the turn is in the store.
+#[test]
+fn a_model_change_waits_for_a_turn_sent_on_by_name() {
+    use kumochi_protocol::message::{ScreenRecipient, ThreadOp};
+    let sets = |effects: &[Effect]| {
+        let set = |effect: &&Effect| matches!(effect, Effect::Store(StoreOp::SetModel { .. }));
+        effects.iter().filter(set).count()
+    };
+    let change = || {
+        Input::ThreadOp(ThreadOp::SetModel {
+            request: 1,
+            thread: T,
+            choice: None,
+        })
+    };
+    for named in [false, true] {
+        let mut core = Coordinator::new(ThreadId(1), T, RunId(9), Vec::new());
+        core.handle(chatgpt_signed_out()).expect("current");
+        core.handle(claude(Availability::Finding)).expect("current");
+        core.handle(Input::LocalTurn {
+            turn: 1,
+            thread: Some(T),
+            working: None,
+            sent_on: named.then(|| ScreenRecipient {
+                connection: CLAUDE,
+                slug: ModelSlug::new("haiku").expect("valid"),
+            }),
+            text: "hi".into(),
+        })
+        .expect("a turn");
+        core.handle(Input::TurnStored { run: R }).expect("current");
+        let at = |effects: Vec<Effect>| sets(&effects);
+        let now = usize::from(!named);
+        assert_eq!(at(core.handle(change()).expect("a change")), now, "{named}");
+        let waits = core.handle(built_on(CLAUDE, "haiku")).expect("current");
+        assert_eq!(at(waits), 0, "{named}: it waits for Claude Code");
+        let found = core.handle(claude_ready(5)).expect("current");
+        assert_eq!(at(found), 0, "{named}: its model is read again");
+        let routed = core
+            .handle(keyed(built_on(CLAUDE, "haiku"), R, 2))
+            .expect("current");
+        assert!(started(&routed));
+        assert_eq!(at(routed), 1 - now, "{named}");
+    }
 }
 
 /// Once bound, found ready before its first build or released, the run follows today's rule for a

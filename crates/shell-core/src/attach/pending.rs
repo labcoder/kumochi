@@ -23,11 +23,13 @@ pub struct AttachId(u64);
 /// Which model the shown conversation's next message goes to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Recipient {
-    /// Not answered yet, a write to it is unanswered, no catalog lists it now, or its account is
-    /// changing.
+    /// Not answered yet, a write to it is unanswered, no catalog lists it now, its account is
+    /// changing, or the brain hasn't said whether it takes an image.
     Unknown,
     /// The conversation has none.
     Missing,
+    /// It takes no image.
+    TextOnly,
     Known(ScreenRecipient),
 }
 
@@ -65,10 +67,14 @@ impl Recipient {
         if !listed || !connections.settled(choice.connection) {
             return Self::Unknown;
         }
-        Self::Known(ScreenRecipient {
-            connection: choice.connection,
-            slug: choice.model,
-        })
+        match settings.takes_images(&choice) {
+            None => Self::Unknown,
+            Some(false) => Self::TextOnly,
+            Some(true) => Self::Known(ScreenRecipient {
+                connection: choice.connection,
+                slug: choice.model,
+            }),
+        }
     }
 }
 
@@ -128,7 +134,9 @@ impl Bound {
         match &now.to {
             Recipient::Unknown => Stands::Unsure,
             Recipient::Known(to) if *to == self.to => Stands::Yes,
-            Recipient::Known(_) | Recipient::Missing => Stands::No(Removed::Changed),
+            Recipient::Known(_) | Recipient::Missing | Recipient::TextOnly => {
+                Stands::No(Removed::Changed)
+            }
         }
     }
 
@@ -424,16 +432,26 @@ impl Attachments {
         }
     }
 
-    /// `slot`'s image and who it goes to, for the write that carries it: only while it stands.
-    pub fn take(&mut self, slot: SlotKey, now: &Context) -> Option<(ScreenRecipient, Attachment)> {
+    /// Hands `slot`'s image and who it goes to to the `write` that carries it, only while it stands.
+    /// It leaves the conversation once `write` keeps it; one given back stays as it was.
+    pub fn send<T, E>(
+        &mut self,
+        slot: SlotKey,
+        now: &Context,
+        write: impl FnOnce(ScreenRecipient, Attachment) -> Result<T, (E, Attachment)>,
+    ) -> Option<Result<T, E>> {
         let at = self.held.iter().position(|held| {
             held.slot == slot
                 && matches!(&held.state, State::Ready { bound, .. } if bound.stands(slot, now) == Stands::Yes)
         })?;
-        match self.held.swap_remove(at).state {
-            State::Ready { bound, image, .. } => Some((bound.to, image)),
-            State::Preparing { .. } | State::Blocked(_) => None,
-        }
+        let Held { id, state, .. } = self.held.swap_remove(at);
+        let State::Ready { bound, name, image } = state else {
+            unreachable!("only a ready image stands")
+        };
+        Some(write(bound.to.clone(), image).map_err(|(why, image)| {
+            self.put(slot, id, State::Ready { bound, name, image });
+            why
+        }))
     }
 
     /// A send that took `slot`'s image brought its words back without it. An image attached since

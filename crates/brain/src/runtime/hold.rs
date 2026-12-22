@@ -574,6 +574,7 @@ impl Brain {
             Input::Turn { .. }
                 | Input::TypedPicture(_)
                 | Input::ReplaceTask { .. }
+                | Input::LocalTurn { .. }
                 | Input::Repeat { .. }
                 | Input::Ask { .. }
         );
@@ -761,6 +762,10 @@ impl Brain {
                 if let Some(effects) = self.cancel_pictured(*through) {
                     self.apply(effects, Some(link)).map_err(|_| Full)?;
                 }
+                return Ok(false);
+            }
+            ControlToBrain::WithdrawAttached { turn } => {
+                self.holds.uploads.lock().withdraw(*turn);
                 return Ok(false);
             }
             ControlToBrain::Settings(op)

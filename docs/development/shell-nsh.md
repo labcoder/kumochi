@@ -350,8 +350,15 @@ shows that it does.
   admits it at the placed position (`dock::admit_panel`), which draws the panel's glass.
 - **Shape** has no region step: once the panel shows, takes no pointer and has its placement's
   frame, the placement is installed. The panel takes the pointer over its whole rectangle.
-- **Show** makes the passive panel key, once per opening, and reads it back: `Activated` or
-  `Refused`. A refusal stays for that opening.
+- **Show** makes the passive panel key once per opening. `Activated` reports the key window, not
+  a focused composer. For a Chat landing, if the mounted multiline field writes or still shows
+  the same Chat draft, AppKit can also give it first responder in that turn. The engine confirms
+  that responder without blurring it, so a marked-text composition keeps its candidates.
+  A new, read-only or differently addressed editor can fall back to focus after admission; an
+  eligible focus attempt AppKit refuses uses the regular handshake. Other landings do not take
+  the composer early. A refusal to make the panel key stays for that opening. Run the real
+  responder check on an available Mac desktop with
+  `cargo test -p kumochi-shell-nsh --test mac_dock_focus -- --appkit`.
 - **Departure** is `Panel` while the panel is key, `Transient` while another of this app's windows
   is key or this app is in front, and otherwise `Elsewhere`, the app in front, which never lost
   activation.
@@ -1831,8 +1838,8 @@ own custody editor; the arriving view's box is read-only until custody hands it 
 words (custody.md, "The view's duties"). The box that hands over keeps an editable field, whatever
 its host's admission, until it enters again, and its last leave still takes a key already on its
 way after that: each is late words for the slot it left, which custody takes only while the slot
-stands where that leave left it, so they reach a taker that hasn't typed since and are refused
-otherwise (custody.md, "Late words"). The active view
+stands where that leave left it, so they join the taker's draft, merged onto what it typed since,
+and never reach another conversation's (custody.md, "Late words"). The active view
 supplies the tab and Settings section when it hands over, and Chat focuses the destination composer.
 A click on Open as window or Back to the dock leaves the keyboard where it was: on Windows a press
 focuses the button it lands on unless a `focusable(false)` view holds it, so the button sits in one,
@@ -1976,10 +1983,12 @@ copy when it didn't. The caption doesn't replace the focus or press target. The 
 name says whose message it copies ("Copy your message", "Copy Kumo’s message"), so Tab doesn't
 read a long answer again. A failed message's fill dims to half, and its words keep their contrast. Its
 recorded `HistoryFailureCause` adds Kumo's sentence under the delivery line, with one move where
-one mends it here: Sign in again (ChatGPT, Claude Code) or Open Connections (an Anthropic key
-refused or out of credit). Both open Settings › Connections through the header's navigation.
-A plan used up says so, and its moves are on the card below; a refusal (`Refused`) and no recorded
-cause add nothing. A refusal's reason went out on the live `RunState`, which a view may or may not
+one mends it here: Sign in again (ChatGPT, Claude Code), Open Connections (an Anthropic key
+refused or out of credit) or Pick another model (a model that needs data retention the key has
+off). The first two open Settings › Connections through the header's navigation; the last opens the
+box's own picker, as the plan card's does, in Kumo's chat and in a task.
+A plan used up says so, and its moves are on the card below; a refusal (`Refused`), a message a
+newer one replaced before it was sent (`Replaced`) and no recorded cause add nothing. A refusal's reason went out on the live `RunState`, which a view may or may not
 have shown; its delivery line still says Not sent. The cause never offers a resend. A message whose screenshot left
 the machine (`Mine::screen`, a picture the page reads as `Attached` or `Screen`) has a small
 monitor mark after its Copy, in a 24-point square that always shows and takes the pointer. Its note, "A screenshot of your screen was sent in
@@ -2029,16 +2038,18 @@ Under the list, right above the box, a card says why Kumo can't answer now
 
 Open Connections opens Settings › Connections through the same callback as a cause's move. Pick
 another model sends `chat::Input::PickModel`, which opens the box's own picker as its chip does,
-only while the card still offers it. The press hands the focus
-to the message box, as a repeat does, so it never stays on a card that's going; the picker's
+only while the card, or a message on the page that data retention failed, still offers it. The
+press hands the focus to the message box, as a repeat does, so it never stays on a card that's going; the picker's
 search field takes it as the picker opens. The picker writes the default, whose model
 change the brain notes only in Kumo's conversation, so only Kumo's card offers it
 (`CardFacts::picks`) and a task's card has Manage usage alone. Manage usage opens ChatGPT's usage
 page in the browser, once until that open answers, and says "Couldn't open the link." if it
 couldn't. The link needs a Settings host and no unanswered ChatGPT account request. Its disabled
 state and its press both read the current Connections projection, so a press before repaint can't
-bypass the wait. This doesn't disable Pick another model. Each move is admitted on the list's
-visit and spends nothing. The card is a polite live region. The box stays, so you can write ahead.
+bypass the wait. This doesn't disable Pick another model, on the card or on a message, which is
+disabled only while the box's chip is (`Unsettled` or `ReadOnly`), since its picker can't open then;
+the message box takes the focus if the link held it.
+Each move is admitted on the list's visit and spends nothing. The card is a polite live region. The box stays, so you can write ahead.
 
 shortcut: a local-only setup can show No model yet for a moment at start, until the local
 catalog arrives, since local chat has no Connections state; add one if it's seen.
@@ -2101,6 +2112,12 @@ Markdown's marks, so a long answer isn't parsed a second time on the UI thread f
 (OSC-1434). Each list cell is drawn from a memo of its own row's inputs, so a publish that
 leaves a row alone doesn't rebuild its text view.
 
+The workspace uses the vendored `markdown` 1.0.0 reader for NativeShell, GPUI Kit and brain
+task snippets. Its `patch.diff` keeps adjacent list items separate after an unclosed fence,
+and uses the moved opening event when a stray Setext underline becomes part of another heading.
+Both fixes keep the parsed text instead of dropping it or changing the saved answer. Remove the
+pin when a release contains both fixes and the answer regressions pass against it.
+
 ```mermaid
 flowchart LR
   md[stored Markdown] --> read[answer::read: one parse] --> tv[TextView]
@@ -2119,8 +2136,8 @@ opener refuses a file, a relative path, a share, a protocol-relative address and
 scheme, and anything the core's `check_url` refuses; the root's `openUrl` grant holds the same
 `LINK_SCHEMES`, so the core refuses the rest too. Pressing a picture opens its address the same way.
 An in-document anchor opens nothing yet. An `svg` or `mermaid` fence the answer closed (or an `xml`
-one that starts with `<svg`) sits in a `diagram` node (`answer/diagram.rs`), and still shows as its
-code block. An answer that ended inside such a fence gets no node, even when what arrived reads as a
+one that starts with `<svg`) sits in a `diagram` node (`answer/diagram.rs`), and shows as its
+code block while `DIAGRAM_PICTURES` is off (see [Diagram pictures](#diagram-pictures)). An answer that ended inside such a fence gets no node, even when what arrived reads as a
 whole diagram. Code blocks carry Kumochi's own Copy code, which says
 what the clipboard did instead of the pin's unconditional tick; the shell grants the clipboard.
 Code is plain monospace: the pin's `highlight` feature stays off (OSC-940's C4b decides it).
@@ -2147,6 +2164,49 @@ into a primary chip, because a part's typed style has no focus state. A modal th
 the focus back to the link it took it from. A batch that removes the focused link, or makes it or
 a focused view no stop, clears that focus and reports its `Blur` in the same batch, before
 anything reads the focus.
+
+#### Diagram pictures
+
+Off until `DIAGRAM_PICTURES` turns on. Then a settled answer's first two finished SVGs show as
+pictures; Mermaid and everything else stay code. They count as written, across all the rows work
+splits an answer into and with the refused ones, whichever row mounts first. A row counts nothing
+while its answer's first rows may not be loaded, and an SVG in a footnote stays code.
+
+```mermaid
+flowchart LR
+  node[diagram node] --> card[answer/picture.rs: the card]
+  card -->|on screen, at this size| kept[Conversation's Pictures]
+  kept -->|one at a time| thread[a thread: svg_check, then the drawing worker]
+  thread -->|pixels and title| kept
+  thread -->|refused| code[stays code until the conversation closes]
+  kept --> plate[picture on a white plate, Show code under it]
+```
+
+- **Nothing starts early.** A card shows its code block and asks for a picture only when its box
+  overlaps the list on an active host. It looks 150 ms after the list moves, its contents or width
+  change or a drawing ends, not at each step of a scroll. Nothing is queued, so a card that was
+  hidden or scrolled away meanwhile starts nothing.
+- **The size** is the card's width less the plate's room and at most 560 points tall, in the
+  display's pixels, never over the SVG's own size. After a resize the last picture stays, scaled,
+  until the new one lands.
+- **`Pictures`** belongs to the conversation, so the panel and the window share it. It keys a picture
+  by source and size, keeps at most 8 and 32 MiB, counting the largest picture still to come, and
+  drops the one unseen longest, never the one a mounted card shows, the old size included. With no
+  room, a card waits as it is until another goes.
+- **A refusal** (the check, the worker, its deadline or its start) is remembered by the source's
+  hash, so scrolling never tries again. A drawing that found the worker's slot still taken is asked
+  for again; after three in a row, what isn't drawn stays code while the conversation is open.
+- **Leaving the conversation** drops the pictures and cancels the drawing out. So do a cleared chat,
+  a lost connection and an erase, which `Model::forget` marks and tells even a hidden view. That
+  view takes the old rows down at once, without waiting for a frame. What a cancelled drawing still
+  returns belongs to an earlier turn of `Pictures::follow` and is dropped.
+- **The plate** is white in both looks, since a diagram's ink is usually black on nothing, with the
+  card's corner and border. The picture is an Image named by the SVG's title, or Diagram. The
+  message's own name says that in place of the code, which it reads only while the card shows it.
+- **The focus** inside the code, on Copy code, holds the picture back until it leaves.
+- **Show code** is an ordinary button Tab reaches. It turns the card back to its code block, with
+  its Copy code, and becomes Show picture. The choice is that one diagram's and lasts as long as the
+  conversation.
 
 #### Issue cards
 
@@ -2290,9 +2350,10 @@ sequenceDiagram
   `BoxEditor::value`: the draft, stamped with how many writes changed it. Each such write sends
   the draft to the core again even when its words didn't change, so a takeover replaces a late
   edit the read-only field refused instead of leaving it shown under a different draft. The core
-  sends nothing when the field already shows those words. Edits, declined writes and a clear that
-  keeps a retyped draft never stamp, and the platform still drops a value the field's newer edit
-  count outdates.
+  sends nothing when the field already shows those words. An edit on the newest stamp, declined
+  writes and a clear that keeps a retyped draft never stamp; an edit merged from an older stamp
+  does, so the field shows the merged words. The platform still drops a value the field's newer
+  edit count outdates.
 - **Over speech.** A press only queued speech keeps out cuts it, as a hold does (the hold owner's
   "Hold over speech"), and waits on that run's drain as a `DrainSend`, which carries its permit
   and the pressed words, so those words go when the pair takes turns even after an edit; only the
@@ -3333,6 +3394,9 @@ without clicking, then activate **Dismiss at pointer** with Enter, Space or an a
 The picker also lists numbered choices with their approximate location. A failed cursor read
 closes the picker without a selection. Esc cancels and returns focus to the opener; leaving or
 reopening the panel cancels without pulling focus back.
+
+A visible hold trail blocks the picker while it is sampling or waiting on the capture, but
+the picker can list drawings again as soon as the trail starts fading.
 
 The drawing owner lists every card and mark on screen, whatever steps of theirs wait to be shown.
 It rechecks the connection, host, stage and display, including the display watch's generation and
@@ -4466,15 +4530,18 @@ limit doesn't truncate a draft or block deletions. CI runs
 `text_input::sensitive` and focused ordinary RichEdit checks with the pinned gallery fonts.
 
 The `nsh-core` patch adds `Input::stamped_value` (`Prop::StampedValue`, `nsh_core::StampedValue`),
-for the message box's writes, and `Input::on_stamped_change` (`nsh_core::StampedEdit`). The core
+for the message box's writes, and `Input::on_stamped_change` and `Input::on_stamped_submit`
+(`nsh_core::StampedEdit`). The core
 takes the value as `value`, and a new stamp always reaches the input, with the text the core holds,
 in `MountItem::InputValue`'s `stamp`; a new input gets a non-zero stamp with its first value even
 while its text is empty. The Windows and macOS backends keep the stamp of the last value the field
-shows and report it in `EventPayload::Text`'s `stamp` with every edit and Enter: a value they apply,
-or whose text the field already shows, sets it, and one they drop as stale (the user typed since the
-engine saw the field, or an input method's commit changed the text) leaves it. A stale drop on
+shows and report it in `EventPayload::Text`'s `stamp` with every edit and Enter. Both decide a value
+by `nsh_core::ValueFate`: a value they apply, or whose text the field already shows, sets it, and one
+they drop as stale (the user typed since the engine saw the field, or an input method's commit
+changed the text) leaves it. A stale drop on
 Windows no longer makes the field report its text again. So the message box can tell an edit made on
-its newest write from one made on older text (custody.md, "The write handshake"). Plain values,
+its newest write from one made on older text, and merge the older one (custody.md, "The write
+handshake"). Plain values,
 JS and sensitive inputs carry stamp 0. A sensitive input refuses it like `value`, and the Debug of
 both types prints only the length and stamp. The core's tests, `stamp` in its library tests, run in
 the pinned source tree with the patches applied, as above; the backends' run in CI's Windows text

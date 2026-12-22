@@ -3,7 +3,7 @@
 
 use kumochi_protocol::message::{
     ChoiceRead, ChoiceRev, ConnectionKind, LocalModelId, ModelChoice, ModelSlug, SavedChoice,
-    ThreadId, ThreadKind, ThreadTitle,
+    ScreenRecipient, ThreadId, ThreadKind, ThreadTitle,
 };
 use rusqlite::{OptionalExtension as _, TransactionBehavior, params};
 
@@ -226,6 +226,36 @@ impl Store {
             .optional()?
             .flatten();
         Ok(saved.as_deref().and_then(facts::stored))
+    }
+
+    /// Whether `thread` runs on `to`: its own saved choice, else `default`. One that can't be used
+    /// runs on nothing.
+    ///
+    /// # Errors
+    /// Fails when SQLite fails.
+    pub(crate) fn runs_on(
+        &self,
+        thread: ThreadId,
+        default: Option<ModelChoice>,
+        to: &ScreenRecipient,
+    ) -> Result<bool, StoreError> {
+        let own = self
+            .conn
+            .query_row(
+                "SELECT model, effort, connection FROM threads WHERE id = ?1",
+                params![sql_id(thread.0, StoreError::NoThread)?],
+                |row| {
+                    Ok(StoredChoice::decode(
+                        row.get_ref(0)?.as_str_or_null()?,
+                        row.get_ref(1)?.as_str_or_null()?,
+                        row.get_ref(2)?.as_str_or_null()?,
+                    ))
+                },
+            )
+            .optional()?
+            .unwrap_or(StoredChoice::Absent);
+        let runs = own.execution(default).ok().flatten();
+        Ok(runs.is_some_and(|runs| runs.connection == to.connection && runs.model == to.slug))
     }
 
     /// `thread`'s generation, which clearing or deleting it moves; `None` unless it's live.

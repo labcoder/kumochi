@@ -4,15 +4,15 @@
 use std::fmt;
 
 use kumochi_protocol::message::{
-    AudioSession, DataToBrain, Phase, RepeatHow, RunId, RunOrigin, ScreenChoice, ThreadId,
-    ThreadRow, UserError, WorkingTask,
+    AudioSession, DataToBrain, Phase, RepeatHow, RunId, RunOrigin, ScreenChoice, ScreenRecipient,
+    ThreadId, ThreadRow, UserError, WorkingTask,
 };
 
 use super::{
     ATTACHED_OVERHEAD, CarryOn, RECONNECT, Refused, RepeatDecision, RepeatRefusal, Runs,
     TaskReplacement, UNKEPT, UNPROVEN,
 };
-use crate::custody::{End, Facts, Heard, Kind, Reader};
+use crate::custody::{Audience, End, Facts, Heard, Kind, Reader};
 use crate::link::SendDenied;
 use crate::presence::typing::{Admission, Pictured};
 
@@ -23,6 +23,8 @@ pub enum Claimed {
     Replacing(TaskReplacement),
     /// With the screen its cover released.
     Pictured(Pictured),
+    /// With the image the link uploads before it, for the model it was attached for.
+    Attached(ScreenRecipient),
     /// The stopped task's Carry on, as `task` showed it, with the replacement confirmed if it
     /// stops another task.
     CarryOn {
@@ -43,16 +45,50 @@ impl fmt::Debug for Claimed {
             Self::Plain => "Plain",
             Self::Replacing(_) => "Replacing",
             Self::Pictured(_) => "Pictured",
+            Self::Attached(_) => "Attached",
             Self::CarryOn { .. } => "CarryOn",
             Self::Repeat { .. } => "Repeat",
         })
     }
 }
 
+/// `message`, a typed turn's words, as only the model on this computer or the one they were
+/// `sent_on` to may have them. A picture names its own model, and a repeat its stored turn.
+fn for_local(message: DataToBrain, sent_on: Option<ScreenRecipient>) -> DataToBrain {
+    match message {
+        DataToBrain::TextSubmit {
+            turn,
+            screen: ScreenChoice::None,
+            thread,
+            text,
+        } => DataToBrain::LocalText {
+            turn,
+            thread,
+            working: None,
+            sent_on,
+            text,
+        },
+        DataToBrain::ReplaceTask {
+            turn,
+            target,
+            working,
+            text,
+        } => DataToBrain::LocalText {
+            turn,
+            thread: target,
+            working: Some(working),
+            sent_on,
+            text,
+        },
+        other => other,
+    }
+}
+
 impl Runs {
     /// Sends `text` as `frame` says, and returns its turn. Custody holds the words from here: a
     /// refusal or an unkept end gives nothing back through [`Runs::refused`] or
-    /// `Applied::restore`.
+    /// `Applied::restore`. Words for the model on this computer go with their `audience`, so the
+    /// brain never gives them to another cloud model picked before it takes them.
     ///
     /// # Errors
     /// [`Refused`] says why the turn wasn't sent.
@@ -61,14 +97,25 @@ impl Runs {
         text: &str,
         audio: AudioSession,
         frame: Claimed,
+        audience: &Audience,
         send: impl FnOnce(DataToBrain) -> Result<(), SendDenied>,
     ) -> Result<u32, Refused> {
+        let send = |message| {
+            send(match audience {
+                Audience::Any => message,
+                Audience::Local => for_local(message, None),
+                Audience::SentOn(to) => for_local(message, Some(to.clone())),
+            })
+        };
         match frame {
             Claimed::Plain => self.submit_with_audio(text, audio, send)?,
             Claimed::Replacing(offer) => self.confirm_task_replacement(offer, text, audio, send)?,
             Claimed::Pictured(Pictured(release)) => {
                 let screen = ScreenChoice::Screen(Box::new(release));
                 self.submit_typed(text, audio, screen, send)?;
+            }
+            Claimed::Attached(to) => {
+                self.submit_typed(text, audio, ScreenChoice::Attached(to), send)?;
             }
             Claimed::CarryOn {
                 task,

@@ -10,7 +10,7 @@ use kumochi_protocol::message::{
     EventId, MAX_PENDING_DELETES, RepeatHow, RunId, RunOrigin, SceneId, ThreadId, WorkingTask,
 };
 
-use super::{Coordinator, Effect, Ending, Input, MainChatStored, Notify, Stale, StoreOp};
+use super::{Audience, Coordinator, Effect, Ending, Input, MainChatStored, Notify, Stale, StoreOp};
 use crate::store::{Failure, Interruption, RunEnd};
 
 /// Deletes in flight before another is refused: those that outlived earlier connections, whose
@@ -129,20 +129,20 @@ impl Coordinator {
 
     /// A typed turn, counted before it's classified: one naming a thread being deleted, or one
     /// the shell sent before deleting it, a blank one, or one with the wrong replacement
-    /// authority is refused before it gets a run.
+    /// authority is refused before it gets a run. The text comes with who may answer it.
     pub(super) fn typed(
         &mut self,
         turn: u32,
         thread: Option<ThreadId>,
         working: Option<WorkingTask>,
-        text: Content,
+        (text, audience): (Content, Audience),
         effects: &mut Vec<Effect>,
     ) {
         if !self.count(effects) {
             return;
         }
         if self.admits_typed(turn, thread, working) && !text.trim().is_empty() {
-            self.turn(turn, thread, text, effects);
+            self.turn(turn, thread, (text, audience), effects);
         } else {
             let refused = ControlToShell::TurnRefused {
                 turn,
@@ -216,12 +216,20 @@ impl Coordinator {
             }));
             return;
         }
+        // Words sent with a picture for the model on this computer are its own too.
+        let audience =
+            if recipient.route.kind == kumochi_protocol::message::ConnectionKind::LocalChat {
+                Audience::Local
+            } else {
+                Audience::Any
+            };
         let screen = super::hold::RunScreen::picked(snapshot.key, picked, screen, recipient);
         let start = super::Start {
             hold: None,
             screen: Some(screen),
             typed: Some((snapshot.arrived, snapshot.generation)),
             choice: snapshot.defaults.choice,
+            audience,
         };
         self.start_turn(
             RunOrigin::Typed { turn },

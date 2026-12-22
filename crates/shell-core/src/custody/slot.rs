@@ -5,9 +5,9 @@
 use std::fmt;
 use std::mem;
 
-use kumochi_protocol::message::{Content, RunId, ThreadId};
+use kumochi_protocol::message::{Content, RunId, ScreenRecipient, ThreadId};
 
-use super::reader::{Reader, Reminded};
+use super::reader::{Audience, Reader, Reminded};
 use super::{Answer, EditorId, Field, Gen, Kind, SlotKey, Source, Write, WriteId};
 
 /// Why words came back.
@@ -25,8 +25,8 @@ pub enum End {
     Done,
     /// Refused before the brain kept the turn (`UNKEPT`): a New thread was never made.
     Unkept,
-    /// A sign-in failure, or a local server never reached, before answering (`RECONNECT`); the turn
-    /// may already be stored.
+    /// A sign-in failure, a local server never reached, or an attached image lost before any send,
+    /// before answering (`RECONNECT`); the turn may already be stored.
     Unsent,
     /// A local server failure before answering (`UNPROVEN`); the server may already have the turn.
     Unproven,
@@ -94,10 +94,13 @@ enum Purpose {
     Resync,
     /// A carrying write whose item a veto dropped: applied, it is undone by a resync.
     Withdrawn,
-    /// Late words from the field that left, for the editor that took its words, still untouched.
+    /// Late words from the field that left, for the editor that took its words: it merges them
+    /// onto what it typed since.
     Late,
     /// A takeover whose words late ones replaced after it went out: applied, a late write follows.
     Overtaken,
+    /// Late words that newer ones replaced after they went out: applied, a late write follows.
+    Followed,
     /// A lost brain's spoken words, for a field still empty at its source. They join the item
     /// only once the field didn't take them, so nothing that comes home meanwhile is spent with them.
     Fill,
@@ -134,8 +137,13 @@ struct Reserved {
     left: Option<(Draft, Gen)>,
     /// What the field would send changed since the press, so its permit may not be spent.
     recalled: bool,
-    /// The model on this computer may read what it sends.
+    /// Its words are the local model's if they come home: it may read them, or they were its own.
     local: bool,
+    /// Its words were for the model on this computer when it was pressed. They leave with the
+    /// permit, so nothing the field does later changes whose they are.
+    bound: bool,
+    /// The cloud model the person had sent those words on to.
+    agreed: Option<ScreenRecipient>,
 }
 
 #[derive(Clone)]
@@ -236,6 +244,7 @@ impl Slot {
             generation: self.generation,
             if_at: None,
             words,
+            late: false,
         }
     }
 
@@ -320,7 +329,7 @@ impl Slot {
                             out.words,
                         ));
                     }
-                    Purpose::Overtaken => {
+                    Purpose::Overtaken | Purpose::Followed => {
                         let (id, generation) = fresh();
                         self.late_at(generation);
                         let words = out.words;
@@ -409,14 +418,11 @@ impl Slot {
                     && source.basis != out.generation
                     && !(source == out.cond && words.is_empty()) =>
             {
-                let (words_out, local) = (out.words, out.local);
-                self.keep(
-                    Why::NotSent,
-                    Draft {
-                        words: words_out,
-                        local,
-                    },
-                );
+                let draft = Draft {
+                    words: out.words,
+                    local: out.local,
+                };
+                self.keep(Why::NotSent, draft);
                 own = true;
                 words
             }
@@ -439,6 +445,11 @@ impl Slot {
                 match out.purpose {
                     Purpose::Withdrawn if source.edits == 0 && applied => out.prior,
                     _ if applied || out.purpose == Purpose::Withdrawn => {
+                        own = true;
+                        words
+                    }
+                    // Late words join typing only in the field; here they'd replace it.
+                    Purpose::Late | Purpose::Followed if source.edits > 0 => {
                         own = true;
                         words
                     }
@@ -467,14 +478,11 @@ impl Slot {
             self.generation = generation;
         }
         if let (Some(words), Some(reserved)) = (left, &mut self.reserved) {
-            let local = self.local;
+            let local = reserved.bound;
             reserved.left = Some((Draft { words, local }, self.generation));
         }
         self.seen = 0;
-        self.parked = words;
-        if self.parked.is_empty() {
-            self.unmark_local();
-        }
+        self.park(words);
         self.sent_in_field = (sent && !self.parked.is_empty()).then_some((self.generation, 0));
         // shortcut: after a leave that parked a write's words or handed its own to a permit, the
         // field's text isn't the draft, so its late keys are lost; merge them if that bites.
@@ -482,6 +490,14 @@ impl Slot {
         let next = self.waiting.pop()?;
         let (id, _) = fresh();
         Some(self.take(next, id))
+    }
+
+    /// `words` are the draft while no editor writes; nothing is no one's.
+    fn park(&mut self, words: Content) {
+        if words.is_empty() {
+            self.unmark_local();
+        }
+        self.parked = words;
     }
 
     /// Whether `editor` was the last writer to leave.
@@ -492,8 +508,10 @@ impl Slot {
 
     /// The whole field of the writer that left, edited after its leave. Taken only after a leave
     /// that parked that field's own snapshot, from its source with more edits than any taken, while
-    /// the slot stands where the leave left it: as the parked words, or for the editor that took
-    /// them, while it's untouched since. Anything else changes nothing.
+    /// the slot stands where the leave left it, or where the late write out takes it: as the parked
+    /// words, or for the editor that took them, which merges them onto what it typed since, after
+    /// the late write out if one is and not while a press waits to send. Anything else changes
+    /// nothing.
     pub(super) fn late(
         &mut self,
         source: Source,
@@ -501,7 +519,11 @@ impl Slot {
         fresh: impl FnOnce() -> (WriteId, Gen),
     ) -> Option<Write> {
         let (left, at) = self.last_leave?;
-        if source.edits <= left.edits || at != self.generation {
+        let standing = match &self.out {
+            Some(out) if matches!(out.purpose, Purpose::Late | Purpose::Followed) => out.generation,
+            _ => self.generation,
+        };
+        if source.edits <= left.edits || at != standing {
             return None;
         }
         self.last_leave = Some((source, at));
@@ -509,10 +531,7 @@ impl Slot {
             (None, None) => {
                 let (_, generation) = fresh();
                 self.late_at(generation);
-                if words.is_empty() {
-                    self.unmark_local();
-                }
-                self.parked = words;
+                self.park(words);
                 self.adopt(generation);
                 None
             }
@@ -521,7 +540,13 @@ impl Slot {
                 out.words = words;
                 None
             }
-            (Some(editor), None) => {
+            (Some(_), Some(out)) if matches!(out.purpose, Purpose::Late | Purpose::Followed) => {
+                out.purpose = Purpose::Followed;
+                out.words = words;
+                None
+            }
+            // The words a press sends were typed before these: merged in, they'd come back.
+            (Some(editor), None) if self.reserved.is_none() => {
                 let (id, generation) = fresh();
                 self.late_at(generation);
                 let cond = Source {
@@ -538,7 +563,8 @@ impl Slot {
                     Content::default(),
                 ))
             }
-            // shortcut: keys typed while a late write is out are lost; queue them if that bites.
+            // shortcut: keys typed while another write is out or a press waits are lost; queue
+            // them if that bites.
             _ => None,
         }
     }
@@ -569,24 +595,29 @@ impl Slot {
             left: None,
             recalled: false,
             local: to.may_be_local(),
+            bound: self.local && kind != Kind::Canned,
+            agreed: self.agreed(),
         });
     }
 
-    /// Whether the permit's words may go to `to` now, which their claim then records.
-    pub(super) fn goes(&mut self, to: &Reader) -> bool {
-        let agreed = self.agreed(to);
+    /// Who may have the permit's words while `to` is the reader; `None` when they may not go.
+    /// Sent on to a cloud model, they're still the local one's if they come home.
+    pub(super) fn goes(&mut self, to: &Reader) -> Option<Audience> {
         let Some(reserved) = &mut self.reserved else {
-            return true;
+            return Some(Audience::of(to));
         };
-        let was_local = (reserved.left.as_ref()).map_or(self.local, |(draft, _)| draft.local);
-        let goes = !was_local || *to == Reader::Local || agreed;
-        if goes {
-            reserved.local = to.may_be_local();
-        }
-        goes
+        let audience = match to {
+            Reader::Cloud(to) if reserved.bound => {
+                Audience::SentOn(reserved.agreed.clone().filter(|agreed| agreed == to)?)
+            }
+            Reader::Unknown { .. } if reserved.bound => return None,
+            _ => Audience::of(to),
+        };
+        reserved.local = reserved.bound || to.may_be_local();
+        Some(audience)
     }
 
-    /// Whether the model on this computer may read what the permit sends.
+    /// Whether what the permit sends is the local model's if it comes home.
     pub(super) fn sends_local(&self) -> bool {
         self.reserved.as_ref().is_some_and(|r| r.local)
     }
@@ -682,6 +713,7 @@ impl Slot {
             generation,
             if_at: Some(cond),
             words: words.clone(),
+            late: purpose == Purpose::Late,
         };
         let carried = (self.unsent.as_ref())
             .filter(|_| purpose == Purpose::Carry)

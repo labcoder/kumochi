@@ -850,7 +850,13 @@ impl Drawing {
         }
         kumochi_scene::refuse_three_dimensional(&step)?;
         let author = self.author_of(run);
-        if self.crowded_out(at, &step, &author) {
+        // Before any budget: how much a hidden scene holds is never the reason it hears.
+        if let Some(held) = existing.and_then(|scene| self.live(scene))
+            && self.scenes[held].author.hides_from(&author)
+        {
+            return Err(in_step(&step, ErrorCode::SceneCleared));
+        }
+        if self.crowded_out(at, &step, &author)? {
             let job = Job::Record {
                 run,
                 call: self.calls[at].id.clone(),
@@ -864,7 +870,6 @@ impl Drawing {
         let (scene, target, clear, revision, layout_version) = if let Some(scene) = existing {
             let held = &self.scenes[self
                 .live(scene)
-                .filter(|&held| !self.scenes[held].author.hides_from(&author))
                 .ok_or_else(|| in_step(&step, ErrorCode::SceneCleared))?];
             let Admission::New(admitted) = held.state.admit_checked(&step, &self.global)? else {
                 return Ok(());
@@ -965,11 +970,19 @@ impl Drawing {
 
     /// Whether only scenes hidden from `author` keep the call's next step past a budget all
     /// scenes share. They then leave the screen, so the model never hears how much they hold.
-    fn crowded_out(&self, at: usize, step: &Step, author: &super::Author) -> bool {
+    ///
+    /// # Errors
+    /// What the step would hear were they not there, when it fits no better without them.
+    fn crowded_out(
+        &self,
+        at: usize,
+        step: &Step,
+        author: &super::Author,
+    ) -> Result<bool, StepError> {
         let hidden = self.hidden_from(author);
         let over = |result: Result<(), StepError>| matches!(result, Err(error) if matches!(error.code, ErrorCode::OverBudget(_)));
         if hidden.is_empty() {
-            return false;
+            return Ok(false);
         }
         let states = |which: &dyn Fn(SceneId) -> bool| -> Vec<&SceneState> {
             self.scenes
@@ -981,13 +994,15 @@ impl Drawing {
         match &self.calls[at].scene {
             Bound::Held(scene) => {
                 let Some(held) = self.live(*scene).map(|held| &self.scenes[held]) else {
-                    return false;
+                    return Ok(false);
                 };
                 let room = self
                     .global
                     .without_scenes(&states(&|scene| hidden.contains(&scene)));
-                over(held.state.admit_checked(step, &self.global).map(drop))
-                    && held.state.admit_checked(step, &room).is_ok()
+                if !over(held.state.admit_checked(step, &self.global).map(drop)) {
+                    return Ok(false);
+                }
+                held.state.admit_checked(step, &room)?;
             }
             Bound::New(state) => {
                 let victims =
@@ -997,14 +1012,16 @@ impl Drawing {
                     kumochi_scene::ReplacementAdmission::checked(state, step, victims, &self.global)
                         .map(drop)
                 };
-                over(checked(&states(&|scene| victims.contains(&scene))))
-                    && checked(&states(&|scene| {
-                        victims.contains(&scene) || hidden.contains(&scene)
-                    }))
-                    .is_ok()
+                if !over(checked(&states(&|scene| victims.contains(&scene)))) {
+                    return Ok(false);
+                }
+                checked(&states(&|scene| {
+                    victims.contains(&scene) || hidden.contains(&scene)
+                }))?;
             }
-            Bound::None => false,
+            Bound::None => return Ok(false),
         }
+        Ok(true)
     }
 
     /// A step's write committed: the call drew it, in the scene it now holds.

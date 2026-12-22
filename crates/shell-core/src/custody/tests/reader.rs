@@ -12,6 +12,13 @@ fn cloud(slug: &str) -> Reader {
     })
 }
 
+fn sent_on(slug: &str) -> Audience {
+    let Reader::Cloud(to) = cloud(slug) else {
+        unreachable!("a cloud model")
+    };
+    Audience::SentOn(to)
+}
+
 fn to(to: Reader) -> Facts<'static> {
     Facts { to, ..facts() }
 }
@@ -35,7 +42,7 @@ fn reminded(pressed: Pressed) -> Reminder {
 fn sent_to(c: &mut Custody, reader: &Reader) -> Source {
     let kumo = typed(boxed(c, 1, SlotKey::Kumo), 1);
     let permit = permit(press(c, kumo, reader.clone()));
-    assert!(c.goes(&permit, reader));
+    assert!(c.goes(&permit, reader).is_some());
     let clear = c.sent(permit, 1, "one".into()).clear.expect("a clear");
     apply(c, &clear)
 }
@@ -249,11 +256,11 @@ fn a_waiting_local_press_never_follows_the_default_to_the_cloud() {
     let mut c = Custody::default();
     let kumo = typed(boxed(&mut c, 1, SlotKey::Kumo), 1);
     let owed = permit(press(&mut c, kumo, Reader::Local));
-    assert!(!c.goes(&owed, &cloud("a")));
+    assert_eq!(c.goes(&owed, &cloud("a")), None);
     assert_eq!(c.unsent(owed), None, "the words never left the field");
     let line = reminded(press(&mut c, kumo, cloud("a")));
     let owed = permit(again(&mut c, kumo, line, cloud("a")));
-    assert!(c.goes(&owed, &cloud("a")), "sent on by the person");
+    assert_eq!(c.goes(&owed, &cloud("a")), Some(sent_on("a")));
 }
 
 /// A question answered after the line still sends: the person chose that model once.
@@ -290,5 +297,72 @@ fn sent_words_a_field_keeps_are_still_local() {
 fn a_canned_press_ignores_whose_the_draft_was() {
     let mut c = Custody::default();
     came_home(&mut c, &Reader::Local);
-    let _ = permit(c.press_canned(SlotKey::Kumo, &to(cloud("a"))));
+    let owed = permit(c.press_canned(SlotKey::Kumo, &to(cloud("a"))));
+    assert_eq!(c.goes(&owed, &cloud("a")), Some(Audience::Any));
+}
+
+/// A send waiting to go has its own copy of the words: emptying the field, typing something else
+/// there or leaving it changes neither whose they were nor the model the person sent them on to.
+#[test]
+fn what_the_field_does_later_never_changes_who_may_read_a_waiting_send() {
+    let emptied = |c: &mut Custody, at: Source| c.emptied(typed(at, 1));
+    let retyped = |c: &mut Custody, at: Source| {
+        c.emptied(typed(at, 1));
+        assert_eq!(c.leave(typed(at, 2), "two".into()), None);
+    };
+    let left = |c: &mut Custody, at: Source| assert_eq!(c.leave(at, "one".into()), None);
+    for later in [emptied, retyped, left] {
+        let mut c = Custody::default();
+        let kumo = typed(boxed(&mut c, 1, SlotKey::Kumo), 1);
+        let owed = permit(press(&mut c, kumo, Reader::Local));
+        later(&mut c, kumo);
+        assert_eq!(c.goes(&owed, &cloud("a")), None);
+        assert_eq!(c.goes(&owed, &Reader::Unknown { local: false }), None);
+        assert_eq!(c.goes(&owed, &Reader::Local), Some(Audience::Local));
+
+        let mut c = Custody::default();
+        let home = came_home(&mut c, &Reader::Local);
+        let line = reminded(press(&mut c, home, cloud("a")));
+        let owed = permit(again(&mut c, home, line, cloud("a")));
+        later(&mut c, home);
+        assert_eq!(c.goes(&owed, &cloud("b")), None);
+        assert_eq!(c.goes(&owed, &cloud("a")), Some(sent_on("a")));
+    }
+}
+
+/// Sending words on to one cloud model says yes to that model, once. When that send comes back,
+/// refused, lost with its pair or ended unanswered, they're the local model's again: another cloud
+/// model, and the same one, gets the line.
+#[test]
+fn words_sent_on_come_home_as_the_local_models() {
+    type Way = fn(&mut Custody) -> Option<Write>;
+    let refusal: Way = |c| home_write(c.heard(refused(PAIR, 2, Some(MAIN))));
+    let lost: Way = |c| home_write(c.lost(PAIR).0);
+    let unkept: Way = |c| {
+        let _ = c.heard(named(2, 5, MAIN));
+        home_write(c.heard(ended(5, MAIN, End::Unkept)))
+    };
+    for (name, way) in [("refused", refusal), ("lost", lost), ("unkept", unkept)] {
+        for next in ["a", "b"] {
+            let mut c = Custody::default();
+            let home = came_home(&mut c, &Reader::Local);
+            let line = reminded(press(&mut c, home, cloud("a")));
+            let owed = permit(again(&mut c, home, line, cloud("a")));
+            assert_eq!(c.goes(&owed, &cloud("a")), Some(sent_on("a")));
+            let clear = c.sent(owed, 2, "one".into()).clear.expect("a clear");
+            apply(&mut c, &clear);
+            let write = way(&mut c).expect("into the field");
+            assert_eq!(write.words, "one", "{name}");
+            let home = apply(&mut c, &write);
+            let facts = Facts {
+                pair: Some(PAIR + 1),
+                ..to(cloud(next))
+            };
+            let pressed = c.press(home, Kind::Plain, &facts);
+            assert!(
+                matches!(pressed, Pressed::Reminded(_)),
+                "{name}, {next}: {pressed:?}"
+            );
+        }
+    }
 }

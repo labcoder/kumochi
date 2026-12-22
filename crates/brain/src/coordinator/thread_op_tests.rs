@@ -190,7 +190,7 @@ fn deleting_the_main_thread_answers_not_hidden_before_anything_else() {
                 text: None,
                 revealed: None,
                 clear: None,
-                end: RunEnd::Interrupted(Interruption::Replaced),
+                end: RunEnd::Interrupted(Interruption::ReplacedUnsent),
             }),
             Effect::Store(StoreOp::BeginTurn {
                 thread: MAIN,
@@ -200,6 +200,7 @@ fn deleting_the_main_thread_answers_not_hidden_before_anything_else() {
                 screen: None,
                 local_default: crate::config::DefaultIntent::Unknown,
                 local: Err(crate::coordinator::model_unavailable()),
+                audience: crate::coordinator::Audience::Any,
                 replaced: Some(kumochi_protocol::message::WorkingTask {
                     thread: MAIN,
                     run: R,

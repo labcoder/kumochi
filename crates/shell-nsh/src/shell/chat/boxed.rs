@@ -10,14 +10,14 @@ use std::time::Instant;
 use kumochi_protocol::message::{Content, GestureId, RunId, ThreadId};
 use kumochi_shell_core::attach::{self, Attachments, Press, Recipient};
 use kumochi_shell_core::custody::{
-    self, Answer, Custody, EditorId, Entered, Field, Heard, Kind, Offer, Pane, Permit, Pressed,
-    Reader, Reminder, Retirement, Shown, SlotKey, Source, Ticket, Veto, Write, WriteId,
+    self, Answer, Audience, Custody, EditorId, Entered, Field, Heard, Kind, Offer, Pane, Permit,
+    Pressed, Reader, Reminder, Retirement, Shown, SlotKey, Source, Ticket, Veto, Write, WriteId,
 };
 use kumochi_shell_core::link::Session;
 use kumochi_shell_core::presence::typing::{
     self, Admission, Decision, ScreenCheck, Submission, Ticked, Unpictured,
 };
-use kumochi_shell_core::runs::{Claimed, Refused, RunTail, Target, TaskReplacement};
+use kumochi_shell_core::runs::{Choice, Claimed, Refused, RunTail, Target, TaskReplacement};
 use kumochi_shell_core::strings::Text;
 use kumochi_shell_core::tasks::Open;
 
@@ -761,18 +761,12 @@ impl Model {
             .expect("a drained send holds its permit");
         let editor = source.editor;
         match kind {
-            Kind::Plain | Kind::Canned => {
+            Kind::Plain | Kind::Canned | Kind::Attached => {
                 return if self.write_permit(shell, owed.take(), (source, route), words, consent) {
                     Decided::Sent
                 } else {
                     Decided::Nothing
                 };
-            }
-            // shortcut: the link can't carry an image yet, so nothing goes; its own write comes
-            // with the link's send, before `ATTACH_IMAGES`.
-            Kind::Attached => {
-                self.unsent(owed, editor, Some(Text::TurnNotSent));
-                return Decided::Nothing;
             }
             Kind::Pictured => {}
         }
@@ -812,17 +806,27 @@ impl Model {
         consent: Option<TaskReplacement>,
     ) -> bool {
         let session = (shell.open_session()).filter(|s| s.generation() == permit.pair());
-        let frame = consent.map_or(Claimed::Plain, Claimed::Replacing);
+        let session = session.filter(|_| self.runs.thread() == permit.target());
         let to = shell.reader(self, route);
-        let goes = self.compose.boxes.custody.goes(&permit, &to);
-        let sent = match &session {
-            Some(session) if goes && self.runs.thread() == permit.target() => self
-                .runs
-                .submit_claimed(&words, shell.link.audio_session(), frame, |message| {
-                    shell.link.send_data(session, message)
-                })
-                .map_err(refusal),
-            _ => Err(Some(Text::TurnNotSent)),
+        let session =
+            session.and_then(|s| Some((s, self.compose.boxes.custody.goes(&permit, &to)?)));
+        let sent = match (&session, permit.kind()) {
+            (Some((session, audience)), Kind::Attached) => {
+                self.write_attached(shell, session, &permit, (&words, audience))
+            }
+            (Some((session, audience)), Kind::Plain | Kind::Canned | Kind::Pictured) => {
+                let frame = consent.map_or(Claimed::Plain, Claimed::Replacing);
+                (self.runs)
+                    .submit_claimed(
+                        &words,
+                        shell.link.audio_session(),
+                        frame,
+                        audience,
+                        |message| shell.link.send_data(session, message),
+                    )
+                    .map_err(refusal)
+            }
+            (None, _) => Err(Some(Text::TurnNotSent)),
         };
         let custody = &mut self.compose.boxes.custody;
         match sent {
@@ -843,25 +847,41 @@ impl Model {
             }
         }
     }
-}
 
-#[cfg(test)]
-impl Shell {
-    /// Sends `words` with the box's image as the link's own write will: the image is taken, and
-    /// custody claims the words as an attached send's.
-    pub(crate) fn send_attached_for_tests(&self, source: Source, words: &str) {
-        let session = self.open_session();
-        let mut m = self.chat.0.borrow_mut();
-        let now = self.attach_now(&m);
-        let slot = now.shown.expect("a box");
-        assert!(m.compose.attached.take(slot, &now).is_some());
-        let to = self.reader(&m, Route::Box);
-        let facts = (m.runs).facts(typing::admit(&self.link, session.as_ref()), &[], to);
-        let pressed = (m.compose.boxes.custody).press(source, Kind::Attached, &facts);
-        let Pressed::Send(permit) = pressed else {
-            panic!("it goes: {pressed:?}");
-        };
-        assert!(m.write_permit(self, permit, (source, Route::Box), words.into(), None));
+    /// Writes `words` with the image of the conversation `permit` was pressed in, which leaves it
+    /// only once the link has both. The turn names the image's model itself, so the brain refuses it
+    /// for any other.
+    fn write_attached(
+        &mut self,
+        shell: &Shell,
+        session: &Session,
+        permit: &Permit,
+        (words, audience): (&str, &Audience),
+    ) -> Result<u32, Option<Text>> {
+        let now = shell.attach_now(self);
+        let audio = shell.link.audio_session();
+        let slot = self.compose.boxes.custody.slot_of_permit(permit);
+        let Model { runs, compose, .. } = self;
+        slot.and_then(|slot| {
+            compose.attached.send(slot, &now, |to, image| {
+                let mut image = Some(image);
+                let sent =
+                    runs.submit_claimed(words, audio, Claimed::Attached(to), audience, |message| {
+                        let sending = image.take().expect("one write a send");
+                        (shell.link)
+                            .send_attached(session, message, sending)
+                            .map_err(|(denied, back)| {
+                                image = Some(back);
+                                denied
+                            })
+                    });
+                sent.map_err(|refused| {
+                    let image = image.expect("a refused send gives its image back");
+                    (refusal(refused), image)
+                })
+            })
+        })
+        .unwrap_or(Err(Some(Text::TurnNotSent)))
     }
 }
 
@@ -1099,6 +1119,14 @@ impl Shell {
         match route {
             Route::Box if m.reads_box() => Reader::of(&m.runs, &self.prefs),
             Route::Box => Reader::unknown(&self.prefs),
+            // The chip's own answer, or a pick not answered yet, is newer than the list's row.
+            Route::Card(thread)
+                if m.runs.thread() == Some(thread)
+                    && (m.runs.model_choice() != Choice::Unknown
+                        || m.runs.model_asked().is_some()) =>
+            {
+                Reader::of(&m.runs, &self.prefs)
+            }
             Route::Card(thread) => (m.browse.row(thread).or_else(|| m.threads.row(thread)))
                 .map_or_else(
                     || Reader::unknown(&self.prefs),

@@ -2158,6 +2158,98 @@ fn a_late_edit_reaches_only_the_untouched_editor_that_took_its_words() {
     assert_eq!(parked(&c, SlotKey::Kumo), "mine");
 }
 
+/// Late edits that come while a late write is out wait for its answer, the newest whole field
+/// only: applied, they follow it as the next late write; declined, they're dropped. Mutation: drop
+/// them, keep the first, or follow a declined write.
+#[test]
+fn late_edits_wait_for_the_late_write_out() {
+    for applies in [true, false] {
+        let mut c = Custody::default();
+        let first = typed(boxed(&mut c, 1, SlotKey::Kumo), 1);
+        let Entered::Deferred { .. } =
+            c.enter(EditorId(2), WINDOW, Field::Box, SlotKey::Kumo, c.pane())
+        else {
+            panic!("the window waits on the panel");
+        };
+        let take = c
+            .leave(first, "hi".into())
+            .expect("the window takes the words");
+        assert!(!take.late);
+        let window = typed(apply(&mut c, &take), 1);
+        let late = c
+            .late(typed(first, 1), "hi f".into())
+            .expect("a late write");
+        assert_eq!(
+            (late.if_at, late.late),
+            (Some(at(EditorId(2), &take)), true)
+        );
+        assert_eq!(c.late(typed(first, 2), "hi fg".into()), None);
+        assert_eq!(c.late(typed(first, 3), "hi fgh".into()), None);
+        if applies {
+            let landed = typed(at(EditorId(2), &late), 1);
+            let next = c
+                .answered(late.id, Answer::Applied(landed))
+                .expect("the newest late words follow");
+            assert_eq!(
+                (next.if_at, next.words.as_str(), next.late),
+                (Some(landed), "hi fgh", true)
+            );
+        } else {
+            assert_eq!(c.answered(late.id, Answer::Declined(window)), None);
+            assert_eq!(c.late(typed(first, 4), "hi fghi".into()), None);
+        }
+    }
+}
+
+/// A taker that typed and leaves at the source a late write names parks its own field: late words
+/// join typing only in the field. Mutation: park the late write's words.
+#[test]
+fn a_taker_that_typed_parks_its_own_words_over_a_late_write() {
+    let mut c = Custody::default();
+    let first = typed(boxed(&mut c, 1, SlotKey::Kumo), 1);
+    let Entered::Deferred { .. } =
+        c.enter(EditorId(2), WINDOW, Field::Box, SlotKey::Kumo, c.pane())
+    else {
+        panic!("the window waits on the panel");
+    };
+    let take = c
+        .leave(first, "hi".into())
+        .expect("the window takes the words");
+    apply(&mut c, &take);
+    let late = c
+        .late(typed(first, 1), "hi f".into())
+        .expect("a late write");
+    assert_eq!(c.late(typed(first, 2), "hi fg".into()), None);
+    let landed = typed(at(EditorId(2), &late), 1);
+    let next = c.answered(late.id, Answer::Applied(landed));
+    assert_eq!(next.and_then(|next| next.if_at), Some(landed));
+    assert_eq!(c.leave(landed, "hi d f".into()), None);
+    assert_eq!(parked(&c, SlotKey::Kumo), "hi d f");
+}
+
+/// A late edit that comes while a press waits to send goes nowhere, nor after the send: merged in,
+/// it would bring back the sent words. Mutation: offer it over the press.
+#[test]
+fn a_late_edit_never_joins_a_pressed_draft() {
+    let mut c = Custody::default();
+    let first = typed(boxed(&mut c, 1, SlotKey::Kumo), 1);
+    let Entered::Deferred { .. } =
+        c.enter(EditorId(2), WINDOW, Field::Box, SlotKey::Kumo, c.pane())
+    else {
+        panic!("the window waits on the panel");
+    };
+    let take = c
+        .leave(first, "hi".into())
+        .expect("the window takes the words");
+    let window = typed(apply(&mut c, &take), 1);
+    let permit = permit(c.press(window, Kind::Plain, &facts()));
+    assert_eq!(c.late(typed(first, 1), "hi f".into()), None);
+    let clear = c.sent(permit, 1, "hi d".into()).clear;
+    assert_eq!(clear.as_ref().and_then(|clear| clear.if_at), Some(window));
+    apply(&mut c, &clear.expect("the field is cleared"));
+    assert_eq!(c.late(typed(first, 2), "hi fg".into()), None);
+}
+
 /// A late edit that comes while the takeover of its words is still out replaces them, then follows
 /// the takeover as a conditional write once applied, and the next late edit follows that; an
 /// editor that leaves before applying parks the late words. Mutation: keep the takeover's words
@@ -2524,6 +2616,21 @@ fn a_second_attached_send_on_the_pair_waits_until_the_first_is_named() {
         thread: MAIN,
     });
     let _ = permit(second(&mut c, Kind::Attached));
+}
+
+/// A send waiting for speech to end still names the draft it was pressed in, not the one shown
+/// since. Mutation: name the box's.
+#[test]
+fn a_permit_names_the_conversation_it_was_pressed_in() {
+    let [first, second] = [1_000, 1_001].map(|id| SlotKey::New(NewId(id)));
+    let mut c = Custody::default();
+    let _ = c.intent(Shown::Detail(first));
+    let source = typed(boxed(&mut c, 1, first), 1);
+    let pressed = permit(c.press(source, Kind::Attached, &facts()));
+    let _ = c.intent(Shown::Detail(second));
+    let _ = boxed(&mut c, 2, second);
+    assert_eq!(c.slot_of_permit(&pressed), Some(first));
+    let _ = c.unsent(pressed);
 }
 
 /// Words home from an attached send say so, whichever way they came. Mutation: say `Plain`.

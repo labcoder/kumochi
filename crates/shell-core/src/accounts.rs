@@ -117,6 +117,7 @@ impl Accounts {
             | ErrorKey::AnthropicRateLimited
             | ErrorKey::AnthropicCredit
             | ErrorKey::AnthropicAnswerLimit
+            | ErrorKey::AnthropicRetention
             | ErrorKey::ClaudeCodeNotFound
             | ErrorKey::ClaudeCodeUnsupported
             | ErrorKey::ClaudeCodeSignedOut
@@ -153,6 +154,7 @@ impl Accounts {
             | ErrorKey::LocalMoved
             | ErrorKey::LocalNotAnswering
             | ErrorKey::LocalModelGone
+            | ErrorKey::LocalUnsent
             | ErrorKey::LocalTooLong
             | ErrorKey::ImageUnreadable
             | ErrorKey::ImageBusy

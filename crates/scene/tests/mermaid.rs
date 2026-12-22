@@ -1,10 +1,11 @@
 //! Bounded Mermaid compilation through admission, preparation and original-log recovery.
 use kumochi_scene::{
-    Admission, Budget, ErrorCode, Frame, GlobalBudget, Handle, SceneState, SceneView, Step,
+    Admission, Budget, ErrorCode, Frame, GlobalBudget, Handle, Record, SceneState, SceneView, Step,
     StopCut,
-    display::{Item, Prim},
+    display::{Item, MeasureError, Prim, TextMeasure, TextStyle},
     geom::{Affine, Rect, Vec2},
     layout::{LayoutState, PrepareInput, PreparedStep, SurfaceGeometry, prepare, recover},
+    parse_record,
     record::Align,
     text::Bounded,
     theme::Theme,
@@ -37,6 +38,24 @@ fn picture(
     before: &LayoutState,
     step: &Step,
 ) -> PreparedStep {
+    picture_on(
+        scene,
+        budget,
+        before,
+        step,
+        SurfaceGeometry::default(),
+        &mut Measure,
+    )
+}
+
+fn picture_on(
+    scene: &mut SceneState,
+    budget: &mut GlobalBudget,
+    before: &LayoutState,
+    step: &Step,
+    surface: SurfaceGeometry,
+    measure: &mut dyn TextMeasure,
+) -> PreparedStep {
     let Admission::New(candidate) = scene.admit(step, budget).expect("admitted graph") else {
         panic!("new graph step");
     };
@@ -44,11 +63,11 @@ fn picture(
     let input = PrepareInput::new(
         committed.preparation,
         before.clone(),
-        SurfaceGeometry::default(),
+        surface,
         Arc::new(Theme::default()),
     )
     .expect("consecutive picture");
-    let prepared = prepare(input, &mut Measure, &AtomicBool::new(false)).expect("graph picture");
+    let prepared = prepare(input, measure, &AtomicBool::new(false)).expect("graph picture");
     prepared.validate(scene, before).expect("current picture");
     prepared
 }
@@ -215,6 +234,148 @@ fn edge_handle(layout: &LayoutState, frame: &Frame, from: &str, to: &str) -> Han
         "fixture has one {from} -> {to} stroke"
     );
     handle
+}
+
+#[test]
+fn unlabelled_mermaid_return_clears_the_middle_box() {
+    let mut scene = scene();
+    let mut budget = GlobalBudget::default();
+    let before = LayoutState::new(&scene);
+    let prepared = picture(
+        &mut scene,
+        &mut budget,
+        &before,
+        &graph("flowchart RL\nA --> B --> C --> A\n"),
+    );
+    let frame = at_rest(&prepared.after);
+    let handle = edge_handle(&prepared.after, &frame, "C", "A");
+    let (edge, _, prims) = frame
+        .paint_items()
+        .find(|(item, _, _)| item.handle == handle)
+        .expect("return arrow");
+    let middle = bounds(&prepared.after, "B");
+    let (points, width, _) = stroke(prims).expect("visible stroke");
+    let stroke = Vec2::new(width, width);
+    assert!(
+        points.windows(2).all(|pair| {
+            let [a, b] = [pair[0], pair[1]].map(|p| edge.transform.point(p));
+            !middle.intersects(Rect::centered(a, stroke).union(Rect::centered(b, stroke)))
+        }),
+        "C -> A crosses B"
+    );
+}
+
+#[test]
+fn unaligned_return_does_not_cross_the_decision_box() {
+    assert_return_clears_nodes(
+        include_str!("fixtures/mermaid/gates/long-label-cycle.mmd"),
+        "refine",
+        "lookup",
+        &["request", "result", "answer"],
+    );
+}
+
+#[test]
+fn cross_group_return_does_not_cross_the_nested_decision_box() {
+    assert_return_clears_nodes(
+        include_str!("fixtures/mermaid/gates/nested-cross-group.mmd"),
+        "fetch",
+        "plan",
+        &["request", "context", "reply", "draft"],
+    );
+}
+
+fn assert_return_clears_nodes(source: &str, from: &str, to: &str, unrelated: &[&str]) {
+    let mut scene = scene();
+    let mut budget = GlobalBudget::default();
+    let before = LayoutState::new(&scene);
+    let prepared = picture(&mut scene, &mut budget, &before, &graph(source));
+    assert_resting_return_clears_nodes(&prepared.after, from, to, unrelated);
+
+    let Record::Begin(begin) =
+        parse_record(br#"{"begin":{"v":1,"scene":"replay","surface":"overlay","alt":""}}"#)
+            .expect("overlay header")
+    else {
+        panic!("begin fixture");
+    };
+    let mut scene = SceneState::begin(begin).expect("overlay scene");
+    let before = LayoutState::new(&scene);
+    let prepared = picture_on(
+        &mut scene,
+        &mut GlobalBudget::default(),
+        &before,
+        &graph(source),
+        SurfaceGeometry::Overlay {
+            default_canvas: [960.0, 600.0],
+        },
+        &mut WrappedMeasure,
+    );
+    assert_resting_return_clears_nodes(&prepared.after, from, to, unrelated);
+}
+
+struct WrappedMeasure;
+
+impl TextMeasure for WrappedMeasure {
+    fn measure(
+        &mut self,
+        text: &str,
+        style: TextStyle,
+        max_width: Option<f32>,
+    ) -> Result<[f32; 2], MeasureError> {
+        let glyphs = f32::from(u16::try_from(text.chars().count()).expect("bounded fixture"));
+        let full = (glyphs * style.size * 0.52).max(1.0);
+        let width = full.min(max_width.unwrap_or(full));
+        Ok([width, style.size * 1.18 * (full / width).ceil()])
+    }
+}
+
+fn assert_resting_return_clears_nodes(
+    layout: &LayoutState,
+    from: &str,
+    to: &str,
+    unrelated: &[&str],
+) {
+    let frame = at_rest(layout);
+    let handle = edge_handle(layout, &frame, from, to);
+    let (edge, _, prims) = frame
+        .paint_items()
+        .find(|(item, _, _)| item.handle == handle)
+        .expect("return arrow");
+    let (points, width, _) = stroke(prims).expect("visible stroke");
+    let width = width * edge.transform.0[0].hypot(edge.transform.0[1]);
+    for node in unrelated {
+        let obstacle = bounds(layout, node);
+        let padded = Rect::centered(obstacle.center(), obstacle.size + Vec2::new(width, width));
+        for pair in points.windows(2) {
+            let [a, b] = [pair[0], pair[1]].map(|p| edge.transform.point(p));
+            assert!(
+                !segment_enters(padded, a, b),
+                "{from} -> {to} crosses {node}: {a:?} to {b:?} over {obstacle:?}"
+            );
+        }
+    }
+}
+
+fn segment_enters(rect: Rect, a: Vec2, b: Vec2) -> bool {
+    let max = rect.max();
+    let mut start = 0.0_f32;
+    let mut end = 1.0_f32;
+    for (a, b, low, high) in [
+        (a.x, b.x, rect.origin.x, max.x),
+        (a.y, b.y, rect.origin.y, max.y),
+    ] {
+        let run = b - a;
+        if run == 0.0 {
+            if a <= low || a >= high {
+                return false;
+            }
+        } else {
+            let [low, high] = [(low - a) / run, (high - a) / run];
+            start = start.max(low.min(high));
+            end = end.min(low.max(high));
+        }
+    }
+    start < end
 }
 
 #[test]

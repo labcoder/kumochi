@@ -43,7 +43,7 @@ impl Job {
         match self.0 {}
     }
 
-    /// Ends the contained processes and waits for them to exit.
+    /// Refuses new processes from now on, then ends the contained ones and waits for them to exit.
     ///
     /// # Errors
     /// On platforms where a job exists, returns an error if termination can't be confirmed.

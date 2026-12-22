@@ -753,6 +753,14 @@ pub enum ControlToBrain {
         /// The scenes cleared, at most [`MAX_VISIBLE_SCENES`]; more ends the connection.
         scene_ids: Vec<SceneId>,
     },
+    /// The shell takes back one [`ScreenChoice::Attached`] turn it has no answer to yet, ahead of a
+    /// change to the account its image could go to. The user stopped nothing: a turn whose run
+    /// hasn't begun is refused in its place, and one whose run has goes on with the sign-in it
+    /// pinned, as does every other turn. Appended.
+    WithdrawAttached {
+        /// The turn on this connection.
+        turn: u32,
+    },
 }
 
 /// The requested change to the local Settings audition.
@@ -1346,6 +1354,22 @@ pub enum DataToBrain {
     ImageAbort {
         /// The turn whose upload is open.
         turn: u32,
+    },
+    /// A typed turn written for the model on this computer: a [`DataToBrain::TextSubmit`] with no
+    /// screen or, with `working`, a [`DataToBrain::ReplaceTask`]. If a cloud model other than
+    /// `sent_on` would answer it by the time the brain stores it, it's refused with
+    /// [`ErrorKey::LocalUnsent`] and nothing of it is kept or sent. Appended.
+    LocalText {
+        /// Counted with ordinary typed turns on this connection.
+        turn: u32,
+        /// The thread to continue, or `None` for a new one.
+        thread: Option<ThreadId>,
+        /// A confirmed replacement of one working task, as [`DataToBrain::ReplaceTask`]'s.
+        working: Option<WorkingTask>,
+        /// The one cloud model the user, told whose the words were, sent them on to.
+        sent_on: Option<ScreenRecipient>,
+        /// What the user typed.
+        text: Content,
     },
 }
 

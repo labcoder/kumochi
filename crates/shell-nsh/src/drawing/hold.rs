@@ -294,6 +294,14 @@ impl Drawings {
         self.line.is_some() && !self.points.is_empty()
     }
 
+    pub(super) fn hold_blocks_dismissal(&self) -> bool {
+        !self.points.is_empty()
+            && self
+                .line
+                .as_ref()
+                .is_some_and(|line| !matches!(line.phase, Phase::Fading))
+    }
+
     #[cfg(test)]
     pub(crate) fn hold_line(&self) -> Option<HoldLine<'_>> {
         self.painter.hold_line()

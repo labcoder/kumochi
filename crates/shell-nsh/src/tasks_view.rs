@@ -16,7 +16,7 @@ use nsh_core::element::{
 };
 use nsh_core::{LiveRegion, StampedEdit, SubmitBehavior};
 
-use crate::platform::box_editor::{BoxEditor, Editors, Phase as Writing};
+use crate::platform::box_editor::{BoxEditor, Editors, Phase as Writing, answers};
 use crate::platform::shell::chat::TasksInput;
 use crate::platform::shell::chat::boxed::BoxTold;
 use crate::platform::shell::chat::compose;
@@ -837,6 +837,11 @@ fn reply<S: Fn(TasksInput) + Clone + 'static>(
             && draft.with(|words| !words.trim().is_empty())
             && cards.with(|c| c.asking.is_none())
     };
+    let press = move || {
+        if sendable() {
+            editor.press();
+        }
+    };
     let opened = send;
     let open_label = strings.get(Text::TasksOpenTask);
     let field = element_ref();
@@ -879,9 +884,9 @@ fn reply<S: Fn(TasksInput) + Clone + 'static>(
                                 editor.not_now(None);
                             }
                         })
-                        .on_submit(move |_: &str| {
+                        .on_stamped_submit(move |edit: &StampedEdit| {
                             if sendable() {
-                                editor.press();
+                                editor.submitted(edit.stamp);
                             }
                         })
                         .on_key_press(move |key: &str| {
@@ -901,24 +906,11 @@ fn reply<S: Fn(TasksInput) + Clone + 'static>(
                     compact(strings.get(Text::MessageSend), Kind::Primary, move || {
                         !sendable()
                     })
-                    .on_press(move || {
-                        if sendable() {
-                            editor.press();
-                        }
-                    }),
+                    .on_press(press),
                 ),
         )
-        .child(when(
-            move || editor.reminded().is_some(),
-            move || {
-                caption(move || editor.reminded().unwrap_or_default())
-                    .accessibility_live_region(|| LiveRegion::Polite)
-                    .text_color(|| {
-                        let t = theme();
-                        inked(t.destructive, t.foreground, 0.3)
-                    })
-            },
-        ))
+        .child(answers(editor, field, press))
+        .child(reminder(editor))
         .child(question(cards, thread, editor, field))
         .child(view().flex_row().child(action(
             open_label,
@@ -926,6 +918,21 @@ fn reply<S: Fn(TasksInput) + Clone + 'static>(
             || false,
             move || opened(TasksInput::Open(Open::Task(thread))),
         )))
+}
+
+/// The line under a reply whose words were for the model on this computer (`BoxEditor::reminded`).
+fn reminder(editor: BoxEditor) -> impl IntoElement {
+    when(
+        move || editor.reminded().is_some(),
+        move || {
+            caption(move || editor.reminded().unwrap_or_default())
+                .accessibility_live_region(|| LiveRegion::Polite)
+                .text_color(|| {
+                    let t = theme();
+                    inked(t.destructive, t.foreground, 0.3)
+                })
+        },
+    )
 }
 
 /// The box's one-task question under `thread`'s reply, open while that reply would stop another

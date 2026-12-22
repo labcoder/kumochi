@@ -123,11 +123,12 @@ enum Refusal {
     Unreadable,
 }
 
-/// What the default says about the local server, for a turn whose thread follows it.
+/// The default a turn is sent under. Its thread may have no model of its own, so this decides who
+/// reads its words, however long its write waits and whatever the default is by then.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DefaultIntent {
-    /// It names another connection or none, or there's no settings folder.
-    Other,
+    /// It names another connection's model or none, or there's no settings folder.
+    Other(Option<ModelChoice>),
     /// It's this choice of a model on this computer.
     Local(ModelChoice),
     /// It may name the local server but can't be used: the file couldn't be read, or the rest of
@@ -135,25 +136,23 @@ pub enum DefaultIntent {
     Unknown,
 }
 
-/// The default a turn was sent under. Its thread may have no model of its own, so this decides who
-/// reads its words, however long its write waits and whatever the default is by then.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct SentDefault {
-    /// What it says about the local server.
-    pub(crate) intent: DefaultIntent,
+impl DefaultIntent {
     /// The model it names, if it's one that can be used.
-    pub(crate) choice: Option<ModelChoice>,
+    pub(crate) fn choice(&self) -> Option<&ModelChoice> {
+        match self {
+            Self::Other(choice) => choice.as_ref(),
+            Self::Local(choice) => Some(choice),
+            Self::Unknown => None,
+        }
+    }
 }
 
-impl From<ModelChoice> for SentDefault {
+impl From<ModelChoice> for DefaultIntent {
     fn from(choice: ModelChoice) -> Self {
-        Self {
-            intent: if choice.connection == ConnectionKind::LocalChat {
-                DefaultIntent::Local(choice.clone())
-            } else {
-                DefaultIntent::Other
-            },
-            choice: Some(choice),
+        if choice.connection == ConnectionKind::LocalChat {
+            Self::Local(choice)
+        } else {
+            Self::Other(Some(choice))
         }
     }
 }
@@ -387,8 +386,8 @@ impl Config {
             .map_or(StoredChoice::Invalid, default_choice_of)
     }
 
-    /// What `choice`, the default a run takes now, says about the local server. A file that
-    /// couldn't be read may name it, so it's [`DefaultIntent::Unknown`], never a guess.
+    /// What `choice`, the default a run takes now, names. A file that couldn't be read may name the
+    /// local server, so it's [`DefaultIntent::Unknown`], never a guess.
     pub(crate) fn local_intent(&self, choice: StoredChoice) -> DefaultIntent {
         if let StoredChoice::Valid {
             connection: connection @ ConnectionKind::LocalChat,
@@ -413,7 +412,7 @@ impl Config {
             {
                 DefaultIntent::Unknown
             }
-            Err(Refusal::NoHome) | Ok(_) => DefaultIntent::Other,
+            Err(Refusal::NoHome) | Ok(_) => DefaultIntent::Other(choice.as_default()),
         }
     }
 

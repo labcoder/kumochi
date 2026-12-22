@@ -408,6 +408,7 @@ fn a_turn_is_stored_before_the_engine_starts() {
                 screen: None,
                 local_default: crate::config::DefaultIntent::Unknown,
                 local: Err(crate::coordinator::model_unavailable()),
+                audience: crate::coordinator::Audience::Any,
                 replaced: None,
                 generation: None,
             }),
@@ -647,7 +648,11 @@ fn a_new_turn_replaces_the_current_run_with_a_higher_id() {
             Effect::Revoke { run: R },
             state(R, T, Phase::Interrupted),
             run_end(R),
-            end_run(None, None, RunEnd::Interrupted(Interruption::Replaced)),
+            end_run(
+                None,
+                None,
+                RunEnd::Interrupted(Interruption::ReplacedUnsent)
+            ),
             Effect::Store(StoreOp::BeginTurn {
                 thread: T,
                 title: None,
@@ -656,6 +661,7 @@ fn a_new_turn_replaces_the_current_run_with_a_higher_id() {
                 screen: None,
                 local_default: crate::config::DefaultIntent::Unknown,
                 local: Err(crate::coordinator::model_unavailable()),
+                audience: crate::coordinator::Audience::Any,
                 replaced: Some(WorkingTask { thread: T, run: R }),
                 generation: None,
             }),
@@ -872,6 +878,7 @@ fn a_failed_ending_is_reported_after_done_after_stop_and_after_a_replacement() {
                 screen: None,
                 local_default: crate::config::DefaultIntent::Unknown,
                 local: Err(crate::coordinator::model_unavailable()),
+                audience: crate::coordinator::Audience::Any,
                 replaced: Some(WorkingTask { thread: T, run: R }),
                 generation: None,
             }),
@@ -1292,6 +1299,7 @@ fn a_replacement_is_stored_and_started_only_after_the_runs_before_it() {
             screen: None,
             local_default: crate::config::DefaultIntent::Unknown,
             local: Err(crate::coordinator::model_unavailable()),
+            audience: crate::coordinator::Audience::Any,
             replaced: replaced.map(|run| WorkingTask { thread: T, run }),
             generation: None,
         })

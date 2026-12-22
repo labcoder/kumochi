@@ -75,6 +75,39 @@ fn confirmed_replacement_appends_a_data_tag() {
 }
 
 #[test]
+fn words_for_a_local_model_append_a_data_tag() {
+    let turn = |working, sent_on| DataToBrain::LocalText {
+        turn: 4,
+        thread: Some(ThreadId(7)),
+        working,
+        sent_on,
+        text: Content::from("x"),
+    };
+    let working = super::WorkingTask {
+        thread: ThreadId(2),
+        run: RunId(3),
+    };
+    let luna = super::ScreenRecipient {
+        connection: super::ConnectionKind::ChatGpt,
+        slug: super::ModelSlug::new("luna").unwrap(),
+    };
+    for (turn, bytes) in [
+        (turn(None, None), &[17, 4, 1, 7, 0, 0, 1, b'x'][..]),
+        (
+            turn(Some(working), None),
+            &[17, 4, 1, 7, 1, 2, 3, 0, 1, b'x'],
+        ),
+        (
+            turn(None, Some(luna)),
+            &[17, 4, 1, 7, 0, 1, 0, 4, b'l', b'u', b'n', b'a', 1, b'x'],
+        ),
+    ] {
+        assert_eq!(postcard::to_allocvec(&turn).unwrap(), bytes);
+        assert_eq!(frame::decode::<DataToBrain>(bytes).unwrap(), turn);
+    }
+}
+
+#[test]
 fn a_repeat_and_its_page_kind_and_refusal_append_their_tags() {
     use super::{
         DeliveryProof, ErrorKey, EventId, HeldScreen, HistoryFailure, HistoryFailureCause,
@@ -123,7 +156,9 @@ fn a_repeat_and_its_page_kind_and_refusal_append_their_tags() {
         (ErrorKey::ImageScreenOff, 67),
         (ErrorKey::LocalNotAnswering, 68),
         (ErrorKey::LocalModelGone, 69),
-        (ErrorKey::LocalTooLong, 70),
+        (ErrorKey::AnthropicRetention, 70),
+        (ErrorKey::LocalUnsent, 71),
+        (ErrorKey::LocalTooLong, 72),
     ] {
         assert_eq!(postcard::to_allocvec(&key).unwrap(), [tag]);
     }
@@ -1023,6 +1058,29 @@ fn cancel_pictured_appends_control_tag_forty_four_and_is_tapped_in_full() {
             op: "CancelPictured".to_owned(),
             len: 2,
             payload: Some(vec![44, 7]),
+        }
+    );
+}
+
+/// Taking back an attached turn appends control tag 51, and the tap keeps its field. Mutations: a tag
+/// other than 51; leave it off the content-free list.
+#[test]
+fn withdraw_attached_appends_control_tag_fifty_one_and_is_tapped_in_full() {
+    let withdraw = ControlToBrain::WithdrawAttached { turn: 7 };
+    assert_eq!(postcard::to_allocvec(&withdraw).unwrap(), [51, 7]);
+    round_trip(
+        &ControlToBrain::WithdrawAttached { turn: u32::MAX },
+        Pipe::Control,
+        6,
+    );
+    assert_eq!(
+        Record::of(Pipe::Control, Direction::ToBrain, &withdraw, 2).expect("records"),
+        Record {
+            pipe: Pipe::Control,
+            direction: Direction::ToBrain,
+            op: "WithdrawAttached".to_owned(),
+            len: 2,
+            payload: Some(vec![51, 7]),
         }
     );
 }
