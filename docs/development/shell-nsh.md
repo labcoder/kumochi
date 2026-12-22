@@ -1707,8 +1707,9 @@ Only the process whose window is being checked supplies location-change events. 
 switch updates that subscription and reads the new window's current bounds. While the tray
 menu or typing panel holds focus, the subscription stays with the previous app because its
 window can still affect the dock. Foreground, desktop, minimize, visibility, destroy and cloak
-events remain global. The same sample tells the pump the process in front when another app takes it
-(`NativeEvent::Front`), which takes down the drawings shown over the last one
+events remain global. The same sample tells plain Esc whether a Kumochi window is in front, and the
+pump the process in front when another app takes it (`NativeEvent::Front`), which takes down the
+drawings shown over the last one
 ([Clearing drawings on an app switch](presence.md#clearing-drawings-on-an-app-switch)).
 
 The pump passes the fullscreen observation to `Surfaces`, which treats an unavailable reading as clear.

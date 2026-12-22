@@ -121,6 +121,9 @@ pub(super) fn start() {
     let mut hooks = EVENTS.map(|(first, last)| hook(first, last, 0));
     let live = hooks.iter().all(|hook| !hook.is_invalid());
     let cleanup_refused = !live && unhook(&mut hooks);
+    if !live {
+        tracing::warn!("the window in front isn't watched");
+    }
     let activations = live
         .then(|| ActivationListener::new(&ACTIVATED))
         .transpose()
@@ -228,17 +231,11 @@ unsafe extern "system" fn on_event(
         true
     });
     if invalidated {
-        let ahead = if event == EVENT_SYSTEM_DESKTOPSWITCH {
+        if event == EVENT_SYSTEM_DESKTOPSWITCH {
             super::typing::reset_foregrounds();
-            Front::Other
-        } else {
-            if event == EVENT_SYSTEM_FOREGROUND {
-                super::typing::foreground_event(window, event_time);
-            }
-            // Read on every event: one of ours that hides or goes sends no foreground event.
-            front(focus::foreground())
-        };
-        super::keys::foreground(ahead);
+        } else if event == EVENT_SYSTEM_FOREGROUND {
+            super::typing::foreground_event(window, event_time);
+        }
         report();
     }
 }
@@ -253,7 +250,6 @@ fn activated() {
             .is_some_and(|watch| watch.live && watch.foreground.current != current)
     });
     if unread {
-        super::keys::foreground(front(current));
         report();
     }
 }
@@ -278,6 +274,8 @@ fn front(window: HWND) -> Front {
     }
 }
 
+/// Reads what is in front, for plain Esc, the pump and the fullscreen report alike. Esc asks on
+/// every read: one of ours that hides or goes sends no foreground event.
 pub(super) fn report() {
     report_read(refresh_foreground);
 }
@@ -304,6 +302,9 @@ fn report_read(read: impl FnOnce(&mut Foreground) -> Option<()>) {
     }) else {
         return;
     };
+    if live {
+        super::keys::foreground(self::front(foreground.current));
+    }
     if let Some(process) = front {
         binding::tell(NativeEvent::Front(process.get(), at));
     }
@@ -597,9 +598,9 @@ mod tests {
         });
     }
 
-    /// Windows sends no event when a window that opened behind another first comes forward.
-    #[test]
-    fn the_shell_s_activation_prompts_a_read_only_when_no_event_did() {
+    /// A live watch while a drawing wants Esc, with the listener out of it, since its route borrows
+    /// the watch. `held` says whether the drawing has Esc.
+    fn over_a_drawing(run: impl FnOnce(&ActivationListener, &dyn Fn() -> bool)) {
         use super::super::keys::tests::{plain_id, ready, wired};
         use super::super::keys::{self, KeysUi};
         use crate::platform::shell::EscapeAsk;
@@ -609,23 +610,65 @@ mod tests {
             let ui = KeysUi::new().expect("wired");
             ui.escape.arm(HWND::default());
             keys::escape(EscapeAsk::Hold);
-            let ours = Window::top_level();
             start();
-            // Out of the watch, which its route borrows.
             let listener = WATCH
                 .with_borrow_mut(|watch| watch.as_mut().expect("watching").activations.take())
                 .expect("the dock's watch listens");
+            run(&listener, &|| plain_id(&ui.keys).is_some());
+            assert!(!stop().is_some_and(|summary| summary.cleanup_refused));
+        });
+    }
+
+    /// Windows sends no event when a window that opened behind another first comes forward.
+    /// Mutations: disconnect the listener; read on every message.
+    #[test]
+    fn the_shell_s_activation_prompts_a_read_only_when_no_event_did() {
+        over_a_drawing(|listener, held| {
+            let ours = Window::top_level();
+            super::super::keys::foreground(Front::Ours);
             WATCH.with_borrow_mut(|watch| {
                 watch.as_mut().expect("watching").foreground.current = ours.0;
             });
-            let read = || {
-                keys::foreground(Front::Ours);
-                listener.say(HSHELL_WINDOWACTIVATED);
-                plain_id(&ui.keys).is_some()
-            };
-            assert!(read(), "ours is no longer in front");
-            assert!(!read(), "that window was read already");
-            assert!(!stop().is_some_and(|summary| summary.cleanup_refused));
+            let reads = || WATCH.with_borrow(|watch| watch.as_ref().expect("watching").revision);
+            let before = reads();
+            listener.say(HSHELL_WINDOWACTIVATED);
+            assert!(held(), "ours is no longer in front");
+            assert_eq!(reads(), before + 1);
+            listener.say(HSHELL_WINDOWACTIVATED);
+            assert_eq!(reads(), before + 1, "that window was read already");
+        });
+    }
+
+    /// A display change reads the next window before its message comes, which then reads nothing.
+    /// Mutation: leave Esc out of the read.
+    #[test]
+    fn a_window_a_display_change_read_first_has_moved_esc_by_its_activation() {
+        over_a_drawing(|listener, held| {
+            super::super::keys::foreground(Front::Ours);
+            assert!(!held(), "ours in front holds no Esc for the drawing");
+            report();
+            listener.say(HSHELL_WINDOWACTIVATED);
+            assert!(held(), "ours is no longer in front");
+        });
+    }
+
+    /// Mutation: leave Esc out of the read.
+    #[test]
+    fn every_read_of_what_is_in_front_settles_who_has_esc() {
+        use windows::Win32::UI::WindowsAndMessaging::{SW_SHOWNA, ShowWindow};
+
+        over_a_drawing(|_, held| {
+            assert!(held(), "nothing of ours is in front");
+            let ours = Window::top_level();
+            // SAFETY: shows this thread's live test window on the test's own desktop.
+            let _was_shown = unsafe { ShowWindow(ours.0, SW_SHOWNA) };
+            report_read(|foreground| {
+                foreground.current = ours.0;
+                Some(())
+            });
+            assert!(!held(), "ours in front takes Esc itself");
+            report();
+            assert!(held(), "the drawing has Esc back");
         });
     }
 
