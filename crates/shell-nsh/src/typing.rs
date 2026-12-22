@@ -4,7 +4,7 @@
 
 use std::rc::Rc;
 
-use crate::platform::attach_view::{Attaching, image_row, picture_button, send_waits};
+use crate::platform::attach_view::{Attaching, image_row, picture_button, send_off};
 use crate::platform::box_editor::{BoxEditor, Phase};
 use crate::platform::shell::chat::compose::{self, Composer, Trailing};
 use crate::ui::{
@@ -787,19 +787,10 @@ fn send_row(
     let strings = catalog();
     let shows =
         move |end: Trailing| move || composer.with(|c| editor.draft.with(|d| c.trailing(d))) == end;
-    let waits = move || composer.with(|c| editor.draft.with(|d| send_waits(c, d)));
-    let sendable = move || {
-        admitted.get() && composer.with(|c| c.online && c.asking.is_none()) && waits().is_none()
-    };
+    let off = move || composer.with(|c| editor.draft.with(|d| send_off(c, d)));
+    let sendable = move || admitted.get() && off().is_none();
     let pick = compose.clone();
     let stop_with = compose;
-    let off = move || {
-        if composer.with(|c| c.online) {
-            waits()
-        } else {
-            Some(Text::MessageSendOffline)
-        }
-    };
     let send = compact(strings.get(Text::MessageSend), Kind::Primary, move || {
         !(shows(Trailing::Send)() && sendable())
     })

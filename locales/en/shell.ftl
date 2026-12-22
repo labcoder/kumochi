@@ -254,6 +254,7 @@ attach-off-model-unknown = Attach an image, unavailable until this chat's model 
 attach-off-no-model = Attach an image, unavailable until this chat has a model
 attach-off-text-only = Attach an image, unavailable because { $model } can't take images
 attach-off-preparing = Attach an image, unavailable while an image is being prepared
+attach-off-picking = Attach an image, unavailable while a file window is open
 attach-off-screen = Attach an image, unavailable while this message includes your screen
 # The system's file window: its title and the name of its file types.
 attach-window-title = Choose an image
@@ -268,6 +269,8 @@ attach-hint = Write a message to go with the image
 attach-ready = Image attached: { $file }. It goes to { $model } with your next typed message.
 attach-ready-unsure = Image attached: { $file }. It goes with your next typed message.
 message-send = Send
+message-send-asking = Send, unavailable until you answer the question above
+message-send-picking = Send, unavailable while you choose an image
 message-send-preparing = Send, unavailable until the image is ready
 message-send-choose = Send, unavailable until you choose an image or continue without it
 message-send-model-unknown = Send, unavailable until this chat's model is known

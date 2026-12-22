@@ -9,7 +9,7 @@ use std::rc::Rc;
 use kumochi_shell_core::attach::{AttachId, NoPick, Press};
 use kumochi_shell_core::strings::Text;
 use nsh_base::{button, theme};
-use nsh_core::LiveRegion;
+use nsh_core::{EllipsizeMode, LiveRegion};
 use nsh_core::element::desktop::{WindowRef, current_window};
 use nsh_core::element::{
     Accessible, Element, ElementRef, Interactive, IntoElement, Memo, ParentElement, SharedString,
@@ -17,7 +17,7 @@ use nsh_core::element::{
     request_animation_frame, stored, text, view, when,
 };
 
-use crate::platform::shell::chat::attach::{AttachInput, Chip};
+use crate::platform::shell::chat::attach::{AttachInput, Chip, ImageShown};
 use crate::platform::shell::chat::compose::{self, Composer};
 use crate::platform::shell::chat::pick::ModelShown;
 use crate::platform::typing_view::{BoxState, Presses};
@@ -31,9 +31,6 @@ use crate::ui::text::{body, note};
 use crate::ui::theme::{Size, length};
 use crate::words::catalog;
 
-/// The most of a file's name the chip shows; a longer one loses its middle, never its extension.
-const NAME_MAX: usize = 36;
-const NAME_TAIL: usize = 14;
 const GLYPH: f32 = 14.0;
 
 /// One host's image controls.
@@ -75,9 +72,7 @@ impl Attaching {
         let (composer, admitted) = (self.composer, self.admitted);
         move || {
             !admitted.get()
-                || composer.with(|c| {
-                    (c.image.as_ref()).is_none_or(|image| image.picking || image.off.is_some())
-                })
+                || composer.with(|c| c.image.as_ref().is_none_or(|image| pick_off(c, image).is_some()))
         }
     }
 
@@ -86,7 +81,9 @@ impl Attaching {
         let asked = self.composer.with_untracked(|c| {
             let ((slot, _), image) = (c.slot?, c.image.as_ref()?);
             let over = image.chip.as_ref().map(|(id, _)| *id);
-            (!image.picking && image.off.is_none()).then_some(AttachInput::Choose { slot, over })
+            pick_off(c, image)
+                .is_none()
+                .then_some(AttachInput::Choose { slot, over })
         });
         if let Some(asked) = asked
             && self.admitted.get_untracked()
@@ -191,13 +188,16 @@ fn image_chip(attaching: &Attaching, chip: Memo<Option<(AttachId, Chip)>>) -> Vi
     let composer = attaching.composer;
     let preparing = move || matches!(chip.get(), Some((_, Chip::Preparing)));
     let words = move || match chip.get() {
-        Some((_, Chip::Ready(name))) => cut(name.as_str()).into(),
+        Some((_, Chip::Ready(name))) => name.as_str().to_owned().into(),
         Some((_, Chip::Preparing)) => catalog().get(Text::AttachPreparing).into(),
         Some((_, Chip::Blocked(_))) | None => SharedString::default(),
     };
     let said = move || match chip.get() {
         Some((_, Chip::Ready(name))) => composer.with(|c| match &c.chip.model {
-            ModelShown::Model { name: model, .. } => catalog().attached(name.as_str(), Some(model)),
+            // Named only once the image would go: a model can show while its account is unsettled.
+            ModelShown::Model { name: model, .. } if c.seen().press == Press::Attached => {
+                catalog().attached(name.as_str(), Some(model))
+            }
             _ => catalog().attached(name.as_str(), None),
         }),
         Some((_, Chip::Preparing)) => catalog().get(Text::AttachPreparing),
@@ -236,7 +236,9 @@ fn image_chip(attaching: &Attaching, chip: Memo<Option<(AttachId, Chip)>>) -> Vi
             text(words)
                 .label(move || SharedString::from(said()))
                 .accessibility_live_region(|| LiveRegion::Polite)
+                // One line that loses its middle, so the extension stays.
                 .truncate()
+                .text_overflow(EllipsizeMode::Middle)
                 .flex_shrink(1.0)
                 .text_size(|| px(length(Size::TextCaption, 12.0)))
                 .line_height(|| px(length(Size::LeadingCaption, 16.0)))
@@ -307,6 +309,9 @@ fn spinner() -> impl IntoElement {
 fn blocked_line(attaching: &Attaching, chip: Memo<Option<(AttachId, Chip)>>) -> View {
     let (choose, leave, off) = (attaching.clone(), attaching.clone(), attaching.off());
     let composer = attaching.composer;
+    let why_off = move || {
+        composer.with(|c| (c.image.as_ref()).and_then(|image| pick_off(c, image)).unwrap_or_default())
+    };
     let why = move || match chip.get() {
         Some((_, Chip::Blocked(why))) => SharedString::from(catalog().get(why)),
         _ => SharedString::default(),
@@ -330,17 +335,19 @@ fn blocked_line(attaching: &Attaching, chip: Memo<Option<(AttachId, Chip)>>) -> 
                 .flex_wrap()
                 .gap(px(8.0))
                 .child(
-                    compact(catalog().get(Text::AttachChooseAgain), Kind::Secondary, off)
-                        .accessibility_label(move || {
-                            Some(SharedString::from(composer.with(|c| {
-                                if off() {
-                                    button_name(c)
-                                } else {
-                                    catalog().get(Text::AttachChooseAgain)
-                                }
-                            })))
-                        })
-                        .on_press(move || choose.choose()),
+                    view().tooltip(note(move || why_off().into())).child(
+                        compact(catalog().get(Text::AttachChooseAgain), Kind::Secondary, off)
+                            .accessibility_label(move || {
+                                let name = match why_off() {
+                                    why if why.is_empty() => {
+                                        catalog().get(Text::AttachChooseAgain)
+                                    }
+                                    why => why,
+                                };
+                                Some(SharedString::from(name))
+                            })
+                            .on_press(move || choose.choose()),
+                    ),
                 )
                 .child(
                     compact(catalog().get(Text::AttachContinue), Kind::Secondary, || {
@@ -357,12 +364,22 @@ fn blocked_line(attaching: &Attaching, chip: Memo<Option<(AttachId, Chip)>>) -> 
 
 /// What the picture button does, or why it can't.
 fn button_name(c: &Composer) -> String {
-    let image = c.image.as_ref();
-    catalog().get(match image.and_then(|image| image.off) {
-        None if image.is_some_and(|image| matches!(image.chip, Some((_, Chip::Ready(_))))) => {
-            Text::AttachReplace
-        }
-        None => Text::AttachOpen,
+    let Some(image) = &c.image else {
+        return String::new();
+    };
+    pick_off(c, image).unwrap_or_else(|| {
+        catalog().get(match image.chip {
+            Some((_, Chip::Ready(_))) => Text::AttachReplace,
+            _ => Text::AttachOpen,
+        })
+    })
+}
+
+/// Why no image can be chosen, if none can: what turns the buttons off, names them and is noted.
+fn pick_off(c: &Composer, image: &ImageShown) -> Option<String> {
+    let why = match image.off {
+        _ if image.picking => Text::AttachOffPicking,
+        None => return None,
         Some(NoPick::Offline) => Text::AttachOffOffline,
         Some(NoPick::Preparing) => Text::AttachOffPreparing,
         Some(NoPick::ModelUnknown) => Text::AttachOffModelUnknown,
@@ -373,31 +390,31 @@ fn button_name(c: &Composer) -> String {
                 ModelShown::Model { name, .. } => name.clone(),
                 other => chip_text(other),
             };
-            return catalog().with_model(Text::AttachOffTextOnly, &model);
+            return Some(catalog().with_model(Text::AttachOffTextOnly, &model));
         }
-    })
+    };
+    Some(catalog().get(why))
 }
 
-/// Why the box's image keeps Send from being pressed on `draft`, if it does.
-pub(crate) fn send_waits(c: &Composer, draft: &str) -> Option<Text> {
+/// Why Send can't be pressed on `draft`, if it can't: what turns it off, names it and is noted.
+pub(crate) fn send_off(c: &Composer, draft: &str) -> Option<Text> {
+    if !c.online {
+        return Some(Text::MessageSendOffline);
+    }
+    if c.asking.is_some() {
+        return Some(Text::MessageSendAsking);
+    }
     let image = c.image.as_ref()?;
-    match image.chip.as_ref()?.1 {
-        Chip::Preparing => Some(Text::MessageSendPreparing),
-        Chip::Blocked(_) => Some(Text::MessageSendChoose),
-        Chip::Ready(_) if image.press != Press::Attached => Some(Text::MessageSendModelUnknown),
-        Chip::Ready(_) => draft.trim().is_empty().then_some(Text::MessageSendNoWords),
+    match (&image.chip, image.press) {
+        (_, Press::Kept(_)) if image.picking => Some(Text::MessageSendPicking),
+        (Some((_, Chip::Preparing)), _) => Some(Text::MessageSendPreparing),
+        (Some((_, Chip::Blocked(_))), _) => Some(Text::MessageSendChoose),
+        (Some((_, Chip::Ready(_))), Press::Attached) => {
+            draft.trim().is_empty().then_some(Text::MessageSendNoWords)
+        }
+        (Some((_, Chip::Ready(_))), _) => Some(Text::MessageSendModelUnknown),
+        (None, _) => None,
     }
-}
-
-/// `name` without its middle when it's longer than the chip shows.
-fn cut(name: &str) -> String {
-    let count = name.chars().count();
-    if count <= NAME_MAX {
-        return name.to_owned();
-    }
-    let head = name.chars().take(NAME_MAX - NAME_TAIL - 1);
-    let tail = name.chars().skip(count - NAME_TAIL);
-    head.chain(['…']).chain(tail).collect()
 }
 
 #[cfg(test)]
