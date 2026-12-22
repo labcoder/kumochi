@@ -157,6 +157,7 @@ fn hook(first: u32, last: u32, process: u32) -> HWINEVENTHOOK {
 pub(super) fn stop() -> Option<Summary> {
     super::typing::reset_foregrounds();
     let mut watch = WATCH.take()?;
+    drop(watch.activations.take());
     let location_refused = !watch.location.retire();
     let cleanup_refused = unhook(&mut watch.hooks) || location_refused || watch.cleanup_refused;
     let gate = GATE_IDENTITY.then(|| {
