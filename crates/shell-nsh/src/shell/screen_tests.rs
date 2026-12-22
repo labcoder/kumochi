@@ -205,6 +205,62 @@ fn a_tasks_offer_lost_during_a_hold_sends_the_words_without_the_picture() {
     assert_eq!(counts(&told(&heard)), (0, 1));
 }
 
+/// The brain sends a catalog again when only its image answer changes: a hold keeps its screen
+/// and nothing is asked twice. Mutation: withdraw the offer on every catalog.
+#[test]
+fn a_catalog_resent_for_its_image_answer_keeps_a_holds_screen() {
+    let now = Instant::now();
+    let (mut shell, stage, heard, answer) = task_offer_request(now);
+    batch(&mut shell, [answer]);
+    let (join, _) = screen_hold(&mut shell, &stage, now);
+    let offer = shell.hold.gates.offer_now();
+    assert!(offer.is_some());
+    while heard.try_recv().is_ok() {}
+    let [_, resent] = defaulted(1, &luna());
+    let LinkEvent::Data {
+        generation,
+        message: DataToShell::Models {
+            connection, models, ..
+        },
+        bytes,
+    } = resent
+    else {
+        unreachable!("defaulted gives the catalog")
+    };
+    batch(
+        &mut shell,
+        [LinkEvent::Data {
+            generation,
+            message: DataToShell::Models {
+                connection,
+                models,
+                images: Some(vec![twin().slug]),
+            },
+            bytes,
+        }],
+    );
+    shell.chat_settle(now);
+    let takes = |model: ModelInfo| {
+        shell.prefs.takes_images(&ModelChoice {
+            model: model.slug,
+            effort: Effort::Low,
+            connection: ConnectionKind::ChatGpt,
+        })
+    };
+    assert_eq!([takes(luna()), takes(twin())], [Some(false), Some(true)]);
+    assert_eq!(shell.hold.gates.offer_now(), offer);
+    assert!(heard.try_recv().is_err(), "nothing is asked again");
+    release(&mut shell, ACROSS, now);
+    let excludes = snapshots(&mut shell, now);
+    land(&mut shell, excludes, now);
+    let exclude = drawing_exclude(&stage);
+    receipt(&mut shell, join, now);
+    drawing_excluded(&mut shell, &stage, exclude, now);
+    let lease = start(&mut shell).expect("the hold still starts its watch");
+    watch_started(&mut shell, lease, now);
+    assert_eq!(counts(&told(&heard)), (1, 1));
+}
+
 #[test]
 fn look_again_keeps_the_next_key_downs_screen_without_a_new_ask() {
     use kumochi_protocol::message::{ClaudeCodeView, ConnectionOp, ConnectionsView, KeyView};
@@ -416,6 +472,7 @@ fn defaulted(generation: u64, default: &ModelInfo) -> [LinkEvent; 2] {
     let models = DataToShell::Models {
         connection: ConnectionKind::ChatGpt,
         models: vec![luna(), twin()],
+        images: None,
     };
     [
         LinkEvent::Settings {
@@ -3934,6 +3991,7 @@ fn a_late_catalog_entry_asks_the_own_model_once_more() {
                 message: DataToShell::Models {
                     connection: ConnectionKind::ChatGpt,
                     models: vec![luna(), twin(), nova],
+                    images: None,
                 },
                 bytes: 0,
             })
