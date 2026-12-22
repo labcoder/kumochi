@@ -1226,7 +1226,12 @@ impl Runs {
     /// # Errors
     /// [`Refused`] says why it wouldn't be sent.
     pub fn pictured_turn(&self, text: &str) -> Result<u32, Refused> {
-        let turn = self.next_turn_with(text, PICTURED_OVERHEAD)?;
+        self.unasked_turn(text, PICTURED_OVERHEAD)
+    }
+
+    /// [`Runs::next_turn_with`], refused while a working task would have to be asked about.
+    fn unasked_turn(&self, text: &str, overhead: usize) -> Result<u32, Refused> {
+        let turn = self.next_turn_with(text, overhead)?;
         if self.hold_warning().is_some() {
             return Err(Refused::Busy);
         }
