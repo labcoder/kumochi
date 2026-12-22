@@ -1,4 +1,4 @@
-// Modified for Kumochi: sensitive inputs (docs/development/shell-nsh.md).
+// Modified for Kumochi: sensitive inputs; a contrast theme's selection colors (docs/development/shell-nsh.md).
 //! A windowless RichEdit control: the text services of `msftedit.dll`
 //! (`ITextServices2`, the editor Office and Windows' own windowless text
 //! boxes are built on) behind a text host of ours (`ITextHost2`).
@@ -1789,7 +1789,9 @@ unsafe extern "system" fn tx_get_para_format(this: This, out: *mut *const PARAFO
 unsafe extern "system" fn tx_get_sys_color(this: This, index: i32) -> COLORREF {
     // COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT.
     // SAFETY: a live host.
-    if let Some((back, text)) = unsafe { host(this) }.props.borrow().highlight {
+    let highlight = unsafe { host(this) }.props.borrow().highlight;
+    // A contrast theme's own pair wins over the field's.
+    if let Some((back, text)) = highlight.filter(|_| !crate::system::high_contrast()) {
         match index {
             13 => return back,
             14 => return text,

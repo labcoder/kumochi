@@ -28,6 +28,7 @@ use crate::connections::records::Account;
 use crate::connections::vault::Vault;
 use crate::context::{Geometry, InputItem, Jpeg, ModelRequest, Origin, Role, Screen, tools};
 use crate::dispatch::{MAX_ARGS, validate_draw};
+use crate::drawing::stored_item;
 use crate::engines::responses::{Round, body, wipe_images};
 use crate::engines::{CallId, Finish, Opaque, ToolName, TurnEvent};
 use crate::platform::credential::admitted_store;
@@ -379,7 +380,7 @@ impl Session<'_> {
             reply
                 .items
                 .into_iter()
-                .map(|(_, item)| InputItem::Native(item)),
+                .map(|(_, item)| InputItem::Native(stored_item(item))),
         );
         next.input.push(InputItem::FunctionOutput {
             call,

@@ -231,7 +231,7 @@ fn going_live_retires_the_held_frame_queue_off_the_caller() {
         crate::allocation::usage(|| data(&mut presenter, other_layout(scene), now));
     let largest = crate::allocation::largest_release();
     let effects = effects.expect("an unpreparable batch goes live at once");
-    assert_eq!(controls(&effects), [&clear_drawing(vec![scene])]);
+    assert_eq!(controls(&effects), [&clear_scenes(vec![scene])]);
     assert!(
         presenter.held.is_empty(),
         "going live applies every held frame"
@@ -255,7 +255,7 @@ fn a_source_for_another_layout_version_drops_on_the_dropper() {
     let owners = Arc::strong_count(&probe);
     let release = hold_dropper();
     let effects = data(&mut presenter, frame, now).expect("an unpreparable batch");
-    assert_eq!(controls(&effects), [&clear_drawing(vec![scene])]);
+    assert_eq!(controls(&effects), [&clear_scenes(vec![scene])]);
     assert_eq!(
         Arc::strong_count(&probe),
         owners + 1,

@@ -457,8 +457,13 @@ pub enum Input {
         /// The run.
         run: RunId,
     },
-    /// The shell cleared these scenes locally.
+    /// The user cleared these scenes, and draw calls that have stored no step end with them.
     Clear {
+        /// The scenes, at most four.
+        scenes: Vec<SceneId>,
+    },
+    /// The shell cleared exactly these scenes on its own.
+    ClearScenes {
         /// The scenes, at most four.
         scenes: Vec<SceneId>,
     },
@@ -1670,18 +1675,16 @@ impl Coordinator {
                 }
             }
             Input::Clear { scenes } => {
-                if let Some(carried) = self
-                    .current
-                    .live_mut()
-                    .and_then(|run| run.key_digest.as_mut())
-                    && carried
-                        .scenes
-                        .iter()
-                        .any(|held| scenes.contains(&held.scene))
-                {
-                    carried.revoked = true;
-                }
+                self.revoke_key_digest(&scenes);
                 self.drawing_clear(scenes.clone(), &mut effects);
+                self.clear(&scenes, &mut effects);
+            }
+            Input::ClearScenes { scenes } => {
+                self.revoke_key_digest(&scenes);
+                let input = crate::drawing::Input::ClearScenes {
+                    scenes: scenes.clone(),
+                };
+                self.drawing_input(input, &mut effects)?;
                 self.clear(&scenes, &mut effects);
             }
             Input::ScenesCleared { scenes, ok: true } => self.cleared(&scenes),

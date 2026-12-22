@@ -136,11 +136,14 @@ pub(super) enum Cut {
     Applied,
 }
 
-/// Effects in order, with the clears gathered into as few `ClearDrawing`s as possible.
+/// Effects in order, with the clears gathered into as few messages as possible.
 #[derive(Default)]
 pub(super) struct Out {
     pub(super) effects: Vec<Effect>,
     pub(super) clear: Vec<SceneId>,
+    /// The clears gathered are the user's Esc or Stop, so they go as `ClearDrawing`, which also
+    /// ends drawings that haven't begun; the shell's own go as `ClearScenes`, which doesn't.
+    pub(super) asked: bool,
 }
 
 impl Out {
@@ -153,10 +156,14 @@ impl Out {
     pub(super) fn flush(&mut self) {
         self.clear.sort_unstable();
         self.clear.dedup();
+        let asked = std::mem::take(&mut self.asked);
         for scene_ids in self.clear.chunks(MAX_VISIBLE_SCENES) {
             let scene_ids = scene_ids.to_vec();
-            self.effects
-                .push(Effect::Control(ControlToBrain::ClearDrawing { scene_ids }));
+            self.effects.push(Effect::Control(if asked {
+                ControlToBrain::ClearDrawing { scene_ids }
+            } else {
+                ControlToBrain::ClearScenes { scene_ids }
+            }));
         }
         self.clear.clear();
     }

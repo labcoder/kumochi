@@ -848,8 +848,12 @@ impl Drawing {
                 LAYOUT_VERSION,
             )
         };
+        let screen = self.calls[at].picture.is_some();
+        if screen {
+            kumochi_scene::screen::check_authored_style(&step)?;
+        }
         let step = Arc::new(step);
-        let stored = if self.calls[at].picture.is_some() {
+        let stored = if screen {
             Arc::new(without_boxes(&step))
         } else {
             Arc::clone(&step)

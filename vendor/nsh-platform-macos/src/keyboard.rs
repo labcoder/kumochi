@@ -1,4 +1,4 @@
-// Modified for Kumochi: isolate sensitive keystrokes (docs/development/shell-nsh.md).
+// Modified for Kumochi: isolate sensitive keystrokes; apply waiting batches before a typed key (docs/development/shell-nsh.md).
 //! Raw hardware key transitions for focused custom views: `on_key_down` /
 //! `on_key_up`, and the capture rules mounted on them
 //! (`capture_keys`, `ViewProps::key_capture`).
@@ -70,9 +70,11 @@ use nsh_core::{
     keymap::Keystroke,
     platform::{InputModality, Os},
 };
-use objc2::{rc::Retained, runtime::AnyObject};
-use objc2_app_kit::{NSEvent, NSEventMask, NSEventModifierFlags, NSEventType, NSView, NSWindow};
-use objc2_foundation::NSString;
+use objc2::{ClassType, rc::Retained, runtime::AnyObject};
+use objc2_app_kit::{
+    NSEvent, NSEventMask, NSEventModifierFlags, NSEventType, NSTextView, NSView, NSWindow,
+};
+use objc2_foundation::{NSObjectProtocol, NSString};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::{surface::Surface, view::NshView};
@@ -188,12 +190,30 @@ impl KeyboardState {
 }
 
 /// The monitor's decision: whether `event` is consumed.
-fn press(surface: &Rc<Surface>, event: &NSEvent) -> bool {
+pub(crate) fn press(surface: &Rc<Surface>, event: &NSEvent) -> bool {
     match event.r#type() {
         NSEventType::KeyDown => {
-            let owner = event
-                .window(surface.mtm)
-                .and_then(|w| crate::text_input::sensitive_focused(&w));
+            let window = event.window(surface.mtm);
+            // A typing key goes where the batches waiting for a frame leave
+            // the focus. A secret field or a composition keeps it as it is,
+            // and its characters are not read for this. Space counts only
+            // while a text field has the keyboard.
+            let space = is_space(event) && window.as_deref().is_some_and(text_field_focused);
+            if surface.waiting()
+                && window.as_ref().is_none_or(|w| {
+                    crate::text_input::sensitive_focused(w).is_none() && !crate::keymap::composing(w)
+                })
+                && (space || types_text(event))
+            {
+                surface.apply_waiting();
+                // Never a press of a control the batches just focused, unseen:
+                // its release and repeats go with it.
+                if space && !window.as_deref().is_some_and(text_field_focused) {
+                    surface.keyboard.sensitive.borrow_mut().insert(SPACE, None);
+                    return true;
+                }
+            }
+            let owner = window.and_then(|w| crate::text_input::sensitive_focused(&w));
             match surface
                 .keyboard
                 .down(event.keyCode(), event.isARepeat(), owner)
@@ -821,6 +841,19 @@ fn printable(characters: Option<Retained<NSString>>) -> Option<String> {
 
 /// AppKit's virtual key code of the space bar.
 const SPACE: u16 = 49;
+
+/// Whether a text field has `window`'s keyboard.
+fn text_field_focused(window: &NSWindow) -> bool {
+    crate::popup::focus_window(window)
+        .firstResponder()
+        .is_some_and(|r| r.isKindOfClass(NSTextView::class()))
+}
+
+/// The space bar with no Command or Control held.
+fn is_space(event: &NSEvent) -> bool {
+    let held = NSEventModifierFlags::Command | NSEventModifierFlags::Control;
+    event.keyCode() == SPACE && !event.modifierFlags().intersects(held)
+}
 
 /// AppKit's virtual key code of Caps Lock (`kVK_CapsLock`).
 const CAPS_LOCK: u16 = 57;
