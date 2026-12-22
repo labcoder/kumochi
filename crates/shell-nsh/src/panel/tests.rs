@@ -1488,7 +1488,7 @@ pub(super) fn activate_tab(core: &mut Core<TextEngine>, id: NodeId) {
 
 #[test]
 fn settings_sidebar_reveals_each_section_at_large_text() {
-    use nsh_core::tailwind::state::{FOCUS_VISIBLE, FOCUSED};
+    use nsh_core::{platform::InputModality, tailwind::state::FOCUSED};
 
     let extent = size(px(520.0), px(480.0));
     let mut core = Core::new(TextEngine::default(), extent);
@@ -1546,20 +1546,23 @@ fn settings_sidebar_reveals_each_section_at_large_text() {
             })
             .expect("the selected tab stays mounted");
         assert!(selected.accessibility.state.selected && selected.focus_stop(true));
-        core.set_states(tab, FOCUSED | FOCUS_VISIBLE);
+        core.set_input_modality(InputModality::Keyboard);
+        core.set_states(tab, FOCUSED);
         items.extend(turn(&mut core));
-        assert!(
+        assert_eq!(
             items.iter().rev().find_map(|item| match item {
                 MountItem::ViewStyle { id, style } if *id == tab =>
                     Some(style.outline.is_visible()),
                 _ => None,
-            }) == Some(true)
+            }),
+            Some(true),
+            "{name} draws the keyboard focus ring"
         );
         for from in [px(0.0), scroll.map_or(px(0.0), |(_, end)| end)] {
             reveal_settings_tab(&mut core, scroll, panel, tab, from, name, ring);
         }
         core.set_states(tab, 0);
-        items.extend(turn(&mut core));
+        items.extend(next_frame(&mut core));
     }
 }
 
