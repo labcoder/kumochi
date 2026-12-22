@@ -1,6 +1,9 @@
 //! What was said to a model on this computer, in the requests a cloud model is really sent.
 
-use kumochi_protocol::message::{ConnectionKind, Effort, LocalModelId, ModelChoice, ModelSlug};
+use kumochi_protocol::message::{
+    ConnectionKind, DeliveryProof, Effort, EventId, HistoryFailure, HistoryFailureCause,
+    LocalModelId, ModelChoice, ModelSlug, RepeatHow,
+};
 
 use super::*;
 use crate::connections::anthropic::tls;
@@ -11,6 +14,7 @@ use crate::store::{EventKind, LocalBind, LocalClaim, NewEvent, RunEnd};
 
 /// In every word a local model was told or said, and in every word of unknown origin.
 const KEPT: &str = "zqxkept";
+const TAG: ConnectionTag = ConnectionTag(7);
 const MAIN: ThreadId = ThreadId(1);
 const LOCAL_TASK: ThreadId = ThreadId(2);
 const CLOUD_TASK: ThreadId = ThreadId(3);
@@ -24,8 +28,8 @@ fn answered(text: &str) -> [NewEvent<'_>; 1] {
     }]
 }
 
-/// Stores one ended local run in `thread`, with a drawing round, a drawing on screen and an answer.
-fn local_run(store: &mut Store, thread: ThreadId, title: Option<&str>, run: RunId) {
+/// Stores a turn in `thread` for the local server whose tag is [`TAG`].
+fn local_turn(store: &mut Store, thread: ThreadId, title: Option<&str>, run: RunId) {
     let model = LocalModelId::new("m").expect("id");
     let slug = ModelSlug::new("local-m").expect("slug");
     let default = ModelChoice {
@@ -33,9 +37,8 @@ fn local_run(store: &mut Store, thread: ThreadId, title: Option<&str>, run: RunI
         effort: Effort::Low,
         connection: ConnectionKind::LocalChat,
     };
-    let tag = ConnectionTag(7);
     let claim = LocalClaim {
-        tag,
+        tag: TAG,
         endpoint: "127.0.0.1:1",
         model: &model,
         slug: &slug,
@@ -48,12 +51,18 @@ fn local_run(store: &mut Store, thread: ThreadId, title: Option<&str>, run: RunI
             .expect("stored"),
         LocalBind::Bound
     );
+}
+
+/// Stores one ended local run in `thread`, with a drawing round, a drawing on screen, a working
+/// note and an answer.
+fn local_run(store: &mut Store, thread: ThreadId, title: Option<&str>, run: RunId) {
+    local_turn(store, thread, title, run);
     let call = json!({"id":"call_0","type":"function",
         "function":{"name":"draw","arguments":format!("{{\"{KEPT}\":1}}")}});
     store
         .append_round(
             (thread, run),
-            Route::local(tag),
+            Route::local(TAG),
             Some(&format!("{KEPT} round")),
             &[Opaque::new(call.to_string().into_bytes()).expect("small")],
             &[(
@@ -84,9 +93,15 @@ fn local_run(store: &mut Store, thread: ThreadId, title: Option<&str>, run: RunI
             protected: true,
         })
         .expect("a drawing");
-    let said = format!("{KEPT} answer shared");
+    let (note, said) = (format!("{KEPT} note"), format!("{KEPT} answer shared"));
+    let [answer] = answered(&said);
+    let note = NewEvent {
+        kind: EventKind::Note,
+        text: Some(&note),
+        body: None,
+    };
     store
-        .end_run(thread, run, &answered(&said), RunEnd::Done)
+        .end_run(thread, run, &[note, answer], RunEnd::Done)
         .expect("ended");
 }
 
@@ -288,6 +303,95 @@ async fn a_summary_is_never_asked_for_with_local_words_in_it() {
     assert_eq!(sent.len(), 3, "the turn, the summary and the next turn");
     assert!(sent[1].contains("cloudlater ask"), "{}", sent[1]);
     assert!(sent[2].contains("Synthetic summary."), "{}", sent[2]);
+}
+
+/// A failed local turn that Kumo's chat offers to send again, and a turn typed into a task of
+/// unknown origin, send a cloud model nothing; the turn after them carries neither.
+#[tokio::test]
+async fn a_repeat_or_an_unknown_task_sends_a_cloud_model_nothing() {
+    let scratch = Scratch::new("local-words-repeat");
+    let last = seeded_history(&scratch);
+    let event = {
+        let mut store = Store::open(&scratch.db()).expect("store");
+        store.recover().expect("recover");
+        local_turn(&mut store, MAIN, None, RunId(last + 1));
+        let failed = RunEnd::Failed(crate::store::Failure::Connection(HistoryFailure {
+            cause: HistoryFailureCause::AnthropicCredit,
+            delivery: DeliveryProof::NotSent,
+        }));
+        store
+            .end_run(MAIN, RunId(last + 1), &[], failed)
+            .expect("ended");
+        store
+            .conn_for_tests()
+            .query_row(
+                "SELECT max(id) FROM events WHERE kind = 'user'",
+                [],
+                |row| row.get::<_, i64>(0),
+            )
+            .expect("the turn")
+    };
+    let store = seed_key(&scratch);
+    let catalog = json!({"data":[{"type":"model","id":MODEL,"display_name":"Synthetic model"}],"has_more":false});
+    let peer = Scripted(Arc::new(Mutex::new(Script {
+        responses: [
+            http("application/json", &catalog.to_string()),
+            answers("Done."),
+        ]
+        .into(),
+        ..Script::default()
+    })));
+    let mut brain = replay_brain(&scratch, store, peer.clone(), 1);
+    let ((control, data), mut shell) = duplex();
+    let mut tap = Tap::from_env();
+    let typed = |turn, thread| DataToBrain::TextSubmit {
+        turn,
+        screen: ScreenChoice::None,
+        thread: Some(thread),
+        text: "now".into(),
+    };
+    let repeat = DataToBrain::Repeat {
+        turn: 1,
+        thread: MAIN,
+        event: EventId(event.cast_unsigned()),
+        how: RepeatHow::TryAgain,
+        working: None,
+    };
+    let client = async {
+        while !matches!(shell.next_control().await.expect("control"),
+            Some(ControlToShell::Connections(view)) if view.anthropic == KeyView::Ready)
+        {}
+        while !matches!(shell.data().await, DataToShell::Models { .. }) {}
+        for (message, ends) in [
+            (repeat, Phase::Failed),
+            (typed(2, UNKNOWN_TASK), Phase::Failed),
+            (typed(3, MAIN), Phase::Done),
+        ] {
+            let frame = frame::encode(&message, Pipe::Data).expect("encodes");
+            shell.data_out.write_all(&frame).await.expect("submitted");
+            loop {
+                match shell.state().await.1 {
+                    Phase::Thinking | Phase::Answering => {}
+                    phase => {
+                        assert_eq!(phase, ends, "{message:?}");
+                        break;
+                    }
+                }
+            }
+        }
+        drop(shell);
+    };
+    let (ended, ()) = timeout(PATIENCE, async {
+        tokio::join!(brain.serve(control, data, &mut tap), client)
+    })
+    .await
+    .expect("routed runtime finishes");
+    assert_eq!(ended, Ended::Lost);
+    brain.close().await;
+    let sent = posted(&peer);
+    keeps_quiet(&sent);
+    assert_eq!(sent.len(), 1, "only the typed turn is sent");
+    assert!(sent[0].contains("cloudbefore ask"), "{}", sent[0]);
 }
 
 fn posted(peer: &tls::Scripted) -> Vec<String> {
