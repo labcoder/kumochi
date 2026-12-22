@@ -9,7 +9,7 @@ use super::{
     R, S, T, ack, commit_in_scene, committed, delta, draw_call, draw_step, end_run,
     end_run_clearing, engine, run_end, started, state, step,
 };
-use crate::coordinator::{Coordinator, Effect, Input, StoreOp};
+use crate::coordinator::{Coordinator, Effect, Input, SendKey, StoreOp};
 use crate::engines::{Finish, TurnEvent};
 use crate::store::{Failure, Interruption, RunEnd, SceneState, SceneTarget};
 
@@ -320,6 +320,9 @@ fn a_stop_drops_steps_waiting_for_the_scene_and_the_run_settles() {
 #[test]
 fn a_replacement_drops_steps_waiting_for_the_scene_and_the_run_settles() {
     let (mut core, mut effects) = waiting();
+    let key = SendKey::Build(super::engine_key(&core, R));
+    core.handle(Input::SendReady { key, hold: None })
+        .expect("current");
     let next = core
         .handle(Input::Turn {
             turn: 1,
