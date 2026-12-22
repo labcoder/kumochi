@@ -51,15 +51,17 @@ pub(crate) fn under(list: &[Listed], own: i32, point: [f64; 2]) -> Option<Listed
     })
 }
 
-/// The ordinary window directly above window `number` in a list that runs front to back; none
-/// when it's the frontmost one or isn't listed. A window of ours placed above a host is seen
-/// here until the host comes forward over it.
-pub(crate) fn above(list: &[Listed], number: u32) -> Option<u32> {
+/// The nearest ordinary window of process `own` in front of window `number`, in a list that
+/// runs front to back; none when no window of ours is in front of it or it isn't listed. A
+/// window of ours placed above a host is seen here until the host comes forward over it,
+/// whatever stands between the two: a window the system keeps directly above a host, as it
+/// does while the host is recorded or shared, comes forward with it and says nothing.
+pub(crate) fn ours_above(list: &[Listed], number: u32, own: i32) -> Option<u32> {
     let at = list.iter().position(|window| window.number == number)?;
     list[..at]
         .iter()
         .rev()
-        .find(|window| window.layer == 0 && window.on_screen)
+        .find(|window| window.layer == 0 && window.on_screen && window.owner == own)
         .map(|window| window.number)
 }
 
@@ -180,7 +182,7 @@ enum Sight {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Follow {
     sight: Sight,
-    /// The ordinary window directly above it when last seen on screen.
+    /// The nearest window of ours in front of it when last seen on screen.
     above: Option<u32>,
     space: Option<Instant>,
     lively: Option<Instant>,
@@ -194,7 +196,8 @@ pub(crate) struct Follow {
 pub(crate) const REST: Duration = Duration::from_millis(250);
 
 impl Follow {
-    /// A watch that starts on a listed window, as first seen, with the window directly `above`.
+    /// A watch that starts on a listed window, as first seen, with the nearest window of ours
+    /// `above` it.
     pub(crate) fn new(first: &Listed, above: Option<u32>, now: Instant) -> Self {
         Self {
             sight: if first.on_screen {
@@ -232,8 +235,8 @@ impl Follow {
     }
 
     /// One poll: `seen` is the window's entry now, none once it's unlisted or another process's,
-    /// and `above` the ordinary window directly above it. A change of either is told as a move:
-    /// the host came forward, or went behind another window.
+    /// and `above` the nearest window of ours in front of it. A change of either is told as a
+    /// move: the host came forward over ours, or ours is in front of it again.
     #[expect(
         clippy::float_cmp,
         reason = "both are the list's own numbers, so any difference is a move"
@@ -284,7 +287,7 @@ impl Follow {
 mod tests {
     use std::time::{Duration, Instant};
 
-    use super::{Follow, LIVELY, Listed, SPACE_GRACE, above, facts, shown, under};
+    use super::{Follow, LIVELY, Listed, SPACE_GRACE, facts, ours_above, shown, under};
     use crate::platform::host::{Facts, HostChange, PhysicalRect};
     use crate::presence::desktop::{Desktop, Screen};
 
@@ -436,31 +439,61 @@ mod tests {
         );
     }
 
-    /// Front to back: a banner on a higher layer, ours, an off-screen window, the host, another.
-    /// Mutations: take the banner; take the off-screen window; take the one behind.
+    /// Front to back: a banner of ours on a higher layer, another app's window, two of ours, one
+    /// of ours that's off screen, a small window the host's app keeps over the host, and the
+    /// host. Mutations: take the window directly above whoever owns it; take the banner; take
+    /// the off-screen window; take the farthest of ours; take one behind.
     #[test]
-    fn the_window_directly_above_is_the_nearest_ordinary_one_in_front() {
+    fn the_nearest_window_of_ours_in_front_is_found_past_what_stands_between() {
         let list = [
-            window(1, 8, 25, AT),
-            window(2, 7, 0, AT),
+            window(1, 7, 25, AT),
+            window(2, 10, 0, AT),
+            window(3, 7, 0, AT),
+            window(4, 7, 0, AT),
             Listed {
                 on_screen: false,
-                ..window(3, 9, 0, AT)
+                ..window(5, 7, 0, AT)
             },
-            window(4, 9, 0, AT),
-            window(5, 10, 0, AT),
+            window(6, 9, 0, AT),
+            window(7, 9, 0, AT),
+            window(8, 7, 0, AT),
         ];
-        assert_eq!(above(&list, 4), Some(2));
-        assert_eq!(above(&list, 5), Some(4));
-        assert_eq!(above(&list, 2), None, "only the banner is in front of it");
-        assert_eq!(above(&list, 6), None, "not listed");
-        assert_eq!(above(&[], 4), None);
+        assert_eq!(ours_above(&list, 7, 7), Some(4));
+        assert_eq!(ours_above(&list, 2, 7), None, "only the banner is in front");
+        assert_eq!(ours_above(&list, 7, 11), None, "nothing of that app's");
+        assert_eq!(ours_above(&list, 99, 7), None, "not listed");
+        assert_eq!(ours_above(&[], 7, 7), None);
     }
 
-    /// The host comes forward over a window of ours, and is put back under it: each is told
-    /// once though the host never moved. Mutation: tell only a change of bounds.
+    /// A recorded host has a small window of its own app directly above it, which comes
+    /// forward with it. The raise is still told, since ours is no longer in front, and so is
+    /// ours going back in front. Mutation: watch the window directly above the host.
     #[test]
-    fn a_watch_tells_a_change_of_what_is_directly_above() {
+    fn a_host_coming_forward_with_its_own_window_over_it_is_told() {
+        let start = Instant::now();
+        let (host, button, ours, other) = (
+            window(4, 9, 0, AT),
+            window(5, 9, 0, AT),
+            window(2, 7, 0, AT),
+            window(6, 10, 0, AT),
+        );
+        let placed = [other, ours, button, host];
+        let raised = [button, host, other, ours];
+        let covered = [other, button, host, ours];
+        let mut follow = Follow::new(&host, ours_above(&placed, 4, 7), start);
+        let mut look = |list: &[Listed]| follow.poll(Some(&host), ours_above(list, 4, 7), start);
+        assert_eq!(look(&placed), None);
+        assert_eq!(look(&raised), Some(HostChange::Moved), "ours is under it");
+        assert_eq!(look(&raised), None, "told once");
+        assert_eq!(look(&covered), None, "another window came over both");
+        assert_eq!(look(&placed), Some(HostChange::Moved), "ours is in front");
+        assert_eq!(look(&placed), None);
+    }
+
+    /// What is in front of the host changes while the host stays still: each change is told
+    /// once. Mutation: tell only a change of bounds.
+    #[test]
+    fn a_watch_tells_a_change_of_what_is_in_front() {
         let start = Instant::now();
         let still = window(4, 9, 0, AT);
         let mut follow = Follow::new(&still, Some(2), start);
@@ -479,7 +512,7 @@ mod tests {
         assert_eq!(
             follow.poll(Some(&still), Some(5), start),
             Some(HostChange::Moved),
-            "another window is directly above it now"
+            "another window of ours is the nearest now"
         );
         assert_eq!(follow.poll(Some(&still), Some(5), start), None);
     }

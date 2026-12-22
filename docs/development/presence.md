@@ -1305,7 +1305,10 @@ C2b-2's carry calls them; kumo.md, "The carry", says how.
   that a button went down, never where, and never a key. shortcut: a window moved or raised by
   the keyboard or by another app is seen up to a quarter of a second late.
 - A closed Mac window leaves the list, and on macOS 26.5 so do a minimized one and the windows
-  of an app hidden with Command-H, within 20 ms (measured), so each is `Gone` at the next look.
+  of an app hidden with Command-H, so each is `Gone` at the first look that finds it unlisted,
+  with no second wait. A hidden app's windows leave within 20 ms (measured). A closing or
+  minimizing window stays listed for about 0.3 s while the system fades or shrinks it
+  (measured), and its changing bounds are told as `Moved` until it leaves.
   While a Space slides away its windows are still on screen for a moment with their title
   bars on no display; `read` answers `Covered` for that too, so a Space switch never reads as
   gone. A window that stays listed but leaves the screen is told as `Moved`, and `read` answers
@@ -1332,10 +1335,18 @@ C2b-2's carry calls them; kumo.md, "The carry", says how.
 - On the Mac `place_above` is `orderWindow(.above, relativeTo:)` with the host's window number
   (`platform/macos/above.rs`), which works across apps with no permission and changes neither
   the front app nor the key window (measured on macOS 26.5). The watch's look reads the
-  on-screen list once, about 0.3 ms, for both the host's entry and the ordinary window directly
-  above it, and tells `Moved` when either changes. So a host raised by a click is seen at the
+  on-screen list once, about 0.3 ms, for both the host's entry and the nearest window of ours in
+  front of it, and tells `Moved` when either changes. So a host raised by a click is seen at the
   screen's rate, since the press starts the fast looks, and our window can be under it for a
   frame; a host raised by the keyboard or another app is seen within a quarter of a second.
+  The look asks for a window of ours in front, not for the window directly above: while a host
+  is recorded or shared, macOS keeps a small window of the host's app directly above it, which
+  comes forward with it (measured on macOS 26.5), so the window directly above says nothing of
+  a raise. For the same reason `place_above` orders nothing while ours is the nearest of ours
+  in front of the host, whatever stands between the two, and never fights for the place
+  directly above. shortcut: another app's window that ends up between ours and the host, as
+  when all our windows are brought forward at once, covers the host and not ours until the
+  host is next raised.
 - `presence::perch::caption` applies §10.4's caption rules. When the reported title bar and
   buttons agree, the caption is the bar left of the leftmost exclusion. Otherwise it's the
   standard band, scaled from host units by `monitor_dpi / layout_dpi` and rounded up, cut to the

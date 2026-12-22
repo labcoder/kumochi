@@ -202,9 +202,11 @@ pub fn watch_host(
 
 /// Puts our own window `own` (its handle on Windows, its window number on the Mac) directly
 /// above host `id` in the stacking order, so whatever covers the host covers it too. It never
-/// activates or focuses a window, and does nothing when ours is already there. Our window must
-/// be an ordinary one, not floating above the others. The system doesn't keep it there when the
-/// host comes forward: the watch tells a [`HostChange::Moved`] then, and this is called again.
+/// activates or focuses a window, and does nothing when ours is already there; on the Mac
+/// that is while ours is in front of the host, whatever the system keeps between the two. Our
+/// window must be an ordinary one, not floating above the others. The system doesn't keep it
+/// there when the host comes forward: the watch tells a [`HostChange::Moved`] then, and this is
+/// called again.
 ///
 /// # Errors
 /// [`AboveError`] when our window isn't found or can't go there; it stays where it was.

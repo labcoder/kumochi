@@ -31,7 +31,7 @@ use objc2_foundation::{NSDate, NSTimer};
 
 use super::desktop::{Observer, screens};
 use crate::platform::host::{HostChange, HostFacts, HostId, Label, Reading, WatchError, WatchGen};
-use crate::platform::mac_host::{Follow, Listed, REST, above, facts, shown, under};
+use crate::platform::mac_host::{Follow, Listed, REST, facts, ours_above, shown, under};
 use crate::presence::desktop::Desktop;
 
 /// Looks a second while a window may be changing, on a screen that doesn't say its own rate.
@@ -75,7 +75,7 @@ pub(crate) fn read(id: HostId) -> Option<Reading> {
 }
 
 /// Looks at host `id` and tells `heard` what changed, tagged `w`, until dropped: its bounds,
-/// whether it's on screen, and which window is directly above it. It looks every
+/// whether it's on screen, and which window of ours is the nearest in front of it. It looks every
 /// [`REST`] while nothing changes, and at the main screen's rate while a mouse button is
 /// down and for half a second after a press, a new front app, a Space change or a change told.
 /// Fails closed off the main thread or when the window isn't listed now.
@@ -214,12 +214,13 @@ fn app_name(process: i32) -> Label {
     Label::new(&name.encode_utf16().collect::<Vec<_>>())
 }
 
-/// One look for a watch: window `id`'s entry, and the ordinary window directly above it while
-/// it's on screen. One read of the on-screen list answers both; off screen, the window is read
-/// alone.
+/// One look for a watch: window `id`'s entry, and the nearest window of ours in front of it
+/// while it's on screen. One read of the on-screen list answers both; off screen, the window is
+/// read alone.
 pub(super) fn looked(id: HostId) -> Option<(Listed, Option<u32>)> {
     let number = u32::try_from(id.window).ok()?;
     let owner = i32::try_from(id.process).ok()?;
+    let own = i32::try_from(std::process::id()).ok()?;
     let list = CGWindowListCopyWindowInfo(
         CGWindowListOption::OptionOnScreenOnly | CGWindowListOption::ExcludeDesktopElements,
         0,
@@ -229,7 +230,7 @@ pub(super) fn looked(id: HostId) -> Option<(Listed, Option<u32>)> {
         .iter()
         .find(|window| window.number == number && window.owner == owner && window.layer == 0)
     {
-        Some(window) => Some((*window, above(&list, number))),
+        Some(window) => Some((*window, ours_above(&list, number, own))),
         None => one(id).map(|window| (window, None)),
     }
 }
