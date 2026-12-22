@@ -249,6 +249,12 @@ semantic admission still refuses them.
   Ordinary overlays and stored record formats are unchanged. An old screen step still
   decodes but must meet this rule if admitted again. The restriction does not make a label
   trustworthy. A box target is the only position a screen scene holds.
+- **New model steps.** After shared admission, `screen::check_authored_style` refuses populated
+  highlight `pad` and highlight or callout `opacity` with `Unsupported` at `put[i].pad` or
+  `put[i].opacity`. Omitted and null fields leave the designer defaults. This applies to new
+  steps in complete and streamed Screen calls, including continuations. No refused step reaches
+  layout, storage, or the shell, and previously committed marks stay. Ordinary drawings and the
+  admission and geometry of old records during replay are unchanged.
 - **Dressing** (`layout::screen`). Chrome is sized in logical pixels: the stamp gives
   logical pixels per canvas unit, at most `MAX_SCREEN_SCALE` (4). The numbers are the
   designer's (the marks board's "The numbers"); the ring's ellipse is drawn as today's rounded
