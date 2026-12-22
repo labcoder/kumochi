@@ -13,6 +13,9 @@ use crate::{
 };
 use std::{collections::BTreeMap, sync::Arc};
 
+mod clearance;
+pub(super) use clearance::route as clear_unlabelled;
+
 /// Where a ray from `rect`'s center toward `toward` leaves the outline of the node `id`: its
 /// diamond or ellipse inscribed in `rect`, else `rect` itself.
 fn port(state: &LayoutState, id: &crate::WireId, rect: Rect, toward: Vec2) -> Vec2 {
@@ -579,7 +582,6 @@ fn skipped_bow(
             }
         }
     }
-    // shortcut: only straight skipped-rank links and parallel pairs bow; general node/title routing waits until after D1.
     Ok(-bow)
 }
 

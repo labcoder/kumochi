@@ -250,6 +250,48 @@ fn unlabelled_downward_forward_skip_clears_the_middle_box() {
     assert_unlabelled_arrow_clears_chain("down", 3, 0, 2);
 }
 
+#[test]
+fn an_unrelated_box_over_a_port_keeps_the_existing_arrow() {
+    let mut scene = SceneState::begin(header()).expect("scene");
+    let mut budget = GlobalBudget::default();
+    let mut measure = Measure::default();
+    let empty = LayoutState::new(&scene);
+    let first = committed(
+        &mut scene,
+        &mut budget,
+        json!({"id":"first","put":[
+            {"diagram":{"id":"flow"}},
+            {"node":{"id":"a","in":"flow","label":"Start"}},
+            {"node":{"id":"b","in":"flow","label":"End"}},
+            {"edge":{"id":"route","in":"flow","from":"a","to":"b"}}
+        ]}),
+    );
+    let first = picture(&scene, first, &empty, &mut measure).expect("original arrow");
+    let original = item(&first.after, "route");
+    let arrow = open_stroke_points(&original);
+    let start = paint_transform(&first.after, original.handle).point(arrow[0]);
+    let one_more = committed(
+        &mut scene,
+        &mut budget,
+        json!({"id":"second","put":[{"node":{"id":"wall","in":"flow","label":"Wall"}}]}),
+    );
+    let one_more = picture(&scene, one_more, &first.after, &mut measure).expect("place wall");
+    let offset = start - bounds(&one_more.after, "wall").center();
+    let blocked = committed(
+        &mut scene,
+        &mut budget,
+        json!({"id":"third","put":[{"anim":{"target":"wall","track":"pos",
+            "keys":[[0,[offset.x,offset.y]]]}}]}),
+    );
+    let blocked = picture(&scene, blocked, &one_more.after, &mut measure).expect("keep arrow");
+    assert!(bounds(&blocked.after, "wall").intersects(Rect::centered(start, Vec2::new(2.0, 2.0))));
+    let kept = item(&blocked.after, "route");
+    assert_eq!(
+        kept.primitives, original.primitives,
+        "no detour can leave the covered port"
+    );
+}
+
 fn horizontal_ends(path: &[Vec2]) -> [Vec2; 2] {
     let mut ends = [*path.first().expect("start"), *path.last().expect("end")];
     ends.sort_by(|a, b| a.x.total_cmp(&b.x));

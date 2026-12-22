@@ -247,6 +247,74 @@ fn unlabelled_mermaid_return_clears_the_middle_box() {
 }
 
 #[test]
+fn unaligned_return_does_not_cross_the_decision_box() {
+    assert_return_clears_nodes(
+        include_str!("fixtures/mermaid/gates/long-label-cycle.mmd"),
+        "refine",
+        "lookup",
+        &["request", "result", "answer"],
+    );
+}
+
+#[test]
+fn cross_group_return_does_not_cross_the_nested_decision_box() {
+    assert_return_clears_nodes(
+        include_str!("fixtures/mermaid/gates/nested-cross-group.mmd"),
+        "fetch",
+        "plan",
+        &["request", "context", "reply", "draft"],
+    );
+}
+
+fn assert_return_clears_nodes(source: &str, from: &str, to: &str, unrelated: &[&str]) {
+    let mut scene = scene();
+    let mut budget = GlobalBudget::default();
+    let before = LayoutState::new(&scene);
+    let prepared = picture(&mut scene, &mut budget, &before, &graph(source));
+    let frame = at_rest(&prepared.after);
+    let handle = edge_handle(&prepared.after, &frame, from, to);
+    let (edge, _, prims) = frame
+        .paint_items()
+        .find(|(item, _, _)| item.handle == handle)
+        .expect("return arrow");
+    let (points, width, _) = stroke(prims).expect("visible stroke");
+    let width = width * edge.transform.0[0].hypot(edge.transform.0[1]);
+    for node in unrelated {
+        let obstacle = bounds(&prepared.after, node);
+        let padded = Rect::centered(obstacle.center(), obstacle.size + Vec2::new(width, width));
+        for pair in points.windows(2) {
+            let [a, b] = [pair[0], pair[1]].map(|p| edge.transform.point(p));
+            assert!(
+                !segment_enters(padded, a, b),
+                "{from} -> {to} crosses {node}: {a:?} to {b:?} over {obstacle:?}"
+            );
+        }
+    }
+}
+
+fn segment_enters(rect: Rect, a: Vec2, b: Vec2) -> bool {
+    let max = rect.max();
+    let mut start = 0.0_f32;
+    let mut end = 1.0_f32;
+    for (a, b, low, high) in [
+        (a.x, b.x, rect.origin.x, max.x),
+        (a.y, b.y, rect.origin.y, max.y),
+    ] {
+        let run = b - a;
+        if run == 0.0 {
+            if a <= low || a >= high {
+                return false;
+            }
+        } else {
+            let [low, high] = [(low - a) / run, (high - a) / run];
+            start = start.max(low.min(high));
+            end = end.min(low.max(high));
+        }
+    }
+    start < end
+}
+
+#[test]
 fn approved_gates_prepare_and_recover_from_original_source() {
     for (source, count) in [
         (include_str!("fixtures/mermaid/gates/branching.mmd"), 14),

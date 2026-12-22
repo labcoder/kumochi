@@ -372,6 +372,7 @@ pub fn prepare(
     let labels = edges::route(&mut after, &build)?;
     update_group_bounds(&mut after);
     edge_labels::separate(&mut after, &before, labels, &build)?;
+    let undetoured = edges::clear_unlabelled(&mut after, &build)?;
     for ((id, property), motion) in motions {
         let object = after.objects.get_mut(&id).ok_or_else(invariant)?;
         Arc::make_mut(object.motion.get_or_insert_with(Arc::default)).insert(property, motion);
@@ -384,7 +385,17 @@ pub fn prepare(
         // As for `objects`: the last removal leaves a root leaf the index charge misses.
         after.fits = BTreeMap::new();
     }
-    let (presentation_scale, mut envelopes) = validate_bounds(&after)?;
+    let (presentation_scale, mut envelopes) = match validate_bounds(&after) {
+        Err(PrepareError::Layout(error))
+            if error.code == ErrorCode::OutOfRange && !undetoured.is_empty() =>
+        {
+            for (id, item) in undetoured {
+                after.objects.get_mut(&id).ok_or_else(invariant)?.item = item;
+            }
+            validate_bounds(&after)?
+        }
+        bounds => bounds?,
+    };
     after.presentation_scale = presentation_scale;
     after.grow_content()?;
     for primitive in after

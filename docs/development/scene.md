@@ -1801,9 +1801,8 @@ limit, reserving the tallest chip's height; loops sharing the final lane may use
 the midpoint fallback. Stacked loops near the canvas edge can still fail with
 OutOfRange under peak scale, rotation, translation or motion; upgrade to the
 validator's peak envelope if a real scene hits this limit.
-This is not general routing around other nodes. The node-only fit can leave top-arc
-chips above the host margin and long self-loop labels past the inline host's right
-edge; check clipping with the native painter before expanding routing or the fit.
+The node-only fit can leave top-arc chips above the host margin and long self-loop
+labels past the inline host's right edge.
 Every edge whose endpoints still exist is recomputed, even after its last labelled
 partner is removed, so a formerly bowed singleton straightens. Its prepared flow
 axis is retained beside its endpoint anchors rather than read again from the host
@@ -1813,11 +1812,10 @@ a nonidentity absorbed transform keep their frozen curves even when both endpoin
 survive; an identity-transform cut can still renumber surviving self-loop lanes.
 Arrowhead primitives are regenerated from the current head style and final tangent,
 without assuming the old head count. Unchanged curves and heads retain shared geometry.
-General routing around nodes or group title bands waits until after D1;
-cycles and cross-group links can still cross them. Diamond and circle ports intersect
-their inscribed outlines in the resolved axis-aligned bounds; other shapes retain
-rectangular ports. Fully rotated-outline routing is not implemented. Text primitive
-origins name the wrapping box, while item bounds continue to describe aligned ink.
+Diamond and circle ports intersect their inscribed outlines in the resolved
+axis-aligned bounds; other shapes retain rectangular ports. Fully rotated-outline
+routing is not implemented. Text primitive origins name the wrapping box, while
+item bounds continue to describe aligned ink.
 Edge labels use rounded theme-background chips with 4-pixel horizontal and 2-pixel
 vertical padding. After all edges are prepared and bowed, group frames and title
 origins settle using canonical midpoint-chip bounds, not the previous pass's nudges.
@@ -1844,7 +1842,7 @@ in global priority order.
 
 Switch only for a free, head-clear placement without changing the pair's
 envelope with its nodes or moving an earlier chip. A chip still at its exact
-midpoint can keep that place on either route. No second layout pass is needed.
+midpoint can keep that place on either route.
 Placement includes parent and resting model transforms, and runs again after updates
 or removals without retaining a second label cache. The quarter-segment table's
 array length is tied to its subdivision count at compile time, and the procedural
@@ -1856,6 +1854,19 @@ text. Continuous
 placement and making extra routing room are deferred until after D1. Collision
 avoidance is for resting geometry, not crossings introduced by later animation.
 The pass revisits every label, so its cost grows quadratically with label count; add a spatial index when any legal scene's measured preparation exceeds 50 ms or preparation appears on the critical path in the M2 or B9 gates.
+
+After the label pass, check unlabelled strokes against unrelated node bounds in
+resting world space, including across groups. A blocked stroke can shift its
+quadratic control point without moving either port. Each of the 16 drawn segments
+contributes a blocked interval of offsets for each node it can reach along that
+axis. Check the nearest clear offset on either side, on the stroke's dominant
+axis first and then the other axis. Only commit a route with clear heads and
+valid bounds; late paths don't change the already ranked group frames. Keep
+the old stroke when these bounded candidates cannot clear it, and restore the
+original routes if a detour exceeds the final motion envelope. Labelled strokes,
+group frames, title bands, and crossings that only appear during animation
+are outside this pass.
+
 The host paints `Frame::paint_items()` batches in order: ordinary geometry first,
 then edge-label chips and text. This allocation-free iterator keeps a later edge
 from striking through an earlier edge's label. `Frame::items()` still exposes
