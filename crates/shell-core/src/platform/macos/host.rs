@@ -31,7 +31,7 @@ use objc2_foundation::{NSDate, NSTimer};
 
 use super::desktop::{Observer, screens};
 use crate::platform::host::{HostChange, HostFacts, HostId, Label, Reading, WatchError, WatchGen};
-use crate::platform::mac_host::{Follow, Listed, REST, facts, under};
+use crate::platform::mac_host::{Follow, Listed, REST, above, facts, under};
 use crate::presence::desktop::Desktop;
 
 /// Looks a second while a window may be changing, on a screen that doesn't say its own rate.
@@ -68,8 +68,9 @@ pub(crate) fn read(id: HostId) -> Option<Reading> {
     seen(&window, &desktop, mtm).map(Reading::Seen)
 }
 
-/// Looks at host `id` and tells `heard` what changed, tagged `w`, until dropped: every
-/// [`REST`] while the window is still, and at the main screen's rate while a mouse button is
+/// Looks at host `id` and tells `heard` what changed, tagged `w`, until dropped: its bounds,
+/// whether it's on screen, and which window is directly above it. It looks every
+/// [`REST`] while nothing changes, and at the main screen's rate while a mouse button is
 /// down and for half a second after a press, a new front app, a Space change or a change told.
 /// Fails closed off the main thread or when the window isn't listed now.
 // shortcut: a window moved or raised by the keyboard or another app is seen up to `REST` late,
@@ -80,8 +81,8 @@ pub(crate) fn watch_host(
     heard: impl Fn(WatchGen, HostChange) + 'static,
 ) -> Result<HostWatch, WatchError> {
     let mtm = MainThreadMarker::new().ok_or(WatchError)?;
-    let first = one(id).ok_or(WatchError)?;
-    let follow = Rc::new(RefCell::new(Follow::new(&first, Instant::now())));
+    let (first, over) = looked(id).ok_or(WatchError)?;
+    let follow = Rc::new(RefCell::new(Follow::new(&first, over, Instant::now())));
     let frames = NSScreen::mainScreen(mtm).map_or(FRAMES, |screen| screen.maximumFramesPerSecond());
     #[expect(
         clippy::as_conversions,
@@ -93,7 +94,10 @@ pub(crate) fn watch_host(
     let tick = RcBlock::new(move |timer: NonNull<NSTimer>| {
         let now = Instant::now();
         // The borrow ends before the listener runs, so it may drop this watch.
-        let told = looking.borrow_mut().poll(one(id).as_ref(), now);
+        let (seen, over) = looked(id).unzip();
+        let told = looking
+            .borrow_mut()
+            .poll(seen.as_ref(), over.flatten(), now);
         if NSEvent::pressedMouseButtons() != 0 || looking.borrow().lively(now) {
             // SAFETY: the run loop hands the block its own live timer.
             let timer = unsafe { timer.as_ref() };
@@ -198,6 +202,26 @@ fn app_name(process: i32) -> Label {
         .and_then(|app| app.localizedName())
         .map_or_default(|name| name.to_string());
     Label::new(&name.encode_utf16().collect::<Vec<_>>())
+}
+
+/// One look for a watch: window `id`'s entry, and the ordinary window directly above it while
+/// it's on screen. One read of the on-screen list answers both; off screen, the window is read
+/// alone.
+pub(super) fn looked(id: HostId) -> Option<(Listed, Option<u32>)> {
+    let number = u32::try_from(id.window).ok()?;
+    let owner = i32::try_from(id.process).ok()?;
+    let list = CGWindowListCopyWindowInfo(
+        CGWindowListOption::OptionOnScreenOnly | CGWindowListOption::ExcludeDesktopElements,
+        0,
+    )
+    .map_or_default(listed);
+    match list
+        .iter()
+        .find(|window| window.number == number && window.owner == owner && window.layer == 0)
+    {
+        Some(window) => Some((*window, above(&list, number))),
+        None => one(id).map(|window| (window, None)),
+    }
 }
 
 /// Window `id`'s entry, while it's listed, ordinary and still its process's.

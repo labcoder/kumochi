@@ -51,6 +51,18 @@ pub(crate) fn under(list: &[Listed], own: i32, point: [f64; 2]) -> Option<Listed
     })
 }
 
+/// The ordinary window directly above window `number` in a list that runs front to back; none
+/// when it's the frontmost one or isn't listed. A window of ours placed above a host is seen
+/// here until the host comes forward over it.
+pub(crate) fn above(list: &[Listed], number: u32) -> Option<u32> {
+    let at = list.iter().position(|window| window.number == number)?;
+    list[..at]
+        .iter()
+        .rev()
+        .find(|window| window.layer == 0 && window.on_screen)
+        .map(|window| window.number)
+}
+
 /// The perch's facts for a window with these `bounds` (desktop points), on physical pixels.
 /// `visible` holds every screen's `visibleFrame` (`[x, y, width, height]` in bottom-left
 /// points); the work area and scale are those of the display under the title bar. A window that
@@ -158,6 +170,8 @@ enum Sight {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Follow {
     sight: Sight,
+    /// The ordinary window directly above it when last seen on screen.
+    above: Option<u32>,
     space: Option<Instant>,
     lively: Option<Instant>,
 }
@@ -170,8 +184,8 @@ pub(crate) struct Follow {
 pub(crate) const REST: Duration = Duration::from_millis(250);
 
 impl Follow {
-    /// A watch that starts on a listed window, as first seen.
-    pub(crate) fn new(first: &Listed, now: Instant) -> Self {
+    /// A watch that starts on a listed window, as first seen, with the window directly `above`.
+    pub(crate) fn new(first: &Listed, above: Option<u32>, now: Instant) -> Self {
         Self {
             sight: if first.on_screen {
                 Sight::On(first.bounds)
@@ -181,6 +195,7 @@ impl Follow {
                     excused: true,
                 }
             },
+            above,
             space: None,
             lively: None,
         }
@@ -206,18 +221,26 @@ impl Follow {
         }
     }
 
-    /// One poll: `seen` is the window's entry now, none once it's unlisted or another process's.
+    /// One poll: `seen` is the window's entry now, none once it's unlisted or another process's,
+    /// and `above` the ordinary window directly above it. A change of either is told as a move:
+    /// the host came forward, or went behind another window.
     #[expect(
         clippy::float_cmp,
         reason = "both are the list's own numbers, so any difference is a move"
     )]
-    pub(crate) fn poll(&mut self, seen: Option<&Listed>, now: Instant) -> Option<HostChange> {
+    pub(crate) fn poll(
+        &mut self,
+        seen: Option<&Listed>,
+        above: Option<u32>,
+        now: Instant,
+    ) -> Option<HostChange> {
+        let restacked = std::mem::replace(&mut self.above, above) != above;
         let (sight, told) = match (self.sight, seen) {
             (Sight::Gone, _) => return None,
             (_, None) => (Sight::Gone, Some(HostChange::Gone)),
             (Sight::On(before), Some(window)) if window.on_screen => (
                 Sight::On(window.bounds),
-                (before != window.bounds).then_some(HostChange::Moved),
+                (restacked || before != window.bounds).then_some(HostChange::Moved),
             ),
             (Sight::Off { .. }, Some(window)) if window.on_screen => {
                 (Sight::On(window.bounds), Some(HostChange::Moved))
@@ -251,7 +274,7 @@ impl Follow {
 mod tests {
     use std::time::{Duration, Instant};
 
-    use super::{Follow, LIVELY, Listed, SPACE_GRACE, facts, under};
+    use super::{Follow, LIVELY, Listed, SPACE_GRACE, above, facts, under};
     use crate::platform::host::{Facts, HostChange, PhysicalRect};
     use crate::presence::desktop::{Desktop, Screen};
 
@@ -403,10 +426,58 @@ mod tests {
         );
     }
 
+    /// Front to back: a banner on a higher layer, ours, an off-screen window, the host, another.
+    /// Mutations: take the banner; take the off-screen window; take the one behind.
+    #[test]
+    fn the_window_directly_above_is_the_nearest_ordinary_one_in_front() {
+        let list = [
+            window(1, 8, 25, AT),
+            window(2, 7, 0, AT),
+            Listed {
+                on_screen: false,
+                ..window(3, 9, 0, AT)
+            },
+            window(4, 9, 0, AT),
+            window(5, 10, 0, AT),
+        ];
+        assert_eq!(above(&list, 4), Some(2));
+        assert_eq!(above(&list, 5), Some(4));
+        assert_eq!(above(&list, 2), None, "only the banner is in front of it");
+        assert_eq!(above(&list, 6), None, "not listed");
+        assert_eq!(above(&[], 4), None);
+    }
+
+    /// The host comes forward over a window of ours, and is put back under it: each is told
+    /// once though the host never moved. Mutation: tell only a change of bounds.
+    #[test]
+    fn a_watch_tells_a_change_of_what_is_directly_above() {
+        let start = Instant::now();
+        let still = window(4, 9, 0, AT);
+        let mut follow = Follow::new(&still, Some(2), start);
+        assert_eq!(follow.poll(Some(&still), Some(2), start), None);
+        assert_eq!(
+            follow.poll(Some(&still), None, start),
+            Some(HostChange::Moved),
+            "the host came forward"
+        );
+        assert_eq!(follow.poll(Some(&still), None, start), None, "told once");
+        assert_eq!(
+            follow.poll(Some(&still), Some(2), start),
+            Some(HostChange::Moved),
+            "ours is back above it"
+        );
+        assert_eq!(
+            follow.poll(Some(&still), Some(5), start),
+            Some(HostChange::Moved),
+            "another window is directly above it now"
+        );
+        assert_eq!(follow.poll(Some(&still), Some(5), start), None);
+    }
+
     const AT: [f64; 4] = [10.0, 20.0, 300.0, 200.0];
 
     fn follow(start: Instant) -> Follow {
-        Follow::new(&window(4, 9, 0, AT), start)
+        Follow::new(&window(4, 9, 0, AT), None, start)
     }
 
     #[test]
@@ -415,13 +486,16 @@ mod tests {
         let mut follow = follow(start);
         let still = window(4, 9, 0, AT);
         let moved = window(4, 9, 0, [11.0, 20.0, 300.0, 200.0]);
-        assert_eq!(follow.poll(Some(&still), start), None);
-        assert_eq!(follow.poll(Some(&moved), start), Some(HostChange::Moved));
-        assert_eq!(follow.poll(Some(&moved), start), None, "told once");
-        assert_eq!(follow.poll(None, start), Some(HostChange::Gone));
-        assert_eq!(follow.poll(None, start), None, "told once");
+        assert_eq!(follow.poll(Some(&still), None, start), None);
         assert_eq!(
-            follow.poll(Some(&still), start),
+            follow.poll(Some(&moved), None, start),
+            Some(HostChange::Moved)
+        );
+        assert_eq!(follow.poll(Some(&moved), None, start), None, "told once");
+        assert_eq!(follow.poll(None, None, start), Some(HostChange::Gone));
+        assert_eq!(follow.poll(None, None, start), None, "told once");
+        assert_eq!(
+            follow.poll(Some(&still), None, start),
             None,
             "a number seen again after it was gone is another window"
         );
@@ -443,10 +517,13 @@ mod tests {
         spaced.space_changed(start);
         assert!(spaced.lively(last));
         let mut moving = self::follow(start);
-        assert_eq!(moving.poll(Some(&window(4, 9, 0, AT)), start), None);
+        assert_eq!(moving.poll(Some(&window(4, 9, 0, AT)), None, start), None);
         assert!(!moving.lively(start), "a look that saw nothing");
         let moved = window(4, 9, 0, [11.0, 20.0, 300.0, 200.0]);
-        assert_eq!(moving.poll(Some(&moved), start), Some(HostChange::Moved));
+        assert_eq!(
+            moving.poll(Some(&moved), None, start),
+            Some(HostChange::Moved)
+        );
         assert!(moving.lively(last));
         assert!(!moving.lively(start + LIVELY));
     }
@@ -461,14 +538,17 @@ mod tests {
             on_screen: false,
             ..window(4, 9, 0, AT)
         };
-        assert_eq!(follow.poll(Some(&off), start), Some(HostChange::Moved));
-        let before = start + SPACE_GRACE.saturating_sub(Duration::from_millis(1));
-        assert_eq!(follow.poll(Some(&off), before), None);
         assert_eq!(
-            follow.poll(Some(&off), start + SPACE_GRACE),
+            follow.poll(Some(&off), None, start),
+            Some(HostChange::Moved)
+        );
+        let before = start + SPACE_GRACE.saturating_sub(Duration::from_millis(1));
+        assert_eq!(follow.poll(Some(&off), None, before), None);
+        assert_eq!(
+            follow.poll(Some(&off), None, start + SPACE_GRACE),
             Some(HostChange::Gone)
         );
-        assert_eq!(follow.poll(Some(&off), start + SPACE_GRACE * 2), None);
+        assert_eq!(follow.poll(Some(&off), None, start + SPACE_GRACE * 2), None);
     }
 
     /// A Space change heard just before or just after the window left keeps the watch: it's
@@ -486,13 +566,16 @@ mod tests {
             if notice_first {
                 follow.space_changed(start);
             }
-            assert_eq!(follow.poll(Some(&off), start), Some(HostChange::Moved));
+            assert_eq!(
+                follow.poll(Some(&off), None, start),
+                Some(HostChange::Moved)
+            );
             if !notice_first {
                 follow.space_changed(start + SPACE_GRACE / 2);
             }
-            assert_eq!(follow.poll(Some(&off), later), None, "{notice_first}");
+            assert_eq!(follow.poll(Some(&off), None, later), None, "{notice_first}");
             assert_eq!(
-                follow.poll(Some(&window(4, 9, 0, AT)), later),
+                follow.poll(Some(&window(4, 9, 0, AT)), None, later),
                 Some(HostChange::Moved),
                 "{notice_first}"
             );
@@ -500,9 +583,9 @@ mod tests {
         let mut stale = follow(start);
         stale.space_changed(start);
         let left = start + SPACE_GRACE;
-        assert_eq!(stale.poll(Some(&off), left), Some(HostChange::Moved));
+        assert_eq!(stale.poll(Some(&off), None, left), Some(HostChange::Moved));
         assert_eq!(
-            stale.poll(Some(&off), left + SPACE_GRACE),
+            stale.poll(Some(&off), None, left + SPACE_GRACE),
             Some(HostChange::Gone),
             "a Space change a whole grace earlier explains nothing"
         );

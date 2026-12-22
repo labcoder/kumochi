@@ -1267,8 +1267,9 @@ C2b-2's carry calls them; kumo.md, "The carry", says how.
   and sends no message into that app's thread.
 - On Windows `read` checks that the handle is still that process's and thread's and that the
   window is shown, and never answers `Covered`: a hidden, minimized or cloaked host is gone.
-- On Windows `watch_host` installs five out-of-context `SetWinEventHook`s (location change,
-  minimize, hide, cloak and destroy), filtered to the host's process and thread. They call
+- On Windows `watch_host` installs six out-of-context `SetWinEventHook`s (location change,
+  coming to the foreground, minimize, hide, cloak and destroy), filtered to the host's process
+  and thread. They call
   `heard` on the UI thread's message loop, and a listener may drop its own watch there. The GPUI
   shell's listener queues `PresenceEvent::HostChanged { w, change }`. If any hook fails,
   the ones before it are removed in reverse order. Dropping the watch unhooks every hook before
@@ -1308,6 +1309,27 @@ C2b-2's carry calls them; kumo.md, "The carry", says how.
   750 ms either side, the window is on another Space and the watch waits for it, telling
   `Moved` when it's back; with none, it's told as `Gone` when the 750 ms end. Only macOS 26.5
   is measured. `HostId` is the window's number and its process, with no thread.
+- `place_above(own, id)` puts a window of ours directly above the host in the stacking order,
+  so the system itself hides it when another window covers the host, and shows it over the
+  host otherwise. `own` is the window's handle on Windows and its number on the Mac. It never
+  activates or focuses a window, and does nothing when ours is already there. Neither system
+  keeps ours there when the host comes forward: the watch tells a `Moved`, and the owner of our
+  window calls `place_above` again after its `read`. Our window must be an ordinary one while
+  it's placed. On the Mac a floating window's level wins and it shows over every window
+  (measured), so that is refused.
+- On Windows `place_above` is one `SetWindowPos` behind the window just above the host
+  (`platform/windows/above.rs`). Our window ends in the host's band: when the window just
+  above an ordinary host is always-on-top, as the taskbar is, ours goes to the top of the
+  ordinary windows rather than behind that one, where it would become always-on-top and show
+  over everything. The watch's foreground hook tells the host coming forward. shortcut: a host
+  raised without becoming the foreground window isn't heard.
+- On the Mac `place_above` is `orderWindow(.above, relativeTo:)` with the host's window number
+  (`platform/macos/above.rs`), which works across apps with no permission and changes neither
+  the front app nor the key window (measured on macOS 26.5). The watch's look reads the
+  on-screen list once, about 0.3 ms, for both the host's entry and the ordinary window directly
+  above it, and tells `Moved` when either changes. So a host raised by a click is seen at the
+  screen's rate, since the press starts the fast looks, and our window can be under it for a
+  frame; a host raised by the keyboard or another app is seen within a quarter of a second.
 - `presence::perch::caption` applies §10.4's caption rules. When the reported title bar and
   buttons agree, the caption is the bar left of the leftmost exclusion. Otherwise it's the
   standard band, scaled from host units by `monitor_dpi / layout_dpi` and rounded up, cut to the
