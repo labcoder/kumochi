@@ -1408,7 +1408,7 @@ fn a_mixed_stored_part_names_only_its_unspoken_drawn_text() {
     );
     mounted.chat.disconnected();
     mounted.change(Change::Publish);
-    assert!(kumo_names(&mounted).is_empty());
+    assert_eq!(kumo_names(&mounted), Vec::<String>::new());
 }
 
 /// A silent segment keeps its text in the name when later speech starts, and a later silent
