@@ -162,6 +162,9 @@ pub enum ErrorKey {
     /// The model a task was set to isn't the one the model server on this computer serves now, or
     /// the server doesn't list it. Appended.
     LocalModelGone,
+    /// The turn was written for the model on this computer, and a cloud model would have answered
+    /// it by the time the brain took it, so nothing of it was kept or sent. Appended.
+    LocalUnsent,
 }
 
 macro_rules! catalog {
@@ -262,6 +265,7 @@ impl ErrorKey {
         // This computer's newest
         LocalNotAnswering,
         LocalModelGone,
+        LocalUnsent,
     }
 }
 

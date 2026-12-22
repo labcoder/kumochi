@@ -290,5 +290,35 @@ fn sent_words_a_field_keeps_are_still_local() {
 fn a_canned_press_ignores_whose_the_draft_was() {
     let mut c = Custody::default();
     came_home(&mut c, &Reader::Local);
-    let _ = permit(c.press_canned(SlotKey::Kumo, &to(cloud("a"))));
+    let owed = permit(c.press_canned(SlotKey::Kumo, &to(cloud("a"))));
+    assert!(c.goes(&owed, &cloud("a")));
+}
+
+/// A send waiting to go has its own copy of the words: emptying the field, typing something else
+/// there or leaving it changes neither whose they were nor the model the person sent them on to.
+#[test]
+fn what_the_field_does_later_never_changes_who_may_read_a_waiting_send() {
+    let emptied = |c: &mut Custody, at: Source| c.emptied(typed(at, 1));
+    let retyped = |c: &mut Custody, at: Source| {
+        c.emptied(typed(at, 1));
+        assert_eq!(c.leave(typed(at, 2), "two".into()), None);
+    };
+    let left = |c: &mut Custody, at: Source| assert_eq!(c.leave(at, "one".into()), None);
+    for later in [emptied, retyped, left] {
+        let mut c = Custody::default();
+        let kumo = typed(boxed(&mut c, 1, SlotKey::Kumo), 1);
+        let owed = permit(press(&mut c, kumo, Reader::Local));
+        later(&mut c, kumo);
+        assert!(!c.goes(&owed, &cloud("a")));
+        assert!(!c.goes(&owed, &Reader::Unknown { local: false }));
+        assert!(c.goes(&owed, &Reader::Local));
+
+        let mut c = Custody::default();
+        let home = came_home(&mut c, &Reader::Local);
+        let line = reminded(press(&mut c, home, cloud("a")));
+        let owed = permit(again(&mut c, home, line, cloud("a")));
+        later(&mut c, home);
+        assert!(!c.goes(&owed, &cloud("b")));
+        assert!(c.goes(&owed, &cloud("a")), "sent on by the person");
+    }
 }

@@ -8,7 +8,9 @@ use super::{Custody, Keep, Kind, Permit, Pressed, SlotKey};
 use crate::runs::{Choice, Runs};
 use crate::settings::Settings;
 
-/// Who a send would go to now, from the brain's committed answers only.
+/// Who a send would go to now, from the brain's committed answers. A pick of the model on this
+/// computer counts from the moment it's made: the send says so, and the brain refuses it if the
+/// pick didn't hold.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Reader {
     /// The model on this computer.
@@ -33,7 +35,11 @@ impl Reader {
             Choice::Found { choice, .. } => choice
                 .own()
                 .map_or_else(|| Self::unknown(settings), Self::to),
-            Choice::Unknown | Choice::Missing => Self::unknown(settings),
+            Choice::Unknown => match runs.model_asked().map(|own| Self::of_row(own, settings)) {
+                Some(Self::Local) => Self::Local,
+                _ => Self::unknown(settings),
+            },
+            Choice::Missing => Self::unknown(settings),
         }
     }
 
@@ -45,7 +51,9 @@ impl Reader {
     fn by_default(settings: &Settings) -> Self {
         settings
             .default_model_choice()
-            .filter(|_| !settings.model_saving())
+            .filter(|choice| {
+                !settings.model_saving() || choice.connection == ConnectionKind::LocalChat
+            })
             .map_or_else(|| Self::unknown(settings), Self::to)
     }
 
@@ -124,9 +132,10 @@ impl Slot {
         (!reminded.agreed).then_some(reminded.line)
     }
 
-    pub(super) fn agreed(&self, to: &Reader) -> bool {
-        matches!(to, Reader::Cloud(to)
-            if self.reminded.as_ref().is_some_and(|told| told.agreed && told.to == *to))
+    /// The cloud model the person sent the draft on to.
+    pub(super) fn agreed(&self) -> Option<ScreenRecipient> {
+        let told = self.reminded.as_ref().filter(|told| told.agreed)?;
+        Some(told.to.clone())
     }
 }
 

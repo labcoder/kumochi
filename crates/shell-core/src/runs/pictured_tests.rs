@@ -11,7 +11,10 @@ use kumochi_protocol::message::{
 use kumochi_protocol::message::{ConnectionKind, MAX_SLUG_BYTES, ModelSlug, ScreenRecipient};
 
 use super::{ATTACHED_OVERHEAD, Claimed, PICTURED_OVERHEAD, Refused, Runs, Stopped};
+use crate::custody::Reader;
 use crate::presence::typing::Pictured;
+
+const CLOUD: Reader = Reader::Unknown { local: false };
 
 #[test]
 fn a_pictured_turn_s_longest_text_fills_a_data_frame_and_one_byte_more_is_too_long() {
@@ -40,6 +43,7 @@ fn a_pictured_turn_s_longest_text_fills_a_data_frame_and_one_byte_more_is_too_lo
             &over,
             AudioSession::Legacy,
             Claimed::Pictured(Pictured(release())),
+            &CLOUD,
             |_| { panic!("a pictured turn over its limit must not send") }
         ),
         Err(Refused::TooLong)
@@ -52,6 +56,7 @@ fn a_pictured_turn_s_longest_text_fills_a_data_frame_and_one_byte_more_is_too_lo
         &at_limit,
         AudioSession::Legacy,
         Claimed::Pictured(Pictured(release())),
+        &CLOUD,
         |turn| {
             sent = Some(turn);
             Ok(())
@@ -119,8 +124,14 @@ fn a_pictured_turn_is_numbered_before_its_cover_under_its_own_limit() {
 fn a_refused_pictured_turn_gives_nothing_back_through_runs() {
     let mut runs = connected();
     let pictured = Claimed::Pictured(Pictured(release()));
-    runs.submit_claimed("look at this", AudioSession::Legacy, pictured, |_| Ok(()))
-        .expect("sent");
+    runs.submit_claimed(
+        "look at this",
+        AudioSession::Legacy,
+        pictured,
+        &CLOUD,
+        |_| Ok(()),
+    )
+    .expect("sent");
     assert_eq!(runs.refused(1, Some(ThreadId(1)), None), None);
 }
 
@@ -139,6 +150,7 @@ fn esc_cancels_the_picture_only_of_a_pictured_turn_whose_run_isnt_named() {
         "look",
         AudioSession::Legacy,
         Claimed::Pictured(Pictured(release())),
+        &CLOUD,
         |_| Ok(()),
     )
     .expect("sent");
@@ -164,6 +176,7 @@ fn esc_cancels_the_picture_only_of_a_pictured_turn_whose_run_isnt_named() {
         "look",
         AudioSession::Legacy,
         Claimed::Pictured(Pictured(release())),
+        &CLOUD,
         |_| Ok(()),
     )
     .expect("sent");
@@ -199,6 +212,7 @@ fn a_pictured_turn_s_words_and_pointer_never_reach_debug() {
             pointer,
             ..release()
         })),
+        &CLOUD,
         |turn| {
             sent = Some(turn);
             Ok(())
@@ -245,7 +259,7 @@ fn a_stop_cancels_the_picture_only_of_turns_it_newly_cancels() {
     let mut runs = connected();
     let pictured = || Claimed::Pictured(Pictured(release()));
     runs.submit("plain", |_| true).expect("sent");
-    runs.submit_claimed("look", AudioSession::Legacy, pictured(), |_| Ok(()))
+    runs.submit_claimed("look", AudioSession::Legacy, pictured(), &CLOUD, |_| Ok(()))
         .expect("sent");
     runs.submit("then this", |_| true).expect("sent");
     assert_eq!(runs.cancel_through(1), None, "turn 1 has no picture");
@@ -257,7 +271,7 @@ fn a_stop_cancels_the_picture_only_of_turns_it_newly_cancels() {
     assert_eq!(runs.cancel_through(3), None, "turn 3 has no picture");
 
     let mut runs = connected();
-    runs.submit_claimed("look", AudioSession::Legacy, pictured(), |_| Ok(()))
+    runs.submit_claimed("look", AudioSession::Legacy, pictured(), &CLOUD, |_| Ok(()))
         .expect("sent");
     assert_eq!(
         runs.stop().pictured,

@@ -1056,6 +1056,7 @@ error-model-unavailable = This thread's model isn't available on your account. P
 error-local-off = Models on this computer can't answer in this build yet.
 error-local-not-answering = The model server on this computer isn't answering. Start it, then try again.
 error-local-model-gone = The model chosen for this task isn't on this computer's model server now. Start that model, or choose another.
+error-local-unsent = The model changed, so this wasn't sent. You wrote it for the model on this computer.
 error-local-unfinished = The request to the model on this computer didn't finish.
 error-local-refused = The model on this computer didn't accept that request.
 error-local-incomplete = The answer was cut short because it reached its length limit.

@@ -2157,6 +2157,7 @@ impl LinkHandle {
                 ..
             }
             | DataToBrain::ReplaceTask { turn, .. }
+            | DataToBrain::LocalText { turn, .. }
             | DataToBrain::Repeat { turn, .. }
             | DataToBrain::AskAbout { turn, .. } => Some(*turn),
             DataToBrain::TextSubmit {
@@ -2194,6 +2195,7 @@ impl LinkHandle {
                     DataOut::Submit(
                         DataToBrain::TextSubmit { .. }
                             | DataToBrain::ReplaceTask { .. }
+                            | DataToBrain::LocalText { .. }
                             | DataToBrain::Repeat { .. }
                             | DataToBrain::AskAbout { .. }
                     )
@@ -4282,7 +4284,9 @@ fn write_data<const SCOPED: bool>(
                         #[cfg(any(test, feature = "test-support"))]
                         if matches!(
                             message,
-                            DataToBrain::TextSubmit { .. } | DataToBrain::ReplaceTask { .. }
+                            DataToBrain::TextSubmit { .. }
+                                | DataToBrain::ReplaceTask { .. }
+                                | DataToBrain::LocalText { .. }
                         ) && shared.hold_text_writer.load(Ordering::Acquire) != 0
                         {
                             shared.hold_text_writer.store(2, Ordering::Release);

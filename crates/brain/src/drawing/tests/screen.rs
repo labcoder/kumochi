@@ -1501,12 +1501,6 @@ fn a_cloud_scene_takes_a_local_ones_place_before_its_own() {
 fn local_scenes_make_room_for_a_cloud_run_instead_of_telling_it_they_are_there() {
     use crate::context::ConnectionTag;
 
-    fn many(count: usize) -> String {
-        let puts: Vec<String> = (0..count)
-            .map(|n| format!(r#"{{"text":{{"id":"o{n}","text":"","at":[0,0]}}}}"#))
-            .collect();
-        format!(r#"{{"id":"w","put":[{}]}}"#, puts.join(","))
-    }
     for local in [true, false] {
         let mut drawing = Drawing::default();
         let mut store = Store::default();
@@ -1514,11 +1508,14 @@ fn local_scenes_make_room_for_a_cloud_run_instead_of_telling_it_they_are_there()
             if local {
                 drawing.local_author(RunId(run), ConnectionTag(7));
             }
-            let args = args(&format!("s{run}"), &[many(450)]);
+            let args = args(&format!("s{run}"), &[crowd("w", 450, "")]);
             let out = store.run(&mut drawing, call(run, &format!("c{run}"), args));
             assert_eq!(out.calls[0].error, None);
         }
-        let out = store.run(&mut drawing, call(4, "c4", args("mine", &[many(300)])));
+        let out = store.run(
+            &mut drawing,
+            call(4, "c4", args("mine", &[crowd("w", 300, "")])),
+        );
         let shown: Vec<_> = store.visible().iter().map(|row| row.scene).collect();
         if local {
             assert_eq!(out.calls[0].error, None);
@@ -1530,5 +1527,84 @@ fn local_scenes_make_room_for_a_cloud_run_instead_of_telling_it_they_are_there()
             );
             assert_eq!(shown, [SceneId(1), SceneId(2), SceneId(3)]);
         }
+    }
+}
+
+/// A step named `id` that puts `count` objects, with `rest` after them.
+fn crowd(id: &str, count: usize, rest: &str) -> String {
+    let puts: Vec<String> = (0..count)
+        .map(|n| format!(r#"{{"text":{{"id":"{id}{n}","text":"","at":[0,0]}}}}"#))
+        .collect();
+    format!(r#"{{"id":"{id}","put":[{}]{rest}}}"#, puts.join(","))
+}
+
+/// A cloud call's scene that a local run then filled is refused before any budget is asked, with
+/// the answer it always gets, though local scenes fill what all scenes share. Mutation: ask the
+/// budgets first.
+#[test]
+fn a_hidden_target_is_refused_before_any_budget() {
+    use crate::context::ConnectionTag;
+
+    let mut heard = Vec::new();
+    for (inside, others) in [(1, 1), (449, 500)] {
+        let mut drawing = Drawing::default();
+        let mut store = Store::default();
+        let first = args("plan", &[text("a", "a")]);
+        store.run(&mut drawing, call(1, "c1", first));
+        store.run(&mut drawing, record_of(2, "c2", 0, &begin("plan", "")));
+        for (run, scene, count) in [(3, "plan", inside), (4, "s4", others), (5, "s5", others)] {
+            drawing.local_author(RunId(run), ConnectionTag(7));
+            let args = args(scene, &[crowd("w", count, "")]);
+            let out = store.run(&mut drawing, call(run, &format!("c{run}"), args));
+            let end = (out.calls.iter().find(|end| end.run == RunId(run))).expect("it ended");
+            assert_eq!(end.error, None, "{scene}");
+        }
+        let out = store.run(
+            &mut drawing,
+            record_of(2, "c2", 1, &step(&crowd("mine", 60, ""))),
+        );
+        let end = (out.calls.iter().find(|end| end.run == RunId(2))).expect("the call ended");
+        assert_eq!(error(end), ErrorCode::SceneCleared);
+        heard.push(end.tool_text());
+        assert_eq!(store.visible().len(), 3, "no local scene left for it");
+    }
+    assert_eq!(heard[0], heard[1], "how full they are changes nothing");
+}
+
+/// A cloud run's step that's wrong anyway gets the answer it would with no local scene there, and
+/// none leaves for it, whether it starts a scene or adds to one. Mutation: say the budget all
+/// scenes share is spent.
+#[test]
+fn a_wrong_step_hears_the_same_with_or_without_local_scenes() {
+    use crate::context::ConnectionTag;
+
+    let removes_nothing = r#","remove":["nope"]"#;
+    for adds in [false, true] {
+        let mut heard = Vec::new();
+        for local in [0, 3] {
+            let mut drawing = Drawing::default();
+            let mut store = Store::default();
+            if adds {
+                let first = args("mine", &[text("a", "a")]);
+                store.run(&mut drawing, call(9, "c9", first));
+            }
+            for run in 1..=local {
+                drawing.local_author(RunId(run), ConnectionTag(7));
+                let args = args(&format!("s{run}"), &[crowd("w", 450, "")]);
+                let out = store.run(&mut drawing, call(run, &format!("c{run}"), args));
+                assert_eq!(out.calls[0].error, None);
+            }
+            let shown = store.visible().len();
+            let wrong = args("mine", &[crowd("x", 300, removes_nothing)]);
+            let out = store.run(&mut drawing, call(10, "c10", wrong));
+            assert_eq!(
+                error(&out.calls[0]),
+                ErrorCode::UnknownRef,
+                "{adds} {local}"
+            );
+            heard.push(out.calls[0].tool_text());
+            assert_eq!(store.visible().len(), shown, "{adds} {local}");
+        }
+        assert_eq!(heard[0], heard[1], "{adds}");
     }
 }

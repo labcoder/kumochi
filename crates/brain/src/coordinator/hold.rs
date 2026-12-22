@@ -445,6 +445,7 @@ impl Coordinator {
                 hold: Some(snapshot),
                 screen,
                 typed: None,
+                only_local: false,
             },
             &mut effects,
         );

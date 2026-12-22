@@ -7,8 +7,10 @@ use kumochi_protocol::message::{
 };
 
 use super::{Claimed, Refused, Runs};
+use crate::custody::Reader;
 
 const MAIN: ThreadId = ThreadId(1);
+const CLOUD: Reader = Reader::Unknown { local: false };
 
 fn connected() -> Runs {
     let mut runs = Runs::default();
@@ -20,9 +22,13 @@ fn connected() -> Runs {
 }
 
 fn claimed(runs: &mut Runs, text: &str) -> u32 {
-    runs.submit_claimed(text, AudioSession::QueuedRequired, Claimed::Plain, |_| {
-        Ok(())
-    })
+    runs.submit_claimed(
+        text,
+        AudioSession::QueuedRequired,
+        Claimed::Plain,
+        &CLOUD,
+        |_| Ok(()),
+    )
     .expect("sent")
 }
 
@@ -56,7 +62,7 @@ fn a_refused_send_and_stop_it_gives_its_words_back_only_unclaimed() {
         let audio = AudioSession::QueuedRequired;
         if claim {
             assert_eq!(
-                runs.submit_claimed("stop it", audio, Claimed::Replacing(offer), send),
+                runs.submit_claimed("stop it", audio, Claimed::Replacing(offer), &CLOUD, send),
                 Ok(1)
             );
         } else {
@@ -116,9 +122,13 @@ fn a_refused_claimed_send_keeps_the_older_recovery_and_its_turn() {
     let typed = Some(RunOrigin::Typed { turn: 1 });
     runs.apply_run_state(RunId(1), MAIN, Phase::Thinking, None, typed);
     assert_eq!(
-        runs.submit_claimed("new", AudioSession::QueuedRequired, Claimed::Plain, |_| {
-            Err(crate::link::SendDenied::Offline)
-        }),
+        runs.submit_claimed(
+            "new",
+            AudioSession::QueuedRequired,
+            Claimed::Plain,
+            &CLOUD,
+            |_| { Err(crate::link::SendDenied::Offline) }
+        ),
         Err(Refused::Offline)
     );
     assert_eq!(
@@ -145,7 +155,11 @@ fn a_refused_claimed_send_keeps_the_older_recovery_and_its_turn() {
 fn custody_hears_each_end_that_returns_words_as_its_own_and_any_other_as_the_runs() {
     use crate::custody::{End, Heard};
 
-    let unkept = [ErrorKey::ConfigUnreadable, ErrorKey::LocalOff];
+    let unkept = [
+        ErrorKey::ConfigUnreadable,
+        ErrorKey::LocalOff,
+        ErrorKey::LocalUnsent,
+    ];
     let unsent = [
         ErrorKey::SessionEnded,
         ErrorKey::AccountRefused,

@@ -604,14 +604,15 @@ async fn switched_while_waiting(turn: Waiting) {
             if connection == ConnectionKind::AnthropicKey)
         {}
         for (turn, thread, text) in [(1, Some(first), "now"), (2, thread, KEPT)] {
-            let typed = if (turn, first) == (2, CLOUD_TASK) {
-                DataToBrain::ReplaceTask {
+            let working = (first == CLOUD_TASK).then_some(WorkingTask {
+                thread: first,
+                run: RunId(1),
+            });
+            let typed = if turn == 2 {
+                DataToBrain::LocalText {
                     turn,
-                    target: thread,
-                    working: WorkingTask {
-                        thread: first,
-                        run: RunId(1),
-                    },
+                    thread,
+                    working,
                     text: text.into(),
                 }
             } else {
@@ -703,5 +704,202 @@ async fn switched_while_waiting(turn: Waiting) {
         kept,
         (false, true, tied),
         "{name}: only a task is tied to it"
+    );
+}
+
+/// The brain takes a switch to a cloud model before words the shell had already sent to the model
+/// on this computer, since settings come on the other pipe. The words come back to the shell: they
+/// aren't stored, their thread isn't made, and no request holds them. Mutation: take them as a
+/// turn for whichever model answers now.
+#[tokio::test]
+async fn a_switch_the_brain_takes_first_leaves_words_for_a_local_model_unsent() {
+    for (name, thread, own, replaces) in [
+        ("kumo", Some(MAIN), false, false),
+        ("task", Some(CLOUD_TASK), false, false),
+        ("own", Some(CLOUD_TASK), true, false),
+        ("new", None, false, false),
+        ("replacing", Some(MAIN), false, true),
+    ] {
+        Box::pin(overtaken((name, thread, own, replaces))).await;
+    }
+}
+
+#[expect(clippy::too_many_lines, reason = "one scenario, read top to bottom")]
+async fn overtaken((name, thread, own, replaces): (&str, Option<ThreadId>, bool, bool)) {
+    use crate::connections::local::{endpoint::LoopbackEndpoint, named};
+    use crate::coordinator::StoreOp;
+    use crate::runtime::Seen;
+    use kumochi_protocol::message::{ErrorKey, SettingsOp, ThreadOp, WorkingTask};
+
+    let scratch = Scratch::new(&format!("local-overtaken-{name}"));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let port = listener.local_addr().expect("address").port();
+    let server = LoopbackEndpoint::for_tests(&format!("127.0.0.1:{port}"));
+    let id = LocalModelId::new("m").expect("id");
+    let slug = named(server, &id).slug;
+    let cloud = ModelChoice {
+        model: ModelSlug::new(MODEL).expect("slug"),
+        effort: Effort::Medium,
+        connection: ConnectionKind::AnthropicKey,
+    };
+    {
+        let mut store = Store::open(&scratch.db()).expect("store");
+        store.recover().expect("recover");
+        assert_eq!(store.main_thread().expect("main"), MAIN);
+        let conn = store.conn_for_tests();
+        conn.execute(
+            "INSERT INTO threads (id, title, created_ms, updated_ms, model, effort, connection)
+             VALUES (3, 'task', 1, 1, ?1, ?2, ?3)",
+            rusqlite::params![
+                own.then_some(slug.as_str()),
+                own.then_some("low"),
+                own.then_some("local_chat"),
+            ],
+        )
+        .expect("an unused task");
+        if replaces {
+            conn.execute(
+                "UPDATE threads SET model = ?1, effort = 'medium', connection = 'anthropic_key'
+                 WHERE id = 3",
+                [MODEL],
+            )
+            .expect("a cloud model of its own");
+        }
+    }
+    let vault = seed_key(&scratch);
+    std::fs::write(
+        scratch
+            .db()
+            .with_file_name(kumochi_protocol::constants::CONFIG_FILE),
+        format!(
+            "[default_model]\nconnection = \"LocalChat\"\nmodel = \"{}\"\neffort = \"Low\"\n",
+            slug.as_str()
+        ),
+    )
+    .expect("a local default");
+    let catalog = json!({"data":[{"type":"model","id":MODEL,"display_name":"Synthetic model"}],"has_more":false});
+    let mut responses = vec![http("application/json", &catalog.to_string())];
+    if replaces {
+        responses.push(tool_call(SIG_1, "list_tasks", &json!({})));
+    }
+    let peer = Scripted(Arc::new(Mutex::new(Script {
+        responses: responses.into(),
+        ..Script::default()
+    })));
+    let mut brain = replay_brain(&scratch, vault, peer.clone(), 1);
+    brain.set_local_server(Some((server, id))).expect("serving");
+    let round = replaces.then(|| brain.hold_store(|op| matches!(op, StoreOp::RoundItems(_))));
+    let mut seen = brain.observe();
+    let ((control, data), mut shell) = duplex();
+    let mut tap = Tap::from_env();
+    let client = async {
+        while !matches!(shell.next_control().await.expect("control"),
+            Some(ControlToShell::Connections(view)) if view.anthropic == KeyView::Ready)
+        {}
+        while !matches!(shell.data().await, DataToShell::Models { connection, .. }
+            if connection == ConnectionKind::AnthropicKey)
+        {}
+        let mut turn = 1;
+        if replaces {
+            let typed = DataToBrain::TextSubmit {
+                turn,
+                screen: ScreenChoice::None,
+                thread: Some(CLOUD_TASK),
+                text: "now".into(),
+            };
+            let frame = frame::encode(&typed, Pipe::Data).expect("encodes");
+            shell.data_out.write_all(&frame).await.expect("submitted");
+            while !matches!(
+                seen.recv().await.expect("the brain reports"),
+                Seen::StoreOpStarted(StoreOp::RoundItems(_))
+            ) {}
+            turn = 2;
+        }
+        if own {
+            let set = ThreadOp::SetModel {
+                request: 1,
+                thread: CLOUD_TASK,
+                choice: Some(cloud.clone()),
+            };
+            shell.send(&ControlToBrain::ThreadOp(set)).await;
+            while !matches!(
+                shell.next_control().await.expect("control"),
+                Some(ControlToShell::ThreadModelSet { .. })
+            ) {}
+        } else {
+            let set = SettingsOp::SetDefaultModel(cloud.clone());
+            shell.send(&ControlToBrain::Settings(set)).await;
+            while !matches!(
+                seen.recv().await.expect("the brain reports"),
+                Seen::SettingsCommitted
+            ) {}
+        }
+        let typed = DataToBrain::LocalText {
+            turn,
+            thread,
+            working: replaces.then_some(WorkingTask {
+                thread: CLOUD_TASK,
+                run: RunId(1),
+            }),
+            text: KEPT.into(),
+        };
+        let frame = frame::encode(&typed, Pipe::Data).expect("encodes");
+        shell.data_out.write_all(&frame).await.expect("submitted");
+        if let Some(round) = round {
+            while !matches!(
+                shell.next_control().await.expect("control"),
+                Some(ControlToShell::RunState {
+                    run: RunId(2),
+                    phase: Phase::Thinking,
+                    ..
+                })
+            ) {}
+            round.send(()).expect("the store waits");
+        }
+        let error = loop {
+            if let Some(ControlToShell::RunState {
+                run,
+                phase: Phase::Failed | Phase::Done,
+                error,
+                ..
+            }) = shell.next_control().await.expect("control")
+                && run == RunId(turn.into())
+            {
+                break error;
+            }
+        };
+        assert_eq!(error, Some(ErrorKey::LocalUnsent.into()), "{name}");
+        drop(shell);
+    };
+    let (ended, ()) = timeout(PATIENCE, async {
+        tokio::join!(brain.serve(control, data, &mut tap), client)
+    })
+    .await
+    .unwrap_or_else(|_| panic!("{name}: the turn is refused"));
+    assert_eq!(ended, Ended::Lost);
+    brain.close().await;
+    let sent = posted(&peer);
+    keeps_quiet(&sent);
+    assert_eq!(sent.len(), usize::from(replaces), "{name}");
+    let store = Store::open(&scratch.db()).expect("reopen");
+    assert_eq!(
+        store.pages().search_ids(KEPT).expect("search"),
+        Vec::<ThreadId>::new(),
+        "{name}"
+    );
+    let count = |table: &str| {
+        store
+            .conn_for_tests()
+            .query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
+                row.get::<_, i64>(0)
+            })
+            .expect("count")
+    };
+    assert_eq!(
+        (count("runs"), count("threads")),
+        (i64::from(replaces), 2),
+        "{name}: nothing of it is stored"
     );
 }

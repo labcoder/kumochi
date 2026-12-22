@@ -5,7 +5,7 @@
 use std::fmt;
 use std::mem;
 
-use kumochi_protocol::message::{Content, RunId, ThreadId};
+use kumochi_protocol::message::{Content, RunId, ScreenRecipient, ThreadId};
 
 use super::reader::{Reader, Reminded};
 use super::{Answer, EditorId, Field, Gen, Kind, SlotKey, Source, Write, WriteId};
@@ -136,6 +136,11 @@ struct Reserved {
     recalled: bool,
     /// The model on this computer may read what it sends.
     local: bool,
+    /// Its words were for the model on this computer when it was pressed. They leave with the
+    /// permit, so nothing the field does later changes whose they are.
+    bound: bool,
+    /// The cloud model the person had sent those words on to.
+    agreed: Option<ScreenRecipient>,
 }
 
 #[derive(Clone)]
@@ -467,7 +472,7 @@ impl Slot {
             self.generation = generation;
         }
         if let (Some(words), Some(reserved)) = (left, &mut self.reserved) {
-            let local = self.local;
+            let local = reserved.bound;
             reserved.left = Some((Draft { words, local }, self.generation));
         }
         self.seen = 0;
@@ -569,17 +574,22 @@ impl Slot {
             left: None,
             recalled: false,
             local: to.may_be_local(),
+            bound: self.local && kind != Kind::Canned,
+            agreed: self.agreed(),
         });
     }
 
     /// Whether the permit's words may go to `to` now, which their claim then records.
     pub(super) fn goes(&mut self, to: &Reader) -> bool {
-        let agreed = self.agreed(to);
         let Some(reserved) = &mut self.reserved else {
             return true;
         };
-        let was_local = (reserved.left.as_ref()).map_or(self.local, |(draft, _)| draft.local);
-        let goes = !was_local || *to == Reader::Local || agreed;
+        let goes = !reserved.bound
+            || match to {
+                Reader::Local => true,
+                Reader::Cloud(to) => reserved.agreed.as_ref() == Some(to),
+                Reader::Unknown { .. } => false,
+            };
         if goes {
             reserved.local = to.may_be_local();
         }

@@ -263,14 +263,20 @@ again by `resume_canned` with the ticket `heard(Ready)` returns.
 
 **Words for the model on this computer.** A slot remembers when its draft or its unsent item holds words
 that were for the local model, so they never follow a changed model to a cloud one by themselves:
-- `Reader::of` says who a press goes to now, from the brain's committed answers only: `Local`, `Cloud` with
-  its connection and model, or `Unknown` while an answer or a write is outstanding. A card's task is read
-  from its row (`Reader::of_row`).
+- `Reader::of` says who a press goes to now, from the brain's committed answers: `Local`, `Cloud` with its
+  connection and model, or `Unknown` while an answer or a write is outstanding. A pick of the local model is
+  `Local` from the moment it's made, since the brain checks such a send again. A card's task is read from
+  its row (`Reader::of_row`).
+- A plain turn or a confirmed replacement whose reader is `Local` goes as `LocalText`
+  ([ipc](ipc.md)). Settings and turns come on different pipes, so the brain may take a switch to a cloud
+  model first; it then refuses the turn with `LocalUnsent`, and the words come home as local ones.
 - A claim records whether the local model may have had its words, and every way home keeps that: the field,
   a parked draft, the item and Restore, a lost pair, and a hold's words. `End::Unproven` marks them always,
   since only the local server fails so. An unknown reader counts as local while a default could be.
 - A press waiting for its pair or its question marks its words too, and `goes(permit, to)` is asked just
-  before each frame is written, so a default changed in between sends nothing.
+  before each frame is written, so a default changed in between sends nothing. The permit keeps whose its
+  words were, and the model the user sent them on to, from the press: emptying, retyping or leaving the
+  field meanwhile changes only the draft.
 - `Reminded` carries a `Reminder`, and the box shows "You wrote this for the model on this computer. Press
   Send again to send it to …". Only a press that carries that line back (`press_under`) for that same model
   sends the words; a different model brings a new line.
@@ -287,8 +293,10 @@ stateDiagram-v2
   Told --> [*]: the field is emptied
 ```
 
-NativeShell's `BoxEditor` keeps the line and posts `PressAgain` with it. A field reports a held Enter's
-repeats as presses, so one within `HELD_ENTER` of the line or of the press before it answers nothing.
+NativeShell's `BoxEditor` keeps the line and posts `PressAgain` with it. Only a separate press answers it: a
+click on Send, or an Enter let go and pressed again. A field reports a held Enter's repeats as presses, so
+under the line its Enter answers nothing (`submit`), and a window key bound while the line shows over the
+focused field (`answers`), which drops a held key's repeats, takes the new press.
 
 **One un-named turn per slot.** Ordinary turns don't wait for the previous run: once the brain takes a
 turn it refuses it or names its run in the same step. But taking it can wait past a round trip, behind

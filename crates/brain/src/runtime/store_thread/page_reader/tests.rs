@@ -156,6 +156,7 @@ fn turn(id: u64) -> StoreOp {
         screen: None,
         local_default: crate::config::DefaultIntent::Other,
         local: Err(kumochi_protocol::message::ErrorKey::LocalOff.into()),
+        only_local: false,
         replaced: None,
         generation: None,
     }
@@ -955,6 +956,7 @@ fn the_helper_keeps_a_raise_made_while_it_ran_and_retries_what_a_reader_held() {
         screen: None,
         local_default: crate::config::DefaultIntent::Other,
         local: Err(kumochi_protocol::message::ErrorKey::LocalOff.into()),
+        only_local: false,
         replaced: None,
         generation: None,
     };

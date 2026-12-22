@@ -94,6 +94,7 @@ fn new_hold_stores_exact_words_once_only_after_submit() {
             screen: None,
             local_default: crate::config::DefaultIntent::Unknown,
             local: Err(crate::coordinator::model_unavailable()),
+            only_local: false,
             replaced: None,
             generation: None,
         }]

@@ -3,7 +3,6 @@
 //! the source it was made at; the pump decides where the words go.
 
 use std::rc::Rc;
-use std::time::{Duration, Instant};
 
 use kumochi_protocol::message::Content;
 use kumochi_shell_core::custody::{
@@ -11,19 +10,17 @@ use kumochi_shell_core::custody::{
 };
 use kumochi_shell_core::strings::Text;
 use nsh_core::StampedValue;
-use nsh_core::element::{Owner, Signal, Stored, create_root, signal, stored, untracked};
+use nsh_core::element::{
+    ElementRef, IntoElement, KeyOptions, Owner, Signal, Stored, Styled, create_root, on_key_with,
+    signal, stored, untracked, view, when,
+};
+use nsh_core::keymap::When;
 
 use crate::platform::shell::chat::boxed::{BoxInput, BoxTold};
 use crate::platform::shell::chat::compose;
 use crate::words::catalog;
 
 type Post = Rc<dyn Fn(compose::Input)>;
-
-/// How long after a press, and after the line it brought, another press answers that line. A field
-/// reports a held Enter's repeats as presses, the first at most a second after it on Windows.
-// shortcut: the field doesn't tell a repeat from a press, and a Mac's slowest repeat setting starts
-// later than this; read the key's own repeat once NativeShell reports it on a field's submit.
-const HELD_ENTER: Duration = Duration::from_millis(1100);
 
 /// The line that says the field's words were for the model on this computer, and the cloud model
 /// Send would take them to. Edits keep it; an emptied field ends it.
@@ -74,8 +71,6 @@ pub(crate) struct BoxEditor {
     held: Stored<bool>,
     /// The line over the field, while it shows.
     reminder: Signal<Option<ReminderLine>>,
-    /// The line's own arrival, or the last press too soon after it.
-    reminded_at: Stored<Option<Instant>>,
     post: Stored<Option<Post>>,
     editors: Editors,
     owner: Owner,
@@ -168,7 +163,6 @@ impl Editors {
                 model,
             } => {
                 if let Some(editor) = self.find(editor) {
-                    editor.reminded_at.replace(Some(Instant::now()));
                     editor.reminder.set(Some(ReminderLine { line, model }));
                 }
             }
@@ -301,7 +295,6 @@ impl BoxEditor {
                 signal(false),
                 stored(0),
                 signal(None),
-                stored(None),
             )
         });
         let (
@@ -318,7 +311,6 @@ impl BoxEditor {
             shows_left,
             left_stamp,
             reminder,
-            reminded_at,
         ) = make;
         Self {
             draft,
@@ -333,7 +325,6 @@ impl BoxEditor {
             shows_left,
             held,
             reminder,
-            reminded_at,
             post,
             editors,
             owner,
@@ -652,18 +643,21 @@ impl BoxEditor {
             })
     }
 
-    /// Enter or Send, with words.
+    /// Enter, as the field reports it: its repeats look like presses, so none answers the line.
+    pub(crate) fn submit(self) {
+        if self.reminder.with_untracked(Option::is_none) {
+            self.press();
+        }
+    }
+
+    /// Send, or an Enter that went down anew ([`answers`]), with words. Under the line it's the
+    /// second press, which sends them on.
     pub(crate) fn press(self) {
         if self.draft.with_untracked(|d| d.trim().is_empty()) {
             return;
         }
         let line = self.reminder.get_untracked();
         if line.is_some() {
-            let now = Instant::now();
-            let last = self.reminded_at.replace(Some(now));
-            if last.is_some_and(|at| now.duration_since(at) < HELD_ENTER) {
-                return;
-            }
             self.reminder.set(None);
         }
         if self.post_at(|source, words| match line {
@@ -689,12 +683,6 @@ impl BoxEditor {
         Some(catalog().with_model(Text::TurnWrittenForLocal, &model))
     }
 
-    /// The line showed long enough that a press answers it.
-    #[cfg(test)]
-    pub(crate) fn read_for_tests(self) {
-        self.reminded_at.replace(None);
-    }
-
     pub(crate) fn not_now(self, offer: Option<Offer>) {
         self.post_at(|source, _| BoxInput::NotNow { source, offer });
     }
@@ -712,6 +700,31 @@ impl BoxEditor {
     pub(crate) fn restore(self) {
         self.post_at(|source, field| BoxInput::Restore { source, field });
     }
+}
+
+/// Under the line, an Enter that goes down anew in `editor`'s `field` runs `press`. The window's
+/// keys come before the field and know a held key's repeats, which they drop; the field reports
+/// each repeat as another Enter ([`BoxEditor::submit`]).
+pub(crate) fn answers(
+    editor: BoxEditor,
+    field: ElementRef,
+    press: impl Fn() + Clone + 'static,
+) -> impl IntoElement {
+    let focused = signal(false);
+    field.on_focus_in(move || focused.set(true));
+    field.on_focus_out(move || focused.set(false));
+    when(
+        move || focused.get() && editor.reminded().is_some(),
+        move || {
+            let press = press.clone();
+            let options = KeyOptions {
+                when: When::Always,
+                ..KeyOptions::default()
+            };
+            on_key_with("enter", options, move |_| press());
+            view().absolute()
+        },
+    )
 }
 
 #[cfg(test)]

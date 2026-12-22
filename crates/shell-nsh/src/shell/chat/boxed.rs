@@ -818,7 +818,7 @@ impl Model {
         let sent = match &session {
             Some(session) if goes && self.runs.thread() == permit.target() => self
                 .runs
-                .submit_claimed(&words, shell.link.audio_session(), frame, |message| {
+                .submit_claimed(&words, shell.link.audio_session(), frame, &to, |message| {
                     shell.link.send_data(session, message)
                 })
                 .map_err(refusal),
@@ -1099,6 +1099,10 @@ impl Shell {
         match route {
             Route::Box if m.reads_box() => Reader::of(&m.runs, &self.prefs),
             Route::Box => Reader::unknown(&self.prefs),
+            // The chip's own answer is newer than the list's row.
+            Route::Card(thread) if m.runs.thread() == Some(thread) => {
+                Reader::of(&m.runs, &self.prefs)
+            }
             Route::Card(thread) => (m.browse.row(thread).or_else(|| m.threads.row(thread)))
                 .map_or_else(
                     || Reader::unknown(&self.prefs),

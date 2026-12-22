@@ -450,6 +450,7 @@ async fn a_turn_or_repeat_that_replaced_a_tasks_run_notes_it_in_kumos_chat() {
                 screen: None,
                 local_default,
                 local: Err(kumochi_protocol::message::ErrorKey::LocalOff.into()),
+                only_local: false,
                 replaced,
                 generation: None,
             }
@@ -576,6 +577,7 @@ async fn a_turn_for_a_local_server_that_is_not_ready_is_never_stored() {
         screen: None,
         local_default,
         local: Err(kumochi_protocol::message::ErrorKey::LocalOff.into()),
+        only_local: false,
         replaced: None,
         generation: None,
     };
@@ -1044,6 +1046,7 @@ async fn an_op_fails_while_the_store_cant_reopen_and_the_next_is_stored_once_it_
         screen: None,
         local_default: crate::config::DefaultIntent::Other,
         local: Err(kumochi_protocol::message::ErrorKey::LocalOff.into()),
+        only_local: false,
         replaced: None,
         generation: None,
     };
@@ -1574,6 +1577,7 @@ fn every_operation_gets_one_reply_in_order() {
             screen: None,
             local_default: crate::config::DefaultIntent::Other,
             local: Err(kumochi_protocol::message::ErrorKey::LocalOff.into()),
+            only_local: false,
             replaced: None,
             generation: None,
         },
@@ -1682,6 +1686,7 @@ fn a_round_the_reader_would_refuse_fails_its_run_and_the_thread_goes_on() {
             screen: None,
             local_default: crate::config::DefaultIntent::Other,
             local: Err(kumochi_protocol::message::ErrorKey::LocalOff.into()),
+            only_local: false,
             replaced: None,
             generation: None,
         },
@@ -1695,6 +1700,7 @@ fn a_round_the_reader_would_refuse_fails_its_run_and_the_thread_goes_on() {
             screen: None,
             local_default: crate::config::DefaultIntent::Other,
             local: Err(kumochi_protocol::message::ErrorKey::LocalOff.into()),
+            only_local: false,
             replaced: None,
             generation: None,
         },
@@ -1708,6 +1714,7 @@ fn a_round_the_reader_would_refuse_fails_its_run_and_the_thread_goes_on() {
             screen: None,
             local_default: crate::config::DefaultIntent::Other,
             local: Err(kumochi_protocol::message::ErrorKey::LocalOff.into()),
+            only_local: false,
             replaced: None,
             generation: None,
         },
@@ -1783,6 +1790,7 @@ fn a_heard_point_is_stored_and_answers_nothing() {
         screen: None,
         local_default: crate::config::DefaultIntent::Other,
         local: Err(kumochi_protocol::message::ErrorKey::LocalOff.into()),
+        only_local: false,
         replaced: None,
         generation: None,
     };
@@ -1868,6 +1876,7 @@ fn a_held_turns_screen_is_stored_with_its_turn() {
         screen: Some(HeldScreen::NotIncluded(ScreenClass::TooLarge)),
         local_default: crate::config::DefaultIntent::Other,
         local: Err(kumochi_protocol::message::ErrorKey::LocalOff.into()),
+        only_local: false,
         replaced: None,
         generation: None,
     }));
@@ -1905,6 +1914,7 @@ fn a_typed_screen_turn_is_written_only_at_its_reads_generation() {
         screen,
         local_default: crate::config::DefaultIntent::Other,
         local: Err(kumochi_protocol::message::ErrorKey::LocalOff.into()),
+        only_local: false,
         replaced: None,
         generation,
     };
@@ -2281,6 +2291,7 @@ fn measure_delete_during_a_purge() {
                 screen: None,
                 local_default: crate::config::DefaultIntent::Other,
                 local: Err(kumochi_protocol::message::ErrorKey::LocalOff.into()),
+                only_local: false,
                 replaced: None,
                 generation: None,
             }));
@@ -2347,6 +2358,7 @@ fn a_withdrawn_screen_is_stored_after_its_turn() {
         screen: Some(HeldScreen::Attached),
         local_default: crate::config::DefaultIntent::Other,
         local: Err(kumochi_protocol::message::ErrorKey::LocalOff.into()),
+        only_local: false,
         replaced: None,
         generation: None,
     }));
@@ -2385,6 +2397,7 @@ fn an_unsent_screen_is_recorded_after_its_turn() {
         screen: Some(HeldScreen::Screen),
         local_default: crate::config::DefaultIntent::Other,
         local: Err(kumochi_protocol::message::ErrorKey::LocalOff.into()),
+        only_local: false,
         replaced: None,
         generation: None,
     }));
@@ -2397,6 +2410,7 @@ fn an_unsent_screen_is_recorded_after_its_turn() {
         screen: Some(HeldScreen::Attached),
         local_default: crate::config::DefaultIntent::Other,
         local: Err(kumochi_protocol::message::ErrorKey::LocalOff.into()),
+        only_local: false,
         replaced: None,
         generation: None,
     }));
@@ -2528,6 +2542,7 @@ fn a_job_key_picture_authorization_is_refused_without_touching_the_store() {
             screen: Some(HeldScreen::Screen),
             local_default: crate::config::DefaultIntent::Other,
             local: Err(kumochi_protocol::message::ErrorKey::LocalOff.into()),
+            only_local: false,
             replaced: None,
             generation: None,
         }));
@@ -2729,6 +2744,7 @@ async fn a_local_turn_is_stored_only_bound_to_its_server() {
                 screen,
             })
         }),
+        only_local: false,
         replaced: None,
         generation: None,
     };

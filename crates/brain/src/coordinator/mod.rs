@@ -258,6 +258,17 @@ pub enum Input {
         /// What the user typed.
         text: Content,
     },
+    /// The user typed a turn for the model on this computer: refused unless that model answers it.
+    LocalTurn {
+        /// The submit's connection-local number.
+        turn: u32,
+        /// The thread to continue, or `None` for a new one.
+        thread: Option<ThreadId>,
+        /// The working task its confirmation named, if it replaces one.
+        working: Option<WorkingTask>,
+        /// What the user typed.
+        text: Content,
+    },
     /// The user sent a stored message again: a turn of its words, in its thread.
     Repeat {
         /// The repeat's connection-local number, shared with typed turns.
@@ -882,6 +893,8 @@ struct Start {
     typed: Option<(availability::Arrived, Option<crate::store::Generation>)>,
     /// The model it was read for when it was sent.
     choice: Option<kumochi_protocol::message::ModelChoice>,
+    /// It was written for the model on this computer, so no other may have it.
+    only_local: bool,
 }
 
 /// What a new turn's user event holds: words just typed, or a stored message's words again.
@@ -1479,7 +1492,7 @@ impl Coordinator {
             }
             Input::CardsRead { cards, reply } => return Ok(vec![Effect::Cards { cards, reply }]),
             Input::Turn { turn, thread, text } => {
-                self.typed(turn, thread, None, text, &mut effects);
+                self.typed(turn, thread, None, (text, false), &mut effects);
             }
             Input::ScreenTurn { turn, thread } => {
                 let owed = Some(kumochi_protocol::message::CaptureFailure::Cancelled);
@@ -1498,7 +1511,13 @@ impl Coordinator {
                 target,
                 working,
                 text,
-            } => self.typed(turn, target, Some(working), text, &mut effects),
+            } => self.typed(turn, target, Some(working), (text, false), &mut effects),
+            Input::LocalTurn {
+                turn,
+                thread,
+                working,
+                text,
+            } => self.typed(turn, thread, working, (text, true), &mut effects),
             Input::Repeat {
                 turn,
                 thread,
@@ -2027,14 +2046,17 @@ impl Coordinator {
         &mut self,
         turn: u32,
         thread: Option<ThreadId>,
-        text: Content,
+        (text, only_local): (Content, bool),
         effects: &mut Vec<Effect>,
     ) -> RunId {
         self.start_turn(
             kumochi_protocol::message::RunOrigin::Typed { turn },
             thread,
             Words::Typed(text),
-            Start::default(),
+            Start {
+                only_local,
+                ..Start::default()
+            },
             effects,
         )
     }
@@ -2052,6 +2074,7 @@ impl Coordinator {
             screen,
             typed,
             choice,
+            only_local,
         } = start;
         debug_assert!(
             self.current.repeat().is_none(),
@@ -2110,6 +2133,7 @@ impl Coordinator {
                 text,
                 screen: screen.as_ref().map(|screen| screen.screen.held()),
                 local_default: crate::config::DefaultIntent::Unknown,
+                only_local,
                 local: local.map(|local| LocalArrival {
                     screen: local_screen(ConnectionTag(local.tag)),
                     ..local

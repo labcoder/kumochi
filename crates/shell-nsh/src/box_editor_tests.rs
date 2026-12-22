@@ -967,7 +967,6 @@ fn a_press_under_the_line_sends_local_words_on() {
             assert!(field.edited(edit));
         }
         assert_eq!(field.reminded().as_deref(), Some(LINE), "{edit:?}");
-        field.read_for_tests();
         field.press();
         assert_eq!(
             desk.decide_for(&luna).as_deref(),
@@ -977,30 +976,20 @@ fn a_press_under_the_line_sends_local_words_on() {
     }
 }
 
-/// Enter held down repeats its press, and none of the repeats answers the line. Mutation: answer it
-/// with any press, or count from the line alone.
+/// The field reports a held Enter's repeats as presses, so none it reports answers the line; Send
+/// does at once. Mutation: let the field's Enter answer it.
 #[test]
-fn a_held_enter_never_answers_the_line() {
+fn an_enter_the_field_reports_never_answers_the_line() {
     let runtime = Runtime::default();
     let _entered = runtime.enter();
     let mut desk = Desk::new();
     let (field, _) = under_the_line(&mut desk);
-    field.press();
-    let ago = |field: BoxEditor, by| {
-        let at = Instant::now().checked_sub(by).expect("a running clock");
-        field.reminded_at.replace(Some(at));
-    };
-    ago(field, HELD_ENTER.mul_f32(0.9));
-    field.press();
-    let at = field.reminded_at.get().expect("noted");
-    assert!(
-        at.elapsed() < HELD_ENTER / 2,
-        "each repeat starts the wait again"
-    );
+    for _ in 0..3 {
+        field.submit();
+    }
     desk.settle();
     assert!(desk.pressed.is_empty(), "{:?}", desk.pressed);
     assert_eq!(field.reminded().as_deref(), Some(LINE));
-    ago(field, HELD_ENTER);
     field.press();
     desk.settle();
     assert!(matches!(

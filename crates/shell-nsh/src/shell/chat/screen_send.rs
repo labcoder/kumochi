@@ -195,7 +195,7 @@ impl Shell {
             m.compose.boxes.custody.goes(owed.permit(), &to)
                 && m.runs.pictured_turn(&words) == Ok(turn)
                 && (m.runs)
-                    .submit_claimed(&words, audio, Claimed::Pictured(release), |message| {
+                    .submit_claimed(&words, audio, Claimed::Pictured(release), &to, |message| {
                         self.link.send_data(&session, message)
                     })
                     .is_ok()

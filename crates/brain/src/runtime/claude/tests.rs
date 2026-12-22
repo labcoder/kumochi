@@ -77,6 +77,7 @@ async fn a_claude_generation_change_after_the_picture_commit_rebuilds_without_th
         screen: Some(HeldScreen::Attached),
         local_default: crate::config::DefaultIntent::Other,
         local: Err(kumochi_protocol::message::ErrorKey::LocalOff.into()),
+        only_local: false,
         replaced: None,
         generation: None,
     }));

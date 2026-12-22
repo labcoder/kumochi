@@ -374,6 +374,8 @@ pub enum StoreOp {
         /// What a thread with no choice of its own follows; the runtime fills it in as the write
         /// goes out, and one it left out refuses such a thread's turn.
         local_default: crate::config::DefaultIntent,
+        /// It was written for the model on this computer: refused if its route is the cloud's.
+        only_local: bool,
         /// The local server when the turn arrived, which a turn for a local model is stored for, or
         /// why none was ready, which such a turn is refused with.
         local: Result<LocalArrival, UserError>,

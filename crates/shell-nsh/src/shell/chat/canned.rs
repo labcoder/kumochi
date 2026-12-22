@@ -272,11 +272,12 @@ impl Shell {
                         })
                     }
                 };
+                let to = Reader::of(&m.runs, &self.prefs);
                 // Only while input still targets the permit's thread (D1).
                 let sent = match (frame, &session) {
                     (Some(frame), Some(session)) if m.runs.thread() == target => m
                         .runs
-                        .submit_claimed(&words, audio, frame, |message| {
+                        .submit_claimed(&words, audio, frame, &to, |message| {
                             self.link.send_data(session, message)
                         })
                         .map_err(refusal),

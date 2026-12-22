@@ -75,6 +75,27 @@ fn confirmed_replacement_appends_a_data_tag() {
 }
 
 #[test]
+fn words_for_a_local_model_append_a_data_tag() {
+    let turn = |working| DataToBrain::LocalText {
+        turn: 4,
+        thread: Some(ThreadId(7)),
+        working,
+        text: Content::from("x"),
+    };
+    let working = super::WorkingTask {
+        thread: ThreadId(2),
+        run: RunId(3),
+    };
+    for (turn, bytes) in [
+        (turn(None), &[17, 4, 1, 7, 0, 1, b'x'][..]),
+        (turn(Some(working)), &[17, 4, 1, 7, 1, 2, 3, 1, b'x']),
+    ] {
+        assert_eq!(postcard::to_allocvec(&turn).unwrap(), bytes);
+        assert_eq!(frame::decode::<DataToBrain>(bytes).unwrap(), turn);
+    }
+}
+
+#[test]
 fn a_repeat_and_its_page_kind_and_refusal_append_their_tags() {
     use super::{
         DeliveryProof, ErrorKey, EventId, HeldScreen, HistoryFailure, HistoryFailureCause,
@@ -123,10 +144,11 @@ fn a_repeat_and_its_page_kind_and_refusal_append_their_tags() {
         (ErrorKey::ImageScreenOff, 67),
         (ErrorKey::LocalNotAnswering, 68),
         (ErrorKey::LocalModelGone, 69),
+        (ErrorKey::LocalUnsent, 70),
     ] {
         assert_eq!(postcard::to_allocvec(&key).unwrap(), [tag]);
     }
-    assert_eq!(ErrorKey::ALL.last(), Some(&ErrorKey::LocalModelGone));
+    assert_eq!(ErrorKey::ALL.last(), Some(&ErrorKey::LocalUnsent));
 }
 
 #[test]

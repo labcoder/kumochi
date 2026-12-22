@@ -16,7 +16,7 @@ use nsh_core::element::{
 };
 use nsh_core::{LiveRegion, StampedEdit, SubmitBehavior};
 
-use crate::platform::box_editor::{BoxEditor, Editors, Phase as Writing};
+use crate::platform::box_editor::{BoxEditor, Editors, Phase as Writing, answers};
 use crate::platform::shell::chat::TasksInput;
 use crate::platform::shell::chat::boxed::BoxTold;
 use crate::platform::shell::chat::compose;
@@ -881,7 +881,7 @@ fn reply<S: Fn(TasksInput) + Clone + 'static>(
                         })
                         .on_submit(move |_: &str| {
                             if sendable() {
-                                editor.press();
+                                editor.submit();
                             }
                         })
                         .on_key_press(move |key: &str| {
@@ -908,6 +908,11 @@ fn reply<S: Fn(TasksInput) + Clone + 'static>(
                     }),
                 ),
         )
+        .child(answers(editor, field, move || {
+            if sendable() {
+                editor.press();
+            }
+        }))
         .child(when(
             move || editor.reminded().is_some(),
             move || {

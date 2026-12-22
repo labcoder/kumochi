@@ -574,6 +574,7 @@ impl Brain {
             Input::Turn { .. }
                 | Input::TypedPicture(_)
                 | Input::ReplaceTask { .. }
+                | Input::LocalTurn { .. }
                 | Input::Repeat { .. }
                 | Input::Ask { .. }
         );

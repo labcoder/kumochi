@@ -49,10 +49,41 @@ impl fmt::Debug for Claimed {
     }
 }
 
+/// `message`, a typed turn's words, as only the model on this computer may have them. A picture
+/// names its own model, and a repeat its stored turn.
+fn for_local(message: DataToBrain) -> DataToBrain {
+    match message {
+        DataToBrain::TextSubmit {
+            turn,
+            screen: ScreenChoice::None,
+            thread,
+            text,
+        } => DataToBrain::LocalText {
+            turn,
+            thread,
+            working: None,
+            text,
+        },
+        DataToBrain::ReplaceTask {
+            turn,
+            target,
+            working,
+            text,
+        } => DataToBrain::LocalText {
+            turn,
+            thread: target,
+            working: Some(working),
+            text,
+        },
+        other => other,
+    }
+}
+
 impl Runs {
     /// Sends `text` as `frame` says, and returns its turn. Custody holds the words from here: a
     /// refusal or an unkept end gives nothing back through [`Runs::refused`] or
-    /// `Applied::restore`.
+    /// `Applied::restore`. Words for the model on this computer, as `to` says, are sent as such, so
+    /// the brain never gives them to a cloud model picked before it takes them.
     ///
     /// # Errors
     /// [`Refused`] says why the turn wasn't sent.
@@ -61,8 +92,15 @@ impl Runs {
         text: &str,
         audio: AudioSession,
         frame: Claimed,
+        to: &Reader,
         send: impl FnOnce(DataToBrain) -> Result<(), SendDenied>,
     ) -> Result<u32, Refused> {
+        let send = |message| {
+            send(match to {
+                Reader::Local => for_local(message),
+                Reader::Cloud(_) | Reader::Unknown { .. } => message,
+            })
+        };
         match frame {
             Claimed::Plain => self.submit_with_audio(text, audio, send)?,
             Claimed::Replacing(offer) => self.confirm_task_replacement(offer, text, audio, send)?,

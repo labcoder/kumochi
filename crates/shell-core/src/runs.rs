@@ -131,7 +131,11 @@ const UNPROVEN: [ErrorKey; 4] = [
 ];
 /// Refusals the brain gives before it keeps a turn, so its text exists only here and a thread it
 /// named for New was never made.
-const UNKEPT: [ErrorKey; 2] = [ErrorKey::ConfigUnreadable, ErrorKey::LocalOff];
+const UNKEPT: [ErrorKey; 3] = [
+    ErrorKey::ConfigUnreadable,
+    ErrorKey::LocalOff,
+    ErrorKey::LocalUnsent,
+];
 
 /// Why a turn wasn't sent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -564,6 +568,12 @@ impl Runs {
             return Choice::Unknown;
         }
         self.choice.choice(self.revision, self.thread())
+    }
+
+    /// The model a write not settled yet asks for on the target, with `None` inside for the
+    /// default; `None` while none is out.
+    pub fn model_asked(&self) -> Option<Option<&ModelChoice>> {
+        self.choice.asked(self.revision, self.thread())
     }
 
     /// The read the target's choice is owed: after focus, promotion, Kumo's id arriving,

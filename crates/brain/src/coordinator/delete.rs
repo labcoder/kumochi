@@ -129,20 +129,21 @@ impl Coordinator {
 
     /// A typed turn, counted before it's classified: one naming a thread being deleted, or one
     /// the shell sent before deleting it, a blank one, or one with the wrong replacement
-    /// authority is refused before it gets a run.
+    /// authority is refused before it gets a run. The text comes with whether only the model on this
+    /// computer may have it.
     pub(super) fn typed(
         &mut self,
         turn: u32,
         thread: Option<ThreadId>,
         working: Option<WorkingTask>,
-        text: Content,
+        (text, only_local): (Content, bool),
         effects: &mut Vec<Effect>,
     ) {
         if !self.count(effects) {
             return;
         }
         if self.admits_typed(turn, thread, working) && !text.trim().is_empty() {
-            self.turn(turn, thread, text, effects);
+            self.turn(turn, thread, (text, only_local), effects);
         } else {
             let refused = ControlToShell::TurnRefused {
                 turn,
@@ -222,6 +223,7 @@ impl Coordinator {
             screen: Some(screen),
             typed: Some((snapshot.arrived, snapshot.generation)),
             choice: snapshot.defaults.choice,
+            only_local: false,
         };
         self.start_turn(
             RunOrigin::Typed { turn },

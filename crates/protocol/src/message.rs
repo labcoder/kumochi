@@ -1347,6 +1347,20 @@ pub enum DataToBrain {
         /// The turn whose upload is open.
         turn: u32,
     },
+    /// A typed turn written for the model on this computer: a [`DataToBrain::TextSubmit`] with no
+    /// screen or, with `working`, a [`DataToBrain::ReplaceTask`]. If a cloud model would answer it
+    /// by the time the brain stores it, it's refused with [`ErrorKey::LocalUnsent`] and nothing of
+    /// it is kept or sent. Appended.
+    LocalText {
+        /// Counted with ordinary typed turns on this connection.
+        turn: u32,
+        /// The thread to continue, or `None` for a new one.
+        thread: Option<ThreadId>,
+        /// A confirmed replacement of one working task, as [`DataToBrain::ReplaceTask`]'s.
+        working: Option<WorkingTask>,
+        /// What the user typed.
+        text: Content,
+    },
 }
 
 /// A reply's expression, separate from the app's operational status.

@@ -1022,6 +1022,15 @@ A withdrawal can send Neutral before a replacement hint on the same FIFO. The fr
 no message text, is credited like reply data, and affects neither speech nor reply success.
 The pipe tap records only the operation and length. See [Reply mood](reply-mood.md).
 
+### Words for the model on this computer
+
+`DataToBrain::LocalText { turn, thread, working, text }` appends data-to-brain tag 17. It is a
+typed turn written for the local model: a `TextSubmit` with no screen or, with `working`, a
+`ReplaceTask`, and it's counted, queued and answered as they are. A switch to a cloud model on the
+control pipe can reach the brain first. If a cloud model would answer when the brain stores the
+turn, it fails with the appended `ErrorKey::LocalUnsent` (tag 70), stores nothing, makes no
+thread and sends nothing, and the shell gives the words back.
+
 ### Repeating a message
 
 `DataToBrain::Repeat { turn, thread, event, how, working }` appends data-to-brain tag 12. It

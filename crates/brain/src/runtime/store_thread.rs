@@ -1034,6 +1034,7 @@ fn serve_op(
             text,
             screen,
             local_default,
+            only_local,
             local,
             replaced,
             generation,
@@ -1046,7 +1047,7 @@ fn serve_op(
                 });
             }
             Ok(
-                match turn_route(store, thread, local_default, local, screen)? {
+                match turn_route(store, thread, (local_default, only_local), local, screen)? {
                     Err(reason) => Input::TurnRefused { run, reason },
                     Ok(local) => {
                         let title = title.as_deref();
@@ -1085,7 +1086,7 @@ fn serve_op(
             local,
             replaced,
         } => write(store, purger, acks, run, "repeat", |store| {
-            let reason = match turn_route(store, thread, local_default, local, None)? {
+            let reason = match turn_route(store, thread, (local_default, false), local, None)? {
                 Err(reason) => reason,
                 Ok(local) => {
                     let claim = local.as_ref().map(LocalTurn::claim);
@@ -1261,11 +1262,12 @@ impl LocalTurn {
 /// nobody, with why. The thread's own choice says which, else the default. A local turn is kept
 /// only for the server it arrived under, and with a picture only when it was taken for that
 /// server, which takes pictures; a screen that went as not included is kept as it is. Under a
-/// default that can't be used and may name a local model, no turn is stored.
+/// default that can't be used and may name a local model, no turn is stored, nor is one written
+/// `only_local` whose route is the cloud's by now.
 fn turn_route(
     store: &Store,
     thread: ThreadId,
-    local_default: DefaultIntent,
+    (local_default, only_local): (DefaultIntent, bool),
     local: Result<LocalArrival, UserError>,
     screen: Option<HeldScreen>,
 ) -> Result<Result<Option<LocalTurn>, UserError>, StoreError> {
@@ -1273,6 +1275,7 @@ fn turn_route(
         (Some(ConnectionKind::LocalChat), _) => None,
         (None, DefaultIntent::Local(choice)) => Some(choice),
         (None, DefaultIntent::Unknown) => return Ok(Err(ErrorKey::ConfigUnreadable.into())),
+        _ if only_local => return Ok(Err(ErrorKey::LocalUnsent.into())),
         _ => return Ok(Ok(None)),
     };
     Ok(match local {
