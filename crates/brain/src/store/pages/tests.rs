@@ -554,10 +554,12 @@ fn connection_failure_survives_reopen_on_its_user_event_only() {
     assert_eq!(rows[0].text, "partial answer");
     for (row, (run, text, screen, failure)) in rows[1..4].iter().zip(turns.into_iter().rev()) {
         assert_eq!(row.run, Some(run));
-        assert_eq!(
-            row.kind,
-            PageEventKind::ConnectionFailed { failure, screen }
-        );
+        // The turns after the unsent one carried it as history.
+        let kind = match failure.delivery {
+            DeliveryProof::NotSent => PageEventKind::User,
+            _ => PageEventKind::ConnectionFailed { failure, screen },
+        };
+        assert_eq!(row.kind, kind);
         assert_eq!(row.text, text);
     }
     assert_eq!(rows[4].run, Some(RunId(1)));
