@@ -305,6 +305,7 @@ fn every_refusal_says_what_would_help() {
             Text::AttachBusy,
             Text::AttachFailed,
             Text::AttachFailed,
+            Text::AttachFailed,
             Text::AttachFailed
         ]
     );
