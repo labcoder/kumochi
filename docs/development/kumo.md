@@ -280,7 +280,9 @@ stateDiagram-v2
     full screen, or is too narrow for him beside its buttons. `call_home`, for the dock opening, ends
     the same way.
 - shortcut: a window without a caption that fills the work area reads as full screen, so a borderless
-  app gets no Kumo while maximized.
+  app gets no Kumo while maximized. By their toolkits' source, on Windows that is a WPF window with
+  `WindowStyle="None"` and a frameless Electron one with `transparent` or `thickFrame: false`. Chromium
+  windows and Electron's ordinary frameless ones keep the caption style, so they aren't affected.
 
 ## The native bridge
 
