@@ -659,8 +659,8 @@ account.
 ### `draw compare`
 
 `cargo xtask live draw compare <tool.json>` compares the built-in `draw` tool with one read from a
-file, on eight made-up questions, over the dev ChatGPT connection (`gpt-6-luna`, low effort) and
-the dev Anthropic key (`claude-sonnet-5-6`, its own default effort). Nothing the product sends
+file, on eight made-up questions, over the dev ChatGPT connection (`gpt-6-luna`) and the dev
+Anthropic key (`claude-sonnet-5-6`), both at low effort. Nothing the product sends
 changes: only this debug mode reads the file. It is dry by default. Run it with a budget only in a
 live turn the owner approved, from the reviewed head.
 

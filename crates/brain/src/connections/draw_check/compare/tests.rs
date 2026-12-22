@@ -234,6 +234,7 @@ async fn a_right_answer_to_every_question_passes_on_both_accounts_and_costs_one_
             request.contains("\"max_tokens\":4096") && !request.contains("\"max_tokens\":8192")
         );
         assert!(request.contains("\"model\":\"claude-sonnet-5-6\""));
+        assert!(request.contains("\"effort\":\"low\""));
     }
     for (route, sent) in Route::ALL.into_iter().zip([chatgpt, key]) {
         let carried: Vec<_> = sent

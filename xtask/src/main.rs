@@ -171,10 +171,11 @@ tasks:
                     metrics only, no captured screen; refuses while any product process runs
   live draw compare <tool.json> [--budget N [--only <account>/<case>,...]]
                     the built-in draw tool beside one from a file, on eight made-up questions
-                    over the Dev ChatGPT connection and Anthropic key; dry by default; at most
-                    24 requests per account across every run, counted on disk; prints scores
-                    and token counts only and keeps the drawings in the run's drawings.html;
-                    refuses while any product process runs
+                    over the Dev ChatGPT connection and Anthropic key; dry by default, saying
+                    only whether both are connected; at most 24 requests per account across
+                    every run, counted on disk; prints scores and token counts only and keeps
+                    the drawings in the run's drawings.html; refuses while any product
+                    process runs
   slice2-gate       the slice 2 gate: the real brain with fixture scripts, driven
                     over its real pipes by a scripted client; no input; refuses while
                     any product process runs

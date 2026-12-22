@@ -340,10 +340,10 @@ fn encode(request: &ModelRequest, route: Route) -> Option<Body> {
             wipe_images(&mut value);
             Some(Body::ChatGpt(built?))
         }
-        // No model list is read here, so no effort is sent and the model uses its own default.
+        // No model list is read here; `KEY_MODEL`'s page documents this effort.
         Route::AnthropicKey => {
-            let (built, _) =
-                admitted_body(request, ConnectionTag(1), PictureRoutes::SHIPPED, None).ok()?;
+            let routes = PictureRoutes::SHIPPED;
+            let (built, _) = admitted_body(request, ConnectionTag(1), routes, Some(EFFORT)).ok()?;
             Some(Body::Key(built.capped(ANSWER_TOKENS).ok()?))
         }
     }
