@@ -5,10 +5,8 @@ use kumochi_protocol::message::{ConnectionKind, ModelSlug, ScreenRecipient};
 use kumochi_shell_core::attach::{Attachments, Context, FileLabel, Picked, Recipient, Shown};
 use kumochi_shell_core::custody::{Custody, SlotKey, Why};
 use kumochi_shell_core::key_paste::SavedKey;
-use nsh_core::element::{Component, Environment, NoEvent, Root, Scope, signal};
-use nsh_core::{
-    Core, EventKind, EventPayload, MountItem, NodeId, Points, PressEvent, Size as Extent,
-};
+use nsh_core::element::{Component, Environment, NoEvent, Root, Scope};
+use nsh_core::{Core, EventKind, EventPayload, MountItem, NodeId, PressEvent, Size as Extent};
 
 use super::*;
 use crate::platform::TextEngine;

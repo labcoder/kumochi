@@ -566,8 +566,7 @@ pub(crate) fn field(
     };
     cleanup(move || editor.unmount());
     let attaching = Attaching::new(state, field, compose.clone());
-    // What the image's row takes of the card, which keeps room for it above the words.
-    let image_height = nsh_core::element::signal(px(0.0));
+    let image_height = attaching.height;
     view()
         .size_full()
         .flex_col()
@@ -584,9 +583,7 @@ pub(crate) fn field(
         .child(
             view()
                 .mx(inset)
-                .min_h(move || {
-                    image_height.get() + field_min() + px(ACTION_HEIGHT + ACTION_GAP_MIN + 2.0)
-                })
+                .min_h(move || image_height.get() + card_min())
                 .flex_shrink(1.0)
                 .flex_col()
                 .rounded(px(16.0))
@@ -599,11 +596,7 @@ pub(crate) fn field(
                         .outline_offset(px(2.0))
                         .outline_color(|| theme().primary)
                 })
-                .child(image_row(&attaching).on_layout(
-                    move |bounds: &nsh_core::geometry::Bounds<nsh_core::Points>| {
-                        image_height.set(bounds.size.height)
-                    },
-                ))
+                .child(image_row(&attaching))
                 .child(field_input(field, state, events))
                 .child(send_row(state, field, attaching, compose))
                 .child(view().h(px(8.0)).min_h(px(ACTION_GAP_MIN)).flex_shrink(1.0)),
@@ -617,6 +610,11 @@ fn leading() -> nsh_core::Points {
 
 fn field_min() -> nsh_core::Points {
     leading() * nsh_core::element::font_scale() + px(2.0 * FIELD_PAD)
+}
+
+/// The card's least height with no image: a line of words and row two.
+fn card_min() -> nsh_core::Points {
+    field_min() + px(ACTION_HEIGHT + ACTION_GAP_MIN + 2.0)
 }
 
 /// The native field, made again for each address the box takes (`BoxState::seat`) once its box

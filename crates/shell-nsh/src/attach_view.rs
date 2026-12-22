@@ -13,9 +13,10 @@ use nsh_core::element::desktop::{WindowRef, current_window};
 use nsh_core::element::{
     Accessible, Element, ElementRef, Interactive, IntoElement, Memo, ParentElement, SharedString,
     Signal, Stored, Styled, View, canvas, computed, effect, element_ref, px, reduce_motion,
-    request_animation_frame, stored, text, view, when,
+    request_animation_frame, signal, stored, text, view, when,
 };
-use nsh_core::{EllipsizeMode, LiveRegion};
+use nsh_core::geometry::Bounds;
+use nsh_core::{EllipsizeMode, LiveRegion, Points};
 
 use crate::platform::shell::chat::attach::{AttachInput, Chip, ImageShown};
 use crate::platform::shell::chat::compose::{self, Composer};
@@ -43,6 +44,8 @@ pub(crate) struct Attaching {
     /// Where a press leaves it for the pump's answer.
     presses: Stored<Presses>,
     field: ElementRef,
+    /// What the image's row takes of the card, which keeps room for it above the words.
+    pub(crate) height: Signal<Points>,
     compose: Rc<dyn Fn(compose::Input)>,
 }
 
@@ -58,6 +61,7 @@ impl Attaching {
             window: current_window(),
             presses: state.presses,
             field,
+            height: signal(px(0.0)),
             compose: Rc::new(compose),
         }
     }
@@ -169,7 +173,9 @@ pub(crate) fn image_row(attaching: &Attaching) -> View {
     keep_focus(chip_part, held, move || field.focus());
     keep_focus(blocked_part, blocked, move || field.focus());
     let (holds, refuses) = (attaching.clone(), attaching.clone());
+    let height = attaching.height;
     view()
+        .on_layout(move |bounds: &Bounds<Points>| height.set(bounds.size.height))
         .flex_shrink_0()
         .flex_col()
         .style_with(move |s| {
