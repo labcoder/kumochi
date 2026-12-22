@@ -855,6 +855,7 @@ impl Drawing {
                 run,
                 call: self.calls[at].id.clone(),
                 record: Box::new(Record::Step(step)),
+                step_position,
             };
             self.clear_scenes(&self.hidden_from(&author), out);
             self.queue.push_front(job);
