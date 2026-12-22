@@ -4233,6 +4233,18 @@ one viewport: nested scrolls have their own policy, and chat history, Tasks and 
 picker list keep their existing culling or virtualization. Upstream `58f2f641` still culls these
 views before building the native Tab order; the opt-out is recorded in the `nsh-core` patch.
 
+Every control's keyboard ring comes from `ui::control::focus_ring`: 2 points wide, 2 points off
+the control, so the surface shows between them and the ring reads whatever the control's fill.
+`nsh-core` draws a ring over its control instead when an ancestor would clip it, and there a fill
+of the ring's own colour hides it. It used to measure a control scrolled out of sight against
+the panel around the scroll view as if it weren't scrolled, so every control below the fold lost
+its gap. The patch measures what the scroll view shows instead. The content's own edges still
+clip for good, so a scrolling form leaves `RING_REACH` around its controls. Mounted tests focus
+every control in Settings, its questions, Welcome and the drawing dismissal choices and fail on
+a ring that isn't outside. While a contrast theme is on, the Windows patch draws outlines in the
+theme's window text or window colour, whichever is on the side, light or dark, of the app's own
+ring: the app's surfaces keep their look under the theme, so that one stands out on them.
+
 For path-only file requests, the shared `EventPayload::FileRequest` formatter shows the request
 ID, path count and failure status, never the paths or error text. `JsEvent` forwards to that
 formatter; the waiting task still receives the original paths or error. Unsupported requests

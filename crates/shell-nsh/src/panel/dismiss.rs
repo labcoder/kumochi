@@ -18,6 +18,7 @@ use crate::platform::DISMISS_ESCAPE;
 use crate::platform::shell::NativeEvent;
 use crate::platform::typing_view::{EndShows, HeaderEnd, header_height, header_side};
 use crate::ui::button::{Kind, compact, compact_icon, compact_named};
+use crate::ui::control::RING_REACH;
 use crate::ui::kumo::HEADER_ROOM;
 use crate::ui::text::caption;
 use crate::words::catalog;
@@ -290,7 +291,11 @@ impl Panel {
         });
         let (choose, cancel) = (Rc::clone(self), Rc::clone(self));
         let words = catalog();
-        let choices = scroll().keep_content_mounted().flex_1().min_h(px(0.0));
+        let choices = scroll()
+            .keep_content_mounted()
+            .flex_1()
+            .min_h(px(0.0))
+            .m(px(-RING_REACH));
         view()
             .absolute()
             .inset_0()
@@ -326,35 +331,37 @@ impl Panel {
             .child(dynamic(move || {
                 view().children(notice().map(|notice| caption(catalog().get(notice))))
             }))
-            .child(choices.child(dynamic(move || {
-                let words = catalog();
-                shown.with(|p| match p.as_ref().map(|p| &p.state) {
-                    Some(State::Ready(offer)) => view().flex_col().gap_1().children(
-                        offer
-                            .targets
-                            .iter()
-                            .enumerate()
-                            .map(|(index, &(target, _))| {
-                                let choose = Rc::clone(&choose);
-                                let row = listed(offer, index).on_press(move || {
-                                    choose.choose_dismissal(serial, || {
-                                        Some(DismissChoice::Listed(target))
+            .child(
+                choices.child(view().p(px(RING_REACH)).child(dynamic(move || {
+                    let words = catalog();
+                    shown.with(|p| match p.as_ref().map(|p| &p.state) {
+                        Some(State::Ready(offer)) => view().flex_col().gap_1().children(
+                            offer
+                                .targets
+                                .iter()
+                                .enumerate()
+                                .map(|(index, &(target, _))| {
+                                    let choose = Rc::clone(&choose);
+                                    let row = listed(offer, index).on_press(move || {
+                                        choose.choose_dismissal(serial, || {
+                                            Some(DismissChoice::Listed(target))
+                                        });
                                     });
-                                });
-                                if index == 0 {
-                                    row.element_ref(&first)
-                                } else {
-                                    row
-                                }
-                            })
-                            .collect::<Vec<_>>(),
-                    ),
-                    Some(State::Checking) => {
-                        view().child(caption(words.get(Text::DismissChecking)))
-                    }
-                    _ => view().child(caption(words.get(Text::DismissUnavailable))),
-                })
-            })))
+                                    if index == 0 {
+                                        row.element_ref(&first)
+                                    } else {
+                                        row
+                                    }
+                                })
+                                .collect::<Vec<_>>(),
+                        ),
+                        Some(State::Checking) => {
+                            view().child(caption(words.get(Text::DismissChecking)))
+                        }
+                        _ => view().child(caption(words.get(Text::DismissUnavailable))),
+                    })
+                }))),
+            )
     }
 }
 
@@ -504,6 +511,10 @@ mod tests {
             &expected,
             "drawing dismissal",
         );
+        for name in expected {
+            let fault = super::super::ring_fault(&mut core, button(&items, name));
+            assert_eq!(fault, None, "{name}'s focus ring");
+        }
     }
 
     #[test]

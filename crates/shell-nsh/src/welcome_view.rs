@@ -175,7 +175,6 @@ fn welcome_layout(
 ) -> nsh_core::element::View {
     let group_gap = || px(length(Size::GapGroup, 20.0));
     let spacer = || view().h(group_gap).flex_shrink(1.0);
-    let has_name = step.field().is_some();
     view()
         .flex_1()
         .min_h(px(0.0))
@@ -191,13 +190,17 @@ fn welcome_layout(
                 .flatten(),
         )
         .child(
-            scroller.child(
-                view()
-                    .gap(group_gap)
-                    .style_when(move || has_name, |style| style.px(focus_gutter))
-                    .child(title(step, settings.screen, Rc::clone(strings)))
-                    .child(content),
-            ),
+            scroller
+                .mx(|| -focus_gutter())
+                .mb(|| -focus_gutter())
+                .child(
+                    view()
+                        .gap(group_gap)
+                        .px(focus_gutter)
+                        .pb(focus_gutter)
+                        .child(title(step, settings.screen, Rc::clone(strings)))
+                        .child(content),
+                ),
         )
         .child(spacer())
         .child(footer)
@@ -593,7 +596,6 @@ impl NameEditorReveal {
                 );
                 (self.padded_height.get() + margin - gutter).max(minimum)
             })
-            .mx(|| -focus_gutter())
             .on_layout(move |bounds: &Bounds<Points>| {
                 let previous = height.replace(bounds.size.height);
                 if previous == Points::ZERO && bounds.size.height > Points::ZERO {

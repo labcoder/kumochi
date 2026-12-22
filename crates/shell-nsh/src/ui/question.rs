@@ -8,6 +8,7 @@ use nsh_core::element::{
 };
 
 use super::button::{Kind, action};
+use super::control::RING_REACH;
 use super::text::heading;
 use super::theme::{Size, length};
 
@@ -55,7 +56,8 @@ pub(crate) fn question(
                                 .keep_content_mounted()
                                 .flex_shrink(1.0)
                                 .min_h(px(0.0))
-                                .child(body),
+                                .mx(px(-RING_REACH))
+                                .child(view().px(px(RING_REACH)).child(body)),
                         )
                         .child(
                             view()

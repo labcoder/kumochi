@@ -1,4 +1,4 @@
-// Modified for Kumochi: input write stamps; sensitive inputs; window resize anchoring (docs/development/shell-nsh.md).
+// Modified for Kumochi: input write stamps; sensitive inputs; window resize anchoring; focus rings in scroll views (docs/development/shell-nsh.md).
 use std::cell::Cell;
 
 use super::*;
@@ -50022,6 +50022,66 @@ fn retaining_a_form_does_not_mount_far_rows_of_its_nested_scroll() {
     assert!(made(&c, 10));
     assert!(!made(&c, 200));
     assert!(made(&c, 358));
+}
+
+/// Mutations: measure a scrolled view's ring against the panel around its scroll view as if it
+/// were not scrolled; let the scroll view's own edge go.
+#[test]
+fn a_ring_below_the_fold_stays_outside_unless_the_content_would_cut_it() {
+    let inside = |index: u32, indent: f32| {
+        let mut c = core();
+        apply(
+            &mut c,
+            vec![
+                Op::Create {
+                    id: 2,
+                    tag: Tag::View,
+                },
+                style_op(
+                    2,
+                    &[
+                        ("height", StyleValue::Number(100.0)),
+                        ("overflow", StyleValue::String("hidden".into())),
+                    ],
+                ),
+                Op::Insert {
+                    parent: ROOT_ID,
+                    child: 2,
+                    before: None,
+                },
+                Op::Create {
+                    id: 3,
+                    tag: Tag::Scroll,
+                },
+                style_op(3, &[("height", StyleValue::Number(100.0))]),
+                Op::Insert {
+                    parent: 2,
+                    child: 3,
+                    before: None,
+                },
+            ],
+        );
+        apply(&mut c, child_view(4, 3, 400.0, &[]));
+        for row in 0..8 {
+            apply(&mut c, child_view(10 + 2 * row, 4, 50.0, &[]));
+        }
+        let id = 10 + 2 * index;
+        apply(
+            &mut c,
+            vec![class_op(
+                id,
+                &format!("mx-[{indent}px] focus:outline-2 focus:outline-offset-2 focus:outline-white"),
+            )],
+        );
+        c.commit().unwrap();
+        c.set_states(id, state::FOCUSED);
+        c.commit();
+        c.nodes[c.key(id).unwrap() as usize].ring_inside
+    };
+    assert!(!inside(1, 4.0), "in view");
+    assert!(!inside(5, 4.0), "below the fold");
+    assert!(inside(5, 0.0), "against the content's side");
+    assert!(inside(7, 4.0), "against the content's end");
 }
 
 /// A scroll view of height 100 holding `rows` rows of `height` points in a

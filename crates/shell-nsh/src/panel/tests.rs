@@ -1442,7 +1442,7 @@ pub(super) fn tab_node(items: &[MountItem], label: &str) -> NodeId {
 
 /// A click lands on the tab's label view, which activates the tab.
 /// The rest of the engine's turn after an event: its component tasks, then its one commit.
-fn turn(core: &mut Core<TextEngine>) -> Vec<MountItem> {
+fn turn(core: &mut Core<impl nsh_core::TextEngine>) -> Vec<MountItem> {
     core.run_component_tasks();
     core.commit().map_or_else(Vec::new, |batch| batch.items)
 }
@@ -4024,4 +4024,29 @@ fn the_erase_guides_show_only_under_the_help_that_names_them() {
     assert!(!has_text(&items, CONNECTIONS_GUIDE), "the old-profile page");
     let (_core, items) = mount_with_links::<EraseHelp<2>>();
     assert!(!has_text(&items, OLD_GUIDE), "the remaining list");
+}
+
+/// What is wrong with the ring `id` shows for a keyboard focus: none drawn, or drawn over the
+/// control, where a fill of its own colour hides it. Focuses `id` as Tab does.
+pub(in crate::platform) fn ring_fault(
+    core: &mut Core<impl nsh_core::TextEngine>,
+    id: NodeId,
+) -> Option<String> {
+    use kumochi_shell_core::button::RING;
+    use nsh_core::{platform::InputModality, tailwind::state};
+
+    core.set_input_modality(InputModality::Keyboard);
+    core.set_states(id, state::FOCUSED);
+    core.component_event(id, EventKind::Focus, &EventPayload::None);
+    let ring = turn(core).iter().rev().find_map(|item| match item {
+        MountItem::ViewStyle { id: styled, style } if *styled == id => Some(style.outline),
+        _ => None,
+    });
+    core.set_states(id, 0);
+    core.component_event(id, EventKind::Blur, &EventPayload::None);
+    turn(core);
+    match ring {
+        Some(ring) if ring.is_visible() && ring.offset == px(RING) => None,
+        ring => Some(format!("{ring:?}")),
+    }
 }

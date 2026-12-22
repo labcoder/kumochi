@@ -2843,6 +2843,10 @@ fn welcome_tab_walks_body_controls_and_footer_in_reading_order() {
                 });
                 let case = format!("{os:?} {step:?} {width}x{height} {font_scale}×");
                 assert_mounted_tabs(&core, &items, &expected, &case);
+                for (control, name) in mounted_tab_order(&core, &items) {
+                    let fault = crate::platform::panel::ring_fault(&mut core, control);
+                    assert_eq!(fault, None, "{case}: {name}'s focus ring");
+                }
             }
         }
     }

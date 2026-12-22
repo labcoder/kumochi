@@ -2907,6 +2907,112 @@ index 7f4d9f7..d5d1491 100644
      /// The web view was not drawn: its visual is out of the tree until it
      /// is drawn again (the next arrangement leaves it out).
      pub(crate) fn hidden(&self) {
+diff --git a/src/decor.rs b/src/decor.rs
+index 9a20a95..d1ded0e 100644
+--- a/src/decor.rs
++++ b/src/decor.rs
+@@ -1,3 +1,4 @@
++// Modified for Kumochi: outlines in a contrast theme's colors (docs/development/shell-nsh.md).
+ //! View decoration: shadows, backgrounds, gradients, borders, outlines,
+ //! filters, blend modes and backdrop filters, drawn with Direct2D.
+ //!
+@@ -46,7 +47,7 @@ pub(crate) fn clear_thread_cache() {
+ 
+ use std::{cell::RefCell, hash::Hasher};
+ 
+-use nsh_core::{BorderStyle, Borders, Bounds, Color, Outline, Points};
++use nsh_core::{BorderStyle, Borders, Bounds, Color, Outline, Points, color::Hsla};
+ use rustc_hash::FxHasher;
+ use windows::{
+     Win32::Graphics::{
+@@ -66,6 +67,7 @@ use windows::{
+             ID2D1GeometrySink, ID2D1Image, ID2D1StrokeStyle,
+         },
+         Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM,
++        Gdi::{COLOR_WINDOW, COLOR_WINDOWTEXT, GetSysColor},
+     },
+     core::Interface,
+ };
+@@ -988,6 +990,7 @@ fn draw_borders(cx: &mut DrawCx<'_>, b: &Borders, w: f32, h: f32, radii: [f32; 4
+ /// follow the border radius outwards, square ones stay square.
+ fn draw_outline(cx: &mut DrawCx<'_>, o: &Outline, w: f32, h: f32, radii: [f32; 4]) {
+     let (width, off) = (o.width.0, o.offset.0);
++    let color = outline_color(o.color);
+     let d = off + width;
+     let (ow, oh) = (w + 2.0 * d, h + 2.0 * d);
+     if ow <= 0.0 || oh <= 0.0 {
+@@ -1002,7 +1005,7 @@ fn draw_outline(cx: &mut DrawCx<'_>, o: &Outline, w: f32, h: f32, radii: [f32; 4
+         }
+         if let Some(ring) = path(cx.gfx, &figures) {
+             // SAFETY: a COM call between BeginDraw and EndDraw.
+-            unsafe { cx.dc.FillGeometry(&ring, cx.solid(o.color), None) };
++            unsafe { cx.dc.FillGeometry(&ring, cx.solid(color), None) };
+         }
+         return;
+     }
+@@ -1014,10 +1017,39 @@ fn draw_outline(cx: &mut DrawCx<'_>, o: &Outline, w: f32, h: f32, radii: [f32; 4
+     );
+     if let (Some(line), Some(style)) = (line, stroke_style(cx.gfx, o.style)) {
+         // SAFETY: as above.
+-        unsafe { cx.dc.DrawGeometry(&line, cx.solid(o.color), width, &style) };
++        unsafe { cx.dc.DrawGeometry(&line, cx.solid(color), width, &style) };
+     }
+ }
+ 
++/// The color an outline set to `color` draws in: a contrast theme's own win over the app's.
++fn outline_color(color: Color) -> Color {
++    if !crate::system::high_contrast() {
++        return color;
++    }
++    contrast_color(
++        color,
++        [COLOR_WINDOWTEXT, COLOR_WINDOW].map(|index| {
++            // SAFETY: a plain query.
++            let c = unsafe { GetSysColor(index) };
++            Color::rgba(c as u8, (c >> 8) as u8, (c >> 16) as u8, 255)
++        }),
++    )
++}
++
++/// The one of a contrast theme's window colors on `color`'s side, light or dark. The app's
++/// surfaces keep their look under the theme, so that is the one that stands out on them.
++fn contrast_color(color: Color, [text, window]: [Color; 2]) -> Color {
++    let light = |c: Color| Hsla::from(c).luminance();
++    if (light(color) > MIDDLE) == (light(text) > light(window)) {
++        text
++    } else {
++        window
++    }
++}
++
++/// The luminance that black and white contrast with alike.
++const MIDDLE: f32 = 0.179;
++
+ /// A corner radius `d` points further out (CSS: only rounded corners grow;
+ /// shrinking stops at square).
+ fn grown(r: f32, d: f32) -> f32 {
+@@ -1373,6 +1405,21 @@ mod tests {
+         assert!(close(det4(&Mat4::new().scale(2.0, 3.0).m), 6.0));
+     }
+ 
++    #[test]
++    fn an_outline_takes_the_contrast_themes_color_on_its_own_side() {
++        let (black, white) = (Color::rgba(0, 0, 0, 255), Color::rgba(255, 255, 255, 255));
++        let (indigo, lavender) = (
++            Color::rgba(0x4F, 0x48, 0xC9, 255),
++            Color::rgba(0xB8, 0xB2, 0xF7, 255),
++        );
++        for pair in [[black, white], [white, black]] {
++            assert_eq!(contrast_color(indigo, pair), black);
++            assert_eq!(contrast_color(lavender, pair), white);
++        }
++        crate::system::simulate_high_contrast(false);
++        assert_eq!(outline_color(indigo), indigo);
++    }
++
+     #[test]
+     fn padding_box_corners() {
+         // Uniform 2 pt borders inside 10 pt corners: 8 pt inner corners.
 diff --git a/src/dev.rs b/src/dev.rs
 index 0016a9c..0fdd690 100644
 --- a/src/dev.rs

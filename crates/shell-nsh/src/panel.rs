@@ -1030,6 +1030,8 @@ impl Panel {
 #[cfg(test)]
 #[path = "panel/tests.rs"]
 mod tests;
+#[cfg(test)]
+pub(super) use tests::ring_fault;
 
 #[cfg(test)]
 #[path = "panel/large_text_tests.rs"]
