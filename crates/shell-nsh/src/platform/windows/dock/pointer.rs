@@ -231,12 +231,23 @@ impl Pointer {
         true
     }
 
-    /// Tells how the pull ended and gives the pointer and Esc back. A leave held back while the
-    /// pull had capture is told now.
+    /// Tells how the pull ended and gives the pointer and Esc back. A release can drop him, so it
+    /// is told only once both are back with the dock as it was, and as lost otherwise; every other
+    /// ending is told first. A leave held back while the pull had capture is told now.
     fn end_pull(&self, ended: NativeEvent) {
         self.rules.drop_press();
-        binding::tell(ended);
-        self.release();
+        if let NativeEvent::Pull(stamp, PullInput::Up(_)) = ended {
+            let g = self.geometry.get();
+            let clean = self.release() && self.geometry.get() == g;
+            binding::tell(if clean {
+                ended
+            } else {
+                NativeEvent::Pull(stamp, PullInput::Lost)
+            });
+        } else {
+            binding::tell(ended);
+            self.release();
+        }
         if !self.tracked.inside() {
             self.hover(false);
         }
@@ -1451,6 +1462,37 @@ mod tests {
             matches!(events.next(), Some(NativeEvent::Pull(id, PullInput::Lost)) if id == stamp)
         );
         assert!(events.next().is_none(), "no second end or click");
+    }
+
+    /// Mutations: tell the release before the give-back; tell it whatever the give-back found.
+    #[test]
+    fn a_release_whose_capture_or_escape_isn_t_given_back_is_lost() {
+        let _turn = super::super::tests::turn();
+        for (refuse, notes) in [
+            (&native::REFUSE_RELEASE, 0),
+            (&native::REFUSE_ESCAPE_RELEASE, 1),
+        ] {
+            let (dock, g) = open_proxy();
+            let (stamp, told) = captured(&dock, g);
+            refuse.set(true);
+            send_to(&dock, g)(WM_LBUTTONUP, 0, [400, 40]);
+            native::OWNER.set(HWND::default());
+            uncaptured(&dock.pointer);
+            send_to(&dock, g)(WM_LBUTTONUP, 0, [400, 40]);
+            let noted = std::iter::from_fn(|| told.try_recv().ok())
+                .take_while(|event| match event {
+                    NativeEvent::Noted(note) => *note == UNTRUSTED,
+                    NativeEvent::Pull(id, PullInput::Lost) if *id == stamp => false,
+                    _ => panic!("only the note comes before the one ending"),
+                })
+                .count();
+            assert_eq!(noted, notes);
+            assert!(
+                std::iter::from_fn(|| told.try_recv().ok())
+                    .all(|event| matches!(event, NativeEvent::Pointer(_))),
+                "no second end"
+            );
+        }
     }
 
     #[test]

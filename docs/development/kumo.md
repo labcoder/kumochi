@@ -176,7 +176,8 @@ for one so far.
   what Kumo stands on. The peek's leave is held back while the pull has the pointer and told as it
   ends. A new opening of the peek, a panel over it, a moved dock and a display change each end the
   pull as `Lost` (`DockGeometry::keeps_pull`), and so does a link on its way out, even if the pump
-  is stuck. An Esc still queued behind the release wins over it.
+  is stuck. An Esc still queued behind the release wins over it. `Up` can drop him, so it is told
+  only once capture and Esc are both given back, and a give-back that fails is `Lost`.
 - **Esc.** `Hold::pull_escape` runs before the ending is told: it ends a hold under way, or revokes
   a released one's audio tail, and wants a fresh chord either way.
 - **The body.** `Lift`, in `crates/shell-core/src/presence/kumo/lift.rs`, keeps the grabbed point
