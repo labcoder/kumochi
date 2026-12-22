@@ -1029,30 +1029,25 @@ fn a_paced_reply_is_not_announced_until_speech_opens_it() {
     let run = RunId(7);
     mounted.chat.fixture_update(|_, runs| {
         runs.apply_state(run, MAIN, Phase::Answering, None);
-        runs.apply_data(DataToShell::ReplySpeech { run, spoken: true }, 1);
-        runs.apply_data(
+        for message in [
+            DataToShell::ReplySpeech { run, spoken: true },
             DataToShell::AssistantText {
                 run,
                 delta: "One. Two.".into(),
             },
-            1,
-        );
-        runs.apply_data(
             DataToShell::ReplySegment {
                 run,
                 segment: SegmentId(0),
                 text_end: 5,
             },
-            1,
-        );
-        runs.apply_data(
             DataToShell::ReplySegment {
                 run,
                 segment: SegmentId(1),
                 text_end: 9,
             },
-            1,
-        );
+        ] {
+            runs.apply_data(message, 1);
+        }
     });
     mounted.change(Change::Publish);
     let id = mounted
@@ -1173,17 +1168,6 @@ fn a_stored_part_is_named_by_what_was_shown() {
     });
     mounted.change(Change::Publish);
     mounted.flush(Frames::Hold);
-    let kumo_names = |m: &Mounted| {
-        let mut names: Vec<String> = m
-            .props
-            .values()
-            .filter_map(|p| p.accessibility.label.as_deref())
-            .filter(|label| label.starts_with("Kumo: "))
-            .map(str::to_owned)
-            .collect();
-        names.sort();
-        names
-    };
     let frontier = |m: &mut Mounted,
                     started: Option<u32>,
                     finished: Option<u32>,
@@ -1738,7 +1722,11 @@ fn a_silent_segment_names_its_shown_text() {
     assert_eq!(&mounted.text[&id].text, "One. Two.\u{fffc}");
     assert_eq!(
         state(&mounted),
-        (true, vec![5..9], Some("Kumo: Two.".into())),
+        (
+            true,
+            std::iter::once(5..9).collect::<Vec<_>>(),
+            Some("Kumo: Two.".into())
+        ),
         "only the segment with no audio gives its text back, still paced"
     );
 }
