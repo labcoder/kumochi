@@ -358,9 +358,13 @@ impl Mounted {
         self.core.measure(id).expect("it is laid out").page.x
     }
 
-    /// The button reading `label`, which must be a stop for Tab.
+    /// The highest button reading `label`, which must be a stop for Tab.
     fn button(&self, label: &str) -> Option<NodeId> {
-        let (&words, _) = self.text.iter().find(|(_, text)| *text == label)?;
+        let reading = self.text.iter().filter(|(_, text)| *text == label);
+        let top = |id: &NodeId| self.core.measure(*id).map_or(f32::MAX, |at| at.page.y.0);
+        let words = reading
+            .map(|(&id, _)| id)
+            .min_by(|a, b| top(a).total_cmp(&top(b)))?;
         let around = std::iter::successors(Some(words), |id| self.parents.get(id).copied());
         let button = |id: &NodeId| {
             let props = self.props.get(id);
@@ -396,19 +400,25 @@ fn picture(size: [u32; 2], title: Option<&str>) -> Drawn {
 }
 
 fn inked(size: [u32; 2], title: Option<&str>, ink: Ink) -> Drawn {
-    drawn_in([u32::MAX, u32::MAX], size, title, ink)
+    of(size, size, title, ink)
 }
 
-/// A picture its box kept from being larger.
+/// A picture its box kept to a quarter of its size.
 fn limited(size: [u32; 2]) -> Drawn {
-    drawn_in(size, size, None, Ink::Own)
+    of(size.map(|side| side * 4), size, None, Ink::Own)
 }
 
-fn drawn_in(within: [u32; 2], size: [u32; 2], title: Option<&str>, ink: Ink) -> Drawn {
-    let fit = Fit::new(within, 1.0).unwrap();
+/// A drawing of `natural` units, in `size` pixels.
+fn of(natural: [u32; 2], size: [u32; 2], title: Option<&str>, ink: Ink) -> Drawn {
+    let [width, height] = size;
     let rgba = vec![255; bytes_of(size).try_into().unwrap()];
-    let title = title.map(str::to_owned);
-    Drawn::Picture(Shown::new(size, rgba, title, Form { fit, ink }))
+    Drawn::Picture(Shown {
+        image: ImageSrc::rgba(width, height, rgba),
+        size,
+        title: title.map(str::to_owned),
+        ink,
+        natural: natural.map(|side| u16::try_from(side).map_or(f32::MAX, f32::from)),
+    })
 }
 
 fn prose() -> String {
@@ -960,12 +970,56 @@ fn larger_draws_one_picture_at_twice_its_size_in_a_plate_that_scrolls() {
 }
 
 #[test]
+fn a_picture_drawn_larger_stands_in_for_the_usual_one_only_at_the_usual_size() {
+    let tall = |size| of([300, 1_050], size, None, Ink::Own);
+    let twice = format!("{}\n\n{}", fenced(SVG), fenced(SVG));
+    let mut m = Mounted::new(&[&twice]);
+    let asked = m.next();
+    m.answer(asked, tall([160, 560]));
+    m.scroll_to(0.0);
+    m.press("Larger");
+    let asked = m.next();
+    m.answer(asked, tall([300, 1_050]));
+    let heights = |m: &Mounted| {
+        let height = |id: &NodeId| {
+            m.core
+                .measure(*id)
+                .expect("it is laid out")
+                .frame
+                .size
+                .height
+        };
+        let mut heights: Vec<_> = m.images.keys().map(|id| height(id).0).collect();
+        heights.sort_unstable_by(f32::total_cmp);
+        heights
+    };
+    assert_eq!(heights(&m), [560.0, 1_050.0]);
+
+    m.core.set_viewport(Size::new(Points(470.0), Points(300.0)));
+    m.settle();
+    assert!(m.images.values().all(|size| *size == [300, 1_050]));
+    assert_eq!(heights(&m), [560.0, 1_050.0], "until each is drawn again");
+    m.press("Smaller");
+    assert_eq!(heights(&m), [560.0, 560.0]);
+    let asked = m.next();
+    assert!(!asked.form.fit.admits([1, 561]));
+    m.answer(asked, Drawn::Refused);
+    assert_eq!(heights(&m), [560.0, 560.0], "and when it can't be");
+    assert!(m.button("Larger").is_none() && m.button("Smaller").is_none());
+}
+
+#[test]
 fn only_a_shown_picture_its_box_limits_can_be_larger() {
     let mut m = Mounted::new(&[&fenced(SVG)]);
     let asked = m.next();
     assert_eq!(m.button("Larger"), None, "code has no size");
     m.answer(asked, picture([40, 20], None));
     assert_eq!(m.button("Larger"), None, "it is at its own size");
+
+    let mut m = Mounted::new(&[&fenced(SVG)]);
+    let asked = m.next();
+    m.answer(asked, picture([280, 560], None));
+    assert_eq!(m.button("Larger"), None, "it only happens to fill its box");
 
     let mut m = Mounted::new(&[&fenced(SVG)]);
     let asked = m.next();
@@ -977,16 +1031,18 @@ fn only_a_shown_picture_its_box_limits_can_be_larger() {
 
 #[test]
 fn a_picture_that_cannot_grow_goes_back_to_its_usual_size() {
-    for failed in [Drawn::Refused, Drawn::Unknown] {
+    for failed in [|| Drawn::Refused, || Drawn::Unknown] {
         let mut m = Mounted::new(&[&fenced(SVG)]);
         let asked = m.next();
         m.answer(asked, limited([440, 100]));
-        m.press("Larger");
-        let asked = m.next();
-        m.answer(asked, failed);
-        assert!(m.images.values().eq(&[[440, 100]]));
-        assert!(m.button("Larger").is_some() && m.button("Smaller").is_none());
-        m.asks_nothing();
+        for _ in 0..3 {
+            m.press("Larger");
+            let asked = m.next();
+            m.answer(asked, failed());
+            assert!(m.images.values().eq(&[[440, 100]]));
+            assert!(m.button("Larger").is_some() && m.button("Smaller").is_none());
+            m.asks_nothing();
+        }
 
         m.core.set_viewport(Size::new(Points(400.0), Points(300.0)));
         m.settle();
@@ -1007,9 +1063,9 @@ fn nothing_grows_once_the_worker_is_given_up_on() {
         let asked = m.next();
         m.answer(asked, Drawn::Unknown);
     }
-    m.press("Larger");
     m.asks_nothing();
-    assert!(m.button("Larger").is_some() && m.button("Smaller").is_none());
+    assert_eq!(m.images.len(), 1);
+    assert!(m.button("Show code").is_some() && m.button("Larger").is_none());
 }
 
 #[test]

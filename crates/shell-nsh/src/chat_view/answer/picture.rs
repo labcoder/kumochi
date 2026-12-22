@@ -94,19 +94,33 @@ pub(super) fn card(
     let at = computed(move || nth.get().map(|n| (answer, n)));
     let large = computed(move || at.get().filter(|&at| pictures.enlarged(at)));
     let (frame, width) = (element_ref(), signal(Points(0.0)));
-    let form = computed(move || {
+    let boxes = computed(move || {
         nth.get()?;
+        let boxed = |times| fit(width.get(), pixel_ratio(), times);
+        Some([boxed(1.0)?, boxed(LARGER)?])
+    });
+    let form = computed(move || {
         let ink = match kind {
             diagram::Kind::Svg => Ink::Own,
             diagram::Kind::Mermaid if dark() => Ink::Dusk,
             diagram::Kind::Mermaid => Ink::Day,
         };
-        let times = if large.get().is_some() { LARGER } else { 1.0 };
-        fit(width.get(), pixel_ratio(), times).map(|fit| Form { fit, ink })
+        let [usual, larger] = boxes.get()?;
+        let fit = if large.get().is_some() { larger } else { usual };
+        Some(Form { fit, ink })
     });
     ask_on_screen(frame, pictures, &source, form, large);
 
-    let shown = computed(move || nth.get().and_then(|_| pictures.shown(&source, form.get())));
+    let of = source.clone();
+    let shown = computed(move || nth.get().and_then(|_| pictures.shown(&of, form.get())));
+    let grows = computed(move || {
+        let natural = shown.with(|shown| shown.as_ref().map(|shown| shown.natural));
+        let sizes = boxes.get().zip(natural);
+        let grows = sizes.is_some_and(|([usual, larger], natural)| {
+            usual.fitted(natural) != larger.fitted(natural)
+        });
+        grows && !pictures.given_up(&source)
+    });
     let reads = computed(move || at.get().is_some_and(|at| pictures.reads_code(at)));
     // The code goes only once the focus has left it, so a picture landing never drops the focus.
     let (block, held) = (element_ref(), signal(false));
@@ -116,10 +130,10 @@ pub(super) fn card(
     let face = computed(move || {
         let shown = shown.get().filter(|_| !reads.get() && !held.get())?;
         let name = shown.title.clone().unwrap_or_else(|| plain.clone());
-        Some((shown, name))
+        Some((shown, name, large.get()))
     });
     effect(move || {
-        let Some((_, name)) = face.get() else {
+        let Some((_, name, _)) = face.get() else {
             return;
         };
         row.names.update(|names| drop(names.insert(place, name)));
@@ -138,24 +152,22 @@ pub(super) fn card(
         .child(dynamic(move || {
             face.get().map_or_else(
                 || view().element_ref(&block).child(code()).into_element(),
-                |(shown, name)| plate(shown, name, large).into_element(),
+                |(shown, name, large)| plate(shown, name, large).into_element(),
             )
         }))
         .child(when(
             move || face.with(Option::is_some) || (reads.get() && shown.with(Option::is_some)),
             move || {
                 let sized = move || {
-                    face.with(|face| {
-                        let limited = face.as_ref().map(|(shown, _)| shown.limited);
-                        limited.is_some_and(|limited| limited || large.get().is_some())
-                    })
+                    let sized = grows.get() || large.get().is_some();
+                    sized && face.with(Option::is_some)
                 };
                 buttons(&words, pictures, at, reads, large, computed(sized))
             },
         ))
 }
 
-/// Show code, and Larger while the picture is `sized` by its box or by the person.
+/// Show code, and Larger or Smaller while the picture is `sized`: it can grow, or has.
 fn buttons(
     words: &Rc<Strings>,
     pictures: Pictures,
@@ -252,20 +264,26 @@ fn ask_on_screen(
     watch_scroll(move || screen.list.node(), move |_| moved());
 }
 
-/// The picture at its own size, on the plate its [`Ink`] is read on. One wider than the card is
-/// shrunk to it, or scrolls sideways when it is `large`.
+/// The picture on the plate its [`Ink`] is read on. A `large` one is at its own size, and scrolls
+/// sideways when that is wider than the card. Any other is within the card and [`TALLEST`],
+/// whatever box its pixels were drawn for.
 #[expect(
     clippy::as_conversions,
     clippy::cast_precision_loss,
     reason = "a picture's side is at most 2,048"
 )]
-fn plate(shown: Shown, name: String, large: Memo<Option<Place>>) -> impl IntoElement + use<> {
+fn plate(shown: Shown, name: String, large: Option<Place>) -> impl IntoElement + use<> {
     let [width, height] = shown.size.map(|side| side as f32);
+    let widest = if large.is_some() {
+        f32::INFINITY
+    } else {
+        TALLEST * width / height
+    };
     let picture = image(shown.image)
         .accessible(true)
         .role(AccessibilityRole::Image)
         .label(name)
-        .w(move || px(width / pixel_ratio()))
+        .w(move || px((width / pixel_ratio()).min(widest)))
         .aspect_ratio(width / height);
     let plate = view()
         .self_start()
@@ -275,7 +293,7 @@ fn plate(shown: Shown, name: String, large: Memo<Option<Place>>) -> impl IntoEle
         .rounded(|| px(length(Size::RadiusCard, 10.0)))
         .overflow_hidden()
         .bg(rgb(shown.ink.plate()));
-    if untracked(|| large.get()).is_some() {
+    if large.is_some() {
         let room = view().p(px(PLATE)).child(picture.flex_shrink(0.0));
         plate.child(scroll().horizontal().child(room))
     } else {

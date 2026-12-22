@@ -104,7 +104,7 @@ fn render(svg: &str, fit: Fit, fonts: &Fonts) -> Result<Picture, Refusal> {
     };
     let tree = Tree::from_str(svg, &options).map_err(|_| Refusal::Invalid)?;
     let natural = [tree.size().width(), tree.size().height()];
-    let size = fitted(natural, fit);
+    let size = fit.fitted(natural);
     let mut pixels = Pixmap::new(size[0], size[1]).ok_or(Refusal::Invalid)?;
     let [across, down] = [0, 1].map(|side| pixels_f32(size[side]) / natural[side]);
     resvg::render(
@@ -123,29 +123,6 @@ fn straight(pixels: &Pixmap) -> Vec<u8> {
     straight
         .flat_map(|pixel| [pixel.red(), pixel.green(), pixel.blue(), pixel.alpha()])
         .collect()
-}
-
-/// The pixels a drawing of `natural` SVG units takes: its own shape, as large as `fit` and
-/// [`MAX_PIXELS`] allow, and at least one pixel each way.
-fn fitted(natural: [f32; 2], fit: Fit) -> [u32; 2] {
-    let [width, height] = natural.map(f64::from);
-    let scale = f64::from(fit.scale)
-        .min(f64::from(fit.width) / width)
-        .min(f64::from(fit.height) / height)
-        .min((f64::from(MAX_PIXELS) / width / height).sqrt());
-    let across = whole(width * scale).clamp(1, fit.width);
-    let down = whole(height * scale).clamp(1, fit.height.min(MAX_PIXELS / across));
-    [across, down]
-}
-
-#[expect(
-    clippy::as_conversions,
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    reason = "a rounded side, which the cast saturates and the caller clamps"
-)]
-fn whole(side: f64) -> u32 {
-    side.round() as u32
 }
 
 #[expect(

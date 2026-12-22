@@ -11,9 +11,9 @@ use std::time::{Duration, Instant};
 
 use kumochi_scene::theme::Theme;
 use kumochi_shell_core::mermaid_svg::to_svg;
-use kumochi_shell_core::svg_check::check;
+use kumochi_shell_core::svg_check::{CheckedSvg, check};
 use kumochi_shell_core::svg_draw::{
-    Cancel, DrawError, Fit, MAX_PIXELS, SvgWorker, TIME, draw_in_worker, worker_exe,
+    Cancel, DrawError, Fit, MAX_PIXELS, Picture, SvgWorker, TIME, draw_in_worker, worker_exe,
 };
 use kumochi_shell_core::threads::chat::RowKey;
 use nsh_core::element::{ImageSrc, Owner, Signal, Stored, signal, spawn, stored};
@@ -93,19 +93,19 @@ pub(super) struct Shown {
     /// The title the SVG gives itself.
     pub(super) title: Option<String>,
     pub(super) ink: Ink,
-    /// Its box kept it from being larger.
-    pub(super) limited: bool,
+    /// The width and height it is drawn at when no box limits it, in the source's units.
+    pub(super) natural: [f32; 2],
 }
 
 impl Shown {
-    fn new(size: [u32; 2], rgba: Vec<u8>, title: Option<String>, form: Form) -> Self {
-        let [width, height] = size;
+    fn new(picture: Picture, svg: CheckedSvg<'_>, ink: Ink) -> Self {
+        let size @ [width, height] = picture.size();
         Self {
-            image: ImageSrc::rgba(width, height, rgba),
+            image: ImageSrc::rgba(width, height, picture.into_rgba()),
             size,
-            title,
-            ink: form.ink,
-            limited: form.fit.limits(size),
+            title: svg.title(),
+            ink,
+            natural: svg.size(),
         }
     }
 }
@@ -169,10 +169,12 @@ impl Store {
             .any(|kept| kept.form == form && kept.source == *source)
     }
 
+    fn given_up(&self, source: &Written) -> bool {
+        self.busy >= BUSY_TRIES || self.refused.contains(&self.hasher.hash_one(source))
+    }
+
     fn settled(&self, source: &Written, form: Form) -> bool {
-        self.busy >= BUSY_TRIES
-            || self.refused.contains(&self.hasher.hash_one(source))
-            || self.drawn(source, form)
+        self.given_up(source) || self.drawn(source, form)
     }
 }
 
@@ -267,6 +269,12 @@ impl Pictures {
         self.0.with(|store| store.settled(source, form))
     }
 
+    /// Whether nothing more of `source` is drawn while the conversation is open.
+    pub(super) fn given_up(self, source: &Written) -> bool {
+        self.changed().get();
+        self.0.with(|store| store.given_up(source))
+    }
+
     /// Whether the person turned this diagram's picture back to its code.
     pub(super) fn reads_code(self, place: Place) -> bool {
         self.changed().get();
@@ -289,11 +297,10 @@ impl Pictures {
         self.0.with(|store| store.large.contains(&place))
     }
 
-    /// Makes a picture larger, or its usual size again. Nothing grows once the worker is given up
-    /// on.
+    /// Makes a picture larger, or its usual size again.
     pub(super) fn resize(self, place: Place) {
         self.0.with(|store| {
-            if !store.large.remove(&place) && store.busy < BUSY_TRIES {
+            if !store.large.remove(&place) {
                 store.large.insert(place);
             }
         });
@@ -374,12 +381,13 @@ impl Pictures {
             if store.turns != turn {
                 return;
             }
-            store.busy = match &drawn {
-                Drawn::Unknown => store.busy.saturating_add(1),
-                _ => 0,
-            };
             match drawn {
+                // It says nothing about the diagram at its usual size, or about any other.
+                Drawn::Refused | Drawn::Unknown if large.is_some() => {
+                    store.large.retain(|place| Some(*place) != large);
+                }
                 Drawn::Picture(shown) => {
+                    store.busy = 0;
                     let now = store.tick();
                     store.kept.push(Kept {
                         source,
@@ -389,14 +397,12 @@ impl Pictures {
                         used: now,
                     });
                 }
-                Drawn::Refused | Drawn::Unknown if large.is_some() => {
-                    store.large.retain(|place| Some(*place) != large);
-                }
                 Drawn::Refused => {
+                    store.busy = 0;
                     let key = store.hasher.hash_one(&source);
                     store.refused.insert(key);
                 }
-                Drawn::Unknown => {}
+                Drawn::Unknown => store.busy = store.busy.saturating_add(1),
             }
         });
         self.change();
@@ -448,10 +454,7 @@ fn drawing(exe: PathBuf) -> Draw {
         let started = Instant::now();
         loop {
             return match draw_in_worker(SvgWorker::new(&exe), svg, form.fit, cancel) {
-                Ok(picture) => {
-                    let size = picture.size();
-                    Drawn::Picture(Shown::new(size, picture.into_rgba(), svg.title(), form))
-                }
+                Ok(picture) => Drawn::Picture(Shown::new(picture, svg, form.ink)),
                 Err(DrawError::Busy) if started.elapsed() < TIME => {
                     thread::sleep(SLOT_LOOK);
                     continue;
