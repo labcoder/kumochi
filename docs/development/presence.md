@@ -815,9 +815,10 @@ the drawings shown over that one go, through `presenter::owner::app_switched`. B
 all along, a drawing first shown while the panel is in front already has its app: the last other
 one seen. A switch before any drawing shows only moves that app.
 
-Only a drawing that was on screen over the last app goes. `Front` carries when the platform saw the
-switch, and each scene keeps when a frame of it was first presented, by the stage's clock, through
-later steps, cuts and hosts. One presented by the switch goes, at once or when that frame's receipt
+Only a drawing that was on screen over the last app goes. `Front` carries when the platform read
+which app is in front, not when the event that prompted the read came. Each scene keeps when a
+frame of it was first presented, taken as the present returned, through later steps, cuts and
+hosts. One presented by the switch, or at the same instant, goes, at once or when that frame's receipt
 arrives, since the pump may hear the two in either order. One first presented after it stays, so a
 drawing still being admitted, prepared or painted shows over the new app; so does the successor of a
 frozen picture, though the picture goes. The platform sees a switch slightly after it happens, and a

@@ -298,6 +298,7 @@ fn an_app_switch_takes_a_shown_drawing_down_and_it_can_be_shown_again() {
     let painted = answered_paint(&drawn.stage, None, (host, 1));
     drawn.shell.stage(painted);
     drawn.settle();
+    assert!(drawn.preview().1, "first presented over the new app");
     front(&mut drawn, u32::MAX);
     assert_eq!(drawn.preview(), (None, false), "shown over the last app");
 

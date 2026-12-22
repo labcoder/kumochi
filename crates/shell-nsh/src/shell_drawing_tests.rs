@@ -3140,25 +3140,27 @@ fn an_app_switch_before_the_first_paint_leaves_the_drawing_to_show_over_the_new_
 /// again at a receipt.
 #[test]
 fn a_switch_takes_what_was_presented_before_it_whichever_the_pump_hears_first() {
-    for (presented_first, frame_first) in
-        [(true, true), (true, false), (false, true), (false, false)]
-    {
-        let case = format!("presented first: {presented_first}, heard first: {frame_first}");
+    use std::cmp::Ordering;
+
+    let orders = [Ordering::Less, Ordering::Equal, Ordering::Greater];
+    for (switch, frame_first) in orders.into_iter().flat_map(|o| [(o, true), (o, false)]) {
+        let case = format!("switch to frame: {switch:?}, frame heard first: {frame_first}");
+        let presented_first = switch != Ordering::Less;
         let jobs = Jobs::default();
         let (mut shell, heard, stage) = escapable(&jobs);
         assert_eq!(in_front(&mut shell, &heard, EDITOR), []);
         drawing_alone(&mut shell);
         first_paint_out(&mut shell, &jobs, &stage);
         drop(controls(&heard));
-        let before = Instant::now()
-            .checked_sub(Duration::from_millis(1))
-            .expect("a clock past its start");
         let mut frame = stage.answer(Outcome::Presented, None);
-        assert!(frame.is_some(), "the first paint");
-        let seen = if presented_first {
-            Instant::now()
-        } else {
-            before
+        let Some(&StageReport::Frame { at, .. }) = frame.as_ref().map(StageEvent::as_report) else {
+            panic!("the first paint");
+        };
+        let apart = Duration::from_millis(1);
+        let seen = match switch {
+            Ordering::Less => at.checked_sub(apart).expect("a clock past its start"),
+            Ordering::Equal => at,
+            Ordering::Greater => at + apart,
         };
         if let Some(frame) = frame.take_if(|_| frame_first) {
             shell.stage(frame);
