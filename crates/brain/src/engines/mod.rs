@@ -359,6 +359,8 @@ pub(crate) fn answer(asks: &Asks, key: SendKey, answer: Answer) {
 /// What an engine produces during a round.
 #[derive(Clone, PartialEq, Eq)]
 pub enum TurnEvent {
+    /// A local round's model produced its first output: the wait for it to load is over.
+    Began,
     /// More of the visible answer.
     TextDelta(String),
     /// Every text item the round opened has closed, so the text so far ends on a whole token.
@@ -417,6 +419,7 @@ pub enum TurnEvent {
 impl fmt::Debug for TurnEvent {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Began => f.write_str("Began"),
             Self::TextDelta(text) => f.debug_tuple("TextDelta").field(&text.len()).finish(),
             Self::TextClosed => f.write_str("TextClosed"),
             Self::TextOpened(phase) => f.debug_tuple("TextOpened").field(phase).finish(),
@@ -871,7 +874,8 @@ async fn collect(
             TurnEvent::TextDelta(delta) if text.len() + delta.len() <= limit => {
                 text.push_str(&delta);
             }
-            TurnEvent::TextClosed
+            TurnEvent::Began
+            | TurnEvent::TextClosed
             | TurnEvent::TextOpened(_)
             | TurnEvent::OutputItem { .. }
             | TurnEvent::KeyCall { .. }

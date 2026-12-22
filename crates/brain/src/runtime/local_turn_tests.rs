@@ -5,7 +5,7 @@ use kumochi_protocol::frame::{self, Pipe};
 use kumochi_protocol::message::{
     ConnectionKind, DataToBrain, ErrorKey, LocalModelId, Phase, RunId, ScreenChoice, ThreadId,
 };
-use tokio::io::AsyncWriteExt as _;
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
 use tokio::time::timeout;
 
@@ -13,7 +13,7 @@ use super::{PATIENCE, duplex};
 use crate::connections::local::endpoint::LoopbackEndpoint;
 use crate::connections::local::named;
 use crate::connections::local::tests::read_request;
-use crate::coordinator::Availability;
+use crate::coordinator::{Availability, EraseKey, Input};
 use crate::runtime::account::Event;
 use crate::runtime::{Brain, Ended};
 use crate::store::Store;
@@ -113,6 +113,60 @@ async fn a_server_that_read_the_turn_and_answered_no_stream_is_not_said_to_be_un
         String::from_utf8_lossy(&request).contains("words"),
         "the server read the whole turn"
     );
+}
+
+/// Delete everything waits for a running answer, a local model still loading its own included.
+/// Stopping it closes its connection and lets the erase go ahead, however long the load had left.
+#[tokio::test]
+async fn stopping_a_model_that_is_still_loading_lets_an_erase_go_ahead() {
+    const ERASE: EraseKey = EraseKey {
+        epoch: 1,
+        request: 1,
+        models: crate::erase::Models::Keep,
+    };
+    let scratch = Scratch::new("local-turn-erase");
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let port = listener.local_addr().expect("address").port();
+    let server = LoopbackEndpoint::for_tests(&format!("127.0.0.1:{port}"));
+    let mut brain = started(&scratch, server, ["m", "m"], "");
+    brain
+        .set_local_server(Some((server, id("m"))))
+        .expect("serving");
+    brain.offline(Input::Turn {
+        turn: 1,
+        thread: Some(TASK),
+        text: "words".into(),
+    });
+    let reading = async {
+        let (mut stream, _) = listener.accept().await.expect("accept");
+        read_request(&mut stream).await;
+        stream
+    };
+    let mut stream = timeout(PATIENCE, async {
+        tokio::select! {
+            () = brain.idle() => panic!("idle never ends"),
+            stream = reading => stream,
+        }
+    })
+    .await
+    .expect("the server has the turn");
+    assert!(!brain.coordinator.fence_erase(ERASE), "an answer is owed");
+    brain.offline(Input::Stop {
+        run: RunId(1),
+        revealed: Vec::new(),
+    });
+    timeout(PATIENCE, async {
+        while !brain.coordinator.fence_erase(ERASE) {
+            let settling = timeout(std::time::Duration::from_millis(5), brain.idle());
+            settling.await.expect_err("idle never ends");
+        }
+    })
+    .await
+    .expect("the erase goes ahead");
+    // A close with the request's answer still owed may arrive as a reset.
+    let closed = timeout(PATIENCE, stream.read(&mut [0; 1])).await;
+    assert!(matches!(closed.expect("closed"), Ok(0) | Err(_)));
+    brain.close().await;
 }
 
 /// Nothing of a refused turn is stored, and the task is bound to no server.

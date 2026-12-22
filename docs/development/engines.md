@@ -703,8 +703,12 @@ round makes, and sends the screen only to a server whose model takes pictures.
 | `Tool { call, output }` | `{"role":"tool","tool_call_id":…,"content":…}` |
 
 Tools are `[{"type":"function","function":{"name","description","parameters"}}]`, left out when
-there are none. Nothing else is sent: no `tool_choice` (Ollama doesn't take it),
-`parallel_tool_calls`, `stream_options`, `max_tokens`, `temperature` or reasoning effort.
+there are none. `max_tokens` is `MAX_OUTPUT_TOKENS` (4,096, thinking included): the largest
+recorded drawing took 1,128 output tokens and the longest recorded thinking before one 1,966, both
+on cloud models, while one recorded Ollama round with no limit thought for 213 s. A round that
+reaches it ends `length`, which keeps the text so far and says the answer was cut short. Nothing
+else is sent: no `tool_choice` (Ollama doesn't take it), `parallel_tool_calls`, `stream_options`,
+`temperature` or reasoning effort.
 `ChatBody::new` refuses, before anything connects:
 
 - **Unpaired calls.** Each assistant message's calls are answered exactly once, in order, by the
@@ -842,16 +846,24 @@ without a projector, each answer 500 with `Content-Length` and `Connection: clos
 `Refused { status: 500 }`. Ollama refuses no tools: it served them to a model with its template
 replaced, so there is no such head to record.
 
-**Waits and stopping.** One absolute `ROUND_DEADLINE` (120 s, a guess) starts before the grant is
-asked for and covers the grant (it's checked first on every poll, and again before the budget is
-spent), connecting (at most `CONNECT_DEADLINE`, 3 s), the upload, the
-head, the body and every wait on the sink, so trickled bytes can't stretch it. No write of the
-request is admitted after the send cutoff (the tuning's send wait, or the round deadline if that's
-sooner), so a socket that turns writable late can't send more; that ends as `Transport`, or as `Deadline`
-when the round deadline is the cutoff. A connection that completes as its 3 s cap passes is refused
-too. Within it the
-model tuning's send, idle and backpressure waits still apply; a read that fails doesn't wait for
-the sink to take its text first. A refused grant or a spent budget
+**Waits and stopping.** A server that hasn't loaded its model does that before it answers, and
+Ollama sends no head until the first token: one recorded cold load took 137 s. So a round has two
+absolute deadlines, one after the other. `FIRST_OUTPUT` (300 s) starts before the grant is asked for
+and covers the grant (it's checked first on every poll, and again before the budget is spent),
+connecting (at most `CONNECT_DEADLINE`, 3 s), the upload, the head and the wait for the stream's
+model's first output: reasoning, text, the start of a call, or the finish. A role, an empty delta or
+a comment, which a server may send while its model still loads, isn't output, and no idle wait
+applies until some arrives. `ROUND_DEADLINE` (120 s, a guess) then covers the rest of
+the body and every wait on the sink, so trickled bytes can't stretch it. The run's own wall clock
+follows: binding a local route arms it with `FIRST_OUTPUT` on top, and the round's `Began` event
+starts the usual one, once for the run. The person sees Thinking the whole time, and Stop works.
+
+No write of the request is admitted after the send cutoff (the tuning's send wait, or
+`FIRST_OUTPUT`'s end if that's sooner), so a socket that turns writable late can't send more; that
+ends as `Transport`, or as `Deadline` when `FIRST_OUTPUT` is the cutoff. A connection that completes
+as its 3 s cap passes is refused too. The model tuning's send and backpressure waits apply
+throughout, and its idle wait from the first output on; a read that fails doesn't wait for the sink
+to take its text first. A refused grant or a spent budget
 connects to nothing. Esc, Stop and delete drop the round's future, which closes the connection.
 A lease still held then (the request not yet flushed) settles after the close and is told when a
 write may have gone; a flushed request's lease has already settled. Nothing is retried or sent
@@ -1119,13 +1131,8 @@ Pictures also need:
 
 - **The waits, from the recordings.** On the reference machine, a warm 2 MiB pictured round
   got its head in 0.25 s (`llama-server`) and 1.8 s (Ollama), its first token in 1.4 to 1.8 s,
-  and ended in 5.4 to 13.4 s: well inside the 60 s idle wait and the 120 s round deadline. Two
-  cases aren't, and each needs a decision:
-  - **A cold load.** Ollama sends no head until the first token, so its head wait carries the
-    model load and the prefill. One cold load took 137 s to its head.
-  - **Runaway reasoning.** One Ollama round reasoned for 213 s and ended `length`. Kumochi sends
-    no `max_tokens`, so only the server's own limit bounds a round, and the deadline ends it as
-    `Deadline`.
+  and ended in 5.4 to 13.4 s: well inside the 60 s idle wait and the 120 s round deadline. A
+  picture on a server that must load its model first is inside `FIRST_OUTPUT` like any round.
 - **Ollama's cloud lookup.** Ollama 0.40.x's `serve` fetches model recommendations from
   ollama.com at startup, even on an isolated loopback instance, unless `OLLAMA_NO_CLOUD=1` is
   set. A server Kumochi launches itself must set it.
