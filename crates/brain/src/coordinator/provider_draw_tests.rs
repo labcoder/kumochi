@@ -4721,7 +4721,8 @@ fn a_queued_unseen_cut_revokes_private_digest_before_store_write_settles() {
 }
 
 /// Taking a drawing down while a Key answer runs doesn't stop the answer: round 2 resends round 1's
-/// request, which lists that drawing, whether it goes before round 2's grant or after it.
+/// request, which lists that drawing, whether it goes before round 2's grant or after it. Closing
+/// its card at a revision it isn't at changes nothing.
 #[test]
 fn a_key_answer_goes_on_after_a_drawing_its_first_request_listed_is_cleared() {
     use crate::connections::model::Lease as _;
@@ -4729,7 +4730,19 @@ fn a_key_answer_goes_on_after_a_drawing_its_first_request_listed_is_cleared() {
     use kumochi_protocol::message::{ConnectionKind::AnthropicKey, RunId, SceneId};
 
     type Clear = fn(SceneId) -> Input;
-    let clears: [(&str, Clear); 3] = [
+    fn close(scene: SceneId, revision: u32) -> Input {
+        Input::Drawing(crate::drawing::Input::Dismiss {
+            scene,
+            revision,
+            cut_revision: 0,
+        })
+    }
+    let watched = |core: &Coordinator| -> Vec<SceneId> {
+        let run = core.current.live().expect("the answer runs");
+        let record = run.key_digest.as_ref().expect("its first request's record");
+        record.scenes.iter().map(|held| held.scene).collect()
+    };
+    let clears: [(&str, Clear); 4] = [
         ("asked", |scene| Input::Clear {
             scenes: vec![scene],
         }),
@@ -4737,6 +4750,7 @@ fn a_key_answer_goes_on_after_a_drawing_its_first_request_listed_is_cleared() {
             scenes: vec![scene],
         }),
         ("visible", |_| Input::ClearVisible),
+        ("closed", |scene| close(scene, 1)),
     ];
     for ((by, clear), after_grant) in clears.into_iter().flat_map(|c| [(c, false), (c, true)]) {
         let case = format!("{by}, after grant: {after_grant}");
@@ -4758,6 +4772,8 @@ fn a_key_answer_goes_on_after_a_drawing_its_first_request_listed_is_cleared() {
             then: None,
         })
         .unwrap();
+        core.handle(close(listed, 0)).unwrap();
+        assert_eq!(watched(&core), [listed], "a stale close, {case}");
         let clear = clear(listed);
         if !after_grant {
             core.handle(clear.clone()).unwrap();
@@ -4796,6 +4812,7 @@ fn a_key_answer_goes_on_after_a_drawing_its_first_request_listed_is_cleared() {
         if after_grant {
             core.handle(clear).unwrap();
         }
+        assert_eq!(watched(&core), [], "{case}");
         assert!(send.admit().is_some(), "{case}");
         core.handle(Input::ShowScreenOff).unwrap();
         assert!(send.admit().is_none(), "screen off still stops it, {case}");

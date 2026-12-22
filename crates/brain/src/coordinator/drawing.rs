@@ -215,7 +215,7 @@ impl Coordinator {
             self.drawing_output(
                 Output {
                     effects: vec![Effect::Store(StoreOp::ClearScenes { scenes })],
-                    calls: Vec::new(),
+                    ..Output::default()
                 },
                 &mut effects,
             );
@@ -317,6 +317,7 @@ impl Coordinator {
     }
 
     fn apply_drawing_output(&mut self, output: Output, effects: &mut Vec<Effect>) {
+        self.dismiss_from_key_digest(|scene| output.dismissed.contains(&scene));
         for effect in output.effects {
             if let Effect::Data(message) = &effect
                 && let Some(thread) = scene_id(message).and_then(|scene| self.drawing.thread(scene))
@@ -612,7 +613,8 @@ impl Coordinator {
         }
     }
 
-    /// Scenes were cleared: a live run whose first round listed one goes on without watching it.
+    /// Scenes were cleared or closed: a live run whose first round listed one goes on without
+    /// watching it.
     pub(super) fn dismiss_from_key_digest(&mut self, cleared: impl Fn(SceneId) -> bool) {
         if let Some(carried) = self
             .current
@@ -646,7 +648,7 @@ impl Coordinator {
         self.drawing_output(
             Output {
                 effects: retried,
-                calls: Vec::new(),
+                ..Output::default()
             },
             effects,
         );

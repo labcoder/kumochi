@@ -127,8 +127,8 @@ pub(super) struct KeyDigest {
 }
 
 impl KeyDigest {
-    /// Stops watching the scenes a clear took off the screen. That withdraws nothing from the
-    /// recipient, which was already sent them.
+    /// Stops watching the scenes the user or the shell took off the screen. That withdraws nothing
+    /// from the recipient, which was already sent them.
     pub(super) fn dismissed(&mut self, cleared: impl Fn(SceneId) -> bool) {
         self.scenes.retain(|held| !cleared(held.scene));
     }
@@ -337,7 +337,8 @@ impl Coordinator {
     }
 
     /// Whether the protected digest carried in `run`'s first Key request never lost authority since
-    /// round 1 was granted, and every scene it listed is still live and unchanged or was cleared.
+    /// round 1 was granted, and every scene it listed is still live and unchanged, or was cleared
+    /// or closed.
     fn key_digest_current(
         &self,
         run: &super::Run,

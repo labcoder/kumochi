@@ -234,6 +234,8 @@ pub struct Output {
     pub effects: Vec<Effect>,
     /// Calls that ended.
     pub calls: Vec<CallEnd>,
+    /// Scenes whose card the user closed, at the revision they were at.
+    pub dismissed: Vec<SceneId>,
 }
 
 /// The drawing system's state.

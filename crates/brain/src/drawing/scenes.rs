@@ -463,6 +463,7 @@ impl Drawing {
             && state.revision() == revision
             && state.cut_revision() == cut_revision
         {
+            out.dismissed.push(scene);
             self.clear_scenes(&[scene], out);
         }
     }
