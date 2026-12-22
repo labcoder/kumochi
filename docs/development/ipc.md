@@ -1188,17 +1188,18 @@ four scenes are visible; [processes](processes.md) has the rule that keeps that 
 | `ClearScenes` | Control, shell to brain | the shell's own clear of exactly `scene_ids`, under the same cap |
 
 - **The connect barrier.** Each connection starts awaiting `Scenes`. The brain serves `Stop`,
-  `ClearDrawing` and `Pong` but takes no turn, and sends `Scenes` only once the visible set has
-  settled: no earlier connection's run still ending and no clear still being written. If it
-  hasn't settled within 2 s [guess], the brain ends the connection as unavailable and the shell
-  reconnects; it never sends a partial list.
+  `ClearDrawing`, `ClearScenes` and `Pong` but takes no turn, and sends `Scenes` only once the
+  visible set has settled: no earlier connection's run still ending and no clear still being
+  written. If it hasn't settled within 2 s [guess], the brain ends the connection as unavailable
+  and the shell reconnects; it never sends a partial list.
 - **Snapshots.** After `Scenes`, each scene's kept steps go out in chunks of whole steps packed up
   to 32 KiB [guess], one at a time whenever the data queue has room, ahead of engine events. A
   step bigger than the target goes alone. Turns are taken only after `Scenes`, so no live step
-  belongs to a scene in recovery. A `ClearDrawing` stops the cleared scenes' chunks that haven't
+  belongs to a scene in recovery. Either clear stops the cleared scenes' chunks that haven't
   started writing, queued ones included. Snapshot frames are data, so the tap never records them.
-- **Two clears.** `ClearDrawing` is the user's Esc or Clear, or a Stop during recovery. It also ends
-  every open draw call that has stored no step, so nothing begins after the press. `ClearScenes` is
+- **Two clears.** `ClearDrawing` is the user's Esc or Clear, or a Stop during recovery. When the
+  brain receives it, it also ends every open draw call that is starting a new scene and hasn't stored
+  its first step; one adding to a scene it doesn't name goes on. `ClearScenes` is
   sent when the shell clears scenes on its own: screen marks that go, an app switch, a scene that
   can't be recovered or kept, and a remembered id sent again. It names what goes, so a draw call
   that is only starting goes on, and one drawing into a named scene ends as it does for
@@ -1212,7 +1213,7 @@ four scenes are visible; [processes](processes.md) has the rule that keeps that 
   recovers lets typing go on without the user doing anything, and one that keeps failing is
   tried rarely, not constantly. An id that isn't visible changes nothing.
 - **Owed writes hold back turns.** While eight scenes [guess] have a clear or a kept selection
-  owed, new turns wait; Stop, `ClearDrawing` and `Pong` are still served, and nothing owed is
+  owed, new turns wait; Stop, both clears and `Pong` are still served, and nothing owed is
   ever dropped. A scene counts once even when both are owed, as when it's cleared while its
   selection is being written. Eight is a watermark, not a cap: after turns stop, debt can come
   only from scenes that already exist, the four visible ones and one for each admitted run, the

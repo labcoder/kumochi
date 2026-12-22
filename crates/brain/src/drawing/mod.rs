@@ -414,6 +414,8 @@ enum Wait {
         step: Box<StepWait>,
         write: Write,
         cancel: Arc<AtomicBool>,
+        /// How it was laid out, kept while a new scene's first step waits for an owed clear.
+        outcome: Option<Prepared>,
     },
 }
 
@@ -697,6 +699,7 @@ impl Drawing {
             Input::Written { serial, reply } => self.written(serial, reply, &mut out)?,
             Input::Prepared { serial, outcome } => self.prepared(serial, outcome, &mut out)?,
         }
+        self.settle_prepared(&mut out);
         self.pump(&mut out);
         self.release_left(&mut out);
         Ok(out)
@@ -861,11 +864,19 @@ impl Drawing {
         self.pending.is_none() && self.queue.is_empty()
     }
 
-    /// A write is in the store; an owed cut whose write failed isn't.
+    /// A write is in the store or a step is being laid out; an owed cut whose write failed isn't,
+    /// nor is a laid-out step waiting for an owed clear.
     pub fn in_flight(&self) -> bool {
-        self.pending
-            .as_ref()
-            .is_some_and(|pending| pending.in_flight)
+        self.pending.as_ref().is_some_and(|pending| {
+            pending.in_flight
+                && !matches!(
+                    pending.wait,
+                    Wait::Prepare {
+                        outcome: Some(_),
+                        ..
+                    }
+                )
+        })
     }
 
     /// A cut is in the store or owed to it, so the shared retry backoff must keep growing.
@@ -886,6 +897,7 @@ impl Drawing {
         let mut out = Output::default();
         if self.clearing != pending {
             self.clearing = pending;
+            self.settle_prepared(&mut out);
             self.pump(&mut out);
         }
         out
