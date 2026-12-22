@@ -1456,6 +1456,7 @@ fn accepting_a_repeat_fails_the_gate_of_the_launch_it_replaces() {
         event: EventId(5),
         how: RepeatHow::AskAgain,
         working: Some(working),
+        sent_on: None,
     })
     .expect("the repeat is admitted");
     assert!(

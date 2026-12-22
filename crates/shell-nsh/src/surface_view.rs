@@ -24,7 +24,7 @@ use nsh_core::element::{
 };
 
 use super::tasks_view::{self, TasksState};
-use super::typing_view;
+use super::typing_view::{self, EndShows, HeaderEnd, ICON_GAP};
 use crate::platform::box_editor::{BoxEditor, Editors};
 use crate::platform::chat_view::{self, Conversation};
 use crate::platform::settings_view::{self, Settings};
@@ -32,7 +32,7 @@ use crate::platform::shell::chat::boxed::BoxInput;
 use crate::platform::shell::chat::compose::{self, Composer, Told};
 use crate::platform::shell::chat::tasks::{Cards, Opened};
 use crate::platform::shell::{NativeEvent, SettingsPress, chat, connections};
-use crate::ui::button::{Kind, compact};
+use crate::ui::button::{Kind, compact, compact_icon};
 use crate::ui::focus;
 use crate::ui::kumo::view::{HeaderKumo, header_face};
 use crate::words::catalog;
@@ -223,6 +223,7 @@ pub(super) struct HeaderTargets {
     tabs: [ElementRef; 3],
     sections: settings_view::SectionRefs,
     deferred_landing: Option<Stored<Option<FieldLanding>>>,
+    pub(super) end: HeaderEnd,
 }
 
 impl Header {
@@ -238,6 +239,7 @@ impl Header {
                 tabs: std::array::from_fn(|_| element_ref()),
                 sections: settings_view::section_refs(),
                 deferred_landing,
+                end: HeaderEnd::mounted(),
             }),
         }
     }
@@ -289,6 +291,9 @@ pub(super) struct Mount {
     pub(super) mood: Option<Signal<Mood>>,
     pub(super) settings: Option<Settings>,
     pub(super) window: Option<WindowRef>,
+    /// The panel's Dismiss one…: its row between the header and the conversation, and its icon in
+    /// the header of a short panel.
+    pub(super) dismiss_one: Option<[View; 2]>,
     /// The header's own Kumo; none where the overlay draws him there.
     pub(super) kumo: Option<HeaderKumo>,
     pub(super) chat: Option<ChatMount>,
@@ -448,6 +453,17 @@ impl ChatMount {
 }
 
 impl Header {
+    /// Whether a conversation shows: Kumo's on Chat, or a task's on Tasks.
+    pub(super) fn converses(self, tasks: TasksState) -> bool {
+        tasks
+            .cards
+            .with(|c| addressed(self.navigation.get().tab(), &c.open).is_some())
+    }
+
+    pub(super) fn selected_tab(self) -> Option<ElementRef> {
+        typing_view::tab_ref(self.targets?.tabs, self.navigation.get_untracked().tab())
+    }
+
     pub(super) fn chat_mount(
         self,
         conversation: Conversation,
@@ -457,11 +473,7 @@ impl Header {
         fence: Stored<Option<InputFence>>,
     ) -> ChatMount {
         let navigation = self.navigation;
-        let converses = computed(move || {
-            tasks
-                .cards
-                .with(|c| addressed(navigation.get().tab(), &c.open).is_some())
-        });
+        let converses = computed(move || self.converses(tasks));
         let fresh = computed(move || {
             tasks
                 .cards
@@ -626,34 +638,54 @@ enum HostKind {
     Window,
 }
 
+/// A window with an arrow out of it.
+const AS_WINDOW: &str = "M9 4 H5 A2 2 0 0 0 3 6 V15 A2 2 0 0 0 5 17 H14 A2 2 0 0 0 16 15 V11 \
+    M12 3 H17 V8 M17 3 L9.5 10.5";
+
 fn host_controls(
     host: HostKind,
     header: Header,
     state: ViewState,
     press: impl Fn(ViewPress) + 'static,
     kumo: Option<(HeaderKumo, Settings)>,
-) -> (impl IntoElement, View, impl IntoElement) {
+    (dismiss, end): (Option<View>, HeaderEnd),
+) -> (
+    impl IntoElement,
+    View,
+    Option<View>,
+    impl IntoElement,
+    HeaderEnd,
+) {
     let floating = matches!(host, HostKind::Window);
     let Header {
         navigation,
         admitted,
         ..
     } = header;
-    let action = compact(
-        catalog().get(if floating {
-            Text::BackToDock
-        } else {
-            Text::OpenAsWindow
-        }),
-        Kind::Secondary,
-        move || !admitted.get(),
-    )
-    .on_press(move || {
+    let name = catalog().get(if floating {
+        Text::BackToDock
+    } else {
+        Text::OpenAsWindow
+    });
+    let off = move || !admitted.get();
+    let press = Rc::new(move || {
         if admitted.get_untracked() {
             let navigation = navigation.get_untracked();
             state.navigation.set(navigation);
             press(ViewPress::Move(navigation.tab()));
         }
+    });
+    let shows = move |what| move || end.shows.get() == what;
+    let (label, pressed) = (name.clone(), Rc::clone(&press));
+    let in_words = when(shows(EndShows::Words), move || {
+        let pressed = Rc::clone(&pressed);
+        compact(label.clone(), Kind::Secondary, off).on_press(move || pressed())
+    });
+    let as_icon = when(shows(EndShows::BothIcons), move || {
+        let pressed = Rc::clone(&press);
+        view().ms(px(ICON_GAP)).child(
+            compact_icon(name.clone(), AS_WINDOW, Kind::Secondary, off).on_press(move || pressed()),
+        )
     });
     (
         view().size(px(40.0)).children(kumo.map(|(kumo, settings)| {
@@ -664,9 +696,11 @@ fn host_controls(
         })),
         // The status sits in what drags the pop-out.
         view().window_drag(floating),
+        dismiss,
         // A press focuses the button it lands on, except in a `focusable(false)` view: the keys
         // typed as the box moves hosts stay in the box, and the button stays a Tab stop (B2).
-        view().focusable(false).child(action),
+        view().focusable(false).child(in_words).child(as_icon),
+        end,
     )
 }
 
@@ -689,6 +723,7 @@ impl Mount {
             mood,
             settings,
             window,
+            dismiss_one,
             kumo,
             chat,
         } = self;
@@ -699,6 +734,12 @@ impl Mount {
             targets,
         } = header;
         let targets = targets.expect("a mounted header has its focus targets");
+        let [dismiss_row, dismiss_icon] = dismiss_one.map_or([None, None], |views| views.map(Some));
+        let end = if window.is_some() {
+            targets.end.in_words()
+        } else {
+            targets.end
+        };
         on_key("mod+,", move |_| {
             header.navigate(Some(field), state, |n| n.settings(None));
         });
@@ -831,7 +872,14 @@ impl Mount {
                     move || state.tasks.needs_you(),
                 ),
                 choose,
-                host_controls(host, header, state, move_host, kumo.zip(settings)),
+                host_controls(
+                    host,
+                    header,
+                    state,
+                    move_host,
+                    kumo.zip(settings),
+                    (dismiss_icon, end),
+                ),
             ))
             .child(
                 view()
@@ -852,6 +900,7 @@ impl Mount {
                                     .min_w(px(0.0))
                                     .h_full()
                                     .flex_col()
+                                    .children(dismiss_row)
                                     .child(when(task_open, move || {
                                         tasks_view::task_header(tasks, wide, heading.clone())
                                     }))

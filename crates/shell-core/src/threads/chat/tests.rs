@@ -797,6 +797,7 @@ fn delivery_cause_receipt_and_repeat_are_projected_independently_without_text() 
                 screen,
                 repeat: None,
                 asking,
+                for_local: false,
                 asked_below: false,
             }),
         )
@@ -844,6 +845,7 @@ fn delivery_cause_receipt_and_repeat_are_projected_independently_without_text() 
 }
 
 #[test]
+#[expect(clippy::too_many_lines, reason = "one row per page kind")]
 fn only_the_newest_message_offers_the_repeat_its_delivery_allows() {
     let failed = |delivery, screen| PageEventKind::ConnectionFailed {
         failure: HistoryFailure {
@@ -885,6 +887,21 @@ fn only_the_newest_message_offers_the_repeat_its_delivery_allows() {
         ),
         (unproven, Some(RepeatHow::AskAgain), false),
         (PageEventKind::FailedUser, Some(RepeatHow::AskAgain), false),
+        (
+            PageEventKind::FailedLocal { failure: None },
+            Some(RepeatHow::AskAgain),
+            false,
+        ),
+        (
+            PageEventKind::FailedLocal {
+                failure: Some(HistoryFailure {
+                    cause: HistoryFailureCause::Refused,
+                    delivery: DeliveryProof::NotSent,
+                }),
+            },
+            Some(RepeatHow::TryAgain),
+            false,
+        ),
         (
             PageEventKind::FailedHeldTurn {
                 screen: HeldScreen::Withdrawn,

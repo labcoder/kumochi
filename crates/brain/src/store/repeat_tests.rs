@@ -5,10 +5,10 @@ use kumochi_protocol::message::{
     DeliveryProof, EventId, HeldScreen, HistoryFailure, HistoryFailureCause, PageEventKind,
     RepeatHow, RunId, ThreadId,
 };
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension as _};
 
 use super::context::Snapshot;
-use super::threads::LocalClaim;
+use super::threads::{Claim, LocalClaim};
 use super::{
     Begun, EventKind, Failure, Interruption, NewEvent, RunEnd, Store, UnsentScreen, schema,
 };
@@ -65,7 +65,7 @@ fn ended(
 fn repeat(store: &mut Store, thread: ThreadId, event: EventId, how: RepeatHow) -> Begun {
     let (_, run) = next(store);
     store
-        .begin_repeat(thread, run, event, how, None, None)
+        .begin_repeat(thread, run, event, how, Claim::Cloud, None)
         .expect("store")
 }
 
@@ -183,7 +183,7 @@ fn a_repeat_under_another_servers_tag_is_moved() {
                 run,
                 event,
                 RepeatHow::TryAgain,
-                Some(LocalClaim {
+                Claim::Local(LocalClaim {
                     tag: ConnectionTag(9),
                     endpoint: "127.0.0.1:1",
                     model: &model,
@@ -202,7 +202,7 @@ fn a_repeat_under_another_servers_tag_is_moved() {
                 run,
                 event,
                 RepeatHow::TryAgain,
-                Some(LocalClaim {
+                Claim::Local(LocalClaim {
                     tag: ConnectionTag(7),
                     endpoint: "127.0.0.1:2",
                     model: &model,
@@ -581,4 +581,138 @@ fn a_replaced_unsent_message_reads_not_sent_until_a_later_turn_may_have_carried_
             screen: None,
         }
     );
+}
+
+/// Words sent on to a cloud model that never got them are repeated for a cloud model only when
+/// they're sent on to it by name again, and the new turn waits for its own grant too. A model on
+/// this computer may have them back. The page says whose they were, and keeps saying they weren't
+/// sent until a turn that did carry them. Mutations: repeat them as the cloud's; drop the failure
+/// once any later turn is sent.
+#[test]
+#[expect(clippy::too_many_lines, reason = "one table, read top to bottom")]
+fn words_that_never_reached_a_cloud_model_are_repeated_only_for_one_named_again() {
+    use kumochi_protocol::message::{ConnectionKind, LocalModelId, ModelSlug, ScreenRecipient};
+
+    let to = |slug| ScreenRecipient {
+        connection: ConnectionKind::ChatGpt,
+        slug: ModelSlug::new(slug).expect("slug"),
+    };
+    let (luna, terra) = (to("luna"), to("terra"));
+    let (model, slug) = (
+        LocalModelId::new("m").expect("id"),
+        ModelSlug::new("local-m").expect("slug"),
+    );
+    let default = kumochi_protocol::message::ModelChoice {
+        model: slug.clone(),
+        effort: kumochi_protocol::message::Effort::Low,
+        connection: ConnectionKind::LocalChat,
+    };
+    let here = Claim::Local(LocalClaim {
+        tag: crate::context::ConnectionTag(7),
+        endpoint: "127.0.0.1:1",
+        model: &model,
+        slug: &slug,
+        default: Some(&default),
+    });
+    let not_sent = HistoryFailure {
+        cause: HistoryFailureCause::Replaced,
+        delivery: DeliveryProof::NotSent,
+    };
+    for (name, reached, claim, begun, mark) in [
+        ("unasked", false, Claim::Cloud, Begun::Unasked, None),
+        (
+            "named",
+            false,
+            Claim::SentOn(&terra),
+            Begun::Stored,
+            Some((false, Some("chatgpt/terra"))),
+        ),
+        ("local", false, here, Begun::Stored, Some((false, None))),
+        (
+            "sent",
+            true,
+            Claim::Cloud,
+            Begun::Stored,
+            Some((true, None)),
+        ),
+        (
+            "sent-named",
+            true,
+            Claim::SentOn(&terra),
+            Begun::Stored,
+            Some((true, None)),
+        ),
+    ] {
+        let scratch = Scratch::new(&format!("repeat-sent-on-{name}"));
+        let mut store = Store::open(&scratch.db()).expect("store");
+        store.recover().expect("recover");
+        let main = store.main_thread().expect("main");
+        store
+            .begin_routed_turn(
+                (main, None),
+                RunId(1),
+                WORDS,
+                None,
+                None,
+                Claim::SentOn(&luna),
+            )
+            .expect("stored");
+        if reached {
+            store.reached_cloud(RunId(1), &luna).expect("marked");
+        }
+        let unsent = RunEnd::Interrupted(Interruption::ReplacedUnsent);
+        store.end_run(main, RunId(1), &[], unsent).expect("ended");
+        let event = newest(&store, main);
+        let how = RepeatHow::TryAgain;
+        let page = |store: &Store| {
+            let (rows, _) = store.pages().events_page(main, None, 10).expect("page");
+            let row = rows.iter().find(|row| row.id == event).expect("the row");
+            row.kind.clone()
+        };
+        let failure = Some(not_sent);
+        let shown = if reached {
+            PageEventKind::ConnectionFailed {
+                failure: not_sent,
+                screen: None,
+            }
+        } else {
+            PageEventKind::FailedLocal { failure }
+        };
+        assert_eq!(page(&store), shown, "{name}");
+        assert_eq!(
+            store
+                .begin_repeat(main, RunId(2), event, how, claim, None)
+                .expect("answered"),
+            begun,
+            "{name}"
+        );
+        let stored: Option<(bool, Option<String>)> = store
+            .conn
+            .query_row("SELECT cloud, sent_on FROM runs WHERE id = 2", [], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .optional()
+            .expect("read");
+        let mark = mark.map(|(cloud, sent_on)| (cloud, sent_on.map(str::to_owned)));
+        assert_eq!(stored, mark, "{name}");
+        if begun == Begun::Unasked {
+            store
+                .begin_turn(main, None, RunId(2), "other")
+                .expect("turn");
+            store
+                .end_run(main, RunId(2), &[], RunEnd::Done)
+                .expect("ended");
+            assert_eq!(page(&store), shown, "a cloud turn never carried it");
+            store
+                .begin_routed_turn((main, None), RunId(3), "here", None, None, here)
+                .expect("turn");
+            assert_eq!(page(&store), PageEventKind::User, "a local one did");
+        }
+        let lines = "SELECT count(*) FROM events WHERE kind = 'turns_left_out'";
+        let lines: i64 = store
+            .conn
+            .query_row(lines, [], |row| row.get(0))
+            .expect("count");
+        assert_eq!(lines, i64::from(begun == Begun::Unasked), "{name}");
+    }
 }

@@ -113,3 +113,48 @@ fn kumo_never_recalls_a_task_with_a_message_of_no_run() {
         assert_eq!(replayed.to_string().contains("secret"), recalled, "{kind}");
     }
 }
+
+/// A task holding a turn sent on to a cloud model that never got it is kept from Kumo whole, its
+/// title included, since the title may be those words. Once the turn reached the model, all of it is
+/// found. Mutation: leave such a task to the per-run reads.
+#[test]
+fn kumo_recalls_a_task_only_once_its_turn_sent_on_reached_the_model() {
+    let (_scratch, mut store) = world("recall-sent-on");
+    let to = kumochi_protocol::message::ScreenRecipient {
+        connection: kumochi_protocol::message::ConnectionKind::ChatGpt,
+        slug: kumochi_protocol::message::ModelSlug::new("luna").unwrap(),
+    };
+    let run = kumochi_protocol::message::RunId(1);
+    store
+        .begin_routed_turn(
+            (ThreadId(2), Some("marker secret")),
+            run,
+            "marker secret",
+            None,
+            None,
+            crate::store::Claim::SentOn(&to),
+        )
+        .unwrap();
+    for reached in [false, true] {
+        if reached {
+            store.reached_cloud(run, &to).unwrap();
+        }
+        let search = Query::Search {
+            query: "marker".to_owned(),
+            task: None,
+        };
+        for query in [&search, &Query::Tasks] {
+            let found = select(&store, Origin::Kumo, query).unwrap();
+            let (text, sources) = render(&store, Origin::Kumo, &found);
+            assert_eq!(sources.contains(&ThreadId(2)), reached, "{text}");
+            assert_eq!(text.to_string().contains("secret"), reached);
+        }
+        let read = Query::Read {
+            task: 2,
+            from: 1,
+            to: 99,
+        };
+        let read = select(&store, Origin::Kumo, &read);
+        assert_eq!(read == Err(Error::NotHere), !reached);
+    }
+}

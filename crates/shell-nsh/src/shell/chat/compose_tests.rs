@@ -4,8 +4,8 @@
 use async_channel::Receiver;
 use kumochi_protocol::message::{
     ControlToBrain, DataToBrain, DataToShell, Deleted, DockPosition, EventId, GestureId, PageEvent,
-    PageEventKind, PageOf, Phase, RepeatHow, RunId, RunOrigin, ScreenChoice, TaskFact, TaskRun,
-    TaskRunOutcome, TaskState, ThreadId, ThreadKind, ThreadRow, WorkingTask,
+    PageEventKind, PageOf, Phase, RepeatHow, RunId, RunOrigin, ScreenChoice, ScreenRecipient,
+    TaskFact, TaskRun, TaskRunOutcome, TaskState, ThreadId, ThreadKind, ThreadRow, WorkingTask,
 };
 use kumochi_render::{Report as StageReport, fixture as stage};
 use kumochi_shell_core::custody::{Pane, SlotKey, Source};
@@ -18,6 +18,7 @@ use kumochi_shell_core::voice::barge::{RECHECK, WAIT};
 use super::escape::{press, speak, speaker_stops, tick};
 use super::*;
 use crate::drawing::tests::{staged, system_dark};
+use crate::platform::shell::chat::attach::Seen;
 use crate::platform::shell::chat::boxed::{BoxInput, BoxTold};
 use crate::platform::shell::chat::compose::{Asking, Composer, Input, Told, Trailing};
 use crate::platform::shell::chat::pick::{ChipShown, ModelShown};
@@ -184,7 +185,12 @@ impl Opened {
     }
 
     fn repeat(&mut self) {
-        let input = chat::Input::Repeat(EventId(1), RepeatHow::AskAgain);
+        self.repeat_under(None);
+    }
+
+    /// Presses event 1's repeat under the line naming `under`.
+    fn repeat_under(&mut self, under: Option<ScreenRecipient>) {
+        let input = chat::Input::Repeat(EventId(1), RepeatHow::AskAgain, under);
         let _ = self
             .shell
             .native(NativeEvent::Chat(self.visit.clone(), input), Instant::now());
@@ -192,7 +198,12 @@ impl Opened {
 
     fn repeats(&self) -> Vec<DataToBrain> {
         std::iter::from_fn(|| self.sent.try_recv().ok())
-            .filter(|frame| matches!(frame, DataToBrain::Repeat { .. }))
+            .filter(|frame| {
+                matches!(
+                    frame,
+                    DataToBrain::Repeat { .. } | DataToBrain::RepeatSentOn { .. }
+                )
+            })
             .collect()
     }
 
@@ -213,6 +224,11 @@ impl Opened {
 
     /// [`Opened::press`] at `now`.
     fn press_at(&mut self, words: &str, now: Instant) {
+        self.press_on(words, self.shell.seen_for_tests(), now);
+    }
+
+    /// [`Opened::press_at`] on a box that showed `seen`.
+    fn press_on(&mut self, words: &str, seen: Seen, now: Instant) {
         let at = self.field();
         let source = Source {
             edits: at.edits + 1,
@@ -220,7 +236,14 @@ impl Opened {
         };
         self.at = Some(source);
         let words = words.into();
-        self.ask_at(Input::Box(BoxInput::Press { source, words }), now);
+        self.ask_at(
+            Input::Box(BoxInput::Press {
+                source,
+                words,
+                seen,
+            }),
+            now,
+        );
     }
 
     /// [`Opened::press`], then what the box was told; a clear is applied.
@@ -2101,6 +2124,13 @@ next"
         owed
     }
 
+    /// The seal of `id` ends well.
+    fn sealed(opened: &mut Opened, id: AttachId) {
+        let sealed = NativeEvent::ImageSealed(id, Ok(attach::sealed_for_tests()));
+        let _ = opened.shell.native(sealed, Instant::now());
+        drop(opened.step());
+    }
+
     fn a_file() -> FilePicked {
         FilePicked::File("plans/chart.png".into())
     }
@@ -2123,6 +2153,7 @@ next"
         let id = choose(&mut opened).expect("a file window");
         let picking = ImageShown {
             picking: true,
+            press: Press::Kept(Text::AttachPicking),
             ..empty
         };
         assert_eq!(image_of(&opened), picking);
@@ -2138,9 +2169,7 @@ next"
         assert_eq!(image_of(&opened), preparing);
         assert_eq!(kept(&opened.send("look")), [Text::AttachNotReady]);
 
-        let sealed = NativeEvent::ImageSealed(id, Ok(attach::sealed_for_tests()));
-        let _ = opened.shell.native(sealed, Instant::now());
-        drop(opened.step());
+        sealed(&mut opened, id);
         let shown = image_of(&opened);
         let Some((shown_id, Chip::Ready(name))) = &shown.chip else {
             panic!("{shown:?}");
@@ -2189,6 +2218,75 @@ next"
             drop(opened.step());
             assert_eq!(image_of(&opened).chip.is_some(), left);
         }
+    }
+
+    /// The words can't go while the user is choosing their image: neither alone nor with the image
+    /// before it, also when they were pressed first and wait for speech. Closing the window lets them
+    /// go. Mutations: let a press go under an open window; keep the waiting send.
+    #[test]
+    fn nothing_is_sent_while_its_file_window_is_open() {
+        for held in [false, true] {
+            let mut opened = attaching();
+            if held {
+                let id = choose(&mut opened).expect("a file window");
+                assert_eq!(answered(&mut opened, id, a_file()), Some(id));
+                sealed(&mut opened, id);
+            }
+            let id = choose(&mut opened).expect("a file window");
+            assert_eq!(kept(&opened.send("look")), [Text::AttachPicking]);
+            assert_eq!(answered(&mut opened, id, FilePicked::Cancelled), None);
+            assert_eq!(opened.turns(), []);
+            assert_eq!(cleared(&opened.send("look")), ["look"]);
+            let sent = opened.turns();
+            let [DataToBrain::TextSubmit { screen, .. }] = sent.as_slice() else {
+                panic!("{sent:?}");
+            };
+            assert_eq!(matches!(screen, ScreenChoice::Attached(_)), held);
+        }
+
+        let t0 = Instant::now();
+        let mut opened = attaching();
+        speak(&opened.shell, Some((7, t0 + NEVER)));
+        pair_reads(&opened, TurnBlock::Speech, Some(ActiveRun::Ended(RunId(7))));
+        opened.press_at("look", t0);
+        choose(&mut opened).expect("a file window");
+        pair_reads(&opened, TurnBlock::Open, None);
+        tick(&mut opened.shell, t0 + RECHECK);
+        drop(opened.step());
+        assert_eq!(opened.turns(), []);
+    }
+
+    /// A press sends only what its box showed: one made while the image was prepared stays refused
+    /// though the seal ends first, and one on an image that went, or came, says so. Mutations: ask
+    /// only what a press would be now; compare no id.
+    #[test]
+    fn a_press_sends_only_the_image_its_box_showed() {
+        let mut opened = attaching();
+        drop(opened.step());
+        let none = image_of(&opened).seen();
+        let id = choose(&mut opened).expect("a file window");
+        assert_eq!(answered(&mut opened, id, a_file()), Some(id));
+        let preparing = image_of(&opened).seen();
+        sealed(&mut opened, id);
+        let ready = image_of(&opened).seen();
+        let told = |opened: &mut Opened, seen| {
+            opened.press_on("look", seen, Instant::now());
+            opened.box_told()
+        };
+        assert_eq!(kept(&told(&mut opened, preparing)), [Text::AttachNotReady]);
+        assert_eq!(kept(&told(&mut opened, none)), [Text::AttachOther]);
+
+        let slot = SlotKey::Kumo;
+        opened.ask(Input::Attach(AttachInput::Remove { slot, id }));
+        assert_eq!(kept(&told(&mut opened, ready)), [Text::AttachOther]);
+        let id = choose(&mut opened).expect("a file window");
+        assert_eq!(answered(&mut opened, id, a_file()), Some(id));
+        sealed(&mut opened, id);
+        assert_eq!(kept(&told(&mut opened, ready)), [Text::AttachOther]);
+        assert_eq!(opened.turns(), []);
+        let ready = image_of(&opened).seen();
+        assert_eq!(cleared(&told(&mut opened, ready)), ["look"]);
+        assert_eq!(opened.turns().len(), 1);
     }
 
     /// While images can't be attached the box is told of none and the button's press does nothing.
@@ -2756,11 +2854,17 @@ next"
     }
 
     fn again(opened: &mut Opened, line: Reminder) -> Vec<BoxTold> {
+        again_on(opened, line, Seen::default())
+    }
+
+    /// [`again`] on a box that showed `seen`.
+    fn again_on(opened: &mut Opened, line: Reminder, seen: Seen) -> Vec<BoxTold> {
         let source = opened.field();
         opened.boxed(BoxInput::PressAgain {
             source,
             words: "mine".into(),
             line,
+            seen,
         })
     }
 
@@ -2808,6 +2912,110 @@ next"
         );
     }
 
+    /// A press under the line, like any press, sends only the image its box showed: one that came
+    /// since refuses it, and the words stay. They go with it as the local model's, sent on to the
+    /// image's own model. Mutations: read the image of a press under the line as it is now; send the
+    /// words as anyone's.
+    #[test]
+    fn a_press_under_the_line_sends_only_the_image_its_box_showed() {
+        let mut opened = refused_here();
+        opened.shell.offer_images_for_tests();
+        let _ = opened
+            .shell
+            .apply(defaulting(choice("gpt-a", High, ChatGpt)));
+        let told = opened.send("mine");
+        let (line, _) = reminded(&told);
+        let id = choose(&mut opened).expect("a file window");
+        assert_eq!(answered(&mut opened, id, a_file()), Some(id));
+        sealed(&mut opened, id);
+        assert_eq!(kept(&again(&mut opened, line)), [Text::AttachOther]);
+        assert_eq!(opened.turns(), []);
+        let ready = image_of(&opened).seen();
+        let told = again_on(&mut opened, line, ready);
+        assert!(matches!(told[..], [BoxTold::Clear { .. }]), "{told:?}");
+        assert!(matches!(
+            opened.turns()[..],
+            [DataToBrain::TextSubmit {
+                screen: ScreenChoice::AttachedSentOn(ref to),
+                ..
+            }] if *to == on("gpt-a")
+        ));
+    }
+
+    /// Try again on words that never reached the cloud model they were sent on to sends nothing
+    /// before the row names the model that would get them now, and only a press under that name
+    /// sends them, to it. A changed default gets a line of its own; the model on this computer
+    /// needs none. Mutations: send any second press; take the line of another model; or ask for
+    /// every failed message.
+    #[test]
+    fn local_words_are_tried_again_only_for_the_cloud_model_the_row_named() {
+        let here = choice("here", Low, ConnectionKind::LocalChat);
+        let local = PageEventKind::FailedLocal { failure: None };
+        let mut opened = offered(choice("gpt-a", High, ChatGpt));
+        drop(opened.step());
+        opened.stored(local.clone());
+        let line = |opened: &Opened| {
+            let asked = opened
+                .shell
+                .chat
+                .repeat_line(EventId(1), &crate::words::catalog());
+            asked.map(|(line, to)| (line, to.slug.as_str().to_owned()))
+        };
+        assert_eq!(line(&opened), None);
+        opened.repeat_under(None);
+        assert_eq!(opened.repeats(), []);
+        let says = |model| {
+            format!(
+                "You wrote this for the model on this computer. Press Ask again to send it to \
+                 {model}."
+            )
+        };
+        assert_eq!(line(&opened), Some((says("Luna"), "gpt-a".to_owned())));
+        let _ = opened
+            .shell
+            .apply(defaulting(choice("gpt-b", High, ChatGpt)));
+        opened.repeat_under(Some(on("gpt-a")));
+        assert_eq!(opened.repeats(), [], "another model has its own line");
+        assert_eq!(line(&opened), Some((says("Terra"), "gpt-b".to_owned())));
+        opened.repeat_under(None);
+        assert_eq!(opened.repeats(), [], "not a press under the line");
+        opened.repeat_under(Some(on("gpt-b")));
+        let (turn, thread, event) = (1, KUMO, EventId(1));
+        let (how, working) = (RepeatHow::AskAgain, None);
+        assert_eq!(
+            opened.repeats(),
+            [DataToBrain::RepeatSentOn {
+                turn,
+                thread,
+                event,
+                how,
+                working,
+                sent_on: on("gpt-b"),
+            }]
+        );
+        assert_eq!(line(&opened), None);
+        for (kind, default) in [
+            (PageEventKind::FailedUser, choice("gpt-a", High, ChatGpt)),
+            (local, here),
+        ] {
+            let mut opened = offered(default);
+            drop(opened.step());
+            opened.stored(kind);
+            opened.repeat_under(None);
+            assert_eq!(
+                opened.repeats(),
+                [DataToBrain::Repeat {
+                    turn,
+                    thread,
+                    event,
+                    how,
+                    working,
+                }]
+            );
+            assert_eq!(line(&opened), None);
+        }
+    }
+
     /// A send let go for the local model waits for speech to end, and the default moves to a cloud
     /// one meanwhile: it isn't written, and the next press gets the line. Mutation: write the frame
     /// whoever would read it now.
@@ -2827,8 +3035,12 @@ next"
         assert!(matches!(told[..], [BoxTold::Kept { .. }]), "{told:?}");
         assert_eq!(opened.turns(), []);
         let source = opened.field();
-        let words = "mine".into();
-        let told = opened.boxed(BoxInput::Press { source, words });
+        let (words, seen) = ("mine".into(), Seen::default());
+        let told = opened.boxed(BoxInput::Press {
+            source,
+            words,
+            seen,
+        });
         assert_eq!(reminded(&told).1, "Luna");
         assert_eq!(opened.turns(), []);
     }
@@ -2867,8 +3079,12 @@ next"
         let theirs = SavedChoice::Chosen(choice("gpt-b", High, ChatGpt));
         answer_selected_model(&mut opened, STOPPED.0, found(theirs, 1));
         let source = opened.field();
-        let words = "mine".into();
-        let told = opened.boxed(BoxInput::Press { source, words });
+        let (words, seen) = ("mine".into(), Seen::default());
+        let told = opened.boxed(BoxInput::Press {
+            source,
+            words,
+            seen,
+        });
         assert!(matches!(told[..], [BoxTold::Kept { .. }]), "{told:?}");
     }
 
@@ -3215,6 +3431,7 @@ fn an_accepted_send_gives_the_waiting_one_s_place_up() {
     let told = chat.boxed(BoxInput::Press {
         source: Source { edits: 1, ..second },
         words: "second".into(),
+        seen: Seen::default(),
     });
     assert_eq!(cleared(&told), ["second"]);
     assert_eq!(written(&chat), ["second"]);

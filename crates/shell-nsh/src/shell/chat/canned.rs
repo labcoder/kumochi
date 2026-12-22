@@ -1,7 +1,7 @@
 //! Carry on and a message's repeat: a control's own words, pressed through input custody as a
 //! canned press. A refusal shows on the control that pressed it, never in a box.
 
-use kumochi_protocol::message::{EventId, RepeatHow, RunId, ThreadId};
+use kumochi_protocol::message::{EventId, RepeatHow, RunId, ScreenRecipient, ThreadId};
 use kumochi_shell_core::custody::{Audience, Offer, Pressed, Reader, SlotKey, Ticket};
 use kumochi_shell_core::presence::typing;
 use kumochi_shell_core::runs::{CarryOn, Claimed, Refused, RepeatRefusal, Target, TaskReplacement};
@@ -27,8 +27,18 @@ pub(crate) enum Issuer {
 /// What a canned press sends.
 pub(super) enum Act {
     CarryOn(ThreadId, CarryOn),
-    /// The repeat `Runs` holds asked.
-    Repeat,
+    /// The repeat `Runs` holds asked, and the cloud model the user sent its words on to.
+    Repeat(Option<ScreenRecipient>),
+}
+
+/// The line a message written for the model on this computer shows once its repeat would go to a
+/// cloud model: a press under it, and no other, sends the words on to the model it names.
+pub(super) struct RepeatLine {
+    pub(super) event: EventId,
+    pub(super) how: RepeatHow,
+    pub(super) to: ScreenRecipient,
+    /// Its name.
+    pub(super) model: String,
 }
 
 /// A canned press the pump holds while it waits for its pair or while its question shows.
@@ -190,13 +200,47 @@ impl Shell {
         }
     }
 
-    /// A message's Try again or Ask again: a second press while one goes does nothing.
-    pub(crate) fn repeat(&mut self, visit: Visit, event: EventId, how: RepeatHow) {
+    /// A message's Try again or Ask again, pressed `under` the line naming a cloud model: a second
+    /// press while one goes does nothing. Words written for the model on this computer that would
+    /// go to a cloud model now get their line instead, unless it named that model.
+    pub(crate) fn repeat(
+        &mut self,
+        visit: Visit,
+        event: EventId,
+        how: RepeatHow,
+        under: Option<&ScreenRecipient>,
+    ) {
         if !self.admits_chat(visit.host()) || self.chat.0.borrow().visit.as_ref() != Some(&visit) {
             return;
         }
+        let sent_on = {
+            let mut m = self.chat.0.borrow_mut();
+            m.project();
+            let reader = m
+                .member()
+                .1
+                .for_local(event)
+                .then(|| self.canned_reader(&m, m.runs.thread()));
+            match reader {
+                Some(Reader::Cloud(to)) if under != Some(&to) => {
+                    let model = self.model_name(&to);
+                    m.compose.repeat_line = Some(RepeatLine {
+                        event,
+                        how,
+                        to,
+                        model,
+                    });
+                    m.refresh();
+                    return;
+                }
+                Some(Reader::Cloud(to)) => Some(to),
+                // The brain refuses it if a cloud model would answer after all.
+                Some(Reader::Local | Reader::Unknown { .. }) | None => None,
+            }
+        };
         if self.chat.0.borrow_mut().runs.ask_repeat(event, how) {
-            let (issuer, act) = (Issuer::Repeat(event), Act::Repeat);
+            self.chat.0.borrow_mut().compose.repeat_line = None;
+            let (issuer, act) = (Issuer::Repeat(event), Act::Repeat(sent_on));
             self.canned_press(Canned { visit, issuer, act }, How::Fresh);
         }
     }
@@ -240,9 +284,9 @@ impl Shell {
         let issuer = canned.issuer;
         let slot = match (&canned.act, m.runs.target()) {
             (Act::CarryOn(thread, _), _) => SlotKey::Task(*thread),
-            (Act::Repeat, Target::Task(thread)) => SlotKey::Task(thread),
-            (Act::Repeat, Target::Kumo) => SlotKey::Kumo,
-            (Act::Repeat, Target::New) => return m.refuse_canned(issuer, Some(Text::TurnBusy)),
+            (Act::Repeat(_), Target::Task(thread)) => SlotKey::Task(thread),
+            (Act::Repeat(_), Target::Kumo) => SlotKey::Kumo,
+            (Act::Repeat(_), Target::New) => return m.refuse_canned(issuer, Some(Text::TurnBusy)),
         };
         m.drop_canned();
         if matches!(how, How::Fresh) {
@@ -260,13 +304,15 @@ impl Shell {
         };
         let words = match canned.act {
             Act::CarryOn(..) => catalog().get(Text::TaskCarryOnWords),
-            Act::Repeat => String::new(),
+            Act::Repeat(_) => String::new(),
         };
         match pressed {
             Pressed::Send(permit) => {
                 let (target, pair) = (permit.target(), permit.pair());
+                let mut audience = Audience::of(&self.canned_reader(m, target));
                 let frame = match canned.act {
-                    Act::Repeat => {
+                    Act::Repeat(sent_on) => {
+                        audience = sent_on.map_or(audience, Audience::SentOn);
                         m.project();
                         let offered = (m.runs.repeat_asked()).and_then(|e| m.member().1.offered(e));
                         let confirmed = permit.replaces();
@@ -280,7 +326,6 @@ impl Shell {
                         })
                     }
                 };
-                let audience = Audience::of(&self.canned_reader(m, target));
                 // Only while input still targets the permit's thread (D1).
                 let sent = match (frame, &session) {
                     (Some(frame), Some(session)) if m.runs.thread() == target => m
@@ -309,7 +354,7 @@ impl Shell {
             }
             Pressed::Asked(offer) => {
                 let replacement = match &canned.act {
-                    Act::Repeat => Ok(None),
+                    Act::Repeat(_) => Ok(None),
                     Act::CarryOn(..) => match m.runs.offer_task_replacement(&words) {
                         Ok(Some(replacement)) => Ok(Some(replacement)),
                         Ok(None) => Err(Some(Text::TurnBusy)),
@@ -339,6 +384,18 @@ impl Shell {
 
 #[cfg(test)]
 impl super::Chat {
+    /// `event`'s repeat was held back to ask about `to`.
+    pub(crate) fn fixture_repeat_line(&self, event: EventId, to: ScreenRecipient, model: &str) {
+        let mut m = self.0.borrow_mut();
+        m.compose.repeat_line = Some(RepeatLine {
+            event,
+            how: RepeatHow::AskAgain,
+            to,
+            model: model.to_owned(),
+        });
+        m.refresh();
+    }
+
     /// Kumo's note `event` says why its last Carry on wasn't sent.
     pub(crate) fn note_refused_for_tests(&self, event: EventId, text: Text) {
         let mut m = self.0.borrow_mut();

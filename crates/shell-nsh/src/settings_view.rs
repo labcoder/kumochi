@@ -251,6 +251,7 @@ pub(super) fn content(
         ))
         .child(
             scroll()
+                .keep_content_mounted()
                 .flex_1()
                 .min_w(px(0.0))
                 .child(view().px(px(4.0)).pb(px(12.0)).child(dynamic(move || {

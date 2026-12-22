@@ -997,7 +997,7 @@ than that filter fails the page, as with `model_changed` above. NativeShell draw
 
 `TurnsLeftOut` (tag 15) is the line before a turn whose model isn't sent the ones just before it,
 which were for a model on this computer ([store.md](store.md#who-a-run-is-for)). It carries nothing.
-`OlderLeftOut` (tag 16) says that the chat's older turns no longer fit the context of the model on
+`OlderLeftOut` (tag 17) says that the chat's older turns no longer fit the context of the model on
 this computer that answers it. Both tags are appended like the two above, and NativeShell draws each
 as a centred caption.
 
@@ -1034,6 +1034,19 @@ control pipe can reach the brain first. `sent_on` names the one cloud model the 
 words were, sent them on to. If any other cloud model would answer when the brain stores the turn,
 it fails with the appended `ErrorKey::LocalUnsent` (tag 71), stores nothing, makes no thread and
 sends nothing, and the shell gives the words back.
+
+Words sent on with a picture stay a `TextSubmit`, and its choice names that model:
+`ScreenChoice::AttachedSentOn(ScreenRecipient)` (choice tag 4) is `Attached` with such words, sent on to
+the image's own model, and `ScreenSentOn(Box<TypedRelease>, ScreenRecipient)` (tag 5) is `Screen` with
+them. Each is admitted as its plain form is, and its turn is stored for that model alone, or refused
+with `LocalUnsent` if another would answer.
+
+`DataToBrain::RepeatSentOn { turn, thread, event, how, working, sent_on }` appends tag 18: a `Repeat` of
+such words, sent on to the model `sent_on` names. The page marks the message that needs it with the
+appended `PageEventKind::FailedLocal { failure }` (tag 16): a failed turn that isn't the cloud's, with its
+recorded failure. A plain `Repeat` of one that a cloud model would answer, or a `RepeatSentOn` that
+another model would, is refused with `LocalUnsent` and changes nothing. Hello
+requires the same build on both sides, so no older peer meets either.
 
 ### Repeating a message
 
@@ -1736,10 +1749,10 @@ Each `TextSubmit` now carries `turn: u32`, counted from one per connection, and
 `screen: ScreenChoice`. The shell advances the count only after a successful enqueue and
 currently always sends `None`: a queued pair refuses `Screen` until the shared `TYPED_SCREEN`
 switch, off until the owner accepts typed screen, turns on, and refuses `Include` always. A
-`Screen` turn's words leave room for the release at its longest encoding (66 bytes, not 64), a
-refusal before its run is named gives them back, and Esc follows any `Stop` with
-`CancelPictured { through }` only when a turn it stops asked for the screen before its run was
-named. No shell sends `Include { lease }`. The appended
+`Screen` turn's words leave room for the release and the model such words were sent on to, at
+their longest encoding (132 bytes, not 64), a refusal before its run is named gives them back,
+and Esc follows any `Stop` with `CancelPictured { through }` only when a turn it stops asked for
+the screen before its run was named. No shell sends `Include { lease }`. The appended
 `Screen(Box<TypedRelease>)` carries a typed send's covered screen: its `lease`, the send's
 `t_qpc`, `excluded_qpc`, the `pointer` and the offer `notice` the check was ticked under. Its
 `Debug` prints only the lease. Until typed screen admission (OSC-1105), the brain refuses both
@@ -2174,6 +2187,12 @@ a process-memory staging proxy; these wire-policy caps are not a measured heap b
 Every new scene message is excluded from the tap's content-free allow-list. The tap records
 only its operation and byte count, never headers, steps, speech, model ids or parser diagnostics.
 Even a forged recording's payload flag does not authorize contentful fields in `pipe-dump`.
+
+`Diagram` appends an optional `title` after `dir`. Postcard always carries the
+option, including `None`; an old positional decoder cannot read the new step
+layout reliably. Only matched builds exchange these steps. No tag, control
+bootstrap or recorded tap payload changes. Stored steps use [scene JSON](scene.md)
+instead and omit an absent title.
 
 The 32 KiB JSON cap applies to original model records, not to persisted typed JSON. Numeric
 values such as `0` can reserialize as `0.0`, expanding a legal record. Store typed steps in

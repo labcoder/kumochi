@@ -88,7 +88,7 @@ pub(crate) use scenes::cleared_body;
 pub use scenes::{SceneState, SceneTarget};
 pub use side::Side;
 pub use threads::TitleSource;
-pub(crate) use threads::{LocalBind, LocalClaim, Reader};
+pub(crate) use threads::{Claim, LocalBind, LocalClaim, Reader};
 
 /// Why the store failed.
 #[derive(thiserror::Error)]
@@ -623,13 +623,12 @@ impl Store {
         screen: Option<HeldScreen>,
         replaced: Option<WorkingTask>,
     ) -> Result<(), StoreError> {
-        self.begin_routed_turn((thread, title), run, text, screen, replaced, None)
+        self.begin_routed_turn((thread, title), run, text, screen, replaced, Claim::Cloud)
             .map(|_| ())
     }
 
-    /// [`Store::begin_turn_replacing`] for the route the turn arrived under: the local server
-    /// `local` names, or the cloud with none. A turn that server can't take writes nothing, the
-    /// new thread included, and the answer says why; a cloud turn is always
+    /// [`Store::begin_turn_replacing`] for whom `claim` names. A turn a local server can't take
+    /// writes nothing, the new thread included, and the answer says why; any other is always
     /// [`LocalBind::Bound`].
     ///
     /// # Errors
@@ -641,7 +640,7 @@ impl Store {
         text: &str,
         screen: Option<HeldScreen>,
         replaced: Option<WorkingTask>,
-        local: Option<LocalClaim<'_>>,
+        claim: Claim<'_>,
     ) -> Result<LocalBind, StoreError> {
         let (thread, run) = (
             sql_id(thread.0, StoreError::NoThread)?,
@@ -662,14 +661,14 @@ impl Store {
                 return Err(StoreError::StaleId);
             }
         }
-        if let Some(local) = local {
+        if let Some(local) = claim.local() {
             let bind = threads::bind_local(&tx, thread, local)?;
             if bind != LocalBind::Bound {
                 return Ok(bind);
             }
         }
-        let reader = Reader::of(local);
-        insert_turn(&tx, (thread, run, replaced), reader, text, screen, now)?;
+        note_left_out(&tx, thread, claim, now)?;
+        insert_turn(&tx, (thread, run, replaced), claim, text, screen, now)?;
         tx.commit()?;
         Ok(LocalBind::Bound)
     }
@@ -1045,13 +1044,33 @@ fn touch(conn: &Connection, thread: i64, now: i64) -> Result<bool, StoreError> {
     )? == 1)
 }
 
+/// A `turns_left_out` line when the requests of a turn stored as `claim` leave out the turn just
+/// before it.
+fn note_left_out(
+    conn: &Connection,
+    thread: i64,
+    claim: Claim<'_>,
+    now: i64,
+) -> Result<(), StoreError> {
+    let tag = claim
+        .local()
+        .and_then(|local| threads::local_tag(local.tag));
+    conn.execute(
+        "INSERT INTO events (thread, run, kind, created_ms)
+         SELECT thread, NULL, 'turns_left_out', ?3 FROM runs
+         WHERE id = (SELECT max(id) FROM runs WHERE thread = ?1)
+         AND cloud = 0 AND (?2 IS NULL OR (local_tag IS NOT ?2 AND sent_on IS NULL))",
+        params![thread, tag, now],
+    )?;
+    Ok(())
+}
+
 /// A turn's run, marked with who it's for and what a hold carried into it, and its user text, in
-/// a live thread, then Kumo's note when the run it replaced was a task's. A `turns_left_out` line
-/// goes before the text when `reader`'s requests leave out the turn just before this one.
+/// a live thread, then Kumo's note when the run it replaced was a task's.
 fn insert_turn(
     conn: &Connection,
     (thread, run, replaced): (i64, i64, Option<WorkingTask>),
-    reader: Reader,
+    claim: Claim<'_>,
     text: &str,
     screen: Option<HeldScreen>,
     now: i64,
@@ -1059,19 +1078,17 @@ fn insert_turn(
     if !touch(conn, thread, now)? {
         return Err(StoreError::NoThread);
     }
-    let (cloud, local_tag) = (matches!(reader, Reader::Cloud), reader.local_tag());
-    conn.execute(
-        "INSERT INTO events (thread, run, kind, created_ms)
-         SELECT thread, NULL, 'turns_left_out', ?3 FROM runs
-         WHERE id = (SELECT max(id) FROM runs WHERE thread = ?1)
-         AND cloud = 0 AND (?2 IS NULL OR local_tag IS NOT ?2)",
-        params![thread, local_tag, now],
-    )?;
+    let (cloud, local_tag, sent_on) = match claim {
+        Claim::Cloud => (true, None, None),
+        Claim::SentOn(to) => (false, None, Some(threads::sent_on(to.connection, &to.slug))),
+        Claim::Local(local) => (false, threads::local_tag(local.tag), None),
+    };
+    let screen = screen.map(held::begun);
     let inserted = conn.execute(
-        "INSERT INTO runs (id, thread, state, started_ms, screen, cloud, local_tag)
-         SELECT ?1, ?2, 'active', ?3, ?4, ?5, ?6
+        "INSERT INTO runs (id, thread, state, started_ms, screen, cloud, local_tag, sent_on)
+         SELECT ?1, ?2, 'active', ?3, ?4, ?5, ?6, ?7
          WHERE ?1 > coalesce((SELECT seq FROM sqlite_sequence WHERE name = 'runs'), 0)",
-        params![run, thread, now, screen.map(held::begun), cloud, local_tag],
+        params![run, thread, now, screen, cloud, local_tag, sent_on],
     )?;
     if inserted == 0 {
         return Err(StoreError::StaleId);

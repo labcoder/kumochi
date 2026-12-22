@@ -1666,6 +1666,9 @@ flowchart LR
 
 At larger text sizes, Welcome stacks the microphone controls below their labels and wraps
 long action labels so they stay inside the [scrolling body](onboarding.md#welcome-at-large-text-sizes).
+In both Welcome and Settings, the microphone picker shortens only the visible trigger text; the
+open list and the accessible value keep the full device name. At larger sizes, the voice preview
+and idle rows move their controls below their labels when there is not room beside them.
 
 Welcome's Voice step checks the microphone with shell-core's `voice::check::MicCheck`: one
 session on the link's `CollectionGate`, heard and never sent. `open` arms the gesture after the
@@ -1788,7 +1791,8 @@ Between the store's commit and the receipt reaching the shell, the words can be 
 and given back with a "Not sent" notice. No hold identity goes into the store, so the shell
 can't tell those apart. A pair the shell ends itself (NativeShell's `Shell::pair_lost`) leaves
 the brain running, so a turn there is likelier to be stored and also given back than after a
-crash.
+crash. A scene control refused on a pair the link had already closed gives the words back at once,
+so a receipt still queued behind it comes too late to stop them.
 
 The STT owner publishes serving-ready before Loaded in the same mutex-protected
 transition, after checking the current ask and shutdown. The serving loop retains

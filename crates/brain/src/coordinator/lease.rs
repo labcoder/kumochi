@@ -715,12 +715,22 @@ impl Coordinator {
         if !inline {
             run.progress.first_grant.get_or_insert(key);
         }
+        // The first request with the words in it: a summary's rewrite carries none of them.
+        let reached = run.sent_on.take_if(|_| !inline).filter(|to| {
+            run.route.is_some_and(|route| route.kind == to.connection)
+                && (run.snapshot.as_ref())
+                    .and_then(|snapshot| snapshot.choice.as_ref())
+                    .is_some_and(|choice| choice.model == to.slug)
+        });
         if screen.is_some()
             && let Some(screen) = run.screen.as_mut()
         {
             screen.told = true;
         }
         self.grant(SendKey::Build(key), sources, hold, screen, effects);
+        if let Some(to) = reached {
+            effects.push(Effect::Store(StoreOp::ReachedCloud { run: key.run, to }));
+        }
         if revocable && let Some(lease) = self.leases.last_mut() {
             lease.picture = Some(PictureGrant::new());
             lease.context = carried;

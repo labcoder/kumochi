@@ -391,6 +391,12 @@ pub enum PageEventKind {
     /// The turn after it doesn't carry the ones just before it, which were for a model on this
     /// computer. Appended.
     TurnsLeftOut,
+    /// A failed user turn written for a model on this computer, which the user sent on to a cloud
+    /// model that never got it. Sent again to a cloud model, it needs their yes again. Appended.
+    FailedLocal {
+        /// Its recorded failure, as [`PageEventKind::ConnectionFailed`] carries one.
+        failure: Option<HistoryFailure>,
+    },
     /// Older turns no longer fit the context of the model on this computer that answers here.
     /// Appended.
     OlderLeftOut,
@@ -744,10 +750,23 @@ mod tests {
     fn each_left_out_line_appends_its_tag() {
         for (line, tag) in [
             (PageEventKind::TurnsLeftOut, 15),
-            (PageEventKind::OlderLeftOut, 16),
+            (PageEventKind::OlderLeftOut, 17),
         ] {
             assert_eq!(postcard::to_allocvec(&line).expect("line"), [tag]);
             assert_eq!(postcard::from_bytes::<PageEventKind>(&[tag]), Ok(line));
+        }
+    }
+
+    #[test]
+    fn a_failed_turn_for_the_local_model_appends_its_tag() {
+        let refused = HistoryFailure {
+            cause: HistoryFailureCause::Refused,
+            delivery: DeliveryProof::NotSent,
+        };
+        for (failure, bytes) in [(None, &[16, 0][..]), (Some(refused), &[16, 1, 6, 0])] {
+            let kind = PageEventKind::FailedLocal { failure };
+            assert_eq!(postcard::to_allocvec(&kind).expect("kind"), bytes);
+            assert_eq!(postcard::from_bytes::<PageEventKind>(bytes), Ok(kind));
         }
     }
 
@@ -787,7 +806,7 @@ mod tests {
     /// shell older than a kind's tag does with that tag.
     #[test]
     fn a_kind_tag_the_reader_doesnt_know_fails_its_decode() {
-        for bytes in [&[17][..], &[17, 0xac, 0x02, 7]] {
+        for bytes in [&[18][..], &[18, 0xac, 0x02, 7]] {
             assert_eq!(
                 postcard::from_bytes::<PageEventKind>(bytes),
                 Err(postcard::Error::SerdeDeCustom)

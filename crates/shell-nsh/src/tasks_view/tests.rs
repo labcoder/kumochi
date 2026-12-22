@@ -681,11 +681,21 @@ fn a_cards_refusal_shows_under_it_and_its_sent_reply_closes_it() {
     let pane = state.cards.with_untracked(|cards| cards.reply_pane);
     field.follow(pane.map(|pane| (SlotKey::Task(ThreadId(2)), pane)));
     assert!(field.edited("21 to 25"));
-    field.press();
-    let [TasksInput::Card(ThreadId(2), BoxInput::Press { source, words })] = &pressed.take()[..]
+    field.press(Seen::default());
+    let [
+        TasksInput::Card(
+            ThreadId(2),
+            BoxInput::Press {
+                seen,
+                source,
+                words,
+            },
+        ),
+    ] = &pressed.take()[..]
     else {
         panic!("the field pressed once");
     };
+    assert_eq!(*seen, Seen::default(), "a reply holds no image");
     assert_eq!(words, "21 to 25");
     state.told(BoxTold::Unsent {
         thread: ThreadId(2),
@@ -816,12 +826,20 @@ fn an_open_reply_field_is_named_for_its_task_and_sends_its_words_there() {
     ));
     let replies = REPLIED.take();
     let [
-        TasksInput::Card(ThreadId(2), BoxInput::Press { source, words }),
+        TasksInput::Card(
+            ThreadId(2),
+            BoxInput::Press {
+                seen,
+                source,
+                words,
+            },
+        ),
         pressed,
     ] = replies.as_slice()
     else {
         panic!("expected a press from nonblank Enter and one from Send, got {replies:?}");
     };
+    assert_eq!(*seen, Seen::default(), "a reply holds no image");
     assert_eq!(words, "21 to 25");
     assert_eq!(source.edits, 2, "the blank words and then the reply");
     assert_eq!(
@@ -829,6 +847,7 @@ fn an_open_reply_field_is_named_for_its_task_and_sends_its_words_there() {
         &TasksInput::Card(
             ThreadId(2),
             BoxInput::Press {
+                seen: Seen::default(),
                 source: *source,
                 words: "21 to 25".into(),
             }
@@ -1721,6 +1740,7 @@ mod detail {
                 mood: None,
                 settings: None,
                 window: None,
+                dismiss_one: None,
                 kumo: None,
                 chat: Some(chat),
             }

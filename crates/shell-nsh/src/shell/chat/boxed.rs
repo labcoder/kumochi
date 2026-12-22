@@ -7,7 +7,7 @@ use std::fmt;
 use std::rc::Rc;
 use std::time::Instant;
 
-use kumochi_protocol::message::{Content, GestureId, RunId, ThreadId};
+use kumochi_protocol::message::{Content, GestureId, RunId, ScreenRecipient, ThreadId};
 use kumochi_shell_core::attach::{self, Attachments, Press, Recipient};
 use kumochi_shell_core::custody::{
     self, Answer, Audience, Custody, EditorId, Entered, Field, Heard, Kind, Offer, Pane, Permit,
@@ -22,6 +22,7 @@ use kumochi_shell_core::strings::Text;
 use kumochi_shell_core::tasks::Open;
 
 use super::super::hold::barge::SpeechCut;
+use super::attach::Seen;
 use super::compose::{Question, Told};
 use super::{Host, Model, Shell, Visit};
 
@@ -60,16 +61,18 @@ pub(crate) enum BoxInput {
         id: WriteId,
         answer: Answer,
     },
-    /// Enter or Send.
+    /// Enter or Send, on the image the box showed.
     Press {
         source: Source,
         words: String,
+        seen: Seen,
     },
     /// Enter or Send again, under the line that said whose the words were.
     PressAgain {
         source: Source,
         words: String,
         line: Reminder,
+        seen: Seen,
     },
     /// An edit left the field empty.
     Emptied {
@@ -123,17 +126,24 @@ impl fmt::Debug for BoxInput {
                 .field("id", id)
                 .field("answer", answer)
                 .finish(),
-            Self::Press { source, words } => f
+            Self::Press {
+                source,
+                words,
+                seen,
+            } => f
                 .debug_struct("Press")
                 .field("source", source)
                 .field("len", &words.len())
+                .field("seen", seen)
                 .finish(),
             Self::PressAgain {
                 source,
                 words,
                 line,
+                seen,
             } => f
                 .debug_struct("PressAgain")
+                .field("seen", seen)
                 .field("source", source)
                 .field("len", &words.len())
                 .field("line", line)
@@ -341,9 +351,9 @@ impl Boxes {
 
 /// How a press reached the pump.
 enum How {
-    Fresh,
+    Fresh(Seen),
     /// Under the line that said whose its words were.
-    Under(Reminder),
+    Under(Reminder, Seen),
     Resume(Ticket),
     /// Send and stop it, with the offer it was shown for.
     Confirm(Option<Offer>),
@@ -511,9 +521,11 @@ impl Model {
         }
     }
 
-    /// Once per settle: permits dropped unanswered go back, then only `open` is open, so what
-    /// custody holds on any other pair comes home as delivery unknown.
-    pub(super) fn box_settle(&mut self, open: Option<u64>) {
+    /// Once per settle: permits dropped unanswered go back, then only `pair` isn't lost, so what
+    /// custody holds on any other pair comes home as delivery unknown. A closed pair is lost only
+    /// once the link says so: its last frames, a hold's words or receipt among them, can still be
+    /// queued ahead of that.
+    pub(super) fn box_settle(&mut self, pair: Option<u64>) {
         let dropped = std::mem::take(&mut *self.compose.boxes.dropped.borrow_mut());
         let lost = dropped.len();
         for permit in dropped {
@@ -526,7 +538,7 @@ impl Model {
                 "box permits were dropped unanswered; their slots are freed"
             );
         }
-        let (told, retired) = self.compose.boxes.custody.paired(open);
+        let (told, retired) = self.compose.boxes.custody.paired(pair);
         self.retired(retired);
         self.box_told(told);
         debug_assert_eq!(lost, 0, "every owed permit is sent or unsent");
@@ -542,17 +554,32 @@ impl Model {
         }
     }
 
-    /// What a press in `editor` sends. An image or a ticked check makes the press its kind, so
-    /// custody decides it like any press, and a resume or confirm once either came or went is
-    /// `Changed`, never plain. None when the conversation's image can't go: the box says why.
+    /// `slot`'s image, and what a press on it is now.
+    pub(super) fn seen_now(&self, slot: SlotKey, now: &attach::Context) -> Seen {
+        let attached = &self.compose.attached;
+        Seen {
+            id: attached.shown(slot).map(|(id, _)| id),
+            press: attached.press(slot, now),
+        }
+    }
+
+    /// What a press in `editor`, on the image `seen` there, sends. An image or a ticked check makes
+    /// the press its kind, so custody decides it like any press, and a resume or confirm once
+    /// either came or went is `Changed`, never plain. None when the conversation's image can't go:
+    /// the box says why.
     fn press_kind(
         &mut self,
         route: Route,
         editor: EditorId,
+        seen: Option<Seen>,
         now: &attach::Context,
     ) -> Option<Kind> {
         let slot = self.compose.boxes.custody.slot_of(editor);
-        let press = slot.map_or(Press::Plain, |slot| self.compose.attached.press(slot, now));
+        let is = slot.map_or_else(Seen::default, |slot| self.seen_now(slot, now));
+        let press = match (route, seen) {
+            (Route::Box, Some(seen)) => seen.holds(is),
+            _ => is.press,
+        };
         let text = match (route, press) {
             (Route::Box, Press::Plain) if self.compose.screen.is_some() => {
                 return Some(Kind::Pictured);
@@ -663,13 +690,7 @@ impl Model {
                 let Reader::Cloud(to) = shell.reader(self, route) else {
                     return Decided::Nothing;
                 };
-                let model = shell.prefs.model_choices().find(|(connection, model)| {
-                    *connection == to.connection && model.slug == to.slug
-                });
-                let model = model.map_or_else(
-                    || to.slug.as_str().to_owned(),
-                    |(_, model)| model.display_name.as_str().to_owned(),
-                );
+                let model = shell.model_name(&to);
                 self.tell(BoxTold::Remind {
                     editor,
                     line,
@@ -921,16 +942,20 @@ pub(crate) fn kept(keep: custody::Keep) -> Text {
 }
 
 impl Shell {
+    /// Whether `visit` still shows the box or card on `route`.
+    fn box_current(&self, visit: &Visit, route: Route) -> bool {
+        let m = self.chat.0.borrow();
+        let shown = match route {
+            Route::Box => &m.visit,
+            Route::Card(_) => &m.tasks,
+        };
+        self.admits_chat(visit.host()) && shown.as_ref() == Some(visit)
+    }
+
     /// A box's event. Leaves, late words and write answers count whatever the visit, so no words are lost
     /// with it; custody ignores a stale one itself.
     pub(super) fn box_input(&mut self, visit: &Visit, input: BoxInput, route: Route, now: Instant) {
-        let current = self.admits_chat(visit.host()) && {
-            let m = self.chat.0.borrow();
-            match route {
-                Route::Box => m.visit.as_ref() == Some(visit),
-                Route::Card(_) => m.tasks.as_ref() == Some(visit),
-            }
-        };
+        let current = self.box_current(visit, route);
         let mut m = self.chat.0.borrow_mut();
         let custody = &mut m.compose.boxes.custody;
         match input {
@@ -987,17 +1012,22 @@ impl Shell {
                 let write = custody.restore(source, &field);
                 m.box_write(write);
             }
-            BoxInput::Press { source, words } => {
+            BoxInput::Press {
+                source,
+                words,
+                seen,
+            } => {
                 drop(m);
-                self.box_press(visit, (source, words), How::Fresh, route, now);
+                self.box_press(visit, (source, words), How::Fresh(seen), route, now);
             }
             BoxInput::PressAgain {
                 source,
                 words,
                 line,
+                seen,
             } => {
                 drop(m);
-                self.box_press(visit, (source, words), How::Under(line), route, now);
+                self.box_press(visit, (source, words), How::Under(line, seen), route, now);
             }
             BoxInput::Resume {
                 source,
@@ -1113,6 +1143,16 @@ impl Shell {
         }
     }
 
+    /// What a line calls `to`: the name its picker lists it under.
+    pub(super) fn model_name(&self, to: &ScreenRecipient) -> String {
+        (self.prefs.model_choices())
+            .find(|(connection, model)| *connection == to.connection && model.slug == to.slug)
+            .map_or_else(
+                || to.slug.as_str().to_owned(),
+                |(_, model)| model.display_name.as_str().to_owned(),
+            )
+    }
+
     /// Who a press on `route` goes to now. A card's task has no choice read by id, so its row
     /// says.
     pub(super) fn reader(&self, m: &Model, route: Route) -> Reader {
@@ -1167,7 +1207,11 @@ impl Shell {
         if !confirm && !m.compose.free() {
             return Decided::Nothing;
         }
-        let Some(kind) = m.press_kind(route, source.editor, &self.attach_now(m)) else {
+        let seen = match how {
+            How::Fresh(seen) | How::Under(_, seen) => Some(seen),
+            How::Resume(_) | How::Confirm(_) => None,
+        };
+        let Some(kind) = m.press_kind(route, source.editor, seen, &self.attach_now(m)) else {
             return Decided::Nothing;
         };
         let needs_you: &[ThreadId] = match route {
@@ -1181,8 +1225,8 @@ impl Shell {
         }
         let custody = &mut m.compose.boxes.custody;
         let (pressed, consent) = match how {
-            How::Fresh => (custody.press(source, kind, &facts), None),
-            How::Under(line) => (custody.press_under(source, Some(line), kind, &facts), None),
+            How::Fresh(_) => (custody.press(source, kind, &facts), None),
+            How::Under(line, _) => (custody.press_under(source, Some(line), kind, &facts), None),
             How::Resume(ticket) => (custody.resume(source, ticket, kind, &facts), None),
             How::Confirm(offer) => {
                 let Some((offer, replacement)) = m.answered(visit, source.editor, route, offer)

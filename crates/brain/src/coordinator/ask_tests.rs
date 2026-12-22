@@ -437,6 +437,7 @@ fn an_ask_is_refused_while_a_repeat_admits_and_leaves_it() {
         event: kumochi_protocol::message::EventId(5),
         how: kumochi_protocol::message::RepeatHow::AskAgain,
         working: Some(working),
+        sent_on: None,
     })
     .expect("the repeat is admitted");
     core.handle(Input::Stop {

@@ -307,6 +307,10 @@ fn a_v20_store_learns_who_each_turn_was_for() {
             .is_err()
         );
     }
+    for sent_on in ["cloud = 1", "local_tag = x'0000000000000007'"] {
+        let both = format!("UPDATE runs SET sent_on = 'chatgpt/m', {sent_on} WHERE id = 5");
+        assert!(raw.execute(&both, []).is_err(), "{sent_on}");
+    }
 }
 
 /// V20 adds the tag table without touching a thread's stored tag, backfills nothing, and

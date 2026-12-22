@@ -107,6 +107,56 @@ fn words_for_a_local_model_append_a_data_tag() {
     }
 }
 
+/// A picture sent with words for a local model appends choice tags 4 and 5, each with the one cloud
+/// model that may have the words.
+#[test]
+fn a_picture_with_words_sent_on_appends_choice_tags() {
+    let luna = super::ScreenRecipient {
+        connection: super::ConnectionKind::ChatGpt,
+        slug: super::ModelSlug::new("luna").unwrap(),
+    };
+    let release = Box::new(typed_release(5, [7, 8], 1));
+    for (screen, bytes) in [
+        (
+            ScreenChoice::AttachedSentOn(luna.clone()),
+            &[1, 1, 4, 0, 4, b'l', b'u', b'n', b'a', 0, 1, b'x'][..],
+        ),
+        (
+            ScreenChoice::ScreenSentOn(release, luna),
+            &[
+                1, 1, 5, 3, 5, 6, 14, 16, 1, 0, 4, b'l', b'u', b'n', b'a', 0, 1, b'x',
+            ],
+        ),
+    ] {
+        let turn = DataToBrain::TextSubmit {
+            turn: 1,
+            screen,
+            thread: None,
+            text: Content::from("x"),
+        };
+        assert_eq!(postcard::to_allocvec(&turn).unwrap(), bytes);
+        assert_eq!(frame::decode::<DataToBrain>(bytes).unwrap(), turn);
+    }
+}
+
+#[test]
+fn a_repeat_sent_on_by_name_appends_a_data_tag() {
+    let repeat = DataToBrain::RepeatSentOn {
+        turn: 4,
+        thread: ThreadId(7),
+        event: super::EventId(9),
+        how: super::RepeatHow::AskAgain,
+        working: None,
+        sent_on: super::ScreenRecipient {
+            connection: super::ConnectionKind::ChatGpt,
+            slug: super::ModelSlug::new("luna").unwrap(),
+        },
+    };
+    let bytes = [18, 4, 7, 9, 1, 0, 0, 4, b'l', b'u', b'n', b'a'];
+    assert_eq!(postcard::to_allocvec(&repeat).unwrap(), bytes);
+    assert_eq!(frame::decode::<DataToBrain>(&bytes).unwrap(), repeat);
+}
+
 #[test]
 fn a_repeat_and_its_page_kind_and_refusal_append_their_tags() {
     use super::{

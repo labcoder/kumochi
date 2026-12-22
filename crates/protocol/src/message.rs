@@ -220,7 +220,7 @@ pub enum RunOrigin {
     },
 }
 
-/// Whether a typed submit requests screen context. The brain refuses both screen choices in order,
+/// Whether a typed submit requests screen context. The brain refuses the screen choices in order,
 /// each answered by [`ControlToShell::TurnRefused`] and [`ControlToShell::CaptureFailed`], until
 /// it admits typed screen turns.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -238,6 +238,13 @@ pub enum ScreenChoice {
     /// shell showed it going to. The brain refuses it in order until it admits attached images.
     /// Appended.
     Attached(ScreenRecipient),
+    /// [`Self::Attached`], with words written for the model on this computer that the user sent on
+    /// to the image's own model. Until a request carries them there, no other cloud model may have
+    /// them. Appended.
+    AttachedSentOn(ScreenRecipient),
+    /// [`Self::Screen`], with words like [`Self::AttachedSentOn`]'s, sent on to this model. The
+    /// brain refuses the turn if another would answer. Appended.
+    ScreenSentOn(Box<TypedRelease>, ScreenRecipient),
 }
 
 /// A typed send's covered screen, as a hold's [`ControlToBrain::ScreenRelease`] gives one.
@@ -692,8 +699,8 @@ pub enum ControlToBrain {
         action: VoicePreviewAction,
     },
     /// The user stopped typed turns before the brain named their runs: no screen is captured or
-    /// sent, and no attached image is kept, for a [`ScreenChoice::Screen`] or
-    /// [`ScreenChoice::Attached`] turn numbered at or below `through`. Appended.
+    /// sent, and no attached image is kept, for a turn with a picture numbered at or below
+    /// `through`. Appended.
     CancelPictured {
         /// The highest stopped turn on this connection.
         through: u32,
@@ -753,7 +760,7 @@ pub enum ControlToBrain {
         /// The scenes cleared, at most [`MAX_VISIBLE_SCENES`]; more ends the connection.
         scene_ids: Vec<SceneId>,
     },
-    /// The shell takes back one [`ScreenChoice::Attached`] turn it has no answer to yet, ahead of a
+    /// The shell takes back one turn with an attached image it has no answer to yet, ahead of a
     /// change to the account its image could go to. The user stopped nothing: a turn whose run
     /// hasn't begun is refused in its place, and one whose run has goes on with the sign-in it
     /// pinned, as does every other turn. Appended.
@@ -1310,7 +1317,8 @@ pub enum DataToBrain {
     /// A stored message sent again as a new turn that names it. The brain reads its words from
     /// `event`, and no screenshot goes. Answered like a [`DataToBrain::TextSubmit`] by one run
     /// state or one refusal; a run whose turn the store can't repeat fails with
-    /// [`ErrorKey::NotRepeatable`]. Appended.
+    /// [`ErrorKey::NotRepeatable`], and a [`PageEventKind::FailedLocal`] one that a cloud model
+    /// would answer with [`ErrorKey::LocalUnsent`]. Appended.
     Repeat {
         /// Counted with ordinary typed turns on this connection.
         turn: u32,
@@ -1370,6 +1378,23 @@ pub enum DataToBrain {
         sent_on: Option<ScreenRecipient>,
         /// What the user typed.
         text: Content,
+    },
+    /// A [`DataToBrain::Repeat`] of a [`PageEventKind::FailedLocal`] turn, which the user, told
+    /// whose its words were, sent on to one cloud model. If another would answer it by the time the
+    /// brain stores it, it's refused with [`ErrorKey::LocalUnsent`]. Appended.
+    RepeatSentOn {
+        /// As [`DataToBrain::Repeat`]'s.
+        turn: u32,
+        /// As [`DataToBrain::Repeat`]'s.
+        thread: ThreadId,
+        /// As [`DataToBrain::Repeat`]'s.
+        event: EventId,
+        /// As [`DataToBrain::Repeat`]'s.
+        how: RepeatHow,
+        /// As [`DataToBrain::Repeat`]'s.
+        working: Option<WorkingTask>,
+        /// The cloud model they sent it on to.
+        sent_on: ScreenRecipient,
     },
 }
 

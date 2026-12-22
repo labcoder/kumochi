@@ -7,7 +7,8 @@ use std::collections::BTreeSet;
 
 use kumochi_protocol::message::{
     CaptureFailure, CaptureFor, ClearChatOutcome, Content, ControlToShell, DataToShell, Deleted,
-    EventId, MAX_PENDING_DELETES, RepeatHow, RunId, RunOrigin, SceneId, ThreadId, WorkingTask,
+    EventId, MAX_PENDING_DELETES, RepeatHow, RunId, RunOrigin, SceneId, ScreenRecipient, ThreadId,
+    WorkingTask,
 };
 
 use super::{Audience, Coordinator, Effect, Ending, Input, MainChatStored, Notify, Stale, StoreOp};
@@ -197,6 +198,7 @@ impl Coordinator {
             screen,
             recipient,
             picked,
+            sent_on,
         } = picture;
         let (turn, thread) = (snapshot.key.turn, snapshot.thread);
         if !self.count(effects) {
@@ -221,7 +223,7 @@ impl Coordinator {
             if recipient.route.kind == kumochi_protocol::message::ConnectionKind::LocalChat {
                 Audience::Local
             } else {
-                Audience::Any
+                sent_on.map_or(Audience::Any, Audience::SentOn)
             };
         let screen = super::hold::RunScreen::picked(snapshot.key, picked, screen, recipient);
         let start = super::Start {
@@ -250,6 +252,7 @@ impl Coordinator {
         thread: ThreadId,
         repeats: (EventId, RepeatHow),
         working: Option<WorkingTask>,
+        sent_on: Option<ScreenRecipient>,
         effects: &mut Vec<Effect>,
     ) {
         if !self.count(effects) {
@@ -270,7 +273,7 @@ impl Coordinator {
             return;
         }
         if self.current.occupied() {
-            self.admit_repeat(turn, thread, repeats, effects);
+            self.admit_repeat(turn, thread, repeats, sent_on, effects);
             return;
         }
         let (event, how) = repeats;
@@ -278,7 +281,10 @@ impl Coordinator {
             RunOrigin::Typed { turn },
             Some(thread),
             super::Words::Repeat(event, how),
-            super::Start::default(),
+            super::Start {
+                audience: sent_on.map_or(Audience::Any, Audience::SentOn),
+                ..super::Start::default()
+            },
             effects,
         );
     }
@@ -290,6 +296,7 @@ impl Coordinator {
         turn: u32,
         thread: ThreadId,
         repeats: (EventId, RepeatHow),
+        sent_on: Option<ScreenRecipient>,
         effects: &mut Vec<Effect>,
     ) {
         self.last_run = RunId(self.last_run.0 + 1);
@@ -300,6 +307,7 @@ impl Coordinator {
             run,
             repeats,
             local_default: crate::config::DefaultIntent::Unknown,
+            audience: sent_on.clone().map_or(Audience::Any, Audience::SentOn),
             local: self.local_for(&arrived),
             replaced: None,
         };
@@ -314,6 +322,7 @@ impl Coordinator {
                     run,
                     begin: Some(begin),
                     default: None,
+                    sent_on,
                     local: arrived.local(),
                     stored: false,
                     doomed: false,

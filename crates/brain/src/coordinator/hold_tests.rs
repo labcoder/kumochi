@@ -2098,6 +2098,7 @@ fn a_typed_picture_lost_to_its_recipient_stays_lost() {
         event: EventId(5),
         how: RepeatHow::TryAgain,
         working: None,
+        sent_on: None,
     })
     .unwrap();
     assert!(core.current_run().is_some());
@@ -2199,6 +2200,7 @@ fn typed_picture(core: &Coordinator, thread: Option<ThreadId>) -> super::super::
         screen: image(),
         recipient,
         picked: super::super::Picked::Screen,
+        sent_on: None,
     }
 }
 

@@ -30,7 +30,7 @@ use crate::platform::shell::chat::{PreviewShown, previewable};
 use crate::ui::theme::{Size, Tone, length};
 
 #[path = "answer/diagram.rs"]
-mod diagram;
+pub(super) mod diagram;
 #[path = "answer/picture.rs"]
 pub(super) mod picture;
 
@@ -150,7 +150,7 @@ fn parsed(markdown: &str) -> Document {
         .markdown(markdown)
 }
 
-/// How many SVGs of `markdown` count toward the two its answer may show as pictures.
+/// How many diagrams of `markdown` count toward the two its answer may show as pictures.
 fn drawable(markdown: &str) -> usize {
     if !["```", "~~~"].iter().any(|fence| markdown.contains(fence)) {
         return 0;
@@ -382,7 +382,7 @@ where
         .text_color(|| theme().foreground)
 }
 
-/// How many SVGs the rows above `key`'s hold of its answer, or None while its first rows may not be
+/// How many diagrams the rows above `key`'s hold of its answer, or None while its first rows may not be
 /// loaded. Those rows are settled, so each is read once.
 fn drawable_above(conversation: super::Conversation, key: RowKey) -> Memo<Option<usize>> {
     let rows = computed(move || {
