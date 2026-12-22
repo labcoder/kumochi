@@ -2962,6 +2962,33 @@ fn a_press_of_esc_takes_the_marks() {
     assert_eq!(presenter(&shell).marks_shown(), None);
 }
 
+/// The Esc that ends a pull takes the marks once, with no view mounted; a stale one takes none.
+/// Mutations: tell a pull's Esc as a plain one; let a stale stamp through.
+#[test]
+fn the_esc_that_ends_a_pull_takes_the_marks_and_a_stale_one_does_not() {
+    use pointer::PullInput::Escaped;
+
+    let now = Instant::now();
+    let (mut shell, _heard, _) = marks_shown(now);
+    shell.pulls = pull::KumoPull::enabled();
+    let g = DockGeometry::new(
+        Position::TopCenter,
+        [0, 0, 800, 600],
+        1.0,
+        Some(Visibility::Open),
+    );
+    shell.pulls.placed(g, now);
+    let press = Arc::new(7);
+    shell.native(
+        NativeEvent::GrabKumo(Arc::downgrade(&press), pull::Origin::Dock, [400, 60]),
+        now,
+    );
+    shell.native(NativeEvent::Pull(6, Escaped), now);
+    assert_eq!(presenter(&shell).marks_shown(), Some(RunId(2)));
+    shell.native(NativeEvent::Pull(7, Escaped), now);
+    assert_eq!(presenter(&shell).marks_shown(), None);
+}
+
 /// The drawing's armed deadline.
 fn watchdog(shell: &Shell) -> Option<Instant> {
     let Scenes::Drawn(drawings) = &shell.scenes else {

@@ -16,6 +16,7 @@ use kumochi_shell_core::presenter::owner::{self, Port};
 use kumochi_shell_core::settings::Field;
 
 use super::pointer::PullInput;
+use super::pull::Origin;
 use super::{EscapeAsk, KeyEffect, Next, Owed, Request, Scenes, Shell, TypingEvent};
 
 const NAMES: [Field; 2] = [Field::Assistant, Field::User];
@@ -189,34 +190,32 @@ impl Shell {
         }
     }
 
-    pub(super) fn grab_kumo(&mut self, stamp: u64, at: [i32; 2], now: Instant) -> Option<Request> {
-        if self.quitting_or_restarting()
-            || self.pull_stamp.is_some()
-            || !self.pulls.step(PullInput::Press { stamp, at })
-        {
+    /// Admits the press `stamp` on Kumo and asks its input surface to take the pointer.
+    pub(super) fn grab_kumo(
+        &mut self,
+        stamp: u64,
+        origin: Origin,
+        at: [i32; 2],
+        now: Instant,
+    ) -> Option<Request> {
+        if self.quitting_or_restarting() || !self.pulls.grab(stamp, origin, at, now) {
             return None;
         }
-        self.pull_stamp = Some(stamp);
         self.owed
             .push(Owed::Next(Next::CapturePull(stamp, self.link.clone())));
         self.pull_hold_changed(now)
     }
 
     pub(super) fn pulled(&mut self, stamp: u64, input: PullInput, now: Instant) -> Option<Request> {
-        if self.pull_stamp != Some(stamp) || matches!(input, PullInput::Press { .. }) {
-            return None;
-        }
-        if matches!(input, PullInput::Move(_)) {
-            self.pulls.step(input);
+        if self.pulls.held() != Some(stamp) {
             return None;
         }
         if self.quitting_or_restarting() {
             self.quit_pull(now);
             return None;
         }
-        let took = self.pulls.step(input);
-        self.pull_stamp = None;
-        if took && input == PullInput::Escaped && !self.quitting_or_restarting() {
+        self.pulls.step(input, now);
+        if input == PullInput::Escaped {
             self.pull_escaped(now);
         }
         self.pull_hold_changed(now)
@@ -228,8 +227,9 @@ impl Shell {
 
     /// Drop even a returning picture. A held placement must not replay on the way out.
     pub(super) fn quit_pull(&mut self, now: Instant) {
-        self.pulls.step(PullInput::Aborted);
-        if self.pull_stamp.take().is_some() {
+        let held = self.pulls.held().is_some();
+        self.pulls.cancel();
+        if held {
             self.placing.stop();
             let released = self.pull_hold_changed(now);
             debug_assert!(
@@ -239,8 +239,9 @@ impl Shell {
         }
     }
 
+    /// Keeps the peek open and the dock in place while Kumo is held off it.
     fn pull_hold_changed(&mut self, now: Instant) -> Option<Request> {
-        let held = self.pull_stamp.is_some();
+        let held = self.pulls.holds_dock();
         self.surface(SurfaceEvent::Peek(PeekEvent::PullHeld(held)), now);
         if held {
             self.placing.hold();
