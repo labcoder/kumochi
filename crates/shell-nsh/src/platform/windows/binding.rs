@@ -25,9 +25,9 @@ use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GA_PARENT, GA_ROOT, GetAncestor, GetWindowRect,
-    GetWindowThreadProcessId, IsIconic, RegisterClassExW, SPI_SETWORKAREA, SW_RESTORE, SetParent,
-    ShowWindow, WINDOW_EX_STYLE, WM_CLOSE, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_NCDESTROY,
-    WM_SETTINGCHANGE, WNDCLASSEXW, WS_DISABLED, WS_POPUP,
+    GetWindowThreadProcessId, IsIconic, RegisterClassExW, SPI_SETHIGHCONTRAST, SPI_SETWORKAREA,
+    SW_RESTORE, SetParent, ShowWindow, WINDOW_EX_STYLE, WM_CLOSE, WM_DISPLAYCHANGE, WM_DPICHANGED,
+    WM_NCDESTROY, WM_SETTINGCHANGE, WM_SYSCOLORCHANGE, WNDCLASSEXW, WS_DISABLED, WS_POPUP,
 };
 use windows::core::{PCWSTR, w};
 
@@ -347,8 +347,13 @@ unsafe extern "system" fn dock_display(
         // SAFETY: removes this window's own subclass during its final message.
         let _removed = unsafe { RemoveWindowSubclass(hwnd, Some(dock_display), id) };
     }
-    if (matches!(message, WM_DPICHANGED | WM_DISPLAYCHANGE)
-        || (message == WM_SETTINGCHANGE && u32::try_from(wparam.0) == Ok(SPI_SETWORKAREA.0)))
+    let setting = (message == WM_SETTINGCHANGE)
+        .then(|| u32::try_from(wparam.0).ok())
+        .flatten();
+    if message == WM_SYSCOLORCHANGE || setting == Some(SPI_SETHIGHCONTRAST.0) {
+        super::backdrop::contrast_changed();
+    }
+    if (matches!(message, WM_DPICHANGED | WM_DISPLAYCHANGE) || setting == Some(SPI_SETWORKAREA.0))
         && let Some(surface) = LIFE.get().and_then(|life| life.bound)
         && window(surface) == Some(hwnd)
     {
@@ -455,6 +460,8 @@ fn bind(surface: SurfaceId) -> Outcome {
         bound: Some(surface),
         ..life
     }));
+    // The dock's window hears contrast themes only from here on, after the watch's first read.
+    super::backdrop::contrast_changed();
     Outcome::Done
 }
 
@@ -867,6 +874,35 @@ pub(super) mod tests {
         assert_eq!(dock(), None);
         assert_eq!(window(bind.surface), None);
         assert_eq!(outcome(retire), Outcome::Done);
+    }
+
+    /// Mutations: don't read the setting at the bind; ignore either message; read it at any
+    /// setting's change.
+    #[test]
+    fn the_docks_window_rereads_the_contrast_setting_at_its_bind_and_each_change() {
+        use super::super::backdrop::tests::{reread, under_contrast};
+
+        let parent = Window::top_level();
+        let _marker = adopted(parent.0);
+        let told = under_contrast();
+        let heard = || match told.try_recv() {
+            Ok(NativeEvent::Drawable(most)) => Some(most),
+            _ => None,
+        };
+        assert_eq!(outcome(requests().0), Outcome::Done);
+        assert_eq!(heard(), Some(reread()), "at the bind");
+        let high_contrast = usize::try_from(SPI_SETHIGHCONTRAST.0).expect("an action fits");
+        for (message, wparam, expected) in [
+            (WM_SYSCOLORCHANGE, 0, Some(reread())),
+            (WM_SETTINGCHANGE, high_contrast, Some(reread())),
+            (WM_SETTINGCHANGE, 0, None),
+        ] {
+            // SAFETY: a message to this thread's live window, handled before the call returns.
+            unsafe { SendMessageW(parent.0, message, Some(WPARAM(wparam)), None) };
+            assert_eq!(heard(), expected, "message {message}, {wparam}");
+            assert_eq!(heard(), None, "once");
+        }
+        super::super::backdrop::stop();
     }
 
     #[test]

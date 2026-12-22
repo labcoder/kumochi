@@ -9,7 +9,7 @@ use kumochi_scene::{
     display::Paint,
     geom::{Rect, Vec2},
     layout::CardRect,
-    theme::{PLATE_LINE_OPACITY, Theme},
+    theme::{PLATE_LINE_OPACITY, PLATE_OPACITY, Theme},
 };
 use kumochi_shell_core::presenter::{Backing, Stage};
 
@@ -22,7 +22,7 @@ use crate::{
 };
 
 fn paint() -> Paint {
-    Paint::from(Theme::default().surface).faded(0.92)
+    Paint::from(Theme::default().surface).faded(PLATE_OPACITY)
 }
 
 fn line() -> Paint {
@@ -337,8 +337,9 @@ fn backing() -> Backing {
     }
 }
 
-/// Records `view` with a backing and answers the opacity of the one card listed, if any.
-fn listed_opacity(view: &SceneView) -> Option<f32> {
+/// Records `view` with a backing and answers the opacity of the one card listed and of its line, if
+/// any.
+fn listed_opacity(view: &SceneView) -> Option<[f32; 2]> {
     let frame = fixture::sample(view);
     let mut cache = Stager::new().stage(view);
     let mut buf = FrameBuf::new();
@@ -353,11 +354,11 @@ fn listed_opacity(view: &SceneView) -> Option<f32> {
         &mut *cache,
     )
     .expect("it records");
-    let cards: Vec<f32> = buf
+    let cards: Vec<_> = buf
         .backings()
         .iter()
         .flatten()
-        .map(|card| card.color.opacity)
+        .map(|card| [card.color.opacity, card.line.opacity])
         .collect();
     assert!(cards.len() <= 1, "one picture lists one card");
     cards.first().copied()
@@ -377,11 +378,13 @@ fn a_card_fades_with_its_diagram_s_ink_and_not_unrelated_art() {
         "an invisible diagram earns no card, however visible the unrelated art is"
     );
     let half = fixture::view("s", &steps(0.5), &mut GlobalBudget::default());
-    let opacity = listed_opacity(&half).expect("a half-visible diagram is backed");
-    assert!(
-        (opacity - 0.46).abs() < 1e-4,
-        "the diagram's ink fades the card, not the opaque rectangle: {opacity}"
-    );
+    let listed = listed_opacity(&half).expect("a half-visible diagram is backed");
+    for (opacity, whole) in listed.into_iter().zip([PLATE_OPACITY, PLATE_LINE_OPACITY]) {
+        assert!(
+            (opacity - whole / 2.0).abs() < 1e-4,
+            "the diagram's ink fades the card and its line, not the opaque rectangle: {opacity}"
+        );
+    }
     let mixed = fixture::view(
         "s",
         &[r#"{"id":"a","put":[{"diagram":{"id":"d","opacity":0}},{"node":{"id":"n","in":"d","label":"N"}},{"table":{"id":"t","cols":["A"]}},{"diagram":{"id":"inner","in":"t"}},{"node":{"id":"m","in":"inner","label":"M"}}]}"#.to_owned()],
