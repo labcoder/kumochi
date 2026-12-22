@@ -30,6 +30,14 @@ pub(super) enum ChipTarget {
 }
 
 impl Model {
+    pub(super) fn chip_choice(&self) -> Choice {
+        if self.lent.is_some() {
+            Choice::Unknown
+        } else {
+            self.runs.model_choice()
+        }
+    }
+
     pub(super) fn screen_request_target<'a>(&self, settings: &'a Settings) -> ScreenTarget<'a> {
         if self.lent.is_some() {
             ScreenTarget::Unsettled
@@ -49,7 +57,7 @@ impl Shell {
         // last only as no default. Revisit when LOCAL_CHAT ships a route a chat may be set to.
         let remote = |choice: &ModelChoice| choice.connection != ConnectionKind::LocalChat;
         let writable = self.prefs.default_model_choice().is_some_and(remote);
-        match (m.runs.model_choice(), m.runs.thread()) {
+        match (m.chip_choice(), m.runs.thread()) {
             (Choice::NoThread, _) => ChipTarget::Global,
             (
                 Choice::Found {

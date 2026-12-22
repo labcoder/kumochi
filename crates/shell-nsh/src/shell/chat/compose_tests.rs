@@ -1073,7 +1073,10 @@ mod picker {
 
     /// Kumo's chat open with `default` saved, both catalogs held, and Kumo's choice read as `kumo`.
     fn offered_to(default: ModelChoice, kumo: SavedChoice) -> Opened {
-        let mut opened = chat_open();
+        offer_in(chat_open(), default, kumo)
+    }
+
+    fn offer_in(mut opened: Opened, default: ModelChoice, kumo: SavedChoice) -> Opened {
         let _ = opened.shell.apply(defaulting(default));
         let _ = opened.shell.apply(catalog(
             ChatGpt,
@@ -1150,6 +1153,125 @@ mod picker {
             [ask_main]
         );
         assert_eq!(opened.turns(), []);
+    }
+
+    #[test]
+    fn returning_the_loan_updates_news_chip_before_offering_its_screen() {
+        use kumochi_protocol::message::{NoticeRevision, ScreenHolds};
+
+        let now = Instant::now();
+        let cuts = CutView::default();
+        let mut opened = offer_in(
+            chat_open_with(|link| Shell::with_chat(link, chat::Chat::default(), cuts.clone())),
+            choice("gpt-a", High, ChatGpt),
+            SavedChoice::Inherit,
+        );
+        let (painter, _stage) = stage::painter();
+        let mut drawings = Drawings::new(staged(), painter, Box::new(|_| {}), system_dark);
+        drawings.cursor = || None;
+        drawings.primary = || None;
+        opened.shell.scenes = Scenes::Drawn(Box::new(drawings));
+        opened.shell.counter = Some(|| 1);
+        opened.shell.watch_failed = false;
+        let _ = opened
+            .shell
+            .native(NativeEvent::Display(Changed::default()), now);
+        let offer = |shell: &Shell| cuts.at_down(1, shell.link.choice_revision()).1;
+        let _ = opened.field();
+        opened.noted();
+        assert!(opened.listed(&[stopped_row("Pricing notes", STOPPED.1)]));
+        let tasks = Visit::new(Host::Panel(1));
+        for input in [
+            chat::TasksInput::Enter(String::new()),
+            chat::TasksInput::Open(Open::New),
+            chat::TasksInput::Leave,
+        ] {
+            let _ = opened
+                .shell
+                .native(NativeEvent::Tasks(tasks.clone(), input), now);
+            settle(&mut opened.shell, &mut drop, &mut drop);
+        }
+        assert_eq!(opened.target(), Target::Kumo);
+        let read_model = |opened: &Opened, target| {
+            controls_of(&opened.controls)
+                .into_iter()
+                .find_map(|message| match message {
+                    ControlToBrain::ReadModel { request, thread } if thread == target => {
+                        Some(request)
+                    }
+                    _ => None,
+                })
+                .expect("the selected chat's model is read")
+        };
+        let read = read_model(&opened, ThreadId(1));
+        opened
+            .shell
+            .read_answered(read, found(SavedChoice::Inherit, 0));
+        settle(&mut opened.shell, &mut drop, &mut drop);
+        let _ = opened
+            .shell
+            .apply(run_state(TASK.thread.0, TASK.run.0, Phase::Thinking));
+        let (composer, _) = opened.carry_on();
+        assert!(composer.and_then(|c| c.asking).is_some());
+
+        let read = read_model(&opened, STOPPED.0);
+        opened.shell.read_answered(
+            read,
+            found(SavedChoice::Chosen(choice("gpt-b", High, ChatGpt)), 1),
+        );
+        let _ = opened.shell.apply(LinkEvent::ScreenHolds {
+            generation: 1,
+            state: ScreenHolds::On {
+                model: ModelName::new("Luna").expect("name"),
+                connection: ChatGpt,
+                slug: ModelSlug::new("gpt-a").expect("slug"),
+                revision: NoticeRevision::FIRST,
+            },
+        });
+        let tasks = Visit::new(Host::Panel(1));
+        let _ = opened.shell.native(
+            NativeEvent::Tasks(tasks, chat::TasksInput::Enter(String::new())),
+            now,
+        );
+        settle(&mut opened.shell, &mut drop, &mut drop);
+        assert_eq!(opened.target(), Target::Task(STOPPED.0));
+        assert_eq!(offer(&opened.shell), None, "a loan cannot take the screen");
+        let lent_chip = opened.shell.composer_for_tests().expect("composer").chip;
+
+        let _ = opened
+            .shell
+            .apply(run_state(TASK.thread.0, TASK.run.0, Phase::Done));
+        let mut shown = None;
+        let choice = opened.shell.link.choice_revision();
+        let mut before_chip = None;
+        settle(&mut opened.shell, &mut drop, &mut |next| {
+            if let Next::Composer(composer) = next {
+                before_chip = Some(cuts.at_down(1, choice).1);
+                shown = Some(composer);
+            }
+        });
+        assert_eq!(opened.target(), Target::New);
+        assert_eq!(
+            shown.expect("the same settle posts the chip").chip.model,
+            model("Luna", High)
+        );
+        assert_eq!(
+            lent_chip,
+            ChipShown {
+                model: ModelShown::Checking,
+                read_only: true,
+                picker: None,
+            }
+        );
+        assert_eq!(
+            before_chip,
+            Some(None),
+            "no offer before the chip is posted"
+        );
+        assert_eq!(
+            offer(&opened.shell).map(|offer| (offer.target.0, offer.revision)),
+            Some((None, NoticeRevision::FIRST))
+        );
     }
 
     fn sets(choice: ModelChoice) -> [ControlToBrain; 1] {

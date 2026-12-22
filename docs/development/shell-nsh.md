@@ -1048,8 +1048,10 @@ the framework. What it does with each event:
 - **`ModelChoice`** goes to `Runs`' by-id tracker ([ipc](ipc.md)) first thing in `chat_heard`,
   before any of its early returns, and only from the open pair's generation, because request
   numbers start again on each connection. `chat_settle` ends with `model_settle` on every
-  settle, whether or not a panel or Tasks shows, after the retargets above it (`leave_tasks`,
-  `follow_intent`, `follow_preview`) have moved the selection: it sends the read `Runs::model_read` owes and
+  settle, whether or not a panel or Tasks shows. The composer first closes any expired question;
+  task intent returns a loan before the composer and Tasks are projected. A loan never shows or
+  edits its borrowed model in the chip. Once the selection is settled, `model_settle` sends the
+  read `Runs::model_read` owes and
   the pair's next screen request (`Runs::screen_ask`, for `Runs::screen_request_target`, through
   `LinkHandle::try_send_read`; a refused queue leaves it retrying), hands a read the link didn't
   take (a closed pair or a full control queue) back to `Runs::model_unsent` to retry at
@@ -3189,10 +3191,12 @@ hold's gesture is over, answers the phase's ticket (which refuses the release), 
 watch and gives back a granted lease, or a cover still acquiring for a hold that ended. The
 hold's words wait for that answer (voice.md), and the lease's own lifetime bounds it. The link's
 `ScreenHolds` for the current pair and the model catalog are kept for the offer. Each event is
-settled on its own: `screen_moved` resolves the request target only when something moved it,
-observes it, and takes back a published offer that no longer holds before exclusion can advance
-a release; `screen_settled` publishes the offer again once the event settled, stopping a hold's
-line once the notice isn't `On`. `apply` and `native` run that same observation before the
+settled on its own: `screen_moved` observes the target when the Runs epoch or link choice
+revision changes, and takes back an offer that no longer holds before exclusion can advance
+a release. A choice-only change republishes a still-valid offer under the new revision without
+asking the brain again. The settle checks again after chat retargeting, then publishes the offer
+with `screen_settled` only after posting the views, including the composer chip. It stops a
+hold's line once the notice isn't `On`. `apply` and `native` run that same observation before the
 exclusion they advance themselves, so no release advances under an offer the event already
 withdrew. A move away and back inside one batch is a loss. The keys mark
 an end continuous

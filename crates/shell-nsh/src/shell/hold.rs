@@ -1040,14 +1040,16 @@ impl Shell {
     }
 
     /// Resolves the request target only when something that can move it changed, observes it,
-    /// and takes back a published offer that no longer holds before a release can advance. A
-    /// frame or a tick costs one comparison.
+    /// and takes back a published offer that no longer holds before a release can advance.
     pub(super) fn screen_moved(&mut self) {
-        let epoch = self.chat.runs().screen_epoch();
-        if epoch == self.screen_seen {
+        if self.screen_stamp() == self.screen_seen {
             return;
         }
         self.screen_sync();
+    }
+
+    fn screen_stamp(&self) -> (u64, u64) {
+        (self.chat.runs().screen_epoch(), self.link.choice_revision())
     }
 
     /// [`Self::screen_moved`] for a change outside `Runs`, such as a default or catalog update.
@@ -1059,7 +1061,7 @@ impl Shell {
     }
 
     fn screen_sync(&mut self) {
-        self.screen_seen = self.chat.runs().screen_epoch();
+        self.screen_seen = self.screen_stamp();
         self.screen_publish = true;
         let target = self.chat.screen_request_target(&self.prefs);
         self.chat.runs_mut().observe_screen_target(target);
@@ -1073,7 +1075,7 @@ impl Shell {
         }
     }
 
-    /// Publishes what the settled state supports, once per move: never mid-event.
+    /// Publishes what the settled state supports after posting the view for that event.
     pub(super) fn screen_settled(&mut self) {
         if std::mem::take(&mut self.screen_publish) {
             self.hold_screen_changed();

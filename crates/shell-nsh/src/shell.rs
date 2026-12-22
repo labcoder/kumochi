@@ -947,7 +947,7 @@ pub(crate) struct Shell {
     speech: escape::Speech,
     /// The pending hold, its notice and its gates.
     hold: hold::HoldOwner,
-    screen_seen: u64,
+    screen_seen: (u64, u64),
     screen_publish: bool,
     /// The capture exclusion's lease; this shell's one request for it is refused.
     capture: Capture,
@@ -1064,7 +1064,7 @@ impl Shell {
             plain_escape: EscapeRole::default(),
             speech: escape::Speech::default(),
             hold: hold::HoldOwner::sharing(cuts),
-            screen_seen: 0,
+            screen_seen: (0, 0),
             screen_publish: false,
             capture: Capture::default(),
             watch: None,
@@ -3322,7 +3322,7 @@ fn settle(shell: &mut Shell, act: &mut impl FnMut(Act), post: &mut impl FnMut(Ne
     shell.tell_lapse(lapse);
     shell.connections_settle(now);
     shell.chat_settle(now);
-    shell.screen_settled();
+    shell.screen_moved();
     shell.escape_settle();
     for owed in shell.owed.drain(..) {
         match owed {
@@ -3330,6 +3330,7 @@ fn settle(shell: &mut Shell, act: &mut impl FnMut(Act), post: &mut impl FnMut(Ne
             Owed::Next(next) => post(next),
         }
     }
+    shell.screen_settled();
 }
 
 /// A route's queued event or its end, as a waiter would hear them; none while it is empty.

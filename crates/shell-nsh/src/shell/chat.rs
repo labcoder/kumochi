@@ -1147,6 +1147,9 @@ impl Shell {
             self.owed.push(Owed::Next(Next::Wake(now)));
         }
         self.send_preview_cancels();
+        self.settle_compose_input();
+        self.carry_out(now);
+        self.follow_task_intent(now);
         self.compose_settle(now);
         self.tasks_settle(now);
         self.issues_settle();

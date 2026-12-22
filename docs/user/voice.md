@@ -112,9 +112,11 @@ Nothing is captured while you hold. A hold cancelled before you let go captures 
 one cancelled after you let go, before the answer starts, sends nothing.
 
 Between holds the dock says nothing about the screenshot: not that a hold will send one, not
-that the setting is off, and not that something else will stop it. If the conversation's
-model isn't confirmed to accept screenshots when you press the keys, or that confirmation
-is withdrawn during the hold, only the words go as long as the hold is still active.
+that the setting is off, and not that something else will stop it. A task with its own model
+sends the screenshot to that model, not the default. If the conversation's model isn't
+confirmed to accept screenshots when you press the keys, or that confirmation is withdrawn
+during the hold, only the words go as long as the hold is still active. Only the words go
+while a card's reply or Carry on has the input.
 Changing the task's model or the default model during the hold cancels the hold: neither the
 words nor a screenshot go.
 
