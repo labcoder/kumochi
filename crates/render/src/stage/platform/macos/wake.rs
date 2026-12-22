@@ -65,10 +65,10 @@ impl Timer {
 }
 
 /// Sleeps until the device `watch` watches completes a marker, failed or not, the signal is
-/// raised, main notes the host's occlusion or a screen change, or the due passes; a timer wake
-/// forgets the due. Each signals the one semaphore, and a count left by a wake already answered
-/// only sleeps again. A note answers as the signal does, since the turn after any wake reads the
-/// host again. Never none: the wait can't fail.
+/// raised, main notes occlusion, a screen change or retirement proof, or the due passes; a timer
+/// wake forgets the due. Each signals the one semaphore, and a count left by a wake already
+/// answered only sleeps again. A note answers as the signal does, since the turn after any wake
+/// reads the host again. Never none: the wait can't fail.
 pub(crate) fn wait(signal: &Signal, timer: &mut Timer, watch: Option<&Watch>) -> Option<Woke> {
     if let Some(watch) = watch {
         watch.wake(&signal.semaphore);

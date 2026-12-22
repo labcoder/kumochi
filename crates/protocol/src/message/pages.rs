@@ -291,6 +291,8 @@ pub enum HistoryFailureCause {
     Refused,
     /// Anthropic runs the chosen model only where data is kept for 30 days. Appended.
     AnthropicRetention,
+    /// A newer turn replaced the turn before any request could carry it. Appended.
+    Replaced,
 }
 
 /// What is known about a saved failure's delivery.
@@ -343,7 +345,8 @@ pub enum PageEventKind {
         /// The image, or why not.
         screen: super::HeldScreen,
     },
-    /// A failed user turn with a known connection reason and delivery evidence.
+    /// A failed user turn, or one replaced before it was sent, with a known reason and delivery
+    /// evidence.
     ConnectionFailed {
         /// The recorded outcome.
         failure: HistoryFailure,
@@ -575,6 +578,16 @@ mod tests {
                     screen: None,
                 },
                 &[9, 7, 1, 0],
+            ),
+            (
+                PageEventKind::ConnectionFailed {
+                    failure: HistoryFailure {
+                        cause: HistoryFailureCause::Replaced,
+                        delivery: DeliveryProof::NotSent,
+                    },
+                    screen: None,
+                },
+                &[9, 8, 0, 0],
             ),
         ];
         let events = kinds

@@ -248,8 +248,16 @@ fn assert_replacement_before_a_frame() {
     );
     assert_eq!(view.previews(RowKey::Event(key)).len(), 1);
 
+    let drawing = (RowKey::Event(key), 0);
+    view.pictures.turn(drawing);
+    assert!(view.pictures.reads_code(drawing));
+
     replace(&mut shell, 2, "AnotherAlias", "another stored answer");
     root.run(|| view.changed());
+    assert!(
+        !view.pictures.reads_code(drawing),
+        "a replaced history keeps nothing of the old one's pictures"
+    );
     view.page.with(|p| assert_eq!(p.assistant, "AnotherAlias"));
     body.with(|(s, cut)| assert_eq!((s.as_str(), *cut), ("another stored answer", false)));
     assert_eq!(

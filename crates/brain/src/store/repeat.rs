@@ -1,5 +1,6 @@
-//! A failed user turn sent again as a new turn that names it (docs/development/store.md,
-//! "Repeats"): which recorded failures allow it, and the turn that repeats one.
+//! A user turn that failed, or was replaced unsent, sent again as a new turn that names it
+//! (docs/development/store.md, "Repeats"): which recorded failures allow it, and the turn that
+//! repeats one.
 
 use kumochi_protocol::message::{
     DeliveryProof, EventId, HistoryFailure, RepeatHow, RunId, ThreadId, WorkingTask,
@@ -54,8 +55,8 @@ pub(super) fn how(column: &str) -> Option<RepeatHow> {
 impl Store {
     /// Stores the turn that repeats `event` with `event`'s words and no screen, in one
     /// transaction, bound to the local server `local` names when there is one. `event` must be
-    /// the live thread's newest user turn and its run failed in a way that [`offered`] `how`.
-    /// A repeat's own turn is newer, so an event is repeated once.
+    /// the live thread's newest user turn and its run failed, or was replaced unsent, in a way that
+    /// [`offered`] `how`. A repeat's own turn is newer, so an event is repeated once.
     ///
     /// # Errors
     /// As [`Store::begin_turn`].
@@ -106,21 +107,25 @@ fn repeatable(
 ) -> Result<Option<String>, StoreError> {
     let row = conn
         .query_row(
-            "SELECT e.text, r.screen, r.state = 'active', r.state = 'failed',
-             CASE WHEN r.state = 'failed' THEN r.reason END
+            concat!(
+                "SELECT e.text, r.screen, r.state = 'active', r.state = 'failed', ",
+                super::history_failure::shown_reason!(),
+                "
              FROM events e
              JOIN threads t ON t.id = e.thread AND t.state = 'live'
              JOIN runs r ON r.id = e.run AND r.thread = e.thread
              WHERE e.id = ?2
-             AND e.id = (SELECT max(id) FROM events WHERE thread = ?1 AND kind = 'user')",
+             AND e.id = (SELECT max(id) FROM events WHERE thread = ?1 AND kind = 'user')"
+            ),
             params![thread, event],
             |row| {
+                let reason = row.get_ref(4)?.as_bytes_or_null()?;
+                let failed = row.get::<_, bool>(3)? || reason.is_some();
                 let (_, failure) = super::pages::user_facts(
                     row.get_ref(1)?.as_str_or_null()?,
                     row.get(2)?,
-                    row.get_ref(4)?.as_bytes_or_null()?,
+                    reason,
                 );
-                let failed: bool = row.get(3)?;
                 Ok((failed && offered(failure) == Some(how)).then_some(row.get::<_, String>(0)?))
             },
         )

@@ -140,6 +140,9 @@ pub(crate) fn compact_link_with_confirmation(
         }))
 }
 
+/// How far a compact link's words sit inside its press area, for one lined up with text.
+pub(crate) const COMPACT_LINK_INSET: f32 = Kind::Link.padding_x(Size::Compact.metrics());
+
 /// A [`floating`] button's height, for a slot that holds one.
 pub(crate) const FLOATING_HEIGHT: f32 = Size::Compact.metrics().height;
 

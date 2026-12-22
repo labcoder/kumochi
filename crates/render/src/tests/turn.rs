@@ -44,7 +44,7 @@ use crate::{
 use crate::{
     Drawn, FrameBuf, Gpu, HostEnd, Mesh, Swap, View,
     limits::{GPU_BUDGET, MAX_IN_FLIGHT, UPLOADED},
-    stage::{RELEASED, Raster, Sight, Step, TRACE, Warmth, Woke, dispatch, probe},
+    stage::{RELEASED, RETIRE_WAIT, Raster, Sight, Step, TRACE, Warmth, Woke, dispatch, probe},
 };
 
 /// None in a copy of the test binary that runs one case alone: the lock is a device of its own
@@ -563,6 +563,56 @@ pub(super) fn opened() -> (Rig, HostId, HWND) {
     let mut rig = rig();
     let (host, hwnd) = open(&mut rig);
     (rig, host, hwnd)
+}
+
+#[cfg(windows)]
+#[test]
+fn a_pending_retire_keeps_the_next_open_queued_until_woken() {
+    let (mut rig, host, hwnd) = opened();
+    let next = HostId::next();
+    let [retire, open] = [RequestId::next(), RequestId::next()];
+    rig.send(Control::Retire {
+        request: retire,
+        host,
+    });
+    rig.send(Control::Open {
+        open: Open::default(),
+        request: open,
+        host: next,
+    });
+    let now = Instant::now();
+    let due = now + Duration::from_secs(2);
+    RETIRE_WAIT.set(Some(due));
+    let waiting = rig.stage.turn(&|| now);
+    let still_waiting = rig.stage.turn(&|| now);
+    let reports = rig.reports();
+    let hidden = !probe::visible(hwnd);
+    let held = probe::exists(hwnd);
+    RETIRE_WAIT.set(None);
+    assert_eq!(
+        (waiting, still_waiting),
+        (Turn::Idle(Some(due)), Turn::Idle(Some(due)))
+    );
+    assert_eq!(reports.len(), 0);
+    assert!(
+        hidden && held,
+        "the old window is hidden and still owns its slot"
+    );
+
+    rig.signal.raise();
+    assert!(matches!(
+        rig.stage.sleep(Some(due), now),
+        Some(Woke::Signal)
+    ));
+    rig.turn();
+    assert!(matches!(
+        rig.reports().as_slice(),
+        [
+            Report::Retired { request, host: gone, gone: true },
+            Report::Opened { request: asked, host: shown, result: Ok(_) }
+        ] if (*request, *gone, *asked, *shown) == (retire, host, open, next)
+    ));
+    assert!(!probe::exists(hwnd));
 }
 
 /// Opens a host on `rig`'s stage.

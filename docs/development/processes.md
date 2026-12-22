@@ -443,7 +443,8 @@ runs off the UI thread:
 ### The drawing worker
 
 The shell draws an SVG that [the check](svg-check.md) passed in `kumochid --svg-worker`, through
-`shell-core::svg_draw::draw_in_worker`. Nothing in chat calls it yet. It starts, contains and
+`shell-core::svg_draw::draw_in_worker`. Chat calls it only while `DIAGRAM_PICTURES` is on
+([shell-nsh.md](shell-nsh.md)). It starts, contains and
 ends its worker as sealing does (`shell-core::worker`), with these differences:
 
 - Its profile is the edition's `SVG_CONTAINER`, and its job commits at most 256 MiB.

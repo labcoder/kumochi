@@ -1106,7 +1106,9 @@ fn of_two_turns_typed_while_claude_code_is_found_only_the_newer_waits_and_is_rel
         .expect("a turn is never stale");
     assert_eq!(
         end_of(&effects, R),
-        Some(RunEnd::Interrupted(crate::store::Interruption::Replaced))
+        Some(RunEnd::Interrupted(
+            crate::store::Interruption::ReplacedUnsent
+        ))
     );
     core.handle(Input::TurnStored { run: R2 }).expect("current");
     assert_eq!(
