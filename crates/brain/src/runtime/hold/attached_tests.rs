@@ -163,53 +163,93 @@ fn a_submit_holds_only_its_own_whole_jpeg_within_its_models_fit() {
     }
 }
 
-/// `jpeg` with a segment of `marker` holding `body` right after its start marker.
-fn with_segment(jpeg: &[u8], marker: u8, body: &[u8]) -> Vec<u8> {
+/// A segment of `marker` holding `body`.
+fn segment(marker: u8, body: &[u8]) -> Vec<u8> {
     let declared = u16::try_from(body.len() + 2).expect("a short segment");
-    let mut grown = jpeg[..2].to_vec();
-    grown.extend_from_slice(&[0xFF, marker]);
-    grown.extend_from_slice(&declared.to_be_bytes());
-    grown.extend_from_slice(body);
-    grown.extend_from_slice(&jpeg[2..]);
-    grown
+    let mut segment = vec![0xFF, marker];
+    segment.extend_from_slice(&declared.to_be_bytes());
+    segment.extend_from_slice(body);
+    segment
 }
 
-/// A JPEG that carries source metadata isn't sealed: an Exif or XMP (APP1), ICC (APP2) or IPTC
-/// (APP13) segment before its scan is refused, as is one whose segment runs past its end, while
-/// another application segment passes. Mutation: read the header without checking its segments.
+/// `jpeg` with `inserted` at `at`, counted from its start, or from its end when negative.
+fn inserted(jpeg: &[u8], at: isize, inserted: &[u8]) -> Vec<u8> {
+    let at = usize::try_from(at).unwrap_or_else(|_| jpeg.len() - at.unsigned_abs());
+    [&jpeg[..at], inserted, &jpeg[at..]].concat()
+}
+
+/// Only the seal's own single-scan shape is held, starting with its one plain JFIF header: source
+/// metadata (Exif or XMP in APP1, ICC in APP2, IPTC in APP13) is refused before the JFIF header,
+/// after it and after the scan, as are any other application segment, a comment, a second or
+/// different JFIF header, a restart interval or marker, a second scan, a progressive frame, a
+/// marker inside the scan and a segment running past the end. Mutations: allow any segment
+/// before the scan; stop checking at the scan; allow comments; accept any start.
 #[test]
-fn a_submit_refuses_an_image_carrying_source_metadata() {
+fn a_submit_holds_only_the_seals_own_shape() {
+    // After the start marker and the seal's own JFIF header.
+    const TABLES: isize = 20;
     let now = Instant::now();
     let mut uploads = on();
     let image = jpeg();
-    for (turn, marker, sealed) in [
-        (1, 0xE1, false),
-        (2, 0xE2, false),
-        (3, 0xED, false),
-        (4, 0xE3, true),
-    ] {
-        upload(
-            &mut uploads,
-            turn,
-            &with_segment(&image, marker, b"Exif\0\0location"),
-            now,
-        );
+    let exif = b"Exif\0\0location";
+    let sos = image
+        .windows(2)
+        .position(|pair| pair == [0xFF, 0xDA])
+        .expect("a scan");
+    let scan = image[sos..image.len() - 2].to_vec();
+    let mut progressive = image.clone();
+    let sof = image
+        .windows(2)
+        .position(|pair| pair == [0xFF, 0xC0])
+        .expect("a frame");
+    progressive[sof + 1] = 0xC2;
+    let tables = TABLES.unsigned_abs();
+    let mut overrun = inserted(&image, TABLES, &segment(0xC4, b"c"));
+    overrun[tables + 2..tables + 4].copy_from_slice(&u16::MAX.to_be_bytes());
+    let mut inches = image.clone();
+    inches[13] = 1;
+    let mut thumbnail = image.clone();
+    thumbnail[4..6].copy_from_slice(&19_u16.to_be_bytes());
+    thumbnail[18..20].copy_from_slice(&[1, 1]);
+    let thumbnail = inserted(&thumbnail, TABLES, &[1, 2, 3]);
+    let cases = [
+        (image.clone(), true),
+        (
+            inserted(&image, TABLES, &segment(0xFE, b"a comment")),
+            false,
+        ),
+        (inserted(&image, TABLES, &image[2..tables]), false),
+        (inches, false),
+        (thumbnail, false),
+        (inserted(&image, 2, &segment(0xE1, exif)), false),
+        (inserted(&image, TABLES, &segment(0xE1, exif)), false),
+        (inserted(&image, TABLES, &segment(0xE2, exif)), false),
+        (inserted(&image, TABLES, &segment(0xED, exif)), false),
+        (inserted(&image, TABLES, &segment(0xE3, exif)), false),
+        (inserted(&image, TABLES, &segment(0xDD, &[0, 4])), false),
+        (inserted(&image, -2, &[0xFF, 0xD0]), false),
+        (inserted(&image, -2, &segment(0xE1, exif)), false),
+        (inserted(&image, -2, &segment(0xE2, exif)), false),
+        (inserted(&image, -2, &segment(0xED, exif)), false),
+        (inserted(&image, -2, &scan), false),
+        (inserted(&image, -2, &[0xFF, 0xD9]), false),
+        (progressive, false),
+        (overrun, false),
+    ];
+    for (turn, (bytes, sealed)) in (1..).zip(cases) {
+        upload(&mut uploads, turn, &bytes, now);
         let held = uploads.submit(turn, CHAT, now);
         if sealed {
-            assert_eq!(held, Ok(()), "{marker:#x}");
+            assert_eq!(held, Ok(()), "case {turn}");
             assert_eq!(
                 taken(&mut uploads, turn).map(|(_, size)| size),
                 Some([16, 8])
             );
         } else {
-            assert_eq!(held, Err(NoImage::NotJpeg), "{marker:#x}");
+            assert_eq!(held, Err(NoImage::NotJpeg), "case {turn}");
             assert_eq!(uploads.holds(), None);
         }
     }
-    let mut overrun = with_segment(&image, 0xFE, b"c");
-    overrun[4..6].copy_from_slice(&u16::MAX.to_be_bytes());
-    upload(&mut uploads, 5, &overrun, now);
-    assert_eq!(uploads.submit(5, CHAT, now), Err(NoImage::NotJpeg));
 }
 
 /// A plain submit closes an upload still arriving. Mutation: only an attached submit closes it.

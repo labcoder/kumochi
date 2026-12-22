@@ -89,40 +89,62 @@ impl Upload {
     }
 }
 
-/// A sealed JPEG's width and height from its frame header, read in place without decoding pixels.
-/// One that carries source metadata isn't sealed, and the header read never sees it.
-fn jpeg_size(bytes: &[u8]) -> Option<[u32; 2]> {
-    if !sealed_segments(bytes) {
+/// The start of every JPEG the seal encodes: its start marker, then its one JFIF header, version
+/// 1.2 with a 1:1 pixel aspect ratio and no thumbnail, as the pinned `image` encoder writes it.
+const SEALED_START: [u8; 20] = [
+    0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, b'J', b'F', b'I', b'F', 0, 1, 2, 0, 0, 1, 0, 1, 0, 0,
+];
+
+/// A sealed JPEG's width and height, read in place from its frame header without decoding
+/// pixels. This checks the seal's marker framing, from its start marker to its end: the start
+/// above; then only table segments and one baseline frame segment; then one scan whose data has
+/// no marker but stuffed bytes; then the end marker. It refuses every other segment anywhere:
+/// source metadata (Exif, XMP, ICC, IPTC), comments, another JFIF header and restarts. It doesn't
+/// check what the table, frame and scan segments hold, so it doesn't prove the seal wrote them or
+/// that the pixels decode: it's a second barrier behind the worker's re-encode, which is what
+/// leaves no source bytes. One walk both checks the framing and reads the size, so no second
+/// parser reads the segments another way.
+fn sealed_size(bytes: &[u8]) -> Option<[u32; 2]> {
+    if !bytes.starts_with(&SEALED_START) {
         return None;
     }
-    let mut decoder = zune_jpeg::JpegDecoder::new(std::io::Cursor::new(bytes));
-    decoder.decode_headers().ok()?;
-    let (width, height) = decoder.dimensions()?;
-    Some([u32::try_from(width).ok()?, u32::try_from(height).ok()?])
-}
-
-/// Whether the segments before `bytes`' scan are whole and carry none of the source metadata a
-/// seal strips: APP1 (Exif, XMP), APP2 (ICC, MPF) or APP13 (IPTC), which the header read would
-/// copy out of the upload.
-fn sealed_segments(bytes: &[u8]) -> bool {
-    let mut at = 2;
+    let mut at = SEALED_START.len();
+    let mut size = None;
     loop {
-        let Some(&[0xFF, marker]) = bytes.get(at..at + 2) else {
-            return false;
+        let &[0xFF, marker, high, low] = bytes.get(at..at + 4)? else {
+            return None;
         };
+        let end = at + 2 + usize::from(u16::from_be_bytes([high, low]));
+        let body = bytes.get(at + 4..end)?;
+        at = end;
         match marker {
-            0xDA => return true,
-            0xE1 | 0xE2 | 0xED => return false,
-            0xFF => at += 1,
-            0x01 | 0xD0..=0xD7 => at += 2,
-            _ => {
-                let Some(&[high, low]) = bytes.get(at + 2..at + 4) else {
-                    return false;
+            0xDB | 0xC4 => {}
+            0xC0 if size.is_none() => {
+                let &[_, h1, h0, w1, w0, ..] = body else {
+                    return None;
                 };
-                at += 2 + usize::from(u16::from_be_bytes([high, low]));
+                let word = |high, low| u32::from(u16::from_be_bytes([high, low]));
+                size = Some([word(w1, w0), word(h1, h0)]);
             }
+            0xDA => return size.filter(|_| entropy_then_end(&bytes[at..])),
+            _ => return None,
         }
     }
+}
+
+/// Whether `scan` is entropy-coded data, with no marker but stuffed bytes, and then the end
+/// marker.
+fn entropy_then_end(scan: &[u8]) -> bool {
+    let Some(mut rest) = scan.strip_suffix(&[0xFF, 0xD9]) else {
+        return false;
+    };
+    while let Some(at) = rest.iter().position(|&byte| byte == 0xFF) {
+        if rest.get(at + 1) != Some(&0x00) {
+            return false;
+        }
+        rest = &rest[at + 2..];
+    }
+    true
 }
 
 /// Whether `size` fits what the shell seals for `kind`: Claude Code's seed is narrower.
@@ -297,7 +319,7 @@ impl Uploads {
         {
             return Err(NoImage::NotJpeg);
         }
-        let size = jpeg_size(&upload.bytes).ok_or(NoImage::NotJpeg)?;
+        let size = sealed_size(&upload.bytes).ok_or(NoImage::NotJpeg)?;
         if !fits(size, kind) {
             return Err(NoImage::Unfit);
         }

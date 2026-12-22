@@ -5,7 +5,7 @@ use std::fmt;
 
 use serde::{Deserialize, Deserializer, Serialize};
 
-use super::{ModelChoice, ShortcutChord, ShortcutView, ThreadId};
+use super::{LocalServer, ModelChoice, ShortcutChord, ShortcutView, ThreadId};
 use crate::voice::VoicePart;
 
 /// The longest name, in Unicode scalar values.
@@ -452,6 +452,10 @@ pub enum SettingsOp {
     /// them. An older brain ends the connection on this tag (an unknown variant), and every
     /// later change with it.
     SetHelpInstructions(Option<HelpInstructions>),
+    /// Save the model server on this computer and check it, or remove it. Appended.
+    SetLocalServer(Option<LocalServer>),
+    /// Check the saved model server again; it saves nothing. Appended.
+    CheckLocalServer,
 }
 
 impl SettingsOp {
@@ -463,7 +467,8 @@ impl SettingsOp {
             Self::SetTalkBack(_)
             | Self::SetShowScreen(_)
             | Self::SetScreenHolds(_)
-            | Self::InstallVoice(VoicePart::SpokenReplies) => true,
+            | Self::InstallVoice(VoicePart::SpokenReplies)
+            | Self::SetLocalServer(_) => true,
             Self::SetAssistantName(_)
             | Self::SetUserName(_)
             | Self::FinishOnboarding
@@ -484,7 +489,8 @@ impl SettingsOp {
             | Self::SetKumoRate(_)
             | Self::SetMicrophone(_)
             | Self::SetWarnOnWorkingQuit(_)
-            | Self::SetHelpInstructions(_) => false,
+            | Self::SetHelpInstructions(_)
+            | Self::CheckLocalServer => false,
         }
     }
 }

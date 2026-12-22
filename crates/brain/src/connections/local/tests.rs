@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::Poll;
 
-use kumochi_protocol::message::ModelSlug;
+use kumochi_protocol::message::LocalModelId;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::{Notify, oneshot};
@@ -30,7 +30,7 @@ const BOUND: Duration = Duration::from_secs(10);
 
 fn body() -> ChatBody {
     ChatBody::new(
-        &ModelSlug::new("local-model").expect("slug"),
+        &LocalModelId::new("local-model").expect("id"),
         &[Message::User {
             text: "Hi",
             picture: None,
@@ -58,8 +58,21 @@ async fn listener() -> (TcpListener, LoopbackEndpoint) {
     )
 }
 
+/// An address nothing listens on, held by the returned socket so no other process can take it.
+pub(crate) fn unheard() -> (tokio::net::TcpSocket, LoopbackEndpoint) {
+    let socket = tokio::net::TcpSocket::new_v4().expect("socket");
+    socket
+        .bind("127.0.0.1:0".parse().expect("an address"))
+        .expect("bind");
+    let port = socket.local_addr().expect("address").port();
+    (
+        socket,
+        LoopbackEndpoint::for_tests(&format!("127.0.0.1:{port}")),
+    )
+}
+
 /// The request's head and its Content-Length bytes of body.
-async fn read_request(stream: &mut TcpStream) -> Vec<u8> {
+pub(crate) async fn read_request(stream: &mut TcpStream) -> Vec<u8> {
     let mut bytes = Vec::new();
     let mut chunk = [0; 4096];
     loop {
@@ -155,7 +168,16 @@ async fn a_text_round_sends_one_uncredentialed_post_and_streams_its_text() {
     let json: serde_json::Value = serde_json::from_str(json).expect("json");
     assert_eq!(
         json,
-        serde_json::json!({"model": "local-model", "messages": [{"role": "user", "content": "Hi"}], "stream": true})
+        serde_json::json!({"model": "local-model", "messages": [{"role": "user", "content": "Hi"}], "max_tokens": 4096, "stream": true})
+    );
+}
+
+#[tokio::test]
+async fn a_round_to_a_server_that_is_not_running_says_so() {
+    let (_held, endpoint) = unheard();
+    assert_eq!(
+        run(endpoint).await,
+        (String::new(), Err(Failure::Unreachable))
     );
 }
 
@@ -347,10 +369,127 @@ async fn a_grant_ready_only_after_the_deadline_spends_nothing() {
         Poll::Ready(())
     })
     .await;
-    tokio::time::advance(ROUND_DEADLINE + Duration::from_secs(1)).await;
+    tokio::time::advance(FIRST_OUTPUT + Duration::from_secs(1)).await;
     grant.send(()).expect("the round waits for its grant");
     assert_eq!(round.await, Err(Failure::Deadline));
     assert_eq!(budget.spent(), 0);
+}
+
+/// Sends each part of a response after its pause, then closes.
+fn serve_slowly(listener: TcpListener, parts: Vec<(Duration, Vec<u8>)>) -> JoinHandle<()> {
+    tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.expect("accept");
+        read_request(&mut stream).await;
+        for (pause, part) in parts {
+            tokio::time::sleep(pause).await;
+            // A round that ended at its deadline has closed the connection.
+            if stream.write_all(&part).await.is_err() {
+                return;
+            }
+        }
+    })
+}
+
+/// What a server may send while its model still loads: a role, then deltas that say nothing.
+const ROLE: &[u8] =
+    b"data: {\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"\"}}]}\n\n\
+    data: {\"choices\":[{\"index\":0,\"delta\":{\"reasoning\":\"\"}}]}\n\n\
+    data: {\"choices\":[{\"index\":0,\"delta\":{}}]}\n\n";
+
+/// A cold server may take longer than a whole usual round before its first output, whether it
+/// sends nothing meanwhile (Ollama), a head and comments, or a role; from that output on the usual
+/// deadline applies, and a server that never starts still ends.
+#[tokio::test]
+async fn only_the_first_output_waits_past_the_rounds_deadline() {
+    const LOAD: Duration = Duration::from_millis(600);
+    const REST: Duration = Duration::from_millis(300);
+    let head = || events(b": loading\n\n");
+    let first = b"data: {\"choices\":[{\"index\":0,\"delta\":{\"reasoning\":\"Hm\"}}]}\n\n";
+    for (name, first_wait, parts, expected) in [
+        (
+            "silent load",
+            BOUND,
+            vec![(LOAD, events(TEXT))],
+            Ok(End::Stop),
+        ),
+        (
+            "comments while loading",
+            BOUND,
+            vec![(Duration::ZERO, head()), (LOAD, TEXT.to_vec())],
+            Ok(End::Stop),
+        ),
+        (
+            "a role while loading",
+            BOUND,
+            vec![(Duration::ZERO, events(ROLE)), (LOAD, TEXT.to_vec())],
+            Ok(End::Stop),
+        ),
+        (
+            "a stall once it began",
+            BOUND,
+            vec![(LOAD, events(first)), (LOAD * 2, TEXT.to_vec())],
+            Err(Failure::Deadline),
+        ),
+        (
+            "never begins",
+            REST,
+            vec![(Duration::ZERO, head()), (LOAD, TEXT.to_vec())],
+            Err(Failure::Deadline),
+        ),
+        (
+            "never says more than a role",
+            REST,
+            vec![(Duration::ZERO, events(ROLE)), (LOAD, TEXT.to_vec())],
+            Err(Failure::Deadline),
+        ),
+    ] {
+        let (listener, endpoint) = listener().await;
+        let server = serve_slowly(listener, parts);
+        let ended = timeout(
+            BOUND,
+            stream_by(
+                endpoint,
+                &Fence::default(),
+                &body(),
+                async { Some(()) },
+                &Budget::default(),
+                |_: Piece<'_>| {},
+                (first_wait, REST),
+            ),
+        )
+        .await
+        .expect("ended");
+        assert_eq!(ended, expected, "{name}");
+        server.abort();
+    }
+}
+
+/// The shipped waits let a model load for minutes, both before the head and between it and the first
+/// output, whether a comment or a role came with the head, though each half outlasts the usual
+/// deadline.
+#[tokio::test]
+async fn a_load_of_minutes_is_waited_for() {
+    const HALF: Duration = Duration::from_secs(130);
+    for loading in [b": loading\n\n", ROLE] {
+        let (listener, endpoint) = listener().await;
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.expect("accept");
+            read_request(&mut stream).await;
+            for part in [events(loading), TEXT.to_vec()] {
+                // Paused only while nothing but a timer can wake the round, so no socket races the
+                // clock.
+                tokio::time::pause();
+                tokio::time::sleep(HALF).await;
+                tokio::time::resume();
+                stream.write_all(&part).await.expect("write");
+            }
+        });
+        assert_eq!(
+            run(endpoint).await,
+            ("Hello from loopback.".to_owned(), Ok(End::Stop))
+        );
+        join(server).await;
+    }
 }
 
 /// A sink that never takes its text, and says when it's been asked to.
@@ -380,7 +519,7 @@ async fn text_that_is_never_taken_ends_the_round_by_its_deadline() {
         async { Some(()) },
         &Budget::default(),
         sink,
-        BOUND / 4,
+        (BOUND, BOUND / 4),
     )
     .await;
     assert_eq!(ended, Err(Failure::Deadline));
@@ -506,7 +645,7 @@ async fn text_parsed_past_the_deadline_ends_the_round_by_it() {
             std::thread::sleep(deadline);
             texts(&mut text)(piece);
         },
-        deadline,
+        (deadline, BOUND),
     )
     .await;
     assert_eq!((text.as_str(), ended), ("Hi", Err(Failure::Deadline)));
@@ -516,7 +655,7 @@ async fn text_parsed_past_the_deadline_ends_the_round_by_it() {
 #[test]
 fn the_request_is_fixed_text_the_endpoint_authority_and_the_json() {
     let body = ChatBody::new(
-        &ModelSlug::new("qwen3-4b").expect("slug"),
+        &LocalModelId::new("qwen3-4b").expect("id"),
         &[
             Message::System("Be brief."),
             Message::User {
@@ -527,7 +666,7 @@ fn the_request_is_fixed_text_the_endpoint_authority_and_the_json() {
         &[],
     )
     .expect("body");
-    let json = br#"{"model":"qwen3-4b","messages":[{"role":"system","content":"Be brief."},{"role":"user","content":"Hi \"there\"\r\nHost: evil"}],"stream":true}"#;
+    let json = br#"{"model":"qwen3-4b","messages":[{"role":"system","content":"Be brief."},{"role":"user","content":"Hi \"there\"\r\nHost: evil"}],"max_tokens":4096,"stream":true}"#;
     for (endpoint, host) in [
         ("127.0.0.1:8080", "127.0.0.1:8080"),
         ("[::1]:1234", "[::1]:1234"),
@@ -569,7 +708,7 @@ async fn a_pictured_body_under_a_lease_without_a_picture_connects_to_nothing() {
     let picture =
         crate::context::Jpeg::sealed(Zeroizing::new(vec![0xFF, 0xD8, 0xFF]), [1, 1], None);
     let body = ChatBody::new(
-        &ModelSlug::new("local-model").expect("slug"),
+        &LocalModelId::new("local-model").expect("id"),
         &[Message::User {
             text: "Look",
             picture: Some(&picture),

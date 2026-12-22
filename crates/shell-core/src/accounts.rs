@@ -151,12 +151,15 @@ impl Accounts {
             | ErrorKey::LocalIncomplete
             | ErrorKey::LocalUnreadable
             | ErrorKey::LocalMoved
+            | ErrorKey::LocalNotAnswering
+            | ErrorKey::LocalModelGone
             | ErrorKey::ImageUnreadable
             | ErrorKey::ImageBusy
             | ErrorKey::ImageModelChanged
             | ErrorKey::ImageModelCantSee
             | ErrorKey::ImageUnavailable
-            | ErrorKey::ImageStopped => {}
+            | ErrorKey::ImageStopped
+            | ErrorKey::ImageScreenOff => {}
             ErrorKey::SignInTimedOut
             | ErrorKey::SignInFailed
             | ErrorKey::SignInOtherAccount

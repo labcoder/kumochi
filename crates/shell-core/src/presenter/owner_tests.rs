@@ -205,7 +205,7 @@ impl Port for Fake {
     }
 }
 
-/// A live scene, drawn and shown.
+/// A live scene, drawn, shown and painted.
 fn shown() -> (Presenter, Instant) {
     let (mut shown, now) = live();
     begin(&mut shown, LIVE, now);
@@ -216,6 +216,7 @@ fn shown() -> (Presenter, Instant) {
     shown.advance(GENERATION, now).expect("activate");
     shown.sample_at(now).expect("a sample");
     shown.frames.borrow_mut().shown = true;
+    assert!(!shown.frames.borrow().paint(|_, _| Ok::<_, ()>(())));
     (shown, now)
 }
 
@@ -243,12 +244,12 @@ fn an_app_switch_settles_only_the_overlays_credit_and_leaves_the_hold_live() {
         };
         assert_eq!(runs.apply_snapshot(GENERATION, chunk), Ok(0));
     }
-    super::app_switched(&mut fake, &mut runs, now);
+    super::app_switched(&mut fake, &mut runs, Instant::now(), now);
     assert_eq!(
         fake.log,
         [
             Event::Credit(17),
-            Event::Sent(ControlToBrain::ClearDrawing {
+            Event::Sent(ControlToBrain::ClearScenes {
                 scene_ids: vec![SceneId(20)],
             }),
             Event::Cut,
@@ -283,7 +284,7 @@ fn a_switch_drops_a_frozen_picture_without_clearing_an_unknown_successor() {
     assert_eq!(presenter.on_screen(), [Some(LIVE), None, None, None]);
     let mut fake = Fake::new(presenter);
     let mut runs = crate::runs::Runs::default();
-    super::app_switched(&mut fake, &mut runs, now);
+    super::app_switched(&mut fake, &mut runs, Instant::now(), now);
     assert_eq!(fake.presenter.on_screen(), [None; 4]);
     assert_eq!(&fake.log[..2], &[Event::Cut, Event::Synced]);
     assert!(
@@ -291,7 +292,7 @@ fn a_switch_drops_a_frozen_picture_without_clearing_an_unknown_successor() {
         "the successor's record stays, bounded by its deadline: {:?}",
         fake.log
     );
-    super::app_switched(&mut fake, &mut runs, now);
+    super::app_switched(&mut fake, &mut runs, Instant::now(), now);
     assert_eq!(fake.log.len(), 3, "nothing more to do");
 }
 
@@ -387,6 +388,87 @@ fn a_stop_without_a_drawing_to_stop_is_told_to_the_brain() {
     };
     stop_run(&mut fake, stop.clone());
     assert_eq!(fake.log, [Event::Told(stop)]);
+}
+
+#[test]
+fn esc_before_the_first_begin_cancels_the_late_step_and_allows_the_next_run() {
+    use crate::escape::{MovingStop, stop_moving};
+    use crate::link::policy::scene_disposition;
+    use crate::presenter::fixture::{
+        FRAME, acknowledge, commit_frame, controls, failed, settle, zero_cut,
+    };
+    use crate::runs::Runs;
+    use kumochi_protocol::message::{DataToShell, Phase, SceneFailure, SceneId, ThreadId};
+    use kumochi_scene::deferred::Deferred;
+
+    let (presenter, now) = live();
+    let mut fake = Fake::new(presenter);
+    let mut runs = Runs::default();
+    runs.connected(GENERATION);
+    let thread = ThreadId(1);
+    runs.apply_state(RUN, thread, Phase::Answering, None);
+    let (MovingStop::Run(stop), None) = stop_moving(&mut runs, &fake.presenter, now) else {
+        panic!("Esc stops the working run");
+    };
+    stop_run(&mut fake, stop);
+    assert_eq!(
+        fake.log,
+        [Event::Told(ControlToBrain::Stop {
+            run: RUN,
+            revealed: Vec::new(),
+        })]
+    );
+
+    let presenter = &mut fake.presenter;
+    runs.apply_state(RUN, thread, Phase::Interrupted, None);
+    begin(presenter, LIVE, now);
+    let commit = |presenter: &mut Presenter, runs: &Runs, frame| {
+        let disposition = scene_disposition(runs, Some(GENERATION), GENERATION, &frame);
+        let effects = presenter
+            .data_with_disposition(GENERATION, Deferred::new(frame, 0), FRAME, disposition, now)
+            .expect("commit arrives on the current pair");
+        settle(presenter, effects, now).expect("the commit mirrors")
+    };
+    let late = commit(presenter, &runs, commit_frame(LIVE, 0, rect("late")));
+    assert!(
+        !late
+            .iter()
+            .any(|effect| matches!(effect, Effect::Prepare(_)))
+    );
+    assert_eq!(controls(&late), [&failed(LIVE, 0, SceneFailure::Cancelled)]);
+    presenter.advance(GENERATION, now).expect("advance");
+    assert!(!presenter.sample_at(now).expect("sample").0.visible);
+    acknowledge(presenter, LIVE, 1, zero_cut(), now).expect("the cut applies");
+    runs.apply_data(DataToShell::RunEnd { run: RUN }, FRAME);
+
+    let run = RunId(RUN.0 + 1);
+    let scene = SceneId(LIVE.0 + 1);
+    runs.apply_state(run, thread, Phase::Answering, None);
+    begin(presenter, scene, now);
+    let next = commit(
+        presenter,
+        &runs,
+        DataToShell::SceneStepCommit {
+            run,
+            scene,
+            index: 0,
+            step: rect("next"),
+            speech: None,
+        },
+    );
+    presenter
+        .completed(only_job(next).run(&mut Shaper), now)
+        .expect("prepared");
+    assert_eq!(
+        controls(&presenter.take_ready()),
+        [&ControlToBrain::StepReady {
+            run,
+            scene,
+            index: 0,
+        }]
+    );
+    presenter.advance(GENERATION, now).expect("advance");
+    assert!(presenter.sample_at(now).expect("sample").0.visible);
 }
 
 #[test]

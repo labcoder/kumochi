@@ -19,10 +19,10 @@ use async_channel::{Receiver, Sender, WeakSender};
 use kumochi_protocol::constants::{ParentBoundStart, SCOPED_GATE, StartMode};
 use kumochi_protocol::frame::{self, FrameError, Pipe};
 use kumochi_protocol::message::{
-    AccountView, AudioSession, ClearChatOutcome, ConnectionsView, ControlToBrain, ControlToShell,
-    DataToBrain, DataToShell, Deleted, EraseState, ErrorKey, GestureId, GitHubView, HoldStatus,
-    Incarnation, IssueSession, MAX_PENDING_TURNS, MAX_VISIBLE_SCENES, Narration, Phase, RunId,
-    RunOrigin, SceneDescriptor, SceneDescriptorV1, SettingsOp, SettingsView, ShellTuning,
+    AccountView, AudioSession, ClearChatOutcome, ConnectionOp, ConnectionsView, ControlToBrain,
+    ControlToShell, DataToBrain, DataToShell, Deleted, EraseState, ErrorKey, GestureId, GitHubView,
+    HoldStatus, Incarnation, IssueSession, MAX_PENDING_TURNS, MAX_VISIBLE_SCENES, Narration, Phase,
+    RunId, RunOrigin, SceneDescriptor, SceneDescriptorV1, SettingsOp, SettingsView, ShellTuning,
     TaskCounts, TextMetricsV1, ThreadId, ThreadOp, ThreadRow, UserError, VoicePreviewAction,
     VoicePreviewState,
 };
@@ -669,6 +669,27 @@ struct QueuedInput {
     consent_answers: u32,
 }
 
+fn changes_hold_route(message: &ControlToBrain) -> bool {
+    match message {
+        ControlToBrain::AccountOp(op) => op.changes_hold_route(),
+        ControlToBrain::Connection(op) => op.changes_hold_route(),
+        _ => false,
+    }
+}
+
+/// Whether `message` could change which account a model's requests go to. A model or settings write
+/// can't: who it sends to is read again from the brain's answer. Nor can a key check, which only
+/// reads: the brain's answer names the key it found.
+fn changes_account(message: &ControlToBrain) -> bool {
+    changes_hold_route(message)
+        && !matches!(
+            message,
+            ControlToBrain::Connection(
+                ConnectionOp::CheckAnthropicKey | ConnectionOp::ReconcileAnthropicKey { .. }
+            )
+        )
+}
+
 impl Session {
     // shortcut: a SetModel revokes held input and bumps `choice_revision`, which stands in for
     // the chat's committed `ChoiceRev` because this shell is its only writer; a second writer
@@ -682,8 +703,7 @@ impl Session {
                         | SettingsOp::SetHoldToTalk(false)
                         | SettingsOp::RemoveVoice(VoicePart::SpeechInput)
                 )
-        ) || matches!(message, ControlToBrain::AccountOp(op) if op.changes_hold_route())
-            || matches!(message, ControlToBrain::Connection(op) if op.changes_hold_route())
+        ) || changes_hold_route(message)
             || self.io.queued
                 && matches!(message, ControlToBrain::Settings(op) if op.changes_hold_consent())
     }
@@ -768,6 +788,8 @@ struct Shared {
     recovery: AtomicU64,
     recovery_generation: AtomicU64,
     choice: AtomicU64,
+    /// Counts the erases and the operations [`changes_account`] names.
+    account: AtomicU64,
     quit_sent: AtomicBool,
     gate_quit_by: OnceLock<Instant>,
     /// The control pipe while connected, so Quit can bound its writes.
@@ -1519,6 +1541,11 @@ impl LinkHandle {
     pub fn choice_revision(&self) -> u64 {
         self.shared.choice.load(Ordering::Acquire)
     }
+    /// Moves with an erase and every operation that could change which account a model's requests
+    /// go to, and with no model or settings write, unlike [`Self::choice_revision`].
+    pub fn account_revision(&self) -> u64 {
+        self.shared.account.load(Ordering::Acquire)
+    }
     pub fn link_generation(&self) -> u64 {
         self.shared.generations.load(Ordering::Acquire)
     }
@@ -1901,6 +1928,7 @@ impl LinkHandle {
             ControlToBrain::Stop { .. }
                 | ControlToBrain::StopScenes { .. }
                 | ControlToBrain::ClearDrawing { .. }
+                | ControlToBrain::ClearScenes { .. }
                 | ControlToBrain::DismissDrawing { .. }
                 | ControlToBrain::SceneFailed { .. }
         ) {
@@ -1930,6 +1958,9 @@ impl LinkHandle {
                 && shared.mutation_cancelled(*gesture, session.generation)
             {
                 return true;
+            }
+            if erase || changes_account(&message) {
+                shared.account.fetch_add(1, Ordering::AcqRel);
             }
             if mutation {
                 let cancelled = shared.revoke_input();
@@ -4072,9 +4103,12 @@ fn watch<const SCOPED: bool>(
                     return;
                 }
             }
-            // This shell never begins a key check, so there is no attempt to answer.
+            // This shell never begins a key check, so there is no attempt to answer, and Settings has
+            // no row for a local server yet.
             Ok(Some(
-                ControlToShell::NoVisual { .. } | ControlToShell::AnthropicKeyCheck { .. },
+                ControlToShell::NoVisual { .. }
+                | ControlToShell::AnthropicKeyCheck { .. }
+                | ControlToShell::LocalServer(_),
             )) => {}
             Ok(Some(ControlToShell::FixtureEngineActive)) => {
                 #[cfg(debug_assertions)]

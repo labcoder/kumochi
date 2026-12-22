@@ -33,11 +33,11 @@ pub use gpu::{Built, Drawn, Gpu, GpuFailure, Page, Released, Surface, Target, Vi
 #[cfg(all(test, windows))]
 pub(crate) use gpu::{assert_lost_shader_allocations, shader_device};
 pub use input::{Align, BuildInput, LabelHalo, Object, Part, Shape, Span};
-#[cfg(all(test, any(windows, target_os = "macos")))]
-pub(crate) use label::draw_labels_at;
 pub use label::{Label, Placed, Sheet};
 #[cfg(any(windows, target_os = "macos", test))]
 pub(crate) use label::{LabelPage, draw_labels};
+#[cfg(test)]
+pub(crate) use label::{LabelPlan, ScaleCell};
 #[cfg(test)]
 pub(crate) use label::{colour_glyphs, fixed, unfixed};
 pub(crate) use label::{extent, ring};
@@ -58,7 +58,7 @@ pub use show::Outcome;
 pub(crate) use show::Show;
 pub(crate) use thread::run;
 #[cfg(all(test, windows))]
-pub(crate) use thread::{HIDDEN, HOOK, NO_IMAGE, Step, TRACE, count};
+pub(crate) use thread::{HIDDEN, HOOK, NO_IMAGE, RELEASED, Step, TRACE, count};
 #[cfg(test)]
 pub(crate) use thread::{Stage, Turn};
 

@@ -457,8 +457,13 @@ pub enum Input {
         /// The run.
         run: RunId,
     },
-    /// The shell cleared these scenes locally.
+    /// The user cleared these scenes, and draw calls that have stored no step end with them.
     Clear {
+        /// The scenes, at most four.
+        scenes: Vec<SceneId>,
+    },
+    /// The shell cleared exactly these scenes on its own.
+    ClearScenes {
         /// The scenes, at most four.
         scenes: Vec<SceneId>,
     },
@@ -950,6 +955,9 @@ struct Run {
     key_digest: Option<lease::KeyDigest>,
     /// A typed turn that arrived while Claude Code was being found, until it binds or is released.
     finding: Option<availability::Finding>,
+    /// Whether the local server may still be loading its model: until the run's first output, its
+    /// deadline holds [`FIRST_OUTPUT`](crate::connections::local::FIRST_OUTPUT) more.
+    loading: bool,
     /// The round that compacted inline since the run's last admitted build.
     compacted: Option<u32>,
     /// The draw call the engine's steps stream in, once it starts.
@@ -1670,30 +1678,22 @@ impl Coordinator {
                 }
             }
             Input::Clear { scenes } => {
-                if let Some(carried) = self
-                    .current
-                    .live_mut()
-                    .and_then(|run| run.key_digest.as_mut())
-                    && carried
-                        .scenes
-                        .iter()
-                        .any(|held| scenes.contains(&held.scene))
-                {
-                    carried.revoked = true;
-                }
+                self.clears_from_key_digest(|scene| scenes.contains(&scene));
                 self.drawing_clear(scenes.clone(), &mut effects);
+                self.clear(&scenes, &mut effects);
+            }
+            Input::ClearScenes { scenes } => {
+                self.clears_from_key_digest(|scene| scenes.contains(&scene));
+                let input = crate::drawing::Input::ClearScenes {
+                    scenes: scenes.clone(),
+                };
+                self.drawing_input(input, &mut effects)?;
                 self.clear(&scenes, &mut effects);
             }
             Input::ScenesCleared { scenes, ok: true } => self.cleared(&scenes),
             Input::ScenesCleared { scenes, ok: false } => self.clear_failed(&scenes),
             Input::ClearVisible => {
-                if let Some(carried) = self
-                    .current
-                    .live_mut()
-                    .and_then(|run| run.key_digest.as_mut())
-                {
-                    carried.revoked = true;
-                }
+                self.clears_from_key_digest(|_| true);
                 self.drawing_input(crate::drawing::Input::ClearVisible, &mut effects)?;
                 self.clear_visible(&mut effects);
             }
@@ -2082,7 +2082,7 @@ impl Coordinator {
             .map(|hold| hold.arrived.clone())
             .or(typed.clone().map(|(arrived, _)| arrived))
             .unwrap_or_else(|| self.arrived_now());
-        let local = arrived.local();
+        let local = self.local_for(&arrived);
         let local_screen = |tag| {
             screen.as_ref().is_some_and(|screen| {
                 screen.route
@@ -2201,6 +2201,7 @@ impl Coordinator {
             picture_recipient: None,
             key_digest: None,
             finding,
+            loading: false,
             compacted: None,
             draw: None,
             draw_calls: Vec::new(),

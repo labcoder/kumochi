@@ -165,8 +165,14 @@ pub enum Input {
         /// The cut at the last activated revision.
         cut: StopCut,
     },
-    /// The user cleared these scenes; ids the drawing system doesn't hold are ignored.
+    /// The user cleared these scenes, and calls that have stored no step end with them; ids the
+    /// drawing system doesn't hold are ignored.
     Clear {
+        /// The scenes.
+        scenes: Vec<SceneId>,
+    },
+    /// The shell cleared exactly these scenes on its own; every other call goes on.
+    ClearScenes {
         /// The scenes.
         scenes: Vec<SceneId>,
     },
@@ -228,6 +234,8 @@ pub struct Output {
     pub effects: Vec<Effect>,
     /// Calls that ended.
     pub calls: Vec<CallEnd>,
+    /// Scenes whose card the user closed, as a digest could list them just before.
+    pub(crate) dismissed: Vec<PrivateScene>,
 }
 
 /// The drawing system's state.
@@ -408,6 +416,8 @@ enum Wait {
         step: Box<StepWait>,
         write: Write,
         cancel: Arc<AtomicBool>,
+        /// A new scene's first step, laid out and ready to write once no clear is owed.
+        held: bool,
     },
 }
 
@@ -664,6 +674,7 @@ impl Drawing {
                 }
             }
             Input::Clear { scenes } => self.clear(&scenes, &mut out),
+            Input::ClearScenes { scenes } => self.clear_scenes(&scenes, &mut out),
             Input::Dismiss {
                 scene,
                 revision,
@@ -690,6 +701,7 @@ impl Drawing {
             Input::Written { serial, reply } => self.written(serial, reply, &mut out)?,
             Input::Prepared { serial, outcome } => self.prepared(serial, outcome, &mut out)?,
         }
+        self.release_held(&mut out);
         self.pump(&mut out);
         self.release_left(&mut out);
         Ok(out)
@@ -854,11 +866,12 @@ impl Drawing {
         self.pending.is_none() && self.queue.is_empty()
     }
 
-    /// A write is in the store; an owed cut whose write failed isn't.
+    /// A write is in the store or a step is being laid out; an owed cut whose write failed isn't,
+    /// nor is a laid-out step waiting for an owed clear.
     pub fn in_flight(&self) -> bool {
-        self.pending
-            .as_ref()
-            .is_some_and(|pending| pending.in_flight)
+        self.pending.as_ref().is_some_and(|pending| {
+            pending.in_flight && !matches!(pending.wait, Wait::Prepare { held: true, .. })
+        })
     }
 
     /// A cut is in the store or owed to it, so the shared retry backoff must keep growing.
@@ -879,6 +892,7 @@ impl Drawing {
         let mut out = Output::default();
         if self.clearing != pending {
             self.clearing = pending;
+            self.release_held(&mut out);
             self.pump(&mut out);
         }
         out
@@ -1044,6 +1058,7 @@ impl fmt::Debug for Input {
             Self::ReadyWait => "ReadyWait",
             Self::StepFailed { .. } => "StepFailed",
             Self::Clear { .. } => "Clear",
+            Self::ClearScenes { .. } => "ClearScenes",
             Self::Dismiss { .. } => "Dismiss",
             Self::SceneFailed { .. } => "SceneFailed",
             Self::SceneSkipped { .. } => "SceneSkipped",

@@ -4250,7 +4250,6 @@ dependencies = [
  "yasna",
  "zeroize",
  "zip",
- "zune-jpeg 0.5.15",
 ]
 
 [[package]]
@@ -4271,6 +4270,7 @@ dependencies = [
  "kumochi-storage",
  "tracing",
  "windows-sys 0.61.2",
+ "zeroize",
 ]
 
 [[package]]
@@ -4396,6 +4396,8 @@ dependencies = [
  "objc2-core-graphics",
  "objc2-foundation 0.3.2",
  "roxmltree 0.21.2",
+ "simplecss",
+ "svgtypes 0.16.1",
  "thiserror 2.0.21",
  "tracing",
  "tracing-appender",
@@ -4442,6 +4444,15 @@ dependencies = [
  "tracing",
  "windows-sys 0.61.2",
  "zeroize",
+]
+
+[[package]]
+name = "kumochi-svg-draw"
+version = "0.1.2"
+dependencies = [
+ "log",
+ "resvg 0.46.0",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

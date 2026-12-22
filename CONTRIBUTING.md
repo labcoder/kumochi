@@ -21,6 +21,7 @@ crates/protocol/   shared data: Secret, and constants.rs (every product name)
 crates/scene/      the drawing format, validator and layout
 crates/brain/      bin kumochid: the headless process
 crates/attach-seal/ attachment sealing: untrusted image bytes to a bounded JPEG, no shell runtime
+crates/svg-draw/   SVG drawing: a checked SVG to bounded pixels, and the drawing worker's exchange
 crates/shell-core/ what the shell knows and decides; no UI framework in its tree
 crates/render/     the drawing renderer: mesh, frame records, wgpu draw into an image; no UI crate
 crates/shell/      bin kumochi: the GPUI app

@@ -280,6 +280,10 @@ fn clear_drawing(scene_ids: Vec<SceneId>) -> ControlToBrain {
     ControlToBrain::ClearDrawing { scene_ids }
 }
 
+fn clear_scenes(scene_ids: Vec<SceneId>) -> ControlToBrain {
+    ControlToBrain::ClearScenes { scene_ids }
+}
+
 fn ms(now: Instant, millis: u64) -> Instant {
     now + Duration::from_millis(millis)
 }
@@ -323,7 +327,7 @@ fn a_clear_without_a_durable_ack_is_resent_when_membership_returns() {
     let effects = mirror
         .described(GENERATION + 1, &scenes, now)
         .expect("membership");
-    assert_eq!(controls(&effects), [&clear_drawing(vec![LIVE])]);
+    assert_eq!(controls(&effects), [&clear_scenes(vec![LIVE])]);
     assert!(!mirror.holds_scenes());
 }
 
@@ -666,7 +670,7 @@ fn a_cut_past_the_rest_s_bound_still_clears_the_scene() {
         revealed: Bounded::new(revealed).expect("two handles"),
     };
     let effects = acknowledge(&mut presenter, LIVE, 2, cut, now).expect("a cut the brain applied");
-    assert_eq!(controls(&effects), [&clear_drawing(vec![LIVE])]);
+    assert_eq!(controls(&effects), [&clear_scenes(vec![LIVE])]);
     assert!(presenter.scenes.is_empty());
 }
 
@@ -703,7 +707,7 @@ fn a_recovered_scene_that_fails_is_cleared_while_the_others_recover() {
     let effects = presenter
         .completed(job.run(&mut Shaper), ms(now, 20))
         .expect("the batch");
-    assert_eq!(controls(&effects), [&clear_drawing(vec![bad])]);
+    assert_eq!(controls(&effects), [&clear_scenes(vec![bad])]);
     let effects = presenter.stop(RUN, ms(now, 30)).expect("a stop");
     assert_eq!(controls(&effects), [&stop_scenes(vec![kept(good)])]);
 }
@@ -714,7 +718,7 @@ fn the_recovery_deadline_clears_the_batch_and_its_late_answer_installs_nothing()
     let (mut presenter, now, job) = recovering(vec![(recovered, rect("r"))]);
     assert_eq!(presenter.deadline(), Some(ms(now, 2_000)));
     let effects = presenter.tick(ms(now, 2_000)).expect("a tick");
-    assert_eq!(controls(&effects), [&clear_drawing(vec![recovered])]);
+    assert_eq!(controls(&effects), [&clear_scenes(vec![recovered])]);
     assert!(job.cancelled());
     let late = presenter
         .completed(job.run(&mut Shaper), ms(now, 2_500))
@@ -945,7 +949,7 @@ fn a_slot_freed_at_or_after_a_waiting_recovery_s_deadline_clears_its_batch() {
             .expect("a stale answer");
         assert_eq!(
             controls(&effects),
-            [&clear_drawing(vec![recovered])],
+            [&clear_scenes(vec![recovered])],
             "a slot freed at {at} ms"
         );
         assert!(
@@ -969,7 +973,7 @@ fn a_recovery_answer_at_or_after_its_deadline_installs_nothing_even_before_the_w
             .expect("a late batch");
         assert_eq!(
             controls(&effects),
-            [&clear_drawing(vec![recovered])],
+            [&clear_scenes(vec![recovered])],
             "an answer at {at} ms"
         );
         assert!(!presenter.holds_scenes(), "an answer at {at} ms");
@@ -980,7 +984,7 @@ fn a_recovery_answer_at_or_after_its_deadline_installs_nothing_even_before_the_w
 fn a_recovery_still_waiting_for_a_worker_slot_at_its_deadline_clears_its_batch() {
     let (mut presenter, now, _zombies, recovered) = recovering_exhausted();
     let effects = presenter.tick(ms(now, 2_000)).expect("a tick");
-    assert_eq!(controls(&effects), [&clear_drawing(vec![recovered])]);
+    assert_eq!(controls(&effects), [&clear_scenes(vec![recovered])]);
     assert!(
         effects
             .iter()

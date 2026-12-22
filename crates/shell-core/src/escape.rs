@@ -317,22 +317,34 @@ pub fn clear(runs: &mut Runs, presenter: &Presenter) -> Cleared {
 pub(crate) fn app_switched(
     runs: &mut Runs,
     presenter: &mut Presenter,
+    at: Instant,
     now: Instant,
 ) -> Result<Vec<Effect>, Broken> {
-    // shortcut: the brain's `ClearDrawing` also interrupts calls not yet bound to a scene, so
-    // this named clear is not selective end to end. RP4 activation waits for OSC-1658's
-    // named-only control, covering both automatic origins and reconnect replay.
-    let mut effects = presenter.app_switched(now)?;
+    let effects = presenter.app_switched(at, now)?;
+    Ok(release_cleared(runs, effects))
+}
+
+/// [`app_switched`]'s clear for what a later receipt says was on screen by then.
+pub(crate) fn clear_left_over(
+    runs: &mut Runs,
+    presenter: &mut Presenter,
+    now: Instant,
+) -> Result<Vec<Effect>, Broken> {
+    let effects = presenter.clear_left_over(now)?;
+    Ok(release_cleared(runs, effects))
+}
+
+fn release_cleared(runs: &mut Runs, mut effects: Vec<Effect>) -> Vec<Effect> {
     let mut credit = 0;
     for effect in &effects {
-        if let Effect::Control(ControlToBrain::ClearDrawing { scene_ids }) = effect {
+        if let Effect::Control(ControlToBrain::ClearScenes { scene_ids }) = effect {
             credit += runs.remove_scenes(scene_ids);
         }
     }
     if credit > 0 {
         effects.insert(0, Effect::Credit(credit));
     }
-    Ok(effects)
+    effects
 }
 
 /// One exact run's stop at the presenter, for a press or a hold that names that run.
@@ -830,7 +842,8 @@ mod tests {
         };
         runs.apply_data(frame, 40);
         begin(&mut presenter, SceneId(8), now);
-        let effects = app_switched(&mut runs, &mut presenter, now).expect("a switch");
+        let effects =
+            app_switched(&mut runs, &mut presenter, Instant::now(), now).expect("a switch");
         assert!(effects.is_empty());
         assert_eq!(runs.escape_scenes(), Some([Some(MARKED), None, None, None]));
         assert_eq!(scene_ids(&presenter), [SceneId(8)]);
@@ -850,12 +863,15 @@ mod tests {
                 .expect("prepared");
             presenter.advance(GENERATION, now).expect("activate");
             assert!(presenter.sample_at(now).expect("sample").0.visible);
-            presenter.frames().borrow_mut().shown = true;
+            let frames = presenter.frames();
+            frames.borrow_mut().shown = true;
+            assert!(!frames.borrow().paint(|_, _| Ok::<_, ()>(())));
             assert_eq!(presenter.on_screen(), [Some(scene), None, None, None]);
         };
         draw(&mut presenter, MARKED);
-        let effects = app_switched(&mut runs, &mut presenter, now).expect("a switch");
-        let clear = ControlToBrain::ClearDrawing {
+        let effects =
+            app_switched(&mut runs, &mut presenter, Instant::now(), now).expect("a switch");
+        let clear = ControlToBrain::ClearScenes {
             scene_ids: vec![MARKED],
         };
         assert_eq!(effects.len(), 1);

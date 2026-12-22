@@ -161,6 +161,22 @@ impl Job {
     /// Fails when the OS refuses the query.
     #[cfg(feature = "test-support")]
     pub fn memory_cap(&self) -> io::Result<Option<usize>> {
+        let limits = self.extended_limits()?;
+        let capped = limits.BasicLimitInformation.LimitFlags & JOB_OBJECT_LIMIT_JOB_MEMORY != 0;
+        Ok(capped.then_some(limits.JobMemoryLimit))
+    }
+
+    /// The most this job's processes have committed at once, so far.
+    ///
+    /// # Errors
+    /// Fails when the OS refuses the query.
+    #[cfg(feature = "test-support")]
+    pub fn peak_memory(&self) -> io::Result<usize> {
+        Ok(self.extended_limits()?.PeakJobMemoryUsed)
+    }
+
+    #[cfg(feature = "test-support")]
+    fn extended_limits(&self) -> io::Result<JOBOBJECT_EXTENDED_LIMIT_INFORMATION> {
         let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
         // SAFETY: `limits` is the struct this information class expects, with its true size.
         let ok = unsafe {
@@ -175,8 +191,7 @@ impl Job {
         if ok == FALSE {
             return Err(io::Error::last_os_error());
         }
-        let capped = limits.BasicLimitInformation.LimitFlags & JOB_OBJECT_LIMIT_JOB_MEMORY != 0;
-        Ok(capped.then_some(limits.JobMemoryLimit))
+        Ok(limits)
     }
 
     /// Whether `process` runs in this job or a job nested in it.
@@ -245,7 +260,7 @@ impl Job {
     /// # Errors
     /// Fails when pipes or the process can't be created or configured, or a job was shut down.
     pub fn spawn_piped(exe: &Path, arg: &str, jobs: &[&Self]) -> io::Result<(Helper, ChildPipes)> {
-        Self::piped(exe, arg, jobs, None)
+        Self::piped(exe, arg, jobs, None, crate::spawn_lock())
     }
 
     /// As [`Job::spawn_piped`], in `container` with no capabilities, so the OS refuses it every
@@ -259,17 +274,33 @@ impl Job {
         jobs: &[&Self],
         container: &Container,
     ) -> io::Result<(Helper, ChildPipes)> {
-        Self::piped(exe, arg, jobs, Some(container))
+        Self::piped(exe, arg, jobs, Some(container), crate::spawn_lock())
     }
 
+    /// [`Job::spawn_contained`], waiting for the spawn lock only while `remaining` gives time
+    /// left.
+    ///
+    /// # Errors
+    /// As [`Job::spawn_piped`], and `Interrupted` once `remaining` gives none.
+    pub fn spawn_contained_until(
+        exe: &Path,
+        arg: &str,
+        jobs: &[&Self],
+        container: &Container,
+        remaining: &dyn Fn() -> Option<std::time::Duration>,
+    ) -> io::Result<(Helper, ChildPipes)> {
+        let spawning = crate::spawn_lock_until(remaining)?;
+        Self::piped(exe, arg, jobs, Some(container), spawning)
+    }
+
+    /// Taking `spawning` first makes it drop last, after the child ends, on every error path too.
     fn piped(
         exe: &Path,
         arg: &str,
         jobs: &[&Self],
         container: Option<&Container>,
+        spawning: std::sync::MutexGuard<'static, ()>,
     ) -> io::Result<(Helper, ChildPipes)> {
-        // Taken first so it drops last, after the child ends, on every error path too.
-        let spawning = crate::spawn_lock();
         let (child_stdin, stdin) = anonymous_pipe()?;
         let (stdout, child_stdout) = anonymous_pipe()?;
         let inherited = [child_stdin.as_raw_handle(), child_stdout.as_raw_handle()];

@@ -6,6 +6,7 @@
 use std::{
     cell::{Cell, RefCell},
     marker::PhantomData,
+    ops::ControlFlow,
     time::Instant,
 };
 
@@ -16,7 +17,7 @@ use objc2_core_graphics::{CGDisplayCopyDisplayMode, CGDisplayMode, CGMainDisplay
 use objc2_quartz_core::{CAMetalLayer, CATransaction};
 
 use super::{
-    hosts::{self, Op, Opener, Posted, Remote, Reply},
+    hosts::{self, Op, Opener, Posted, Remote, Reply, Retirement},
     panel::{self, Handed},
 };
 use crate::limits::MAIN_OP_DEADLINE;
@@ -194,6 +195,7 @@ pub(crate) struct Window {
     visual: Visual,
     opened: Opened,
     gone: bool,
+    retiring: Option<Retirement>,
     screens: Cell<u64>,
 }
 
@@ -219,6 +221,7 @@ impl Window {
             visual,
             opened,
             gone: false,
+            retiring: None,
             screens: unread(screens),
         })
     }
@@ -298,9 +301,31 @@ impl Window {
     /// final: every later call answers true and posts nothing.
     pub(crate) fn destroy(&mut self) -> bool {
         if !self.gone {
-            self.gone =
-                STAGE.with_borrow_mut(|remote| remote.destroy(Instant::now() + MAIN_OP_DEADLINE));
+            self.gone = STAGE.with_borrow_mut(|remote| match self.retiring.take() {
+                Some(pending) => remote.wait_destroy(pending),
+                None => remote.destroy(Instant::now() + MAIN_OP_DEADLINE),
+            });
         }
         self.gone
+    }
+
+    /// Posts the final destroy once and takes its proof on a later stage turn. Main wakes the
+    /// stage when the answer is ready; an unanswered request reports when it is due.
+    pub(crate) fn retire(&mut self, now: Instant) -> ControlFlow<bool, Instant> {
+        if self.gone {
+            return ControlFlow::Break(true);
+        }
+        STAGE.with_borrow_mut(|remote| {
+            let pending = *self
+                .retiring
+                .get_or_insert_with(|| remote.begin_destroy(now + MAIN_OP_DEADLINE));
+            if let Some(gone) = remote.poll_destroy(pending) {
+                self.retiring = None;
+                self.gone = gone;
+                ControlFlow::Break(gone)
+            } else {
+                ControlFlow::Continue(pending.until)
+            }
+        })
     }
 }

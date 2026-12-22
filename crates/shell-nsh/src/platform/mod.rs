@@ -403,10 +403,11 @@ pub(crate) trait Watch {
     /// Ends the screen watch.
     fn screen_shutdown();
 
-    /// Starts watching for fullscreen on the primary display.
-    fn fullscreen_start();
+    /// Starts watching the window in front: which app it belongs to, and whether it's fullscreen on
+    /// the primary display.
+    fn fullscreen_start(route: &Sender<NativeEvent>);
 
-    /// Stops watching for fullscreen.
+    /// Stops watching the window in front.
     fn fullscreen_stop() -> Option<Self::Summary>;
 
     /// Tells `route` the richest backdrop the system can draw, now and at each change.
@@ -444,6 +445,9 @@ pub(crate) trait Timers {
 
 /// The system's own color scheme, which drawings under Match system take.
 pub(crate) trait Scheme {
+    /// Whether text fields paint the theme's `selection`, for a system whose own ignores the look.
+    const THEMED_SELECTION: bool = true;
+
     /// Whether the system's apps are dark now, whatever look the app's windows show; any thread.
     fn system_dark() -> bool;
 }

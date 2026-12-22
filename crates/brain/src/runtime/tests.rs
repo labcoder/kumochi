@@ -53,6 +53,8 @@ pub(super) mod holds;
 mod jobs;
 #[path = "lease_tests.rs"]
 mod leases;
+#[path = "local_turn_tests.rs"]
+mod local_turns;
 #[path = "loop_tests.rs"]
 mod loops;
 #[path = "page_tests.rs"]
@@ -367,6 +369,33 @@ fn speech_controls_reach_the_coordinator_and_an_output_rate_out_of_bounds_ends_t
 }
 
 #[test]
+fn a_users_clear_and_a_named_one_reach_their_own_inputs_within_the_same_cap() {
+    use kumochi_protocol::message::{MAX_VISIBLE_SCENES, SceneId};
+    let four = vec![SceneId(1); MAX_VISIBLE_SCENES];
+    let five = vec![SceneId(1); MAX_VISIBLE_SCENES + 1];
+    let over = Err(super::Ended::Broken(
+        "more scenes cleared than can be visible",
+    ));
+    for (scene_ids, asked, named) in [
+        (
+            four.clone(),
+            Ok(Some(Input::Clear {
+                scenes: four.clone(),
+            })),
+            Ok(Some(Input::ClearScenes { scenes: four })),
+        ),
+        (five, over.clone(), over),
+    ] {
+        let clear = ControlToBrain::ClearDrawing {
+            scene_ids: scene_ids.clone(),
+        };
+        assert_eq!(super::controls::control_input(clear), asked);
+        let clear = ControlToBrain::ClearScenes { scene_ids };
+        assert_eq!(super::controls::control_input(clear), named);
+    }
+}
+
+#[test]
 fn scene_v1_control_reaches_the_canonical_drawing_consumer() {
     use kumochi_protocol::message::{SceneCuts, SceneFailure};
     let cut = kumochi_protocol::message::SceneCut {
@@ -586,6 +615,7 @@ impl<S: AsyncRead + AsyncWrite> Shell<S> {
                 Some(
                     ControlToShell::Account(_)
                     | ControlToShell::Connections(_)
+                    | ControlToShell::LocalServer(_)
                     | ControlToShell::ScreenHolds(_),
                 ) => {}
                 other => return other,
@@ -631,6 +661,7 @@ impl<S: AsyncRead + AsyncWrite> Shell<S> {
                 ControlToShell::Settings { view, .. } => self.views.push(view),
                 ControlToShell::Account(_)
                 | ControlToShell::Connections(_)
+                | ControlToShell::LocalServer(_)
                 | ControlToShell::ScreenHolds(_) => {}
                 other => panic!("unexpected {other:?}"),
             }

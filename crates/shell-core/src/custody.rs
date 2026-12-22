@@ -81,11 +81,13 @@ pub enum Field {
     Card,
 }
 
-/// What a press sends: the field's words, the field's words with the screen, or a button's own.
+/// What a press sends: the field's words, those with the screen or an attached image, or a
+/// button's own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Plain,
     Pictured,
+    Attached,
     Canned,
 }
 
@@ -98,8 +100,8 @@ pub enum Keep {
     Held,
     /// The field still holds words already sent, untouched since; an edit releases it.
     Sent,
-    /// A pictured send came back without its screen check.
-    Unpictured,
+    /// The press isn't what it was made as: its screen check or image went, or one came.
+    Changed,
 }
 
 /// The facts a press reads but custody doesn't own, taken fresh at each decision.
@@ -297,6 +299,7 @@ pub enum Told {
         write: Option<Write>,
         /// The field that sent them, which says they came back.
         from: Field,
+        kind: Kind,
     },
 }
 
@@ -412,7 +415,18 @@ impl Custody {
         self.slot(slot).is_none_or(Slot::idle) && !self.claims.iter().any(|c| c.slot == slot)
     }
 
-    fn box_slot(&self) -> Option<SlotKey> {
+    /// The conversation `editor` is mounted on.
+    pub fn slot_of(&self, editor: EditorId) -> Option<SlotKey> {
+        (self.editors.iter().find(|m| m.editor == editor)).map(|m| m.slot)
+    }
+
+    /// Whether custody still has `slot`: a delete or an erase takes it.
+    pub fn has(&self, slot: SlotKey) -> bool {
+        self.slot(slot).is_some()
+    }
+
+    /// The conversation box presses go to.
+    pub fn box_slot(&self) -> Option<SlotKey> {
         match self.shown {
             Shown::Chat => Some(SlotKey::Kumo),
             Shown::Detail(key) => Some(key),
@@ -590,12 +604,19 @@ impl Custody {
         }
     }
 
-    /// Answers exactly the question `offer` asked, once. An offer outlives a move of the intent.
-    pub fn confirm(&mut self, source: Source, offer: &Offer, facts: &Facts<'_>) -> Pressed {
+    /// Answers exactly the question `offer` asked, once, for a press that is `kind` now. An offer
+    /// outlives a move of the intent.
+    pub fn confirm(
+        &mut self,
+        source: Source,
+        offer: &Offer,
+        kind: Kind,
+        facts: &Facts<'_>,
+    ) -> Pressed {
         if self.live(source).is_none() {
             return Pressed::Stale;
         }
-        self.answer(Some(source), offer, facts)
+        self.answer(Some(source), offer, kind, facts)
     }
 
     pub fn decline(&mut self, source: Source, offer: &Offer) {
@@ -613,7 +634,7 @@ impl Custody {
 
     /// Answers exactly the question a canned press's `offer` asked, once.
     pub fn confirm_canned(&mut self, offer: &Offer, facts: &Facts<'_>) -> Pressed {
-        self.answer(None, offer, facts)
+        self.answer(None, offer, Kind::Canned, facts)
     }
 
     pub fn decline_canned(&mut self, offer: &Offer) {
@@ -637,7 +658,13 @@ impl Custody {
         }
     }
 
-    fn answer(&mut self, source: Option<Source>, offer: &Offer, facts: &Facts<'_>) -> Pressed {
+    fn answer(
+        &mut self,
+        source: Option<Source>,
+        offer: &Offer,
+        kind: Kind,
+        facts: &Facts<'_>,
+    ) -> Pressed {
         let asked = Some((facts.turn, offer.working));
         let stands = |intent: &mut Intent| {
             intent.id == offer.id
@@ -647,9 +674,8 @@ impl Custody {
                 && facts.working == Some(offer.working)
         };
         match self.pending.take_if(stands) {
-            Some(intent) => {
-                self.decide(intent.slot, source, intent.kind, facts, asked.map(|a| a.1))
-            }
+            Some(intent) if intent.kind != kind => Pressed::Kept(Keep::Changed),
+            Some(intent) => self.decide(intent.slot, source, kind, facts, asked.map(|a| a.1)),
             None => Pressed::Stale,
         }
     }
@@ -658,6 +684,22 @@ impl Custody {
     /// words stay where they are. A question's intent waits for its own answer.
     pub fn withdraw(&mut self) {
         self.close_pending(|intent| intent.asking.is_none());
+    }
+
+    /// What `slot`'s field would send changed: a press of its words waiting or asking there ends
+    /// unsent, and one already let go is [`Self::recalled`]. A canned press has its own words, so
+    /// it stays.
+    pub fn withdraw_slot(&mut self, slot: SlotKey) {
+        self.close_pending(|intent| intent.slot == slot && intent.source.is_some());
+        if let Some(slot) = self.slot_mut(slot) {
+            slot.recall();
+        }
+    }
+
+    /// Whether what `permit`'s field would send changed since its press. Whoever waits with it
+    /// gives it back through [`Self::unsent`] instead of sending.
+    pub fn recalled(&self, permit: &Permit) -> bool {
+        self.slots.iter().any(|slot| slot.recalled(permit.id))
     }
 
     /// The pending intent, which a Stop pressed now takes back.
@@ -696,9 +738,7 @@ impl Custody {
             intent.id == id && intent.source == Some(source) && intent.asking.is_none()
         };
         match self.pending.take_if(ours) {
-            Some(intent) if intent.kind == Kind::Pictured && kind != Kind::Pictured => {
-                Pressed::Kept(Keep::Unpictured)
-            }
+            Some(intent) if intent.kind != kind => Pressed::Kept(Keep::Changed),
             Some(_) if self.addressed(mounted, facts) => {
                 self.decide(mounted.slot, Some(source), kind, facts, None)
             }
@@ -738,6 +778,14 @@ impl Custody {
             }
         }
         if slot.reserved().is_some() || self.claims.iter().any(|c| c.slot == key && c.run.is_none())
+        {
+            return Pressed::Kept(Keep::Busy);
+        }
+        // The brain holds one image a pair until its run takes it, and refuses a second.
+        if kind == Kind::Attached
+            && (self.slots.iter().any(|slot| slot.sends_image(pair))
+                || (self.claims.iter())
+                    .any(|c| c.pair == pair && c.kind == Kind::Attached && c.run.is_none()))
         {
             return Pressed::Kept(Keep::Busy);
         }

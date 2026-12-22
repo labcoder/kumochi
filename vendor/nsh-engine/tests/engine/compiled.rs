@@ -1,3 +1,4 @@
+// Modified for Kumochi: input write stamps (docs/development/shell-nsh.md).
 //! Apps end to end:
 //! one TSX file importing only `nsh`, bundled as an ES module, run on the
 //! native modules through bytecode, tapped after the idle GC.
@@ -1348,6 +1349,7 @@ fn inputs_report_their_text_size_as_it_changes() {
             EventPayload::Text {
                 text: text.into(),
                 count: count as u32 + 1,
+                stamp: 0,
             },
         );
         last = wait(&last).1;
@@ -2193,6 +2195,7 @@ fn inputs_and_list_slots() {
         EventPayload::Text {
             text: "hi".into(),
             count: 1,
+            stamp: 0,
         },
     );
     next(&rx, |b| text_id(b, "change hi").is_some());
@@ -2202,6 +2205,7 @@ fn inputs_and_list_slots() {
         EventPayload::Text {
             text: "hi".into(),
             count: 1,
+            stamp: 0,
         },
     );
     next(&rx, |b| text_id(b, "submit hi").is_some());

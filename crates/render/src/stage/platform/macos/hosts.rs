@@ -10,20 +10,24 @@ use std::{
     cell::RefCell,
     ptr,
     sync::{
-        Arc, Condvar, Mutex, OnceLock, PoisonError,
+        Arc, Condvar, Mutex, OnceLock, PoisonError, TryLockError,
         atomic::{self, AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
 };
 
-use dispatch2::{DispatchQueue, DispatchRetained, DispatchSemaphore};
+use dispatch2::{DispatchQueue, DispatchRetained, DispatchSemaphore, DispatchTime};
 use kumochi_protocol::geometry::WindowRef;
 use objc2::MainThreadMarker;
 
 use crate::stage::Stack;
 
+use super::panel::wake_event_loop;
+
 #[cfg(test)]
 mod tests;
+
+const PROOF_INTERVAL: Duration = Duration::from_millis(8);
 
 /// What main does to one host's panel.
 pub(crate) trait Panel {
@@ -58,8 +62,8 @@ pub(crate) enum Op {
     Stack(Option<WindowRef>),
     /// Takes the panel off screen.
     Hide,
-    /// Closes the panel; never dropped, so a retire always gets its answer.
-    Destroy,
+    /// Closes the panel and proves it gone before this deadline.
+    Destroy(Instant),
 }
 
 /// Main's answer to one op.
@@ -140,6 +144,24 @@ impl Lane {
         self.answered.notify_all();
     }
 
+    fn destroyed(&self, ticket: u64, reply: Reply, until: Instant) {
+        let mut answer = self.answer.lock().unwrap_or_else(PoisonError::into_inner);
+        if answer.is_some_and(|(kept, _)| kept > ticket) {
+            return;
+        }
+        let timely = if Instant::now() <= until {
+            reply
+        } else {
+            Reply::Ran(false)
+        };
+        *answer = Some((ticket, timely));
+        drop(answer);
+        self.answered.notify_all();
+        self.noted(|wake| {
+            wake.signal();
+        });
+    }
+
     /// Keeps what main read of `generation`'s host, then hands the stage's semaphore to `signal`
     /// once its wait has taken the lane, so the stage reads the write after it wakes.
     #[expect(
@@ -181,6 +203,13 @@ pub(crate) struct Remote<P> {
     lane: Arc<Lane>,
     generation: u64,
     ticket: u64,
+}
+
+/// The one `Destroy` a stage is waiting to prove.
+#[derive(Clone, Copy)]
+pub(super) struct Retirement {
+    ticket: u64,
+    pub(super) until: Instant,
 }
 
 impl<P: Fn(Posted)> Remote<P> {
@@ -251,8 +280,8 @@ impl<P: Fn(Posted)> Remote<P> {
     /// Retires the current generation and waits until `until` at most for main to find no panel
     /// of it. False when main answers otherwise or not in time.
     pub(crate) fn destroy(&mut self, until: Instant) -> bool {
-        let ticket = self.retire();
-        self.wait(ticket, until) == Some(Reply::Gone)
+        let pending = self.begin_destroy(until);
+        self.wait_destroy(pending)
     }
 
     /// Posts `op` on the current generation; its ticket.
@@ -268,10 +297,38 @@ impl<P: Fn(Posted)> Remote<P> {
     }
 
     /// Raises the watermark to the current generation, so main drops its ops still queued, then
-    /// posts its `Destroy`; its ticket.
-    fn retire(&mut self) -> u64 {
+    /// posts its `Destroy` without waiting for the proof.
+    pub(super) fn begin_destroy(&mut self, until: Instant) -> Retirement {
         self.lane.retired.store(self.generation, Ordering::Release);
-        self.send(Op::Destroy)
+        Retirement {
+            ticket: self.send(Op::Destroy(until)),
+            until,
+        }
+    }
+
+    pub(super) fn poll_destroy(&self, pending: Retirement) -> Option<bool> {
+        let answer = match self.lane.answer.try_lock() {
+            Ok(answer) => *answer,
+            Err(TryLockError::Poisoned(answer)) => *answer.into_inner(),
+            Err(TryLockError::WouldBlock) => None,
+        };
+        if let Some((ticket, reply)) = answer
+            && ticket == pending.ticket
+        {
+            Some(reply == Reply::Gone)
+        } else {
+            (Instant::now() >= pending.until).then_some(false)
+        }
+    }
+
+    pub(super) fn wait_destroy(&self, pending: Retirement) -> bool {
+        self.wait(pending.ticket, pending.until) == Some(Reply::Gone)
+    }
+
+    #[cfg(test)]
+    fn retire(&mut self) -> u64 {
+        self.begin_destroy(Instant::now() + Duration::from_secs(5))
+            .ticket
     }
 
     /// The answer to `ticket`, waiting until `until` at most. An answer to another ticket is
@@ -318,9 +375,8 @@ pub(crate) struct Hosts {
 }
 
 impl Hosts {
-    /// Runs one op main took from its queue, and answers it in its lane. A dropped op answers
-    /// `Gone` when main holds no panel of its generation, and `Ran(false)` while it holds one.
-    pub(crate) fn run(&mut self, mtm: MainThreadMarker, posted: Posted) {
+    /// Runs one op and answers it, or hands a `Destroy` back to recheck later on main.
+    pub(crate) fn run(&mut self, mtm: MainThreadMarker, posted: Posted) -> Option<Posted> {
         let Posted {
             lane,
             generation,
@@ -338,17 +394,28 @@ impl Hosts {
                 .map(|entry| (at, entry))
         });
         let reply = match op {
-            Op::Destroy => Some(match held {
-                Some((at, entry)) => {
-                    if entry.panel.close() {
-                        self.entries.swap_remove(at);
-                        Reply::Gone
-                    } else {
-                        Reply::Ran(false)
+            Op::Destroy(until) => {
+                let reply = match held {
+                    Some((at, entry)) => {
+                        if entry.panel.close() {
+                            self.entries.swap_remove(at);
+                            Reply::Gone
+                        } else if Instant::now() < until {
+                            return Some(Posted {
+                                lane,
+                                generation,
+                                ticket,
+                                op,
+                            });
+                        } else {
+                            Reply::Ran(false)
+                        }
                     }
-                }
-                None => Reply::Gone,
-            }),
+                    None => Reply::Gone,
+                };
+                lane.destroyed(ticket, reply, until);
+                return None;
+            }
             _ if self.quit || generation <= lane.retired.load(Ordering::Acquire) => {
                 Some(held.map_or(Reply::Gone, |_| Reply::Ran(false)))
             }
@@ -380,6 +447,7 @@ impl Hosts {
         if let Some(reply) = reply {
             lane.answer(ticket, reply);
         }
+        None
     }
 
     /// Makes `generation`'s panel for `lane`; whether it did.
@@ -417,11 +485,32 @@ thread_local! {
 /// Hands `posted` to main's queue, where the registry runs it. Main's queue runs on main, so the
 /// marker is always there; were it not, the op would be dropped unanswered, as a late one is.
 pub(crate) fn post(posted: Posted) {
-    DispatchQueue::main().exec_async(move || {
-        if let Some(mtm) = MainThreadMarker::new() {
-            HOSTS.with_borrow_mut(|hosts| hosts.run(mtm, posted));
-        }
-    });
+    DispatchQueue::main().exec_async(move || run_on_main(posted, true));
+}
+
+#[expect(
+    clippy::fn_params_excessive_bools,
+    reason = "only the first main turn asks for an AppKit wake"
+)]
+fn run_on_main(posted: Posted, first: bool) {
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    let Some(again) = HOSTS.with_borrow_mut(|hosts| hosts.run(mtm, posted)) else {
+        return;
+    };
+    let Op::Destroy(until) = again.op else {
+        return;
+    };
+    if first {
+        wake_event_loop(mtm);
+    }
+    let left = until.saturating_duration_since(Instant::now());
+    if let Ok(when) = DispatchTime::try_from(left.min(PROOF_INTERVAL)) {
+        DispatchQueue::main()
+            .after(when, move || run_on_main(again, false))
+            .ok();
+    }
 }
 
 /// At quit, on main: closes every host panel synchronously, and drops every op still queued for

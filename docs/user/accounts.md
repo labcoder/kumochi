@@ -214,6 +214,9 @@ the deletion. You can't use the profile until deletion finishes. Closing that wi
 included, quits Kumochi; the deletion continues the next time you open Kumochi. If it can't
 finish, the window lists what's still to clear and offers **Try again**.
 
+Stop any answer that's still running first. While one is, nothing is deleted, and Kumochi says so;
+stop it, then reopen Kumochi and delete again.
+
 When it's done, Welcome's first step opens with a receipt: "This profile's local data was
 deleted." To sign out of a provider yourself, use its portal to review or end your
 sessions with that provider. If saved sign-ins that this profile didn't create were left in

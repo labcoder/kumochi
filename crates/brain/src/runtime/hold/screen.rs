@@ -629,7 +629,8 @@ impl crate::runtime::Brain {
         &self,
         recipient: Option<(ConnectionKind, &ModelSlug)>,
     ) -> ScreenHolds {
-        self.picture_gate(
+        crate::runtime::screen_gate::picture_gate(
+            &self.coordinator,
             recipient,
             self.holds.can_capture_display(),
             self.show_screen_enabled(),

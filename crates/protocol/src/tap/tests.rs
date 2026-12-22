@@ -108,7 +108,7 @@ fn a_refusal_with_an_appended_key_reads_whole_and_an_older_reader_shows_it_undec
     // A catalog that ends before this tag refuses it the same way as any later one, so the
     // record is still read and only its fields are lost.
     let mut unread = payload;
-    unread[1] = 67;
+    unread[1] = u8::try_from(ErrorKey::ALL.len()).expect("a one-byte tag");
     let unread = Record {
         payload: Some(unread),
         ..record.clone()
@@ -122,6 +122,41 @@ fn a_refusal_with_an_appended_key_reads_whole_and_an_older_reader_shows_it_undec
     read_header(&mut file).expect("header");
     assert_eq!(read(&mut file).expect("reads"), Some(record));
     assert_eq!(read(&mut file).expect("reads"), Some(unread));
+    assert_eq!(read(&mut file).expect("clean end"), None);
+}
+
+#[test]
+fn a_named_clear_appends_a_recorded_tag_and_an_older_reader_shows_it_undecoded() {
+    use crate::message::{MAX_VISIBLE_SCENES, SceneId};
+
+    let clear = ControlToBrain::ClearScenes {
+        scene_ids: vec![SceneId(u64::MAX); MAX_VISIBLE_SCENES],
+    };
+    let frame = crate::frame::encode(&clear, Pipe::Control).expect("fits the pipe's cap");
+    assert_eq!(
+        crate::frame::read(&mut frame.as_slice(), Pipe::Control).expect("reads one frame"),
+        Some(clear.clone())
+    );
+    let record = record(Direction::ToBrain, &clear);
+    let payload = record.payload.clone().expect("only scene ids");
+    assert_eq!(payload[..2], [50, 4]);
+    assert_eq!(record.describe(), format!("{clear:?}"));
+
+    // A reader whose catalog ends before this tag refuses it as this one refuses the next.
+    let mut unread = payload;
+    unread[0] = 51;
+    let unread = Record {
+        payload: Some(unread),
+        ..record.clone()
+    };
+    assert_eq!(
+        unread.describe(),
+        format!("undecodable {} bytes: malformed message", unread.len)
+    );
+    let mut file = std::io::Cursor::new(recording(&[unread.clone(), record.clone()]));
+    read_header(&mut file).expect("header");
+    assert_eq!(read(&mut file).expect("reads"), Some(unread));
+    assert_eq!(read(&mut file).expect("reads on"), Some(record));
     assert_eq!(read(&mut file).expect("clean end"), None);
 }
 

@@ -154,6 +154,14 @@ pub enum ErrorKey {
     /// The answer was stopped once its attached image could no longer go to its model, after a
     /// send may already have carried it. Appended.
     ImageStopped,
+    /// The answer was stopped because showing the screen turned off under it, after a send may
+    /// already have carried its attached image. Appended.
+    ImageScreenOff,
+    /// Nothing accepts connections where the model server on this computer should be. Appended.
+    LocalNotAnswering,
+    /// The model a task was set to isn't the one the model server on this computer serves now, or
+    /// the server doesn't list it. Appended.
+    LocalModelGone,
 }
 
 macro_rules! catalog {
@@ -249,6 +257,11 @@ impl ErrorKey {
         ImageModelCantSee,
         ImageUnavailable,
         ImageStopped,
+        ImageScreenOff,
+
+        // This computer's newest
+        LocalNotAnswering,
+        LocalModelGone,
     }
 }
 

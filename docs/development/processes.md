@@ -273,7 +273,9 @@ brain's. A profile is per user, so `Container::open` serializes a process's own 
 and tries again every 50 ms for up to 2 s when creating the profile or finding its folder fails,
 as it can while another process makes or deletes the same one. A half-made profile has answered
 with at least six codes, so any failure at those two steps counts; one that outlasts the 2 s logs
-the step and code, and nothing else.
+the step and code, and nothing else. `Container::open_until` and `Job::spawn_contained_until`
+wait for that lock, a half-made profile and the spawn lock only while a caller's time is left,
+and are `Interrupted` after.
 
 - **The brain job** has `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, and only the brain holds its handle.
   When the brain exits or is killed, Windows ends everything in it.
@@ -343,6 +345,11 @@ the step and code, and nothing else.
 
 ### Reading a picked file
 
+The shell holds a picked image's bytes, and later its sealed JPEG, in `kumochi_process::ExcludedBytes`:
+one exact allocation, registered for dump exclusion as screen.md describes before anything is
+written to it. Dropping it, on every exit, wipes the bytes while they're still excluded, then ends
+the exclusion, then frees them; `DumpExclusion::end` asserts the wipe in debug builds.
+
 `shell-core::attach::seal_file` reads the file the user picked and seals it in the worker below.
 It blocks, so it runs off the UI thread:
 
@@ -355,20 +362,25 @@ It blocks, so it runs off the UI thread:
   fetch a placeholder's content, and checked again on the handle, whose checks also refuse a
   device. The length comes from that handle.
 - A length over 25 MiB is `InputTooLarge`, and an empty file `UnsupportedFormat`, before anything
-  is read. It reads exactly that many bytes, 64 KiB at a time, into a buffer zeroed on drop,
+  is read. It reads exactly that many bytes, 64 KiB at a time, into one `ExcludedBytes` buffer,
   checking the deadline between reads, then reads once more. A file that ends early, or has more
   below the cap, changed while it was read and is `Unreadable(Changed)`; more at the cap is
   `InputTooLarge`.
 - The open and the reads run on their own thread, which opens nothing once the deadline has
-  passed, and the caller waits for it only until the deadline. Then that thread's blocking open
-  or read is cancelled (`CancelSynchronousIo` on Windows) and the caller gets `TimedOut` at once.
+  passed or the seal was cancelled, and the caller waits for it only until then. Then that
+  thread's blocking open or read is cancelled (`CancelSynchronousIo` on Windows), again every
+  10 ms for up to 50 ms until the thread ends, since a cancel between two calls finds nothing,
+  and the caller gets `TimedOut` or `Cancelled`. A `SealCancel` from any thread wakes that wait, and the
+  worker's watchdog below, at once.
   An open or read the OS can't cancel, such as a stalled disk served by a user-mode driver, ends
   on its own later; what it read is zeroed then. Until it ends, another intake is `Busy`
-  and starts no thread, so stalled readers don't pile up. The deadline also bounds the seal.
-- A refused or failed open says why, as `Unreadable` with an `Unread` reason the composer can
-  turn into advice: `Missing`, `NotHere` (a placeholder, an offline file, or a share or mapped
-  drive), `NotAFile` (a folder, link or device), `InUse` (another app is writing it), `Denied`,
-  `Changed` or `Failed`. The reason carries no path.
+  and starts no thread, so stalled readers don't pile up. The deadline also bounds the seal,
+  the worker's start included.
+- A refused or failed open or read says why, as `Unreadable` with an `Unread` reason the composer
+  can turn into advice: `Missing`, `NotHere` (a placeholder, an offline file, a share or mapped
+  drive, or an unreachable server or share, Windows errors 53 and 67), `NotAFile` (a folder,
+  link or device), `InUse` (another app is writing it, or has locked a range a read met, 32 and
+  33), `Denied`, `Changed` or `Failed`. The reason carries no path.
 - Elsewhere the open fails closed, as `Unavailable`.
 
 ### The sealing worker
@@ -377,26 +389,41 @@ The shell seals a picked image in `kumochid --seal-worker`, its own child and ne
 so the image stays with the shell until Send. `shell-core::attach::seal_in_worker` blocks, so it
 runs off the UI thread:
 
-- It starts the worker with `Job::spawn_contained` in the edition's `SEAL_CONTAINER` profile, an
-  AppContainer with no capabilities, granted read and run on `kumochid.exe` where its DACL can
-  change. The worker inherits only its stdin and stdout, and its environment is only the Windows
-  folder and its profile's own folder, as for every contained worker.
+- It starts the worker with `Job::spawn_contained_until` in the edition's `SEAL_CONTAINER`
+  profile (a test passes its own through `SealWorker::in_profile`), an AppContainer with no
+  capabilities, granted read and run on `kumochid.exe` where its DACL can change, once per profile
+  in each shell process and never two grants at once there. A worker that then fails to start marks
+  every recorded grant stale, and the next start forgets them all and grants again, so a grant lost
+  to a replaced file or another process's rewrite is made again on the next try without a new wait. The waits for the profile, the grant and the spawn lock count
+  toward the caller's deadline, each checked again after its waits. The last check is when the
+  spawn lock is taken: a deadline or cancel that comes while the pipes and the launch are made
+  still starts the worker, and the watchdog below ends it at once. The worker inherits only its stdin and stdout, and its environment is only the
+  Windows folder and its profile's own folder, as for every contained worker.
 - The worker's job, made with `Job::capped`, ends it when its last handle closes (so the shell's
   death ends it too), runs at most one process and caps what it commits at 512 MiB, so an
   allocation past that fails inside the worker. The cap is a trial bound above the decoder's
-  estimated peak, to be measured before attachments turn on.
+  estimated peak, to be measured before attachments turn on: the ignored test
+  `the_largest_admitted_images_peak_under_the_worker_cap` in `crates/brain/tests/seal_worker.rs`
+  seals valid images of every admitted format at the pixel limit, the 8192-pixel side and nearly
+  the 25 MiB of input, each in a job with the same cap, and prints each peak. Progressive JPEG and
+  lossy WebP aren't in it, since none of our encoders writes them.
 - The request is the fit, a length and the input; the reply is a sealed JPEG with its size, or
-  one refusal code. Each side bounds every length before reading it, and the client refuses
-  anything after the reply (`kumochi-attach-seal`'s `worker` module).
+  one refusal code. The shell reads the JPEG into an `ExcludedBytes` buffer once its length is
+  checked, before its first byte, and holds it as an `Attachment` until Send. Each side bounds every length before reading it, the client refuses a size
+  outside the fit it asked for and anything after the reply, and it never decodes the JPEG
+  (`kumochi-attach-seal`'s `worker` module).
 - An input over the 25 MiB cap is refused before any worker starts.
-- A watchdog thread ends the job at the caller's deadline, and stays armed until both the read
-  of the reply and the write of the request are over, so a worker that replies but never reads
-  can't hold the call. A broken reply ends the worker at once. After a whole reply the worker
-  gets 2 s to exit before its job ends it, and the call returns only after that. A worker that
-  crashes, runs out of memory or breaks the exchange is `Lost`; one past its deadline is
-  `TimedOut`.
+- A watchdog thread ends the job at the caller's deadline or cancel, and stays armed until both
+  the read of the reply and the write of the request are over, so a worker that replies but never
+  reads can't hold the call. A broken reply ends the worker at once. After a whole reply the
+  worker gets 2 s to exit before its job ends it, and the call returns only after that. A worker
+  that crashes, runs out of memory or breaks the exchange is `Lost`; one past its deadline is
+  `TimedOut`, and one cancelled is `Cancelled`.
 - `--seal-worker` serves nothing unless its own token is an AppContainer with no capabilities,
-  and takes no other argument. It logs nothing.
+  and takes no other argument. It logs nothing. A scoped Gate brain takes it too, as the only
+  argument other than its one shell's.
+- Erase deletes the seal profile with the voice one. It doesn't stop a seal in flight in the
+  shell first: the composer that starts seals will cancel its own before an erase.
 - The shell's own starts (the brain, Gate) take `kumochi_process::spawn_lock` too, so the brain
   can't inherit a worker's pipe ends while they're inheritable. shell-core's and shell-nsh's
   `clippy.toml` ban an unlocked `Command::spawn`, `output` or `status`, as the brain's does.

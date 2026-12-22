@@ -291,7 +291,12 @@ impl Shell {
         now: Instant,
         call: impl FnOnce(Owner<'_>, Ctx<'_>, &NshLive<'_>, ScreenTarget<'_>) -> T,
     ) -> T {
-        let target = self.chat.runs().screen_target(&self.prefs);
+        let target = self
+            .chat
+            .screen_runs()
+            .map_or(ScreenTarget::Unsettled, |runs| {
+                runs.screen_target(&self.prefs)
+            });
         let live = NshLive {
             capture: &self.capture,
             keys: &self.keys,
@@ -313,7 +318,7 @@ impl Shell {
         call(owner, cx, &live, target)
     }
 
-    /// The offer a first input may be seen under now: the brain's `On` for exactly the default
+    /// The offer a first input may be seen under now: the brain's `On` for exactly the selected
     /// model, by route and slug, while the show-screen choice is on and the chat's committed
     /// answer says the target runs on it, and only while this shell can cover, watch and stamp a
     /// release: drawings, a display, the watch and keys, and the input counter.
@@ -327,7 +332,7 @@ impl Shell {
             .session
             .as_ref()
             .filter(|session| ready && session.open())?;
-        let runs = self.chat.runs();
+        let runs = self.chat.screen_runs()?;
         let Some(ScreenHolds::On { revision, .. }) = runs.screen_holds() else {
             return None;
         };
@@ -1041,7 +1046,61 @@ impl Shell {
     /// and a hold showing the screen under a notice that isn't `On` stops its line.
     pub(super) fn hold_screen_changed(&mut self) {
         let offer = self.current_offer();
-        let target = self.chat.runs().screen_target(&self.prefs);
+        self.publish_screen(offer);
+    }
+
+    /// Resolves the request target only when something that can move it changed, observes it,
+    /// and takes back a published offer that no longer holds before a release can advance.
+    pub(super) fn screen_moved(&mut self) {
+        if self.screen_stamp() == self.screen_seen {
+            return;
+        }
+        self.screen_sync();
+    }
+
+    fn screen_stamp(&self) -> (u64, u64) {
+        (self.chat.runs().screen_epoch(), self.link.choice_revision())
+    }
+
+    /// [`Self::screen_moved`] for a change outside `Runs`, such as a default or catalog update.
+    /// It also counts as a move inside `Runs`, so an ask owed while the target couldn't be named
+    /// is tried again instead of waiting for a timer it doesn't have.
+    pub(super) fn screen_recheck(&mut self) {
+        self.chat.runs_mut().screen_recheck();
+        self.screen_sync();
+    }
+
+    fn screen_sync(&mut self) {
+        self.screen_seen = self.screen_stamp();
+        self.screen_publish = true;
+        let target = self.chat.screen_request_target(&self.prefs);
+        self.chat.runs_mut().observe_screen_target(target);
+        let current = self.current_offer();
+        let same = |a: Option<Offer>, b: Option<Offer>| {
+            a.map(|offer| Offer { epoch: 0, ..offer }) == b.map(|offer| Offer { epoch: 0, ..offer })
+        };
+        let published = self.hold.gates.offer_now();
+        if published.is_some() && !same(current, published) {
+            self.publish_screen(None);
+        }
+    }
+
+    /// Publishes what the settled state supports after posting the view for that event.
+    pub(super) fn screen_settled(&mut self) {
+        if std::mem::take(&mut self.screen_publish) {
+            self.hold_screen_changed();
+        }
+    }
+
+    /// Publishes `offer` for the current hold target, and stops a hold's line under a notice
+    /// that isn't `On`.
+    fn publish_screen(&mut self, offer: Option<Offer>) {
+        let target = self
+            .chat
+            .screen_runs()
+            .map_or(ScreenTarget::Unsettled, |runs| {
+                runs.screen_target(&self.prefs)
+            });
         let mut runs = self.chat.runs_mut();
         let mut owner = Owner {
             state: &mut self.hold.state,

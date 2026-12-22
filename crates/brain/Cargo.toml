@@ -25,9 +25,6 @@ getrandom.workspace = true
 html5ever = "0.27"
 httparse = "1.10"
 image = { version = "0.25", default-features = false, features = ["jpeg"] }
-# An attached JPEG's size from its header, read in place once its metadata is refused: image's
-# decoder copies its input first.
-zune-jpeg = "0.5"
 intl = { version = "0.6.5", default-features = false, features = ["spellout"] }
 # A task card's line as plain text: the same parser NativeShell renders replies with.
 markdown = "1"
@@ -140,7 +137,6 @@ windows-sys = { version = "0.61", features = [
     "Win32_Security_Cryptography",
     "Win32_Storage_FileSystem",
     "Win32_System_Diagnostics_Debug",
-    "Win32_System_ErrorReporting",
     "Win32_System_IO",
     "Win32_System_Ioctl",
     "Win32_System_LibraryLoader",
@@ -181,8 +177,8 @@ yasna = { version = "0.6", features = ["time"] }
 
 [target.'cfg(windows)'.dev-dependencies]
 kumochi-process = { workspace = true, features = ["test-support"] }
-image = { version = "0.25", default-features = false, features = ["png"] }
-kumochi-shell-core.workspace = true
+image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
+kumochi-shell-core = { workspace = true, features = ["test-support"] }
 # Lets tests read the access a handle was granted.
 windows-sys = { version = "0.61", features = ["Wdk_Foundation"] }
 kumochi-storage = { path = "../storage", features = ["test-support"] }

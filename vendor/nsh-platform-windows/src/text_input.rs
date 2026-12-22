@@ -1,4 +1,4 @@
-// Modified for Kumochi: sensitive inputs (docs/development/shell-nsh.md).
+// Modified for Kumochi: input write stamps; sensitive inputs (docs/development/shell-nsh.md).
 //! Text inputs: Windows' own text box, a windowless RichEdit control
 //! ([`crate::richedit`]), hosted in the input's view at the content box the
 //! core laid out (inside padding and border) and drawn with Direct2D into
@@ -259,6 +259,9 @@ pub(crate) struct InputState {
     format_push_pending: Cell<bool>,
     /// User edits reported to the engine.
     count: Cell<u32>,
+    /// The stamp of the last app value the field shows (`MountItem::InputValue`), reported with
+    /// each edit so the app can tell an edit made on its newest write; 0 before any.
+    shown_stamp: Cell<u64>,
     /// The text as last reported to the engine (or set by it).
     reported_text: RefCell<String>,
     /// Selection as last reported (UTF-16).
@@ -271,10 +274,10 @@ pub(crate) struct InputState {
     /// The composition as last reported (`onCompositionChange`): its text
     /// while one is in progress.
     composed: RefCell<Option<String>>,
-    /// A value from JS (text, count) that arrived while the IME composed,
-    /// applied when the composition ends: replacing the text under a
-    /// composition would drop it without the IME knowing.
-    pending: RefCell<Option<(String, u32)>>,
+    /// A value from JS (text, count, stamp) that arrived while the IME
+    /// composed, applied when the composition ends: replacing the text under
+    /// a composition would drop it without the IME knowing.
+    pending: RefCell<Option<(String, u32, u64)>>,
     /// Changes RichEdit reports are the field's own (a JS value).
     programmatic: Cell<bool>,
     /// The animated text color, if a native animation sets one.
@@ -418,6 +421,7 @@ impl InputState {
                 applied_format: Cell::new(None),
                 format_push_pending: Cell::new(false),
                 count: Cell::new(0),
+                shown_stamp: Cell::new(0),
                 reported_text: RefCell::default(),
                 reported: Cell::new((0, 0)),
                 reported_caret: Cell::new(Bounds::default()),
@@ -2470,10 +2474,11 @@ fn report_text(surface: &Surface, view: &NshView, input: &InputState) -> bool {
     input.reported_text.replace(text.clone());
     // Always reported: the engine keeps the text for layout and for
     // dropping stale values, whether JS listens or not.
+    let stamp = input.shown_stamp.get();
     surface.event(
         view.id(),
         EventKind::ChangeText,
-        EventPayload::Text { text, count },
+        EventPayload::Text { text, count, stamp },
     );
     true
 }
@@ -2519,8 +2524,8 @@ fn process(surface: &Surface, view: &NshView, input: &InputState) -> bool {
     }
     if !input.is_composing() {
         let pending = input.pending.borrow_mut().take();
-        if let Some((text, count)) = pending {
-            set_value(view, input, &text, count);
+        if let Some((text, count, stamp)) = pending {
+            set_value(view, input, &text, count, stamp);
         }
         let target_lcid = locale_to_lcid(input.config.borrow().locale);
         // A scale change the composition held back is pushed now.
@@ -2604,8 +2609,9 @@ fn submit(surface: &Rc<Surface>, view: &NshView, input: &InputState, blur: bool)
     }
     let text = input.text();
     let count = input.count.get();
+    let stamp = input.shown_stamp.get();
     send(surface, view, EventKind::SubmitEditing, || {
-        EventPayload::Text { text, count }
+        EventPayload::Text { text, count, stamp }
     });
     if blur && !input.is_sensitive() {
         set_focus(surface, None);
@@ -2764,7 +2770,8 @@ fn place(view: &NshView, input: &Rc<InputState>) {
 /// While the IME composes, the value waits for the composition to end
 /// (the newest one; whether it is stale is decided then). True when it
 /// is dropped as stale now: a selection JS set with it is stale too.
-pub(crate) fn value(view: &NshView, text: &str, count: u32) -> bool {
+/// The field reports `stamp` with its edits once it shows the text.
+pub(crate) fn value(view: &NshView, text: &str, count: u32, stamp: u64) -> bool {
     let Some(input) = input_of(view) else {
         return false;
     };
@@ -2773,20 +2780,47 @@ pub(crate) fn value(view: &NshView, text: &str, count: u32) -> bool {
         return false;
     }
     if input.is_composing() {
-        input.pending.replace(Some((text.to_owned(), count)));
+        input.pending.replace(Some((text.to_owned(), count, stamp)));
         return false;
     }
     let stale = count < input.count.get();
-    set_value(view, &input, text, count);
+    set_value(view, &input, text, count, stamp);
     stale
+}
+
+/// What an app value does to the field.
+#[derive(Debug, PartialEq, Eq)]
+enum Fate {
+    /// The field already shows the text: it takes the stamp and nothing else.
+    Shown,
+    /// The field shows the text from now on.
+    Apply,
+    /// The user typed since the app saw `count`: the field keeps its text and
+    /// its stamp, and reports nothing again (it reported that text already).
+    Stale,
+}
+
+fn fate(count: u32, typed: u32, equal: bool) -> Fate {
+    if equal {
+        Fate::Shown
+    } else if count < typed {
+        Fate::Stale
+    } else {
+        Fate::Apply
+    }
 }
 
 /// Applies JS's `text` unless the user edited since JS saw `count`. The
 /// caret goes to the end of the new text.
-fn set_value(view: &NshView, input: &InputState, text: &str, count: u32) {
-    if count < input.count.get() || input.text() == text {
-        input.reported_text.replace(text.to_owned());
-        return;
+fn set_value(view: &NshView, input: &InputState, text: &str, count: u32, stamp: u64) {
+    match fate(count, input.count.get(), input.text() == text) {
+        Fate::Shown => {
+            input.reported_text.replace(text.to_owned());
+            input.shown_stamp.set(stamp);
+            return;
+        }
+        Fate::Stale => return,
+        Fate::Apply => {}
     }
     if input.editor.borrow().is_none() {
         return;
@@ -2805,6 +2839,7 @@ fn set_value(view: &NshView, input: &InputState, text: &str, count: u32) {
     }
     input.send(EM_SETSEL, usize::MAX >> 1, -1);
     input.programmatic.set(false);
+    input.shown_stamp.set(stamp);
     input.reported_text.replace(input.text());
     if let Some(surface) = surface_of(view) {
         process(&surface, view, input);
@@ -4153,7 +4188,7 @@ mod tests {
         let mut text = String::new();
         for (count, c) in "你好世界，再见".chars().enumerate() {
             text.push(c);
-            value(&view, &text, count as u32 + 1);
+            value(&view, &text, count as u32 + 1, 0);
             let caret = e.position(input.selection().1);
             assert!(
                 at_corner(caret),
@@ -4274,6 +4309,7 @@ mod tests {
                     EventPayload::Text {
                         text: "你".into(),
                         count: 1,
+                        stamp: 0,
                     },
                 ),
                 (
@@ -4286,7 +4322,7 @@ mod tests {
 
         // Replacing a selection while composing reports only the composition
         // text until commit.
-        value(&view, "ab", 1);
+        value(&view, "ab", 1, 0);
         surface.take_events();
         input.send(EM_SETSEL, 1, 2);
         input.with_editor(Editor::take_notes);
@@ -4316,6 +4352,7 @@ mod tests {
                     EventPayload::Text {
                         text: "a你".into(),
                         count: 2,
+                        stamp: 0,
                     },
                 ),
                 (
@@ -4354,6 +4391,106 @@ mod tests {
         assert_eq!(input.count.get(), 2);
     }
 
+    /// An app value the field already shows only takes its stamp, even when it is stale; one the
+    /// user typed past is dropped; any other is shown.
+    #[test]
+    fn an_app_values_fate_follows_its_text_then_its_count() {
+        assert_eq!(fate(0, 1, true), Fate::Shown);
+        assert_eq!(fate(1, 1, true), Fate::Shown);
+        assert_eq!(fate(0, 1, false), Fate::Stale);
+        assert_eq!(fate(1, 1, false), Fate::Apply);
+        assert_eq!(fate(2, 1, false), Fate::Apply);
+    }
+
+    fn edits(surface: &Surface) -> Vec<EventPayload> {
+        (surface.take_events().into_iter())
+            .filter(|(_, kind, _)| *kind == EventKind::ChangeText)
+            .map(|(_, _, payload)| payload)
+            .collect()
+    }
+
+    fn typed(text: &str, count: u32, stamp: u64) -> EventPayload {
+        EventPayload::Text {
+            text: text.into(),
+            count,
+            stamp,
+        }
+    }
+
+    /// Each edit carries the stamp of the last app value the field showed. A value the user typed
+    /// past leaves the text and the stamp as they were, and the field reports nothing again for
+    /// it; a value the field already shows takes its stamp though it is stale. Mutation: stamp
+    /// the field with a stale value, or report the field's text again after one.
+    #[test]
+    fn an_edit_reports_the_stamp_of_the_value_the_field_shows() {
+        let surface = Surface::new(Default::default());
+        surface.record_events();
+        let view = NshView::new(7, nsh_core::ViewKind::Input);
+        create(&surface, &view);
+        let input = input_of(&view).expect("input");
+
+        assert!(!value(&view, "ab", 0, 3));
+        edits(&surface);
+        input.send(EM_SETSEL, 2, 2);
+        replace_selection(&input, "c");
+        process(&surface, &view, &input);
+        assert_eq!(edits(&surface), [typed("abc", 1, 3)]);
+
+        assert!(value(&view, "xy", 0, 4), "made before the edit");
+        assert_eq!(input.text(), "abc");
+        process(&surface, &view, &input);
+        assert_eq!(edits(&surface), [], "nothing to report again");
+        input.send(EM_SETSEL, 3, 3);
+        replace_selection(&input, "d");
+        process(&surface, &view, &input);
+        assert_eq!(edits(&surface), [typed("abcd", 2, 3)]);
+
+        assert!(!value(&view, "xy", 2, 5));
+        assert_eq!(input.text(), "xy");
+        input.send(EM_SETSEL, 2, 2);
+        replace_selection(&input, "z");
+        process(&surface, &view, &input);
+        assert_eq!(edits(&surface), [typed("xyz", 3, 5)]);
+
+        assert!(value(&view, "xyz", 0, 6), "stale, and already shown");
+        input.send(EM_SETSEL, 3, 3);
+        replace_selection(&input, "!");
+        process(&surface, &view, &input);
+        assert_eq!(edits(&surface), [typed("xyz!", 4, 6)]);
+    }
+
+    /// A value that arrives while an input method composes waits for the composition; a commit
+    /// that changed the text makes it stale, so the commit and the edits after it carry the stamp
+    /// from before (OSC-1873: the app sends its words again over the whole composition).
+    /// Mutation: apply the held value whatever the commit did.
+    #[test]
+    fn a_value_held_by_a_composition_is_dropped_once_the_commit_changed_the_text() {
+        let surface = Surface::new(Default::default());
+        surface.record_events();
+        let view = NshView::new(7, nsh_core::ViewKind::Input);
+        create(&surface, &view);
+        let input = input_of(&view).expect("input");
+
+        assert!(!value(&view, "ab", 0, 2));
+        edits(&surface);
+        input.send(EM_SETSEL, 2, 2);
+        input.with_editor(Editor::take_notes);
+        input.with_editor(Editor::start_composition);
+        replace_selection(&input, "n");
+        process(&surface, &view, &input);
+        assert!(!value(&view, "app", 0, 3), "held while composing");
+        input.send(EM_SETSEL, 2, 3);
+        replace_selection(&input, "\u{4f60}");
+        input.with_editor(Editor::end_composition);
+        process(&surface, &view, &input);
+        assert_eq!(edits(&surface), [typed("ab\u{4f60}", 1, 2)]);
+        assert_eq!(input.text(), "ab\u{4f60}", "the held value is dropped");
+        input.send(EM_SETSEL, 3, 3);
+        replace_selection(&input, "!");
+        process(&surface, &view, &input);
+        assert_eq!(edits(&surface), [typed("ab\u{4f60}!", 2, 2)]);
+    }
+
     #[test]
     fn a_commit_followed_at_once_by_the_next_composition_reports_both() {
         let surface = Surface::new(Default::default());
@@ -4387,7 +4524,7 @@ mod tests {
             ..Default::default()
         };
         config(&surface, &view, &cfg);
-        value(&view, "ab", 0);
+        value(&view, "ab", 0, 0);
         // Stamp surrounding runs with a different sentinel LCID so we can prove
         // coalesced and ended-unseen commits retarget only the committed spans.
         input.with_editor(|e| e.set_range_lcid(0, 2, 0x0804));
@@ -4426,6 +4563,7 @@ mod tests {
                     EventPayload::Text {
                         text: "a你b".into(),
                         count: 1,
+                        stamp: 0,
                     },
                 ),
                 (
@@ -4458,6 +4596,7 @@ mod tests {
                     EventPayload::Text {
                         text: "a你好b".into(),
                         count: 2,
+                        stamp: 0,
                     },
                 ),
                 (
@@ -4492,6 +4631,7 @@ mod tests {
                 EventPayload::Text {
                     text: "a你好!b".into(),
                     count: 3,
+                    stamp: 0,
                 },
             )]
         );
@@ -4510,7 +4650,7 @@ mod tests {
         input.with_editor(Editor::start_composition);
         replace_selection(&input, "n");
         process(&surface, &view, &input);
-        value(&view, "from-js", 0);
+        value(&view, "from-js", 0, 0);
         assert_eq!(input.text(), "n");
 
         // Cancel the first composition and immediately start a second one in
@@ -4605,7 +4745,7 @@ mod tests {
     fn a_resized_field_wraps_its_lines_at_its_new_width() {
         let surface = Surface::new(Default::default());
         let (view, input) = multiline(&surface, 20.0, (300.0, 100.0));
-        value(&view, WRAPPING, 1);
+        value(&view, WRAPPING, 1, 0);
         let e = editor(&input);
         let inside = |input: &InputState| {
             let client = input.client();
@@ -4653,7 +4793,7 @@ mod tests {
         let pressed = |first: (f32, f32)| {
             let surface = Surface::new(Default::default());
             let (view, input) = multiline(&surface, 20.0, first);
-            value(&view, WRAPPING, 1);
+            value(&view, WRAPPING, 1, 0);
             resize(&view, (300.0, 60.0));
             for kind in [PointerKind::Down, PointerKind::Up] {
                 let event = ItemPointer {
@@ -4687,7 +4827,7 @@ mod tests {
     fn end_goes_to_the_end_of_the_line_shown() {
         let surface = Surface::new(Default::default());
         let (view, input) = multiline(&surface, 20.0, (120.0, 140.0));
-        value(&view, WRAPPING, 1);
+        value(&view, WRAPPING, 1, 0);
         resize(&view, (300.0, 60.0));
         focus_editor(&input);
         input.send(EM_SETSEL, 0, 0);
@@ -4725,7 +4865,7 @@ mod tests {
             let surface = Surface::new(Default::default());
             let (view, input) = multiline(&surface, line_height, (300.0, 400.0));
             let lines = ["你好世界", "hello", "你好 world", "世界"].join("\n");
-            value(&view, &lines, 1);
+            value(&view, &lines, 1, 0);
             let mut text = AttributedText::default();
             text.push(
                 &lines,
@@ -4767,7 +4907,7 @@ mod tests {
         };
         let surface = Surface::new(Default::default());
         let (view, input) = multiline(&surface, 20.0, (300.0, 40.0));
-        value(&view, "你好世界", 1);
+        value(&view, "你好世界", 1, 0);
         assert_eq!((input.client().left, input.client().top), (20, 30));
         // A composer laid out 50 points higher (the list above it shrank).
         view.state_mut().frame.origin.y = Points(-20.0);
@@ -4903,6 +5043,20 @@ mod tests {
     /// the same D2D / GDI rendering path as [`InputState::record`], and returns
     /// its alpha plane and ink bounding box `(left, top, right, bottom)`.
     fn render_input(input: &InputState) -> (Vec<u8>, Option<InkBounds>) {
+        let alpha: Vec<u8> = render_pixels(input).iter().map(|p| p[3]).collect();
+        let mut bounds: Option<InkBounds> = None;
+        for (i, _) in alpha.iter().enumerate().filter(|&(_, &a)| a > 40) {
+            let (x, y) = (i as u32 % 360, i as u32 / 360);
+            bounds = Some(match bounds {
+                None => (x, y, x, y),
+                Some((l, t, r, b)) => (l.min(x), t.min(y), r.max(x), b.max(y)),
+            });
+        }
+        (alpha, bounds)
+    }
+
+    /// The field drawn on a clear 360 × 120 target: premultiplied BGRA.
+    fn render_pixels(input: &InputState) -> Vec<[u8; 4]> {
         use windows::Win32::Graphics::{
             Direct2D::{
                 Common::{
@@ -5020,26 +5174,16 @@ mod tests {
             )
             .expect("CopyFromBitmap");
             let mapped = read.Map(D2D1_MAP_OPTIONS_READ).expect("Map");
-            let mut alpha = Vec::with_capacity((w * h) as usize);
-            let mut bounds: Option<(u32, u32, u32, u32)> = None;
+            let mut pixels = Vec::with_capacity((w * h) as usize);
             for y in 0..h {
                 let row = std::slice::from_raw_parts(
                     mapped.bits.add((y * mapped.pitch) as usize),
                     (w * 4) as usize,
                 );
-                for x in 0..w {
-                    let a = row[(x * 4 + 3) as usize];
-                    alpha.push(a);
-                    if a > 40 {
-                        bounds = Some(match bounds {
-                            None => (x, y, x, y),
-                            Some((l, t, r, b)) => (l.min(x), t.min(y), r.max(x), b.max(y)),
-                        });
-                    }
-                }
+                pixels.extend(row.chunks_exact(4).map(|p| [p[0], p[1], p[2], p[3]]));
             }
             read.Unmap().expect("Unmap");
-            (alpha, bounds)
+            pixels
         }
     }
 
@@ -5065,7 +5209,7 @@ mod tests {
             &view,
             Bounds::new(Point::default(), Size::new(Points(340.0), Points(100.0))),
         );
-        value(&view, text, 1);
+        value(&view, text, 1, 0);
         (view, input, cfg)
     }
 
@@ -5094,6 +5238,69 @@ mod tests {
         cfg.selection_color = None;
         config(&surface, &view, &cfg);
         assert!(!acetate_off(&input));
+    }
+
+    /// What RichEdit draws for selected text: the field's own pair, exactly,
+    /// and the system's while a contrast theme is on, by the real setting
+    /// again once Windows tells of a change.
+    #[test]
+    fn an_explicit_selection_color_draws_as_set_until_a_contrast_theme() {
+        use windows::Win32::Graphics::Gdi::{COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT, GetSysColor};
+        let surface = Surface::new(Default::default());
+        let (view, input, mut cfg) = make_input_with_family(&surface, 507, "Segoe UI", "MMMM");
+        cfg.style.font_size = Points(48.0);
+        cfg.style.color = Color(0xf5f3_ffff);
+        cfg.selection_color = Some(Color(0x6659_e9ff));
+        config(&surface, &view, &cfg);
+        focus_editor(&input);
+        set_selection(&view, 0, 4);
+        // The selection's fill, its commonest color, and whether the ink shows on it.
+        let drawn = |ink: COLORREF| {
+            let pixels = render_pixels(&input);
+            let mut counts = std::collections::HashMap::new();
+            for p in pixels.iter().filter(|p| p[3] == 255) {
+                *counts.entry([p[2], p[1], p[0]]).or_insert(0) += 1;
+            }
+            let near = |p: &[u8; 3]| {
+                let ink = ink.0.to_le_bytes();
+                p.iter().zip(ink).all(|(&a, b)| a.abs_diff(b) <= 8)
+            };
+            let inked = counts.keys().any(near);
+            let fill = counts
+                .into_iter()
+                .max_by_key(|&(_, n)| n)
+                .expect("a selection")
+                .0;
+            (
+                COLORREF(u32::from_le_bytes([fill[0], fill[1], fill[2], 0])),
+                inked,
+            )
+        };
+        let ink = colorref(cfg.style.color);
+        let own = (colorref(Color(0x6659_e9ff)), true);
+        let real = crate::system::high_contrast();
+        crate::system::simulate_high_contrast(false);
+        assert_eq!(drawn(ink), own);
+
+        crate::system::simulate_high_contrast(true);
+        // SAFETY: plain queries.
+        let (back, text) = unsafe {
+            (
+                GetSysColor(COLOR_HIGHLIGHT),
+                GetSysColor(COLOR_HIGHLIGHTTEXT),
+            )
+        };
+        let system = (COLORREF(back), true);
+        assert_eq!(drawn(COLORREF(text)), system);
+
+        crate::system::simulate_high_contrast(!real);
+        crate::system::settings_changed(&surface);
+        let (ink, pair) = if real {
+            (COLORREF(text), system)
+        } else {
+            (ink, own)
+        };
+        assert_eq!(drawn(ink), pair);
     }
 
     #[test]
@@ -5368,6 +5575,7 @@ mod tests {
                 id: 30,
                 text: "a".into(),
                 count: 0,
+                stamp: 0,
             },
         ]);
         let view = surface.mounter.borrow().views.get(30).unwrap();
@@ -5381,6 +5589,7 @@ mod tests {
                 id: 30,
                 text: "A".into(),
                 count: 0,
+                stamp: 0,
             },
             MountItem::Command {
                 id: 30,
@@ -5469,7 +5678,7 @@ mod tests {
         input.follow(&view);
 
         // Editing the text marks RichEdit dirty and re-records once.
-        value(&view, "Updated text", 2);
+        value(&view, "Updated text", 2, 0);
         draw_once();
         assert_eq!(input.record_count.get(), after_focus + 1);
 
@@ -5934,6 +6143,7 @@ mod tests {
                 EventPayload::Text {
                     text: "a你b".into(),
                     count: 1,
+                    stamp: 0,
                 },
             )]
         );
@@ -6201,7 +6411,7 @@ mod tests {
             &view,
             Bounds::new(Point::default(), Size::new(Points(200.0), Points(40.0))),
         );
-        value(&view, "Hello world", 1);
+        value(&view, "Hello world", 1, 0);
         focus(&view);
         set_selection(&view, 5, 5);
 
@@ -6302,7 +6512,7 @@ mod tests {
         // cannot identify the edited span: only the actual inserted run must get
         // `0x0411`, neighboring sentinel runs (`0x0804`) stay untouched, and
         // single-step undo remains intact.
-        value(&view, "骨骨", input.count.get());
+        value(&view, "骨骨", input.count.get(), 0);
         input.with_editor(|e| e.set_range_lcid(0, 2, 0x0804));
         assert_eq!(lcid_at(&input, 0), 0x0804);
         assert_eq!(lcid_at(&input, 1), 0x0804);

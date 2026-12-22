@@ -343,6 +343,9 @@ preflight and prompt offer the overlay and the screen.
   step whose own geometry can't be laid out, such as a label with no side left (`NoRoom` at
   `put[i].callout` in that step), fails the call with that error and the usual retry hint. In
   any other scene it is still written uncounted.
+- **Authored style.** New Screen steps pass the [designer-style check](scene.md#the-screen-surface)
+  before preparation, a step write, or any replacement clear. Ordinary admission errors still
+  take precedence, such as `OutOfRange` for `pad: 0` or `opacity` above 1.
 - **Stored forms.** The `scene_step` row holds the step from `without_boxes`, and
   `scene_begin` the stamped header; the scene and the shell keep the real boxes in memory. While
   marks are on, every round of a run that took up a screen hold's picture stores its native items
@@ -350,12 +353,11 @@ preflight and prompt offer the overlay and the screen.
   permission to draw can be withdrawn after the boxes exist. It reads the whole envelope first and
   parses each record as the reducer does: a call that opens with a `begin` and names no screen
   surface is stored as it came, box targets included; one screen scene, a screen `begin`, steps
-  the screen surface admits (`scene::screen::admit`) and one `end` last, keeps its records with
-  every box replaced; anything else, such as arguments that don't read whole or say anything after
-  the records array, a record that doesn't parse, a call that doesn't open with a `begin`, a
-  screen `begin` after another, an `end` before the last record, or a shape, point or label
-  position in a screen call, is stored as `{"records":[]}`. Other runs store their items as they came. Every result of a call in a screen scene ends with "the marks'
-  positions are not kept after this turn".
+  that pass both `scene::screen::admit` and `scene::screen::check_authored_style`, and one `end`
+  last, keeps its records with every box replaced. Anything else, such as unreadable arguments,
+  content after the records array, a second `begin`, an early `end`, or an unsupported screen
+  field, is stored as `{"records":[]}`. Other runs store their items as they came. Every result of
+  a call in a screen scene ends with "the marks' positions are not kept after this turn".
 - **Recovery** leaves a stored screen scene out, since its boxes were never stored, and clears
   it with the other scenes it skips.
 - **What screen text can still steer.** The picture's text reaches the model as pixels. In a

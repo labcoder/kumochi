@@ -581,6 +581,9 @@ impl Brain {
         brain
             .availability_changed(None)
             .expect("offline effects cannot fill a shell queue");
+        brain
+            .check_saved_server(None)
+            .expect("offline effects cannot fill a shell queue");
         Ok(brain)
     }
 
@@ -680,7 +683,11 @@ impl Brain {
     fn control_taken(&self, input: &Input) {
         if matches!(
             input,
-            Input::Stop { .. } | Input::Clear { .. } | Input::Delete { .. } | Input::ThreadOp(_)
+            Input::Stop { .. }
+                | Input::Clear { .. }
+                | Input::ClearScenes { .. }
+                | Input::Delete { .. }
+                | Input::ThreadOp(_)
         ) {
             // A test that stopped listening doesn't matter.
             self.observer.send(Seen::ControlApplied).ok();
@@ -1806,6 +1813,9 @@ impl Brain {
         }
         if let Some(models) = self.account.connections.models_unsent() {
             link.data(&models).map_err(|Full| Ended::Lost)?;
+        }
+        if self.config.local_server().is_some() {
+            self.tell_local(Some(link)).map_err(|Full| Ended::Lost)?;
         }
         self.claude.connected();
         self.claude_models(link).map_err(|Full| Ended::Lost)?;

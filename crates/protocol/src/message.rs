@@ -21,6 +21,7 @@ mod error;
 #[macro_use]
 mod github;
 mod issues;
+mod local;
 mod pages;
 mod scenes;
 #[macro_use]
@@ -56,6 +57,7 @@ pub use issues::{
     LookupResult, MAX_ISSUE_BODY_BYTES, MAX_ISSUE_CARDS, MAX_ISSUE_REVIEWS, MAX_ISSUE_TITLE_CHARS,
     StateVersion,
 };
+pub use local::{LocalServer, LocalServerState, LocalServerView, LoopbackAddress, LoopbackError};
 pub use pages::{
     DeliveryProof, EventId, HistoryFailure, HistoryFailureCause, MAX_LAST_LINE_BYTES, PageEvent,
     PageEventKind, PageOf, RepeatHow, TaskCounts, TaskEdge, TaskFact, TaskResult, TaskRun,
@@ -76,9 +78,9 @@ pub use settings::{
 pub use shortcut::{InvalidShortcutChord, ShortcutChord, ShortcutView};
 pub use threads::{
     ChoiceRead, ChoiceRev, Effort, EffortSet, EffortSetError, LISTED_MODELS_CALL_TOOLS,
-    MAX_MODEL_NAME_CHARS, MAX_MODELS, MAX_SLUG_BYTES, MAX_TITLE_CHARS, ModelChoice, ModelInfo,
-    ModelName, ModelSlug, SavedChoice, SlugError, ThreadKind, ThreadOp, ThreadTitle,
-    effective_effort,
+    LocalModelError, LocalModelId, MAX_LOCAL_MODEL_BYTES, MAX_MODEL_NAME_CHARS, MAX_MODELS,
+    MAX_SLUG_BYTES, MAX_TITLE_CHARS, ModelChoice, ModelInfo, ModelName, ModelSlug, SavedChoice,
+    SlugError, ThreadKind, ThreadOp, ThreadTitle, effective_effort,
 };
 pub use tuning::{HOLD_DRAIN_TIMEOUT_MS, HOLD_START_TIMEOUT_MS, ShellTuning};
 pub use voice::{
@@ -744,6 +746,13 @@ pub enum ControlToBrain {
         /// The revision of the last known effective cut, or zero.
         cut_revision: u32,
     },
+    /// The shell has already cleared exactly these scenes, without the user asking for a clear.
+    /// Unlike [`ControlToBrain::ClearDrawing`], a draw call that has stored no step goes on.
+    /// Appended.
+    ClearScenes {
+        /// The scenes cleared, at most [`MAX_VISIBLE_SCENES`]; more ends the connection.
+        scene_ids: Vec<SceneId>,
+    },
 }
 
 /// The requested change to the local Settings audition.
@@ -1117,6 +1126,9 @@ pub enum ControlToShell {
     /// The one ordered answer to [`ControlToBrain::ScreenOfferFor`], distinct from an
     /// unsolicited [`Self::ScreenHolds`] even when the gate hasn't changed. Appended.
     ScreenOfferAnswered(ScreenHolds),
+    /// The saved model server on this computer and where it stands, on connect when one is saved
+    /// and on every change; `None` once it's removed. Appended.
+    LocalServer(Option<LocalServerView>),
 }
 
 /// What a screen hold carried into its turn. A picture (`Attached`, `Screen`) is told only once a

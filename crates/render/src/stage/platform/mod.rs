@@ -65,7 +65,7 @@ use crate::limits::{LABEL_HALO, LABEL_HEIGHT, LABEL_LINE, LABEL_WIDTH, label_cel
 #[cfg(any(windows, target_os = "macos"))]
 use super::{
     Align, Color, Label, LabelHalo, Shape,
-    label::{colour_glyphs, fixed, unfixed},
+    label::{LabelPlan, ScaleCell, baseline, colour_glyphs},
     units,
 };
 
@@ -110,6 +110,17 @@ pub(crate) enum Weight {
 /// thread.
 #[cfg(not(target_os = "macos"))]
 pub fn retire_all() {}
+
+#[cfg(not(target_os = "macos"))]
+impl Window {
+    /// The stage owns the window here, so its destruction can be proved on this turn.
+    pub(crate) fn retire(
+        &mut self,
+        _: std::time::Instant,
+    ) -> std::ops::ControlFlow<bool, std::time::Instant> {
+        std::ops::ControlFlow::Break(self.destroy())
+    }
+}
 
 /// Direct3D 12, which no build here enables, so the open answers `NoAdapter`.
 #[cfg(not(any(windows, target_os = "macos")))]
@@ -218,10 +229,9 @@ pub(crate) fn shape_label<T>(
     text: &str,
     shape: Shape,
     page_halo: Option<Color>,
-    scale: f32,
     text16: &mut Vec<u16>,
     native: impl FnOnce(&[u16], f32, Weight, Option<f32>, Align) -> Option<Shaped<T>>,
-) -> Option<([u16; 2], Label, NativeLayout<T>)> {
+) -> Option<LabelPlan<NativeLayout<T>>> {
     let Shape::Text {
         origin,
         size,
@@ -236,56 +246,36 @@ pub(crate) fn shape_label<T>(
         return None;
     };
     let weight = if bold { Weight::Bold } else { Weight::Regular };
-    let ring = halo != LabelHalo::Off && page_halo.is_some();
-    let stored = fixed(if ring { 1.0 } else { scale });
-    // Shape at exactly the size the shader decodes.
-    let scale = unfixed(stored);
+    let halo = page_halo.map_or(LabelHalo::Off, |_| halo);
+    let ring = halo != LabelHalo::Off;
     units(text, text16);
-    let shaped = native(
-        text16,
-        size * scale,
-        weight,
-        max_width.map(|width| width * scale),
-        align,
-    );
+    let shaped = native(text16, size, weight, max_width, align);
     text16.fill(0);
     let Shaped {
         layout,
         size,
         limited,
     } = shaped?;
-    if scale > 1.0 && limited {
-        return None;
-    }
     let cell = label_cell(size, if ring { LABEL_HALO } else { 0 })?;
     let [left, top] = cell.inset;
     let label = Label {
-        baseline: whole(layout.ascent.round() + f32::from(top))?,
+        baseline: baseline(layout.ascent, top)?,
         left,
-        anchor: [
-            origin[0] + layout.left / scale,
-            origin[1] + layout.ascent / scale,
-        ],
+        anchor: [origin[0] + layout.left, origin[1] + layout.ascent],
         color,
         recolour: !colour_glyphs(text),
         halo,
-        scale: stored,
+        scale: 256,
     };
-    Some((cell.size, label, layout))
-}
-
-/// A count of pixels the caller has already rounded, as the sheet stores it, if it fits.
-#[cfg(any(windows, target_os = "macos"))]
-#[expect(
-    clippy::as_conversions,
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    reason = "a whole value, checked to be in range first"
-)]
-fn whole(value: f32) -> Option<u16> {
-    (0.0..=f32::from(u16::MAX))
-        .contains(&value)
-        .then_some(value as u16)
+    Some(LabelPlan {
+        size: cell.size,
+        scaled: (!ring && !limited).then_some(ScaleCell {
+            size,
+            ascent: layout.ascent,
+        }),
+        label,
+        layout,
+    })
 }
 
 /// Without DirectWrite or Core Text there is no shaper: no value of this type is ever made, so

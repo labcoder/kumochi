@@ -21,8 +21,19 @@ pub fn spawn_lock() -> MutexGuard<'static, ()> {
 pub fn spawn_lock_until(
     remaining: &dyn Fn() -> Option<Duration>,
 ) -> std::io::Result<MutexGuard<'static, ()>> {
+    lock_until(&SPAWN, remaining)
+}
+
+/// Takes `lock`, waiting only while `remaining` gives time left; a poisoned lock is taken too.
+///
+/// # Errors
+/// `Interrupted` once `remaining` gives none, even when the lock is free.
+pub fn lock_until<'a, T>(
+    lock: &'a Mutex<T>,
+    remaining: &dyn Fn() -> Option<Duration>,
+) -> std::io::Result<MutexGuard<'a, T>> {
     loop {
-        let guard = match SPAWN.try_lock() {
+        let guard = match lock.try_lock() {
             Ok(guard) => Some(guard),
             Err(TryLockError::Poisoned(error)) => Some(error.into_inner()),
             Err(TryLockError::WouldBlock) => None,
@@ -53,3 +64,23 @@ mod windows;
 
 #[cfg(windows)]
 pub use windows::*;
+
+/// A buffer kept out of crash dumps. Only Windows Error Reporting lets a process exclude its own
+/// blocks, so elsewhere no registration is ever made and this can't exist.
+#[cfg(not(windows))]
+#[derive(Debug)]
+pub enum DumpExclusion {}
+
+#[cfg(not(windows))]
+impl DumpExclusion {
+    /// Never registers anything here.
+    #[must_use]
+    pub fn new(_start: *const u8, _len: usize) -> Option<Self> {
+        None
+    }
+
+    /// Never called: nothing is registered here.
+    pub fn end(self, _wiped: &[u8]) {
+        match self {}
+    }
+}

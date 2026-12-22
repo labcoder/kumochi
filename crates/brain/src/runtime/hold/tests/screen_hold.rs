@@ -73,7 +73,8 @@ pub(in crate::runtime) fn image_recipients(brain: &mut Brain) -> (ModelChoice, M
     };
     let a = choice("gpt-6-sol", Effort::Low);
     let b = choice("gpt-6.1-sol", Effort::High);
-    brain.account.read_catalog(
+    picture_catalog(
+        brain,
         [&a, &b]
             .into_iter()
             .map(|choice| ModelInfo {
@@ -1418,14 +1419,19 @@ pub(in crate::runtime) fn eligible(
 }
 
 /// The `ChatGPT` sign-in `tag`, as the coordinator hears it.
-pub(super) fn signed_in(tag: u64) -> crate::coordinator::Input {
+pub(super) fn signed_in(brain: &Brain, tag: u64) -> crate::coordinator::Input {
+    use kumochi_protocol::message::ConnectionKind;
+
+    let kind = ConnectionKind::ChatGpt;
+    let Availability::Ready(ready) = brain.coordinator.availability_of(kind) else {
+        panic!("a ready fixture");
+    };
     crate::coordinator::Input::Engines(
-        kumochi_protocol::message::ConnectionKind::ChatGpt,
+        kind,
         Availability::Ready(crate::coordinator::Ready {
             connection: crate::context::ConnectionTag(tag),
-            models: Vec::new(),
-            images: vec![kumochi_protocol::message::ModelSlug::new("gpt-6-sol").unwrap()],
             trusted_draw: false,
+            ..ready.clone()
         }),
     )
 }
@@ -1473,7 +1479,7 @@ async fn a_new_sign_in_between_recognition_and_release_captures_nothing() {
     let ready_notify = Notify::new();
     let mut tap = Tap::from_env();
     let mut link = Link::new(&out, &queue, &ready_notify, &mut tap);
-    brain.coordinator.handle(signed_in(7)).unwrap();
+    brain.coordinator.handle(signed_in(&brain, 7)).unwrap();
     brain.screen_holds_changed(&mut link).unwrap();
     controls(&mut output);
     let g = KEY.gesture;
@@ -1485,7 +1491,7 @@ async fn a_new_sign_in_between_recognition_and_release_captures_nothing() {
     );
     assert!(matches!(part(&brain), ScreenPart::Armed));
     prepared(&mut brain);
-    brain.coordinator.handle(signed_in(8)).unwrap();
+    brain.coordinator.handle(signed_in(&brain, 8)).unwrap();
     brain.screen_holds_changed(&mut link).unwrap();
     controls(&mut output);
     let released = eligible(release(g, 100, 200, 0), first);
@@ -1666,7 +1672,7 @@ async fn a_release_restamped_with_a_newer_offer_than_its_arm_captures_nothing() 
     let ready_notify = Notify::new();
     let mut tap = Tap::from_env();
     let mut link = Link::new(&out, &queue, &ready_notify, &mut tap);
-    brain.coordinator.handle(signed_in(7)).unwrap();
+    brain.coordinator.handle(signed_in(&brain, 7)).unwrap();
     brain.screen_holds_changed(&mut link).unwrap();
     controls(&mut output);
     let g = KEY.gesture;
@@ -1677,7 +1683,7 @@ async fn a_release_restamped_with_a_newer_offer_than_its_arm_captures_nothing() 
             .unwrap()
     );
     prepared(&mut brain);
-    brain.coordinator.handle(signed_in(8)).unwrap();
+    brain.coordinator.handle(signed_in(&brain, 8)).unwrap();
     brain.screen_holds_changed(&mut link).unwrap();
     controls(&mut output);
     let newer = brain.holds.notice;
@@ -1907,6 +1913,66 @@ fn chatgpt(slug: &str) -> ModelChoice {
     }
 }
 
+#[tokio::test]
+async fn chatgpt_default_and_task_offers_use_the_ready_routes_picture_facts() {
+    use crate::context::ConnectionTag;
+    use crate::coordinator::Ready;
+    use kumochi_protocol::message::{EffortSet, ModelInfo, ModelName, ScreenOff};
+
+    let scratch = Scratch::new("screen-offer-ready");
+    let (mut brain, _rig, _keep) = desk(&scratch).await;
+    let (default, task) = (chatgpt("gpt-6-sol"), chatgpt("gpt-6-luna"));
+    brain
+        .coordinator
+        .handle(Input::Engines(
+            default.connection,
+            Availability::Ready(Ready {
+                connection: ConnectionTag(7),
+                models: [(&default, "GPT-6 Sol"), (&task, "GPT-6 Luna")]
+                    .into_iter()
+                    .map(|(choice, name)| ModelInfo {
+                        slug: choice.model.clone(),
+                        display_name: ModelName::new(name).unwrap(),
+                        supported_efforts: EffortSet::new([choice.effort]),
+                    })
+                    .collect(),
+                images: vec![task.model.clone()],
+                trusted_draw: false,
+            }),
+        ))
+        .unwrap();
+    brain.holds.opened();
+
+    let (out, mut output) = mpsc::channel(64);
+    let queue = RefCell::new(DataQueue::new(crate::runtime::window()));
+    let ready_notify = Notify::new();
+    let mut tap = Tap::from_env();
+    let mut link = Link::new(&out, &queue, &ready_notify, &mut tap);
+    brain.screen_holds_changed(&mut link).unwrap();
+    let standing = gates(&mut output);
+    let inherited = ask(&mut brain, &mut link, &mut output, None);
+    let own = ask(&mut brain, &mut link, &mut output, Some(&task));
+
+    let off = ScreenHolds::Off(ScreenOff::ModelCantSee);
+    let revision = NoticeRevision::FIRST.next();
+    assert_eq!(
+        (standing, inherited, own),
+        (
+            vec![off.clone()],
+            off,
+            offered(&task, "GPT-6 Luna", revision)
+        ),
+    );
+    held(&mut brain, Kind::Screen, ScreenPart::None);
+    brain.hold_arm(KEY, Some(revision)).unwrap();
+    assert!(matches!(part(&brain), ScreenPart::Armed));
+    assert_eq!(
+        brain.holds.pending.as_ref().unwrap().screen_recipient,
+        Some((task.connection, task.model)),
+    );
+    brain.close().await;
+}
+
 /// B2. The ask grants nothing: a hold armed under the offer for another seeing model, its thread
 /// read as the default, captures nothing and its line is `NotReady`. Mutation: the recipient
 /// check passes any choice.
@@ -1962,7 +2028,7 @@ async fn an_ask_that_leaves_and_returns_never_revives_its_first_offer() {
     };
     let name = "Fixture model";
     let tag = 7;
-    brain.coordinator.handle(signed_in(tag)).unwrap();
+    brain.coordinator.handle(signed_in(&brain, tag)).unwrap();
     brain
         .coordinator
         .set_pictures(PictureRoutes::new(false, true));
@@ -2052,7 +2118,7 @@ async fn an_ask_that_moves_while_a_part_is_armed_releases_nothing() {
     let ready_notify = Notify::new();
     let mut tap = Tap::from_env();
     let mut link = Link::new(&out, &queue, &ready_notify, &mut tap);
-    brain.coordinator.handle(signed_in(7)).unwrap();
+    brain.coordinator.handle(signed_in(&brain, 7)).unwrap();
     for (g, replacement) in [
         (KEY.gesture, &other),
         (GestureId(KEY.gesture.0 + 1), &blind),
@@ -2142,7 +2208,7 @@ async fn an_ask_on_claude_code_follows_its_own_sign_in() {
         ask(&mut brain, &mut link, &mut output, Some(&seen)),
         offered(&seen, "Seen", first)
     );
-    brain.coordinator.handle(signed_in(7)).unwrap();
+    brain.coordinator.handle(signed_in(&brain, 7)).unwrap();
     brain.screen_holds_changed(&mut link).unwrap();
     assert_eq!(gates(&mut output), []);
     brain.coordinator.handle(claude(6)).unwrap();

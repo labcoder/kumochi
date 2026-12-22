@@ -280,8 +280,8 @@ after that the offer follows that model's route: its sign-in, its catalog or Cla
 generation. The ask authorizes nothing: a picture goes only to the offered model when the hold's
 own thread reads as that model ([notice revision](#notice-revision)). It fits the shell's 64-byte
 control slot, and the tap records its op and length only. The GPUI shell never sends it, so it
-gets the default's offer as before; until NativeShell sends it, every shell does. The answer's
-payload is also redacted.
+gets the default's offer as before; a scoped Gate admits only `ScreenOfferFor(None)`, so a
+shell on one never asks about an own model. The answer's payload is also redacted.
 
 The authenticated control stream has one writer in each direction. Each queued ask is read
 once and answered synchronously in order, or the pair ends, including on failure to encode or
@@ -294,8 +294,9 @@ A debug brain using the fixture engine sends the fieldless `FixtureEngineActive`
 once after the pair opens. It doesn't change the handshake. A debug shell shows the Chat marker
 only for the current connection and clears it when the link changes.
 
-`ScreenHolds` speaks for the default model unless a shell asks about another, and no shell asks
-yet, but a turn's image goes to its run's model, which is the thread's own when it has one. So
+`ScreenHolds` speaks for the default model unless a shell asks about another: NativeShell asks
+about the shown chat's own model, while the GPUI shell never asks and keeps the default's offer.
+A turn's image goes to its run's model, which is the thread's own when it has one. So
 the shell sends `ScreenHoldRecognized` only when three
 things hold at recognition, and a hold's line and the conversation's screen note
 ([presence](presence.md#the-line-and-hit-testing)) read the same check
@@ -303,14 +304,17 @@ things hold at recognition, and a hold's line and the conversation's screen note
 reach:
 
 1. the stored state is `On { connection, slug, model }`;
-2. the target runs on the default (`ScreenTarget::Model` with `own: false`) by the brain's
-   committed answer about its choice, read by id (`Runs::model_choice`): a New chat, a chat that
-   inherits, or one whose saved choice is the default's route and slug at any effort, Kumo's main
-   chat included. Under the standing offer a different choice is `OwnModel`, listed or not.
-   A chat with no answer on this connection, an unanswered write, a missing chat or no default
-   yet is `Unsettled`. Both are voice only. The thread list's rows are never read for them;
-3. the `On`'s connection and slug are the shell's own newest default, queued before saved; the
-   notice names the brain's `model`, and display names are never compared. Between a default
+2. the offer answers the target: under the standing `ScreenHolds` it runs on the default
+   (`ScreenTarget::Model` with `own: false`) by the brain's committed answer about its choice,
+   read by id (`Runs::model_choice`): a New chat, a chat that inherits, or one whose saved
+   choice is the default's route and slug at any effort, Kumo's main chat included. A
+   different choice is `OwnModel`, listed or not, unless an answered request named it, which
+   makes it `Model` with `own: true`. A chat with no answer on this connection, an unanswered
+   write, a missing chat or no default yet is `Unsettled`. An `OwnModel` or `Unsettled` target
+   is voice only. The thread list's rows are never read for them;
+3. the `On`'s connection and slug are the shell's own newest default, queued before saved -
+   or, under an answered request, the model it named; the notice names the brain's `model`,
+   and display names are never compared. Between a default
    change the shell sent and the brain's next `ScreenHolds`, the stored `On` still names the old
    model and counts as not ready.
 
@@ -341,12 +345,12 @@ alone keeps it, and a new connection starts again from 1. A 0 doesn't decode.
 was seen under. The user's show-screen setting is the choice; `notice` binds a gesture to the
 offer that choice was under, not to anything drawn. The shell publishes its current offer for the
 native callback whenever a link event, a target change or the show-screen box changes it: the
-stored `On`'s revision, only while it names exactly the default model's route and slug, the box
-is on, and the target runs on that default by its committed answer (`Model` with `own: false`;
-[screen holds](#screen-holds)). No answer on this connection, a row read on an earlier one or the
-thread list's row is no proof either way. Turning the box off ends the published
-offer at once, before the save is sent, so a save that can't be queued or is refused never gives
-a press seen under the old offer the screen. The offer is bound to the
+stored `On`'s revision, only while it names exactly the target model's route and slug, the box
+is on, and the target runs on that model by its committed answer (`Model`, the standing default
+or an answered own-model request; [screen holds](#screen-holds)). No answer on this connection,
+a row read on an earlier one or the thread list's row is no proof either way. Turning the box
+off ends the published offer at once, before the save is sent, so a save that can't be queued
+or is refused never gives a press seen under the old offer the screen. The offer is bound to the
 connection, the choice revision and the target, and a local epoch counts every change, so an
 offer that went and came back is another one. The native callback freezes the published offer at
 the gesture's key-down, before any delivery is deferred, and keeps it only for that key-down's
@@ -876,6 +880,9 @@ goes with the old connection, its read slot is freed, and Browse reads its first
   the working-quit warning in both settings snapshots. An older brain ends the connection on the
   unknown tag instead of reading it as another setting, and the existing build check refuses a
   mixed pair first. The settings exchanges still carry only name and length in KTAP v3.
+  `SettingsOp::SetLocalServer` appends tag 24 and `CheckLocalServer` tag 25, and
+  `ControlToShell::LocalServer` (50) answers with the saved server and where its check stands
+  ([engines](engines.md#the-local-servers-check)). `SettingsView` doesn't change.
   `OnboardingStep` keeps tags 0–3 for the original pages and appends Ready, Language and
   Greeting at 4–6, then Voice at 7. Progress order is separate from tag order. The existing build check
   still refuses mismatched shells and brains, and the tap records no settings payload.
@@ -920,7 +927,7 @@ goes with the old connection, its read slot is freed, and Browse reads its first
   A failed submit leaves that error intact. Local submission refusals are separate, shown only
   in the typing panel in preference to the retained brain error. Reconnecting or accepting a
   `SettingsView` clears the local refusal; a successful submit clears both. A new key goes at
-  the end of `ErrorKey` (the newest is `LocalMoved`, tag 60 after `NotRepeatable`'s 59), and
+  the end of `ErrorKey` (the newest is `LocalModelGone`, tag 69 after `LocalNotAnswering`'s 68), and
   also in its feature's group in the catalog list,
   `error_id` in `shell-core`'s `strings.rs` (or `Text::id` for shell-only text), and
   `locales/en/shell.ftl`.
@@ -1189,18 +1196,26 @@ four scenes are visible; [processes](processes.md) has the rule that keeps that 
 |---|---|---|
 | `Scenes` | Control, brain to shell, once per connection | up to four `SceneDescriptor`s: `scene`, `revision` (every step committed, never goes back), `committed` (the steps kept after any Stop) |
 | `SceneSnapshot` | Data, brain to shell | `scene`, `revision`, `chunk` of whole steps, `last` |
-| `ClearDrawing` | Control, shell to brain | `scene_ids`, at most four; five or more end the connection as broken |
+| `ClearDrawing` | Control, shell to brain | the user's clear: `scene_ids`, at most four; five or more end the connection as broken |
+| `ClearScenes` | Control, shell to brain | the shell's own clear of exactly `scene_ids`, under the same cap |
 
 - **The connect barrier.** Each connection starts awaiting `Scenes`. The brain serves `Stop`,
-  `ClearDrawing` and `Pong` but takes no turn, and sends `Scenes` only once the visible set has
-  settled: no earlier connection's run still ending and no clear still being written. If it
-  hasn't settled within 2 s [guess], the brain ends the connection as unavailable and the shell
-  reconnects; it never sends a partial list.
+  `ClearDrawing`, `ClearScenes` and `Pong` but takes no turn, and sends `Scenes` only once the
+  visible set has settled: no earlier connection's run still ending and no clear still being
+  written. If it hasn't settled within 2 s [guess], the brain ends the connection as unavailable
+  and the shell reconnects; it never sends a partial list.
 - **Snapshots.** After `Scenes`, each scene's kept steps go out in chunks of whole steps packed up
   to 32 KiB [guess], one at a time whenever the data queue has room, ahead of engine events. A
   step bigger than the target goes alone. Turns are taken only after `Scenes`, so no live step
-  belongs to a scene in recovery. A `ClearDrawing` stops the cleared scenes' chunks that haven't
+  belongs to a scene in recovery. Either clear stops the cleared scenes' chunks that haven't
   started writing, queued ones included. Snapshot frames are data, so the tap never records them.
+- **Two clears.** `ClearDrawing` is the user's Esc or Clear, or a Stop during recovery. When the
+  brain receives it, it also ends every open draw call that is starting a new scene and hasn't stored
+  its first step; one adding to a scene it doesn't name goes on. `ClearScenes` is
+  sent when the shell clears scenes on its own: screen marks that go, an app switch, a scene that
+  can't be recovered or kept, and a remembered id sent again. It names what goes, so a draw call
+  that is only starting goes on, and one drawing into a named scene ends as it does for
+  `ClearDrawing`. Everything below holds for both, and a second receipt changes nothing.
 - **Clears.** A cleared scene leaves the visible set at once, so no later `Scenes` lists it, and
   counts as cleared once its write commits. A failed write, a clear's or a late Stop's kept
   selection, is retried with the next store operation, at the next connect barrier, and on a
@@ -1210,7 +1225,7 @@ four scenes are visible; [processes](processes.md) has the rule that keeps that 
   recovers lets typing go on without the user doing anything, and one that keeps failing is
   tried rarely, not constantly. An id that isn't visible changes nothing.
 - **Owed writes hold back turns.** While eight scenes [guess] have a clear or a kept selection
-  owed, new turns wait; Stop, `ClearDrawing` and `Pong` are still served, and nothing owed is
+  owed, new turns wait; Stop, both clears and `Pong` are still served, and nothing owed is
   ever dropped. A scene counts once even when both are owed, as when it's cleared while its
   selection is being written. Eight is a watermark, not a cap: after turns stop, debt can come
   only from scenes that already exist, the four visible ones and one for each admitted run, the
@@ -1241,7 +1256,7 @@ stateDiagram-v2
   recover yet, so it doesn't count as a drawing: the press goes on down the Esc order. Once `Scenes` has arrived, Esc clears the shown and recovering
   scenes at once and leaves no intent, so a later scene is never cleared by it.
 - **Cleared ids.** The shell remembers the newest 64 cleared ids [guess]. One that `Scenes` lists
-  again, after a clear the brain never got, is sent again and never shown.
+  again, after a clear the brain never got, is sent again in `ClearScenes` and never shown.
 - **Validation.** More than four descriptors, a repeated id, counts outside `committed ≤
   revision ≤ 64`, a label over 256 bytes, or more steps than `committed` end the connection as
   broken input. Counts are checked before a step is kept, and errors name sizes, never labels.
@@ -1540,8 +1555,8 @@ owed one: the brain answers a second request `Busy` whatever became of the first
 send that goes through the outbox (control, data, microphone packets, Talk Back), the fence, the
 debt and the queue change together under its lock, so none queued after the erase gets past it,
 and an erase that couldn't be queued owes nothing. `Stop`, `StopScenes`, `ClearDrawing`,
-`DismissDrawing` and `SceneFailed` skip that lock and check the fence only before they queue.
-Maintenance's unasked `Erasing` or `Incomplete`, the first frame after `ShellTuning`, is the only thing that makes a
+`ClearScenes`, `DismissDrawing` and `SceneFailed` skip that lock and check the fence only before
+they queue. Maintenance's unasked `Erasing` or `Incomplete`, the first frame after `ShellTuning`, is the only thing that makes a
 maintenance connection: one later on the connection, or one that answers a request, changes
 nothing, and the unasked `Complete` an ordinary connection may get first is only a notice. On a maintenance connection, an `Incomplete` with
 its request lets the next Try again go out. `Restarting`, or an ordinary erase ending
@@ -1769,16 +1784,17 @@ sequenceDiagram
 | held images | one, from its submit until its run takes it | a begin meanwhile is busy: its frames are dropped and its submit refused `ImageBusy` |
 | time | `IMAGE_UPLOAD_TIME` (10 s) from the reader taking the begin to the submit | the upload is zeroed and a late chunk dropped |
 | size | the JPEG header's, nonzero, at most 1568 a side, and at most 1280×720 for Claude Code | the submit is refused `ImageUnreadable` |
-| metadata | no APP1 (Exif, XMP), APP2 (ICC, MPF) or APP13 (IPTC) segment before the scan, which a seal strips | the submit is refused `ImageUnreadable` |
+| framing | the seal's marker framing: the start marker and the encoder's one JFIF header (version 1.2, 1:1 aspect, no thumbnail); then only table (DQT, DHT) and one baseline frame (SOF0) segments before one scan; in the scan's data no marker but stuffed bytes; then the end marker. No comment, restart interval or marker, second JFIF header, APP1 (Exif, XMP), APP2 (ICC, MPF), APP13 (IPTC) or other segment anywhere. The table, frame and scan segments' contents aren't checked, so this doesn't prove the seal wrote them or that the pixels decode; the worker's re-encode is what leaves no source bytes, and this is a second barrier | the submit is refused `ImageUnreadable` |
 
 The data reader takes each image frame as it arrives, so frames never wait in the turn queue and
 an upload never waits behind a run. It assembles the upload in one dump-excluded buffer of exactly
 `len` bytes in the pair's one slot, which the core shares: `Empty`, `Open` while arriving, `Ready`
 once whole and checked. Any submit, repeat, replacement or question closes an upload still
 arriving. Only the attached submit of the upload's own turn, whole, starting and ending as a JPEG,
-with no source metadata and a frame header whose size fits its recipient (read in place once its
-segments are checked, no pixels decoded), makes it `Ready`; the turn queue then carries only
-the turn and whether its image is held. The core's timer, which a begin wakes, the next frame and
+in the seal's marker framing and with a frame header whose size fits its recipient, makes it
+`Ready`. One walk over its segments, in place and with no pixels decoded, both checks the
+framing and reads the size, so no second parser can read the segments another way; the turn queue
+then carries only the turn and whether its image is held. The core's timer, which a begin wakes, the next frame and
 the submit each zero an upload past its deadline. A `CancelPictured` covering the turn zeroes the
 slot at once, whether arriving or held, and keeps that turn's later upload from opening; so does
 the pair's end, before its grace. A `CancelPictured` the control leg reads during that grace still
@@ -1799,12 +1815,14 @@ before any send fails the run with `ImageUnavailable` (its turn reads `unsent`),
 stopped taking pictures, the first build found another sign-in, or the store refused its turn.
 Once a send may have carried it, the run ends with `ImageStopped` instead, which says the image
 may already have reached the model; neither ever names a screenshot. Turning showing
-the screen off withdraws desktop captures only, not an attached image. The request carries the
+the screen off withdraws desktop captures only, not an attached image. It still ends a Claude Code
+run whose send also carried protected drawing context; once that send may have carried the image
+too, the run ends with `ImageScreenOff`, which says so. The request carries the
 `image-attached` developer line, never a screenshot's, and no canvas is ever drawn on it. A later
 Try again sends the words only.
 
 Each refusal answers its turn in place with `TurnRefused { reason }`, appended error keys 61 to
-65 (66, `ImageStopped`, ends a run only): `ImageUnreadable` (no whole upload, not a sealed JPEG, or
+65 (66 `ImageStopped` and 67 `ImageScreenOff` end a run only): `ImageUnreadable` (no whole upload, not a sealed JPEG, or
 out of fit), `ImageBusy`,
 `ImageModelChanged` (the read choice isn't the shown kind and slug, or there's none),
 `ImageModelCantSee`, and `ImageUnavailable` (the read failed, nothing is signed in for it, or the
@@ -2001,6 +2019,7 @@ tags and bytes do not change. Mixed builds still fail their build-id handshake.
 | Control, shell to brain | `SceneFailed` | A terminal whole-scene refusal, distinct from a user clear; the brain already owns its originating run/thread. |
 | Control, shell to brain | `SceneSkipped { scene }` | The shell skipped a screen scene because the user's screen may have changed since its picture, so nothing of it was shown. Appended as tag 31, after `ScreenRelease`; it carries only the id. |
 | Control, shell to brain | `DismissDrawing { scene, revision, cut_revision }` | Appended. Retires one overlay card only if its commit and cut revisions still match. Success uses `ScenesRemoved`; stale requests do nothing. |
+| Control, shell to brain | `ClearScenes { scene_ids }` | Appended as tag 50. The shell's own clear of exactly these scenes, whatever their revisions; see [Scenes and recovery](#scenes-and-recovery). |
 
 The brain checks a dismissal after older queued drawing work. A newer commit or cut invalidates
 the request. On success the chosen scene leaves, its paint charges are released, and its original
@@ -2172,7 +2191,7 @@ A debug brain records the control frames it sends and receives, and both handsha
 `KUMOCHI_PIPE_TAP` names a file that doesn't exist yet; an existing file is left alone and
 nothing is recorded. The tap fails closed. Each record holds the frame's op name and length, and
 its fields only when the op is on the content-free list in `crates/protocol/src/tap.rs`
-(`Quitting`, `Stop`, `Pong`, `ClearDrawing` and `DeleteThread` from the shell; `Welcome`,
+(`Quitting`, `Stop`, `Pong`, `ClearDrawing`, `ClearScenes` and `DeleteThread` from the shell; `Welcome`,
 `RunState`, `Ping`, `Scenes`, `ThreadDeleted`, `TurnRefused` and `Error` from the brain). Anything
 else, `Hello`, `Settings` and `ThreadOp` included, is never serialized for the tap, and a new op stays
 redacted until someone lists it. `cargo xtask pipe-dump <file>` prints one line per frame: the

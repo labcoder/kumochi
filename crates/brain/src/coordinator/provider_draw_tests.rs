@@ -3508,17 +3508,40 @@ fn a_key_continuation_validates_round_one_scenes_and_latched_authority() {
     use crate::drawing::{Input as DrawInput, Reply, Write};
     use kumochi_protocol::message::{ConnectionKind::AnthropicKey, RunId, SceneId};
 
-    let cases = [
-        ("intact_with_new_scene", true),
-        ("scene_a_failed", false),
-        ("scene_a_edited", false),
-        ("scene_a_replaced", false),
-        ("scene_a_evicted", false),
-        ("fact_drop_and_return", false),
+    type Leaves = fn(SceneId) -> Input;
+    let clear: Leaves = |scene| Input::Clear {
+        scenes: vec![scene],
+    };
+    let named: Leaves = |scene| Input::ClearScenes {
+        scenes: vec![scene],
+    };
+    let visible: Leaves = |_| Input::ClearVisible;
+    // At the revision the edit left it at.
+    let close: Leaves = |scene| {
+        Input::Drawing(DrawInput::Dismiss {
+            scene,
+            revision: 2,
+            cut_revision: 0,
+        })
+    };
+    let cases: [(&str, &[Leaves], bool); 6] = [
+        ("intact_with_new_scene", &[], true),
+        ("scene_a_failed", &[clear, named, visible], false),
+        ("scene_a_edited", &[clear, named, visible, close], false),
+        ("scene_a_replaced", &[clear, named, visible], false),
+        ("scene_a_evicted", &[clear, named, visible], false),
+        ("fact_drop_and_return", &[clear, named, visible], false),
     ];
+    // Each case alone, then with scene A taken off the screen after it: too late to excuse it.
+    let cases = cases.into_iter().flat_map(|(case, leaves, should_grant)| {
+        std::iter::once(None)
+            .chain(leaves.iter().map(Some))
+            .enumerate()
+            .map(move |(at, leave)| (case, at, leave, should_grant))
+    });
 
-    for (case, should_grant) in cases {
-        let scratch = Scratch::new(&format!("key-cont-prefix-{case}"));
+    for (case, at, leave, should_grant) in cases {
+        let scratch = Scratch::new(&format!("key-cont-prefix-{case}-{at}"));
         let (mut core, mut store, snapshot, recipient, scene_a) =
             seed_private_overlay_only(&scratch, AnthropicKey);
         let next = RunId(R.0 + 1);
@@ -3700,6 +3723,12 @@ fn a_key_continuation_validates_round_one_scenes_and_latched_authority() {
                 .unwrap();
             }
             _ => unreachable!(),
+        }
+        let case = format!("{case}, {at}");
+        if let Some(leave) = leave {
+            core.handle(leave(scene_a)).unwrap();
+            let left = core.drawing.digest(T);
+            assert!(!left.as_str().contains("digest_copy_private"), "{case}");
         }
 
         let effects = core
@@ -3943,6 +3972,92 @@ fn a_claude_code_digest_send_is_granted_and_screen_off_ends_its_run() {
         "the launch is cancelled"
     );
     assert!(send.admit().is_none());
+}
+
+/// An attached image's Claude Code turn whose first send carried both the image and a private
+/// overlay's digest ends, when showing the screen turns off, with a notice that the image may
+/// already have reached the model, not the screen's alone. Mutation: end it with
+/// `ScreenUnavailable`.
+#[test]
+fn screen_off_ends_an_attached_claude_code_run_saying_its_image_may_have_gone() {
+    use crate::connections::model::Lease as _;
+    use crate::coordinator::SendKey;
+    use kumochi_protocol::message::{ConnectionKind::ClaudeCode, ErrorKey, RunId};
+
+    let scratch = Scratch::new("code-digest-attached-screen-off");
+    let (mut core, mut store, snapshot, recipient, _) =
+        seed_private_overlay_only(&scratch, ClaudeCode);
+    let next = RunId(R.0 + 1);
+    let image = crate::context::Screen::Image(crate::context::Jpeg::sealed(
+        zeroize::Zeroizing::new(crate::test_support::sealed_jpeg(8, 8)),
+        [8, 8],
+        None,
+    ));
+    core.submit_typed_picture(2, Some(T), image, recipient.clone());
+    store.begin_turn(T, None, next, "words").unwrap();
+    let key = core
+        .handle(Input::TurnStored { run: next })
+        .unwrap()
+        .into_iter()
+        .find_map(|effect| match effect {
+            Effect::Store(StoreOp::BuildContext(build)) => Some(build.key),
+            _ => None,
+        })
+        .expect("the attached turn's build");
+    let mut request = built_key(
+        &store,
+        &snapshot,
+        next,
+        Some(&recipient),
+        &[],
+        core.drawing.digest(T),
+    );
+    request.tools = crate::context::tools(snapshot.origin);
+    let model = super::super::routes::choice(ClaudeCode, "m");
+    let Input::ContextBuilt(mut built) = super::super::routes::built_for(key, &model) else {
+        unreachable!()
+    };
+    built.snapshot = Some(snapshot);
+    built.result.as_mut().unwrap().request = request;
+    core.handle(Input::ContextBuilt(built)).unwrap();
+    let asked = core
+        .handle(Input::SendReady {
+            key: SendKey::Build(key),
+            hold: None,
+        })
+        .unwrap();
+    let Some(Effect::Store(StoreOp::GrantScreen { lease })) = asked.first() else {
+        panic!("the image's grant is stored first: {asked:?}")
+    };
+    let lease = core
+        .handle(Input::ScreenGrantStored {
+            lease: *lease,
+            result: Ok(()),
+        })
+        .unwrap()
+        .into_iter()
+        .find_map(|effect| match effect {
+            Effect::Grant(lease) => Some(lease),
+            _ => None,
+        })
+        .expect("the send's grant");
+    let grant = core.picture_grant(lease).expect("a revocable grant");
+    let (inputs, _settled) = tokio::sync::mpsc::unbounded_channel();
+    let mut send = crate::engines::SendLease::new(lease, inputs).with_picture(Some(grant));
+    drop(send.admit().expect("an open grant admits"));
+    send.wrote();
+    let effects = core.handle(Input::ShowScreenOff).unwrap();
+    assert_eq!(
+        failure_of(&effects, next),
+        Some(ErrorKey::ImageScreenOff.into()),
+        "{effects:?}"
+    );
+    assert!(
+        effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::CancelEngine { run } if *run == next)),
+        "the launch is cancelled"
+    );
 }
 
 /// The page reader builds a typed Claude Code turn from the coordinator's own build job: the
@@ -4206,7 +4321,7 @@ fn a_standalone_key_inline_rewrite_succeeds_and_keeps_continuation_guard() {
         let scratch = Scratch::new(&format!(
             "key-inline-preserves-guard-{revoke_before_inline}"
         ));
-        let (mut core, mut store, snapshot, recipient, scene_a) =
+        let (mut core, mut store, snapshot, recipient, _) =
             seed_private_overlay_only(&scratch, AnthropicKey);
         let next = RunId(R.0 + 1);
         let key = begin_typed_key_turn(&mut core, &mut store, next);
@@ -4271,10 +4386,7 @@ fn a_standalone_key_inline_rewrite_succeeds_and_keeps_continuation_guard() {
             })
             .expect("inline compaction started");
         if revoke_before_inline {
-            core.handle(Input::Clear {
-                scenes: vec![scene_a],
-            })
-            .unwrap();
+            core.handle(Input::ShowScreenOff).unwrap();
         }
         let model = super::super::routes::choice(AnthropicKey, "m");
         let started_inline = core
@@ -4406,10 +4518,7 @@ fn a_standalone_key_inline_rewrite_succeeds_and_keeps_continuation_guard() {
             let (inputs, _settled) = tokio::sync::mpsc::unbounded_channel();
             let send = crate::engines::SendLease::new(cont_lease, inputs)
                 .with_picture(Some(grant.clone()));
-            core.handle(Input::Clear {
-                scenes: vec![scene_a],
-            })
-            .unwrap();
+            core.handle(Input::ShowScreenOff).unwrap();
             assert!(!grant.is_open());
             assert!(send.admit().is_none());
         }
@@ -4638,6 +4747,105 @@ fn a_queued_unseen_cut_revokes_private_digest_before_store_write_settles() {
         })
         .expect("round 1 rebuilds cleanly");
     assert_eq!(rebuilt.drawings.line_for(&recipient), None);
+}
+
+/// Taking a drawing down while a Key answer runs doesn't stop the answer: round 2 resends round 1's
+/// request, which lists that drawing, whether it goes before round 2's grant or after it. Closing
+/// its card at a revision it isn't at changes nothing.
+#[test]
+fn a_key_answer_goes_on_after_a_drawing_its_first_request_listed_is_cleared() {
+    use crate::connections::model::Lease as _;
+    use crate::coordinator::SendKey;
+    use kumochi_protocol::message::{ConnectionKind::AnthropicKey, RunId, SceneId};
+
+    type Clear = fn(SceneId) -> Input;
+    fn close(scene: SceneId, revision: u32) -> Input {
+        Input::Drawing(crate::drawing::Input::Dismiss {
+            scene,
+            revision,
+            cut_revision: 0,
+        })
+    }
+    let watched = |core: &Coordinator| -> Vec<SceneId> {
+        let run = core.current.live().expect("the answer runs");
+        let record = run.key_digest.as_ref().expect("its first request's record");
+        record.scenes.iter().map(|held| held.scene).collect()
+    };
+    let clears: [(&str, Clear); 4] = [
+        ("asked", |scene| Input::Clear {
+            scenes: vec![scene],
+        }),
+        ("named", |scene| Input::ClearScenes {
+            scenes: vec![scene],
+        }),
+        ("visible", |_| Input::ClearVisible),
+        ("closed", |scene| close(scene, 1)),
+    ];
+    for ((by, clear), after_grant) in clears.into_iter().flat_map(|c| [(c, false), (c, true)]) {
+        let case = format!("{by}, after grant: {after_grant}");
+        let scratch = Scratch::new(&format!("key-cont-cleared-{by}-{after_grant}"));
+        let (mut core, mut store, snapshot, recipient, listed) =
+            seed_private_overlay_only(&scratch, AnthropicKey);
+        let next = RunId(R.0 + 1);
+        let key = begin_typed_key_turn(&mut core, &mut store, next);
+        let line = core.drawing.digest(T);
+        let first = built_key(&store, &snapshot, next, Some(&recipient), &[], line);
+        let wire = key_wire(&first, snapshot.connection).to_string();
+        assert!(wire.contains("digest_copy_private"));
+        admit_key_build(&mut core, key, &snapshot, first);
+        let call = key_call(&mut core, &mut store, (next, "step"), LATER_KEY_OVERLAY);
+        assert_eq!(store.commit_call(&call).unwrap(), Committed::Done);
+        core.handle_without_work(Input::CallCommitted {
+            key: call.key.clone(),
+            outcome: Committed::Done,
+            then: None,
+        })
+        .unwrap();
+        core.handle(close(listed, 0)).unwrap();
+        assert_eq!(watched(&core), [listed], "a stale close, {case}");
+        let clear = clear(listed);
+        if !after_grant {
+            core.handle(clear.clone()).unwrap();
+        }
+        let effects = core
+            .handle(Input::RoundStored {
+                run: next,
+                round: 1,
+            })
+            .unwrap();
+        let [Effect::Store(StoreOp::BuildContext(build))] = effects.as_slice() else {
+            panic!("round 2 build: {effects:?}");
+        };
+        let model = super::super::routes::choice(AnthropicKey, "m");
+        let Input::ContextBuilt(mut context) = super::super::routes::built_for(build.key, &model)
+        else {
+            unreachable!()
+        };
+        context.snapshot = None;
+        core.handle(Input::ContextBuilt(context)).unwrap();
+        let effects = core
+            .handle(Input::SendReady {
+                key: SendKey::Build(build.key),
+                hold: None,
+            })
+            .unwrap();
+        let Some(lease) = effects.iter().find_map(|effect| match effect {
+            Effect::Grant(lease) => Some(*lease),
+            _ => None,
+        }) else {
+            panic!("round 2 is refused, {case}: {effects:?}");
+        };
+        let grant = core.picture_grant(lease).expect("still revocable");
+        let (inputs, _settled) = tokio::sync::mpsc::unbounded_channel();
+        let send = crate::engines::SendLease::new(lease, inputs).with_picture(Some(grant));
+        if after_grant {
+            core.handle(clear).unwrap();
+        }
+        assert_eq!(watched(&core), [], "{case}");
+        assert!(send.admit().is_some(), "{case}");
+        core.handle(Input::ShowScreenOff).unwrap();
+        assert!(send.admit().is_none(), "screen off still stops it, {case}");
+    }
 }
 
 /// Admits build `key` on the pictured Key choice, sending `request` with the draw tool.
@@ -5232,21 +5440,27 @@ fn stopping_while_a_string_records_call_streams_draws_and_replays_nothing() {
     assert_eq!(store.drawing_scenes().expect("no scene").scenes.len(), 0);
 }
 
-/// A local round whose draw painted a closed step and then failed leaves exactly what a key
-/// round failing at the same place leaves: the step shown and stored, the scene ended
-/// incomplete, no round stored and the run over. Progressive drawing is the shared provider
-/// path; only `ToolCallReady` waits for a clean end.
+/// A local round whose draw painted closed steps and then failed, or was cut short at its length
+/// limit inside the next one, leaves exactly what a key round ending at the same place leaves: the
+/// closed steps shown and stored, the scene ended incomplete, no round stored and the run over.
+/// Progressive drawing is the shared provider path; only `ToolCallReady` waits for a clean end.
 #[test]
 fn a_failed_local_draw_round_leaves_what_a_failed_key_round_leaves() {
+    use crate::connections::{
+        anthropic::error::Failure as KeyFailure, local::Failure as LocalFailure,
+    };
     use crate::engines::EngineFailure;
     use kumochi_protocol::message::ConnectionKind;
 
-    let outcome = |kind, model: &str, failure| {
+    let two = format!(
+        r#"{PREFIX},{{"step":{{"id":"s2","put":[{{"shape":{{"id":"b","kind":"rect","box":[20,0,10,10]}}}}]}}}},{{"step":{{"id":"s3","put":[{{"shape":{{"id":"c""#
+    );
+    let outcome = |kind, model: &str, args: &str, steps: &[&str], failure| {
         let scratch = Scratch::new("provider-draw-route-failure");
         let mut store = store(&scratch);
         let mut core = offered_on(kind, model);
         start(&mut core, "drawn");
-        let painted = delta(&mut core, "drawn", PREFIX);
+        let painted = delta(&mut core, "drawn", args);
         let painted = drain(&mut core, &mut store, painted);
         let failed = send(&mut core, TurnEvent::Finished(Finish::Failed(failure)));
         let failed = drain(&mut core, &mut store, failed);
@@ -5263,7 +5477,7 @@ fn a_failed_local_draw_round_leaves_what_a_failed_key_round_leaves() {
         let stored_round = failed
             .iter()
             .any(|effect| matches!(effect, Effect::Store(StoreOp::RoundItems(_))));
-        assert_prefix(&store, &["s1"]);
+        assert_prefix(&store, steps);
         (
             shown,
             ends(&failed),
@@ -5271,18 +5485,38 @@ fn a_failed_local_draw_round_leaves_what_a_failed_key_round_leaves() {
             core.current.live().is_none(),
         )
     };
-    let key = outcome(
-        ConnectionKind::AnthropicKey,
-        "claude-sonnet-5-5",
-        EngineFailure::Anthropic(crate::connections::anthropic::error::Failure::Protocol),
-    );
-    let local = outcome(
-        ConnectionKind::LocalChat,
-        "local-model",
-        EngineFailure::Local(crate::connections::local::Failure::Protocol),
-    );
-    assert_eq!(key, (vec!["s1".to_owned()], vec![false], false, true));
-    assert_eq!(local, key);
+    for (args, steps, key, local) in [
+        (
+            PREFIX,
+            &["s1"][..],
+            KeyFailure::Protocol,
+            LocalFailure::Protocol,
+        ),
+        (
+            &two,
+            &["s1", "s2"],
+            KeyFailure::Exhausted,
+            LocalFailure::Incomplete,
+        ),
+    ] {
+        let key = outcome(
+            ConnectionKind::AnthropicKey,
+            "claude-sonnet-5-5",
+            args,
+            steps,
+            EngineFailure::Anthropic(key),
+        );
+        let local = outcome(
+            ConnectionKind::LocalChat,
+            "local-model",
+            args,
+            steps,
+            EngineFailure::Local(local),
+        );
+        let shown = steps.iter().map(|&step| step.to_owned()).collect();
+        assert_eq!(key, (shown, vec![false], false, true));
+        assert_eq!(local, key);
+    }
 }
 
 /// A streamed call's scene that the shell couldn't prepare stops the call and logs the shell's

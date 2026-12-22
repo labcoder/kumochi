@@ -186,6 +186,10 @@ fn a_read_refused_by_a_full_queue_goes_again_on_the_same_open_pair() {
     shell.chat_settle(now);
     assert!(pair.open());
     assert_eq!(reads(&heard), [], "the queue was full");
+    let retry = shell.chat.runs().model_due().expect("a retry deadline");
+    // The queue is drained now, but the retry waits for its deadline.
     shell.chat_settle(now);
+    assert_eq!(reads(&heard), []);
+    shell.chat_settle(retry);
     assert_eq!(reads(&heard), [read(2, KUMO)]);
 }

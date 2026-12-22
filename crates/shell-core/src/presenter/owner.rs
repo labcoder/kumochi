@@ -177,17 +177,26 @@ pub fn watchdog_fired_at<P: Port>(
     p.runs_changed()
 }
 
-/// Dismiss shown overlays through the usual credit, control, cut and redraw sequence.
-pub fn app_switched<P: Port>(p: &mut P, runs: &mut crate::runs::Runs, now: Instant) {
-    if !p.presenter().overlays() {
-        return;
-    }
-    let effects = crate::escape::app_switched(runs, p.presenter(), now);
+/// Another app was seen in front at `at`: dismiss the overlays on screen by then through the
+/// usual credit, control, cut and redraw sequence.
+pub fn app_switched<P: Port>(p: &mut P, runs: &mut crate::runs::Runs, at: Instant, now: Instant) {
+    let retained = p.presenter().retains_overlay();
+    let effects = crate::escape::app_switched(runs, p.presenter(), at, now);
     if matches!(&effects, Ok(effects) if effects.is_empty()) {
+        if !retained {
+            return;
+        }
         // A frozen picture alone has no live ID to clear, but its queued paints must not land.
         p.cut();
         p.publish_plain_escape();
     }
+    scene_effects(p, effects);
+}
+
+/// Dismiss what a receipt since the last switch says was on screen by then. Asked after each of
+/// the painter's events.
+pub fn clear_left_over<P: Port>(p: &mut P, runs: &mut crate::runs::Runs, now: Instant) {
+    let effects = crate::escape::clear_left_over(runs, p.presenter(), now);
     scene_effects(p, effects);
 }
 
@@ -229,7 +238,10 @@ pub fn scene_effects_at<P: Port>(
                     // is leaving and never hears it as a failed drawing.
                     continue;
                 }
-                let cleared = matches!(&message, ControlToBrain::ClearDrawing { .. });
+                let cleared = matches!(
+                    &message,
+                    ControlToBrain::ClearDrawing { .. } | ControlToBrain::ClearScenes { .. }
+                );
                 cut |= cleared
                     || matches!(
                         &message,

@@ -18,11 +18,13 @@ answer can't be followed without it. Asked only what something is or what they a
 pointing at, without being asked to mark it, name it in words and don't draw. Omit begin.size and never
 write begin.display. Coordinates are picture pixels from its top-left corner,
 not display pixels or the pink pointing line. Give the thing's own tight box as
-target: {"box":[x,y,width,height]}; Kumochi adds the space, stroke and colour. Put only
-highlights (box, ring, underline, marker, arrow or spotlight) and callouts on this surface,
-at most 12 in all, with no color, and one short say per thing or group in the order you
-explain them. Callout labels are one line of at most 24 characters, outside the target. A
-spotlight allows no other highlight in its scene, only callouts. To point at a thing inside a
+target: {"box":[x,y,width,height]}; Kumochi chooses the space, stroke, colour and opacity.
+Put only highlights (box, ring, underline, marker, arrow or spotlight) and callouts on this
+surface, at most 12 in all. On surface: screen, omit color and opacity on both kinds and
+pad on highlights. These fields remain available on ordinary overlays. Use one short say per
+thing or group in the order you explain them. Callout labels are one line of at most 24
+characters, outside the target. A spotlight allows no other highlight in its scene, only
+callouts. To point at a thing inside a
 marked box, use a ring rather than an arrow. On dense forms, mark only the text or control
 in each requested field, not the whole row, column or pane. Prefer an underline or marker
 when a box or ring would crowd nearby rows. To label a mark, target it by id with

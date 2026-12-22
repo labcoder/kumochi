@@ -28,11 +28,11 @@ use nsh_core::desktop::{WindowAttributes, WindowFrameStyle};
 use nsh_core::element::{
     Accessible, ComponentBuilder, Element, ElementRef, FontWeight, Interactive, IntoElement,
     IntoElements, Memo, ParentElement, SharedString, Signal, Styled, View, after_render, cleanup,
-    computed, dynamic, effect, element_ref, px, reduce_motion, request_animation_frame, stored,
-    text, untracked, view, when,
+    computed, dynamic, effect, element_ref, font_scale, px, reduce_motion, request_animation_frame,
+    stored, text, untracked, view, when,
 };
 use nsh_core::overlay::Placement;
-use nsh_core::{LiveRegion, PressEvent, SubmitBehavior};
+use nsh_core::{LiveRegion, PressEvent, StampedEdit, SubmitBehavior};
 
 /// The overlay owns the one glass. The text window contributes no backdrop, shadow or chrome.
 pub(crate) fn panel_window_attributes() -> WindowAttributes {
@@ -82,23 +82,19 @@ pub(crate) fn composer_layer(
         )
 }
 
-/// The panel's header: Kumo's place (the overlay draws him there), the Chat, Tasks and Settings
-/// tabs as one switch, and Kumo's state word. Its tabs take no input until `admitted`, so nothing
-/// can take the focus from the field before the opening is confirmed in front.
-pub(crate) fn header(
+/// The Chat, Tasks and Settings tabs as one switch.
+fn section_tabs(
     navigation: Signal<Navigation>,
     admitted: Signal<bool>,
     refs: [ElementRef; 3],
-    word: impl Fn() -> Option<String> + 'static,
     (needs_you, tasks_count): (
         impl Fn() -> bool + Copy + 'static,
         impl Fn() -> u32 + Copy + 'static,
     ),
     choose: impl Fn(Tab, Intent) + Clone + 'static,
-    (leading, trailing): (impl IntoElement, impl IntoElement),
 ) -> impl IntoElement {
     let strings = catalog();
-    let switch = TABS.into_iter().zip(refs).fold(
+    TABS.into_iter().zip(refs).fold(
         tabs()
             .orientation(Some(nsh_core::geometry::Axis::Horizontal))
             .accessibility_label(Some(strings.get(Text::PanelSections).into()))
@@ -146,61 +142,168 @@ pub(crate) fn header(
                         };
                         keyed(shown, intent);
                     })
-                    .child(
-                        view()
-                            .relative()
-                            .flex_row()
-                            .gap(px(6.0))
-                            .h(px(30.0))
-                            .px(px(12.0))
-                            .items_center()
-                            .justify_center()
-                            .focusable(false)
-                            .accessibility_elements_hidden(true)
-                            // A pointer press lands here, before the tab list sees it.
-                            .on_press(move |e: &PressEvent| {
-                                if admitted.get_untracked() && e.clicks > 0 {
-                                    pointed(shown, Intent::Activated);
-                                }
-                            })
-                            .child(
-                                text(name)
-                                    .text_size(px(14.0))
-                                    .line_height(px(20.0))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(move || {
-                                        if selected() {
-                                            theme().foreground
-                                        } else {
-                                            muted_on_card()
-                                        }
-                                    }),
-                            )
-                            .child(when(marked, attention_dot))
-                            .child(when(move || counted() > 0, move || count_chip(counted))),
-                    ),
+                    .child(tab_face(
+                        name,
+                        selected,
+                        (marked, counted),
+                        shown,
+                        move |e: &PressEvent| {
+                            if admitted.get_untracked() && e.clicks > 0 {
+                                pointed(shown, Intent::Activated);
+                            }
+                        },
+                    )),
             )
         },
-    );
+    )
+}
+
+/// What a tab shows: its label, the attention dot and, on Tasks, the count.
+fn tab_face(
+    name: String,
+    selected: impl Fn() -> bool + 'static,
+    (marked, counted): (
+        impl Fn() -> bool + Copy + 'static,
+        impl Fn() -> u32 + Copy + 'static,
+    ),
+    shown: Tab,
+    press: impl Fn(&PressEvent) + 'static,
+) -> impl IntoElement {
+    view()
+        .relative()
+        .flex_row()
+        .gap(px(6.0))
+        .min_h(px(30.0))
+        // Tighter above default text, so Kumo's place and the tabs still share the first row.
+        .px(|| px(if font_scale() > 1.0 { 8.0 } else { 12.0 }))
+        .items_center()
+        .justify_center()
+        .focusable(false)
+        .accessibility_elements_hidden(true)
+        // A pointer press lands here, before the tab list sees it.
+        .on_press(press)
+        .child(
+            text(name)
+                .text_size(px(14.0))
+                .line_height(px(20.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(move || {
+                    if selected() {
+                        theme().foreground
+                    } else {
+                        muted_on_card()
+                    }
+                }),
+        )
+        .child(when(marked, attention_dot))
+        .children((shown == Tab::Tasks).then(|| count_slot(counted)))
+}
+
+/// The count's place. Above default text it is as wide as the widest count whether or not one
+/// shows, so the count never moves the host's button to another row; at default text, where the
+/// header has room for any count, it takes none until there is one.
+fn count_slot(count: impl Fn() -> u32 + Copy + 'static) -> impl IntoElement {
+    view()
+        .items_center()
+        .style_with(move |s| {
+            if font_scale() > 1.0 {
+                // "99+" in the chip's text, with its padding.
+                s.w(px(10.0 + 22.0 * font_scale()))
+            } else if count() == 0 {
+                s.hidden()
+            } else {
+                s
+            }
+        })
+        .child(when(move || count() > 0, move || count_chip(count)))
+}
+
+/// The panel's header: Kumo's place (the overlay draws him there), the Chat, Tasks and Settings
+/// tabs as one switch, and Kumo's state word. Its tabs take no input until `admitted`, so nothing
+/// can take the focus from the field before the opening is confirmed in front.
+pub(crate) fn header(
+    navigation: Signal<Navigation>,
+    admitted: Signal<bool>,
+    refs: [ElementRef; 3],
+    word: impl Fn() -> Option<String> + 'static,
+    (needs_you, tasks_count): (
+        impl Fn() -> bool + Copy + 'static,
+        impl Fn() -> u32 + Copy + 'static,
+    ),
+    choose: impl Fn(Tab, Intent) + Clone + 'static,
+    (leading, status, action): (impl IntoElement, View, impl IntoElement),
+) -> impl IntoElement {
+    // The word lies over the status's space, so it has no width of its own: it is cut, down to
+    // nothing, before anything wraps, and it wraps only with the host's button.
+    let status = status
+        .flex_1()
+        .min_w(px(0.0))
+        .self_stretch()
+        .relative()
+        .child(
+            view()
+                .absolute()
+                .top(px(0.0))
+                .bottom(px(0.0))
+                .left(px(0.0))
+                .right(px(0.0))
+                .flex_row()
+                .items_center()
+                .child(
+                    text(move || word().unwrap_or_default())
+                        .flex_shrink(1.0)
+                        .min_w(px(0.0))
+                        .truncate()
+                        .accessibility_live_region(|| LiveRegion::Polite)
+                        .text_size(px(12.0))
+                        .line_height(px(16.0))
+                        .text_color(|| theme().muted_foreground),
+                ),
+        );
     view()
         .flex_row()
+        // shortcut: default text, and a host under 240 points tall, keep one row, so a first
+        // waiting task never adds one; a dock too narrow for it clips the host's button.
+        .style_with(|s| {
+            if font_scale() > 1.0 && nsh_core::element::window().height >= px(WRAP_FROM) {
+                s.flex_wrap()
+            } else {
+                s
+            }
+        })
         .items_center()
-        .gap(px(12.0))
-        .h(header_height)
+        .gap_x(px(12.0))
+        .min_h(header_height)
         .flex_shrink_0()
         .px(|| px(theme().number(Size::PadPanel.token()).unwrap_or(16.0)))
-        .child(leading)
-        .child(switch)
+        // Two items, so there is never a third row: Kumo's place with the tabs, then the word
+        // with the button. The first holds its row at the header's height, where the overlay
+        // draws Kumo.
         .child(
-            text(move || word().unwrap_or_default())
-                .flex_shrink(1.0)
-                .truncate()
-                .accessibility_live_region(|| LiveRegion::Polite)
-                .text_size(px(12.0))
-                .line_height(px(16.0))
-                .text_color(|| theme().muted_foreground),
+            view()
+                .flex_row()
+                .items_center()
+                .gap(px(12.0))
+                .child(view().h(header_height).justify_center().child(leading))
+                .child(section_tabs(
+                    navigation,
+                    admitted,
+                    refs,
+                    (needs_you, tasks_count),
+                    choose,
+                )),
         )
-        .child(trailing)
+        .child(
+            view()
+                .flex_grow(1.0)
+                .min_h(px(44.0))
+                .self_stretch()
+                .flex_row()
+                .items_center()
+                .gap(px(12.0))
+                .child(status)
+                .child(action),
+        )
 }
 
 /// A tab's accessible name: its label, or what its mark says with it.
@@ -238,17 +341,23 @@ fn count_chip(count: impl Fn() -> u32 + 'static) -> impl IntoElement {
         })
         .accessibility_elements_hidden(true)
         .child(
-            text(move || count().to_string())
-                .text_size(px(12.0))
-                .line_height(px(16.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(|| {
-                    theme()
-                        .color(Tone::AttentionForeground.token())
-                        .unwrap_or(theme().background)
-                }),
+            text(move || match count() {
+                100.. => "99+".into(),
+                few => few.to_string(),
+            })
+            .text_size(px(12.0))
+            .line_height(px(16.0))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(|| {
+                theme()
+                    .color(Tone::AttentionForeground.token())
+                    .unwrap_or(theme().background)
+            }),
         )
 }
+
+/// The host height from which the header may take a second row and leave the box its room.
+const WRAP_FROM: f32 = 240.0;
 
 fn attention_dot() -> impl IntoElement {
     view()
@@ -536,11 +645,11 @@ fn field_input(
             .readonly(move || !editor.hears())
             .multiline(true)
             .submit_behavior(SubmitBehavior::Submit)
-            .on_change({
+            .on_stamped_change({
                 let changed = Rc::clone(&changed);
-                move |text: &str| {
-                    if editor.edited(text) {
-                        changed(text);
+                move |edit: &StampedEdit| {
+                    if editor.edited_at(&edit.text, edit.stamp) {
+                        changed(&edit.text);
                     }
                 }
             })
@@ -966,7 +1075,7 @@ mod tests {
                         n.choose(tab, intent);
                     });
                 },
-                (view().w(px(40.0)), view()),
+                (view().w(px(40.0)), view(), view()),
             )
         }
     }
@@ -1079,7 +1188,7 @@ mod tests {
                 || None,
                 (|| false, || N),
                 |_, _| {},
-                (view().w(px(40.0)), view()),
+                (view().w(px(40.0)), view(), view()),
             )
         }
     }
@@ -2120,6 +2229,7 @@ mod tests {
             let typed = EventPayload::Text {
                 text: "hello there".into(),
                 count: 1,
+                stamp: core.input_stamp(input),
             };
             core.component_event(input, EventKind::ChangeText, &typed);
             assert_eq!(ASKED.with_borrow(Clone::clone), closed);
@@ -2141,6 +2251,7 @@ mod tests {
         let submit = EventPayload::Text {
             text: "hello".into(),
             count: 1,
+            stamp: core.input_stamp(input),
         };
         core.component_event(input, EventKind::SubmitEditing, &submit);
         assert_eq!(ASKED.with_borrow(Clone::clone), ["Send(hello)"]);
@@ -2162,6 +2273,7 @@ mod tests {
             let submit = EventPayload::Text {
                 text: words.into(),
                 count: 1,
+                stamp: core.input_stamp(input),
             };
             core.component_event(input, EventKind::SubmitEditing, &submit);
         }
@@ -2588,20 +2700,21 @@ mod tests {
         );
         (batch.items.iter())
             .filter_map(|i| match i {
-                MountItem::InputValue { id, text, count } if *id == input => {
-                    Some((text.clone(), *count))
-                }
+                MountItem::InputValue {
+                    id, text, count, ..
+                } if *id == input => Some((text.clone(), *count)),
                 _ => None,
             })
             .collect()
     }
 
     /// Custody moves the box to Task 3's slot; then, before its takeover lands, the read-only
-    /// field reports an edit that was already on its way, which the box refuses.
+    /// field reports an edit that was already on its way, made on the words it showed before.
     fn relink_past(core: &mut Core<TextEngine>, input: nsh_core::NodeId, late: &str) {
         use kumochi_shell_core::custody::SlotKey;
         use nsh_core::{EventKind, EventPayload};
 
+        let shown = core.input_stamp(input);
         step(
             core,
             Box::new(|_, composer, _| {
@@ -2616,6 +2729,7 @@ mod tests {
         let typed = EventPayload::Text {
             text: late.into(),
             count: 1,
+            stamp: shown,
         };
         core.component_event(input, EventKind::ChangeText, &typed);
     }
@@ -2628,15 +2742,25 @@ mod tests {
     }
 
     /// An empty draft taking over the same field is a write of its own: the field is sent the
-    /// empty words once, replacing the late edit it showed, with the edit count it is based on.
-    /// Mutation: bind the draft as a plain value, which isn't sent again while it stays empty.
+    /// empty words once, with the edit count it is based on. Each write's stamp reaches the field
+    /// though it already shows the words, and the late edit made on the words the field showed
+    /// before the move is replaced at once by the waiting box's empty field. Mutation: bind the
+    /// draft as a plain value, which isn't sent again while it stays empty.
     #[test]
     fn an_empty_takeover_on_the_same_field_sends_its_empty_words_once() {
         let (mut core, input) = relinking();
         take_over(&mut core, "");
-        assert_eq!(values(&mut core, input), [], "the field already shows it");
+        assert_eq!(
+            values(&mut core, input),
+            [(String::new(), 0)],
+            "the field already shows it, and takes the stamp"
+        );
         relink_past(&mut core, input, "x");
-        assert_eq!(values(&mut core, input), [], "no write yet");
+        assert_eq!(
+            values(&mut core, input),
+            [(String::new(), 1)],
+            "the edit made on older words is replaced"
+        );
         take_over(&mut core, "");
         assert_eq!(
             values(&mut core, input),
@@ -2663,6 +2787,7 @@ mod tests {
         let typed = EventPayload::Text {
             text: "ab".into(),
             count: 1,
+            stamp: core.input_stamp(input),
         };
         core.component_event(input, EventKind::ChangeText, &typed);
         assert_eq!(

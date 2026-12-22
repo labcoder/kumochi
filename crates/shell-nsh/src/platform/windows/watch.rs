@@ -115,7 +115,7 @@ impl crate::platform::Watch for super::Windows {
         shutdown();
     }
 
-    fn fullscreen_start() {
+    fn fullscreen_start(_route: &Sender<NativeEvent>) {
         super::fullscreen::start();
     }
 

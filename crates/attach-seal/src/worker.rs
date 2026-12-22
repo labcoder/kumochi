@@ -9,7 +9,9 @@ use std::io::{self, ErrorKind, Read, Write};
 
 use zeroize::Zeroizing;
 
-use crate::{INPUT_CAP, JPEG_CAP, Refusal, SEALED_SIDE, Sealed, seal, seal_for_claude_code};
+use crate::{
+    CLAUDE_CODE_FIT, FIT, INPUT_CAP, JPEG_CAP, Refusal, Sealed, seal, seal_for_claude_code,
+};
 
 /// The bounds an image is sealed to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -18,6 +20,17 @@ pub enum Fit {
     Default,
     /// [`seal_for_claude_code`]'s.
     ClaudeCode,
+}
+
+impl Fit {
+    /// The largest width and height a sealed image has.
+    #[must_use]
+    pub const fn bounds(self) -> [u32; 2] {
+        match self {
+            Self::Default => FIT,
+            Self::ClaudeCode => CLAUDE_CODE_FIT,
+        }
+    }
 }
 
 const SEALED: u8 = 0;
@@ -83,24 +96,39 @@ pub fn serve(from: &mut impl Read, to: &mut impl Write) -> io::Result<()> {
     to.flush()
 }
 
-/// Reads the worker's reply, then its end: nothing may follow the reply.
+/// Reads the worker's reply to a request for `fit`, then its end: nothing may follow the reply.
+/// The JPEG itself is never decoded here; the size the worker gives must be inside `fit`.
 ///
 /// # Errors
-/// `InvalidData` for a reply out of bounds or followed by more bytes, `UnexpectedEof` for one cut
-/// short; otherwise the reader's error.
-pub fn read_reply(from: &mut impl Read) -> io::Result<Result<Sealed, Refusal>> {
+/// `InvalidData` for a reply out of `fit`'s bounds or followed by more bytes, `UnexpectedEof` for
+/// one cut short; otherwise the reader's error.
+pub fn read_reply(from: &mut impl Read, fit: Fit) -> io::Result<Result<Sealed, Refusal>> {
+    read_reply_in(from, fit, |len| Ok(Zeroizing::new(vec![0; len])))
+}
+
+/// [`read_reply`], into the buffer `zeroed` makes: `len` zero bytes that zero themselves when
+/// dropped, asked for once the length is checked and before the JPEG's first byte is read.
+///
+/// # Errors
+/// As [`read_reply`]'s, and `zeroed`'s own.
+pub fn read_reply_in<B: AsMut<[u8]>>(
+    from: &mut impl Read,
+    fit: Fit,
+    zeroed: impl FnOnce(usize) -> io::Result<B>,
+) -> io::Result<Result<Sealed<B>, Refusal>> {
     let tag = byte(from)?;
     let reply = if tag == SEALED {
         let [width, height, len] = [word(from)?, word(from)?, word(from)?];
         let len = usize::try_from(len).map_err(|_| io::Error::from(ErrorKind::InvalidData))?;
-        if !(1..=SEALED_SIDE).contains(&width)
-            || !(1..=SEALED_SIDE).contains(&height)
+        let [max_width, max_height] = fit.bounds();
+        if !(1..=max_width).contains(&width)
+            || !(1..=max_height).contains(&height)
             || !(1..=JPEG_CAP).contains(&len)
         {
             return Err(ErrorKind::InvalidData.into());
         }
-        let mut jpeg = Zeroizing::new(vec![0; len]);
-        from.read_exact(&mut jpeg)?;
+        let mut jpeg = zeroed(len)?;
+        from.read_exact(jpeg.as_mut())?;
         Ok(Sealed {
             jpeg,
             size: [width, height],
