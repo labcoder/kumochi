@@ -1074,8 +1074,8 @@ fn the_task_count_never_moves_the_host_button_to_another_row() {
 /// rows its two items make, its height, and the host button's left and right.
 fn docked_rows(width: f32, scale: f32, counts: &[u32]) -> Vec<(usize, f32, (f32, f32))> {
     use nsh_core::{Core, MountItem, Points, Size as Extent};
-    let (send, sent) = async_channel::unbounded();
-    COUNTS.set(Some(sent));
+    let (send, counts_in) = async_channel::unbounded();
+    COUNTS.set(Some(counts_in));
     let mut core = Core::new(
         crate::platform::TextEngine::default(),
         Extent::new(Points(width), Points(600.0)),
