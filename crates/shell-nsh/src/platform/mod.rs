@@ -355,6 +355,10 @@ pub(crate) trait Dock {
         false
     }
 
+    /// Ends a press on Kumo as shutdown starts, granted or not, and gives back the pointer and
+    /// plain Esc it took. It asks nothing of any view.
+    fn cancel_pull() {}
+
     /// Gives back the foreground the tray menu kept for a pick's window, unless a window took
     /// it. Only Windows lends the menu's foreground to the window a pick opens.
     fn tray_give_back() {}

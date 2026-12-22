@@ -189,9 +189,10 @@ impl DockUi {
     }
 
     fn upload(&mut self, g: DockGeometry) -> Result<(), WindowError> {
+        let shapes = g.input_shapes();
         let spans = |y| {
             g.visibility
-                .map_or([None; ROW_SPANS], |v| g.shapes.row_spans(y, v))
+                .map_or([None; ROW_SPANS], |v| shapes.row_spans(y, v))
         };
         let bounds = g.proxy;
         match self.proxy.reshape(bounds, spans) {

@@ -493,6 +493,8 @@ pub use pipe::{PipeServer, create_owner_only, session_id};
 pub(crate) use process::KillRefused;
 #[cfg(all(target_os = "macos", debug_assertions, feature = "test-support"))]
 pub use process::group_parent_fixture;
+#[cfg(not(windows))]
+pub use process::quiet_failures;
 pub(crate) use process::spawn_if;
 pub use process::{
     ChildPipes, Container, Containment, ContainmentTier, Helper, Job, Launch, Spawned, Stdio,

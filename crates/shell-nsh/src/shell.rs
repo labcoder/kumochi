@@ -175,6 +175,8 @@ pub(crate) mod peek;
 pub(crate) mod pointer;
 #[path = "shell/privacy.rs"]
 mod privacy;
+#[path = "shell/pull.rs"]
+pub(crate) mod pull;
 #[path = "shell/tray.rs"]
 pub(crate) mod tray;
 #[path = "shell/voice_settings.rs"]
@@ -222,9 +224,9 @@ pub(crate) enum NativeEvent {
         position: DockPosition,
     },
     Pointer(PeekEvent),
-    /// A step of Kumo's pull from the dock's pointer.
-    #[expect(dead_code, reason = "no backend produces pull input while dormant")]
-    GrabKumo(std::sync::Weak<u64>, [i32; 2]),
+    /// A press on Kumo that asks for a pull: its stamp while it lasts, the perch and the point.
+    GrabKumo(std::sync::Weak<u64>, pull::Origin, [i32; 2]),
+    /// A step of the pull that stamp admitted.
     Pull(u64, pointer::PullInput),
     PeekClicked,
     Fullscreen(Primary),
@@ -910,8 +912,7 @@ impl std::fmt::Debug for Scenes {
 )]
 pub(crate) struct Shell {
     link: LinkHandle,
-    pulls: pointer::PullTarget,
-    pull_stamp: Option<u64>,
+    pulls: pull::KumoPull,
     /// The open connection; every grant and refusal goes through it.
     session: Option<Session>,
     scenes: Scenes,
@@ -1051,8 +1052,7 @@ impl Shell {
             .granting(grants.row(kumochi_shell_core::grants::Grant::Keys));
         Self {
             link,
-            pulls: pointer::PullTarget::default(),
-            pull_stamp: None,
+            pulls: pull::KumoPull::default(),
             session: None,
             scenes: Scenes::Refused(Refuser::default()),
             panel_placement: None,
@@ -1427,6 +1427,7 @@ impl Shell {
             }
             NativeEvent::DockPlaced(geometry) => {
                 self.recovery_placed(geometry, now);
+                self.pulls.placed(geometry, now);
                 // On the way out nothing is asked: the quit retires the dock.
                 if self.quitting_or_restarting() {
                     self.placing.stop();
@@ -1569,9 +1570,9 @@ impl Shell {
                 self.surface(SurfaceEvent::Peek(event), now);
                 None
             }
-            NativeEvent::GrabKumo(press, at) => press
+            NativeEvent::GrabKumo(press, origin, at) => press
                 .upgrade()
-                .and_then(|press| self.grab_kumo(*press, at, now)),
+                .and_then(|press| self.grab_kumo(*press, origin, at, now)),
             NativeEvent::Pull(stamp, input) => self.pulled(stamp, input, now),
             NativeEvent::PeekClicked => {
                 self.surface(SurfaceEvent::PeekClicked, now);
@@ -3150,6 +3151,7 @@ pub(crate) async fn pump(
         link,
         chat::Chat::default(),
         CutView::default(),
+        pull::KumoPull::default(),
         events,
         natives,
         None::<NoDrawing>,
@@ -3218,6 +3220,7 @@ pub(crate) async fn serve<F: Future<Output = ()>>(
     link: Option<LinkHandle>,
     chat: chat::Chat,
     cuts: CutView,
+    pulls: pull::KumoPull,
     links: Receiver<LinkEvent>,
     natives: Receiver<NativeEvent>,
     drawing: Option<Drawing<impl Fn(Instant) -> F>>,
@@ -3230,6 +3233,7 @@ pub(crate) async fn serve<F: Future<Output = ()>>(
         return;
     };
     let mut shell = Shell::with_chat(link, chat, cuts);
+    shell.pulls = pulls;
     let Some(Drawing {
         drawings,
         stage,

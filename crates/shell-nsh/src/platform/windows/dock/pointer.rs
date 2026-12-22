@@ -442,7 +442,7 @@ impl Pointer {
         };
         let action = ACTION.with_borrow(|offer| offer.upgrade().as_deref().copied());
         let target = g
-            .shapes
+            .input_shapes()
             .hit_with_action(point, g.visibility?, g.scale, action)
             .map(|hit| Press {
                 hit,
