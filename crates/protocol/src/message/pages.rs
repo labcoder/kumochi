@@ -345,7 +345,8 @@ pub enum PageEventKind {
         /// The image, or why not.
         screen: super::HeldScreen,
     },
-    /// A failed user turn with a known connection reason and delivery evidence.
+    /// A failed user turn, or one replaced before it was sent, with a known reason and delivery
+    /// evidence.
     ConnectionFailed {
         /// The recorded outcome.
         failure: HistoryFailure,

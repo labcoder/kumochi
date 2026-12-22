@@ -54,7 +54,8 @@ pub(super) fn how(column: &str) -> Option<RepeatHow> {
 impl Store {
     /// Stores the turn that repeats `event` with `event`'s words and no screen, in one
     /// transaction, bound to the local server `local` names when there is one. `event` must be
-    /// the live thread's newest user turn and its run failed in a way that [`offered`] `how`.
+    /// the live thread's newest user turn and its run failed, or was replaced unsent, in a way that
+    /// [`offered`] `how`.
     /// A repeat's own turn is newer, so an event is repeated once.
     ///
     /// # Errors

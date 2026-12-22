@@ -474,7 +474,8 @@ fn a_v18_store_migrates_to_v19_and_an_event_is_repeated_by_one_run_at_most() {
 /// its thread may have sent it as history: a later turn also recorded as not sent leaves it so, a
 /// working, answered, stopped or unproven one doesn't, and neither does another thread's turn
 /// change it. Repeating it leaves it out of the history, so it stays not sent.
-/// Mutations: drop the later-turn check; count another thread's turn; drop the repeat's exception.
+/// Mutations: drop the later-turn check; count an earlier turn, or another thread's; check only the
+/// newest turn; drop the repeat's exception.
 #[test]
 fn a_replaced_unsent_message_reads_not_sent_until_a_later_turn_may_have_carried_it() {
     let not_sent = HistoryFailure {
@@ -493,6 +494,13 @@ fn a_replaced_unsent_message_reads_not_sent_until_a_later_turn_may_have_carried_
         let row = rows.into_iter().find(|row| row.id == event);
         row.expect("the message").kind
     };
+    let turn = |store: &mut Store, thread, end| {
+        let (_, run) = next(store);
+        store.begin_turn(thread, None, run, "more").expect("turn");
+        let event = newest(store, thread);
+        store.end_run(thread, run, &[], end).expect("ended");
+        event
+    };
     let later: [(fn() -> RunEnd, bool); 7] = [
         (|| failure(DeliveryProof::NotSent), true),
         (|| RunEnd::Interrupted(Interruption::ReplacedUnsent), true),
@@ -503,9 +511,14 @@ fn a_replaced_unsent_message_reads_not_sent_until_a_later_turn_may_have_carried_
         (|| RunEnd::Interrupted(Interruption::Stop), false),
     ];
     for (end, stays) in later {
-        let (thread, event) = ended(&mut store, None, None, unsent());
+        let (thread, _) = ended(&mut store, None, None, RunEnd::Done);
+        let event = turn(&mut store, thread, unsent());
         ended(&mut store, None, None, RunEnd::Done);
-        assert_eq!(kind(&store, thread, event), labelled, "another thread's");
+        assert_eq!(
+            kind(&store, thread, event),
+            labelled,
+            "an earlier turn's or another thread's"
+        );
         let (_, run) = next(&store);
         store.begin_turn(thread, None, run, "ok").expect("turn");
         assert_eq!(kind(&store, thread, event), PageEventKind::User, "working");
@@ -516,6 +529,13 @@ fn a_replaced_unsent_message_reads_not_sent_until_a_later_turn_may_have_carried_
             PageEventKind::User
         };
         assert_eq!(kind(&store, thread, event), expected, "{:?}", end());
+        turn(&mut store, thread, failure(DeliveryProof::NotSent));
+        assert_eq!(
+            kind(&store, thread, event),
+            expected,
+            "{:?}, then not sent",
+            end()
+        );
     }
 
     let (thread, event) = ended(&mut store, None, None, unsent());
