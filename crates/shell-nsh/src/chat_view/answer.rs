@@ -151,6 +151,11 @@ fn parsed(markdown: &str) -> Document {
         .markdown(markdown)
 }
 
+pub(super) fn loose_item(markdown: &str) -> bool {
+    let doc = Parser::new().options(options()).markdown(markdown);
+    matches!(doc.blocks.first(), Some(Block::List { loose: true, .. }))
+}
+
 /// How many diagrams of `markdown` count toward the two its answer may show as pictures. Only text
 /// with a fence, and a diagram's name or an `&` that can spell one, is parsed.
 fn drawable(markdown: &str) -> usize {
