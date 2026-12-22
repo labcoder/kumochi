@@ -9,7 +9,7 @@ pub(crate) mod catalog;
 pub mod endpoint;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use std::future::poll_fn;
 use std::ops::ControlFlow;
@@ -58,6 +58,9 @@ pub enum Failure {
     /// The live-check request budget is spent; nothing was sent.
     #[error("the request budget is spent")]
     Spent,
+    /// Nothing accepted the connection at the endpoint; nothing was sent.
+    #[error("no local server answered")]
+    Unreachable,
     /// The connection failed or stalled. Once a byte was written the request may have arrived,
     /// so it's never sent again on its own.
     #[error("the local connection failed")]
@@ -111,6 +114,7 @@ impl Failure {
             Self::AuthRequired | Self::Refused { .. } | Self::Provider => ErrorKey::LocalRefused,
             Self::Incomplete => ErrorKey::LocalIncomplete,
             Self::Protocol => ErrorKey::LocalUnreadable,
+            Self::Unreachable => ErrorKey::LocalNotAnswering,
             Self::Endpoint
             | Self::Rebuild
             | Self::Transport
@@ -271,10 +275,10 @@ async fn round<L: Lease>(
         });
         let io = timeout_at(connect_by, connect)
             .await
-            .map_err(|_| Failure::Transport)??;
+            .map_err(|_| Failure::Unreachable)??;
         // A connection that completes as its cap passes is still too late.
         if Instant::now() >= connect_by {
-            return Err(Failure::Transport);
+            return Err(Failure::Unreachable);
         }
         let conn = attempt
             .conn

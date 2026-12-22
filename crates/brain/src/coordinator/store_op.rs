@@ -297,7 +297,7 @@ pub struct LocalArrival {
     /// The endpoint it answered on when the turn arrived.
     pub(crate) endpoint: crate::connections::local::endpoint::LoopbackEndpoint,
     /// The model it served when the turn arrived.
-    pub(crate) model: kumochi_protocol::message::ModelSlug,
+    pub(crate) model: kumochi_protocol::message::LocalModelId,
     /// The turn's screen was taken for this server's model, which takes pictures, so a local
     /// task's turn may keep it.
     pub(crate) screen: bool,

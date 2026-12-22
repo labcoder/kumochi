@@ -2,14 +2,13 @@
 
 use std::time::Duration;
 
+use kumochi_protocol::message::{LocalModelId, MAX_LOCAL_MODEL_BYTES};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
 
-use super::{
-    CATALOG_DEADLINE, Entry, Listed, MAX_CATALOG_BYTES, MAX_ID_BYTES, MAX_LISTED, listed, lists,
-};
+use super::{CATALOG_DEADLINE, Entry, Listed, MAX_CATALOG_BYTES, MAX_LISTED, listed, lists};
 use crate::connections::local::Failure;
 use crate::connections::local::endpoint::LoopbackEndpoint;
 use crate::connections::model::budget::Budget;
@@ -179,7 +178,7 @@ async fn a_model_is_listed_only_by_its_exact_id() {
     ] {
         let (listener, endpoint) = listener().await;
         let server = serve(listener, OLLAMA.to_vec());
-        let found = lists(endpoint, &Fence::default(), &Budget::default(), model).await;
+        let found = lists(endpoint, &Fence::default(), &Budget::default(), &id(model)).await;
         assert_eq!(found, Ok(expected), "{model}");
         timeout(BOUND, server)
             .await
@@ -242,10 +241,14 @@ async fn the_body_may_reach_its_cap_and_not_one_byte_past_it() {
     assert_eq!(check(chunked).await, Err(Failure::Protocol));
 }
 
+fn id(model: &str) -> LocalModelId {
+    LocalModelId::new(model).expect("id")
+}
+
 async fn listed_as(response: Vec<u8>, model: &str) -> Result<Listed, Failure> {
     let (listener, endpoint) = listener().await;
     let server = serve(listener, response);
-    let found = lists(endpoint, &Fence::default(), &Budget::default(), model).await;
+    let found = lists(endpoint, &Fence::default(), &Budget::default(), &id(model)).await;
     timeout(BOUND, server)
         .await
         .expect("served")
@@ -368,8 +371,8 @@ async fn the_list_may_hold_its_cap_of_entries_counted_before_any_is_skipped() {
 
 #[tokio::test]
 async fn ids_are_kept_once_and_an_empty_or_oversized_one_is_skipped() {
-    let longest = "l".repeat(MAX_ID_BYTES);
-    let over = "o".repeat(MAX_ID_BYTES + 1);
+    let longest = "l".repeat(MAX_LOCAL_MODEL_BYTES);
+    let over = "o".repeat(MAX_LOCAL_MODEL_BYTES + 1);
     let listing = entries(["b", "", "a", "b", over.as_str(), longest.as_str()].map(str::to_owned));
     assert_eq!(
         check(ok(&listing)).await,

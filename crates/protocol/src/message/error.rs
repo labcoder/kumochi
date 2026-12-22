@@ -157,6 +157,8 @@ pub enum ErrorKey {
     /// The answer was stopped because showing the screen turned off under it, after a send may
     /// already have carried its attached image. Appended.
     ImageScreenOff,
+    /// Nothing accepts connections where the model server on this computer should be. Appended.
+    LocalNotAnswering,
 }
 
 macro_rules! catalog {
@@ -253,6 +255,9 @@ impl ErrorKey {
         ImageUnavailable,
         ImageStopped,
         ImageScreenOff,
+
+        // This computer's newest
+        LocalNotAnswering,
     }
 }
 

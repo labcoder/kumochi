@@ -151,6 +151,7 @@ impl Accounts {
             | ErrorKey::LocalIncomplete
             | ErrorKey::LocalUnreadable
             | ErrorKey::LocalMoved
+            | ErrorKey::LocalNotAnswering
             | ErrorKey::ImageUnreadable
             | ErrorKey::ImageBusy
             | ErrorKey::ImageModelChanged

@@ -3,7 +3,7 @@
 
 use std::num::NonZeroU64;
 
-use kumochi_protocol::message::ModelSlug;
+use kumochi_protocol::message::LocalModelId;
 use toml::Value;
 
 use super::{Config, invalid};
@@ -13,7 +13,7 @@ const LOCAL_SERVER: &str = "local_server";
 /// The saved server as the file spells it. No `Debug`: nothing has checked the endpoint's text yet.
 pub(crate) struct LocalServerEntry {
     pub(crate) endpoint: String,
-    pub(crate) model: ModelSlug,
+    pub(crate) model: LocalModelId,
     pub(crate) tag: NonZeroU64,
     /// Whether the user said this model takes pictures; anything but `true` is no.
     pub(crate) pictures: bool,
@@ -34,7 +34,7 @@ fn read(section: &Value) -> Option<LocalServerEntry> {
     }
     Some(LocalServerEntry {
         endpoint: section.get("endpoint")?.as_str()?.to_owned(),
-        model: ModelSlug::new(section.get("model")?.as_str()?).ok()?,
+        model: LocalModelId::new(section.get("model")?.as_str()?).ok()?,
         tag: tag.parse().ok()?,
         pictures: section.get("pictures").and_then(Value::as_bool) == Some(true),
     })

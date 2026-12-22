@@ -1191,12 +1191,13 @@ async fn asks_to_send(
 async fn a_replaced_local_server_is_retired_before_its_replacement_is_heard() {
     use crate::connections::local::endpoint::LoopbackEndpoint;
     use crate::context::ConnectionTag;
-    use kumochi_protocol::message::ModelSlug;
+    use kumochi_protocol::message::{LocalModelId, ModelSlug};
 
     let scratch = Scratch::new("local-server-replaced");
     let mut brain = test_support::brain(&scratch, "");
     let endpoint = LoopbackEndpoint::for_tests("127.0.0.1:1");
-    let model = ModelSlug::new("claude-sonnet-5-5").expect("model");
+    let model = LocalModelId::new("local-model").expect("id");
+    let slug = ModelSlug::new("local-0000000000000005").expect("slug");
     brain
         .set_local_server(Some((endpoint, model.clone(), ConnectionTag(5))))
         .expect("set");
@@ -1209,10 +1210,10 @@ async fn a_replaced_local_server_is_retired_before_its_replacement_is_heard() {
         model: model.clone(),
         screen: false,
     };
-    assert!(asks_to_send(&brain, Some(arrival(5)), &model).await);
+    assert!(asks_to_send(&brain, Some(arrival(5)), &slug).await);
     for local in [Some(arrival(9)), None] {
         assert!(
-            !asks_to_send(&brain, local.clone(), &model).await,
+            !asks_to_send(&brain, local.clone(), &slug).await,
             "{local:?}"
         );
     }

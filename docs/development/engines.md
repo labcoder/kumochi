@@ -985,7 +985,12 @@ a cloud recovery:
 | `AuthRequired`, `Refused`, `Provider` | `LocalRefused` |
 | `Incomplete` | `LocalIncomplete` |
 | `Protocol` | `LocalUnreadable` |
+| `Unreachable` | `LocalNotAnswering` |
 | `Endpoint`, `Transport`, `Withheld`, `Truncated`, `Backpressure`, `Deadline` | `LocalUnfinished` |
+
+`Unreachable` means nothing accepted the connection within its 3 s cap, so nothing was sent: the
+server isn't running, and its copy says to start it. A connection that opens and then fails is
+`Transport`.
 
 ## The local server's check
 
@@ -997,6 +1002,15 @@ the server in [`local_server`](settings.md#config-keys), before any shell connec
 `LOCAL_CHAT` is off `LoopbackEndpoint::configured` refuses its address, so the route reads
 `LocalOff` and nothing is contacted. No later check starts yet: a server that wasn't running then
 stays unavailable until a restart.
+
+**Two names.** The server's own id for its model is a `LocalModelId`, kept exactly as the server
+lists it: 1 to 1,024 bytes on one line, not all spaces, with no control characters. `llama-server`
+lists a model it was given no alias for by its file path, which can hold the user's name, so the
+id stays in the settings file, the check, the request's `model` and the store's `local_tags`, and
+prints only its length. Everything else names the server by a `ModelSlug` made from its tag
+(`local-` and sixteen hex digits): choices, pages, the model list and picture recipients. So no
+message or stored choice changes shape, and a choice made for one server never names another. The
+model list shows the id itself, or only the file's name when it's a full path.
 
 ```mermaid
 sequenceDiagram
@@ -1029,7 +1043,7 @@ sequenceDiagram
   unless one is exactly `image`. An `architecture` in any other shape (a repeated `architecture`
   or `input_modalities`, a non-object, modalities that aren't a list of strings) can only narrow:
   its own model reads text alone, and no other model's answer changes, so one odd `architecture`
-  never retires the server. Nothing of them is kept but that answer. An empty id or one over 256
+  never retires the server. Nothing of them is kept but that answer. An empty id or one over 1,024
   bytes is skipped. A repeated id lists the model once, as text alone when any of its entries says
   so. A missing `data`, a missing or non-string id, nesting deeper than 128 levels or malformed
   JSON is `Protocol`. The model counts as listed only by its exact id, so Ollama's

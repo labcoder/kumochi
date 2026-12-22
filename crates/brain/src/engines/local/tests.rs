@@ -5,7 +5,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use kumochi_protocol::message::{
-    ConnectionKind, Effort, ErrorKey, ModelChoice, ModelSlug, RunId, ThreadId, UserError,
+    ConnectionKind, Effort, ErrorKey, LocalModelId, ModelChoice, ModelSlug, RunId, ThreadId,
+    UserError,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -45,7 +46,10 @@ const EVENTS: &str =
 const QUIET: Duration = Duration::from_millis(200);
 /// The most a test waits, so a regression fails rather than hangs.
 const BOUND: Duration = Duration::from_secs(10);
+/// What the server lists its model as.
 const MODEL: &str = "local-model";
+/// What a run's choice names it by.
+const SLUG: &str = "local-0000000000000005";
 
 fn on(connection: ConnectionKind, model: &str) -> ModelChoice {
     ModelChoice {
@@ -64,7 +68,7 @@ fn message(role: Role, text: &str) -> InputItem {
 
 fn request(input: Vec<InputItem>) -> RunRequest {
     let mut request = RunRequest::for_tests(RunId(7), ThreadId(2), "Be brief.");
-    request.request.choice = Some(on(ConnectionKind::LocalChat, MODEL));
+    request.request.choice = Some(on(ConnectionKind::LocalChat, SLUG));
     request.request.input = input;
     request
 }
@@ -143,7 +147,8 @@ fn granting_with(
 fn engine(endpoint: LoopbackEndpoint) -> LocalEngine {
     LocalEngine::new(
         endpoint,
-        ModelSlug::new(MODEL).expect("slug"),
+        ModelSlug::new(SLUG).expect("slug"),
+        LocalModelId::new(MODEL).expect("id"),
         Budget::default(),
         Fence::default(),
     )
@@ -525,7 +530,8 @@ async fn each_recorded_answer_streams_only_its_text() {
 async fn a_request_off_the_engines_model_is_refused_before_it_asks() {
     for choice in [
         None,
-        Some(on(ConnectionKind::ChatGpt, MODEL)),
+        Some(on(ConnectionKind::ChatGpt, SLUG)),
+        Some(on(ConnectionKind::LocalChat, MODEL)),
         Some(on(ConnectionKind::LocalChat, "other-model")),
     ] {
         let (listener, endpoint) = listener().await;
@@ -764,6 +770,7 @@ fn no_local_failure_offers_an_action() {
         (Failure::Request, ErrorKey::RequestRefused),
         (Failure::Rebuild, ErrorKey::LocalUnfinished),
         (Failure::Spent, ErrorKey::LiveBudgetSpent),
+        (Failure::Unreachable, ErrorKey::LocalNotAnswering),
         (Failure::Transport, ErrorKey::LocalUnfinished),
         (Failure::Withheld, ErrorKey::LocalUnfinished),
         (Failure::AuthRequired, ErrorKey::LocalRefused),
@@ -807,7 +814,8 @@ fn retiring(request: &RunRequest, fence: Fence) -> SendGate {
 fn fenced(endpoint: LoopbackEndpoint, fence: &Fence) -> LocalEngine {
     LocalEngine::new(
         endpoint,
-        ModelSlug::new(MODEL).expect("slug"),
+        ModelSlug::new(SLUG).expect("slug"),
+        LocalModelId::new(MODEL).expect("id"),
         Budget::default(),
         fence.clone(),
     )

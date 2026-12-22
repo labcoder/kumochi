@@ -790,7 +790,7 @@ fn a_repeat_keeps_the_identity_it_arrived_under() {
     let arrival = |endpoint: &str| LocalArrival {
         tag: 5,
         endpoint: LoopbackEndpoint::for_tests(endpoint),
-        model: server.clone(),
+        model: kumochi_protocol::message::LocalModelId::new("local-model").expect("id"),
         screen: false,
     };
     let a = arrival("127.0.0.1:1");

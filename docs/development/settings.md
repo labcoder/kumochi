@@ -459,7 +459,7 @@ than growing the window with the text. The existing Settings content region owns
 | `onboarding_from` | `welcome`, `language`, `greeting`, `your_name`, `accounts`, `permissions`, `voice`, `shortcut` or `ready` | absent or invalid: `welcome` |
 | `max_frame_rate` | 30, 60, 72, 120 or 144, or absent | absent (Automatic) |
 | `default_model` | a table: `connection` (`ChatGpt`, `ClaudeCode` or `AnthropicKey`; absent means `ChatGpt`), `model` (a model slug) and `effort` (`Low` to `Max`, any case), or absent | absent until a catalog is read, or until Claude Code is the only connection |
-| `local_server` | a table: `endpoint` (`127.0.0.1:<port>` or `[::1]:<port>`), `model` (a model slug), `tag` (a nonzero 64-bit number as decimal text) and `pictures` (boolean), or absent | absent |
+| `local_server` | a table: `endpoint` (`127.0.0.1:<port>` or `[::1]:<port>`), `model` (the id the server lists, up to 1,024 bytes), `tag` (a nonzero 64-bit number as decimal text) and `pictures` (boolean), or absent | absent |
 | `dock_position` | `top_left`, `top_center`, `top_right`, `middle_left`, `center`, `middle_right`, `bottom_left`, `bottom_center`, `bottom_right`, or an along-edge table | `top_center` |
 | `show_in_taskbar` | boolean | `false` |
 | `[appearance] look` | `match_system`, `dusk` or `day` | `match_system` |

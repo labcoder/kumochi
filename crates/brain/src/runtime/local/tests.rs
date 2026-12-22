@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use kumochi_protocol::message::{
-    Action, ConnectionKind, ErrorKey, ModelInfo, ModelName, ModelSlug, UserError,
+    Action, ConnectionKind, ErrorKey, LocalModelId, ModelInfo, ModelName, ModelSlug, UserError,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -65,10 +65,19 @@ fn serve(listener: TcpListener, times: usize) {
     });
 }
 
+fn id(model: &str) -> LocalModelId {
+    LocalModelId::new(model).expect("id")
+}
+
+/// What a choice names the server under `tag` by, for a one-digit tag.
+fn slug(tag: u64) -> ModelSlug {
+    ModelSlug::new(&format!("local-000000000000000{tag}")).expect("slug")
+}
+
 fn saved(endpoint: LoopbackEndpoint, model: &str, tag: u64) -> SavedServer {
     SavedServer {
         endpoint,
-        model: ModelSlug::new(model).expect("slug"),
+        model: id(model),
         tag: ConnectionTag(tag),
         pictures: false,
     }
@@ -85,7 +94,7 @@ fn ready(tag: u64) -> Availability {
     Availability::Ready(Ready {
         connection: ConnectionTag(tag),
         models: vec![ModelInfo {
-            slug: ModelSlug::new("local-model").expect("slug"),
+            slug: slug(tag),
             display_name: ModelName::new("local-model").expect("name"),
             supported_efforts: None,
         }],
@@ -165,13 +174,50 @@ async fn a_check_makes_the_saved_server_ready_only_when_it_lists_the_model() {
     brain.close().await;
 }
 
+/// A server that isn't running is unavailable as one to start, not as a request that didn't finish.
+#[tokio::test]
+async fn a_server_that_is_not_running_is_unavailable_as_not_answering() {
+    let scratch = Scratch::new("local-check-not-running");
+    let mut brain = test_support::brain(&scratch, "");
+    let (_held, endpoint) = crate::connections::local::tests::unheard();
+    brain
+        .check_local_server(Some(saved(endpoint, "local-model", 5)), None)
+        .expect("checking");
+    settle(&mut brain).await;
+    assert_eq!(
+        now(&brain),
+        Availability::Unavailable(ErrorKey::LocalNotAnswering.into())
+    );
+    brain.close().await;
+}
+
+/// The picker shows a model's id, but only the file's name of one that is a full path.
+#[test]
+fn a_model_shows_as_its_id_or_its_files_name() {
+    let long = "é".repeat(200);
+    for (model, shown) in [
+        ("local-model", "local-model"),
+        ("openbmb/minicpm5-2b:q4_K_M", "openbmb/minicpm5-2b:q4_K_M"),
+        (r"C:\Users\Zoë\models\Qwen3.5-4B.gguf", "Qwen3.5-4B.gguf"),
+        ("D:/models/Qwen3.5-4B.gguf", "Qwen3.5-4B.gguf"),
+        ("/home/zoe/models/a b.gguf", "a b.gguf"),
+        ("~/models/a.gguf", "a.gguf"),
+        ("/models/dir/", "dir"),
+        ("///", "///"),
+        (" spaced ", "spaced"),
+        (&long, &long[..160]),
+    ] {
+        assert_eq!(super::shown(&id(model)).as_str(), shown, "{model:?}");
+    }
+}
+
 /// Its model listed as taking pictures, under `tag`.
 fn seeing(tag: u64) -> Availability {
     let Availability::Ready(ready) = ready(tag) else {
         unreachable!("ready")
     };
     Availability::Ready(Ready {
-        images: vec![ModelSlug::new("local-model").expect("slug")],
+        images: vec![slug(tag)],
         ..ready
     })
 }
@@ -392,7 +438,7 @@ async fn a_zero_tag_is_refused_and_a_reused_one_retires_its_server() {
     let mut brain = test_support::brain(&scratch, "");
     let endpoint = refusing().await;
     let (other, other_endpoint) = bound().await;
-    let model = ModelSlug::new("local-model").expect("slug");
+    let model = id("local-model");
     brain
         .set_local_server(Some((endpoint, model.clone(), ConnectionTag(5))))
         .expect("serving");
@@ -491,7 +537,7 @@ async fn removal_and_shutdown_end_a_check_that_has_not_answered() {
 /// ask with an open picture grant: every event of the round.
 fn pictured_round(
     engine: &dyn crate::engines::Engine,
-    model: &ModelSlug,
+    tag: u64,
     picture: crate::context::Jpeg,
 ) -> impl Future<Output = Vec<crate::engines::TurnEvent>> + use<> {
     use std::sync::Arc;
@@ -506,7 +552,7 @@ fn pictured_round(
     let mut request = RunRequest::for_tests(RunId(7), ThreadId(2), "Be brief.");
     request.request.choice = Some(ModelChoice {
         connection: ConnectionKind::LocalChat,
-        model: model.clone(),
+        model: slug(tag),
         effort: Effort::Low,
     });
     request.request.input = vec![
@@ -579,7 +625,7 @@ fn serve_text(listener: TcpListener) -> tokio::task::JoinHandle<Vec<u8>> {
 fn arrival(
     tag: ConnectionTag,
     endpoint: crate::connections::local::endpoint::LoopbackEndpoint,
-    model: &ModelSlug,
+    model: &LocalModelId,
 ) -> crate::coordinator::LocalArrival {
     crate::coordinator::LocalArrival {
         tag: tag.0,
@@ -597,7 +643,7 @@ async fn an_engine_for_a_tag_with_no_server_is_moved_and_no_tag_stays_dormant() 
 
     let scratch = Scratch::new("local-engine-gone");
     let mut brain = test_support::brain(&scratch, "");
-    let model = ModelSlug::new("local-model").expect("slug");
+    let model = id("local-model");
     let (listener, server) = bound().await;
     brain
         .set_local_server(Some((server, model.clone(), ConnectionTag(5))))
@@ -615,12 +661,8 @@ async fn an_engine_for_a_tag_with_no_server_is_moved_and_no_tag_stays_dormant() 
         ),
         (None, crate::coordinator::model_unavailable()),
     ] {
-        let events = pictured_round(
-            &*brain.local_engine_on(tag.as_ref()),
-            &model,
-            picture.clone(),
-        )
-        .await;
+        let events =
+            pictured_round(&*brain.local_engine_on(tag.as_ref()), 5, picture.clone()).await;
         assert_eq!(
             events.last(),
             Some(&TurnEvent::Finished(Finish::Failed(EngineFailure::Access(
@@ -649,7 +691,7 @@ async fn a_planted_picture_reaches_only_the_server_its_run_was_admitted_under() 
 
     let scratch = Scratch::new("local-picture-recipient");
     let mut brain = test_support::brain(&scratch, "");
-    let model = ModelSlug::new("local-model").expect("slug");
+    let model = id("local-model");
     let (old_listener, old) = bound().await;
     let (new_listener, new) = bound().await;
     brain
@@ -669,7 +711,7 @@ async fn a_planted_picture_reaches_only_the_server_its_run_was_admitted_under() 
             brain.local_engine_on(Some(&arrival(ConnectionTag(5), old, &model))),
         ),
     ] {
-        let played = tokio::spawn(pictured_round(&*engine, &model, picture.clone()));
+        let played = tokio::spawn(pictured_round(&*engine, 5, picture.clone()));
         for listener in [&old_listener, &new_listener] {
             assert!(
                 timeout(QUIET, listener.accept()).await.is_err(),
@@ -684,7 +726,7 @@ async fn a_planted_picture_reaches_only_the_server_its_run_was_admitted_under() 
     }
     let server = serve_text(new_listener);
     let engine = brain.local_engine_on(Some(&arrival(ConnectionTag(9), new, &model)));
-    let events = pictured_round(&*engine, &model, picture).await;
+    let events = pictured_round(&*engine, 9, picture).await;
     assert_eq!(events.last(), Some(&TurnEvent::Finished(Finish::Completed)));
     let sent = timeout(BOUND, server)
         .await
@@ -707,10 +749,10 @@ async fn a_replaced_server_under_the_same_tag_gets_no_request() {
 
     let scratch = Scratch::new("local-engine-same-tag");
     let mut brain = test_support::brain(&scratch, "");
-    let model = ModelSlug::new("local-model").expect("slug");
+    let model = id("local-model");
     let (a_listener, a) = bound().await;
     let (b_listener, b) = bound().await;
-    let other = ModelSlug::new("other-model").expect("slug");
+    let other = id("other-model");
     brain
         .set_local_server(Some((a, model.clone(), ConnectionTag(5))))
         .expect("set");
@@ -724,7 +766,7 @@ async fn a_replaced_server_under_the_same_tag_gets_no_request() {
             [8, 8],
             None,
         );
-        let events = pictured_round(&*brain.local_engine_on(Some(&arrived)), &model, picture).await;
+        let events = pictured_round(&*brain.local_engine_on(Some(&arrived)), 5, picture).await;
         assert_eq!(
             events.last(),
             Some(&TurnEvent::Finished(Finish::Failed(EngineFailure::Access(

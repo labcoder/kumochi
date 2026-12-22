@@ -2,15 +2,15 @@
 
 use std::ops::ControlFlow;
 
-use kumochi_protocol::message::ModelSlug;
+use kumochi_protocol::message::LocalModelId;
 use zeroize::Zeroizing;
 
 use super::*;
 use crate::connections::chat::request::MAX_ARGUMENT_DEPTH;
 use crate::context::Jpeg;
 
-fn model() -> ModelSlug {
-    ModelSlug::new("local-model").expect("slug")
+fn model() -> LocalModelId {
+    LocalModelId::new("local-model").expect("id")
 }
 
 fn said(role: Role, text: &str) -> InputItem {

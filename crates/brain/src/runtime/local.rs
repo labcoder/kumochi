@@ -6,7 +6,9 @@
 //!
 //! [`LOCAL_CHAT`]: kumochi_protocol::constants::LOCAL_CHAT
 
-use kumochi_protocol::message::{ConnectionKind, ErrorKey, ModelInfo, ModelName, ModelSlug};
+use kumochi_protocol::message::{
+    ConnectionKind, ErrorKey, LocalModelId, MAX_MODEL_NAME_CHARS, ModelInfo, ModelName, ModelSlug,
+};
 use tokio::task::JoinHandle;
 
 use super::account::Event;
@@ -25,7 +27,7 @@ use crate::engines::{self, Engine, RunRequest};
 #[derive(Debug)]
 pub(super) struct LocalServer {
     endpoint: LoopbackEndpoint,
-    model: ModelSlug,
+    model: LocalModelId,
     tag: ConnectionTag,
     /// Its saver says its model takes pictures, and its list didn't say it reads text alone.
     pictures: bool,
@@ -44,22 +46,38 @@ impl LocalServer {
 
     /// Its one model, under its tag, listed as taking pictures only while it does.
     fn ready(&self) -> Ready {
+        let slug = slug(self.tag);
         Ready {
             connection: self.tag,
             models: vec![ModelInfo {
-                slug: self.model.clone(),
-                display_name: ModelName::new(self.model.as_str()).expect("a slug is a name"),
+                slug: slug.clone(),
+                display_name: shown(&self.model),
                 supported_efforts: None,
             }],
-            images: self
-                .pictures
-                .then(|| self.model.clone())
-                .into_iter()
-                .collect(),
+            images: self.pictures.then_some(slug).into_iter().collect(),
             #[cfg(any(test, debug_assertions, feature = "gate-fixture"))]
             trusted_draw: false,
         }
     }
+}
+
+/// What choices, pages and recipients name the server under `tag` by: its model's own id can be a
+/// path, so it stays with the server and is never a slug.
+fn slug(tag: ConnectionTag) -> ModelSlug {
+    ModelSlug::new(&format!("local-{:016x}", tag.0)).expect("hex digits are a slug")
+}
+
+/// What the picker shows for `model`: its id, or only the file's name when the id is a full path,
+/// cut to fit a [`ModelName`].
+fn shown(model: &LocalModelId) -> ModelName {
+    let id = model.as_str();
+    let path = id.starts_with(['/', '\\', '~']) || matches!(id.get(1..3), Some(":\\" | ":/"));
+    let name = id
+        .rsplit(['/', '\\'])
+        .find(|part| path && !part.trim().is_empty())
+        .unwrap_or(id);
+    let cut: String = name.trim().chars().take(MAX_MODEL_NAME_CHARS).collect();
+    ModelName::new(&cut).expect("a checked id's part is one line and not all spaces")
 }
 
 /// The server its saved settings name. Whoever saves it keeps the tag for an unchanged endpoint
@@ -67,7 +85,7 @@ impl LocalServer {
 #[derive(Debug)]
 pub(super) struct SavedServer {
     pub(super) endpoint: LoopbackEndpoint,
-    pub(super) model: ModelSlug,
+    pub(super) model: LocalModelId,
     pub(super) tag: ConnectionTag,
     /// Whether the user said this model takes pictures. Not part of the server's identity: the
     /// model list can only take it back, and turning it off takes effect before any check answers.
@@ -127,6 +145,7 @@ impl Brain {
         {
             Some(server) => Box::new(LocalEngine::new(
                 server.endpoint,
+                slug(server.tag),
                 server.model.clone(),
                 Budget::default(),
                 server.fence.clone(),
@@ -191,7 +210,7 @@ impl Brain {
         let fence = Fence::default();
         let probe = fence.clone();
         let events = self.account.reads_tx.clone();
-        let (endpoint, model) = (saved.endpoint, saved.model.as_str().to_owned());
+        let (endpoint, model) = (saved.endpoint, saved.model.clone());
         let task = tokio::spawn(async move {
             let result = catalog::lists(endpoint, &probe, &Budget::default(), &model).await;
             events.send(Event::LocalChecked { generation, result }).ok();
@@ -300,7 +319,7 @@ impl Brain {
     /// then is the change reported, its hold fence applied before this returns.
     pub(super) fn set_local_server(
         &mut self,
-        server: Option<(LoopbackEndpoint, ModelSlug, ConnectionTag)>,
+        server: Option<(LoopbackEndpoint, LocalModelId, ConnectionTag)>,
     ) -> Result<(), Full> {
         self.local.retire();
         let Some((endpoint, model, tag)) = server else {

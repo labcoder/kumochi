@@ -2721,7 +2721,7 @@ async fn a_local_turn_is_stored_only_bound_to_its_server() {
             endpoint: crate::connections::local::endpoint::LoopbackEndpoint::for_tests(
                 "127.0.0.1:1",
             ),
-            model: kumochi_protocol::message::ModelSlug::new("local-model").expect("slug"),
+            model: kumochi_protocol::message::LocalModelId::new("local-model").expect("id"),
             screen,
         }),
         replaced: None,

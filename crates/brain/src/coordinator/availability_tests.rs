@@ -664,10 +664,13 @@ fn note_local(core: &mut Coordinator, input: &Input) {
             endpoint: crate::connections::local::endpoint::LoopbackEndpoint::for_tests(
                 "127.0.0.1:1",
             ),
-            model: ready.models.first().map_or_else(
-                || ModelSlug::new("haiku").unwrap(),
-                |model| model.slug.clone(),
-            ),
+            model: kumochi_protocol::message::LocalModelId::new(
+                ready
+                    .models
+                    .first()
+                    .map_or("haiku", |model| model.slug.as_str()),
+            )
+            .unwrap(),
             screen: false,
         }));
     }
