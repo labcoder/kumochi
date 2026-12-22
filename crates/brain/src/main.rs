@@ -167,15 +167,41 @@ fn gate_shell(mut args: impl Iterator<Item = OsString>) -> Option<std::num::NonZ
     (args.next().is_none() && raw == pid.to_string()).then_some(pid)
 }
 
+/// What a scoped Gate brain runs as: the brain for its one shell, or that shell's sealing
+/// worker, which serves nothing outside its container.
+#[derive(Debug, PartialEq, Eq)]
+enum Gated {
+    Shell(std::num::NonZeroU32),
+    Seal,
+}
+
+fn gated(args: &[OsString]) -> Option<Gated> {
+    match args {
+        [arg] if arg == constants::SEAL_WORKER_ARG => Some(Gated::Seal),
+        _ => gate_shell(args.iter().cloned()).map(Gated::Shell),
+    }
+}
+
+fn serve_seal() -> ExitCode {
+    match kumochi_brain::seal_worker::serve() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(_) => ExitCode::FAILURE,
+    }
+}
+
 fn main() -> ExitCode {
     if constants::SCOPED_GATE {
-        let Some(pid) = gate_shell(std::env::args_os().skip(1)) else {
-            return ExitCode::from(BAD_ARGUMENTS);
+        let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+        return match gated(&args) {
+            Some(Gated::Shell(pid)) => {
+                if kumochi_brain::platform::admit_gate(pid).is_err() {
+                    return ExitCode::from(REFUSED);
+                }
+                run_detached()
+            }
+            Some(Gated::Seal) => serve_seal(),
+            None => ExitCode::from(BAD_ARGUMENTS),
         };
-        if kumochi_brain::platform::admit_gate(pid).is_err() {
-            return ExitCode::from(REFUSED);
-        }
-        return run_detached();
     }
     let route = route(std::env::args_os().skip(1));
     let mode = if matches!(route, Route::ParentBound(_)) {
@@ -220,10 +246,7 @@ fn main() -> ExitCode {
             }
             ExitCode::SUCCESS
         }
-        Route::Seal => match kumochi_brain::seal_worker::serve() {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(_) => ExitCode::FAILURE,
-        },
+        Route::Seal => serve_seal(),
         Route::Diagnostic(diagnostic) => run_diagnostic(diagnostic),
     }
 }

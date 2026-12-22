@@ -179,7 +179,7 @@ yasna = { version = "0.6", features = ["time"] }
 [target.'cfg(windows)'.dev-dependencies]
 kumochi-process = { workspace = true, features = ["test-support"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
-kumochi-shell-core.workspace = true
+kumochi-shell-core = { workspace = true, features = ["test-support"] }
 # Lets tests read the access a handle was granted.
 windows-sys = { version = "0.61", features = ["Wdk_Foundation"] }
 kumochi-storage = { path = "../storage", features = ["test-support"] }

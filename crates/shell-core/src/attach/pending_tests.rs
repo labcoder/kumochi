@@ -297,7 +297,8 @@ fn every_refusal_says_what_would_help() {
             SealError::Busy,
             SealError::Unavailable,
             SealError::Lost,
-            SealError::TimedOut
+            SealError::TimedOut,
+            SealError::Cancelled
         ]
         .map(refused),
         [

@@ -207,6 +207,7 @@ impl Blocked {
                 SealError::Unavailable
                 | SealError::Lost
                 | SealError::TimedOut
+                | SealError::Cancelled
                 | SealError::Unreadable(Unread::Changed | Unread::Failed)
                 | SealError::Refused(Refusal::Encode | Refusal::OutputTooLarge),
             ) => Text::AttachFailed,

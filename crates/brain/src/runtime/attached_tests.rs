@@ -233,10 +233,25 @@ async fn an_attached_turn_reaches_its_model_with_its_image() {
         .collect();
     assert_eq!(images, [(&image[..], [40, 30])]);
     let line = crate::context::localized_line("image-attached", None).unwrap();
-    assert!(request.request.input.iter().any(|item| matches!(
-        item,
-        InputItem::Message { role: Role::Developer, text } if *text == line
-    )));
+    let lines: Vec<_> = request
+        .request
+        .input
+        .iter()
+        .filter_map(|item| match item {
+            InputItem::Message {
+                role: Role::Developer,
+                text,
+            } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(lines.contains(&line.as_str()), "{lines:?}");
+    assert!(
+        !lines
+            .iter()
+            .any(|text| text.contains("screenshot of the user's screen")),
+        "{lines:?}"
+    );
     brain.close().await;
 }
 
@@ -284,8 +299,9 @@ impl crate::engines::Engine for HeldWriter {
 
 /// A stop the shell sent as its data pipe ended, read by the control leg during the pair's
 /// grace, cancels the attached run's granted send before its first write, before the grace runs
-/// out. Mutation: the grace's control path ignores `CancelPictured`, so the send waits for the
-/// pair's loss.
+/// out. Time is paused from the grant, so the grace can't run out unseen: the drop must come
+/// before the clock reaches the server's own grace deadline. Mutation: the grace's control path
+/// ignores `CancelPictured`, so the send waits for the pair's loss.
 #[tokio::test]
 async fn a_stop_during_the_grace_cancels_a_granted_send_before_its_first_write() {
     let scratch = Scratch::new("attached-served-grace");
@@ -298,13 +314,19 @@ async fn a_stop_during_the_grace_cancels_a_granted_send_before_its_first_write()
     let client = async {
         assert_eq!(shell.scenes().await, []);
         send(&mut shell, attached_turn(&test_support::sealed_jpeg(8, 8))).await;
-        loop {
-            tokio::select! {
-                biased;
-                granted = grant.recv() => break granted.expect("the send is granted"),
-                _ = shell.data() => {}
+        let granted = async {
+            loop {
+                tokio::select! {
+                    biased;
+                    granted = grant.recv() => break granted.expect("the send is granted"),
+                    _ = shell.data() => {}
+                }
             }
-        }
+        };
+        timeout(Duration::from_secs(30), granted)
+            .await
+            .expect("granted in time");
+        tokio::time::pause();
         assert!(cancelled.try_recv().is_err(), "held before its first write");
         let super::Shell {
             mut control_out,
@@ -314,7 +336,11 @@ async fn a_stop_during_the_grace_cancels_a_granted_send_before_its_first_write()
             ..
         } = shell;
         drop((data_in, data_out));
-        while observed.recv().await != Some(crate::runtime::Seen::Grace) {}
+        let grace = async { while observed.recv().await != Some(crate::runtime::Seen::Grace) {} };
+        timeout(Duration::from_secs(1), grace)
+            .await
+            .expect("in grace at once");
+        // With time paused since the grant, this is the server's own grace deadline.
         let grace_ends = tokio::time::Instant::now() + super::super::QUIT_GRACE;
         let stop = kumochi_protocol::message::ControlToBrain::CancelPictured { through: 1 };
         let frame = frame::encode(&stop, Pipe::Control).expect("encodes");

@@ -1,6 +1,7 @@
 //! `kumochid --seal-worker` as the shell starts it: in its container profile and a job that caps
 //! its memory, through the shell's client. It seals, a picked file too, refuses, is ended at its
-//! deadline, fails when it commits past its cap, and serves nothing outside its container.
+//! deadline or a cancel, fails when it commits past its cap, and serves nothing outside its
+//! container. Each test runs it in a profile of its own, never the product's.
 #![cfg(windows)]
 
 use std::path::Path;
@@ -11,10 +12,57 @@ use image::codecs::png::PngEncoder;
 use image::{ExtendedColorType, ImageEncoder as _};
 use kumochi_attach_seal::worker::{read_reply, write_request};
 use kumochi_brain::platform::{Container, Job};
-use kumochi_protocol::constants::{SEAL_CONTAINER, SEAL_WORKER_ARG};
-use kumochi_shell_core::attach::{Fit, Refusal, SealError, seal_file, seal_in_worker};
+use kumochi_protocol::constants::SEAL_WORKER_ARG;
+use kumochi_shell_core::attach::{
+    Fit, Refusal, SealCancel, SealError, SealWorker, Sealed, seal_file, seal_in_worker,
+};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_kumochid");
+/// `HRESULT_FROM_WIN32(ERROR_SHARING_VIOLATION)`: an ended worker's file is still open.
+const SHARED_HRESULT: i32 = 0x8007_0020_u32.cast_signed();
+
+/// A container profile of this test's own, deleted when it drops.
+struct Profile(String);
+
+impl Profile {
+    fn new(test: &str) -> Self {
+        Self(format!("KumochiTest.{}.seal.{test}", std::process::id()))
+    }
+
+    /// The worker, in this profile.
+    fn worker(&self) -> SealWorker<'_> {
+        SealWorker::in_profile(Path::new(WORKER), &self.0)
+    }
+
+    /// Seals `input` to `fit` in this profile, by `deadline`.
+    fn seal(&self, fit: Fit, input: &[u8], deadline: Instant) -> Result<Sealed, SealError> {
+        seal_in_worker(self.worker(), fit, input, deadline, &SealCancel::new())
+    }
+}
+
+impl Drop for Profile {
+    /// Gives an ended worker's last handles in the profile's folder up to 5 s to close.
+    fn drop(&mut self) {
+        let until = Instant::now() + Duration::from_secs(5);
+        let deleted = loop {
+            match Container::delete(&self.0) {
+                Err(error)
+                    if (error.raw_os_error() == Some(SHARED_HRESULT)
+                        || error.kind() == std::io::ErrorKind::Other)
+                        && Instant::now() < until =>
+                {
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                deleted => break deleted,
+            }
+        };
+        assert!(
+            deleted.is_ok() || std::thread::panicking(),
+            "profile {} wasn't deleted",
+            self.0
+        );
+    }
+}
 
 /// An opaque grey RGB PNG of `width` by `height`.
 fn png(width: u32, height: u32) -> Vec<u8> {
@@ -32,9 +80,10 @@ fn soon() -> Instant {
 
 #[test]
 fn the_worker_seals_an_image_to_each_fit() {
+    let profile = Profile::new("fits");
     let image = png(3000, 1500);
     for (fit, size) in [(Fit::Default, [1568, 784]), (Fit::ClaudeCode, [1280, 640])] {
-        let sealed = seal_in_worker(Path::new(WORKER), fit, &image, soon()).expect("it seals");
+        let sealed = profile.seal(fit, &image, soon()).expect("it seals");
         assert_eq!(sealed.size(), size, "{fit:?}");
         let jpeg = sealed.jpeg();
         assert_eq!(
@@ -48,14 +97,22 @@ fn the_worker_seals_an_image_to_each_fit() {
 fn a_picked_file_is_read_and_sealed() {
     let path = std::env::temp_dir().join(format!("seal-file-{}.png", std::process::id()));
     std::fs::write(&path, png(3000, 1500)).expect("written");
-    let sealed = seal_file(Path::new(WORKER), &path, Fit::Default, soon());
+    let profile = Profile::new("file");
+    let sealed = seal_file(
+        profile.worker(),
+        &path,
+        Fit::Default,
+        soon(),
+        &SealCancel::new(),
+    );
     std::fs::remove_file(&path).expect("removed");
     assert_eq!(sealed.expect("it seals").size(), [1568, 784]);
 }
 
 #[test]
 fn the_worker_refuses_what_isnt_an_image() {
-    let sealed = seal_in_worker(Path::new(WORKER), Fit::Default, b"not an image", soon());
+    let profile = Profile::new("refuses");
+    let sealed = profile.seal(Fit::Default, b"not an image", soon());
     assert_eq!(
         sealed.map(drop),
         Err(SealError::Refused(Refusal::UnsupportedFormat))
@@ -63,10 +120,27 @@ fn the_worker_refuses_what_isnt_an_image() {
 }
 
 #[test]
-fn a_worker_past_its_deadline_is_ended() {
+fn a_worker_is_ended_at_its_deadline_or_a_cancel() {
+    let profile = Profile::new("deadline");
+    // Far more than 200 ms of decoding, resizing and encoding.
+    let image = png(3900, 3900);
     let started = Instant::now();
-    let sealed = seal_in_worker(Path::new(WORKER), Fit::Default, &png(64, 64), started);
+    let sealed = profile.seal(Fit::Default, &image, started + Duration::from_millis(200));
     assert_eq!(sealed.map(drop), Err(SealError::TimedOut));
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        started.elapsed()
+    );
+    let cancel = SealCancel::new();
+    let cancelling = cancel.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(200));
+        cancelling.cancel();
+    });
+    let started = Instant::now();
+    let sealed = seal_in_worker(profile.worker(), Fit::Default, &image, soon(), &cancel);
+    assert_eq!(sealed.map(drop), Err(SealError::Cancelled));
     assert!(
         started.elapsed() < Duration::from_secs(5),
         "{:?}",
@@ -76,7 +150,8 @@ fn a_worker_past_its_deadline_is_ended() {
 
 #[test]
 fn a_worker_that_commits_past_its_cap_seals_nothing() {
-    let container = Container::open(SEAL_CONTAINER).expect("the profile opens");
+    let profile = Profile::new("cap");
+    let container = Container::open(&profile.0).expect("the profile opens");
     container
         .grant_file(Path::new(WORKER))
         .expect("the worker is granted");
@@ -89,7 +164,8 @@ fn a_worker_that_commits_past_its_cap_seals_nothing() {
         write_request(&mut stdin, Fit::Default, &image).expect("the request is sent");
         drop(stdin);
         let mut stdout = pipes.stdout;
-        let reply = read_reply(&mut stdout).map(|reply| reply.map(|sealed| sealed.size()));
+        let reply =
+            read_reply(&mut stdout, Fit::Default).map(|reply| reply.map(|sealed| sealed.size()));
         assert!(
             process.exits_within(Duration::from_secs(10)).expect("wait"),
             "the worker exited"

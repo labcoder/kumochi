@@ -5,15 +5,17 @@
 pub use kumochi_attach_seal::worker::Fit;
 pub use kumochi_attach_seal::{Refusal, Sealed};
 
+mod cancel;
 mod intake;
 mod pending;
 mod worker;
 
+pub use cancel::SealCancel;
 pub use intake::seal_file;
 pub use pending::{
     AttachId, Attachments, Blocked, Context, FileLabel, Picked, Press, Recipient, Removed, Shown,
 };
-pub use worker::{SealError, Unread, seal_in_worker};
+pub use worker::{SealError, SealWorker, Unread, seal_in_worker};
 
 /// A sealed image for tests: three bytes of a worker's reply, 1 by 1.
 ///
@@ -22,7 +24,7 @@ pub use worker::{SealError, Unread, seal_in_worker};
 #[cfg(any(test, feature = "test-support"))]
 pub fn sealed_for_tests() -> Sealed {
     let reply = [0, 1, 0, 0, 0, 1, 0, 0, 0, 3, 0, 0, 0, 0xFF, 0xD8, 0xA7];
-    kumochi_attach_seal::worker::read_reply(&mut reply.as_slice())
+    kumochi_attach_seal::worker::read_reply(&mut reply.as_slice(), Fit::Default)
         .expect("a whole reply")
         .expect("a sealed one")
 }
