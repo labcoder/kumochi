@@ -21708,6 +21708,8 @@ mod components {
         let first = values(&batch.items);
         assert_eq!(first.len(), 1, "{first:?}");
         assert_eq!((first[0].1.as_str(), first[0].2), ("", 7));
+        c.remount();
+        assert_eq!(values(&c.commit().unwrap().items), first, "a remount sends the stamp again");
         let button = (batch.items.iter())
             .find_map(|i| match i {
                 MountItem::Events { id, events } if events.contains(EventKind::Press) => Some(*id),
@@ -21736,7 +21738,19 @@ mod components {
         );
     }
 
-    /// A stamped value's Debug shows no text, and a sensitive input keeps none.
+    /// An app value the input already shows only takes its stamp, even when it is stale; one the
+    /// user typed past is dropped; any other is shown.
+    #[test]
+    fn an_app_values_fate_follows_its_text_then_its_count() {
+        use crate::ValueFate;
+        assert_eq!(ValueFate::of(0, 1, true), ValueFate::Shown);
+        assert_eq!(ValueFate::of(1, 1, true), ValueFate::Shown);
+        assert_eq!(ValueFate::of(0, 1, false), ValueFate::Stale);
+        assert_eq!(ValueFate::of(1, 1, false), ValueFate::Apply);
+        assert_eq!(ValueFate::of(2, 1, false), ValueFate::Apply);
+    }
+
+    /// A stamped value's Debug and a stamped edit's show no text, and a sensitive input keeps none.
     #[test]
     fn a_stamped_value_hides_its_text_and_a_sensitive_input_refuses_it() {
         let value = crate::StampedValue {
@@ -21746,6 +21760,13 @@ mod components {
         let shown = format!("{:?}", Prop::StampedValue(value.clone()));
         assert_eq!(shown, "StampedValue(StampedValue { len: 10, stamp: 3 })");
         assert!(!shown.as_bytes().windows(10).any(|w| w == b"SENTINEL-7"));
+        let edit = crate::StampedEdit {
+            text: "SENTINEL-8".into(),
+            stamp: 4,
+        };
+        let shown = format!("{:?}", [edit]);
+        assert_eq!(shown, "[StampedEdit { len: 10, stamp: 4 }]");
+        assert!(!shown.as_bytes().windows(10).any(|w| w == b"SENTINEL-8"));
         let mut c = input_core();
         apply(
             &mut c,

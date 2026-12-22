@@ -591,7 +591,8 @@ picture for each pair, using the marks layouts and painted pointer path, not a r
 pair sends the old and the production screen lines in that order with the same question, picture,
 short identification instruction and production draw tool. The mark case checks the complete
 draw, stamps the picture geometry and applies the same admission and authored-style checks as
-`marks`. A validated draw gets one continuation with the stored form of the call and a synthetic
+`marks`. As in the product, the call may leave out `end` and text after its records is ignored.
+A validated draw gets one continuation with the stored form of the call and a synthetic
 tool result. To score on target, the draw must have one box highlight overlapping the first row
 by at least half (intersection over union). It does not draw on the desktop.
 
