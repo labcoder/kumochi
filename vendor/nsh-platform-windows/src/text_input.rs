@@ -278,6 +278,7 @@ pub(crate) struct InputState {
     /// composed, applied when the composition ends: replacing the text under
     /// a composition would drop it without the IME knowing.
     pending: RefCell<Option<(String, u32, u64)>>,
+    rejected: Cell<Option<u64>>,
     /// Changes RichEdit reports are the field's own (a JS value).
     programmatic: Cell<bool>,
     /// The animated text color, if a native animation sets one.
@@ -428,6 +429,7 @@ impl InputState {
                 composing: Cell::new(None),
                 composed: RefCell::new(None),
                 pending: RefCell::new(None),
+                rejected: Cell::new(None),
                 programmatic: Cell::new(false),
                 anim_color: Cell::new(None),
                 focused: Cell::new(false),
@@ -2450,7 +2452,9 @@ fn caret_bounds(view: &NshView, input: &InputState) -> Bounds<Points> {
 /// Reports the composition if it started, changed or ended since last
 /// reported (and JS listens).
 fn report_composition(surface: &Surface, view: &NshView, input: &InputState) {
-    let now = input.composed_text();
+    let now = input.composed_text().or_else(|| {
+        (input.rejected.get().is_some() && input.composing.get().is_some()).then(String::new)
+    });
     if *input.composed.borrow() != now {
         input.composed.replace(now.clone());
         send(surface, view, EventKind::CompositionChange, || {
@@ -2523,9 +2527,16 @@ fn process(surface: &Surface, view: &NshView, input: &InputState) -> bool {
         }
     }
     if !input.is_composing() {
+        if let Some(stamp) = input.rejected.take() {
+            let result = nsh_core::InputWrite {
+                stamp,
+                shown: false,
+            };
+            surface.event(view.id(), EventKind::InputWrite, result.payload());
+        }
         let pending = input.pending.borrow_mut().take();
         if let Some((text, count, stamp)) = pending {
-            set_value(view, input, &text, count, stamp);
+            set_value(view, input, &text, count, stamp, None);
         }
         let target_lcid = locale_to_lcid(input.config.borrow().locale);
         // A scale change the composition held back is pushed now.
@@ -2567,7 +2578,11 @@ fn process(surface: &Surface, view: &NshView, input: &InputState) -> bool {
 /// Replaces the selection with `text`, cut to what `maxLength` leaves room
 /// for ([`InputState::fit`]); undo takes it back.
 fn replace_selection(input: &InputState, text: &str) {
-    let wide: Vec<u16> = input.fit(text).encode_utf16().chain(Some(0)).collect();
+    replace_uncut(input, input.fit(text));
+}
+
+fn replace_uncut(input: &InputState, text: &str) {
+    let wide: Vec<u16> = text.encode_utf16().chain(Some(0)).collect();
     uncut(input, || {
         input.send(EM_REPLACESEL, 1, wide.as_ptr() as isize);
     });
@@ -2784,13 +2799,59 @@ pub(crate) fn value(view: &NshView, text: &str, count: u32, stamp: u64) -> bool 
         return false;
     }
     let stale = count < input.count.get();
-    set_value(view, &input, text, count, stamp);
+    set_value(view, &input, text, count, stamp, None);
     stale
+}
+
+pub(crate) fn staged(
+    surface: &Surface,
+    view: &NshView,
+    text: &str,
+    count: u32,
+    stamp: u64,
+    stage: &nsh_core::InputStage,
+) {
+    let reject = || surface.event(view.id(), EventKind::InputWrite, stage.rejected(stamp));
+    let Some(input) = input_of(view).filter(|input| !input.is_sensitive()) else {
+        return reject();
+    };
+    if input.migration_blocked() {
+        process(surface, view, &input);
+    }
+    if input.is_composing() {
+        stage.cancel();
+        input.rejected.set(Some(stamp));
+        report_composition(surface, view, &input);
+        return;
+    }
+    if count != input.count.get()
+        || input.editor.borrow().is_none()
+        || text.contains('\0')
+        || !stage.claim()
+    {
+        return reject();
+    }
+    let previous = input.shown_stamp.get();
+    set_value(view, &input, text, count, stamp, stage.join);
+    if *input.reported_text.borrow() != text {
+        input.shown_stamp.set(previous);
+        stage.failed();
+        return reject();
+    }
+    let result = nsh_core::InputWrite { stamp, shown: true };
+    surface.event(view.id(), EventKind::InputWrite, result.payload());
 }
 
 /// Applies JS's `text` unless the user edited since JS saw `count`. The
 /// caret goes to the end of the new text.
-fn set_value(view: &NshView, input: &InputState, text: &str, count: u32, stamp: u64) {
+fn set_value(
+    view: &NshView,
+    input: &InputState,
+    text: &str,
+    count: u32,
+    stamp: u64,
+    join: Option<nsh_core::InputSplice>,
+) {
     match ValueFate::of(count, input.count.get(), input.text() == text) {
         ValueFate::Shown => {
             input.reported_text.replace(text.to_owned());
@@ -2806,16 +2867,28 @@ fn set_value(view: &NshView, input: &InputState, text: &str, count: u32, stamp: 
     input.record_retries.set(0);
     input.programmatic.set(true);
     // The app's value is never cut to `maxLength`, as on every platform.
-    uncut(input, || {
-        input.with_editor(|e| e.set_text(text));
-    });
+    let selection = join.map(|edit| edit.selection(input.selection()));
+    if selection.is_some() {
+        input.send(EM_STOPGROUPTYPING, 0, 0);
+        input.send(EM_SETSEL, 0, -1);
+        replace_uncut(input, &text.replace('\n', "\r"));
+        input.send(EM_STOPGROUPTYPING, 0, 0);
+    } else {
+        uncut(input, || {
+            input.with_editor(|e| e.set_text(text));
+        });
+    }
     if !text.is_empty()
         && let Some(lcid) = input.applied_lcid.get()
     {
         let len = text.encode_utf16().count() as u32;
         input.with_editor(|e| e.set_range_lcid(0, len, lcid));
     }
-    input.send(EM_SETSEL, usize::MAX >> 1, -1);
+    if let Some((start, end)) = selection {
+        input.send(EM_SETSEL, start as usize, end as isize);
+    } else {
+        input.send(EM_SETSEL, usize::MAX >> 1, -1);
+    }
     input.programmatic.set(false);
     input.shown_stamp.set(stamp);
     input.reported_text.replace(input.text());
@@ -4429,6 +4502,120 @@ mod tests {
         assert_eq!(edits(&surface), [typed("xyz!", 4, 6)]);
     }
 
+    #[test]
+    fn a_staged_write_during_an_empty_mark_reports_the_cancellation() {
+        let surface = Surface::new(Default::default());
+        surface.record_events();
+        let view = NshView::new(7, nsh_core::ViewKind::Input);
+        view.state_mut()
+            .events
+            .set(EventKind::CompositionChange, true);
+        create(&surface, &view);
+        let input = input_of(&view).expect("input");
+        input.with_editor(Editor::start_composition);
+        let stage = nsh_core::InputStage::new(None);
+        staged(&surface, &view, "fill", 0, 3, &stage);
+        input.with_editor(Editor::end_composition);
+        process(&surface, &view, &input);
+        assert_eq!(
+            surface.take_events(),
+            [
+                (
+                    7,
+                    EventKind::CompositionChange,
+                    composition_payload(true, "")
+                ),
+                (
+                    7,
+                    EventKind::CompositionChange,
+                    composition_payload(false, "")
+                ),
+                (
+                    7,
+                    EventKind::InputWrite,
+                    nsh_core::InputWrite {
+                        stamp: 3,
+                        shown: false
+                    }
+                    .payload()
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_staged_write_rejects_after_the_commit_on_the_old_stamp() {
+        let surface = Surface::new(Default::default());
+        surface.record_events();
+        let view = NshView::new(7, nsh_core::ViewKind::Input);
+        create(&surface, &view);
+        let input = input_of(&view).expect("input");
+        value(&view, "ab", 0, 2);
+        input.send(EM_SETSEL, 1, 2);
+        input.with_editor(Editor::take_notes);
+        input.with_editor(Editor::start_composition);
+        replace_selection(&input, "に");
+        process(&surface, &view, &input);
+        surface.take_events();
+        let stage = nsh_core::InputStage::new(None);
+        staged(&surface, &view, "", 0, 3, &stage);
+        assert_eq!(input.text(), "aに");
+        assert!(
+            !surface
+                .take_events()
+                .iter()
+                .any(|(_, k, _)| *k == EventKind::InputWrite)
+        );
+        input.send(EM_SETSEL, 1, 2);
+        replace_selection(&input, "日本");
+        input.with_editor(Editor::end_composition);
+        process(&surface, &view, &input);
+        process(&surface, &view, &input);
+        let events: Vec<_> = surface
+            .take_events()
+            .into_iter()
+            .filter(|(_, k, _)| matches!(k, EventKind::ChangeText | EventKind::InputWrite))
+            .collect();
+        assert_eq!(
+            events,
+            [
+                (7, EventKind::ChangeText, typed("a日本", 1, 2)),
+                (
+                    7,
+                    EventKind::InputWrite,
+                    nsh_core::InputWrite {
+                        stamp: 3,
+                        shown: false
+                    }
+                    .payload()
+                ),
+            ]
+        );
+        assert_eq!(input.text(), "a日本");
+    }
+
+    #[test]
+    fn a_staged_join_keeps_the_selection_and_is_undoable() {
+        let surface = Surface::new(Default::default());
+        surface.record_events();
+        let view = NshView::new(7, nsh_core::ViewKind::Input);
+        create(&surface, &view);
+        let input = input_of(&view).expect("input");
+        value(&view, "a😀日本", 0, 2);
+        input.send(EM_SETSEL, 3, 5);
+        let stage = nsh_core::InputStage::new(Some(nsh_core::InputSplice {
+            start: 0,
+            end: 0,
+            inserted: 1,
+        }));
+        staged(&surface, &view, "!a😀日本", 0, 3, &stage);
+        assert_eq!(input.selection(), (4, 6));
+        assert_eq!(input.text(), "!a😀日本");
+        assert_eq!(input.shown_stamp.get(), 3);
+        input.send(EM_UNDO, 0, 0);
+        assert_eq!(input.text(), "a😀日本");
+    }
+
     /// A value that arrives while an input method composes waits for the composition; a commit
     /// that changed the text makes it stale, so the commit and the edits after it carry the stamp
     /// from before (OSC-1873: the app sends its words again over the whole composition).
@@ -5546,6 +5733,7 @@ mod tests {
                 text: "a".into(),
                 count: 0,
                 stamp: 0,
+                stage: None,
             },
         ]);
         let view = surface.mounter.borrow().views.get(30).unwrap();
@@ -5560,6 +5748,7 @@ mod tests {
                 text: "A".into(),
                 count: 0,
                 stamp: 0,
+                stage: None,
             },
             MountItem::Command {
                 id: 30,

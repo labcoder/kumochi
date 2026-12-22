@@ -472,6 +472,7 @@ pub(crate) struct InputState {
     /// A value from JS (text, count, stamp) that came during a composition,
     /// applied when it ends.
     pending_value: RefCell<Option<(String, u32, u64)>>,
+    rejected: Cell<Option<u64>>,
     /// The stamp of the last app value the field shows (`MountItem::InputValue`), reported with
     /// each edit so the app can tell an edit made on its newest write; 0 before any.
     shown_stamp: Cell<u64>,
@@ -702,6 +703,15 @@ impl Ctx {
                 ("text", PayloadValue::Str(text)),
             ])
         });
+        if !composing && let Some(stamp) = input.rejected.take() {
+            self.send(EventKind::InputWrite, || {
+                nsh_core::InputWrite {
+                    stamp,
+                    shown: false,
+                }
+                .payload()
+            });
+        }
     }
 
     /// The caret or selection may have moved.
@@ -3430,6 +3440,7 @@ pub(crate) fn create(surface: &Rc<Surface>, view: &NshView) {
             known: RefCell::new(String::new()),
             composition: RefCell::new(None),
             pending_value: RefCell::new(None),
+            rejected: Cell::new(None),
             pending_locale: Cell::new(false),
             pending_placeholder: Cell::new(false),
             editing: Cell::new(false),
@@ -5369,6 +5380,75 @@ pub(crate) fn value(view: &NshView, text: &str, count: u32, stamp: u64) -> bool 
     let stale = count < input.count.get();
     input.apply_value(text, count, stamp);
     stale
+}
+
+pub(crate) fn staged(
+    surface: &Surface,
+    view: &NshView,
+    text: &str,
+    count: u32,
+    stamp: u64,
+    stage: &nsh_core::InputStage,
+) {
+    let reject = || surface.event(view.id(), EventKind::InputWrite, stage.rejected(stamp));
+    let Some(input) = view
+        .state()
+        .input
+        .clone()
+        .filter(|input| !input.sensitive())
+    else {
+        return reject();
+    };
+    let editor = input.editor.borrow().clone();
+    let marked = editor.marked_text();
+    if input.composition.borrow().is_some() || marked.is_some() {
+        stage.cancel();
+        input.rejected.set(Some(stamp));
+        if marked.is_some() {
+            input.cx.compose(&input, marked);
+        }
+        return;
+    }
+    if count != input.count.get() || !stage.claim() {
+        return reject();
+    }
+    let previous = input.shown_stamp.get();
+    if let Some(join) = stage.join
+        && let Some(editing) = editor
+            .editing()
+            .and_then(|e| e.downcast::<NSTextView>().ok())
+        && editor.text() != text
+    {
+        let selection = editor.selection().map(|s| join.selection(s));
+        let range = NSRange::new(0, editing.string().length());
+        let replacement = NSString::from_str(text);
+        input.applying.set(true);
+        editing.breakUndoCoalescing();
+        input.clipping.set(true);
+        // SAFETY: The range is the live editor's whole string on the main thread.
+        unsafe { editing.insertText_replacementRange(&replacement, range) };
+        input.clipping.set(false);
+        editing.breakUndoCoalescing();
+        if let Some((start, end)) = selection {
+            editor.select(start, end);
+        }
+        *input.known.borrow_mut() = text.to_owned();
+        input.shown_stamp.set(stamp);
+        input.applying.set(false);
+        input.cx.selection_changed();
+        input.cx.caret_later();
+    } else {
+        input.apply_value(text, count, stamp);
+    }
+    let actual = editor.text();
+    if actual != text {
+        *input.known.borrow_mut() = actual;
+        input.shown_stamp.set(previous);
+        stage.failed();
+        return reject();
+    }
+    let result = nsh_core::InputWrite { stamp, shown: true };
+    surface.event(view.id(), EventKind::InputWrite, result.payload());
 }
 
 /// The view's animated values changed (a frame of a native animation):

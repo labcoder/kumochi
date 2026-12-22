@@ -377,6 +377,7 @@ impl BoxEditor {
         move || StampedValue {
             stamp: self.written.get(),
             text: self.draft.get_untracked(),
+            stage: None,
         }
     }
 

@@ -516,6 +516,7 @@ struct InputState {
     count: u32,
     /// The app's stamp for `value` ([`crate::StampedValue`]); 0 when plain.
     stamp: u64,
+    stage: Option<(crate::InputStage, u32)>,
     /// What the input shows while an input method composes in it: its
     /// value with the composition at the caret, as the platform reports
     /// it ([`Core::input_composing`]). Measured in place of the value, so
@@ -7647,7 +7648,7 @@ impl<M: TextEngine> Core<M> {
         let mut copy_text_changed = false;
         let mut slop_moved = false;
         let stamp = match &prop {
-            Prop::StampedValue(value) => Some(value.stamp),
+            Prop::StampedValue(value) => Some((value.stamp, value.stage.clone())),
             _ => None,
         };
         match prop {
@@ -8742,10 +8743,11 @@ impl<M: TextEngine> Core<M> {
                     && !input.config.sensitive
                 {
                     input.value_set = true;
-                    if let Some(stamp) = stamp
+                    if let Some((stamp, stage)) = stamp
                         && input.stamp != stamp
                     {
                         input.stamp = stamp;
+                        input.stage = stage.map(|stage| (stage, input.count));
                         flags |= dirty::INPUT_VALUE;
                     }
                     if input.value != value {
@@ -8774,6 +8776,7 @@ impl<M: TextEngine> Core<M> {
                     input.config.sensitive = true;
                     input.config.secure = true;
                     input.value.clear();
+                    input.stage = None;
                     input.composing = None;
                     flags |= dirty::INPUT | dirty::INPUT_VALUE;
                     self.measure_input(key);
@@ -11382,7 +11385,9 @@ impl<M: TextEngine> Core<M> {
             input.content = None;
             flags |= dirty::INPUT;
             // A new input shows a stamped value's stamp even while its text is empty.
-            if !input.value.is_empty() || input.stamp != 0 {
+            if (!input.value.is_empty() || input.stamp != 0)
+                && input.stage.as_ref().is_none_or(|(stage, _)| stage.shown())
+            {
                 flags |= dirty::INPUT_VALUE;
             }
         }
@@ -11793,11 +11798,13 @@ impl<M: TextEngine> Core<M> {
                     });
                 }
                 if flags & dirty::INPUT_VALUE != 0 {
+                    let stage = input.stage.as_ref().filter(|(stage, _)| !stage.shown());
                     self.mount.push(MountItem::InputValue {
                         id,
                         text: input.value.clone(),
-                        count: input.count,
+                        count: stage.map_or(input.count, |(_, count)| *count),
                         stamp: input.stamp,
+                        stage: stage.map(|(stage, _)| stage.clone()),
                     });
                 }
             }
