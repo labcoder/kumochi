@@ -15,6 +15,7 @@ use crate::{
     engines::{CallId, Finish, TurnEvent},
     store::{Interruption, RunEnd, Store},
     test_support::Scratch,
+    voice::reply::Heard,
 };
 
 fn open(scratch: &Scratch) -> Store {
@@ -626,8 +627,6 @@ fn only_the_unassigned_drawing_line_has_a_range_hint_in_plain_narration() {
 
 #[test]
 fn an_oversized_silent_say_shifts_the_hint_and_both_heard_offsets() {
-    use crate::voice::reply::Heard;
-
     let scratch = Scratch::new("drawing-say-speech-range");
     let mut store = open(&scratch);
     let mut core = super::speech::queued();
@@ -641,9 +640,8 @@ fn an_oversized_silent_say_shifts_the_hint_and_both_heard_offsets() {
     );
     assert_eq!(say(&mut core, "Après."), []);
     assert_eq!(sent(&mut core, TurnEvent::TextClosed), []);
-    let released = commit(&mut core, &mut store, &write);
-    let reply = released
-        .iter()
+    let reply = commit(&mut core, &mut store, &write)
+        .into_iter()
         .filter_map(|effect| match effect {
             Effect::Data(
                 message @ (DataToShell::AssistantText { .. }
@@ -656,20 +654,20 @@ fn an_oversized_silent_say_shifts_the_hint_and_both_heard_offsets() {
     assert_eq!(
         reply,
         [
-            &DataToShell::AssistantText {
+            DataToShell::AssistantText {
                 run: R,
                 delta: format!("\n\n{long}").into(),
             },
-            &DataToShell::ReplyUnsegmented {
+            DataToShell::ReplyUnsegmented {
                 run: R,
                 text_start: 6,
                 text_end: 1058,
             },
-            &DataToShell::AssistantText {
+            DataToShell::AssistantText {
                 run: R,
                 delta: "\n\nAprès.".into(),
             },
-            &DataToShell::ReplySegment {
+            DataToShell::ReplySegment {
                 run: R,
                 segment: SegmentId(1),
                 text_end: 1067,
