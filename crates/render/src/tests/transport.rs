@@ -18,7 +18,7 @@ use crate::{
     BatchLease, Cursor, Event, FrameLease, GeometryId, HostEnd, HostFailure, HostId, OpenFailure,
     Opened, Record, Refusal, Refused, Renderer, Report, RequestId, SubmissionId, Swap, Tick,
     limits::{FRAME_BUFFERS, PICTURES},
-    stage::{Control, Inbox},
+    stage::{Control, Inbox, Warm},
 };
 
 /// A handle, its stage's end, and how many times it woke the stage.
@@ -33,6 +33,20 @@ pub(super) fn linked() -> (Renderer, Inbox, Arc<AtomicUsize>) {
 
 fn woken(wakes: &AtomicUsize) -> usize {
     wakes.load(Ordering::Relaxed)
+}
+
+#[test]
+fn a_hold_warm_keeps_the_latest_size_without_taking_a_control_slot() {
+    let (mut renderer, stage, wakes) = linked();
+    renderer.warm();
+    renderer.warm_hold([2560, 1440]);
+    renderer.warm_hold([1920, 1080]);
+    renderer.warm_hold([0, 1]);
+    renderer.warm();
+    assert_eq!(woken(&wakes), 1);
+    assert_eq!(stage.take_warm(), Some(Warm::Hold([1920, 1080])));
+    assert_eq!(stage.take_warm(), None);
+    assert_eq!(stage.control().err(), Some(TryRecvError::Empty));
 }
 
 const OPENED: Result<Opened, OpenFailure> = Ok(Opened {

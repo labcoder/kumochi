@@ -13,9 +13,9 @@ use kumochi_protocol::message::{LeaseGeneration, MAX_VISIBLE_SCENES, SceneId};
 
 use super::{
     BuildInput, Built, Card, Control, Cursor, Event, EventSink, Failure, FrameBuf, GeometryId, Gpu,
-    GpuFailure, HostEnd, HostFailure, HostId, Inbox, Mesh, Open, OpenFailure, Opened, Outcome,
-    Page, Part, Raster, Record, Report, RequestId, Shape, Sheet, Show, Stack, Submission, Surface,
-    Swap, Tick, View, Visibility, extent,
+    GpuFailure, HoldPaint, HostEnd, HostFailure, HostId, Inbox, Mesh, Open, OpenFailure, Opened,
+    Outcome, Page, Part, Raster, Record, Report, RequestId, Shape, Sheet, Show, Stack, Submission,
+    Surface, Swap, Tick, View, Visibility, Warm, extent,
     platform::{Signal, Timer, Window, Woke, dispatch, refresh, wait},
     ring,
     show::Geometry,
@@ -242,8 +242,8 @@ impl Stage {
         if let Some(until) = self.finish_retire(clock) {
             return Turn::Idle(Some(until));
         }
-        if self.inbox.take_warm() {
-            self.warm(clock());
+        if let Some(wish) = self.inbox.take_warm() {
+            self.warm(clock(), wish);
         }
         if self.warm.is_some() {
             self.cool(clock());
@@ -526,7 +526,7 @@ impl Stage {
     /// or the last host. Every warm makes a device the stage lacks, one lost or never made; only a
     /// warm from cold makes the raster and reports. A device that can't be made now is left to the
     /// next warm or open, which makes a new one or reports why.
-    fn warm(&mut self, now: Instant) {
+    fn warm(&mut self, now: Instant, wish: Warm) {
         let cold = self.warm.replace(now + WARM_IDLE).is_none();
         self.shed();
         if self.gpu.is_none() {
@@ -535,6 +535,16 @@ impl Stage {
         if cold {
             self.make_raster();
             self.post(Report::Warmed);
+        }
+        if let Warm::Hold(image) = wish
+            && let Some(gpu) = &mut self.gpu
+        {
+            let surface = self.live.as_ref().and_then(|live| live.surface.as_ref());
+            if let Err(GpuFailure::Lost | GpuFailure::Poisoned) =
+                gpu.prepare_hold_mask(image, surface)
+            {
+                self.shed();
+            }
         }
     }
 
@@ -784,6 +794,9 @@ impl Stage {
             self.drop_frame(submission, clock());
         }
         self.cancel_build();
+        if let Some(gpu) = self.gpu.as_mut() {
+            gpu.clear_live_hold();
+        }
         self.show.keep(keep, swap, clock());
         let (cleared, failed) = match self.redraw() {
             Some(Presented::Shown | Presented::Hidden) => (true, false),
@@ -914,6 +927,11 @@ impl Stage {
         };
         live.visibility = seen;
         let host = live.id;
+        if seen == Visibility::Hidden
+            && let Some(gpu) = self.gpu.as_mut()
+        {
+            gpu.clear_live_hold();
+        }
         if self.inbox.sighted(seen) {
             self.post(Report::Visibility { host });
         }
@@ -998,8 +1016,9 @@ impl Stage {
             taken = Some(took.taken);
         }
         let mut outcomes = dropped(&buf);
+        let mut hold_paint = None;
         if drawn == Presented::Shown {
-            self.build_line(&buf);
+            hold_paint = self.prepare_line(&buf, clock());
             let Self { show, slots, .. } = &mut *self;
             outcomes = show.compose(&buf, clock(), |geometry| {
                 if slots
@@ -1021,6 +1040,11 @@ impl Stage {
         match drawn {
             Presented::Shown => self.show.adopt(),
             Presented::Hidden | Presented::Failed => {
+                if buf.line().hold().is_some()
+                    && let Some(gpu) = self.gpu.as_mut()
+                {
+                    gpu.clear_live_hold();
+                }
                 for outcome in outcomes.iter_mut().flatten() {
                     if *outcome == Outcome::Presented {
                         *outcome = Outcome::Dropped;
@@ -1038,7 +1062,8 @@ impl Stage {
             taken,
             tick,
         };
-        let event = Event::frame(&self.inbox, report, buf, input);
+        let hold_paint = hold_paint.filter(|_| drawn == Presented::Shown);
+        let event = Event::frame(&self.inbox, report, buf, input).with_hold(hold_paint);
         self.deliver(event);
         match drawn {
             Presented::Failed => self.end(HostEnd::Device),
@@ -1047,8 +1072,25 @@ impl Stage {
     }
 
     /// Builds the hold's line `buf` carries into the device's slot once its revision moved, or
-    /// clears the slot for none. It waits while the mesh holds an unfinished geometry, whose
-    /// next batch comes with the next frame.
+    /// clears the slot for none. The analytic mask streams without touching the picture mesh.
+    fn prepare_line(&mut self, buf: &FrameBuf, now: Instant) -> Option<Result<HoldPaint, ()>> {
+        let gpu = self.gpu.as_mut()?;
+        let Some(hold) = buf.line().hold() else {
+            gpu.clear_live_hold();
+            self.build_line(buf);
+            return None;
+        };
+        self.line = None;
+        let surface = self.live.as_ref()?.surface.as_ref()?;
+        gpu.write_live_hold(
+            &mut self.mesh,
+            hold,
+            buf.line().revision(),
+            now,
+            surface.size(),
+        )
+    }
+
     fn build_line(&mut self, buf: &FrameBuf) {
         let line = buf.line();
         let Some(gpu) = self.gpu.as_mut() else {

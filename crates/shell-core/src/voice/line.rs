@@ -11,7 +11,8 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use kumochi_protocol::geometry::{
-    MAX_PATH_POINTS, PhysicalPoint, PointerPath, VisiblePath, VisiblePoint,
+    MAX_PATH_POINTS, PhysicalPoint, PhysicalRect, PointerPath, TrailSample, VisiblePath,
+    VisiblePoint, trail_alpha,
 };
 use kumochi_protocol::message::GestureId;
 use kumochi_scene::geom::Vec2;
@@ -45,8 +46,7 @@ pub fn visible_path(samples: &[(PhysicalPoint, Instant)], shown: Instant) -> Opt
             let alpha = if index + 1 == samples.len() {
                 u8::MAX
             } else {
-                let remaining = 1500_u128.saturating_sub(age).min(500);
-                u8::try_from((remaining * 255 + 250) / 500).ok()?
+                trail_alpha(u32::try_from(age).unwrap_or(u32::MAX))
             };
             NonZeroU8::new(alpha).map(|alpha| VisiblePoint { point, alpha })
         })
@@ -130,6 +130,49 @@ impl Sampler {
     /// The physical size of the display the line is drawn on.
     pub const fn display(&self) -> [u32; 2] {
         self.recorder.display().size
+    }
+
+    /// The exact display the sampler was opened against.
+    #[must_use]
+    pub const fn display_bounds(&self) -> PhysicalRect {
+        self.recorder.display()
+    }
+
+    /// Copies the timed points onto a single millisecond clock. The unrecorded pointer end
+    /// shares the last kept birth; while it is the head its opacity does not depend on that birth.
+    pub fn timed(&self, start: Instant, into: &mut Vec<TrailSample>) -> bool {
+        into.clear();
+        let local = |point: PhysicalPoint| {
+            let [x, y] = [0, 1].map(|axis| {
+                u16::try_from(
+                    i64::from(point.0[axis]) - i64::from(self.recorder.display().origin[axis]),
+                )
+                .ok()
+            });
+            Some([x?, y?])
+        };
+        for (point, at) in self.recorder.timed() {
+            let Some(offset) = local(point) else {
+                return false;
+            };
+            into.push(TrailSample {
+                offset,
+                born_ms: u32::try_from(at.saturating_duration_since(start).as_millis())
+                    .unwrap_or(u32::MAX),
+            });
+        }
+        if let (Some(point), Some(last)) = (self.recorder.end(), into.last()) {
+            let Some(offset) = local(point) else {
+                return false;
+            };
+            if offset != last.offset {
+                into.push(TrailSample {
+                    offset,
+                    born_ms: last.born_ms,
+                });
+            }
+        }
+        true
     }
 
     /// Stops sampling and gives the path a release carries, which ends at `pointer`: where

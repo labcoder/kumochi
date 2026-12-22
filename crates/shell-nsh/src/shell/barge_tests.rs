@@ -333,6 +333,7 @@ fn a_waiting_hold_s_end_ends_it_whatever_the_keys_did_first() {
     let end = HoldKey::End {
         gesture: G1,
         cancelled: false,
+        released_at: due,
         qpc: STAMP,
         pointer: None,
         held: TalkHeld::default(),

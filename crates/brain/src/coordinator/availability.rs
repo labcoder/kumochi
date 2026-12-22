@@ -48,8 +48,9 @@ pub struct Ready {
     /// The account's catalog; empty until it's read.
     pub(crate) models: Vec<ModelInfo>,
     /// The listed models a picture may go to: the route's own fact, fresh from its current
-    /// sign-in, which for `ChatGPT` is its account's catalog listing image input.
-    pub(crate) images: Vec<ModelSlug>,
+    /// sign-in, which for `ChatGPT` is its account's catalog listing image input. `None` while
+    /// that fact is unconfirmed, such as after a failed recheck that keeps the catalog.
+    pub(crate) images: Option<Vec<ModelSlug>>,
     /// The dev fixture answers, so its draw calls draw though no request offers the tool.
     #[cfg(any(test, debug_assertions, feature = "gate-fixture"))]
     pub(crate) trusted_draw: bool,
@@ -69,7 +70,7 @@ impl Ready {
                     .expect("the replay model has a valid name"),
                 supported_efforts: EffortSet::new([Effort::Low]),
             }],
-            images: Vec::new(),
+            images: Some(Vec::new()),
             #[cfg(any(test, debug_assertions, feature = "gate-fixture"))]
             trusted_draw: false,
         }
@@ -81,7 +82,7 @@ impl Ready {
         Self {
             connection: ConnectionTag(0),
             models: Vec::new(),
-            images: Vec::new(),
+            images: Some(Vec::new()),
             trusted_draw: true,
         }
     }
@@ -269,6 +270,38 @@ impl Coordinator {
         &self.availability[kind]
     }
 
+    /// Which of `catalog`'s models take a picture on `kind` now, in its order, by
+    /// [`Self::picture_model`] alone: what `Models` tells the shell with that catalog. `None`,
+    /// unknown, when the catalog is empty or the answer isn't known for each of its models, such
+    /// as one `kind`'s ready listing doesn't hold.
+    pub(crate) fn image_models(
+        &self,
+        kind: ConnectionKind,
+        catalog: &[ModelInfo],
+    ) -> Option<Vec<ModelSlug>> {
+        let Availability::Ready(ready) = self.availability_of(kind) else {
+            return None;
+        };
+        let mut images = Vec::new();
+        for model in catalog {
+            if !ready.models.iter().any(|listed| listed.slug == model.slug) {
+                return None;
+            }
+            match self.picture_model(kind, &model.slug) {
+                Ok(_) => images.push(model.slug.clone()),
+                Err(ScreenOff::ModelCantSee) => {}
+                Err(_) => return None,
+            }
+        }
+        (!catalog.is_empty()).then_some(images)
+    }
+
+    /// Each kind whose availability changed since the last take, so its image answer may have.
+    pub(crate) fn take_image_models(&mut self) -> Vec<ConnectionKind> {
+        let owed = std::mem::take(&mut self.images_owed);
+        KINDS.into_iter().filter(|kind| owed[*kind]).collect()
+    }
+
     /// Which routes may carry a picture.
     #[cfg(test)]
     pub(crate) fn pictures(&self) -> PictureRoutes {
@@ -278,6 +311,7 @@ impl Coordinator {
     #[cfg(test)]
     pub(crate) fn set_pictures(&mut self, pictures: PictureRoutes) {
         self.pictures = pictures;
+        self.images_owed = crate::connections::facts::PerKind::new(|_| true);
         self.lose_pictures(None);
         self.revoke_pictures();
     }
@@ -292,7 +326,8 @@ impl Coordinator {
     }
 
     /// The currently offered model and its exact route, if it is listed and takes pictures.
-    /// An empty catalog (including an unread catalog) is not evidence a model is text-only.
+    /// An empty catalog (including an unread catalog) or an unconfirmed picture fact is not
+    /// evidence a model is text-only.
     pub(crate) fn picture_model(
         &self,
         kind: ConnectionKind,
@@ -301,10 +336,10 @@ impl Coordinator {
         let Availability::Ready(ready) = self.availability_of(kind) else {
             return Err(ScreenOff::NotReady);
         };
-        if ready.models.is_empty() {
+        let Some(images) = ready.images.as_ref().filter(|_| !ready.models.is_empty()) else {
             return Err(ScreenOff::NotReady);
-        }
-        if !self.pictures.allows(kind) || !ready.images.contains(model) {
+        };
+        if !self.pictures.allows(kind) || !images.contains(model) {
             return Err(ScreenOff::ModelCantSee);
         }
         let model = ready
@@ -333,6 +368,7 @@ impl Coordinator {
                 let models: Vec<_> = ready
                     .images
                     .iter()
+                    .flatten()
                     .filter(|slug| self.takes_pictures(kind, slug))
                     .cloned()
                     .collect();
@@ -408,6 +444,9 @@ impl Coordinator {
         now: Availability,
         effects: &mut Vec<Effect>,
     ) {
+        if self.availability[kind] != now {
+            self.images_owed[kind] = true;
+        }
         self.availability[kind] = now;
         self.lose_pictures(None);
         self.revoke_pictures();

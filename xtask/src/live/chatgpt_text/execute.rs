@@ -243,6 +243,7 @@ fn projector() -> impl FnMut(Frame) -> std::result::Result<Option<Fact>, ()> {
                 DataToShell::Models {
                     connection: ConnectionKind::ChatGpt,
                     models,
+                    ..
                 } => Fact::Catalog(TARGETS.map(|slug| {
                     models
                         .iter()
