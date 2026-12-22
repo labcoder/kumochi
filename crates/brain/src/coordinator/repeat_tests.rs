@@ -783,7 +783,7 @@ fn a_repeat_keeps_the_identity_it_arrived_under() {
                     supported_efforts: EffortSet::new([Effort::Low]),
                 }],
                 trusted_draw: false,
-                images: Vec::new(),
+                images: Some(Vec::new()),
             }),
         )
     };

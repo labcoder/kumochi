@@ -12,7 +12,7 @@ use super::{
     ATTACHED_OVERHEAD, CarryOn, RECONNECT, Refused, RepeatDecision, RepeatRefusal, Runs,
     TaskReplacement, UNKEPT, UNPROVEN,
 };
-use crate::custody::{End, Facts, Heard, Kind};
+use crate::custody::{End, Facts, Heard, Kind, Reader};
 use crate::link::SendDenied;
 use crate::presence::typing::{Admission, Pictured};
 
@@ -120,7 +120,12 @@ impl Runs {
 
     /// What a box press reads from `Runs` now, beside the pair's `admission` and the tasks whose
     /// card needs the user.
-    pub fn facts<'a>(&self, admission: Admission, needs_you: &'a [ThreadId]) -> Facts<'a> {
+    pub fn facts<'a>(
+        &self,
+        admission: Admission,
+        needs_you: &'a [ThreadId],
+        to: Reader,
+    ) -> Facts<'a> {
         Facts {
             pair: self.connection,
             admission,
@@ -128,6 +133,7 @@ impl Runs {
             turn: self.turns_sent.saturating_add(1),
             working: self.hold_warning(),
             needs_you,
+            to,
         }
     }
 

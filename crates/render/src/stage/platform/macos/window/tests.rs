@@ -71,10 +71,10 @@ fn main_thread(posts: Receiver<Posted>, held: usize) -> thread::JoinHandle<()> {
             }
         }
         for posted in early {
-            hosts.run(marker(), posted);
+            assert!(hosts.run(marker(), posted).is_none());
         }
         while let Ok(posted) = posts.recv_timeout(BOUND) {
-            hosts.run(marker(), posted);
+            assert!(hosts.run(marker(), posted).is_none());
         }
     })
 }
@@ -168,6 +168,7 @@ fn moved_reads_the_display_only_after_a_screen_change_main_noted() {
         visual: Visual(CAMetalLayer::new()),
         opened,
         gone: true,
+        retiring: None,
         screens: unread(STAGE.with_borrow(Remote::screens)),
     };
     // No display reads as this, so each read reports a move.

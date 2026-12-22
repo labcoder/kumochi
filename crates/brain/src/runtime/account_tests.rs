@@ -1530,8 +1530,9 @@ async fn a_listed_default_with_unknown_efforts_is_kept_but_never_sent() {
     let ((control, data), mut shell) = duplex();
     let mut tap = Tap::from_env();
     let client = async {
-        let DataToShell::Models { connection, models } =
-            timeout(PATIENCE, shell.data()).await.unwrap()
+        let DataToShell::Models {
+            connection, models, ..
+        } = timeout(PATIENCE, shell.data()).await.unwrap()
         else {
             panic!("the catalog is published");
         };
@@ -1640,8 +1641,9 @@ async fn a_catalog_row_gaining_support_does_not_replace_the_saved_overflow_model
         let ((control, data), mut shell) = duplex();
         let mut tap = Tap::from_env();
         let client = async {
-            let DataToShell::Models { connection, models } =
-                timeout(PATIENCE, shell.data()).await.unwrap()
+            let DataToShell::Models {
+                connection, models, ..
+            } = timeout(PATIENCE, shell.data()).await.unwrap()
             else {
                 panic!("the catalog is published")
             };
@@ -1934,7 +1936,7 @@ fn lists_same_slug(kind: kumochi_protocol::message::ConnectionKind) -> crate::co
                 ]),
             }],
             trusted_draw: false,
-            images: Vec::new(),
+            images: Some(Vec::new()),
         }),
     )
 }
@@ -2437,8 +2439,8 @@ async fn only_a_listed_image_model_on_the_accounts_connection_takes_images() {
     accounts.close(Instant::now(), Instant::now()).await;
 }
 
-/// The coordinator hears the same listing's image models with the account's availability: none
-/// before a read, exactly the listed ones after it, and nothing once signed out.
+/// The coordinator hears the same listing's image models with the account's availability:
+/// unknown before a read, exactly the listed ones after it, and nothing once signed out.
 #[tokio::test]
 async fn availability_carries_exactly_the_listings_image_models() {
     let scratch = Scratch::new("account-availability-images");
@@ -2452,10 +2454,10 @@ async fn availability_carries_exactly_the_listings_image_models() {
     let http = Catalog::answering([(200, body.to_string())]);
     let mut accounts = seeded(&scratch, &store, http, LATER);
     let images = |accounts: &Accounts| match accounts.availability() {
-        Availability::Ready(ready) => Some(ready.images),
+        Availability::Ready(ready) => ready.images,
         Availability::Unavailable(_) | Availability::Finding => None,
     };
-    assert_eq!(images(&accounts).unwrap_or_default(), []);
+    assert_eq!(images(&accounts), None);
     assert_eq!(read_ended(&mut accounts).await, []);
     assert_eq!(
         images(&accounts),
@@ -2574,7 +2576,7 @@ async fn availability_is_the_saved_connection_until_a_sign_out_is_accepted() {
             connection: ConnectionTag(SEEDED),
             models: accounts.models().expect("read").to_vec(),
             trusted_draw: false,
-            images: Vec::new(),
+            images: Some(Vec::new()),
         })
     );
     let frames = accounts.handle(Input::Op(AccountOp::SignOut));
@@ -2950,7 +2952,9 @@ async fn a_connection_hears_the_catalog_and_the_default_model_it_set() {
     let mut tap = Tap::from_env();
     let client = async {
         match timeout(PATIENCE, shell.data()).await.expect("in time") {
-            DataToShell::Models { connection, models } => {
+            DataToShell::Models {
+                connection, models, ..
+            } => {
                 assert_eq!(
                     connection,
                     kumochi_protocol::message::ConnectionKind::ChatGpt
@@ -3563,6 +3567,58 @@ async fn claude_codes_default_waits_for_chatgpt_to_have_no_account() {
     brain.attach_claude(ready_claude(&base).await);
     assert_eq!(brain.repaired_default(), None);
     brain.close().await;
+}
+
+/// With no default saved and no `ChatGPT` account, the model on this computer is the default the
+/// user has: Claude Code becoming ready doesn't replace it, nor does a repair queued before the
+/// server was saved.
+#[cfg(windows)]
+#[tokio::test]
+async fn claude_codes_default_never_replaces_the_model_on_this_computer() {
+    use crate::connections::local::endpoint::LoopbackEndpoint;
+    use crate::connections::local::named;
+    let server = LoopbackEndpoint::for_tests("127.0.0.1:9");
+    let id = kumochi_protocol::message::LocalModelId::new("m").expect("id");
+    let choice = |model: ModelSlug, connection| ModelChoice {
+        model,
+        effort: Effort::Low,
+        connection,
+    };
+    let local = choice(named(server, &id).slug, ConnectionKind::LocalChat);
+    for (name, local_first) in [("local-first", true), ("claude-first", false)] {
+        let base = crate::engines::claude_code::lane::tests::Base::new(name);
+        let scratch = Scratch::new(&format!("default-{name}"));
+        let mut brain = test_support::brain(&scratch, "");
+        let serving = |brain: &mut crate::runtime::Brain| {
+            brain
+                .set_local_server(Some((server, id.clone())))
+                .expect("serving");
+        };
+        if local_first {
+            serving(&mut brain);
+        }
+        brain.attach_claude(ready_claude(&base).await);
+        if !local_first {
+            serving(&mut brain);
+        }
+        assert_eq!(brain.repaired_default(), None, "{name}");
+        brain
+            .settings_ops
+            .push_back(crate::runtime::settings::Queued {
+                change: crate::runtime::settings::Change::User(
+                    kumochi_protocol::message::SettingsOp::SetDefaultModel(choice(
+                        ModelSlug::new("haiku").expect("valid"),
+                        ConnectionKind::ClaudeCode,
+                    )),
+                ),
+                epoch: crate::runtime::settings::BRAIN,
+            });
+        brain.pump_settings(None).expect("no link");
+        assert!(brain.settings_ops.is_empty(), "{name}: taken");
+        assert!(brain.config_write.is_none(), "{name}: nothing is written");
+        assert_eq!(brain.default_model(), Some(local.clone()), "{name}");
+        brain.close().await;
+    }
 }
 
 /// An ordinary sign-in is ready only once its check proves it, with no bearer out before then;

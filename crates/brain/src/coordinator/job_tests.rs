@@ -963,7 +963,7 @@ fn ready_on(kind: ConnectionKind, tag: u64) -> Input {
                 supported_efforts: None,
             }],
             trusted_draw: false,
-            images: Vec::new(),
+            images: Some(Vec::new()),
         }),
     )
 }
@@ -1149,7 +1149,7 @@ fn a_key_job_whose_model_a_refresh_dropped_ends_unsent_at_the_grant() {
                         supported_efforts: None,
                     })
                     .collect(),
-                images: Vec::new(),
+                images: Some(Vec::new()),
                 trusted_draw: false,
             }),
         ))
@@ -1188,7 +1188,7 @@ fn chatgpt_catalog(tag: u64, model: &str, efforts: Option<EffortSet>) -> Input {
                 supported_efforts: efforts,
             }],
             trusted_draw: false,
-            images: Vec::new(),
+            images: Some(Vec::new()),
         }),
     )
 }

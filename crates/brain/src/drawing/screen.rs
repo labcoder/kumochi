@@ -89,12 +89,12 @@ impl Drawing {
     }
 
     /// Downgrades every private scene, in-flight private step write, and active protected run
-    /// ledger to `Author::Unknown`, keeping overlays visible locally and preserving `protected`
+    /// ledger to an authorship no model reads, keeping overlays visible locally and preserving `protected`
     /// storage markers while preventing any of them from reaching a model again.
     pub(crate) fn revoke_private(&mut self) {
         for held in &mut self.scenes {
             if !held.gone && matches!(held.author, super::Author::Private(_)) {
-                held.author = super::Author::Unknown;
+                held.author = held.author.revoked();
             }
         }
         if let Some(Pending {
@@ -103,11 +103,11 @@ impl Drawing {
         }) = &mut self.pending
             && matches!(write.author, super::Author::Private(_))
         {
-            write.author = super::Author::Unknown;
+            write.author = write.author.revoked();
         }
         for ledger in &mut self.runs {
             if matches!(ledger.author, super::Author::Private(_)) {
-                ledger.author = super::Author::Unknown;
+                ledger.author = ledger.author.revoked();
             }
         }
     }

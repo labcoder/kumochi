@@ -212,6 +212,76 @@ async fn a_cloud_model_is_never_sent_what_a_local_one_was_told_or_said() {
     assert!(sent[7].contains("Done.") && sent[7].contains("cloudbefore ask"));
 }
 
+/// A profile written before turns recorded who they were for held only cloud ones, whichever cloud
+/// model a chat or task was saved on: all of its history still goes to a cloud model, in Kumo's
+/// chat and to the tools that read tasks, and nothing is said to be left out.
+#[tokio::test]
+async fn an_older_profiles_whole_history_still_goes_to_a_cloud_model() {
+    let scratch = Scratch::new("local-words-older");
+    let older = crate::store::tests::store_at(scratch.dir(), 20);
+    rusqlite::Connection::open(&older)
+        .expect("raw open")
+        .execute_batch(
+            "INSERT INTO threads (id, title, created_ms, updated_ms, kind)
+             VALUES (1, 'Kumo', 1, 1, 'main');
+             INSERT INTO threads (id, title, created_ms, updated_ms, model, effort, connection)
+             VALUES (3, 'chosen task', 1, 1, 'claude-sonnet-5-5', 'medium', 'anthropic_key'),
+                    (4, 'default task', 1, 1, NULL, NULL, NULL);
+             INSERT INTO runs (id, thread, state, started_ms)
+             VALUES (1, 1, 'active', 1), (2, 1, 'active', 1), (3, 3, 'active', 1),
+                    (4, 4, 'active', 1);
+             INSERT INTO events (thread, run, kind, text, created_ms)
+             VALUES (1, 1, 'user', 'first ask', 1), (1, 1, 'assistant_text', 'first answer', 1),
+                    (1, 2, 'user', 'second ask', 1), (1, 2, 'assistant_text', 'second answer', 1),
+                    (3, 3, 'user', 'chosen ask', 1), (3, 3, 'assistant_text', 'chosen answer', 1),
+                    (4, 4, 'user', 'default ask', 1),
+                    (4, 4, 'assistant_text', 'default answer', 1);
+             UPDATE runs SET state = 'done', ended_ms = 1;",
+        )
+        .expect("an older profile");
+    std::fs::rename(&older, scratch.db()).expect("in place");
+    let store = seed_key(&scratch);
+    let read = |task: u64| {
+        let input = json!({"task":task,"from":1,"to":9999});
+        tool_call(SIG_1, "read_history", &input)
+    };
+    let sent = Box::pin(play(
+        &scratch,
+        store,
+        &[(1, 5, "now"), (2, 6, "again")],
+        vec![
+            read(3),
+            read(4),
+            tool_call(SIG_1, "list_tasks", &json!({})),
+            answers("Done."),
+            answers("Again."),
+        ],
+    ))
+    .await;
+    for (request, words) in [
+        (
+            0,
+            &["first ask", "first answer", "second ask", "second answer"][..],
+        ),
+        (1, &["chosen ask", "chosen answer"]),
+        (2, &["default ask", "default answer"]),
+        (3, &["chosen task", "default task"]),
+    ] {
+        for word in words {
+            assert!(sent[request].contains(word), "{word}: {}", sent[request]);
+        }
+    }
+    let lines: i64 = rusqlite::Connection::open(scratch.db())
+        .expect("raw open")
+        .query_row(
+            "SELECT count(*) FROM events WHERE kind = 'turns_left_out'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("counted");
+    assert_eq!(lines, 0);
+}
+
 /// Compacting Kumo's chat asks a cloud model to summarize the cloud's turns alone, and the next
 /// turn carries that summary and still nothing local.
 #[tokio::test]
@@ -383,4 +453,231 @@ fn posted(peer: &tls::Scripted) -> Vec<String> {
         .iter()
         .map(|request| String::from_utf8_lossy(request).into_owned())
         .collect()
+}
+
+/// What the person changes once a turn is sent and before it's stored.
+#[derive(Clone, Copy, Debug)]
+enum Switch {
+    Nothing,
+    /// The task's own model.
+    Task,
+    /// The default it follows.
+    Default,
+}
+
+/// A turn sent to the model on this computer, in `thread` or a new one.
+struct Waiting {
+    name: &'static str,
+    thread: Option<ThreadId>,
+    /// The task names the local model itself; otherwise it follows a local default.
+    own: bool,
+    switch: Switch,
+}
+
+/// A turn sent to the model on this computer waits to be stored behind the outcome of the run it
+/// follows, and the task's own model or the default moves to a cloud one meanwhile. It's still
+/// answered here, and no cloud request ever holds its words or the title made from them.
+#[tokio::test]
+async fn a_switch_never_overtakes_a_turn_already_sent_to_a_local_model() {
+    use Switch::{Default, Nothing, Task};
+    for (name, thread, own, switch) in [
+        ("own", Some(CLOUD_TASK), true, Nothing),
+        ("own-switched", Some(CLOUD_TASK), true, Task),
+        ("default", Some(CLOUD_TASK), false, Nothing),
+        ("default-switched", Some(CLOUD_TASK), false, Default),
+        ("new-switched", None, false, Default),
+    ] {
+        Box::pin(switched_while_waiting(Waiting {
+            name,
+            thread,
+            own,
+            switch,
+        }))
+        .await;
+    }
+}
+
+#[expect(clippy::too_many_lines, reason = "one scenario, read top to bottom")]
+async fn switched_while_waiting(turn: Waiting) {
+    use crate::connections::local::endpoint::LoopbackEndpoint;
+    use crate::connections::local::named;
+    use crate::connections::local::tests::read_request;
+    use crate::coordinator::StoreOp;
+    use crate::runtime::Seen;
+    use kumochi_protocol::message::{SettingsOp, ThreadOp};
+    const ANSWER: &[u8] =
+        include_bytes!("../../../fixtures/local/llama-server-b12774-tool-result-answer.sse");
+
+    let Waiting {
+        name,
+        thread,
+        own,
+        switch,
+    } = turn;
+    let scratch = Scratch::new(&format!("local-words-{name}"));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let port = listener.local_addr().expect("address").port();
+    let server = LoopbackEndpoint::for_tests(&format!("127.0.0.1:{port}"));
+    let id = LocalModelId::new("m").expect("id");
+    let slug = named(server, &id).slug;
+    let cloud = ModelChoice {
+        model: ModelSlug::new(MODEL).expect("slug"),
+        effort: Effort::Medium,
+        connection: ConnectionKind::AnthropicKey,
+    };
+    {
+        let mut store = Store::open(&scratch.db()).expect("store");
+        store.recover().expect("recover");
+        assert_eq!(store.main_thread().expect("main"), MAIN);
+        let conn = store.conn_for_tests();
+        conn.execute(
+            "UPDATE threads SET model = ?1, effort = 'medium', connection = 'anthropic_key'
+             WHERE id = 1",
+            [MODEL],
+        )
+        .expect("a cloud model of its own");
+        conn.execute(
+            "INSERT INTO threads (id, title, created_ms, updated_ms, model, effort, connection)
+             VALUES (3, 'task', 1, 1, ?1, ?2, ?3)",
+            rusqlite::params![
+                own.then_some(slug.as_str()),
+                own.then_some("low"),
+                own.then_some("local_chat"),
+            ],
+        )
+        .expect("an unused task");
+    }
+    let vault = seed_key(&scratch);
+    if !own {
+        std::fs::write(
+            scratch
+                .db()
+                .with_file_name(kumochi_protocol::constants::CONFIG_FILE),
+            format!(
+                "[default_model]\nconnection = \"LocalChat\"\nmodel = \"{}\"\neffort = \"Low\"\n",
+                slug.as_str()
+            ),
+        )
+        .expect("a local default");
+    }
+    let catalog = json!({"data":[{"type":"model","id":MODEL,"display_name":"Synthetic model"}],"has_more":false});
+    let peer = Scripted(Arc::new(Mutex::new(Script {
+        responses: [
+            http("application/json", &catalog.to_string()),
+            tool_call(SIG_1, "list_tasks", &json!({})),
+        ]
+        .into(),
+        ..Script::default()
+    })));
+    let mut brain = replay_brain(&scratch, vault, peer.clone(), 1);
+    brain.set_local_server(Some((server, id))).expect("serving");
+    let round = brain.hold_store(|op| matches!(op, StoreOp::RoundItems(_)));
+    let mut seen = brain.observe();
+    let answering = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.expect("accept");
+        let request = read_request(&mut stream).await;
+        stream
+            .write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
+            )
+            .await
+            .expect("head");
+        stream.write_all(ANSWER).await.expect("body");
+        String::from_utf8(request).expect("text")
+    });
+    let ((control, data), mut shell) = duplex();
+    let mut tap = Tap::from_env();
+    let client = async {
+        while !matches!(shell.next_control().await.expect("control"),
+            Some(ControlToShell::Connections(view)) if view.anthropic == KeyView::Ready)
+        {}
+        while !matches!(shell.data().await, DataToShell::Models { connection, .. }
+            if connection == ConnectionKind::AnthropicKey)
+        {}
+        for (turn, thread, text) in [(1, Some(MAIN), "now"), (2, thread, KEPT)] {
+            let typed = DataToBrain::TextSubmit {
+                turn,
+                screen: ScreenChoice::None,
+                thread,
+                text: text.into(),
+            };
+            let frame = frame::encode(&typed, Pipe::Data).expect("encodes");
+            shell.data_out.write_all(&frame).await.expect("submitted");
+            if turn == 1 {
+                while !matches!(
+                    seen.recv().await.expect("the brain reports"),
+                    Seen::StoreOpStarted(StoreOp::RoundItems(_))
+                ) {}
+            }
+        }
+        while !matches!(
+            shell.next_control().await.expect("control"),
+            Some(ControlToShell::RunState {
+                run: RunId(2),
+                phase: Phase::Thinking,
+                ..
+            })
+        ) {}
+        // The settings change after it is saved only once the first was taken.
+        let change = match switch {
+            Switch::Default => SettingsOp::SetDefaultModel(cloud.clone()),
+            Switch::Nothing | Switch::Task => SettingsOp::SetTaskbar(false),
+        };
+        if let (Switch::Task, Some(thread)) = (switch, thread) {
+            let set = ThreadOp::SetModel {
+                request: 1,
+                thread,
+                choice: Some(cloud.clone()),
+            };
+            shell.send(&ControlToBrain::ThreadOp(set)).await;
+        }
+        shell.send(&ControlToBrain::Settings(change)).await;
+        loop {
+            match seen.recv().await.expect("the brain reports") {
+                Seen::SettingsCommitted => break,
+                Seen::StoreOpQueued(StoreOp::BeginTurn { run: RunId(2), .. }) => {
+                    panic!("{name}: stored before the switch")
+                }
+                _ => {}
+            }
+        }
+        round.send(()).expect("the store waits");
+        while !matches!(
+            shell.next_control().await.expect("control"),
+            Some(ControlToShell::RunState {
+                run: RunId(2),
+                phase: Phase::Done,
+                ..
+            })
+        ) {}
+        drop(shell);
+    };
+    let (ended, ()) = timeout(PATIENCE, async {
+        tokio::join!(brain.serve(control, data, &mut tap), client)
+    })
+    .await
+    .unwrap_or_else(|_| panic!("{name}: the turn is answered"));
+    assert_eq!(ended, Ended::Lost);
+    brain.close().await;
+    let request = timeout(PATIENCE, answering)
+        .await
+        .expect("served")
+        .expect("server");
+    assert!(request.contains(KEPT), "{name}: the server here has it");
+    let sent = posted(&peer);
+    keeps_quiet(&sent);
+    assert_eq!(sent.len(), 1, "{name}: only the first turn went to a cloud");
+    let store = Store::open(&scratch.db()).expect("reopen");
+    let kept: (bool, bool, String) = store
+        .conn_for_tests()
+        .query_row(
+            "SELECT r.cloud, r.local_tag IS NOT NULL, t.connection
+             FROM runs r JOIN threads t ON t.id = r.thread WHERE r.id = 2",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .expect("the turn");
+    assert_eq!(kept, (false, true, "local_chat".to_owned()), "{name}");
 }

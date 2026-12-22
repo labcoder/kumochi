@@ -232,7 +232,7 @@ fn stale_cancel_connection_pending_delete_and_unread_target_create_no_turn() {
                     connection: ConnectionTag(0),
                     models: Vec::new(),
                     trusted_draw: false,
-                    images: Vec::new(),
+                    images: Some(Vec::new()),
                 });
             }
             _ => unreachable!(),
@@ -295,7 +295,7 @@ fn pinned_choice_survives_delayed_build_but_still_gets_the_first_catalog_check()
                     Vec::new()
                 },
                 trusted_draw: false,
-                images: vec![ModelSlug::new("captured").unwrap()],
+                images: Some(vec![ModelSlug::new("captured").unwrap()]),
             }),
         ))
         .unwrap();
@@ -509,7 +509,7 @@ fn a_held_runs_screen_goes_with_its_request_or_fails_the_run() {
                     ]),
                 }],
                 trusted_draw: false,
-                images: vec![ModelSlug::new("captured").unwrap()],
+                images: Some(vec![ModelSlug::new("captured").unwrap()]),
             }),
         ))
         .unwrap();
@@ -1040,10 +1040,12 @@ fn local_ready(kind: ConnectionKind, tag: u64, images: &[&str]) -> Input {
                 supported_efforts: EffortSet::new([Effort::High]),
             }],
             trusted_draw: false,
-            images: images
-                .iter()
-                .map(|slug| ModelSlug::new(slug).unwrap())
-                .collect(),
+            images: Some(
+                images
+                    .iter()
+                    .map(|slug| ModelSlug::new(slug).unwrap())
+                    .collect(),
+            ),
         }),
     )
 }
@@ -1289,7 +1291,7 @@ fn held_catalog(model: &str, effort: Effort) -> Input {
                 supported_efforts: EffortSet::new([effort]),
             }],
             trusted_draw: false,
-            images: vec![ModelSlug::new(model).unwrap()],
+            images: Some(vec![ModelSlug::new(model).unwrap()]),
         }),
     )
 }
@@ -2022,6 +2024,42 @@ fn a_picture_goes_only_to_the_account_frozen_with_it() {
     }
 }
 
+/// Signed out and in as someone else while the shell still holds the old catalog's image answer:
+/// a picture for the new sign-in goes nowhere until its own listing says the model takes one,
+/// and the answer the shell hears with the catalog is unknown meanwhile. Mutation: keep the old
+/// sign-in's image fact across the change.
+#[test]
+fn a_new_sign_in_takes_no_picture_on_the_old_catalogs_answer() {
+    use crate::context::{PictureRecipient, Route};
+    let mut core = ready_for("captured");
+    let Input::Engines(kind, Availability::Ready(mut other)) =
+        held_catalog("captured", Effort::Low)
+    else {
+        unreachable!()
+    };
+    core.handle(Input::Engines(
+        kind,
+        Availability::Unavailable(crate::coordinator::availability::sign_in_needed()),
+    ))
+    .unwrap();
+    other.connection = ConnectionTag(1);
+    other.images = None;
+    let catalog = other.models.clone();
+    core.handle(Input::Engines(kind, Availability::Ready(other)))
+        .unwrap();
+    assert_eq!(core.image_models(kind, &catalog), None);
+    let recipient = PictureRecipient {
+        route: Route::chatgpt(1),
+        model: ModelSlug::new("captured").unwrap(),
+    };
+    core.submit_typed_picture(3, Some(T), image(), recipient);
+    core.handle(Input::TurnStored { run: R }).unwrap();
+    let effects = core.handle(typed_build(&core)).unwrap();
+    assert_eq!(started(&effects).len(), 0);
+    assert!(screen_unavailable(&effects));
+    assert_eq!(core.current_run(), None);
+}
+
 /// A typed picture whose frozen model stops taking pictures before any send wrote it is lost for
 /// good: when the catalog takes it again, the run fails rather than going without it, and its Try
 /// again starts a run with no screenshot (D1). Mutation: strip the unsent typed picture instead.
@@ -2042,7 +2080,7 @@ fn a_typed_picture_lost_to_its_recipient_stays_lost() {
     else {
         unreachable!()
     };
-    blind.images.clear();
+    blind.images = Some(Vec::new());
     core.handle(Input::Engines(kind, Availability::Ready(blind)))
         .unwrap();
     core.handle(held_catalog("captured", Effort::Low)).unwrap();
@@ -2082,7 +2120,7 @@ fn a_typed_picture_lost_at_its_send_fails_the_run() {
     else {
         unreachable!()
     };
-    blind.images.clear();
+    blind.images = Some(Vec::new());
     core.handle(Input::Engines(kind, Availability::Ready(blind)))
         .unwrap();
     let effects = core
@@ -2152,7 +2190,7 @@ fn a_typed_picture_starts_its_run_as_its_read_saw_it() {
             connection: ConnectionTag(9),
             models: Vec::new(),
             trusted_draw: false,
-            images: Vec::new(),
+            images: Some(Vec::new()),
         }),
     ))
     .unwrap();
@@ -2366,7 +2404,7 @@ fn an_attached_image_lost_before_any_send_fails_its_run() {
     else {
         unreachable!()
     };
-    blind.images.clear();
+    blind.images = Some(Vec::new());
     core.handle(Input::Engines(kind, Availability::Ready(blind)))
         .unwrap();
     let effects = core.handle(typed_build(&core)).unwrap();

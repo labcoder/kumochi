@@ -1739,6 +1739,7 @@ impl Store {
                             header: json(header),
                             log: Vec::new(),
                             public: true,
+                            cloud: true,
                         });
                         scene
                     }
@@ -3385,6 +3386,7 @@ fn wide(scene: u64) -> StoredScene {
         },
         log,
         public: true,
+        cloud: true,
     }
 }
 
@@ -3778,6 +3780,7 @@ fn debug_and_display_never_carry_drawing_content() {
         header,
         log: Vec::new(),
         public: true,
+        cloud: true,
     };
     let mut deferred = Drawing {
         defer_preparation: true,

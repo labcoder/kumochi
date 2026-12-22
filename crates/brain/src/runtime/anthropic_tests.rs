@@ -1,7 +1,7 @@
 use std::sync::{Arc, Mutex};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use kumochi_protocol::message::{Action, ErrorKey, KeyView, ScreenChoice};
+use kumochi_protocol::message::{Action, ConnectionKind, ErrorKey, KeyView, ScreenChoice};
 use serde_json::{Value, json};
 
 use super::*;
@@ -157,15 +157,14 @@ async fn play(
         // A drawing left on screen is shown again first.
         let (connection, models) = loop {
             match shell.data().await {
-                DataToShell::Models { connection, models } => break (connection, models),
+                DataToShell::Models {
+                    connection, models, ..
+                } => break (connection, models),
                 DataToShell::RunEnd { .. } => panic!("the verified catalog did not arrive"),
                 _ => {}
             }
         };
-        assert_eq!(
-            connection,
-            kumochi_protocol::message::ConnectionKind::AnthropicKey
-        );
+        assert_eq!(connection, ConnectionKind::AnthropicKey);
         assert_eq!(models.len(), 1);
         assert_eq!(models[0].slug.as_str(), MODEL);
         for &(turn, id, text) in turns {
@@ -1124,6 +1123,150 @@ async fn a_title_never_posts_to_a_saved_model_the_catalog_does_not_offer() {
         "the catalog and the run's round, and no title"
     );
     assert_eq!(script.responses.len(), 1, "the title never connected");
+}
+
+/// The key's catalog tells the shell which models take an image, once for each check: unknown
+/// after a recheck that couldn't verify the key, the list again after one that did. Mutations:
+/// answer "none" on a failed recheck, or send the old catalog again beside the owed one.
+#[tokio::test]
+async fn a_failed_recheck_makes_the_catalogs_image_answer_unknown_until_a_good_one() {
+    use crate::coordinator::PictureRoutes;
+    use kumochi_protocol::message::{ConnectionOp, ModelSlug};
+
+    let scratch = Scratch::new("offline-key-image-answer");
+    let store = seed_key(&scratch);
+    let catalog = json!({
+        "data": [{"type": "model", "id": MODEL, "display_name": "Synthetic model",
+                  "capabilities": {"image_input": {"supported": true}}}],
+        "has_more": false
+    })
+    .to_string();
+    let failed = b"HTTP/1.1 500 Synthetic\r\nContent-Length: 2\r\n\r\n{}".to_vec();
+    let peer = Scripted(Arc::new(Mutex::new(Script {
+        responses: [
+            http("application/json", &catalog),
+            failed,
+            http("application/json", &catalog),
+        ]
+        .into(),
+        ..Script::default()
+    })));
+    let lock = scratch.db().with_file_name("offline-key-runtime.lock");
+    let worker = Worker::new(
+        Box::new(move || Vault::with_service(store.clone(), "offline-key-runtime", &lock)),
+        Arc::new(FixedClock(0)),
+    );
+    let mut accounts = Accounts::spawn_unconfigured(worker, test_support::net()).expect("worker");
+    accounts
+        .connections
+        .use_test_transport(Transport::offline(peer, 3, 0));
+    let mut brain = test_support::brain_with(&scratch, "", accounts);
+    brain
+        .coordinator
+        .set_pictures(PictureRoutes::new(true, false));
+    let ((control, data), mut shell) = duplex();
+    let mut tap = Tap::from_env();
+    let client = async {
+        let mut heard = Vec::new();
+        for check in [false, true, true] {
+            if check {
+                shell
+                    .send(&ControlToBrain::Connection(ConnectionOp::CheckAnthropicKey))
+                    .await;
+            }
+            loop {
+                if let DataToShell::Models {
+                    connection: ConnectionKind::AnthropicKey,
+                    models,
+                    images,
+                } = shell.data().await
+                {
+                    assert_eq!(models.len(), 1, "the same catalog each time");
+                    heard.push(images);
+                    break;
+                }
+            }
+        }
+        drop(shell);
+        heard
+    };
+    let (ended, heard) = timeout(PATIENCE, async {
+        tokio::join!(brain.serve(control, data, &mut tap), client)
+    })
+    .await
+    .expect("routed runtime finishes");
+    assert_eq!(ended, Ended::Lost);
+    let listed = Some(vec![ModelSlug::new(MODEL).expect("valid")]);
+    assert_eq!(heard, [listed.clone(), None, listed]);
+    brain.close().await;
+}
+
+/// When only the image answer changes, here because the key's worker is gone and no recheck can
+/// confirm it, the same catalog is sent again with the new answer. Mutation: skip the resend.
+#[tokio::test]
+async fn a_catalog_is_sent_again_when_only_its_image_answer_changes() {
+    use crate::coordinator::PictureRoutes;
+    use kumochi_protocol::message::{ConnectionOp, ModelSlug};
+
+    let scratch = Scratch::new("offline-key-image-resend");
+    let store = seed_key(&scratch);
+    let catalog = json!({
+        "data": [{"type": "model", "id": MODEL, "display_name": "Synthetic model",
+                  "capabilities": {"image_input": {"supported": true}}}],
+        "has_more": false
+    });
+    let peer = Scripted(Arc::new(Mutex::new(Script {
+        responses: [http("application/json", &catalog.to_string())].into(),
+        ..Script::default()
+    })));
+    let mut brain = replay_brain(&scratch, store, peer, 0);
+    brain
+        .coordinator
+        .set_pictures(PictureRoutes::new(true, false));
+    timeout(PATIENCE, async {
+        while brain.account.connections.anthropic() != KeyView::Ready {
+            let event = brain.account.next().await;
+            brain.account_input(event, None).expect("account event");
+        }
+    })
+    .await
+    .expect("the offline catalog is ready");
+    drop(brain.account.jobs.take());
+    let ((control, data), mut shell) = duplex();
+    let mut tap = Tap::from_env();
+    let client = async {
+        let mut heard = Vec::new();
+        while !matches!(heard.last(), Some((_, None))) {
+            if let DataToShell::Models {
+                connection: ConnectionKind::AnthropicKey,
+                models,
+                images,
+            } = shell.data().await
+            {
+                if heard.is_empty() {
+                    shell
+                        .send(&ControlToBrain::Connection(ConnectionOp::CheckAnthropicKey))
+                        .await;
+                }
+                heard.push((models, images));
+            }
+        }
+        drop(shell);
+        heard
+    };
+    let (ended, heard) = timeout(PATIENCE, async {
+        tokio::join!(brain.serve(control, data, &mut tap), client)
+    })
+    .await
+    .expect("the resend arrives");
+    assert_eq!(ended, Ended::Lost);
+    let [(first, listed), .., (again, _)] = heard.as_slice() else {
+        panic!("the catalog, then the same one again")
+    };
+    assert_eq!(first.len(), 1);
+    assert_eq!(first, again);
+    assert_eq!(listed, &Some(vec![ModelSlug::new(MODEL).expect("valid")]));
+    brain.close().await;
 }
 
 /// A Check's catalog read and a Messages post can both be refused on the same key. Whichever

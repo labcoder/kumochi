@@ -156,7 +156,11 @@ A current link refusal also returns a dock rollback as soon as the optimistic ch
 so native placement doesn't wait for a settings snapshot that can be lost on disconnect.
 
 **Model** (`shell-core/settings/model.rs`): Presence hands each `DataToShell::Models` catalog to
-the settings model, which keeps one per connection and drops them on disconnect. Core presents
+the settings model, which keeps one per connection and drops them on disconnect.
+`set_image_models` keeps the image answer that came with a catalog, and `takes_images` says
+whether a choice's model takes an image: `None`, unknown, when that connection's newest catalog
+doesn't say, and after a disconnect. NativeShell hands the answer over; nothing reads it yet, the
+image picker will (OSC-857). Core presents
 the offered catalogs in a fixed order (ChatGPT, Anthropic API key, Claude Code) and preserves each
 catalog's model ranking. It checks the newest queued or saved choice by connection and slug, so
 moving rows or showing the same slug on two connections doesn't change what's checked. General
@@ -569,6 +573,11 @@ them. It holds the `endpoint` and `model` it was given for and counts only while
 table's own; putting an edited one back makes it count again. It's separate from `show_screen`, which
 still decides whether the screen's picture is taken at all. A table whose endpoint or model is missing
 or isn't readable names no server and stays on disk.
+
+A local model is saved as `default_model` only while its server is ready and lists it; a choice saved
+earlier stays while the server is away. With no saved default and ChatGPT signed out, the saved server's
+model stands in as the default. `SettingsView` shows it as one, and the settings go out again when it
+comes or goes, but nothing is written.
 
 `SetLocalServer(Some(LocalServer { address, model, pictures }))` appends tag 24 and saves the table,
 and `None` removes it. The address is a `LoopbackAddress`, so a message naming any other host, or a

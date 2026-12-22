@@ -98,7 +98,7 @@ fn ready(endpoint: LoopbackEndpoint) -> Availability {
             display_name: ModelName::new("local-model").expect("name"),
             supported_efforts: None,
         }],
-        images: Vec::new(),
+        images: Some(Vec::new()),
         trusted_draw: false,
     })
 }
@@ -221,7 +221,7 @@ fn seeing(endpoint: LoopbackEndpoint) -> Availability {
         unreachable!("ready")
     };
     Availability::Ready(Ready {
-        images: vec![named(endpoint, &id("local-model")).slug],
+        images: Some(vec![named(endpoint, &id("local-model")).slug]),
         ..ready
     })
 }
@@ -285,6 +285,54 @@ async fn a_local_model_takes_pictures_only_as_its_saver_and_its_list_allow() {
         settle(&mut brain).await;
     }
     assert_eq!(now(&brain), ready(endpoint));
+    brain.close().await;
+}
+
+/// The local model's image answer comes from the rule every connection uses: unknown until its
+/// first check answers and once it can't, and an answer, yes or no, only in between. Mutation:
+/// answer "none" for a server that hasn't been checked.
+#[tokio::test]
+async fn a_local_models_image_answer_is_unknown_until_its_check_answers() {
+    let scratch = Scratch::new("local-check-image-answer");
+    let mut brain = test_support::brain(&scratch, "");
+    brain
+        .coordinator
+        .set_pictures(crate::coordinator::PictureRoutes::SHIPPED.local(true));
+    let endpoint = refusing().await;
+    let Availability::Ready(Ready { models, .. }) = ready(endpoint) else {
+        unreachable!("ready")
+    };
+    let answered = |brain: &mut Brain, pictures, result| {
+        let saved = SavedServer {
+            pictures,
+            ..saved(endpoint, "local-model")
+        };
+        brain
+            .check_local_server(Some(saved), None)
+            .expect("checking");
+        let before = brain
+            .coordinator
+            .image_models(ConnectionKind::LocalChat, &models);
+        answer(brain, brain.local.generation, result);
+        let after = brain
+            .coordinator
+            .image_models(ConnectionKind::LocalChat, &models);
+        (before, after)
+    };
+    let takes = Some(vec![models[0].slug.clone()]);
+    assert_eq!(
+        answered(&mut brain, true, Ok(Listed::Yes)),
+        (None, takes.clone())
+    );
+    assert_eq!(
+        answered(&mut brain, true, Ok(Listed::TextOnly)),
+        (takes, Some(Vec::new()))
+    );
+    assert_eq!(
+        answered(&mut brain, true, Ok(Listed::No)),
+        (Some(Vec::new()), None),
+        "a server that can't answer has no image answer"
+    );
     brain.close().await;
 }
 
@@ -881,6 +929,25 @@ async fn checked(brain: &mut Brain, link: &mut crate::runtime::Link<'_, '_>) {
     .expect("the check answered");
 }
 
+/// What follows the settings that show the saved server's model standing in as the default.
+fn stands_in(
+    frames: &[kumochi_protocol::message::ControlToShell],
+) -> &[kumochi_protocol::message::ControlToShell] {
+    let [
+        kumochi_protocol::message::ControlToShell::Settings {
+            view,
+            answer: false,
+        },
+        rest @ ..,
+    ] = frames
+    else {
+        panic!("the settings first: {frames:?}");
+    };
+    let default = view.default_model.as_ref().map(|choice| choice.connection);
+    assert_eq!(default, Some(ConnectionKind::LocalChat));
+    rest
+}
+
 /// Saving a server checks it and says where it stands; asking again checks it again; removing it
 /// retires it. While the switch is off a save is refused and nothing is written or contacted.
 #[tokio::test]
@@ -927,7 +994,8 @@ async fn a_server_is_saved_checked_again_and_removed_from_settings() {
     brain.local.endpoint = LoopbackEndpoint::switched_on;
     serve_list(listener, LLAMA_VISION, 3);
     change(&mut brain, &mut link, save.clone()).await;
-    assert_eq!(told(&mut frames), [standing(LocalServerState::Checking)]);
+    let first = told(&mut frames);
+    assert_eq!(stands_in(&first), [standing(LocalServerState::Checking)]);
     checked(&mut brain, &mut link).await;
     assert_eq!(
         told(&mut frames),

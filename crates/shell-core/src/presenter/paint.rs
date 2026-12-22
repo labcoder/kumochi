@@ -690,6 +690,13 @@ impl Frames {
         self.epoch
     }
 
+    /// The epoch `scene` took its slot at, once a shown overlay has presented it: another drawing
+    /// under the same id has another.
+    pub(super) fn birth(&self, scene: SceneId) -> Option<u64> {
+        let (_, slot) = self.slots.iter().flatten().find(|(id, _)| *id == scene)?;
+        slot.first_presented.get().map(|_| slot.since)
+    }
+
     pub(super) fn epoch(&self, scene: SceneId) -> Option<u64> {
         let (_, slot) = self.slots.iter().flatten().find(|(id, _)| *id == scene)?;
         Some(slot.epoch)

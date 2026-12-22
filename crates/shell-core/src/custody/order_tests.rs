@@ -22,6 +22,7 @@ const MAIN: ThreadId = ThreadId(1);
 const A: ThreadId = ThreadId(10);
 const ELSEWHERE: ThreadId = ThreadId(99);
 const PANEL: Host = Host(1);
+const CLOUD: Reader = Reader::Unknown { local: false };
 const WORKING: WorkingTask = WorkingTask {
     thread: ELSEWHERE,
     run: RunId(900),
@@ -210,6 +211,7 @@ impl World {
             turn: self.turn + 1,
             working,
             needs_you: &[A],
+            to: CLOUD,
         }
     }
 
@@ -884,7 +886,7 @@ impl World {
                 self.flush();
                 self.typed += 1;
                 let words = vec![self.typed];
-                if let Some(write) = self.c.spoken_home(SlotKey::Kumo, text(&words)) {
+                if let Some(write) = self.c.spoken_home(SlotKey::Kumo, text(&words), &CLOUD) {
                     assert!(self.fill.is_none(), "one fill at a time");
                     self.fill = Some((write.id, write.editor, words));
                     self.fills.push(write.id);

@@ -10,8 +10,8 @@ use super::{
 };
 use zeroize::Zeroizing;
 
-use crate::attach::cancel::Stop;
 use crate::attach::{Fit, SealCancel, SealWorker};
+use crate::worker::Stop;
 
 fn soon() -> Instant {
     Instant::now() + Duration::from_secs(30)

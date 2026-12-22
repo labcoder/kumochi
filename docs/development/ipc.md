@@ -1093,8 +1093,10 @@ database row or a pending shell turn.
   The shell confirms a task's displayed title by an authoritative page reread, not by sending
   the op or taking an older in-flight page. Kumo's name waits for `SettingsView` instead.
 - **A chat's model choice is read and written by id.** `ChoiceRead` is `Found { choice, revision }`
-  with `SavedChoice` `Inherit`, `Chosen` or `Unavailable` (an unknown effort or a malformed record,
-  which runs refuse), `Missing` for no live thread, or `Failed`. Kumo's main chat takes the same
+  with `SavedChoice` `Inherit`, `Chosen`, `Unavailable` (an unknown effort or a malformed record,
+  which runs refuse) or `Kept`, `Missing` for no live thread, or `Failed`. `Kept`, appended last, is
+  a task that holds a turn of its local model: the brain refuses every write to it. Kumo's main chat
+  is never `Kept`, and takes the same
   read and write as a task. A write answers what the store committed, never the request echoed,
   only after the store finishes; a read runs on the page reader after every write accepted before it.
   The brain stamps both with the pair's session and drops an answer for an earlier session, so a
@@ -1153,7 +1155,7 @@ database row or a pending shell turn.
 |---|---|---|
 | `AccountOp` | Control, shell to brain | `SignIn`, `CancelSignIn`, `SignOut`, `EnablePlan`, `Retry`, `CheckSavedSignIn` or `LoadModels`, with no fields, or `ForgetSavedSignIn` with the `u64` revision its view offered |
 | `Account` | Control, brain to shell | an `AccountView`: `SignedOut`, `SigningIn`, `SigningOut` (cleanup progress), `Busy`, `SignedIn` (an optional `AccountEmail`, a `PlanState` and an optional `AccountRecovery`) or `SavedSignInUnavailable` (a `SavedSignInFailure`, whether it's checkable, the optional revision Forget may give up, and whether a check is running or an earlier revocation is unconfirmed) |
-| `Models` | Data, brain to shell | the `ConnectionKind` the list belongs to, then at most 200 `ModelInfo`s in catalog order: a `ModelSlug`, a `ModelName` (one line, 1–80 characters) and optional `EffortSet`. A present set is one byte, a nonzero mask using only the five known effort bits. Absent means unknown, not all efforts. The largest postcard payload is 77,804 bytes before the frame header, under the data frame cap. This wire change requires the existing exact `BUILD_ID` match |
+| `Models` | Data, brain to shell | the `ConnectionKind` the list belongs to, then at most 200 `ModelInfo`s in catalog order: a `ModelSlug`, a `ModelName` (one line, 1–80 characters) and optional `EffortSet`. A present set is one byte, a nonzero mask using only the five known effort bits. Absent means unknown, not all efforts. A trailing optional list of at most 200 `ModelSlug`s names the models among them that take an image now; absent means unknown. The largest postcard payload is 90,807 bytes before the frame header, under the data frame cap. This wire change requires the existing exact `BUILD_ID` match |
 
 - No token, code or account identifier crosses the pipe. The only identity is the display
   email: one line, 1–254 bytes, checked on decode, and its `Debug` prints only its length.
@@ -1161,6 +1163,14 @@ database row or a pending shell turn.
 - `Models` goes out after a connection's account view, and again whenever the list changes; an
   empty one means the account no longer has one. Claude Code's is every model while a launch
   would be admitted ([claude-code](claude-code.md#a-question)). Nothing revokes it.
+- The image list in `Models` is `Coordinator::image_models`, which asks `picture_model`, the same
+  rule every other picture check uses, about each model in the catalog. It never depends on
+  whether the user shares their screen. It's absent, unknown, when the answer isn't known for every
+  model: the connection isn't ready, its picture fact is unconfirmed (an Anthropic key whose last
+  check failed keeps its catalog), or the catalog is empty. A shell reads unknown as unknown,
+  never as text-only. When only the image answer changes, the brain sends that connection's last
+  catalog again with the new one. The list is advice for the picker: the brain checks the
+  signed-in account and its own fact again before a picture goes.
 - The view is authoritative: every op is answered by one `Account`, a refused one included, and
   the shell never moves the account on its own. See [accounts](accounts.md).
 - The shell retains the current connection's Account view for Settings → Accounts. Views and
@@ -2019,7 +2029,7 @@ tags and bytes do not change. Mixed builds still fail their build-id handshake.
 | Control, brain to shell | `DrawingNotReturned` | A run whose `done` outcome is stored called `draw`, and the shell refused every step it committed, if any; fixed localized feedback for its thread/run. |
 | Control, shell to brain | `SceneFailed` | A terminal whole-scene refusal, distinct from a user clear; the brain already owns its originating run/thread. |
 | Control, shell to brain | `SceneSkipped { scene }` | The shell skipped a screen scene because the user's screen may have changed since its picture, so nothing of it was shown. Appended as tag 31, after `ScreenRelease`; it carries only the id. |
-| Control, shell to brain | `DismissDrawing { scene, revision, cut_revision }` | Appended. Retires one overlay card only if its commit and cut revisions still match. Success uses `ScenesRemoved`; stale requests do nothing. |
+| Control, shell to brain | `DismissDrawing { scene, revision, cut_revision }` | Appended. Retires one overlay card only if its commit and cut revisions still match. Success uses `ScenesRemoved`; stale requests do nothing. A newer revision of the scene arriving afterwards shows that, and the shell asks once more for a choice from the list. |
 | Control, shell to brain | `ClearScenes { scene_ids }` | Appended as tag 50. The shell's own clear of exactly these scenes, whatever their revisions; see [Scenes and recovery](#scenes-and-recovery). |
 
 The brain checks a dismissal after older queued drawing work. A newer commit or cut invalidates

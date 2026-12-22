@@ -221,6 +221,7 @@ impl Coordinator {
             hold: None,
             screen: Some(screen),
             typed: Some((snapshot.arrived, snapshot.generation)),
+            choice: snapshot.defaults.choice,
         };
         self.start_turn(
             RunOrigin::Typed { turn },
@@ -304,6 +305,7 @@ impl Coordinator {
                     thread,
                     run,
                     begin: Some(begin),
+                    default: None,
                     local: arrived.local(),
                     stored: false,
                     doomed: false,

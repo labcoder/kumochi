@@ -5,11 +5,13 @@ use std::fmt;
 
 #[cfg(test)]
 use kumochi_protocol::message::ModelChoice;
-use kumochi_protocol::message::{ChoiceRead, ChoiceRev, EventId, RunId, ThreadId, ThreadKind};
+use kumochi_protocol::message::{
+    ChoiceRead, ChoiceRev, ConnectionKind, EventId, RunId, SavedChoice, ThreadId, ThreadKind,
+};
 use rusqlite::{Connection, OptionalExtension as _, Transaction, params};
 
 use super::choice::StoredChoice;
-use super::threads::{LOCAL_THREAD, Reader, kind_of, local_tag};
+use super::threads::{HOLDS_LOCAL, LOCAL_THREAD, Reader, kind_of, local_tag};
 use super::{Generation, StoreError, rounds, row_id, sql_id};
 use crate::config::tuning::ContextTuning;
 use crate::context::{Body, ConnectionTag, Item, Summary};
@@ -510,7 +512,8 @@ impl Snapshot<'_> {
         self.stored_choice(thread)?.display().map_err(Into::into)
     }
 
-    /// `thread`'s committed model choice and its revision, by id; `Missing` unless it's live.
+    /// `thread`'s committed model choice and its revision, by id; `Missing` unless it's live. A
+    /// local one [`Store::set_model`] would refuse to replace is `Kept`.
     ///
     /// # Errors
     /// Fails when SQLite fails or the stored revision is negative.
@@ -521,8 +524,10 @@ impl Snapshot<'_> {
         let found = self
             .0
             .query_row(
-                "SELECT model, effort, connection, model_choice_rev FROM threads
-                 WHERE id = ?1 AND state = 'live'",
+                &format!(
+                    "SELECT model, effort, connection, model_choice_rev, {HOLDS_LOCAL}
+                     FROM threads t WHERE id = ?1 AND state = 'live'"
+                ),
                 params![id],
                 |row| {
                     Ok((
@@ -532,15 +537,21 @@ impl Snapshot<'_> {
                             row.get_ref(2)?.as_str_or_null()?,
                         ),
                         row.get::<_, i64>(3)?,
+                        row.get::<_, bool>(4)?,
                     ))
                 },
             )
             .optional()?;
-        let Some((choice, revision)) = found else {
+        let Some((choice, revision, kept)) = found else {
             return Ok(ChoiceRead::Missing);
         };
         Ok(ChoiceRead::Found {
-            choice: choice.saved(),
+            choice: match choice.saved() {
+                SavedChoice::Chosen(own) if kept && own.connection == ConnectionKind::LocalChat => {
+                    SavedChoice::Kept(own)
+                }
+                choice => choice,
+            },
             revision: ChoiceRev(u64::try_from(revision).map_err(|_| StoreError::Read)?),
         })
     }

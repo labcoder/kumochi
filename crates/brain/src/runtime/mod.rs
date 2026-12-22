@@ -452,11 +452,13 @@ impl Brain {
             Selected::DrawMarks(engine) => {
                 marks = true;
                 let mut ready = Ready::draw_replay();
-                ready.images = ready
-                    .models
-                    .iter()
-                    .map(|model| model.slug.clone())
-                    .collect();
+                ready.images = Some(
+                    ready
+                        .models
+                        .iter()
+                        .map(|model| model.slug.clone())
+                        .collect(),
+                );
                 (engine, mpsc::unbounded_channel().1, Some(ready))
             }
             #[cfg(not(feature = "gate-fixture"))]
@@ -1809,7 +1811,8 @@ impl Brain {
                 .map_err(|Full| Ended::Lost)?;
         }
         if let Some(models) = self.account.connections.models_unsent() {
-            link.data(&models).map_err(|Full| Ended::Lost)?;
+            self.send_models(link, ConnectionKind::AnthropicKey, models)
+                .map_err(|Full| Ended::Lost)?;
         }
         if self.config.local_server().is_some() {
             self.tell_local(Some(link)).map_err(|Full| Ended::Lost)?;
@@ -1951,24 +1954,35 @@ impl Brain {
         Input::SendDeadline { lease }
     }
 
-    /// A run's first build takes the names and default model as they are now, so a rename
-    /// applies from the next run.
+    /// A run's first build takes the names as they are now, so a rename applies from the next run,
+    /// and the default model its turn was sent under; one sent before there was any takes today's.
     fn seed(&self, build: &mut BuildContext) {
         let origin = build.origin;
-        build.snapshot.get_or_insert_with(|| RunSnapshot {
-            // The build reads the run's choice and sets the tag its kind arrived with.
-            connection: ConnectionTag(0),
-            ..self.snapshot(origin)
+        let sent = self.coordinator.default_of(build.key.run);
+        build.snapshot.get_or_insert_with(|| {
+            let now = self.snapshot(origin);
+            RunSnapshot {
+                // The build reads the run's choice and sets the tag its kind arrived with.
+                connection: ConnectionTag(0),
+                choice: sent.and_then(|sent| sent.choice.clone()).or(now.choice),
+                ..now
+            }
         });
     }
 
-    /// Seeds a turn's write with the default now, a build, or a job's read with the names and
+    /// Seeds a turn's write with the default it was sent under, a build, or a job's read with the names and
     /// default model now and the compaction threshold.
     fn seed_op(&self, op: &mut StoreOp) {
         match op {
-            StoreOp::BeginTurn { local_default, .. }
-            | StoreOp::BeginRepeat { local_default, .. } => {
-                *local_default = self.config.local_intent(self.default_choice());
+            StoreOp::BeginTurn {
+                run, local_default, ..
+            }
+            | StoreOp::BeginRepeat {
+                run, local_default, ..
+            } => {
+                if let Some(sent) = self.coordinator.default_of(*run) {
+                    local_default.clone_from(&sent.intent);
+                }
             }
             StoreOp::BuildContext(build) => self.seed(build),
             StoreOp::ReadJob(read) => {
@@ -2019,32 +2033,36 @@ impl Brain {
         }
     }
 
-    /// The default a run takes: the one the settings save, else, with no `ChatGPT` account to
-    /// choose one, the saved model on this computer.
+    /// The default a run takes: the one the settings save, else [`Brain::implied_default`].
     pub(super) fn default_choice(&self) -> crate::store::choice::StoredChoice {
         use crate::store::choice::StoredChoice;
-        match (self.config.default_choice(), &self.local.slug) {
-            (StoredChoice::Absent, Some(slug))
-                if matches!(
-                    self.account.view(),
-                    kumochi_protocol::message::AccountView::SignedOut { .. }
-                ) =>
-            {
-                StoredChoice::Valid {
-                    connection: ConnectionKind::LocalChat,
-                    model: slug.clone(),
-                    effort: Some(kumochi_protocol::message::Effort::Low),
-                }
-            }
-            (saved, _) => saved,
+        match self.implied_default() {
+            Some(model) => StoredChoice::Valid {
+                connection: ConnectionKind::LocalChat,
+                model: model.clone(),
+                effort: Some(kumochi_protocol::message::Effort::Low),
+            },
+            None => self.config.default_choice(),
         }
     }
 
-    /// What a run's first build, or a job's read, takes: the names and default model now.
-    fn snapshot(&self, origin: Origin) -> RunSnapshot {
-        let view = self.config.view();
-        // An invalid default runs nothing: with no choice, a run's model check refuses it.
-        let choice = match self.default_choice() {
+    /// The saved model on this computer, while the settings save no default and there's no
+    /// `ChatGPT` account to choose one.
+    pub(super) fn implied_default(&self) -> Option<&kumochi_protocol::message::ModelSlug> {
+        let stands_in = matches!(
+            self.config.default_choice(),
+            crate::store::choice::StoredChoice::Absent
+        ) && matches!(
+            self.account.view(),
+            kumochi_protocol::message::AccountView::SignedOut { .. }
+        );
+        self.local.slug.as_ref().filter(|_| stands_in)
+    }
+
+    /// The default model now. An invalid one runs nothing: with no choice, a run's model check
+    /// refuses it.
+    fn default_model(&self) -> Option<kumochi_protocol::message::ModelChoice> {
+        match self.default_choice() {
             crate::store::choice::StoredChoice::Absent
             | crate::store::choice::StoredChoice::Invalid => None,
             crate::store::choice::StoredChoice::Valid {
@@ -2056,16 +2074,70 @@ impl Brain {
                 model,
                 effort: effort.unwrap_or(kumochi_protocol::message::Effort::Low),
             }),
-        };
+        }
+    }
+
+    /// The default a turn sent now is sent under.
+    fn sent_default(&self) -> crate::config::SentDefault {
+        crate::config::SentDefault {
+            intent: self.config.local_intent(self.default_choice()),
+            choice: self.default_model(),
+        }
+    }
+
+    /// What a run's first build, or a job's read, takes: the names and default model now.
+    fn snapshot(&self, origin: Origin) -> RunSnapshot {
+        let view = self.config.view();
         RunSnapshot {
             origin,
             assistant: view.assistant_name.clone(),
             user: view.user_name.clone(),
             help_instructions: view.help_instructions.clone(),
-            choice,
+            choice: self.default_model(),
             // shortcut: a job records no connection yet; 13b tags it with the one it used.
             connection: ConnectionTag(0),
         }
+    }
+
+    /// Sends `connection`'s catalog with which of its models take an image now, as one message
+    /// that can't disagree with itself, and keeps both for [`Self::images_changed`].
+    fn send_models(
+        &self,
+        link: &mut Link<'_, '_>,
+        connection: ConnectionKind,
+        models: Vec<kumochi_protocol::message::ModelInfo>,
+    ) -> Result<(), Full> {
+        let images = self.coordinator.image_models(connection, &models);
+        link.data(&DataToShell::Models {
+            connection,
+            models: models.clone(),
+            images: images.clone(),
+        })?;
+        link.catalogs[connection] = Some((models, images));
+        Ok(())
+    }
+
+    /// Sends `connection`'s last catalog again when only its image answer changed: a catalog
+    /// still owed carries the new answer itself.
+    fn images_changed(
+        &self,
+        link: &mut Link<'_, '_>,
+        connection: ConnectionKind,
+    ) -> Result<(), Full> {
+        let owed = match connection {
+            ConnectionKind::ChatGpt => self.account.models_owed(),
+            ConnectionKind::AnthropicKey => self.account.connections.models_owed(),
+            ConnectionKind::ClaudeCode => self.claude.models_owed(),
+            ConnectionKind::LocalChat => false,
+        };
+        let Some((models, sent)) = link.catalogs[connection].as_ref().filter(|_| !owed) else {
+            return Ok(());
+        };
+        if self.coordinator.image_models(connection, models) == *sent {
+            return Ok(());
+        }
+        let models = models.clone();
+        self.send_models(link, connection, models)
     }
 
     /// Applies effects in order. Frames go to `link`, or nowhere without a shell. Once the
@@ -2078,6 +2150,10 @@ impl Brain {
         effects: Vec<Effect>,
         mut link: Option<&mut Link<'_, '_>>,
     ) -> Result<(), Ended> {
+        if self.coordinator.wants_default() {
+            let now = self.sent_default();
+            self.coordinator.sent_under(&now);
+        }
         let shell = link.is_some();
         let mut full = false;
         let mut broken = None;
@@ -2358,6 +2434,14 @@ impl Brain {
                 | Effect::RevokeSpeech { .. }
                 | Effect::ArmDrain { .. }
                 | Effect::ArmQuiet { .. }) => self.speech(speech),
+            }
+        }
+        // Without a shell they're dropped: the next one hears each answer with its catalog.
+        for kind in self.coordinator.take_image_models() {
+            if let Some(shell) = link.as_deref_mut()
+                && self.images_changed(shell, kind).is_err()
+            {
+                full = true;
             }
         }
         if let Some(reason) = broken.filter(|_| shell) {
@@ -2861,6 +2945,12 @@ async fn write_data(
 struct Full;
 
 /// One connection's outgoing side.
+/// A catalog as a pair heard it, with which of its models take an image.
+type Catalog = (
+    Vec<kumochi_protocol::message::ModelInfo>,
+    Option<Vec<kumochi_protocol::message::ModelSlug>>,
+);
+
 struct Link<'a, 't> {
     out: &'a mpsc::Sender<Vec<u8>>,
     queue: &'a RefCell<DataQueue>,
@@ -2873,6 +2963,8 @@ struct Link<'a, 't> {
     text_metrics: Option<TextMetricsV1>,
     /// The snapshots still to send, once `Scenes` has gone.
     recovery: Option<Recovery>,
+    /// Each connection's catalog and image answer as this pair last heard them.
+    catalogs: crate::connections::facts::PerKind<Option<Catalog>>,
     /// Page replies waiting for room in the data queue.
     held_pages: VecDeque<Input>,
 }
@@ -2894,6 +2986,7 @@ impl<'a, 't> Link<'a, 't> {
             queued_talk_back: None,
             text_metrics: None,
             recovery: None,
+            catalogs: crate::connections::facts::PerKind::default(),
             held_pages: VecDeque::new(),
         }
     }

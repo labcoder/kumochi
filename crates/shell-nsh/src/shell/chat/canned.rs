@@ -2,7 +2,7 @@
 //! canned press. A refusal shows on the control that pressed it, never in a box.
 
 use kumochi_protocol::message::{EventId, RepeatHow, RunId, ThreadId};
-use kumochi_shell_core::custody::{Offer, Pressed, SlotKey, Ticket};
+use kumochi_shell_core::custody::{Offer, Pressed, Reader, SlotKey, Ticket};
 use kumochi_shell_core::presence::typing;
 use kumochi_shell_core::runs::{CarryOn, Claimed, Refused, RepeatRefusal, Target, TaskReplacement};
 use kumochi_shell_core::strings::Text;
@@ -241,7 +241,7 @@ impl Shell {
             // A new press replaces the open question, as its Not now would close it.
             m.close_question();
         }
-        let facts = m.runs.facts(admission, &[]);
+        let facts = m.runs.facts(admission, &[], Reader::unknown(&self.prefs));
         let custody = &mut m.compose.boxes.custody;
         let (pressed, consent) = match how {
             How::Fresh => (custody.press_canned(slot, &facts), None),
@@ -321,7 +321,8 @@ impl Shell {
             }
             Pressed::Waiting => m.compose.canned = Some(canned),
             Pressed::Kept(keep) => m.refuse_canned(issuer, Some(kept(keep))),
-            Pressed::Stale => m.refuse_canned(issuer, Some(Text::TurnBusy)),
+            // Its words are the button's own, never the field's.
+            Pressed::Reminded(_) | Pressed::Stale => m.refuse_canned(issuer, Some(Text::TurnBusy)),
         }
         m.refresh();
     }

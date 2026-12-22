@@ -54,6 +54,7 @@ use kumochi_protocol::message::{
     SpeechDispatch, SpeechRetirement, Step, ThreadId, ThreadOp, UserError, WorkingTask,
 };
 
+use crate::config::SentDefault;
 use crate::context::ConnectionTag;
 use crate::engines::{RunRequest, TurnEvent};
 use crate::recall::control::Control as ReadControl;
@@ -880,6 +881,8 @@ struct Start {
     screen: Option<hold::RunScreen>,
     /// A typed screen turn's read: the sign-ins it saw, and its thread's generation then.
     typed: Option<(availability::Arrived, Option<crate::store::Generation>)>,
+    /// The model it was read for when it was sent.
+    choice: Option<kumochi_protocol::message::ModelChoice>,
 }
 
 /// What a new turn's user event holds: words just typed, or a stored message's words again.
@@ -904,6 +907,8 @@ struct Run {
     turn_stored: bool,
     /// The turn's write, held until every older run's outcome is queued.
     begin: Option<StoreOp>,
+    /// The default it was sent under; `None` only until the input that started it is applied.
+    default: Option<SentDefault>,
     answering: bool,
     /// Streamed text not yet stored; it's stored with the next step or the outcome.
     unstored: ReplyText,
@@ -1192,6 +1197,8 @@ pub struct Coordinator {
     chatgpt_fenced: bool,
     /// Which routes may carry a picture.
     pictures: availability::PictureRoutes,
+    /// The kinds whose availability changed since the runtime last took them.
+    images_owed: crate::connections::facts::PerKind<bool>,
     /// The one background job.
     job: Option<job::Job>,
     /// The signed-in account's generation, while one can send.
@@ -1229,6 +1236,7 @@ struct Begun {
     run: RunId,
     thread: ThreadId,
     begin: Option<StoreOp>,
+    default: Option<SentDefault>,
     arrived: Arrived,
     control: ReadControl,
     hold: Option<HoldSnapshot>,
@@ -1289,6 +1297,7 @@ impl Coordinator {
             chatgpt_fenced: false,
             local_arrival: None,
             pictures: availability::PictureRoutes::SHIPPED,
+            images_owed: crate::connections::facts::PerKind::default(),
             job: None,
             account: None,
             signed_out: None,
@@ -1627,6 +1636,7 @@ impl Coordinator {
                             run: repeat.run,
                             thread: repeat.thread,
                             begin: None,
+                            default: repeat.default,
                             arrived: self.arrived_now(),
                             control: ReadControl::new(Instant::now() + self.tuning.wall_clock),
                             hold: None,
@@ -1878,6 +1888,7 @@ impl Coordinator {
             run: repeat.run,
             thread: repeat.thread,
             begin: None,
+            default: repeat.default,
             arrived,
             control,
             hold: None,
@@ -1904,6 +1915,7 @@ impl Coordinator {
             run: repeat.run,
             thread: repeat.thread,
             begin: None,
+            default: repeat.default.clone(),
             arrived,
             control: ReadControl::new(Instant::now() + self.tuning.wall_clock),
             hold: None,
@@ -2040,6 +2052,7 @@ impl Coordinator {
             mut hold,
             screen,
             typed,
+            choice,
         } = start;
         debug_assert!(
             self.current.repeat().is_none(),
@@ -2120,6 +2133,7 @@ impl Coordinator {
             run,
             thread,
             begin: Some(begin),
+            default: choice.map(SentDefault::from),
             arrived,
             control,
             hold,
@@ -2159,6 +2173,7 @@ impl Coordinator {
             run,
             thread,
             begin,
+            default,
             arrived,
             control,
             hold,
@@ -2171,6 +2186,7 @@ impl Coordinator {
             thread,
             turn_stored: begin.is_none(),
             begin,
+            default,
             answering: false,
             unstored: ReplyText::default(),
             gate: gate::ReplyGate::default(),
@@ -2221,6 +2237,55 @@ impl Coordinator {
                     crate::voice::reply::Reply::new(run, rate, generation, mode)
                 }),
         }
+    }
+
+    /// Whether a turn just started and needs the default it was sent under.
+    pub(crate) fn wants_default(&self) -> bool {
+        self.ending
+            .iter()
+            .chain(self.current.owned())
+            .any(|run| run.default.is_none())
+            || self
+                .current
+                .repeat()
+                .is_some_and(|repeat| repeat.default.is_none())
+    }
+
+    /// Gives the turns just started the default they were sent under, `now`. Called as each
+    /// input's effects are applied, before anything can change it.
+    pub(crate) fn sent_under(&mut self, now: &SentDefault) {
+        let runs = self.ending.iter_mut().chain(self.current.owned_mut());
+        for default in runs.map(|run| &mut run.default) {
+            default.get_or_insert_with(|| now.clone());
+        }
+        if let Some(repeat) = self.current.repeat_mut() {
+            repeat.default.get_or_insert_with(|| now.clone());
+        }
+    }
+
+    /// The default `run`'s turn was sent under.
+    pub(crate) fn default_of(&self, run: RunId) -> Option<&SentDefault> {
+        let mut runs = self.ending.iter().chain(self.current.owned());
+        match runs.find(|held| held.id == run) {
+            Some(held) => held.default.as_ref(),
+            None => self
+                .current
+                .repeat()
+                .filter(|repeat| repeat.run == run)
+                .and_then(|repeat| repeat.default.as_ref()),
+        }
+    }
+
+    /// Whether a turn of `thread` is held back from the store.
+    fn turn_waits(&self, thread: ThreadId) -> bool {
+        self.ending
+            .iter()
+            .chain(self.current.owned())
+            .any(|run| run.thread == thread && run.begin.is_some())
+            || self
+                .current
+                .repeat()
+                .is_some_and(|repeat| repeat.thread == thread && repeat.begin.is_some())
     }
 
     /// Queues held turns whose older runs all have their outcomes queued, so the store keeps a

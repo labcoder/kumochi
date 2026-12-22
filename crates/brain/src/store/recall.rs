@@ -141,6 +141,9 @@ impl Snapshot<'_> {
                 {
                     return Err(Error::NoTask);
                 }
+                // shortcut: bm25 weighs a word by how often every indexed row has it, local rows
+                // too, so they can shift the order of cloud hits though none is ever one; give
+                // cloud rows an index of their own if that order comes to matter.
                 let mut statement = sql(self.0.prepare(&format!(
                     "SELECT e.thread,e.id FROM events_fts JOIN events e ON e.id=events_fts.rowid
                      JOIN threads t ON t.id=e.thread WHERE events_fts MATCH ?1

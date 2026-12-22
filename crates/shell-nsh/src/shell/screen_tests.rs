@@ -205,6 +205,62 @@ fn a_tasks_offer_lost_during_a_hold_sends_the_words_without_the_picture() {
     assert_eq!(counts(&told(&heard)), (0, 1));
 }
 
+/// The brain sends a catalog again when only its image answer changes: a hold keeps its screen
+/// and nothing is asked twice. Mutation: withdraw the offer on every catalog.
+#[test]
+fn a_catalog_resent_for_its_image_answer_keeps_a_holds_screen() {
+    let now = Instant::now();
+    let (mut shell, stage, heard, answer) = task_offer_request(now);
+    batch(&mut shell, [answer]);
+    let (join, _) = screen_hold(&mut shell, &stage, now);
+    let offer = shell.hold.gates.offer_now();
+    assert!(offer.is_some());
+    while heard.try_recv().is_ok() {}
+    let [_, resent] = defaulted(1, &luna());
+    let LinkEvent::Data {
+        generation,
+        message: DataToShell::Models {
+            connection, models, ..
+        },
+        bytes,
+    } = resent
+    else {
+        unreachable!("defaulted gives the catalog")
+    };
+    batch(
+        &mut shell,
+        [LinkEvent::Data {
+            generation,
+            message: DataToShell::Models {
+                connection,
+                models,
+                images: Some(vec![twin().slug]),
+            },
+            bytes,
+        }],
+    );
+    shell.chat_settle(now);
+    let takes = |model: ModelInfo| {
+        shell.prefs.takes_images(&ModelChoice {
+            model: model.slug,
+            effort: Effort::Low,
+            connection: ConnectionKind::ChatGpt,
+        })
+    };
+    assert_eq!([takes(luna()), takes(twin())], [Some(false), Some(true)]);
+    assert_eq!(shell.hold.gates.offer_now(), offer);
+    assert!(heard.try_recv().is_err(), "nothing is asked again");
+    release(&mut shell, ACROSS, now);
+    let excludes = snapshots(&mut shell, now);
+    land(&mut shell, excludes, now);
+    let exclude = drawing_exclude(&stage);
+    receipt(&mut shell, join, now);
+    drawing_excluded(&mut shell, &stage, exclude, now);
+    let lease = start(&mut shell).expect("the hold still starts its watch");
+    watch_started(&mut shell, lease, now);
+    assert_eq!(counts(&told(&heard)), (1, 1));
+}
+
 #[test]
 fn look_again_keeps_the_next_key_downs_screen_without_a_new_ask() {
     use kumochi_protocol::message::{ClaudeCodeView, ConnectionOp, ConnectionsView, KeyView};
@@ -416,6 +472,7 @@ fn defaulted(generation: u64, default: &ModelInfo) -> [LinkEvent; 2] {
     let models = DataToShell::Models {
         connection: ConnectionKind::ChatGpt,
         models: vec![luna(), twin()],
+        images: None,
     };
     [
         LinkEvent::Settings {
@@ -3012,6 +3069,33 @@ fn a_ticked_box_press_custody_sends_goes_pictured() {
     assert!(!typed.checked(), "the check was used");
 }
 
+/// An image that comes while a pictured send waits for its cover takes that send back, as Esc
+/// does: nothing goes, and the words and the image stay. Mutation: let only Esc end a cover.
+#[test]
+fn an_image_attached_while_a_pictured_send_is_covered_takes_it_back() {
+    use kumochi_protocol::message::{ConnectionKind, ModelSlug, ScreenRecipient};
+    use kumochi_shell_core::attach::{Press, sealed_for_tests};
+    use kumochi_shell_core::custody::SlotKey;
+
+    let now = Instant::now();
+    let mut typed = typed_ready(now);
+    typed.send_pictured(WORDS, now);
+    assert!(typed.shell.covering());
+    let to = ScreenRecipient {
+        connection: ConnectionKind::ChatGpt,
+        slug: ModelSlug::new("gpt-a").expect("slug"),
+    };
+    let image = Some(Ok(sealed_for_tests()));
+    typed.shell.attach_for_tests(SlotKey::Kumo, &to, image);
+    assert!(
+        typed.told_box(now).is_empty(),
+        "the words stay in the field"
+    );
+    assert!(!typed.shell.covering(), "the cover ends");
+    assert_eq!(typed.turns(), []);
+    assert_ne!(typed.shell.attached_for_tests(SlotKey::Kumo), Press::Plain);
+}
+
 /// F3: a ticked press from a box that already left is stale to custody and sends nothing.
 /// Mutation: take the pictured path before custody.
 #[test]
@@ -3907,6 +3991,7 @@ fn a_late_catalog_entry_asks_the_own_model_once_more() {
                 message: DataToShell::Models {
                     connection: ConnectionKind::ChatGpt,
                     models: vec![luna(), twin(), nova],
+                    images: None,
                 },
                 bytes: 0,
             })

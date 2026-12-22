@@ -129,9 +129,10 @@ impl TasksState {
             BoxTold::Clear { write, .. } => Some(write.editor),
             _ => None,
         };
+        let reminds = matches!(told, BoxTold::Remind { .. });
         if let Some((text, thread)) = self.editors.told(told).zip(to) {
             self.notice.set(Some((thread, text)));
-        } else if cleared.is_some()
+        } else if (cleared.is_some() || reminds)
             && let Some(thread) = to
         {
             self.unsay(thread);
@@ -907,6 +908,17 @@ fn reply<S: Fn(TasksInput) + Clone + 'static>(
                     }),
                 ),
         )
+        .child(when(
+            move || editor.reminded().is_some(),
+            move || {
+                caption(move || editor.reminded().unwrap_or_default())
+                    .accessibility_live_region(|| LiveRegion::Polite)
+                    .text_color(|| {
+                        let t = theme();
+                        inked(t.destructive, t.foreground, 0.3)
+                    })
+            },
+        ))
         .child(question(cards, thread, editor, field))
         .child(view().flex_row().child(action(
             open_label,

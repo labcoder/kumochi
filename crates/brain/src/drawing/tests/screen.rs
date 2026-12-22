@@ -1344,6 +1344,8 @@ fn a_local_models_drawing_is_read_only_by_its_own_server() {
     assert!(line.contains("local_object") && line.contains("local_seen_object"));
     assert!(!digest.line_on(own).contains("local_seen_object"));
 
+    // A run it's kept from can't draw in it either, and a cloud one that ends up beside a local
+    // step loses its scene.
     draw(&mut drawing, 5, "local_scene", "cloud_later");
     draw(&mut drawing, 6, "public_scene", "public_later");
     drawing.local_author(RunId(7), own);
@@ -1354,9 +1356,88 @@ fn a_local_models_drawing_is_read_only_by_its_own_server() {
         !digest.off_screen().contains("public_scene"),
         "now local too"
     );
-    assert!(digest.line_on(own).contains("cloud_later"));
+    assert!(digest.line_on(own).contains("local_object"));
+    assert!(!digest.line_on(own).contains("cloud_later"));
 
     let (recovered, _) = Drawing::recover(store.visible());
     let digest = recovered.digest(THREAD);
     assert_eq!((digest.off_screen(), digest.line_on(own)), ("[]", "[]"));
+}
+
+/// All a cloud run hears of a local scene is that its name is taken, whatever header it sends,
+/// live or restored; and one it began before the local run stored that name is refused the same.
+#[test]
+fn a_cloud_run_hears_only_that_a_local_scenes_name_is_taken() {
+    use crate::context::ConnectionTag;
+
+    let mut drawing = Drawing::default();
+    let mut store = Store::default();
+    drawing.local_author(RunId(1), ConnectionTag(7));
+    store.run(
+        &mut drawing,
+        call(
+            1,
+            "c1",
+            envelope(&begin("taken", "secret"), &[text("a", "secret")]),
+        ),
+    );
+    store.scenes[0].cloud = false;
+    let (mut restored, _) = Drawing::recover(store.visible());
+    let mut heard = Vec::new();
+    for (drawing, runs) in [(&mut drawing, [2, 3]), (&mut restored, [4, 5])] {
+        for (run, alt, object) in [(runs[0], "secret", "secret"), (runs[1], "other", "b")] {
+            let out = store.run(
+                drawing,
+                call(
+                    run,
+                    &format!("c{run}"),
+                    envelope(&begin("taken", alt), &[text("b", object)]),
+                ),
+            );
+            assert_eq!(error(&out.calls[0]), ErrorCode::SceneCleared);
+            heard.push(out.calls[0].tool_text());
+        }
+    }
+    heard.dedup();
+    assert_eq!(heard.len(), 1, "one answer for all four: {heard:?}");
+    assert!(!heard[0].contains("secret"), "{heard:?}");
+    assert_eq!(store.log(SceneId(1)).len(), 1, "nothing was drawn in it");
+}
+
+/// A cloud run never hears that local scenes fill what all scenes share: they leave the screen and
+/// its step is drawn. Without them it hears the budget is spent only for what it can see.
+#[test]
+fn local_scenes_make_room_for_a_cloud_run_instead_of_telling_it_they_are_there() {
+    use crate::context::ConnectionTag;
+
+    fn many(count: usize) -> String {
+        let puts: Vec<String> = (0..count)
+            .map(|n| format!(r#"{{"text":{{"id":"o{n}","text":"","at":[0,0]}}}}"#))
+            .collect();
+        format!(r#"{{"id":"w","put":[{}]}}"#, puts.join(","))
+    }
+    for local in [true, false] {
+        let mut drawing = Drawing::default();
+        let mut store = Store::default();
+        for run in 1..=3 {
+            if local {
+                drawing.local_author(RunId(run), ConnectionTag(7));
+            }
+            let args = args(&format!("s{run}"), &[many(450)]);
+            let out = store.run(&mut drawing, call(run, &format!("c{run}"), args));
+            assert_eq!(out.calls[0].error, None);
+        }
+        let out = store.run(&mut drawing, call(4, "c4", args("mine", &[many(300)])));
+        let shown: Vec<_> = store.visible().iter().map(|row| row.scene).collect();
+        if local {
+            assert_eq!(out.calls[0].error, None);
+            assert_eq!(shown, [SceneId(4)]);
+        } else {
+            assert_eq!(
+                error(&out.calls[0]),
+                ErrorCode::OverBudget(Budget::LiveObjects)
+            );
+            assert_eq!(shown, [SceneId(1), SceneId(2), SceneId(3)]);
+        }
+    }
 }

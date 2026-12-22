@@ -343,7 +343,9 @@ fn each_address_gets_its_own_box_and_a_named_new_task_keeps_its() {
 /// did; only a tell that says nothing leaves it. Mutation: leave the notice to the next edit.
 #[test]
 fn a_sent_press_clears_the_last_refusal() {
-    use kumochi_shell_core::custody::{Custody, Facts, Field, Host, Kind, Pressed, SlotKey};
+    use kumochi_shell_core::custody::{
+        Custody, Facts, Field, Host, Kind, Pressed, Reader, SlotKey,
+    };
     use kumochi_shell_core::presence::typing::Admission;
 
     use crate::platform::shell::chat::boxed::BoxTold;
@@ -390,6 +392,7 @@ fn a_sent_press_clears_the_last_refusal() {
         turn: 1,
         working: None,
         needs_you: &[],
+        to: Reader::Unknown { local: false },
     };
     let Pressed::Send(permit) = custody.press(source, Kind::Plain, &facts) else {
         panic!("the press sends");

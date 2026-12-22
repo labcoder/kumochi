@@ -1575,7 +1575,7 @@ async fn chatgpt_default_and_task_offers_use_the_ready_routes_picture_facts() {
                         supported_efforts: EffortSet::new([choice.effort]),
                     })
                     .collect(),
-                images: vec![task.model.clone()],
+                images: Some(vec![task.model.clone()]),
                 trusted_draw: false,
             }),
         ))
@@ -1682,7 +1682,7 @@ async fn an_ask_that_leaves_and_returns_never_revives_its_first_offer() {
                     display_name: ModelName::new(name).unwrap(),
                     supported_efforts: None,
                 }],
-                images: vec![cross_route.model.clone()],
+                images: Some(vec![cross_route.model.clone()]),
                 trusted_draw: false,
             }),
         ))
@@ -1829,7 +1829,7 @@ async fn an_ask_on_claude_code_follows_its_own_sign_in() {
                     display_name: ModelName::new("Seen").unwrap(),
                     supported_efforts: None,
                 }],
-                images: vec![seen.model.clone()],
+                images: Some(vec![seen.model.clone()]),
                 trusted_draw: false,
             }),
         )

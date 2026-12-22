@@ -6,6 +6,8 @@ use super::*;
 use crate::presence::typing::Admission;
 use crate::runs::RunTail;
 
+mod reader;
+
 const MAIN: ThreadId = ThreadId(1);
 const A: ThreadId = ThreadId(10);
 const B: ThreadId = ThreadId(20);
@@ -19,6 +21,8 @@ const WORKING_B: WorkingTask = WorkingTask {
 };
 const NOTHING: [Told; 0] = [];
 const G: GestureId = GestureId(3);
+/// Who reads these tests' sends, unless one says: no model on this computer.
+const CLOUD: Reader = Reader::Unknown { local: false };
 
 fn facts() -> Facts<'static> {
     Facts {
@@ -28,6 +32,7 @@ fn facts() -> Facts<'static> {
         turn: 1,
         working: None,
         needs_you: &[A],
+        to: CLOUD,
     }
 }
 
@@ -1087,7 +1092,7 @@ fn a_clear_withdraws_a_fill_that_is_out() {
         let mut c = Custody::default();
         let kumo = boxed(&mut c, 1, SlotKey::Kumo);
         let fill = c
-            .spoken_home(SlotKey::Kumo, "spoken".into())
+            .spoken_home(SlotKey::Kumo, "spoken".into(), &CLOUD)
             .expect("offered");
         assert_eq!(c.veto(Veto::ClearMain).0, NOTHING);
         if applies {
@@ -2256,7 +2261,7 @@ fn a_late_edit_never_replaces_words_its_field_did_not_hold() {
 #[test]
 fn spoken_words_come_home_without_replacing_a_draft() {
     let mut c = Custody::default();
-    assert_eq!(c.spoken_home(SlotKey::Kumo, "spoken".into()), None);
+    assert_eq!(c.spoken_home(SlotKey::Kumo, "spoken".into(), &CLOUD), None);
     assert_eq!(parked(&c, SlotKey::Kumo), "spoken");
     assert_eq!(c.held(SlotKey::Kumo), None);
     assert_eq!(
@@ -2267,7 +2272,7 @@ fn spoken_words_come_home_without_replacing_a_draft() {
     let mut c = Custody::default();
     let kumo = boxed(&mut c, 1, SlotKey::Kumo);
     let fill = c
-        .spoken_home(SlotKey::Kumo, "spoken".into())
+        .spoken_home(SlotKey::Kumo, "spoken".into(), &CLOUD)
         .expect("offered");
     assert_eq!((fill.if_at, fill.words.as_str()), (Some(kumo), "spoken"));
     assert_eq!(
@@ -2275,7 +2280,7 @@ fn spoken_words_come_home_without_replacing_a_draft() {
         None,
         "no notice while the fill is out"
     );
-    assert_eq!(c.spoken_home(SlotKey::Kumo, "again".into()), None);
+    assert_eq!(c.spoken_home(SlotKey::Kumo, "again".into(), &CLOUD), None);
     assert_eq!(c.answered(fill.id, Answer::Declined(typed(kumo, 1))), None);
     assert_eq!(c.held(SlotKey::Kumo), Some(Why::NotSent));
     let restored = c.restore(typed(kumo, 1), "mine").expect("restores");
@@ -2285,7 +2290,7 @@ fn spoken_words_come_home_without_replacing_a_draft() {
     let mut c = Custody::default();
     let _ = boxed(&mut c, 1, SlotKey::Kumo);
     let fill = c
-        .spoken_home(SlotKey::Kumo, "spoken".into())
+        .spoken_home(SlotKey::Kumo, "spoken".into(), &CLOUD)
         .expect("offered");
     let filled = apply(&mut c, &fill);
     assert_eq!(
@@ -2300,13 +2305,13 @@ fn spoken_words_come_home_without_replacing_a_draft() {
     let mut c = Custody::default();
     let entered = c.enter(EditorId(1), PANEL, Field::Box, SlotKey::Kumo, c.pane());
     assert!(matches!(entered, Entered::Took { .. }), "{entered:?}");
-    assert_eq!(c.spoken_home(SlotKey::Kumo, "spoken".into()), None);
+    assert_eq!(c.spoken_home(SlotKey::Kumo, "spoken".into(), &CLOUD), None);
     assert_eq!(c.held(SlotKey::Kumo), Some(Why::NotSent));
 
     let mut c = Custody::default();
     let kumo = typed(boxed(&mut c, 1, SlotKey::Kumo), 1);
     assert_eq!(c.leave(kumo, "mine".into()), None);
-    assert_eq!(c.spoken_home(SlotKey::Kumo, "spoken".into()), None);
+    assert_eq!(c.spoken_home(SlotKey::Kumo, "spoken".into(), &CLOUD), None);
     assert_eq!(parked(&c, SlotKey::Kumo), "mine");
     assert_eq!(c.held(SlotKey::Kumo), Some(Why::NotSent));
 }
@@ -2322,7 +2327,7 @@ fn a_leave_before_a_fills_answer_keeps_the_fields_own_draft() {
     let (kumo, words) = mount(&mut c, 2, PANEL, Field::Box, SlotKey::Kumo);
     assert_eq!(words, "mine");
     let fill = c
-        .spoken_home(SlotKey::Kumo, "spoken".into())
+        .spoken_home(SlotKey::Kumo, "spoken".into(), &CLOUD)
         .expect("offered");
     assert_eq!(fill.if_at, Some(kumo));
     assert_eq!(c.leave(kumo, "mine".into()), None);
@@ -2337,7 +2342,7 @@ fn a_leave_before_a_fills_answer_keeps_the_fields_own_draft() {
     let mut c = Custody::default();
     let kumo = boxed(&mut c, 1, SlotKey::Kumo);
     let _ = c
-        .spoken_home(SlotKey::Kumo, "spoken".into())
+        .spoken_home(SlotKey::Kumo, "spoken".into(), &CLOUD)
         .expect("offered");
     assert_eq!(c.leave(kumo, Content::default()), None);
     assert_eq!(parked(&c, SlotKey::Kumo), "spoken");
@@ -2347,7 +2352,7 @@ fn a_leave_before_a_fills_answer_keeps_the_fields_own_draft() {
     let mut c = Custody::default();
     let kumo = boxed(&mut c, 1, SlotKey::Kumo);
     let _ = c
-        .spoken_home(SlotKey::Kumo, "spoken".into())
+        .spoken_home(SlotKey::Kumo, "spoken".into(), &CLOUD)
         .expect("offered");
     assert_eq!(c.leave(typed(kumo, 1), "x".into()), None);
     assert_eq!(parked(&c, SlotKey::Kumo), "x");
@@ -2362,7 +2367,7 @@ fn words_that_come_home_while_a_fill_is_out_outlive_it() {
     let kumo = boxed(&mut c, 1, SlotKey::Kumo);
     let _ = send_words(&mut c, typed(kumo, 1), 1, "typed".into());
     let fill = c
-        .spoken_home(SlotKey::Kumo, "spoken".into())
+        .spoken_home(SlotKey::Kumo, "spoken".into(), &CLOUD)
         .expect("offered");
     let _ = c.paired(None);
     let filled = apply(&mut c, &fill);
@@ -2384,7 +2389,7 @@ fn a_fill_goes_only_to_a_quiet_writer_at_its_counted_edits() {
     let kumo = typed(boxed(&mut c, 1, SlotKey::Kumo), 3);
     assert_eq!(c.press(kumo, Kind::Plain, &waits), Pressed::Waiting);
     let fill = c
-        .spoken_home(SlotKey::Kumo, "spoken".into())
+        .spoken_home(SlotKey::Kumo, "spoken".into(), &CLOUD)
         .expect("offered");
     assert_eq!(fill.if_at, Some(kumo));
 
@@ -2394,9 +2399,9 @@ fn a_fill_goes_only_to_a_quiet_writer_at_its_counted_edits() {
     let Entered::Took { write, .. } = entered else {
         panic!("{entered:?}");
     };
-    assert_eq!(c.spoken_home(SlotKey::Kumo, "first".into()), None);
+    assert_eq!(c.spoken_home(SlotKey::Kumo, "first".into(), &CLOUD), None);
     let kumo = apply(&mut c, &write);
-    assert_eq!(c.spoken_home(SlotKey::Kumo, "second".into()), None);
+    assert_eq!(c.spoken_home(SlotKey::Kumo, "second".into(), &CLOUD), None);
     let restored = c.restore(kumo, "").expect("restores");
     assert_eq!(restored.words, "first\n\nsecond");
 
@@ -2404,7 +2409,7 @@ fn a_fill_goes_only_to_a_quiet_writer_at_its_counted_edits() {
     let mut c = Custody::default();
     let kumo = typed(boxed(&mut c, 1, SlotKey::Kumo), 1);
     let _permit = permit(c.press(kumo, Kind::Plain, &facts()));
-    assert_eq!(c.spoken_home(SlotKey::Kumo, "spoken".into()), None);
+    assert_eq!(c.spoken_home(SlotKey::Kumo, "spoken".into(), &CLOUD), None);
     assert_eq!(c.held(SlotKey::Kumo), Some(Why::NotSent));
 
     // Sent words still in the field, its clear declined: the words wait as the item.
@@ -2414,7 +2419,7 @@ fn a_fill_goes_only_to_a_quiet_writer_at_its_counted_edits() {
     let sent = c.sent(pressed, 1, said(1));
     let clear = sent.clear.expect("a plain send clears its field");
     assert_eq!(c.answered(clear.id, Answer::Declined(typed(kumo, 1))), None);
-    assert_eq!(c.spoken_home(SlotKey::Kumo, "spoken".into()), None);
+    assert_eq!(c.spoken_home(SlotKey::Kumo, "spoken".into(), &CLOUD), None);
     assert_eq!(c.held(SlotKey::Kumo), Some(Why::NotSent));
 }
 
@@ -2425,7 +2430,7 @@ fn a_late_edit_never_replaces_parked_spoken_words() {
     let mut c = Custody::default();
     let kumo = typed(boxed(&mut c, 1, SlotKey::Kumo), 1);
     assert_eq!(c.leave(kumo, Content::default()), None);
-    assert_eq!(c.spoken_home(SlotKey::Kumo, "spoken".into()), None);
+    assert_eq!(c.spoken_home(SlotKey::Kumo, "spoken".into(), &CLOUD), None);
     assert_eq!(c.late(typed(kumo, 1), "x".into()), None);
     assert_eq!(parked(&c, SlotKey::Kumo), "spoken");
 }
@@ -2441,10 +2446,10 @@ fn words_that_join_an_item_while_a_carry_is_out_outlive_it() {
         let Entered::Took { write, .. } = entered else {
             panic!("{entered:?}");
         };
-        assert_eq!(c.spoken_home(SlotKey::Kumo, "first".into()), None);
+        assert_eq!(c.spoken_home(SlotKey::Kumo, "first".into(), &CLOUD), None);
         let kumo = apply(&mut c, &write);
         let carry = c.restore(kumo, "").expect("restores");
-        assert_eq!(c.spoken_home(SlotKey::Kumo, "second".into()), None);
+        assert_eq!(c.spoken_home(SlotKey::Kumo, "second".into(), &CLOUD), None);
         (c, kumo, carry)
     };
 
@@ -2546,4 +2551,43 @@ fn words_home_from_an_attached_send_name_its_kind() {
     let _held = permit(c.press(kumo, Kind::Attached, &facts()));
     assert_eq!(c.leave(kumo, "one".into()), None);
     assert_eq!(home(c.lost(PAIR).0), Kind::Attached);
+}
+
+#[test]
+fn withdrawing_a_slot_ends_its_fields_press_and_no_other() {
+    let waits = Facts {
+        admission: Admission::Wait,
+        ..facts()
+    };
+    let mut c = Custody::default();
+    let kumo = typed(boxed(&mut c, 1, SlotKey::Kumo), 1);
+    assert_eq!(c.press(kumo, Kind::Plain, &waits), Pressed::Waiting);
+    c.withdraw_slot(SlotKey::Task(A));
+    assert!(c.waiting().is_some(), "another conversation's");
+    c.withdraw_slot(SlotKey::Kumo);
+    assert_eq!(c.waiting(), None);
+    assert_eq!(c.press_canned(SlotKey::Kumo, &waits), Pressed::Waiting);
+    c.withdraw_slot(SlotKey::Kumo);
+    assert!(c.waits_canned(), "a button's own words don't change");
+}
+
+/// A permit out when its field's image changes is recalled, and going back frees the slot for a
+/// press that isn't. Mutation: end only what custody hasn't decided.
+#[test]
+fn withdrawing_a_slot_recalls_the_permit_its_field_was_given() {
+    let mut c = Custody::default();
+    let kumo = typed(boxed(&mut c, 1, SlotKey::Kumo), 1);
+    let first = permit(c.press(kumo, Kind::Plain, &facts()));
+    c.withdraw_slot(SlotKey::Task(A));
+    assert!(!c.recalled(&first), "another conversation's");
+    c.withdraw_slot(SlotKey::Kumo);
+    assert!(c.recalled(&first));
+    assert_eq!(c.unsent(first), None);
+    let second = permit(c.press(kumo, Kind::Plain, &facts()));
+    assert!(!c.recalled(&second));
+    assert_eq!(c.unsent(second), None);
+
+    let canned = permit(c.press_canned(SlotKey::Kumo, &facts()));
+    c.withdraw_slot(SlotKey::Kumo);
+    assert!(!c.recalled(&canned), "a button's own words don't change");
 }

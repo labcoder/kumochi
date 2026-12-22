@@ -273,6 +273,7 @@ impl Presenter {
                 .expect("the front frame was just read");
             self.held_bytes -= bytes;
             self.live(frame, bytes, disposition, now, out)?;
+            self.dismiss_again(out);
         }
         Ok(())
     }

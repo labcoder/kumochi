@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use kumochi_protocol::Secret;
 use kumochi_protocol::message::{
-    AccountOp, AccountRecovery, AccountView, Action, ControlToShell, DataToShell, ErrorKey,
+    AccountOp, AccountRecovery, AccountView, Action, ConnectionKind, ControlToShell, ErrorKey,
     ModelInfo, PlanState, SettingsOp, UserError,
 };
 use tokio::sync::{mpsc, oneshot};
@@ -653,7 +653,7 @@ impl Accounts {
                             .catalog
                             .listing
                             .as_ref()
-                            .map_or_default(|listing| listing.images.clone()),
+                            .map(|listing| listing.images.clone()),
                     });
                 }
                 Some((_, Some(Proof::Unproved))) | None => {
@@ -736,6 +736,11 @@ impl Accounts {
         images: Vec<kumochi_protocol::message::ModelSlug>,
     ) {
         self.catalog.listing = Some(Listing::fixture(models, images));
+    }
+
+    /// Whether [`Self::models_unsent`] has one to give.
+    pub(super) fn models_owed(&self) -> bool {
+        self.catalog.unsent
     }
 
     /// The catalog for the shell, once each time it changes or a shell connects.
@@ -944,7 +949,8 @@ impl Brain {
 
     /// The brain's own repair of `default_model`, for one connection's half: Claude Code's only
     /// while `ChatGPT` has no account at all, else `ChatGPT`'s, so a session that ends for a while
-    /// never moves anyone to Claude Code. An invalid default is never touched.
+    /// never moves anyone to Claude Code. It starts from the default in effect, so the model on this
+    /// computer that stands in for none saved isn't replaced. An invalid default is never touched.
     pub(super) fn repaired_default(&self) -> Option<kumochi_protocol::message::ModelChoice> {
         if matches!(
             self.config.default_choice(),
@@ -952,7 +958,7 @@ impl Brain {
         ) {
             return None;
         }
-        let current = &self.config.view().default_model;
+        let current = self.default_model();
         if matches!(self.account.view(), AccountView::SignedOut { .. }) {
             return self.claude.repaired_default(current.as_ref());
         }
@@ -1041,6 +1047,7 @@ impl Brain {
             self.apply(effects, link.as_deref_mut()).map_err(|_| Full)?;
         }
         self.key_route_changed(link.as_deref_mut())?;
+        self.tell_implied_default(link.as_deref_mut())?;
         if read {
             self.repair_default(link.as_deref_mut())?;
         }
@@ -1051,13 +1058,10 @@ impl Brain {
             .iter()
             .try_for_each(|frame| link.control(&self.composed(frame)))?;
         if let Some(models) = self.account.connections.models_unsent() {
-            link.data(&models)?;
+            self.send_models(link, ConnectionKind::AnthropicKey, models)?;
         }
         match self.account.models_unsent() {
-            Some(models) => link.data(&DataToShell::Models {
-                connection: kumochi_protocol::message::ConnectionKind::ChatGpt,
-                models,
-            }),
+            Some(models) => self.send_models(link, ConnectionKind::ChatGpt, models),
             None => Ok(()),
         }
     }

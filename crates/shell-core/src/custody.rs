@@ -11,12 +11,14 @@ use crate::presence::typing::Admission;
 mod claims;
 #[cfg(test)]
 mod order_tests;
+mod reader;
 mod slot;
 mod spoken;
 #[cfg(test)]
 mod tests;
 
-use slot::{Claim, Slot};
+pub use reader::{Reader, Reminder};
+use slot::{Claim, Draft, Slot};
 pub use slot::{End, Why};
 use spoken::Hold;
 pub use spoken::{Enqueued, Follow, HoldRefused, Retirement};
@@ -105,7 +107,7 @@ pub enum Keep {
 }
 
 /// The facts a press reads but custody doesn't own, taken fresh at each decision.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct Facts<'a> {
     pub pair: Option<u64>,
     pub admission: Admission,
@@ -114,6 +116,7 @@ pub struct Facts<'a> {
     pub turn: u32,
     pub working: Option<WorkingTask>,
     pub needs_you: &'a [ThreadId],
+    pub to: Reader,
 }
 
 #[must_use]
@@ -123,6 +126,9 @@ pub enum Pressed {
     Asked(Offer),
     Waiting,
     Kept(Keep),
+    /// The words were for the model on this computer, and this press would send them to a cloud
+    /// one: they stay, and the box says so. A press made under that line sends them.
+    Reminded(Reminder),
     /// The event came from an editor or generation that no longer holds the words.
     Stale,
 }
@@ -415,7 +421,18 @@ impl Custody {
         self.slot(slot).is_none_or(Slot::idle) && !self.claims.iter().any(|c| c.slot == slot)
     }
 
-    fn box_slot(&self) -> Option<SlotKey> {
+    /// The conversation `editor` is mounted on.
+    pub fn slot_of(&self, editor: EditorId) -> Option<SlotKey> {
+        (self.editors.iter().find(|m| m.editor == editor)).map(|m| m.slot)
+    }
+
+    /// Whether custody still has `slot`: a delete or an erase takes it.
+    pub fn has(&self, slot: SlotKey) -> bool {
+        self.slot(slot).is_some()
+    }
+
+    /// The conversation box presses go to.
+    pub fn box_slot(&self) -> Option<SlotKey> {
         match self.shown {
             Shown::Chat => Some(SlotKey::Kumo),
             Shown::Detail(key) => Some(key),
@@ -579,6 +596,17 @@ impl Custody {
     }
 
     pub fn press(&mut self, source: Source, kind: Kind, facts: &Facts<'_>) -> Pressed {
+        self.press_under(source, None, kind, facts)
+    }
+
+    /// A press made while the box showed `line`.
+    pub fn press_under(
+        &mut self,
+        source: Source,
+        line: Option<Reminder>,
+        kind: Kind,
+        facts: &Facts<'_>,
+    ) -> Pressed {
         let mounted = self
             .editors
             .iter()
@@ -587,6 +615,11 @@ impl Custody {
         match mounted {
             Some(mounted) if self.addressed(mounted, facts) && self.live(source).is_some() => {
                 self.pending = None;
+                if let (Some(line), Reader::Cloud(to)) = (line, &facts.to)
+                    && let Some((slot, mint)) = self.minting(mounted.slot)
+                {
+                    slot.remind(to, Some(line), || mint.next());
+                }
                 self.decide(mounted.slot, Some(source), kind, facts, None)
             }
             _ => Pressed::Stale,
@@ -675,6 +708,22 @@ impl Custody {
         self.close_pending(|intent| intent.asking.is_none());
     }
 
+    /// What `slot`'s field would send changed: a press of its words waiting or asking there ends
+    /// unsent, and one already let go is [`Self::recalled`]. A canned press has its own words, so
+    /// it stays.
+    pub fn withdraw_slot(&mut self, slot: SlotKey) {
+        self.close_pending(|intent| intent.slot == slot && intent.source.is_some());
+        if let Some(slot) = self.slot_mut(slot) {
+            slot.recall();
+        }
+    }
+
+    /// Whether what `permit`'s field would send changed since its press. Whoever waits with it
+    /// gives it back through [`Self::unsent`] instead of sending.
+    pub fn recalled(&self, permit: &Permit) -> bool {
+        self.slots.iter().any(|slot| slot.recalled(permit.id))
+    }
+
     /// The pending intent, which a Stop pressed now takes back.
     pub fn waiting(&self) -> Option<u64> {
         self.pending.map(|intent| intent.id)
@@ -749,7 +798,13 @@ impl Custody {
             if source.is_some_and(|at| slot.holds_sent(at)) {
                 return Pressed::Kept(Keep::Sent);
             }
+            if let Some(pressed) = self.held_for_local(key, &facts.to) {
+                return pressed;
+            }
         }
+        let Some(slot) = self.slot(key) else {
+            return Pressed::Stale;
+        };
         if slot.reserved().is_some() || self.claims.iter().any(|c| c.slot == key && c.run.is_none())
         {
             return Pressed::Kept(Keep::Busy);
@@ -780,11 +835,13 @@ impl Custody {
             (Admission::Ignore, _) => Pressed::Kept(Keep::Offline),
             (Admission::Refused(_), _) => Pressed::Kept(Keep::Busy),
             (Admission::Wait, _) => {
+                self.pressed_for(key, kind, &facts.to);
                 self.pending = Some(intent);
                 Pressed::Waiting
             }
             (Admission::Proceed, Some(working)) if confirmed != Some(working) => {
                 intent.asking = Some((facts.turn, working));
+                self.pressed_for(key, kind, &facts.to);
                 self.pending = Some(intent);
                 Pressed::Asked(Offer {
                     id: intent.id,
@@ -792,8 +849,9 @@ impl Custody {
                 })
             }
             (Admission::Proceed, _) => {
+                self.pressed_for(key, kind, &facts.to);
                 if let Some(slot) = self.slot_mut(key) {
-                    slot.reserve(intent.id, pair, source, kind, field);
+                    slot.reserve(intent.id, pair, source, kind, field, &facts.to);
                 }
                 Pressed::Send(Permit {
                     id: intent.id,
@@ -824,6 +882,7 @@ impl Custody {
             return Sent::default();
         };
         let key = slot.key;
+        let local = slot.sends_local();
         let (clear, spent) = slot.spend(|| mint.write());
         let disposed = self
             .claims
@@ -839,7 +898,7 @@ impl Custody {
             kind: permit.kind,
             field: permit.field,
             run: None,
-            words,
+            sent: Draft { words, local },
         });
         Sent { clear, disposed }
     }

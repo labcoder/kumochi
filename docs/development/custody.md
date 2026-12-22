@@ -238,6 +238,8 @@ A press is decided once, from the editor's own slot and fresh `Facts`:
 | no pair, or Kumo with no main thread | `Kept(Offline)` |
 | the slot holds an unsent item | `Kept(Held)`: restore it first |
 | the field still holds sent words its clear didn't reach | `Kept(Sent)` |
+| the words were for the model on this computer and `Facts::to` is a cloud model the user hasn't sent them on to | `Reminded(Reminder)`: nothing goes, the words stay, and the box says whose they were ("Words for the model on this computer") |
+| the same words, while it isn't known who would get them | `Kept(Changed)` |
 | a permit is out for the slot, or it has a turn the brain hasn't named | `Kept(Busy)` |
 | the pair waits for `TextReady` | `Waiting`; `heard(Ready)` returns a `Ticket` the editor posts back behind its queued events, and `resume` decides it again as a press |
 | another task works | `Asked(Offer)`; `confirm` answers exactly that offer once, from the same source, pair, turn and working run |
@@ -249,7 +251,8 @@ waiting for its pair, whatever its slot, and leaves a question's for its own ans
 confirmation or resume needs the exact source the intent was made at, so its ticket is `Stale`. `intent(shown)` doesn't: an offer outlives a move of the intent (Open
 New, then confirm the still-visible card question), and a resume rechecks where it goes. `resume` and
 `confirm` both take what the press is now (`Kind`): one whose screen check or attached image went, or
-came, since it was made is `Kept(Changed)`, never sent as the other kind.
+came, since it was made is `Kept(Changed)`, never sent as the other kind. `withdraw_slot` ends a
+field's waiting or asking press when its slot's image comes, goes or changes; a canned press stays.
 
 **Canned presses.** Carry on and a repeat send a control's own words, not a field's: `press_canned(slot,
 facts)` decides them with no source, so no `addressed` check (the pump checks the control's own visit),
@@ -257,6 +260,35 @@ and an unsent item or sent words in the slot's field don't hold them. They reach
 `Waiting`, `Asked` and `Send` like any press, and a sent one reserves its slot until the brain names its
 run. `confirm_canned` and `decline_canned` answer the offer by its id alone, and a waiting one is decided
 again by `resume_canned` with the ticket `heard(Ready)` returns.
+
+**Words for the model on this computer.** A slot remembers when its draft or its unsent item holds words
+that were for the local model, so they never follow a changed model to a cloud one by themselves:
+- `Reader::of` says who a press goes to now, from the brain's committed answers only: `Local`, `Cloud` with
+  its connection and model, or `Unknown` while an answer or a write is outstanding. A card's task is read
+  from its row (`Reader::of_row`).
+- A claim records whether the local model may have had its words, and every way home keeps that: the field,
+  a parked draft, the item and Restore, a lost pair, and a hold's words. `End::Unproven` marks them always,
+  since only the local server fails so. An unknown reader counts as local while a default could be.
+- A press waiting for its pair or its question marks its words too, and `goes(permit, to)` is asked just
+  before each frame is written, so a default changed in between sends nothing.
+- `Reminded` carries a `Reminder`, and the box shows "You wrote this for the model on this computer. Press
+  Send again to send it to …". Only a press that carries that line back (`press_under`) for that same model
+  sends the words; a different model brings a new line.
+- Edits keep the mark. An emptied field ends it (`emptied`), as does the clear of a sent one.
+
+```mermaid
+stateDiagram-v2
+  [*] --> Local: words for the local model come home, or wait
+  Local --> Told: press for a cloud model, nothing sent
+  Told --> Told: an edit, or another model (a new line)
+  Told --> Sent: press under that model's line
+  Local --> Sent: press for the local model
+  Local --> [*]: the field is emptied
+  Told --> [*]: the field is emptied
+```
+
+NativeShell's `BoxEditor` keeps the line and posts `PressAgain` with it. A field reports a held Enter's
+repeats as presses, so one within `HELD_ENTER` of the line or of the press before it answers nothing.
 
 **One un-named turn per slot.** Ordinary turns don't wait for the previous run: once the brain takes a
 turn it refuses it or names its run in the same step. But taking it can wait past a round trip, behind
@@ -268,15 +300,70 @@ another slot's claim.
 
 ### An attached image
 
-Dormant: no press is `Kind::Attached` yet, and the link can't send one.
+The image that will go with a conversation's next typed message is `attach::Attachments`
+(`shell-core/src/attach/pending.rs`), beside custody and keyed by the same `SlotKey`. Dormant: no view
+picks one while `ATTACH_IMAGES` is off, and the link can't send one yet.
 
+~~~mermaid
+stateDiagram-v2
+  [*] --> Preparing: a file is picked
+  Preparing --> Ready: sealed
+  Preparing --> Blocked: refused, or no longer backed
+  Ready --> Blocked: no longer backed
+  Ready --> [*]: taken by its send
+  [*] --> Blocked: an attached send's words come home
+  Blocked --> Preparing: Choose an image
+  Blocked --> [*]: Continue without it
+  Preparing --> [*]: removed
+  Ready --> [*]: removed
+~~~
+
+An image is bound to what it was picked for: the pair, the link's `account_revision`, the saved
+Anthropic key's revision when it goes to that key, and the model (connection and slug). Every settle,
+press and write checks it against a fresh `Context`:
+
+| Now | The image | A press |
+|---|---|---|
+| the same pair, account and model | ready | `Attached` |
+| the model is unanswered, a default write is out, no catalog lists it, its account is changing or its key unconfirmed, or another conversation shows | kept | kept: not ready |
+| another model, or none | wiped, with a line | kept: choose |
+| another pair, or none | wiped, with a line | kept: choose |
+| `account_revision` moved | every conversation's wiped, with a line | kept: choose |
+| a check found another Anthropic key, or none | every one picked for the old key wiped, with a line | kept: choose |
+| its conversation was deleted or erased | wiped, no line | — |
+
+- **`account_revision` is not `choice_revision`.** The second also rises for an effort change, another
+  chat's model and hold-to-talk off, none of which changes who gets the image. The link counts the first
+  only for an erase and the account and connection operations that could (`changes_account`). A model or
+  settings write is judged by the brain's answer instead: the same model makes the image ready again.
+- **An account in the middle of a change is nobody yet.** `account_revision` moves when a change is asked
+  for, but the shell lists the old account's models until the brain answers. So `Recipient::of` names no
+  model until `Connections::settled` says the account works with no change asked for, running or
+  unconfirmed, and no image can be picked for it or go to it meanwhile.
+- **A key check changes no account.** An inconclusive one keeps the last model list, but the brain takes
+  no image until one succeeds, so the image waits. The view names the key it found by its revision, and
+  only another key, or none, wipes it. The check still revokes held input.
+- **The words never go alone.** `Attachments::press` decides once for the box and a card's reply, on a
+  fresh press, a resume and a confirm. Only a conversation with no image at all sends plain words; a
+  refused or wiped image keeps blocking until the user chooses another or goes on without it. A card has
+  no place to show the image, so its reply is kept and says to open the task.
+- **A changed image takes its conversation's send back.** `attach_changed` runs whenever an image comes,
+  goes or is replaced. It closes a question and an undecided press, and recalls a permit already given
+  (`Custody::recalled`), so a send waiting for speech to end or for its cover goes back unsent and its
+  words stay in the field.
 - **One attached send a pair.** The brain holds one image until its run takes it and refuses a second, so
   another attached press on that pair is `Kept(Busy)`, in any conversation, until the first is named.
-- `Told::Home` carries the send's `Kind`: words home from an attached send bring no image back, and
-  whoever holds images must say so.
-- The link counts what could change who gets an image apart from `choice_revision`: `account_revision`
-  rises only for an erase and the account and connection operations that could (`changes_account`), not
-  for an effort change, another chat's model or hold-to-talk off.
+- **No replacement.** `ReplaceTask` carries no image, so an attached press that would ask is refused.
+- **Nothing old acts.** Each image has its own `AttachId`: a chip's button, a file window's answer or a
+  seal that names an earlier one changes nothing, and its bytes are wiped.
+- A rekey (`Told::Moved`) moves the image with its words. A New draft that holds only an image isn't
+  empty, so a draft that comes back waits behind it.
+- `Told::Home` carries the send's `Kind`: words home from an attached send bring no image back, so their
+  conversation gets a line instead and they can't be sent alone by accident.
+- The file's name is kept for the chip alone, without its folder; no `Debug` prints it.
+
+Each image is at most 2 MiB, and all of them together 48 MiB. A new one that doesn't fit is refused; none
+already held is dropped.
 
 ## A sent turn's outcomes
 
@@ -347,8 +434,8 @@ cancel.
 as `Told::Moved`, and rolled back by the same rule.
 
 A hold's words never pass through custody while the brain has them. If the brain is lost before it stores
-the turn, shell-core's voice state gives back its copy for the box's slot, and `spoken_home(slot, words)`
-brings it home. Custody can't see a field's text, so these words never replace a draft:
+the turn, shell-core's voice state gives back its copy for the box's slot, and `spoken_home(slot, words, to)`
+brings it home, with who the hold was for. Custody can't see a field's text, so these words never replace a draft:
 - with no editor, no item, no write or permit out and nothing parked, they are parked at a fresh
   generation;
 - with a quiet writer (no item, write, permit or sent words in its field), a fill conditioned on the

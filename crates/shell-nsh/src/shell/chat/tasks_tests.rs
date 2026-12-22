@@ -8,6 +8,7 @@ use kumochi_shell_core::tasks::{self, Group, List, Open, Pending, Sleeping};
 use kumochi_shell_core::threads::Turn;
 
 use kumochi_protocol::message::{RunOrigin, ScreenChoice};
+use kumochi_shell_core::attach::{self, Press};
 use kumochi_shell_core::custody::{Answer, EditorId, Entered, SlotKey, Source, Write};
 use kumochi_shell_core::presence::typing::{Admission, Submission};
 use kumochi_shell_core::runs::Target;
@@ -856,6 +857,70 @@ fn a_blank_reply_never_moves_the_target() {
     assert_eq!(revision(&shell), before, "no switch to the task and back");
 }
 
+/// A card's reply is told whose its words were by its task's own model, whatever the box's is.
+/// Mutation: read the box's reader for a card, or take a row with no choice for a cloud one.
+#[test]
+fn a_cards_local_reply_gets_the_line_before_a_cloud_model_gets_it() {
+    use kumochi_protocol::message::{ConnectionKind, Effort, ModelChoice, ModelSlug};
+
+    let default = |slug, connection| {
+        let mut event = settings_at(1, DockPosition::Center);
+        let LinkEvent::Settings { view, .. } = &mut event else {
+            unreachable!("settings_at gives settings");
+        };
+        view.default_model = Some(ModelChoice {
+            model: ModelSlug::new(slug).expect("a slug"),
+            effort: Effort::Low,
+            connection,
+        });
+        event
+    };
+    let (mut shell, visit, sent) = answerable();
+    let _ = shell.apply(default("here", ConnectionKind::LocalChat));
+    assert_eq!(
+        answer(&mut shell, &visit, 3, "mine"),
+        [(ThreadId(3), Submission::Sent)]
+    );
+    let _ = shell.apply(LinkEvent::TurnRefused {
+        generation: 1,
+        turn: 1,
+        thread: Some(ThreadId(3)),
+        reason: None,
+    });
+    assert_eq!(card_told(&mut shell, &visit, Does::Settle).0, [unsent()]);
+    drop(typed(&sent));
+    let _ = shell.apply(default("gpt-a", ConnectionKind::ChatGpt));
+    let (source, words) = card_field(&mut shell, &visit, ThreadId(3)).expect("the card writes");
+    assert_eq!(words, "mine");
+    let mut press = |input| {
+        let input = TasksInput::Card(ThreadId(3), input);
+        let _ = shell.native(NativeEvent::Tasks(visit.clone(), input), Instant::now());
+        shell.chat_settle(Instant::now());
+        std::mem::take(&mut shell.owed)
+            .into_iter()
+            .find_map(|owed| match owed {
+                Owed::Next(Next::Compose(Told::Box(BoxTold::Remind { line, model, .. }))) => {
+                    Some((line, model))
+                }
+                _ => None,
+            })
+    };
+    let (line, model) = press(BoxInput::Press {
+        source,
+        words: words.clone(),
+    })
+    .expect("the line");
+    assert_eq!(model, "gpt-a");
+    assert_eq!(typed(&sent), []);
+    let told = press(BoxInput::PressAgain {
+        source,
+        words,
+        line,
+    });
+    assert_eq!(told, None);
+    assert_eq!(typed(&sent), [text_submit(2, 3, "mine")]);
+}
+
 /// The card whose reply asks the one-task question, with what it asks.
 type Question = Option<CardQuestion>;
 
@@ -1246,6 +1311,56 @@ fn a_cards_send_and_stop_it_replaces_the_working_task_once() {
         }]
     );
     assert_eq!(target(&shell), Target::Task(ThreadId(3)));
+}
+
+/// A card's reply never goes while its task's image waits in its own box, whatever the image's
+/// state, and never takes it. Mutation: choose the press's kind for the box only.
+#[test]
+fn a_cards_reply_waits_while_its_task_holds_an_image() {
+    const TASK: SlotKey = SlotKey::Task(ThreadId(3));
+    let (mut shell, visit, sent) = answerable();
+    drop(card_field(&mut shell, &visit, ThreadId(3)));
+    for result in [
+        None,
+        Some(Err(attach::SealError::Lost)),
+        Some(Ok(attach::sealed_for_tests())),
+    ] {
+        shell.attach_for_tests(TASK, &an_image_model(), result);
+        assert_eq!(
+            answer(&mut shell, &visit, 3, "21 to 25"),
+            [(ThreadId(3), Submission::Refused(Text::AttachInTask))]
+        );
+        assert_eq!(typed(&sent), []);
+        assert_eq!(target(&shell), Target::Kumo, "input was lent to no task");
+        assert_ne!(shell.attached_for_tests(TASK), Press::Plain, "it stays");
+    }
+}
+
+/// A card asks about its plain reply, then its task gets an image: Send and stop it sends nothing.
+/// Mutation: answer the question with the kind it was asked under, and leave it open.
+#[test]
+fn a_cards_send_and_stop_it_sends_nothing_once_its_task_holds_an_image() {
+    let (mut shell, visit, sent) = answerable_over_task_4();
+    drop(card_told(&mut shell, &visit, Does::Press(3, "21 to 25")));
+    let image = Some(Ok(attach::sealed_for_tests()));
+    shell.attach_for_tests(SlotKey::Task(ThreadId(3)), &an_image_model(), image);
+    let (_, asking) = card_told(&mut shell, &visit, Does::Settle);
+    assert_eq!(asking, Some(None), "the question closed at once");
+    let replace = Does::Confirm(3, "21 to 25");
+    let (told, _) = card_told(&mut shell, &visit, replace);
+    assert_eq!(
+        told,
+        [(ThreadId(3), Submission::Refused(Text::AttachInTask))]
+    );
+    assert_eq!(typed(&sent), []);
+    assert_eq!(target(&shell), Target::Kumo);
+}
+
+fn an_image_model() -> kumochi_protocol::message::ScreenRecipient {
+    kumochi_protocol::message::ScreenRecipient {
+        connection: kumochi_protocol::message::ConnectionKind::ChatGpt,
+        slug: kumochi_protocol::message::ModelSlug::new("a").expect("a slug"),
+    }
 }
 
 /// A card's question closes once the task it would stop no longer works, input returns to Kumo,

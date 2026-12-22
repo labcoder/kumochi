@@ -182,10 +182,39 @@ impl Brain {
         release
     }
 
+    /// The settings as the shell shows them: with no default model saved, the one that stands in
+    /// for it ([`Brain::default_choice`]).
+    fn settings_view(&self) -> kumochi_protocol::message::SettingsView {
+        kumochi_protocol::message::SettingsView {
+            default_model: self.config.view().default_model.clone().or_else(|| {
+                self.implied_default().map(|model| ModelChoice {
+                    model: model.clone(),
+                    effort: kumochi_protocol::message::Effort::Low,
+                    connection: kumochi_protocol::message::ConnectionKind::LocalChat,
+                })
+            }),
+            ..self.config.view().clone()
+        }
+    }
+
+    /// Tells the shell the settings again once the model standing in for a default none is saved
+    /// for came or went: the server here was saved or removed, or a `ChatGPT` account came or went.
+    pub(super) fn tell_implied_default(
+        &mut self,
+        link: Option<&mut Link<'_, '_>>,
+    ) -> Result<(), Full> {
+        let implied = self.implied_default().cloned();
+        if implied == self.local.implied {
+            return Ok(());
+        }
+        self.local.implied = implied;
+        link.map_or(Ok(()), |link| self.settings_now(link))
+    }
+
     /// Sends the settings as they are now, answering no change.
     pub(super) fn settings_now(&self, link: &mut Link<'_, '_>) -> Result<(), Full> {
         link.control(&ControlToShell::Settings {
-            view: self.config.view().clone(),
+            view: self.settings_view(),
             answer: false,
         })
     }
@@ -215,7 +244,7 @@ impl Brain {
                 link.control(&ControlToShell::Error(key.into()))?;
             }
             link.control(&ControlToShell::Settings {
-                view: self.config.view().clone(),
+                view: self.settings_view(),
                 answer: true,
             })
         } else if outcome == Outcome::Applied {
@@ -331,10 +360,11 @@ impl Brain {
                 };
                 *choice = repaired;
             }
-            // Only the saved server's own model is a local default; a shipped build has none.
+            // Only a model the server here is ready to answer with becomes a local default; a
+            // shipped build has none. One saved earlier stays while its server is away.
             if let Change::User(SettingsOp::SetDefaultModel(choice)) = &change
                 && choice.connection == kumochi_protocol::message::ConnectionKind::LocalChat
-                && self.local.slug.as_ref() != Some(&choice.model)
+                && !self.coordinator.local_serves(&choice.model)
             {
                 self.settled(
                     epoch,
@@ -624,7 +654,7 @@ impl Brain {
         }
         let answered = match link.as_deref_mut() {
             Some(link) if defaulted => link.control(&ControlToShell::SpokenRepliesDefaulted(
-                self.config.view().clone(),
+                self.settings_view(),
             )),
             link => self.settled(epoch, outcome, link),
         };

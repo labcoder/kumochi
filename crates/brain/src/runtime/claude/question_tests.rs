@@ -3158,7 +3158,7 @@ async fn a_generation_move_revises_only_a_claude_code_offer() {
                     display_name: ModelName::new("Seen").expect("name"),
                     supported_efforts: None,
                 }],
-                images: vec![seen.clone()],
+                images: Some(vec![seen.clone()]),
                 trusted_draw: false,
             }),
         )

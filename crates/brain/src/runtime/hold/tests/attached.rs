@@ -30,7 +30,7 @@ impl Desk {
         else {
             panic!("ChatGPT is signed in");
         };
-        ready.images = vec![sol.model];
+        ready.images = Some(vec![sol.model]);
         let images = Input::Engines(ConnectionKind::ChatGpt, Availability::Ready(ready));
         brain.coordinator.handle(images).unwrap();
         brain.holds.attach_images();

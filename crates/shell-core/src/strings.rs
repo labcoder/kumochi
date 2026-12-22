@@ -228,11 +228,29 @@ texts! {
     TurnUnsentRestore => "turn-unsent-restore",
     TurnUnsentHeld => "turn-unsent-held",
     TurnAlreadySent => "turn-already-sent",
+    TurnWrittenForLocal => "turn-written-for-local",
     AnotherTaskWorking => "another-task-working",
     TurnOffline => "turn-offline",
     TurnTooLong => "turn-too-long",
     TypedScreenFailed => "typed-screen-failed",
     TypedScreenWorking => "typed-screen-working",
+    AttachNotReady => "attach-not-ready",
+    AttachChoose => "attach-choose",
+    AttachInTask => "attach-in-task",
+    AttachWorking => "attach-working",
+    AttachTooLarge => "attach-too-large",
+    AttachNotAnImage => "attach-not-an-image",
+    AttachTooManyPixels => "attach-too-many-pixels",
+    AttachDamaged => "attach-damaged",
+    AttachMissing => "attach-missing",
+    AttachNotHere => "attach-not-here",
+    AttachInUse => "attach-in-use",
+    AttachDenied => "attach-denied",
+    AttachBusy => "attach-busy",
+    AttachFailed => "attach-failed",
+    AttachRemovedChanged => "attach-removed-changed",
+    AttachRemovedReconnected => "attach-removed-reconnected",
+    AttachRemovedCameBack => "attach-removed-came-back",
     MessageSend => "message-send",
     MessageSendOffline => "message-send-offline",
     MessageStop => "message-stop",
@@ -281,6 +299,8 @@ texts! {
     DismissCancel => "dismiss-cancel",
     DismissChecking => "dismiss-checking",
     DismissUnavailable => "dismiss-unavailable",
+    DismissMoving => "dismiss-moving",
+    DismissChanged => "dismiss-changed",
     ThreadDrawingHide => "thread-drawing-hide",
     ThreadDrawingUnavailable => "thread-drawing-unavailable",
     ThreadsOffline => "threads-offline",
@@ -1393,7 +1413,7 @@ impl Strings {
         self.format("dismiss-choice-position", Some(&args))
     }
 
-    /// A screen-hold line that names the model the window goes to, as the picker shows it.
+    /// A line that names a model as the picker shows it.
     pub fn with_model(&self, text: Text, model: &str) -> String {
         let mut args = FluentArgs::new();
         args.set("model", model);

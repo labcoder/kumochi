@@ -16,7 +16,7 @@ use kumochi_shell_core::strings::Text;
 
 use super::super::{Admission, Scenes, Shell};
 use super::Visit;
-use super::boxed::{BoxTold, Covering, OwedPermit, refusal};
+use super::boxed::{BoxTold, Covering, OwedPermit, Route, refusal};
 
 /// A pictured send from `visit`'s box on `pair`, waiting for its cover and the watch's start.
 /// No `Debug`: it carries the words and where the pointer was.
@@ -191,7 +191,9 @@ impl Shell {
         let audio = self.link.audio_session();
         let sent = {
             let mut m = self.chat.0.borrow_mut();
-            m.runs.pictured_turn(&words) == Ok(turn)
+            let to = self.reader(&m, Route::Box);
+            m.compose.boxes.custody.goes(owed.permit(), &to)
+                && m.runs.pictured_turn(&words) == Ok(turn)
                 && (m.runs)
                     .submit_claimed(&words, audio, Claimed::Pictured(release), |message| {
                         self.link.send_data(&session, message)
@@ -228,8 +230,8 @@ impl Shell {
         true
     }
 
-    /// Esc before a pictured send went: nothing is written, the lease goes back, and the box
-    /// keeps its words and its check. False when no send was covering.
+    /// Esc, or an image that came, before a pictured send went: nothing is written, the lease goes
+    /// back, and the box keeps its words and its check. False when no send was covering.
     pub(super) fn cancel_cover(&mut self) -> bool {
         let Some(send) = self.chat.0.borrow_mut().compose.covering.take() else {
             return false;
@@ -243,13 +245,17 @@ impl Shell {
     }
 
     /// The check stands only under a current offer in the context it was ticked in, and a covering
-    /// send only while its visit and pair do.
+    /// send only while its visit and pair do and its image doesn't change.
     pub(super) fn screen_settle(&mut self) {
         let m = self.chat.0.borrow();
         if m.compose.screen.is_none() && m.compose.covering.is_none() {
             return;
         }
+        let recalled = (m.compose.covering.as_ref()).is_some_and(|send| m.recalled(&send.owed));
         drop(m);
+        if recalled {
+            self.cancel_cover();
+        }
         let now = self.screen_now();
         let pair = self.open_session().map(|session| session.generation());
         let ended = {

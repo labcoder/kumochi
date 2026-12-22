@@ -3,10 +3,11 @@
 //! the source it was made at; the pump decides where the words go.
 
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use kumochi_protocol::message::Content;
 use kumochi_shell_core::custody::{
-    Answer, EditorId, Entered, Field, Offer, Pane, SlotKey, Source, Write,
+    Answer, EditorId, Entered, Field, Offer, Pane, Reminder, SlotKey, Source, Write,
 };
 use kumochi_shell_core::strings::Text;
 use nsh_core::StampedValue;
@@ -14,8 +15,23 @@ use nsh_core::element::{Owner, Signal, Stored, create_root, signal, stored, untr
 
 use crate::platform::shell::chat::boxed::{BoxInput, BoxTold};
 use crate::platform::shell::chat::compose;
+use crate::words::catalog;
 
 type Post = Rc<dyn Fn(compose::Input)>;
+
+/// How long after a press, and after the line it brought, another press answers that line. A field
+/// reports a held Enter's repeats as presses, the first at most a second after it on Windows.
+// shortcut: the field doesn't tell a repeat from a press, and a Mac's slowest repeat setting starts
+// later than this; read the key's own repeat once NativeShell reports it on a field's submit.
+const HELD_ENTER: Duration = Duration::from_millis(1100);
+
+/// The line that says the field's words were for the model on this computer, and the cloud model
+/// Send would take them to. Edits keep it; an emptied field ends it.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct ReminderLine {
+    line: Reminder,
+    model: String,
+}
 
 /// Whether a box's field may be typed in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -56,6 +72,10 @@ pub(crate) struct BoxEditor {
     shows_left: Signal<bool>,
     /// Its field is about to be made again for another conversation: it enters nothing until then.
     held: Stored<bool>,
+    /// The line over the field, while it shows.
+    reminder: Signal<Option<ReminderLine>>,
+    /// The line's own arrival, or the last press too soon after it.
+    reminded_at: Stored<Option<Instant>>,
     post: Stored<Option<Post>>,
     editors: Editors,
     owner: Owner,
@@ -102,7 +122,7 @@ impl Editors {
     /// Which field a tell is for: a card's reply, or the box's, also once its editor is gone.
     pub(crate) fn field(self, told: &BoxTold) -> Field {
         let editor = match told {
-            BoxTold::Entered { editor, .. } => Some(*editor),
+            BoxTold::Entered { editor, .. } | BoxTold::Remind { editor, .. } => Some(*editor),
             BoxTold::Write(write) | BoxTold::Fill(write) | BoxTold::Clear { write, .. } => {
                 Some(write.editor)
             }
@@ -140,6 +160,16 @@ impl Editors {
             BoxTold::Clear { write, sent } => {
                 if let Some(editor) = self.find(write.editor) {
                     editor.apply(&write, Some(&sent));
+                }
+            }
+            BoxTold::Remind {
+                editor,
+                line,
+                model,
+            } => {
+                if let Some(editor) = self.find(editor) {
+                    editor.reminded_at.replace(Some(Instant::now()));
+                    editor.reminder.set(Some(ReminderLine { line, model }));
                 }
             }
             BoxTold::Resume(ticket) => {
@@ -270,6 +300,8 @@ impl BoxEditor {
                 stored(false),
                 signal(false),
                 stored(0),
+                signal(None),
+                stored(None),
             )
         });
         let (
@@ -285,6 +317,8 @@ impl BoxEditor {
             held,
             shows_left,
             left_stamp,
+            reminder,
+            reminded_at,
         ) = make;
         Self {
             draft,
@@ -298,6 +332,8 @@ impl BoxEditor {
             left_stamp,
             shows_left,
             held,
+            reminder,
+            reminded_at,
             post,
             editors,
             owner,
@@ -371,6 +407,7 @@ impl BoxEditor {
         self.id.replace(Some(id));
         self.at.replace(None);
         self.erased.replace(None);
+        self.reminder.set(None);
         self.shows_left.set(false);
         self.draft.set(String::new());
         self.written.update(|n| *n += 1);
@@ -492,6 +529,7 @@ impl BoxEditor {
         };
         if let Answer::Applied(source) = answer {
             self.left.replace(None);
+            self.reminder.set(None);
             self.shows_left.set(false);
             self.at.replace(Some(source));
             self.phase.set(Phase::Writes);
@@ -568,6 +606,8 @@ impl BoxEditor {
             && let Some(at) = at
         {
             self.erased.replace(Some(at));
+            self.reminder.set(None);
+            self.post(BoxInput::Emptied { source: at });
         }
         self.draft.set(text.to_owned());
         true
@@ -617,9 +657,42 @@ impl BoxEditor {
         if self.draft.with_untracked(|d| d.trim().is_empty()) {
             return;
         }
-        if self.post_at(|source, words| BoxInput::Press { source, words }) {
+        let line = self.reminder.get_untracked();
+        if line.is_some() {
+            let now = Instant::now();
+            let last = self.reminded_at.replace(Some(now));
+            if last.is_some_and(|at| now.duration_since(at) < HELD_ENTER) {
+                return;
+            }
+            self.reminder.set(None);
+        }
+        if self.post_at(|source, words| match line {
+            Some(ReminderLine { line, .. }) => BoxInput::PressAgain {
+                source,
+                words,
+                line,
+            },
+            None => BoxInput::Press { source, words },
+        }) {
             self.editors.pressed.replace(self.id.get());
         }
+    }
+
+    /// The line over the field, as the person reads it, while the box writes.
+    pub(crate) fn reminded(self) -> Option<String> {
+        if self.phase.get() != Phase::Writes {
+            return None;
+        }
+        let model = self
+            .reminder
+            .with(|line| line.as_ref().map(|line| line.model.clone()))?;
+        Some(catalog().with_model(Text::TurnWrittenForLocal, &model))
+    }
+
+    /// The line showed long enough that a press answers it.
+    #[cfg(test)]
+    pub(crate) fn read_for_tests(self) {
+        self.reminded_at.replace(None);
     }
 
     pub(crate) fn not_now(self, offer: Option<Offer>) {

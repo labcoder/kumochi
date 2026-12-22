@@ -230,6 +230,7 @@ pub fn scene_effects_at<P: Port>(
             Effect::Control(message @ ControlToBrain::DismissDrawing { .. }) => {
                 if !p.quitting() && !p.send_control(message) {
                     tracing::debug!("drawing dismissal was not queued");
+                    p.presenter().forget_dismissal();
                 }
             }
             Effect::Control(message) => {
