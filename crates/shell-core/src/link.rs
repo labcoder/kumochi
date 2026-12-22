@@ -4103,9 +4103,12 @@ fn watch<const SCOPED: bool>(
                     return;
                 }
             }
-            // This shell never begins a key check, so there is no attempt to answer.
+            // This shell never begins a key check, so there is no attempt to answer, and Settings has
+            // no row for a local server yet.
             Ok(Some(
-                ControlToShell::NoVisual { .. } | ControlToShell::AnthropicKeyCheck { .. },
+                ControlToShell::NoVisual { .. }
+                | ControlToShell::AnthropicKeyCheck { .. }
+                | ControlToShell::LocalServer(_),
             )) => {}
             Ok(Some(ControlToShell::FixtureEngineActive)) => {
                 #[cfg(debug_assertions)]

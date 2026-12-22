@@ -875,6 +875,9 @@ goes with the old connection, its read slot is freed, and Browse reads its first
   the working-quit warning in both settings snapshots. An older brain ends the connection on the
   unknown tag instead of reading it as another setting, and the existing build check refuses a
   mixed pair first. The settings exchanges still carry only name and length in KTAP v3.
+  `SettingsOp::SetLocalServer` appends tag 24 and `CheckLocalServer` tag 25, and
+  `ControlToShell::LocalServer` (50) answers with the saved server and where its check stands
+  ([engines](engines.md#the-local-servers-check)). `SettingsView` doesn't change.
   `OnboardingStep` keeps tags 0–3 for the original pages and appends Ready, Language and
   Greeting at 4–6, then Voice at 7. Progress order is separate from tag order. The existing build check
   still refuses mismatched shells and brains, and the tap records no settings payload.
