@@ -772,7 +772,7 @@ fn a_drawn_hold_waits_for_its_frozen_frame_and_releases_only_that_faded_ink() {
 #[test]
 fn an_opaque_hold_clears_on_its_capture_done_without_starting_a_fade() {
     let up = Instant::now();
-    let down = up - Duration::from_millis(1250);
+    let down = up.checked_sub(Duration::from_millis(1250)).unwrap();
     let (mut shell, stage, heard) = screen_ready(down);
     let (join, _) = screen_hold(&mut shell, &stage, down);
     let Scenes::Drawn(drawings) = &mut shell.scenes else {
