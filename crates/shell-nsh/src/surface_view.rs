@@ -394,7 +394,7 @@ impl ChatMount {
         self,
         header: Header,
         field: ElementRef,
-        settings: Option<Settings>,
+        moves: chat_view::Moves,
         connections: impl Fn() + 'static,
     ) -> impl IntoElement {
         let Self {
@@ -426,7 +426,7 @@ impl ChatMount {
                     drop(natives.try_send(NativeEvent::Chat(visit, input)));
                 },
                 connections,
-                manage_usage(settings),
+                moves,
             ))
     }
 }
@@ -589,6 +589,11 @@ fn visits(
 
 pub(super) fn manage_usage(settings: Option<Settings>) -> Memo<bool> {
     computed(move || settings.is_some_and(|s| s.connections.with(|p| p.can_manage_usage)))
+}
+
+/// Whether the box's chip takes a press, so its picker can open.
+fn picks(composer: Signal<Composer>) -> Memo<bool> {
+    computed(move || composer.with(|c| !c.chip.read_only))
 }
 
 fn body(inactive: impl Fn() -> bool + Copy + 'static) -> View {
@@ -847,7 +852,10 @@ impl Mount {
                                                     mount.content(
                                                         header,
                                                         field,
-                                                        settings,
+                                                        chat_view::Moves {
+                                                            manage_usage: manage_usage(settings),
+                                                            pick_model: picks(boxed.composer),
+                                                        },
                                                         open_connections,
                                                     )
                                                 }))
