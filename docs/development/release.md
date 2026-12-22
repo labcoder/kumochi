@@ -63,8 +63,14 @@ for a rehearsal. If Setup fails after creating the directory, it can leave an
 incomplete installation there; use a new directory to retry.
 Run `Uninstall.exe` from the installation directory to remove
 the files Setup owns. The uninstaller refuses an absent or mismatched install
-record and leaves unrelated files in place. Neither command starts Kumochi,
-registers a shortcut, or changes application profiles or credentials.
+record and leaves unrelated files in place. Before it removes the brain it runs
+`kumochid.exe --forget-containers`, which deletes this edition's worker containers
+(voice, sealing and drawing) and exits without opening a profile. Windows keeps each
+as a record and a folder under `LocalAppData\Packages`, outside the installation; they
+hold no user data, and the next worker to start makes its own again, so a second
+installed copy loses nothing. If that fails, or the brain is missing, the files still
+go, and Uninstall says so and exits with 2. Neither command opens Kumochi, registers a
+shortcut, or changes a user's settings, chats or credentials.
 
 By default this packages the current GPUI release shell.
 The installer uses NSIS's [Zlib-licensed core and System plug-in, and its bzip2 compressor](https://nsis.sourceforge.io/License)
