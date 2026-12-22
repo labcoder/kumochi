@@ -2,22 +2,38 @@ use kumochi_scene::geom::Vec2;
 use kumochi_shell_core::presenter::DismissTarget;
 use kumochi_shell_core::strings::Text;
 
-use super::{Drawings, Driver, HostId, Instant, PhysicalPoint, PhysicalRect, Port, owner};
+use super::{Drawings, Driver, HostId, Instant, PhysicalPoint, PhysicalRect, Placed, Port, owner};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct Presentation {
+/// What a listed choice is good for: the same drawings, laid out on the same display.
+#[derive(Clone, Copy, PartialEq)]
+struct Place {
     connection: u64,
     host: HostId,
-    submission: u64,
     display_generation: u64,
     display: PhysicalRect,
     scale: u32,
+    stage: Option<Placed>,
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(PartialEq)]
 pub(crate) struct Offer {
-    presentation: Presentation,
+    place: Place,
+    /// The whole presented frame a pointer choice is good for; none while anything moves.
+    frame: Option<u64>,
+    /// Why the choice before this offer took nothing.
+    refused: Option<Refused>,
     pub(crate) targets: Vec<(DismissTarget, Option<Text>)>,
+    /// The revisions each target was listed at.
+    revisions: Vec<(u32, u32)>,
+}
+
+/// Why a choice dismissed nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Refused {
+    /// The frame the pointer was offered isn't the one on screen.
+    Moving,
+    /// The listed target went or changed, or the display did.
+    Changed,
 }
 
 #[cfg(test)]
@@ -26,21 +42,42 @@ impl Offer {
         let (mut painter, _stage) = kumochi_render::fixture::painter();
         let (host, _) = painter.open(Instant::now()).expect("fixture host");
         Self {
-            presentation: Presentation {
+            place: Place {
                 connection: 1,
                 host,
-                submission: 1,
                 display_generation: 0,
                 display: PhysicalRect {
                     origin: [0, 0],
                     size: [1280, 800],
                 },
                 scale: 1.0_f32.to_bits(),
+                stage: None,
             },
+            frame: Some(1),
+            refused: None,
             targets: vec![(
                 DismissTarget::Card(kumochi_protocol::message::SceneId(1)),
                 Some(Text::Center),
             )],
+            revisions: vec![(1, 0)],
+        }
+    }
+}
+
+impl Offer {
+    pub(crate) fn after(self, refused: Refused) -> Self {
+        Self {
+            refused: Some(refused),
+            ..self
+        }
+    }
+
+    /// What the picker says above the list.
+    pub(crate) fn notice(&self) -> Option<Text> {
+        match self.refused {
+            Some(Refused::Changed) => Some(Text::DismissChanged),
+            Some(Refused::Moving) => Some(Text::DismissMoving),
+            None => self.frame.is_none().then_some(Text::DismissMoving),
         }
     }
 }
@@ -60,9 +97,15 @@ pub(crate) enum Choice {
 }
 
 impl Drawings {
-    fn dismiss_presentation(&self, connection: u64) -> Option<Presentation> {
-        if self.dirty
-            || self.cut
+    /// The whole frame on screen, if it is the newest sample's.
+    fn dismiss_frame(&self) -> Option<u64> {
+        (!self.dirty)
+            .then(|| self.painter.presented_submission(self.pose))
+            .flatten()
+    }
+
+    fn dismiss_place(&self, connection: u64) -> Option<Place> {
+        if self.cut
             || self.refuse
             || self.line_drawn()
             || !self.host.counted()
@@ -71,7 +114,6 @@ impl Drawings {
             return None;
         }
         let (host, opened) = self.host_display?;
-        let submission = self.painter.presented_submission(self.pose)?;
         let (display, scale) = (self.primary)()?;
         (self.host.tracked() == Some(host)
             && opened.origin == display.origin
@@ -79,49 +121,64 @@ impl Drawings {
             && opened.scale.to_bits() == scale.to_bits()
             && scale.is_finite()
             && scale > 0.0)
-            .then_some(Presentation {
+            .then_some(Place {
                 connection,
                 host,
-                submission,
                 display_generation: self.display_generation,
                 display,
                 scale: scale.to_bits(),
+                stage: self.placed,
             })
     }
 
     pub(crate) fn offer_dismissal(&self, connection: u64) -> Option<Offer> {
-        let presentation = self.dismiss_presentation(connection)?;
-        let targets: Vec<_> = self
+        let place = self.dismiss_place(connection)?;
+        let (targets, revisions): (Vec<_>, _) = self
             .presenter
             .dismiss_targets()
             .into_iter()
-            .map(|target| {
+            .filter_map(|target| {
+                let revision = self.presenter.dismiss_revision(target)?;
                 let position = self
                     .presenter
                     .dismiss_target_position(target)
-                    .and_then(|point| location(presentation, point));
-                (target, position)
+                    .and_then(|point| location(place, point));
+                Some(((target, position), revision))
             })
-            .collect();
+            .unzip();
         (!targets.is_empty()).then_some(Offer {
-            presentation,
+            place,
+            frame: self.dismiss_frame(),
+            refused: None,
             targets,
+            revisions,
         })
     }
 }
 
 impl Driver<'_> {
-    pub(crate) fn dismiss(&mut self, offer: &Offer, choice: Choice, now: Instant) {
-        let current = self
+    /// Dismisses the choice. A pointer over nothing dismisses nothing and isn't refused.
+    pub(crate) fn dismiss(
+        &mut self,
+        offer: &Offer,
+        choice: Choice,
+        now: Instant,
+    ) -> Result<(), Refused> {
+        let place = self
             .generation()
-            .and_then(|connection| self.drawings.dismiss_presentation(connection));
-        if current != Some(offer.presentation) {
-            return;
+            .and_then(|connection| self.drawings.dismiss_place(connection));
+        if place != Some(offer.place) {
+            return Err(Refused::Changed);
         }
         let target = match choice {
+            Choice::Point(_)
+                if offer.frame.is_none() || self.drawings.dismiss_frame() != offer.frame =>
+            {
+                return Err(Refused::Moving);
+            }
             Choice::Point(point) => logical(
-                offer.presentation.display,
-                f32::from_bits(offer.presentation.scale),
+                offer.place.display,
+                f32::from_bits(offer.place.scale),
                 point,
             )
             .filter(|at| {
@@ -131,21 +188,35 @@ impl Driver<'_> {
                     (rect.origin.x..max.x).contains(&at.x) && (rect.origin.y..max.y).contains(&at.y)
                 })
             })
-            .and_then(|point| self.drawings.presenter.pick_dismissal(point)),
-            Choice::Listed(target) => Some(target),
+            .and_then(|point| self.drawings.presenter.pick_dismissal(point))
+            .filter(|target| offer.targets.iter().any(|(listed, _)| target == listed)),
+            Choice::Listed(target) => {
+                let presenter = &self.drawings.presenter;
+                let listed = offer
+                    .targets
+                    .iter()
+                    .zip(&offer.revisions)
+                    .find_map(|((listed, _), at)| (*listed == target).then_some(*at));
+                if listed.is_none()
+                    || presenter.dismiss_revision(target) != listed
+                    || !presenter.dismiss_targets().contains(&target)
+                {
+                    return Err(Refused::Changed);
+                }
+                Some(target)
+            }
         };
-        if let Some(target) =
-            target.filter(|target| offer.targets.iter().any(|(listed, _)| target == listed))
-        {
+        if let Some(target) = target {
             let effects = self.drawings.presenter.dismiss_presented(target, now);
             owner::scene_effects(self, effects);
         }
+        Ok(())
     }
 }
 
-fn location(presentation: Presentation, point: Vec2) -> Option<Text> {
-    let [width, height] = presentation.display.size;
-    let scale = f32::from_bits(presentation.scale);
+fn location(place: Place, point: Vec2) -> Option<Text> {
+    let [width, height] = place.display.size;
+    let scale = f32::from_bits(place.scale);
     let third = |axis, size| {
         let size = f32::from(u16::try_from(size).ok()?);
         let at = axis * scale;

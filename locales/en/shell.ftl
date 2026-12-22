@@ -1161,3 +1161,5 @@ dismiss-choice-position = { $choice } ({ $position })
 dismiss-cancel = Cancel
 dismiss-checking = Checking what’s on screen…
 dismiss-unavailable = There’s no drawing or mark ready to dismiss.
+dismiss-moving = Pointing doesn’t work while something Kumochi drew is moving or changing. Choose it from the list below.
+dismiss-changed = What’s on screen changed, so nothing was dismissed. Choose again from the list below.

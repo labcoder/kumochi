@@ -6,8 +6,8 @@ use kumochi_protocol::geometry::PhysicalPoint;
 use kumochi_shell_core::presenter::DismissTarget;
 use kumochi_shell_core::strings::Text;
 use nsh_core::element::{
-    Accessible, Element, IntoElement, ParentElement, Styled, dynamic, effect, element_ref, px,
-    request_animation_frame, scroll, view, when,
+    Accessible, Element, IntoElement, ParentElement, Styled, announce_for_accessibility, dynamic,
+    effect, element_ref, px, request_animation_frame, scroll, view, when,
 };
 
 use super::Panel;
@@ -20,14 +20,14 @@ use crate::words::catalog;
 
 static SERIAL: AtomicU64 = AtomicU64::new(1);
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq)]
 pub(super) struct Picker {
     pub(super) serial: u64,
     opening: u64,
     state: State,
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq)]
 enum State {
     Checking,
     Unavailable,
@@ -68,6 +68,24 @@ impl Panel {
                     offer.map_or(State::Unavailable, |offer| State::Ready(Arc::new(offer)));
             }
         });
+    }
+
+    /// Opens the picker a refused choice closed, unless the panel or another picker moved on.
+    pub(in crate::platform) fn dismiss_again(
+        &self,
+        opening: u64,
+        serial: u64,
+        offer: Option<DismissOffer>,
+    ) {
+        if self.opening.get() != Some(opening) || self.dismissal.with_untracked(Option::is_some) {
+            return;
+        }
+        DISMISS_ESCAPE.store(serial, Relaxed);
+        self.dismissal.set(Some(Picker {
+            serial,
+            opening,
+            state: offer.map_or(State::Unavailable, |offer| State::Ready(Arc::new(offer))),
+        }));
     }
 
     pub(in crate::platform) fn dismiss_escape(self: &Rc<Self>, serial: u64) {
@@ -127,6 +145,7 @@ impl Panel {
             if let Some(choice) = choice() {
                 drop(self.natives.try_send(NativeEvent::ConfirmDismissal {
                     opening,
+                    serial,
                     offer,
                     choice,
                 }));
@@ -175,15 +194,28 @@ impl Panel {
     ) -> impl IntoElement + use<> {
         let shown = self.dismissal;
         let serial = shown.with_untracked(|p| p.as_ref().map_or(0, |p| p.serial));
-        let (point, cancel_button) = (element_ref(), element_ref());
+        let (point, first, cancel_button) = (element_ref(), element_ref(), element_ref());
         let ready = move || {
             shown.with(|p| {
                 p.as_ref()
                     .is_some_and(|p| matches!(p.state, State::Ready(_)))
             })
         };
+        let notice = move || {
+            shown.with(|p| match p.as_ref().map(|p| &p.state) {
+                Some(State::Ready(offer)) => offer.notice(),
+                _ => None,
+            })
+        };
         effect(move || {
-            let target = if ready() { point } else { cancel_button };
+            let target = match (ready(), notice()) {
+                (false, _) => cancel_button,
+                (true, None) => point,
+                (true, Some(notice)) => {
+                    announce_for_accessibility(catalog().get(notice));
+                    first
+                }
+            };
             drop(request_animation_frame(move |_| target.focus()));
         });
         let (choose, cancel) = (Rc::clone(self), Rc::clone(self));
@@ -219,6 +251,9 @@ impl Panel {
                             .on_press(move || cancel.dismiss_escape(serial)),
                     ),
             )
+            .child(dynamic(move || {
+                view().children(notice().map(|notice| caption(catalog().get(notice))))
+            }))
             .child(scroll().flex_1().min_h(px(0.0)).child(dynamic(move || {
                 let words = catalog();
                 shown.with(|p| match p.as_ref().map(|p| &p.state) {
@@ -234,7 +269,7 @@ impl Panel {
                                     DismissTarget::Mark(..) => Text::DismissMark,
                                 };
                                 let choose = Rc::clone(&choose);
-                                compact(
+                                let row = compact(
                                     words.dismiss_target(label, index + 1, position),
                                     Kind::Quiet,
                                     || false,
@@ -243,7 +278,12 @@ impl Panel {
                                     choose.choose_dismissal(serial, || {
                                         Some(DismissChoice::Listed(target))
                                     });
-                                })
+                                });
+                                if index == 0 {
+                                    row.element_ref(&first)
+                                } else {
+                                    row
+                                }
                             })
                             .collect::<Vec<_>>(),
                     ),

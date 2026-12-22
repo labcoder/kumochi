@@ -47,6 +47,15 @@ impl Presenter {
         targets
     }
 
+    /// The commit and cut revisions `target`'s scene stands at, once a shown overlay painted it.
+    #[must_use]
+    pub fn dismiss_revision(&self, target: DismissTarget) -> Option<(u32, u32)> {
+        let (DismissTarget::Card(id) | DismissTarget::Mark(id, _)) = target;
+        self.frames.borrow().painted(id)?;
+        let state = self.scenes.get(&id)?.state.view();
+        Some((state.revision(), state.cut_revision()))
+    }
+
     /// A sampled position to help distinguish targets in the keyboard list.
     pub fn dismiss_target_position(&self, target: DismissTarget) -> Option<Vec2> {
         let frames = self.frames.borrow();
