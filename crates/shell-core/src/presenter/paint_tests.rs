@@ -186,7 +186,7 @@ fn anchored_recovery_checks_exact_work_and_remembers_its_refusal() {
         } else {
             assert_eq!(
                 controls(&effects),
-                [&ControlToBrain::ClearDrawing {
+                [&ControlToBrain::ClearScenes {
                     scene_ids: vec![LIVE]
                 }]
             );
@@ -220,7 +220,7 @@ fn recovery_sums_work_across_scenes_before_accepting_the_next() {
         } else {
             assert_eq!(
                 controls(&effects),
-                [&ControlToBrain::ClearDrawing {
+                [&ControlToBrain::ClearScenes {
                     scene_ids: vec![other]
                 }]
             );

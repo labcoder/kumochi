@@ -18,9 +18,9 @@ use kumochi_scene::{
 
 use super::super::{AdmitJob, Broken};
 use super::{
-    Effect, FRAME, GENERATION, LIVE, Presenter, RUN, Shaper, arrive, begin, commit_as, controls,
-    credit, data, described, jobs, live, logged, ms, only_admission, only_job, presenter, recovery,
-    rect, scene_ids, snapshot,
+    Effect, FRAME, GENERATION, LIVE, Presenter, RUN, Shaper, arrive, begin, clear_drawing,
+    commit_as, controls, credit, data, described, jobs, live, logged, ms, only_admission, only_job,
+    presenter, recovery, rect, scene_ids, snapshot,
 };
 use crate::input::TalkHeld;
 use crate::platform::screen_watch::{Changed, Sources, Unstarted};
@@ -474,7 +474,7 @@ fn a_point_dismissal_hides_one_mark_without_resetting_its_peers_or_watch() {
 }
 
 fn cleared(scenes: &[SceneId]) -> ControlToBrain {
-    ControlToBrain::ClearDrawing {
+    ControlToBrain::ClearScenes {
         scene_ids: scenes.to_vec(),
     }
 }
@@ -1458,7 +1458,7 @@ fn the_setting_going_off_clears_the_marks_and_shows_none_after() {
 fn any_other_clear_of_the_shown_scene_stops_the_sources() {
     let (mut presenter, now, log, _) = shown();
     let effects = presenter.clear(now).expect("the user's clear");
-    assert_eq!(controls(&effects), [&cleared(&[MARKS])]);
+    assert_eq!(controls(&effects), [&clear_drawing(vec![MARKS])]);
     assert_eq!(counts(&log), (1, 1));
 
     let (mut presenter, now, log, _) = shown();
@@ -2070,7 +2070,7 @@ fn a_handoff_that_fails_or_never_comes_ends_the_watch() {
     // The user clears before the successor begins.
     let (mut presenter, now, log) = passing();
     let effects = presenter.clear(now).expect("the user's clear");
-    assert_eq!(controls(&effects), [&cleared(&[SECOND])]);
+    assert_eq!(controls(&effects), [&clear_drawing(vec![SECOND])]);
     assert_eq!(counts(&log), (1, 1));
     // Another screen scene of the run is not the declared successor.
     let (mut presenter, now, log) = passing();

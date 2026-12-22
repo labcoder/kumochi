@@ -358,5 +358,6 @@ The granted send carries a revocable grant too, checked before every write and f
 already admitted into TLS or kernel buffers cannot be recalled), and closes when the image fact,
 the key's sign-in or the Key picture switch goes, when showing the screen is turned off (removing
 private overlays from outbound digests while keeping them visible locally), when a carried drawing
-changes or queues a failed cut, when a clear takes one off the screen before a continuation, or
-when the run ends ([engines](engines.md), Picture grant).
+changes or queues a failed cut, or when the run ends ([engines](engines.md), Picture grant). A clear
+of a listed drawing closes only a first request that hasn't been written yet, which is then built
+again without it. It never closes a continuation's grant.

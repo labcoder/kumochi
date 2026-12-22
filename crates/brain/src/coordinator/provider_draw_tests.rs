@@ -4726,11 +4726,20 @@ fn a_queued_unseen_cut_revokes_private_digest_before_store_write_settles() {
 fn a_key_answer_goes_on_after_a_drawing_its_first_request_listed_is_cleared() {
     use crate::connections::model::Lease as _;
     use crate::coordinator::SendKey;
-    use kumochi_protocol::message::{ConnectionKind::AnthropicKey, RunId};
+    use kumochi_protocol::message::{ConnectionKind::AnthropicKey, RunId, SceneId};
 
-    for (all, after_grant) in [(false, false), (false, true), (true, false), (true, true)] {
-        let case = format!("all: {all}, after grant: {after_grant}");
-        let scratch = Scratch::new(&format!("key-cont-cleared-{all}-{after_grant}"));
+    let clears: [(&str, fn(SceneId) -> Input); 3] = [
+        ("asked", |scene| Input::Clear {
+            scenes: vec![scene],
+        }),
+        ("named", |scene| Input::ClearScenes {
+            scenes: vec![scene],
+        }),
+        ("visible", |_| Input::ClearVisible),
+    ];
+    for ((by, clear), after_grant) in clears.into_iter().flat_map(|c| [(c, false), (c, true)]) {
+        let case = format!("{by}, after grant: {after_grant}");
+        let scratch = Scratch::new(&format!("key-cont-cleared-{by}-{after_grant}"));
         let (mut core, mut store, snapshot, recipient, listed) =
             seed_private_overlay_only(&scratch, AnthropicKey);
         let next = RunId(R.0 + 1);
@@ -4748,13 +4757,7 @@ fn a_key_answer_goes_on_after_a_drawing_its_first_request_listed_is_cleared() {
             then: None,
         })
         .unwrap();
-        let clear = if all {
-            Input::ClearVisible
-        } else {
-            Input::Clear {
-                scenes: vec![listed],
-            }
-        };
+        let clear = clear(listed);
         if !after_grant {
             core.handle(clear.clone()).unwrap();
         }

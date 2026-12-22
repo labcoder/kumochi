@@ -612,6 +612,17 @@ impl Coordinator {
         }
     }
 
+    /// Scenes were cleared: a live run whose first round listed one goes on without watching it.
+    pub(super) fn dismiss_from_key_digest(&mut self, cleared: impl Fn(SceneId) -> bool) {
+        if let Some(carried) = self
+            .current
+            .live_mut()
+            .and_then(|run| run.key_digest.as_mut())
+        {
+            carried.dismissed(cleared);
+        }
+    }
+
     pub(super) fn drawing_settle(&mut self, effects: &mut Vec<Effect>) {
         let output = self.drawing.clears_pending(self.clearing.len());
         self.drawing_output(output, effects);
