@@ -869,23 +869,10 @@ fn sensitive_held_return_submits_only_the_initial_press() {
 }
 
 /// A return held while the focus moves to an ordinary field, as from a button that hands it over,
-/// submits nothing there; a fresh press submits.
+/// submits nothing there; a fresh press submits. Its repeats still break lines with Shift.
 #[test]
 fn an_ordinary_held_return_submits_no_field_it_moves_to() {
-    let _guard = crate::text::detached_views_lock();
-    let (surface, owner, _) = mounted_field();
-    let config = InputConfig {
-        multiline: true,
-        submit_behavior: Some(SubmitBehavior::Submit),
-        ..InputConfig::default()
-    };
-    super::super::config(&surface, &owner, &config);
-    owner.state_mut().events.set(EventKind::SubmitEditing, true);
-    let input = owner.state().input.clone().unwrap();
-    let Editor::Area { view, .. } = input.editor.borrow().clone() else {
-        panic!("a text area")
-    };
-    let submits = |repeat| {
+    let does = |repeat, behavior, breaks| {
         let key = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
             NSEventType::KeyDown,
             NSPoint::default(),
@@ -899,19 +886,17 @@ fn an_ordinary_held_return_submits_no_field_it_moves_to() {
             36,
         )
         .unwrap();
-        let handled = crate::navigation::with_key_event(&key, || {
-            input.cx.command(&view, sel!(insertNewline:), true)
-        });
-        assert!(handled);
-        (surface.detached_events.take().iter())
-            .filter(|(_, kind, _)| *kind == EventKind::SubmitEditing)
-            .count()
+        crate::navigation::with_key_event(&key, || on_return(behavior, breaks))
     };
-    assert_eq!(
-        [true, true, false, true].map(submits),
-        [0, 0, 1, 0],
-        "only the fresh press"
-    );
+    for (behavior, blur) in [
+        (SubmitBehavior::Submit, false),
+        (SubmitBehavior::BlurAndSubmit, true),
+    ] {
+        assert_eq!(does(true, behavior, false), Return::Nothing);
+        assert_eq!(does(false, behavior, false), Return::Submits { blur });
+        assert_eq!(does(true, behavior, true), Return::Breaks);
+    }
+    assert_eq!(does(true, SubmitBehavior::Newline, false), Return::Breaks);
 }
 
 #[test]
