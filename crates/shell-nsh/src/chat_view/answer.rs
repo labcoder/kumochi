@@ -150,6 +150,11 @@ fn parsed(markdown: &str) -> Document {
         .markdown(markdown)
 }
 
+pub(super) fn loose_item(markdown: &str) -> bool {
+    let doc = Parser::new().options(options()).markdown(markdown);
+    matches!(doc.blocks.first(), Some(Block::List { loose: true, .. }))
+}
+
 /// How many diagrams of `markdown` count toward the two its answer may show as pictures.
 fn drawable(markdown: &str) -> usize {
     if !["```", "~~~"].iter().any(|fence| markdown.contains(fence)) {
