@@ -2,6 +2,9 @@
 //! thread decoding and delivering frames from a real local pipe, then the UI's batch collection and
 //! per-event disposal. Each method runs alone in its own test process, so the global dropper is
 //! unstarted for main's baseline and started for the current path.
+//!
+//! `measure_data_writer` times the other direction: how long a microphone packet waits for the
+//! brain with the writer idle, and behind the largest attached image.
 
 use std::io::{BufReader, Write as _};
 use std::thread;
@@ -10,12 +13,17 @@ use std::time::{Duration, Instant};
 use async_channel::{Receiver, Sender};
 use kumochi_protocol::frame::{self, FrameError, Pipe};
 use kumochi_protocol::message::{
-    DATA_WINDOW, DataToShell, RunId, SceneHeader, SceneId, SceneSnapshotChunk, ShellTuning,
+    ConnectionKind, DATA_WINDOW, DataToBrain, DataToShell, GestureId, Incarnation, MAX_IMAGE_BYTES,
+    MicPcm, ModelSlug, RunId, SceneHeader, SceneId, SceneSnapshotChunk, ScreenChoice,
+    ScreenRecipient, ShellTuning,
 };
 use kumochi_scene::{Record, SceneEvent, Step, deferred, parse_record, text::Bounded};
 
+use super::attached::Attached;
 use super::reader::Counted;
-use super::{EVENT_BATCH, LinkEvent, READ_BUFFER};
+use super::{
+    DATA_QUEUE, DataOut, EVENT_BATCH, LinkEvent, LinkHandle, READ_BUFFER, Session, write_data,
+};
 use crate::platform::{PipeClient, test_pair};
 
 const WARMUPS: usize = 5;
@@ -293,4 +301,94 @@ fn measure_link_hot_path_main() {
 fn measure_link_hot_path_current() {
     deferred::start().expect("the dropper starts before intake");
     run(Method::Current, "current");
+}
+
+/// What the brain's end of the data pipe reads until the shell's closes: when each microphone
+/// packet and each submit arrived whole. Chunks are copied into one buffer, as the brain does.
+fn brain(data: &PipeClient, arrived: &Sender<(DataToBrain, Instant)>) {
+    let mut image = Vec::with_capacity(MAX_IMAGE_BYTES);
+    let mut reader = BufReader::with_capacity(READ_BUFFER, data);
+    while let Ok(Some(message)) = frame::read::<DataToBrain>(&mut reader, Pipe::Data) {
+        match message {
+            DataToBrain::ImageBegin { .. } => image.clear(),
+            DataToBrain::ImageChunk { bytes, .. } => image.extend_from_slice(&bytes.0),
+            message => arrived
+                .send_blocking((message, Instant::now()))
+                .expect("the measurement reads"),
+        }
+    }
+}
+
+#[test]
+#[ignore = "quiet-machine timing; run with --exact --ignored alone in its own process"]
+fn measure_data_writer() {
+    let gesture = GestureId(1);
+    let packet = |seq| {
+        DataOut::Submit(DataToBrain::MicPcm(MicPcm {
+            gesture,
+            rate: 48_000,
+            seq,
+            last: false,
+            samples: vec![7; 960],
+        }))
+    };
+    let link = LinkHandle::detached();
+    link.track_input(gesture);
+    let session = Session::detached(1, Incarnation(1));
+    for upload in [false, true] {
+        let (brain_data, shell_data) = pair(&format!("writer-{upload}"));
+        let (arrived, arrivals) = async_channel::unbounded();
+        let (send, queue) = async_channel::bounded(DATA_QUEUE);
+        let (mut waited, mut turns) = (Vec::new(), Vec::new());
+        thread::scope(|scope| {
+            scope.spawn(|| brain(&brain_data, &arrived));
+            let (session, shared) = (&session, &link.shared);
+            scope.spawn(move || {
+                write_data::<false>(&shell_data, &queue, &session.io, shared, || true)
+            });
+            for sample in 0..WARMUPS + SAMPLES {
+                let item = upload.then(|| {
+                    let submit = DataToBrain::TextSubmit {
+                        turn: 1,
+                        screen: ScreenChoice::Attached(ScreenRecipient {
+                            connection: ConnectionKind::ChatGpt,
+                            slug: ModelSlug::new("synthetic-model").expect("a slug"),
+                        }),
+                        thread: None,
+                        text: "synthetic".into(),
+                    };
+                    let image = crate::attach::sealed_of(&vec![7; MAX_IMAGE_BYTES]);
+                    let item = Attached::new(submit, image).expect("an attached submit");
+                    DataOut::Attached(Some(Box::new(item)))
+                });
+                let packet = packet(u32::try_from(sample).expect("few samples"));
+                let start = Instant::now();
+                if let Some(item) = item {
+                    send.send_blocking(item).expect("the writer runs");
+                }
+                send.send_blocking(packet).expect("the writer runs");
+                let kept = sample >= WARMUPS;
+                loop {
+                    let (message, at) = arrivals.recv_blocking().expect("the brain reads");
+                    let mic = matches!(message, DataToBrain::MicPcm(_));
+                    let took = if mic { &mut waited } else { &mut turns };
+                    if kept {
+                        took.push(at.duration_since(start).as_nanos());
+                    }
+                    if mic {
+                        break;
+                    }
+                }
+            }
+            drop(send);
+        });
+        let turns = if upload { stats(turns) } else { "none".into() };
+        println!(
+            "data_writer upload_bytes={} samples={SAMPLES} warmups={WARMUPS} \
+             mic_wait_ns_p50/p95/max={} attached_turn_ns_p50/p95/max={turns}; queued to read whole \
+             by the brain's end of a real local pipe",
+            if upload { MAX_IMAGE_BYTES } else { 0 },
+            stats(waited),
+        );
+    }
 }

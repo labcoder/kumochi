@@ -32,12 +32,14 @@ use kumochi_protocol::voice::VoicePart;
 use kumochi_scene::deferred::Deferred;
 use zeroize::{Zeroize, Zeroizing};
 
+use crate::attach::Attachment;
 use crate::instance::FirstTouchError;
 use crate::platform::microphone::CollectionGate;
 use crate::platform::{self, Connection, HANDSHAKE_TIMEOUT, PipeClient, RETRY_DELAY};
 #[cfg(any(test, feature = "test-support"))]
 use crate::speaker;
 
+mod attached;
 mod erase;
 mod history;
 mod microphone;
@@ -629,6 +631,8 @@ enum Attendance {
 /// What the data writer sends.
 enum DataOut {
     Submit(DataToBrain),
+    /// An attached turn, until [`LinkHandle::send_attached`] takes a refused one back.
+    Attached(Option<Box<attached::Attached>>),
     /// Credit is waiting in the connection's [`SessionIo`].
     Credit,
 }
@@ -923,7 +927,7 @@ impl Attempt {
             reader::DataEnd::Drained => true,
             reader::DataEnd::Eof => shared.quitting(),
             reader::DataEnd::Cancelled => self.control_eof.load(Ordering::Acquire),
-            reader::DataEnd::Failed => false,
+            reader::DataEnd::Failed | reader::DataEnd::Partial => false,
         };
         if !normal {
             self.fault.store(true, Ordering::Release);
@@ -2151,6 +2155,11 @@ impl LinkHandle {
             None
         };
         let queued_turn = match &message {
+            // It goes only with its image, through [`Self::send_attached`].
+            DataToBrain::TextSubmit {
+                screen: ScreenChoice::Attached(_),
+                ..
+            } => return Err(SendDenied::Busy),
             DataToBrain::TextSubmit {
                 turn,
                 screen: ScreenChoice::None,
@@ -2169,18 +2178,54 @@ impl LinkHandle {
             }
             _ => None,
         };
-        let out = DataOut::Submit(message);
+        self.queue_data(
+            session,
+            &mut Some(DataOut::Submit(message)),
+            queued_turn,
+            mic,
+        )
+    }
+
+    /// Queues `submit` with the image it names, as [`Self::send_data`] queues a typed turn: one
+    /// item, all of it or none.
+    ///
+    /// # Errors
+    /// Why it wasn't queued, as [`Self::send_data`] says it, with the image back.
+    pub fn send_attached(
+        &self,
+        session: &Session,
+        submit: DataToBrain,
+        image: Attachment,
+    ) -> Result<(), (SendDenied, Attachment)> {
+        let attached =
+            attached::Attached::new(submit, image).map_err(|image| (SendDenied::Busy, image))?;
+        let turn = Some(attached.turn());
+        let mut out = Some(DataOut::Attached(Some(Box::new(attached))));
+        self.queue_data(session, &mut out, turn, None)
+            .map_err(|denied| {
+                let Some(DataOut::Attached(kept)) = &mut out else {
+                    unreachable!("a refused item is given back")
+                };
+                let kept = kept.take().expect("only the writer sends it");
+                (denied, kept.into_image())
+            })
+    }
+
+    /// Queues what `out` holds, which stays there when it's refused.
+    fn queue_data(
+        &self,
+        session: &Session,
+        out: &mut Option<DataOut>,
+        queued_turn: Option<u32>,
+        mic: Option<GestureId>,
+    ) -> Result<(), SendDenied> {
         if !session.open() || (mic.is_some() && self.is_quitting()) {
             return Err(SendDenied::Offline);
         }
         #[cfg(any(test, feature = "test-support"))]
-        let out = {
-            let (out, sent) = self.record(session, out, queued_turn);
-            if let Some(sent) = sent {
-                return sent;
-            }
-            out
-        };
+        if let Some(sent) = self.record(session, out, queued_turn) {
+            return sent;
+        }
         self.shared
             .outbox(session, |outbox| {
                 // Under the outbox, so a microphone packet can't follow an erase queued meanwhile.
@@ -2191,11 +2236,14 @@ impl LinkHandle {
                 }
                 let turn = matches!(
                     &out,
-                    DataOut::Submit(
-                        DataToBrain::TextSubmit { .. }
-                            | DataToBrain::ReplaceTask { .. }
-                            | DataToBrain::Repeat { .. }
-                            | DataToBrain::AskAbout { .. }
+                    Some(
+                        DataOut::Attached(_)
+                            | DataOut::Submit(
+                                DataToBrain::TextSubmit { .. }
+                                    | DataToBrain::ReplaceTask { .. }
+                                    | DataToBrain::Repeat { .. }
+                                    | DataToBrain::AskAbout { .. }
+                            )
                     )
                 );
                 if turn && outbox.submits.load(Ordering::SeqCst) == u32::MAX {
@@ -2204,10 +2252,15 @@ impl LinkHandle {
                         .abort_connection(session.generation, &outbox.pipe);
                     return Err(SendDenied::Offline);
                 }
-                let enqueue = || match outbox.data.try_send(out) {
-                    Ok(()) => Ok(()),
-                    Err(async_channel::TrySendError::Full(_)) => Err(SendDenied::Busy),
-                    Err(async_channel::TrySendError::Closed(_)) => Err(SendDenied::Offline),
+                let mut enqueue = || {
+                    let sending = out.take().expect("an item is queued once");
+                    let (denied, refused) = match outbox.data.try_send(sending) {
+                        Ok(()) => return Ok(()),
+                        Err(async_channel::TrySendError::Full(out)) => (SendDenied::Busy, out),
+                        Err(async_channel::TrySendError::Closed(out)) => (SendDenied::Offline, out),
+                    };
+                    *out = Some(refused);
+                    Err(denied)
                 };
                 let queued = if session.io.queued && queued_turn.is_some() {
                     if outbox.queued_input.hold.is_some() {
@@ -2244,19 +2297,17 @@ impl LinkHandle {
 
 #[cfg(any(test, feature = "test-support"))]
 impl LinkHandle {
-    /// Hands `out` to this handle's recording, if it has one: the message back and what the
-    /// send did, or `None` when no recording stands in for a real pair.
+    /// Hands `out` to this handle's recording, if it has one, frame by frame: what the send did,
+    /// or `None` when no recording stands in for a real pair.
     fn record(
         &self,
         session: &Session,
-        out: DataOut,
+        out: &mut Option<DataOut>,
         queued_turn: Option<u32>,
-    ) -> (DataOut, Option<Result<(), SendDenied>>) {
-        let Some(recording) = self.recording.as_ref() else {
-            return (out, None);
-        };
+    ) -> Option<Result<(), SendDenied>> {
+        let recording = self.recording.as_ref()?;
         if self.shared.erase_fenced(session.generation) {
-            return (out, Some(Err(SendDenied::Offline)));
+            return Some(Err(SendDenied::Offline));
         }
         // A queued session's scripted pair refuses a turn while it keeps turns out, as the
         // output owner does until the speaking run's quiet receipt.
@@ -2264,22 +2315,22 @@ impl LinkHandle {
             && queued_turn.is_some()
             && (self.shared.output.pair_for_tests(session.generation)).is_some_and(|p| !p.turns)
         {
-            return (out, Some(Err(SendDenied::Busy)));
+            return Some(Err(SendDenied::Busy));
         }
-        let mut out = out;
-        let sent = match &mut out {
-            DataOut::Submit(message) => {
-                match recording
-                    .try_send(std::mem::replace(message, DataToBrain::Credit { bytes: 0 }))
-                {
-                    Ok(()) => Ok(()),
-                    Err(async_channel::TrySendError::Full(_)) => Err(SendDenied::Busy),
-                    Err(async_channel::TrySendError::Closed(_)) => Err(SendDenied::Offline),
-                }
-            }
-            DataOut::Credit => Err(SendDenied::Offline),
+        let keep = |message| match recording.try_send(message) {
+            Ok(()) => Ok(()),
+            Err(async_channel::TrySendError::Full(_)) => Err(SendDenied::Busy),
+            Err(async_channel::TrySendError::Closed(_)) => Err(SendDenied::Offline),
         };
-        (out, Some(sent))
+        Some(match out {
+            Some(DataOut::Submit(message)) => {
+                keep(std::mem::replace(message, DataToBrain::Credit { bytes: 0 }))
+            }
+            Some(DataOut::Attached(Some(attached))) => {
+                attached.frames(|message| keep(message.clone()))
+            }
+            Some(DataOut::Attached(None) | DataOut::Credit) | None => Err(SendDenied::Offline),
+        })
     }
 
     /// A handle with no link thread, pipe or outbox, so every send reports the connection gone.
@@ -3288,6 +3339,9 @@ impl Link {
                         &ended.shared,
                         || ended.alive.load(Ordering::Acquire) && !closing.load(Ordering::Acquire),
                     );
+                    if sent == reader::DataEnd::Partial {
+                        data.abort();
+                    }
                     if let Some((attempt, notify)) = receipt {
                         attempt.data_ended(sent, &ended.shared);
                         if sent == reader::DataEnd::Drained && ended.shared.quitting() {
@@ -4309,8 +4363,21 @@ fn write_data<const SCOPED: bool>(
                         && (!credit.queued || (open() && shared.input_is(packet.gesture)))
                 })
             }
+            DataOut::Attached(attached) => attached.iter().try_for_each(|attached| {
+                attached
+                    .frames(|message| write_data_frame(&mut writer, message, &mut encoded, || true))
+            }),
             DataOut::Credit => Ok(()),
         };
+        // The brain ends a pair that begins another upload over one left open, so nothing follows
+        // part of an attached turn.
+        if let (DataOut::Attached(_), Err(error)) = (&out, &submitted) {
+            tracing::warn!(%error, "an attached turn wasn't written whole");
+            return match error {
+                FrameError::Io(error) => reader::DataEnd::from_io(error),
+                _ => reader::DataEnd::Partial,
+            };
+        }
         drop(out);
         let bytes = credit.bytes.swap(0, Ordering::SeqCst);
         let credited = if bytes > 0 && (!SCOPED || !shared.quitting()) {
@@ -4363,6 +4430,8 @@ pub mod fixture;
 #[path = "link_tests.rs"]
 mod tests;
 
+#[cfg(test)]
+mod attached_tests;
 #[cfg(test)]
 mod disconnected_tests;
 

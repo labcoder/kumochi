@@ -271,7 +271,7 @@ another slot's claim.
 
 The image that will go with a conversation's next typed message is `attach::Attachments`
 (`shell-core/src/attach/pending.rs`), beside custody and keyed by the same `SlotKey`. Dormant: no view
-picks one while `ATTACH_IMAGES` is off, and the link can't send one yet.
+picks one while `ATTACH_IMAGES` is off.
 
 ~~~mermaid
 stateDiagram-v2
@@ -294,8 +294,8 @@ press and write checks it against a fresh `Context`:
 | Now | The image | A press |
 |---|---|---|
 | the same pair, account and model | ready | `Attached` |
-| the model is unanswered, a default write is out, no catalog lists it, its account is changing or its key unconfirmed, or another conversation shows | kept | kept: not ready |
-| another model, or none | wiped, with a line | kept: choose |
+| the model is unanswered, a default write is out, no catalog lists it, the brain hasn't said whether it takes an image, its account is changing or its key unconfirmed, or another conversation shows | kept | kept: not ready |
+| another model, none, or one that takes no image | wiped, with a line | kept: choose |
 | another pair, or none | wiped, with a line | kept: choose |
 | `account_revision` moved | every conversation's wiped, with a line | kept: choose |
 | a check found another Anthropic key, or none | every one picked for the old key wiped, with a line | kept: choose |
@@ -320,6 +320,9 @@ press and write checks it against a fresh `Context`:
   goes or is replaced. It closes a question and an undecided press, and recalls a permit already given
   (`Custody::recalled`), so a send waiting for speech to end or for its cover goes back unsent and its
   words stay in the field.
+- **The write takes the image last.** `Attachments::send` offers it to the write, and it leaves its
+  conversation only once the link has queued it with its words (`LinkHandle::send_attached`). A send the
+  runs or the link refuse leaves both where they were.
 - **One attached send a pair.** The brain holds one image until its run takes it and refuses a second, so
   another attached press on that pair is `Kept(Busy)`, in any conversation, until the first is named.
 - **No replacement.** `ReplaceTask` carries no image, so an attached press that would ask is refused.

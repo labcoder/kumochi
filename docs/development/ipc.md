@@ -1789,6 +1789,12 @@ sequenceDiagram
 | size | the JPEG header's, nonzero, at most 1568 a side, and at most 1280×720 for Claude Code | the submit is refused `ImageUnreadable` |
 | framing | the seal's marker framing: the start marker and the encoder's one JFIF header (version 1.2, 1:1 aspect, no thumbnail); then only table (DQT, DHT) and one baseline frame (SOF0) segments before one scan; in the scan's data no marker but stuffed bytes; then the end marker. No comment, restart interval or marker, second JFIF header, APP1 (Exif, XMP), APP2 (ICC, MPF), APP13 (IPTC) or other segment anywhere. The table, frame and scan segments' contents aren't checked, so this doesn't prove the seal wrote them or that the pixels decode; the worker's re-encode is what leaves no source bytes, and this is a second barrier | the submit is refused `ImageUnreadable` |
 
+The shell queues the image and its submit as one item (`link/attached.rs`), so a full queue refuses
+both and gives the image back. A `TextSubmit` naming an attached image is refused anywhere else. The
+data writer expands the item into its frames with nothing between them: microphone packets and credit
+wait for at most one image. An item that fails part way ends the connection, since the brain ends one
+that begins another upload over an open one.
+
 The data reader takes each image frame as it arrives, so frames never wait in the turn queue and
 an upload never waits behind a run. It assembles the upload in one dump-excluded buffer of exactly
 `len` bytes in the pair's one slot, which the core shares: `Empty`, `Open` while arriving, `Ready`
