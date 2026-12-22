@@ -1755,6 +1755,206 @@ fn procedural_outputs_fit_the_admission_reservations_and_share_stroked_vertices(
 }
 
 #[test]
+fn primitive_connectors_attach_to_shape_outlines() {
+    let mut scene = SceneState::begin(header()).expect("scene");
+    let mut budget = GlobalBudget::default();
+    let before = LayoutState::new(&scene);
+    let step = committed(
+        &mut scene,
+        &mut budget,
+        json!({"id":"shapes","put":[
+            {"shape":{"id":"home","kind":"rect","box":[40,60,120,80],"label":"Home"}},
+            {"shape":{"id":"away","kind":"circle","box":[250,70,110,60],"label":"Away"}},
+            {"shape":{"id":"next","kind":"polygon","points":[[420,60],[500,100],[420,140]]}},
+            {"arrow":{"id":"arrow","from":{"ref":"home"},"to":{"ref":"away"}}},
+            {"line":{"id":"line","from":{"ref":"away"},"to":{"ref":"next"}}},
+            {"text":{"id":"text","at":{"ref":"home"},"text":"Center"}},
+            {"callout":{"id":"callout","target":{"ref":"home"},"at":[100,200],"text":"Leader"}}
+        ]}),
+    );
+    let after = picture(&scene, step, &before, &mut Measure::default())
+        .expect("picture")
+        .after;
+    let arrow = item(&after, "arrow");
+    assert_eq!(
+        open_stroke_points(&arrow),
+        [Vec2::new(160.0, 100.0), Vec2::new(275.0, 100.0)]
+    );
+    let Prim::Fill { points, .. } = &arrow.primitives[0] else {
+        panic!("arrowhead");
+    };
+    assert_eq!(points[0], Vec2::new(275.0, 100.0));
+    assert_eq!(
+        open_stroke_points(&item(&after, "line")),
+        [Vec2::new(335.0, 100.0), Vec2::new(420.0, 100.0)]
+    );
+    assert_eq!(bounds(&after, "text").center(), Vec2::new(100.0, 100.0));
+    assert_eq!(
+        open_stroke_points(&item(&after, "callout")),
+        [Vec2::new(100.0, 186.0), Vec2::new(100.0, 140.0)]
+    );
+}
+
+#[test]
+fn primitive_connectors_trim_only_the_endpoint_legs() {
+    let mut scene = SceneState::begin(header()).expect("scene");
+    let mut budget = GlobalBudget::default();
+    let before = LayoutState::new(&scene);
+    let step = committed(
+        &mut scene,
+        &mut budget,
+        json!({"id":"paths","put":[
+            {"shape":{"id":"a","kind":"rect","box":[76,70,48,60]}},
+            {"shape":{"id":"b","kind":"rect","box":[268,70,48,60]}},
+            {"shape":{"id":"rounded","kind":"rect","box":[40,60,80,80],"radius":20}},
+            {"shape":{"id":"oval","kind":"ellipse","box":[300,80,100,40],
+                "label":"A label long enough to wrap outside the ellipse and touch neither end of the vertical stroke"}},
+            {"arrow":{"id":"bend","from":{"ref":"a"},"to":{"ref":"b"},"bend":1}},
+            {"line":{"id":"via","from":{"ref":"a"},"via":[[105,100],[142,100],[142,185]],"to":[200,185]}},
+            {"line":{"id":"corner","from":{"ref":"rounded"},"to":[0,20]}},
+            {"line":{"id":"label","from":[350,20],"to":{"ref":"oval"}}}
+        ]}),
+    );
+    let after = picture(&scene, step, &before, &mut Measure::default())
+        .expect("picture")
+        .after;
+    let bend = item(&after, "bend");
+    let stroke = open_stroke_points(&bend);
+    assert_eq!(stroke.len(), 13);
+    assert_eq!(stroke[0], Vec2::new(124.0, 121.0));
+    assert_eq!(stroke[6], Vec2::new(196.0, 148.0));
+    assert_eq!(stroke[12], Vec2::new(268.0, 121.0));
+    let Prim::Fill { points, .. } = &bend.primitives[0] else {
+        panic!("arrowhead");
+    };
+    assert_eq!(points[0], stroke[12]);
+    assert_vec2_near((points[1] + points[2]) * 0.5, [260.583, 126.099]);
+    assert_eq!(
+        open_stroke_points(&item(&after, "via")),
+        [
+            Vec2::new(124.0, 100.0),
+            Vec2::new(142.0, 100.0),
+            Vec2::new(142.0, 185.0),
+            Vec2::new(200.0, 185.0)
+        ]
+    );
+    assert_vec2_near(
+        open_stroke_points(&item(&after, "corner"))[0],
+        [45.857_864, 65.857_864],
+    );
+    assert_eq!(
+        open_stroke_points(&item(&after, "label")),
+        [Vec2::new(350.0, 20.0), Vec2::new(350.0, 80.0)]
+    );
+    assert!(bounds(&after, "oval").origin.y < 80.0);
+}
+
+#[test]
+fn primitive_connectors_keep_the_old_path_without_a_visible_gap() {
+    let mut scene = SceneState::begin(header()).expect("scene");
+    let mut budget = GlobalBudget::default();
+    let before = LayoutState::new(&scene);
+    let step = committed(
+        &mut scene,
+        &mut budget,
+        json!({"id":"no_gap","put":[
+            {"shape":{"id":"a","kind":"rect","box":[76,70,48,60]}},
+            {"shape":{"id":"touch","kind":"rect","box":[124,70,48,60]}},
+            {"shape":{"id":"overlap","kind":"rect","box":[115,70,48,60]}},
+            {"shape":{"id":"flat","kind":"polygon","points":[[190,90],[200,100],[210,110]]}},
+            {"shape":{"id":"notch","kind":"polygon",
+                "points":[[240,20],[320,20],[320,100],[300,100],[300,40],[260,40],[260,100],[240,100]]}},
+            {"arrow":{"id":"touching","from":{"ref":"a"},"to":{"ref":"touch"}}},
+            {"arrow":{"id":"overlapping","from":{"ref":"a"},"to":{"ref":"overlap"}}},
+            {"arrow":{"id":"degenerate","from":{"ref":"a"},"to":{"ref":"flat"}}},
+            {"arrow":{"id":"concave","from":{"ref":"notch"},"to":[360,60]}}
+        ]}),
+    );
+    let after = picture(&scene, step, &before, &mut Measure::default())
+        .expect("picture")
+        .after;
+    for (name, x) in [("touching", 148.0), ("overlapping", 139.0)] {
+        let arrow = item(&after, name);
+        assert_eq!(
+            open_stroke_points(&arrow),
+            [Vec2::new(100.0, 100.0), Vec2::new(x, 100.0)]
+        );
+        let Prim::Fill { points, .. } = &arrow.primitives[0] else {
+            panic!("arrowhead");
+        };
+        assert_eq!(points[0], Vec2::new(x, 100.0));
+    }
+    assert_eq!(
+        open_stroke_points(&item(&after, "degenerate")),
+        [Vec2::new(124.0, 100.0), Vec2::new(200.0, 100.0)]
+    );
+    assert_eq!(
+        open_stroke_points(&item(&after, "concave")),
+        [Vec2::new(320.0, 60.0), Vec2::new(360.0, 60.0)]
+    );
+}
+
+#[test]
+fn primitive_connectors_resolve_rotated_shapes_once_and_replay_the_attachment() {
+    let mut scene = SceneState::begin(header()).expect("scene");
+    let mut budget = GlobalBudget::default();
+    let mut measure = Measure::default();
+    let before = LayoutState::new(&scene);
+    let shapes = committed(
+        &mut scene,
+        &mut budget,
+        json!({"id":"shapes","put":[
+            {"diagram":{"id":"group","box":[0,0,200,180]}},
+            {"shape":{"id":"shape","in":"group","kind":"rect","box":[60,70,80,40]}},
+            {"anim":{"target":"group","track":"pos","keys":[[0,[180,40]]]}},
+            {"anim":{"target":"shape","track":"rotate","keys":[[0,45]]}}
+        ]}),
+    );
+    let shapes = picture(&scene, shapes, &before, &mut measure).expect("rotated shape");
+    let place = committed(
+        &mut scene,
+        &mut budget,
+        json!({"id":"connect","put":[
+            {"arrow":{"id":"arrow","from":{"ref":"shape"},"to":[400,170]}}
+        ]}),
+    );
+    let placed = picture(&scene, place, &shapes.after, &mut measure).expect("connected shape");
+    let arrow = item(&placed.after, "arrow");
+    let start = open_stroke_points(&arrow)[0];
+    let shape = item(&placed.after, "shape");
+    let local = paint_transform(&placed.after, shape.handle)
+        .inverse()
+        .expect("invertible")
+        .point(start);
+    near(local.y, 70.0);
+    assert!((60.0..140.0).contains(&local.x));
+    assert_eq!(open_stroke_points(&arrow)[1], Vec2::new(400.0, 170.0));
+    let update = committed(
+        &mut scene,
+        &mut budget,
+        json!({"id":"move","set":[{"target":"arrow","color":"#ff0033"}],"put":[
+            {"anim":{"target":"shape","track":"pos","keys":[[0,[20,10]]]}}
+        ]}),
+    );
+    let live = picture(&scene, update, &placed.after, &mut measure).expect("repaint after motion");
+    assert_eq!(
+        open_stroke_points(&item(&live.after, "arrow")),
+        open_stroke_points(&arrow)
+    );
+    let (_, replay) = recover(
+        header(),
+        scene.recovery_log(),
+        SurfaceGeometry::default(),
+        &Arc::new(Theme::default()),
+        &mut Measure::default(),
+        &AtomicBool::new(false),
+        None,
+    )
+    .expect("replayed connector");
+    assert_eq!(replay.items(), live.after.items());
+}
+
+#[test]
 fn reference_anchors_use_the_referencing_parents_basis() {
     let mut scene = SceneState::begin(header()).expect("scene");
     let mut budget = GlobalBudget::default();
