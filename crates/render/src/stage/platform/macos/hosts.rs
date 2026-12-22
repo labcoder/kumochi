@@ -28,6 +28,7 @@ use super::panel::wake_event_loop;
 mod tests;
 
 const PROOF_INTERVAL: Duration = Duration::from_millis(8);
+const PROOF_MARGIN: Duration = Duration::from_millis(1);
 
 /// What main does to one host's panel.
 pub(crate) trait Panel {
@@ -75,7 +76,8 @@ pub(crate) enum Reply {
     /// A place or a stack read ran: where the panel reads. The stage reads any other answer to
     /// one, `Ran(false)` or `Gone`, as `Wrong`.
     Stacked(Stack),
-    /// Main holds no panel of the op's generation, checked.
+    /// Main checked that it holds no panel of the op's generation. A destroy also proved this
+    /// before its deadline.
     Gone,
 }
 
@@ -149,7 +151,7 @@ impl Lane {
         if answer.is_some_and(|(kept, _)| kept > ticket) {
             return;
         }
-        let timely = if Instant::now() <= until {
+        let timely = if Instant::now() < until {
             reply
         } else {
             Reply::Ran(false)
@@ -238,8 +240,8 @@ impl<P: Fn(Posted)> Remote<P> {
             .ok_or_else(|| self.destroy(Instant::now() + grace))
     }
 
-    /// Hands the stage thread's `semaphore` to the lane, so main's notes wake its wait. The lane
-    /// keeps the first it is handed: a stage thread waits on its one `Signal`.
+    /// Hands the stage thread's `semaphore` to the lane, so main's notes and retirement proofs
+    /// wake its wait. The lane keeps the first it is handed: a stage thread waits on one `Signal`.
     pub(crate) fn wake(&self, semaphore: &DispatchRetained<DispatchSemaphore>) {
         let held = self.lane.wake.get_or_init(|| semaphore.clone());
         debug_assert!(
@@ -505,12 +507,20 @@ fn run_on_main(posted: Posted, first: bool) {
     if first {
         wake_event_loop(mtm);
     }
-    let left = until.saturating_duration_since(Instant::now());
-    if let Ok(when) = DispatchTime::try_from(left.min(PROOF_INTERVAL)) {
+    if let Some(delay) = proof_delay(Instant::now(), until)
+        && let Ok(when) = DispatchTime::try_from(delay)
+    {
         DispatchQueue::main()
             .after(when, move || run_on_main(again, false))
             .ok();
     }
+}
+
+fn proof_delay(now: Instant, until: Instant) -> Option<Duration> {
+    let wait = until
+        .saturating_duration_since(now)
+        .saturating_sub(PROOF_MARGIN);
+    (!wait.is_zero()).then_some(wait.min(PROOF_INTERVAL))
 }
 
 /// At quit, on main: closes every host panel synchronously, and drops every op still queued for

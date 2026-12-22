@@ -4,6 +4,7 @@ use nsh_core::element::{Runtime, create_root};
 use std::time::Instant;
 
 use super::*;
+use crate::platform::shell::chat::attach::Seen;
 
 #[test]
 fn a_settings_section_follows_the_selected_tab_to_each_host() {
@@ -256,7 +257,9 @@ fn a_task_named_before_browse_lists_it_reads_as_a_new_one() {
     let runtime = Runtime::default();
     let _entered = runtime.enter();
     let state = ViewState::new();
-    let hint = state.box_state(signal(true)).hint;
+    let hint = state
+        .box_state(signal(true), BoxEditor::new(state.editors()))
+        .hint;
     let open = |title: &str| {
         state.tasks.cards.set(Cards {
             open: Opened::Task {
@@ -298,7 +301,9 @@ fn each_address_gets_its_own_box_and_a_named_new_task_keeps_its() {
         group: None,
         stopped: None,
     };
-    let seat = state.box_state(signal(true)).seat;
+    let seat = state
+        .box_state(signal(true), BoxEditor::new(state.editors()))
+        .seat;
     let seat = move || seat.get_untracked();
     assert_eq!(seat(), 0);
     open(task(4));
@@ -379,7 +384,7 @@ fn a_sent_press_clears_the_last_refusal() {
         text: Text::TurnBusy,
     }));
     assert_eq!(state.refusal.get_untracked(), Some(Text::TurnBusy));
-    field.press();
+    field.press(Seen::default());
     let BoxInput::Press { source, .. } = take() else {
         panic!("the box pressed");
     };
@@ -663,6 +668,7 @@ impl<const WINDOW: bool> nsh_core::element::Component for Worded<WINDOW> {
             row: signal(None),
             targets: None,
         };
+        let end = HeaderEnd::mounted();
         typing_view::header(
             header.navigation,
             header.admitted,
@@ -670,7 +676,7 @@ impl<const WINDOW: bool> nsh_core::element::Component for Worded<WINDOW> {
             || Some(STATUS.into()),
             (|| false, || 0),
             |_, _| {},
-            host_controls(host, header, ViewState::new(), |_| {}, None),
+            host_controls(host, header, ViewState::new(), |_| {}, None, (None, end)),
         )
     }
 }
@@ -695,6 +701,7 @@ impl<const WINDOW: bool, const RTL: bool> nsh_core::element::Component for Sized
             row: signal(None),
             targets: None,
         };
+        let end = HeaderEnd::mounted();
         view()
             .size_full()
             .flex_col()
@@ -710,7 +717,7 @@ impl<const WINDOW: bool, const RTL: bool> nsh_core::element::Component for Sized
                 || Some(STATUS.into()),
                 (|| true, || 12),
                 |_, _| {},
-                host_controls(host, header, ViewState::new(), |_| {}, None),
+                host_controls(host, header, ViewState::new(), |_| {}, None, (None, end)),
             ))
     }
 }
@@ -956,6 +963,7 @@ impl<const WINDOW: bool> nsh_core::element::Component for Counted<WINDOW> {
             row: signal(None),
             targets: None,
         };
+        let end = HeaderEnd::mounted();
         view().size_full().flex_col().child(typing_view::header(
             header.navigation,
             header.admitted,
@@ -973,6 +981,7 @@ impl<const WINDOW: bool> nsh_core::element::Component for Counted<WINDOW> {
                 ViewState::new(),
                 |_| {},
                 None,
+                (None, end),
             ),
         ))
     }
@@ -1190,4 +1199,20 @@ fn a_click_on_the_host_button_leaves_the_keyboard_in_the_box() {
             "{label}: still a Tab stop"
         );
     }
+}
+
+#[test]
+fn pick_another_model_waits_for_a_chip_that_takes_a_press() {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let (root, ()) = create_root(|| {
+        let composer = signal(Composer::default());
+        let picks = picks(composer);
+        assert!(picks.get());
+        let mut read_only = Composer::default();
+        read_only.chip.read_only = true;
+        composer.set(read_only);
+        assert!(!picks.get());
+    });
+    root.dispose();
 }

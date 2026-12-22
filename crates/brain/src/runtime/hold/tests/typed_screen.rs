@@ -634,7 +634,8 @@ async fn hold_and_typed_captures_exclude_each_other() {
 }
 
 /// Stopping a pictured turn after its picture started its run, before the shell knew the run,
-/// stops that run. Mutation: drop the stop.
+/// stops that run. Taking back a later attached turn doesn't. Mutations: drop the stop; stop the
+/// run as the later turn is taken back.
 #[tokio::test]
 async fn stopping_a_typed_turn_stops_the_run_its_picture_started() {
     let scratch = Scratch::new("typed-screen-stop-run");
@@ -648,6 +649,8 @@ async fn stopping_a_typed_turn_stops_the_run_its_picture_started() {
     drop(link);
     let run = desk.brain.coordinator.typed_picture_run(0, 1);
     assert!(run.is_some());
+    assert_eq!(desk.brain.coordinator.current_run(), run);
+    desk.control(&ControlToBrain::WithdrawAttached { turn: 2 });
     assert_eq!(desk.brain.coordinator.current_run(), run);
     desk.control(&ControlToBrain::CancelPictured { through: 1 });
     assert_eq!(desk.brain.coordinator.current_run(), None);

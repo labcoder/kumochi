@@ -89,10 +89,13 @@ upward, rather than a hand-drawn path. Curves draw in along those samples; funct
 as 1/x use separate branches across a discontinuity. The model still supplies the values
 and ranges: Kumochi does not calculate the function or guarantee its mathematics.
 
-To take down one drawing or screen mark and keep the rest, open the typing panel and choose
+To take down one drawing or screen mark and keep the rest, open the typing panel on Chat and choose
 **Dismiss one…**. Point at it without clicking and press Enter, or Tab to the list and choose it
-there. The list also works while drawings move or are still being drawn; pointing needs a still
-picture. Esc closes the picker and dismisses nothing.
+there. The list names a drawing by its title, or by a number without one, then says where it is.
+Drawings in the same place also say which side they are on, or add a number. The list also works
+while drawings move or are still being drawn; pointing needs a still picture. Esc closes the picker and dismisses nothing.
+On a small screen at a large display scale, the button is an icon at the top of the panel. With
+very large text or a very narrow panel there is no room for it; Esc still clears everything there.
 
 Drawings appear on the main display, over your other windows. They never take focus or catch
 clicks, so the app underneath keeps working. While one is on screen, Esc clears it

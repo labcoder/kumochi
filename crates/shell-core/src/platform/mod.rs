@@ -112,6 +112,9 @@ pub(crate) struct ContainedWorker<'a> {
     pub(crate) memory: usize,
 }
 
+/// Whether this system can cap what a contained worker commits.
+pub(crate) const CAPS_WORKERS: bool = cfg!(windows);
+
 /// A started contained worker: its stdin and stdout, and what ends and reaps it.
 #[derive(Debug)]
 pub(crate) struct ContainedChild {

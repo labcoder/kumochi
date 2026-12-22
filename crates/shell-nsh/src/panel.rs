@@ -10,7 +10,9 @@ use std::time::{Duration, Instant};
 use async_channel::Sender;
 use kumochi_shell_core::presence::geometry::peek::RoundedRect;
 use kumochi_shell_core::presence::kumo::Mood;
-use kumochi_shell_core::presence::navigation::{Intent, Navigation};
+use kumochi_shell_core::presence::navigation::Intent;
+#[cfg(test)]
+use kumochi_shell_core::presence::navigation::Navigation;
 use kumochi_shell_core::presence::wanted::{Front, Landing, Tab};
 use nsh_core::JsonValue;
 use nsh_core::desktop::{
@@ -24,11 +26,14 @@ use nsh_core::element::{
 };
 
 use crate::platform::app;
+use crate::platform::box_editor::BoxEditor;
 use crate::platform::settings_view::Settings;
 use crate::platform::shell::{ANSWER, DockGeometry, NativeEvent, TypingAsk, TypingEvent, before};
 use crate::platform::shortcut::PairedLease;
 use crate::platform::surface_view::{Header, ViewState};
-use crate::platform::{ADOPTED, Os, PANEL_MARKER, Panels as _, Watch as _, typing_view};
+use crate::platform::{
+    ADOPTED, ComposerFocus, Os, PANEL_MARKER, Panels as _, Watch as _, typing_view,
+};
 use crate::ui::motion::Reveal;
 
 #[path = "panel/dismiss.rs"]
@@ -138,7 +143,7 @@ impl Arrival {
 /// What the foreground step came to.
 enum Acquired {
     /// What the UI thread reports for the opening.
-    Told(TypingEvent),
+    Told(TypingEvent, ComposerFocus),
     /// The dock confirmed a newer placement than the one the step was asked for.
     Replaced,
 }
@@ -176,6 +181,7 @@ pub(super) struct Panel {
     window_life: Cell<Option<u64>>,
     /// Its field, once its content rendered.
     field: Cell<Option<ElementRef>>,
+    editor: Cell<Option<BoxEditor>>,
     presentation: Option<(Reveal, Signal<Option<u64>>)>,
     mood: Option<Signal<Mood>>,
     settings: Option<Settings>,
@@ -242,6 +248,7 @@ impl Panel {
             arriving: RefCell::default(),
             window_life: Cell::default(),
             field,
+            editor: Cell::default(),
             presentation: reveal.map(|r| (r, signal(None))),
             mood,
             settings,
@@ -291,8 +298,8 @@ impl Panel {
                     self.tell(TypingEvent::Unstarted(opening));
                     return;
                 }
-                let (arrival, stopped) = self.begin_with_lease(opening, Instant::now(), shortcut);
-                self.back_tab.set(back);
+                let (arrival, stopped) =
+                    self.begin_with_lease(opening, Instant::now(), shortcut, back);
                 let due = arrival.due;
                 let waiting = Rc::clone(self);
                 self.root.run(|| {
@@ -370,7 +377,7 @@ impl Panel {
 
     #[cfg(test)]
     fn begin(&self, opening: u64, now: Instant) -> (Arrival, async_channel::Receiver<()>) {
-        self.begin_with_lease(opening, now, None)
+        self.begin_with_lease(opening, now, None, None)
     }
 
     fn begin_with_lease(
@@ -378,21 +385,19 @@ impl Panel {
         opening: u64,
         now: Instant,
         shortcut: Option<PairedLease>,
+        back: Option<Tab>,
     ) -> (Arrival, async_channel::Receiver<()>) {
         self.close_dismissal();
         self.retire_connections();
         self.stop_arrival();
-        self.back_tab.set(None);
+        self.back_tab.set(back);
         self.closing.set(None);
         self.fit.take();
         self.admission.set(Admission::Placing);
         if let Some((_, shown)) = self.presentation {
             shown.set(None);
         }
-        if let Some(header) = self.header.get() {
-            header.navigation.set(Navigation::default());
-            header.admitted.set(false);
-        }
+        self.reset_composer();
         let (stop, stopped) = async_channel::bounded(1);
         let arrival = Arrival {
             opening,
@@ -434,6 +439,7 @@ impl Panel {
         self.retire_connections();
         self.window_life.set(None);
         self.field.set(None);
+        self.editor.set(None);
         if let Some(header) = self.header.take() {
             header.admitted.set(false);
         }
@@ -503,6 +509,16 @@ impl Panel {
     }
 
     fn finish(&self, opening: u64, event: TypingEvent, now: Instant) {
+        self.finish_with_focus(opening, event, now, ComposerFocus::Request);
+    }
+
+    fn finish_with_focus(
+        &self,
+        opening: u64,
+        event: TypingEvent,
+        now: Instant,
+        focus: ComposerFocus,
+    ) {
         let Some(arrival) = self.arriving.borrow_mut().take_if(|a| a.opening == opening) else {
             return;
         };
@@ -513,14 +529,12 @@ impl Panel {
             self.tell(event);
             if let Some(header) = self.header.get() {
                 let back = self.back_tab.take();
-                if let Some(tab) = back {
-                    header.navigation.set(self.view.selected(Landing::Tab(tab)));
-                }
+                let tab = back.unwrap_or(Tab::Chat);
+                header.navigation.set(self.view.selected(Landing::Tab(tab)));
                 header.admitted.set(true);
-                if let Some(tab) = back {
-                    header.navigate(self.field.get(), self.view, |n| {
-                        n.choose(tab, Intent::Activated)
-                    });
+                if back.is_some() || focus == ComposerFocus::Deferred {
+                    let field = focus.early().is_none().then(|| self.field.get()).flatten();
+                    header.navigate(field, self.view, |n| n.choose(tab, Intent::Activated));
                 }
             }
         } else {
@@ -661,7 +675,7 @@ impl Panel {
                     })
                     .child(typing_view::composer_layer(
                         move || presentation.and_then(|(r, _)| r.composer_frame()),
-                        self.with_dismissal(life, self.bodies(life, field), Os::cursor),
+                        self.with_dismissal(self.bodies(life, field), Os::cursor),
                     )),
             )
     }
@@ -695,6 +709,10 @@ impl Panel {
         if self.window_life.get() != Some(life) || self.admission.get() != Admission::Focusing {
             return;
         }
+        self.confirm_focus(ComposerFocus::Request);
+    }
+
+    fn confirm_focus(self: &Rc<Self>, focus: ComposerFocus) {
         let Some(arrival) = self.arriving.borrow().clone() else {
             return;
         };
@@ -703,7 +721,7 @@ impl Panel {
         let due = arrival.due;
         let panel = Rc::clone(self);
         app::ask(
-            move || Some(arrival.live(Instant::now()) && Os::confirm_field(opening)),
+            move || Some(arrival.live(Instant::now()) && Os::confirm_field(opening, focus.early())),
             Some(due),
             self.root,
             move |answer| {
@@ -712,7 +730,7 @@ impl Panel {
                 } else {
                     TypingEvent::Refused(opening)
                 };
-                panel.finish(opening, event, Instant::now());
+                panel.finish_with_focus(opening, event, Instant::now(), focus);
             },
         );
     }
@@ -898,21 +916,30 @@ impl Panel {
         let due = arrival.due;
         let panel = Rc::clone(self);
         let gate = arrival.clone();
+        let field = self.early_composer();
         let task = move || {
             if Os::dock_busy() {
                 return None;
             }
             if !gate.live(Instant::now()) {
-                return Some(Acquired::Told(TypingEvent::Refused(opening)));
+                return Some(Acquired::Told(
+                    TypingEvent::Refused(opening),
+                    ComposerFocus::Deferred,
+                ));
             }
             match Placement::confirmed(opening) {
-                Some(current) if current == place => Os::show(opening).map(Acquired::Told),
+                Some(current) if current == place => {
+                    Os::show(opening, field).map(|(event, focused)| Acquired::Told(event, focused))
+                }
                 Some(_) => Some(Acquired::Replaced),
-                None => Some(Acquired::Told(TypingEvent::Refused(opening))),
+                None => Some(Acquired::Told(
+                    TypingEvent::Refused(opening),
+                    ComposerFocus::Deferred,
+                )),
             }
         };
         app::ask(task, Some(due), self.root, move |answer| {
-            let event = match answer.flatten() {
+            let (event, early) = match answer.flatten() {
                 Some(Acquired::Replaced) => {
                     if panel.admission.get() == Admission::Acquiring
                         && panel
@@ -925,19 +952,25 @@ impl Panel {
                     }
                     return;
                 }
-                Some(Acquired::Told(event)) => event,
-                None => TypingEvent::Refused(opening),
+                Some(Acquired::Told(event, focused)) => (event, focused),
+                None => (TypingEvent::Refused(opening), ComposerFocus::Deferred),
             };
             if event == TypingEvent::Activated(opening)
                 && arrival.live(Instant::now())
                 && panel.opening.get() == Some(opening)
                 && let Some(window) = panel.window.borrow().clone()
-                && let Some(field) = panel.field.get().filter(|f| f.node().is_some())
+                && panel.field.get().is_some_and(|f| f.node().is_some())
             {
                 panel.admission.set(Admission::Focusing);
                 panel.admit_input(&window);
-                field.blur();
-                field.focus();
+                if early == ComposerFocus::Request {
+                    if let Some(field) = panel.field.get() {
+                        field.blur();
+                        field.focus();
+                    }
+                } else {
+                    panel.confirm_focus(early);
+                }
                 // The dock may have moved on while the foreground was taken.
                 if !panel.fit.get().current() {
                     panel.shape(opening);

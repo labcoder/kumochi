@@ -12,6 +12,7 @@ use kumochi_shell_core::strings::Text;
 use nsh_core::StampedValue;
 use nsh_core::element::{Owner, Signal, Stored, create_root, signal, stored, untracked};
 
+use crate::platform::shell::chat::attach::Seen;
 use crate::platform::shell::chat::boxed::{BoxInput, BoxTold};
 use crate::platform::shell::chat::compose;
 
@@ -32,6 +33,12 @@ pub(crate) enum Phase {
     Gone,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DockKeys {
+    Unrestricted,
+    Landing(Option<SlotKey>),
+}
+
 /// One host's box: what its field shows and the source custody knows it at. Its state lives
 /// under its own owner, so it outlives the field that shows it long enough to leave (`unmount`).
 #[derive(Clone, Copy)]
@@ -41,6 +48,8 @@ pub(crate) struct BoxEditor {
     /// How many writes set the draft, from 1: the stamp that sends each one to its field, which
     /// reports with each edit the stamp it showed then (custody.md, "The write handshake").
     written: Signal<u64>,
+    dock_keys: Signal<DockKeys>,
+    first_dock_stamp: Stored<u64>,
     /// The words of each write since the field's last edit, by stamp: an edit made on an older
     /// stamp is merged from there onto the draft (`edited_at`).
     shown: Stored<Vec<(u64, String)>>,
@@ -54,6 +63,8 @@ pub(crate) struct BoxEditor {
     /// the draft the first of them was merged onto, until a write sets the draft. Each later edit
     /// under that stamp is merged from these again, so a key never moves the written words.
     anchor: Stored<Option<(u64, String, String)>>,
+    /// The words of the write the box applied last: late words are merged from them.
+    took: Stored<String>,
     id: Stored<Option<EditorId>>,
     /// Custody's source for the field, once `Entered` said it.
     at: Stored<Option<Source>>,
@@ -295,8 +306,11 @@ impl BoxEditor {
                 stored((0, String::new())),
                 stored(None),
                 stored(0),
+                stored(String::new()),
             )
         });
+        let (dock_keys, first_dock_stamp) =
+            owner.run(|| (signal(DockKeys::Unrestricted), stored(0)));
         let (
             draft,
             phase,
@@ -315,15 +329,19 @@ impl BoxEditor {
             seen,
             anchor,
             own_from,
+            took,
         ) = make;
         Self {
             draft,
             phase,
             written,
+            dock_keys,
+            first_dock_stamp,
             shown,
             seen,
             waited,
             anchor,
+            took,
             id,
             at,
             erased,
@@ -376,10 +394,10 @@ impl BoxEditor {
 
     /// Posts `input` made at the field's source and with its words, while it writes.
     fn post_at(self, input: impl FnOnce(Source, String) -> BoxInput) -> bool {
-        let at = self
-            .at
-            .get()
-            .filter(|_| self.phase.get_untracked() == Phase::Writes);
+        let at = self.at.get().filter(|_| {
+            self.phase.get_untracked() == Phase::Writes
+                && self.dock_allows(self.stamp(), Phase::Writes)
+        });
         if let Some(at) = at {
             self.post(input(at, self.draft.get_untracked()));
         }
@@ -492,7 +510,8 @@ impl BoxEditor {
     }
 
     /// Custody's write for this field. A conditional one lands only while the field is still at
-    /// its source; a clear also takes just the sent words off a field typed on since (B8).
+    /// its source; a clear also takes just the sent words off a field typed on since (B8), and late
+    /// words join what was typed since the write they name.
     fn apply(self, write: &Write, sent: Option<&str>) {
         let Some(at) = self.at.get() else {
             return;
@@ -526,6 +545,23 @@ impl BoxEditor {
                     }
                 }
             }
+            (Some(cond), None) if write.late => {
+                let words = (cond.editor == at.editor && cond.basis == at.basis)
+                    .then(|| {
+                        let ours = self.draft.get_untracked();
+                        self.took.with(|took| merged(took, &ours, &write.words))
+                    })
+                    .flatten();
+                match words {
+                    Some(words) => {
+                        let edits = u32::from(words != write.words.as_str());
+                        self.draft.set(words);
+                        self.write();
+                        Answer::Applied(Source { edits, ..fresh })
+                    }
+                    None => Answer::Declined(at),
+                }
+            }
             (Some(cond), None) if cond != at => Answer::Declined(at),
             _ => {
                 let words = self.waited.with(std::mem::take).into_iter().fold(
@@ -543,6 +579,7 @@ impl BoxEditor {
             }
         };
         if let Answer::Applied(source) = answer {
+            self.took.replace(write.words.as_str().to_owned());
             self.anchor.replace(anchor);
             self.left.replace(None);
             self.shows_left.set(false);
@@ -564,7 +601,61 @@ impl BoxEditor {
     // input batch with the click. Upgrade: let a waiting field take keys, which `edited_at`
     // already merges onto the takeover.
     pub(crate) fn hears(self) -> bool {
-        self.phase.get() == Phase::Writes || self.shows_left.get()
+        let editable = self.phase.get() == Phase::Writes || self.shows_left.get();
+        editable
+            && match self.dock_keys.get() {
+                DockKeys::Unrestricted => true,
+                DockKeys::Landing(slot) => slot.is_some_and(|slot| {
+                    self.slot_at(self.written.get(), self.phase.get()) == Some(slot)
+                }),
+            }
+    }
+
+    pub(crate) fn dock_opening(self, slot: Option<SlotKey>) {
+        self.dock_keys.set(DockKeys::Landing(slot));
+        if !untracked(|| self.hears()) {
+            self.write();
+        }
+        self.first_dock_stamp.replace(self.stamp());
+    }
+
+    pub(crate) fn dock_hears(self, slot: SlotKey) -> bool {
+        self.hears() && self.slot_at(self.stamp(), self.phase.get_untracked()) == Some(slot)
+    }
+
+    pub(crate) fn dock_admitted(self, slot: Option<SlotKey>) {
+        let DockKeys::Landing(landing) = self.dock_keys.get() else {
+            return;
+        };
+        if slot != landing {
+            self.dock_opening(slot);
+        }
+        if self.hears() {
+            let minimum = self.first_dock_stamp.get().max(self.own_from.get());
+            self.first_dock_stamp.replace(minimum);
+            self.dock_keys.set(DockKeys::Unrestricted);
+        }
+    }
+
+    fn slot_at(self, stamp: u64, phase: Phase) -> Option<SlotKey> {
+        let (left_stamp, left_slot) = self.left_stamp.get();
+        if phase == Phase::Gone || stamp < self.own_from.get() {
+            (stamp == left_stamp || phase == Phase::Gone && stamp == self.stamp())
+                .then_some(left_slot)
+                .flatten()
+        } else if stamp <= self.stamp() {
+            self.entered.get().map(|(slot, _)| slot)
+        } else {
+            None
+        }
+    }
+
+    fn dock_allows(self, stamp: u64, phase: Phase) -> bool {
+        stamp >= self.first_dock_stamp.get()
+            && match self.dock_keys.get_untracked() {
+                DockKeys::Unrestricted => true,
+                DockKeys::Landing(slot) => slot.is_some() && self.slot_at(stamp, phase) == slot,
+            }
     }
 
     /// Custody's fill: it lands only on a field still empty at its source, else it is declined and
@@ -596,6 +687,12 @@ impl BoxEditor {
     pub(crate) fn edited_at(self, text: &str, stamp: u64) -> bool {
         let newest = stamp == self.written.get_untracked();
         let phase = self.phase.get_untracked();
+        if !self.dock_allows(stamp, phase) {
+            if newest {
+                self.write();
+            }
+            return false;
+        }
         let (left_stamp, _) = self.left_stamp.get();
         let base = self.saw(stamp, text);
         if phase == Phase::Gone || stamp < self.own_from.get() {
@@ -681,9 +778,9 @@ impl BoxEditor {
 
     /// Enter, made on the write `stamp` names: a press only on the newest, so it never sends words
     /// the field didn't show; the field is being sent them.
-    pub(crate) fn submitted(self, stamp: u64) {
+    pub(crate) fn submitted(self, stamp: u64, seen: Seen) {
         if stamp == self.written.get_untracked() {
-            self.press();
+            self.press(seen);
         }
     }
 
@@ -694,7 +791,6 @@ impl BoxEditor {
     }
 
     /// The stamp of the box's newest write.
-    #[cfg(test)]
     pub(crate) fn stamp(self) -> u64 {
         self.written.get_untracked()
     }
@@ -726,12 +822,16 @@ impl BoxEditor {
             })
     }
 
-    /// Enter or Send, with words.
-    pub(crate) fn press(self) {
+    /// Enter or Send, with words, on the image the box shows.
+    pub(crate) fn press(self, seen: Seen) {
         if self.draft.with_untracked(|d| d.trim().is_empty()) {
             return;
         }
-        if self.post_at(|source, words| BoxInput::Press { source, words }) {
+        if self.post_at(|source, words| BoxInput::Press {
+            source,
+            words,
+            seen,
+        }) {
             self.editors.pressed.replace(self.id.get());
         }
     }

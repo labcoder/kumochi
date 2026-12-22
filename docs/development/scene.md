@@ -86,6 +86,21 @@ Points are logical pixels of the drawing's canvas, not of the overlay display.
 Anchors are `[x,y]` or `{"ref":"object-id"}`. Coordinates must be finite and
 within ±20,000. Chart data uses finite f64 values instead of coordinate-bounded
 numbers. Composed transforms and domain-specific ranges are admission checks.
+For a `line` or `arrow`, the quadratic's midpoint bows by `bend × length / 4`.
+At draw-tool intake, a magnitude above 2 would bow farther than half the span,
+so for two distinct points it is read as signed canvas pixels of bow instead.
+Intake then caps the fraction at ±1 (a quarter-span bow), also for references
+or coincident points where no length is available. Waypoints still take precedence.
+The stored record reader never reinterprets a bend.
+When a `line` or `arrow` references a shape, it starts or stops at the shape's
+outline, not its label or bounding box. Preparation trims the ends of the authored
+waypoint or bend path and aims arrowheads along the remaining stroke, just as
+diagram arrowheads end at their ports. If there is no visible segment between
+the attachments, or a plain line would become a single stroke shorter than
+three logical pixels, the original stroke stays visible. An arrow to a concave
+shape such as an L or U can still end at its bounds centre if the adjacent leg
+does not cross the outline. Other references keep their existing placement, and
+moving a shape later doesn't move its connector.
 Screen/capture anchors are absent, not ignored; a `highlight` or `callout` may also target a
 `{"box":[x,y,w,h]}`, as used by the screen surface below.
 
@@ -837,7 +852,7 @@ undoing a link, needs a remove and a new put (`shortcut:`, until someone asks fo
 ### Bounded Mermaid flowcharts
 
 `{"mermaid":{"in":"d","src":"flowchart LR\nA[Start] --> B[Done]"}}`
-adds a self-contained flowchart inside diagram `d`. The target may be declared later
+adds a flowchart inside diagram `d`. The target may be declared later
 in the same step, but it must be a diagram, not another container. The parser consumes
 the complete source, including its suffix; it never commits a valid prefix.
 
@@ -854,6 +869,18 @@ scope update its label and shape; explicitly shaped or labelled declarations in
 different scopes are refused. Bare membership mentions are references, not
 redefinitions. A quoted multiword header creates a fresh anonymous group; a quoted
 one-word header keeps its valid source id. Reopening a named group is unsupported.
+
+In a later step, a node id already live in `d` or its nested diagrams names the
+original box. A repeated label or shape does not change the box or move it into
+the new source. A link to it uses the nearest common diagram of its actual
+endpoints, like a plain edge without `in`. A link already live at the start of
+the step is skipped only when its ordered endpoints, arrowheads, stroke and
+current label all match. A stroke detached from either box by Stop is not a
+live link. Repeated new links in the same step stay separate.
+Each source checks at most 600 link pairs, including skipped ones, before or
+during fan-out. Other diagrams' ids, non-node ids and retired ids remain
+unavailable. Only new objects consume slots. The log retains
+the original source, so recovery resolves the same references in step order.
 
 Symbolic directions and BR, minimum-length links, edge ids, group endpoints,
 other shapes or heads, configuration, styling, interactions, HTML, entity codes,
@@ -1155,6 +1182,11 @@ used by the host painter. It is fallible and must return deterministic finite,
 nonnegative dimensions for the same text/style/wrapping inputs. Preparation calls it
 in deterministic order and rejects failed or invalid measurements atomically. No
 painter is implemented here.
+
+A finished flowchart in a chat answer is read and laid out here too, alone in a scene of its own.
+`LayoutState::resting` gives each item with its place at rest and `WideMeasure::lines` the lines a
+label was measured in, and `shell-core::mermaid_svg` writes them as an SVG
+([shell-nsh.md](shell-nsh.md#diagram-pictures)).
 
 ### Paint work
 
@@ -1703,7 +1735,16 @@ Inline defaults to downwards flow at the host's narrow width (360 logical pixels
 default); overlay defaults to rightwards flow. Explicit diagram direction and bounds
 win. Inline `begin.size` overrides host dimensions when present.
 
-A boxless diagram directly inside another diagram is a ranked cluster. Preparation
+A diagram can name a group with `{"diagram":{"id":"kitchen","title":"Kitchen"}}`.
+Its `title` is optional `Text` (up to 400 Unicode scalar values). It puts the
+same heading and frame as a Mermaid subgraph on the diagram's own handle, even
+when the group is empty. A diagram without a title stays unframed.
+
+A boxless diagram directly inside another diagram is a ranked cluster. So is a
+titled boxless diagram at the root, where it ranks beside ungrouped nodes.
+Adding a title to such a root can move hand-placed shapes inside it, while
+coordinates outside the group stay put. Give the diagram an explicit `box` to
+keep its contents out of automatic group placement. Preparation
 measures its nodes, edges, child clusters and preplaced containers before placing it
 among its parent's nodes and other clusters;
 boxed nested diagrams keep their explicit placement. Unspecified directions inherit
@@ -1721,7 +1762,6 @@ budget. Incremental additions keep earlier node rectangles and cluster placement
 stable; a cluster can grow into its siblings or off-screen on a later step because
 it neither moves nor glides to bring new contents into view. Moving siblings would
 also require rebuilding their cached edge anchors and cross-object references.
-Groups have no frame or label in the plain diagram vocabulary.
 New text, shapes, lines, paths, highlights and callouts inside a cluster contribute
 to its ranked size in a step that places the cluster or adds a node to it, when all
 their anchors are absolute or refer to placed objects strictly inside its subtree.
@@ -1734,8 +1774,14 @@ placement. References to the cluster itself, its ancestors, siblings or outside
 objects are also drawn late, so they do not contribute to its ranked size. Keep
 cached cross-group anchors until a motion-owned reflow policy can replace them.
 Changed objects retain the later-growth behavior above.
-Private Mermaid group titles reserve the band described above before parent ranking;
-their text belongs to the group handle, not a synthetic child.
+Plain titles and private Mermaid group titles reserve the same band before parent
+ranking. In an explicit `box`, placement makes room for the band above the nodes.
+Adding a node later recomputes the frame from the contents, not the old frame.
+
+Stored steps are JSON. A missing `diagram.title` reads as none and stays omitted
+on write, so untitled diagrams keep their old representation. Older builds reject
+a present `title` as an unknown field; on recovery they skip and clear that scene.
+Neither the layout version nor the drawing record version changes.
 
 RL and BT mirror the initial rank coordinates along the inherited right/down axis.
 A nested group that declares its own direction replaces both the axis and its reversal;
@@ -1860,8 +1906,8 @@ placement and making extra routing room are deferred until after D1. Collision
 avoidance is for resting geometry, not crossings introduced by later animation.
 The pass revisits every label, so its cost grows quadratically with label count; add a spatial index when any legal scene's measured preparation exceeds 50 ms or preparation appears on the critical path in the M2 or B9 gates.
 
-After the label pass, check unlabelled strokes against unrelated node bounds in
-resting world space, including across groups. A blocked stroke can shift its
+After the label pass settles ports, check strokes against unrelated node bounds
+in resting world space, including labelled strokes and links across groups. A blocked stroke can shift its
 quadratic control point without moving either port. Each of the 16 drawn segments
 contributes a blocked interval of offsets for each node it can reach along that
 axis. Check the nearest clear offset on either side, on the stroke's dominant
@@ -1870,11 +1916,19 @@ limit in the edge's space; unaligned and cross-group links get three minimum ran
 gaps in world space. A skipped-rank sibling bow that still intersects a node is
 retried from the ordinary stroke, so either side can use the full gap. Only commit
 a route with clear heads and valid bounds; late paths don't change the already
-ranked group frames. Keep the ordinary stroke when a retry cannot clear it or the
-final motion envelope rejects the retry; other late detours roll back to their
-previous stroke. Labelled strokes,
-group frames, title bands, and crossings that only appear during animation
-are outside this pass.
+ranked group frames. Place chips on changed strokes using the same samples and
+spacing, with chips on untouched strokes already reserved. If a retry cannot
+clear the stroke or the final motion envelope rejects it, the ordinary stroke
+and its original chip placement stay together. Group frames, title bands, and
+crossings that only appear during animation are outside stroke clearance.
+
+An unrelated root mark without new 2D motion does not redo arrow
+routing when the graph, its resting poses, and its contained items are unchanged.
+Preparation keeps the previous curves and chips and the group frames measured
+before late detours; it still validates the new picture. A cut, changed routing
+input, or new 2D motion sends the drawing through routing and label placement
+again. After validation, an edge whose final item is unchanged shares the old
+geometry instead of being sent as a replacement.
 
 The host paints `Frame::paint_items()` batches in order: ordinary geometry first,
 then edge-label chips and text. This allocation-free iterator keeps a later edge

@@ -161,8 +161,9 @@ mod tests {
     }
 
     /// The caller reads a child that never writes, and the job refuses to be ended, so only
-    /// closing its last handle ends the child and lets go of the pipes. Mutation: a failed end
-    /// keeps the job.
+    /// closing its last handle ends the child and lets go of the pipes. The failed end still leaves
+    /// the job refusing starts. Mutations: a failed end keeps the job; `Job::terminate` refuses
+    /// starts only once Windows has ended the job.
     #[test]
     fn a_job_that_cant_be_ended_is_closed_under_a_blocked_reader() {
         use std::io::Read as _;
@@ -174,10 +175,12 @@ mod tests {
 
         let job = Job::limited(4).expect("the job");
         let job = job.without_terminate().expect("the handle");
-        assert!(job.terminate().is_err(), "the job refuses");
         let arg = format!("--exact {SILENT} --ignored --nocapture silent-child");
         let exe = std::env::current_exe().expect("test executable");
         let (process, pipes) = Job::spawn_piped(&exe, &arg, &[&job]).expect("the child starts");
+        assert!(job.terminate().is_err(), "the job refuses");
+        let later = Job::spawn_piped(&exe, &arg, &[&job]).expect_err("refused");
+        assert_eq!(later.to_string(), "the job was shut down");
         let end = super::Ender::new(job, process);
         let started = Instant::now();
         let stop = Stop {

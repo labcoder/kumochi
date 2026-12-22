@@ -18,6 +18,7 @@ use kumochi_shell_core::strings::Text;
 use kumochi_shell_core::custody::{self, Heard, Offer, Pane, SlotKey, Source, Veto, Why};
 
 use super::super::{Next, Owed, Scenes, Shell};
+use super::attach::{AttachInput, ImageShown, Seen};
 use super::boxed::{BoxInput, BoxTold, Boxes};
 use super::canned::{Canned, Issuer};
 use super::model::ChipTarget;
@@ -43,6 +44,15 @@ pub(crate) enum Input {
         )
     )]
     ScreenCheck(bool),
+    /// The picture button and the image's chip.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "the view presses it once the box draws the button (OSC-857)"
+        )
+    )]
+    Attach(AttachInput),
     /// A box mounted as an input custody editor.
     Box(BoxInput),
 }
@@ -54,6 +64,7 @@ impl fmt::Debug for Input {
             Self::Stop(stop) => f.debug_tuple("Stop").field(stop).finish(),
             Self::Pick(input) => f.debug_tuple("Pick").field(input).finish(),
             Self::ScreenCheck(on) => f.debug_tuple("ScreenCheck").field(on).finish(),
+            Self::Attach(input) => f.debug_tuple("Attach").field(input).finish(),
             Self::Box(input) => f.debug_tuple("Box").field(input).finish(),
         }
     }
@@ -130,6 +141,8 @@ pub(crate) struct Composer {
     pub(crate) slot: Option<(SlotKey, Pane)>,
     /// Why that slot holds an unsent item, shown with Restore.
     pub(crate) held: Option<Why>,
+    /// That slot's image and the picture button; none where no image can be attached.
+    pub(crate) image: Option<ImageShown>,
 }
 
 /// What ends the message box's second row.
@@ -142,6 +155,11 @@ pub(crate) enum Trailing {
 }
 
 impl Composer {
+    /// The image this shows, as a press made on it carries it.
+    pub(crate) fn seen(&self) -> Seen {
+        self.image.as_ref().map_or_default(ImageShown::seen)
+    }
+
     /// Stop while this chat's turn works; otherwise the keys until the box holds words, then Send.
     pub(crate) fn trailing(&self, draft: &str) -> Trailing {
         if self.working {
@@ -184,6 +202,7 @@ impl fmt::Debug for Composer {
             .field("chip", &self.chip)
             .field("slot", &self.slot)
             .field("held", &self.held)
+            .field("image", &self.image)
             .finish()
     }
 }
@@ -315,6 +334,7 @@ impl Shell {
             }
             Input::Pick(input) => self.pick(pick::PickAt::Chat, input),
             Input::ScreenCheck(on) => self.tick_screen(on),
+            Input::Attach(input) => self.attach_input(input),
             Input::Stop(_) | Input::Box(_) => {}
         }
     }
@@ -590,8 +610,7 @@ impl Shell {
         if m.visit.is_none() {
             m.compose.picker = None;
         }
-        let open = self.open_session().map(|session| session.generation());
-        m.box_settle(open);
+        m.box_settle(self.session.as_ref().map(Session::generation));
         m.canned_settle();
     }
 
@@ -613,6 +632,7 @@ impl Shell {
             custody::Shown::Detail(slot) => Some(slot),
             custody::Shown::Overview => None,
         };
+        let image = slot.and_then(|slot| m.image_shown(slot, &backing));
         let custody = &m.compose.boxes.custody;
         let (slot, held) = (
             slot.map(|slot| (slot, custody.pane())),
@@ -640,6 +660,7 @@ impl Shell {
             ),
             slot,
             held,
+            image,
         };
         let told = std::mem::take(&mut m.compose.told);
         // Told again on each visit, so no box shows what was true before it was hidden.
@@ -679,6 +700,9 @@ impl Shell {
             ..self.attach_now(&m)
         };
         let attached = &mut m.compose.attached;
+        if let Some((id, attach::Shown::Preparing)) = attached.shown(slot) {
+            attached.remove(slot, id);
+        }
         let over = attached.shown(slot).map(|(id, _)| id);
         let id = attached.pick(slot, over, &now).expect("a file window");
         let file = attach::Picked::File(std::path::Path::new("chart.png"));

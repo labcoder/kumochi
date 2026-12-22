@@ -7,7 +7,7 @@ use std::rc::Rc;
 use crate::platform::box_editor::{BoxEditor, Phase};
 use crate::platform::shell::chat::compose::{self, Composer, Trailing};
 use crate::ui::{
-    button::{Kind, action_button, compact},
+    button::{COMPACT_ICON, Kind, action_button, compact},
     control::{Pressable, clear},
     focus::keep_focus,
     keycap::keycap,
@@ -25,11 +25,12 @@ use kumochi_shell_core::presence::wanted::Tab;
 use kumochi_shell_core::strings::{Strings, Text};
 use nsh_base::{tab, tabs, theme};
 use nsh_core::desktop::{WindowAttributes, WindowFrameStyle};
+use nsh_core::element::desktop::current_window;
 use nsh_core::element::{
     Accessible, ComponentBuilder, Element, ElementRef, FontWeight, Interactive, IntoElement,
     IntoElements, Memo, ParentElement, SharedString, Signal, Styled, View, after_render, cleanup,
     computed, dynamic, effect, element_ref, font_scale, px, reduce_motion, request_animation_frame,
-    stored, text, untracked, view, when,
+    signal, stored, text, untracked, view, when,
 };
 use nsh_core::overlay::Placement;
 use nsh_core::{LiveRegion, PressEvent, StampedEdit, SubmitBehavior};
@@ -218,6 +219,71 @@ fn count_slot(count: impl Fn() -> u32 + Copy + 'static) -> impl IntoElement {
         .child(when(move || count() > 0, move || count_chip(count)))
 }
 
+/// The height from which a host has room for a second row under its header's first.
+const TALL: f32 = 240.0;
+const HEADER_GAP: f32 = 12.0;
+pub(crate) const ICON_GAP: f32 = 8.0;
+
+/// What stands at the end of a host's header.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum EndShows {
+    /// The host's button in words. The panel's Dismiss one… has a row of its own.
+    Words,
+    /// Icons in a short panel: Dismiss one…, then the host's button.
+    BothIcons,
+    DismissIcon,
+    Nothing,
+}
+
+/// The end of the header, by the size of the window it is in. The app's `window()` is another
+/// window's.
+#[derive(Clone, Copy)]
+pub(crate) struct HeaderEnd {
+    /// How wide Kumo's place and the tabs are.
+    lead: Signal<f32>,
+    tall: Memo<bool>,
+    pub(crate) shows: Memo<EndShows>,
+}
+
+impl HeaderEnd {
+    /// For the window that is rendering.
+    pub(crate) fn mounted() -> Self {
+        let window = current_window();
+        let content = computed(move || window.state().map(|state| state.content_bounds.size));
+        let tall = computed(move || content.get().is_none_or(|size| size.height >= px(TALL)));
+        let lead = signal(f32::INFINITY);
+        let shows = computed(move || {
+            let Some(size) = content.get().filter(|_| !tall.get()) else {
+                return EndShows::Words;
+            };
+            let room = size.width.0 - 2.0 * header_side().0 - lead.get() - HEADER_GAP;
+            // shortcut: the tabs leave no room for an icon in a panel under about 335 points wide
+            // (410 at 150% text), so nothing there dismisses one drawing alone. The tray menu has
+            // the host's button.
+            if room >= 2.0 * COMPACT_ICON + ICON_GAP {
+                EndShows::BothIcons
+            } else if room >= COMPACT_ICON {
+                EndShows::DismissIcon
+            } else {
+                EndShows::Nothing
+            }
+        });
+        Self { lead, tall, shows }
+    }
+
+    /// For a host whose button keeps its words at any height.
+    pub(crate) fn in_words(self) -> Self {
+        Self {
+            shows: computed(|| EndShows::Words),
+            ..self
+        }
+    }
+
+    fn icons(self) -> bool {
+        self.shows.get() != EndShows::Words
+    }
+}
+
 /// The panel's header: Kumo's place (the overlay draws him there), the Chat, Tasks and Settings
 /// tabs as one switch, and Kumo's state word. Its tabs take no input until `admitted`, so nothing
 /// can take the focus from the field before the opening is confirmed in front.
@@ -231,7 +297,13 @@ pub(crate) fn header(
         impl Fn() -> u32 + Copy + 'static,
     ),
     choose: impl Fn(Tab, Intent) + Clone + 'static,
-    (leading, status, action): (impl IntoElement, View, impl IntoElement),
+    (leading, status, dismiss, action, end): (
+        impl IntoElement,
+        View,
+        Option<View>,
+        impl IntoElement,
+        HeaderEnd,
+    ),
 ) -> impl IntoElement {
     // The word lies over the status's space, so it has no width of its own: it is cut, down to
     // nothing, before anything wraps, and it wraps only with the host's button.
@@ -249,6 +321,8 @@ pub(crate) fn header(
                 .right(px(0.0))
                 .flex_row()
                 .items_center()
+                // The icons' room counts no gap, so the word keeps its own.
+                .style_with(move |s| if end.icons() { s.pe(px(HEADER_GAP)) } else { s })
                 .child(
                     text(move || word().unwrap_or_default())
                         .flex_shrink(1.0)
@@ -264,18 +338,18 @@ pub(crate) fn header(
         .flex_row()
         // shortcut: default text, and a host under 240 points tall, keep one row, so a first
         // waiting task never adds one; a dock too narrow for it clips the host's button.
-        .style_with(|s| {
-            if font_scale() > 1.0 && nsh_core::element::window().height >= px(WRAP_FROM) {
+        .style_with(move |s| {
+            if font_scale() > 1.0 && end.tall.get() {
                 s.flex_wrap()
             } else {
                 s
             }
         })
         .items_center()
-        .gap_x(px(12.0))
+        .gap_x(px(HEADER_GAP))
         .min_h(header_height)
         .flex_shrink_0()
-        .px(|| px(theme().number(Size::PadPanel.token()).unwrap_or(16.0)))
+        .px(header_side)
         // Two items, so there is never a third row: Kumo's place with the tabs, then the word
         // with the button. The first holds its row at the header's height, where the overlay
         // draws Kumo.
@@ -284,6 +358,12 @@ pub(crate) fn header(
                 .flex_row()
                 .items_center()
                 .gap(px(12.0))
+                // A header that isn't laid out, as under the picker, keeps its last width.
+                .on_layout(move |frame: &nsh_core::Bounds<nsh_core::Points>| {
+                    if frame.size.width > px(0.0) {
+                        end.lead.set(frame.size.width.0);
+                    }
+                })
                 .child(view().h(header_height).justify_center().child(leading))
                 .child(section_tabs(
                     navigation,
@@ -300,8 +380,15 @@ pub(crate) fn header(
                 .self_stretch()
                 .flex_row()
                 .items_center()
-                .gap(px(12.0))
+                .style_with(move |s| {
+                    if end.icons() {
+                        s
+                    } else {
+                        s.gap(px(HEADER_GAP))
+                    }
+                })
                 .child(status)
+                .children(dismiss)
                 .child(action),
         )
 }
@@ -356,9 +443,6 @@ fn count_chip(count: impl Fn() -> u32 + 'static) -> impl IntoElement {
         )
 }
 
-/// The host height from which the header may take a second row and leave the box its room.
-const WRAP_FROM: f32 = 240.0;
-
 fn attention_dot() -> impl IntoElement {
     view()
         .absolute()
@@ -378,6 +462,11 @@ const TABS: [(Tab, Text); 3] = [
     (Tab::Tasks, Text::Threads),
     (Tab::Settings, Text::Settings),
 ];
+
+/// The room at each side of the header and of the row under it.
+pub(crate) fn header_side() -> nsh_core::Points {
+    px(theme().number(Size::PadPanel.token()).unwrap_or(16.0))
+}
 
 pub(crate) fn header_height() -> nsh_core::Points {
     px(theme().number(Size::Header.token()).unwrap_or(60.0))
@@ -659,7 +748,7 @@ fn field_input(
             })
             .on_stamped_submit(move |edit: &StampedEdit| {
                 if admitted.get_untracked() {
-                    editor.submitted(edit.stamp);
+                    editor.submitted(edit.stamp, composer.with_untracked(Composer::seen));
                 }
             })
             .on_key_press({
@@ -787,7 +876,7 @@ fn send_row(
     })
     .on_press(move || {
         if shows(Trailing::Send)() && sendable() {
-            editor.press();
+            editor.press(composer.with_untracked(Composer::seen));
         }
         field.focus();
     });
@@ -1075,7 +1164,13 @@ mod tests {
                         n.choose(tab, intent);
                     });
                 },
-                (view().w(px(40.0)), view(), view()),
+                (
+                    view().w(px(40.0)),
+                    view(),
+                    None,
+                    view(),
+                    HeaderEnd::mounted(),
+                ),
             )
         }
     }
@@ -1188,7 +1283,13 @@ mod tests {
                 || None,
                 (|| false, || N),
                 |_, _| {},
-                (view().w(px(40.0)), view(), view()),
+                (
+                    view().w(px(40.0)),
+                    view(),
+                    None,
+                    view(),
+                    HeaderEnd::mounted(),
+                ),
             )
         }
     }

@@ -153,21 +153,31 @@ source it left at and posts each such edit as `late(source, words)`, its whole f
 The slot remembers its last writer's leave and the generation that leave left it at, but only when the
 leave parked that field's own snapshot. A leave at a write's source parks what that write makes (a
 clear's nothing, a carrying write's item), and one at a waiting permit's source hands the words to the
-permit; then the field's text isn't the draft, so the slot keeps no record and takes no late words. It
-takes late words only from the recorded source, with more edits than any it took, while it still stands
-at that generation:
+permit; then the field's text isn't the draft, so the slot keeps no record and takes no late words. The
+exception is a late write's source on a field typed on since: late words merge only in the field, so
+its own snapshot is parked and recorded, and the late write's words are lost. It takes late words
+only from the recorded source, with more edits than any it took, while it still stands at that
+generation:
 
 - with no writer, they replace the parked words and move the generation;
 - while the takeover of those words is still out, they replace its words, and once it is applied a
-  write conditional on the taker's fresh source follows;
-- once the taker applied its takeover, that conditional write goes out at once.
+  late write conditional on the taker's fresh source follows;
+- while a late write is out, they wait for its answer, the newest whole field only: applied, they
+  follow it as the next late write; declined, they're dropped;
+- once the taker applied its takeover, a late write goes out at once, unless a press waits to send:
+  merged in, the late words would bring back the sent ones, so they're dropped.
 
-Each applied late write moves the generation the next late edit waits on. Anything else changes nothing:
-a taker that typed declines the write, and a later send, write or leave moves the slot past the leave. So
-late words never reach another conversation's draft, never replace newer typing, and never bring back
-sent words or replace words coming home. A key the taker typed before the late write showed
-in its field is made on an older stamp, so it joins the late words ("The write handshake"). Shortcuts: keys typed while a late write is out, or after a leave that
-kept no record, are lost; queue or merge them if that bites.
+A write marked `late` lands on a taker still at the generation its source names, typed on since or
+not: the box merges the late words onto its draft from the words of the write it applied there, as it
+merges an old-stamp edit, and declines only where both changed the same words. It answers where its
+field then stands, so the next late write names that. Each applied late write moves the generation the
+next late edit waits on. Anything else changes nothing: a later send, write or leave moves the slot
+past the leave. So late words never reach another conversation's draft, never replace newer typing, and
+never bring back sent words or replace words coming home. A key the taker typed before the late write
+showed in its field is made on an older stamp, so it joins the late words ("The write handshake").
+Shortcuts: keys typed while another write is out or a press waits, after a leave that kept no record,
+or in a late write a taker that typed leaves before applying, are lost; queue or merge them if that
+bites.
 
 ~~~mermaid
 sequenceDiagram
@@ -180,7 +190,7 @@ sequenceDiagram
   Note over P: the leave's source, newer, slot still where the leave left it
   B->>P: answered(Applied(fresh))
   P->>B: Write { if_at: fresh, "hello, late" }
-  Note over B: applies only while untouched since its takeover
+  Note over B: merged onto what it typed since its takeover
 ~~~
 
 A move to another conversation makes NativeShell's field again (`BoxState::seat`), and NativeShell
@@ -189,6 +199,12 @@ moves, its editor leaves while the old field still listens and still takes keys,
 next display frame, a turn of the engine after that commit, is the field made again, with the
 editor entering the new slot and taking the focus (`typing::field`, `typing::focus_box`). A key the
 old field hears until then is late words for the draft it left.
+
+Reopening a dock is different from leaving an active box: keys on arrival belong to the chosen
+landing, not the editor retained by the hidden dock. Until the admitted box shows that slot, only
+stamped words already belonging to it can be edited. A landing without a composer keeps the old
+box read-only. The opening's stamp floor also keeps keys already queued for the other draft from
+becoming late words or a send after the dock is shown.
 
 ~~~mermaid
 sequenceDiagram
@@ -230,8 +246,9 @@ already merges.
   that stamp showed, and send the draft again over it. Take Enter only on the newest stamp.
 - Post an edit a field hears after its editor left as `late`, from the source it left at with one more
   edit each time, until a write lands; change nothing of the field's own draft.
-- Apply a conditional write only while the field is still at its source. A box's clear also lands on a
-  field typed on since the press: one emptied after that source and retyped keeps the new draft whole;
+- Apply a conditional write only while the field is still at its source. A late one also lands on a
+  field typed on since at the same generation, merged from the words of the write applied there. A
+  box's clear also lands on a field typed on since the press: one emptied after that source and retyped keeps the new draft whole;
   otherwise, while it still begins with the sent words, the clear takes those off and keeps the rest.
   Any other field declines.
 - Post a `Resume` for a `Ticket` only from the editor that pressed, with its current source and words.
@@ -284,7 +301,7 @@ another slot's claim.
 
 The image that will go with a conversation's next typed message is `attach::Attachments`
 (`shell-core/src/attach/pending.rs`), beside custody and keyed by the same `SlotKey`. Dormant: no view
-picks one while `ATTACH_IMAGES` is off, and the link can't send one yet.
+draws its button yet, and `ATTACH_IMAGES` is off.
 
 ~~~mermaid
 stateDiagram-v2
@@ -307,13 +324,18 @@ press and write checks it against a fresh `Context`:
 | Now | The image | A press |
 |---|---|---|
 | the same pair, account and model | ready | `Attached` |
-| the model is unanswered, a default write is out, no catalog lists it, its account is changing or its key unconfirmed, or another conversation shows | kept | kept: not ready |
-| another model, or none | wiped, with a line | kept: choose |
+| its own file window is open | as it was | kept: finish choosing, also without an image |
+| the model is unanswered, a default write is out, no catalog lists it, the brain hasn't said whether it takes an image, its account is changing or its key unconfirmed, or another conversation shows | kept | kept: not ready |
+| another model, none, or one that takes no image | wiped, with a line | kept: choose |
 | another pair, or none | wiped, with a line | kept: choose |
 | `account_revision` moved | every conversation's wiped, with a line | kept: choose |
 | a check found another Anthropic key, or none | every one picked for the old key wiped, with a line | kept: choose |
 | its conversation was deleted or erased | wiped, no line | — |
 
+- **A press sends what its box showed.** Each box press carries `Seen`: the image the box showed and what
+  a press on it would have been. `press_kind` compares it with the image now: a refusal the box showed
+  stays refused though the image has become ready since, and a press on an image that went, came or
+  changed is refused (`AttachOther`). Neither ever goes as plain words.
 - **`account_revision` is not `choice_revision`.** The second also rises for an effort change, another
   chat's model and hold-to-talk off, none of which changes who gets the image. The link counts the first
   only for an erase and the account and connection operations that could (`changes_account`). A model or
@@ -322,6 +344,22 @@ press and write checks it against a fresh `Context`:
   for, but the shell lists the old account's models until the brain answers. So `Recipient::of` names no
   model until `Connections::settled` says the account works with no change asked for, running or
   unconfirmed, and no image can be picked for it or go to it meanwhile.
+- **A sent image follows the same rule.** A change queued before the brain answers the turn takes it back
+  first (ipc.md, "Attached images"), which isn't a Stop. The words come home once as not sent, whether the
+  brain refuses the turn or its run had begun and then lost the image unsent (`ImageUnavailable`), and the
+  box asks for an image again.
+- **Picking takes three steps, each named by the image's id** (`shell-nsh/src/shell/chat/attach.rs`). The
+  picture button asks (`AttachInput::Choose`), and the pump opens at most one file window in the app
+  (`Next::PickImage`), and none while an image is being prepared in any conversation. Its answer comes back
+  as `NativeEvent::ImagePicked`: a cancelled one changes nothing, and a file replaces the chip and is read
+  and sealed off the pump's thread (`Next::SealImage`, then `ImageSealed`). A file isn't read if the
+  connection, account or model changed while its window was open, even if it changed back. An answer for an
+  image that has gone does nothing. A replaced, removed or wiped image cancels its seal, which ends the
+  reader and the worker.
+- **What the box draws is `ImageShown`** in the pump's `Composer`: the chip, whether a file window is open,
+  why the button is off (`NoPick`) and what a press of Send would be. It is none unless
+  `Attachments::offered`, which needs `ATTACH_IMAGES` and a system that caps the sealing worker's memory
+  (`CAPS_WORKERS`, Windows only today).
 - **A key check changes no account.** An inconclusive one keeps the last model list, but the brain takes
   no image until one succeeds, so the image waits. The view names the key it found by its revision, and
   only another key, or none, wipes it. The check still revokes held input.
@@ -333,6 +371,9 @@ press and write checks it against a fresh `Context`:
   goes or is replaced. It closes a question and an undecided press, and recalls a permit already given
   (`Custody::recalled`), so a send waiting for speech to end or for its cover goes back unsent and its
   words stay in the field.
+- **The write takes the image last.** `Attachments::send` offers it to the write, and it leaves its
+  conversation only once the link has queued it with its words (`LinkHandle::send_attached`). A send the
+  runs or the link refuse leaves both where they were.
 - **One attached send a pair.** The brain holds one image until its run takes it and refuses a second, so
   another attached press on that pair is `Kept(Busy)`, in any conversation, until the first is named.
 - **No replacement.** `ReplaceTask` carries no image, so an attached press that would ask is refused.
@@ -437,9 +478,12 @@ NativeShell's chat model (`shell/chat/boxed.rs`) wires custody in and decides no
 
 - A run state for the open session becomes a `Heard` only through `Runs::heard`, the one owner of which
   failure brings words home (`UNKEPT` as `Unkept`, `RECONNECT` as `SignIn`, any other end as `Other`).
-- Every settle calls `box_settle(open)`, which first gives back any permit the pump dropped untaken, then
-  calls `paired(open)` with the open session's generation: whatever custody holds on any other pair comes
-  home as delivery unknown, so the order a close and a new `Connected` are heard in doesn't matter.
+- Every settle calls `box_settle(pair)`, which first gives back any permit the pump dropped untaken, then
+  calls `paired(pair)` with the generation of the session the shell still has: whatever custody holds on
+  any other pair comes home as delivery unknown. A dead pair's session closes, and wakes the pump, before
+  the link's loss is heard, and the brain's last frames can still be queued then. So a closed session
+  stays the shell's until `LinkEvent::State`, a new `Connected` or the shell's own end of the pair, and a
+  hold on it isn't ended before `Shell::hold_lost` can give its words back.
 - A permit's frame goes only while `Runs` still targets the permit's thread on the permit's pair, through
   `Runs::submit_claimed`; then `sent` takes the words. A refused frame and a box's press while a card's
   reply holds the target give the permit back through `unsent`, which frees the slot. A permit waiting on the

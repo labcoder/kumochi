@@ -47,7 +47,7 @@ pub use mesh::{Layer, Mesh, Piece, Vertex};
 #[cfg(test)]
 pub(crate) use platform::Timer;
 pub use platform::{HOSTS, retire_all};
-pub(crate) use platform::{Raster, Shaper, Signal, Weight};
+pub(crate) use platform::{RETIRE_PROOF_GRACE, Raster, Shaper, Signal, Weight};
 #[cfg(all(test, windows))]
 pub(crate) use platform::{
     Visual, Window, Woke, dispatch, join, leave, probe, read_source, refresh, wait,
@@ -56,6 +56,8 @@ pub(crate) use platform::{
 pub(crate) use show::Geometry;
 pub use show::Outcome;
 pub(crate) use show::Show;
+#[cfg(all(test, windows))]
+pub(crate) use thread::RETIRE_WAIT;
 pub(crate) use thread::run;
 #[cfg(all(test, windows))]
 pub(crate) use thread::{HIDDEN, HOOK, NO_IMAGE, RELEASED, Step, TRACE, count};

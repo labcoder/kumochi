@@ -19,8 +19,8 @@ use nsh_core::canvas::{LineCap, LineJoin};
 use nsh_core::element::{
     AccessibilityRole, AccessibilityState, Accessible, AnyElement, ComponentBuilder, Element,
     ElementRef, FontWeight, Interactive, IntoElement, IntoReactive, Memo, Painter, ParentElement,
-    SharedString, Signal, Styled, TextUpdate, View, append_text, canvas, cleanup, color, computed,
-    effect, element_ref, px, relative, signal, text, view, when,
+    SharedString, Signal, Styled, TextUpdate, View, canvas, cleanup, color, computed, effect,
+    element_ref, px, relative, signal, text, view, when,
 };
 use nsh_core::geometry::{bounds, point, size};
 use nsh_core::{LiveRegion, PointerEvents};
@@ -30,9 +30,12 @@ use super::{Conversation, Input, IssueRow, List};
 use crate::platform::shortcut::keys_heard;
 use crate::ui::button::{Kind, compact, compact_link_with_confirmation};
 use crate::ui::control::focus_ring;
-use crate::ui::text::body;
+use crate::ui::text::{body, tooltip};
 use crate::ui::theme::{Size, Tone, length};
 use std::rc::Rc;
+
+#[path = "writing.rs"]
+mod writing;
 
 /// The group a message's row makes, so its Copy shows under the pointer anywhere on the row.
 const MESSAGE: &str = "message";
@@ -170,7 +173,9 @@ fn message(list: List, assistant: &str, key: RowKey, row: Row) -> View {
     let source = body.filter(|_| !mine);
     let rich = source.map(answer::document);
     let focus = signal(0_u64);
-    let name = names(&strings, speaker, writing, rich, body, focus, current);
+    let pictures = signal(std::collections::BTreeMap::new());
+    let spoken = rich.map(|document| (document, pictures));
+    let name = names(&strings, speaker, writing, spoken, body, focus, current);
     let target = element_ref();
     effect(move || {
         if current.get() {
@@ -191,24 +196,27 @@ fn message(list: List, assistant: &str, key: RowKey, row: Row) -> View {
                 selected: current.get(),
                 ..Default::default()
             })
-            .child(answer::rich(document, &strings, c, key, move |input| {
-                list.send(input);
-            }))
+            .child(answer::rich(
+                document,
+                &strings,
+                c,
+                key,
+                pictures,
+                move |input| list.send(input),
+            ))
             .into_element()
+    } else if let Some(live) = writing {
+        writing::show(live, name, focus, current, target)
     } else {
-        message_text(writing, body, name, focus, current, target, row)
+        message_text(body, name, current, target, row)
     };
-    // A settled answer spans the chat so its code and tables can; its prose keeps the reading width.
-    let settled_answer = !mine && writing.is_none();
-    let mut content = if settled_answer {
-        view().w_full()
-    } else if mine {
+    let mut content = if mine {
         view()
             .self_end()
             .items_end()
             .max_w(relative(answer::READING_WIDTH))
     } else {
-        view().self_start().max_w(relative(answer::READING_WIDTH))
+        view().w_full()
     }
     .gap(|| px(length(Size::GapCard, 6.0)))
     .child(bubble(row, current).child(words))
@@ -224,9 +232,6 @@ fn message(list: List, assistant: &str, key: RowKey, row: Row) -> View {
         },
         c,
     ));
-    if writing.is_some() {
-        content = content.w(relative(answer::READING_WIDTH));
-    }
     content = status_lines(content, list, &strings, (key, row), status, body);
     if let Some(body) = body.filter(|_| row != Row::Kumo(Answer::Writing)) {
         content = content.child(actions(&strings, body, assistant, current, row));
@@ -234,13 +239,13 @@ fn message(list: List, assistant: &str, key: RowKey, row: Row) -> View {
     view().group_named(MESSAGE).child(content)
 }
 
-/// The message's name: a settled answer by its drawn words, a live one by its shown text on the
-/// accessibility clock.
+/// The message's name: a settled answer by its drawn words and its pictures' names, a live one by
+/// its shown text on the accessibility clock.
 fn names(
     strings: &Rc<Strings>,
     speaker: String,
     writing: Option<LiveText>,
-    rich: Option<Memo<Document>>,
+    rich: Option<(Memo<Document>, answer::Names)>,
     body: Option<Memo<(SharedString, bool)>>,
     focus: Signal<u64>,
     current: Memo<bool>,
@@ -257,8 +262,8 @@ fn names(
                     strings.chat_message(&speaker, s.part(live.part).0)
                 })
             })
-        } else if let Some(document) = rich {
-            document.with(|d| strings.chat_message(&speaker, &d.plain_text()))
+        } else if let Some((document, pictures)) = rich {
+            document.with(|d| strings.chat_message(&speaker, &answer::spoken(d, pictures)))
         } else {
             body.map_or_else(String::new, |body| {
                 body.with(|(s, _)| strings.chat_message(&speaker, s))
@@ -397,7 +402,7 @@ fn delivery_line(
 /// Kumo's sentence for what a failure's recorded cause was, and the move that fixes it here, if
 /// one does. Pick another model opens the box's own picker; the others lead to Settings ›
 /// Connections, where each sign-in and key is mended. A refusal has none: its reason went out on
-/// the live run state, and "Not sent" says the rest.
+/// the live run state, and "Not sent" says the rest, as it does for a replaced message.
 fn cause(cause: HistoryFailureCause) -> Option<(Text, Option<Text>)> {
     Some(match cause {
         HistoryFailureCause::ChatGptSignIn => (
@@ -422,7 +427,7 @@ fn cause(cause: HistoryFailureCause) -> Option<(Text, Option<Text>)> {
             Some(Text::AccountSignInAgain),
         ),
         HistoryFailureCause::LiveBudgetSpent => (Text::ChatCauseLiveBudgetSpent, None),
-        HistoryFailureCause::Refused => return None,
+        HistoryFailureCause::Refused | HistoryFailureCause::Replaced => return None,
     })
 }
 
@@ -586,14 +591,11 @@ fn cause_line(list: List, strings: &Strings, (sentence, fix): (Text, Option<Text
         .gap(|| px(length(Size::GapCard, 6.0)))
         .child(caption(strings.get(sentence)))
         .children(fix.map(|fix| {
+            if fix == Text::ChatPickAnotherModel {
+                return list.pick_model(visit);
+            }
             compact(strings.get(fix), Kind::Link, move || !list.active.get()).on_press(move || {
-                if !list.accepts(visit) {
-                    return;
-                }
-                if fix == Text::ChatPickAnotherModel {
-                    list.send(Input::PickModel);
-                    list.field.focus();
-                } else {
+                if list.accepts(visit) {
                     list.connections();
                 }
             })
@@ -759,35 +761,13 @@ fn picture_mark(note: String, glyph: fn() -> Painter, current: Memo<bool>) -> Vi
         .label(note.clone())
         .focusable(move || current.get())
         .focus_visible(focus_ring)
-        // shortcut: macOS tooltips skip the focus; add a focus caption when the Mac shell comes.
-        .tooltip(
-            view()
-                .accessibility_elements_hidden(true)
-                .max_w(px(260.0))
-                .px(px(8.0))
-                .py(px(6.0))
-                .rounded(px(6.0))
-                .border_1()
-                .border_color(|| theme().border)
-                .bg(|| theme().popover)
-                .child(
-                    text(note)
-                        .text_size(|| px(length(Size::TextCaption, 12.0)))
-                        .line_height(|| px(length(Size::LeadingCaption, 16.0)))
-                        .text_color(|| theme().popover_foreground),
-                )
-                .into_element(),
-        )
+        .tooltip(tooltip(note))
         .child(canvas(glyph).size(px(14.0)))
 }
 
-/// The message's own text: the live answer while it writes as plain appended text, and the person's
-/// own words as they typed them. A settled answer is rich text instead.
 fn message_text(
-    writing: Option<LiveText>,
     body: Option<Memo<(SharedString, bool)>>,
     name: impl Fn() -> String + 'static,
-    focus: Signal<u64>,
     current: Memo<bool>,
     target: ElementRef,
     row: Row,
@@ -797,18 +777,7 @@ fn message_text(
         selected: current.get(),
         ..Default::default()
     };
-    let mut words = writing
-        .map_or_else(
-            || text(move || body.map_or_default(|body| body.with(|(s, _)| s.clone()))),
-            |live| {
-                append_text(move |prior| {
-                    live.c.live.get();
-                    live.read(|shown| {
-                        stream_update(prior, shown.map_or("", |s| s.part(live.part).0))
-                    })
-                })
-            },
-        )
+    let mut words = text(move || body.map_or_default(|body| body.with(|(s, _)| s.clone())))
         .element_ref(&target)
         .select_text()
         .accessible(true)
@@ -827,24 +796,17 @@ fn message_text(
             }
         });
     if row == Row::Kumo(Answer::Writing) {
-        if let Some(LiveText {
-            life: (epoch, thread),
-            run,
-            ..
-        }) = writing
-        {
-            words = words.native_id(&format!("nsh:append:{epoch}:{}:{}", thread.0, run.0));
-            words = words.on_focus(move |(): &()| focus.update(|n| *n = n.wrapping_add(1)));
-        }
-        words = words.child(
-            view()
-                .accessibility_elements_hidden(true)
-                .w(px(2.0))
-                .h(|| px(length(Size::TextBody, 14.0)))
-                .bg(|| theme().primary),
-        );
+        words = words.child(caret());
     }
     words.into_element()
+}
+
+fn caret() -> View {
+    view()
+        .accessibility_elements_hidden(true)
+        .w(px(2.0))
+        .h(|| px(length(Size::TextBody, 14.0)))
+        .bg(|| theme().primary)
 }
 
 fn delivery(fact: Delivery) -> Option<Text> {

@@ -1,8 +1,8 @@
 use kumochi_protocol::message::{DeliveryProof, ErrorKey, HistoryFailure, HistoryFailureCause};
 
 use super::{
-    Coordinator, Effect, Failure, Input, R, RunEnd, SendKey, TurnEvent, end_run, engine_key,
-    started,
+    Coordinator, Effect, Failure, Input, Interruption, R, RunEnd, SendKey, T, TurnEvent, end_run,
+    engine_key, started,
 };
 use crate::connections::model::error::{Failure as Responses, ProviderError, RejectionOrigin};
 use crate::engines::{EngineFailure, Finish};
@@ -201,5 +201,31 @@ fn a_refusal_is_not_sent_only_before_any_grant() {
             saved(HistoryFailureCause::Refused, DeliveryProof::NotSent)
         };
         assert!(effects.contains(&end_run(None, None, end)), "{granted}");
+    }
+}
+
+/// A turn that replaces a run saves the replaced message as not sent only while no grant could
+/// have carried it. Mutation: save every replaced run as not sent, or none.
+#[test]
+fn a_replaced_message_is_not_sent_only_before_any_grant() {
+    for (granted, why) in [
+        (false, Interruption::ReplacedUnsent),
+        (true, Interruption::Replaced),
+    ] {
+        let mut core = started();
+        if granted {
+            grant(&mut core);
+        }
+        let effects = core
+            .handle(Input::Turn {
+                turn: 2,
+                thread: Some(T),
+                text: "ok".into(),
+            })
+            .unwrap();
+        assert!(
+            effects.contains(&end_run(None, None, RunEnd::Interrupted(why))),
+            "{granted}"
+        );
     }
 }

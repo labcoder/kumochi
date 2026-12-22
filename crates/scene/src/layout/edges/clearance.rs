@@ -4,6 +4,61 @@ use std::collections::{BTreeMap, btree_map::Entry};
 
 const LIMIT: f32 = crate::layout::diagram::RANK_GAP;
 
+fn can_reuse(before: &LayoutState, after: &LayoutState) -> bool {
+    if before.revision == before.cut_revision {
+        return false;
+    }
+    let mut old = inputs(before);
+    let mut has_edges = false;
+    for (id, object) in inputs(after) {
+        let Some((old_id, previous)) = old.next() else {
+            return false;
+        };
+        if id != old_id
+            || !Arc::ptr_eq(&object.source, &previous.source)
+            || object.item.handle != previous.item.handle
+            || object.item.parent != previous.item.parent
+            || object.item.transform != previous.item.transform
+            || object.item.opacity.to_bits() != previous.item.opacity.to_bits()
+            || object.rest != previous.rest
+            || object.motion.as_ref().map(Arc::as_ptr) != previous.motion.as_ref().map(Arc::as_ptr)
+            || object.rank != previous.rank
+            || object.anchors != previous.anchors
+            || object.edge_direction != previous.edge_direction
+            || object.title != previous.title
+            || (!matches!(&*object.source, Op::Diagram(_))
+                && (object.item.bounds != previous.item.bounds
+                    || !Arc::ptr_eq(&object.item.primitives, &previous.item.primitives)))
+        {
+            return false;
+        }
+        has_edges |= matches!(&*object.source, Op::Edge(_));
+    }
+    has_edges && old.next().is_none()
+}
+
+fn inputs(state: &LayoutState) -> impl Iterator<Item = (&WireId, &Placed)> {
+    state.objects.iter().filter(|(_, object)| {
+        object.item.parent.is_some()
+            || matches!(
+                &*object.source,
+                Op::Diagram(_) | Op::Node(_) | Op::Edge(_) | Op::Table(_) | Op::Chart(_)
+            )
+    })
+}
+
+pub(in crate::layout) fn reuse(state: &mut LayoutState, before: &LayoutState) -> bool {
+    if !can_reuse(before, state) {
+        return false;
+    }
+    for (id, object) in &mut state.objects {
+        if matches!(&*object.source, Op::Edge(_) | Op::Diagram(_)) {
+            object.item = before.objects[id].item.clone();
+        }
+    }
+    true
+}
+
 pub(super) fn aligned(
     [a, b]: [Vec2; 2],
     obstacles: impl Iterator<Item = Result<Rect, PrepareError>>,
@@ -52,7 +107,7 @@ pub(in crate::layout) fn route(
         .objects
         .iter()
         .filter(|(_, object)| {
-            matches!(&*object.source, Op::Edge(edge) if edge.label.is_none())
+            matches!(&*object.source, Op::Edge(_))
                 && object.item.opacity > 0.0
                 && object.item.transform == Affine::default()
         })
@@ -80,7 +135,7 @@ pub(in crate::layout) fn route(
         build.check_cancel()?;
         let object = &state.objects[&id];
         let Op::Edge(edge) = &*object.source else {
-            unreachable!("unlabelled edge");
+            unreachable!("edge collected by the routing pass");
         };
         let [Some(from), Some(to)] = [&edge.from, &edge.to].map(|id| state.objects.get(id)) else {
             continue;
@@ -111,7 +166,8 @@ pub(in crate::layout) fn route(
         if let Some(points) = detour {
             let object = state.objects.get_mut(&id).expect("edge exists");
             original.push((id, fallback.unwrap_or_else(|| object.item.clone())));
-            super::set_curve(&mut object.item, &points, head, None)?;
+            let size = super::chip_size(object);
+            super::set_curve(&mut object.item, &points, head, size)?;
         } else if let Some(fallback) = fallback {
             state.objects.get_mut(&id).expect("edge exists").item = fallback;
         }

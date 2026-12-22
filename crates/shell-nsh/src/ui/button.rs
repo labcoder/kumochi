@@ -11,16 +11,18 @@ use kumochi_shell_core::button::{
     self as tokens, DAY, DUSK, Face, Faces, Metrics, Rgba, Shadow, Size, motion,
 };
 use nsh_base::{ButtonElement, button};
+use nsh_core::canvas::{LineCap, LineJoin};
 use nsh_core::color::{Hsla, Rgba as Channels};
 use nsh_core::element::{
     Accessible, AdaptiveColor, BoxShadow, ComponentBuilder, FontWeight, IntoReactive, Listener,
-    ParentElement, Percentage, SharedString, Spring, StyleRefinement, Styled, Text, dark, px,
-    reduce_motion, stored, text, view, when,
+    Painter, ParentElement, Percentage, SharedString, Spring, StyleRefinement, Styled, Text,
+    canvas, color, dark, px, reduce_motion, stored, text, view, when,
 };
+use nsh_core::geometry::{auto, relative};
 use nsh_core::{EventKind, EventPayload, PointerEvents};
 
 use super::control::focus_ring;
-use super::text::caption;
+use super::text::{caption, tooltip};
 
 /// A button that never submits anything but its own press.
 pub(crate) fn action(
@@ -65,6 +67,38 @@ pub(crate) fn compact(
     disabled: impl Fn() -> bool + Clone + 'static,
 ) -> ButtonElement {
     sized(label, kind, Size::Compact.metrics(), disabled)
+}
+
+/// A compact quiet button in a list, named `name` and then `detail`. A name too long for its row is
+/// cut, never the detail, and a screen reader hears `whole` of both.
+pub(crate) fn compact_named(
+    name: String,
+    detail: Option<String>,
+    whole: impl FnOnce(&str, &str) -> String,
+) -> ButtonElement {
+    let kind = Kind::Quiet;
+    let said = detail
+        .as_deref()
+        .map_or_else(|| name.clone(), |detail| whole(&name, detail));
+    frame(kind, Size::Compact.metrics(), || false)
+        .accessibility_label(said)
+        .flex_row()
+        .gap_1()
+        .child(
+            button_label(name, kind, || false)
+                .flex_shrink(1.0)
+                .min_w(px(0.0))
+                .truncate(),
+        )
+        .children(detail.map(|detail| button_label(detail, kind, || false).flex_shrink(0.0)))
+}
+
+pub(crate) fn wrap_label(style: StyleRefinement, size: Size) -> StyleRefinement {
+    style
+        .h(auto())
+        .min_h(px(size.metrics().height))
+        .min_w(px(0.0))
+        .max_w(relative(1.0))
 }
 
 pub(crate) fn key_eye(
@@ -130,6 +164,45 @@ pub(crate) fn compact_link_with_confirmation(
                 .child(caption(confirmation.clone()))
         }))
 }
+
+/// The width of a [`compact_icon`] button.
+pub(crate) const COMPACT_ICON: f32 = Size::Compact.metrics().height;
+
+/// A compact button showing only `icon`, the lines of SVG path data in a 20 by 20 box: this build of
+/// NSH draws no SVG images. `name` is what a screen reader hears and what its tooltip reads.
+pub(crate) fn compact_icon(
+    name: String,
+    icon: &'static str,
+    kind: Kind,
+    disabled: impl Fn() -> bool + Clone + 'static,
+) -> ButtonElement {
+    let off = disabled.clone();
+    frame(kind, Size::Compact.metrics(), disabled)
+        .w(px(COMPACT_ICON))
+        .px(px(0.0))
+        .accessibility_label(name.clone())
+        .tooltip(tooltip(name))
+        .child(
+            canvas(move || {
+                let ink = if off() {
+                    palette().disabled
+                } else {
+                    palette().faces(kind).rest.label
+                };
+                Painter::new()
+                    .scale(0.8, 0.8)
+                    .stroke_style(color(solid(ink)))
+                    .line_width(1.7)
+                    .line_cap(LineCap::Round)
+                    .line_join(LineJoin::Round)
+                    .stroke_svg(icon)
+            })
+            .size(px(16.0)),
+        )
+}
+
+/// How far a compact link's words sit inside its press area, for one lined up with text.
+pub(crate) const COMPACT_LINK_INSET: f32 = Kind::Link.padding_x(Size::Compact.metrics());
 
 /// A [`floating`] button's height, for a slot that holds one.
 pub(crate) const FLOATING_HEIGHT: f32 = Size::Compact.metrics().height;

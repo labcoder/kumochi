@@ -39,7 +39,7 @@ fn local_date(utc: time::UtcDateTime) -> Option<time::Date> {
 pub(crate) mod chat_view;
 #[path = "../check_source.rs"]
 mod check_source;
-#[cfg(all(test, windows))]
+#[cfg(test)]
 #[expect(
     unsafe_code,
     reason = "the test build's allocator forwards to the system's"
@@ -654,6 +654,24 @@ pub(crate) const ADOPTED: &str = "adopted";
 pub(crate) type PanelFrame =
     Result<Option<Placement>, kumochi_shell_core::presence::stage::admission::SiteChanged>;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ComposerFocus {
+    Request,
+    Deferred,
+    #[cfg(target_os = "macos")]
+    Already(NodeId),
+}
+
+impl ComposerFocus {
+    fn early(self) -> Option<NodeId> {
+        match self {
+            #[cfg(target_os = "macos")]
+            Self::Already(node) => Some(node),
+            Self::Request | Self::Deferred => None,
+        }
+    }
+}
+
 /// The shared windows' asks of the system, on the UI thread.
 pub(crate) trait Panels {
     fn bind_key(
@@ -718,11 +736,13 @@ pub(crate) trait Panels {
 
     /// Gives the visible panel the keyboard, once per opening: `Activated` once it is read back
     /// in front, `Refused` when it can't be, `Shown` for an opening already tried. `None` to ask
-    /// again inside a dock turn.
-    fn show(opening: u64) -> Option<TypingEvent>;
+    /// again inside a dock turn. `field` is the panel's own input, which a platform may focus in
+    /// the same turn.
+    fn show(opening: u64, field: Option<NodeId>) -> Option<(TypingEvent, ComposerFocus)>;
 
-    /// Whether the activated panel still holds the keyboard for `opening`, so its field counts.
-    fn confirm_field(opening: u64) -> bool;
+    /// Whether the activated panel still holds the keyboard for `opening`. If an early `field`
+    /// was reported, it must still be the first responder.
+    fn confirm_field(opening: u64, field: Option<NodeId>) -> bool;
 
     /// Where the foreground went while `opening` is lost; `None` once it isn't served. A window
     /// of Kumochi's own process, such as the quit question or the pop-out, is never `Elsewhere`.

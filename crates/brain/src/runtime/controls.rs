@@ -359,8 +359,9 @@ pub(super) fn control_input(message: ControlToBrain) -> Result<Option<Input>, En
         | ControlToBrain::ScreenOfferFor(_)
         | ControlToBrain::LinkPreview { .. }
         | ControlToBrain::CancelLinkPreview { .. }
-        // The typed screen owner records it first.
-        | ControlToBrain::CancelPictured { .. } => None,
+        // The typed picture owner records them first. A pair that ended keeps no upload to withdraw.
+        | ControlToBrain::CancelPictured { .. }
+        | ControlToBrain::WithdrawAttached { .. } => None,
     })
 }
 

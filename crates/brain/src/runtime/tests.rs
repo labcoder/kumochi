@@ -1309,7 +1309,7 @@ async fn runs_a_lost_shell_left_reach_the_store_before_another_connects() {
     let scratch = Scratch::new("idle");
     let mut brain = Box::pin(lose_the_shell_mid_write(&scratch)).await;
     let expected = [
-        outcome("interrupted", "replaced"),
+        outcome("interrupted", "connection/replaced/not_sent"),
         outcome("interrupted", "shell_lost"),
     ];
     let stored = async {
@@ -1332,7 +1332,7 @@ async fn closing_stores_what_a_lost_shell_left() {
     assert_eq!(
         outcomes(&scratch),
         [
-            outcome("interrupted", "replaced"),
+            outcome("interrupted", "connection/replaced/not_sent"),
             outcome("interrupted", "shell_lost"),
         ]
     );

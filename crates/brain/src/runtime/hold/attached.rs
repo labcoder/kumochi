@@ -47,6 +47,9 @@ pub(in crate::runtime) struct Uploads {
     busy: Option<u32>,
     /// The highest turn the user stopped.
     stopped: Option<u32>,
+    /// The turn the shell took back, one at a time: it sends no other attached turn before this
+    /// one's answer.
+    withdrawn: Option<u32>,
     /// Woken when an upload opens, so the core's deadline timer starts.
     opened: Arc<Notify>,
     /// Tests admit attached images; production reads `ATTACH_IMAGES`.
@@ -209,8 +212,19 @@ impl Uploads {
         }
     }
 
+    /// The shell took back `turn` alone: its image is zeroed now and never begins. A run that took
+    /// the image already keeps it.
+    pub(super) fn withdraw(&mut self, turn: u32) {
+        self.withdrawn = Some(turn);
+        if matches!(&self.slot, Slot::Open(upload) | Slot::Ready(upload, _) if upload.turn == turn)
+        {
+            self.slot = Slot::Empty;
+        }
+    }
+
+    /// Whether `turn` was stopped or taken back before its run began.
     pub(super) fn stopped(&self, turn: u32) -> bool {
-        self.stopped.is_some_and(|through| turn <= through)
+        self.stopped.is_some_and(|through| turn <= through) || self.withdrawn == Some(turn)
     }
 
     /// Takes `frame` at `now`. A frame no open upload takes is dropped, which zeroes its bytes;
