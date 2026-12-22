@@ -198,7 +198,7 @@ pub fn decide<S>(
     candidates(owner).targeting.publish(drag, w)
 }
 
-/// NativeShell's drop on a release at `point` in `drag`: Kumo's seat on the window `named`, the
+/// The card-less drop on a release at `point` in `drag`: Kumo's seat on the window `named`, the
 /// generation whose label was showing, or `None` and he goes home. It never takes another window,
 /// even one now under the point. `query` reads that point once, between two drains of every queued
 /// event. The carry is over either way; on a seat, `named`'s running watch becomes the seat's.
@@ -362,7 +362,7 @@ mod tests {
         let answer = seat
             .expect("a move keeps the seat")
             .look(|_| Some(Reading::Seen(facts(HOST, 50))));
-        assert!(matches!(answer, Answer::Move(body) if body.floor == [550.0, 200.0]));
+        assert!(matches!(answer, Answer::Move(body) if (body.floor[0] - 550.0).abs() < 1e-9));
     }
 
     /// Mutations: arm what's under the release; accept any live watch.

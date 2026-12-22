@@ -1,6 +1,6 @@
 //! Where a perched Kumo sits on its host, and the no-room check. Every size converts at the
-//! host monitor's scale. `place` is GPUI's, with its card, and checks the whole straight settle
-//! from the drop; `stand` is NativeShell's, the body alone.
+//! host monitor's scale. `place` fits the body with its card and checks the whole straight settle
+//! from the drop; `stand` fits the body alone.
 
 use super::caption::{WindowTarget, geometry};
 use crate::platform::host::{HostFacts, PhysicalRect};
