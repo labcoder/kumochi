@@ -62,6 +62,10 @@ impl Offer {
             revisions: vec![(1, 0)],
         }
     }
+
+    pub(crate) fn refused_for_panel_test() -> Self {
+        Self::for_panel_test().after(Refused::Moving)
+    }
 }
 
 impl Offer {

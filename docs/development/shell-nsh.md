@@ -3311,10 +3311,19 @@ The picker also lists numbered choices with their approximate location. A failed
 closes the picker without a selection. Esc cancels and returns focus to the opener; leaving or
 reopening the panel cancels without pulling focus back.
 
-The drawing owner offers targets only after the painter confirms the whole current sample. It
-rechecks the connection, host, exact submission and display, including the display watch's
-generation and sticky change bit. A miss, stale action or ambiguous overlap without definite ink
-does nothing. A pointer over the typing panel cannot select ink behind it.
+The drawing owner lists only targets a shown overlay has painted at their current step. It
+rechecks the connection, host, stage and display, including the display watch's generation and
+sticky change bit. Then the two ways to choose differ:
+
+- **The pointer** is good only for the exact submission it was offered, confirmed whole by the
+  painter. A miss or an ambiguous overlap without definite ink does nothing. A pointer over the
+  typing panel cannot select ink behind it.
+- **A listed choice** is good while its target is still up at the commit and cut revisions it was
+  listed at, so it works while drawings move.
+
+A choice that no longer holds dismisses nothing. The pump offers what is up now
+(`Next::DismissAgain`), and the picker opens again with a line, also spoken, that says why: the
+pointer is sent to the list, or the screen changed. The focus goes to the first choice.
 
 The focused picker owns plain Esc before other owners. Windows stamps it in the existing
 keys dispatcher so the shared screen watch does not see it as an invalidation or clear a

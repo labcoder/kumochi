@@ -299,10 +299,13 @@ impl Panel {
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
+    use std::rc::Rc;
     use std::time::Instant;
 
-    use nsh_core::element::{Component, IntoElement, NoEvent, Owner, Runtime, Scope, view};
-    use nsh_core::{AccessibilityRole, Command, EventKind, EventPayload, MountItem, PressEvent};
+    use nsh_core::element::{Component, IntoElement, NoEvent, Owner, Runtime, Scope, spawn, view};
+    use nsh_core::{
+        AccessibilityRole, Command, Core, EventKind, EventPayload, MountItem, NodeId, PressEvent,
+    };
 
     use super::{
         DismissChoice, DismissOffer, NativeEvent, Panel, PhysicalPoint, State, Text, catalog,
@@ -311,6 +314,7 @@ mod tests {
 
     thread_local! {
         static REPORTS: Cell<Option<async_channel::Receiver<NativeEvent>>> = const { Cell::new(None) };
+        static AGAIN: Cell<Option<async_channel::Sender<(u64, u64)>>> = const { Cell::new(None) };
     }
 
     const POINTER: PhysicalPoint = PhysicalPoint([350, 42]);
@@ -337,6 +341,15 @@ mod tests {
             };
             panel.dismiss_offer(serial, Some(DismissOffer::for_panel_test()));
             REPORTS.set(Some(reports));
+            let (again, refused) = async_channel::unbounded();
+            AGAIN.set(Some(again));
+            let refused_panel = Rc::clone(&panel);
+            spawn(async move {
+                while let Ok((opening, serial)) = refused.recv().await {
+                    let offer = DismissOffer::refused_for_panel_test();
+                    refused_panel.dismiss_again(opening, serial, Some(offer));
+                }
+            });
             panel.with_dismissal(1, view(), || FOUND.then_some(POINTER))
         }
     }
@@ -351,31 +364,89 @@ mod tests {
         press_pointer::<false>();
     }
 
+    fn button(items: &[MountItem], label: &str) -> NodeId {
+        let id = items
+            .iter()
+            .find_map(|item| match item {
+                MountItem::Text { id, text, .. } if text.text == label => Some(*id),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("picker label present: {label}"));
+        super::super::tests::path_from_root(items, id)
+            .into_iter()
+            .rev()
+            .find(|node| {
+                items.iter().any(|item| {
+                    matches!(item, MountItem::ViewProps { id, props }
+                        if id == node && props.accessibility.role == AccessibilityRole::Button)
+                })
+            })
+            .unwrap_or_else(|| panic!("picker button present: {label}"))
+    }
+
+    /// Mutations: leave the picker closed; leave the focus on the pointer's button; open it for
+    /// another opening.
+    #[test]
+    fn a_refused_choice_opens_the_list_again_and_says_why() {
+        let (mut core, items) = super::super::tests::mount::<MountedPicker<true>>();
+        let reports = REPORTS.take().expect("mounted panel reports");
+        let again = AGAIN.take().expect("the mounted panel hears refusals");
+        let turn = |core: &mut Core<crate::platform::TextEngine>| {
+            core.run_component_tasks();
+            let mut items = core.commit().map_or(Vec::new(), |batch| batch.items);
+            core.run_frame(Instant::now());
+            core.run_component_tasks();
+            items.extend(core.commit().into_iter().flat_map(|batch| batch.items));
+            items
+        };
+        turn(&mut core);
+        let label = catalog().dismiss_target(Text::DismissCard, 1, Some(Text::Center));
+        let press = EventPayload::Press(PressEvent::default());
+        assert!(core.component_event(button(&items, &label), EventKind::Press, &press));
+        let Ok(NativeEvent::ConfirmDismissal {
+            opening: 1,
+            serial,
+            choice: DismissChoice::Listed(_),
+            ..
+        }) = reports.try_recv()
+        else {
+            panic!("the list press must confirm");
+        };
+        let said = catalog().get(Text::DismissMoving);
+        let says = |items: &[MountItem]| {
+            items
+                .iter()
+                .any(|item| matches!(item, MountItem::Text { text, .. } if text.text == said))
+        };
+        turn(&mut core);
+        let mut answered = |opening| {
+            again.try_send((opening, serial)).expect("mounted");
+            (0..3).flat_map(|_| turn(&mut core)).collect::<Vec<_>>()
+        };
+        assert!(!says(&answered(2)), "another opening's refusal");
+        let items = answered(1);
+        assert!(says(&items));
+        assert!(items.iter().any(|item| matches!(
+            item,
+            MountItem::Command { command: Command::Announce(spoken), .. } if *spoken == said
+        )));
+        let first = button(&items, &label);
+        let focused = items.iter().rev().find_map(|item| match item {
+            MountItem::Command {
+                id,
+                command: Command::Focus,
+            } => Some(*id),
+            _ => None,
+        });
+        assert_eq!(focused, Some(first), "the list is where to choose");
+    }
+
     fn press_pointer<const FOUND: bool>() {
-        use super::super::tests::{mount, path_from_root};
+        use super::super::tests::mount;
 
         let (mut core, items) = mount::<MountedPicker<FOUND>>();
         let reports = REPORTS.take().expect("mounted panel reports");
-        let button = |text| {
-            let label = catalog().get(text);
-            let id = items
-                .iter()
-                .find_map(|item| match item {
-                    MountItem::Text { id, text, .. } if text.text == label => Some(*id),
-                    _ => None,
-                })
-                .unwrap_or_else(|| panic!("picker label present: {label}"));
-            path_from_root(&items, id)
-                .into_iter()
-                .rev()
-                .find(|node| {
-                    items.iter().any(|item| {
-                        matches!(item, MountItem::ViewProps { id, props }
-                            if id == node && props.accessibility.role == AccessibilityRole::Button)
-                    })
-                })
-                .unwrap_or_else(|| panic!("picker button present: {label}"))
-        };
+        let button = |text| button(&items, &catalog().get(text));
         let (trigger, point) = (button(Text::DismissOne), button(Text::DismissPoint));
         core.run_component_tasks();
         core.run_frame(Instant::now());
