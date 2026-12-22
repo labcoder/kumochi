@@ -307,11 +307,12 @@ pub(super) struct Label {
 pub(super) fn route(
     state: &mut LayoutState,
     build: &Build<'_>,
-) -> Result<Vec<Label>, PrepareError> {
+) -> Result<(Vec<Label>, Vec<Handle>), PrepareError> {
     let mut pairs = BTreeMap::<_, Vec<_>>::new();
     let mut incident = BTreeMap::new();
     let mut nodes = BTreeMap::<_, Vec<_>>::new();
     let mut labels = Vec::new();
+    let mut skipped = Vec::new();
     for (id, object) in &state.objects {
         let Op::Edge(edge) = &*object.source else {
             if matches!(&*object.source, Op::Node(_)) {
@@ -381,14 +382,18 @@ pub(super) fn route(
                 let lane = f32::from(u16::try_from(index / 2 + 1).expect("edge cap fits u16"));
                 lane_bow(from, to, direction) * lane * if index % 2 == 0 { -1.0 } else { 1.0 }
             } else {
-                skipped_bow(
+                let bow = skipped_bow(
                     state,
                     edge,
                     object.anchors,
                     parent,
                     direction,
                     siblings.into_iter().flatten().copied(),
-                )?
+                )?;
+                if bow != 0.0 && edge.label.is_none() {
+                    skipped.push(object.item.handle);
+                }
+                bow
             };
             let chip_size = chip_size(object);
             let points = if is_loop {
@@ -415,7 +420,8 @@ pub(super) fn route(
             }
         }
     }
-    Ok(labels)
+    skipped.sort_unstable();
+    Ok((labels, skipped))
 }
 
 fn head_style(state: &LayoutState, handle: Handle) -> Head {

@@ -369,10 +369,10 @@ pub fn prepare(
         }
     }
     after.hold_dropped_anchors(&before);
-    let labels = edges::route(&mut after, &build)?;
+    let (labels, skipped) = edges::route(&mut after, &build)?;
     update_group_bounds(&mut after);
     edge_labels::separate(&mut after, &before, labels, &build)?;
-    let undetoured = edges::clear_unlabelled(&mut after, &build)?;
+    let undetoured = edges::clear_unlabelled(&mut after, &build, &skipped)?;
     for ((id, property), motion) in motions {
         let object = after.objects.get_mut(&id).ok_or_else(invariant)?;
         Arc::make_mut(object.motion.get_or_insert_with(Arc::default)).insert(property, motion);

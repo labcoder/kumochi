@@ -46,6 +46,7 @@ pub(super) fn aligned(
 pub(in crate::layout) fn route(
     state: &mut LayoutState,
     build: &Build<'_>,
+    skipped: &[Handle],
 ) -> Result<Vec<(WireId, Item)>, PrepareError> {
     let edges: Vec<_> = state
         .objects
@@ -84,22 +85,35 @@ pub(in crate::layout) fn route(
         let [Some(from), Some(to)] = [&edge.from, &edge.to].map(|id| state.objects.get(id)) else {
             continue;
         };
-        let Prim::Line { points, .. } = &object.item.primitives[0] else {
-            unreachable!("edge starts with its curve");
-        };
         let head = super::head_style(state, object.item.handle);
-        if let Some(points) = detour(
+        let world = resting_world(state, object, &mut bases)?;
+        let endpoints = [from.item.handle, to.item.handle];
+        let fallback = if skipped.binary_search(&object.item.handle).is_ok() {
+            if !stroke_blocked(&object.item, world, endpoints, &obstacles) {
+                continue;
+            }
+            let mut ordinary = object.item.clone();
+            let points = super::curve(object.anchors, object.edge_direction, 0.0);
+            super::set_curve(&mut ordinary, &points, head, None)?;
+            Some(ordinary)
+        } else {
+            None
+        };
+        let detour = detour(
             object,
-            resting_world(state, object, &mut bases)?,
+            world,
             [from, to],
-            points,
+            fallback.as_ref().unwrap_or(&object.item),
             head,
             &obstacles,
             &mut blocked,
-        ) {
+        );
+        if let Some(points) = detour {
             let object = state.objects.get_mut(&id).expect("edge exists");
-            original.push((id, object.item.clone()));
+            original.push((id, fallback.unwrap_or_else(|| object.item.clone())));
             super::set_curve(&mut object.item, &points, head, None)?;
+        } else if let Some(fallback) = fallback {
+            state.objects.get_mut(&id).expect("edge exists").item = fallback;
         }
     }
     Ok(original)
@@ -122,35 +136,71 @@ fn resting_world(
         .compose(object.rest.transform()))
 }
 
+fn others(obstacles: &[(Handle, Rect)], ends: [Handle; 2]) -> impl Iterator<Item = Rect> {
+    obstacles
+        .iter()
+        .filter(move |(id, _)| !ends.contains(id))
+        .map(|(_, rect)| *rect)
+}
+
+fn stroke(item: &Item) -> (&[Vec2; crate::path::PROCEDURAL_CURVE_PIECES + 1], f32) {
+    let Prim::Line { points, width, .. } = &item.primitives[0] else {
+        unreachable!("edge starts with its curve");
+    };
+    (
+        points.as_ref().try_into().expect("sampled quadratic"),
+        *width,
+    )
+}
+
+fn stroke_blocked(
+    item: &Item,
+    world: Affine,
+    ends: [Handle; 2],
+    obstacles: &[(Handle, Rect)],
+) -> bool {
+    let (local, width) = stroke(item);
+    let margin = (width * 0.5 + 1.0) * world.0[0].hypot(world.0[1]);
+    let bounds = world.bounds(item.bounds);
+    let pad = Vec2::new(margin, margin);
+    let footprint = Rect::centered(bounds.center(), bounds.size + pad * 2.0);
+    let mut points = None;
+    others(obstacles, ends).any(|rect| {
+        footprint.intersects(rect)
+            && points
+                .get_or_insert_with(|| local.map(|p| world.point(p)))
+                .windows(2)
+                .any(|pair| {
+                    blocked_offsets(
+                        [pair[0], pair[1]],
+                        [rect.origin - pad, rect.max() + pad],
+                        [1.0; 2],
+                    )
+                    .is_some_and(blocks_zero)
+                })
+    })
+}
+
 fn detour(
     edge: &Placed,
     world: Affine,
     [from, to]: [&Placed; 2],
-    original: &[Vec2],
+    item: &Item,
     head: Head,
     obstacles: &[(Handle, Rect)],
     blocked: &mut Vec<(f32, f32)>,
 ) -> Option<Arc<[Vec2]>> {
-    let Prim::Line { width, .. } = edge.item.primitives[0] else {
-        unreachable!("edge starts with its curve");
-    };
+    let (original, width) = stroke(item);
     let scale = world.0[0].hypot(world.0[1]);
     let margin = (width * 0.5 + 1.0) * scale;
     let padding = Vec2::new(2.0 * margin, 2.0 * margin);
-    let bounds = world.bounds(edge.item.bounds);
+    let bounds = world.bounds(item.bounds);
     let footprint = Rect::centered(bounds.center(), bounds.size + padding);
-    let others = || {
-        obstacles
-            .iter()
-            .filter(|(id, _)| *id != from.item.handle && *id != to.item.handle)
-            .map(|(_, rect)| *rect)
-    };
+    let others = || others(obstacles, [from.item.handle, to.item.handle]);
     if !others().any(|rect| footprint.intersects(rect)) {
         return None;
     }
     let local = world.inverse()?;
-    let original: &[Vec2; crate::path::PROCEDURAL_CURVE_PIECES + 1] =
-        original.try_into().expect("sampled quadratic");
     let points = original.map(|p| world.point(p));
     let (limit, prior) = if from.item.parent == to.item.parent
         && super::aligned(edge.anchors, edge.edge_direction)
@@ -248,7 +298,7 @@ fn bounded_offsets(offsets: [f32; 2], limit: f32) -> impl Iterator<Item = f32> {
 
 fn nearest_offsets(blocked: &mut [(f32, f32)]) -> Option<[f32; 2]> {
     const GAP: f32 = 0.25;
-    if !blocked.iter().any(|&(lo, hi)| lo <= 0.0 && hi >= 0.0) {
+    if !blocked.iter().copied().any(blocks_zero) {
         return None;
     }
     blocked.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
@@ -266,6 +316,10 @@ fn nearest_offsets(blocked: &mut [(f32, f32)]) -> Option<[f32; 2]> {
     let mut offsets = [low - GAP, high + GAP];
     offsets.sort_by(|a, b| a.abs().total_cmp(&b.abs()));
     Some(offsets)
+}
+
+fn blocks_zero((low, high): (f32, f32)) -> bool {
+    low <= 0.0 && high >= 0.0
 }
 
 fn blocked_offsets(
