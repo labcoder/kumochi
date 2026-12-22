@@ -398,7 +398,8 @@ runs off the UI thread:
   toward the caller's deadline, each checked again after its waits. The last check is when the
   spawn lock is taken: a deadline or cancel that comes while the pipes and the launch are made
   still starts the worker, and the watchdog below ends it at once. The worker inherits only its stdin and stdout, and its environment is only the
-  Windows folder and its profile's own folder, as for every contained worker.
+  Windows folder and its profile's own folder, as for every contained worker, which also starts in
+  the system folder and not in whichever folder the shell is.
 - The worker's job, made with `Job::capped`, ends it when its last handle closes (so the shell's
   death ends it too), runs at most one process and caps what it commits at 512 MiB, so an
   allocation past that fails inside the worker. The cap is a trial bound above the decoder's
@@ -412,6 +413,12 @@ runs off the UI thread:
   checked, before its first byte, and holds it as an `Attachment` until Send. Each side bounds every length before reading it, the client refuses a size
   outside the fit it asked for and anything after the reply, and it never decodes the JPEG
   (`kumochi-attach-seal`'s `worker` module).
+- `Job::capped` also denies its processes the desktop, with every restriction a job has: they can't
+  read or set the clipboard, reach another process's windows or global atoms, or change a desktop,
+  display or system setting. The container alone isn't enough: on Windows Server 2025 a contained
+  process was refused the clipboard until it put a window of its own in front, and then read it.
+  The restrictions hold when Kumochi itself runs in a job, such as a terminal's. When that outer
+  job restricts the desktop too, Windows refuses the start, and there is no unrestricted fallback.
 - An input over the 25 MiB cap is refused before any worker starts.
 - A watchdog thread ends the job at the caller's deadline or cancel, and stays armed until both
   the read of the reply and the write of the request are over, so a worker that replies but never
@@ -422,13 +429,43 @@ runs off the UI thread:
 - `--seal-worker` serves nothing unless its own token is an AppContainer with no capabilities,
   and takes no other argument. It logs nothing. A scoped Gate brain takes it too, as the only
   argument other than its one shell's.
-- Erase deletes the seal profile with the voice one. It doesn't stop a seal in flight in the
+- Erase deletes the seal and drawing profiles with the voice one. It doesn't stop a seal in flight in the
   shell first: the composer that starts seals will cancel its own before an erase.
 - The shell's own starts (the brain, Gate) take `kumochi_process::spawn_lock` too, so the brain
   can't inherit a worker's pipe ends while they're inheritable. shell-core's and shell-nsh's
   `clippy.toml` ban an unlocked `Command::spawn`, `output` or `status`, as the brain's does.
 - Elsewhere the shell has no contained worker, so sealing fails closed with `Unavailable`; there
   is no in-process fallback.
+
+### The drawing worker
+
+The shell draws an SVG that [the check](svg-check.md) passed in `kumochid --svg-worker`, through
+`shell-core::svg_draw::draw_in_worker`. Nothing in chat calls it yet. It starts, contains and
+ends its worker as sealing does (`shell-core::worker`), with these differences:
+
+- Its profile is the edition's `SVG_CONTAINER`, and its job commits at most 256 MiB.
+- One worker runs at a time in the whole shell. Its slot is taken before the start and freed only
+  once the process has exited, even after the call has returned; until then a drawing is `Busy`.
+- One 2 s deadline covers the start, the request, the reply and the exit. A picture counts only
+  when the worker then exited by itself, with success. A worker that has replied whole and
+  lingers gives `TimedOut`, never its picture. The deadline bounds what counts, not when the call
+  returns: a start the OS holds up can run past it, and ending the worker can take up to 5 s more.
+  Never call it on a thread that can't wait that long.
+- If ending the job fails, or it isn't empty after those 5 s, the shell closes the job's only
+  handle instead, so Windows ends the worker and its pipes let go. A worker that survived even that
+  would keep the calling thread waiting and the slot taken.
+- The request is the box to fit, a scale and the source, at most 256 KiB. The shell refuses a
+  picture that is empty, outside the box, over 2,048 pixels a side or over 2,000,000 in all
+  before it reads a pixel, then takes exactly four bytes a pixel and the end of the stream.
+- `kumochi-svg-draw`'s `draw` feature holds the renderer (resvg, on the CPU), and only `kumochid`
+  turns it on; `cargo xtask check-core` keeps it out of `shell-core`. Both image lookups answer
+  nothing. The worker loads Segoe UI and Consolas from the Windows fonts folder before it reads
+  the request; any other family falls back to Segoe UI.
+- The renderer reports most of what it leaves out as a warning. The worker counts them, never
+  formatting one, since they quote the source, and refuses the drawing on any. A character
+  neither font has is one, so Japanese text keeps a drawing as code for now.
+
+A refusal, a crash and a broken reply all leave the source as code.
 
 Resource owners can opt into a per-command dispatch receipt without changing other callers.
 The supervisor records `Dispatched(generation)` before handing the body to a writer; only

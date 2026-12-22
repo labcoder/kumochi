@@ -15,8 +15,9 @@ kumochi-attach-seal.workspace = true
 kumochi-process.workspace = true
 kumochi-protocol.workspace = true
 kumochi-scene.workspace = true
+kumochi-svg-draw.workspace = true
 roxmltree = { version = "0.21", default-features = false, features = ["std"] }
-# The parsers usvg 0.46 reads with, so the SVG check reads what the renderer will.
+# The parsers of the renderer pinned in crates/svg-draw, so the SVG check reads what it reads.
 simplecss = "0.2.2"
 svgtypes = "0.16.1"
 thiserror.workspace = true

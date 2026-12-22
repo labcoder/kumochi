@@ -42,7 +42,7 @@ fn no_pass_starts_once_the_settle_deadline_has_passed() {
 }
 
 #[test]
-fn erase_forgets_both_workers_containers_even_when_one_stays() {
+fn erase_forgets_every_workers_container_even_when_one_stays() {
     let asked = std::cell::RefCell::new(Vec::new());
     let forgotten = forget_containers(|name| {
         asked.borrow_mut().push(name.to_owned());
@@ -56,6 +56,9 @@ fn erase_forgets_both_workers_containers_even_when_one_stays() {
         forgotten.map_err(|error| error.kind()),
         Err(std::io::ErrorKind::PermissionDenied)
     );
-    assert_eq!(*asked.borrow(), [VOICE_CONTAINER, SEAL_CONTAINER]);
+    assert_eq!(
+        *asked.borrow(),
+        [VOICE_CONTAINER, SEAL_CONTAINER, SVG_CONTAINER]
+    );
     assert!(forget_containers(|_| Ok(())).is_ok());
 }
