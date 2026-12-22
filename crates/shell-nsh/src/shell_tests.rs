@@ -553,6 +553,61 @@ fn a_dock_the_system_dropped_is_asked_back_to_its_place_once() {
     );
 }
 
+/// On an ordinary connected start a dock the desktop can't take ends nothing: the shell stays up
+/// behind its tray, whose Settings still opens the window and whose Quit still quits, and the
+/// dock is shown once a display change places it. Mutation: quit when the first place fails.
+#[test]
+fn a_start_whose_dock_cannot_be_placed_keeps_the_trays_settings_and_quit() {
+    use kumochi_shell_core::presence::navigation::{Row, SettingsTarget};
+
+    let now = Instant::now();
+    let mut shell = Shell::new(LinkHandle::detached());
+    let bind = shell.start(WIRED, now).expect("wired");
+    assert!(shell.native(answered(&bind), now).is_none(), "bound");
+    assert!(shell.apply(LinkEvent::Connected(session(1))).is_some());
+    assert!(
+        shell
+            .apply(settings_at(1, DockPosition::TopCenter))
+            .is_none()
+    );
+    let place = shell
+        .owed
+        .drain(..)
+        .find_map(|owed| match owed {
+            Owed::Next(Next::Post(post)) => Some(post),
+            _ => None,
+        })
+        .expect("the settings ask the dock's place");
+    assert_eq!(place.request.op, Op::Place(Position::TopCenter));
+    let failed = place.request.answer(Outcome::Failed(Failure::Os));
+    assert!(shell.native(NativeEvent::Receipt(failed), now).is_none());
+    assert_eq!(shell.placing.shown(), Shown::Uncertain);
+    assert!(
+        !owed(&mut shell).iter().any(|owed| owed == "quit"),
+        "a dock with nowhere to go doesn't end the shell"
+    );
+
+    let target = SettingsTarget::Row(Row::ShowScreen);
+    assert!(pick(&mut shell, Pick::Settings(target), now).is_none());
+    let window = shell
+        .popout()
+        .expect("the tray's Settings opens the window with no dock");
+    assert!(shell.owed.iter().any(|owed| matches!(
+        owed,
+        Owed::Next(Next::Window(WindowAsk::Show {
+            generation,
+            landing: Landing::Settings(landed),
+        })) if *generation == window.generation && *landed == target
+    )));
+
+    shell.native(NativeEvent::DockPlaced(Some(peek_at(1.0).0)), now);
+    assert_eq!(shell.placing.shown(), Shown::At(Position::TopCenter));
+
+    shell.owed.clear();
+    assert!(pick(&mut shell, Pick::Quit, now).is_none());
+    assert!(owed(&mut shell).iter().any(|owed| owed == "quit"));
+}
+
 /// Once a quit is accepted nothing asks the dock back, before the root's `QuitBegun` or after:
 /// the quit retires it, and a dock shown again would take input the shell no longer paints.
 /// Mutation: ask a dropped dock back until the retire.

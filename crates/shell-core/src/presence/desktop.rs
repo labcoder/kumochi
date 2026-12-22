@@ -1,10 +1,10 @@
-//! The Mac desktop as the presence places onto it: Quartz displays mapped onto physical pixels
-//! with one integer scale, refusing any arrangement that doesn't map exactly. Plain data, no
-//! operating-system calls; a Mac presence adapter reads the displays and the visible frame and
-//! hands them here.
+//! The Mac desktop as the presence places onto it: Quartz displays mapped onto physical pixels,
+//! each at its own integer scale, and the primary among them. Plain data, no operating-system
+//! calls; a Mac presence adapter reads the displays and the visible frame and hands them here.
 //!
-//! The mapping is the screen worker's too (`kumochi_protocol::geometry::quartz`), so the shell
-//! never places onto a desktop whose picture the worker would refuse.
+//! The mapping is the screen worker's too (`kumochi_protocol::geometry::quartz`), so a physical
+//! point names the same pixel to both. A display that doesn't map is left out alone; only a
+//! primary that doesn't map leaves nothing to place onto.
 
 use kumochi_protocol::geometry::quartz;
 pub use kumochi_protocol::geometry::quartz::{Display, Screen};
@@ -12,13 +12,15 @@ use kumochi_protocol::geometry::{PhysicalPoint, PhysicalRect};
 
 use super::geometry::peek::DisplayTop;
 
-/// The arrangement can't be placed onto exactly: no display, no primary at the origin,
-/// mirroring, a fractional or mixed scale, a fractional or overflowing rectangle, or overlap.
+/// Nothing to place onto: no display at the Quartz origin maps onto physical pixels exactly.
+/// There is no display, or the primary has a fractional scale or a fractional or overflowing
+/// rectangle.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
-#[error("the display arrangement doesn't map onto physical pixels exactly")]
+#[error("no display at the desktop's origin maps onto physical pixels exactly")]
 pub struct UnsupportedLayout;
 
-/// Every display mapped with one scale, and the primary (the display at the Quartz origin).
+/// Every display that maps, each at its own scale, and the primary (the display at the Quartz
+/// origin).
 #[derive(Debug, PartialEq, Eq)]
 pub struct Desktop {
     displays: Vec<Display>,
@@ -27,10 +29,10 @@ pub struct Desktop {
 
 impl Desktop {
     /// # Errors
-    /// [`UnsupportedLayout`] for any arrangement the screen worker would refuse, or one with no
-    /// display at the Quartz origin.
+    /// [`UnsupportedLayout`] when no display that maps is at the Quartz origin. Another display
+    /// is never taken for the primary.
     pub fn map(screens: &[Screen]) -> Result<Self, UnsupportedLayout> {
-        let displays = quartz::displays(screens).ok_or(UnsupportedLayout)?;
+        let displays = quartz::displays(screens);
         let primary = displays
             .iter()
             .position(|display| display.origin == [0, 0])
@@ -66,7 +68,8 @@ impl Desktop {
     }
 
     /// The display under a Quartz point, chosen in points before any scaling, and the point on
-    /// physical pixels. A point on no display, or not a finite number, has neither.
+    /// that display's physical pixels. A point on no display that maps, or not a finite number,
+    /// has neither.
     pub fn physical(&self, point: [f64; 2]) -> Option<(&Display, PhysicalPoint)> {
         let display = self.displays.iter().find(|display| {
             (0..2).all(|axis| {
@@ -74,8 +77,7 @@ impl Desktop {
                 (start..start + f64::from(display.points[axis])).contains(&point[axis])
             })
         })?;
-        let scale = f64::from(display.scale);
-        let [x, y] = point.map(|side| pixel((side * scale).floor()));
+        let [x, y] = display.physical(point).map(|side| pixel(side.floor()));
         Some((display, PhysicalPoint([x?, y?])))
     }
 

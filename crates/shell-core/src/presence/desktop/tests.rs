@@ -81,34 +81,73 @@ fn a_display_left_of_the_primary_keeps_its_negative_origin() {
     );
 }
 
+/// A primary that doesn't map leaves nothing to place onto, even beside a display that does.
+/// Mutation: take the first display that maps for the primary.
 #[test]
-fn arrangements_the_worker_refuses_are_refused() {
-    let half = screen(2, [-1280.0, 0.0], [1280.0, 720.0], [1280, 720]);
+fn a_desktop_whose_primary_does_not_map_is_refused() {
     let fractional = screen(1, [0.0, 0.0], [1800.0, 1169.0], [3456, 2234]);
     let uneven = screen(1, [0.0, 0.0], [1728.0, 1117.0], [3456, 2235]);
     let fractional_points = screen(1, [0.0, 0.0], [1728.5, 1117.0], [3456, 2234]);
-    let overlapping = screen(2, [1727.0, 0.0], [1280.0, 720.0], [2560, 1440]);
     let off_origin = screen(1, [0.5, 0.0], [1728.0, 1117.0], [3456, 2234]);
-    let mirrored = Screen {
-        mirrored: true,
-        ..BUILT_IN
-    };
     let no_primary = screen(2, [1728.0, 0.0], [1280.0, 720.0], [2560, 1440]);
     let zero = screen(1, [0.0, 0.0], [0.0, 1117.0], [0, 2234]);
+    let beside = screen(2, [1800.0, 0.0], [1280.0, 720.0], [2560, 1440]);
     for screens in [
         &[][..],
-        &[BUILT_IN, half][..],
         &[fractional][..],
         &[uneven][..],
         &[fractional_points][..],
-        &[BUILT_IN, overlapping][..],
         &[off_origin][..],
-        &[mirrored][..],
         &[no_primary][..],
         &[zero][..],
+        &[fractional, beside][..],
     ] {
         assert_eq!(Desktop::map(screens), Err(UnsupportedLayout), "{screens:?}");
     }
+}
+
+/// A display at another scale, one that doesn't map, one over the primary's own points or a
+/// mirrored primary leaves the primary exactly where it is alone. Mutation: refuse the desktop for any of them.
+#[test]
+fn the_primary_is_placed_onto_whatever_sits_beside_it() {
+    let alone = Desktop::map(&[BUILT_IN]).unwrap();
+    let one_x = screen(2, [1728.0, 0.0], [1920.0, 1080.0], [1920, 1080]);
+    let fractional = screen(2, [1728.0, 0.0], [1440.0, 900.0], [2160, 1350]);
+    let over = screen(2, [100.0, 100.0], [800.0, 600.0], [800, 600]);
+    for beside in [one_x, fractional, over] {
+        let desktop = Desktop::map(&[beside, BUILT_IN]).unwrap();
+        assert_eq!(desktop.primary(), alone.primary(), "{beside:?}");
+        assert_eq!(
+            desktop.work_area([64.0, 0.0, 1664.0, 1080.0]),
+            alone.work_area([64.0, 0.0, 1664.0, 1080.0]),
+            "{beside:?}"
+        );
+    }
+    let mirrored = Desktop::map(&[Screen {
+        mirrored: true,
+        ..BUILT_IN
+    }])
+    .unwrap();
+    assert_eq!(mirrored.primary().bounds, alone.primary().bounds);
+    assert_eq!(mirrored.primary().scale, 2);
+}
+
+/// The pointer on a 1× display beside the 2× primary reads on that display's pixels, and on a
+/// display that doesn't map it reads nowhere. Mutation: scale the desktop-wide point.
+#[test]
+fn a_point_on_a_display_at_another_scale_is_on_that_displays_pixels() {
+    let one_x = screen(2, [1728.0, 0.0], [1920.0, 1080.0], [1920, 1080]);
+    let desktop = Desktop::map(&[BUILT_IN, one_x]).unwrap();
+    let (display, point) = desktop.physical([1738.5, 20.5]).unwrap();
+    assert_eq!((display.id, point), (2, PhysicalPoint([3466, 20])));
+    let (display, point) = desktop.physical([3647.75, 1079.5]).unwrap();
+    assert_eq!((display.id, point), (2, PhysicalPoint([5375, 1079])));
+    let (display, point) = desktop.physical([1727.75, 20.5]).unwrap();
+    assert_eq!((display.id, point), (1, PhysicalPoint([3455, 41])));
+
+    let fractional = screen(2, [1728.0, 0.0], [1440.0, 900.0], [2160, 1350]);
+    let desktop = Desktop::map(&[BUILT_IN, fractional]).unwrap();
+    assert_eq!(desktop.physical([1738.5, 20.5]), None);
 }
 
 #[test]
