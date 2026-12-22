@@ -50,7 +50,13 @@ pub(crate) fn question(
                         .border_color(|| theme().border)
                         .bg(|| theme().popover)
                         .child(heading(title, Size::TextTitle, Size::LeadingTitle))
-                        .child(scroll().flex_shrink(1.0).min_h(px(0.0)).child(body))
+                        .child(
+                            scroll()
+                                .keep_content_mounted()
+                                .flex_shrink(1.0)
+                                .min_h(px(0.0))
+                                .child(body),
+                        )
                         .child(
                             view()
                                 .flex_shrink_0()
