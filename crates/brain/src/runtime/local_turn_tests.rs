@@ -137,9 +137,8 @@ async fn a_turn_to_a_server_that_was_down_at_startup_says_it_is_not_answering() 
     let scratch = Scratch::new("local-turn-down");
     let (_held, server) = crate::connections::local::tests::unheard();
     let mut brain = started(&scratch, server, ["m", "m"], "");
-    brain
-        .check_saved_server(|text| Ok(LoopbackEndpoint::for_tests(text)))
-        .expect("checking");
+    brain.local.endpoint = LoopbackEndpoint::switched_on;
+    brain.check_saved_server(None).expect("checking");
     timeout(PATIENCE, async {
         loop {
             let event = brain.account.next().await;
