@@ -514,7 +514,7 @@ impl Attachments {
     /// with the words isn't decided yet.
     pub fn press(&self, slot: SlotKey, now: &Context) -> Press {
         if matches!(&self.picking, Some(picking) if picking.slot == Some(slot)) {
-            return Press::Kept(Text::AttachNotReady);
+            return Press::Kept(Text::AttachPicking);
         }
         let Some(held) = self.at(slot) else {
             return Press::Plain;
