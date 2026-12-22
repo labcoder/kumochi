@@ -587,7 +587,7 @@ mod tests {
     }
 
     /// Kumo takes only the pixels his body is drawn on, over all but the bar, and only when a
-    /// body is given. Mutations: his square; the card before him; him before the bar.
+    /// body is given. Mutations: his square; the card before him; him before the bar; him at rest.
     #[test]
     fn kumo_owns_his_drawn_body_on_the_open_peek_only_where_he_is_given() {
         use Visibility::{Open, Rest};
@@ -616,6 +616,7 @@ mod tests {
             [Some([169, 232]), None, None, None]
         );
         assert_eq!(pulled.row_spans(372, Rest), NONE);
+        assert_eq!(pulled.hit([194, 372], Rest), None);
         let hits = [[194, 372], [204, 372], [169, 400], [168, 400]];
         assert_eq!(
             hits.map(|at| pulled.hit(at, Open)),
