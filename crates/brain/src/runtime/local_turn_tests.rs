@@ -115,7 +115,7 @@ async fn a_turn_to_a_server_that_was_down_at_startup_says_it_is_not_answering() 
     .await
     .expect("the check answered");
     assert_eq!(
-        refused(brain, Some(TASK)).await,
+        Box::pin(refused(brain, Some(TASK))).await,
         Some(ErrorKey::LocalNotAnswering)
     );
     kept_nothing(&scratch);
@@ -149,7 +149,7 @@ async fn an_unused_choice_never_reaches_the_model_that_replaced_it() {
             brain.coordinator.availability_of(ConnectionKind::LocalChat),
             Availability::Ready(_)
         ));
-        assert_eq!(refused(brain, thread).await, Some(told), "{name}");
+        assert_eq!(Box::pin(refused(brain, thread)).await, Some(told), "{name}");
         kept_nothing(&scratch);
         assert!(
             timeout(QUIET, listener.accept()).await.is_err(),
