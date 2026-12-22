@@ -1885,12 +1885,30 @@ fn dismissal_at(id: SceneId, revision: u32) -> ControlToBrain {
     }
 }
 
+/// A pointer at the middle of `id`'s card.
+fn over(shell: &mut Shell, id: SceneId) -> crate::drawing::DismissChoice {
+    let card = kumochi_shell_core::presenter::DismissTarget::Card(id);
+    let middle = shell
+        .drive(|driver| driver.presenter().dismiss_target_position(card))
+        .flatten()
+        .expect("the card");
+    #[expect(
+        clippy::as_conversions,
+        clippy::cast_possible_truncation,
+        reason = "the fixture's display bounds its card"
+    )]
+    let point = kumochi_protocol::geometry::PhysicalPoint([
+        middle.x.round() as i32,
+        middle.y.round() as i32,
+    ]);
+    crate::drawing::DismissChoice::Point(point)
+}
+
 /// Mutations: clear every drawing for one; take the topmost target for the listed one; take the
 /// oldest card under the pointer.
 #[test]
 fn the_picker_takes_one_of_several_drawings_by_pointer_or_from_the_list() {
     use crate::drawing::DismissChoice;
-    use kumochi_protocol::geometry::PhysicalPoint;
     use kumochi_shell_core::presenter::DismissTarget::Card;
 
     let jobs = Jobs::default();
@@ -1912,18 +1930,9 @@ fn the_picker_takes_one_of_several_drawings_by_pointer_or_from_the_list() {
     };
     assert_eq!(targets(&mut shell), listed(&[A, B, C]));
 
-    let middle = shell
-        .drive(|driver| driver.presenter().dismiss_target_position(Card(B)))
-        .flatten()
-        .expect("B's card");
-    #[expect(
-        clippy::as_conversions,
-        clippy::cast_possible_truncation,
-        reason = "the fixture's display bounds its card"
-    )]
-    let point = PhysicalPoint([middle.x.round() as i32, middle.y.round() as i32]);
+    let over = over(&mut shell, B);
     let offer = picker_offer(&mut shell, 1, now);
-    picker_confirm(&mut shell, offer, DismissChoice::Point(point), now);
+    picker_confirm(&mut shell, offer, over, now);
     gone(&mut shell, B);
     assert_eq!(targets(&mut shell), listed(&[A, C]), "by pointer");
 
@@ -2028,14 +2037,11 @@ fn a_listed_drawing_that_went_is_not_dismissed_and_the_list_says_so() {
 /// step it lacks; close the picker without a word; ask again after a pointer.
 #[test]
 fn a_pointer_never_dismisses_a_step_that_was_not_shown() {
-    use crate::drawing::DismissChoice;
-    use kumochi_protocol::geometry::PhysicalPoint;
-
     for arrived in [true, false] {
         let jobs = Jobs::default();
         let (mut shell, heard, _stage) = picking(&jobs, &[(A, FILLED)]);
         let now = Instant::now();
-        let over = DismissChoice::Point(PhysicalPoint([105, 55]));
+        let over = over(&mut shell, A);
         let offer = picker_offer(&mut shell, 1, now);
         assert_eq!(offer.notice(), None, "nothing moves");
         let late = scene(1, commit_frame(A, 1, rect("b")), 20);
