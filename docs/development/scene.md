@@ -90,8 +90,11 @@ When a `line` or `arrow` references a shape, it starts or stops at the shape's
 outline, not its label or bounding box. Preparation trims the ends of the authored
 waypoint or bend path and aims arrowheads along the remaining stroke, just as
 diagram arrowheads end at their ports. If there is no visible segment between
-the attachments, the original stroke stays visible. Other references keep their
-existing placement, and moving a shape later doesn't move its connector.
+the attachments, or a plain line would become a single stroke shorter than
+three logical pixels, the original stroke stays visible. An arrow to a concave
+shape such as an L or U can still end at its bounds centre if the adjacent leg
+does not cross the outline. Other references keep their existing placement, and
+moving a shape later doesn't move its connector.
 Screen/capture anchors are absent, not ignored; a `highlight` or `callout` may also target a
 `{"box":[x,y,w,h]}`, as used by the screen surface below.
 

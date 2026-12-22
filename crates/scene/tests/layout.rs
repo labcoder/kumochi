@@ -1861,11 +1861,14 @@ fn primitive_connectors_keep_the_old_path_without_a_visible_gap() {
             {"shape":{"id":"a","kind":"rect","box":[76,70,48,60]}},
             {"shape":{"id":"touch","kind":"rect","box":[124,70,48,60]}},
             {"shape":{"id":"overlap","kind":"rect","box":[115,70,48,60]}},
+            {"shape":{"id":"near","kind":"rect","box":[126,70,48,60]}},
             {"shape":{"id":"flat","kind":"polygon","points":[[190,90],[200,100],[210,110]]}},
             {"shape":{"id":"notch","kind":"polygon",
                 "points":[[240,20],[320,20],[320,100],[300,100],[300,40],[260,40],[260,100],[240,100]]}},
             {"arrow":{"id":"touching","from":{"ref":"a"},"to":{"ref":"touch"}}},
             {"arrow":{"id":"overlapping","from":{"ref":"a"},"to":{"ref":"overlap"}}},
+            {"line":{"id":"near_line","from":{"ref":"a"},"to":{"ref":"near"}}},
+            {"arrow":{"id":"near_arrow","from":{"ref":"a"},"to":{"ref":"near"}}},
             {"arrow":{"id":"degenerate","from":{"ref":"a"},"to":{"ref":"flat"}}},
             {"arrow":{"id":"concave","from":{"ref":"notch"},"to":[360,60]}}
         ]}),
@@ -1885,12 +1888,50 @@ fn primitive_connectors_keep_the_old_path_without_a_visible_gap() {
         assert_eq!(points[0], Vec2::new(x, 100.0));
     }
     assert_eq!(
+        open_stroke_points(&item(&after, "near_line")),
+        [Vec2::new(100.0, 100.0), Vec2::new(150.0, 100.0)]
+    );
+    assert_eq!(
+        open_stroke_points(&item(&after, "near_arrow")),
+        [Vec2::new(124.0, 100.0), Vec2::new(126.0, 100.0)]
+    );
+    assert_eq!(
         open_stroke_points(&item(&after, "degenerate")),
         [Vec2::new(124.0, 100.0), Vec2::new(200.0, 100.0)]
     );
     assert_eq!(
         open_stroke_points(&item(&after, "concave")),
         [Vec2::new(320.0, 60.0), Vec2::new(360.0, 60.0)]
+    );
+}
+
+#[test]
+fn a_concave_shape_anchor_does_not_skip_authored_waypoints() {
+    let mut scene = SceneState::begin(header()).expect("scene");
+    let mut budget = GlobalBudget::default();
+    let before = LayoutState::new(&scene);
+    let step = committed(
+        &mut scene,
+        &mut budget,
+        json!({"id":"corner","put":[
+            {"shape":{"id":"l","kind":"polygon",
+                "points":[[110,112],[155,112],[155,217],[260,217],[260,262],[110,262]]}},
+            {"arrow":{"id":"arrow","from":{"ref":"l"},
+                "via":[[300,100],[60,100],[60,240]],"to":[320,240]}}
+        ]}),
+    );
+    let after = picture(&scene, step, &before, &mut Measure::default())
+        .expect("picture")
+        .after;
+    assert_eq!(
+        open_stroke_points(&item(&after, "arrow")),
+        [
+            Vec2::new(185.0, 187.0),
+            Vec2::new(300.0, 100.0),
+            Vec2::new(60.0, 100.0),
+            Vec2::new(60.0, 240.0),
+            Vec2::new(320.0, 240.0)
+        ]
     );
 }
 
