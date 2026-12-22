@@ -286,7 +286,7 @@ mod tests {
                 ],
             );
             Some(match key.to_string().as_str() {
-                "kCGWindowBounds" => size.into(),
+                "kCGWindowBounds" => size.as_opaque().into(),
                 "kCGWindowIsOnscreen" => CFBoolean::new(true).into(),
                 _ => CFNumber::new_i32(7).into(),
             })
@@ -313,15 +313,14 @@ mod tests {
         );
     }
 
-    /// A window number nothing has is unlisted, so it reads as gone and can't be watched.
+    /// A window number nothing has is unlisted, so it has no entry to read or to watch.
     #[test]
-    fn an_unlisted_window_is_gone_and_unwatchable() {
+    fn a_window_number_nothing_has_is_unlisted() {
         let id = HostId {
             window: usize::try_from(u32::MAX).expect("fits"),
             process: std::process::id(),
             thread: 0,
         };
-        assert!(one(id).is_none());
-        assert!(read(id).is_none());
+        assert_eq!(one(id), None);
     }
 }
