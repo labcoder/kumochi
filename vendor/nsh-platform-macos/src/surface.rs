@@ -425,6 +425,9 @@ pub(crate) struct Surface {
     /// Raw keys of focused custom views ([`crate::keyboard`]).
     pub(crate) keyboard: crate::keyboard::KeyboardState,
     pub(crate) pending_sensitive_focus: RefCell<Vec<Weak<crate::text_input::InputState>>>,
+    /// Inputs the batch being applied mounted with `autoFocus`
+    /// ([`crate::text_input::batch_applied`]).
+    pub(crate) mounted_focus: RefCell<Vec<Weak<crate::text_input::InputState>>>,
     pub(crate) file_drop: crate::file_drop::State,
     /// The GPU device and the shader views rendering ([`crate::shader`]).
     pub(crate) shaders: crate::shader::Shaders,
@@ -529,6 +532,7 @@ impl Surface {
             keymap: Default::default(),
             keyboard: Default::default(),
             pending_sensitive_focus: RefCell::default(),
+            mounted_focus: RefCell::default(),
             file_drop: Default::default(),
             chrome: Default::default(),
             main_window: Default::default(),
@@ -689,6 +693,7 @@ impl Surface {
         self.resize_late.set(false);
         self.frame_callbacks.borrow_mut().clear();
         self.pending_sensitive_focus.borrow_mut().clear();
+        self.mounted_focus.borrow_mut().clear();
         self.background_frames.set(0);
         self.cosmetic_frames.set(0);
         crate::shader::clear(self);
@@ -1088,7 +1093,13 @@ impl Surface {
         }
         crate::access::batch_applied();
         crate::window::batch_applied(self);
+        crate::text_input::batch_applied(self);
         crate::popup::sync(self);
+    }
+
+    /// Whether a batch is being applied ([`Surface::apply`]).
+    pub(crate) fn applying(&self) -> bool {
+        self.applying.get()
     }
 
     /// Writes the animated values to the views and reports finished
@@ -1640,6 +1651,27 @@ impl Surface {
             applied |= self.handle(message, monitor.as_deref());
         }
         applied
+    }
+
+    /// Applies the batches waiting for a frame now, for a typed key that must
+    /// reach the focus they leave ([`crate::keyboard`]). Never inside a batch
+    /// or a frame's callbacks, which a nested run loop can leave running.
+    pub(crate) fn apply_waiting(self: &Rc<Self>) {
+        if self.applying.get() || self.ticking.get() > 0 {
+            return;
+        }
+        let applied = quiet(|| {
+            let applied = self.apply_queued(Duration::MAX);
+            if applied {
+                self.write_animations();
+                self.revisit();
+            }
+            applied
+        });
+        if applied {
+            crate::text_input::sync(self);
+            self.ensure_ticking();
+        }
     }
 
     /// `view`, already marked stale, is drawn at the next pass if it can be

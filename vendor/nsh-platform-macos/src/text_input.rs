@@ -4508,7 +4508,28 @@ pub(crate) fn focus_after_navigation(surface: &Surface) {
 fn auto_focus(surface: &Rc<Surface>, input: &Rc<InputState>) {
     if input.sensitive() {
         defer_focus(surface, input, PendingFocus::Automatic);
+    } else if surface.applying() {
+        surface.mounted_focus.borrow_mut().push(Rc::downgrade(input));
+        return;
     }
+    focus_on_draw(surface, input);
+}
+
+/// The batch is whole: the inputs it mounted with `autoFocus` take focus in
+/// its turn, before a key typed after it arrives; one not in a window yet
+/// waits for a draw.
+pub(crate) fn batch_applied(surface: &Rc<Surface>) {
+    for input in surface.mounted_focus.take().iter().filter_map(Weak::upgrade) {
+        let shown = input.editor.borrow().responder().window().is_some();
+        if shown {
+            input.focus_editor(false);
+        } else {
+            focus_on_draw(surface, &input);
+        }
+    }
+}
+
+fn focus_on_draw(surface: &Rc<Surface>, input: &Rc<InputState>) {
     let weak = Rc::downgrade(input);
     let mut frames = 0;
     surface.add_draw_callback(move |_, _| {

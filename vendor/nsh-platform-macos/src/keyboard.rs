@@ -191,9 +191,17 @@ impl KeyboardState {
 fn press(surface: &Rc<Surface>, event: &NSEvent) -> bool {
     match event.r#type() {
         NSEventType::KeyDown => {
-            let owner = event
-                .window(surface.mtm)
-                .and_then(|w| crate::text_input::sensitive_focused(&w));
+            let window = event.window(surface.mtm);
+            // A typing key goes where the batches waiting for a frame leave
+            // the focus; a composition or a secret field keeps it as it is.
+            if types_text(event)
+                && window.as_ref().is_none_or(|w| {
+                    !crate::keymap::composing(w) && crate::text_input::sensitive_focused(w).is_none()
+                })
+            {
+                surface.apply_waiting();
+            }
+            let owner = window.and_then(|w| crate::text_input::sensitive_focused(&w));
             match surface
                 .keyboard
                 .down(event.keyCode(), event.isARepeat(), owner)
