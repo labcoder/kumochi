@@ -417,10 +417,11 @@ runs off the UI thread:
   checked, before its first byte, and holds it as an `Attachment` until Send. Each side bounds every length before reading it, the client refuses a size
   outside the fit it asked for and anything after the reply, and it never decodes the JPEG
   (`kumochi-attach-seal`'s `worker` module).
-- Before it reads anything, a contained worker turns Windows Error Reporting off for itself, and
-  tells it to leave the heap out of a report of an abort, which gets past that
-  (`platform::quiet_failures`, as the speech and voice workers do). So a crash on a hostile picture
-  doesn't leave the picture in a report. What a debugger or another tool dumps isn't covered.
+- Before it reads anything, a contained worker asks Windows Error Reporting not to report its crash,
+  and to leave the heap out of any report it makes (`platform::quiet_failures`, as the speech and
+  voice workers do). These are requests, not proof that no report ever holds the picture: the stack
+  isn't covered, nor is a dump an administrator's `LocalDumps` setting, a debugger or another tool
+  takes.
 - `Job::capped` also denies its processes the desktop, with every restriction a job has: they can't
   read or set the clipboard, reach another process's windows or global atoms, or change a desktop,
   display or system setting. The container alone isn't enough: on Windows Server 2025 a contained
