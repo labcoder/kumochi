@@ -230,6 +230,7 @@ typed-screen-working = Stop the task first to include your screen.
 # A press while the box holds an attached image that can't go with it.
 attach-not-ready = The image isn't ready to send yet. Nothing was sent.
 attach-choose = Choose an image, or continue without it. Nothing was sent.
+attach-other = The image changed as you sent. Check it, then send again. Nothing was sent.
 attach-in-task = An image is waiting in this task. Open the task to send or remove it.
 attach-working = Stop the task first to send your image.
 # Why the box holds no image though one was attached. It stays until the user chooses.

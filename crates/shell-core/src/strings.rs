@@ -240,6 +240,7 @@ texts! {
     TypedScreenWorking => "typed-screen-working",
     AttachNotReady => "attach-not-ready",
     AttachChoose => "attach-choose",
+    AttachOther => "attach-other",
     AttachInTask => "attach-in-task",
     AttachWorking => "attach-working",
     AttachTooLarge => "attach-too-large",
