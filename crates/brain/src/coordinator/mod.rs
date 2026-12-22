@@ -2367,17 +2367,7 @@ impl Coordinator {
         notify: Notify,
         effects: &mut Vec<Effect>,
     ) {
-        let outcome = match outcome {
-            // The fixture engine answers with no grant, so an answer counts as sent too.
-            RunEnd::Interrupted(Interruption::Replaced)
-                if run.progress.first_grant.is_none()
-                    && !run.progress.wrote_reply
-                    && !run.unstored.has_reply() =>
-            {
-                RunEnd::Interrupted(Interruption::ReplacedUnsent)
-            }
-            outcome => outcome,
-        };
+        let outcome = history_failure::proven_end(&run, outcome);
         if let RunEnd::Failed(failure) = outcome {
             log_failure(run.id, failure, run.finish);
         }
