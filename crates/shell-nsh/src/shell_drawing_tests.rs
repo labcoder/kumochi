@@ -1677,6 +1677,7 @@ fn picker_confirm(
     shell.native(
         NativeEvent::ConfirmDismissal {
             opening: 1,
+            serial: 1,
             offer,
             choice,
         },
@@ -1724,7 +1725,7 @@ fn the_picker_only_selects_a_screen_mark_outside_the_panel() {
         );
     });
     shell.apply(drawing_started());
-    show_picker_marks(&mut shell, AREA, [x + 64, y + 64]);
+    show_picker_marks(&mut shell, A, AREA, [x + 64, y + 64]);
     show_on(&mut shell, &jobs, &stage, |host, request| {
         stage.opened_on(
             host,
@@ -1771,8 +1772,360 @@ fn the_picker_only_selects_a_screen_mark_outside_the_panel() {
     assert_eq!(targets(&mut shell), [inside]);
 }
 
+/// The picker open over `drawings`, each one step, and two screen marks named by `D`.
+fn picking(
+    jobs: &Jobs,
+    drawings: &[(SceneId, &str)],
+) -> (Shell, Receiver<ControlToBrain>, fixture::Stage) {
+    use kumochi_protocol::geometry::PhysicalRect;
+    use kumochi_protocol::message::RunId;
+    use kumochi_shell_core::presence::geometry::Position;
+
+    const AREA: PhysicalRect = PhysicalRect {
+        origin: [0, 0],
+        size: [2560, 1440],
+    };
+    let (mut shell, heard, stage) = escapable(jobs);
+    let now = Instant::now();
+    let dock = DockGeometry {
+        panel: Some(1),
+        ..DockGeometry::new(Position::BottomCenter, [0, 0, 2560, 1440], 1.0, None).expect("dock")
+    };
+    shell.drive(|driver| driver.drawings.primary = || Some((AREA, 1.0)));
+    shell.native(NativeEvent::DockPlaced(Some(dock)), now);
+    shell.native(NativeEvent::Display(Changed::default()), now);
+    open(&mut shell);
+    shell.native(NativeEvent::Typing(TypingEvent::Shown(1)), now);
+    shell.native(NativeEvent::Typing(TypingEvent::Activated(1)), now);
+    shell.drive(|driver| {
+        driver.marks_released(
+            Some(RunOrigin::Typed { turn: 9 }),
+            LeaseGeneration(9),
+            RunId(0),
+            TalkHeld::default(),
+            now,
+        );
+    });
+    shell.apply(drawing_started());
+    for (id, first) in drawings {
+        let header = kept_header(&format!("s{}", id.0));
+        shell.apply(scene(1, DataToShell::SceneBegin { scene: *id, header }, 10));
+        shell.apply(scene(1, commit_frame(*id, 0, step(first)), 20));
+    }
+    show_picker_marks(&mut shell, D, AREA, [90, 40]);
+    show_on(&mut shell, jobs, &stage, |host, request| {
+        stage.opened_on(
+            host,
+            request,
+            kumochi_render::Opened {
+                origin: AREA.origin,
+                size: AREA.size,
+                scale: 1.0,
+                excluded: None,
+            },
+        )
+    });
+    drop(controls(&heard));
+    (shell, heard, stage)
+}
+
+const FILLED: &str = r#"{"step":{"id":"s","put":[
+    {"shape":{"id":"s","kind":"rect","box":[0,0,120,100],"fill":"blue","enter":"none"}}
+]}}"#;
+
+/// Still fading in, and then moving, for as long as a test looks.
+const RESTLESS: &str = r#"{"step":{"id":"s","put":[
+    {"shape":{"id":"s","kind":"rect","box":[0,0,120,100],"fill":"blue","enter":"fade","dur":30000}},
+    {"anim":{"target":"s","track":"x","ease":"linear","keys":[[0,0],[30000,40]]}}
+]}}"#;
+
+/// The two marks [`picking`] shows, then the cards of `ids`: the picker's order.
+fn listed(ids: &[SceneId]) -> Vec<kumochi_shell_core::presenter::DismissTarget> {
+    use kumochi_scene::Handle;
+    use kumochi_shell_core::presenter::DismissTarget::{Card, Mark};
+
+    let marks = [1, 0].map(|index| Mark(D, Handle::new(1, index).expect("a mark")));
+    let cards = ids.iter().rev().map(|id| Card(*id));
+    marks.into_iter().chain(cards).collect()
+}
+
+fn targets(shell: &mut Shell) -> Vec<kumochi_shell_core::presenter::DismissTarget> {
+    shell
+        .drive(|driver| driver.presenter().dismiss_targets())
+        .expect("the drawing owner")
+}
+
+fn offered_targets(
+    offer: &crate::drawing::DismissOffer,
+) -> Vec<kumochi_shell_core::presenter::DismissTarget> {
+    offer.targets.iter().map(|(target, _)| *target).collect()
+}
+
+/// The offer a refused choice opened the picker again on.
+fn picker_again(shell: &mut Shell) -> Option<crate::drawing::DismissOffer> {
+    shell.owed.drain(..).find_map(|owed| match owed {
+        Owed::Next(Next::DismissAgain {
+            opening: 1,
+            serial: 1,
+            offer,
+        }) => Some(offer.expect("something to choose")),
+        _ => None,
+    })
+}
+
+fn dismissal(id: SceneId) -> ControlToBrain {
+    dismissal_at(id, 1)
+}
+
+fn dismissal_at(id: SceneId, revision: u32) -> ControlToBrain {
+    ControlToBrain::DismissDrawing {
+        scene: id,
+        revision,
+        cut_revision: 0,
+    }
+}
+
+/// A pointer at the middle of `id`'s card.
+fn over(shell: &mut Shell, id: SceneId) -> crate::drawing::DismissChoice {
+    let card = kumochi_shell_core::presenter::DismissTarget::Card(id);
+    let middle = shell
+        .drive(|driver| driver.presenter().dismiss_target_position(card))
+        .flatten()
+        .expect("the card");
+    #[expect(
+        clippy::as_conversions,
+        clippy::cast_possible_truncation,
+        reason = "the fixture's display bounds its card"
+    )]
+    let point = kumochi_protocol::geometry::PhysicalPoint([
+        middle.x.round() as i32,
+        middle.y.round() as i32,
+    ]);
+    crate::drawing::DismissChoice::Point(point)
+}
+
+/// Mutations: clear every drawing for one; take the topmost target for the listed one; take the
+/// oldest card under the pointer.
+#[test]
+fn the_picker_takes_one_of_several_drawings_by_pointer_or_from_the_list() {
+    use crate::drawing::DismissChoice;
+    use kumochi_shell_core::presenter::DismissTarget::Card;
+
+    let jobs = Jobs::default();
+    let (mut shell, heard, stage) = picking(&jobs, &[(A, FILLED), (B, FILLED), (C, FILLED)]);
+    let now = Instant::now();
+    let gone = |shell: &mut Shell, id| {
+        assert_eq!(controls(&heard), [dismissal(id)]);
+        shell.apply(scene(
+            1,
+            DataToShell::ScenesRemoved { scenes: vec![id] },
+            10,
+        ));
+        shell.drawn();
+        while let Some(event) = stage.answer(Outcome::Presented, None) {
+            shell.stage(event);
+            shell.drawn();
+        }
+        assert_eq!(controls(&heard), [], "nothing else is asked of the brain");
+    };
+    assert_eq!(targets(&mut shell), listed(&[A, B, C]));
+
+    let over = over(&mut shell, B);
+    let offer = picker_offer(&mut shell, 1, now);
+    picker_confirm(&mut shell, offer, over, now);
+    gone(&mut shell, B);
+    assert_eq!(targets(&mut shell), listed(&[A, C]), "by pointer");
+
+    let offer = picker_offer(&mut shell, 2, now);
+    picker_confirm(&mut shell, offer, DismissChoice::Listed(Card(A)), now);
+    gone(&mut shell, A);
+    assert_eq!(targets(&mut shell), listed(&[C]), "from the list");
+}
+
+/// The list opens and stays good over a picture that never rests, while the pointer is sent to the
+/// list. Mutations: offer or take a listed choice only on the exact frame; judge the pointer by
+/// anything less.
+#[test]
+fn the_list_dismisses_a_still_or_a_moving_drawing_or_a_mark_while_one_moves() {
+    use crate::drawing::DismissChoice;
+    use kumochi_protocol::geometry::PhysicalPoint;
+    use kumochi_shell_core::presenter::DismissTarget::Card;
+
+    let mark = listed(&[])[0];
+    for (choice, asked) in [
+        (Card(A), Some(dismissal(A))),
+        (Card(B), Some(dismissal(B))),
+        (mark, None),
+    ] {
+        let jobs = Jobs::default();
+        let (mut shell, heard, stage) = picking(&jobs, &[(A, FILLED), (B, RESTLESS)]);
+        refresh(&mut shell, &stage);
+        let now = Instant::now();
+        let offer = picker_offer(&mut shell, 1, now);
+        assert_eq!(offered_targets(&offer), listed(&[A, B]));
+        assert_eq!(offer.notice(), Some(Text::DismissMoving), "it says so");
+        let frames: usize = (0..4).map(|_| refresh(&mut shell, &stage)).sum();
+        assert!(frames > 0, "the picture moved on");
+        drop(controls(&heard));
+
+        let over = DismissChoice::Point(PhysicalPoint([105, 55]));
+        picker_confirm(&mut shell, Arc::clone(&offer), over, now);
+        let again = picker_again(&mut shell).expect("the list again");
+        assert_eq!(again.notice(), Some(Text::DismissMoving));
+        assert_eq!(controls(&heard), []);
+        assert_eq!(targets(&mut shell), listed(&[A, B]), "a pointer takes none");
+
+        picker_confirm(&mut shell, offer, DismissChoice::Listed(choice), now);
+        assert!(picker_again(&mut shell).is_none(), "{choice:?} was taken");
+        assert_eq!(controls(&heard), Vec::from_iter(asked));
+        let left = targets(&mut shell);
+        assert_eq!(left.contains(&mark), choice != mark);
+        assert_eq!(left.len(), if choice == mark { 3 } else { 4 });
+    }
+}
+
+/// Mutations: take any drawing under its id; take the topmost in its place.
+#[test]
+fn a_listed_drawing_that_went_is_not_dismissed_and_the_list_says_so() {
+    use crate::drawing::DismissChoice;
+    use kumochi_shell_core::presenter::DismissTarget::Card;
+
+    for replaced in [true, false] {
+        let jobs = Jobs::default();
+        let (mut shell, heard, stage) = picking(&jobs, &[(A, FILLED), (B, RESTLESS)]);
+        let now = Instant::now();
+        let offer = picker_offer(&mut shell, 1, now);
+        let (id, after) = if replaced {
+            let scenes = vec![A];
+            let frame = DataToShell::ScenesReplaced {
+                scenes,
+                successor: C,
+            };
+            shell.apply(scene(1, frame, 10));
+            (C, listed(&[B, C]))
+        } else {
+            // Another drawing takes A's id on the same connection.
+            shell.drive(|driver| {
+                let presenter = driver.presenter();
+                presenter.connected(1);
+                presenter
+                    .described(1, &kumochi_scene::text::Bounded::default(), now)
+                    .expect("empty membership");
+            });
+            (A, vec![Card(A)])
+        };
+        let header = kept_header("other");
+        shell.apply(scene(1, DataToShell::SceneBegin { scene: id, header }, 10));
+        shell.apply(scene(1, commit_frame(id, 0, step(FILLED)), 20));
+        for _ in 0..4 {
+            prepare(&mut shell, &jobs);
+            refresh(&mut shell, &stage);
+        }
+        assert_eq!(targets(&mut shell), after, "replaced: {replaced}");
+        drop(controls(&heard));
+
+        picker_confirm(&mut shell, offer, DismissChoice::Listed(Card(A)), now);
+        assert_eq!(controls(&heard), [], "replaced: {replaced}");
+        assert_eq!(targets(&mut shell), after);
+        let again = picker_again(&mut shell).expect("the list again");
+        assert_eq!(again.notice(), Some(Text::DismissChanged));
+        assert_eq!(offered_targets(&again), after);
+    }
+}
+
+/// A still picture hides that a step is waiting. Mutations: let the pointer take a drawing with a
+/// step it lacks; close the picker without a word; ask again after a pointer.
+#[test]
+fn a_pointer_never_dismisses_a_step_that_was_not_shown() {
+    for arrived in [true, false] {
+        let jobs = Jobs::default();
+        let (mut shell, heard, _stage) = picking(&jobs, &[(A, FILLED)]);
+        let now = Instant::now();
+        let over = over(&mut shell, A);
+        let offer = picker_offer(&mut shell, 1, now);
+        assert_eq!(offer.notice(), None, "nothing moves");
+        let late = scene(1, commit_frame(A, 1, rect("b")), 20);
+        if arrived {
+            shell.apply(late);
+            picker_confirm(&mut shell, offer, over, now);
+            let again = picker_again(&mut shell).expect("the list");
+            assert_eq!(again.notice(), Some(Text::DismissMoving));
+            assert_eq!(controls(&heard), []);
+        } else {
+            picker_confirm(&mut shell, offer, over, now);
+            assert!(picker_again(&mut shell).is_none());
+            assert_eq!(controls(&heard), [dismissal(A)]);
+            shell.apply(late);
+            assert_eq!(controls(&heard), [], "the person never saw it");
+        }
+    }
+}
+
+/// Steps land while the person chooses and while the brain hears of it. Mutations: name the
+/// revision on screen; never ask again.
+#[test]
+fn a_listed_drawing_or_mark_that_only_gained_steps_is_dismissed() {
+    use crate::drawing::DismissChoice;
+    use kumochi_scene::{Record, parse_screen_draw_record};
+    use kumochi_shell_core::presenter::DismissTarget::Card;
+
+    let still = |id: &str| {
+        let mut step = rect(id);
+        step.start = kumochi_scene::record::Start::Now;
+        step
+    };
+    let asked = |heard: &Receiver<ControlToBrain>| -> Vec<ControlToBrain> {
+        let mut said = controls(heard);
+        said.retain(|control| matches!(control, ControlToBrain::DismissDrawing { .. }));
+        said
+    };
+    for shown in [false, true] {
+        let jobs = Jobs::default();
+        let (mut shell, heard, stage) = picking(&jobs, &[(A, FILLED), (B, RESTLESS)]);
+        let now = Instant::now();
+        let mark = listed(&[])[0];
+        let settle = |shell: &mut Shell| {
+            for _ in 0..4 {
+                prepare(shell, &jobs);
+                refresh(shell, &stage);
+            }
+        };
+        let offer = picker_offer(&mut shell, 1, now);
+        shell.apply(scene(1, commit_frame(A, 1, still("b")), 20));
+        let more = br#"{"step":{"id":"more","start":"now","put":[
+            {"highlight":{"id":"more","target":{"box":[300,40,30,30]},"style":"box","enter":"none"}}
+        ]}}"#;
+        let Record::Step(more) = parse_screen_draw_record(more).expect("a mark") else {
+            panic!("mark step")
+        };
+        shell.apply(scene(1, commit_frame(D, 1, more), 20));
+        if shown {
+            settle(&mut shell);
+        }
+        assert!(targets(&mut shell).contains(&Card(A)), "still offered");
+        drop(controls(&heard));
+
+        let choice = DismissChoice::Listed(mark);
+        picker_confirm(&mut shell, Arc::clone(&offer), choice, now);
+        assert!(picker_again(&mut shell).is_none(), "shown: {shown}");
+        picker_confirm(&mut shell, offer, DismissChoice::Listed(Card(A)), now);
+        assert!(picker_again(&mut shell).is_none(), "shown: {shown}");
+        assert_eq!(asked(&heard), [dismissal_at(A, 2)], "shown: {shown}");
+
+        shell.apply(scene(1, commit_frame(A, 2, still("c")), 20));
+        assert_eq!(asked(&heard), [dismissal_at(A, 3)], "a step was on its way");
+        shell.apply(scene(1, commit_frame(A, 3, still("d")), 20));
+        assert_eq!(asked(&heard), [], "once");
+        settle(&mut shell);
+        let left = targets(&mut shell);
+        assert!(!left.contains(&mark), "the mark stays hidden");
+        assert_eq!(left.len(), 4, "the new mark, the other one and both cards");
+    }
+}
+
 fn show_picker_marks(
     shell: &mut Shell,
+    id: SceneId,
     area: kumochi_protocol::geometry::PhysicalRect,
     [x, y]: [i32; 2],
 ) {
@@ -1780,10 +2133,10 @@ fn show_picker_marks(
     use kumochi_scene::record::ScreenDisplay;
     use kumochi_scene::{Record, parse_screen_draw_record, screen};
 
-    let Record::Begin(mut begin) =
-        parse_screen_draw_record(br#"{"begin":{"scene":"marks","surface":"screen","alt":""}}"#)
-            .expect("begin")
-    else {
+    let Record::Begin(mut begin) = parse_screen_draw_record(
+        br#"{"begin":{"scene":"marks","surface":"screen","others":"keep","alt":""}}"#,
+    )
+    .expect("begin") else {
         panic!("screen scene")
     };
     screen::stamp(
@@ -1799,7 +2152,7 @@ fn show_picker_marks(
     shell.apply(scene(
         1,
         DataToShell::SceneBegin {
-            scene: A,
+            scene: id,
             header: SceneHeader {
                 begin,
                 layout_version: header().layout_version,
@@ -1816,7 +2169,7 @@ fn show_picker_marks(
     let Record::Step(marks) = parse_screen_draw_record(marks.as_bytes()).expect("marks") else {
         panic!("mark step")
     };
-    shell.apply(scene(1, commit_frame(A, 0, marks), 20));
+    shell.apply(scene(1, commit_frame(id, 0, marks), 20));
 }
 
 fn panel_opens(shell: &Shell) -> usize {

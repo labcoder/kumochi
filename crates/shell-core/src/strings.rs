@@ -298,6 +298,8 @@ texts! {
     DismissCancel => "dismiss-cancel",
     DismissChecking => "dismiss-checking",
     DismissUnavailable => "dismiss-unavailable",
+    DismissMoving => "dismiss-moving",
+    DismissChanged => "dismiss-changed",
     ThreadDrawingHide => "thread-drawing-hide",
     ThreadDrawingUnavailable => "thread-drawing-unavailable",
     ThreadsOffline => "threads-offline",
