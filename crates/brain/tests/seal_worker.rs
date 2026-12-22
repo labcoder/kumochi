@@ -119,36 +119,38 @@ fn the_worker_refuses_what_isnt_an_image() {
     );
 }
 
-/// Runs `seal` on its own thread, failing if it hasn't returned in 30 s.
-fn within_30_s(
-    seal: impl FnOnce() -> Result<Sealed, SealError> + Send + 'static,
-) -> Result<(), SealError> {
+/// Runs `seal_unsent` on its own thread for `worker` in the profile `name`, failing if it hasn't
+/// returned in 30 s.
+fn unsent_within_30_s(
+    name: &str,
+    deadline: Instant,
+    cancel: SealCancel,
+) -> (Result<(), SealError>, bool) {
+    let name = name.to_owned();
     let (sent, got) = std::sync::mpsc::channel();
-    std::thread::spawn(move || sent.send(seal().map(drop)).expect("the test waits"));
+    std::thread::spawn(move || {
+        let worker = SealWorker::in_profile(Path::new(WORKER), &name);
+        let (sealed, running) = seal_unsent(worker, deadline, &cancel);
+        sent.send((sealed.map(drop), running))
+            .expect("the test waits");
+    });
     got.recv_timeout(Duration::from_secs(30))
         .expect("the worker was ended")
 }
 
 /// A real worker sent nothing waits on its first read forever, so only its end at the deadline or
-/// at a cancel can return the call, at any machine speed. Mutation: the end does nothing.
+/// at a cancel can return the call, at any machine speed, and it was still running when it was
+/// ended. Mutation: the end does nothing.
 #[test]
 fn a_worker_is_ended_at_its_deadline_or_a_cancel() {
     let profile = Profile::new("ended");
-    let name = profile.0.clone();
-    let late = within_30_s(move || {
-        let worker = SealWorker::in_profile(Path::new(WORKER), &name);
-        let deadline = Instant::now() + Duration::from_millis(200);
-        seal_unsent(worker, deadline, &SealCancel::new())
-    });
-    assert_eq!(late, Err(SealError::TimedOut));
-    let name = profile.0.clone();
-    let cancelled = within_30_s(move || {
-        let worker = SealWorker::in_profile(Path::new(WORKER), &name);
-        let cancel = SealCancel::new();
-        cancel.cancel();
-        seal_unsent(worker, soon(), &cancel)
-    });
-    assert_eq!(cancelled, Err(SealError::Cancelled));
+    let deadline = Instant::now() + Duration::from_millis(200);
+    let late = unsent_within_30_s(&profile.0, deadline, SealCancel::new());
+    assert_eq!(late, (Err(SealError::TimedOut), true));
+    let cancel = SealCancel::new();
+    cancel.cancel();
+    let cancelled = unsent_within_30_s(&profile.0, soon(), cancel);
+    assert_eq!(cancelled, (Err(SealError::Cancelled), true));
 }
 
 #[test]

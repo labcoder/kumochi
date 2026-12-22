@@ -113,29 +113,60 @@ pub fn seal_in_worker(
 }
 
 /// Starts a real worker in `worker` and sends it nothing, so it waits on its first read until it's
-/// ended: only the end at `deadline` or at `cancel` returns this call.
-///
-/// # Errors
-/// `TimedOut` or `Cancelled` once the worker was ended; `Unavailable` when it didn't start.
+/// ended: only the end at `deadline` or at `cancel` returns this call. Answers with the seal's
+/// result and whether the worker was still running when it was first ended, so a worker that
+/// exited by itself first can't pass for one the end stopped.
 #[cfg(any(test, feature = "test-support"))]
 pub fn seal_unsent(
     worker: SealWorker<'_>,
     deadline: Instant,
     cancel: &SealCancel,
-) -> Result<Sealed, SealError> {
-    let SealChild {
+) -> (Result<Sealed, SealError>, bool) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    /// Ends its worker, first noting whether it was still running.
+    struct Watched {
+        inner: seal::Ender,
+        ended: AtomicBool,
+        running: AtomicBool,
+    }
+
+    impl End for Watched {
+        fn end(&self) {
+            if !self.ended.swap(true, Ordering::SeqCst) {
+                let running = !self.inner.ended_within(Duration::ZERO);
+                self.running.store(running, Ordering::SeqCst);
+            }
+            self.inner.end();
+        }
+
+        fn ended_within(&self, wait: Duration) -> bool {
+            self.inner.ended_within(wait)
+        }
+    }
+
+    let started = seal::start(worker.exe, SEAL_WORKER_ARG, worker.profile, &|| {
+        Some(Duration::MAX)
+    });
+    let Ok(SealChild {
         stdin: _unsent,
         stdout,
         end,
-    } = seal::start(worker.exe, SEAL_WORKER_ARG, worker.profile, &|| {
-        Some(Duration::MAX)
-    })
-    .map_err(|_| SealError::Unavailable)?;
+    }) = started
+    else {
+        return (Err(SealError::Unavailable), false);
+    };
+    let watched = Watched {
+        inner: end,
+        ended: AtomicBool::new(false),
+        running: AtomicBool::new(false),
+    };
     let stop = Stop {
         deadline,
         cancel: cancel.clone(),
     };
-    exchange(io::sink(), stdout, &end, Fit::Default, b"x", &stop)
+    let sealed = exchange(io::sink(), stdout, &watched, Fit::Default, b"x", &stop);
+    (sealed, watched.running.load(Ordering::SeqCst))
 }
 
 /// [`seal_in_worker`], until `stop`.
