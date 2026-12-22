@@ -7,6 +7,9 @@ use crate::{
 /// How opaque the palette's surface is in the halo under ink with no backing: the least that keeps
 /// the palette's text inks at AA over a black or a white desktop in both palettes.
 pub(crate) const HALO_OPACITY: f32 = 0.9;
+/// How opaque the palette's surface is in the plate under a standalone diagram: enough that words
+/// behind it don't mix with the diagram's own.
+pub const PLATE_OPACITY: f32 = 0.97;
 
 /// The host-selected scene palette and default text size: [`Theme::default`] is the dark one, for
 /// Dusk, and [`Theme::light`] is Day's. Both keep the same size, so a palette never moves layout.
@@ -247,6 +250,41 @@ mod tests {
                             "{name}: {ink:?} on {backing:?} is {ratio:.2}"
                         );
                     }
+                }
+            }
+        }
+    }
+
+    /// Every token a drawing's text can take from the palette, on the plate over a black and a
+    /// white desktop. `white`, `black` and `surface` aren't ink colors: each fades on one look's
+    /// surfaces, here as anywhere.
+    /// Mutation: a plate at 0.92, where Dusk's gray reads 3.96.
+    #[test]
+    fn every_palette_text_color_keeps_aa_contrast_on_a_drawings_plate() {
+        for (name, theme) in [("Dusk", Theme::default()), ("Day", Theme::light())] {
+            let plate = Paint::from(theme.surface).faded(PLATE_OPACITY);
+            for token in [
+                Token::Fg,
+                Token::Muted,
+                Token::Accent,
+                Token::Blue,
+                Token::Green,
+                Token::Amber,
+                Token::Red,
+                Token::Purple,
+                Token::Teal,
+                Token::Orange,
+                Token::Pink,
+                Token::Gray,
+            ] {
+                let ink = channels(theme.resolve(&Color::Token(token)));
+                for desktop in [[0.0; 3], [255.0; 3]] {
+                    let back = over(channels(plate.rgb), f64::from(plate.opacity), desktop);
+                    let ratio = contrast(ink, back);
+                    assert!(
+                        ratio >= 4.5,
+                        "{name}: {token:?} over {desktop:?} is {ratio:.2}"
+                    );
                 }
             }
         }

@@ -892,8 +892,10 @@ panel in place.
 
 - It does nothing before Windows 11 (build 22000), the floor NativeShell keeps for the brush.
 - Otherwise it subscribes to `UISettings.AdvancedEffectsEnabledChanged` (Settings → Personalization
-  → Colors → Transparency effects) on the UI thread, then reads the setting once.
-- Each change re-reads the setting. One lock keeps the reads and sends in order.
+  → Colors → Transparency effects) and to `ColorValuesChanged`, which a contrast theme raises as it
+  comes and goes, on the UI thread, then reads both settings once. The dock is Solid while a
+  contrast theme is on, or when either setting can't be read.
+- Each change re-reads both settings. One lock keeps the reads and sends in order.
 - It sends `NativeEvent::Drawable` down the shell's native channel. `Shell::native` hands
   `Next::Drawable` to the root only on a change, and never once a quit is accepted (the tray's
   Quit, or the link marked quitting by a close press).
