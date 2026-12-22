@@ -416,6 +416,103 @@ fn a_list_grows_in_one_text_even_when_the_marker_arrives_in_pieces() {
 }
 
 #[test]
+fn a_loose_step_formats_only_after_its_sibling_starts() {
+    for indent in ["", "  "] {
+        let mut m = Mounted::new(Arm::Live);
+        let first = format!(
+            "{indent}9. **First**\n\n{indent}   - nested **child**\n\n{indent}   More **words**.\n\n{indent}   ```sh\n{indent}   cargo check\n\n{indent}   cargo test\n{indent}   ```"
+        );
+        let open = m.frame(&first);
+        assert!(words(&open).any(|(_, s)| s.contains("**First**") && s.ends_with('\u{fffc}')));
+        let pending = m.frame(&format!("\n\n{indent}1."));
+        assert!(!words(&pending).any(|(_, s)| s == "First"));
+        let next = m.frame(" **Second**");
+        let drawn = words(&next).map(|(_, s)| s).collect::<Vec<_>>();
+        for expected in ["9.", "First", "nested child", "More words."] {
+            assert!(drawn.contains(&expected), "{drawn:?}");
+        }
+        assert!(
+            drawn
+                .iter()
+                .any(|s| s.contains("cargo check\n\ncargo test"))
+        );
+        assert!(drawn.contains(&"10. **Second**\u{fffc}"));
+        let end = m.frame("\n\nFollowing");
+        assert!(words(&end).any(|(_, s)| s == "10."));
+        assert!(words(&end).any(|(_, s)| s == "Second"));
+        assert!(!words(&end).any(|(_, s)| s == "First"));
+    }
+}
+
+#[test]
+fn a_loose_list_keeps_its_count_across_batches_and_a_selection() {
+    let mut m = Mounted::new(Arm::Live);
+    m.frame("3. **First**");
+    m.select("First");
+    let held = m.frame("\n\n1. **Second**\n\n1. **Third**");
+    assert!(words(&held).any(|(_, s)| s.contains("**First**") && s.contains("**Third**")));
+    m.select("");
+    let released = m.core.commit().expect("released");
+    let drawn = words(&released).map(|(_, s)| s).collect::<Vec<_>>();
+    for expected in ["3.", "First", "4.", "Second", "5. **Third**\u{fffc}"] {
+        assert!(drawn.contains(&expected), "{drawn:?}");
+    }
+    let last = m.frame("\n\n1. Fourth\n\n1. Fifth\n\nFollowing");
+    let drawn = words(&last).map(|(_, s)| s).collect::<Vec<_>>();
+    for expected in [
+        "5.",
+        "Third",
+        "6.",
+        "Fourth",
+        "7.",
+        "Fifth",
+        "Following\u{fffc}",
+    ] {
+        assert!(drawn.contains(&expected), "{drawn:?}");
+    }
+}
+
+#[test]
+fn live_list_items_take_the_finished_vertical_space() {
+    for (first, rest) in [
+        ("- First\n- Second", "\n- Third"),
+        ("- First", "\n\n- Second\n\n- Third"),
+    ] {
+        let mut m = Mounted::new(Arm::Live);
+        m.frame(first);
+        let open = m.frame(rest);
+        assert!(words(&open).any(|(_, s)| s.ends_with("Third\u{fffc}")));
+        let list = m.core.measure(m.selection.unwrap()).unwrap();
+        let mut whole = Mounted::new(Arm::Whole);
+        let settled = whole.frame(&format!("{first}{rest}"));
+        let id = words(&settled).find(|(_, s)| *s == "Third").unwrap().0;
+        let done = whole.core.measure(id).unwrap();
+        assert_eq!(list.frame.size.height, done.page.y + done.frame.size.height);
+    }
+}
+
+#[test]
+fn copy_has_its_own_space_above_a_long_first_line() {
+    for scale in [1.0, 1.6] {
+        let mut m = Mounted::new(Arm::Whole);
+        m.core
+            .set_viewport(Bounds::new(Points(320.0), Points(480.0)));
+        m.core.set_font_scale(scale);
+        let batch = m.frame(&format!("```sh\ncargo test {}\n```", "long".repeat(30)));
+        let at = |start: &str| {
+            let id = words(&batch).find(|(_, s)| s.starts_with(start)).unwrap().0;
+            m.core.measure(id).unwrap()
+        };
+        let button = at("Copy");
+        let line = at("cargo test");
+        assert!(
+            button.page.y + button.frame.size.height <= line.page.y,
+            "{button:?} {line:?}"
+        );
+    }
+}
+
+#[test]
 fn selecting_the_open_paragraph_keeps_its_node_until_release() {
     let mut m = Mounted::new(Arm::Live);
     let first = m.frame("First\n\n**second");
@@ -494,7 +591,7 @@ fn handoff_height(markdown: &str) {
 }
 
 #[test]
-#[ignore = "native CPU benchmark: cargo test -p kumochi-shell-nsh --locked --release writing_frame_cost -- --ignored --nocapture --test-threads=1"]
+#[ignore = "native CPU benchmark: cargo test -p kumochi-shell-nsh --locked --profile bundle writing_frame_cost -- --ignored --nocapture --test-threads=1 (macOS: replace --profile bundle with --release)"]
 fn writing_frame_cost() {
     for (label, unit, len) in [
         (
@@ -525,6 +622,21 @@ fn writing_frame_cost() {
         for (arm, name) in [(Arm::Plain, "before"), (Arm::Live, "after")] {
             sample(&format!("{label} {name}"), arm, &text, len / 2);
         }
+    }
+    let mut steps = String::from("1. **Check** the first step.");
+    let start = steps.len();
+    for step in 2..=12 {
+        steps.push_str("\n\n1. **Check** the next step with `cargo`.");
+        if step % 3 == 0 {
+            steps.push_str("\n\n    ```sh\n    cargo test\n    ```");
+        }
+    }
+    steps.push_str("\n\nDone.");
+    for (arm, label) in [
+        (Arm::Plain, "loose steps plain"),
+        (Arm::Live, "loose steps live"),
+    ] {
+        sample(label, arm, &steps, start);
     }
     for len in [200, 500, 1_000, 4_000] {
         let text = format!("**Already bold** {}", "x".repeat(len + 60));

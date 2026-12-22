@@ -212,7 +212,7 @@ where
 }
 
 pub(super) fn prefix(
-    batches: Memo<Vec<Range<usize>>>,
+    batches: Memo<Vec<Batch>>,
     read: impl Fn(Range<usize>) -> (SharedString, f32) + 'static,
     strings: Rc<Strings>,
 ) -> impl IntoElement {
@@ -225,19 +225,43 @@ pub(super) fn prefix(
                 .gap(|| px(length(Size::LeadingBody, 20.0)))
                 .child(each(
                     batches,
-                    |range| range.start,
-                    move |range, _| {
-                        let (body, top) = read(range.get_untracked());
-                        formatted(Source::Prefix(body, top), &strings, notes, |_| {})
+                    |batch| batch.range.start,
+                    move |batch, _| {
+                        let batch = batch.get_untracked();
+                        let (body, top) = read(batch.range);
+                        formatted(
+                            Source::Prefix(body, top, batch.step),
+                            &strings,
+                            notes,
+                            |_| {},
+                        )
                     },
                 )),
         )
         .child(caption)
 }
 
+#[derive(Clone, PartialEq)]
+pub(super) struct Batch {
+    pub(super) range: Range<usize>,
+    pub(super) step: Option<Step>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Step {
+    Bullet,
+    Number(u32),
+}
+
+pub(super) const ITEM_GAP: f32 = 15.0 * 0.25;
+
+pub(super) fn item_margin() -> f32 {
+    ITEM_GAP - length(Size::LeadingBody, 20.0)
+}
+
 enum Source {
     Settled(Memo<Document>, picture::Row),
-    Prefix(SharedString, f32),
+    Prefix(SharedString, f32, Option<Step>),
 }
 
 fn styles() {
@@ -247,16 +271,22 @@ fn styles() {
     provide_context(
         parts
             .part(TextViewPart::CodeBlockHeader, |style| {
-                style.opacity(COPY_AT_REST)
+                style
+                    .relative()
+                    .self_end()
+                    .mb(px(10.0))
+                    .opacity(COPY_AT_REST)
             })
             .part(TextViewPart::CodeBlock, |style| {
                 let t = theme();
                 style
+                    .flex_col_reverse()
                     .rounded(px(length(Size::RadiusCard, 10.0)))
                     .bg(t.card)
                     .text_size(px(length(Size::TextCode, 13.0)))
                     .line_height(px(length(Size::LeadingCode, 20.0)))
             })
+            .part(TextViewPart::CodeBlockCode, |style| style.pt(px(4.0)))
             // Code in a line keeps the line's pitch: at the body's leading, the monospace face's
             // other ascent and descent would make that line taller. Its own fill and side room
             // make it a chip in either look; the pin's faint tint barely shows.
@@ -320,7 +350,16 @@ where
                     })
                 })
         }
-        Source::Prefix(markdown, top) => text_view()
+        Source::Prefix(markdown, _, Some(step)) => {
+            let mut doc = Parser::new().options(options()).markdown(&markdown);
+            if let Step::Number(number) = step
+                && let Some(Block::List { start, .. }) = doc.blocks.first_mut()
+            {
+                *start = number;
+            }
+            text_view().mt(|| px(item_margin())).document(Some(doc))
+        }
+        Source::Prefix(markdown, top, None) => text_view()
             .mt(px(top))
             .options(options())
             .markdown(Some(markdown)),
