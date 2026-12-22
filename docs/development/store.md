@@ -465,9 +465,10 @@ The model's context sends a thread's earlier messages with its next turn, undeli
 included. So, whatever the cause, a message whose reason ends in `not_sent` reads Not sent only
 while every later run of the thread is recorded as not sent too, and one whose reason ends in
 `not_accepted` reads Not delivered only while every later run is recorded as either
-(`shown_failed`): a rejected request did leave the app, but it delivered nothing. Once a later one is working, answered, stopped or failed with any other record,
-the message reads as an ordinary one, with no cause. A repeated message is left out of that context, so it keeps its failure. The stored
-reason never changes.
+(`shown_failed`): a rejected request did leave the app, but it delivered nothing. Once a later one
+is working, answered, stopped or failed with any other record, the message reads as an ordinary
+one, with no cause. A repeated message is left out of that context, so it keeps its failure. The
+stored reason never changes.
 
 History projects the typed values only onto that run's user event, keeping its held-screen
 metadata and any partial assistant reply. Older, unknown, and unproven outcomes, including
