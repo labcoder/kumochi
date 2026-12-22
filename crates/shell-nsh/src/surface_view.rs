@@ -273,6 +273,8 @@ pub(super) struct Mount {
     pub(super) mood: Option<Signal<Mood>>,
     pub(super) settings: Option<Settings>,
     pub(super) window: Option<WindowRef>,
+    /// A row between the header and the conversation.
+    pub(super) over_chat: Option<View>,
     /// The header's own Kumo; none where the overlay draws him there.
     pub(super) kumo: Option<HeaderKumo>,
     pub(super) chat: Option<ChatMount>,
@@ -667,6 +669,7 @@ impl Mount {
             mood,
             settings,
             window,
+            over_chat,
             kumo,
             chat,
         } = self;
@@ -830,6 +833,7 @@ impl Mount {
                                     .min_w(px(0.0))
                                     .h_full()
                                     .flex_col()
+                                    .children(over_chat)
                                     .child(when(task_open, move || {
                                         tasks_view::task_header(tasks, wide, heading.clone())
                                     }))

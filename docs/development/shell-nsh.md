@@ -3324,8 +3324,10 @@ when the brain's `ScreenHolds` says the setting is off.
 
 ### Dismiss one drawing or mark
 
-The docked typing panel's **Dismiss one…** opens a focused picker. Point at the drawing or mark
-without clicking, then activate **Dismiss at pointer** with Enter, Space or an assistive action.
+The docked typing panel's **Dismiss one…** opens a focused picker. The button has a row of its own
+between the header and the conversation, in line with the header's button. The header stays at the
+top of the panel, where the overlay draws Kumo, and Settings and the task list keep their whole
+height. A panel under 240 points tall has no room for the row and leaves it out. Point at the drawing or mark without clicking, then activate **Dismiss at pointer** with Enter, Space or an assistive action.
 The picker also lists the choices with their approximate location. A drawing is named by its own
 title (`Presenter::dismiss_title`, the model's words, so never logged), or by its number when no
 readable title is left without control and direction characters. Titled drawings in the same place

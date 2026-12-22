@@ -47,6 +47,7 @@ impl Panel {
             mood: self.mood,
             settings: self.settings,
             window: None,
+            over_chat: Some(self.dismiss_row(life)),
             kumo: None,
             chat,
         }

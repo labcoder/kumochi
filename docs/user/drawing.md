@@ -89,7 +89,7 @@ upward, rather than a hand-drawn path. Curves draw in along those samples; funct
 as 1/x use separate branches across a discontinuity. The model still supplies the values
 and ranges: Kumochi does not calculate the function or guarantee its mathematics.
 
-To take down one drawing or screen mark and keep the rest, open the typing panel and choose
+To take down one drawing or screen mark and keep the rest, open the typing panel on Chat and choose
 **Dismiss one…**. Point at it without clicking and press Enter, or Tab to the list and choose it
 there. The list names a drawing by its title, or by a number without one, then says where it is.
 Drawings in the same place also say which side they are on, or add a number. The list also works

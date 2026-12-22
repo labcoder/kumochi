@@ -7,15 +7,15 @@ use kumochi_shell_core::presenter::DismissTarget;
 use kumochi_shell_core::strings::Text;
 use nsh_base::ButtonElement;
 use nsh_core::element::{
-    Accessible, Element, IntoElement, ParentElement, Styled, announce_for_accessibility, dynamic,
-    effect, element_ref, layout_rtl, px, request_animation_frame, scroll, view, when,
+    Accessible, Element, IntoElement, ParentElement, Styled, View, announce_for_accessibility,
+    dynamic, effect, element_ref, layout_rtl, px, request_animation_frame, scroll, view, when,
 };
 
 use super::Panel;
 use crate::drawing::{DismissChoice, DismissName as Name, DismissOffer};
 use crate::platform::DISMISS_ESCAPE;
 use crate::platform::shell::NativeEvent;
-use crate::platform::typing_view::header_height;
+use crate::platform::typing_view::{has_second_row, header_height, header_side};
 use crate::ui::button::{Kind, compact, compact_named};
 use crate::ui::kumo::HEADER_ROOM;
 use crate::ui::text::caption;
@@ -165,37 +165,47 @@ impl Panel {
         }
     }
 
+    /// The row over the conversation that opens the picker. Above the header it would push it from
+    /// where the overlay draws Kumo.
+    pub(super) fn dismiss_row(self: &Rc<Self>, life: u64) -> View {
+        let trigger = element_ref();
+        self.dismiss_button.set(Some(trigger));
+        let admitted = self.header.get().map(|h| h.admitted);
+        let arm = Rc::clone(self);
+        view()
+            .flex_row()
+            .flex_shrink_0()
+            .justify_end()
+            .px(header_side)
+            // shortcut: a host too short for a second row of header has no room for this one either;
+            // Esc still clears every drawing there.
+            .style_with(|s| if has_second_row() { s } else { s.hidden() })
+            .child(
+                compact(catalog().get(Text::DismissOne), Kind::Quiet, move || {
+                    admitted.is_none_or(|a| !a.get())
+                })
+                .element_ref(&trigger)
+                .on_press(move || arm.arm_dismissal(life)),
+            )
+    }
+
     pub(super) fn with_dismissal<T: IntoElement>(
         self: &Rc<Self>,
-        life: u64,
         bodies: T,
         cursor: fn() -> Option<PhysicalPoint>,
     ) -> impl IntoElement + use<T> {
-        let trigger = element_ref();
-        self.dismiss_button.set(Some(trigger));
         let shown = self.dismissal;
         let picking = move || shown.with(Option::is_some);
-        let admitted = self.header.get().map(|h| h.admitted);
-        let (arm, panel) = (Rc::clone(self), Rc::clone(self));
+        let panel = Rc::clone(self);
         view()
             .size_full()
             .relative()
             .child(
                 view()
                     .size_full()
-                    .flex_col()
                     .style_with(move |s| if picking() { s.hidden() } else { s })
                     .accessibility_elements_hidden(picking)
-                    .child(
-                        view().flex_row().justify_end().px(px(12.0)).child(
-                            compact(catalog().get(Text::DismissOne), Kind::Quiet, move || {
-                                admitted.is_none_or(|a| !a.get())
-                            })
-                            .element_ref(&trigger)
-                            .on_press(move || arm.arm_dismissal(life)),
-                        ),
-                    )
-                    .child(view().flex_1().min_h(px(0.0)).child(bodies)),
+                    .child(bodies),
             )
             .child(when(picking, move || panel.dismissal_view(cursor)))
     }
@@ -389,7 +399,7 @@ mod tests {
                     refused_panel.dismiss_again(opening, serial, Some(offer));
                 }
             });
-            panel.with_dismissal(1, view(), || FOUND.then_some(POINTER))
+            panel.with_dismissal(panel.dismiss_row(1), || FOUND.then_some(POINTER))
         }
     }
 
@@ -555,7 +565,59 @@ mod tests {
             };
             panel.dismiss_offer(serial, Some(DismissOffer::titled_for_panel_test(LONG)));
             REPORTS.set(Some(reports));
-            panel.with_dismissal(1, view(), || None)
+            panel.with_dismissal(view(), || None)
+        }
+    }
+
+    /// The whole docked panel, its header taking input.
+    struct WholePanel;
+
+    impl Component for WholePanel {
+        type Props = ();
+        type Event = NoEvent;
+
+        fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+            let (send, _reports) = async_channel::unbounded();
+            let panel = Panel::new(send, Owner::current());
+            panel.window_life.set(Some(1));
+            let field = nsh_core::element::element_ref();
+            panel.field.set(Some(field));
+            let now = Instant::now();
+            let (_arrival, _stopped) = panel.begin(1, now);
+            let bodies = panel.bodies(1, field);
+            panel.finish(1, TypingEvent::Activated(1), now);
+            panel.with_dismissal(bodies, || None)
+        }
+    }
+
+    /// The overlay draws Kumo in a header at the panel's top. Mutations: stand the button over the
+    /// header; give its row other sides than the header's.
+    #[test]
+    fn dismiss_one_stands_under_the_header_and_in_line_with_its_button() {
+        use super::super::tests::{frame_of, mount_scaled};
+
+        let words = catalog();
+        for scale in [1.0, 1.5, 2.25] {
+            for rtl in [false, true] {
+                let items = mount_scaled::<WholePanel>(scale, rtl).1;
+                let frame = |label| frame_of(&items, button(&items, &words.get(label)));
+                let (dismiss, window) = (frame(Text::DismissOne), frame(Text::OpenAsWindow));
+                let tab = items.iter().find_map(|item| match item {
+                    MountItem::Text { id, text, .. } if text.text == words.get(Text::PanelChat) => {
+                        Some(frame_of(&items, *id))
+                    }
+                    _ => None,
+                });
+                let at = format!("{scale}× rtl={rtl}: {dismiss:?} by {window:?} under {tab:?}");
+                let header = 60.0;
+                let middle = tab.expect("the Chat tab").center().y.0;
+                assert!((middle - header / 2.0).abs() < 1.0, "{at}");
+                assert!(dismiss.top().0 >= header.max(window.bottom().0), "{at}");
+                let side = |frame: nsh_core::Bounds<_>| -> nsh_core::Points {
+                    if rtl { frame.left() } else { frame.right() }
+                };
+                assert!((side(dismiss).0 - side(window).0).abs() < 1.0, "{at}");
+            }
         }
     }
 

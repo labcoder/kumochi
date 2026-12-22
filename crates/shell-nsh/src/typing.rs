@@ -265,7 +265,7 @@ pub(crate) fn header(
         // shortcut: default text, and a host under 240 points tall, keep one row, so a first
         // waiting task never adds one; a dock too narrow for it clips the host's button.
         .style_with(|s| {
-            if font_scale() > 1.0 && nsh_core::element::window().height >= px(WRAP_FROM) {
+            if font_scale() > 1.0 && has_second_row() {
                 s.flex_wrap()
             } else {
                 s
@@ -275,7 +275,7 @@ pub(crate) fn header(
         .gap_x(px(12.0))
         .min_h(header_height)
         .flex_shrink_0()
-        .px(|| px(theme().number(Size::PadPanel.token()).unwrap_or(16.0)))
+        .px(header_side)
         // Two items, so there is never a third row: Kumo's place with the tabs, then the word
         // with the button. The first holds its row at the header's height, where the overlay
         // draws Kumo.
@@ -359,6 +359,10 @@ fn count_chip(count: impl Fn() -> u32 + 'static) -> impl IntoElement {
 /// The host height from which the header may take a second row and leave the box its room.
 const WRAP_FROM: f32 = 240.0;
 
+pub(crate) fn has_second_row() -> bool {
+    nsh_core::element::window().height >= px(WRAP_FROM)
+}
+
 fn attention_dot() -> impl IntoElement {
     view()
         .absolute()
@@ -378,6 +382,11 @@ const TABS: [(Tab, Text); 3] = [
     (Tab::Tasks, Text::Threads),
     (Tab::Settings, Text::Settings),
 ];
+
+/// The room at each side of the header and of the row under it.
+pub(crate) fn header_side() -> nsh_core::Points {
+    px(theme().number(Size::PadPanel.token()).unwrap_or(16.0))
+}
 
 pub(crate) fn header_height() -> nsh_core::Points {
     px(theme().number(Size::Header.token()).unwrap_or(60.0))
