@@ -1305,7 +1305,9 @@ C2b-2's carry calls them; kumo.md, "The carry", says how.
   the keyboard or by another app is seen up to a quarter of a second late.
 - A closed Mac window leaves the list, and on macOS 26.5 so do a minimized one and the windows
   of an app hidden with Command-H, within 20 ms (measured), so each is `Gone` at the next look.
-  A window that stays listed but leaves the screen is told as `Moved`, and `read` answers
+  While a Space slides away its windows are still on screen for a moment with their title
+  bars on no display; `read` answers `Covered` for that too, so a Space switch never reads as
+  gone. A window that stays listed but leaves the screen is told as `Moved`, and `read` answers
   `Covered`: on macOS 26.5 that is a window left on another Space, and the workspace's Space
   notice arrives in the same millisecond (measured with a window going full screen). The list
   alone doesn't promise that on every macOS, so the watch hears that notice: with one inside

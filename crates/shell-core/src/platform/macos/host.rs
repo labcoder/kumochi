@@ -31,7 +31,7 @@ use objc2_foundation::{NSDate, NSTimer};
 
 use super::desktop::{Observer, screens};
 use crate::platform::host::{HostChange, HostFacts, HostId, Label, Reading, WatchError, WatchGen};
-use crate::platform::mac_host::{Follow, Listed, REST, facts, under};
+use crate::platform::mac_host::{Follow, Listed, REST, facts, shown, under};
 use crate::presence::desktop::Desktop;
 
 /// Looks a second while a window may be changing, on a screen that doesn't say its own rate.
@@ -54,18 +54,24 @@ pub(crate) fn host_at([x, y]: [i32; 2]) -> Option<HostFacts> {
     seen(&under(&listed(list), own, point)?, &desktop, mtm)
 }
 
-/// Window `id` read again, while it's listed and still its process's. Listed but off screen
-/// it's `Covered`: on another Space, as far as a read alone can tell.
+/// Window `id` read again, while it's listed and still its process's. It's `Covered` while
+/// nothing of him should show on it: listed but off screen, which is a window on another Space
+/// as far as a read alone can tell, or with its title bar on no display, as while its Space
+/// slides away. None once it's unlisted, or on a desktop that doesn't map.
 // shortcut: a window number the system gave to a later window of the same process reads as that
 // window; numbers aren't reused soon, and the watch tells a number that went unlisted as gone.
 pub(crate) fn read(id: HostId) -> Option<Reading> {
     let mtm = MainThreadMarker::new()?;
     let window = one(id)?;
-    if !window.on_screen {
-        return Some(Reading::Covered);
-    }
     let desktop = Desktop::map(&screens().ok()?).ok()?;
-    seen(&window, &desktop, mtm).map(Reading::Seen)
+    Some(match shown(&window, &desktop, &visible(mtm)) {
+        Some(caption) => Reading::Seen(HostFacts {
+            id,
+            caption,
+            label: app_name(window.owner),
+        }),
+        None => Reading::Covered,
+    })
 }
 
 /// Looks at host `id` and tells `heard` what changed, tagged `w`, until dropped: every
@@ -169,8 +175,21 @@ impl Drop for HostWatch {
 
 /// The facts and label of a listed window.
 fn seen(window: &Listed, desktop: &Desktop, mtm: MainThreadMarker) -> Option<HostFacts> {
+    Some(HostFacts {
+        id: HostId {
+            window: usize::try_from(window.number).ok()?,
+            process: u32::try_from(window.owner).ok()?,
+            thread: 0,
+        },
+        caption: facts(window.bounds, desktop, &visible(mtm))?,
+        label: app_name(window.owner),
+    })
+}
+
+/// Every screen's visible frame, in `AppKit`'s bottom-left points.
+fn visible(mtm: MainThreadMarker) -> Vec<[f64; 4]> {
     let screens = NSScreen::screens(mtm);
-    let visible: Vec<[f64; 4]> = (0..screens.count())
+    (0..screens.count())
         .map(|index| {
             let frame = screens.objectAtIndex(index).visibleFrame();
             [
@@ -180,16 +199,7 @@ fn seen(window: &Listed, desktop: &Desktop, mtm: MainThreadMarker) -> Option<Hos
                 frame.size.height,
             ]
         })
-        .collect();
-    Some(HostFacts {
-        id: HostId {
-            window: usize::try_from(window.number).ok()?,
-            process: u32::try_from(window.owner).ok()?,
-            thread: 0,
-        },
-        caption: facts(window.bounds, desktop, &visible)?,
-        label: app_name(window.owner),
-    })
+        .collect()
 }
 
 /// The app's name as the system shows it; empty when it has none.
