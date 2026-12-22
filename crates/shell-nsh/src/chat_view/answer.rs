@@ -622,7 +622,7 @@ mod tests {
                 .filter_map(|item| match item {
                     MountItem::Text { id, text, .. } => {
                         let at = core.measure(*id).expect("laid out");
-                        Some((text.text.to_string(), at.page, at.frame.size))
+                        Some((text.text.clone(), at.page, at.frame.size))
                     }
                     _ => None,
                 })
