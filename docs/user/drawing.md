@@ -94,6 +94,8 @@ To take down one drawing or screen mark and keep the rest, open the typing panel
 there. The list names a drawing by its title, or by a number without one, then says where it is.
 Drawings in the same place also say which side they are on, or add a number. The list also works
 while drawings move or are still being drawn; pointing needs a still picture. Esc closes the picker and dismisses nothing.
+On a small screen at a very large display scale the panel has no room for the button; Esc still
+clears everything there.
 
 Drawings appear on the main display, over your other windows. They never take focus or catch
 clicks, so the app underneath keeps working. While one is on screen, Esc clears it

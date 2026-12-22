@@ -656,6 +656,7 @@ fn mount_at<C: Component<Props = ()>>(
     core.set_environment(Environment {
         os,
         pixel_ratio,
+        window: extent,
         ..Environment::default()
     });
     core.mount_root(&Root::new::<C>(|| ()));
@@ -1415,7 +1416,7 @@ fn the_panel_root_only_dismisses_on_plain_unconsumed_escape() {
     ));
 }
 
-fn tab_node(items: &[MountItem], label: &str) -> NodeId {
+pub(super) fn tab_node(items: &[MountItem], label: &str) -> NodeId {
     items
         .iter()
         .rev()
@@ -1469,7 +1470,7 @@ fn click_tab(core: &mut Core<TextEngine>, items: &[MountItem], name: &str) {
     ));
 }
 
-fn activate_tab(core: &mut Core<TextEngine>, id: NodeId) {
+pub(super) fn activate_tab(core: &mut Core<TextEngine>, id: NodeId) {
     assert!(core.component_event(
         id,
         EventKind::Press,

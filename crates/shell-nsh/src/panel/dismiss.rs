@@ -7,8 +7,9 @@ use kumochi_shell_core::presenter::DismissTarget;
 use kumochi_shell_core::strings::Text;
 use nsh_base::ButtonElement;
 use nsh_core::element::{
-    Accessible, Element, IntoElement, ParentElement, Styled, View, announce_for_accessibility,
-    dynamic, effect, element_ref, layout_rtl, px, request_animation_frame, scroll, view, when,
+    Accessible, Element, ElementRef, IntoElement, ParentElement, Styled, View,
+    announce_for_accessibility, dynamic, effect, element_ref, layout_rtl, px,
+    request_animation_frame, scroll, view, when,
 };
 
 use super::Panel;
@@ -123,18 +124,33 @@ impl Panel {
 
     fn close_and_refocus(self: &Rc<Self>) {
         self.close_dismissal();
-        if let (Some(opening), Some(focus)) = (self.opening.get(), self.dismiss_button.get()) {
+        if let (Some(opening), Some(button)) = (self.opening.get(), self.dismiss_button.get()) {
             let panel = Rc::downgrade(self);
             self.root.run(|| {
                 drop(request_animation_frame(move |_| {
-                    if panel.upgrade().is_some_and(|panel| {
-                        panel.opening.get() == Some(opening)
-                            && panel.dismissal.try_get() == Some(None)
-                    }) {
+                    if let Some(focus) = panel
+                        .upgrade()
+                        .filter(|panel| {
+                            panel.opening.get() == Some(opening)
+                                && panel.dismissal.try_get() == Some(None)
+                        })
+                        .and_then(|panel| panel.focus_after_picker(button))
+                    {
                         focus.focus();
                     }
                 }));
             });
+        }
+    }
+
+    /// The picker's `button`, or the selected tab where the button's row no longer shows: the panel
+    /// can shrink, or leave the conversation, while the picker is open.
+    fn focus_after_picker(&self, button: ElementRef) -> Option<ElementRef> {
+        match self.header.get() {
+            Some(header) if !(has_second_row() && header.converses(self.view.tasks())) => {
+                header.selected_tab()
+            }
+            _ => Some(button),
         }
     }
 
@@ -177,8 +193,8 @@ impl Panel {
             .flex_shrink_0()
             .justify_end()
             .px(header_side)
-            // shortcut: a host too short for a second row of header has no room for this one either;
-            // Esc still clears every drawing there.
+            // shortcut: a panel too short for a second row of header has no room for this one, so
+            // nothing there dismisses one drawing alone; Esc still clears them all.
             .style_with(|s| if has_second_row() { s } else { s.hidden() })
             .child(
                 compact(catalog().get(Text::DismissOne), Kind::Quiet, move || {
@@ -350,7 +366,9 @@ mod tests {
     use std::time::Instant;
 
     use kumochi_protocol::message::SceneId;
-    use nsh_core::element::{Component, IntoElement, NoEvent, Owner, Runtime, Scope, spawn, view};
+    use nsh_core::element::{
+        Component, IntoElement, NoEvent, Owner, Runtime, Scope, px, spawn, view,
+    };
     use nsh_core::{
         AccessibilityRole, Command, Core, EventKind, EventPayload, MountItem, NodeId, PressEvent,
     };
@@ -577,7 +595,8 @@ mod tests {
         type Event = NoEvent;
 
         fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
-            let (send, _reports) = async_channel::unbounded();
+            let (send, reports) = async_channel::unbounded();
+            REPORTS.set(Some(reports));
             let panel = Panel::new(send, Owner::current());
             panel.window_life.set(Some(1));
             let field = nsh_core::element::element_ref();
@@ -618,6 +637,55 @@ mod tests {
                 };
                 assert!((side(dismiss).0 - side(window).0).abs() < 1.0, "{at}");
             }
+        }
+    }
+
+    /// Mutations: always return to the button; read the height alone; read the conversation alone.
+    #[test]
+    fn closing_the_picker_focuses_a_control_that_still_shows() {
+        use super::super::tests::{activate_tab, mount_scaled, tab_node};
+
+        let words = catalog();
+        for (short, moved) in [(false, false), (true, false), (false, true)] {
+            let (mut core, mut items) = mount_scaled::<WholePanel>(1.0, false);
+            let _reports = REPORTS.take().expect("mounted panel reports");
+            let press = EventPayload::Press(PressEvent::default());
+            let opener = button(&items, &words.get(Text::DismissOne));
+            let [chat, settings] =
+                [Text::PanelChat, Text::Settings].map(|tab| tab_node(&items, &words.get(tab)));
+            assert!(core.component_event(opener, EventKind::Press, &press));
+            core.run_component_tasks();
+            items.extend(core.commit().expect("the picker").items);
+            if short {
+                core.set_viewport(nsh_core::Size::new(px(520.0), px(184.0)));
+            }
+            if moved {
+                activate_tab(&mut core, settings);
+            }
+            core.run_component_tasks();
+            core.run_frame(Instant::now());
+            core.run_component_tasks();
+            drop(core.commit());
+            let cancel = button(&items, &words.get(Text::DismissCancel));
+            assert!(core.component_event(cancel, EventKind::Press, &press));
+            core.run_component_tasks();
+            let mut closed = core.commit().map_or(Vec::new(), |batch| batch.items);
+            core.run_frame(Instant::now());
+            core.run_component_tasks();
+            closed.extend(core.commit().into_iter().flat_map(|batch| batch.items));
+            let focused = closed.iter().rev().find_map(|item| match item {
+                MountItem::Command {
+                    id,
+                    command: Command::Focus,
+                } => Some(*id),
+                _ => None,
+            });
+            let expected = match (short, moved) {
+                (false, false) => opener,
+                (true, _) => chat,
+                (false, true) => settings,
+            };
+            assert_eq!(focused, Some(expected), "short={short} moved={moved}");
         }
     }
 

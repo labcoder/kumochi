@@ -434,6 +434,17 @@ impl ChatMount {
 }
 
 impl Header {
+    /// Whether a conversation shows: Kumo's on Chat, or a task's on Tasks.
+    pub(super) fn converses(self, tasks: TasksState) -> bool {
+        tasks
+            .cards
+            .with(|c| addressed(self.navigation.get().tab(), &c.open).is_some())
+    }
+
+    pub(super) fn selected_tab(self) -> Option<ElementRef> {
+        typing_view::tab_ref(self.targets?.tabs, self.navigation.get_untracked().tab())
+    }
+
     pub(super) fn chat_mount(
         self,
         conversation: Conversation,
@@ -443,11 +454,7 @@ impl Header {
         fence: Stored<Option<InputFence>>,
     ) -> ChatMount {
         let navigation = self.navigation;
-        let converses = computed(move || {
-            tasks
-                .cards
-                .with(|c| addressed(navigation.get().tab(), &c.open).is_some())
-        });
+        let converses = computed(move || self.converses(tasks));
         let fresh = computed(move || {
             tasks
                 .cards
