@@ -207,7 +207,7 @@ fn a_worker_that_commits_past_its_cap_seals_nothing() {
 /// well under the input cap.
 fn wide_png(width: u32, height: u32) -> Vec<u8> {
     let pixels = image::ImageBuffer::<image::Rgba<u16>, _>::from_fn(width, height, |x, y| {
-        let level = u16::try_from((x + y) % 65_536).expect("below 65536");
+        let level = u16::try_from(x / 16 + y / 16).expect("below 65536");
         image::Rgba([level, level / 2, 9_000, u16::MAX])
     });
     let mut out = Vec::new();
@@ -308,7 +308,7 @@ type Make = fn() -> Vec<u8>;
 /// machine. Not covered, since none of our encoders writes them: progressive JPEG and lossy
 /// WebP. A crafted lossless WebP can allocate past any cap, which is the cap's job to stop.
 #[test]
-#[ignore = "a measurement for the reference machine: cargo test --release -p kumochi-brain --test seal_worker -- --ignored --nocapture --test-threads=1 the_largest_admitted_images"]
+#[ignore = "a measurement for the reference machine: cargo test --release --config profile.release.debug-assertions=true -p kumochi-brain --test seal_worker -- --ignored --nocapture --test-threads=1 the_largest_admitted_images"]
 fn the_largest_admitted_images_peak_under_the_worker_cap() {
     let profile = Profile::new("peak");
     assert_eq!(

@@ -1,0 +1,189 @@
+//! The pump's half of attaching an image: the box's presses, the file window's answer, the seal and
+//! what the box shows of it. What each does to a conversation's image is shell-core's (`attach`).
+
+use std::fmt;
+use std::path::PathBuf;
+
+use kumochi_shell_core::attach::{
+    self, AttachId, Attachment, FileLabel, NoPick, Press, SealAsk, SealError, Shown,
+};
+use kumochi_shell_core::custody::SlotKey;
+use kumochi_shell_core::strings::Text;
+
+use super::super::{Next, Owed, Shell};
+use super::Model;
+
+/// What the box asks about its conversation's image. Each names the conversation and the chip it
+/// was drawn for, so a late press on another one does nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the view presses it once the box draws the button (OSC-857)"
+    )
+)]
+pub(crate) enum AttachInput {
+    /// The picture button or "Choose an image…".
+    Choose {
+        slot: SlotKey,
+        over: Option<AttachId>,
+    },
+    /// The chip's remove button or "Continue without it".
+    Remove { slot: SlotKey, id: AttachId },
+}
+
+/// What the file window answered. `Debug` prints no path.
+pub(crate) enum FilePicked {
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "no file window opens while dormant (OSC-857)")
+    )]
+    Cancelled,
+    Failed,
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "no file window opens while dormant (OSC-857)")
+    )]
+    File(PathBuf),
+}
+
+impl fmt::Debug for FilePicked {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Cancelled => "Cancelled",
+            Self::Failed => "Failed",
+            Self::File(_) => "File",
+        })
+    }
+}
+
+/// A picked file to read and seal off the pump's thread. `Debug` prints no path.
+pub(crate) struct SealImage {
+    id: AttachId,
+    path: PathBuf,
+    ask: SealAsk,
+}
+
+impl SealImage {
+    /// Reads and seals it, blocking.
+    pub(crate) fn run(self) -> (AttachId, Result<Attachment, SealError>) {
+        let sealed = attach::seal_picked(&self.path, &self.ask);
+        if let Err(error) = &sealed {
+            tracing::info!(?error, "a picked image wasn't attached");
+        }
+        (self.id, sealed)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn id_for_tests(&self) -> AttachId {
+        self.id
+    }
+}
+
+impl fmt::Debug for SealImage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("SealImage").field(&self.id).finish()
+    }
+}
+
+/// The box's image and its button.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ImageShown {
+    pub(crate) chip: Option<(AttachId, Chip)>,
+    /// A file window is open, for this conversation or another.
+    pub(crate) picking: bool,
+    /// Why the button is off.
+    pub(crate) off: Option<NoPick>,
+    /// What a press of Send would be, words aside.
+    pub(crate) press: Press,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Chip {
+    Preparing,
+    Ready(FileLabel),
+    /// Why there's no image, until the user chooses.
+    Blocked(Text),
+}
+
+impl Model {
+    /// What the box shows of `slot`'s image; none where no image can be attached.
+    pub(super) fn image_shown(&self, slot: SlotKey, now: &attach::Context) -> Option<ImageShown> {
+        let attached = &self.compose.attached;
+        let screen = self.compose.screen.is_some().then_some(NoPick::Screen);
+        attached.offered().then(|| ImageShown {
+            chip: attached.shown(slot).map(|(id, shown)| {
+                let chip = match shown {
+                    Shown::Preparing => Chip::Preparing,
+                    Shown::Ready(name) => Chip::Ready(name.clone()),
+                    Shown::Blocked(why) => Chip::Blocked(why.text()),
+                };
+                (id, chip)
+            }),
+            picking: attached.picking(),
+            off: screen.or_else(|| attached.pickable(now).err()),
+            press: attached.press(slot, now),
+        })
+    }
+}
+
+impl Shell {
+    pub(super) fn attach_input(&mut self, input: AttachInput) {
+        let mut m = self.chat.0.borrow_mut();
+        if !m.compose.attached.offered() {
+            return;
+        }
+        match input {
+            AttachInput::Choose { slot, over } => {
+                let now = self.attach_now(&m);
+                if m.compose.screen.is_none()
+                    && let Some(id) = m.compose.attached.pick(slot, over, &now)
+                {
+                    self.owed.push(Owed::Next(Next::PickImage(id)));
+                }
+            }
+            AttachInput::Remove { slot, id } => {
+                if m.compose.attached.remove(slot, id) {
+                    m.attach_changed(slot);
+                }
+            }
+        }
+    }
+
+    /// The file window `id` answered, wherever the box is by now.
+    pub(in crate::platform::shell) fn image_picked(&mut self, id: AttachId, answer: FilePicked) {
+        let mut m = self.chat.0.borrow_mut();
+        let now = self.attach_now(&m);
+        let picked = match &answer {
+            FilePicked::Cancelled => attach::Picked::Cancelled,
+            FilePicked::Failed => attach::Picked::Failed,
+            FilePicked::File(path) => attach::Picked::File(path),
+        };
+        let ask = m.compose.attached.picked(id, picked, &now);
+        if let Some(slot) = m.compose.attached.slot_of(id) {
+            m.attach_changed(slot);
+        }
+        if let (Some(ask), FilePicked::File(path)) = (ask, answer) {
+            let seal = SealImage { id, path, ask };
+            self.owed.push(Owed::Next(Next::SealImage(seal)));
+        }
+    }
+
+    pub(in crate::platform::shell) fn image_sealed(
+        &mut self,
+        id: AttachId,
+        sealed: Result<Attachment, SealError>,
+    ) {
+        let mut m = self.chat.0.borrow_mut();
+        m.compose.attached.sealed(id, sealed);
+    }
+}
+
+#[cfg(test)]
+impl Shell {
+    /// Lets this shell attach images, as `ATTACH_IMAGES` will on Windows.
+    pub(crate) fn offer_images_for_tests(&self) {
+        self.chat.0.borrow_mut().compose.attached.offer_for_tests();
+    }
+}
