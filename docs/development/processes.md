@@ -439,7 +439,8 @@ runs off the UI thread:
 
 ### The drawing worker
 
-The shell draws an SVG that [the check](svg-check.md) passed in `kumochid --svg-worker`, through
+The shell draws an SVG that [the check](svg-check.md) passed, a model's own or one written from a
+Mermaid flowchart, in `kumochid --svg-worker`, through
 `shell-core::svg_draw::draw_in_worker`. Chat calls it only while `DIAGRAM_PICTURES` is on
 ([shell-nsh.md](shell-nsh.md)). It starts, contains and
 ends its worker as sealing does (`shell-core::worker`), with these differences:

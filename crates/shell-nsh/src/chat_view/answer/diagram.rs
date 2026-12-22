@@ -11,23 +11,51 @@ use nsh_base::text_view::{
 
 /// The name of the node a finished diagram's code block sits in.
 pub(super) const NODE: &str = "diagram";
-/// Marks the nodes that may show as a picture.
+/// Marks the nodes that may show as a picture, with their [`Kind`].
 const DRAWABLE: &str = "drawable";
 
+/// What a finished diagram is written in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Kind {
+    Svg,
+    Mermaid,
+}
+
+impl Kind {
+    fn of(language: &str, source: &str) -> Option<Self> {
+        let named = |name: &str| language.eq_ignore_ascii_case(name);
+        if named("mermaid") {
+            Some(Self::Mermaid)
+        } else if named("svg") || (named("xml") && source.trim_start().starts_with("<svg")) {
+            Some(Self::Svg)
+        } else {
+            None
+        }
+    }
+
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Svg => "svg",
+            Self::Mermaid => "mermaid",
+        }
+    }
+}
+
 /// Puts each finished diagram's code block in a node named [`NODE`], which shows, copies and reads
-/// as the code block alone does. One reads one answer, and counts the SVGs it may draw: a later one
+/// as the code block alone does. One reads one answer, and counts the diagrams it may draw: a later one
 /// stays code unread, however the earlier ones turn out.
 #[derive(Default)]
 pub(super) struct Finished {
-    svgs: Cell<usize>,
+    seen: Cell<usize>,
 }
 
-/// The source of a node that may show as a picture.
-pub(super) fn drawable(node: &CustomNode) -> Option<&str> {
-    match node.children.as_slice() {
-        [Block::CodeBlock(code)] if node.attributes.contains_key(DRAWABLE) => Some(&code.code),
-        _ => None,
-    }
+/// The kind and source of a node that may show as a picture.
+pub(super) fn drawable(node: &CustomNode) -> Option<(Kind, &str)> {
+    let [Block::CodeBlock(code)] = node.children.as_slice() else {
+        return None;
+    };
+    let kind = Kind::of(node.attributes.get(DRAWABLE)?, &code.code)?;
+    Some((kind, &code.code))
 }
 
 impl MarkdownPlugin for Finished {
@@ -39,17 +67,15 @@ impl MarkdownPlugin for Finished {
         let Node::Code(code) = node else {
             return None;
         };
-        let language = code.lang.as_deref()?;
-        let named = |name: &str| language.eq_ignore_ascii_case(name);
-        let svg = named("svg") || (named("xml") && code.value.trim_start().starts_with("<svg"));
-        if !(svg || named("mermaid")) || !closed(cx.node_source(node)?, &code.value) {
+        let kind = Kind::of(code.lang.as_deref()?, &code.value)?;
+        if !closed(cx.node_source(node)?, &code.value) {
             return None;
         }
         let mut block = CodeBlock::new(code.lang.clone(), code.value.clone());
         block.meta.clone_from(&code.meta);
         let mut node = CustomNode::new(NODE).with_children(vec![Block::CodeBlock(block)]);
-        if svg && self.svgs.replace(self.svgs.get() + 1) < MAX_BLOCKS_PER_ANSWER {
-            node = node.with_attribute(DRAWABLE, "");
+        if self.seen.replace(self.seen.get() + 1) < MAX_BLOCKS_PER_ANSWER {
+            node = node.with_attribute(DRAWABLE, kind.name());
         }
         Some(Block::Custom(node))
     }
@@ -157,26 +183,26 @@ mod tests {
     }
 
     #[test]
-    fn an_answers_first_two_svgs_are_drawable_and_no_other_diagram_is() {
+    fn an_answers_first_two_diagrams_are_drawable() {
         let svg = |n: usize| format!("```svg\n<svg id=\"{n}\"/>\n```\n\n");
         let mermaid = format!("```mermaid\n{CHART}\n```\n\n");
-        let whole = [mermaid.clone(), svg(1), mermaid, svg(2), svg(3)].concat();
-        let sources = |markdown: &str| -> Vec<String> {
+        let whole = [svg(1), mermaid.clone(), svg(2), mermaid.clone()].concat();
+        let sources = |markdown: &str| -> Vec<(Kind, String)> {
             read(markdown)
                 .blocks
                 .iter()
                 .filter_map(|block| match block {
-                    Block::Custom(node) => super::drawable(node).map(str::to_owned),
+                    Block::Custom(node) => {
+                        super::drawable(node).map(|(kind, source)| (kind, source.to_owned()))
+                    }
                     _ => None,
                 })
                 .collect()
         };
-        assert_eq!(sources(&whole), ["<svg id=\"1\"/>", "<svg id=\"2\"/>"]);
-        assert_eq!(
-            sources(&svg(3)),
-            ["<svg id=\"3\"/>"],
-            "each answer counts its own"
-        );
+        let one = (Kind::Svg, "<svg id=\"1\"/>".to_owned());
+        let chart = (Kind::Mermaid, CHART.to_owned());
+        assert_eq!(sources(&whole), [one, chart.clone()]);
+        assert_eq!(sources(&mermaid), [chart], "each answer counts its own");
     }
 
     #[test]

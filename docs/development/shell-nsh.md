@@ -2145,14 +2145,14 @@ anything reads the focus.
 
 #### Diagram pictures
 
-Off until `DIAGRAM_PICTURES` turns on. Then a settled answer's first two finished SVGs show as
-pictures; Mermaid and everything else stay code.
+Off until `DIAGRAM_PICTURES` turns on. Then a settled answer's first two finished diagrams, SVG and
+Mermaid counted together, show as pictures; everything else stays code.
 
 ```mermaid
 flowchart LR
   node[diagram node] --> card[answer/picture.rs: the card]
   card -->|on screen, at this size| kept[Conversation's Pictures]
-  kept -->|one at a time| thread[a thread: svg_check, then the drawing worker]
+  kept -->|one at a time| thread[a thread: a chart as SVG, svg_check, then the drawing worker]
   thread -->|pixels and title| kept
   thread -->|refused| code[stays code until the conversation closes]
   kept --> plate[picture on a white plate, Show code under it]
@@ -2164,16 +2164,22 @@ flowchart LR
 - **The size** is the card's width less the plate's room and at most 560 points tall, in the
   display's pixels, never over the SVG's own size. After a resize the last picture stays, scaled,
   until the new one lands.
+- **Mermaid** is read and laid out by the scene crate, and `shell-core::mermaid_svg` writes that
+  layout as an SVG for the same check and worker. Only its flowcharts draw
+  ([scene.md](scene.md#bounded-mermaid-flowcharts)); any other diagram stays code. Labels are
+  sized and broken by `WideMeasure`, whose advances are at least Segoe UI's, so the text the worker
+  sets fits its box.
 - **`Pictures`** belongs to the conversation, so the panel and the window share it. It keys a picture
-  by source and size, keeps at most 8 and 32 MiB, counting the largest picture still to come, and
+  by source, size and ink, keeps at most 8 and 32 MiB, counting the largest picture still to come, and
   drops the one unseen longest, never one on a mounted card. With no room, the block waits as code.
 - **A refusal** (the check, the worker, its deadline or its start) is remembered by the source's
   hash, so scrolling never tries again. A cancelled drawing, or one that found the worker's slot
   still taken, is asked for again.
 - **Leaving the conversation** drops the pictures and cancels the drawing out. What a cancelled one
   still returns belongs to an earlier life and is dropped.
-- **The plate** is white in both looks, since a diagram's ink is usually black on nothing, with the
-  card's corner and border. The picture is an Image named by the SVG's title, or Diagram.
+- **The plate** has the card's corner and border. Under an SVG it is white in both looks, since its
+  ink is usually black on nothing. A chart is drawn in the drawings' Day or Dusk palette on that
+  palette's surface; when the look changes, the old picture stays until the new one lands. The picture is an Image named by the SVG's title, or Diagram.
 - **Show code** is an ordinary button Tab reaches. It turns the card back to its code block, with
   its Copy code, and becomes Show picture; the choice lasts as long as the conversation.
 

@@ -15,7 +15,7 @@ use nsh_core::element::{
     Component, IntoElement, JsEvent, NoEvent, Root, Scope, effect, element_ref,
 };
 use nsh_core::geometry::{Points, Size, point};
-
+use nsh_core::platform::Appearance;
 use nsh_core::time::{Clock, ClockGuard};
 use nsh_core::{
     AccessibilityRole, ApproxTextEngine, Command, Core, EventKind, EventPayload, MountItem, NodeId,
@@ -27,6 +27,7 @@ use super::*;
 use crate::platform::shell::chat::{Chat, Host, Input, Visit};
 
 const SVG: &str = "<svg viewBox=\"0 0 40 20\"><rect/></svg>";
+const CHART: &str = "flowchart LR\nA --> B";
 const MAIN: ThreadId = ThreadId(1);
 
 fn fenced(source: &str) -> String {
@@ -36,7 +37,7 @@ fn fenced(source: &str) -> String {
 /// A drawing the shell asked for, which waits for its answer.
 struct Asked {
     source: String,
-    fit: Fit,
+    form: Form,
     cancel: Cancel,
     answer: mpsc::Sender<Drawn>,
 }
@@ -133,11 +134,11 @@ impl Mounted {
         });
         chat.fixture_input(&Input::Enter);
         let (ask, asked) = mpsc::channel();
-        let draw: Draw = Arc::new(move |source: &str, fit, cancel: &Cancel| {
+        let draw: Draw = Arc::new(move |source: &str, form, cancel: &Cancel| {
             let (answer, answers) = mpsc::channel();
             let asking = Asked {
                 source: source.to_owned(),
-                fit,
+                form,
                 cancel: cancel.clone(),
                 answer,
             };
@@ -350,6 +351,7 @@ fn picture([width, height]: [u32; 2], title: Option<&str>) -> Drawn {
         ),
         size: [width, height],
         title: title.map(str::to_owned),
+        ink: Ink::Own,
     })
 }
 
@@ -366,7 +368,7 @@ fn a_drawing_starts_once_it_is_on_screen_and_its_code_shows_until_it_lands() {
     m.scroll_to(0.0);
     let asked = m.next();
     assert_eq!(asked.source, SVG);
-    assert!(asked.fit.admits([400, 560]) && !asked.fit.admits([480, 1]));
+    assert!(asked.form.fit.admits([400, 560]) && !asked.form.fit.admits([480, 1]));
     assert!(m.says("<rect/>"), "the code shows while it waits");
     assert!(m.images.is_empty());
     assert_eq!(m.button("Show code"), None);
@@ -452,12 +454,44 @@ fn a_drawing_that_learned_nothing_is_asked_for_again() {
 }
 
 #[test]
-fn only_a_closed_svg_is_drawn() {
-    let cut = format!("```svg\n{SVG}\n");
-    let mermaid = "```mermaid\nflowchart LR\nA --> B\n```";
-    let mut m = Mounted::new(&[mermaid, &cut]);
+fn only_a_closed_diagram_is_drawn() {
+    let svg = format!("```svg\n{SVG}\n");
+    let chart = format!("```mermaid\n{CHART}\n");
+    let mut m = Mounted::new(&[&chart, &svg]);
     m.asks_nothing();
     assert!(m.says("A --> B") && m.says("<rect/>"), "both show as code");
+}
+
+#[test]
+fn a_chart_is_drawn_again_when_the_look_changes_and_keeps_its_picture_until_then() {
+    let mut m = Mounted::new(&[&format!("```mermaid\n{CHART}\n```")]);
+    m.core.set_appearance(Appearance::Light);
+    m.settle();
+    let day = m.next();
+    assert_eq!((day.source.as_str(), day.form.ink), (CHART, Ink::Day));
+    m.answer(day, picture([40, 20], None));
+
+    m.core.set_appearance(Appearance::Dark);
+    let dusk = m.next();
+    assert_eq!(dusk.form.ink, Ink::Dusk);
+    assert_eq!(m.images.len(), 1, "the Day picture stays");
+    m.answer(dusk, picture([40, 30], None));
+    assert!(m.images.values().eq(&[[40, 30]]));
+
+    m.core.set_appearance(Appearance::Light);
+    m.asks_nothing();
+    assert!(m.images.values().eq(&[[40, 20]]), "both are kept");
+}
+
+#[test]
+fn an_svg_keeps_its_picture_in_either_look() {
+    let mut m = Mounted::new(&[&fenced(SVG)]);
+    m.core.set_appearance(Appearance::Light);
+    let asked = m.next();
+    assert_eq!(asked.form.ink, Ink::Own);
+    m.answer(asked, picture([40, 20], None));
+    m.core.set_appearance(Appearance::Dark);
+    m.asks_nothing();
 }
 
 #[test]
@@ -499,7 +533,10 @@ fn kept(source: usize, cards: usize, size: [u32; 2]) -> Kept {
     };
     Kept {
         source: source.to_string().into(),
-        fit: Fit::new([1, 1], 1.0).unwrap(),
+        form: Form {
+            fit: Fit::new([1, 1], 1.0).unwrap(),
+            ink: Ink::Own,
+        },
         shown: Some(shown),
         cards,
         wanted: false,
@@ -545,6 +582,11 @@ fn room_counts_bytes_with_the_largest_picture_still_to_come() {
 fn a_source_the_check_refuses_starts_no_worker() {
     let draw = in_worker().expect("this test's executable");
     let fit = Fit::new([10, 10], 1.0).unwrap();
-    let drawn = draw("<svg><script/></svg>", fit, &Cancel::new());
-    assert!(matches!(drawn, Drawn::Refused));
+    for (source, ink) in [
+        ("<svg><script/></svg>", Ink::Own),
+        ("sequenceDiagram\nA->>B: hello", Ink::Day),
+    ] {
+        let drawn = draw(source, Form { fit, ink }, &Cancel::new());
+        assert!(matches!(drawn, Drawn::Refused), "{source}");
+    }
 }
