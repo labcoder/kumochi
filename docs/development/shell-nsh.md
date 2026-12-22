@@ -4064,8 +4064,8 @@ and to an open or save panel or alert shown alone.
 The macOS backend focuses an `autoFocus` input mounted by a batch at the end of that batch, in the
 same main-thread turn. Upstream waited for the next draw. That left the old field first responder
 for a frame, so keys typed right after a box switch went to a field the engine no longer had
-(OSC-1875). An input not yet in a window still waits for a draw, and a secret field keeps its own
-deferred focus. Before a typing key or Space, the key monitor drains what the engine sent and
+(OSC-1875). An input not yet in a window, or inside an anchored overlay (its panel takes the view
+after the batch), still waits for a draw, and a secret field keeps its own deferred focus. Before a typing key or Space, the key monitor drains what the engine sent and
 applies every batch that waits for a frame, in order, so the key lands where they leave the
 focus. It does this only when something waits. It skips Command and Control keys, keys during an
 input method composition, keys while a secret field is focused (checked before the key's

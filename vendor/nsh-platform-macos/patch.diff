@@ -2071,7 +2071,7 @@ index c6ec59a..7cb1546 100644
  }
  
 diff --git a/src/text_input.rs b/src/text_input.rs
-index c6bf889..c00c071 100644
+index c6bf889..a6ca0e4 100644
 --- a/src/text_input.rs
 +++ b/src/text_input.rs
 @@ -1,3 +1,4 @@
@@ -2495,7 +2495,7 @@ index c6bf889..c00c071 100644
      input.clear_undo(&editor);
  }
 
-@@ -4357,9 +4456,80 @@ fn placeholder(
+@@ -4357,9 +4456,84 @@ fn placeholder(
      }
  }
 
@@ -2559,11 +2559,15 @@ index c6bf889..c00c071 100644
 +}
 +
 +/// The batch is whole: the inputs it mounted with `autoFocus` take focus in
-+/// its turn, before a key typed after it arrives; one not in a window yet
-+/// waits for a draw.
++/// its turn, before a key typed after it arrives. One not in a window yet, or
++/// in an anchored overlay whose panel takes its view later, waits for a draw.
 +pub(crate) fn batch_applied(surface: &Rc<Surface>) {
 +    for input in surface.mounted_focus.take().iter().filter_map(Weak::upgrade) {
-+        let shown = input.editor.borrow().responder().window().is_some();
++        let overlay = input.cx.get().is_some_and(|(_, view, _)| {
++            std::iter::successors(Some(view), NshView::parent_view)
++                .any(|v| v.state().props().overlay_anchor.is_some())
++        });
++        let shown = !overlay && input.editor.borrow().responder().window().is_some();
 +        if shown {
 +            input.focus_editor(false);
 +        } else {
@@ -2576,7 +2580,7 @@ index c6bf889..c00c071 100644
      let weak = Rc::downgrade(input);
      let mut frames = 0;
      surface.add_draw_callback(move |_, _| {
-@@ -4368,11 +4538,21 @@ fn auto_focus(surface: &Rc<Surface>, input: &Rc<InputState>) {
+@@ -4368,11 +4542,21 @@ fn auto_focus(surface: &Rc<Surface>, input: &Rc<InputState>) {
              return false;
          };
          let editor = input.editor.borrow().clone();
@@ -2600,7 +2604,7 @@ index c6bf889..c00c071 100644
          false
      });
  }
-@@ -4489,7 +4669,103 @@ fn surroundings(view: &NshView, bounds: Bounds<Points>, content: Bounds<Points>)
+@@ -4489,7 +4673,103 @@ fn surroundings(view: &NshView, bounds: Bounds<Points>, content: Bounds<Points>)
 
  fn set_hidden(input: &InputState, hidden: bool) {
      if input.pad.isHidden() != hidden {
@@ -2704,7 +2708,7 @@ index c6bf889..c00c071 100644
      }
  }
 
-@@ -4550,6 +4826,7 @@ fn place(view: &NshView, input: &InputState) {
+@@ -4550,6 +4830,7 @@ fn place(view: &NshView, input: &InputState) {
      }
      let editor = input.editor.borrow();
      match &*editor {
@@ -2712,7 +2716,7 @@ index c6bf889..c00c071 100644
          Editor::Line { field, .. } => {
              // One line, centered in the box as UIKit centers it; a box
              // shorter than the line grows around its center. The cell
-@@ -5056,21 +5333,46 @@ pub(crate) fn current_text(view: &NshView) -> Option<String> {
+@@ -5056,21 +5337,46 @@ pub(crate) fn current_text(view: &NshView) -> Option<String> {
  /// `InputValue`: JS's text, unless the user typed since JS saw `count`;
  /// during a composition it waits for the composition to end. True when it
  /// is dropped as stale now: a selection JS set with it is stale too.
@@ -2762,7 +2766,7 @@ index c6bf889..c00c071 100644
  /// The view's animated values changed (a frame of a native animation):
  /// applies an animated text color to the editor.
  pub(crate) fn animated(view: &NshView) {
-@@ -5084,6 +5386,7 @@ pub(crate) fn animated(view: &NshView) {
+@@ -5084,6 +5390,7 @@ pub(crate) fn animated(view: &NshView) {
      }
      let color = input.text_color();
      match &*input.editor.borrow() {
@@ -2770,7 +2774,7 @@ index c6bf889..c00c071 100644
          Editor::Line { field, .. } => {
              field.setTextColor(Some(&color));
              match field.currentEditor() {
-@@ -5125,18 +5428,39 @@ pub(crate) fn accessibility_element(view: &NshView) -> Retained<NSView> {
+@@ -5125,18 +5432,39 @@ pub(crate) fn accessibility_element(view: &NshView) -> Retained<NSView> {
          .input
          .as_ref()
          .map(|i| i.editor.borrow().clone());
@@ -2815,7 +2819,7 @@ index c6bf889..c00c071 100644
      }
  }
 
-@@ -5144,6 +5468,7 @@ pub(crate) fn focus(view: &NshView) {
+@@ -5144,6 +5472,7 @@ pub(crate) fn focus(view: &NshView) {
  pub(crate) fn blur(view: &NshView) {
      let input = view.state().input.clone();
      if let Some(input) = input {
@@ -2823,7 +2827,7 @@ index c6bf889..c00c071 100644
          input.cx.unfocus();
      }
  }
-@@ -5151,6 +5476,11 @@ pub(crate) fn blur(view: &NshView) {
+@@ -5151,6 +5480,11 @@ pub(crate) fn blur(view: &NshView) {
  /// Unfocuses whatever input of the surface has focus, in any of its
  /// windows (the main one and the app's own).
  pub(crate) fn blur_all(surface: &Rc<Surface>) {
@@ -2835,7 +2839,7 @@ index c6bf889..c00c071 100644
      let roots = std::iter::once(surface.root.clone()).chain(crate::window::roots(surface));
      for root in roots {
          if let Some(window) = root.ns().window()
-@@ -5245,9 +5575,11 @@ pub(crate) fn editing_in(root: &NshView) -> bool {
+@@ -5245,9 +5579,11 @@ pub(crate) fn editing_in(root: &NshView) -> bool {
      else {
          return false;
      };
@@ -2850,7 +2854,7 @@ index c6bf889..c00c071 100644
  }
 
  /// Clips a replacement to the characters left by the selected range.
-@@ -5308,6 +5640,10 @@ pub(crate) fn paste(view: &NshView) {
+@@ -5308,6 +5644,10 @@ pub(crate) fn paste(view: &NshView) {
      let Some(input) = view.state().input.clone() else {
          return;
      };
@@ -2861,7 +2865,7 @@ index c6bf889..c00c071 100644
      let Some(editor) = input.editor.borrow().editing() else {
          return;
      };
-@@ -5381,6 +5717,17 @@ fn input_text(string: &NSString, range: NSRange) -> String {
+@@ -5381,6 +5721,17 @@ fn input_text(string: &NSString, range: NSRange) -> String {
  mod tests {
      use super::*;
 
