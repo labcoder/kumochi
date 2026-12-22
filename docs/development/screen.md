@@ -616,7 +616,8 @@ since no buffer is page-locked.
 On Windows, a frame's pixel buffer and the sealed JPEG are each registered with
 `WerRegisterExcludedMemoryBlock` while they hold content. Other systems have no such in-process
 exclusion, so there `DumpExclusion` is an empty type that is never made, and the image types hold
-it without OS branches. That keeps the block out of Windows
+it without OS branches. It lives in `kumochi-process`, whose `ExcludedBytes` keeps the shell's
+attached image bytes out the same way (processes.md). That keeps the block out of Windows
 Error Reporting's reports only: not out of dumps a debugger or another tool takes, nor out of a
 system memory dump, and a process can register only a limited number of blocks. A frame's buffer
 stays registered while it's reused and is unregistered once zeroed, before it's freed. The JPEG is
