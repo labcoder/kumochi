@@ -1664,6 +1664,7 @@ fn an_app_switch_clears_the_overlays_with_their_admission_and_keeps_the_marks() 
     }
     presenter.advance(GENERATION, now).expect("activate");
     presenter.sample_at(now).expect("sample");
+    super::paint_shown(&mut presenter, now);
     assert_eq!(
         presenter.on_screen(),
         [Some(LIVE), Some(other), Some(MARKS), None]
@@ -1696,7 +1697,7 @@ fn an_app_switch_clears_the_overlays_with_their_admission_and_keeps_the_marks() 
 }
 
 #[test]
-fn a_switch_clears_held_overlay_begins_without_clearing_a_held_screen_or_future_recovery() {
+fn a_switch_leaves_a_held_overlay_to_show_and_a_later_one_takes_it_but_no_screen_or_recovery() {
     let (mut presenter, now, job) = super::recovering(vec![(LIVE, rect("a"))]);
     assert!(!presenter.overlays());
     let stale = presenter.app_switched(now).expect("stale switch");
@@ -1725,18 +1726,22 @@ fn a_switch_clears_held_overlay_begins_without_clearing_a_held_screen_or_future_
         assert!(arrive(&mut presenter, frame, now).expect("held").is_empty());
     }
     let effects = presenter.app_switched(now).expect("switch");
-    let [
-        Effect::Credit(40),
-        Effect::Credit(40),
-        Effect::Credit(40),
-        Effect::Credit(40),
-        Effect::Credit(40),
-        Effect::Control(clear),
-    ] = effects.as_slice()
-    else {
-        panic!("one credit per frame and one clear: {effects:?}");
-    };
-    assert_eq!(*clear, cleared(&[SceneId(20), SceneId(31)]));
+    assert_eq!(controls(&effects), [&cleared(&[LIVE])]);
+    let late = presenter.completed(admission.run(), now).expect("late");
+    assert!(late.is_empty());
+    // The held drawing goes on, and shows over the new app.
+    assert_eq!(scene_ids(&presenter), [SECOND]);
+    let admission = only_admission(effects);
+    let effects = presenter.completed(admission.run(), now).expect("admitted");
+    presenter
+        .completed(only_job(effects).run(&mut Shaper), now)
+        .expect("prepared");
+    assert_eq!(scene_ids(&presenter), [MARKS, SECOND]);
+    presenter.advance(GENERATION, now).expect("activate");
+    presenter.sample_at(now).expect("sample");
+    super::paint_shown(&mut presenter, now);
+    let effects = presenter.app_switched(now).expect("a second switch");
+    assert_eq!(controls(&effects), [&cleared(&[SECOND])]);
     assert_eq!(scene_ids(&presenter), [MARKS]);
     assert!(!presenter.live_work(now));
     assert_eq!(presenter.stoppable_run(), None);
@@ -1745,9 +1750,6 @@ fn a_switch_clears_held_overlay_begins_without_clearing_a_held_screen_or_future_
         Some([Some(MARKS), None, None, None])
     );
     assert_eq!(presenter.deadline(), None);
-    let late = presenter.completed(admission.run(), now).expect("late");
-    assert!(late.is_empty());
-    assert!(!presenter.live_work(now));
 
     presenter.connected(GENERATION);
     let effects = described(&mut presenter, &[LIVE, SECOND, SceneId(32)], now);
@@ -1758,6 +1760,47 @@ fn a_switch_clears_held_overlay_begins_without_clearing_a_held_screen_or_future_
         .completed(job.run(&mut Shaper), now)
         .expect("rest");
     assert_eq!(scene_ids(&presenter), [SceneId(32)]);
+}
+
+#[test]
+fn a_switch_takes_a_frozen_picture_and_its_unshown_successor_shows_over_the_new_app() {
+    // The successor is prepared, or already sampled with its first paint still to come.
+    for sampled in [false, true] {
+        let (mut presenter, now) = live();
+        let draw = |presenter: &mut Presenter, scene| {
+            begin(presenter, scene, now);
+            let effects = commit_as(presenter, RUN, scene, 0, rect("a"), now).expect("step");
+            presenter
+                .completed(only_job(effects).run(&mut Shaper), now)
+                .expect("prepared");
+        };
+        let sample = |presenter: &mut Presenter| {
+            presenter.advance(GENERATION, now).expect("activate");
+            presenter.sample_at(now).expect("sample");
+        };
+        draw(&mut presenter, LIVE);
+        sample(&mut presenter);
+        super::paint_shown(&mut presenter, now);
+        let marker = DataToShell::ScenesReplaced {
+            scenes: vec![LIVE],
+            successor: SECOND,
+        };
+        data(&mut presenter, marker, now).expect("replacement");
+        draw(&mut presenter, SECOND);
+        if sampled {
+            sample(&mut presenter);
+        }
+        assert!(presenter.overlays(), "the old picture is still up");
+        let effects = presenter.app_switched(now).expect("switch");
+        assert!(effects.is_empty(), "sampled: {sampled}");
+        assert_eq!(scene_ids(&presenter), [SECOND]);
+        assert!(!presenter.overlays(), "nothing of the last app's is left");
+        sample(&mut presenter);
+        super::paint_shown(&mut presenter, now);
+        assert_eq!(presenter.on_screen(), [Some(SECOND), None, None, None]);
+        let effects = presenter.app_switched(now).expect("a second switch");
+        assert_eq!(controls(&effects), [&cleared(&[SECOND])]);
+    }
 }
 
 #[test]

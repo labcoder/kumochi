@@ -1518,6 +1518,9 @@ impl Shell {
             }
             NativeEvent::Front(process) => {
                 if self.over.front(process) {
+                    if self.drive(|driver| driver.preview_painted()) == Some(true) {
+                        self.hide_drawing(None);
+                    }
                     let chat = self.chat.clone();
                     self.drive(|driver| owner::app_switched(driver, &mut chat.runs_mut(), now));
                 }

@@ -2644,16 +2644,8 @@ fn escape_with_room_sends_one_stop_with_both_scene_cuts() {
     assert_eq!(controls(&heard), [], "B was neither prepared nor shown");
 }
 
-fn reconnect_after_refused_stop(
-    shell: &mut Shell,
-    stage: &fixture::Stage,
-    host: HostId,
-) -> Session {
-    assert!(matches!(
-        shell.apply(LinkEvent::State(LinkState::Reconnecting)),
-        Some(Act::Reconnecting)
-    ));
-    shell.drawn();
+/// Answers `host`'s retirement and its barrier.
+fn retired(shell: &mut Shell, stage: &fixture::Stage, host: HostId) {
     let [
         Asked::Retire { host: old, request },
         Asked::Barrier { request: barrier },
@@ -2673,6 +2665,19 @@ fn reconnect_after_refused_stop(
         cleared: false,
     }));
     shell.drawn();
+}
+
+fn reconnect_after_refused_stop(
+    shell: &mut Shell,
+    stage: &fixture::Stage,
+    host: HostId,
+) -> Session {
+    assert!(matches!(
+        shell.apply(LinkEvent::State(LinkState::Reconnecting)),
+        Some(Act::Reconnecting)
+    ));
+    shell.drawn();
+    retired(shell, stage, host);
 
     let next = Session::detached(2, Incarnation(2));
     shell.link.set_recorded_generation(2);
@@ -3052,16 +3057,72 @@ fn an_app_switch_before_a_drawing_shows_is_the_app_it_is_shown_over() {
 #[test]
 fn an_app_switch_during_an_answer_takes_its_drawings_and_leaves_it_running() {
     let jobs = Jobs::default();
-    let (mut shell, _pair, heard, _stage, _host) = drawing_with_a_pending_second_scene(&jobs);
+    let (mut shell, _pair, heard, stage, host) = drawing_with_a_pending_second_scene(&jobs);
     assert_eq!(in_front(&mut shell, &heard, EDITOR), []);
     assert_eq!(
         in_front(&mut shell, &heard, BROWSER),
-        [ControlToBrain::ClearScenes {
-            scene_ids: vec![A, B]
-        }],
-        "no Stop"
+        [ControlToBrain::ClearScenes { scene_ids: vec![A] }],
+        "no Stop, and B hasn't shown yet"
     );
     assert!(shell.chat.runs().working());
+    let shown_over_the_browser = ControlToBrain::StepShown {
+        run: RUN,
+        scene: B,
+        index: 0,
+    };
+    shell.drawn();
+    retired(&mut shell, &stage, host);
+    prepare(&mut shell, &jobs);
+    shell.drawn();
+    let [(host, request)] = opens(&stage)[..] else {
+        panic!("B opens a host of its own");
+    };
+    shell.stage(stage.opened(host, request));
+    shell.drawn();
+    while let Some(event) = stage.answer(Outcome::Presented, None) {
+        shell.stage(event);
+        shell.drawn();
+    }
+    assert!(controls(&heard).contains(&shown_over_the_browser));
+    assert_eq!(
+        in_front(&mut shell, &heard, EDITOR),
+        [ControlToBrain::ClearScenes { scene_ids: vec![B] }],
+        "it was shown over the browser"
+    );
+}
+
+#[test]
+fn an_app_switch_before_the_first_paint_leaves_the_drawing_to_show_over_the_new_app() {
+    let jobs = Jobs::default();
+    let (mut shell, heard, stage) = escapable(&jobs);
+    assert_eq!(in_front(&mut shell, &heard, EDITOR), []);
+    drawing_alone(&mut shell);
+    prepare(&mut shell, &jobs);
+    shell.drawn();
+    let [(host, request)] = opens(&stage)[..] else {
+        panic!("the prepared step opens the host once");
+    };
+    shell.stage(stage.opened(host, request));
+    shell.drawn();
+    drop(controls(&heard));
+    // Its first paint is out, unanswered.
+    assert_eq!(in_front(&mut shell, &heard, BROWSER), []);
+    while let Some(event) = stage.answer(Outcome::Presented, None) {
+        shell.stage(event);
+        shell.drawn();
+    }
+    assert_eq!(
+        controls(&heard),
+        [ControlToBrain::StepShown {
+            run: RUN,
+            scene: A,
+            index: 0
+        }]
+    );
+    assert_eq!(
+        in_front(&mut shell, &heard, EDITOR),
+        [ControlToBrain::ClearScenes { scene_ids: vec![A] }]
+    );
 }
 
 #[test]

@@ -56,7 +56,6 @@ impl Watch for Mac {
     }
 
     fn fullscreen_stop() -> Option<()> {
-        foreground::stop();
         None
     }
 
@@ -81,8 +80,11 @@ impl Watch for Mac {
         Ok(())
     }
 
+    /// Quit always runs this one, so the app in front stops being reported here too:
+    /// `fullscreen_stop` is skipped when the binding doesn't retire in time.
     fn backdrop_stop() {
         BACKDROP.with_borrow_mut(Option::take);
+        foreground::stop();
     }
 
     const INPUT_COUNTER: Option<fn() -> i64> = Some(input_counter);

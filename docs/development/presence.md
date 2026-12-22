@@ -815,7 +815,12 @@ the drawings shown over that one go, through `presenter::owner::app_switched`. B
 all along, a drawing first shown while the panel is in front already has its app: the last other
 one seen. A switch before any drawing shows only moves that app.
 
-Each platform only reports; it adds no listener and never polls:
+Only a drawing that was painted over the last app goes. One still being admitted, prepared or
+waiting for its first paint stays, and shows over the new app; so does the successor of a frozen
+picture, though the picture goes. A stored drawing shown again from history goes the way Hide takes
+it: its row offers it again, and the brain hears nothing.
+
+Each platform only reports. There is no second listener for the window in front, and no polling:
 
 - **Windows** reports from the dock's fullscreen watch, whose foreground hook runs for the shell's
   life ([Fullscreen](shell-nsh.md#fullscreen-on-the-primary-display)). It reads the window in front
@@ -825,7 +830,8 @@ Each platform only reports; it adds no listener and never polls:
   watch's next event.
 - **The Mac** reports from `platform::macos::foreground`: the frontmost application at the start,
   then at each `NSWorkspaceDidActivateApplicationNotification`, on the main thread. It refuses to
-  start on any other thread.
+  start on any other thread. It stops with the backdrop watch as the quit starts, which a binding
+  that doesn't retire in time can't skip.
 
 Neither is the screen watch's hook, which feeds the same comparison into its own foreground bit
 ([The screen watch's sources](#the-screen-watchs-sources)).
@@ -837,8 +843,8 @@ cancels Alt+Tab. `AppSwitch` and the Windows `platform::foreground` hook, which 
 while an overlay shows, have no caller.
 
 `presenter::owner::app_switched` goes through `escape::app_switched` and the same
-`scene_effects` dispatch as Esc. The presenter cancels overlay admissions and clears mirrored
-and held overlay IDs, remembering them across reconnects. The runs release matching snapshot
+`scene_effects` dispatch as Esc. The presenter clears the painted overlays with their own
+admissions, remembering them across reconnects. The runs release matching snapshot
 credit first, not the hold, typed recovery or unrelated drawings. `ClearScenes` names the
 removed scenes for the brain's history. A replacement whose successor was already cleared removes
 its victims without a handoff. Frozen pictures keep their surface until the successor paints:
