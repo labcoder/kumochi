@@ -112,6 +112,8 @@ pub(super) fn follow(dock: HWND) {
 /// Has the dock's window read the settings in a turn of its own. Any thread may call this, and it
 /// waits for nothing.
 pub(super) fn heard(dock: HWND) {
+    // shortcut: Windows refuses a post to a queue already 10,000 messages long, and the dock then
+    // keeps its backdrop until the next change; keep the change for a retry if that is ever seen.
     // SAFETY: posts a message with no pointer; a window that has gone refuses it.
     drop(unsafe { PostMessageW(Some(dock), CHANGED, WPARAM(0), LPARAM(0)) });
 }
@@ -125,7 +127,8 @@ pub(super) fn changed() {
     });
 }
 
-/// `dock` has gone: nothing is posted to it, nor to a later window with its handle.
+/// `dock` has gone, so a change heard from here on isn't posted to it. One that had already read
+/// the handle still may be, to no window or to a later one with the same handle.
 pub(super) fn forget(dock: HWND) {
     // Another window bound since keeps its place.
     DOCK.compare_exchange(dock.0, ptr::null_mut(), Ordering::AcqRel, Ordering::Relaxed)

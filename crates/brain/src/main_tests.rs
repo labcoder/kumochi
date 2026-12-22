@@ -98,6 +98,8 @@ fn only_the_first_flag_selects_a_route() {
         (&["--seal-worker", "--parent-bound"], Route::BadArguments),
         (&["--svg-worker"], Route::Svg),
         (&["--svg-worker", "a.svg"], Route::BadArguments),
+        (&["--forget-containers"], Route::ForgetContainers),
+        (&["--forget-containers", "Other"], Route::BadArguments),
         (&["--mcp-bridge"], Route::Bridge(String::new())),
         (
             &["--mcp-bridge", "--parent-bound"],

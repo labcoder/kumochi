@@ -1192,6 +1192,60 @@ fn a_scene_restores_public_only_when_every_run_that_wrote_it_was_public() {
     );
 }
 
+/// One run that wasn't the cloud's, or is of unknown origin, keeps a restored scene from every
+/// model, whichever of its runs that is and however public the rest are.
+#[test]
+fn a_scene_restores_as_the_clouds_only_when_every_run_that_wrote_it_was() {
+    for (origins, cloud) in [
+        (["cloud = 1", "cloud = 1"], true),
+        (
+            ["cloud = 1", "cloud = 0, local_tag = x'0000000000000007'"],
+            false,
+        ),
+        (
+            ["cloud = 0, local_tag = x'0000000000000007'", "cloud = 1"],
+            false,
+        ),
+        (["cloud = 1", "cloud = 0"], false),
+        (["cloud = 0", "cloud = 1"], false),
+    ] {
+        let scratch = Scratch::new("drawing-origins");
+        let mut store = Store::open(&scratch.db()).expect("store");
+        let first = begin(&mut store);
+        let scene = marked(&mut store, first, (Target::New(header("both")), 1, false));
+        store
+            .end_run(first.0, first.1, &[], crate::store::RunEnd::Done)
+            .expect("end");
+        let second = next_turn(&mut store, first);
+        marked(&mut store, second, (Target::Existing(scene), 2, false));
+        store
+            .end_run(second.0, second.1, &[], crate::store::RunEnd::Done)
+            .expect("end");
+        for (origin, (_, run)) in origins.into_iter().zip([first, second]) {
+            let run = i64::try_from(run.0).expect("small");
+            store
+                .conn
+                .execute(&format!("UPDATE runs SET {origin} WHERE id = ?1"), [run])
+                .expect("an origin");
+        }
+        let scenes = store.drawing_scenes().expect("recovery").scenes;
+        let read: Vec<_> = scenes
+            .iter()
+            .map(|stored| (stored.scene, stored.cloud, stored.public))
+            .collect();
+        assert_eq!(read, [(scene, cloud, cloud)], "{origins:?}");
+        let (drawing, skipped) = crate::drawing::Drawing::recover(scenes);
+        assert_eq!(skipped, []);
+        assert_eq!(
+            drawing.snapshot().scenes.len(),
+            1,
+            "the person still sees it"
+        );
+        let digest = drawing.digest(first.0);
+        assert_eq!(digest.off_screen().contains("both"), cloud, "{origins:?}");
+    }
+}
+
 /// A protected step marks its run in the same write, so a run that never ended (the brain
 /// stopped mid-run) can't leave the scene it edited public, though it drew a public one first.
 #[test]

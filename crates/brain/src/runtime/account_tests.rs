@@ -3569,6 +3569,58 @@ async fn claude_codes_default_waits_for_chatgpt_to_have_no_account() {
     brain.close().await;
 }
 
+/// With no default saved and no `ChatGPT` account, the model on this computer is the default the
+/// user has: Claude Code becoming ready doesn't replace it, nor does a repair queued before the
+/// server was saved.
+#[cfg(windows)]
+#[tokio::test]
+async fn claude_codes_default_never_replaces_the_model_on_this_computer() {
+    use crate::connections::local::endpoint::LoopbackEndpoint;
+    use crate::connections::local::named;
+    let server = LoopbackEndpoint::for_tests("127.0.0.1:9");
+    let id = kumochi_protocol::message::LocalModelId::new("m").expect("id");
+    let choice = |model: ModelSlug, connection| ModelChoice {
+        model,
+        effort: Effort::Low,
+        connection,
+    };
+    let local = choice(named(server, &id).slug, ConnectionKind::LocalChat);
+    for (name, local_first) in [("local-first", true), ("claude-first", false)] {
+        let base = crate::engines::claude_code::lane::tests::Base::new(name);
+        let scratch = Scratch::new(&format!("default-{name}"));
+        let mut brain = test_support::brain(&scratch, "");
+        let serving = |brain: &mut crate::runtime::Brain| {
+            brain
+                .set_local_server(Some((server, id.clone())))
+                .expect("serving");
+        };
+        if local_first {
+            serving(&mut brain);
+        }
+        brain.attach_claude(ready_claude(&base).await);
+        if !local_first {
+            serving(&mut brain);
+        }
+        assert_eq!(brain.repaired_default(), None, "{name}");
+        brain
+            .settings_ops
+            .push_back(crate::runtime::settings::Queued {
+                change: crate::runtime::settings::Change::User(
+                    kumochi_protocol::message::SettingsOp::SetDefaultModel(choice(
+                        ModelSlug::new("haiku").expect("valid"),
+                        ConnectionKind::ClaudeCode,
+                    )),
+                ),
+                epoch: crate::runtime::settings::BRAIN,
+            });
+        brain.pump_settings(None).expect("no link");
+        assert!(brain.settings_ops.is_empty(), "{name}: taken");
+        assert!(brain.config_write.is_none(), "{name}: nothing is written");
+        assert_eq!(brain.default_model(), Some(local.clone()), "{name}");
+        brain.close().await;
+    }
+}
+
 /// An ordinary sign-in is ready only once its check proves it, with no bearer out before then;
 /// a refresh keeps its connection, so it stays ready throughout with no second check.
 #[tokio::test]

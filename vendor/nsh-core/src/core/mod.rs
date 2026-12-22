@@ -1,4 +1,4 @@
-// Modified for Kumochi: input write stamps; ordered native reader scroll samples; sensitive inputs; window resize anchoring (docs/development/shell-nsh.md).
+// Modified for Kumochi: input write stamps; ordered native reader scroll samples; sensitive inputs; window resize anchoring; retained scroll content (docs/development/shell-nsh.md).
 mod append_text;
 mod canvas_render;
 mod classes;
@@ -474,6 +474,7 @@ struct ScrollState {
     /// Views in its content are culled (`cull.rs`): it is in
     /// [`Core::culling`].
     culls: bool,
+    keep_content_mounted: bool,
 }
 
 impl Default for ScrollState {
@@ -503,6 +504,7 @@ impl Default for ScrollState {
             page_sticky: Vec::new(),
             view_sticky: Vec::new(),
             culls: false,
+            keep_content_mounted: false,
         }
     }
 }
@@ -7728,6 +7730,12 @@ impl<M: TextEngine> Core<M> {
                     let centered = centers_content(&scroll.behavior);
                     let b = &mut scroll.behavior;
                     match prop {
+                        ScrollProp::KeepContentMounted => {
+                            if !scroll.keep_content_mounted {
+                                scroll.keep_content_mounted = true;
+                                self.cull_dirty |= scroll.culls;
+                            }
+                        }
                         ScrollProp::Paging(on) => b.paging = on,
                         ScrollProp::ReaderScope(scope) => b.reader_scope = scope,
                         ScrollProp::SnapInterval(v) => b.snap_interval = v.max(Points::ZERO),

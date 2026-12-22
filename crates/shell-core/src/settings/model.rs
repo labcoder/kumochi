@@ -80,6 +80,18 @@ impl Settings {
         self.model_queued.is_some()
     }
 
+    /// Whether a default the brain may be using now could be the model on this computer.
+    pub fn may_be_local(&self) -> bool {
+        let saved = self
+            .view
+            .as_ref()
+            .and_then(|view| view.default_model.as_ref());
+        (saved.into_iter().chain(&self.model_queued))
+            .map(|choice| choice.connection)
+            .chain(self.model_choices().map(|(connection, _)| connection))
+            .any(|connection| connection == ConnectionKind::LocalChat)
+    }
+
     /// Sends `model` on `connection` as the default, unless it's the newest choice already.
     /// The effort carries over within a connection; on another it starts at `Low`.
     pub fn send_default_model(

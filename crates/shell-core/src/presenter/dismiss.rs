@@ -6,9 +6,12 @@ use kumochi_scene::{
     display::{DASH, Prim},
     geom::{Rect, Vec2},
     layout::LayoutState,
+    screen::{hidden_screen_label_char, variation_selector},
 };
 
-use super::{Broken, Cut, Effect, Out, Presenter};
+use crate::attach::turns_text;
+
+use super::{Broken, Cut, Effect, Frames, Out, Presenter};
 
 /// The listed card's dismissal sent last. The brain ignores one that names an older revision, but a
 /// scene it dismisses gets no more steps, so one that moves on says it ignored this one.
@@ -27,33 +30,71 @@ pub enum DismissTarget {
     Mark(SceneId, Handle),
 }
 
+/// `title` as a listed name shows and says it.
+fn one_line(title: &str) -> Option<String> {
+    let words = title.split_whitespace().map(|word| {
+        let kept = word.chars().filter(|c| !c.is_control() && !turns_text(*c));
+        kept.collect::<String>()
+    });
+    let line = words
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    // Joiners and variation selectors stay for the text that needs them, but don't make a title alone.
+    let readable =
+        |c: char| !c.is_whitespace() && !hidden_screen_label_char(c) && !variation_selector(c);
+    line.contains(readable).then_some(line)
+}
+
 impl Presenter {
     /// Keyboard targets in the sample the host has proved it is showing. A drawing still being
     /// drawn is one, whatever steps wait to be shown.
     pub fn dismiss_targets(&self) -> Vec<DismissTarget> {
         let frames = self.frames.borrow();
-        if !frames.shown || frames.handing_off().is_some() {
-            return Vec::new();
-        }
-        let mut targets = Vec::new();
-        for (id, slot) in frames.slots.iter().flatten().rev() {
-            if !slot.draws_ink() {
-                continue;
-            }
-            if self.watch.shows(*id) {
-                targets.extend(
-                    slot.frame
-                        .items()
-                        .iter()
-                        .rev()
-                        .filter(|item| complete_mark(item))
-                        .map(|item| DismissTarget::Mark(*id, item.handle)),
-                );
-            } else if frames.card(*id).is_some() && self.scenes.contains_key(id) {
-                targets.push(DismissTarget::Card(*id));
-            }
-        }
-        targets
+        self.dismiss_candidates(&frames).collect()
+    }
+
+    /// The picker's targets, with the birth each choice must still match.
+    pub fn dismiss_entries(&self) -> Vec<(DismissTarget, u64)> {
+        self.listable(&self.frames.borrow()).collect()
+    }
+
+    /// Whether the picker could list anything, without collecting its rows.
+    #[must_use]
+    pub fn has_dismiss_target(&self) -> bool {
+        self.listable(&self.frames.borrow()).next().is_some()
+    }
+
+    fn listable<'a>(
+        &'a self,
+        frames: &'a Frames,
+    ) -> impl Iterator<Item = (DismissTarget, u64)> + 'a {
+        self.dismiss_candidates(frames)
+            .filter_map(|target| self.dismiss_birth(target).map(|birth| (target, birth)))
+    }
+
+    fn dismiss_candidates<'a>(
+        &'a self,
+        frames: &'a Frames,
+    ) -> impl Iterator<Item = DismissTarget> + 'a {
+        let live = frames.shown && frames.handing_off().is_none();
+        frames
+            .slots
+            .iter()
+            .flatten()
+            .rev()
+            .filter(move |(_, slot)| live && slot.draws_ink())
+            .flat_map(move |(id, slot)| {
+                let marks = self.watch.shows(*id);
+                let items = if marks { slot.frame.items() } else { &[] };
+                let card = !marks && frames.card(*id).is_some() && self.scenes.contains_key(id);
+                items
+                    .iter()
+                    .rev()
+                    .filter(|item| complete_mark(item))
+                    .map(|item| DismissTarget::Mark(*id, item.handle))
+                    .chain(card.then_some(DismissTarget::Card(*id)))
+            })
     }
 
     /// What tells `target`'s drawing from another under the same id, through its later steps. None
@@ -73,6 +114,17 @@ impl Presenter {
             }
         };
         self.frames.borrow().birth(id)
+    }
+
+    /// A listed drawing's own title on one line, without control or direction characters, or none
+    /// when nothing readable is left. It is the model's words: do not log it.
+    #[must_use]
+    pub fn dismiss_title(&self, target: DismissTarget) -> Option<String> {
+        let DismissTarget::Card(id) = target else {
+            return None;
+        };
+        let title = self.scenes.get(&id)?.state.view().header().title.as_ref()?;
+        one_line(title.as_str())
     }
 
     /// A sampled position to help distinguish targets in the keyboard list.
@@ -134,7 +186,6 @@ impl Presenter {
                 };
                 let plate = frames.backing(*id).is_some_and(|backing| {
                     within(card.0, backing.radius, point)
-                        && backing.paint.opacity > 0.0
                         && slot
                             .frame
                             .items()
@@ -423,4 +474,31 @@ fn polygon(points: &[Vec2], point: Vec2) -> bool {
         previous = current;
     }
     inside
+}
+
+#[cfg(test)]
+mod tests {
+    use super::one_line;
+
+    /// Mutations: keep control characters; keep direction characters; count a joiner as readable;
+    /// count a variation selector as readable; drop the joiners.
+    #[test]
+    fn a_listed_title_is_one_readable_line_or_none() {
+        for (title, line) in [
+            (" Rain\n\tcycle ", Some("Rain cycle")),
+            ("Ra\u{7}in \u{7} cycle", Some("Rain cycle")),
+            ("\u{202e}elcyc\u{202c} \u{2067}rain", Some("elcyc rain")),
+            ("دورة المطر", Some("دورة المطر")),
+            ("می\u{200c}خواهم", Some("می\u{200c}خواهم")),
+            ("\u{7}", None),
+            ("\u{202e} \u{2069}", None),
+            ("\u{200d}\u{200b}", None),
+            ("❤\u{fe0f}", Some("❤\u{fe0f}")),
+            ("\u{fe0f}", None),
+            ("\u{200d}\u{e0100} \u{180b}", None),
+            (" \n", None),
+        ] {
+            assert_eq!(one_line(title).as_deref(), line, "{title:?}");
+        }
+    }
 }

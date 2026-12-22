@@ -281,6 +281,8 @@ A press is decided once, from the editor's own slot and fresh `Facts`:
 | no pair, or Kumo with no main thread | `Kept(Offline)` |
 | the slot holds an unsent item | `Kept(Held)`: restore it first |
 | the field still holds sent words its clear didn't reach | `Kept(Sent)` |
+| the words were for the model on this computer and `Facts::to` is a cloud model the user hasn't sent them on to | `Reminded(Reminder)`: nothing goes, the words stay, and the box says whose they were ("Words for the model on this computer") |
+| the same words, while it isn't known who would get them | `Kept(Changed)` |
 | a permit is out for the slot, or it has a turn the brain hasn't named | `Kept(Busy)` |
 | the pair waits for `TextReady` | `Waiting`; `heard(Ready)` returns a `Ticket` the editor posts back behind its queued events, and `resume` decides it again as a press |
 | another task works | `Asked(Offer)`; `confirm` answers exactly that offer once, from the same source, pair, turn and working run |
@@ -301,6 +303,53 @@ and an unsent item or sent words in the slot's field don't hold them. They reach
 `Waiting`, `Asked` and `Send` like any press, and a sent one reserves its slot until the brain names its
 run. `confirm_canned` and `decline_canned` answer the offer by its id alone, and a waiting one is decided
 again by `resume_canned` with the ticket `heard(Ready)` returns.
+
+**Words for the model on this computer.** A slot remembers when its draft or its unsent item holds words
+that were for the local model, so they never follow a changed model to a cloud one by themselves:
+- `Reader::of` says who a press goes to now, from the brain's committed answers: `Local`, `Cloud` with its
+  connection and model, or `Unknown` while an answer or a write is outstanding. A pick of the local model is
+  `Local` from the moment it's made, since the brain checks such a send again. A card's task is read from
+  its row (`Reader::of_row`).
+- A plain turn or a confirmed replacement whose reader is `Local` goes as `LocalText`
+  ([ipc](ipc.md)). Settings and turns come on different pipes, so the brain may take a switch to a cloud
+  model first; it then refuses the turn with `LocalUnsent`, and the words come home as local ones.
+- Words sent on under the line go as `LocalText` too, naming that cloud model (`Audience::SentOn`), so the
+  brain refuses them for any other. With a picture, its `ScreenChoice` names that model instead, and an
+  attached image goes only when it's for the very model the words may go to. That yes is for one send: if
+  it comes home, the words are the local model's again and the next press gets the line, for the same model
+  too.
+- A claim records whether the local model may have had its words, and every way home keeps that: the field,
+  a parked draft, the item and Restore, a lost pair, and a hold's words. `End::Unproven` marks them always,
+  since only the local server fails so. An unknown reader counts as local while a default could be.
+- A press waiting for its pair or its question marks its words too, and `goes(permit, to)` is asked just
+  before each frame is written, so a default changed in between sends nothing. The permit keeps whose its
+  words were, and the model the user sent them on to, from the press: emptying, retyping or leaving the
+  field meanwhile changes only the draft.
+- `Reminded` carries a `Reminder`, and the box shows "You wrote this for the model on this computer. Press
+  Send again to send it to …". Only a press that carries that line back (`press_under`) for that same model
+  sends the words; a different model brings a new line.
+- The brain keeps words sent on as local ones until a request carrying them is granted to that model
+  ([store](store.md#who-a-run-is-for)). Try again and Ask again on a turn that isn't the cloud's
+  (`Mine::for_local`) follow the same rule outside the box: the first press sends nothing and the row
+  names the model that would get the words now, and only a press under that name sends them, as
+  `RepeatSentOn`. Another model gets a line of its own.
+- Edits keep the mark. An emptied field ends it (`emptied`), as does the clear of a sent one.
+
+```mermaid
+stateDiagram-v2
+  [*] --> Local: words for the local model come home, or wait
+  Local --> Told: press for a cloud model, nothing sent
+  Told --> Told: an edit, or another model (a new line)
+  Told --> Sent: press under that model's line
+  Local --> Sent: press for the local model
+  Local --> [*]: the field is emptied
+  Told --> [*]: the field is emptied
+```
+
+NativeShell's `BoxEditor` keeps the line and posts `PressAgain` with it. Only a separate press answers it: a
+click on Send, or an Enter let go and pressed again. A field reports a held Enter's repeats as presses, so
+under the line its Enter answers nothing (`submitted`), and a window key bound while the line shows over the
+focused field (`answers`), which drops a held key's repeats, takes the new press.
 
 **One un-named turn per slot.** Ordinary turns don't wait for the previous run: once the brain takes a
 turn it refuses it or names its run in the same step. But taking it can wait past a round trip, behind
@@ -337,6 +386,7 @@ press and write checks it against a fresh `Context`:
 | Now | The image | A press |
 |---|---|---|
 | the same pair, account and model | ready | `Attached` |
+| its own file window is open | as it was | kept: finish choosing, also without an image |
 | the model is unanswered, a default write is out, no catalog lists it, the brain hasn't said whether it takes an image, its account is changing or its key unconfirmed, or another conversation shows | kept | kept: not ready |
 | another model, none, or one that takes no image | wiped, with a line | kept: choose |
 | another pair, or none | wiped, with a line | kept: choose |
@@ -344,6 +394,10 @@ press and write checks it against a fresh `Context`:
 | a check found another Anthropic key, or none | every one picked for the old key wiped, with a line | kept: choose |
 | its conversation was deleted or erased | wiped, no line | — |
 
+- **A press sends what its box showed.** Each box press carries `Seen`: the image the box showed and what
+  a press on it would have been. `press_kind` compares it with the image now: a refusal the box showed
+  stays refused though the image has become ready since, and a press on an image that went, came or
+  changed is refused (`AttachOther`). Neither ever goes as plain words.
 - **`account_revision` is not `choice_revision`.** The second also rises for an effort change, another
   chat's model and hold-to-talk off, none of which changes who gets the image. The link counts the first
   only for an erase and the account and connection operations that could (`changes_account`). A model or
@@ -465,8 +519,8 @@ cancel.
 as `Told::Moved`, and rolled back by the same rule.
 
 A hold's words never pass through custody while the brain has them. If the brain is lost before it stores
-the turn, shell-core's voice state gives back its copy for the box's slot, and `spoken_home(slot, words)`
-brings it home. Custody can't see a field's text, so these words never replace a draft:
+the turn, shell-core's voice state gives back its copy for the box's slot, and `spoken_home(slot, words, to)`
+brings it home, with who the hold was for. Custody can't see a field's text, so these words never replace a draft:
 - with no editor, no item, no write or permit out and nothing parked, they are parked at a fresh
   generation;
 - with a quiet writer (no item, write, permit or sent words in its field), a fill conditioned on the
@@ -486,9 +540,12 @@ NativeShell's chat model (`shell/chat/boxed.rs`) wires custody in and decides no
 
 - A run state for the open session becomes a `Heard` only through `Runs::heard`, the one owner of which
   failure brings words home (`UNKEPT` as `Unkept`, `RECONNECT` as `SignIn`, any other end as `Other`).
-- Every settle calls `box_settle(open)`, which first gives back any permit the pump dropped untaken, then
-  calls `paired(open)` with the open session's generation: whatever custody holds on any other pair comes
-  home as delivery unknown, so the order a close and a new `Connected` are heard in doesn't matter.
+- Every settle calls `box_settle(pair)`, which first gives back any permit the pump dropped untaken, then
+  calls `paired(pair)` with the generation of the session the shell still has: whatever custody holds on
+  any other pair comes home as delivery unknown. A dead pair's session closes, and wakes the pump, before
+  the link's loss is heard, and the brain's last frames can still be queued then. So a closed session
+  stays the shell's until `LinkEvent::State`, a new `Connected` or the shell's own end of the pair, and a
+  hold on it isn't ended before `Shell::hold_lost` can give its words back.
 - A permit's frame goes only while `Runs` still targets the permit's thread on the permit's pair, through
   `Runs::submit_claimed`; then `sent` takes the words. A refused frame and a box's press while a card's
   reply holds the target give the permit back through `unsent`, which frees the slot. A permit waiting on the

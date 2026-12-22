@@ -1,4 +1,4 @@
-// Modified for Kumochi: input write stamps; ordered native reader scroll samples; sensitive inputs (docs/development/shell-nsh.md).
+// Modified for Kumochi: input write stamps; ordered native reader scroll samples; sensitive inputs; retained scroll content (docs/development/shell-nsh.md).
 use std::sync::Arc;
 
 use crate::{
@@ -2169,6 +2169,9 @@ pub enum ImageProp {
 /// A behavior property of a scroll view or list.
 #[derive(Debug, Clone, PartialEq, HostProps)]
 pub enum ScrollProp {
+    /// Keeps content mounted for this viewport's lifetime.
+    #[prop(internal, once)]
+    KeepContentMounted,
     /// `pagingEnabled`: stops at multiples of the viewport.
     #[prop(js = "pagingEnabled", on = SCROLLING)]
     Paging(bool),

@@ -3,8 +3,10 @@
 //! the worker's `LOCALAPPDATA`, `TEMP` and `TMP`; deleting the profile deletes it.
 
 use std::ffi::{OsStr, OsString};
+use std::fs::{File, OpenOptions};
 use std::io;
 use std::os::windows::ffi::{OsStrExt as _, OsStringExt as _};
+use std::os::windows::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -25,12 +27,16 @@ use windows_sys::Win32::Security::{
     GetTokenInformation, NO_INHERITANCE, OBJECT_INHERIT_ACE, PSECURITY_DESCRIPTOR, PSID,
     TOKEN_INFORMATION_CLASS, TOKEN_QUERY, TokenCapabilities, TokenIsAppContainer,
 };
-use windows_sys::Win32::Storage::FileSystem::{FILE_GENERIC_EXECUTE, FILE_GENERIC_READ};
+use windows_sys::Win32::Storage::FileSystem::{
+    DELETE, FILE_FLAG_DELETE_ON_CLOSE, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_EXECUTE,
+    FILE_GENERIC_READ, FILE_SHARE_NONE, FILE_SHARE_READ,
+};
 use windows_sys::Win32::System::Com::CoTaskMemFree;
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+use windows_sys::Win32::UI::Shell::FOLDERID_LocalAppData;
 use windows_sys::core::{HRESULT, PWSTR};
 
-use kumochi_storage::remove_tree;
+use kumochi_storage::{known_folder, remove_tree};
 
 /// `HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS)`.
 const ALREADY_EXISTS: HRESULT = 0x8007_00B7_u32.cast_signed();
@@ -39,10 +45,12 @@ const ALREADY_EXISTS: HRESULT = 0x8007_00B7_u32.cast_signed();
 static PROFILES: Mutex<()> = Mutex::new(());
 /// The steps a profile another thread or process is still making can fail at. Its name is taken
 /// before its folder and the folder's registration exist, and the OS answers with whatever the
-/// half-made parts give: CI has seen six codes, so any failure at these steps is tried again.
-const HALF_MADE: [&str; 2] = ["create", "folder"];
-/// How long [`Container::open`] waits for a profile another process is making. Profiles are per
-/// user, not per process: another session's shell, or a delete, can be on the same one.
+/// half-made parts give: CI has seen six codes, so any failure at these steps is tried again. A
+/// delete under way refuses the use of its profile the same way.
+const HALF_MADE: [&str; 3] = ["use", "create", "folder"];
+/// How long [`Container::open`] waits for a profile another process is making or deleting, and
+/// [`Container::delete`] for one still in use. Profiles are per user, not per process: another
+/// session's shell, or a delete, can be on the same one.
 const SETTLE: Duration = Duration::from_secs(2);
 
 /// Runs `once` until it succeeds or fails at a step outside [`HALF_MADE`], every 50 ms for up to
@@ -83,16 +91,56 @@ fn profiles() -> MutexGuard<'static, ()> {
 /// What the container may do with what it's granted: read and run it, never change it.
 pub(crate) const GRANTED: u32 = FILE_GENERIC_READ | FILE_GENERIC_EXECUTE;
 
-/// An `AppContainer` profile: its SID and its own folder. Two equal ones name the same profile.
-#[derive(PartialEq)]
+/// The file beside this user's application folders that says who uses the profile `name`. Every
+/// open [`Container`] and every worker started in one holds it, whichever session or process they
+/// are in, and Windows lets go of a worker's handle only as that worker ends. A delete needs it alone.
+fn use_file(name: &str) -> io::Result<PathBuf> {
+    Ok(known_folder(FOLDERID_LocalAppData)?.join(format!("{name}.in-use")))
+}
+
+/// Opens the use file `file` with `access`, `share` and `flags`, making it when it's missing.
+fn open_use(file: &Path, access: u32, share: u32, flags: u32) -> io::Result<File> {
+    OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .access_mode(access)
+        .share_mode(share)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | flags)
+        .open(file)
+}
+
+/// Takes the use file `file` alone, waiting up to [`SETTLE`] for the last use of its profile to
+/// end. While it's held no use can start, and dropping it deletes the file.
+fn claim(file: &Path) -> io::Result<File> {
+    let settled = Instant::now() + SETTLE;
+    loop {
+        let access = FILE_GENERIC_READ | DELETE;
+        match open_use(file, access, FILE_SHARE_NONE, FILE_FLAG_DELETE_ON_CLOSE) {
+            Err(_) if Instant::now() < settled => std::thread::sleep(Duration::from_millis(50)),
+            claimed => return claimed,
+        }
+    }
+}
+
+/// An `AppContainer` profile in use: its SID, its own folder and its hold on the use file. Two
+/// equal ones name the same profile.
 pub struct Container {
     sid: Vec<u8>,
     folder: PathBuf,
+    used: File,
+}
+
+impl PartialEq for Container {
+    fn eq(&self, other: &Self) -> bool {
+        self.sid == other.sid && self.folder == other.folder
+    }
 }
 
 impl Container {
     /// Creates the profile `name` with no capabilities, or opens it when it already exists. A
-    /// failure at a [`HALF_MADE`] step is tried again for up to [`SETTLE`].
+    /// failure at a [`HALF_MADE`] step is tried again for up to [`SETTLE`]. The profile can't be
+    /// deleted while the result, or a worker started in it, is alive.
     ///
     /// # Errors
     /// Returns the OS's refusal.
@@ -125,12 +173,15 @@ impl Container {
         remaining: &dyn Fn() -> Option<Duration>,
     ) -> io::Result<Self> {
         let _profiles = crate::platform::lock_until(&PROFILES, remaining)?;
+        let file = use_file(name)?;
         let name = wide(OsStr::new(name));
-        settle(|| Self::open_once(&name), retried, remaining)
+        settle(|| Self::open_once(&name, &file), retried, remaining)
     }
 
     /// One try at [`Container::open`]; a failure names the step that failed.
-    fn open_once(name: &[u16]) -> Result<Self, (&'static str, io::Error)> {
+    fn open_once(name: &[u16], file: &Path) -> Result<Self, (&'static str, io::Error)> {
+        let used = open_use(file, FILE_GENERIC_READ, FILE_SHARE_READ, 0)
+            .map_err(|error| ("use", error))?;
         let mut sid: PSID = null_mut();
         // SAFETY: `name` is NUL-terminated, no capabilities are passed, and `sid` is writable.
         let created = unsafe {
@@ -152,7 +203,7 @@ impl Container {
         }
         let sid = copied_sid(&OwnedSid(sid)).map_err(|error| ("copy", error))?;
         let folder = folder(&sid).map_err(|error| ("folder", error))?;
-        Ok(Self { sid, folder })
+        Ok(Self { sid, folder, used })
     }
 
     /// Deletes the profile `name` and its folder; a missing profile is already deleted. What the
@@ -161,10 +212,15 @@ impl Container {
     /// delete didn't follow a junction either when tested. A folder that can't be emptied keeps the
     /// profile; a folder the OS can't look up is left to the profile's own delete.
     ///
+    /// Nothing is touched while an open [`Container`] or a worker started in one is left, in any
+    /// process of this user: it waits up to [`SETTLE`] for the last, and none can start meanwhile.
+    ///
     /// # Errors
-    /// Returns the OS's refusal, or `Other` when the folder couldn't be emptied.
+    /// Returns the OS's refusal, a sharing violation when the profile is still in use, or `Other`
+    /// when the folder couldn't be emptied.
     pub fn delete(name: &str) -> io::Result<()> {
         let _profiles = profiles();
+        let _claimed = claim(&use_file(name)?)?;
         let name = wide(OsStr::new(name));
         let mut sid: PSID = null_mut();
         // SAFETY: `name` is NUL-terminated and `sid` is writable.
@@ -197,6 +253,11 @@ impl Container {
     #[must_use]
     pub fn folder(&self) -> &Path {
         &self.folder
+    }
+
+    /// A handle of its own on the use file, for a worker started in the profile to inherit.
+    pub(crate) fn share_use(&self) -> io::Result<File> {
+        self.used.try_clone()
     }
 
     /// The SID, valid while `self` is.
