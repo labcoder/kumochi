@@ -869,7 +869,8 @@ original box. A repeated label or shape does not change the box or move it into
 the new source. A link to it uses the nearest common diagram of its actual
 endpoints, like a plain edge without `in`. A link already live at the start of
 the step is skipped only when its ordered endpoints, arrowheads, stroke and
-current label all match. Repeated new links in the same step stay separate.
+current label all match. A stroke detached from either box by Stop is not a
+live link. Repeated new links in the same step stay separate.
 Each source checks at most 600 link pairs, including skipped ones, before or
 during fan-out. Other diagrams' ids, non-node ids and retired ids remain
 unavailable. Only new objects consume slots. The log retains

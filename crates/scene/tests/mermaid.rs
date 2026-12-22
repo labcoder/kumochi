@@ -580,6 +580,51 @@ fn exact_link_matching_uses_the_live_edge_label_and_excludes_removed_edges() {
 }
 
 #[test]
+fn a_stopped_arrow_without_its_delayed_boxes_does_not_block_the_next_chart() {
+    let mut scene = scene();
+    let mut budget = GlobalBudget::default();
+    let before = LayoutState::new(&scene);
+    let start = typed(
+        &json!({"id":"start","say":"one two three four five six","put":[
+            {"diagram":{"id":"d"}},
+            {"node":{"in":"d","id":"a","label":"A","delay":600}},
+            {"node":{"in":"d","id":"b","label":"B","delay":600}},
+            {"edge":{"id":"ab","from":"a","to":"b"}}
+        ]}),
+    );
+    let first = picture(&mut scene, &mut budget, &before, &start);
+    let mut view = SceneView::new(&before, 0);
+    let layout = first.after.clone();
+    view.activate(first, 0, 2_000, &mut Frame::new())
+        .expect("activate");
+    let arrow = scene.handle(&id("ab")).expect("arrow");
+    scene
+        .stop(
+            &StopCut {
+                activated: 1,
+                revealed: Bounded::new(view.stop(550)).expect("bounded cut"),
+            },
+            &mut budget,
+        )
+        .expect("stop before the boxes");
+    assert_eq!(scene.handle(&id("ab")), Some(arrow));
+    assert_eq!(scene.handle(&id("a")), None);
+    assert_eq!(scene.handle(&id("b")), None);
+    let kept = layout.cut(&scene).expect("detached arrow");
+    let next = picture(
+        &mut scene,
+        &mut budget,
+        &kept,
+        &graph("flowchart LR\nx-->y"),
+    );
+    assert_eq!(
+        edge_handle(&next.after, &at_rest(&next.after), "x", "y").revision(),
+        2
+    );
+    assert_eq!(scene.handle(&id("ab")), Some(arrow));
+}
+
+#[test]
 fn skipped_links_bound_fanout_work_without_charging_live_slots() {
     let mut scene = scene();
     let mut budget = GlobalBudget::default();
