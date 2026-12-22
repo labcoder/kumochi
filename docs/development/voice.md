@@ -1791,7 +1791,8 @@ Between the store's commit and the receipt reaching the shell, the words can be 
 and given back with a "Not sent" notice. No hold identity goes into the store, so the shell
 can't tell those apart. A pair the shell ends itself (NativeShell's `Shell::pair_lost`) leaves
 the brain running, so a turn there is likelier to be stored and also given back than after a
-crash.
+crash. A scene control refused on a pair the link had already closed gives the words back at once,
+so a receipt still queued behind it comes too late to stop them.
 
 The STT owner publishes serving-ready before Loaded in the same mutex-protected
 transition, after checking the current ask and shutdown. The serving loop retains
