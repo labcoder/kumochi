@@ -3,7 +3,7 @@
 
 use kumochi_protocol::message::{RunId, SceneId};
 use kumochi_scene::record::Surface;
-use kumochi_scene::screen::{ScreenSeen, admit, stamp, without_boxes};
+use kumochi_scene::screen::{ScreenSeen, admit, check_authored_style, stamp, without_boxes};
 use kumochi_scene::{Begin, Record, Tokenizer, parse_screen_draw_record};
 
 use super::{CallError, Drawing, Output, Pend, Pending, Wait};
@@ -259,7 +259,8 @@ pub(crate) fn stored_item(item: Opaque) -> Opaque {
 /// every record parses as the reducer parses it with the screen surface offered, the first is a
 /// `begin`, and none names the screen. Arguments that don't read or parse whole keep nothing, text
 /// after the records array included, and so does any other envelope that isn't a screen `begin`,
-/// steps the screen surface admits and one `end` last; those steps lose their boxes.
+/// steps the screen surface admits for new model output and one `end` last; those steps lose
+/// their boxes.
 fn kept(args: &[u8]) -> Option<Vec<serde_json::Value>> {
     let mut tokenizer = Tokenizer::new();
     let mut input = args;
@@ -288,6 +289,7 @@ fn kept(args: &[u8]) -> Option<Vec<serde_json::Value>> {
             Record::Step(step)
                 if index > 0
                     && index < last
+                    && check_authored_style(step).is_ok()
                     && admit(step, [f32::INFINITY; 2], ScreenSeen::default()).is_ok() =>
             {
                 serde_json::to_value(Record::Step(without_boxes(step)))

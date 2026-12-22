@@ -533,9 +533,11 @@ is its dry run. Run the real one only in a live turn the owner approved, from th
   provider may shrink the full-size picture; the summary says so.
 - 36 requests, size-major: the first layout's first version at each size goes first. A refusal
   of the request skips the rest at that size; a refusal of the account (a usage limit, the plan,
-  the route or the sign-in: 401, 403, 429 or one of those codes) stops the run. Then the replay: request 1's call as the store
-  keeps it, every box replaced by `PLACEHOLDER_BOX`, a fixed result and a fixed follow-up, with no
-  picture. Nothing is retried.
+  the route or the sign-in: 401, 403, 429 or one of those codes) stops the run. Replay is
+  attempted only if request 1 logged `call=one accepted=true`. It sends the call as
+  `drawing::stored_item` keeps it, a fixed result and a fixed follow-up, with no picture.
+  Kept boxes become `PLACEHOLDER_BOX`; a missing final `end`, for example, leaves the replay
+  with no records even if the grader accepted the call. Nothing is retried.
 
 **Requests.** The mode's `Budget` is 45, pinned by a compile-time assert, and
 `KUMOCHI_LIVE_BUDGET` can only lower it; a value that isn't a count allows none. At 0 the vault is
@@ -552,6 +554,8 @@ on no named thing prints `thing=none`. The summary gives the first-call count be
 `instructions=short-fixed effort=low`, since the product's longer instructions may lower it, and
 `found` over the 180 named things. Accepted means the call parses with
 `parse_screen_draw_record`, stamps with `screen::stamp` and every step admits in a `SceneState`.
+New steps also pass `screen::check_authored_style`: leave highlight `pad` and highlight or
+callout `opacity` omitted or null. Even `opacity: 0` is refused.
 The model's text, labels and boxes are never printed. xtask keeps the brain's lines that start
 with `marks-check`, `request=`, `mark=` and `summary`, then prints one line from the exit code,
 counting the request lines that carry a status:
@@ -585,9 +589,10 @@ only to its own ChatGPT connection, on the default model at low effort. It gener
 picture for each pair, using the marks layouts and painted pointer path, not a real screen. Each
 pair sends the old and the production screen lines in that order with the same question, picture,
 short identification instruction and production draw tool. The mark case checks the complete
-draw, stamps the picture geometry, admits the steps and requires one box overlapping the first row
-by at least half (intersection over union). A validated draw gets one continuation with the
-synthetic tool result. It does not draw on the desktop.
+draw, stamps the picture geometry and applies the same admission and authored-style checks as
+`marks`. A validated draw gets one continuation with the stored form of the call and a synthetic
+tool result. To score on target, the draw must have one box highlight overlapping the first row
+by at least half (intersection over union). It does not draw on the desktop.
 
 The seven rows check the named target, the error text with and without a distracting pointer, the
 unrelated answer `108` as a standalone number, a whole-screen answer naming at least three labels,
