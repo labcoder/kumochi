@@ -9,6 +9,13 @@ under [Apache-2.0](https://github.com/longbridge/nsh/blob/v0.9.0/LICENSE-APACHE)
 its Apache-2.0 license and a `patch.diff` of Kumochi's changes (docs/development/shell-nsh.md).
 shell-core adapts one more file (below), and the optional updater isn't linked.
 
+## markdown 1.0.0
+
+[markdown-rs](https://crates.io/crates/markdown/1.0.0) is vendored under `vendor/markdown/`
+with its [MIT license](vendor/markdown/license). `patch.diff` records the list-item fix from
+[upstream pull request 267](https://github.com/wooorm/markdown-rs/pull/267) and the local
+Setext heading fix.
+
 ## CLDR number spell-out data
 
 The `intl` dependency embeds rule-based number formatting data from

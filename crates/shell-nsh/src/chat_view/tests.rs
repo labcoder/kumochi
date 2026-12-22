@@ -3030,6 +3030,11 @@ fn a_failed_message_says_its_recorded_cause_and_offers_only_that_causes_fix() {
             Some("Open Connections"),
         ),
         (
+            HistoryFailureCause::AnthropicRetention,
+            "Anthropic runs this model only when 30-day data retention is on, and it's off for this key. Pick another model.",
+            Some("Pick another model"),
+        ),
+        (
             HistoryFailureCause::ClaudeCodeSignedOut,
             "I’ve been signed out of Claude Code.",
             Some("Sign in again"),
@@ -3040,7 +3045,12 @@ fn a_failed_message_says_its_recorded_cause_and_offers_only_that_causes_fix() {
         expected.extend(fix);
         expected.sort_unstable();
         assert_eq!(m.words(), expected, "{cause:?}");
-        if let Some(fix) = fix {
+        if fix == Some("Pick another model") {
+            m.press("Pick another model");
+            assert!(matches!(m.inputs.try_recv(), Ok(Input::PickModel)));
+            assert!(m.inputs.is_empty());
+            assert_eq!(m.connections.get(), 0, "Settings stays shut");
+        } else if let Some(fix) = fix {
             m.press(fix);
             assert_eq!(m.connections.get(), 1, "{fix} opens Settings › Connections");
             assert!(m.inputs.is_empty(), "{fix} asks the core for nothing");

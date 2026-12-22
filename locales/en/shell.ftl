@@ -93,6 +93,7 @@ peek-reply-failed = The reply failed.
 peek-chatgpt-signed-out = ChatGPT is signed out.
 peek-chatgpt-limit = Your ChatGPT plan is used up for now.
 peek-anthropic-key-rejected = Anthropic turned my key down.
+peek-anthropic-retention = This model needs 30-day data retention on.
 peek-claude-signed-out = Claude Code is signed out.
 peek-model-unavailable = This conversation’s model is unavailable.
 peek-connection-needed = I need a connected model to answer.
@@ -1118,6 +1119,7 @@ error-anthropic-key-workspace-required = { anthropic-workspace-required-reason }
 error-anthropic-unreachable = Anthropic couldn't be reached. Check your connection and try again.
 error-anthropic-rate-limited = Anthropic is limiting requests for this key. Try again in a moment.
 error-anthropic-credit = Your Anthropic account is out of credit.
+error-anthropic-retention = Anthropic runs this model only when 30-day data retention is on, and it's off for this key. Pick another model.
 error-anthropic-answer-limit = The answer reached the limit Kumochi sets for one reply. Try asking for something shorter.
 
 # Claude Code
