@@ -123,6 +123,14 @@ impl Presenter {
             .is_some_and(|preview| preview.shown.is_some())
     }
 
+    /// Whether a shown overlay has painted the preview's still.
+    #[must_use]
+    pub fn preview_painted(&self) -> bool {
+        self.preview
+            .as_ref()
+            .is_some_and(|preview| self.frames.borrow().painted(preview.scene).is_some())
+    }
+
     /// Ends the preview: its replay is asked to stop, and its frame and view go to the dropper.
     pub fn end_preview(&mut self) {
         let Some(preview) = self.preview.take() else {

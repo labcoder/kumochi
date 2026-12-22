@@ -28,6 +28,14 @@ drawing.**
 A standalone diagram, nodes and arrows on their own or a grouped diagram, sits on a soft card
 so its labels stay readable over whatever is behind it.
 
+A drawing that isn't marking your screen goes away when you switch to another app, on its card or
+not. That includes one you opened with **Show drawing**, which you can show again. A drawing that
+hasn't appeared yet appears over the new app. The answer carries on, and its text stays in Chat.
+Kumochi's own windows, and another window of the same app, don't count as a switch. Opening a link,
+a folder or a sign-in page from Kumochi does, once the browser or file manager comes to the front.
+On Windows, a drawing can stay up the first time you switch to a window that opened behind the one
+you were using.
+
 When Kumochi draws a 2D diagram, each step appears on screen once it is prepared, and its parts
 draw or fade in one after another unless the drawing times them itself. A newly saved step's
 narration goes to Chat if it isn't queued for speech. On Windows, a step timed to its narration
