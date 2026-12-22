@@ -102,11 +102,8 @@ fn assemble(
         turn.key_results,
         &mut sources,
     )?;
-    let drawings = turn
-        .picture
-        .and_then(|recipient| supplied.drawings.line_for(recipient))
-        .unwrap_or_else(|| supplied.drawings.off_screen());
-    append_drawings(&mut current, drawings);
+    let drawings = &supplied.drawings;
+    append_drawings(&mut current, drawings, turn.picture, drawings.off_screen());
     let unsummarized =
         fixed_bytes(&instructions, &tools) + current.iter().map(item_bytes).sum::<usize>();
     let mut total = unsummarized + summary.iter().map(item_bytes).sum::<usize>();
@@ -174,7 +171,13 @@ fn assemble(
     })
 }
 
-pub(super) fn append_drawings(input: &mut [InputItem], drawings: &str) {
+/// Says in the turn which `drawings` are on screen: those `picture` sees, or `unseen`.
+pub(super) fn append_drawings(
+    input: &mut [InputItem],
+    drawings: &crate::drawing::Digest,
+    picture: Option<&PictureRecipient>,
+    unseen: &str,
+) {
     if let Some(text) = input.iter_mut().find_map(|item| match item {
         InputItem::Message {
             role: Role::User,
@@ -183,7 +186,11 @@ pub(super) fn append_drawings(input: &mut [InputItem], drawings: &str) {
         _ => None,
     }) {
         text.push_str("\nDrawings on screen: ");
-        text.push_str(drawings);
+        text.push_str(
+            picture
+                .and_then(|recipient| drawings.line_for(recipient))
+                .unwrap_or(unseen),
+        );
     }
 }
 

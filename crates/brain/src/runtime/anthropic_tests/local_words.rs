@@ -257,24 +257,7 @@ async fn a_summary_is_never_asked_for_with_local_words_in_it() {
         }
         while !matches!(shell.data().await, DataToShell::Models { .. }) {}
         for (turn, run) in [(1, RunId(first)), (2, RunId(first + 1))] {
-            let message = DataToBrain::TextSubmit {
-                turn,
-                screen: ScreenChoice::None,
-                thread: Some(MAIN),
-                text: "now".into(),
-            };
-            let frame = frame::encode(&message, Pipe::Data).expect("encodes");
-            shell.data_out.write_all(&frame).await.expect("submitted");
-            loop {
-                let (actual, phase) = shell.state().await;
-                assert_eq!(actual, run);
-                match phase {
-                    Phase::Done => break,
-                    Phase::Thinking | Phase::Answering => {}
-                    _ => panic!("unexpected phase {phase:?}"),
-                }
-            }
-            assert!(shell.read_to_end(run).await > 0);
+            answered_turn(&mut shell, turn, run, "now").await;
             if turn == 2 {
                 break;
             }

@@ -450,6 +450,21 @@ fn each_model_reads_only_the_turns_it_may() {
     }
 }
 
+/// Only cloud runs count toward the point where a thread is summarized, since only they are in the
+/// summary.
+#[test]
+fn local_runs_never_bring_a_summary_nearer() {
+    let mut world = world("ctx-local-uncovered");
+    let main = world.main;
+    let (_, cloud) = world.run(Some(main), "cloud ask", Some("cloud answer"));
+    local_run(&mut world, main, "local ask", Some("local answer"));
+    let reader = Connection::open(world.scratch.db()).expect("reader");
+    let snapshot = Snapshot::begin(&reader).expect("snapshot");
+    let uncovered = snapshot.uncovered(main, None).expect("uncovered");
+    let runs: Vec<_> = uncovered.iter().map(|part| part.run).collect();
+    assert_eq!(runs, [cloud]);
+}
+
 /// What a message item says; the store's own Debug never prints it.
 fn said(item: &InputItem) -> String {
     match item {
