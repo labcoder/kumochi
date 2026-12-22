@@ -5223,7 +5223,7 @@ index 1edd4d9..2cc14cd 100644
      /// drawn in the client rectangle (200, 100)–(600, 200) through a target
      /// of `scale` with the transform scaled by `k`.
 diff --git a/src/scroll.rs b/src/scroll.rs
-index 42f1f1b..22b2ae5 100644
+index 42f1f1b..dd12729 100644
 --- a/src/scroll.rs
 +++ b/src/scroll.rs
 @@ -1,3 +1,4 @@
@@ -5374,7 +5374,7 @@ index 42f1f1b..22b2ae5 100644
          return;
      };
      // Content moved by the scroll views inside, which bounds measured now
-@@ -650,11 +765,10 @@ pub(crate) fn reveal(surface: &Rc<Surface>, target: &NshView) {
+@@ -650,22 +765,31 @@ pub(crate) fn reveal(surface: &Rc<Surface>, target: &NshView) {
  }
  
  /// Keyboard scrolling (arrows by a line, Page Up / Page Down and Space /
@@ -5390,7 +5390,11 @@ index 42f1f1b..22b2ae5 100644
  pub(crate) fn key(surface: &Rc<Surface>, event: &KeyEvent, x: f32, y: f32) -> bool {
      let Some((horizontal, m)) = key_move(event) else {
          return false;
-@@ -666,6 +780,16 @@ pub(crate) fn key(surface: &Rc<Surface>, event: &KeyEvent, x: f32, y: f32) -> bo
+     };
+-    if crate::text_input::focused(surface).is_some() {
+-        return false;
+-    }
+     // The root of the window the key came to, as for the pointer's input:
      // in a window of the app's own (`<Window>`, the main one included) a
      // pick from the surface's root stops at the window's node.
      let root = surface.input_root();
@@ -5403,6 +5407,9 @@ index 42f1f1b..22b2ae5 100644
 +    {
 +        shared::key_scroll(&Host::new(surface, &view), m, horizontal);
 +        return true;
++    }
++    if crate::text_input::focused(surface).is_some() {
++        return false;
 +    }
      let (w, h) = {
          let size = root.state().frame.size;
