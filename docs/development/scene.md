@@ -1807,7 +1807,14 @@ outside the scene cap. Empty input, singleton placement, deterministic exact-cap
 and those failure boundaries have additional tests.
 Outside that pure port, labels wrap at 180 pixels and nodes reserve 24 horizontal and 20
 vertical pixels around their text, with an 80-by-40 minimum. Circles use the larger
-dimension; diamonds enlarge to contain the text rectangle. The minimum 72-pixel rank
+dimension. Diamonds fit the padded text corners inside a minimum-area outline
+with an 80-pixel floor on each axis and a width at most 2.2 times the height.
+At the same centre, each side can extend past the text-fitting square by at
+most the same-rank gap less four pixels for outlines. A wider label needing
+more room grows taller without changing how text wraps.
+This is measured node geometry, not a change to authored shapes or diagram boxes.
+Recovery lays out saved nodes with the current sizing rule; it does not store
+their old measured dimensions. The minimum 72-pixel rank
 gap widens once per group for its longest along-flow edge label plus 24 pixels. This
 can spread unrelated rank pairs; per-pair gaps wait for a render showing the need.
 Quadratic routes follow the inherited flow axis. A narrow visible-link pass offsets
@@ -2529,9 +2536,9 @@ Recovery waits for a free worker slot under one unchanged two-second deadline fo
 a conservative margin over the measured core recovery fixtures (below 86 ms on the reference machine
 with fixed text measurement). Full cap recovery
 with real fonts remains a B9 measurement, not a claim made by the fixed-measurement fixture.
-A failed recovered scene is refused through `SceneFailed`, which the brain clears without
-treating it as a user clear, retaining its typed history and
-allowing successful scenes to install. If the whole batch misses its deadline, its pending
+A failed recovered scene is omitted and reported through `ClearScenes`. The brain appends a
+visibility clear without changing the conversation or any original drawing rows, and successful
+scenes still install. If the whole batch misses its deadline, its pending
 scenes clear and late answers cannot restore them. Stop clears incomplete recovery first,
 then cuts every known v1 scene at its activated bound. Cuts remain held until the data-pipe
 acknowledgement reaches the exact final committed revision. One new commit permits one new

@@ -1,9 +1,13 @@
 //! Compound graph admission, placement and legal-cap preparation measurements.
 use kumochi_scene::{
-    Admission, Budget, ErrorCode, Frame, GlobalBudget, Record, SceneState, SceneView, StopCut,
+    Admission, Budget, ErrorCode, Frame, GlobalBudget, Record, SceneEvent, SceneState, SceneView,
+    StopCut,
     display::{MeasureError, Prim, TextMeasure, TextStyle},
     geom::{Rect, Vec2},
-    layout::{LayoutState, PrepareInput, SurfaceGeometry, prepare, recover, recover_all},
+    layout::{
+        LayoutState, PrepareError, PrepareInput, RecoveryError, SurfaceGeometry, prepare, recover,
+        recover_all,
+    },
     parse_record,
     text::Bounded,
     theme::Theme,
@@ -510,6 +514,84 @@ fn a_cut_releases_a_detour_around_an_unrevealed_node() {
     );
 }
 
+fn motion_graph(label: &str, shape: &str) -> Value {
+    json!({"id":"graph","put":[
+            {"diagram":{"id":"g","dir":"down"}},
+            {"diagram":{"id":"h","in":"g"}},
+            {"node":{"id":"n0","label":label,"in":"g","shape":shape}},
+            {"node":{"id":"n1","label":"Notify the owner","in":"g"}},
+            {"node":{"id":"n2","label":"Check","in":"h"}},
+            {"edge":{"id":"e0","from":"n0","to":"n1","in":"g"}},
+            {"edge":{"id":"e1","from":"n1","to":"n2","in":"g"}},
+            {"edge":{"id":"e6","from":"n2","to":"n0","in":"g"}}
+    ]})
+}
+
+fn near_limit_motion() -> Value {
+    json!({"id":"move","put":[
+        {"anim":{"target":"g","track":"pos","keys":[[0,[0,0]],[400,[18702,0]],[800,[0,0]]]}}
+    ]})
+}
+
+#[test]
+fn a_saved_diamond_with_near_limit_motion_is_refused_without_blocking_new_drawings() {
+    let graph = motion_graph("Cache lookup", "diamond");
+    let events = [graph.clone(), near_limit_motion()].map(|value| {
+        let Record::Step(step) =
+            parse_record(json!({"step":value}).to_string().as_bytes()).expect("the saved step")
+        else {
+            panic!("step fixture");
+        };
+        Arc::new(step)
+    });
+    let log = [
+        SceneEvent::Step {
+            revision: 1,
+            step: Arc::clone(&events[0]),
+        },
+        SceneEvent::Step {
+            revision: 2,
+            step: Arc::clone(&events[1]),
+        },
+    ];
+    let moving = named_scene("moving");
+    let still = named_scene("still");
+    let surface = SurfaceGeometry::Inline { width: 2400.0 };
+    let (results, mut budget) = recover_all(
+        &[(moving.header(), &log), (still.header(), &log[..1])],
+        surface,
+        &Arc::new(Theme::default()),
+        &mut Proportional,
+        &AtomicBool::new(false),
+        None,
+    );
+    let [moving, still] = <[_; 2]>::try_from(results).expect("two recovery results");
+    assert!(matches!(
+        moving,
+        Err(RecoveryError {
+            revision: 2,
+            error: PrepareError::Layout(error),
+        }) if error.code == ErrorCode::OutOfRange
+    ));
+    let (still, layout) = still.expect("the same drawing without the motion recovers");
+    assert_eq!(still.revision(), 1);
+    assert_eq!(budget.usage().scenes, 1);
+
+    let mut fresh = named_scene("fresh");
+    let before = LayoutState::new(&fresh);
+    let next = scene_support::prepared_with(
+        &mut fresh,
+        &mut budget,
+        &before,
+        graph,
+        surface,
+        &mut Proportional,
+    );
+    assert_eq!(fresh.revision(), 1);
+    assert_eq!(budget.usage().scenes, 2);
+    assert_eq!(bounds(&layout, "n0"), bounds(&next.after, "n0"));
+}
+
 #[test]
 fn a_new_motion_peak_rechecks_a_detour_even_with_the_same_resting_pose() {
     let mut scene = scene();
@@ -519,16 +601,7 @@ fn a_new_motion_peak_rechecks_a_detour_even_with_the_same_resting_pose() {
         &mut scene,
         &mut budget,
         &before,
-        json!({"id":"graph","put":[
-            {"diagram":{"id":"g","dir":"down"}},
-            {"diagram":{"id":"h","in":"g"}},
-            {"node":{"id":"n0","label":"Cache lookup","in":"g","shape":"diamond"}},
-            {"node":{"id":"n1","label":"Notify the owner","in":"g"}},
-            {"node":{"id":"n2","label":"Check","in":"h"}},
-            {"edge":{"id":"e0","from":"n0","to":"n1","in":"g"}},
-            {"edge":{"id":"e1","from":"n1","to":"n2","in":"g"}},
-            {"edge":{"id":"e6","from":"n2","to":"n0","in":"g"}}
-        ]}),
+        motion_graph("Cache lookup output", "circle"),
         SurfaceGeometry::Inline { width: 2400.0 },
         &mut Proportional,
     );
@@ -536,9 +609,7 @@ fn a_new_motion_peak_rechecks_a_detour_even_with_the_same_resting_pose() {
         &mut scene,
         &mut budget,
         &first.after,
-        json!({"id":"move","put":[
-            {"anim":{"target":"g","track":"pos","keys":[[0,[0,0]],[400,[18702,0]],[800,[0,0]]]}}
-        ]}),
+        near_limit_motion(),
         SurfaceGeometry::Inline { width: 360.0 },
         &mut Proportional,
     );
