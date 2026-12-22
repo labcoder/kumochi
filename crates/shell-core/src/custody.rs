@@ -200,8 +200,9 @@ pub struct Ticket(u64);
 pub struct WriteId(u64);
 
 /// Words for one editor's field. Without `if_at` the editor applies it; with it, only while its
-/// field is still exactly at that source. Either way it answers [`Custody::answered`] once,
-/// before any later event of its own.
+/// field is still exactly at that source, or, for `late` words, typed on since: then it merges
+/// them from the words of the write it applied there. Either way it answers
+/// [`Custody::answered`] once, before any later event of its own.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Write {
     pub id: WriteId,
@@ -209,6 +210,8 @@ pub struct Write {
     pub generation: Gen,
     pub if_at: Option<Source>,
     pub words: Content,
+    /// The whole field of an editor that left, edited since (`Custody::late`).
+    pub late: bool,
 }
 
 impl fmt::Debug for Write {
@@ -219,6 +222,7 @@ impl fmt::Debug for Write {
             .field("generation", &self.generation)
             .field("if_at", &self.if_at)
             .field("len", &self.words.len())
+            .field("late", &self.late)
             .finish()
     }
 }

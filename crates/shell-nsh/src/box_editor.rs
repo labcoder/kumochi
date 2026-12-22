@@ -67,6 +67,8 @@ pub(crate) struct BoxEditor {
     /// the draft the first of them was merged onto, until a write sets the draft. Each later edit
     /// under that stamp is merged from these again, so a key never moves the written words.
     anchor: Stored<Option<(u64, String, String)>>,
+    /// The words of the write the box applied last: late words are merged from them.
+    took: Stored<String>,
     id: Stored<Option<EditorId>>,
     /// Custody's source for the field, once `Entered` said it.
     at: Stored<Option<Source>>,
@@ -319,6 +321,7 @@ impl BoxEditor {
                 stored((0, String::new())),
                 stored(None),
                 stored(0),
+                stored(String::new()),
                 signal(None),
             )
         });
@@ -340,6 +343,7 @@ impl BoxEditor {
             seen,
             anchor,
             own_from,
+            took,
             reminder,
         ) = make;
         Self {
@@ -350,6 +354,7 @@ impl BoxEditor {
             seen,
             waited,
             anchor,
+            took,
             id,
             at,
             erased,
@@ -520,7 +525,8 @@ impl BoxEditor {
     }
 
     /// Custody's write for this field. A conditional one lands only while the field is still at
-    /// its source; a clear also takes just the sent words off a field typed on since (B8).
+    /// its source; a clear also takes just the sent words off a field typed on since (B8), and late
+    /// words join what was typed since the write they name.
     fn apply(self, write: &Write, sent: Option<&str>) {
         let Some(at) = self.at.get() else {
             return;
@@ -554,6 +560,23 @@ impl BoxEditor {
                     }
                 }
             }
+            (Some(cond), None) if write.late => {
+                let words = (cond.editor == at.editor && cond.basis == at.basis)
+                    .then(|| {
+                        let ours = self.draft.get_untracked();
+                        self.took.with(|took| merged(took, &ours, &write.words))
+                    })
+                    .flatten();
+                match words {
+                    Some(words) => {
+                        let edits = u32::from(words != write.words.as_str());
+                        self.draft.set(words);
+                        self.write();
+                        Answer::Applied(Source { edits, ..fresh })
+                    }
+                    None => Answer::Declined(at),
+                }
+            }
             (Some(cond), None) if cond != at => Answer::Declined(at),
             _ => {
                 let words = self.waited.with(std::mem::take).into_iter().fold(
@@ -571,6 +594,7 @@ impl BoxEditor {
             }
         };
         if let Answer::Applied(source) = answer {
+            self.took.replace(write.words.as_str().to_owned());
             self.anchor.replace(anchor);
             self.left.replace(None);
             self.reminder.set(None);
