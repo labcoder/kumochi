@@ -5,12 +5,11 @@
 pub use kumochi_attach_seal::Refusal;
 pub use kumochi_attach_seal::worker::Fit;
 
-mod cancel;
 mod intake;
 mod pending;
 mod worker;
 
-pub use cancel::SealCancel;
+pub use crate::worker::Cancel as SealCancel;
 pub use intake::seal_file;
 pub use pending::{
     AttachId, Attachments, Blocked, Context, FileLabel, Picked, Press, Recipient, Removed, Shown,

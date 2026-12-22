@@ -59,7 +59,7 @@ impl LocalServer {
                 display_name: shown(&self.model),
                 supported_efforts: None,
             }],
-            images: self.pictures.then_some(slug).into_iter().collect(),
+            images: Some(self.pictures.then_some(slug).into_iter().collect()),
             #[cfg(any(test, debug_assertions, feature = "gate-fixture"))]
             trusted_draw: false,
         }
@@ -235,7 +235,10 @@ impl Brain {
             _ if self.local.check.is_some() => LocalServerState::Checking,
             Availability::Finding => LocalServerState::Checking,
             Availability::Ready(ready) => LocalServerState::Ready {
-                pictures: !ready.images.is_empty(),
+                pictures: ready
+                    .images
+                    .as_ref()
+                    .is_some_and(|images| !images.is_empty()),
             },
             Availability::Unavailable(reason) => LocalServerState::Unavailable(reason.clone()),
         };

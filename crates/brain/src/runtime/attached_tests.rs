@@ -146,7 +146,7 @@ const SOL: &str = "gpt-6-sol";
 fn seeing(scratch: &Scratch, engine: impl crate::engines::Engine + 'static) -> super::Brain {
     let mut brain = test_support::brain(scratch, "0 text a");
     crate::runtime::hold::tests::screen_hold::image_recipients(&mut brain);
-    brain.fixture.as_mut().unwrap().images = vec![ModelSlug::new(SOL).unwrap()];
+    brain.fixture.as_mut().unwrap().images = Some(vec![ModelSlug::new(SOL).unwrap()]);
     brain.holds.attach_images();
     brain.engine = Box::new(engine);
     brain

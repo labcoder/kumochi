@@ -12,7 +12,7 @@ struct Piece {
 struct Sample {
     @builtin(position) position: vec4<f32>,
     @location(0) @interpolate(linear, sample) offset: vec2<f32>,
-    @location(1) @interpolate(linear, sample) age: f32,
+    @location(1) @interpolate(linear, sample) alpha: f32,
     @location(2) @interpolate(flat) layer: u32,
 }
 
@@ -25,14 +25,17 @@ fn mask_vertex(
     @location(5) layer: u32,
 ) -> Sample {
     let clip = at / vec2<f32>(hold.xy) * vec2(2.0, -2.0) + vec2(-1.0, 1.0);
-    return Sample(vec4(clip, 0.0, 1.0), vec2(along, skip), f32(hold.z) - birth, layer);
+    let age = hold.z - min(hold.z, u32(birth));
+    let remaining = hold.w - min(hold.w, age);
+    let alpha_byte = (remaining * 255u + hold.w / 2u) / hold.w;
+    return Sample(vec4(clip, 0.0, 1.0), vec2(along, skip), f32(alpha_byte) / 255.0, layer);
 }
 
 @fragment
 fn mask_fragment(s: Sample) -> @location(0) vec2<f32> {
     let radius = pieces[s.layer].radius;
     let inside = dot(s.offset, s.offset) <= radius * radius;
-    let alpha = select(0.0, clamp(1.0 - s.age / f32(hold.w), 0.0, 1.0), inside);
+    let alpha = select(0.0, s.alpha, inside);
     return select(vec2(0.0, alpha), vec2(alpha, 0.0), s.layer == 0u);
 }
 

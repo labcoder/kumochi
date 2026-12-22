@@ -47,7 +47,7 @@ fn offered(sources: Vec<ThreadId>) -> Coordinator {
     };
     ready.trusted_draw = false;
     let model = super::routes::info("gpt-fixture");
-    ready.images = vec![model.slug.clone()];
+    ready.images = Some(vec![model.slug.clone()]);
     ready.models = vec![model];
     core
 }

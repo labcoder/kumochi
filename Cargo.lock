@@ -4209,6 +4209,7 @@ dependencies = [
  "kumochi-session",
  "kumochi-shell-core",
  "kumochi-storage",
+ "kumochi-svg-draw",
  "libc",
  "markdown",
  "objc2 0.6.5",
@@ -4277,6 +4278,7 @@ dependencies = [
 name = "kumochi-protocol"
 version = "0.1.2"
 dependencies = [
+ "bytemuck",
  "kumochi-scene",
  "postcard",
  "serde",
@@ -4290,6 +4292,7 @@ name = "kumochi-render"
 version = "0.1.2"
 dependencies = [
  "block2 0.6.2",
+ "bytemuck",
  "dispatch2",
  "kumochi-protocol",
  "kumochi-render",
@@ -4384,6 +4387,7 @@ dependencies = [
  "kumochi-scene",
  "kumochi-session",
  "kumochi-storage",
+ "kumochi-svg-draw",
  "libc",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",

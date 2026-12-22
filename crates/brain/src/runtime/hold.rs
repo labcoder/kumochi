@@ -29,7 +29,7 @@ use crate::screen::HoldClient;
 use crate::shell_process::ShellProcess;
 use crate::voice::stt::{Decode, SttHandle, SttResult};
 pub(super) use attached::Shared as Uploads;
-use screen::{Outcome, ScreenAcceptance, ScreenEvent, ScreenPart, capturing};
+use screen::{Outcome, Publication, ScreenEvent, ScreenPart, capturing};
 
 #[derive(Clone, Copy)]
 enum OfferUpdate {
@@ -184,6 +184,7 @@ pub(super) struct Holds {
     /// Where each hold's screen task sends its answers.
     screen_events: mpsc::Sender<ScreenEvent>,
     screen_answers: mpsc::Receiver<ScreenEvent>,
+    publication: Option<Publication>,
     /// Boxed: inline, it pushes the brain's futures past clippy's `large_futures` bound.
     typed: Box<typed::Typed>,
     /// The pair's attached image, which its data reader fills.
@@ -283,6 +284,7 @@ impl Default for Holds {
             screen_time_left: |_| Some(crate::screen::MAX_TTL),
             screen_events,
             screen_answers,
+            publication: None,
             typed: Box::default(),
             uploads: attached::Shared::default(),
             attached: None,
@@ -343,6 +345,7 @@ impl Holds {
     }
 
     pub(super) fn lost(&mut self) {
+        self.publication = None;
         self.invalidate(HoldStatus::Cancelled);
         drop(self.take());
         self.typed_lost();
@@ -359,6 +362,7 @@ impl Holds {
 
     pub(super) fn opened(&mut self) {
         self.high = 0;
+        self.publication = None;
         self.screen_sent = None;
         self.notice = None;
         self.asked = None;
@@ -429,6 +433,7 @@ pub(super) enum Event {
     Overflow(u32),
     Decoded(HoldKey, SttResult),
     Deadline,
+    PublicationDue,
     Screen(ScreenEvent),
     /// A typed capture's answer, or `None` when a closer ended it and its refusal is due.
     Typed(Option<ScreenEvent>),
@@ -438,12 +443,20 @@ pub(super) async fn next(holds: &mut Holds) -> Event {
     if holds.typed.due() {
         return Event::Typed(None);
     }
-    let deadline = holds.pending.as_ref().map(|hold| hold.deadline);
+    let voice_deadline = holds.pending.as_ref().map(|hold| hold.deadline);
+    let publication_deadline = holds
+        .publication_deadline()
+        .filter(|publication| voice_deadline.is_none_or(|voice| *publication <= voice));
+    let deadline = publication_deadline.or(voice_deadline);
     let key = holds.pending.as_ref().map(|hold| hold.key);
     let decode = holds.pending.as_mut().map(|hold| &mut hold.decode);
     tokio::select! {
         biased;
-        () = super::sleep_until(deadline) => Event::Deadline,
+        () = super::sleep_until(deadline) => if publication_deadline.is_some() {
+            Event::PublicationDue
+        } else {
+            Event::Deadline
+        },
         () = holds.gate.wake.notified() => Event::Overflow(holds.gate.overflow.swap(0, Ordering::SeqCst)),
         Some(packet) = holds.receive.recv() => Event::Packet(packet),
         Some(event) = holds.screen_answers.recv() => match event.key {
@@ -514,7 +527,8 @@ impl Brain {
         let Some(hold) = self.holds.take() else {
             return Ok(());
         };
-        Self::hold_status(hold.key, hold.terminal.unwrap_or(status), link)
+        Self::hold_status(hold.key, hold.terminal.unwrap_or(status), link)?;
+        self.hold_publication_due(link)
     }
 
     pub(super) fn hold_fence(&mut self, input: &Input) {
@@ -734,9 +748,12 @@ impl Brain {
                     self.hold_decode(link)?;
                 }
             }
-            ControlToBrain::ExclusionLapsed { lease } if self.holds.lease_lapsed(*lease) => {}
-            // Recorded for typed screen turns; neither is a hold's.
             ControlToBrain::ExclusionLapsed { lease } => {
+                if self.holds.lease_lapsed(*lease) {
+                    self.hold_screen_settled(link)?;
+                    self.hold_publication_due(link)?;
+                    return Ok(true);
+                }
                 self.holds.typed_control(Some(*lease), None);
                 return Ok(false);
             }
@@ -1077,34 +1094,20 @@ impl Brain {
             tracing::debug!(stage = ?FailureStage::Decode, reason = ?Refusal::StaleCompletion, "held speech input refused");
             return Ok(());
         }
-        // A screen answer releases its lease whatever the hold's state, so it skips both ends.
-        let screen = matches!(event, Event::Screen(_));
-        // Words that waited for a picture until its ticket's deadline go on without it.
-        if !screen
-            && let Some(hold) = self.holds.pending.as_mut().filter(|hold| {
-                !hold.cancel.load(Ordering::SeqCst) && Instant::now() >= hold.deadline
-            })
-            && let Some(text) = hold.words.take()
+        // A screen answer can settle its publication after the voice hold has ended.
+        if !matches!(event, Event::Screen(_) | Event::PublicationDue)
+            && let Some(hold) = self.holds.pending.as_mut()
         {
-            return self.hold_submit(text, link);
-        }
-        if !screen
-            && self
-                .holds
-                .pending
-                .as_ref()
-                .is_some_and(|hold| hold.cancel.load(Ordering::SeqCst))
-        {
-            return self.hold_end(HoldStatus::Failed(HoldFailure::ChoiceChanged), link);
-        }
-        if !screen
-            && self
-                .holds
-                .pending
-                .as_ref()
-                .is_some_and(|hold| Instant::now() >= hold.deadline)
-        {
-            return self.hold_end(HoldStatus::Failed(HoldFailure::TimedOut), link);
+            if hold.cancel.load(Ordering::SeqCst) {
+                return self.hold_end(HoldStatus::Failed(HoldFailure::ChoiceChanged), link);
+            }
+            if Instant::now() >= hold.deadline {
+                return if let Some(text) = hold.words.take() {
+                    self.hold_submit(text, link)
+                } else {
+                    self.hold_end(HoldStatus::Failed(HoldFailure::TimedOut), link)
+                };
+            }
         }
         match event {
             Event::Deadline => self.hold_end(HoldStatus::Failed(HoldFailure::TimedOut), link),
@@ -1170,6 +1173,10 @@ impl Brain {
                 self.hold_end(HoldStatus::Failed(HoldFailure::DecodeFailed), link)
             }
             Event::Screen(event) => self.hold_screen_event(event, link),
+            Event::PublicationDue => {
+                self.hold_publication_due(link)?;
+                self.hold_screen_settled(link)
+            }
             // The loop hands a typed capture's events to `typed_event`.
             Event::Typed(_) => Ok(()),
         }
@@ -1366,40 +1373,36 @@ impl Brain {
         event: ScreenEvent,
         link: &mut Link<'_, '_>,
     ) -> Result<(), Full> {
-        let capture_for = event.key.capture_for();
+        let current_epoch = event.key.epoch() == self.epoch;
         let unsupported = matches!(event.outcome, Outcome::Unsupported);
         // Only ever cleared, so nothing later in the session offers screen holds again.
         if unsupported {
             self.holds.display_capture = false;
         }
-        let mut lease = match event.outcome {
-            _ if event.key.epoch() != self.epoch => None,
-            Outcome::Held => Some(ControlToShell::CaptureDone { capture_for }),
-            Outcome::Closed(_) | Outcome::Unsupported if event.generation.is_none() => {
-                Some(ControlToShell::CaptureFailed {
-                    capture_for,
-                    reason: CaptureFailure::Unavailable,
-                })
-            }
-            Outcome::Sealed(_) | Outcome::Closed(_) | Outcome::Unsupported => None,
-        };
-        let accepted = self.holds.screen_event(event);
-        if accepted == ScreenAcceptance::ExpiredHeld && lease.is_some() {
-            lease = Some(ControlToShell::CaptureFailed {
-                capture_for,
-                reason: CaptureFailure::Unavailable,
-            });
-        }
+        let (accepted, terminal) = self.holds.screen_answer(event);
+        #[cfg(not(test))]
+        let _ = accepted;
         #[cfg(test)]
-        if accepted == ScreenAcceptance::Sealed {
+        if matches!(accepted, screen::ScreenAcceptance::Sealed) {
             self.observer.send(super::Seen::PictureSealed).ok();
         }
-        if let Some(message) = lease {
+        if current_epoch && let Some(message) = terminal {
             link.control(&message)?;
         }
         if unsupported {
             self.screen_holds_changed(link)?;
         }
+        self.hold_screen_settled(link)
+    }
+
+    fn hold_publication_due(&mut self, link: &mut Link<'_, '_>) -> Result<(), Full> {
+        if let Some(message) = self.holds.publication_due() {
+            link.control(&message)?;
+        }
+        Ok(())
+    }
+
+    fn hold_screen_settled(&mut self, link: &mut Link<'_, '_>) -> Result<(), Full> {
         let waited = self
             .holds
             .pending

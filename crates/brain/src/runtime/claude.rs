@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 use kumochi_protocol::constants::CLAUDE_QUESTIONS_ENV;
 use kumochi_protocol::message::{
     Action, ClaudeCodeView, ClaudeVersion, ConnectionKind, ConnectionOp, ConnectionsView,
-    ControlToShell, DataToShell, Effort, EffortSet, ErrorKey, ModelChoice, ModelInfo, ModelName,
-    ModelSlug, ThreadId, Unsupported, UserError,
+    ControlToShell, Effort, EffortSet, ErrorKey, ModelChoice, ModelInfo, ModelName, ModelSlug,
+    ThreadId, Unsupported, UserError,
 };
 use tokio::sync::{mpsc, oneshot};
 
@@ -492,7 +492,7 @@ impl Claude {
             })
             .collect();
         self.offer(models.clone());
-        let images = models.iter().map(|model| model.slug.clone()).collect();
+        let images = Some(models.iter().map(|model| model.slug.clone()).collect());
         Availability::Ready(Ready {
             connection: ConnectionTag(epoch.tag),
             models,
@@ -515,11 +515,13 @@ impl Claude {
         self.owed = (!self.models.is_empty()).then(|| self.models.clone());
     }
 
-    fn models_unsent(&mut self) -> Option<DataToShell> {
-        self.owed.take().map(|models| DataToShell::Models {
-            connection: ConnectionKind::ClaudeCode,
-            models,
-        })
+    /// Whether [`Self::models_unsent`] has one to give.
+    pub(super) fn models_owed(&self) -> bool {
+        self.owed.is_some()
+    }
+
+    fn models_unsent(&mut self) -> Option<Vec<ModelInfo>> {
+        self.owed.take()
     }
 
     /// Why runs on Claude Code can't be answered now, with Open Settings: the view's own key, or
@@ -1161,7 +1163,7 @@ impl Brain {
     /// Claude Code's models, if the shell hasn't heard them.
     pub(super) fn claude_models(&mut self, link: &mut Link<'_, '_>) -> Result<(), Full> {
         match self.claude.models_unsent() {
-            Some(models) => link.data(&models),
+            Some(models) => self.send_models(link, ConnectionKind::ClaudeCode, models),
             None => Ok(()),
         }
     }
