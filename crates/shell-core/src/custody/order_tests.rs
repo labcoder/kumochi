@@ -284,13 +284,11 @@ impl World {
             return;
         }
         let words = parse(&write.words);
+        let joined: Vec<u32> = (words.iter().copied())
+            .filter(|w| late && !editor.took.contains(w) && !editor.field.contains(w))
+            .collect();
         let field = if late {
-            let typed = editor.field.iter().copied();
-            let theirs = words.iter().copied();
-            let new: Vec<u32> = theirs
-                .filter(|w| !editor.took.contains(w) && !editor.field.contains(w))
-                .collect();
-            typed.chain(new).collect()
+            editor.field.iter().copied().chain(joined.clone()).collect()
         } else {
             words.clone()
         };
@@ -321,6 +319,9 @@ impl World {
             self.shown_twice.remove(at);
         }
         self.shown_twice.extend(&landed);
+        // A late key that joined a field may no longer go missing.
+        self.disposed.retain(|w| !joined.contains(w));
+        self.withdrawn.retain(|w| !joined.contains(w));
         self.answers.push(Answered {
             id: write.id,
             editor: write.editor,

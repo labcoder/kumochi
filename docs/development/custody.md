@@ -153,9 +153,11 @@ source it left at and posts each such edit as `late(source, words)`, its whole f
 The slot remembers its last writer's leave and the generation that leave left it at, but only when the
 leave parked that field's own snapshot. A leave at a write's source parks what that write makes (a
 clear's nothing, a carrying write's item), and one at a waiting permit's source hands the words to the
-permit; then the field's text isn't the draft, so the slot keeps no record and takes no late words. It
-takes late words only from the recorded source, with more edits than any it took, while it still stands
-at that generation:
+permit; then the field's text isn't the draft, so the slot keeps no record and takes no late words. The
+exception is a late write's source on a field typed on since: late words merge only in the field, so
+its own snapshot is parked and recorded, and the late write's words are lost. It takes late words
+only from the recorded source, with more edits than any it took, while it still stands at that
+generation:
 
 - with no writer, they replace the parked words and move the generation;
 - while the takeover of those words is still out, they replace its words, and once it is applied a
@@ -173,8 +175,9 @@ next late edit waits on. Anything else changes nothing: a later send, write or l
 past the leave. So late words never reach another conversation's draft, never replace newer typing, and
 never bring back sent words or replace words coming home. A key the taker typed before the late write
 showed in its field is made on an older stamp, so it joins the late words ("The write handshake").
-Shortcuts: keys typed while another write is out or a press waits, or after a leave that kept no
-record, are lost; queue or merge them if that bites.
+Shortcuts: keys typed while another write is out or a press waits, after a leave that kept no record,
+or in a late write a taker that typed leaves before applying, are lost; queue or merge them if that
+bites.
 
 ~~~mermaid
 sequenceDiagram
