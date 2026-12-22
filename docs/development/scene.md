@@ -1876,6 +1876,14 @@ previous stroke. Labelled strokes,
 group frames, title bands, and crossings that only appear during animation
 are outside this pass.
 
+An unrelated root mark without new 2D motion does not redo unlabelled arrow
+routing when the graph, its resting poses, and its contained items are unchanged.
+Preparation keeps the previous curves and the group frames measured before late
+detours; it still validates the new picture. A cut, changed routing input, or a
+labelled edge sends the drawing through the same routing and label passes as
+before. After validation, an edge whose final item is unchanged shares the old
+geometry instead of being sent as a replacement.
+
 The host paints `Frame::paint_items()` batches in order: ordinary geometry first,
 then edge-label chips and text. This allocation-free iterator keeps a later edge
 from striking through an earlier edge's label. `Frame::items()` still exposes
