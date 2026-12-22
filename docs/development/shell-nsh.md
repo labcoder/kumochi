@@ -2072,7 +2072,10 @@ before the pin creates or sizes an image, and links only report (`TextViewLinks:
 opener refuses a file, a relative path, a share, a protocol-relative address and every other
 scheme, and anything the core's `check_url` refuses; the root's `openUrl` grant holds the same
 `LINK_SCHEMES`, so the core refuses the rest too. Pressing a picture opens its address the same way.
-An in-document anchor opens nothing yet. Code blocks carry Kumochi's own Copy code, which says
+An in-document anchor opens nothing yet. An `svg` or `mermaid` fence the answer closed (or an `xml`
+one that starts with `<svg`) sits in a `diagram` node (`answer/diagram.rs`), and still shows as its
+code block. An answer that ended inside such a fence gets no node, even when what arrived reads as a
+whole diagram. Code blocks carry Kumochi's own Copy code, which says
 what the clipboard did instead of the pin's unconditional tick; the shell grants the clipboard.
 Code is plain monospace: the pin's `highlight` feature stays off (OSC-940's C4b decides it).
 A settled answer spans the list. Its paragraphs and headings keep the reading width, 85% of the
