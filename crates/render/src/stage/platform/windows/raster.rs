@@ -27,10 +27,11 @@ use windows::Win32::{
         CoUninitialize,
     },
 };
-use windows_numerics::Vector2;
+use windows_numerics::{Matrix3x2, Vector2};
 
 use super::{super::RasterInitError, text::Shaper};
 use crate::limits::{LABEL_LAYOUT_BYTES, LABEL_TEXT_UNITS, MAX_LABELS, PAGE};
+use crate::stage::label::{LabelPlan, unfixed};
 use crate::stage::platform::{NativeLayout, shape_label};
 use crate::stage::{Color, Failure, Label, LabelPage, Placed, Shape};
 
@@ -165,13 +166,11 @@ impl LabelPage for Raster {
         text: &str,
         shape: Shape,
         page_halo: Option<Color>,
-        scale: f32,
-    ) -> Option<([u16; 2], Label, PaintLayout)> {
+    ) -> Option<LabelPlan<PaintLayout>> {
         shape_label(
             text,
             shape,
             page_halo,
-            scale,
             &mut self.text16,
             |text, size, weight, wrap, align| self.shaper.shaped(text, size, weight, wrap, align),
         )
@@ -195,8 +194,10 @@ impl Raster {
             baseline,
             left,
             color,
+            scale,
             ..
         } = placed.label;
+        let scale = unfixed(scale);
         let [red, green, blue] = [1, 2, 3].map(|at| f32::from(color.rgb.to_be_bytes()[at]) / 255.0);
         let colour = D2D1_COLOR_F {
             r: red,
@@ -210,10 +211,7 @@ impl Raster {
             right: x + width,
             bottom: y + height,
         };
-        let at = Vector2 {
-            X: x + f32::from(left) - shaped.left,
-            Y: y + f32::from(baseline) - shaped.ascent,
-        };
+        let pen = [x + f32::from(left), y + f32::from(baseline)];
         // SAFETY: a colour that outlives the call.
         unsafe { self.brush.SetColor(&raw const colour) };
         // SAFETY: a rectangle that outlives the call, inside this target's open pass.
@@ -221,6 +219,26 @@ impl Raster {
             self.target
                 .PushAxisAlignedClip(&raw const clip, D2D1_ANTIALIAS_MODE_ALIASED);
         }
+        let at = if scale > 1.0 {
+            let map = Matrix3x2 {
+                M11: scale,
+                M22: scale,
+                M31: pen[0],
+                M32: pen[1],
+                ..IDENTITY
+            };
+            // SAFETY: the matrix outlives the call; the cell clip is already in device space.
+            unsafe { self.target.SetTransform(&raw const map) };
+            Vector2 {
+                X: -shaped.left,
+                Y: -shaped.ascent,
+            }
+        } else {
+            Vector2 {
+                X: pen[0] - shaped.left,
+                Y: pen[1] - shaped.ascent,
+            }
+        };
         // SAFETY: the layout and brush outlive the call, inside this target's open pass.
         unsafe {
             self.target.DrawTextLayout(
@@ -230,10 +248,23 @@ impl Raster {
                 D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
             );
         };
+        if scale > 1.0 {
+            // SAFETY: the matrix outlives the call and resets the just-installed transform.
+            unsafe { self.target.SetTransform(&raw const IDENTITY) };
+        }
         // SAFETY: pops the clip just pushed.
         unsafe { self.target.PopAxisAlignedClip() };
     }
 }
+
+static IDENTITY: Matrix3x2 = Matrix3x2 {
+    M11: 1.0,
+    M12: 0.0,
+    M21: 0.0,
+    M22: 1.0,
+    M31: 0.0,
+    M32: 0.0,
+};
 
 /// Clears the page once more, so no label's pixels are freed with it.
 impl Drop for Raster {
