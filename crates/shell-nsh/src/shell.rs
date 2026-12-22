@@ -2631,6 +2631,7 @@ impl Shell {
                     DataToShell::Models {
                         connection,
                         ref models,
+                        ref images,
                     },
                 ..
             } if self
@@ -2639,6 +2640,7 @@ impl Shell {
                 .is_some_and(|session| session.generation() == generation) =>
             {
                 self.prefs.set_models(connection, models.clone());
+                self.prefs.set_image_models(connection, images.clone());
                 self.chat.set_models(self.prefs.model_choices());
                 self.screen_recheck();
             }

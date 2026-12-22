@@ -33,7 +33,7 @@ fn ready(connection: u64, models: &[&str]) -> Input {
             connection: ConnectionTag(connection),
             models: models.iter().map(|slug| info(slug)).collect(),
             trusted_draw: false,
-            images: Vec::new(),
+            images: Some(Vec::new()),
         }),
     )
 }
@@ -385,7 +385,7 @@ fn the_grant_checks_the_runs_connection_itself() {
         connection: ConnectionTag(8),
         models: vec![info("m")],
         trusted_draw: false,
-        images: Vec::new(),
+        images: Some(Vec::new()),
     });
     let mut refused = vec![Effect::Rebuild(SendKey::Build(key(1)))];
     refused.extend(failed(Some(sign_in())));
@@ -637,7 +637,7 @@ fn claude_ready(tag: u64) -> Input {
         connection: ConnectionTag(tag),
         models: vec![info("haiku")],
         trusted_draw: false,
-        images: Vec::new(),
+        images: Some(Vec::new()),
     }))
 }
 
@@ -853,7 +853,7 @@ fn kind_ready(kind: kumochi_protocol::message::ConnectionKind, tag: u64) -> Inpu
             connection: ConnectionTag(tag),
             models: vec![info("haiku")],
             trusted_draw: false,
-            images: Vec::new(),
+            images: Some(Vec::new()),
         }),
     )
 }
@@ -1236,7 +1236,7 @@ fn a_choice_changed_during_the_wait_routes_as_the_new_choice() {
             connection: ConnectionTag(8),
             models: vec![info("haiku")],
             trusted_draw: false,
-            images: Vec::new(),
+            images: Some(Vec::new()),
         }),
     );
     assert_eq!(core.handle(later), Ok(Vec::new()));
@@ -1346,7 +1346,7 @@ fn trusted_drawing_alone_takes_no_pictures_and_only_a_listed_model_does() {
         chatgpt,
         Availability::Ready(Ready {
             models: vec![info("synthetic-image"), info("synthetic-text")],
-            images: vec![image.clone()],
+            images: Some(vec![image.clone()]),
             ..Ready::fixture()
         }),
     ))
@@ -1366,7 +1366,7 @@ fn an_image_claim_for_an_unlisted_model_grants_no_picture_eligibility() {
         Availability::Ready(Ready {
             connection: tag,
             models: vec![info("listed-text")],
-            images: vec![absent.clone()],
+            images: Some(vec![absent.clone()]),
             trusted_draw: false,
         }),
     ))
@@ -1571,7 +1571,7 @@ fn a_shipped_local_route_takes_no_picture_even_when_ready_with_an_image_model() 
                 connection: ConnectionTag(5),
                 models: vec![info("haiku")],
                 trusted_draw: false,
-                images: vec![haiku.clone()],
+                images: Some(vec![haiku.clone()]),
             }),
         ))
         .expect("never stale");
@@ -1670,9 +1670,111 @@ fn a_local_send_goes_only_to_a_model_its_server_offers_now() {
             connection: ConnectionTag(5),
             models: vec![info("other")],
             trusted_draw: false,
-            images: Vec::new(),
+            images: Some(Vec::new()),
         }),
     ))
     .expect("never stale");
     assert!(!core.offered(on(local, 5), Some("haiku"), None));
+}
+
+/// What a catalog tells the shell of which models take an image: only listed models the route's
+/// switch and fresh fact allow, unknown while the listing or fact can't say, and a kind owed only
+/// when its availability or the switches change. Mutations: owe nothing, owe an unchanged answer,
+/// keep an unlisted model, ignore the switch, or answer "none" instead of unknown.
+#[test]
+fn each_catalogs_image_answer_is_picture_models_and_unknown_while_it_cant_say() {
+    use crate::coordinator::PictureRoutes;
+
+    let slugs = |slugs: &[&str]| -> Vec<ModelSlug> {
+        slugs
+            .iter()
+            .map(|slug| ModelSlug::new(slug).expect("valid"))
+            .collect()
+    };
+    let infos =
+        |slugs: &[&str]| -> Vec<ModelInfo> { slugs.iter().map(|slug| info(slug)).collect() };
+    let ready = |kind, models: &[&str], images: Option<&[&str]>| {
+        Input::Engines(
+            kind,
+            Availability::Ready(Ready {
+                connection: ConnectionTag(7),
+                models: infos(models),
+                trusted_draw: false,
+                images: images.map(slugs),
+            }),
+        )
+    };
+    let mut core = Coordinator::new(ThreadId(1), ThreadId(3), RunId(9), Vec::new());
+    core.set_pictures(PictureRoutes::new(false, true));
+    assert_eq!(
+        core.take_image_models().len(),
+        4,
+        "a switch change owes every kind"
+    );
+    assert_eq!(core.take_image_models(), []);
+
+    core.handle(ready(
+        ConnectionKind::ChatGpt,
+        &["a", "b"],
+        Some(&["b", "unlisted"]),
+    ))
+    .expect("never stale");
+    assert_eq!(core.take_image_models(), [ConnectionKind::ChatGpt]);
+    assert_eq!(
+        core.image_models(ConnectionKind::ChatGpt, &infos(&["a", "b"])),
+        Some(slugs(&["b"]))
+    );
+    assert_eq!(
+        core.image_models(ConnectionKind::ChatGpt, &infos(&["b", "z"])),
+        None,
+        "a model the listing doesn't hold has no answer"
+    );
+    assert_eq!(core.image_models(ConnectionKind::ChatGpt, &[]), None);
+    core.handle(ready(
+        ConnectionKind::ChatGpt,
+        &["a", "b"],
+        Some(&["b", "unlisted"]),
+    ))
+    .expect("never stale");
+    assert_eq!(core.take_image_models(), [], "the same answer is owed once");
+
+    core.handle(ready(ConnectionKind::AnthropicKey, &["c"], Some(&["c"])))
+        .expect("never stale");
+    core.handle(ready(ConnectionKind::ClaudeCode, &["d", "e"], Some(&["e"])))
+        .expect("never stale");
+    assert_eq!(
+        core.take_image_models(),
+        [ConnectionKind::AnthropicKey, ConnectionKind::ClaudeCode]
+    );
+    assert_eq!(
+        core.image_models(ConnectionKind::AnthropicKey, &infos(&["c"])),
+        Some(Vec::new()),
+        "a route whose switch is off takes none"
+    );
+    assert_eq!(
+        core.image_models(ConnectionKind::ClaudeCode, &infos(&["d", "e"])),
+        Some(slugs(&["e"]))
+    );
+
+    core.handle(Input::Engines(
+        ConnectionKind::ChatGpt,
+        Availability::Unavailable(sign_in()),
+    ))
+    .expect("never stale");
+    core.handle(ready(ConnectionKind::ClaudeCode, &["d", "e"], None))
+        .expect("never stale");
+    assert_eq!(
+        core.take_image_models(),
+        [ConnectionKind::ChatGpt, ConnectionKind::ClaudeCode]
+    );
+    assert_eq!(
+        core.image_models(ConnectionKind::ChatGpt, &infos(&["a", "b"])),
+        None,
+        "unknown, never none"
+    );
+    assert_eq!(
+        core.image_models(ConnectionKind::ClaudeCode, &infos(&["d", "e"])),
+        None,
+        "an unconfirmed fact is unknown, never none"
+    );
 }

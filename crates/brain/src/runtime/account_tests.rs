@@ -1530,8 +1530,9 @@ async fn a_listed_default_with_unknown_efforts_is_kept_but_never_sent() {
     let ((control, data), mut shell) = duplex();
     let mut tap = Tap::from_env();
     let client = async {
-        let DataToShell::Models { connection, models } =
-            timeout(PATIENCE, shell.data()).await.unwrap()
+        let DataToShell::Models {
+            connection, models, ..
+        } = timeout(PATIENCE, shell.data()).await.unwrap()
         else {
             panic!("the catalog is published");
         };
@@ -1640,8 +1641,9 @@ async fn a_catalog_row_gaining_support_does_not_replace_the_saved_overflow_model
         let ((control, data), mut shell) = duplex();
         let mut tap = Tap::from_env();
         let client = async {
-            let DataToShell::Models { connection, models } =
-                timeout(PATIENCE, shell.data()).await.unwrap()
+            let DataToShell::Models {
+                connection, models, ..
+            } = timeout(PATIENCE, shell.data()).await.unwrap()
             else {
                 panic!("the catalog is published")
             };
@@ -1934,7 +1936,7 @@ fn lists_same_slug(kind: kumochi_protocol::message::ConnectionKind) -> crate::co
                 ]),
             }],
             trusted_draw: false,
-            images: Vec::new(),
+            images: Some(Vec::new()),
         }),
     )
 }
@@ -2437,8 +2439,8 @@ async fn only_a_listed_image_model_on_the_accounts_connection_takes_images() {
     accounts.close(Instant::now(), Instant::now()).await;
 }
 
-/// The coordinator hears the same listing's image models with the account's availability: none
-/// before a read, exactly the listed ones after it, and nothing once signed out.
+/// The coordinator hears the same listing's image models with the account's availability:
+/// unknown before a read, exactly the listed ones after it, and nothing once signed out.
 #[tokio::test]
 async fn availability_carries_exactly_the_listings_image_models() {
     let scratch = Scratch::new("account-availability-images");
@@ -2452,10 +2454,10 @@ async fn availability_carries_exactly_the_listings_image_models() {
     let http = Catalog::answering([(200, body.to_string())]);
     let mut accounts = seeded(&scratch, &store, http, LATER);
     let images = |accounts: &Accounts| match accounts.availability() {
-        Availability::Ready(ready) => Some(ready.images),
+        Availability::Ready(ready) => ready.images,
         Availability::Unavailable(_) | Availability::Finding => None,
     };
-    assert_eq!(images(&accounts).unwrap_or_default(), []);
+    assert_eq!(images(&accounts), None);
     assert_eq!(read_ended(&mut accounts).await, []);
     assert_eq!(
         images(&accounts),
@@ -2574,7 +2576,7 @@ async fn availability_is_the_saved_connection_until_a_sign_out_is_accepted() {
             connection: ConnectionTag(SEEDED),
             models: accounts.models().expect("read").to_vec(),
             trusted_draw: false,
-            images: Vec::new(),
+            images: Some(Vec::new()),
         })
     );
     let frames = accounts.handle(Input::Op(AccountOp::SignOut));
@@ -2950,7 +2952,9 @@ async fn a_connection_hears_the_catalog_and_the_default_model_it_set() {
     let mut tap = Tap::from_env();
     let client = async {
         match timeout(PATIENCE, shell.data()).await.expect("in time") {
-            DataToShell::Models { connection, models } => {
+            DataToShell::Models {
+                connection, models, ..
+            } => {
                 assert_eq!(
                     connection,
                     kumochi_protocol::message::ConnectionKind::ChatGpt
