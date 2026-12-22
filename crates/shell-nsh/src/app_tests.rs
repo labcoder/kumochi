@@ -2906,7 +2906,7 @@ fn mounted_tab_order(
                                         MountItem::Text { id, text, .. }
                                             if ready_parent(items, *id) == Some(node) =>
                                         {
-                                            Some(text.text.to_string())
+                                            Some(text.text.clone())
                                         }
                                         _ => None,
                                     })
@@ -3205,20 +3205,13 @@ fn assert_welcome_page_reachable(step: Welcome, environment: &nsh_core::element:
                 | Welcome::Ready
         )
     {
-        assert_welcome_body_control(
-            &mut core,
-            &mut items,
-            scroll,
-            position,
-            content.height,
-            step,
-        );
+        assert_welcome_body_control(&mut core, &items, scroll, position, content.height, step);
     }
 }
 
 fn assert_welcome_body_control(
     core: &mut Core<impl nsh_core::TextEngine>,
-    items: &mut Vec<MountItem>,
+    items: &[MountItem],
     scroll: nsh_core::NodeId,
     position: (Points, u32),
     content_height: Points,

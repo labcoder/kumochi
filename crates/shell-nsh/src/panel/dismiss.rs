@@ -224,6 +224,7 @@ impl Panel {
         });
         let (choose, cancel) = (Rc::clone(self), Rc::clone(self));
         let words = catalog();
+        let choices = scroll().keep_content_mounted().flex_1().min_h(px(0.0));
         view()
             .absolute()
             .inset_0()
@@ -258,51 +259,45 @@ impl Panel {
             .child(dynamic(move || {
                 view().children(notice().map(|notice| caption(catalog().get(notice))))
             }))
-            .child(
-                scroll()
-                    .keep_content_mounted()
-                    .flex_1()
-                    .min_h(px(0.0))
-                    .child(dynamic(move || {
-                        let words = catalog();
-                        shown.with(|p| match p.as_ref().map(|p| &p.state) {
-                            Some(State::Ready(offer)) => view().flex_col().gap_1().children(
-                                offer
-                                    .targets
-                                    .iter()
-                                    .copied()
-                                    .enumerate()
-                                    .map(|(index, (target, position))| {
-                                        let label = match target {
-                                            DismissTarget::Card(_) => Text::DismissCard,
-                                            DismissTarget::Mark(..) => Text::DismissMark,
-                                        };
-                                        let choose = Rc::clone(&choose);
-                                        let row = compact(
-                                            words.dismiss_target(label, index + 1, position),
-                                            Kind::Quiet,
-                                            || false,
-                                        )
-                                        .on_press(move || {
-                                            choose.choose_dismissal(serial, || {
-                                                Some(DismissChoice::Listed(target))
-                                            });
-                                        });
-                                        if index == 0 {
-                                            row.element_ref(&first)
-                                        } else {
-                                            row
-                                        }
-                                    })
-                                    .collect::<Vec<_>>(),
-                            ),
-                            Some(State::Checking) => {
-                                view().child(caption(words.get(Text::DismissChecking)))
-                            }
-                            _ => view().child(caption(words.get(Text::DismissUnavailable))),
-                        })
-                    })),
-            )
+            .child(choices.child(dynamic(move || {
+                let words = catalog();
+                shown.with(|p| match p.as_ref().map(|p| &p.state) {
+                    Some(State::Ready(offer)) => view().flex_col().gap_1().children(
+                        offer
+                            .targets
+                            .iter()
+                            .copied()
+                            .enumerate()
+                            .map(|(index, (target, position))| {
+                                let label = match target {
+                                    DismissTarget::Card(_) => Text::DismissCard,
+                                    DismissTarget::Mark(..) => Text::DismissMark,
+                                };
+                                let choose = Rc::clone(&choose);
+                                let row = compact(
+                                    words.dismiss_target(label, index + 1, position),
+                                    Kind::Quiet,
+                                    || false,
+                                )
+                                .on_press(move || {
+                                    choose.choose_dismissal(serial, || {
+                                        Some(DismissChoice::Listed(target))
+                                    });
+                                });
+                                if index == 0 {
+                                    row.element_ref(&first)
+                                } else {
+                                    row
+                                }
+                            })
+                            .collect::<Vec<_>>(),
+                    ),
+                    Some(State::Checking) => {
+                        view().child(caption(words.get(Text::DismissChecking)))
+                    }
+                    _ => view().child(caption(words.get(Text::DismissUnavailable))),
+                })
+            })))
     }
 }
 
