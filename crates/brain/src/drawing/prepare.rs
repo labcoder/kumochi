@@ -127,6 +127,7 @@ impl Drawing {
                 step: Box::new(step),
                 write,
                 cancel: Arc::clone(&cancel),
+                outcome: None,
             },
         });
         let input = match input {
@@ -194,35 +195,71 @@ impl Drawing {
         )))
     }
 
-    /// A step was laid out: it's written if everything the shell may then paint fits, and
-    /// refused before anything is written if not. A negotiated measure also requires successful
-    /// geometry validation even when the scene has no retained paint charge.
+    /// The pending step was laid out.
     pub(super) fn prepared(
         &mut self,
         serial: u64,
-        outcome: Prepared,
+        laid: Prepared,
         out: &mut Output,
     ) -> Result<(), Stale> {
         let Some(Pending {
-            wait: Wait::Prepare {
-                mut step, write, ..
-            },
+            wait:
+                Wait::Prepare {
+                    outcome: outcome @ None,
+                    ..
+                },
             ..
-        }) = self.pending.take_if(|pending| {
-            pending.serial == serial && matches!(pending.wait, Wait::Prepare { .. })
-        })
+        }) = self
+            .pending
+            .as_mut()
+            .filter(|pending| pending.serial == serial)
         else {
             return Err(Stale);
         };
+        *outcome = Some(laid);
+        self.settle_prepared(out);
+        Ok(())
+    }
+
+    /// The pending step once it's laid out. A new scene's first step waits while a clear is owed,
+    /// unless something ended it.
+    fn take_prepared(&mut self) -> Option<(Box<StepWait>, Write, Prepared)> {
+        let clearing = self.clearing;
+        let pending = self.pending.take_if(|pending| {
+            matches!(&pending.wait, Wait::Prepare { step, outcome: Some(_), .. }
+                if !clearing
+                    || !matches!(step.scene, Pend::New { .. })
+                    || step.fenced
+                    || step.interrupted.is_some())
+        })?;
+        let Wait::Prepare {
+            step,
+            write,
+            outcome,
+            ..
+        } = pending.wait
+        else {
+            return None;
+        };
+        Some((step, write, outcome?))
+    }
+
+    /// Settles a step that was laid out: it's written if everything the shell may then paint fits,
+    /// and refused before anything is written if not. A negotiated measure also requires successful
+    /// geometry validation even when the scene has no retained paint charge.
+    pub(super) fn settle_prepared(&mut self, out: &mut Output) {
+        let Some((mut step, write, outcome)) = self.take_prepared() else {
+            return;
+        };
         if step.fenced {
-            return Ok(());
+            return;
         }
         let Some(at) = self.open_call(step.run, &step.call) else {
-            return Ok(());
+            return;
         };
         if let Some(error) = step.interrupted.take() {
             self.end(at, Some(error), out);
-            return Ok(());
+            return;
         }
         if let Pend::Held { scene, .. } = &step.scene
             && self.live(*scene).is_none()
@@ -230,7 +267,7 @@ impl Drawing {
             let error =
                 StepError::in_step(&step.step.id, FieldPath::default(), ErrorCode::SceneCleared);
             self.fail(at, CallError::Step(error), out);
-            return Ok(());
+            return;
         }
         let outcome = match outcome {
             Prepared::Refused(StepError {
@@ -252,33 +289,33 @@ impl Drawing {
                     )),
                     out,
                 );
-                return Ok(());
+                return;
             }
             Prepared::Refused(error)
                 if self.paint_metrics.is_some() || self.calls[at].picture.is_some() =>
             {
                 self.fail(at, CallError::Step(error), out);
-                return Ok(());
+                return;
             }
             Prepared::Failed if self.paint_metrics.is_some() => {
                 self.end(at, Some(CallError::Failed), out);
-                return Ok(());
+                return;
             }
             Prepared::VerifiedUncounted | Prepared::Failed | Prepared::Refused(_) => None,
             Prepared::TooMuch => {
                 self.end(at, Some(CallError::TooMuchToPaint { cleared: false }), out);
-                return Ok(());
+                return;
             }
             Prepared::Cancelled => {
                 self.end(at, Some(CallError::Interrupted), out);
-                return Ok(());
+                return;
             }
         };
         if let Some((after, _)) = &step.laid
             && !self.fits(&step.scene, after.paint_work())
         {
             self.end(at, Some(CallError::TooMuchToPaint { cleared: false }), out);
-            return Ok(());
+            return;
         }
         let victims: &[SceneId] = match &step.scene {
             Pend::New { victims, .. } => victims,
@@ -299,7 +336,6 @@ impl Drawing {
             step.laid = None;
         }
         self.write(Wait::Step(step), write, out);
-        Ok(())
     }
 
     /// Whether the shell can paint every counted scene once `scene` may show `work`: the scene
