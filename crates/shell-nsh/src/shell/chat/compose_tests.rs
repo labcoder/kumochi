@@ -1822,6 +1822,84 @@ mod picker {
         assert_eq!(opened.turns(), []);
     }
 
+    /// Words sent with an image come back as any others do, said as not sent or as delivery unknown,
+    /// and the image never does: the box asks for a choice instead of sending them alone. Mutation:
+    /// ask for no choice when the words come home.
+    #[test]
+    fn words_sent_with_an_image_come_back_as_any_do_and_without_it() {
+        use kumochi_shell_core::custody::Why;
+
+        for (failed, why) in [
+            (None, Why::NotSent),
+            (Some(ErrorKey::LocalOff), Why::NotSent),
+            (Some(ErrorKey::LocalNotAnswering), Why::NotSent),
+            (Some(ErrorKey::LocalMoved), Why::DeliveryUnknown),
+        ] {
+            let mut opened = kumo_with_image();
+            let at = opened.field();
+            let source = Source {
+                edits: at.edits + 1,
+                ..at
+            };
+            opened.shell.send_attached_for_tests(source, "look");
+            let told = opened.box_told();
+            let [BoxTold::Clear { write, .. }] = told.as_slice() else {
+                panic!("{told:?}");
+            };
+            let cleared = opened.apply(write);
+            assert_eq!(kumo_press(&mut opened), Press::Plain, "the image went");
+            opened.ask(Input::Box(BoxInput::Leave {
+                source: Source {
+                    edits: cleared.edits + 1,
+                    ..cleared
+                },
+                words: "next".into(),
+            }));
+            let state = |phase, error| LinkEvent::RunState {
+                generation: 1,
+                run: RunId(5),
+                thread: KUMO,
+                phase,
+                error,
+                origin: Some(RunOrigin::Typed { turn: 1 }),
+            };
+            if let Some(key) = failed {
+                let _ = opened.shell.apply(state(Phase::Thinking, None));
+                let _ = opened.shell.apply(state(Phase::Failed, Some(key.into())));
+            } else {
+                let _ = opened.shell.apply(LinkEvent::TurnRefused {
+                    generation: 1,
+                    turn: 1,
+                    thread: Some(KUMO),
+                    reason: Some(ErrorKey::ImageBusy.into()),
+                });
+            }
+            let held = opened.step().0.and_then(|composer| composer.held);
+            assert_eq!(held, Some(why), "{failed:?}");
+            assert_eq!(kumo_press(&mut opened), CHOOSE, "{failed:?}");
+
+            let (fresh, draft) = opened.mount(10);
+            opened.ask(Input::Box(BoxInput::Restore {
+                source: fresh,
+                field: draft,
+            }));
+            let told = opened.box_told();
+            let [BoxTold::Write(write)] = told.as_slice() else {
+                panic!("{told:?}");
+            };
+            assert_eq!(
+                write.words.as_str(),
+                "look
+
+next"
+            );
+            opened.at = Some(opened.apply(write));
+            let _sent = opened.turns();
+            assert_eq!(kept(&opened.send("look")), [Text::AttachChoose]);
+            assert_eq!(opened.turns(), []);
+        }
+    }
+
     /// Whatever state the image is in, a press of the box never sends the words without it.
     /// Mutation: take only a ready image into the press's kind.
     #[test]

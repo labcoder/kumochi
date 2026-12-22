@@ -771,6 +771,25 @@ impl Model {
     }
 }
 
+#[cfg(test)]
+impl Shell {
+    /// Sends `words` with the box's image as the link's own write will: the image is taken, and
+    /// custody claims the words as an attached send's.
+    pub(crate) fn send_attached_for_tests(&self, source: Source, words: &str) {
+        let session = self.open_session();
+        let mut m = self.chat.0.borrow_mut();
+        let now = self.attach_now(&m);
+        let slot = now.shown.expect("a box");
+        assert!(m.compose.attached.take(slot, &now).is_some());
+        let facts = (m.runs).facts(typing::admit(&self.link, session.as_ref()), &[]);
+        let pressed = (m.compose.boxes.custody).press(source, Kind::Attached, &facts);
+        let Pressed::Send(permit) = pressed else {
+            panic!("it goes: {pressed:?}");
+        };
+        assert!(m.write_permit(self, permit, (source, Route::Box), words.into(), None));
+    }
+}
+
 /// What a refused send says; a blank one says nothing.
 pub(super) fn refusal(refused: Refused) -> Option<Text> {
     match Submission::from(Err(refused)) {
