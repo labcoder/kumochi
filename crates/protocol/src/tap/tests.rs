@@ -108,7 +108,7 @@ fn a_refusal_with_an_appended_key_reads_whole_and_an_older_reader_shows_it_undec
     // A catalog that ends before this tag refuses it the same way as any later one, so the
     // record is still read and only its fields are lost.
     let mut unread = payload;
-    unread[1] = 67;
+    unread[1] = 68;
     let unread = Record {
         payload: Some(unread),
         ..record.clone()

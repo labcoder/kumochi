@@ -343,10 +343,15 @@ impl Coordinator {
                 && (run.key_granted || self.code_picture_grants(run.id).next().is_some()))
                 || self.code_digest_grant(run.id)
         }) {
+            let reason = if run.attached() && run.exposed() {
+                kumochi_protocol::message::ErrorKey::ImageScreenOff
+            } else {
+                kumochi_protocol::message::ErrorKey::ScreenUnavailable
+            };
             self.fail_with(
                 run.id,
                 crate::store::Failure::Engine,
-                kumochi_protocol::message::ErrorKey::ScreenUnavailable.into(),
+                reason.into(),
                 effects,
             )
             .expect("the run is current");
