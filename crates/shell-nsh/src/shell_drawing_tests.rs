@@ -1032,9 +1032,17 @@ fn drawing_started() -> LinkEvent {
 }
 
 fn drawing_alone(shell: &mut Shell) {
+    drawing_alone_with(shell, rect("a"));
+}
+
+pub(super) fn dismissible_drawing(shell: &mut Shell) {
+    drawing_alone_with(shell, step(FILLED));
+}
+
+fn drawing_alone_with(shell: &mut Shell, first: kumochi_scene::Step) {
     shell.apply(drawing_started());
     shell.apply(scene(1, begin(A), 10));
-    shell.apply(scene(1, commit_frame(A, 0, rect("a")), 20));
+    shell.apply(scene(1, commit_frame(A, 0, first), 20));
     shell.apply(LinkEvent::RunState {
         generation: 1,
         run: RUN,
@@ -1440,7 +1448,7 @@ fn show(shell: &mut Shell, jobs: &Jobs, stage: &fixture::Stage) {
     });
 }
 
-fn show_on(
+pub(super) fn show_on(
     shell: &mut Shell,
     jobs: &Jobs,
     stage: &fixture::Stage,

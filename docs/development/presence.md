@@ -825,6 +825,9 @@ frozen picture, though the picture goes. The platform sees a switch slightly aft
 drawing first presented in between goes too. A stored drawing shown again from history goes the way Hide takes
 it: its row offers it again, and the brain hears nothing.
 
+If clearing a drawing on an app switch cuts a hold's frozen frame before capture completes, the
+release gives up the picture and sends the words alone.
+
 Each platform only reports, and nothing polls:
 
 - **Windows** reports from the dock's fullscreen watch, whose foreground hook runs for the shell's
