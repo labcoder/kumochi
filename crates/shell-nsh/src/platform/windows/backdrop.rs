@@ -24,15 +24,31 @@ use crate::ui::theme::Backdrop;
 const FIRST_BUILD: u32 = 22_000;
 
 thread_local! {
+    /// The settings last read, from `start` to `stop`. Only the UI thread reads the contrast one.
+    static KNOWN: RefCell<Option<Arc<Mutex<Known>>>> = const { RefCell::new(None) };
     /// The UI thread's subscription, from `start` to `stop`.
     static WATCH: RefCell<Option<Watch>> = const { RefCell::new(None) };
+}
+
+/// The two settings that decide the backdrop, each none until it is read or when it can't be. The
+/// lock around it is held for one read and its send, so the shell hears changes in order.
+struct Known {
+    natives: Sender<NativeEvent>,
+    effects: Option<bool>,
+    contrast: Option<bool>,
+}
+
+impl Known {
+    fn tell(&self) {
+        let drawable = drawable(self.effects, self.contrast);
+        // The channel is unbounded; it is closed only once the shell has gone.
+        drop(self.natives.try_send(NativeEvent::Drawable(drawable)));
+    }
 }
 
 struct Watch {
     settings: UISettings,
     effects: i64,
-    /// The system's colours, which a contrast theme replaces as it comes and goes.
-    colors: Option<i64>,
 }
 
 impl Drop for Watch {
@@ -42,9 +58,6 @@ impl Drop for Watch {
             self.settings
                 .RemoveAdvancedEffectsEnabledChanged(self.effects),
         );
-        if let Some(colors) = self.colors {
-            drop(self.settings.RemoveColorValuesChanged(colors));
-        }
     }
 }
 
@@ -57,55 +70,59 @@ pub(crate) enum Unwatched {
     Follow,
 }
 
-/// Tells `natives` the richest backdrop the system can draw, now and at each change. It subscribes before the
-/// first read, so no change can fall between the two. Runs on the UI thread, which can't log, so
-/// a failure goes back to the caller.
+/// Tells `natives` the richest backdrop the system can draw, now and at each change. It subscribes
+/// before the first read, so no change can fall between the two, and nothing after the
+/// subscription can fail. A contrast theme's changes come from the dock's window, through
+/// [`contrast_changed`]. Runs on the UI thread, which can't log, so a failure goes back to the
+/// caller.
 pub(super) fn start(natives: Sender<NativeEvent>) -> Result<(), Unwatched> {
     if os_build() < FIRST_BUILD {
         return Ok(());
     }
     let settings = UISettings::new().map_err(|_| Unwatched::Read)?;
-    let gate = Arc::new(Mutex::new(natives));
-    let heard = Arc::clone(&gate);
+    let known = Arc::new(Mutex::new(Known {
+        natives,
+        effects: None,
+        contrast: contrast(),
+    }));
+    let heard = Arc::clone(&known);
     let handler = TypedEventHandler::new(
         move |changed: Ref<'_, UISettings>, _: Ref<'_, IInspectable>| {
-            if let (Some(settings), Ok(natives)) = (changed.as_ref(), heard.lock()) {
-                tell(&natives, settings);
+            if let (Some(settings), Ok(mut known)) = (changed.as_ref(), heard.lock()) {
+                known.effects = settings.AdvancedEffectsEnabled().ok();
+                known.tell();
             }
             Ok(())
         },
     );
-    let mut watch = Watch {
-        effects: settings
-            .AdvancedEffectsEnabledChanged(&handler)
-            .map_err(|_| Unwatched::Follow)?,
-        colors: None,
-        settings,
-    };
-    watch.colors = Some(
-        watch
-            .settings
-            .ColorValuesChanged(&handler)
-            .map_err(|_| Unwatched::Follow)?,
-    );
-    // A change being told holds the gate, and its read is at least as new as this one would be.
-    if let Ok(natives) = gate.try_lock() {
-        tell(&natives, &watch.settings);
+    let effects = settings
+        .AdvancedEffectsEnabledChanged(&handler)
+        .map_err(|_| Unwatched::Follow)?;
+    // A change being told holds the lock, and its read is at least as new as this one would be.
+    if let Ok(mut known) = known.try_lock() {
+        known.effects = settings.AdvancedEffectsEnabled().ok();
+        known.tell();
     }
-    WATCH.with(|held| *held.borrow_mut() = Some(watch));
+    KNOWN.set(Some(known));
+    WATCH.set(Some(Watch { settings, effects }));
     Ok(())
+}
+
+/// Reads the contrast setting again, for the dock's window once it hears it may have changed.
+pub(super) fn contrast_changed() {
+    let read = contrast();
+    KNOWN.with_borrow(|known| {
+        if let Some(mut known) = known.as_ref().and_then(|known| known.lock().ok()) {
+            known.contrast = read;
+            known.tell();
+        }
+    });
 }
 
 /// Ends the subscription.
 pub(super) fn stop() {
-    WATCH.with(|watch| drop(watch.borrow_mut().take()));
-}
-
-/// One read and its send, under the gate, so the shell hears the reads in the order they were made.
-fn tell(natives: &Sender<NativeEvent>, settings: &UISettings) {
-    let drawable = drawable(settings.AdvancedEffectsEnabled().ok(), contrast());
-    // The channel is unbounded; it is closed only once the shell has gone.
-    drop(natives.try_send(NativeEvent::Drawable(drawable)));
+    KNOWN.take();
+    drop(WATCH.take());
 }
 
 /// What the dock may show, from the transparency setting and whether a contrast theme is on; a
@@ -160,8 +177,28 @@ impl crate::platform::Log for Unwatched {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{Backdrop, contrast, drawable};
+pub(super) mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use async_channel::Receiver;
+
+    use super::{Backdrop, KNOWN, Known, NativeEvent, contrast, drawable};
+
+    /// A watch with transparency on that last read a contrast theme, and what it tells.
+    pub(in crate::platform::windows) fn under_contrast() -> Receiver<NativeEvent> {
+        let (natives, told) = async_channel::unbounded();
+        KNOWN.set(Some(Arc::new(Mutex::new(Known {
+            natives,
+            effects: Some(true),
+            contrast: Some(true),
+        }))));
+        told
+    }
+
+    /// What a watch from [`under_contrast`] tells once it reads this system's contrast setting.
+    pub(in crate::platform::windows) fn reread() -> Backdrop {
+        drawable(Some(true), contrast())
+    }
 
     /// Mutations: ignore the contrast theme; read an unknown setting as no contrast theme.
     #[test]
@@ -177,6 +214,30 @@ mod tests {
                 drawable(effects, contrast),
                 Backdrop::Solid,
                 "{effects:?}, {contrast:?}"
+            );
+        }
+    }
+
+    /// Mutation: decide from the transparency setting alone.
+    #[test]
+    fn a_contrast_theme_coming_and_going_takes_and_returns_the_blur() {
+        let (natives, told) = async_channel::unbounded();
+        let mut known = Known {
+            natives,
+            effects: Some(true),
+            contrast: None,
+        };
+        for (contrast, expected) in [
+            (None, Backdrop::Solid),
+            (Some(false), Backdrop::Blurred),
+            (Some(true), Backdrop::Solid),
+            (Some(false), Backdrop::Blurred),
+        ] {
+            known.contrast = contrast;
+            known.tell();
+            assert!(
+                matches!(told.try_recv(), Ok(NativeEvent::Drawable(most)) if most == expected),
+                "{contrast:?}"
             );
         }
     }

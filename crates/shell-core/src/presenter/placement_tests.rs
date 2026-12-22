@@ -12,7 +12,7 @@ use kumochi_scene::{
     geom::{Affine, Rect, Vec2},
     layout::CardRect,
     record::Others,
-    theme::Theme,
+    theme::{PLATE_OPACITY, Theme},
 };
 
 fn stage() -> Rect {
@@ -708,7 +708,7 @@ fn backings_back_a_standalone_diagram_and_nothing_else() {
     let backing = frames.backing(LIVE).expect("the first diagram is backed");
     assert_eq!(
         backing.paint,
-        Paint::from(Theme::default().surface).faded(0.97)
+        Paint::from(Theme::default().surface).faded(PLATE_OPACITY)
     );
     assert_eq!(backing.radius, BACKING_RADIUS);
     assert_eq!(

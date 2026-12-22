@@ -9,7 +9,7 @@ use kumochi_scene::{
     display::Paint,
     geom::{Rect, Vec2},
     layout::CardRect,
-    theme::Theme,
+    theme::{PLATE_OPACITY, Theme},
 };
 use kumochi_shell_core::presenter::{Backing, Stage};
 
@@ -22,7 +22,7 @@ use crate::{
 };
 
 fn paint() -> Paint {
-    Paint::from(Theme::default().surface).faded(0.92)
+    Paint::from(Theme::default().surface).faded(PLATE_OPACITY)
 }
 
 /// The card a picture at `x` was placed in.
@@ -341,7 +341,7 @@ fn a_card_fades_with_its_diagram_s_ink_and_not_unrelated_art() {
     let half = fixture::view("s", &steps(0.5), &mut GlobalBudget::default());
     let opacity = listed_opacity(&half).expect("a half-visible diagram is backed");
     assert!(
-        (opacity - 0.46).abs() < 1e-4,
+        (opacity - PLATE_OPACITY / 2.0).abs() < 1e-4,
         "the diagram's ink fades the card, not the opaque rectangle: {opacity}"
     );
     let mixed = fixture::view(
