@@ -478,9 +478,12 @@ NativeShell's chat model (`shell/chat/boxed.rs`) wires custody in and decides no
 
 - A run state for the open session becomes a `Heard` only through `Runs::heard`, the one owner of which
   failure brings words home (`UNKEPT` as `Unkept`, `RECONNECT` as `SignIn`, any other end as `Other`).
-- Every settle calls `box_settle(open)`, which first gives back any permit the pump dropped untaken, then
-  calls `paired(open)` with the open session's generation: whatever custody holds on any other pair comes
-  home as delivery unknown, so the order a close and a new `Connected` are heard in doesn't matter.
+- Every settle calls `box_settle(pair)`, which first gives back any permit the pump dropped untaken, then
+  calls `paired(pair)` with the generation of the session the shell still has: whatever custody holds on
+  any other pair comes home as delivery unknown. A dead pair's session closes, and wakes the pump, before
+  the link's loss is heard, and the brain's last frames can still be queued then. So a closed session
+  stays the shell's until `LinkEvent::State`, a new `Connected` or the shell's own end of the pair, and a
+  hold on it isn't ended before `Shell::hold_lost` can give its words back.
 - A permit's frame goes only while `Runs` still targets the permit's thread on the permit's pair, through
   `Runs::submit_claimed`; then `sent` takes the words. A refused frame and a box's press while a card's
   reply holds the target give the permit back through `unsent`, which frees the slot. A permit waiting on the
