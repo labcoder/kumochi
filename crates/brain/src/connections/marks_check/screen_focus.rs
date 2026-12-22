@@ -198,7 +198,6 @@ impl Reply {
                     self.text.push_str(&text);
                     self.text_open = true;
                 }
-                TurnEvent::Began => {}
                 TurnEvent::TextClosed => self.text_open = false,
                 TurnEvent::ToolCallStarted { name, .. } => {
                     self.calls += 1;

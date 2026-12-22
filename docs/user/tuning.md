@@ -80,7 +80,8 @@ content_idle_s = 600
 
 These limit how many tool rounds or calls an answer may use, and how long it may take. The
 rounds limit applies when Kumochi runs the tool loop for a direct provider. Native Claude Code
-uses its own fixed turn limit. The counts below can only be made lower.
+uses its own fixed turn limit. The counts below can only be made lower. For a model on this computer
+`wall_clock_s` starts once the answer does, since loading the model can take minutes.
 
 ```toml
 [tuning.runs]
@@ -88,8 +89,7 @@ uses its own fixed turn limit. The counts below can only be made lower.
 rounds_count = 8
 # 2–16: tool calls one answer may make.
 calls_count = 16
-# 30–240 seconds: the time available to process an answer, separate from discovery. For a model on
-# this computer it starts once the answer does, since loading the model can take minutes.
+# 30–240 seconds: the time available to process an answer, separate from discovery.
 wall_clock_s = 120
 # 8–60 seconds: how long a message to Claude Code waits while Kumochi is still looking for it.
 finding_wait_s = 30
