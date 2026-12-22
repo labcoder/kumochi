@@ -103,6 +103,19 @@ pub fn serve(from: &mut impl Read, to: &mut impl Write) -> io::Result<()> {
 /// `InvalidData` for a reply out of `fit`'s bounds or followed by more bytes, `UnexpectedEof` for
 /// one cut short; otherwise the reader's error.
 pub fn read_reply(from: &mut impl Read, fit: Fit) -> io::Result<Result<Sealed, Refusal>> {
+    read_reply_in(from, fit, |len| Ok(Zeroizing::new(vec![0; len])))
+}
+
+/// [`read_reply`], into the buffer `zeroed` makes: `len` zero bytes that zero themselves when
+/// dropped, asked for once the length is checked and before the JPEG's first byte is read.
+///
+/// # Errors
+/// As [`read_reply`]'s, and `zeroed`'s own.
+pub fn read_reply_in<B: AsMut<[u8]>>(
+    from: &mut impl Read,
+    fit: Fit,
+    zeroed: impl FnOnce(usize) -> io::Result<B>,
+) -> io::Result<Result<Sealed<B>, Refusal>> {
     let tag = byte(from)?;
     let reply = if tag == SEALED {
         let [width, height, len] = [word(from)?, word(from)?, word(from)?];
@@ -114,8 +127,8 @@ pub fn read_reply(from: &mut impl Read, fit: Fit) -> io::Result<Result<Sealed, R
         {
             return Err(ErrorKind::InvalidData.into());
         }
-        let mut jpeg = Zeroizing::new(vec![0; len]);
-        from.read_exact(&mut jpeg)?;
+        let mut jpeg = zeroed(len)?;
+        from.read_exact(jpeg.as_mut())?;
         Ok(Sealed {
             jpeg,
             size: [width, height],
