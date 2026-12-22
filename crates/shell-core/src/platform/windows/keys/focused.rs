@@ -129,7 +129,7 @@ impl Keys {
         self.focused.take();
         self.mark_coverage_boundary();
         let event = self.physical.borrow_mut().reset();
-        self.forward(proxy, event, None, EventTime::new(Instant::now()), None);
+        self.forward(proxy, event, None, EventTime::new(Instant::now()));
     }
 
     /// Advances when native input continuity is lost.

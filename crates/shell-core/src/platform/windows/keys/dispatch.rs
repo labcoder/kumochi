@@ -269,7 +269,7 @@ impl Keys {
             _ => return false,
         };
         self.observe_continuity(event, at.instant);
-        self.forward(hwnd, event, id, at, None);
+        self.forward(hwnd, event, id, at);
         message == WM_TIMER
             || message == DESKTOP_SWITCHED
             || (message == WM_HOTKEY && self.deliver.get().is_some())
@@ -281,7 +281,7 @@ impl Keys {
         let at = EventTime::new(Instant::now());
         self.physical.borrow_mut().reset();
         self.observe_continuity(Event::Escape, at.instant);
-        self.forward(hwnd, Event::Escape, None, at, Some(&cancel));
+        self.forward_or(hwnd, Event::Escape, None, at, Some(&cancel));
     }
 
     fn observe_continuity(&self, event: Event, now: Instant) {
@@ -291,7 +291,12 @@ impl Keys {
         }
     }
 
-    fn forward(
+    fn forward(&self, hwnd: HWND, event: Event, id: Option<PhysicalKey>, at: EventTime) {
+        self.forward_or(hwnd, event, id, at, None);
+    }
+
+    /// Forwards `event`; a `claimed` one is told to that instead of the ordinary delivery.
+    fn forward_or(
         &self,
         hwnd: HWND,
         event: Event,
@@ -644,13 +649,7 @@ fn watch(hwnd: HWND, keys: &Keys) -> Result<(), KeysError> {
 /// alive: before that window is destroyed. Once it is gone, the calls made with `hwnd` only fail.
 pub fn disarm(hwnd: HWND, keys: &Keys) {
     keys.focused_lost(Instant::now());
-    keys.forward(
-        hwnd,
-        Event::Reset,
-        None,
-        EventTime::new(Instant::now()),
-        None,
-    );
+    keys.forward(hwnd, Event::Reset, None, EventTime::new(Instant::now()));
     if let Some(hook) = keys.desktop.take() {
         // SAFETY: the hook was set on this thread by `arm` and is removed once.
         if !unsafe { UnhookWinEvent(hook) }.as_bool() {

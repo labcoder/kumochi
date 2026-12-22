@@ -884,6 +884,20 @@ mod tests {
         }
     }
 
+    /// The pump's grant of the press `stamp`, which tells where the pointer last was.
+    fn granted(
+        dock: &super::super::DockUi,
+        told: &async_channel::Receiver<NativeEvent>,
+        stamp: u64,
+        at: [i32; 2],
+    ) {
+        dock.pointer.grant_pull(dock.proxy.hwnd(), stamp);
+        assert_eq!(native::owner(), dock.proxy.hwnd());
+        assert!(
+            matches!(told.try_recv(), Ok(NativeEvent::Pull(id, PullInput::Move(p))) if id == stamp && p == at)
+        );
+    }
+
     fn captured(
         dock: &super::super::DockUi,
         g: DockGeometry,
@@ -898,8 +912,7 @@ mod tests {
         ));
         send(WM_LBUTTONDOWN, MK_LBUTTON, [400, 40]);
         let (stamp, _) = requested(&told, [400, 40]);
-        dock.pointer.grant_pull(dock.proxy.hwnd(), stamp);
-        assert_eq!(native::owner(), dock.proxy.hwnd());
+        granted(dock, &told, stamp, [400, 40]);
         (stamp, told)
     }
 
@@ -1281,7 +1294,7 @@ mod tests {
         ));
         send(WM_LBUTTONDOWN, MK_LBUTTON, at);
         let (stamp, _) = requested(&told, at);
-        dock.pointer.grant_pull(hwnd, stamp);
+        granted(&dock, &told, stamp, at);
         let esc = plain_id(&dock.pointer.keys).expect("pull holds Esc");
         let press = || {
             // SAFETY: an integer-only hotkey message to this thread's hidden proxy.
@@ -1480,8 +1493,7 @@ mod tests {
         let at = [400, 40];
         send(WM_LBUTTONDOWN, MK_LBUTTON, at);
         let (stamp, _) = requested(&told, at);
-        dock.pointer.grant_pull(dock.proxy.hwnd(), stamp);
-        assert_eq!(native::owner(), dock.proxy.hwnd());
+        granted(&dock, &told, stamp, at);
         send(WM_LBUTTONUP, 0, at);
         uncaptured(&dock.pointer);
         let hover = || {
@@ -1538,7 +1550,7 @@ mod tests {
             ));
             send(WM_LBUTTONDOWN, MK_LBUTTON, at);
             let (stamp, _) = requested(&told, at);
-            pointer.grant_pull(dock.proxy.hwnd(), stamp);
+            granted(&dock, &told, stamp, at);
             send(WM_MOUSEMOVE, MK_LBUTTON, outside);
             assert!(
                 matches!(told.try_recv(), Ok(NativeEvent::Pull(id, PullInput::Move(p))) if id == stamp && p == outside)
@@ -1693,8 +1705,7 @@ mod tests {
         send(WM_LBUTTONUP, 0, at);
         send(WM_LBUTTONDOWN, MK_LBUTTON, at);
         let (kept, _) = requested(&told, at);
-        pointer.grant_pull(hwnd, kept);
-        assert_eq!(native::owner(), hwnd);
+        granted(&dock, &told, kept, at);
         // A refresh of the same opening keeps the pull.
         pointer.set(Some(reopened));
         assert_eq!(native::owner(), hwnd);
