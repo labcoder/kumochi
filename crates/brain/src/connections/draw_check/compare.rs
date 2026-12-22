@@ -17,6 +17,7 @@ mod seen;
 mod tests;
 
 use std::ffi::OsString;
+use std::fmt::Write as _;
 use std::fs::File;
 use std::io::{self, Write};
 use std::path::PathBuf;
@@ -746,10 +747,11 @@ fn digest(parts: &[&[u8]]) -> String {
         hash.update([0]);
         hash.update(part);
     }
-    hash.finalize()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+    let mut hex = String::with_capacity(64);
+    for byte in hash.finalize() {
+        write!(hex, "{byte:02x}").expect("a String takes writes");
+    }
+    hex
 }
 
 /// Prints whether each account is connected and returns what the first one that isn't lacks. Both

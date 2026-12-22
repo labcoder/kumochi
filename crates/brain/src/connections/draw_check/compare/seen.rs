@@ -134,7 +134,7 @@ impl Stage {
             .iter()
             .flat_map(|event| match event {
                 SceneEvent::Step { step, .. } => step.put.iter(),
-                _ => [].iter(),
+                SceneEvent::Stop(_) => [].iter(),
             })
             .any(|op| matches!(op, Op::Highlight(mark) if mark.id == *id && boxes_row(mark)))
     }
