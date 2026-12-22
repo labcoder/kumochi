@@ -605,6 +605,12 @@ Code names a token and never writes a raw colour, length or timing:
   `ui::theme::Size`; each has its name in the file as `token()`. The first surface adds their
   readers, and decides what a token the theme lacks reads as.
 - The look a person picks is `ui::theme::Look`: Match system, Dusk or Day.
+- Every text field comes from `ui::theme::text_input`, which paints selected text in `foreground`
+  on the opaque `selection`: at least 4.5:1 in both looks. Unset, RichEdit tints the system
+  highlight for a light window, and Dusk's light ink fades on it. While a Windows contrast theme
+  is on, the `nsh-platform-windows` patch answers RichEdit with the system's own highlight pair
+  instead, and every field draws again when that setting changes. The Mac keeps AppKit's selection
+  (`Scheme::THEMED_SELECTION`), which AppKit resolves in the look's appearance.
 - The window's spring is `ui::motion::window`, a response (how long one swing would take
   undamped) and a damping ratio, made by NativeShell's `Spring::new(response).damping_ratio(ratio)`.
 
