@@ -15,6 +15,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::HSTRING;
 
+use super::super::super::activation;
 use super::{
     Armed, Ending, MOUSE_WATCH, Mouse, Native, Registration, ScreenSources, Shared, Win32, window,
 };
@@ -247,6 +248,37 @@ fn the_shells_activation_clears_the_marks_when_no_notice_comes() {
     super::super::disarm();
     assert!(native.unhook());
     assert!(native.activations.is_none(), "nothing listens after a stop");
+}
+
+#[test]
+fn the_marks_make_no_second_listener_while_a_shell_s_own_runs() {
+    static SHELL: fn() = super::super::activated;
+    super::super::FRONT.set(in_front);
+    let (editor, opened_behind) = (std::process::id() + 4, std::process::id() + 8);
+    let (events, wakes) = super::super::tests::wake();
+    let mut native = Win32 {
+        shared: Arc::default(),
+        hook: None,
+        activations: None,
+    };
+    let shell = activation::Listener::new(&SHELL).expect("listening");
+    assert!(native.hook());
+    assert!(native.activations.is_none(), "the shell's passes them on");
+    let bit = Changed::default();
+    IN_FRONT.set(editor);
+    super::super::arm(bit.clone(), events, TalkHeld::default());
+    super::super::seed();
+    IN_FRONT.set(opened_behind);
+    shell.say(HSHELL_WINDOWACTIVATED);
+    assert!(bit.take_foreground());
+    assert_eq!(wakes.len(), 1);
+    super::super::disarm();
+    assert!(native.unhook());
+
+    drop(shell);
+    assert!(native.hook());
+    assert!(native.activations.is_some(), "without one the marks listen");
+    assert!(native.unhook());
 }
 
 #[test]
