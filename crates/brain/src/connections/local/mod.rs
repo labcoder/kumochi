@@ -9,15 +9,17 @@ pub(crate) mod catalog;
 pub mod endpoint;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
+use std::fmt::Write as _;
 use std::future::poll_fn;
 use std::ops::ControlFlow;
 use std::pin::pin;
 use std::task::Poll;
 use std::time::Duration;
 
-use kumochi_protocol::message::{ErrorKey, UserError};
+use kumochi_protocol::message::{ErrorKey, LocalModelId, ModelSlug, UserError};
+use sha2::{Digest as _, Sha256};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
 use tokio::time::{Instant, sleep_until, timeout_at};
@@ -32,12 +34,44 @@ use crate::connections::model::conn::{ModelConn, Upload};
 use crate::connections::model::fence::{Fence, Fenced};
 use crate::connections::model::wire::{Body, Media};
 use crate::connections::model::{Lease, error};
+use crate::context::ConnectionTag;
 
-/// From asking for the grant to the stream's last byte; trickled bytes never extend it [guess:
-/// warm recorded rounds ended in 5.4 to 13.4 s, a cold Ollama load took 137 s to its head].
+/// From asking for the grant to the model's first output: a server that hasn't loaded its model does
+/// that first, and Ollama sends nothing until the first token [guess: a recorded cold load took
+/// 137 s to its head].
+pub const FIRST_OUTPUT: Duration = Duration::from_secs(300);
+/// From the model's first output to the stream's last byte; trickled bytes never extend it [guess:
+/// warm recorded rounds ended in 5.4 to 13.4 s].
 pub const ROUND_DEADLINE: Duration = Duration::from_secs(120);
 /// The longest wait for the local server to accept the connection [guess].
 pub const CONNECT_DEADLINE: Duration = Duration::from_secs(3);
+
+/// What names a local server wherever its model's own id can't go, since that can be a path: the
+/// slug choices, pages and recipients carry, and the tag its runs are pinned to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Named {
+    pub(crate) slug: ModelSlug,
+    pub(crate) tag: ConnectionTag,
+}
+
+/// The name of the server at `endpoint` serving `model`, worked out from the two alone and never
+/// saved: the same address and id always have the same name, and another server never has it, so a
+/// choice made for one can't reach another.
+pub(crate) fn named(endpoint: LoopbackEndpoint, model: &LocalModelId) -> Named {
+    // An id has no control characters, so the newline ends the address.
+    let digest = Sha256::digest(format!("{endpoint}\n{}", model.as_str()));
+    let mut slug = "local-".to_owned();
+    for byte in &digest[..24] {
+        write!(slug, "{byte:02x}").expect("a String takes writes");
+    }
+    let tag = digest[..8].try_into().expect("eight bytes");
+    Named {
+        slug: ModelSlug::new(&slug).expect("hex digits are a slug"),
+        // Zero names no server. Two servers sharing these eight bytes still differ in
+        // `local_tags`, which refuses the second.
+        tag: ConnectionTag(u64::from_be_bytes(tag).max(1)),
+    }
+}
 
 /// Why a local round didn't complete. It carries no server text, only a status.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -45,9 +79,6 @@ pub enum Failure {
     /// Local connections are switched off in this build; nothing was sent.
     #[error("local connections are switched off")]
     Dormant,
-    /// The configured endpoint isn't a loopback address and port; nothing was sent.
-    #[error("the local endpoint isn't a loopback address and port")]
-    Endpoint,
     /// The request is one the wire can't carry, or the send's lease can't carry its picture;
     /// nothing was sent.
     #[error("the request body was refused")]
@@ -58,6 +89,9 @@ pub enum Failure {
     /// The live-check request budget is spent; nothing was sent.
     #[error("the request budget is spent")]
     Spent,
+    /// Nothing accepted the connection at the endpoint; nothing was sent.
+    #[error("no local server answered")]
+    Unreachable,
     /// The connection failed or stalled. Once a byte was written the request may have arrived,
     /// so it's never sent again on its own.
     #[error("the local connection failed")]
@@ -89,7 +123,7 @@ pub enum Failure {
     /// The text wasn't taken in time.
     #[error("the local answer wasn't taken in time")]
     Backpressure,
-    /// The round passed [`ROUND_DEADLINE`].
+    /// The round passed [`FIRST_OUTPUT`] or [`ROUND_DEADLINE`].
     #[error("the local round ran past its deadline")]
     Deadline,
     /// The server the round was built for was replaced or removed; nothing more is written or
@@ -111,8 +145,8 @@ impl Failure {
             Self::AuthRequired | Self::Refused { .. } | Self::Provider => ErrorKey::LocalRefused,
             Self::Incomplete => ErrorKey::LocalIncomplete,
             Self::Protocol => ErrorKey::LocalUnreadable,
-            Self::Endpoint
-            | Self::Rebuild
+            Self::Unreachable => ErrorKey::LocalNotAnswering,
+            Self::Rebuild
             | Self::Transport
             | Self::Withheld
             | Self::Truncated
@@ -159,6 +193,9 @@ pub(crate) trait Sink {
     /// [`Failure::Protocol`] before any later byte is read.
     fn piece(&mut self, piece: Piece<'_>) -> ControlFlow<()>;
 
+    /// The model's first output arrived, reasoning included; said once, and taken as pieces are.
+    fn heard(&mut self) {}
+
     /// Waits until the pieces so far are taken, handing nothing on once `by` has passed; `Break`
     /// ends the round with [`Failure::Protocol`].
     fn taken(&mut self, by: Instant) -> impl Future<Output = ControlFlow<()>> + Send;
@@ -194,10 +231,11 @@ impl<L: Lease> Drop for Attempt<L> {
     }
 }
 
-/// Sends `body` to `endpoint` once `ask` grants a lease, and hands its pieces to `out`, then says how the stream ended. One
-/// absolute [`ROUND_DEADLINE`] covers the grant, the connection, the upload, the response and
-/// every wait on `out`. Dropping the future closes the connection before the lease settles;
-/// nothing is retried or resent.
+/// Sends `body` to `endpoint` once `ask` grants a lease, and hands its pieces to `out`, then says
+/// how the stream ended. [`FIRST_OUTPUT`] covers the grant, the connection, the upload and the wait
+/// for the model's first output, which a cold server loads its model before; [`ROUND_DEADLINE`] then
+/// covers the rest, every wait on `out` included. Dropping the future closes the connection before
+/// the lease settles; nothing is retried or resent.
 ///
 /// # Errors
 /// Why the round didn't complete; see [`Failure`]. A pictured body under a lease without a
@@ -211,7 +249,8 @@ pub(crate) async fn stream<L: Lease>(
     budget: &Budget,
     out: impl Sink,
 ) -> Result<End, Failure> {
-    stream_by(endpoint, fence, body, ask, budget, out, ROUND_DEADLINE).await
+    let waits = (FIRST_OUTPUT, ROUND_DEADLINE);
+    stream_by(endpoint, fence, body, ask, budget, out, waits).await
 }
 
 async fn stream_by<L: Lease>(
@@ -220,29 +259,97 @@ async fn stream_by<L: Lease>(
     body: &ChatBody,
     ask: impl Future<Output = Option<L>>,
     budget: &Budget,
-    out: impl Sink,
-    deadline: Duration,
+    mut out: impl Sink,
+    (first, rest): (Duration, Duration),
 ) -> Result<End, Failure> {
-    let by = Instant::now() + deadline;
-    // The deadline is polled first, so nothing ready after it passes can still run.
+    let by = Instant::now() + first;
+    let opened = async {
+        let mut open = open(endpoint, fence, body, ask, budget, by).await?;
+        while !open.reader.heard() {
+            // Nothing says how far a load has got, so only the first output's own wait applies.
+            let left = by.saturating_duration_since(Instant::now());
+            if !open.read(&mut out, left, by).await? {
+                break;
+            }
+        }
+        Ok(open)
+    };
+    let mut open = until(by, fence, opened).await?;
+    let by = Instant::now() + rest;
+    let idle = ModelTuning::default().idle;
+    until(by, fence, async {
+        while open.read(&mut out, idle, by).await? {}
+        Ok(open.reader.finish()?)
+    })
+    .await
+}
+
+/// Runs `part` while `fence` is open and before `by`. The deadline is polled first, so nothing
+/// ready after it passes can still run.
+async fn until<T>(
+    by: Instant,
+    fence: &Fence,
+    part: impl Future<Output = Result<T, Failure>>,
+) -> Result<T, Failure> {
     tokio::select! {
         biased;
         () = sleep_until(by) => Err(Failure::Deadline),
-        ended = fence.while_open(round(endpoint, fence, body, ask, budget, out, by)) => {
-            ended.unwrap_or(Err(Failure::Retired))
-        }
+        ended = fence.while_open(part) => ended.unwrap_or(Err(Failure::Retired)),
     }
 }
 
-async fn round<L: Lease>(
+/// An event stream whose head arrived.
+struct Open {
+    conn: ModelConn<Fenced<TcpStream>>,
+    body: Body,
+    reader: Reader,
+}
+
+impl Open {
+    /// Reads the stream's next bytes, waiting at most `idle` for them, and hands their pieces to
+    /// `out`; false once the body ended.
+    async fn read(
+        &mut self,
+        out: &mut impl Sink,
+        idle: Duration,
+        by: Instant,
+    ) -> Result<bool, Failure> {
+        let Some(length) = self.conn.next(&mut self.body, idle).await? else {
+            return Ok(false);
+        };
+        let waited = !self.reader.heard();
+        let mut emitted = false;
+        let fed = self.reader.feed(&self.conn.buf[..length], &mut |piece| {
+            emitted = true;
+            out.piece(piece)
+        });
+        self.conn.buf.drain(..length);
+        // Pieces parsed past the round's deadline are cut with it, even beside a parse failure.
+        if Instant::now() >= by {
+            return Err(Failure::Deadline);
+        }
+        // The sink already holds this read's pieces, so a failure in it needs no wait.
+        fed?;
+        if waited && self.reader.heard() {
+            out.heard();
+            emitted = true;
+        }
+        if emitted {
+            taken_within(out, ModelTuning::default().backpressure, by).await?;
+        }
+        Ok(true)
+    }
+}
+
+/// Connects and sends the request, then reads the response's head, all before `by`.
+async fn open<L: Lease>(
     endpoint: LoopbackEndpoint,
     fence: &Fence,
     body: &ChatBody,
     ask: impl Future<Output = Option<L>>,
     budget: &Budget,
-    mut out: impl Sink,
     by: Instant,
-) -> Result<End, Failure> {
+) -> Result<Open, Failure> {
     let request = request(endpoint, body);
     let lease = ask.await.ok_or(Failure::Rebuild)?;
     // A picture goes only under the coordinator's grant for it, which each write rechecks.
@@ -271,10 +378,10 @@ async fn round<L: Lease>(
         });
         let io = timeout_at(connect_by, connect)
             .await
-            .map_err(|_| Failure::Transport)??;
+            .map_err(|_| Failure::Unreachable)??;
         // A connection that completes as its cap passes is still too late.
         if Instant::now() >= connect_by {
-            return Err(Failure::Transport);
+            return Err(Failure::Unreachable);
         }
         let conn = attempt
             .conn
@@ -293,33 +400,22 @@ async fn round<L: Lease>(
         .conn
         .as_mut()
         .expect("a flushed upload holds its connection");
-    let head = conn.head(tuning.idle).await?;
+    let left = by.saturating_duration_since(Instant::now());
+    let head = conn.head(left).await?;
     if head.status != 200 {
         return Err(refused(head.status));
     }
     if head.media != Media::EventStream {
         return Err(Failure::Protocol);
     }
-    let mut body = Body::new(head.framing);
-    let mut reader = Reader::default();
-    while let Some(length) = conn.next(&mut body, tuning.idle).await? {
-        let mut emitted = false;
-        let fed = reader.feed(&conn.buf[..length], &mut |piece| {
-            emitted = true;
-            out.piece(piece)
-        });
-        conn.buf.drain(..length);
-        // Pieces parsed past the round's deadline are cut with it, even beside a parse failure.
-        if Instant::now() >= by {
-            return Err(Failure::Deadline);
-        }
-        // The sink already holds this read's pieces, so a failure in it needs no wait.
-        fed?;
-        if emitted {
-            taken_within(&mut out, tuning.backpressure, by).await?;
-        }
-    }
-    Ok(reader.finish()?)
+    Ok(Open {
+        conn: attempt
+            .conn
+            .take()
+            .expect("a read head holds its connection"),
+        body: Body::new(head.framing),
+        reader: Reader::default(),
+    })
 }
 
 /// The whole request to `endpoint`: fixed text, the endpoint's own authority and the body. It

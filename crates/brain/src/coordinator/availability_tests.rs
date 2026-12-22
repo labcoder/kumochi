@@ -10,7 +10,9 @@ use kumochi_protocol::message::{
 use super::{BuildKey, ContextBuilt, Coordinator, Effect, Input, R, StoreOp, T, delta, draw_call};
 use crate::context::{Built, ConnectionTag, ModelRequest, Origin, Route, RunSnapshot, ToolSchema};
 use crate::coordinator::availability::{connection_needed, local_moved, model_unavailable};
-use crate::coordinator::{Availability, JobKey, Ready, RefusedKey, RoundItems, SendKey};
+use crate::coordinator::{
+    Availability, JobKey, Ready, RefusedKey, RoundItems, SendKey, WALL_CLOCK,
+};
 use crate::engines::{EngineFailure, Finish, TurnEvent};
 use crate::store::{Failure, RunEnd};
 
@@ -31,7 +33,7 @@ fn ready(connection: u64, models: &[&str]) -> Input {
             connection: ConnectionTag(connection),
             models: models.iter().map(|slug| info(slug)).collect(),
             trusted_draw: false,
-            images: Vec::new(),
+            images: Some(Vec::new()),
         }),
     )
 }
@@ -383,7 +385,7 @@ fn the_grant_checks_the_runs_connection_itself() {
         connection: ConnectionTag(8),
         models: vec![info("m")],
         trusted_draw: false,
-        images: Vec::new(),
+        images: Some(Vec::new()),
     });
     let mut refused = vec![Effect::Rebuild(SendKey::Build(key(1)))];
     refused.extend(failed(Some(sign_in())));
@@ -635,7 +637,7 @@ fn claude_ready(tag: u64) -> Input {
         connection: ConnectionTag(tag),
         models: vec![info("haiku")],
         trusted_draw: false,
-        images: Vec::new(),
+        images: Some(Vec::new()),
     }))
 }
 
@@ -664,10 +666,13 @@ fn note_local(core: &mut Coordinator, input: &Input) {
             endpoint: crate::connections::local::endpoint::LoopbackEndpoint::for_tests(
                 "127.0.0.1:1",
             ),
-            model: ready.models.first().map_or_else(
-                || ModelSlug::new("haiku").unwrap(),
-                |model| model.slug.clone(),
-            ),
+            model: kumochi_protocol::message::LocalModelId::new(
+                ready
+                    .models
+                    .first()
+                    .map_or("haiku", |model| model.slug.as_str()),
+            )
+            .unwrap(),
             screen: false,
         }));
     }
@@ -848,7 +853,7 @@ fn kind_ready(kind: kumochi_protocol::message::ConnectionKind, tag: u64) -> Inpu
             connection: ConnectionTag(tag),
             models: vec![info("haiku")],
             trusted_draw: false,
-            images: Vec::new(),
+            images: Some(Vec::new()),
         }),
     )
 }
@@ -1231,7 +1236,7 @@ fn a_choice_changed_during_the_wait_routes_as_the_new_choice() {
             connection: ConnectionTag(8),
             models: vec![info("haiku")],
             trusted_draw: false,
-            images: Vec::new(),
+            images: Some(Vec::new()),
         }),
     );
     assert_eq!(core.handle(later), Ok(Vec::new()));
@@ -1340,13 +1345,39 @@ fn trusted_drawing_alone_takes_no_pictures_and_only_a_listed_model_does() {
     core.handle(Input::Engines(
         chatgpt,
         Availability::Ready(Ready {
-            images: vec![image.clone()],
+            models: vec![info("synthetic-image"), info("synthetic-text")],
+            images: Some(vec![image.clone()]),
             ..Ready::fixture()
         }),
     ))
     .expect("never stale");
     assert!(core.takes_pictures(chatgpt, &image));
     assert!(!core.takes_pictures(chatgpt, &text));
+}
+
+#[test]
+fn an_image_claim_for_an_unlisted_model_grants_no_picture_eligibility() {
+    let kind = ConnectionKind::ChatGpt;
+    let tag = ConnectionTag(7);
+    let absent = ModelSlug::new("unlisted-image").unwrap();
+    let mut core = Coordinator::new(ThreadId(1), ThreadId(3), RunId(9), Vec::new());
+    core.handle(Input::Engines(
+        kind,
+        Availability::Ready(Ready {
+            connection: tag,
+            models: vec![info("listed-text")],
+            images: Some(vec![absent.clone()]),
+            trusted_draw: false,
+        }),
+    ))
+    .unwrap();
+    assert_eq!(
+        (
+            core.pictured(Route { kind, tag }, Some(&absent)),
+            core.picture_models(),
+        ),
+        (false, Vec::new()),
+    );
 }
 
 /// A turn that arrives while the account fences `ChatGPT`'s history, whether its check is pending
@@ -1409,6 +1440,45 @@ fn a_local_choice_is_refused_and_never_answered_on_chatgpt() {
     );
 }
 
+/// A cold local server loads its model before its first output, so until then the run's deadline
+/// holds that wait too; the first output starts the usual wall clock, once.
+#[tokio::test(start_paused = true)]
+async fn a_local_runs_wall_clock_starts_at_its_first_output() {
+    let armed = |effects: Vec<Effect>| {
+        effects.into_iter().find_map(|effect| match effect {
+            Effect::ArmDeadlineAt { run: R, at } => {
+                Some(at.duration_since(tokio::time::Instant::now()))
+            }
+            _ => None,
+        })
+    };
+    let began = |core: &mut Coordinator| {
+        core.handle(Input::Engine {
+            key: key(1),
+            event: TurnEvent::Began,
+        })
+        .expect("current")
+    };
+    for (kind, waits) in [
+        (
+            ConnectionKind::LocalChat,
+            Some(crate::connections::local::FIRST_OUTPUT + WALL_CLOCK),
+        ),
+        (ConnectionKind::AnthropicKey, None),
+    ] {
+        let mut core = turn_after(vec![kind_ready(kind, 5)]);
+        let effects = core.handle(built_on(kind, "haiku")).expect("current");
+        assert!(
+            effects
+                .iter()
+                .any(|effect| matches!(effect, Effect::StartEngine { .. }))
+        );
+        assert_eq!(armed(effects), waits, "{kind:?}");
+        assert_eq!(armed(began(&mut core)), waits.map(|_| WALL_CLOCK));
+        assert_eq!(armed(began(&mut core)), None, "only the first output");
+    }
+}
+
 /// A local route takes no picture with every switch on, even ready with an image model, while
 /// the same model on `ChatGPT` does.
 #[test]
@@ -1426,6 +1496,27 @@ fn a_local_round_that_ends_untold_is_unfinished_never_retried() {
             .map(|error| error.key()),
         Some(kumochi_protocol::message::ErrorKey::LocalUnfinished)
     );
+}
+
+/// A local server that can't be reached for a later round already had the turn in the first, so only
+/// the first says it was never reached.
+#[test]
+fn only_a_first_round_says_the_local_server_was_not_reached() {
+    let core = Coordinator::new(ThreadId(1), ThreadId(3), RunId(9), Vec::new());
+    for (round, expected) in [
+        (1, ErrorKey::LocalNotAnswering),
+        (2, ErrorKey::LocalUnfinished),
+    ] {
+        let unreached = Finish::Failed(EngineFailure::Local(
+            crate::connections::local::Failure::Unreachable,
+        ));
+        let reason = core.round_reason(BuildKey { round, ..key(1) }, unreached);
+        assert_eq!(
+            reason.map(|reason| reason.key()),
+            Some(expected),
+            "round {round}"
+        );
+    }
 }
 
 /// A Claude Code round that ends without its own reason still tells the shell it failed, so the
@@ -1480,7 +1571,7 @@ fn a_shipped_local_route_takes_no_picture_even_when_ready_with_an_image_model() 
                 connection: ConnectionTag(5),
                 models: vec![info("haiku")],
                 trusted_draw: false,
-                images: vec![haiku.clone()],
+                images: Some(vec![haiku.clone()]),
             }),
         ))
         .expect("never stale");
@@ -1579,9 +1670,111 @@ fn a_local_send_goes_only_to_a_model_its_server_offers_now() {
             connection: ConnectionTag(5),
             models: vec![info("other")],
             trusted_draw: false,
-            images: Vec::new(),
+            images: Some(Vec::new()),
         }),
     ))
     .expect("never stale");
     assert!(!core.offered(on(local, 5), Some("haiku"), None));
+}
+
+/// What a catalog tells the shell of which models take an image: only listed models the route's
+/// switch and fresh fact allow, unknown while the listing or fact can't say, and a kind owed only
+/// when its availability or the switches change. Mutations: owe nothing, owe an unchanged answer,
+/// keep an unlisted model, ignore the switch, or answer "none" instead of unknown.
+#[test]
+fn each_catalogs_image_answer_is_picture_models_and_unknown_while_it_cant_say() {
+    use crate::coordinator::PictureRoutes;
+
+    let slugs = |slugs: &[&str]| -> Vec<ModelSlug> {
+        slugs
+            .iter()
+            .map(|slug| ModelSlug::new(slug).expect("valid"))
+            .collect()
+    };
+    let infos =
+        |slugs: &[&str]| -> Vec<ModelInfo> { slugs.iter().map(|slug| info(slug)).collect() };
+    let ready = |kind, models: &[&str], images: Option<&[&str]>| {
+        Input::Engines(
+            kind,
+            Availability::Ready(Ready {
+                connection: ConnectionTag(7),
+                models: infos(models),
+                trusted_draw: false,
+                images: images.map(slugs),
+            }),
+        )
+    };
+    let mut core = Coordinator::new(ThreadId(1), ThreadId(3), RunId(9), Vec::new());
+    core.set_pictures(PictureRoutes::new(false, true));
+    assert_eq!(
+        core.take_image_models().len(),
+        4,
+        "a switch change owes every kind"
+    );
+    assert_eq!(core.take_image_models(), []);
+
+    core.handle(ready(
+        ConnectionKind::ChatGpt,
+        &["a", "b"],
+        Some(&["b", "unlisted"]),
+    ))
+    .expect("never stale");
+    assert_eq!(core.take_image_models(), [ConnectionKind::ChatGpt]);
+    assert_eq!(
+        core.image_models(ConnectionKind::ChatGpt, &infos(&["a", "b"])),
+        Some(slugs(&["b"]))
+    );
+    assert_eq!(
+        core.image_models(ConnectionKind::ChatGpt, &infos(&["b", "z"])),
+        None,
+        "a model the listing doesn't hold has no answer"
+    );
+    assert_eq!(core.image_models(ConnectionKind::ChatGpt, &[]), None);
+    core.handle(ready(
+        ConnectionKind::ChatGpt,
+        &["a", "b"],
+        Some(&["b", "unlisted"]),
+    ))
+    .expect("never stale");
+    assert_eq!(core.take_image_models(), [], "the same answer is owed once");
+
+    core.handle(ready(ConnectionKind::AnthropicKey, &["c"], Some(&["c"])))
+        .expect("never stale");
+    core.handle(ready(ConnectionKind::ClaudeCode, &["d", "e"], Some(&["e"])))
+        .expect("never stale");
+    assert_eq!(
+        core.take_image_models(),
+        [ConnectionKind::AnthropicKey, ConnectionKind::ClaudeCode]
+    );
+    assert_eq!(
+        core.image_models(ConnectionKind::AnthropicKey, &infos(&["c"])),
+        Some(Vec::new()),
+        "a route whose switch is off takes none"
+    );
+    assert_eq!(
+        core.image_models(ConnectionKind::ClaudeCode, &infos(&["d", "e"])),
+        Some(slugs(&["e"]))
+    );
+
+    core.handle(Input::Engines(
+        ConnectionKind::ChatGpt,
+        Availability::Unavailable(sign_in()),
+    ))
+    .expect("never stale");
+    core.handle(ready(ConnectionKind::ClaudeCode, &["d", "e"], None))
+        .expect("never stale");
+    assert_eq!(
+        core.take_image_models(),
+        [ConnectionKind::ChatGpt, ConnectionKind::ClaudeCode]
+    );
+    assert_eq!(
+        core.image_models(ConnectionKind::ChatGpt, &infos(&["a", "b"])),
+        None,
+        "unknown, never none"
+    );
+    assert_eq!(
+        core.image_models(ConnectionKind::ClaudeCode, &infos(&["d", "e"])),
+        None,
+        "an unconfirmed fact is unknown, never none"
+    );
 }

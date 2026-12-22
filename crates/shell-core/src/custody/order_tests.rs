@@ -676,7 +676,9 @@ impl World {
                 };
                 let facts = self.facts(Some(WORKING));
                 let before = format!("{:?}", self.c);
-                let pressed = self.c.confirm(self.editors[i].source, &offer, &facts);
+                let pressed = self
+                    .c
+                    .confirm(self.editors[i].source, &offer, Kind::Plain, &facts);
                 if matches!(pressed, Pressed::Send(_)) {
                     self.offer = None;
                 }
@@ -857,7 +859,7 @@ impl World {
                     _ => {}
                 }
                 let returns =
-                    matches!(step, Step::Fail(End::SignIn | End::Unkept)) && !entry.canned;
+                    matches!(step, Step::Fail(End::Unsent | End::Unkept)) && !entry.canned;
                 let told = self.c.heard(event);
                 if returns {
                     self.ledger
@@ -1214,7 +1216,7 @@ fn a_named_claim_survives_every_short_order() {
     prefix.extend([Step::Name, Step::Type(Ed::First)]);
     let alphabet = [
         Step::Reply,
-        Step::Fail(End::SignIn),
+        Step::Fail(End::Unsent),
         Step::Fail(End::Other),
         Step::Press(Ed::Latest),
         Step::Refuse,
@@ -1308,7 +1310,7 @@ fn a_new_tasks_claim_survives_every_short_order() {
         Step::Name,
         Step::Refuse,
         Step::Fail(End::Unkept),
-        Step::Fail(End::SignIn),
+        Step::Fail(End::Unsent),
         Step::Reply,
         Step::Lose,
         Step::Type(Ed::Latest),

@@ -8,6 +8,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+bytemuck.workspace = true
 kumochi-protocol.workspace = true
 kumochi-scene.workspace = true
 kumochi-shell-core.workspace = true
@@ -70,7 +71,9 @@ objc2-app-kit = { version = "=0.3.2", default-features = false, features = [
     "objc2-quartz-core",
     "NSApplication",
     "NSColor",
+    "NSEvent",
     "NSGraphics",
+    "NSGraphicsContext",
     "NSPanel",
     "NSResponder",
     "NSView",

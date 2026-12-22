@@ -12,9 +12,14 @@ arc-swap = "1"
 async-channel = "2"
 fluent-bundle.workspace = true
 kumochi-attach-seal.workspace = true
+kumochi-process.workspace = true
 kumochi-protocol.workspace = true
 kumochi-scene.workspace = true
+kumochi-svg-draw.workspace = true
 roxmltree = { version = "0.21", default-features = false, features = ["std"] }
+# The parsers of the renderer pinned in crates/svg-draw, so the SVG check reads what it reads.
+simplecss = "0.2.2"
+svgtypes = "0.16.1"
 thiserror.workspace = true
 tracing.workspace = true
 tracing-appender.workspace = true
@@ -99,7 +104,6 @@ objc2-core-graphics = { version = "=0.3.2", default-features = false, features =
 
 [target.'cfg(windows)'.dependencies]
 keyring.workspace = true
-kumochi-process.workspace = true
 kumochi-storage = { path = "../storage" }
 windows = { version = "0.62", features = [
     "Wdk_Storage_FileSystem",

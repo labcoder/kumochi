@@ -226,7 +226,8 @@ impl Coordinator {
             {
                 text.push_str(&delta);
             }
-            TurnEvent::TextClosed
+            TurnEvent::Began
+            | TurnEvent::TextClosed
             | TurnEvent::TextOpened(_)
             | TurnEvent::OutputItem { .. }
             | TurnEvent::KeyCall { .. }

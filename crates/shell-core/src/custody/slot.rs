@@ -13,7 +13,8 @@ use super::{Answer, EditorId, Field, Gen, Kind, SlotKey, Source, Write, WriteId}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Why {
     NotSent,
-    /// The pair closed before the brain answered; it may have kept the turn.
+    /// The pair closed before the brain answered, or the model server on this computer failed when
+    /// it may have had the turn.
     DeliveryUnknown,
 }
 
@@ -23,8 +24,11 @@ pub enum End {
     Done,
     /// Refused before the brain kept the turn (`UNKEPT`): a New thread was never made.
     Unkept,
-    /// A sign-in failure before answering (`RECONNECT`); the turn may already be stored.
-    SignIn,
+    /// A sign-in failure, or a local server never reached, before answering (`RECONNECT`); the turn
+    /// may already be stored.
+    Unsent,
+    /// A local server failure before answering (`UNPROVEN`); the server may already have the turn.
+    Unproven,
     /// Any other end: the run, or its Retry, owns what follows.
     Other,
 }
@@ -114,6 +118,8 @@ struct Reserved {
     /// The pressing field's words, when it left at exactly the pressed source, with the
     /// generation the leave left the slot at: they refill the field only while it stands.
     left: Option<(Content, Gen)>,
+    /// What the field would send changed since the press, so its permit may not be spent.
+    recalled: bool,
 }
 
 #[derive(Clone)]
@@ -514,11 +520,23 @@ impl Slot {
             kind,
             field,
             left: None,
+            recalled: false,
         });
     }
 
     pub(super) fn reserved(&self) -> Option<u64> {
         self.reserved.as_ref().map(|r| r.id)
+    }
+
+    /// Recalls the permit of a press made from a field; a canned press has its own words.
+    pub(super) fn recall(&mut self) {
+        if let Some(reserved) = self.reserved.as_mut().filter(|r| r.source.is_some()) {
+            reserved.recalled = true;
+        }
+    }
+
+    pub(super) fn recalled(&self, permit: u64) -> bool {
+        (self.reserved.as_ref()).is_some_and(|r| r.id == permit && r.recalled)
     }
 
     /// The pair of the permit that reserves the slot.
@@ -527,12 +545,17 @@ impl Slot {
     }
 
     /// Whether a permit on `pair` reserves the slot, and if so whether it holds a left field's
-    /// words, and the field that pressed.
-    pub(super) fn reserved_on(&self, pair: u64) -> Option<(bool, Field)> {
+    /// words, the field that pressed and what it sends.
+    pub(super) fn reserved_on(&self, pair: u64) -> Option<(bool, Field, Kind)> {
         self.reserved
             .as_ref()
             .filter(|r| r.pair == pair)
-            .map(|r| (r.left.is_some(), r.field))
+            .map(|r| (r.left.is_some(), r.field, r.kind))
+    }
+
+    /// Whether a permit for an attached image on `pair` reserves the slot.
+    pub(super) fn sends_image(&self, pair: u64) -> bool {
+        (self.reserved.as_ref()).is_some_and(|r| r.pair == pair && r.kind == Kind::Attached)
     }
 
     /// Link took the permit's frame: spends the generation it was pressed at, returning the write

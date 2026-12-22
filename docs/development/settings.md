@@ -156,7 +156,11 @@ A current link refusal also returns a dock rollback as soon as the optimistic ch
 so native placement doesn't wait for a settings snapshot that can be lost on disconnect.
 
 **Model** (`shell-core/settings/model.rs`): Presence hands each `DataToShell::Models` catalog to
-the settings model, which keeps one per connection and drops them on disconnect. Core presents
+the settings model, which keeps one per connection and drops them on disconnect.
+`set_image_models` keeps the image answer that came with a catalog, and `takes_images` says
+whether a choice's model takes an image: `None`, unknown, when that connection's newest catalog
+doesn't say, and after a disconnect. NativeShell hands the answer over; nothing reads it yet, the
+image picker will (OSC-857). Core presents
 the offered catalogs in a fixed order (ChatGPT, Anthropic API key, Claude Code) and preserves each
 catalog's model ranking. It checks the newest queued or saved choice by connection and slug, so
 moving rows or showing the same slug on two connections doesn't change what's checked. General
@@ -459,6 +463,7 @@ than growing the window with the text. The existing Settings content region owns
 | `onboarding_from` | `welcome`, `language`, `greeting`, `your_name`, `accounts`, `permissions`, `voice`, `shortcut` or `ready` | absent or invalid: `welcome` |
 | `max_frame_rate` | 30, 60, 72, 120 or 144, or absent | absent (Automatic) |
 | `default_model` | a table: `connection` (`ChatGpt`, `ClaudeCode` or `AnthropicKey`; absent means `ChatGpt`), `model` (a model slug) and `effort` (`Low` to `Max`, any case), or absent | absent until a catalog is read, or until Claude Code is the only connection |
+| `local_server` | a table: `endpoint` (`127.0.0.1:<port>` or `[::1]:<port>`), `model` (the id the server lists, up to 1,024 bytes) and `pictures` (a table: the `endpoint` and `model` the yes was given for; absent means no), or absent | absent |
 | `dock_position` | `top_left`, `top_center`, `top_right`, `middle_left`, `center`, `middle_right`, `bottom_left`, `bottom_center`, `bottom_right`, or an along-edge table | `top_center` |
 | `show_in_taskbar` | boolean | `false` |
 | `[appearance] look` | `match_system`, `dusk` or `day` | `match_system` |
@@ -557,6 +562,24 @@ without its own saved choice a typed run ends with `ModelUnavailable` and Open S
 `SignInNeeded` while signed out, as it does while `config.toml` is unreadable; a hold ends with
 `ChoiceChanged` after recognition (`NoConnection` when no account is ready), and title and summary jobs stop quietly. An invalid
 `default_model` is never rewritten; remove the key to reset it.
+
+`local_server` is the model server on this computer the user saved. The brain checks it as it
+starts, after each save and when asked again, and never while `LOCAL_CHAT` is off (see
+[engines](engines.md#the-local-servers-check)). Nothing else names the server: choices and tasks
+carry a name worked out from that endpoint and model, so changing either one, here or by hand, makes
+it another server, and changing it back makes it the same one again.
+`pictures` is the user's yes to sending screenshots to this server, whose model they say can read
+them. It holds the `endpoint` and `model` it was given for and counts only while both equal the
+table's own; putting an edited one back makes it count again. It's separate from `show_screen`, which
+still decides whether the screen's picture is taken at all. A table whose endpoint or model is missing
+or isn't readable names no server and stays on disk.
+
+`SetLocalServer(Some(LocalServer { address, model, pictures }))` appends tag 24 and saves the table,
+and `None` removes it. The address is a `LoopbackAddress`, so a message naming any other host, or a
+port of zero, doesn't decode. Once the file is written the brain checks the saved server; a removed one
+is retired in the same step. While `LOCAL_CHAT` is off a save is refused as `LocalOff` and nothing is
+written, though a removal still works. `CheckLocalServer` appends tag 25: it checks the saved server
+again and writes nothing. No screen sends either yet.
 
 **Names** follow one rule, checked by `AssistantName` and `UserName` in `crates/protocol` on
 both sides: trimmed, 1–24 Unicode scalar values, one line, with no control characters and no

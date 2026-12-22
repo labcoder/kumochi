@@ -204,6 +204,10 @@ pub struct Presenter {
     display: Option<ScreenDisplay>,
     /// A stored drawing shown again from history, never a mirrored scene.
     preview: Option<preview::Preview>,
+    /// When another app was last seen to come forward: what was on screen by then goes.
+    switched: Option<Instant>,
+    /// A listed card's dismissal the brain may still ignore.
+    dismissal: Option<dismiss::Dismissal>,
     /// This presenter's dropper liveness in tests; `None` asks the process-wide dropper.
     #[cfg(any(test, feature = "test-support"))]
     dropper: Option<bool>,
@@ -244,6 +248,8 @@ impl Presenter {
             listening: false,
             display: None,
             preview: None,
+            switched: None,
+            dismissal: None,
             #[cfg(any(test, feature = "test-support"))]
             dropper: None,
         }
@@ -431,6 +437,7 @@ impl Presenter {
                         .ok_or(Broken::Window)?;
                     self.held.push_back((frame, bytes, disposition));
                 }
+                self.dismiss_again(&mut out);
             }
             Ok(_) | Err(_) => {}
         }

@@ -1837,11 +1837,11 @@ mod detail {
             matches!(
                 panel.controls.try_recv(),
                 Ok(ControlToBrain::ReadModel {
-                    request: 4,
+                    request: 1,
                     thread: ThreadId(1)
                 })
             ),
-            "Kumo's model read retries after three setup settles without a control recorder"
+            "Kumo's model read is queued once, from before the first settle"
         );
         assert!(panel.controls.is_empty());
         type_and_submit(

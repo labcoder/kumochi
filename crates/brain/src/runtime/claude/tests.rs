@@ -52,7 +52,7 @@ async fn a_claude_generation_change_after_the_picture_commit_rebuilds_without_th
             display_name: ModelName::new("Haiku").unwrap(),
             supported_efforts: EffortSet::new([Effort::Low]),
         }],
-        images: vec![slug],
+        images: Some(vec![slug]),
         trusted_draw: false,
     };
     let picture = Screen::Picture(
@@ -76,7 +76,7 @@ async fn a_claude_generation_change_after_the_picture_commit_rebuilds_without_th
         text: "words".into(),
         screen: Some(HeldScreen::Attached),
         local_default: crate::config::DefaultIntent::Other,
-        local: None,
+        local: Err(kumochi_protocol::message::ErrorKey::LocalOff.into()),
         replaced: None,
         generation: None,
     }));
@@ -1412,9 +1412,10 @@ impl Pipe {
                 match kumochi_protocol::frame::decode(&bytes[kumochi_protocol::frame::HEADER_LEN..])
                     .expect("a data frame")
                 {
-                    DataToShell::Models {
+                    kumochi_protocol::message::DataToShell::Models {
                         connection: ConnectionKind::ClaudeCode,
                         models,
+                        ..
                     } => Some(models),
                     _ => None,
                 }

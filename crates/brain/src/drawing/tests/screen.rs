@@ -560,6 +560,32 @@ fn a_screen_call_s_native_item_keeps_its_records_without_boxes() {
 }
 
 #[test]
+fn a_closed_screen_call_without_end_keeps_the_mark_and_redacts_its_box() {
+    let args = format!(
+        r#"{{"records":[{},{{"step":{{"put":[{{"callout":{{"id":"note","target":{{"box":[21,32,43,54]}},"text":"keep this"}}}}]}}}}]}}"#,
+        screen_begin("marks", "")
+    );
+    let stored = arguments(&stored_item(draw_item(&args)));
+    let records = stored["records"].as_array().expect("records");
+    assert_eq!(records.len(), 2);
+    assert!(records[1]["step"].get("id").is_none());
+    let callout = &records[1]["step"]["put"][0]["callout"];
+    assert_eq!(callout["target"], json!({"box":[0.0, 0.0, 1.0, 1.0]}));
+    assert_eq!(callout["text"], "keep this");
+
+    let args = format!(
+        r#"{{"records":[{},{{"step":{{"id":"s1","put":[{{"highlight":{{"id":"m","target":{{"box":[917.375,300,50,40]}},"style":"box"}}}}]}}}}]}}"#,
+        screen_begin("marks", "")
+    );
+    let stored = arguments(&stored_item(draw_item(&args)));
+    assert_eq!(stored["records"][1]["step"]["id"], "s1");
+    assert_eq!(
+        stored["records"][1]["step"]["put"][0]["highlight"]["target"],
+        json!({"box":[0.0, 0.0, 1.0, 1.0]})
+    );
+}
+
+#[test]
 fn other_items_and_overlay_calls_are_stored_as_they_came() {
     let overlay = String::from_utf8(args("card", &[text("a", "x")])).expect("JSON");
     let item = draw_item(&overlay);
@@ -783,7 +809,7 @@ fn a_screen_call_waiting_on_its_lookup_its_layout_or_its_write_when_sharing_goes
                     &mut both,
                     Output {
                         effects: off.effects.clone(),
-                        calls: Vec::new(),
+                        ..Output::default()
                     },
                 );
                 (off, store.settle(&mut drawing, both))
@@ -824,7 +850,7 @@ fn a_held_screen_scene_s_step_being_written_when_sharing_goes_off_shows_nothing(
         &mut both,
         Output {
             effects: off.effects.clone(),
-            calls: Vec::new(),
+            ..Output::default()
         },
     );
     let settled = store.settle(&mut drawing, both);
@@ -973,7 +999,7 @@ fn a_skipped_scene_s_step_being_written_settles_into_its_one_result_and_shows_no
                 &mut both,
                 Output {
                     effects: out.effects.clone(),
-                    calls: Vec::new(),
+                    ..Output::default()
                 },
             );
         }
@@ -1106,8 +1132,7 @@ fn a_mixed_or_forbidden_screen_call_is_stored_with_no_records() {
         ],
         vec![OVERLAY.to_owned(), mark.clone(), WRITTEN.to_owned()],
         vec![screen.clone(), mark.clone(), WRITTEN.to_owned()],
-        vec![screen.clone(), END.to_owned(), mark.clone(), END.to_owned()],
-        vec![screen.clone(), mark],
+        vec![screen.clone(), END.to_owned(), mark, END.to_owned()],
         vec![END.to_owned()],
     ];
     envelopes.extend(

@@ -5,8 +5,8 @@ use std::fmt;
 
 use kumochi_protocol::message::{
     AssistantName, ConnectionKind, DockPosition, ErrorKey, HelpError, HelpInstructions,
-    MaxFrameRate, MicrophoneId, ModelChoice, ModelInfo, NameError, OnboardingStep, SettingsOp,
-    SettingsView, SttUnload, UserError, UserName, VoiceView,
+    MaxFrameRate, MicrophoneId, ModelChoice, ModelInfo, ModelSlug, NameError, OnboardingStep,
+    SettingsOp, SettingsView, SttUnload, UserError, UserName, VoiceView,
 };
 use kumochi_protocol::voice::VoicePart;
 
@@ -269,6 +269,8 @@ pub struct Settings {
     appearance_send_failed: Option<AppearanceChange>,
     /// Each catalog on offer, in picker order.
     models: Vec<(ConnectionKind, Vec<ModelInfo>)>,
+    /// Each connection's models that take an image, where the brain has said; unknown elsewhere.
+    image_models: Vec<(ConnectionKind, Vec<ModelSlug>)>,
     /// The newest default model sent and not yet answered.
     model_queued: Option<ModelChoice>,
 }
@@ -1156,6 +1158,7 @@ impl Settings {
         self.quit_warning_answer = None;
         self.quit_warning_error = None;
         self.models.clear();
+        self.image_models.clear();
         self.model_queued = None;
         self.assistant.saving = false;
         self.user.saving = false;

@@ -38,12 +38,10 @@ pub(super) enum ScreenPart {
     /// A screen hold before its release: nothing captured, no lease and no ticket.
     Armed,
     /// A screen hold's capture from its release. `generation` is the worker that captured, once
-    /// one answered; `lease` is the shell's exclusion lease over the capture. `stop` tells the
-    /// hold's task that the part closed. `until` is its ticket's deadline, which also bounds how
-    /// long the hold's words wait for its picture.
+    /// one answered. `stop` tells the hold's task that the part closed. `until` is its ticket's
+    /// deadline, which also bounds how long the hold's words wait for its picture.
     Capturing {
         generation: Option<Generation>,
-        lease: LeaseGeneration,
         stop: Arc<AtomicBool>,
         until: Instant,
     },
@@ -84,16 +82,18 @@ pub(super) enum Outcome {
     Sealed(ScreenContext),
     /// The worker's answer, or the loss, that ended the task.
     Closed(Closed),
+    /// The worker's release or confirmed exit after a pre-`Held` cancellation.
+    Retired,
     /// The worker's system can't capture the display; the part closes `NotReady` and the brain
     /// remembers it until it restarts, across shell reconnects.
     Unsupported,
 }
 
-#[derive(PartialEq, Eq)]
 pub(super) enum ScreenAcceptance {
     None,
-    ExpiredHeld,
+    Held,
     Sealed,
+    Closed,
 }
 
 impl std::fmt::Debug for ScreenEvent {
@@ -102,6 +102,7 @@ impl std::fmt::Debug for ScreenEvent {
             Outcome::Held => "Held",
             Outcome::Sealed(_) => "Sealed",
             Outcome::Closed(_) => "Closed",
+            Outcome::Retired => "Retired",
             Outcome::Unsupported => "Unsupported",
         };
         f.debug_struct("ScreenEvent")
@@ -120,7 +121,69 @@ pub(super) struct Aim {
     pub(super) ink: ReleaseInk,
 }
 
+pub(super) struct Publication {
+    key: HoldKey,
+    lease: LeaseGeneration,
+    deadline: CaptureDeadline,
+    end: PublicationEnd,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum PublicationEnd {
+    Raw,
+    Seal,
+    CancelledBeforeRaw,
+    CancelledAfterRaw,
+}
+
+impl Publication {
+    pub(super) fn new(
+        key: HoldKey,
+        lease: LeaseGeneration,
+        deadline: CaptureDeadline,
+        end: PublicationEnd,
+    ) -> Self {
+        Self {
+            key,
+            lease,
+            deadline,
+            end,
+        }
+    }
+
+    fn failure(&self) -> ControlToShell {
+        ControlToShell::CaptureFailed {
+            capture_for: CaptureFor::Gesture(self.key.gesture),
+            reason: CaptureFailure::Unavailable,
+        }
+    }
+}
+
 impl super::Holds {
+    pub(super) fn publication_deadline(&self) -> Option<Instant> {
+        self.publication.as_ref().map(|publication| {
+            if matches!(publication.end, PublicationEnd::CancelledAfterRaw) {
+                Instant::now()
+            } else {
+                publication.deadline.until + EXCLUSION_LEASE - MAX_TTL
+            }
+        })
+    }
+
+    pub(super) fn publication_due(&mut self) -> Option<ControlToShell> {
+        self.publication_deadline()
+            .filter(|deadline| Instant::now() >= *deadline)?;
+        let publication = self.publication.take()?;
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|hold| hold.key == publication.key)
+        {
+            self.retire_waiting();
+        }
+        Some(publication.failure())
+    }
+
     /// Starts the pending hold `key`'s screen part on `aim` from `Armed`. A hold that isn't
     /// pending, isn't armed, has no worker client, or on a platform that can't capture a display
     /// gets none.
@@ -131,7 +194,7 @@ impl super::Holds {
         lease: LeaseGeneration,
         deadline: CaptureDeadline,
     ) -> bool {
-        if self.typed.capturing() {
+        if self.publication.is_some() || self.typed.capturing() {
             return false;
         }
         let (Some(client), Some(hold)) = (&self.screen, &mut self.pending) else {
@@ -141,9 +204,13 @@ impl super::Holds {
             return false;
         }
         let stop = Arc::<AtomicBool>::default();
+        let end = match &aim.ink {
+            ReleaseInk::Visible(ink) if !ink.path.points().is_empty() => PublicationEnd::Seal,
+            _ => PublicationEnd::Raw,
+        };
+        self.publication = Some(Publication::new(key, lease, deadline, end));
         hold.screen = ScreenPart::Capturing {
             generation: None,
-            lease,
             stop: Arc::clone(&stop),
             until: deadline.until,
         };
@@ -219,22 +286,28 @@ impl super::Holds {
         };
         let expired = Closed::Refused(Refusal::Expired);
         match outcome {
-            Outcome::Held if holder.is_none() && deadline.is_live(self.screen_time_left) => {
+            Outcome::Held
+                if holder.is_none()
+                    && generation.is_some()
+                    && deadline.is_live(self.screen_time_left) =>
+            {
                 *holder = generation;
+                return ScreenAcceptance::Held;
             }
             Outcome::Held if holder.is_none() => {
                 stop.store(true, Ordering::SeqCst);
                 hold.screen = ScreenPart::Closed(class(expired));
                 retire(self.screen.as_ref(), key, generation);
-                return ScreenAcceptance::ExpiredHeld;
+                return ScreenAcceptance::Closed;
             }
-            Outcome::Held => {}
-            _ if *holder != generation => {}
+            Outcome::Held | Outcome::Retired => return ScreenAcceptance::None,
+            _ if *holder != generation => return ScreenAcceptance::None,
             Outcome::Sealed(context) if deadline.is_live(self.screen_time_left) => {
                 tracing::info!("hold screen part sealed");
                 hold.screen = ScreenPart::Ready(context);
                 return ScreenAcceptance::Sealed;
             }
+            Outcome::Closed(Closed::Lost(_)) if generation.is_none() => self.retire_waiting(),
             Outcome::Sealed(_) | Outcome::Closed(Closed::Refused(Refusal::Expired)) => {
                 tracing::info!(closed = ?expired, "hold screen part closed");
                 hold.screen = ScreenPart::Closed(class(expired));
@@ -252,7 +325,47 @@ impl super::Holds {
                 hold.screen = ScreenPart::Closed(ScreenClass::NotReady);
             }
         }
-        ScreenAcceptance::None
+        ScreenAcceptance::Closed
+    }
+
+    pub(super) fn screen_answer(
+        &mut self,
+        event: ScreenEvent,
+    ) -> (ScreenAcceptance, Option<ControlToShell>) {
+        let key = event.key;
+        let capture_ended = match event.outcome {
+            Outcome::Held => event.generation.is_some(),
+            Outcome::Closed(Closed::Lost(_)) | Outcome::Sealed(_) => false,
+            Outcome::Closed(_) | Outcome::Unsupported => event.generation.is_none(),
+            Outcome::Retired => true,
+        };
+        let accepted = self.screen_event(event);
+        let terminal = self
+            .publication
+            .take_if(|publication| {
+                if CaptureKey::Hold(publication.key) != key {
+                    return false;
+                }
+                match publication.end {
+                    PublicationEnd::Raw => {
+                        matches!(accepted, ScreenAcceptance::Held | ScreenAcceptance::Closed)
+                    }
+                    PublicationEnd::Seal => matches!(
+                        accepted,
+                        ScreenAcceptance::Sealed | ScreenAcceptance::Closed
+                    ),
+                    PublicationEnd::CancelledBeforeRaw => capture_ended,
+                    PublicationEnd::CancelledAfterRaw => true,
+                }
+            })
+            .map(|publication| match (publication.end, &accepted) {
+                (PublicationEnd::Raw, ScreenAcceptance::Held)
+                | (PublicationEnd::Seal, ScreenAcceptance::Sealed) => ControlToShell::CaptureDone {
+                    capture_for: key.capture_for(),
+                },
+                _ => publication.failure(),
+            });
+        (accepted, terminal)
     }
 
     /// Closes the pending hold's screen part for a hold that ends without a run.
@@ -280,19 +393,18 @@ impl super::Holds {
         }
     }
 
-    /// Closes the pending part when its own lease lapsed before its frame was captured: a frame
-    /// taken later can't be said to exclude our windows. Any other lapse isn't the part's.
     pub(super) fn lease_lapsed(&mut self, lapsed: LeaseGeneration) -> bool {
-        let ours = self.pending.as_ref().is_some_and(|hold| {
-            matches!(
-                hold.screen,
-                ScreenPart::Capturing { generation: None, lease, .. } if lease == lapsed
-            )
-        });
-        if ours {
+        let Some(publication) = self.publication.as_ref().filter(|p| p.lease == lapsed) else {
+            return false;
+        };
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|hold| hold.key == publication.key)
+        {
             self.retire_waiting();
         }
-        ours
+        true
     }
 
     /// What the pending hold's screen part hands its run. A part still capturing closes first, and
@@ -335,7 +447,21 @@ impl super::Holds {
         let generation = *generation;
         tracing::info!(closed = "still waiting", "hold screen part closed");
         hold.screen = ScreenPart::Closed(ScreenClass::NotReady);
-        retire(self.screen.as_ref(), CaptureKey::Hold(hold.key), generation);
+        let key = CaptureKey::Hold(hold.key);
+        let report = self
+            .publication
+            .as_mut()
+            .filter(|p| p.key == hold.key)
+            .and_then(|p| {
+                if generation.is_some() {
+                    p.end = PublicationEnd::CancelledAfterRaw;
+                    None
+                } else {
+                    p.end = PublicationEnd::CancelledBeforeRaw;
+                    Some((self.screen_events.clone(), p.deadline))
+                }
+            });
+        retire_frame(self.screen.as_ref(), key, generation, report);
     }
 }
 
@@ -401,9 +527,15 @@ impl crate::runtime::Brain {
             _ => return Ok(()),
         };
         self.holds.typed.seen(lease);
-        if self.holds.pending.as_ref().is_some_and(|hold| {
-            hold.key == key && matches!(hold.screen, ScreenPart::Capturing { .. })
-        }) {
+        if self
+            .holds
+            .publication
+            .as_ref()
+            .is_some_and(|p| p.key == key)
+            || self.holds.pending.as_ref().is_some_and(|hold| {
+                hold.key == key && matches!(hold.screen, ScreenPart::Capturing { .. })
+            })
+        {
             tracing::info!("hold screen release dropped");
             return Ok(());
         }
@@ -497,7 +629,8 @@ impl crate::runtime::Brain {
         &self,
         recipient: Option<(ConnectionKind, &ModelSlug)>,
     ) -> ScreenHolds {
-        self.picture_gate(
+        crate::runtime::screen_gate::picture_gate(
+            &self.coordinator,
             recipient,
             self.holds.can_capture_display(),
             self.show_screen_enabled(),
@@ -581,22 +714,48 @@ pub(super) fn retire(
     key: CaptureKey,
     holder: Option<Generation>,
 ) {
+    retire_frame(client, key, holder, None);
+}
+
+fn retire_frame(
+    client: Option<&Arc<HoldClient>>,
+    key: CaptureKey,
+    holder: Option<Generation>,
+    report: Option<(mpsc::Sender<ScreenEvent>, CaptureDeadline)>,
+) {
     // No runtime means the brain is shutting down, and its job ends the worker.
     let (Some(client), Ok(runtime)) = (client, tokio::runtime::Handle::try_current()) else {
         return;
     };
     let client = Arc::clone(client);
-    drop(runtime.spawn(async move { release(&client, key, holder).await }));
+    drop(runtime.spawn(async move {
+        if release(&client, key, holder).await
+            && let Some((events, deadline)) = report
+            && events
+                .send(ScreenEvent {
+                    key,
+                    generation: holder,
+                    deadline,
+                    outcome: Outcome::Retired,
+                })
+                .await
+                .is_err()
+        {
+            tracing::debug!("a screen retirement answer came after its brain");
+        }
+    }));
 }
 
-async fn release(client: &HoldClient, key: CaptureKey, holder: Option<Generation>) {
+async fn release(client: &HoldClient, key: CaptureKey, holder: Option<Generation>) -> bool {
     if client
         .retire(key.into(), holder, Instant::now() + MAX_TTL)
         .await
         .is_err()
     {
         tracing::debug!("a held screen frame's release wasn't shown");
+        return false;
     }
+    true
 }
 
 /// How an answer that isn't the one asked for ends the part. A system that can't capture is told

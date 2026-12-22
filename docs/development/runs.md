@@ -57,7 +57,9 @@ connection's id cannot be reused before the new view arrives.
 
 The shell also retains the submitted text until its named run ends. A named Failed state
 with SessionEnded, AccountRefused, SignInNeeded, ConnectionNeeded, ClaudeCodeSignedOut,
-AnthropicKeyRejected or RenewalUnconfirmed returns that text once before Answering, only while its captured selection revision and
+AnthropicKeyRejected or RenewalUnconfirmed, or with a failure of the model server on this computer
+(LocalNotAnswering, LocalModelGone, LocalMoved, LocalUnfinished, LocalRefused or LocalUnreadable),
+returns that text once before Answering, only while its captured selection revision and
 thread still match the current input target. So do ConfigUnreadable and LocalOff, which the brain
 answers before it keeps a turn; their run's thread was never made, so a New target it named is New
 again once no turn sent to that thread still waits for an answer. A run stopped before the
@@ -65,7 +67,11 @@ refusal still gets the key, so New returns without the stopped text or a notice.
 input; even whitespace is a newer draft. No frame resends a turn automatically. General
 account errors and ordinary composer turn refusals cannot restore text. A pre-run refusal of a
 confirmed task replacement can return its draft once, while that submission still owns
-the composer at the same selection and no newer turn or edit has replaced it. A Tasks card
+the composer at the same selection and no newer turn or edit has replaced it. Only LocalNotAnswering and
+LocalModelGone prove that server never had the turn; the other four answer both a turn refused
+before it was sent and one the server had read, so a claimed turn's words come back from them as
+delivery unknown. LocalNotAnswering is a run's first round only: a later round that can't connect
+ends LocalUnfinished. A Tasks card
 reply is a claimed turn, so its words come back only through custody (see Claimed turns).
 Esc, a new submit attempt, a target change, disconnect, a new brain incarnation, confirmed
 deletion, success or interruption discard the recovery content. Duplicate terminal states
@@ -644,8 +650,10 @@ These classifications have no typed reader yet, so they stay here rather than in
 
 The tools column is a ceiling, never an offer: each request's offer is built and admitted as in
 [the tool loop](#the-tool-loop). A picture switch never makes a model take pictures or skips its
-model, consent, screen grant or same-recipient checks. The adapters that own the sockets and the
-child process enforce the egress column.
+model, consent, screen grant or same-recipient checks. The coordinator's `picture_model` reads
+the current route's listed models and image support for both offers and send-side checks.
+Providers and offline fixtures publish those facts via `Ready`; none can grant a picture.
+The adapters that own the sockets and the child process enforce the egress column.
 
 ## Engines and rounds
 
@@ -916,27 +924,45 @@ in words that are true of either.
 
 ### Screen offers
 
-No product shell sends [an offer request](ipc.md#screen-holds) yet. Without one the default
-uses the standing `ScreenHolds` as before. A shell asking for per-chat offers uses
+NativeShell sends [an offer request](ipc.md#screen-holds) from its pump; GPUI never does, so it
+keeps the standing `ScreenHolds`. A shell asking for per-chat offers uses
 `screen_request_target` for observations, asks and replies. Unlike the standing hold path, it
-looks up a different model by route and slug even for the first ask. Call `observe_screen_target`
-on every target change, even between sends in one batch. `screen_ask` also observes the target,
-then queues a request only if owed. An own model asks by route and
+looks up a different model by route and slug even for the first ask. Resolve it only when
+something that can move it changed (`Runs::screen_epoch`), never on every frame or tick: a
+catalog scan per settle is not free. A settings or catalog change is such a move even when the
+runs did not change (`Runs::screen_recheck`): it can settle a target that left an ask owed with
+no timer. A read is not a move, nor is a refused one that retries at its deadline. Call
+`observe_screen_target` on every target change, even between sends in one batch, and before
+exclusion can advance a release; `screen_ask` also observes the target, then queues a request
+only if owed. A scoped Gate's control pipe admits
+only `ScreenOfferFor(None)` (`brain/src/runtime/controls.rs`), so an own-model ask is never
+sent there: `screen_ask_for::<true>` leaves the offer inert instead, and the default is still
+asked. An own model asks by route and
 slug; returning to the default asks with `None`. That request reads the brain's saved default,
 so while a default pick is saving, a correlated default target is unsettled. It drains any
 superseded answer and asks again only after the last save succeeds or is refused. A shell that
 never asks still follows its newest queued default. Unsettled, unavailable and unlisted choices
 send nothing. Neither a display name nor an effort identifies a recipient.
+While Carry on or a card borrows input for another task, NativeShell leaves the screen
+unsettled: it asks for neither the borrowed task nor the conversation still on screen.
 
 An accepted request owns the next `ScreenOfferAnswered` on that pair. `screen_answered`
-checks the pair, current target and deadline, and for `On`, its route and slug. A refused
+checks the pair, current target and deadline, and for `On`, its route and slug; it reports
+whether it accepted the reply, and only an accepted reply may clear the shown marks. A refused
 queue entry can retry after `MODEL_READ_RETRY`; a request that reached `MODEL_READ_TIME` or
 lost its target must drain before another can go. `screen_ask_due` supplies the wake for
-either timer. Reconnecting clears both the outstanding request and the answer.
+either timer, and `Runs::model_due` for a read or write the queue refused, which retries at the
+same deadline. Reconnecting clears both the outstanding request and the answer.
 
 Until answered the notice is `NotReady`, except that unsupported capture stays hidden and
 the user's switch stays authoritative. An anonymous `ScreenHolds` can't settle a request.
 Once answered, a changed offer withdraws that answer and makes another ask due. Losing the
 target or the offer ends the current hold's screen release immediately, even if the same
-model returns before dispatch, including while the screen watch starts. A label change alone
+model returns before dispatch, including while the screen watch starts. A committed
+selection change is such a loss even when the same target returns: it withdraws an answer
+and drains a request, so the next settle may ask again. A label change alone
 keeps the revision and the hold.
+
+A late, missing or stale screen offer leaves an otherwise valid hold voice only. An
+explicit task or default model write still cancels the hold itself; neither words nor a
+picture go.

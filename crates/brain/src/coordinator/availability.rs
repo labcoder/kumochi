@@ -5,9 +5,11 @@
 //! and the run ends once none is left; after, only a change to the route's own kind ends it. The
 //! model check (S4) runs once, on the first build, against the route's catalog.
 
+use std::time::Duration;
+
 use kumochi_protocol::message::{
     Action, ConnectionKind, DeliveryProof, Effort, ErrorKey, HistoryFailureCause, ModelChoice,
-    ModelInfo, ModelSlug, RunId, UserError, effective_effort,
+    ModelInfo, ModelSlug, RunId, ScreenOff, UserError, effective_effort,
 };
 
 use super::{Coordinator, Effect, SendKey, Stale};
@@ -46,8 +48,9 @@ pub struct Ready {
     /// The account's catalog; empty until it's read.
     pub(crate) models: Vec<ModelInfo>,
     /// The listed models a picture may go to: the route's own fact, fresh from its current
-    /// sign-in, which for `ChatGPT` is its account's catalog listing image input.
-    pub(crate) images: Vec<ModelSlug>,
+    /// sign-in, which for `ChatGPT` is its account's catalog listing image input. `None` while
+    /// that fact is unconfirmed, such as after a failed recheck that keeps the catalog.
+    pub(crate) images: Option<Vec<ModelSlug>>,
     /// The dev fixture answers, so its draw calls draw though no request offers the tool.
     #[cfg(any(test, debug_assertions, feature = "gate-fixture"))]
     pub(crate) trusted_draw: bool,
@@ -67,7 +70,7 @@ impl Ready {
                     .expect("the replay model has a valid name"),
                 supported_efforts: EffortSet::new([Effort::Low]),
             }],
-            images: Vec::new(),
+            images: Some(Vec::new()),
             #[cfg(any(test, debug_assertions, feature = "gate-fixture"))]
             trusted_draw: false,
         }
@@ -79,7 +82,7 @@ impl Ready {
         Self {
             connection: ConnectionTag(0),
             models: Vec::new(),
-            images: Vec::new(),
+            images: Some(Vec::new()),
             trusted_draw: true,
         }
     }
@@ -267,7 +270,40 @@ impl Coordinator {
         &self.availability[kind]
     }
 
+    /// Which of `catalog`'s models take a picture on `kind` now, in its order, by
+    /// [`Self::picture_model`] alone: what `Models` tells the shell with that catalog. `None`,
+    /// unknown, when the catalog is empty or the answer isn't known for each of its models, such
+    /// as one `kind`'s ready listing doesn't hold.
+    pub(crate) fn image_models(
+        &self,
+        kind: ConnectionKind,
+        catalog: &[ModelInfo],
+    ) -> Option<Vec<ModelSlug>> {
+        let Availability::Ready(ready) = self.availability_of(kind) else {
+            return None;
+        };
+        let mut images = Vec::new();
+        for model in catalog {
+            if !ready.models.iter().any(|listed| listed.slug == model.slug) {
+                return None;
+            }
+            match self.picture_model(kind, &model.slug) {
+                Ok(_) => images.push(model.slug.clone()),
+                Err(ScreenOff::ModelCantSee) => {}
+                Err(_) => return None,
+            }
+        }
+        (!catalog.is_empty()).then_some(images)
+    }
+
+    /// Each kind whose availability changed since the last take, so its image answer may have.
+    pub(crate) fn take_image_models(&mut self) -> Vec<ConnectionKind> {
+        let owed = std::mem::take(&mut self.images_owed);
+        KINDS.into_iter().filter(|kind| owed[*kind]).collect()
+    }
+
     /// Which routes may carry a picture.
+    #[cfg(test)]
     pub(crate) fn pictures(&self) -> PictureRoutes {
         self.pictures
     }
@@ -275,6 +311,7 @@ impl Coordinator {
     #[cfg(test)]
     pub(crate) fn set_pictures(&mut self, pictures: PictureRoutes) {
         self.pictures = pictures;
+        self.images_owed = crate::connections::facts::PerKind::new(|_| true);
         self.lose_pictures(None);
         self.revoke_pictures();
     }
@@ -283,35 +320,63 @@ impl Coordinator {
     /// the run's own sign-in is still ready, and that sign-in's fresh fact says the model takes
     /// them.
     pub(super) fn pictured(&self, route: Route, model: Option<&ModelSlug>) -> bool {
-        matches!(self.availability_of(route.kind), Availability::Ready(ready) if ready.connection == route.tag)
-            && model.is_some_and(|model| self.takes_pictures(route.kind, model))
+        model
+            .and_then(|model| self.picture_model(route.kind, model).ok())
+            .is_some_and(|(current, _)| current == route)
     }
 
-    /// Whether `kind` may take a picture for `model` now, whatever its sign-in: by its switch
-    /// and its fresh fact. A route that lists no models, the dev fixture's included, takes none.
-    pub(crate) fn takes_pictures(&self, kind: ConnectionKind, model: &ModelSlug) -> bool {
+    /// The currently offered model and its exact route, if it is listed and takes pictures.
+    /// An empty catalog (including an unread catalog) or an unconfirmed picture fact is not
+    /// evidence a model is text-only.
+    pub(crate) fn picture_model(
+        &self,
+        kind: ConnectionKind,
+        model: &ModelSlug,
+    ) -> Result<(Route, &ModelInfo), ScreenOff> {
         let Availability::Ready(ready) = self.availability_of(kind) else {
-            return false;
+            return Err(ScreenOff::NotReady);
         };
-        self.pictures.allows(kind) && ready.images.contains(model)
+        let Some(images) = ready.images.as_ref().filter(|_| !ready.models.is_empty()) else {
+            return Err(ScreenOff::NotReady);
+        };
+        if !self.pictures.allows(kind) || !images.contains(model) {
+            return Err(ScreenOff::ModelCantSee);
+        }
+        let model = ready
+            .models
+            .iter()
+            .find(|info| info.slug == *model)
+            .ok_or(ScreenOff::ModelCantSee)?;
+        let route = Route {
+            kind,
+            tag: ready.connection,
+        };
+        Ok((route, model))
+    }
+
+    pub(crate) fn takes_pictures(&self, kind: ConnectionKind, model: &ModelSlug) -> bool {
+        self.picture_model(kind, model).is_ok()
     }
 
     pub(super) fn picture_models(&self) -> Vec<(Route, Vec<ModelSlug>)> {
         KINDS
             .into_iter()
-            .filter_map(|kind| match self.availability_of(kind) {
-                Availability::Ready(ready)
-                    if self.pictures.allows(kind) && !ready.images.is_empty() =>
-                {
-                    Some((
-                        Route {
-                            kind,
-                            tag: ready.connection,
-                        },
-                        ready.images.clone(),
-                    ))
-                }
-                _ => None,
+            .filter_map(|kind| {
+                let Availability::Ready(ready) = self.availability_of(kind) else {
+                    return None;
+                };
+                let models: Vec<_> = ready
+                    .images
+                    .iter()
+                    .flatten()
+                    .filter(|slug| self.takes_pictures(kind, slug))
+                    .cloned()
+                    .collect();
+                let route = Route {
+                    kind,
+                    tag: ready.connection,
+                };
+                (!models.is_empty()).then_some((route, models))
             })
             .collect()
     }
@@ -379,6 +444,9 @@ impl Coordinator {
         now: Availability,
         effects: &mut Vec<Effect>,
     ) {
+        if self.availability[kind] != now {
+            self.images_owed[kind] = true;
+        }
         self.availability[kind] = now;
         self.lose_pictures(None);
         self.revoke_pictures();
@@ -527,12 +595,19 @@ impl Coordinator {
             }
             current.finding = None;
             let run = current.id;
-            let at = now + self.tuning.wall_clock;
-            current.control.0.end = at.into_std();
-            effects.push(Effect::ArmDeadlineAt { run, at });
+            self.rearm(run, Duration::ZERO, effects);
             self.build(run, 1, effects);
         }
         true
+    }
+
+    /// Starts `run`'s wall clock again from now, with `more` on top.
+    pub(super) fn rearm(&mut self, run: RunId, more: Duration, effects: &mut Vec<Effect>) {
+        let at = tokio::time::Instant::now() + more + self.tuning.wall_clock;
+        if let Ok(current) = self.current(run) {
+            current.control.0.end = at.into_std();
+            effects.push(Effect::ArmDeadlineAt { run, at });
+        }
     }
 
     /// A typed turn on Claude Code that arrived while it was being found and has no sign-in for it
@@ -672,6 +747,22 @@ impl Coordinator {
             }
             (None, Availability::Ready(_) | Availability::Finding) => Err(model_unavailable()),
         }
+    }
+
+    /// The local server a turn arrived under, or why none was ready. One still being checked hasn't
+    /// answered yet.
+    pub(super) fn local_for(
+        &self,
+        arrived: &Arrived,
+    ) -> Result<super::store_op::LocalArrival, UserError> {
+        arrived
+            .local()
+            .ok_or_else(|| match self.availability_of(ConnectionKind::LocalChat) {
+                Availability::Unavailable(reason) => reason.clone(),
+                Availability::Ready(_) | Availability::Finding => {
+                    ErrorKey::LocalNotAnswering.into()
+                }
+            })
     }
 
     /// S4: a run's model must be in its route's catalog, as its first build read it. The

@@ -127,7 +127,7 @@ impl Drawing {
                 step: Box::new(step),
                 write,
                 cancel: Arc::clone(&cancel),
-                outcome: None,
+                held: false,
             },
         });
         let input = match input {
@@ -195,80 +195,101 @@ impl Drawing {
         )))
     }
 
-    /// The pending step was laid out.
+    /// The pending step was laid out: it's written if everything the shell may then paint fits,
+    /// and refused before anything is written if not. A negotiated measure also requires successful
+    /// geometry validation even when the scene has no retained paint charge.
     pub(super) fn prepared(
         &mut self,
         serial: u64,
-        laid: Prepared,
+        outcome: Prepared,
         out: &mut Output,
     ) -> Result<(), Stale> {
-        let Some(Pending {
-            wait:
-                Wait::Prepare {
-                    outcome: outcome @ None,
-                    ..
-                },
+        let pending = self.pending.take_if(|pending| {
+            pending.serial == serial && matches!(pending.wait, Wait::Prepare { held: false, .. })
+        });
+        let Some(Wait::Prepare {
+            mut step,
+            write,
+            cancel,
             ..
-        }) = self
-            .pending
-            .as_mut()
-            .filter(|pending| pending.serial == serial)
+        }) = pending.map(|pending| pending.wait)
         else {
             return Err(Stale);
         };
-        *outcome = Some(laid);
-        self.settle_prepared(out);
+        let Some(at) = self.still_wanted(&mut step, out) else {
+            return Ok(());
+        };
+        if !self.accept(at, &mut step, outcome, out) {
+            return Ok(());
+        }
+        if self.clearing && matches!(step.scene, Pend::New { .. }) {
+            self.pending = Some(Pending {
+                serial,
+                in_flight: true,
+                wait: Wait::Prepare {
+                    step,
+                    write,
+                    cancel,
+                    held: true,
+                },
+            });
+        } else {
+            self.write_prepared(step, write, out);
+        }
         Ok(())
     }
 
-    /// The pending step once it's laid out. A new scene's first step waits while a clear is owed,
-    /// unless something ended it.
-    fn take_prepared(&mut self) -> Option<(Box<StepWait>, Write, Prepared)> {
+    /// Writes the held first step once no clear is owed, or drops it once something ended it.
+    pub(super) fn release_held(&mut self, out: &mut Output) {
         let clearing = self.clearing;
         let pending = self.pending.take_if(|pending| {
-            matches!(&pending.wait, Wait::Prepare { step, outcome: Some(_), .. }
-                if !clearing
-                    || !matches!(step.scene, Pend::New { .. })
-                    || step.fenced
-                    || step.interrupted.is_some())
-        })?;
-        let Wait::Prepare {
-            step,
-            write,
-            outcome,
-            ..
-        } = pending.wait
+            matches!(&pending.wait, Wait::Prepare { step, held: true, .. }
+                if !clearing || step.fenced || step.interrupted.is_some())
+        });
+        let Some(Wait::Prepare {
+            mut step, write, ..
+        }) = pending.map(|pending| pending.wait)
         else {
-            return None;
+            return;
         };
-        Some((step, write, outcome?))
+        if self.still_wanted(&mut step, out).is_some() {
+            self.write_prepared(step, write, out);
+        }
     }
 
-    /// Settles a step that was laid out: it's written if everything the shell may then paint fits,
-    /// and refused before anything is written if not. A negotiated measure also requires successful
-    /// geometry validation even when the scene has no retained paint charge.
-    pub(super) fn settle_prepared(&mut self, out: &mut Output) {
-        let Some((mut step, write, outcome)) = self.take_prepared() else {
-            return;
-        };
+    /// The call a laid-out step belongs to, unless something ended the step meanwhile.
+    fn still_wanted(&mut self, step: &mut StepWait, out: &mut Output) -> Option<usize> {
         if step.fenced {
-            return;
+            return None;
         }
-        let Some(at) = self.open_call(step.run, &step.call) else {
-            return;
-        };
+        let at = self.open_call(step.run, &step.call)?;
         if let Some(error) = step.interrupted.take() {
             self.end(at, Some(error), out);
-            return;
+            return None;
         }
         if let Pend::Held { scene, .. } = &step.scene
             && self.live(*scene).is_none()
         {
             let error =
                 StepError::in_step(&step.step.id, FieldPath::default(), ErrorCode::SceneCleared);
-            self.fail(at, CallError::Step(error), out);
-            return;
+            self.fail(
+                at,
+                CallError::Step(error.for_draw_step(step.step_position)),
+                out,
+            );
+            return None;
         }
+        Some(at)
+    }
+
+    /// Keeps the step's layout if it may be written, or ends its call and returns false.
+    fn accept(
+        &mut self,
+        at: usize,
+        step: &mut StepWait,
+        outcome: Prepared,
+        out: &mut Output,
+    ) -> bool {
         let outcome = match outcome {
             Prepared::Refused(StepError {
                 code: ErrorCode::OutOfRange,
@@ -282,41 +303,53 @@ impl Drawing {
             Prepared::Geometry => {
                 self.fail(
                     at,
-                    CallError::Step(StepError::in_step(
-                        &step.step.id,
-                        FieldPath::default(),
-                        ErrorCode::OutOfRange,
-                    )),
+                    CallError::Step(
+                        StepError::in_step(
+                            &step.step.id,
+                            FieldPath::default(),
+                            ErrorCode::OutOfRange,
+                        )
+                        .for_draw_step(step.step_position),
+                    ),
                     out,
                 );
-                return;
+                return false;
             }
             Prepared::Refused(error)
                 if self.paint_metrics.is_some() || self.calls[at].picture.is_some() =>
             {
-                self.fail(at, CallError::Step(error), out);
-                return;
+                self.fail(
+                    at,
+                    CallError::Step(error.for_draw_step(step.step_position)),
+                    out,
+                );
+                return false;
             }
             Prepared::Failed if self.paint_metrics.is_some() => {
                 self.end(at, Some(CallError::Failed), out);
-                return;
+                return false;
             }
             Prepared::VerifiedUncounted | Prepared::Failed | Prepared::Refused(_) => None,
             Prepared::TooMuch => {
                 self.end(at, Some(CallError::TooMuchToPaint { cleared: false }), out);
-                return;
+                return false;
             }
             Prepared::Cancelled => {
                 self.end(at, Some(CallError::Interrupted), out);
-                return;
+                return false;
             }
         };
         if let Some((after, _)) = &step.laid
             && !self.fits(&step.scene, after.paint_work())
         {
             self.end(at, Some(CallError::TooMuchToPaint { cleared: false }), out);
-            return;
+            return false;
         }
+        true
+    }
+
+    /// Writes a laid-out step, uncounted if its layout is more than the scenes may retain.
+    fn write_prepared(&mut self, mut step: Box<StepWait>, write: Write, out: &mut Output) {
         let victims: &[SceneId] = match &step.scene {
             Pend::New { victims, .. } => victims,
             Pend::Held { .. } => &[],

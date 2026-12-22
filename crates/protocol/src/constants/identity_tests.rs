@@ -84,6 +84,7 @@ fn identities_preserve_stored_names_and_profile_aliases() {
     assert_eq!(SHELL_APP_ID, expected.shell_app_id);
     assert_eq!(VOICE_CONTAINER, expected.voice_container);
     assert_eq!(SEAL_CONTAINER, expected.seal_container);
+    assert_eq!(SVG_CONTAINER, expected.svg_container);
 }
 
 #[test]
@@ -213,6 +214,18 @@ fn each_edition_has_its_own_seal_container() {
             ProductIdentity::GATE.seal_container,
         ],
         ["Kumochi.Seal", "KumochiDev.Seal", "KumochiGate.Seal"]
+    );
+}
+
+#[test]
+fn each_edition_has_its_own_svg_container() {
+    assert_eq!(
+        [
+            ProductIdentity::RELEASE.svg_container,
+            ProductIdentity::DEV.svg_container,
+            ProductIdentity::GATE.svg_container,
+        ],
+        ["Kumochi.Svg", "KumochiDev.Svg", "KumochiGate.Svg"]
     );
 }
 

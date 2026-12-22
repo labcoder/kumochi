@@ -77,9 +77,11 @@ use unsupported::launch_detached;
 #[cfg(not(any(windows, target_os = "macos")))]
 pub use unsupported::session_id;
 #[cfg(not(windows))]
-pub(crate) use unsupported::{picked, seal};
+pub(crate) use unsupported::{contained, picked};
 #[cfg(windows)]
 pub(crate) use windows::PipeClient;
+#[cfg(windows)]
+pub use windows::activation::Listener as ActivationListener;
 #[cfg(windows)]
 pub use windows::foreground;
 #[cfg(windows)]
@@ -92,16 +94,30 @@ pub(crate) use windows::pipe::test_pair;
 #[cfg(windows)]
 pub use windows::presence;
 #[cfg(windows)]
-pub use windows::{data_dir, keyboard_ticks, session_id};
+pub(crate) use windows::{contained, picked};
 #[cfg(windows)]
-pub(crate) use windows::{picked, seal};
+pub use windows::{data_dir, keyboard_ticks, session_id};
 
-/// A started sealing worker: its stdin and stdout, and what ends and reaps it.
+/// A worker to start in a container: the brain's executable, the argument that names the work, the
+/// container's profile and the most bytes the worker's job may commit.
+#[derive(Clone, Copy, Debug)]
+#[cfg_attr(
+    not(windows),
+    expect(dead_code, reason = "only Windows starts contained workers")
+)]
+pub(crate) struct ContainedWorker<'a> {
+    pub(crate) exe: &'a std::path::Path,
+    pub(crate) arg: &'a str,
+    pub(crate) profile: &'a str,
+    pub(crate) memory: usize,
+}
+
+/// A started contained worker: its stdin and stdout, and what ends and reaps it.
 #[derive(Debug)]
-pub(crate) struct SealChild {
+pub(crate) struct ContainedChild {
     pub(crate) stdin: std::fs::File,
     pub(crate) stdout: std::fs::File,
-    pub(crate) end: seal::Ender,
+    pub(crate) end: contained::Ender,
 }
 
 #[cfg(target_os = "macos")]

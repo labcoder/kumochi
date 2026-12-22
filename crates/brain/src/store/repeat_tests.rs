@@ -170,6 +170,8 @@ fn a_repeat_under_another_servers_tag_is_moved() {
         )
         .expect("the tag's identity");
     let (_, run) = next(&store);
+    let model = kumochi_protocol::message::LocalModelId::new("local-model").expect("id");
+    let slug = kumochi_protocol::message::ModelSlug::new("local-model").expect("slug");
     assert_eq!(
         store
             .begin_repeat(
@@ -180,7 +182,8 @@ fn a_repeat_under_another_servers_tag_is_moved() {
                 Some(LocalClaim {
                     tag: ConnectionTag(9),
                     endpoint: "127.0.0.1:1",
-                    model: "local-model",
+                    model: &model,
+                    slug: &slug,
                 }),
                 None
             )
@@ -197,7 +200,8 @@ fn a_repeat_under_another_servers_tag_is_moved() {
                 Some(LocalClaim {
                     tag: ConnectionTag(7),
                     endpoint: "127.0.0.1:2",
-                    model: "local-model",
+                    model: &model,
+                    slug: &slug,
                 }),
                 None
             )

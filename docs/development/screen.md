@@ -531,7 +531,7 @@ The brain reads it through `ScreenContext::ink`, which returns it only when it i
 lies inside the image, with `focus` inside the rectangle, so a bad worker answer reaches no model
 line.
 
-The dormant `ScreenReleaseVisible` route paints only the path from the presented trail. The
+The NativeShell `ScreenReleaseVisible` route paints only the path from the frozen trail. The
 worker requires the captured display to have the trail's bounds as well as passing its usual
 seal checks; it refuses rather than repainting the old path. The visible path uses per-point
 opacity, max coverage at each of four samples, and only the white rim's alpha above the pink
@@ -616,7 +616,8 @@ since no buffer is page-locked.
 On Windows, a frame's pixel buffer and the sealed JPEG are each registered with
 `WerRegisterExcludedMemoryBlock` while they hold content. Other systems have no such in-process
 exclusion, so there `DumpExclusion` is an empty type that is never made, and the image types hold
-it without OS branches. That keeps the block out of Windows
+it without OS branches. It lives in `kumochi-process`, whose `ExcludedBytes` keeps the shell's
+attached image bytes out the same way (processes.md). That keeps the block out of Windows
 Error Reporting's reports only: not out of dumps a debugger or another tool takes, nor out of a
 system memory dump, and a process can register only a limited number of blocks. A frame's buffer
 stays registered while it's reused and is unregistered once zeroed, before it's freed. The JPEG is
@@ -647,14 +648,15 @@ actor's messages and the zeroing reply reader. The image gate also takes whether
 captures a display, its `DISPLAY_CAPTURE`, so Windows offers screen holds and every other
 platform reads `Unsupported`.
 
-The gate itself is `runtime/screen_gate.rs`, one for every route. It takes a route and a model
-slug, never an effort. `ChatGPT` reads its account's catalog. Only the Windows Gate screen marks
-replay reads its offline model's image capability from the replay's catalog instead. It still
-needs a screen worker, display capture support and the show-screen setting. The direct Anthropic
-key route ships with its picture switch on, but the
-selected model must still be offered by the current verified key and explicitly report image
-input support in that key's fresh catalog. Claude Code's picture switch is on in every build,
-and every model takes pictures on every version; a CLI that refuses one fails that question.
+The gate in `runtime/screen_gate.rs` first checks display capture support, its worker and the
+show-screen setting. Every route uses the coordinator's `Ready` for the same picture fact at
+offer, capture and send: the exact model slug must be listed, take images and have its route's
+picture switch on. No choice, unready route or empty listing means `NotReady`. Effort does not
+identify a recipient. ChatGPT and the direct Anthropic key report their current catalog facts;
+Claude Code reports every listed model as image-capable. The Windows Gate marks replay reports
+its synthetic model the same way, and the local route uses its checked server's report without
+turning on local pictures. A positive answer is not a grant: the existing notice, gesture and
+recipient fences still apply.
 Before a picture may have been written,
 losing that model's picture support drops the picture at the build or grant and lets the
 words go on. After a picture may have been written, losing support can stop an upload still
@@ -740,18 +742,24 @@ line when its prepared route can still answer. No lease ownership changes.
 The task runs `display` and `seal` by the deadline that check set. It never
 touches the part. Each answer comes back as a `ScreenEvent` keyed by the hold and the worker
 generation, on a channel the brain's hold loop selects beside audio and decoding:
-- `Held` fills in the part's generation, and sends `CaptureDone`, which releases the lease. A
-  capture that ends without a frame sends `CaptureFailed` instead.
+- The hold loop owes one terminal for each admitted release, independently of the voice part.
+  `Held` fills in that part's generation and sends `CaptureDone` for empty and opaque releases.
+  A nonempty `ScreenReleaseVisible` keeps its trail frozen and sends `CaptureDone` only at its
+  matching seal. If that part closes after `Held`, the raw capture has already ended, so
+  `CaptureFailed` discharges the lease without waiting for the seal.
 - `Sealed` makes a capturing part with the same generation `Ready`. `Closed` gives it the class
   of the answer that ended it.
 - Anything for a hold that isn't pending, a part that isn't `Capturing` or another generation is
   dropped: an image zeroes, and a `Held` is retired on the worker that holds it.
 
-Every closer sets the part's stop flag. The task checks it before `seal`, and
-retires its frame instead of going on. A refusal after `Held` retires before it's reported, so the
-worker never keeps a frame for a part that has ended. A lapse of the part's own lease before its
-frame is captured closes it as `NotReady`, since a later frame can't be said to exclude Kumochi's
-windows; after `CaptureDone`, or for any other lease, a lapse is ignored.
+Closing a capturing part sets its stop flag and asks the worker to release the frame. The task
+checks the flag before `seal` and retires the frame instead if set. A lapse of the part's own lease before its
+frame is captured closes it as `NotReady` and lets the words go, since a later frame can't be said
+to exclude Kumochi's windows. It does not send a terminal to the shell until the worker answers
+the raw capture, retirement is confirmed, or three seconds have elapsed since the brain took
+the release (the lease was already granted by then). A worker loss alone is not proof of
+retirement. With nonempty frozen ink, a lapse also closes the part while it waits for the seal.
+After the terminal, or for any other lease, a lapse is ignored.
 
 | Class | Worker answers |
 |---|---|

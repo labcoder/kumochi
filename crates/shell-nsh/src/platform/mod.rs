@@ -403,10 +403,11 @@ pub(crate) trait Watch {
     /// Ends the screen watch.
     fn screen_shutdown();
 
-    /// Starts watching for fullscreen on the primary display.
-    fn fullscreen_start();
+    /// Starts watching the window in front: which app it belongs to, and whether it's fullscreen on
+    /// the primary display.
+    fn fullscreen_start(route: &Sender<NativeEvent>);
 
-    /// Stops watching for fullscreen.
+    /// Stops watching the window in front.
     fn fullscreen_stop() -> Option<Self::Summary>;
 
     /// Tells `route` the richest backdrop the system can draw, now and at each change.
@@ -427,6 +428,10 @@ pub(crate) trait Watch {
     /// The primary display, which a drawing's host covers, in physical desktop pixels, and its
     /// scale; none when it can't be read. Any thread.
     fn primary_display() -> Option<(PhysicalRect, f32)>;
+
+    fn display_at(point: PhysicalPoint) -> Option<(PhysicalRect, f32)> {
+        Self::primary_display().filter(|(display, _)| display.contains(point))
+    }
 }
 
 /// The engine's timers, which a paced frame loop waits on between the frames it draws.

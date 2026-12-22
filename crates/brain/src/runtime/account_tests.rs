@@ -1530,8 +1530,9 @@ async fn a_listed_default_with_unknown_efforts_is_kept_but_never_sent() {
     let ((control, data), mut shell) = duplex();
     let mut tap = Tap::from_env();
     let client = async {
-        let DataToShell::Models { connection, models } =
-            timeout(PATIENCE, shell.data()).await.unwrap()
+        let DataToShell::Models {
+            connection, models, ..
+        } = timeout(PATIENCE, shell.data()).await.unwrap()
         else {
             panic!("the catalog is published");
         };
@@ -1632,14 +1633,17 @@ async fn a_catalog_row_gaining_support_does_not_replace_the_saved_overflow_model
         let mut brain = test_support::brain_on(&scratch, selected, accounts);
         finish_catalog(&mut brain).await;
         assert_eq!(
-            brain.account.takes_images(saved.connection, &saved.model),
+            brain
+                .coordinator
+                .takes_pictures(saved.connection, &saved.model),
             !shifted
         );
         let ((control, data), mut shell) = duplex();
         let mut tap = Tap::from_env();
         let client = async {
-            let DataToShell::Models { connection, models } =
-                timeout(PATIENCE, shell.data()).await.unwrap()
+            let DataToShell::Models {
+                connection, models, ..
+            } = timeout(PATIENCE, shell.data()).await.unwrap()
             else {
                 panic!("the catalog is published")
             };
@@ -1932,7 +1936,7 @@ fn lists_same_slug(kind: kumochi_protocol::message::ConnectionKind) -> crate::co
                 ]),
             }],
             trusted_draw: false,
-            images: Vec::new(),
+            images: Some(Vec::new()),
         }),
     )
 }
@@ -2374,6 +2378,20 @@ async fn positional_catalogs_are_not_cached_and_retry_reads_the_next_response() 
     accounts.close(Instant::now(), Instant::now()).await;
 }
 
+fn reported_account(accounts: &Accounts) -> crate::coordinator::Coordinator {
+    use kumochi_protocol::message::{RunId, ThreadId};
+
+    let mut coordinator =
+        crate::coordinator::Coordinator::new(ThreadId(1), ThreadId(1), RunId(0), Vec::new());
+    coordinator
+        .handle(crate::coordinator::Input::Engines(
+            ConnectionKind::ChatGpt,
+            accounts.availability(),
+        ))
+        .unwrap();
+    coordinator
+}
+
 /// Image input is the catalog's own fact about its own connection: a listed image model on
 /// `ChatGPT` takes images; a text-only model, another connection, or a signed-out account doesn't.
 #[tokio::test]
@@ -2395,33 +2413,34 @@ async fn only_a_listed_image_model_on_the_accounts_connection_takes_images() {
     };
     let sol = choice("gpt-6-sol", ConnectionKind::ChatGpt);
     assert!(
-        !accounts.takes_images(sol.connection, &sol.model),
+        !reported_account(&accounts).takes_pictures(sol.connection, &sol.model),
         "nothing read yet"
     );
     assert_eq!(read_ended(&mut accounts).await, []);
-    assert!(accounts.takes_images(sol.connection, &sol.model));
-    assert!(!accounts.takes_images(
+    let coordinator = reported_account(&accounts);
+    assert!(coordinator.takes_pictures(sol.connection, &sol.model));
+    assert!(!coordinator.takes_pictures(
         ConnectionKind::ChatGpt,
         &ModelSlug::new("gpt-6-luna").expect("slug")
     ));
-    assert!(!accounts.takes_images(
+    assert!(!coordinator.takes_pictures(
         ConnectionKind::AnthropicKey,
         &ModelSlug::new("gpt-6-sol").expect("slug")
     ));
-    assert!(!accounts.takes_images(
+    assert!(!coordinator.takes_pictures(
         ConnectionKind::ClaudeCode,
         &ModelSlug::new("gpt-6-sol").expect("slug")
     ));
     accounts.handle(Input::Op(AccountOp::SignOut));
     assert!(
-        !accounts.takes_images(sol.connection, &sol.model),
+        !reported_account(&accounts).takes_pictures(sol.connection, &sol.model),
         "cleared with the list"
     );
     accounts.close(Instant::now(), Instant::now()).await;
 }
 
-/// The coordinator hears the same listing's image models with the account's availability: none
-/// before a read, exactly the listed ones after it, and nothing once signed out.
+/// The coordinator hears the same listing's image models with the account's availability:
+/// unknown before a read, exactly the listed ones after it, and nothing once signed out.
 #[tokio::test]
 async fn availability_carries_exactly_the_listings_image_models() {
     let scratch = Scratch::new("account-availability-images");
@@ -2435,10 +2454,10 @@ async fn availability_carries_exactly_the_listings_image_models() {
     let http = Catalog::answering([(200, body.to_string())]);
     let mut accounts = seeded(&scratch, &store, http, LATER);
     let images = |accounts: &Accounts| match accounts.availability() {
-        Availability::Ready(ready) => Some(ready.images),
+        Availability::Ready(ready) => ready.images,
         Availability::Unavailable(_) | Availability::Finding => None,
     };
-    assert_eq!(images(&accounts).unwrap_or_default(), []);
+    assert_eq!(images(&accounts), None);
     assert_eq!(read_ended(&mut accounts).await, []);
     assert_eq!(
         images(&accounts),
@@ -2452,6 +2471,7 @@ async fn availability_carries_exactly_the_listings_image_models() {
 /// The image gate's four states, each from its own condition, and closed again after sign-out.
 #[tokio::test]
 async fn the_image_gate_opens_only_for_a_listed_image_model_where_windows_can_be_captured() {
+    use crate::runtime::screen_gate::picture_gate;
     use kumochi_protocol::message::{ModelName, ScreenHolds, ScreenOff};
     let scratch = Scratch::new("account-image-gate");
     let store = FakeStore::default();
@@ -2470,18 +2490,26 @@ async fn the_image_gate_opens_only_for_a_listed_image_model_where_windows_can_be
     };
     let sol = choice("gpt-6-sol", ConnectionKind::ChatGpt);
     let off = ScreenHolds::Off;
+    let gate = |accounts: &Accounts, choice: Option<&ModelChoice>, capture, enabled| {
+        picture_gate(
+            &reported_account(accounts),
+            choice.map(|choice| (choice.connection, &choice.model)),
+            capture,
+            enabled,
+        )
+    };
     assert_eq!(
-        accounts.screen_holds(Some((sol.connection, &sol.model)), true, true),
+        gate(&accounts, Some(&sol), true, true),
         off(ScreenOff::NotReady)
     );
     assert_eq!(
-        accounts.screen_holds(Some((sol.connection, &sol.model)), true, false),
+        gate(&accounts, Some(&sol), true, false),
         off(ScreenOff::TurnedOff),
         "the switch comes before the catalog"
     );
     assert_eq!(read_ended(&mut accounts).await, []);
     assert_eq!(
-        accounts.screen_holds(Some((sol.connection, &sol.model)), true, true),
+        gate(&accounts, Some(&sol), true, true),
         ScreenHolds::On {
             model: ModelName::new("GPT-6 Sol").expect("name"),
             connection: kumochi_protocol::message::ConnectionKind::ChatGpt,
@@ -2490,42 +2518,45 @@ async fn the_image_gate_opens_only_for_a_listed_image_model_where_windows_can_be
         }
     );
     assert_eq!(
-        accounts.screen_holds(Some((sol.connection, &sol.model)), false, true),
+        gate(&accounts, Some(&sol), false, true),
         off(ScreenOff::Unsupported)
     );
+    assert_eq!(gate(&accounts, None, true, true), off(ScreenOff::NotReady));
     assert_eq!(
-        accounts.screen_holds(None, true, true),
-        off(ScreenOff::NotReady)
-    );
-    assert_eq!(
-        accounts.screen_holds(None, true, false),
+        gate(&accounts, None, true, false),
         off(ScreenOff::TurnedOff)
     );
     assert_eq!(
-        accounts.screen_holds(Some((sol.connection, &sol.model)), true, false),
+        gate(&accounts, Some(&sol), true, false),
         off(ScreenOff::TurnedOff)
     );
     assert_eq!(
-        accounts.screen_holds(Some((sol.connection, &sol.model)), false, false),
+        gate(&accounts, Some(&sol), false, false),
         off(ScreenOff::Unsupported)
     );
-    for other in [
-        choice("gpt-6-luna", ConnectionKind::ChatGpt),
-        choice("gpt-6-sol", ConnectionKind::AnthropicKey),
-        choice("gpt-6-nova", ConnectionKind::ChatGpt),
+    for (other, reason) in [
+        (
+            choice("gpt-6-luna", ConnectionKind::ChatGpt),
+            ScreenOff::ModelCantSee,
+        ),
+        (
+            choice("gpt-6-sol", ConnectionKind::AnthropicKey),
+            ScreenOff::NotReady,
+        ),
+        (
+            choice("gpt-6-nova", ConnectionKind::ChatGpt),
+            ScreenOff::ModelCantSee,
+        ),
     ] {
+        assert_eq!(gate(&accounts, Some(&other), true, true), off(reason));
         assert_eq!(
-            accounts.screen_holds(Some((other.connection, &other.model)), true, true),
-            off(ScreenOff::ModelCantSee)
-        );
-        assert_eq!(
-            accounts.screen_holds(Some((other.connection, &other.model)), true, false),
+            gate(&accounts, Some(&other), true, false),
             off(ScreenOff::TurnedOff)
         );
     }
     accounts.handle(Input::Op(AccountOp::SignOut));
     assert_eq!(
-        accounts.screen_holds(Some((sol.connection, &sol.model)), true, true),
+        gate(&accounts, Some(&sol), true, true),
         off(ScreenOff::NotReady)
     );
     accounts.close(Instant::now(), Instant::now()).await;
@@ -2545,7 +2576,7 @@ async fn availability_is_the_saved_connection_until_a_sign_out_is_accepted() {
             connection: ConnectionTag(SEEDED),
             models: accounts.models().expect("read").to_vec(),
             trusted_draw: false,
-            images: Vec::new(),
+            images: Some(Vec::new()),
         })
     );
     let frames = accounts.handle(Input::Op(AccountOp::SignOut));
@@ -2911,8 +2942,7 @@ async fn a_connection_hears_the_catalog_and_the_default_model_it_set() {
     let scratch = Scratch::new("account-catalog-brain");
     let store = FakeStore::default();
     let accounts = seeded(&scratch, &store, Catalog::answering([listing()]), LATER);
-    let mut brain = test_support::brain_with(&scratch, "", accounts);
-    let _rig = crate::runtime::hold::tests::attach_capture_fixture(&mut brain);
+    let (mut brain, _rig) = account_brain_with_a_screen(&scratch, accounts);
     let luna = ModelChoice {
         model: ModelSlug::new("gpt-6-luna").expect("valid"),
         effort: Effort::Low,
@@ -2922,7 +2952,9 @@ async fn a_connection_hears_the_catalog_and_the_default_model_it_set() {
     let mut tap = Tap::from_env();
     let client = async {
         match timeout(PATIENCE, shell.data()).await.expect("in time") {
-            DataToShell::Models { connection, models } => {
+            DataToShell::Models {
+                connection, models, ..
+            } => {
                 assert_eq!(
                     connection,
                     kumochi_protocol::message::ConnectionKind::ChatGpt
@@ -2982,6 +3014,22 @@ impl Http for HeldCatalog {
     }
 }
 
+fn account_brain_with_a_screen(
+    scratch: &Scratch,
+    accounts: Accounts,
+) -> (
+    crate::runtime::Brain,
+    crate::supervise::fixture::Rig<crate::screen::Holds>,
+) {
+    let selected = crate::runtime::Selected::Account {
+        engine: Box::new(CountStarts(Arc::new(AtomicU64::new(0)))),
+        asks: mpsc::unbounded_channel().1,
+    };
+    let mut brain = test_support::brain_on(scratch, selected, accounts);
+    let rig = crate::runtime::hold::tests::attach_capture_fixture(&mut brain);
+    (brain, rig)
+}
+
 /// A signed-in brain on `http` with a fixture screen worker and Luna, which can't see, already
 /// saved as the default model.
 fn luna_with_a_screen(
@@ -2993,8 +3041,7 @@ fn luna_with_a_screen(
     crate::supervise::fixture::Rig<crate::screen::Holds>,
 ) {
     let accounts = seeded(scratch, store, http, LATER);
-    let mut brain = test_support::brain_with(scratch, "", accounts);
-    let rig = crate::runtime::hold::tests::attach_capture_fixture(&mut brain);
+    let (mut brain, rig) = account_brain_with_a_screen(scratch, accounts);
     let pending = brain
         .config
         .stage(kumochi_protocol::message::SettingsOp::SetDefaultModel(
@@ -3023,6 +3070,15 @@ async fn a_catalog_read_while_connected_sends_the_screen_gate_it_moved() {
         Mutex::new(Some(released)),
     ));
     let (mut brain, rig) = luna_with_a_screen(&scratch, &store, http);
+    timeout(PATIENCE, async {
+        while !matches!(brain.account.availability(), Availability::Ready(_)) {
+            let input = brain.account.next().await;
+            brain.account_input(input, None).expect("room");
+        }
+    })
+    .await
+    .expect("the saved sign-in is proved before the held read");
+    assert_eq!(brain.account.models(), None);
     let ((control, data), mut shell) = duplex();
     let mut tap = Tap::from_env();
     let client = async {
