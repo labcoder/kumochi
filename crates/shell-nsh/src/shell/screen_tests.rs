@@ -4041,7 +4041,7 @@ fn a_plain_refusal_after_a_pictured_send_shows_no_screen_notice() {
 /// and at the limit it cuts and waits. Mutation: check the plain frame.
 #[test]
 fn a_ticked_press_over_speech_reads_the_pictured_limit_before_it_cuts() {
-    let limit = kumochi_protocol::frame::Pipe::Data.max_payload() - 66;
+    let limit = kumochi_protocol::frame::Pipe::Data.max_payload() - 132;
     for (len, cuts) in [(limit + 1, false), (limit, true)] {
         let now = Instant::now();
         let (mut typed, source) = ticked_box(now);
