@@ -2100,8 +2100,8 @@ opener refuses a file, a relative path, a share, a protocol-relative address and
 scheme, and anything the core's `check_url` refuses; the root's `openUrl` grant holds the same
 `LINK_SCHEMES`, so the core refuses the rest too. Pressing a picture opens its address the same way.
 An in-document anchor opens nothing yet. An `svg` or `mermaid` fence the answer closed (or an `xml`
-one that starts with `<svg`) sits in a `diagram` node (`answer/diagram.rs`), and still shows as its
-code block. An answer that ended inside such a fence gets no node, even when what arrived reads as a
+one that starts with `<svg`) sits in a `diagram` node (`answer/diagram.rs`), and shows as its
+code block while `DIAGRAM_PICTURES` is off (see [Diagram pictures](#diagram-pictures)). An answer that ended inside such a fence gets no node, even when what arrived reads as a
 whole diagram. Code blocks carry Kumochi's own Copy code, which says
 what the clipboard did instead of the pin's unconditional tick; the shell grants the clipboard.
 Code is plain monospace: the pin's `highlight` feature stays off (OSC-940's C4b decides it).
@@ -2128,6 +2128,40 @@ into a primary chip, because a part's typed style has no focus state. A modal th
 the focus back to the link it took it from. A batch that removes the focused link, or makes it or
 a focused view no stop, clears that focus and reports its `Blur` in the same batch, before
 anything reads the focus.
+
+#### Diagram pictures
+
+Off until `DIAGRAM_PICTURES` turns on. Then a settled answer's first two finished SVGs show as
+pictures; Mermaid and everything else stay code.
+
+```mermaid
+flowchart LR
+  node[diagram node] --> card[answer/picture.rs: the card]
+  card -->|on screen, at this size| kept[Conversation's Pictures]
+  kept -->|one at a time| thread[a thread: svg_check, then the drawing worker]
+  thread -->|pixels and title| kept
+  thread -->|refused| code[stays code until the conversation closes]
+  kept --> plate[picture on a white plate, Show code under it]
+```
+
+- **Nothing starts early.** A card shows its code block and asks for a picture only when its box
+  overlaps the list on an active host. It looks 150 ms after the list moves, its contents or width
+  change or a drawing ends, not at each step of a scroll.
+- **The size** is the card's width less the plate's room and at most 560 points tall, in the
+  display's pixels, never over the SVG's own size. After a resize the last picture stays, scaled,
+  until the new one lands.
+- **`Pictures`** belongs to the conversation, so the panel and the window share it. It keys a picture
+  by source and size, keeps at most 8 and 32 MiB, counting the largest picture still to come, and
+  drops the one unseen longest, never one on a mounted card. With no room, the block waits as code.
+- **A refusal** (the check, the worker, its deadline or its start) is remembered by the source's
+  hash, so scrolling never tries again. A cancelled drawing, or one that found the worker's slot
+  still taken, is asked for again.
+- **Leaving the conversation** drops the pictures and cancels the drawing out. What a cancelled one
+  still returns belongs to an earlier life and is dropped.
+- **The plate** is white in both looks, since a diagram's ink is usually black on nothing, with the
+  card's corner and border. The picture is an Image named by the SVG's title, or Diagram.
+- **Show code** is an ordinary button Tab reaches. It turns the card back to its code block, with
+  its Copy code, and becomes Show picture; the choice lasts as long as the conversation.
 
 #### Issue cards
 

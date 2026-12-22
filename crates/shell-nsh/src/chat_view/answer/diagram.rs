@@ -2,16 +2,33 @@
 //! closed. An answer that ended inside its fence can still hold a body that reads as a whole
 //! diagram, and the document keeps no trace of the missing closer, so this is told from the source.
 
+use std::cell::Cell;
+
+use kumochi_shell_core::svg_check::MAX_BLOCKS_PER_ANSWER;
 use nsh_base::text_view::{
     Block, CodeBlock, CustomNode, MarkdownPlugin, ParseContext, mdast::Node,
 };
 
 /// The name of the node a finished diagram's code block sits in.
 pub(super) const NODE: &str = "diagram";
+/// Marks the nodes that may show as a picture.
+const DRAWABLE: &str = "drawable";
 
 /// Puts each finished diagram's code block in a node named [`NODE`], which shows, copies and reads
-/// as the code block alone does.
-pub(super) struct Finished;
+/// as the code block alone does. One reads one answer, and counts the SVGs it may draw: a later one
+/// stays code unread, however the earlier ones turn out.
+#[derive(Default)]
+pub(super) struct Finished {
+    svgs: Cell<usize>,
+}
+
+/// The source of a node that may show as a picture.
+pub(super) fn drawable(node: &CustomNode) -> Option<&str> {
+    match node.children.as_slice() {
+        [Block::CodeBlock(code)] if node.attributes.contains_key(DRAWABLE) => Some(&code.code),
+        _ => None,
+    }
+}
 
 impl MarkdownPlugin for Finished {
     fn name(&self) -> &'static str {
@@ -24,17 +41,17 @@ impl MarkdownPlugin for Finished {
         };
         let language = code.lang.as_deref()?;
         let named = |name: &str| language.eq_ignore_ascii_case(name);
-        let diagram = named("svg")
-            || named("mermaid")
-            || (named("xml") && code.value.trim_start().starts_with("<svg"));
-        if !diagram || !closed(cx.node_source(node)?, &code.value) {
+        let svg = named("svg") || (named("xml") && code.value.trim_start().starts_with("<svg"));
+        if !(svg || named("mermaid")) || !closed(cx.node_source(node)?, &code.value) {
             return None;
         }
         let mut block = CodeBlock::new(code.lang.clone(), code.value.clone());
         block.meta.clone_from(&code.meta);
-        Some(Block::Custom(
-            CustomNode::new(NODE).with_children(vec![Block::CodeBlock(block)]),
-        ))
+        let mut node = CustomNode::new(NODE).with_children(vec![Block::CodeBlock(block)]);
+        if svg && self.svgs.replace(self.svgs.get() + 1) < MAX_BLOCKS_PER_ANSWER {
+            node = node.with_attribute(DRAWABLE, "");
+        }
+        Some(Block::Custom(node))
     }
 }
 
@@ -137,6 +154,29 @@ mod tests {
             let expected = if finished { Ok(body) } else { Err(body) };
             assert_eq!(blocks(&whole), [expected], "{language} {finished}");
         }
+    }
+
+    #[test]
+    fn an_answers_first_two_svgs_are_drawable_and_no_other_diagram_is() {
+        let svg = |n: usize| format!("```svg\n<svg id=\"{n}\"/>\n```\n\n");
+        let mermaid = format!("```mermaid\n{CHART}\n```\n\n");
+        let whole = [mermaid.clone(), svg(1), mermaid, svg(2), svg(3)].concat();
+        let sources = |markdown: &str| -> Vec<String> {
+            read(markdown)
+                .blocks
+                .iter()
+                .filter_map(|block| match block {
+                    Block::Custom(node) => super::drawable(node).map(str::to_owned),
+                    _ => None,
+                })
+                .collect()
+        };
+        assert_eq!(sources(&whole), ["<svg id=\"1\"/>", "<svg id=\"2\"/>"]);
+        assert_eq!(
+            sources(&svg(3)),
+            ["<svg id=\"3\"/>"],
+            "each answer counts its own"
+        );
     }
 
     #[test]

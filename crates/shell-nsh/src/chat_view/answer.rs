@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use kumochi_shell_core::strings::{Strings, Text};
 use kumochi_shell_core::threads::chat::RowKey;
-use nsh_base::text_view::{Block, Document, Image, Inline, Parser};
+use nsh_base::text_view::{Block, CustomNode, Document, Image, Inline, Parser};
 use nsh_base::{
     MarkdownOptions, TextViewClasses, TextViewCodeAction, TextViewCodeActionEvent,
     TextViewContextMenuSelectEvent, TextViewImageContext, TextViewLinkPressEvent, TextViewLinks,
@@ -15,9 +15,10 @@ use nsh_base::{
 use nsh_core::LiveRegion;
 use nsh_core::canvas::{LineCap, LineJoin};
 use nsh_core::element::{
-    Accessible, AdaptiveColor, ClipboardWrite, InContext, IntoElement, Memo, Painter,
-    ParentElement, SharedString, Signal, Styled, canvas, color, computed, dynamic, open_url,
-    provide_context, px, relative, set_clipboard_text, set_timeout, signal, spawn, text, view,
+    Accessible, AdaptiveColor, ClipboardWrite, FluentBuilder, InContext, IntoElement, Memo,
+    Painter, ParentElement, SharedString, Signal, Styled, canvas, color, computed, dynamic,
+    open_url, provide_context, px, relative, set_clipboard_text, set_timeout, signal, spawn, text,
+    view,
 };
 use nsh_core::geometry::{Length, bounds, point, size};
 
@@ -28,6 +29,8 @@ use crate::ui::theme::{Size, Tone, length};
 
 #[path = "answer/diagram.rs"]
 mod diagram;
+#[path = "answer/picture.rs"]
+pub(super) mod picture;
 
 /// The schemes an answer's link may open; the app's `openUrl` grant holds the same.
 pub(crate) const LINK_SCHEMES: [&str; 3] = ["https", "http", "mailto"];
@@ -135,7 +138,7 @@ fn options() -> MarkdownOptions {
 pub(super) fn read(markdown: &str) -> Document {
     Parser::new()
         .options(options())
-        .plugin(diagram::Finished)
+        .plugin(diagram::Finished::default())
         .markdown(markdown)
 }
 
@@ -212,6 +215,7 @@ where
     );
     let pictures = Rc::clone(strings);
     let preview_strings = Rc::clone(strings);
+    let (drawings, card_strings) = (conversation.pictures, Rc::clone(strings));
     view()
         .child(
             text_view()
@@ -267,6 +271,11 @@ where
                             .child(text(shown_address(address)).underline())
                     },
                 )
+                .when(drawings.on(), |answer| {
+                    answer.render_custom(move |node: &CustomNode| {
+                        picture::card(node, drawings, &card_strings, notes)
+                    })
+                })
                 .on_link_press(move |press: &TextViewLinkPressEvent| open(&press.url, notes))
                 .on_image_press(move |image: &Image| open(&image.src, notes))
                 .on_code_block_action(move |action: &TextViewCodeActionEvent| {
