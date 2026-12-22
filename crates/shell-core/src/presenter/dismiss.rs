@@ -6,7 +6,7 @@ use kumochi_scene::{
     display::{DASH, Prim},
     geom::{Rect, Vec2},
     layout::LayoutState,
-    screen::hidden_screen_label_char,
+    screen::{hidden_screen_label_char, variation_selector},
 };
 
 use crate::attach::turns_text;
@@ -40,8 +40,9 @@ fn one_line(title: &str) -> Option<String> {
         .filter(|word| !word.is_empty())
         .collect::<Vec<_>>()
         .join(" ");
-    // Joiners stay for the scripts that need them, but don't make a title alone.
-    let readable = |c: char| !c.is_whitespace() && !hidden_screen_label_char(c);
+    // Joiners and variation selectors stay for the text that needs them, but don't make a title alone.
+    let readable =
+        |c: char| !c.is_whitespace() && !hidden_screen_label_char(c) && !variation_selector(c);
     line.contains(readable).then_some(line)
 }
 
@@ -458,7 +459,7 @@ mod tests {
     use super::one_line;
 
     /// Mutations: keep control characters; keep direction characters; count a joiner as readable;
-    /// drop the joiners.
+    /// count a variation selector as readable; drop the joiners.
     #[test]
     fn a_listed_title_is_one_readable_line_or_none() {
         for (title, line) in [
@@ -470,6 +471,9 @@ mod tests {
             ("\u{7}", None),
             ("\u{202e} \u{2069}", None),
             ("\u{200d}\u{200b}", None),
+            ("❤\u{fe0f}", Some("❤\u{fe0f}")),
+            ("\u{fe0f}", None),
+            ("\u{200d}\u{e0100} \u{180b}", None),
             (" \n", None),
         ] {
             assert_eq!(one_line(title).as_deref(), line, "{title:?}");

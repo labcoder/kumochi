@@ -35,7 +35,8 @@ pub(crate) struct Name {
     pub(crate) title: Option<String>,
     /// Its side of the drawings that would read the same.
     pub(crate) side: Option<Text>,
-    /// Whether another titled drawing still reads the same, so its place in the list is said too.
+    /// Whether it has a title and another row says the same place and side, so its place in the
+    /// list is said too.
     pub(crate) numbered: bool,
 }
 
@@ -274,11 +275,12 @@ fn names(
     let sides: Vec<_> = (0..targets.len())
         .map(|at| side(points[at]?, alike(at).filter_map(|other| points[other])))
         .collect();
+    // A title can read like the numbered name of a mark or an untitled drawing, so every row counts.
+    let same = |at: usize, other: usize| {
+        other != at && (targets[other].1, sides[other]) == (targets[at].1, sides[at])
+    };
     let numbered: Vec<_> = (0..targets.len())
-        .map(|at| {
-            let same = |other: usize| other != at && sides[other] == sides[at];
-            titles[at].is_some() && alike(at).any(same)
-        })
+        .map(|at| titles[at].is_some() && (0..targets.len()).any(|other| same(at, other)))
         .collect();
     let named = titles.into_iter().zip(sides).zip(numbered);
     named
@@ -353,11 +355,12 @@ fn logical(display: PhysicalRect, scale: f32, point: PhysicalPoint) -> Option<Ve
 #[cfg(test)]
 mod tests {
     use kumochi_protocol::message::SceneId;
+    use kumochi_scene::Handle;
 
     use super::{DismissTarget, PhysicalPoint, PhysicalRect, Text, Vec2, logical, names, side};
 
-    /// Mutations: compare a titled drawing with an untitled one; compare drawings in different
-    /// places; no side; no number.
+    /// Mutations: take a titled drawing's side of an untitled one; compare drawings in different
+    /// places; no side; no number; number beside titled ones only; leave marks out.
     #[test]
     fn drawings_in_one_place_say_their_sides_then_their_numbers() {
         let (center, top) = (Some(Text::Center), Some(Text::TopCenter));
@@ -395,12 +398,13 @@ mod tests {
             ]),
             [
                 (right, false),
-                (left, false),
+                (left, true),
                 (left, false),
                 (None, false),
                 (middle, false),
-                (right, false),
-            ]
+                (right, true),
+            ],
+            "a title can read like an untitled drawing's number"
         );
         assert_eq!(
             named(&[
@@ -425,6 +429,15 @@ mod tests {
             ]),
             [(None, true), (None, true), (None, false)],
             "one spot"
+        );
+        let mark = DismissTarget::Mark(SceneId(1), Handle::new(1, 0).expect("a mark"));
+        let card = DismissTarget::Card(SceneId(2));
+        let titles = vec![None, Some("screen mark 1".to_owned())];
+        let beside = names(&[(mark, center), (card, center)], &[None; 2], titles);
+        assert_eq!(
+            beside.iter().map(|name| name.numbered).collect::<Vec<_>>(),
+            [false, true],
+            "a title can read like a mark's number"
         );
     }
 

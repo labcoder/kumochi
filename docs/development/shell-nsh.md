@@ -3330,8 +3330,9 @@ The picker also lists the choices with their approximate location. A drawing is 
 title (`Presenter::dismiss_title`, the model's words, so never logged), or by its number when no
 readable title is left without control and direction characters. Titled drawings in the same place
 also say their side of each other (left, middle or right; upper or lower when they are further
-apart that way), and so do untitled ones. Titled ones that still share a side add their number,
-whatever their titles, since two long ones can be cut to the same words. A title is cut to its row,
+apart that way), and so do untitled ones. A titled one that still shares its place and side
+with any other row, a mark's included, adds its number: two long titles can be cut to the same
+words, and a title can read like a numbered name. A title is cut to its row,
 never what follows it, and the button's accessible name has all of both. A failed cursor read
 closes the picker without a selection. The instructions stand beside Kumo, in a row as tall as the
 header or taller: the overlay draws him at the side the layout starts at, at one size, whatever
