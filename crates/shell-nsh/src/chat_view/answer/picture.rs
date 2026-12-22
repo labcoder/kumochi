@@ -91,8 +91,8 @@ pub(super) fn card(
     let above = super::drawable_above(row.conversation, row.key);
     // An answer's first two are drawn, whatever becomes of them. Its rows can mount in any order.
     let nth = computed(move || Some(above.get()? + place).filter(|&n| n < MAX_BLOCKS_PER_ANSWER));
-    let at = move || nth.get().map(|n| (answer, n));
-    let large = computed(move || at().filter(|&at| pictures.enlarged(at)));
+    let at = computed(move || nth.get().map(|n| (answer, n)));
+    let large = computed(move || at.get().filter(|&at| pictures.enlarged(at)));
     let (frame, width) = (element_ref(), signal(Points(0.0)));
     let form = computed(move || {
         nth.get()?;
@@ -107,7 +107,7 @@ pub(super) fn card(
     ask_on_screen(frame, pictures, &source, form, large);
 
     let shown = computed(move || nth.get().and_then(|_| pictures.shown(&source, form.get())));
-    let reads = computed(move || at().is_some_and(|at| pictures.reads_code(at)));
+    let reads = computed(move || at.get().is_some_and(|at| pictures.reads_code(at)));
     // The code goes only once the focus has left it, so a picture landing never drops the focus.
     let (block, held) = (element_ref(), signal(false));
     block.on_focus_in(move || held.set(true));
@@ -144,46 +144,65 @@ pub(super) fn card(
         .child(when(
             move || face.with(Option::is_some) || (reads.get() && shown.with(Option::is_some)),
             move || {
-                let (words, sizes) = (Rc::clone(&words), Rc::clone(&words));
-                let label = move || {
-                    words.get(if reads.get() {
-                        Text::ChatShowPicture
-                    } else {
-                        Text::ChatShowCode
+                let sized = move || {
+                    face.with(|face| {
+                        let limited = face.as_ref().map(|(shown, _)| shown.limited);
+                        limited.is_some_and(|limited| limited || large.get().is_some())
                     })
                 };
-                let press = move |act: fn(Pictures, Place)| {
-                    move || {
-                        if let Some(at) = untracked(at) {
-                            act(pictures, at);
-                        }
-                    }
+                buttons(&words, pictures, at, reads, large, computed(sized))
+            },
+        ))
+}
+
+/// Show code, and Larger while the picture is `sized` by its box or by the person.
+fn buttons(
+    words: &Rc<Strings>,
+    pictures: Pictures,
+    at: Memo<Option<Place>>,
+    reads: Memo<bool>,
+    large: Memo<Option<Place>>,
+    sized: Memo<bool>,
+) -> impl IntoElement + use<> {
+    let word = {
+        let words = Rc::clone(words);
+        move |text| words.get(text)
+    };
+    let press = move |act: fn(Pictures, Place)| {
+        move || {
+            if let Some(at) = at.get_untracked() {
+                act(pictures, at);
+            }
+        }
+    };
+    let code = word.clone();
+    let code = move || {
+        code(if reads.get() {
+            Text::ChatShowPicture
+        } else {
+            Text::ChatShowCode
+        })
+    };
+    view()
+        .flex_row()
+        .pt(px(4.0))
+        .child(
+            compact(code, Kind::Link, || false)
+                .ml(px(-COMPACT_LINK_INSET))
+                .on_press(press(Pictures::turn)),
+        )
+        .child(when(
+            move || sized.get(),
+            move || {
+                let word = word.clone();
+                let size = move || {
+                    word(if large.get().is_some() {
+                        Text::ChatSmaller
+                    } else {
+                        Text::ChatLarger
+                    })
                 };
-                view()
-                    .flex_row()
-                    .pt(px(4.0))
-                    .child(
-                        compact(label, Kind::Link, || false)
-                            .ml(px(-COMPACT_LINK_INSET))
-                            .on_press(press(Pictures::turn)),
-                    )
-                    .child(when(
-                        move || {
-                            let limited = face.with(|f| f.as_ref().map(|(shown, _)| shown.limited));
-                            limited.is_some_and(|limited| limited || large.get().is_some())
-                        },
-                        move || {
-                            let words = Rc::clone(&sizes);
-                            let label = move || {
-                                words.get(if large.get().is_some() {
-                                    Text::ChatSmaller
-                                } else {
-                                    Text::ChatLarger
-                                })
-                            };
-                            compact(label, Kind::Link, || false).on_press(press(Pictures::resize))
-                        },
-                    ))
+                compact(size, Kind::Link, || false).on_press(press(Pictures::resize))
             },
         ))
 }

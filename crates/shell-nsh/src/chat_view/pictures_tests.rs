@@ -952,6 +952,11 @@ fn larger_draws_one_picture_at_twice_its_size_in_a_plate_that_scrolls() {
     let (&image, _) = m.images.iter().find(|(_, size)| size[0] == 880).unwrap();
     let wide = |id| m.core.measure(id).expect("it is laid out").frame.size.width;
     assert_eq!(wide(image), Points(880.0), "at its own size");
+    assert_eq!(
+        wide(m.parents[&image]),
+        Points(904.0),
+        "with room each side"
+    );
     let around = std::iter::successors(Some(image), |id| m.parents.get(id).copied());
     let within = around.skip(1).map(wide).find(|width| width.0 < 880.0);
     assert!(within.is_some_and(|width| width.0 <= 480.0), "{within:?}");
@@ -999,6 +1004,21 @@ fn a_picture_that_cannot_grow_goes_back_to_its_usual_size() {
         m.answer(asked, limited([340, 80]));
         assert!(m.images.values().eq(&[[340, 80]]));
     }
+}
+
+#[test]
+fn nothing_grows_once_the_worker_is_given_up_on() {
+    let other = SVG.replace("40", "50");
+    let mut m = Mounted::new(&[&fenced(SVG), &fenced(&other)]);
+    let asked = m.next();
+    m.answer(asked, limited([440, 100]));
+    for _ in 0..3 {
+        let asked = m.next();
+        m.answer(asked, Drawn::Unknown);
+    }
+    m.press("Larger");
+    m.asks_nothing();
+    assert!(m.button("Larger").is_some() && m.button("Smaller").is_none());
 }
 
 #[test]
