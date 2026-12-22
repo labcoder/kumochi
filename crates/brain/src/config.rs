@@ -26,6 +26,7 @@ use tuning::{
     ContextTuning, DrawingTuning, GitHubTuning, ModelTuning, OAuthTuning, RunTuning, TokenTuning,
 };
 
+mod local_server;
 pub(crate) mod tuning;
 
 const ASSISTANT_NAME: &str = "assistant_name";
