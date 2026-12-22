@@ -452,14 +452,17 @@ impl Pump {
 }
 
 impl Shell {
+    /// Settles the task intent before either view projects its input.
+    pub(super) fn follow_task_intent(&mut self, now: Instant) {
+        self.deletes_due(now);
+        if let Some(row) = self.retarget(super::Model::follow_intent) {
+            self.acknowledge(&row);
+        }
+    }
+
     /// Reads a search whose typing rested, and posts the overview when what it shows changed.
     /// Only a link event other than streamed data, a list reply or a Tasks input projects again.
     pub(super) fn tasks_settle(&mut self, now: Instant) {
-        self.deletes_due(now);
-        let done = self.retarget(super::Model::follow_intent);
-        if let Some(row) = done {
-            self.acknowledge(&row);
-        }
         let mut m = self.chat.0.borrow_mut();
         if m.overview.held_until.is_some_and(|(_, at)| now >= at) && m.browse.tasks_held() {
             m.hold_list(now);
@@ -634,6 +637,7 @@ impl super::Model {
         }
         if self.lent.is_some() && !stands && !self.holds_carry_on() && !self.runs.turn_owed() {
             self.lent = None;
+            self.runs.screen_recheck();
             let tab = if self.tasks.is_some() {
                 Tab::Tasks
             } else {
@@ -676,7 +680,9 @@ impl super::Model {
                 .custody
                 .decline(asked.source, &asked.offer);
         }
-        self.lent = None;
+        if self.lent.take().is_some() {
+            self.runs.screen_recheck();
+        }
         self.intend(Tab::Tasks);
     }
 

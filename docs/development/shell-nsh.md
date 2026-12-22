@@ -1047,11 +1047,24 @@ the framework. What it does with each event:
   then reconnects.
 - **`ModelChoice`** goes to `Runs`' by-id tracker ([ipc](ipc.md)) first thing in `chat_heard`,
   before any of its early returns, and only from the open pair's generation, because request
-  numbers start again on each connection. `chat_settle` starts with `model_settle` on every
-  settle, whether or not a panel or Tasks shows: it sends the read `Runs::model_read` owes, hands
-  one the link didn't take (a closed pair or a full control queue) back to `Runs::model_unsent` to
-  go again, and posts a `Wake` at `Runs::model_due` (a failed read's retry, or a read's or
-  write's deadline) only when that instant moved.
+  numbers start again on each connection. `chat_settle` ends with `model_settle` on every
+  settle, whether or not a panel or Tasks shows. The composer first closes any expired question;
+  task intent returns a loan before the composer and Tasks are projected. A loan never shows or
+  edits its borrowed model in the chip. Once the selection is settled, `model_settle` sends the
+  read `Runs::model_read` owes and
+  the pair's next screen request (`Runs::screen_ask`, for `Runs::screen_request_target`, through
+  `LinkHandle::try_send_read`; a refused queue leaves it retrying), hands a read the link didn't
+  take (a closed pair or a full control queue) back to `Runs::model_unsent` to retry at
+  `MODEL_READ_RETRY`, and
+  posts a `Wake` at the nearer of `Runs::model_due` (a failed read's retry, or a read's or
+  write's deadline) and `Runs::screen_ask_due` (a refused or unanswered screen request) only
+  when that instant moved.
+- **`ScreenOfferAnswered`** is the ordered answer to this pair's request, applied only from the
+  open pair's generation: `Runs::screen_answered` takes it for the current
+  `Runs::screen_request_target` before its deadline, and only a `TurnedOff` it accepted clears
+  the marks. A stale, expired or unsolicited reply drains without that effect, and a
+  `ScreenHolds` is a broadcast that never answers a request; a reply from another pair is
+  dropped whole.
 - **Everything else** is dropped: control lists (`ScenesV1`, legacy `Scenes`) owe no credit,
   settings and account state arrive unasked on connect and owe no reply, and the rest answer flows
   this shell never starts.
@@ -1266,8 +1279,8 @@ flowchart LR
   sampler back for the release's path. The keys read the pointer at a recognition and at each end
   they deliver (`HoldKey`'s `pointer`, a `ReleasePointer` whose `Debug` prints no numbers); an end
   only the fence sees has none. `Begin` shows the screen only under the offer its key-down
-  saw, still current: `current_offer` is the brain's `ScreenHolds::On` for exactly the default
-  model, by route and slug, with the show-screen choice on and the target on that default by the
+  saw, still current: `current_offer` is the brain's `ScreenHolds::On` for exactly the target's
+  model, by route and slug, with the show-screen choice on and the target on that model by the
   chat's committed answer (`Runs::screen_target`, never the thread list's row; an unread chat is
   voice only, [ipc](ipc.md#screen-holds)), while this shell draws and has a display, its watch and
   keys, and a release counter (`Watch::RELEASE_COUNTER`). So the Mac stays voice only.
@@ -1678,7 +1691,8 @@ the next failure asks a new offer. A refused re-add while waiting quits, so a du
 ### Fullscreen on the primary display
 
 The Windows adapter takes one sample at startup, then resamples on foreground, candidate-window
-and display changes. Its WinEvent callbacks run on the existing UI message loop and are removed
+and display changes, and when the shell says a window was activated that no event announced. Its
+WinEvent callbacks run on the existing UI message loop and are removed
 at quit; there is no fullscreen poll. The foreground application's client area must match
 the full primary monitor rectangle in device pixels, not the work area. If the window retains
 its maximized style, its outer rectangle must also match the monitor. Chromium sets those bounds
@@ -1693,8 +1707,9 @@ Only the process whose window is being checked supplies location-change events. 
 switch updates that subscription and reads the new window's current bounds. While the tray
 menu or typing panel holds focus, the subscription stays with the previous app because its
 window can still affect the dock. Foreground, desktop, minimize, visibility, destroy and cloak
-events remain global. The same sample tells the pump the process in front when another app takes it
-(`NativeEvent::Front`), which takes down the drawings shown over the last one
+events remain global. The same sample tells plain Esc whether a Kumochi window is in front, and the
+pump the process in front when another app takes it (`NativeEvent::Front`), which takes down the
+drawings shown over the last one
 ([Clearing drawings on an app switch](presence.md#clearing-drawings-on-an-app-switch)).
 
 The pump passes the fullscreen observation to `Surfaces`, which treats an unavailable reading as clear.
@@ -3182,9 +3197,16 @@ A lost offer returns the lease instead. The watch's one exit, once it isn't curr
 hold's gesture is over, answers the phase's ticket (which refuses the release), stops a started
 watch and gives back a granted lease, or a cover still acquiring for a hold that ended. The
 hold's words wait for that answer (voice.md), and the lease's own lifetime bounds it. The link's
-`ScreenHolds` for the current pair and the model catalog are kept for the offer, and every link
-batch ends with `hold_screen_changed`, which republishes it and stops a hold's line once the
-notice isn't `On`. The keys mark an end continuous
+`ScreenHolds` for the current pair and the model catalog are kept for the offer. Each event is
+settled on its own: `screen_moved` observes the target when the Runs epoch or link choice
+revision changes, and takes back an offer that no longer holds before exclusion can advance
+a release. A choice-only change republishes a still-valid offer under the new revision without
+asking the brain again. The settle checks again after chat retargeting, then publishes the offer
+with `screen_settled` only after posting the views, including the composer chip. It stops a
+hold's line once the notice isn't `On`. `apply` and `native` run that same observation before the
+exclusion they advance themselves, so no release advances under an offer the event already
+withdrew. A move away and back inside one batch is a loss. The keys mark
+an end continuous
 only when they read it in the layout still in front with the talk Esc trusted once it went back;
 `NshLive` checks that mark with the keys' stamp, and never reads the Esc trust again: trust lost
 later isn't seen by a release already in flight, since only rebuilt keys move the stamp.

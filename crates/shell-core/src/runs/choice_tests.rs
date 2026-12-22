@@ -296,9 +296,9 @@ fn a_lost_write_is_settled_only_by_a_later_read() {
 
     let (mut runs, now) = settled(TASK, found(SavedChoice::Inherit, 0));
     let set = runs.set_model(None, now).expect("a write");
-    runs.model_unsent(&set);
+    runs.model_unsent(&set, now);
     assert_eq!(runs.model_choice(), Choice::Unknown);
-    assert_eq!(runs.model_read(now), Some(read(3, TASK)));
+    assert_eq!(runs.model_read(now + MODEL_READ_RETRY), Some(read(3, TASK)));
 
     let (mut runs, now) = settled(TASK, found(SavedChoice::Inherit, 0));
     runs.set_model(Some(picked()), now).expect("a write");
@@ -341,9 +341,10 @@ fn an_older_revision_or_a_late_failure_never_wins() {
 
     let (mut runs, now) = settled(TASK, found(SavedChoice::Chosen(picked()), 3));
     let set = runs.set_model(None, now).expect("a write");
-    runs.model_unsent(&set);
-    assert_eq!(runs.model_read(now), Some(read(3, TASK)));
-    runs.apply_model(&answer(3, TASK, ChoiceRead::Failed), now);
+    runs.model_unsent(&set, now);
+    let later = now + MODEL_READ_RETRY;
+    assert_eq!(runs.model_read(later), Some(read(3, TASK)));
+    runs.apply_model(&answer(3, TASK, ChoiceRead::Failed), later);
     assert_eq!(runs.model_choice(), Choice::Unknown);
 
     let (mut runs, now) = settled(TASK, ChoiceRead::Missing);
@@ -408,12 +409,12 @@ fn a_failed_read_is_retried_after_a_pause() {
 
     let (mut runs, now) = settled(TASK, found(SavedChoice::Inherit, 0));
     let set = runs.set_model(None, now).expect("a write");
-    runs.model_unsent(&set);
-    assert_eq!(runs.model_read(now), Some(read(3, TASK)));
-    runs.apply_model(&answer(3, TASK, ChoiceRead::Failed), now);
+    runs.model_unsent(&set, now);
     let later = now + MODEL_READ_RETRY;
+    assert_eq!(runs.model_read(later), Some(read(3, TASK)));
+    runs.apply_model(&answer(3, TASK, ChoiceRead::Failed), later);
     assert_eq!(
-        runs.model_read(later),
+        runs.model_read(later + MODEL_READ_RETRY),
         Some(read(4, TASK)),
         "the reread after a lost write is retried too"
     );

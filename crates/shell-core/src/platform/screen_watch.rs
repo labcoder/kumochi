@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 
 #[cfg(windows)]
-pub use super::windows::screen_watch::{ScreenSources, changed, heard};
+pub use super::windows::screen_watch::{ScreenSources, activated, changed, heard};
 #[cfg(windows)]
 #[cfg(any(test, feature = "test-support"))]
 pub use super::windows::screen_watch::{arm, disarm};

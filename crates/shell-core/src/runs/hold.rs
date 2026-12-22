@@ -542,6 +542,7 @@ impl Runs {
                 } else {
                     Target::Task(thread)
                 };
+                self.selection_moved();
             }
             if let Some(working) = self.hold.and_then(|hold| hold.working) {
                 self.stopped_by = Some((working.run, self.addressed(thread)));

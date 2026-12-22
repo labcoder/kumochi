@@ -402,44 +402,65 @@ impl Presenter {
         }
     }
 
-    /// A switch clears the overlays that were shown over the last app, never the run, screen marks
-    /// or an overlay still to show: that one shows over the new app.
+    /// Another app was seen in front at `at`: the overlays on screen by then go, never the run,
+    /// screen marks or an overlay still to show, which shows over the new app. One whose receipt
+    /// comes later goes with [`Presenter::clear_left_over`].
     /// # Errors
     /// [`Broken`] when a frame held behind a cleared scene's admission can't be mirrored.
-    pub fn app_switched(&mut self, now: Instant) -> Result<Vec<Effect>, Broken> {
-        if !self.overlays() {
-            return Ok(Vec::new());
+    pub fn app_switched(&mut self, at: Instant, now: Instant) -> Result<Vec<Effect>, Broken> {
+        self.switched = Some(at);
+        if self.overlays() {
+            self.clear_frozen_overlays();
         }
-        self.clear_frozen_overlays();
+        self.clear_left_over(now)
+    }
+
+    /// Clears the live overlays that were on screen when the last switch was seen.
+    /// # Errors
+    /// [`Broken`] when a frame held behind a cleared scene's admission can't be mirrored.
+    pub fn clear_left_over(&mut self, now: Instant) -> Result<Vec<Effect>, Broken> {
         let mut out = Out::default();
-        let shown = self.shown_overlays();
-        self.clear_scenes(shown, now, &mut out)?;
+        let left = self
+            .live_overlays()
+            .filter(|&id| self.left_over(id))
+            .collect();
+        self.clear_scenes(left, now, &mut out)?;
         Ok(out.finish())
+    }
+
+    /// Whether a live overlay that was on screen at the last switch still stands.
+    pub fn leaves_over(&self) -> bool {
+        self.live_overlays().any(|id| self.left_over(id))
+    }
+
+    pub(super) fn left_over(&self, scene: SceneId) -> bool {
+        self.frames
+            .borrow()
+            .first_seen(scene)
+            .zip(self.switched)
+            .is_some_and(|(seen, switched)| seen <= switched)
     }
 
     /// Only a shown overlay or one still retained by the stage wants the hook.
     pub fn overlays(&self) -> bool {
-        self.frames.borrow().retains_overlay() || !self.shown_overlays().is_empty()
+        let frames = self.frames.borrow();
+        frames.retains_overlay()
+            || frames.shown
+                && self
+                    .live_overlays()
+                    .any(|id| frames.first_seen(id).is_some())
     }
 
-    /// The live overlays on screen that a shown overlay has painted.
-    fn shown_overlays(&self) -> Vec<SceneId> {
-        let frames = self.frames.borrow();
-        frames
-            .on_screen()
-            .into_iter()
-            .flatten()
-            .filter(|id| {
-                self.scenes.get(id).is_some_and(|scene| {
-                    let state = scene.state.view();
-                    // shortcut: a later step's paint is a new one, so one past its first step
-                    // counts as painted; keep each scene's first paint if two steps landing
-                    // before it are ever seen to lose a drawing.
-                    state.header().surface == Surface::Overlay
-                        && (frames.painted(*id).is_some() || state.activated() > 1)
-                })
-            })
-            .collect()
+    /// Whether the stage still retains a replaced overlay.
+    pub(super) fn retains_overlay(&self) -> bool {
+        self.frames.borrow().retains_overlay()
+    }
+
+    fn live_overlays(&self) -> impl Iterator<Item = SceneId> {
+        self.scenes
+            .iter()
+            .filter(|(_, scene)| scene.state.view().header().surface == Surface::Overlay)
+            .map(|(id, _)| *id)
     }
 
     /// Clears every screen scene as the shell's own clear, and lets the frames held behind one

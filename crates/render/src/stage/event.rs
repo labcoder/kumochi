@@ -172,7 +172,7 @@ pub enum Report {
         host: HostId,
         /// The submission it answers.
         submission: SubmissionId,
-        /// When the stage thread answered it.
+        /// When its present returned, or when it was dropped without one.
         at: Instant,
         /// What each listed picture earned, by its place in the frame.
         outcomes: [Option<Outcome>; PICTURES],
