@@ -2629,7 +2629,7 @@ mod tests {
                         if *id == node && text.text == copy)
                 })
             };
-            let live = |items: &[MountItem], node| {
+            let region_of = |items: &[MountItem], node| {
                 items
                     .iter()
                     .enumerate()
@@ -2648,9 +2648,9 @@ mod tests {
                 _ => None,
             });
             let node = node.unwrap_or_else(|| panic!("no text says {copy:?}"));
-            let region = live(&mounted, node).map(|(_, region)| region);
+            let region = region_of(&mounted, node).map(|(_, region)| region);
             assert_eq!(region, Some(LiveRegion::Polite), "{copy}: mounted before");
-            assert_eq!(live(&shown, node), None, "{copy}: and still polite");
+            assert_eq!(region_of(&shown, node), None, "{copy}: and still polite");
             let find = |copy: &str| {
                 mounted.iter().find_map(|item| match item {
                     MountItem::Text { id, text, .. } if text.text == copy => Some(*id),
@@ -2674,7 +2674,7 @@ mod tests {
             assert_eq!(text_of(&away, node), None);
             let back = project(&mut core, on(SlotKey::Kumo, given_back, held));
             let said = text_of(&back, node).expect("it stands again");
-            let (at, region) = live(&back, node).expect("its region changed");
+            let (at, region) = region_of(&back, node).expect("its region changed");
             assert_eq!(region, LiveRegion::None, "{copy}: not announced again");
             assert!(at < said, "{copy}: silent before its words come");
 
@@ -2692,7 +2692,7 @@ mod tests {
                         if *id == node && text.text != copy)
                 });
                 assert!(gone, "an edit takes the line");
-                let region = live(&edited, node).map(|(_, region)| region);
+                let region = region_of(&edited, node).map(|(_, region)| region);
                 assert_eq!(region, Some(LiveRegion::Polite), "the next one is news");
             }
         }

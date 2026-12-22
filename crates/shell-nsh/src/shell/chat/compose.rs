@@ -636,11 +636,11 @@ impl Shell {
             custody::Shown::Overview => None,
         };
         let image = slot.and_then(|slot| m.image_shown(slot, &backing));
-        let boxes = &m.compose.boxes;
+        let drafts = &m.compose.boxes;
         let (slot, held, given_back) = (
-            slot.map(|slot| (slot, boxes.custody.pane())),
-            slot.and_then(|slot| boxes.custody.held(slot)),
-            slot.and_then(|slot| boxes.given_back(slot)),
+            slot.map(|slot| (slot, drafts.custody.pane())),
+            slot.and_then(|slot| drafts.custody.held(slot)),
+            slot.and_then(|slot| drafts.given_back(slot)),
         );
         // Another task's run asks before it stops, so Send stays for it.
         let working = online && m.runs.working() && m.runs.hold_warning().is_none();
