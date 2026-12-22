@@ -200,6 +200,12 @@ next display frame, a turn of the engine after that commit, is the field made ag
 editor entering the new slot and taking the focus (`typing::field`, `typing::focus_box`). A key the
 old field hears until then is late words for the draft it left.
 
+Reopening a dock is different from leaving an active box: keys on arrival belong to the chosen
+landing, not the editor retained by the hidden dock. Until the admitted box shows that slot, only
+stamped words already belonging to it can be edited. A landing without a composer keeps the old
+box read-only. The opening's stamp floor also keeps keys already queued for the other draft from
+becoming late words or a send after the dock is shown.
+
 ~~~mermaid
 sequenceDiagram
   participant F as Old field
