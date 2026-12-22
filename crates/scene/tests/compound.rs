@@ -393,6 +393,174 @@ impl TextMeasure for Proportional {
 }
 
 #[test]
+fn unrelated_text_does_not_replace_unchanged_arrows() {
+    let Record::Begin(begin) =
+        parse_record(br#"{"begin":{"v":1,"scene":"s","surface":"overlay","alt":""}}"#)
+            .expect("overlay header")
+    else {
+        panic!("begin fixture");
+    };
+    let mut scene = SceneState::begin(begin).expect("scene");
+    let mut budget = GlobalBudget::default();
+    let mut put = Vec::new();
+    for group in 0..4 {
+        let g = format!("g{group}");
+        let node = |i| format!("{g}n{i}");
+        put.push(json!({"diagram":{"id":g,"dir":"right"}}));
+        for i in 0..48 {
+            put.push(json!({"node":{"id":node(i),"label":"A","in":g}}));
+        }
+        for (kind, offset) in [("e", 1), ("s", 2)] {
+            for i in 0..48 - offset {
+                put.push(json!({"edge":{
+                    "id":format!("{g}{kind}{i}"),"from":node(i),"to":node(i + offset),"in":g
+                }}));
+            }
+        }
+    }
+    let before = LayoutState::new(&scene);
+    let first = picture(
+        &mut scene,
+        &mut budget,
+        &before,
+        json!({"id":"s0","put":put[..290]}),
+    );
+    let arrows = picture(
+        &mut scene,
+        &mut budget,
+        &first.after,
+        json!({"id":"s1","put":put[290..]}),
+    );
+    let text = picture(
+        &mut scene,
+        &mut budget,
+        &arrows.after,
+        json!({"id":"s2","put":[{"text":{"id":"t","text":"x","at":[0,0]}}]}),
+    );
+    let mut items = text.after.items();
+    let t = items.pop().expect("text is the newest item");
+    assert!(
+        items == arrows.after.items(),
+        "resting geometry is unchanged"
+    );
+    let changed: Vec<_> = text.display.items.iter().map(|item| item.handle).collect();
+    assert_eq!(changed.len(), 1, "only the new text needs a replacement");
+    assert_eq!(changed, [t.handle]);
+}
+
+#[test]
+fn a_cut_releases_a_detour_around_an_unrevealed_node() {
+    let mut scene = scene();
+    let mut budget = GlobalBudget::default();
+    let before = LayoutState::new(&scene);
+    let first = picture(
+        &mut scene,
+        &mut budget,
+        &before,
+        json!({"id":"chain","put":[
+            {"diagram":{"id":"g","dir":"right"}},
+            {"node":{"id":"a","label":"A","in":"g"}},
+            {"node":{"id":"b","label":"B","in":"g"}},
+            {"node":{"id":"c","label":"C","in":"g"}},
+            {"edge":{"id":"ab","from":"a","to":"b","in":"g"}},
+            {"edge":{"id":"bc","from":"b","to":"c","in":"g"}},
+            {"edge":{"id":"ac","from":"a","to":"c","in":"g"}}
+        ]}),
+    );
+    let arrow = first.after.handle(&id("ac")).expect("skip arrow");
+    let stroke = |layout: &LayoutState| {
+        let edge = layout
+            .items()
+            .into_iter()
+            .find(|item| item.handle == arrow)
+            .expect("surviving skip arrow");
+        let Prim::Line { points, .. } = &edge.primitives[0] else {
+            panic!("edge starts with its stroke");
+        };
+        Arc::clone(points)
+    };
+    let bent = stroke(&first.after);
+    assert!(bent.iter().any(|point| (point.y - bent[0].y).abs() > 4.0));
+    let revealed =
+        ["g", "a", "c", "ac"].map(|name| first.after.handle(&id(name)).expect("revealed object"));
+    scene
+        .stop(
+            &StopCut {
+                activated: 1,
+                revealed: Bounded::new(revealed.to_vec()).expect("bounded cut"),
+            },
+            &mut budget,
+        )
+        .expect("cut");
+    let cut = first.after.cut(&scene).expect("kept layout");
+    let next = picture(
+        &mut scene,
+        &mut budget,
+        &cut,
+        json!({"id":"caption","put":[{"text":{"id":"t","text":"Done","at":[0,0]}}]}),
+    );
+    let straight = stroke(&next.after);
+    assert_eq!(straight.first(), bent.first());
+    assert_eq!(straight.last(), bent.last());
+    assert!(
+        straight
+            .iter()
+            .all(|point| (point.y - straight[0].y).abs() < 0.001),
+        "the cut's missing node no longer bends the surviving arrow"
+    );
+}
+
+#[test]
+fn a_new_motion_peak_rechecks_a_detour_even_with_the_same_resting_pose() {
+    let mut scene = scene();
+    let mut budget = GlobalBudget::default();
+    let before = LayoutState::new(&scene);
+    let first = scene_support::prepared_with(
+        &mut scene,
+        &mut budget,
+        &before,
+        json!({"id":"graph","put":[
+            {"diagram":{"id":"g","dir":"down"}},
+            {"diagram":{"id":"h","in":"g"}},
+            {"node":{"id":"n0","label":"Cache lookup","in":"g","shape":"diamond"}},
+            {"node":{"id":"n1","label":"Notify the owner","in":"g"}},
+            {"node":{"id":"n2","label":"Check","in":"h"}},
+            {"edge":{"id":"e0","from":"n0","to":"n1","in":"g"}},
+            {"edge":{"id":"e1","from":"n1","to":"n2","in":"g"}},
+            {"edge":{"id":"e6","from":"n2","to":"n0","in":"g"}}
+        ]}),
+        SurfaceGeometry::Inline { width: 2400.0 },
+        &mut Proportional,
+    );
+    let moving = scene_support::prepared_with(
+        &mut scene,
+        &mut budget,
+        &first.after,
+        json!({"id":"move","put":[
+            {"anim":{"target":"g","track":"pos","keys":[[0,[0,0]],[400,[18702,0]],[800,[0,0]]]}}
+        ]}),
+        SurfaceGeometry::Inline { width: 360.0 },
+        &mut Proportional,
+    );
+    let edge = moving.after.handle(&id("e1")).expect("cross-group arrow");
+    let bounds = |layout: &LayoutState| {
+        layout
+            .items()
+            .into_iter()
+            .find(|item| item.handle == edge)
+            .expect("retained arrow")
+            .bounds
+    };
+    assert!(bounds(&first.after).max().x + 18_702.0 > 20_000.0);
+    let straight = bounds(&moving.after);
+    assert_eq!(
+        [straight.origin.x.to_bits(), straight.size.x.to_bits()],
+        [1196.0_f32.to_bits(), 8.0_f32.to_bits()],
+        "the detour gives way to the ordinary stroke so the motion fits"
+    );
+}
+
+#[test]
 fn a_blocked_sibling_bow_retries_from_the_ordinary_stroke() {
     let Record::Begin(begin) =
         parse_record(br#"{"begin":{"v":1,"scene":"fallback","surface":"overlay","alt":""}}"#)

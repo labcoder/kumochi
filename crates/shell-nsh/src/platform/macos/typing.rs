@@ -17,10 +17,13 @@ use nsh_platform_macos::objc2_app_kit::{
 use nsh_platform_macos::objc2_foundation::{NSRect, NSUserDefaults};
 
 use super::{binding, dock};
+use crate::platform::ComposerFocus;
 use crate::platform::panel::serving::{self, Slot};
 use crate::platform::panel::{self, Location, Placement, Shaped};
 use crate::platform::shell::connections::{Host, KeyBinding};
 use crate::platform::shell::{DockGeometry, TypingAsk, TypingEvent};
+
+mod focus;
 
 thread_local! {
     /// The opening served; what its claim holds is the panel taking the keyboard.
@@ -51,6 +54,20 @@ pub(crate) fn hold(opening: u64) {
         SERVING.with(|slot| serving::claim(slot, opening, || false, || Some(()))),
         Some(TypingEvent::Activated(opening))
     );
+}
+
+fn key_panel_and_field(opening: u64, field: Option<NodeId>) -> Option<ComposerFocus> {
+    let mtm = MainThreadMarker::new()?;
+    let window =
+        binding::panel(mtm).filter(|window| window.isVisible() && window.ignoresMouseEvents())?;
+    let editor = field.and_then(|node| binding::area_editor(mtm, node, &window));
+    let focused = focus::take(&window, editor.as_deref())?;
+    CLAIMED.set(Some((opening, Weak::from_retained(&window))));
+    Some(match (field, focused) {
+        (Some(node), true) => ComposerFocus::Already(node),
+        (Some(_), false) => ComposerFocus::Request,
+        (None, _) => ComposerFocus::Deferred,
+    })
 }
 
 fn key_panel(opening: u64, window: &NSWindow, mtm: MainThreadMarker) -> bool {
@@ -221,31 +238,31 @@ impl crate::platform::Panels for super::Mac {
         })
     }
 
-    fn show(opening: u64) -> Option<TypingEvent> {
-        SERVING.with(|slot| {
-            serving::claim(slot, opening, dock::busy, || {
-                MainThreadMarker::new()
-                    .and_then(binding::panel)
-                    .filter(|window| window.isVisible() && window.ignoresMouseEvents())
-                    .is_some_and(|window| {
-                        window.makeKeyWindow();
-                        if !window.isKeyWindow() {
-                            return false;
-                        }
-                        CLAIMED.set(Some((opening, Weak::from_retained(&window))));
-                        true
-                    })
-                    .then_some(())
+    fn show(opening: u64, field: Option<NodeId>) -> Option<(TypingEvent, ComposerFocus)> {
+        let mut focused = ComposerFocus::Deferred;
+        SERVING
+            .with(|slot| {
+                serving::claim(slot, opening, dock::busy, || {
+                    focused = key_panel_and_field(opening, field)?;
+                    Some(())
+                })
             })
-        })
+            .map(|event| (event, focused))
     }
 
-    fn confirm_field(opening: u64) -> bool {
+    fn confirm_field(opening: u64, field: Option<NodeId>) -> bool {
         SERVING.with(|slot| {
             serving::confirm(slot, opening, |()| {
-                MainThreadMarker::new()
-                    .and_then(binding::panel)
-                    .is_some_and(|window| window.isVisible() && window.isKeyWindow())
+                MainThreadMarker::new().is_some_and(|mtm| {
+                    binding::panel(mtm).is_some_and(|window| {
+                        window.isVisible()
+                            && window.isKeyWindow()
+                            && field.is_none_or(|node| {
+                                binding::area_editor(mtm, node, &window)
+                                    .is_some_and(|editor| focus::holds(&window, &editor))
+                            })
+                    })
+                })
             })
         })
     }
@@ -380,7 +397,7 @@ mod tests {
         assert!(
             dock::while_placing(|| <Mac as Panels>::frame(1, Position::TopCenter, None)).is_none()
         );
-        assert_eq!(dock::while_placing(|| <Mac as Panels>::show(1)), None);
+        assert_eq!(dock::while_placing(|| <Mac as Panels>::show(1, None)), None);
         assert_eq!(
             dock::while_placing(|| <Mac as Panels>::hide(&hide(1))),
             None

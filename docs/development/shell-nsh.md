@@ -350,8 +350,15 @@ shows that it does.
   admits it at the placed position (`dock::admit_panel`), which draws the panel's glass.
 - **Shape** has no region step: once the panel shows, takes no pointer and has its placement's
   frame, the placement is installed. The panel takes the pointer over its whole rectangle.
-- **Show** makes the passive panel key, once per opening, and reads it back: `Activated` or
-  `Refused`. A refusal stays for that opening.
+- **Show** makes the passive panel key once per opening. `Activated` reports the key window, not
+  a focused composer. For a Chat landing, if the mounted multiline field writes or still shows
+  the same Chat draft, AppKit can also give it first responder in that turn. The engine confirms
+  that responder without blurring it, so a marked-text composition keeps its candidates.
+  A new, read-only or differently addressed editor can fall back to focus after admission; an
+  eligible focus attempt AppKit refuses uses the regular handshake. Other landings do not take
+  the composer early. A refusal to make the panel key stays for that opening. Run the real
+  responder check on an available Mac desktop with
+  `cargo test -p kumochi-shell-nsh --test mac_dock_focus -- --appkit`.
 - **Departure** is `Panel` while the panel is key, `Transient` while another of this app's windows
   is key or this app is in front, and otherwise `Elsewhere`, the app in front, which never lost
   activation.
@@ -2039,8 +2046,10 @@ change the brain notes only in Kumo's conversation, so only Kumo's card offers i
 page in the browser, once until that open answers, and says "Couldn't open the link." if it
 couldn't. The link needs a Settings host and no unanswered ChatGPT account request. Its disabled
 state and its press both read the current Connections projection, so a press before repaint can't
-bypass the wait. This doesn't disable Pick another model. Each move is admitted on the list's
-visit and spends nothing. The card is a polite live region. The box stays, so you can write ahead.
+bypass the wait. This doesn't disable Pick another model, on the card or on a message, which is
+disabled only while the box's chip is (`Unsettled` or `ReadOnly`), since its picker can't open then;
+the message box takes the focus if the link held it.
+Each move is admitted on the list's visit and spends nothing. The card is a polite live region. The box stays, so you can write ahead.
 
 shortcut: a local-only setup can show No model yet for a moment at start, until the local
 catalog arrives, since local chat has no Connections state; add one if it's seen.
