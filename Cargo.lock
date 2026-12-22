@@ -4445,6 +4445,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "kumochi-svg-draw"
+version = "0.1.2"
+dependencies = [
+ "log",
+ "resvg 0.46.0",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "kurbo"
 version = "0.11.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
