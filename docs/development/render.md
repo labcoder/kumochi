@@ -1704,7 +1704,7 @@ flowchart LR
   picture's kept slot or the preview's request palette; `Frames::backing` is what the painter
   reads, and `Frames::card` hands over the card every placed picture was given, backed or not.
   `record` writes both into the `Picture` with the opacity the most visible diagram item
-  earns: none while every diagram item is still at zero, the backing's 0.92 as they come in,
+  earns: none while every diagram item is still at zero, the backing's 0.97 as they come in,
   and never more for unrelated art beside the diagram.
 - **Lifecycle.** `Show` carries, keeps, expires and drops a card exactly as it does its
   picture's records: a cut, a swap deadline, a failed build or a hidden candidate cannot leave

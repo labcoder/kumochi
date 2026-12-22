@@ -1097,7 +1097,9 @@ or a charge. The named hues are the palette's eight series colors, deepened in t
 `White` and `Black` stay fixed, so white ink fades on Day's surfaces as black ink does on Dusk's,
 and the spotlight's scrim (`Theme::scrim`) stays dark in both. A test keeps text colors at AA contrast (4.5:1)
 and the line color at 3:1 on the backings drawings paint: a chart frame, a node, and a table row
-tinted with the ink's own hue, each over a black and a white desktop. Host foreground/accent
+tinted with the ink's own hue, each over a black and a white desktop. On the plate under a standalone
+diagram, the surface at `PLATE_OPACITY` (97%), the line color, which `gray` text takes, reaches
+4.5:1 too. Host foreground/accent
 overrides don't change the named hues.
 
 For an opaque palette-filled shape, `layout::primitives` checks the measured label box

@@ -708,7 +708,7 @@ fn backings_back_a_standalone_diagram_and_nothing_else() {
     let backing = frames.backing(LIVE).expect("the first diagram is backed");
     assert_eq!(
         backing.paint,
-        Paint::from(Theme::default().surface).faded(0.92)
+        Paint::from(Theme::default().surface).faded(0.97)
     );
     assert_eq!(backing.radius, BACKING_RADIUS);
     assert_eq!(
