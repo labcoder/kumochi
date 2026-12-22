@@ -73,6 +73,12 @@ Section "Uninstall"
   System::Call 'kernel32::CompareStringOrdinal(w r0, i -1, w "$INSTDIR", i -1, i 0) i .r1'
   IfErrors refuse
   StrCmp $1 2 0 refuse
+  ; The workers' containers are outside $INSTDIR, and only the brain knows their names.
+  ExecWait '"$INSTDIR\${BRAIN_EXE}" ${FORGET_CONTAINERS_ARG}' $2
+  IfErrors 0 forgotten
+    StrCpy $2 1
+    ClearErrors
+  forgotten:
   !insertmacro Payload RemoveFile
   IfErrors failed
   Delete "$INSTDIR\${UNINSTALL_EXE}"
@@ -81,7 +87,10 @@ Section "Uninstall"
   IfErrors failed
   SetOutPath "$TEMP"
   RMDir "$INSTDIR"
-  Goto done
+  StrCmp $2 0 done
+    MessageBox MB_OK|MB_ICONEXCLAMATION "$(WorkerFoldersRemain)" /SD IDOK
+    SetErrorLevel 2
+    Goto done
   refuse:
     MessageBox MB_OK|MB_ICONSTOP "$(InstallRecordMissing)" /SD IDOK
     SetErrorLevel 2
