@@ -193,18 +193,18 @@ fn clear_offset(
     }
 }
 
-/// Independent root layouts can share empty space, but not a node's resting rectangle.
+/// Independent root layouts can share empty space, but not a node or a titled frame.
 /// Keep a new batch together and clear of the earlier picture before edges take their anchors.
 pub(super) fn separate_roots(
     state: &mut LayoutState,
     surface: SurfaceGeometry,
-) -> Result<(), PrepareError> {
+) -> Result<bool, PrepareError> {
     if !state
         .objects
         .values()
         .any(|object| object.item.parent.is_none() && matches!(&*object.source, Op::Node(_)))
     {
-        return Ok(());
+        return Ok(false);
     }
     let mut loose = Vec::new();
     let mut grouped = Vec::new();
@@ -216,30 +216,40 @@ pub(super) fn separate_roots(
             continue;
         }
         let rect = state.resting_transform(item.handle)?.bounds(item.bounds);
-        let fresh = node && item.handle.revision() > state.revision;
-        occupied.push((item.handle, item.parent, fresh, rect));
-        if !node {
-            continue;
-        }
-        if item.parent.is_none() {
+        let mut member = item.handle;
+        let root = item.parent.and_then(|parent| plain_root(state, parent));
+        let fresh = if let Some(root) = root {
+            let mut owner = item.parent;
+            while let Some(parent) = owner.filter(|&parent| parent != root) {
+                member = parent;
+                owner = get(state, parent).and_then(|group| group.item.parent);
+            }
+            let fresh = member.revision() > state.revision;
+            grouped.push((root, fresh, rect));
+            fresh
+        } else if node && item.parent.is_none() {
+            let fresh = item.handle.revision() > state.revision;
             loose.push((fresh, rect));
-        } else if let Some(root) = item.parent.and_then(|parent| plain_root(state, parent)) {
-            grouped.push((root, fresh && item.parent == Some(root), rect));
-        }
+            fresh
+        } else {
+            false
+        };
+        occupied.push((member, root, fresh, rect));
     }
     let mut batches = BTreeSet::new();
-    for (root, direct, rect) in grouped {
+    for (root, new_member, rect) in grouped {
         for &(fresh, bounds) in &loose {
             if !rect.intersects(bounds) {
                 continue;
             }
             if fresh {
                 batches.insert(None);
-            } else if direct {
+            } else if new_member {
                 batches.insert(Some(root));
             }
         }
     }
+    let mut moved = BTreeSet::new();
     for parent in batches {
         let bounds = |moving| {
             occupied
@@ -266,15 +276,19 @@ pub(super) fn separate_roots(
         for (handle, owner, fresh, rect) in &mut occupied {
             if *fresh && *owner == parent {
                 rect.origin = rect.origin + delta;
+                if !moved.insert(*handle) {
+                    continue;
+                }
                 let object = state
                     .objects
                     .get_mut(&state.handles[handle])
-                    .expect("placed node");
-                object.item.transform = Affine::pose(1.0, 0.0, offset);
+                    .expect("placed member");
+                object.item.transform =
+                    Affine::pose(1.0, 0.0, offset).compose(object.item.transform);
             }
         }
     }
-    Ok(())
+    Ok(!moved.is_empty())
 }
 
 /// A titled cluster's rectangle around its children's `contents`, and its title's origin: a band

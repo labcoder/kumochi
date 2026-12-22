@@ -196,6 +196,137 @@ fn a_loose_box_can_use_the_empty_space_between_group_members() {
 }
 
 #[test]
+fn a_loose_node_clears_the_title_inside_an_untitled_root() {
+    let mut scene = scene();
+    let before = LayoutState::new(&scene);
+    let after = picture(
+        &mut scene,
+        &mut GlobalBudget::default(),
+        &before,
+        json!({"id":"all","put":[
+            {"diagram":{"id":"kitchen"}},
+            {"diagram":{"id":"area","in":"kitchen","title":"Prep area"}},
+            {"node":{"id":"prep","in":"area","label":"Prep"}},
+            {"node":{"id":"serve","label":"Serve"}}
+        ]}),
+    )
+    .after;
+    let serve = bounds(&after, "serve");
+    assert!(!serve.intersects(bounds(&after, "prep")));
+    assert!(!serve.intersects(bounds(&after, "area")));
+}
+
+#[test]
+fn a_new_root_keeps_its_nested_group_with_its_direct_nodes() {
+    let kitchen = json!({"id":"group","put":[
+        {"diagram":{"id":"kitchen"}},
+        {"diagram":{"id":"area","in":"kitchen"}},
+        {"node":{"id":"prep","in":"area","label":"Prep"}},
+        {"node":{"id":"cook","in":"kitchen","label":"Cook"}},
+        {"node":{"id":"pack","in":"kitchen","label":"Pack"}},
+        {"edge":{"id":"e","from":"cook","to":"prep"}}
+    ]});
+    let mut scene = scene();
+    let mut budget = GlobalBudget::default();
+    let empty = LayoutState::new(&scene);
+    let alone = picture(&mut scene, &mut budget, &empty, kitchen.clone()).after;
+    let mut scene = named_scene("serve-first");
+    let mut budget = GlobalBudget::default();
+    let empty = LayoutState::new(&scene);
+    let first = picture(
+        &mut scene,
+        &mut budget,
+        &empty,
+        json!({"id":"loose","put":[
+            {"node":{"id":"serve","label":"Serve"}}
+        ]}),
+    )
+    .after;
+    let after = picture(&mut scene, &mut budget, &first, kitchen).after;
+    assert_eq!(bounds(&first, "serve"), bounds(&after, "serve"));
+    assert!(!bounds(&after, "serve").intersects(bounds(&after, "kitchen")));
+    let delta = bounds(&after, "cook").origin - bounds(&alone, "cook").origin;
+    for id in ["area", "prep", "pack", "e"] {
+        assert_eq!(
+            bounds(&after, id).origin - bounds(&alone, id).origin,
+            delta,
+            "{id}"
+        );
+    }
+}
+
+#[test]
+fn a_new_empty_title_clears_an_existing_loose_node() {
+    let mut scene = scene();
+    let mut budget = GlobalBudget::default();
+    let empty = LayoutState::new(&scene);
+    let first = picture(
+        &mut scene,
+        &mut budget,
+        &empty,
+        json!({"id":"loose","put":[
+            {"node":{"id":"serve","label":"Serve"}}
+        ]}),
+    )
+    .after;
+    let after = picture(
+        &mut scene,
+        &mut budget,
+        &first,
+        json!({"id":"nested","put":[
+            {"diagram":{"id":"kitchen"}},
+            {"diagram":{"id":"area","in":"kitchen","title":"Prep area"}}
+        ]}),
+    )
+    .after;
+    assert_eq!(bounds(&first, "serve"), bounds(&after, "serve"));
+    assert!(!bounds(&after, "area").intersects(bounds(&after, "serve")));
+}
+
+#[test]
+fn a_loose_node_uses_the_space_a_frame_releases_after_stop() {
+    let mut scene = scene();
+    let mut budget = GlobalBudget::default();
+    let empty = LayoutState::new(&scene);
+    let first = picture(
+        &mut scene,
+        &mut budget,
+        &empty,
+        json!({"id":"row","put":[
+            {"diagram":{"id":"group"}},
+            {"diagram":{"id":"area","in":"group","title":"Area"}},
+            {"node":{"id":"a","in":"area","label":"A"}},
+            {"node":{"id":"b","in":"area","label":"B"}},
+            {"node":{"id":"c","in":"area","label":"C"}}
+        ]}),
+    )
+    .after;
+    let revealed = ["group", "area", "c"].map(|name| first.handle(&id(name)).expect("survivor"));
+    scene
+        .stop(
+            &StopCut {
+                activated: 1,
+                revealed: Bounded::new(revealed.to_vec()).expect("bounded cut"),
+            },
+            &mut budget,
+        )
+        .expect("cut");
+    let cut = first.cut(&scene).expect("kept layout");
+    let after = picture(
+        &mut scene,
+        &mut budget,
+        &cut,
+        json!({"id":"next","put":[
+            {"node":{"id":"loose","label":"Loose"}}
+        ]}),
+    )
+    .after;
+    let loose = bounds(&after, "loose");
+    assert!(!loose.intersects(bounds(&after, "area")));
+    assert_rect(loose, [140.0, 16.0], [80.0, 40.0]);
+}
+
+#[test]
 fn edges_belong_to_the_exact_least_common_diagram_of_their_nodes() {
     for (from, to, parent) in [
         ("a", "b", "outer"),
