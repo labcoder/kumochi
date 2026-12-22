@@ -566,6 +566,8 @@ pub(crate) fn field(
     };
     cleanup(move || editor.unmount());
     let attaching = Attaching::new(state, field, compose.clone());
+    // What the image's row takes of the card, which keeps room for it above the words.
+    let image_height = nsh_core::element::signal(px(0.0));
     view()
         .size_full()
         .flex_col()
@@ -582,7 +584,9 @@ pub(crate) fn field(
         .child(
             view()
                 .mx(inset)
-                .min_h(move || field_min() + px(ACTION_HEIGHT + ACTION_GAP_MIN + 2.0))
+                .min_h(move || {
+                    image_height.get() + field_min() + px(ACTION_HEIGHT + ACTION_GAP_MIN + 2.0)
+                })
                 .flex_shrink(1.0)
                 .flex_col()
                 .rounded(px(16.0))
@@ -595,7 +599,11 @@ pub(crate) fn field(
                         .outline_offset(px(2.0))
                         .outline_color(|| theme().primary)
                 })
-                .child(image_row(&attaching))
+                .child(image_row(&attaching).on_layout(
+                    move |bounds: &nsh_core::geometry::Bounds<nsh_core::Points>| {
+                        image_height.set(bounds.size.height)
+                    },
+                ))
                 .child(field_input(field, state, events))
                 .child(send_row(state, field, attaching, compose))
                 .child(view().h(px(8.0)).min_h(px(ACTION_GAP_MIN)).flex_shrink(1.0)),
@@ -827,15 +835,14 @@ fn send_row(
         end(shows(Trailing::Keys), caps)
     });
     view()
-        .relative()
+        .flex_row()
+        .gap(px(8.0))
         .h(px(ACTION_HEIGHT))
         .mx(px(8.0))
         .child(
             view()
-                .absolute()
-                .left(px(0.0))
-                .top(px(0.0))
-                .h_full()
+                .flex_1()
+                .min_w(px(0.0))
                 .flex_row()
                 .items_center()
                 .gap(px(4.0))
@@ -847,25 +854,32 @@ fn send_row(
                     move |input| pick(compose::Input::Pick(input)),
                 )),
         )
-        .child(keys)
-        .child(end(
-            shows(Trailing::Send),
+        .child(
+            // The ends share one cell as wide as the widest, so a long model name never runs under
+            // them and the row stays put as they cross-fade.
             view()
-                .tooltip(note(move || {
-                    off().map_or_default(|off| catalog().get(off).into())
-                }))
-                .child(send),
-        ))
-        .child(end(shows(Trailing::Stop), stop))
+                .grid()
+                .child(keys)
+                .child(end(
+                    shows(Trailing::Send),
+                    view()
+                        .tooltip(note(move || {
+                            off().map_or_default(|off| catalog().get(off).into())
+                        }))
+                        .child(send),
+                ))
+                .child(end(shows(Trailing::Stop), stop)),
+        )
 }
 
 /// One of row two's ends, at its right edge; only the shown one is opaque and heard.
 fn end(shown: impl Fn() -> bool + Copy + 'static, content: impl IntoElement) -> View {
     view()
-        .absolute()
-        .h_full()
+        .col_start(1)
+        .row_start(1)
         .flex_row()
         .items_center()
+        .justify_end()
         .accessibility_elements_hidden(move || !shown())
         .pointer_events(move || {
             if shown() {
@@ -875,11 +889,10 @@ fn end(shown: impl Fn() -> bool + Copy + 'static, content: impl IntoElement) -> 
             }
         })
         .style_with(move |s| {
-            let s = s.right(px(0.0)).top(px(0.0));
             let s = if reduce_motion() {
                 s
             } else {
-                s.transition_all().duration(LIGHT_MS).ease_out()
+                s.transition_opacity().duration(LIGHT_MS).ease_out()
             };
             s.opacity(if shown() { 1.0 } else { 0.0 })
         })

@@ -3,9 +3,9 @@ use std::path::Path;
 
 use kumochi_protocol::message::{ConnectionKind, ModelSlug, ScreenRecipient};
 use kumochi_shell_core::attach::{Attachments, Context, FileLabel, Picked, Recipient, Shown};
-use kumochi_shell_core::custody::{Custody, SlotKey};
+use kumochi_shell_core::custody::{Custody, SlotKey, Why};
 use kumochi_shell_core::key_paste::SavedKey;
-use nsh_core::element::{Component, NoEvent, Root, Scope, signal};
+use nsh_core::element::{Component, Environment, NoEvent, Root, Scope, signal};
 use nsh_core::{
     Core, EventKind, EventPayload, MountItem, NodeId, Points, PressEvent, Size as Extent,
 };
@@ -23,6 +23,7 @@ const NOT_READY: Press = Press::Kept(Text::AttachNotReady);
 thread_local! {
     static SHOWN: RefCell<Composer> = RefCell::default();
     static DRAFT: Cell<&'static str> = const { Cell::new("") };
+    static REFUSED: Cell<Option<Text>> = const { Cell::new(None) };
     static ASKED: RefCell<Vec<AttachInput>> = const { RefCell::new(Vec::new()) };
     static STEPS: RefCell<Option<async_channel::Sender<Step>>> = const { RefCell::new(None) };
 }
@@ -39,6 +40,7 @@ impl Component for Boxed {
     fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
         let state = BoxState {
             composer: signal(SHOWN.take()),
+            refusal: signal(REFUSED.take()),
             ..BoxState::fixture(DRAFT.get(), signal(true))
         };
         let (steps, run) = async_channel::unbounded::<Step>();
@@ -70,14 +72,23 @@ struct Mounted {
 
 impl Mounted {
     fn new(image: Option<ImageShown>, draft: &'static str) -> Self {
+        Self::sized(composer(image), draft, [520.0, 600.0], 1.0)
+    }
+
+    fn sized(shown: Composer, draft: &'static str, [w, h]: [f32; 2], font_scale: f32) -> Self {
         ASKED.with_borrow_mut(Vec::clear);
-        SHOWN.set(composer(image));
+        SHOWN.set(shown);
         DRAFT.set(draft);
-        let mut core = Core::new(
-            TextEngine::default(),
-            Extent::new(Points(520.0), Points(600.0)),
-        );
+        let window = Extent::new(Points(w), Points(h));
+        let mut core = Core::new(TextEngine::default(), window);
         core.set_tokens(tokens().expect("the product theme"));
+        core.set_font_scale(font_scale);
+        core.set_environment(Environment {
+            window,
+            font_scale,
+            pixel_ratio: 1.0,
+            ..Environment::default()
+        });
         core.mount_root(&Root::new::<Boxed>(|| ()));
         let mut mounted = Self {
             core,
@@ -120,21 +131,27 @@ impl Mounted {
         });
     }
 
-    /// The mounted node whose accessible name is `name` now.
-    fn named(&self, name: &str) -> Option<NodeId> {
+    /// The mounted nodes whose accessible name is `name` now.
+    fn all_named(&self, name: &str) -> Vec<NodeId> {
         let mut seen = Vec::new();
-        self.items.iter().rev().find_map(|item| {
-            let (id, label) = match item {
-                MountItem::ViewProps { id, props } => (*id, &props.accessibility.label),
-                MountItem::AccessibilityLabel { id, label } => (*id, label),
-                _ => return None,
-            };
-            if seen.contains(&id) {
-                return None;
-            }
-            seen.push(id);
-            (label.as_deref() == Some(name) && self.core.measure(id).is_some()).then_some(id)
-        })
+        (self.items.iter().rev())
+            .filter_map(|item| {
+                let (id, label) = match item {
+                    MountItem::ViewProps { id, props } => (*id, &props.accessibility.label),
+                    MountItem::AccessibilityLabel { id, label } => (*id, label),
+                    _ => return None,
+                };
+                if seen.contains(&id) {
+                    return None;
+                }
+                seen.push(id);
+                (label.as_deref() == Some(name) && self.core.measure(id).is_some()).then_some(id)
+            })
+            .collect()
+    }
+
+    fn named(&self, name: &str) -> Option<NodeId> {
+        self.all_named(name).first().copied()
     }
 
     /// The button whose words, and so whose name, are `words`.
@@ -157,8 +174,18 @@ impl Mounted {
         })
     }
 
+    /// Where `node` is in the window: its left, top, right and bottom.
+    fn edges(&self, node: NodeId) -> [f32; 4] {
+        let at = self.core.measure(node).expect("laid out");
+        let [x, y] = [at.page.x.0, at.page.y.0];
+        [x, y, x + at.frame.size.width.0, y + at.frame.size.height.0]
+    }
+
     fn off(&self, name: &str) -> bool {
-        let id = self.named(name).unwrap_or_else(|| panic!("no {name:?}"));
+        self.disabled(self.named(name).unwrap_or_else(|| panic!("no {name:?}")))
+    }
+
+    fn disabled(&self, id: NodeId) -> bool {
         let last = self.items.iter().rev().find_map(|item| match item {
             MountItem::ViewProps { id: at, props } if *at == id => {
                 Some(props.accessibility.state.disabled)
@@ -318,12 +345,144 @@ fn nothing_shows_without_the_offer_and_the_chip_names_its_file_and_model() {
     let (id, label) = picked("a-very-long-name-for-one-sales-chart-november.png");
     let ready = Some((id, Chip::Ready(label.clone())));
     let mounted = Mounted::new(Some(shown(ready, None, Press::Attached)), "look");
-    assert!(mounted.reads("a-very-long-name-for-…t-november.png"));
+    assert!(mounted.reads(label.as_str()), "cut only as it's drawn");
+    let cut = (mounted.items.iter()).find_map(|item| match item {
+        MountItem::Text { text, .. } if text.text == label.as_str() => {
+            Some((text.max_lines, text.ellipsize))
+        }
+        _ => None,
+    });
+    assert_eq!(cut, Some((1, EllipsizeMode::Middle)));
     let said = format!(
         "Image attached: {}. It goes to Luna with your next typed message.",
         label.as_str()
     );
     assert!(mounted.named(&said).is_some());
+}
+
+/// A question or an open file window turns Send off and says so, whatever image the box holds, and
+/// each button that chooses one says why it can't. Mutations: leave either out of Send's reasons;
+/// name the button by what it would do.
+#[test]
+fn a_question_and_an_open_file_window_say_why_nothing_can_be_pressed() {
+    let strings = catalog();
+    let (id, label) = picked("chart.png");
+    let ready = Some((id, Chip::Ready(label)));
+    let blocked = Some((id, Chip::Blocked(Text::AttachTooLarge)));
+    for chip in [None, ready, blocked] {
+        let state = format!("{chip:?}");
+        let choosing = ImageShown {
+            picking: true,
+            ..shown(chip.clone(), None, Press::Kept(Text::AttachPicking))
+        };
+        let mounted = Mounted::new(Some(choosing), "look");
+        assert!(
+            mounted.off(&strings.get(Text::MessageSendPicking)),
+            "{state}"
+        );
+        let why = strings.get(Text::AttachOffPicking);
+        let named = mounted.all_named(&why);
+        let buttons = 1 + usize::from(matches!(chip, Some((_, Chip::Blocked(_)))));
+        assert_eq!(named.len(), buttons, "{state}");
+        assert!(named.iter().all(|id| mounted.disabled(*id)), "{state}");
+    }
+    let asking = Composer {
+        asking: Some(compose::Asking {
+            task: None,
+            offer: None,
+        }),
+        ..composer(None)
+    };
+    let mounted = Mounted::sized(asking, "look", [520.0, 600.0], 1.0);
+    assert!(mounted.off(&strings.get(Text::MessageSendAsking)));
+}
+
+/// The chip names a recipient only once the image would go to it: the model can show while its
+/// account changes. Mutation: name the model whatever the press would be.
+#[test]
+fn an_image_that_cannot_go_yet_names_no_recipient() {
+    let (id, label) = picked("chart.png");
+    let said = catalog().attached(label.as_str(), None);
+    let ready = Some((id, Chip::Ready(label)));
+    let mounted = Mounted::new(Some(shown(ready, None, NOT_READY)), "look");
+    assert!(mounted.named(&said).is_some());
+}
+
+/// Nothing in the box runs under or past anything else in the narrowest pop-out, with a long file and
+/// model name, also under a kept message and a refusal: the names give way, not a control. Mutations:
+/// leave the ends out of the row's width; leave the image out of the card's least height.
+#[test]
+fn a_narrow_box_with_large_text_keeps_every_control_whole() {
+    const WIDTH: f32 = 360.0;
+    let strings = catalog();
+    let (id, label) = picked("a-very-long-name-for-one-sales-chart-of-every-region-november.png");
+    let model = "A model with a very long name that a connection lists in full, preview";
+    let ready = || {
+        let chip = Some((id, Chip::Ready(label.clone())));
+        shown(chip, None, Press::Attached)
+    };
+    let blocked = || {
+        let chip = Some((id, Chip::Blocked(Text::AttachTooLarge)));
+        shown(chip, None, Press::Kept(Text::AttachChoose))
+    };
+    for (image, full, font_scale, height) in [
+        (ready(), false, 1.0, 150.0),
+        (ready(), false, 1.5, 150.0),
+        (blocked(), false, 1.0, 240.0),
+        (blocked(), true, 1.0, 304.0),
+        (blocked(), false, 1.5, 260.0),
+        (blocked(), true, 1.5, 400.0),
+        // The smallest pop-out's room below its header: Send, off until the user chooses, is cut.
+        (blocked(), true, 1.0, 260.0),
+    ] {
+        let state = format!("{image:?}, {full}, at {font_scale}");
+        let sends = image.press == Press::Attached;
+        let shown = Composer {
+            chip: ChipShown {
+                model: ModelShown::Model {
+                    name: model.into(),
+                    effort: Some(kumochi_protocol::message::Effort::XHigh),
+                },
+                ..ChipShown::default()
+            },
+            held: full.then_some(Why::NotSent),
+            ..composer(Some(image))
+        };
+        REFUSED.set(full.then_some(Text::AttachChoose));
+        let mounted = Mounted::sized(shown, "look", [WIDTH, height], font_scale);
+        let named = |name: String| {
+            let id = mounted.named(&name);
+            mounted.edges(id.unwrap_or_else(|| panic!("no {name:?}")))
+        };
+        let send = named(strings.get(if sends {
+            Text::MessageSend
+        } else {
+            Text::MessageSendChoose
+        }));
+        let model = named(format!("{model} · Extra high"));
+        let field = (mounted.items.iter())
+            .find_map(|item| match item {
+                MountItem::Input { id, .. } => Some(mounted.edges(*id)),
+                _ => None,
+            })
+            .expect("the field");
+        let last = if sends {
+            named(strings.get(Text::AttachRemove))
+        } else {
+            let on = mounted.button_reading(&strings.get(Text::AttachContinue));
+            mounted.edges(on.expect("Continue without it"))
+        };
+        let state = format!("{state}: {last:?} {field:?} {model:?} {send:?}");
+        assert!(last[2] <= field[2] && last[3] <= field[1], "{state}");
+        assert!(field[3] <= send[1], "{state}");
+        assert!(
+            model[2] <= send[0] && model[2] - model[0] > 100.0,
+            "{state}"
+        );
+        assert!(send[2] <= field[2], "{state}");
+        let whole = if full && height < 300.0 { last } else { send };
+        assert!(whole[3] < height, "{state}");
+    }
 }
 
 /// An image with no words ends the box in Send, whose name says what's missing, and the hint asks for

@@ -159,7 +159,7 @@ pub(crate) fn picture_button(attaching: Attaching) -> impl IntoElement {
 
 /// The image's row above the words: the chip, or why there's no image and the two ways on. It is
 /// always the field's sibling, empty without an image, so the field keeps its node.
-pub(crate) fn image_row(attaching: &Attaching) -> impl IntoElement {
+pub(crate) fn image_row(attaching: &Attaching) -> View {
     let composer = attaching.composer;
     let chip =
         computed(move || composer.with(|c| c.image.as_ref().and_then(|image| image.chip.clone())));
@@ -199,7 +199,9 @@ fn image_chip(attaching: &Attaching, chip: Memo<Option<(AttachId, Chip)>>) -> Vi
     let said = move || match chip.get() {
         Some((_, Chip::Ready(name))) => composer.with(|c| match &c.chip.model {
             // Named only once the image would go: a model can show while its account is unsettled.
-            ModelShown::Model { name: model, .. } if c.seen().press == Press::Attached => {
+            ModelShown::Model { name: model, .. }
+                if (c.image.as_ref()).is_some_and(|image| image.press == Press::Attached) =>
+            {
                 catalog().attached(name.as_str(), Some(model))
             }
             _ => catalog().attached(name.as_str(), None),
@@ -209,14 +211,12 @@ fn image_chip(attaching: &Attaching, chip: Memo<Option<(AttachId, Chip)>>) -> Vi
     };
     let remove = attaching.clone();
     let foreground = || theme().secondary_foreground;
-    view()
+    let pill = view()
         .flex_row()
         .items_center()
-        .self_start()
-        .max_w(nsh_core::element::relative(1.0))
+        .flex_shrink(1.0)
+        .min_w(px(0.0))
         .h(px(28.0))
-        .mx(px(8.0))
-        .mt(px(8.0))
         .pl(px(8.0))
         .pr(px(2.0))
         .gap(px(6.0))
@@ -270,7 +270,8 @@ fn image_chip(attaching: &Attaching, chip: Memo<Option<(AttachId, Chip)>>) -> Vi
                     }
                 })
                 .child(canvas(move || glyph::cross(foreground())).size(px(GLYPH))),
-        )
+        );
+    view().flex_row().mx(px(8.0)).mt(px(8.0)).child(pill)
 }
 
 /// One of the two pictures the chip's glyph cross-fades between, in place.
@@ -412,7 +413,7 @@ pub(crate) fn send_off(c: &Composer, draft: &str) -> Option<Text> {
     }
     let image = c.image.as_ref()?;
     match (&image.chip, image.press) {
-        (_, Press::Kept(_)) if image.picking => Some(Text::MessageSendPicking),
+        (_, Press::Kept(Text::AttachPicking)) => Some(Text::MessageSendPicking),
         (Some((_, Chip::Preparing)), _) => Some(Text::MessageSendPreparing),
         (Some((_, Chip::Blocked(_))), _) => Some(Text::MessageSendChoose),
         (Some((_, Chip::Ready(_))), Press::Attached) => {

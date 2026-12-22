@@ -15,7 +15,7 @@ use nsh_core::keymap::When;
 use nsh_core::overlay::Placement;
 use nsh_core::{AccessibilityState, RevealOptions, ScrollAlignment};
 
-use super::button::{Kind, compact};
+use super::button::{Kind, compact_cut};
 use super::control::{clear, pressable_view};
 use super::text::{caption, muted};
 use super::theme::text_input;
@@ -73,7 +73,7 @@ pub(crate) fn model_chip(
         .on_open(move || search_field.focus())
         .placement(placement)
         .trigger(
-            compact(
+            compact_cut(
                 move || SharedString::from(chip.with(|c| chip_text(&c.model))),
                 Kind::Quiet,
                 move || !admitted() || chip.with(|c| c.read_only),
@@ -84,6 +84,8 @@ pub(crate) fn model_chip(
         )
         .child(content(chip, search_field, pick));
     view()
+        .flex_shrink(1.0)
+        .min_w(px(0.0))
         .child(picker)
         .child(when(open, move || picker_keys(keys.clone())))
 }

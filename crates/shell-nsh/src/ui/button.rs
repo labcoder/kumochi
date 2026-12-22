@@ -18,7 +18,7 @@ use nsh_core::element::{
     reduce_motion, stored, text, view, when,
 };
 use nsh_core::geometry::{auto, relative};
-use nsh_core::{EventKind, EventPayload, PointerEvents};
+use nsh_core::{EllipsizeMode, EventKind, EventPayload, PointerEvents};
 
 use super::control::focus_ring;
 use super::text::caption;
@@ -66,6 +66,24 @@ pub(crate) fn compact(
     disabled: impl Fn() -> bool + Clone + 'static,
 ) -> ButtonElement {
     sized(label, kind, Size::Compact.metrics(), disabled)
+}
+
+/// [`compact`] on one line that gives way to what's beside it, losing its label's middle: a label
+/// ends in what matters as often as it starts with it. Its caller names it in full.
+pub(crate) fn compact_cut(
+    label: impl IntoReactive<SharedString>,
+    kind: Kind,
+    disabled: impl Fn() -> bool + Clone + 'static,
+) -> ButtonElement {
+    frame(kind, Size::Compact.metrics(), disabled.clone())
+        .min_w(px(0.0))
+        .child(
+            button_label(label, kind, disabled)
+                .flex_shrink(1.0)
+                .min_w(px(0.0))
+                .truncate()
+                .text_overflow(EllipsizeMode::Middle),
+        )
 }
 
 pub(crate) fn wrap_label(style: StyleRefinement, size: Size) -> StyleRefinement {
