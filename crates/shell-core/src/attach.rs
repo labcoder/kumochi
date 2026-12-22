@@ -11,4 +11,6 @@ mod worker;
 
 pub use cancel::SealCancel;
 pub use intake::seal_file;
+#[cfg(any(test, feature = "test-support"))]
+pub use worker::seal_unsent;
 pub use worker::{SealError, SealWorker, Unread, seal_in_worker};

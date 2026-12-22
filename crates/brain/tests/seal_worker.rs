@@ -14,7 +14,7 @@ use kumochi_attach_seal::worker::{read_reply, write_request};
 use kumochi_brain::platform::{Container, Job};
 use kumochi_protocol::constants::SEAL_WORKER_ARG;
 use kumochi_shell_core::attach::{
-    Fit, Refusal, SealCancel, SealError, SealWorker, Sealed, seal_file, seal_in_worker,
+    Fit, Refusal, SealCancel, SealError, SealWorker, Sealed, seal_file, seal_in_worker, seal_unsent,
 };
 
 const WORKER: &str = env!("CARGO_BIN_EXE_kumochid");
@@ -119,42 +119,52 @@ fn the_worker_refuses_what_isnt_an_image() {
     );
 }
 
+/// Runs `seal_unsent` on its own thread for `worker` in the profile `name`, failing if it hasn't
+/// returned in 30 s.
+fn unsent_within_30_s(
+    name: &str,
+    deadline: Instant,
+    cancel: SealCancel,
+) -> (Result<(), SealError>, bool) {
+    let name = name.to_owned();
+    let (sent, got) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let worker = SealWorker::in_profile(Path::new(WORKER), &name);
+        let (sealed, running) = seal_unsent(worker, deadline, &cancel);
+        sent.send((sealed.map(drop), running))
+            .expect("the test waits");
+    });
+    got.recv_timeout(Duration::from_secs(30))
+        .expect("the worker was ended")
+}
+
+/// A real worker sent nothing waits on its first read forever, so only its end at the deadline or
+/// at a cancel can return the call, at any machine speed, and it was still running when it was
+/// ended. Mutation: the end does nothing.
 #[test]
 fn a_worker_is_ended_at_its_deadline_or_a_cancel() {
-    let profile = Profile::new("deadline");
-    // Far more than 200 ms of decoding, resizing and encoding.
-    let image = png(3900, 3900);
-    let started = Instant::now();
-    let sealed = profile.seal(Fit::Default, &image, started + Duration::from_millis(200));
-    assert_eq!(sealed.map(drop), Err(SealError::TimedOut));
-    assert!(
-        started.elapsed() < Duration::from_secs(5),
-        "{:?}",
-        started.elapsed()
-    );
+    let profile = Profile::new("ended");
+    let deadline = Instant::now() + Duration::from_millis(200);
+    let late = unsent_within_30_s(&profile.0, deadline, SealCancel::new());
+    assert_eq!(late, (Err(SealError::TimedOut), true));
     let cancel = SealCancel::new();
-    let cancelling = cancel.clone();
-    std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(200));
-        cancelling.cancel();
-    });
-    let started = Instant::now();
-    let sealed = seal_in_worker(profile.worker(), Fit::Default, &image, soon(), &cancel);
-    assert_eq!(sealed.map(drop), Err(SealError::Cancelled));
-    assert!(
-        started.elapsed() < Duration::from_secs(5),
-        "{:?}",
-        started.elapsed()
-    );
+    cancel.cancel();
+    let cancelled = unsent_within_30_s(&profile.0, soon(), cancel);
+    assert_eq!(cancelled, (Err(SealError::Cancelled), true));
 }
 
 #[test]
 fn a_worker_that_commits_past_its_cap_seals_nothing() {
     let profile = Profile::new("cap");
+    // One refused seal through the client grants the worker to the profile under its lock, which
+    // a direct grant here could race with the other tests' grants.
+    assert_eq!(
+        profile
+            .seal(Fit::Default, b"not an image", soon())
+            .map(drop),
+        Err(SealError::Refused(Refusal::UnsupportedFormat))
+    );
     let container = Container::open(&profile.0).expect("the profile opens");
-    container
-        .grant_file(Path::new(WORKER))
-        .expect("the worker is granted");
     let image = png(3900, 3900);
     let seal_in = |job: Job| {
         let (process, pipes) =

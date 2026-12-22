@@ -34,11 +34,14 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{HSTRING, PCWSTR};
 
+use super::super::activation::Listener;
 use super::super::presence::struct_size;
 use super::Wake;
 use crate::input::TalkHeld;
 use crate::platform::screen_watch::{Changed, MouseTriggers, Sources, Unstarted};
 
+/// Where the shell's activation messages go.
+static ACTIVATED: fn() = super::activated;
 /// Posted to the mouse window: arm it for the oldest watch whose bit waits in [`Shared`].
 const ARM: u32 = WM_APP + 1;
 /// Posted to the mouse window: its watch stopped.
@@ -252,9 +255,26 @@ pub trait Native {
 pub struct Win32 {
     shared: Arc<Shared>,
     hook: Option<HWINEVENTHOOK>,
+    /// Hears the first activation of a window that opened behind, which the hook misses.
+    activations: Option<Listener>,
 }
 
 impl Win32 {
+    /// Keeps the `hook` Windows gave and hears activations beside it, or neither if it gave none.
+    fn hooked(&mut self, hook: HWINEVENTHOOK) -> bool {
+        if hook.is_invalid() {
+            return false;
+        }
+        self.hook = Some(hook);
+        self.activations = Listener::new(&ACTIVATED)
+            .inspect_err(|error| {
+                let code = error.code().0;
+                tracing::warn!(code, "marks may stay over a window that opened behind");
+            })
+            .ok();
+        true
+    }
+
     fn post(&self, message: u32, lparam: LPARAM) -> bool {
         let Some(target) = self.shared.window() else {
             return false;
@@ -351,11 +371,11 @@ impl Native for Win32 {
                 WINEVENT_OUTOFCONTEXT,
             )
         };
-        self.hook = (!hook.is_invalid()).then_some(hook);
-        self.hook.is_some()
+        self.hooked(hook)
     }
 
     fn unhook(&mut self) -> bool {
+        self.activations = None;
         let Some(hook) = self.hook else {
             return true;
         };
@@ -414,7 +434,14 @@ impl ScreenSources {
             );
             shared.exit();
         }
-        Self::over(Win32 { shared, hook: None }, wake)
+        Self::over(
+            Win32 {
+                shared,
+                hook: None,
+                activations: None,
+            },
+            wake,
+        )
     }
 }
 

@@ -5,7 +5,9 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::{CHUNK, INPUT_CAP, Refusal, SealError, Unread, read, seal_file, until};
+use super::{
+    CHUNK, INPUT_CAP, RECANCEL, Refusal, SealError, Unread, cancel_reader, read, seal_file, until,
+};
 use zeroize::Zeroizing;
 
 use crate::attach::cancel::Stop;
@@ -272,11 +274,19 @@ fn a_cancel_stops_an_intake_that_never_returns_at_once() {
 #[test]
 fn a_cancel_stops_the_read_and_one_before_the_start_reads_nothing() {
     static READING: AtomicBool = AtomicBool::new(false);
+    /// Cancels its seal from inside its first read.
+    struct Cancelling(SealCancel);
+    impl Read for Cancelling {
+        fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
+            self.0.cancel();
+            into.fill(1);
+            Ok(into.len())
+        }
+    }
     let stop = by(soon());
-    cancel_after(&stop, Duration::from_millis(50));
     let len = u64::try_from(20 * CHUNK).unwrap();
-    let slow = read(Slow(Duration::from_millis(20)), len, &stop);
-    assert_eq!(slow.map(drop), Err(SealError::Cancelled));
+    let cancelled = read(Cancelling(stop.cancel.clone()), len, &stop);
+    assert_eq!(cancelled.map(drop), Err(SealError::Cancelled));
     assert_eq!(
         read(Untouched, 10, &stop).map(drop),
         Err(SealError::Cancelled)
@@ -331,4 +341,28 @@ fn a_missing_file_is_unreadable() {
 #[test]
 fn intake_fails_closed_off_windows() {
     assert_eq!(seal_missing(), Err(SealError::Unavailable));
+}
+
+#[test]
+fn a_stopped_reader_is_cancelled_again_until_it_ends_for_a_bounded_time() {
+    // The reader ends only at the second cancel, as one met between two calls would.
+    let cancels = std::sync::atomic::AtomicU32::new(0);
+    let (ends, end) = mpsc::channel::<()>();
+    let count = |_: &thread::JoinHandle<()>| {
+        if cancels.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 1 {
+            ends.send(()).expect("the reader waits");
+        }
+    };
+    let ending = thread::spawn(move || end.recv().expect("ended"));
+    cancel_reader(&ending, count);
+    assert!(ending.is_finished());
+    assert!(cancels.load(std::sync::atomic::Ordering::SeqCst) >= 2);
+    let (release, held) = mpsc::channel::<()>();
+    let stuck = thread::spawn(move || held.recv().is_err());
+    let started = Instant::now();
+    cancel_reader(&stuck, |_| {});
+    let took = started.elapsed();
+    assert!(took >= RECANCEL && took < RECANCEL * 10, "{took:?}");
+    assert!(!stuck.is_finished());
+    drop(release);
 }
