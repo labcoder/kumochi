@@ -399,17 +399,45 @@ fn a_list_grows_in_one_text_even_when_the_marker_arrives_in_pieces() {
     let mut m = Mounted::new(Arm::Live);
     let first = m.frame("Start\n\n- café");
     let (id, _) = words(&first).find(|(_, s)| *s == "• café\u{fffc}").unwrap();
-    for (delta, expected) in [
-        ("\n-", "• café\n"),
-        (" two\n- 三", "• café\n• two\n• 三"),
-        ("\n**strong**", "• café\n• two\n• 三\n**strong**"),
-    ] {
-        let next = m.frame(delta);
-        assert_eq!(
-            words(&next).collect::<Vec<_>>(),
-            [(id, format!("{expected}\u{fffc}").as_str())]
-        );
-    }
+    let pending = m.frame("\n-");
+    assert_eq!(
+        words(&pending).collect::<Vec<_>>(),
+        [(id, "• café\n\u{fffc}")]
+    );
+    let changed = m.frame("x");
+    assert_eq!(
+        words(&changed).collect::<Vec<_>>(),
+        [(id, "• café\n-x\u{fffc}")]
+    );
+    let pending = m.frame("\n-");
+    assert_eq!(
+        words(&pending).collect::<Vec<_>>(),
+        [(id, "• café\n-x\n\u{fffc}")]
+    );
+    let second = m.frame(" two");
+    let (closed, _) = words(&second)
+        .find(|(_, s)| s.contains("café") && s.contains("-x"))
+        .unwrap();
+    let (two, _) = words(&second).find(|(_, s)| *s == "• two\u{fffc}").unwrap();
+    assert_ne!(closed, two);
+    m.select("two");
+    let held = m.frame("\n- 三");
+    assert_eq!(
+        words(&held).collect::<Vec<_>>(),
+        [(two, "• two\n• 三\u{fffc}")]
+    );
+    m.select("");
+    let released = m.core.commit().expect("released");
+    let (closed, _) = words(&released).find(|(_, s)| *s == "two").unwrap();
+    let (three, _) = words(&released)
+        .find(|(_, s)| *s == "• 三\u{fffc}")
+        .unwrap();
+    assert_ne!(closed, three);
+    let next = m.frame("\n**strong**");
+    assert_eq!(
+        words(&next).collect::<Vec<_>>(),
+        [(three, "• 三\n**strong**\u{fffc}")]
+    );
     let next = m.frame("\n\nNext");
     assert!(words(&next).any(|(_, s)| s.contains("strong") && !s.contains("**")));
     assert!(words(&next).any(|(_, s)| s == "Next\u{fffc}"));
@@ -489,6 +517,67 @@ fn live_list_items_take_the_finished_vertical_space() {
         let done = whole.core.measure(id).unwrap();
         assert_eq!(list.frame.size.height, done.page.y + done.frame.size.height);
     }
+}
+
+#[test]
+fn loose_steps_keep_the_space_above_their_nested_lists() {
+    check_list_height(&[
+        "1. First\n   - child one\n   - child two",
+        "\n\n2. Second\n   - x",
+        "\n\n3. End",
+    ]);
+}
+
+#[test]
+fn wrapping_an_item_does_not_add_another_item_gap() {
+    for separator in ["\n", "\n\n"] {
+        for repeats in [11, 17] {
+            let words = "a word ".repeat(repeats);
+            let item = format!("- {words}end");
+            let next = format!("{separator}{item}");
+            check_list_height(&[
+                &item,
+                &next,
+                &next,
+                &next,
+                &format!("{separator}- {words}End"),
+            ]);
+        }
+    }
+}
+
+fn check_list_height(parts: &[&str]) {
+    let bottom = |m: &Mounted, batch: &MountBatch| {
+        let id = words(batch).find(|(_, s)| s.ends_with("End")).unwrap().0;
+        let end = m.core.measure(id).unwrap();
+        end.page.y + end.frame.size.height
+    };
+    let mut m = Mounted::new(Arm::Live);
+    for part in parts {
+        m.frame(part);
+    }
+    let open = m
+        .core
+        .measure(m.selection.unwrap())
+        .unwrap()
+        .frame
+        .size
+        .height;
+    let closed = m.frame("\n\nNext");
+    let mut whole = Mounted::new(Arm::Whole);
+    let settled = whole.frame(&parts.concat());
+    let expected = bottom(&whole, &settled);
+    assert_eq!(open, expected, "{parts:?}");
+    assert_eq!(bottom(&m, &closed), expected, "{parts:?}");
+}
+
+#[test]
+fn changing_the_marker_indent_does_not_restart_the_count() {
+    let mut m = Mounted::new(Arm::Live);
+    m.frame("1. First");
+    m.frame("\n\n  2. Second");
+    let next = m.frame("\n\n3. Third");
+    assert!(words(&next).any(|(_, s)| s == "3. Third\u{fffc}"));
 }
 
 #[test]
@@ -638,6 +727,11 @@ fn writing_frame_cost() {
     ] {
         sample(label, arm, &steps, start);
     }
+    let mut tight = String::from("- **Check** the first step.");
+    let start = tight.len();
+    tight.push_str(&"\n- **Check** the next step.".repeat(39));
+    tight.push_str("\n\nDone.");
+    sample("tight steps live", Arm::Live, &tight, start);
     for len in [200, 500, 1_000, 4_000] {
         let text = format!("**Already bold** {}", "x".repeat(len + 60));
         for (arm, name) in [

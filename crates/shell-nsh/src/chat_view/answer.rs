@@ -230,7 +230,7 @@ pub(super) fn prefix(
                         let batch = batch.get_untracked();
                         let (body, top) = read(batch.range);
                         formatted(
-                            Source::Prefix(body, top, batch.step),
+                            Source::Prefix(body, top, batch.step, batch.loose_end),
                             &strings,
                             notes,
                             |_| {},
@@ -245,23 +245,22 @@ pub(super) fn prefix(
 pub(super) struct Batch {
     pub(super) range: Range<usize>,
     pub(super) step: Option<Step>,
+    pub(super) loose_end: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Step {
-    Bullet,
-    Number(u32),
+pub(super) struct Step {
+    pub(super) number: Option<u32>,
+    pub(super) loose: bool,
 }
 
-pub(super) const ITEM_GAP: f32 = 15.0 * 0.25;
-
 pub(super) fn item_margin() -> f32 {
-    ITEM_GAP - length(Size::LeadingBody, 20.0)
+    15.0 * 0.25 - length(Size::LeadingBody, 20.0)
 }
 
 enum Source {
     Settled(Memo<Document>, picture::Row),
-    Prefix(SharedString, f32, Option<Step>),
+    Prefix(SharedString, f32, Option<Step>, bool),
 }
 
 fn styles() {
@@ -350,19 +349,27 @@ where
                     })
                 })
         }
-        Source::Prefix(markdown, _, Some(step)) => {
-            let mut doc = Parser::new().options(options()).markdown(&markdown);
-            if let Step::Number(number) = step
-                && let Some(Block::List { start, .. }) = doc.blocks.first_mut()
-            {
-                *start = number;
-            }
-            text_view().mt(|| px(item_margin())).document(Some(doc))
-        }
-        Source::Prefix(markdown, top, None) => text_view()
+        Source::Prefix(markdown, top, None, false) => text_view()
             .mt(px(top))
             .options(options())
             .markdown(Some(markdown)),
+        Source::Prefix(markdown, top, step, loose_end) => {
+            let mut doc = Parser::new().options(options()).markdown(&markdown);
+            if let Some(step) = step
+                && let Some(Block::List { start, loose, .. }) = doc.blocks.first_mut()
+            {
+                *loose |= step.loose;
+                if let Some(number) = step.number {
+                    *start = number;
+                }
+            }
+            if loose_end && let Some(Block::List { loose, .. }) = doc.blocks.last_mut() {
+                *loose = true;
+            }
+            text_view()
+                .mt(move || px(if step.is_some() { item_margin() } else { top }))
+                .document(Some(doc))
+        }
     };
     body
         .selectable(true)

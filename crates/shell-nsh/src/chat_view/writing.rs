@@ -35,7 +35,7 @@ struct Tail {
 
 #[derive(Clone, Copy)]
 struct List {
-    indent: usize,
+    content: usize,
     delimiter: u8,
     step: Step,
     last: usize,
@@ -50,21 +50,37 @@ impl List {
         }
         let (token, _) = trimmed.split_once([' ', '\t'])?;
         let delimiter = *token.as_bytes().last()?;
-        let step = match delimiter {
-            b'-' | b'*' | b'+' if token.len() == 1 => Step::Bullet,
+        let number = match delimiter {
+            b'-' | b'*' | b'+' if token.len() == 1 => None,
             b'.' | b')' if (2..=10).contains(&token.len()) => {
                 let digits = &token[..token.len() - 1];
                 if !digits.bytes().all(|b| b.is_ascii_digit()) {
                     return None;
                 }
-                Step::Number(digits.parse().ok()?)
+                Some(digits.parse().ok()?)
             }
             _ => return None,
         };
+        let marker = indent + token.len();
+        let mut content = marker;
+        for b in line[marker..].bytes() {
+            match b {
+                b' ' => content += 1,
+                b'\t' => content += 4 - content % 4,
+                _ => break,
+            }
+            if content > marker + 4 {
+                content = marker + 1;
+                break;
+            }
+        }
         Some(Self {
-            indent,
+            content,
             delimiter,
-            step,
+            step: Step {
+                number,
+                loose: false,
+            },
             last,
         })
     }
@@ -150,31 +166,32 @@ impl Scan {
                 return true;
             }
             let trimmed = line.trim_start_matches(' ');
-            if line.len() - trimmed.len() == list.indent {
+            if line.len() - trimmed.len() < list.content {
                 if end.is_none() && partial_item(trimmed) {
                     return true;
                 }
                 if let Some(next) = List::at(line, self.line)
                     && next.delimiter == list.delimiter
                 {
+                    list.content = next.content;
                     if list.last != self.line {
                         list.last = self.line;
-                        if let Step::Number(n) = &mut list.step {
+                        if let Some(n) = &mut list.step.number {
                             *n += 1;
                         }
-                        if self.list_break {
-                            self.sibling = Some(Tail {
-                                start: self.line,
-                                kind: Kind::List,
-                                step: Some(list.step),
-                            });
-                        }
+                        list.step.loose |= self.list_break;
+                        self.sibling = Some(Tail {
+                            start: self.line,
+                            kind: Kind::List,
+                            step: Some(list.step),
+                        });
                     }
                     self.list_break = false;
                     return true;
                 }
             }
             if line.starts_with([' ', '\t']) {
+                list.step.loose |= self.list_break;
                 self.list_break = false;
                 return true;
             }
@@ -349,9 +366,9 @@ fn list_update(
             && let Some(mark) = List::at(line, 0)
             && let Some((_, rest)) = line.trim_start_matches(' ').split_once([' ', '\t'])
         {
-            match step.unwrap_or(mark.step) {
-                Step::Number(n) => write!(suffix, "{n}. ").expect("writing to a string"),
-                Step::Bullet => suffix.push_str("• "),
+            match step.unwrap_or(mark.step).number {
+                Some(n) => write!(suffix, "{n}. ").expect("writing to a string"),
+                None => suffix.push_str("• "),
             }
             suffix.push_str(rest);
             at += line.len();
@@ -427,9 +444,8 @@ impl Tail {
                         0.0
                     })
                 })
-                .mb(px(-answer::ITEM_GAP.round()))
                 .text_size(|| px(length(Size::TextBody, 14.0)))
-                .line_height(|| px(length(Size::LeadingBody, 20.0) + answer::ITEM_GAP.round())),
+                .line_height(|| px(length(Size::LeadingBody, 20.0))),
             Kind::Heading(level) => {
                 let h = Heading::new(level);
                 let margin = live.with_part(|s| Heading::margin(s, self.start));
@@ -476,6 +492,7 @@ pub(super) fn show(
     let closed = stored((Vec::<answer::Batch>::new(), None));
     let batches = computed(move || {
         let end = end.get();
+        let next = tail.get_untracked().step;
         closed.with(|(ranges, step)| {
             let start = ranges.last().map_or(0, |batch| batch.range.end);
             if end < start {
@@ -486,9 +503,10 @@ pub(super) fn show(
                 ranges.push(answer::Batch {
                     range: start..end,
                     step: *step,
+                    loose_end: next.is_some_and(|step| step.loose),
                 });
             }
-            *step = tail.get_untracked().step;
+            *step = next;
             ranges.clone()
         })
     });

@@ -2112,11 +2112,12 @@ finished-diagram pass wait for settle.
 
 The open block is one `append_text` with the caret. A heading takes the pin's type and
 top margin, including across ranges. Code uses the mono face. A bullet replaces its typed
-marker once the space arrives. Tight lists grow in one text with the list's line spacing.
-After a blank line, a marker at the same indent with the same delimiter starts a new step:
-the previous step formats, including its nested items, paragraphs and fences. The next range
-carries its displayed number, not necessarily the number typed in the Markdown. Apply that
-number after parsing so a wider number never changes the indentation needed by a child.
+marker once the space arrives. A sibling starts when its marker has the same delimiter
+and starts before the previous item's content column. The previous step formats, including
+its nested items, paragraphs and fences. The gap goes between steps, not wrapped lines.
+Across a split, retain the list's loose spacing and the displayed number, not necessarily
+the number typed in the Markdown. Apply that number after parsing so a wider number never
+changes the indentation needed by a child.
 Inline marks and table rows stay literal until the block or step ends. Selecting across the two
 parts holds the split, not arriving text, so a block isn't reformatted beneath a selection.
 The row exposes one answer name on the 500 ms clock, not another name per appended word.
@@ -2143,7 +2144,10 @@ Use `--release` alone in place of `--profile bundle` on macOS. This times the
 answer in a 520 × 600 core, from synthetic delivery through publication and commit, not the
 GPU or screen reader. Compare the retained plain and split paths at the same scale, including
 the 16–32 KiB growth case, after 24 warm frames over 120 changes (p95 target 0.37 ms).
-Ordinary changed frames have a 256-allocation budget. Report mounting completed blocks
+For list comparisons use the same test file on both revisions. Compare `loose steps live`
+(12 items with four fences) and `tight steps live` (40 short items) between builds, not
+against the raw append control. Ordinary changed frames have a 256-allocation budget.
+Report mounting completed blocks
 separately: the dense case finishes one or two rich paragraphs on every measured frame.
 It exceeded both targets on Windows; that tradeoff was accepted, not a pass.
 It reports peak allocation requests on the test thread, marker-removal height changes and
