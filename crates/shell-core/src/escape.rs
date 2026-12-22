@@ -847,7 +847,9 @@ mod tests {
                 .expect("prepared");
             presenter.advance(GENERATION, now).expect("activate");
             assert!(presenter.sample_at(now).expect("sample").0.visible);
-            presenter.frames().borrow_mut().shown = true;
+            let frames = presenter.frames();
+            frames.borrow_mut().shown = true;
+            assert!(!frames.borrow().paint(|_, _| Ok::<_, ()>(())));
             assert_eq!(presenter.on_screen(), [Some(scene), None, None, None]);
         };
         draw(&mut presenter, MARKED);
