@@ -116,7 +116,8 @@ refuses Shift+Win+F23, left Alt+F4 and Win+Ctrl+F4, including their sided varian
 The settings snapshot distinguishes an override that passed storage validation, a missing
 override and an invalid field. A stored custom chord is the live one only once the shell's keys
 have checked it ([input.md](input.md#shortcut-capture-practice-and-binding)).
-Missing or reset means the platform's default. An invalid field falls back to that default without
+Missing or reset means the platform's default. An invalid field falls back to that default, as does
+a function key this platform's keyboards can't send (F21 to F24 on the Mac), without
 rewriting the field; unrelated saves preserve it and other unknown settings. A wholly unreadable
 file keeps the existing read-only defaults. A paired `SetShortcut` save or reset uses the
 existing atomic write and ordered answer. NativeShell's shortcut editor sends it. Nothing projects

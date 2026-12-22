@@ -93,7 +93,7 @@ enum Stage {
 /// A Settings reply alone is never a native input lease.
 #[derive(Debug)]
 pub struct Binding {
-    /// The chord every hint names: the saved one, kept while an edit or a lost pair suspends it.
+    /// The saved chord, or the default, kept while an edit or a lost pair suspends it.
     named: ShortcutChord,
     committed: Option<(u64, ShortcutView)>,
     stage: Stage,
@@ -144,10 +144,13 @@ impl Binding {
         self.committed.map(|(_, view)| view)
     }
 
-    /// The chord that talks and opens Chat, for every hint that names it.
+    /// The chord that talks and opens Chat, for every hint that names it. An edit or a lost pair
+    /// keeps it, and there is none while no chord can be heard.
     #[must_use]
-    pub fn named(&self) -> ShortcutChord {
-        self.named
+    pub fn named(&self) -> Option<ShortcutChord> {
+        let off =
+            matches!(self.stage, Stage::Blocked) || self.stored() == Some(ShortcutView::Unverified);
+        (!off).then_some(self.named)
     }
 
     #[must_use]

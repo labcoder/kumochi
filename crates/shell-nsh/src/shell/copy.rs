@@ -86,7 +86,7 @@ impl PeekCopy {
                 Glance::default()
             } else {
                 Glance {
-                    chord: shortcut::DEFAULT,
+                    chord: Some(shortcut::DEFAULT),
                     voice: Some(if mood == Mood::Quiet {
                         Text::PeekVoiceOff
                     } else {
@@ -114,8 +114,8 @@ impl PeekCopy {
 
 #[derive(Clone, Copy)]
 pub(super) struct Glance<'a> {
-    /// The chord the hint names.
-    chord: ShortcutChord,
+    /// The chord the hint names; none while none can be heard.
+    chord: Option<ShortcutChord>,
     voice: Option<Text>,
     model: &'a str,
 }
@@ -123,7 +123,7 @@ pub(super) struct Glance<'a> {
 impl Default for Glance<'_> {
     fn default() -> Self {
         Self {
-            chord: shortcut::DEFAULT,
+            chord: Some(shortcut::DEFAULT),
             voice: None,
             model: "",
         }
@@ -293,8 +293,11 @@ impl<'a> Key<'a> {
                 key.second = glance.voice;
                 key.model = Cow::Borrowed(glance.model);
             }
-            if keys.heard() && matches!(mood, Mood::Ready | Mood::Quiet) {
-                key.hint = Some((hint_line(glance.voice, glance.chord), glance.chord));
+            if let Some(chord) = glance.chord
+                && keys.heard()
+                && matches!(mood, Mood::Ready | Mood::Quiet)
+            {
+                key.hint = Some((hint_line(glance.voice, chord), chord));
             }
         }
         key

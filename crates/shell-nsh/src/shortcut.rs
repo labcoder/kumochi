@@ -60,17 +60,11 @@ pub(crate) fn arm_keys() {
     report_keys(Report::wired(&[Role::Keys]));
 }
 
-/// Whether the dock's keys are heard now, as the pump last published them: a binding that reads
-/// it follows a later loss.
-pub(crate) fn keys_heard() -> bool {
-    global::<Section>().get().can_listen()
-}
-
-/// The live chord while the dock's keys are heard: a hint names it only while holding it works,
-/// and follows a newly saved one.
+/// The live chord while the dock's keys are heard, as the pump last published them: a hint names
+/// it only while holding it works, and follows a later loss or a newly saved chord.
 pub(crate) fn heard_chord() -> Option<ShortcutChord> {
     let section = global::<Section>().get();
-    section.can_listen().then_some(section.named)
+    section.named.filter(|_| section.can_listen())
 }
 
 #[cfg(test)]
@@ -193,8 +187,8 @@ pub(crate) enum Event {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Section {
     pub(crate) route: Route,
-    /// The chord that talks and opens Chat, which the hints name.
-    named: ShortcutChord,
+    /// The chord that talks and opens Chat, which the hints name; none while none can be heard.
+    named: Option<ShortcutChord>,
     saved: Option<ShortcutView>,
     candidate: Option<ShortcutChord>,
     saving: bool,
@@ -1316,7 +1310,7 @@ pub(super) mod tests {
                 serial: 5,
                 target: Target::Off,
             },
-            named: keys::DEFAULT,
+            named: Some(keys::DEFAULT),
             saved: Some(ShortcutView::Default),
             candidate: Some(keys::DEFAULT),
             saving: false,

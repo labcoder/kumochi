@@ -137,8 +137,8 @@ offset; for a non-message row it snaps to the nearest stored message. If the eve
 evicted, there is no anchor to restore.
 
 The greeting offers typing alone while the dock's keys aren't heard: the backend has none, or
-they were refused or lost. While they're heard it also names the message box's talk chord
-even if the shortcut editor's listener is unavailable. It reads `shortcut::heard_chord`, the live
+they were refused or lost. The same goes while the shortcut is off, because its keys refused it or
+the settings can't be read. Otherwise it also names the message box's talk chord. It reads `shortcut::heard_chord`, the live
 chord in the shortcut section the pump last published, so a newly saved shortcut or a loss after
 the greeting shows changes it in place.
 

@@ -57,8 +57,8 @@ practice; it doesn't open chat, record audio or take a screenshot.
 
 Once you choose **Save shortcut**, it works in every app right away, both to hold and to double tap,
 and the default does nothing. Kumochi's hints show the new keys. **Restore default** switches back.
-If a saved shortcut can't be read or is no longer supported, Kumochi uses the default and the
-section says so.
+If a saved shortcut isn't supported any more, or your keyboard can't send it, Kumochi uses the
+default and the section says so.
 
 - **Other apps still get these keys.** If F6 does something in the app in front, it still does.
 - **Esc cancels a hold, but the app in front gets it too.** On Windows, Ctrl + Esc opens Start, so

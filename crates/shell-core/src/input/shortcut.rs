@@ -358,14 +358,22 @@ impl Practice {
 
 /// The saved custom chord, heard from any window. Practice's recognizer, which any doubt cancels
 /// and only the next neutral arms again.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub struct Live {
     shortcut: Shortcut,
     generation: u64,
     /// When each held key's press was queued, in keyboard ticks, in `shortcut.held`'s order.
     queued: [Option<u64>; 4],
+    first_press: Option<u64>,
     /// While holding: when its keys are proved next, and whether the last proof failed.
     recheck: Option<(Instant, bool)>,
+}
+
+// Shows no key or press time, which would tell what was typed and when.
+impl fmt::Debug for Live {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Live(..)")
+    }
 }
 
 impl Live {
@@ -375,6 +383,7 @@ impl Live {
             shortcut: Shortcut::new(chord, 1),
             generation: 0,
             queued: [None; 4],
+            first_press: None,
             recheck: None,
         }
     }
@@ -408,18 +417,11 @@ impl Live {
         self.shortcut.held
     }
 
-    /// When the first of the held keys was pressed, in keyboard ticks, if every press is known.
+    /// When the first of the held keys was pressed, in keyboard ticks, if every press is known. A
+    /// key counts until the event after its release, since that release can still start a hold.
     #[must_use]
     pub fn first_press(&self) -> Option<u64> {
-        self.shortcut
-            .held
-            .0
-            .iter()
-            .zip(self.queued)
-            .filter(|(key, _)| key.is_some())
-            .map(|(_, queued)| queued)
-            .min()
-            .flatten()
+        self.first_press
     }
 
     /// What `event` counts as when it's read at `read`: a key read once a missing one was due to be
@@ -461,13 +463,23 @@ impl Live {
             self.generation += 1;
         }
         let now = self.shortcut.coverage.1.map_or(now, |last| now.max(last));
-        let before = self.shortcut.held;
+        let (before, ticks) = (self.shortcut.held, self.queued);
         let reduced = self.shortcut.reduce(self.generation, event, now);
         for (index, slot) in self.queued.iter_mut().enumerate() {
             if self.shortcut.held.0[index] != before.0[index] {
                 *slot = self.shortcut.held.0[index].and(queued);
             }
         }
+        let pressed = before
+            .0
+            .iter()
+            .zip(ticks)
+            .chain(self.shortcut.held.0.iter().zip(self.queued));
+        self.first_press = pressed
+            .filter(|(key, _)| key.is_some())
+            .map(|(_, queued)| queued)
+            .min()
+            .flatten();
         let holding = matches!(
             self.shortcut.timing.phase,
             Phase::Active { holding: true, .. }

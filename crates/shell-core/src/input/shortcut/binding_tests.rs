@@ -186,11 +186,11 @@ fn a_saved_custom_chord_is_live_until_the_default_is_restored() {
     use crate::input::shortcut::DEFAULT;
 
     let mut binding = Binding::default();
-    assert_eq!(binding.named(), DEFAULT);
+    assert_eq!(binding.named(), Some(DEFAULT));
     binding.authoritative(PAIR, ShortcutView::Custom(chord()));
     let custom = binding.route();
     assert_eq!(custom.target, Target::Custom(chord()));
-    assert_eq!(binding.named(), chord());
+    assert_eq!(binding.named(), Some(chord()));
     assert!(!binding.live(custom.serial), "unchecked");
     assert_eq!(binding.checked(custom.serial, Listener::Ready), None);
     assert!(binding.live(custom.serial));
@@ -199,7 +199,7 @@ fn a_saved_custom_chord_is_live_until_the_default_is_restored() {
     let practice = binding.route().serial;
     assert_eq!(binding.checked(practice, Listener::Ready), None);
     assert!(!binding.live(custom.serial) && !binding.live(practice));
-    assert_eq!(binding.named(), chord());
+    assert_eq!(binding.named(), Some(chord()));
     binding.act(EDITOR, Action::Leave);
     assert_eq!(binding.route().target, Target::Custom(chord()));
     assert!(
@@ -210,10 +210,14 @@ fn a_saved_custom_chord_is_live_until_the_default_is_restored() {
     binding.act(EDITOR, Action::Restore);
     let check = binding.route().serial;
     let write = binding.checked(check, Listener::Ready).expect("checked");
-    assert_eq!(binding.named(), chord(), "not restored until it is saved");
+    assert_eq!(
+        binding.named(),
+        Some(chord()),
+        "not restored until it is saved"
+    );
     binding.saved(PAIR, write, Ok(ShortcutView::Default));
     assert_eq!(binding.route().target, Target::Default);
-    assert_eq!(binding.named(), DEFAULT);
+    assert_eq!(binding.named(), Some(DEFAULT));
 }
 
 /// A custom listener that can't start says so and stays off, as a lost default does. Mutation:
@@ -236,7 +240,7 @@ fn an_unusable_saved_chord_falls_back_to_the_default() {
     binding.authoritative(PAIR, ShortcutView::Custom(chord()));
     binding.authoritative(PAIR, ShortcutView::Invalid);
     assert_eq!(binding.route().target, Target::Default);
-    assert_eq!(binding.named(), crate::input::shortcut::DEFAULT);
+    assert_eq!(binding.named(), Some(crate::input::shortcut::DEFAULT));
     assert_eq!(binding.stored(), Some(ShortcutView::Invalid));
 }
 
@@ -248,4 +252,20 @@ fn a_function_key_this_platform_cannot_send_is_unusable() {
     assert_eq!(super::platform_view(saved(20), 20), saved(20));
     assert_eq!(super::platform_view(saved(21), 20), ShortcutView::Invalid);
     assert_eq!(super::platform_view(saved(24), 24), saved(24));
+}
+
+/// No hint names a chord the keys refuse, or one from a profile that can't be read, until it can
+/// be heard again. Mutations: name a refused chord; name an unverified one.
+#[test]
+fn a_chord_that_cannot_be_heard_is_not_named() {
+    let mut binding = Binding::default();
+    binding.authoritative(PAIR, ShortcutView::Custom(chord()));
+    assert_eq!(binding.named(), Some(chord()));
+    let serial = binding.route().serial;
+    assert_eq!(binding.checked(serial, Listener::Unavailable), None);
+    assert_eq!(binding.named(), None);
+    binding.authoritative(PAIR + 1, ShortcutView::Custom(chord()));
+    assert_eq!(binding.named(), Some(chord()));
+    binding.authoritative(PAIR + 2, ShortcutView::Unverified);
+    assert_eq!(binding.named(), None);
 }

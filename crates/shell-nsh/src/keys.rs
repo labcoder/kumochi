@@ -905,6 +905,29 @@ pub(crate) mod tests {
         CUSTOM.set(None);
     }
 
+    /// A doubt during a custom hold, such as another key or an Esc the keys see, cancels it and
+    /// revokes what it heard, so nothing is sent. Mutations: end it as released; keep its input.
+    #[test]
+    fn a_doubt_cancels_a_custom_hold_and_revokes_its_input() {
+        let at = Instant::now();
+        let link = ready();
+        let (hold, heard) = following(link.clone(), at);
+        let due = at + Duration::from_millis(300);
+        custom_chord(&hold, Edge::Down, at);
+        hear(&hold, proof(due), due);
+        outcome(&heard);
+        link.track_input(GestureId(1));
+        assert_eq!(hear(&hold, custom::Event::Uncertain, due), Wants::Neutral);
+        assert_eq!(
+            outcome(&heard),
+            (vec![KeyEffect::Ended(GestureId(1))], vec![true])
+        );
+        assert!(!link.input_is(GestureId(1)));
+        assert_eq!(custom_chord(&hold, Edge::Down, due), Wants::Neutral);
+        assert_eq!(outcome(&heard), (vec![], vec![]));
+        CUSTOM.set(None);
+    }
+
     /// Without its lease a custom chord neither talks nor opens Chat. Mutations: start without
     /// the lease; open without it.
     #[test]

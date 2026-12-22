@@ -556,7 +556,14 @@ fn fixture_chord_shape_and_input_diagnostics_are_redacted() {
     };
     assert_eq!(gesture.handle(legacy, Instant::now()), NO_EFFECTS);
     let custom = key(Key::Function(24), 973, Edge::Down, &[973]);
+    let mut live = live(Instant::now());
+    live.observe(
+        key(CTRL, 973, Edge::Down, &[973]),
+        Instant::now(),
+        Some(8192),
+    );
     for debug in [
+        format!("{live:?}"),
         format!("{legacy:?}"),
         format!("{gesture:?}"),
         format!("{custom:?}"),
@@ -709,8 +716,9 @@ fn a_live_chord_asks_for_what_its_state_needs() {
     assert_eq!(again.effects, LISTENING);
 }
 
-/// The first press is the earliest queued of the keys still down, and unknown when any one's is.
-/// Mutations: take the latest; skip an unknown press; keep a released key's.
+/// The first press is the earliest queued of the keys down, and unknown when any one's is. A
+/// release still counts its own key's, since it can start the hold. Mutations: take the latest;
+/// skip an unknown press; keep a released key's; forget it at its release.
 #[test]
 fn a_live_chord_s_first_press_is_its_earliest_held_key_s() {
     let t = Instant::now();
@@ -726,6 +734,8 @@ fn a_live_chord_s_first_press_is_its_earliest_held_key_s() {
     assert_eq!(press(Some(40), None).first_press(), None);
     let mut tapped = press(Some(40), Some(55));
     tapped.observe(key(CTRL, 1, Edge::Up, &[2]), at(t, 1), Some(70));
+    assert_eq!(tapped.first_press(), Some(40));
+    tapped.observe(key(F6, 2, Edge::Up, &[]), at(t, 2), Some(71));
     assert_eq!(tapped.first_press(), Some(55));
 }
 

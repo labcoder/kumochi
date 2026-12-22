@@ -2359,7 +2359,7 @@ growing to six, then scrolling inside), then a 28-point row that ends in the tal
 box is empty, Send once it holds words, or Stop while this chat's own turn works (another task's
 run leaves Send, which asks first); `Composer::trailing` picks one, and the three cross-fade in
 `LIGHT_MS`, the faded ones taking no press and hidden from screen readers. While the dock's keys
-aren't heard (`shortcut::keys_heard`: the `Report` has no `Keys` backend, or the keys were refused
+aren't heard (`shortcut::heard_chord`: the `Report` has no `Keys` backend, or the keys were refused
 or lost), the empty box mounts neither keycaps nor their accessible name, and a later loss
 unmounts them. Otherwise the keycaps come from
 shell-core's `Strings::keycaps` for `shortcut::heard_chord`, the live chord the peek names too, and
@@ -3253,7 +3253,7 @@ or a press, held in memory with a `Debug` that prints lengths; they are never lo
 ### Keyboard and accessibility
 
 Choosing Open Kumochi in the tray menu opens Chat. Only while the dock's keys are heard
-(`shortcut::keys_heard`) does the peek also advertise double-tapping the shortcut, independently
+(`shortcut::heard_chord`) does the peek also advertise double-tapping the shortcut, independently
 of its first-line hint; otherwise its hint names the menu.
 The overlay and hit proxy are not keyboard surfaces. The peek exposes names and hints for its
 pointer actions without advertising a keyboard stop or a separate Invoke action. Its hints name the
