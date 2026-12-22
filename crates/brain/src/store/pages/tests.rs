@@ -475,6 +475,10 @@ fn saved_failure_marks_only_its_user_event_and_preserves_partial_history() {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one history written, reopened and read back"
+)]
 fn connection_failure_survives_reopen_on_its_user_event_only() {
     use kumochi_protocol::message::{
         DeliveryProof, HeldScreen, HistoryFailure, HistoryFailureCause,
@@ -554,10 +558,13 @@ fn connection_failure_survives_reopen_on_its_user_event_only() {
     assert_eq!(rows[0].text, "partial answer");
     for (row, (run, text, screen, failure)) in rows[1..4].iter().zip(turns.into_iter().rev()) {
         assert_eq!(row.run, Some(run));
-        // The turns after the unsent one carried it as history.
-        let kind = match failure.delivery {
-            DeliveryProof::NotSent => PageEventKind::User,
-            _ => PageEventKind::ConnectionFailed { failure, screen },
+        // The turn that broke off carried the two before it as history.
+        let kind = if failure == broke_off {
+            PageEventKind::ConnectionFailed { failure, screen }
+        } else {
+            screen.map_or(PageEventKind::User, |screen| PageEventKind::HeldTurn {
+                screen,
+            })
         };
         assert_eq!(row.kind, kind);
         assert_eq!(row.text, text);

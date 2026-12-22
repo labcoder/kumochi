@@ -7,16 +7,20 @@ pub(super) const MAX_REASON_BYTES: u32 = 48;
 pub(super) const REPLACED_UNSENT: &str = "connection/replaced/not_sent";
 
 /// SQL for whether a page marks the user event `e` of run `r` as failed: the run failed, or was
-/// replaced unsent. A message recorded as not sent is marked only while no later turn of the
-/// thread may have sent it as history. A later turn recorded as not sent carried nothing, and a
+/// replaced unsent. A message recorded as not sent or not accepted is marked only while no later
+/// turn of the thread may have delivered it as history: one recorded as not sent carried nothing,
+/// and one not accepted left the app but delivered no more than a message not accepted itself. A
 /// repeated message is left out of the history.
 macro_rules! shown_failed {
     () => {
         "(r.state = 'failed' OR r.reason IS 'connection/replaced/not_sent') AND (
-             coalesce(r.reason, '') NOT GLOB 'connection/*/not_sent'
+             (coalesce(r.reason, '') NOT GLOB 'connection/*/not_sent'
+              AND coalesce(r.reason, '') NOT GLOB 'connection/*/not_accepted')
              OR EXISTS (SELECT 1 FROM runs x WHERE x.repeats = e.id)
              OR NOT EXISTS (SELECT 1 FROM runs l WHERE l.thread = r.thread AND l.id > r.id
-                            AND coalesce(l.reason, '') NOT GLOB 'connection/*/not_sent'))"
+                            AND coalesce(l.reason, '') NOT GLOB 'connection/*/not_sent'
+                            AND (r.reason GLOB 'connection/*/not_sent'
+                                 OR coalesce(l.reason, '') NOT GLOB 'connection/*/not_accepted')))"
     };
 }
 pub(super) use shown_failed;

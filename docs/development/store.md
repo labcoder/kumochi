@@ -443,8 +443,8 @@ A new completion can briefly take the bar ahead of that saved ordering. Its read
 exact committed run and returns nothing if that run is no longer the latest awake Done.
 
 A page marks a user event as failed only if that event's own run is stored as failed, or was
-replaced before anything could carry it. A message recorded as not sent loses that mark once a
-later turn may have carried it (below).
+replaced before anything could carry it. A message recorded as not sent or not accepted loses that
+mark once a later turn may have carried it (below).
 The existing run-end transaction can save a closed connection cause and delivery proof
 in `runs.reason` along with the last events, as `connection/{cause}/{delivery}`. It
 distinguishes a request that never left the app, an explicit rejection before any answer or
@@ -461,11 +461,12 @@ A run that a newer turn replaced before that grant stays `interrupted`, with the
 `connection/replaced/not_sent`. A run replaced after its grant keeps the reason `replaced` and makes
 no claim, as does an older build, which reads no reason of an interrupted run.
 
-The model's context sends a thread's earlier messages with its next turn, one that was never sent
-included. So a message whose reason ends in `not_sent`, whatever the cause, reads Not sent only
-while every later run of the thread is recorded as not sent too (`shown_failed`). Once one is
-working, answered, stopped or failed with any other record, the message reads as an ordinary one,
-with no cause. A repeated message is left out of that context, so it keeps its failure. The stored
+The model's context sends a thread's earlier messages with its next turn, undelivered ones
+included. So, whatever the cause, a message whose reason ends in `not_sent` reads Not sent only
+while every later run of the thread is recorded as not sent too, and one whose reason ends in
+`not_accepted` reads Not delivered only while every later run is recorded as either
+(`shown_failed`): a rejected request did leave the app, but it delivered nothing. Once a later one is working, answered, stopped or failed with any other record,
+the message reads as an ordinary one, with no cause. A repeated message is left out of that context, so it keeps its failure. The stored
 reason never changes.
 
 History projects the typed values only onto that run's user event, keeping its held-screen

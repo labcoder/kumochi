@@ -551,12 +551,13 @@ fn a_replaced_unsent_message_reads_not_sent_until_a_later_turn_may_have_carried_
     );
 }
 
-/// Every cause recorded as not sent stops saying so once a later turn of its thread may have sent
-/// the message as history, as a replaced message does; another unsent turn, an earlier one or the
-/// message's own repeat changes nothing, and any other delivery keeps its record.
-/// Mutation: apply the later-turn check to replaced messages alone, or to every delivery.
+/// Whatever the cause, a message recorded as not sent or not accepted stops saying so once a later
+/// turn of its thread may have delivered it as history. The newest message keeps its record, and
+/// so does one followed only by turns that delivered no more than it did, or repeated. Any other
+/// delivery keeps its record for good. Mutations: apply the later-turn check to replaced messages
+/// alone, to not sent alone or to every delivery; count a rejected turn as a delivery, or as unsent.
 #[test]
-fn a_message_recorded_as_not_sent_reads_so_only_until_a_later_turn_may_have_carried_it() {
+fn an_undelivered_message_reads_so_only_until_a_later_turn_may_have_carried_it() {
     let scratch = Scratch::new("not-sent-carried");
     let mut store = Store::open(&scratch.db()).expect("store");
     let turn = |store: &mut Store, thread, end| {
@@ -594,16 +595,26 @@ fn a_message_recorded_as_not_sent_reads_so_only_until_a_later_turn_may_have_carr
             };
             let (thread, _) = ended(&mut store, None, None, RunEnd::Done);
             let event = turn(&mut store, thread, end());
-            assert_eq!(kind(&store, thread, event), said);
-            turn(&mut store, thread, failure(DeliveryProof::NotSent));
-            assert_eq!(kind(&store, thread, event), said, "nothing sent since");
-            turn(&mut store, thread, RunEnd::Done);
-            let carried = if delivery == DeliveryProof::NotSent {
-                PageEventKind::User
-            } else {
-                said
+            assert_eq!(kind(&store, thread, event), said, "the newest");
+            let (rejected, answered) = match delivery {
+                DeliveryProof::NotSent => (PageEventKind::User, PageEventKind::User),
+                DeliveryProof::NotAccepted => (said.clone(), PageEventKind::User),
+                DeliveryProof::PartialAnswer | DeliveryProof::Unproven => {
+                    (said.clone(), said.clone())
+                }
             };
-            assert_eq!(kind(&store, thread, event), carried, "{recorded:?}");
+            for (end, expected) in [
+                (failure(DeliveryProof::NotSent), said),
+                (failure(DeliveryProof::NotAccepted), rejected),
+                (RunEnd::Done, answered),
+            ] {
+                turn(&mut store, thread, end);
+                assert_eq!(
+                    kind(&store, thread, event),
+                    expected,
+                    "{recorded:?}, {end:?}"
+                );
+            }
         }
         let failure = HistoryFailure {
             cause,
@@ -611,6 +622,13 @@ fn a_message_recorded_as_not_sent_reads_so_only_until_a_later_turn_may_have_carr
         };
         let end = RunEnd::Failed(Failure::Connection(failure));
         let (thread, event) = ended(&mut store, None, None, end);
+        drop(store);
+        store = Store::open(&scratch.db()).expect("reopened");
+        let said = PageEventKind::ConnectionFailed {
+            failure,
+            screen: None,
+        };
+        assert_eq!(kind(&store, thread, event), said, "the newest, reopened");
         let how = RepeatHow::TryAgain;
         assert_eq!(repeat(&mut store, thread, event, how), Begun::Stored);
         assert_eq!(
