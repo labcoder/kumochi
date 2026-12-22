@@ -15,6 +15,8 @@ pub use intake::seal_file;
 pub use pending::{
     AttachId, Attachments, Blocked, Context, FileLabel, Picked, Press, Recipient, Removed, Shown,
 };
+#[cfg(any(test, feature = "test-support"))]
+pub use worker::seal_unsent;
 pub use worker::{SealError, SealWorker, Unread, seal_in_worker};
 
 /// A sealed image for tests: three bytes of a worker's reply, 1 by 1.

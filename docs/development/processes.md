@@ -363,8 +363,9 @@ It blocks, so it runs off the UI thread:
   `InputTooLarge`.
 - The open and the reads run on their own thread, which opens nothing once the deadline has
   passed or the seal was cancelled, and the caller waits for it only until then. Then that
-  thread's blocking open or read is cancelled (`CancelSynchronousIo` on Windows) and the caller
-  gets `TimedOut` or `Cancelled` at once. A `SealCancel` from any thread wakes that wait, and the
+  thread's blocking open or read is cancelled (`CancelSynchronousIo` on Windows), again every
+  10 ms for up to 50 ms until the thread ends, since a cancel between two calls finds nothing,
+  and the caller gets `TimedOut` or `Cancelled`. A `SealCancel` from any thread wakes that wait, and the
   worker's watchdog below, at once.
   An open or read the OS can't cancel, such as a stalled disk served by a user-mode driver, ends
   on its own later; what it read is zeroed then. Until it ends, another intake is `Busy`
@@ -386,9 +387,12 @@ runs off the UI thread:
 - It starts the worker with `Job::spawn_contained_until` in the edition's `SEAL_CONTAINER`
   profile (a test passes its own through `SealWorker::in_profile`), an AppContainer with no
   capabilities, granted read and run on `kumochid.exe` where its DACL can change, once per profile
-  in each shell process and never two grants at once there. The waits for the profile and the
-  spawn lock count toward the caller's deadline, and nothing starts once it has passed or the seal
-  was cancelled. The worker inherits only its stdin and stdout, and its environment is only the
+  in each shell process and never two grants at once there. A worker that then fails to start has
+  its profile's grant forgotten, so a grant lost to a replaced file or another process's rewrite
+  is made again on the next try. The waits for the profile, the grant and the spawn lock count
+  toward the caller's deadline, each checked again after its waits. The last check is when the
+  spawn lock is taken: a deadline or cancel that comes while the pipes and the launch are made
+  still starts the worker, and the watchdog below ends it at once. The worker inherits only its stdin and stdout, and its environment is only the
   Windows folder and its profile's own folder, as for every contained worker.
 - The worker's job, made with `Job::capped`, ends it when its last handle closes (so the shell's
   death ends it too), runs at most one process and caps what it commits at 512 MiB, so an

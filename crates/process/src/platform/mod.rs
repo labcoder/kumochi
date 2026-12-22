@@ -25,10 +25,13 @@ pub fn spawn_lock_until(
 }
 
 /// Takes `lock`, waiting only while `remaining` gives time left; a poisoned lock is taken too.
-fn lock_until<'a>(
-    lock: &'a Mutex<()>,
+///
+/// # Errors
+/// `Interrupted` once `remaining` gives none, even when the lock is free.
+pub fn lock_until<'a, T>(
+    lock: &'a Mutex<T>,
     remaining: &dyn Fn() -> Option<Duration>,
-) -> std::io::Result<MutexGuard<'a, ()>> {
+) -> std::io::Result<MutexGuard<'a, T>> {
     loop {
         let guard = match lock.try_lock() {
             Ok(guard) => Some(guard),

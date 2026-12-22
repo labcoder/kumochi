@@ -40,6 +40,9 @@ enum Read {
     Seed,
     /// The foreground hook's notice.
     Notice,
+    /// The shell's activation message, which comes beside most notices and alone when a window
+    /// that opened behind first comes forward. It can only clear.
+    Activated,
 }
 
 #[derive(Default)]
@@ -63,7 +66,8 @@ impl Ui {
         }
     }
 
-    /// `process`'s window is in front now, at the watch's start (the seed) or at a notice.
+    /// `process`'s window is in front now, at the watch's start (the seed), at a notice
+    /// or at the shell's activation message.
     /// Another app than the one the watch began over sets the foreground bit, which clears the
     /// marks. Any other notice from outside Kumochi keeps them but still invalidates a pending
     /// capture, as a click does: another window of that app may now be in the picture. A
@@ -158,6 +162,13 @@ pub fn changed() {
 /// Like [`heard`], it acts on the calling thread's watch.
 pub(super) fn foreground() {
     front(Read::Notice);
+}
+
+/// The shell's activation message. What is in front now is read, as for a notice.
+// shortcut: read once, as the message arrives, when the new window was already in front in 18 of
+// 18 switches measured; read again later if marks are seen to stay after a switch.
+pub(super) fn activated() {
+    front(Read::Activated);
 }
 
 /// A watch was just armed: the app in front now is the one its picture and marks are over.
@@ -393,6 +404,44 @@ mod tests {
         assert_eq!(wakes.len(), 2, "one more wake for the switch");
         assert!(!bit.take(), "not the plain change bit");
         assert!(bit.take_foreground());
+        disarm();
+    }
+
+    /// Most switches bring a notice and an activation, in either order.
+    #[test]
+    fn an_activation_only_clears_whichever_signal_of_a_switch_comes_first() {
+        let ours = std::process::id();
+        let (editor, browser) = (ours.wrapping_add(4), ours.wrapping_add(8));
+        let front = |process, read| UI.with_borrow_mut(|ui| ui.front(process, read));
+
+        let (bit, wakes) = watch(TalkHeld::default());
+        front(editor, Read::Seed);
+        for unchanged in [editor, ours, 0, editor] {
+            front(unchanged, Read::Activated);
+            assert_eq!(
+                (bit.is_set(), wakes.len()),
+                (false, 0),
+                "a pending capture is left alone"
+            );
+        }
+        front(browser, Read::Notice);
+        front(browser, Read::Activated);
+        assert_eq!(wakes.len(), 1);
+        assert!(bit.take_foreground());
+        assert!(!bit.is_set(), "the activation added nothing");
+        disarm();
+
+        let (bit, wakes) = watch(TalkHeld::default());
+        front(editor, Read::Seed);
+        front(browser, Read::Activated);
+        assert_eq!(wakes.len(), 1);
+        assert!(bit.take_foreground());
+        assert!(!bit.is_set(), "only the foreground bit");
+        // The notice then finds the new app already known, as for another window of it.
+        front(browser, Read::Notice);
+        assert_eq!(wakes.len(), 2);
+        assert!(!bit.take() && !bit.take_foreground());
+        assert!(bit.take_click());
         disarm();
     }
 

@@ -3508,17 +3508,40 @@ fn a_key_continuation_validates_round_one_scenes_and_latched_authority() {
     use crate::drawing::{Input as DrawInput, Reply, Write};
     use kumochi_protocol::message::{ConnectionKind::AnthropicKey, RunId, SceneId};
 
-    let cases = [
-        ("intact_with_new_scene", true),
-        ("scene_a_failed", false),
-        ("scene_a_edited", false),
-        ("scene_a_replaced", false),
-        ("scene_a_evicted", false),
-        ("fact_drop_and_return", false),
+    type Leaves = fn(SceneId) -> Input;
+    let clear: Leaves = |scene| Input::Clear {
+        scenes: vec![scene],
+    };
+    let named: Leaves = |scene| Input::ClearScenes {
+        scenes: vec![scene],
+    };
+    let visible: Leaves = |_| Input::ClearVisible;
+    // At the revision the edit left it at.
+    let close: Leaves = |scene| {
+        Input::Drawing(DrawInput::Dismiss {
+            scene,
+            revision: 2,
+            cut_revision: 0,
+        })
+    };
+    let cases: [(&str, &[Leaves], bool); 6] = [
+        ("intact_with_new_scene", &[], true),
+        ("scene_a_failed", &[clear, named, visible], false),
+        ("scene_a_edited", &[clear, named, visible, close], false),
+        ("scene_a_replaced", &[clear, named, visible], false),
+        ("scene_a_evicted", &[clear, named, visible], false),
+        ("fact_drop_and_return", &[clear, named, visible], false),
     ];
+    // Each case alone, then with scene A taken off the screen after it: too late to excuse it.
+    let cases = cases.into_iter().flat_map(|(case, leaves, should_grant)| {
+        std::iter::once(None)
+            .chain(leaves.iter().map(Some))
+            .enumerate()
+            .map(move |(at, leave)| (case, at, leave, should_grant))
+    });
 
-    for (case, should_grant) in cases {
-        let scratch = Scratch::new(&format!("key-cont-prefix-{case}"));
+    for (case, at, leave, should_grant) in cases {
+        let scratch = Scratch::new(&format!("key-cont-prefix-{case}-{at}"));
         let (mut core, mut store, snapshot, recipient, scene_a) =
             seed_private_overlay_only(&scratch, AnthropicKey);
         let next = RunId(R.0 + 1);
@@ -3700,6 +3723,12 @@ fn a_key_continuation_validates_round_one_scenes_and_latched_authority() {
                 .unwrap();
             }
             _ => unreachable!(),
+        }
+        let case = format!("{case}, {at}");
+        if let Some(leave) = leave {
+            core.handle(leave(scene_a)).unwrap();
+            let left = core.drawing.digest(T);
+            assert!(!left.as_str().contains("digest_copy_private"), "{case}");
         }
 
         let effects = core
@@ -4292,7 +4321,7 @@ fn a_standalone_key_inline_rewrite_succeeds_and_keeps_continuation_guard() {
         let scratch = Scratch::new(&format!(
             "key-inline-preserves-guard-{revoke_before_inline}"
         ));
-        let (mut core, mut store, snapshot, recipient, scene_a) =
+        let (mut core, mut store, snapshot, recipient, _) =
             seed_private_overlay_only(&scratch, AnthropicKey);
         let next = RunId(R.0 + 1);
         let key = begin_typed_key_turn(&mut core, &mut store, next);
@@ -4357,10 +4386,7 @@ fn a_standalone_key_inline_rewrite_succeeds_and_keeps_continuation_guard() {
             })
             .expect("inline compaction started");
         if revoke_before_inline {
-            core.handle(Input::Clear {
-                scenes: vec![scene_a],
-            })
-            .unwrap();
+            core.handle(Input::ShowScreenOff).unwrap();
         }
         let model = super::super::routes::choice(AnthropicKey, "m");
         let started_inline = core
@@ -4492,10 +4518,7 @@ fn a_standalone_key_inline_rewrite_succeeds_and_keeps_continuation_guard() {
             let (inputs, _settled) = tokio::sync::mpsc::unbounded_channel();
             let send = crate::engines::SendLease::new(cont_lease, inputs)
                 .with_picture(Some(grant.clone()));
-            core.handle(Input::Clear {
-                scenes: vec![scene_a],
-            })
-            .unwrap();
+            core.handle(Input::ShowScreenOff).unwrap();
             assert!(!grant.is_open());
             assert!(send.admit().is_none());
         }
@@ -4724,6 +4747,105 @@ fn a_queued_unseen_cut_revokes_private_digest_before_store_write_settles() {
         })
         .expect("round 1 rebuilds cleanly");
     assert_eq!(rebuilt.drawings.line_for(&recipient), None);
+}
+
+/// Taking a drawing down while a Key answer runs doesn't stop the answer: round 2 resends round 1's
+/// request, which lists that drawing, whether it goes before round 2's grant or after it. Closing
+/// its card at a revision it isn't at changes nothing.
+#[test]
+fn a_key_answer_goes_on_after_a_drawing_its_first_request_listed_is_cleared() {
+    use crate::connections::model::Lease as _;
+    use crate::coordinator::SendKey;
+    use kumochi_protocol::message::{ConnectionKind::AnthropicKey, RunId, SceneId};
+
+    type Clear = fn(SceneId) -> Input;
+    fn close(scene: SceneId, revision: u32) -> Input {
+        Input::Drawing(crate::drawing::Input::Dismiss {
+            scene,
+            revision,
+            cut_revision: 0,
+        })
+    }
+    let watched = |core: &Coordinator| -> Vec<SceneId> {
+        let run = core.current.live().expect("the answer runs");
+        let record = run.key_digest.as_ref().expect("its first request's record");
+        record.scenes.iter().map(|held| held.scene).collect()
+    };
+    let clears: [(&str, Clear); 4] = [
+        ("asked", |scene| Input::Clear {
+            scenes: vec![scene],
+        }),
+        ("named", |scene| Input::ClearScenes {
+            scenes: vec![scene],
+        }),
+        ("visible", |_| Input::ClearVisible),
+        ("closed", |scene| close(scene, 1)),
+    ];
+    for ((by, clear), after_grant) in clears.into_iter().flat_map(|c| [(c, false), (c, true)]) {
+        let case = format!("{by}, after grant: {after_grant}");
+        let scratch = Scratch::new(&format!("key-cont-cleared-{by}-{after_grant}"));
+        let (mut core, mut store, snapshot, recipient, listed) =
+            seed_private_overlay_only(&scratch, AnthropicKey);
+        let next = RunId(R.0 + 1);
+        let key = begin_typed_key_turn(&mut core, &mut store, next);
+        let line = core.drawing.digest(T);
+        let first = built_key(&store, &snapshot, next, Some(&recipient), &[], line);
+        let wire = key_wire(&first, snapshot.connection).to_string();
+        assert!(wire.contains("digest_copy_private"));
+        admit_key_build(&mut core, key, &snapshot, first);
+        let call = key_call(&mut core, &mut store, (next, "step"), LATER_KEY_OVERLAY);
+        assert_eq!(store.commit_call(&call).unwrap(), Committed::Done);
+        core.handle_without_work(Input::CallCommitted {
+            key: call.key.clone(),
+            outcome: Committed::Done,
+            then: None,
+        })
+        .unwrap();
+        core.handle(close(listed, 0)).unwrap();
+        assert_eq!(watched(&core), [listed], "a stale close, {case}");
+        let clear = clear(listed);
+        if !after_grant {
+            core.handle(clear.clone()).unwrap();
+        }
+        let effects = core
+            .handle(Input::RoundStored {
+                run: next,
+                round: 1,
+            })
+            .unwrap();
+        let [Effect::Store(StoreOp::BuildContext(build))] = effects.as_slice() else {
+            panic!("round 2 build: {effects:?}");
+        };
+        let model = super::super::routes::choice(AnthropicKey, "m");
+        let Input::ContextBuilt(mut context) = super::super::routes::built_for(build.key, &model)
+        else {
+            unreachable!()
+        };
+        context.snapshot = None;
+        core.handle(Input::ContextBuilt(context)).unwrap();
+        let effects = core
+            .handle(Input::SendReady {
+                key: SendKey::Build(build.key),
+                hold: None,
+            })
+            .unwrap();
+        let Some(lease) = effects.iter().find_map(|effect| match effect {
+            Effect::Grant(lease) => Some(*lease),
+            _ => None,
+        }) else {
+            panic!("round 2 is refused, {case}: {effects:?}");
+        };
+        let grant = core.picture_grant(lease).expect("still revocable");
+        let (inputs, _settled) = tokio::sync::mpsc::unbounded_channel();
+        let send = crate::engines::SendLease::new(lease, inputs).with_picture(Some(grant));
+        if after_grant {
+            core.handle(clear).unwrap();
+        }
+        assert_eq!(watched(&core), [], "{case}");
+        assert!(send.admit().is_some(), "{case}");
+        core.handle(Input::ShowScreenOff).unwrap();
+        assert!(send.admit().is_none(), "screen off still stops it, {case}");
+    }
 }
 
 /// Admits build `key` on the pictured Key choice, sending `request` with the draw tool.

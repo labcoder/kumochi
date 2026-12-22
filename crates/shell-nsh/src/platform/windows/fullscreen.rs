@@ -1,5 +1,6 @@
 //! Primary-display fullscreen observation, owned by the Win32 message loop. Its foreground events
-//! also tell typing and the keys' plain Esc which window is in front.
+//! also tell typing and the keys' plain Esc which window is in front, and the pump which other app
+//! is.
 
 use std::cell::RefCell;
 use std::num::NonZeroU32;
@@ -99,6 +100,8 @@ struct Watch {
     live: bool,
     revision: u64,
     foreground: Foreground,
+    /// The other app the pump was last told is in front.
+    front: Option<NonZeroU32>,
     last: Option<Primary>,
     cleanup_refused: bool,
     gate: GateStats,
@@ -253,14 +256,19 @@ pub(super) fn report() {
         return;
     };
     let available = live && refresh_foreground(&mut foreground).is_some();
-    let Some(location_live) = WATCH.with_borrow_mut(|slot| {
+    let Some((location_live, front)) = WATCH.with_borrow_mut(|slot| {
         let watch = slot.as_mut().filter(|watch| watch.revision == revision)?;
         watch.foreground = foreground;
         let candidate = foreground.external.filter(|_| available);
-        Some(watch.location.follow(candidate.map(|ext| ext.process)))
+        let process = candidate.map(|ext| ext.process);
+        let front = process.filter(|&process| watch.front.replace(process) != Some(process));
+        Some((watch.location.follow(process), front))
     }) else {
         return;
     };
+    if let Some(process) = front {
+        binding::tell(NativeEvent::Front(process.get()));
+    }
     let primary = if available && location_live {
         foreground
             .external
