@@ -89,14 +89,24 @@ impl Upload {
     }
 }
 
+/// The start of every JPEG the seal encodes: its start marker, then its one JFIF header, version
+/// 1.2 with a 1:1 pixel aspect ratio and no thumbnail, as the pinned `image` encoder writes it.
+const SEALED_START: [u8; 20] = [
+    0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, b'J', b'F', b'I', b'F', 0, 1, 2, 0, 0, 1, 0, 1, 0, 0,
+];
+
 /// A sealed JPEG's width and height, read in place from its frame header without decoding
-/// pixels. Sealed is the seal's own single-scan shape, from its start marker to its end: before
-/// the scan only JFIF, comments, tables, a restart interval and one baseline frame; then
-/// entropy-coded data with only stuffed bytes and restart markers; then the end marker. Anything
-/// else, source metadata (Exif, XMP, ICC, IPTC) anywhere included, isn't sealed. One walk over
-/// the segments both checks them and reads the size, so no second parser reads them otherwise.
+/// pixels. Sealed is exactly the seal's own single-scan shape, from its start marker to its end:
+/// the start above; then only tables and one baseline frame; then entropy-coded data with only
+/// stuffed bytes; then the end marker. Anything else isn't sealed: source metadata (Exif, XMP,
+/// ICC, IPTC) anywhere, and comments, another JFIF header or a restart interval, which the seal
+/// never writes and which could carry source bytes. One walk over the segments both checks them
+/// and reads the size, so no second parser reads them otherwise.
 fn sealed_size(bytes: &[u8]) -> Option<[u32; 2]> {
-    let mut at = 2;
+    if !bytes.starts_with(&SEALED_START) {
+        return None;
+    }
+    let mut at = SEALED_START.len();
     let mut size = None;
     loop {
         let &[0xFF, marker, high, low] = bytes.get(at..at + 4)? else {
@@ -106,7 +116,7 @@ fn sealed_size(bytes: &[u8]) -> Option<[u32; 2]> {
         let body = bytes.get(at + 4..end)?;
         at = end;
         match marker {
-            0xE0 | 0xFE | 0xDB | 0xC4 | 0xDD => {}
+            0xDB | 0xC4 => {}
             0xC0 if size.is_none() => {
                 let &[_, h1, h0, w1, w0, ..] = body else {
                     return None;
@@ -120,14 +130,14 @@ fn sealed_size(bytes: &[u8]) -> Option<[u32; 2]> {
     }
 }
 
-/// Whether `scan` is entropy-coded data, with no marker but stuffed bytes and restarts, and then
-/// the end marker.
+/// Whether `scan` is entropy-coded data, with no marker but stuffed bytes, and then the end
+/// marker.
 fn entropy_then_end(scan: &[u8]) -> bool {
     let Some(mut rest) = scan.strip_suffix(&[0xFF, 0xD9]) else {
         return false;
     };
     while let Some(at) = rest.iter().position(|&byte| byte == 0xFF) {
-        if !matches!(rest.get(at + 1), Some(0x00 | 0xD0..=0xD7)) {
+        if rest.get(at + 1) != Some(&0x00) {
             return false;
         }
         rest = &rest[at + 2..];
