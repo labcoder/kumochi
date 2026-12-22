@@ -181,8 +181,10 @@ for one so far.
   a released one's audio tail, and wants a fresh chord either way.
 - **The body.** `Lift`, in `crates/shell-core/src/presence/kumo/lift.rs`, keeps the grabbed point
   under the pointer while his width springs to 48 points, then springs him home from the pose he
-  had. A pose is worked out from the instant, so no frame rate changes it, and reduced motion goes
-  straight to the end. A grip held still asks for no frame.
+  had. A grab on the way home holds the point it took on the body as shown. A pose is worked out
+  from the instant, so no frame rate changes it, and reduced motion goes straight to the end. While
+  the body moves, every refresh draws, whatever Kumo's rate (`Presenter::set_carried`); a grip held
+  still asks for no frame.
 - shortcut: he is drawn in the dock's own window, which cuts him off at its edge, and every ending
   sends him home. A window of his own and a drop come before the switch goes on.
 
