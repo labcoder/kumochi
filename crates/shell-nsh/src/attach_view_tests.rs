@@ -13,8 +13,9 @@ use nsh_core::{
 use super::*;
 use crate::platform::TextEngine;
 use crate::platform::shell::chat::attach::ImageShown;
+use crate::platform::shell::chat::compose::Trailing;
 use crate::platform::shell::chat::pick::ChipShown;
-use crate::platform::typing_view::{BoxEvents, BoxState, field};
+use crate::platform::typing_view::{BoxEvents, field};
 use crate::ui::theme::tokens;
 
 const NOT_READY: Press = Press::Kept(Text::AttachNotReady);
@@ -27,7 +28,7 @@ thread_local! {
 }
 
 /// Run in the view, where signals can be read and set.
-type Step = Box<dyn FnOnce(Signal<Composer>, Stored<Option<WindowRef>>)>;
+type Step = Box<dyn FnOnce(Signal<Composer>, Stored<Presses>)>;
 
 struct Boxed;
 
@@ -44,7 +45,7 @@ impl Component for Boxed {
         STEPS.set(Some(steps));
         nsh_core::element::spawn(async move {
             while let Ok(step) = run.recv().await {
-                step(state.composer, state.over);
+                step(state.composer, state.presses);
             }
         });
         let compose = |input| {
@@ -93,7 +94,7 @@ impl Mounted {
         }
     }
 
-    fn step(&mut self, step: impl FnOnce(Signal<Composer>, Stored<Option<WindowRef>>) + 'static) {
+    fn step(&mut self, step: impl FnOnce(Signal<Composer>, Stored<Presses>) + 'static) {
         STEPS.with_borrow(|steps| {
             let steps = steps.as_ref().expect("a box");
             steps.try_send(Box::new(step)).expect("the view runs steps");
@@ -105,7 +106,7 @@ impl Mounted {
     fn left_window(&mut self) -> bool {
         let left = Rc::new(Cell::new(false));
         let seen = Rc::clone(&left);
-        self.step(move |_, over| seen.set(over.with(|over| over.is_some())));
+        self.step(move |_, presses| seen.set(presses.with(|p| p.over.is_some())));
         left.get()
     }
 
@@ -323,6 +324,28 @@ fn nothing_shows_without_the_offer_and_the_chip_names_its_file_and_model() {
         label.as_str()
     );
     assert!(mounted.named(&said).is_some());
+}
+
+/// An image with no words ends the box in Send, whose name says what's missing, and the hint asks for
+/// the words while the image can still go. Mutations: keep the talk keys; ask with none to go.
+#[test]
+fn an_image_without_words_ends_the_box_in_send_and_asks_for_them() {
+    let (id, label) = picked("chart.png");
+    for (chip, end, asks) in [
+        (None, Trailing::Keys, false),
+        (Some((id, Chip::Preparing)), Trailing::Send, true),
+        (Some((id, Chip::Ready(label))), Trailing::Send, true),
+        (
+            Some((id, Chip::Blocked(Text::AttachFailed))),
+            Trailing::Send,
+            false,
+        ),
+    ] {
+        let state = format!("{chip:?}");
+        let held = composer(Some(shown(chip, None, Press::Plain)));
+        assert_eq!(held.trailing(" "), end, "{state}");
+        assert_eq!(held.awaits_words(), asks, "{state}");
+    }
 }
 
 /// Every press names the conversation and the image it was drawn for, and choosing leaves the

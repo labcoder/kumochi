@@ -26,7 +26,7 @@ use nsh_core::element::{
 use nsh_core::file_dialog::{FileFilter, OpenDialog};
 
 use super::tasks_view::{self, TasksState};
-use super::typing_view;
+use super::typing_view::{self, Presses};
 use crate::platform::box_editor::{BoxEditor, Editors};
 use crate::platform::chat_view::{self, Conversation};
 use crate::platform::settings_view::{self, Settings};
@@ -52,10 +52,7 @@ pub(super) struct ViewState {
     composer: Signal<Composer>,
     refusal: Signal<Option<Text>>,
     tasks: TasksState,
-    /// Revokes the hold a box's Stop was pressed for, as it is pressed.
-    fence: Stored<Option<InputFence>>,
-    /// The window the picture button was last pressed in, until its file window opens over it.
-    over: Stored<Option<WindowRef>>,
+    presses: Stored<Presses>,
 }
 
 impl ViewState {
@@ -70,14 +67,13 @@ impl ViewState {
 
     fn make(chat: Option<Conversation>, fence: Option<InputFence>) -> Self {
         Self {
-            fence: stored(fence),
+            presses: stored(Presses { fence, over: None }),
             navigation: signal(Navigation::default()),
             writer: signal(0),
             chat,
             composer: signal(Composer::default()),
             refusal: signal(None),
             tasks: TasksState::new(Editors::new()),
-            over: stored(None),
         }
     }
 
@@ -86,9 +82,9 @@ impl ViewState {
         self.tasks.editors
     }
 
-    /// The view's fence on held input.
-    pub(super) fn fence(self) -> Stored<Option<InputFence>> {
-        self.fence
+    /// What a box's presses use on their way to the pump.
+    pub(super) fn presses(self) -> Stored<Presses> {
+        self.presses
     }
 
     /// The Tasks tab's state, which both hosts share.
@@ -113,7 +109,7 @@ impl ViewState {
             composer: self.composer,
             refusal: self.refusal,
             seat: seat(navigation, cards),
-            over: self.over,
+            presses: self.presses,
             hint: computed(move || {
                 cards.with(
                     |c| match (addressed(navigation.get().tab(), &c.open), &c.open) {
@@ -153,7 +149,7 @@ impl ViewState {
     /// revoked, and answered as cancelled, if that window goes first.
     pub(super) fn pick_image(self, id: AttachId, natives: Sender<NativeEvent>) {
         let words = catalog();
-        let picked = self.over.replace(None).map(|window| {
+        let picked = self.presses.with(|p| p.over.take()).map(|window| {
             let images = FileFilter::new(words.get(Text::AttachWindowTypes), IMAGE_FILES);
             let dialog = OpenDialog::files()
                 .title(words.get(Text::AttachWindowTitle))
@@ -336,7 +332,7 @@ pub(super) struct ChatMount {
     visit: Signal<Option<chat::Visit>>,
     tasks: Signal<Option<chat::Visit>>,
     natives: Sender<NativeEvent>,
-    fence: Stored<Option<InputFence>>,
+    presses: Stored<Presses>,
     /// The conversation shows: on Chat, or on Tasks with a task or a new one open.
     converses: Memo<bool>,
     /// A new task's conversation, which shows what it's for until it has one.
@@ -375,14 +371,14 @@ impl ChatMount {
             }
         }
         let route = Self::editing(mount, |m| m.visit, editors, boxed, NativeEvent::Compose);
-        let stops = mount.map(|m| (m.visit, m.fence));
+        let stops = mount.map(|m| (m.visit, m.presses));
         move |input| match input {
             compose::Input::Stop(stop) => {
                 // With no visit to go with, a Stop does nothing, its hold's input included.
-                if let Some((visit, fence)) = stops
+                if let Some((visit, presses)) = stops
                     && visit.get_untracked().is_some()
                 {
-                    fence.with(|fence| compose::press_stop(stop, fence.as_ref(), &route));
+                    presses.with(|p| compose::press_stop(stop, p.fence.as_ref(), &route));
                 }
             }
             input => route(input),
@@ -491,7 +487,7 @@ impl Header {
         tasks: TasksState,
         host: impl Fn() -> Option<chat::Host> + 'static,
         natives: Sender<NativeEvent>,
-        fence: Stored<Option<InputFence>>,
+        presses: Stored<Presses>,
     ) -> ChatMount {
         let navigation = self.navigation;
         let converses = computed(move || {
@@ -561,7 +557,7 @@ impl Header {
             visit,
             tasks,
             natives,
-            fence,
+            presses,
             converses,
             fresh,
             caught_up,

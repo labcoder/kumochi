@@ -253,7 +253,7 @@ attach-off-offline = Attach an image, unavailable while the background process i
 attach-off-model-unknown = Attach an image, unavailable until this chat's model is known
 attach-off-no-model = Attach an image, unavailable until this chat has a model
 attach-off-text-only = Attach an image, unavailable because { $model } can't take images
-attach-off-preparing = Attach an image, unavailable while this one is being prepared
+attach-off-preparing = Attach an image, unavailable while an image is being prepared
 attach-off-screen = Attach an image, unavailable while this message includes your screen
 # The system's file window: its title and the name of its file types.
 attach-window-title = Choose an image

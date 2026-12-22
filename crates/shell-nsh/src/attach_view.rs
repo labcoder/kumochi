@@ -10,7 +10,7 @@ use kumochi_shell_core::attach::{AttachId, NoPick, Press};
 use kumochi_shell_core::strings::Text;
 use nsh_base::{button, theme};
 use nsh_core::LiveRegion;
-use nsh_core::element::desktop::WindowRef;
+use nsh_core::element::desktop::{WindowRef, current_window};
 use nsh_core::element::{
     Accessible, Element, ElementRef, Interactive, IntoElement, Memo, ParentElement, SharedString,
     Signal, Stored, Styled, View, canvas, computed, effect, element_ref, px, reduce_motion,
@@ -20,6 +20,7 @@ use nsh_core::element::{
 use crate::platform::shell::chat::attach::{AttachInput, Chip};
 use crate::platform::shell::chat::compose::{self, Composer};
 use crate::platform::shell::chat::pick::ModelShown;
+use crate::platform::typing_view::{BoxState, Presses};
 use crate::ui::button::{Kind, compact};
 use crate::ui::control::{Pressable, clear};
 use crate::ui::focus::keep_focus;
@@ -43,24 +44,22 @@ pub(crate) struct Attaching {
     /// The host's window, which the file window opens over.
     window: WindowRef,
     /// Where a press leaves it for the pump's answer.
-    over: Stored<Option<WindowRef>>,
+    presses: Stored<Presses>,
     field: ElementRef,
     compose: Rc<dyn Fn(compose::Input)>,
 }
 
 impl Attaching {
     pub(crate) fn new(
-        (composer, admitted): (Signal<Composer>, Signal<bool>),
-        window: WindowRef,
-        over: Stored<Option<WindowRef>>,
+        state: BoxState,
         field: ElementRef,
         compose: impl Fn(compose::Input) + 'static,
     ) -> Self {
         Self {
-            composer,
-            admitted,
-            window,
-            over,
+            composer: state.composer,
+            admitted: state.admitted,
+            window: current_window(),
+            presses: state.presses,
             field,
             compose: Rc::new(compose),
         }
@@ -92,7 +91,7 @@ impl Attaching {
         if let Some(asked) = asked
             && self.admitted.get_untracked()
         {
-            self.over.replace(Some(self.window.clone()));
+            (self.presses).with(|p| p.over = Some(self.window.clone()));
             (self.compose)(compose::Input::Attach(asked));
         }
     }

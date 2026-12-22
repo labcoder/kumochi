@@ -2342,7 +2342,7 @@ image never makes the field again. Nothing shows while the pump offers no image.
   pointer. With an image held and no words, the empty box ends in Send rather than the talk keys, and its
   hint asks for words.
 - **The file window opens over the host that asked.** The press leaves its window in
-  `ViewState::over`, and `pick_image` opens over it once the pump agrees. Until it closes, the shortcut's
+  `Presses::over`, and `pick_image` opens over it once the pump agrees. Until it closes, the shortcut's
   double tap, the tray and the peek leave the hosts as they are (`moves_host`), and then the field takes
   the focus.
 - **The file's name** is cut in the middle to 36 characters, so its extension shows; a screen reader hears

@@ -20,13 +20,14 @@ use crate::ui::{
 use crate::words::catalog;
 use kumochi_shell_core::custody::Why;
 use kumochi_shell_core::input::shortcut;
+use kumochi_shell_core::link::InputFence;
 use kumochi_shell_core::presence::navigation::{Intent, Navigation};
 use kumochi_shell_core::presence::typing::{self, Notice};
 use kumochi_shell_core::presence::wanted::Tab;
 use kumochi_shell_core::strings::{Strings, Text};
 use nsh_base::{tab, tabs, theme};
 use nsh_core::desktop::{WindowAttributes, WindowFrameStyle};
-use nsh_core::element::desktop::{WindowRef, current_window};
+use nsh_core::element::desktop::WindowRef;
 use nsh_core::element::{
     Accessible, ComponentBuilder, Element, ElementRef, FontWeight, Interactive, IntoElement,
     IntoElements, Memo, ParentElement, SharedString, Signal, Stored, Styled, View, after_render,
@@ -421,8 +422,16 @@ pub(crate) struct BoxState {
     pub(crate) seat: Memo<u64>,
     /// The box's name and placeholder: who it addresses.
     pub(crate) hint: Memo<String>,
-    /// The window a pressed picture button is in, for the file window the pump then opens.
-    pub(crate) over: Stored<Option<WindowRef>>,
+    pub(crate) presses: Stored<Presses>,
+}
+
+/// What a box's presses use on their way to the pump.
+#[derive(Default)]
+pub(crate) struct Presses {
+    /// Revokes the hold a box's Stop was pressed for, as it is pressed.
+    pub(crate) fence: Option<InputFence>,
+    /// The window the picture button was last pressed in, until its file window opens over it.
+    pub(crate) over: Option<WindowRef>,
 }
 
 #[cfg(test)]
@@ -453,7 +462,7 @@ impl BoxState {
             refusal: nsh_core::element::signal(None),
             seat: computed(|| 0),
             hint: computed(|| catalog().get(Text::MessageHint)),
-            over: stored(None),
+            presses: stored(Presses::default()),
         }
     }
 }
@@ -556,13 +565,7 @@ pub(crate) fn field(
         ..state
     };
     cleanup(move || editor.unmount());
-    let attaching = Attaching::new(
-        (composer, admitted),
-        current_window(),
-        state.over,
-        field,
-        compose.clone(),
-    );
+    let attaching = Attaching::new(state, field, compose.clone());
     view()
         .size_full()
         .flex_col()
@@ -653,7 +656,7 @@ fn field_input(
             // The name a screen reader says as Chat opens and focuses it.
             .label(move || SharedString::from(hint.get()))
             .placeholder(move || {
-                if composer.with(|c| c.awaits_words()) {
+                if composer.with(Composer::awaits_words) {
                     catalog().get(Text::AttachHint)
                 } else {
                     hint.get()
