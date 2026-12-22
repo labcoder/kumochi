@@ -440,6 +440,7 @@ fn the_root_s_drawing_owner_draws_through_serve_in_place_of_the_refuser() {
         Some(link),
         chat::Chat::default(),
         CutView::default(),
+        pull::KumoPull::default(),
         link_events,
         native_events,
         Some(Drawing {
@@ -487,6 +488,7 @@ fn a_root_whose_preparations_did_not_start_links_nothing_and_quits() {
         link,
         chat::Chat::default(),
         CutView::default(),
+        pull::KumoPull::default(),
         link_events,
         native_events,
         drawing,
@@ -519,6 +521,7 @@ fn a_normal_launch_on_a_non_hosting_stage_credits_a_retained_drawing_and_never_f
         Some(link),
         chat::Chat::default(),
         CutView::default(),
+        pull::KumoPull::default(),
         link_events,
         native_events,
         None::<NoDrawing>,
