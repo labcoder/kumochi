@@ -1,5 +1,6 @@
-//! A failed user turn sent again as a new turn that names it (docs/development/store.md,
-//! "Repeats"): which recorded failures allow it, and the turn that repeats one.
+//! A user turn that failed, or was replaced unsent, sent again as a new turn that names it
+//! (docs/development/store.md, "Repeats"): which recorded failures allow it, and the turn that
+//! repeats one.
 
 use kumochi_protocol::message::{
     DeliveryProof, EventId, HistoryFailure, RepeatHow, RunId, ThreadId, WorkingTask,
@@ -55,8 +56,7 @@ impl Store {
     /// Stores the turn that repeats `event` with `event`'s words and no screen, in one
     /// transaction, bound to the local server `local` names when there is one. `event` must be
     /// the live thread's newest user turn and its run failed, or was replaced unsent, in a way that
-    /// [`offered`] `how`.
-    /// A repeat's own turn is newer, so an event is repeated once.
+    /// [`offered`] `how`. A repeat's own turn is newer, so an event is repeated once.
     ///
     /// # Errors
     /// As [`Store::begin_turn`].
