@@ -1431,6 +1431,27 @@ fn a_local_round_that_ends_untold_is_unfinished_never_retried() {
     );
 }
 
+/// A local server that can't be reached for a later round already had the turn in the first, so only
+/// the first says it was never reached.
+#[test]
+fn only_a_first_round_says_the_local_server_was_not_reached() {
+    let core = Coordinator::new(ThreadId(1), ThreadId(3), RunId(9), Vec::new());
+    for (round, expected) in [
+        (1, ErrorKey::LocalNotAnswering),
+        (2, ErrorKey::LocalUnfinished),
+    ] {
+        let unreached = Finish::Failed(EngineFailure::Local(
+            crate::connections::local::Failure::Unreachable,
+        ));
+        let reason = core.round_reason(BuildKey { round, ..key(1) }, unreached);
+        assert_eq!(
+            reason.map(|reason| reason.key()),
+            Some(expected),
+            "round {round}"
+        );
+    }
+}
+
 /// A Claude Code round that ends without its own reason still tells the shell it failed, so the
 /// run never ends `Failed` with no error; another route's provider failure stays untold.
 #[test]

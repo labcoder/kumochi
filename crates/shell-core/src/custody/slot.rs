@@ -13,7 +13,8 @@ use super::{Answer, EditorId, Field, Gen, Kind, SlotKey, Source, Write, WriteId}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Why {
     NotSent,
-    /// The pair closed before the brain answered; it may have kept the turn.
+    /// The pair closed before the brain answered, or the model server on this computer failed when
+    /// it may have had the turn.
     DeliveryUnknown,
 }
 
@@ -23,8 +24,11 @@ pub enum End {
     Done,
     /// Refused before the brain kept the turn (`UNKEPT`): a New thread was never made.
     Unkept,
-    /// A sign-in or local server failure before answering (`RECONNECT`); the turn may already be stored.
-    SignIn,
+    /// A sign-in failure, or a local server never reached, before answering (`RECONNECT`); the turn
+    /// may already be stored.
+    Unsent,
+    /// A local server failure before answering (`UNPROVEN`); the server may already have the turn.
+    Unproven,
     /// Any other end: the run, or its Retry, owns what follows.
     Other,
 }
