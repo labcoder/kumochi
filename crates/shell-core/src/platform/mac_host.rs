@@ -69,7 +69,8 @@ pub(crate) fn ours_above(list: &[Listed], number: u32, own: i32) -> Option<u32> 
 /// `visible` holds every screen's `visibleFrame` (`[x, y, width, height]` in bottom-left
 /// points); the work area and scale are those of the display under the title bar. A window that
 /// fills its display is full screen and has no caption. None when the title bar is on no
-/// display, or an edge doesn't fit a pixel.
+/// display, the window is too small to hold a standard bar's buttons, or an edge doesn't fit a
+/// pixel.
 pub(crate) fn facts(bounds: [f64; 4], desktop: &Desktop, visible: &[[f64; 4]]) -> Option<Facts> {
     let [x, y, width, height] = bounds;
     // The title bar's middle, else the corner that's still on a display.
@@ -106,6 +107,10 @@ pub(crate) fn facts(bounds: [f64; 4], desktop: &Desktop, visible: &[[f64; 4]]) -
         return None;
     }
     let captioned = frame != screen;
+    // Too small to hold a standard bar's buttons, so it has no such bar: a badge, not a window.
+    if captioned && (width < f64::from(BUTTONS) || height < f64::from(TITLE_BAR)) {
+        return None;
+    }
     let bar = TITLE_BAR.checked_mul(factor)?;
     let strip = |right: i32| PhysicalRect {
         left: 0,
@@ -134,8 +139,10 @@ pub(crate) fn facts(bounds: [f64; 4], desktop: &Desktop, visible: &[[f64; 4]]) -
 }
 
 /// What a fresh read of a listed window can show him on: its facts, or none while it's still
-/// that window but nothing of him should show: it's off screen, or its title bar is on no
-/// display, as it is while its Space slides away.
+/// that window but nothing of him should show: it's off screen, its title bar is on no
+/// display, as it is while its Space slides away, it's now too small to hold a bar, or the
+/// displays are changing under it. Each ends with a change its watch tells: of its bounds, of
+/// its being on screen, or of the displays.
 pub(crate) fn shown(window: &Listed, desktop: &Desktop, visible: &[[f64; 4]]) -> Option<Facts> {
     window
         .on_screen
@@ -175,6 +182,8 @@ enum Sight {
 /// app's (measured). A window still listed but off screen is on another Space there, and the
 /// Space's notice comes with it. The list alone doesn't promise that, so a window that leaves the
 /// screen with no Space change inside [`SPACE_GRACE`] is taken as gone.
+// shortcut: a Space change inside the grace for any other reason keeps the window too; the list
+// can't tell the two apart, and nothing that could needs no permission.
 ///
 /// A perch can last hours, so a still window is looked at only [`REST`] apart. The watch looks
 /// at the display's rate for [`LIVELY`] after a press, a new front app, a Space change or a
@@ -197,7 +206,8 @@ pub(crate) const REST: Duration = Duration::from_millis(250);
 
 impl Follow {
     /// A watch that starts on a listed window, as first seen, with the nearest window of ours
-    /// `above` it.
+    /// `above` it. One already off screen has had no Space notice yet, and gets the same grace
+    /// for it as one that leaves.
     pub(crate) fn new(first: &Listed, above: Option<u32>, now: Instant) -> Self {
         Self {
             sight: if first.on_screen {
@@ -205,7 +215,7 @@ impl Follow {
             } else {
                 Sight::Off {
                     since: now,
-                    excused: true,
+                    excused: false,
                 }
             },
             above,
@@ -225,13 +235,23 @@ impl Follow {
         self.lively.is_some_and(|until| now < until)
     }
 
-    /// The active Space changed.
+    /// The active Space changed. It explains a window that left the screen only inside the
+    /// grace, whether or not a look has come since the grace ended.
     pub(crate) fn space_changed(&mut self, now: Instant) {
         self.stir(now);
         self.space = Some(now);
-        if let Sight::Off { excused, .. } = &mut self.sight {
-            *excused = true;
+        if let Sight::Off { since, excused } = &mut self.sight {
+            *excused |= now.saturating_duration_since(*since) < SPACE_GRACE;
         }
+    }
+
+    /// The displays changed, so the same window may read as other facts now: told as a move,
+    /// since a look compares only the window. Nothing once it's gone.
+    pub(crate) fn displays_changed(&mut self, now: Instant) -> Option<HostChange> {
+        (self.sight != Sight::Gone).then(|| {
+            self.stir(now);
+            HostChange::Moved
+        })
     }
 
     /// One poll: `seen` is the window's entry now, none once it's unlisted or another process's,
@@ -356,7 +376,10 @@ mod tests {
         );
     }
 
-    /// A 2× display with a 25-point menu bar and a 70-point Dock at the bottom.
+    /// A 2× display with a 25-point menu bar and a 70-point Dock at the bottom. A window too
+    /// small to hold a standard bar's buttons has no facts, so the bar and the buttons told are
+    /// always inside the frame. Mutations: read a short window, clipping its bar; read a narrow
+    /// one; refuse the smallest that fits.
     #[test]
     fn a_window_reads_as_a_standard_title_bar_on_its_displays_pixels() {
         let desktop = Desktop::map(&[screen(1, [0.0, 0.0], [1440.0, 900.0], 2)]).expect("maps");
@@ -377,11 +400,18 @@ mod tests {
                 button_width: 40,
             })
         );
-        let short = facts([200.0, 100.0, 420.0, 20.0], &desktop, &visible).expect("reads");
+        let least = facts([200.0, 100.0, 80.0, 28.0], &desktop, &visible).expect("reads");
+        assert_eq!(least.title_bar, Some(rect(400, 200, 560, 256)));
+        assert_eq!(least.buttons, Some(rect(0, 0, 160, 56)));
         assert_eq!(
-            short.title_bar,
-            Some(rect(400, 200, 1240, 240)),
-            "a window shorter than a title bar ends its bar at its own bottom"
+            facts([200.0, 100.0, 420.0, 27.0], &desktop, &visible),
+            None,
+            "shorter than a title bar, so it has none"
+        );
+        assert_eq!(
+            facts([200.0, 100.0, 79.0, 260.0], &desktop, &visible),
+            None,
+            "narrower than the buttons"
         );
         assert_eq!(facts([200.0, 100.0, 0.0, 260.0], &desktop, &visible), None);
         assert_eq!(
@@ -653,5 +683,71 @@ mod tests {
             Some(HostChange::Gone),
             "a Space change a whole grace earlier explains nothing"
         );
+    }
+
+    /// The same window can read as other facts once the displays change, so each change is told
+    /// and looked at closely, until the window is gone. Mutations: tell nothing; tell it of a
+    /// window that's gone; don't look fast after it.
+    #[test]
+    fn a_change_of_displays_is_told_as_a_move_until_the_window_is_gone() {
+        let start = Instant::now();
+        let mut follow = follow(start);
+        assert_eq!(follow.displays_changed(start), Some(HostChange::Moved));
+        assert!(follow.lively(start + LIVELY.saturating_sub(Duration::from_millis(1))));
+        assert_eq!(
+            follow.displays_changed(start),
+            Some(HostChange::Moved),
+            "each change is told"
+        );
+        assert_eq!(follow.poll(None, None, start), Some(HostChange::Gone));
+        assert_eq!(follow.displays_changed(start), None);
+    }
+
+    /// The grace ends whichever comes first after it, the look or a late Space notice, and a
+    /// watch that starts on a window already off screen has heard no notice for it.
+    /// Mutations: excuse a notice that comes after the grace; excuse one at its very end;
+    /// start an off-screen window excused.
+    #[test]
+    fn a_space_change_after_the_grace_explains_nothing() {
+        let start = Instant::now();
+        let off = Listed {
+            on_screen: false,
+            ..window(4, 9, 0, AT)
+        };
+        let end = start + SPACE_GRACE;
+        let tick = Duration::from_millis(1);
+        let before = start + SPACE_GRACE.saturating_sub(tick);
+        let left = |start| {
+            let mut follow = follow(start);
+            assert_eq!(
+                follow.poll(Some(&off), None, start),
+                Some(HostChange::Moved)
+            );
+            follow
+        };
+        let mut late = left(start);
+        assert_eq!(late.poll(Some(&off), None, before), None);
+        late.space_changed(end + tick * 50);
+        assert_eq!(
+            late.poll(Some(&off), None, end + tick * 250),
+            Some(HostChange::Gone),
+            "no look came between the grace's end and the notice"
+        );
+        let mut edge = left(start);
+        edge.space_changed(end);
+        assert_eq!(edge.poll(Some(&off), None, end), Some(HostChange::Gone));
+        let mut inside = left(start);
+        inside.space_changed(before);
+        assert_eq!(
+            inside.poll(Some(&off), None, end + SPACE_GRACE * 4),
+            None,
+            "heard in time"
+        );
+        let mut armed = Follow::new(&off, None, start);
+        assert_eq!(armed.poll(Some(&off), None, before), None);
+        assert_eq!(armed.poll(Some(&off), None, end), Some(HostChange::Gone));
+        let mut explained = Follow::new(&off, None, start);
+        explained.space_changed(start + tick);
+        assert_eq!(explained.poll(Some(&off), None, end + SPACE_GRACE), None);
     }
 }

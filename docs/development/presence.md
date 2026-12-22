@@ -1277,9 +1277,11 @@ C2b-2's carry calls them; kumo.md, "The carry", says how.
   `heard` on the UI thread's message loop, and a listener may drop its own watch there. The GPUI
   shell's listener queues `PresenceEvent::HostChanged { w, change }`. If any hook fails,
   the ones before it are removed in reverse order. Dropping the watch unhooks every hook before
-  its route is cleared. A hook that `UnhookWinEvent` refuses stays in its route, marked no
-  longer live so its callback sends nothing, and keeps that slot taken; the next `watch_host`
-  retries it, and the slot frees only once every hook is gone.
+  its route is cleared. Its listener leaves the route at once and is released only after the
+  routes are free again, so a listener that owns another watch can be dropped with it. A hook
+  that `UnhookWinEvent` refuses stays in its route, which holds no listener by then, so its
+  callback sends nothing; it keeps that slot taken, the next `watch_host` retries it, and the
+  slot frees only once every hook is gone.
 - `platform::macos::host` reads the system's window list, which asks for no permission: each
   window's number, owner's process, layer, bounds and on-screen flag, and no other field. It
   never reads a window's title, the owner's name from the list, or pixels, and a test fails if
@@ -1290,8 +1292,10 @@ C2b-2's carry calls them; kumo.md, "The carry", says how.
   own title bar, so the facts describe a standard one: a 28-point bar across the top with the
   three buttons in its left 80 points, all on the display's physical pixels, with the work area
   and scale of the display under the title bar. A window that fills its display is full screen
-  and has no caption. A desktop that doesn't map onto physical pixels with one scale
-  (`presence::desktop`) has no hosts at all. shortcut: an app that draws its own title bar is
+  and has no caption. A window shorter than 28 points or narrower than 80 can't hold that bar,
+  so it has no facts and gets no drop; the bar and buttons told are always inside the frame. A
+  desktop that doesn't map onto physical pixels with one scale (`presence::desktop`) has no
+  hosts at all. shortcut: an app that draws its own title bar is
   read as a standard one, so on such an app Kumo may sit a little high or low, or be offered
   where the app has its own controls; and a drop can be offered on a title bar under a system
   banner. Reading the real bar needs Accessibility, which Kumochi doesn't ask for here.
@@ -1316,8 +1320,13 @@ C2b-2's carry calls them; kumo.md, "The carry", says how.
   notice arrives in the same millisecond (measured with a window going full screen). The list
   alone doesn't promise that on every macOS, so the watch hears that notice: with one inside
   750 ms either side, the window is on another Space and the watch waits for it, telling
-  `Moved` when it's back; with none, it's told as `Gone` when the 750 ms end. Only macOS 26.5
-  is measured. `HostId` is the window's number and its process, with no thread.
+  `Moved` when it's back; with none, it's told as `Gone` when the 750 ms end, and a notice that
+  comes later changes nothing. A watch that starts on a window already off screen waits the
+  same 750 ms for its notice. shortcut: a Space change inside the 750 ms for any other reason
+  keeps the window too; the list can't tell the two apart. A change of the displays is told as
+  `Moved` as well, since the same bounds can read as other facts, or stop being `Covered`,
+  once the screens settle. Only macOS 26.5 is measured. `HostId` is the window's number and
+  its process, with no thread.
 - `place_above(own, id)` puts a window of ours directly above the host in the stacking order,
   so the system itself hides it when another window covers the host, and shows it over the
   host otherwise. `own` is the window's handle on Windows and its number on the Mac. It never
