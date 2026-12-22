@@ -325,30 +325,35 @@ fn a_busy_mesh_cannot_carry_an_unpresented_stroke_or_a_different_display() {
     assert_eq!(gpu.write_live_hold(&mut mesh, line, 1, at, IMAGE), None);
     assert_eq!(draw(&mut gpu, &target)[center], CLEAR, "not presented");
 
-    mesh.cancel();
-    assert_eq!(
-        gpu.write_live_hold(&mut mesh, line, 2, at, IMAGE),
-        Some(Ok(HoldPaint::Opaque))
-    );
-    assert_eq!(draw(&mut gpu, &target)[center], OPAQUE);
-    gpu.confirm_opaque_hold();
-    mesh.begin(crate::GeometryId(1));
-    let moved_displays = HoldLine {
+    let moved = HoldLine {
         display: DisplayRef(PhysicalRect {
             origin: [-24, 0],
             size: IMAGE,
         }),
         ..line
     };
-    assert_eq!(
-        gpu.write_live_hold(&mut mesh, moved_displays, 3, at, IMAGE),
-        None
-    );
-    assert_eq!(
-        draw(&mut gpu, &target)[center],
-        CLEAR,
-        "not the same display"
-    );
+    let other = HoldLine {
+        gesture: GestureId(2),
+        ..line
+    };
+    for (revision, changed, reason) in [
+        (2, moved, "different display"),
+        (4, other, "different hold"),
+    ] {
+        mesh.cancel();
+        assert_eq!(
+            gpu.write_live_hold(&mut mesh, line, revision, at, IMAGE),
+            Some(Ok(HoldPaint::Opaque))
+        );
+        assert_eq!(draw(&mut gpu, &target)[center], OPAQUE);
+        gpu.confirm_opaque_hold();
+        mesh.begin(crate::GeometryId(1));
+        assert_eq!(
+            gpu.write_live_hold(&mut mesh, changed, revision + 1, at, IMAGE),
+            None
+        );
+        assert_eq!(draw(&mut gpu, &target)[center], CLEAR, "{reason}");
+    }
 }
 
 #[test]
