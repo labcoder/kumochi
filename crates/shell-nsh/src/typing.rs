@@ -85,6 +85,7 @@ pub(crate) fn composer_layer(
 /// The panel's header: Kumo's place (the overlay draws him there), the Chat, Tasks and Settings
 /// tabs as one switch, and Kumo's state word. Its tabs take no input until `admitted`, so nothing
 /// can take the focus from the field before the opening is confirmed in front.
+#[expect(clippy::too_many_lines, reason = "the header as one element tree")]
 pub(crate) fn header(
     navigation: Signal<Navigation>,
     admitted: Signal<bool>,
@@ -95,7 +96,7 @@ pub(crate) fn header(
         impl Fn() -> u32 + Copy + 'static,
     ),
     choose: impl Fn(Tab, Intent) + Clone + 'static,
-    (leading, trailing): (impl IntoElement, impl IntoElement),
+    (leading, status, trailing): (impl IntoElement, View, impl IntoElement),
 ) -> impl IntoElement {
     let strings = catalog();
     let switch = TABS.into_iter().zip(refs).fold(
@@ -151,7 +152,7 @@ pub(crate) fn header(
                             .relative()
                             .flex_row()
                             .gap(px(6.0))
-                            .h(px(30.0))
+                            .min_h(px(30.0))
                             .px(px(12.0))
                             .items_center()
                             .justify_center()
@@ -182,23 +183,44 @@ pub(crate) fn header(
             )
         },
     );
+    // Large text wraps the host's button onto a second row. The word's basis is nothing, so it
+    // is cut before it can force that, and its height holds the first row at the header's, where
+    // the overlay draws Kumo.
+    let status = status
+        .flex_grow(1000.0)
+        .basis(px(0.0))
+        .min_w(px(0.0))
+        .h(header_height)
+        .flex_row()
+        .items_center();
     view()
         .flex_row()
+        // shortcut: a host too short for a second row keeps one, which a narrow one overflows;
+        // only a work area under 240 points tall gets there.
+        .style_with(|s| {
+            if nsh_core::element::window().height < px(WRAP_FROM) {
+                s
+            } else {
+                s.flex_wrap()
+            }
+        })
         .items_center()
-        .gap(px(12.0))
-        .h(header_height)
+        .gap_x(px(12.0))
+        .min_h(header_height)
         .flex_shrink_0()
         .px(|| px(theme().number(Size::PadPanel.token()).unwrap_or(16.0)))
-        .child(leading)
+        .child(view().h(header_height).justify_center().child(leading))
         .child(switch)
         .child(
-            text(move || word().unwrap_or_default())
-                .flex_shrink(1.0)
-                .truncate()
-                .accessibility_live_region(|| LiveRegion::Polite)
-                .text_size(px(12.0))
-                .line_height(px(16.0))
-                .text_color(|| theme().muted_foreground),
+            status.child(
+                text(move || word().unwrap_or_default())
+                    .flex_shrink(1.0)
+                    .truncate()
+                    .accessibility_live_region(|| LiveRegion::Polite)
+                    .text_size(px(12.0))
+                    .line_height(px(16.0))
+                    .text_color(|| theme().muted_foreground),
+            ),
         )
         .child(trailing)
 }
@@ -249,6 +271,9 @@ fn count_chip(count: impl Fn() -> u32 + 'static) -> impl IntoElement {
                 }),
         )
 }
+
+/// The host height from which the header may take a second row and leave the box its room.
+const WRAP_FROM: f32 = 240.0;
 
 fn attention_dot() -> impl IntoElement {
     view()
@@ -966,7 +991,7 @@ mod tests {
                         n.choose(tab, intent);
                     });
                 },
-                (view().w(px(40.0)), view()),
+                (view().w(px(40.0)), view(), view()),
             )
         }
     }
@@ -1079,7 +1104,7 @@ mod tests {
                 || None,
                 (|| false, || N),
                 |_, _| {},
-                (view().w(px(40.0)), view()),
+                (view().w(px(40.0)), view(), view()),
             )
         }
     }

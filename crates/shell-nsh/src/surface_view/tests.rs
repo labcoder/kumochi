@@ -675,6 +675,46 @@ impl<const WINDOW: bool> nsh_core::element::Component for Worded<WINDOW> {
     }
 }
 
+/// [`Worded`] with the Tasks count showing, laid out right to left when `RTL`.
+struct Sized<const WINDOW: bool, const RTL: bool>;
+
+impl<const WINDOW: bool, const RTL: bool> nsh_core::element::Component for Sized<WINDOW, RTL> {
+    type Props = ();
+    type Event = nsh_core::element::NoEvent;
+
+    fn view((): (), _: nsh_core::element::Scope<Self::Event>) -> impl IntoElement {
+        use nsh_core::element::{LayoutDirection, Styled};
+        let host = if WINDOW {
+            HostKind::Window
+        } else {
+            HostKind::Panel
+        };
+        let header = Header {
+            navigation: signal(Navigation::default()),
+            admitted: signal(true),
+            row: signal(None),
+            targets: None,
+        };
+        view()
+            .size_full()
+            .flex_col()
+            .direction(if RTL {
+                LayoutDirection::Rtl
+            } else {
+                LayoutDirection::Ltr
+            })
+            .child(typing_view::header(
+                header.navigation,
+                header.admitted,
+                std::array::from_fn(|_| nsh_core::element::element_ref()),
+                || Some(STATUS.into()),
+                (|| true, || 12),
+                |_, _| {},
+                host_controls(host, header, ViewState::new(), |_| {}, None),
+            ))
+    }
+}
+
 fn parent(items: &[nsh_core::MountItem], node: nsh_core::NodeId) -> Option<nsh_core::NodeId> {
     items.iter().find_map(|item| match item {
         nsh_core::MountItem::Insert { parent, child, .. } if *child == node => Some(*parent),
@@ -759,6 +799,121 @@ fn a_long_status_is_cut_to_one_line_and_the_host_button_stays_inside() {
         );
         assert_eq!((lines, cut), (1, nsh_core::EllipsizeMode::Tail), "{label}");
     }
+}
+
+/// The header's frame and those of everything in it: Kumo's place, the three tabs, the status and
+/// the host's button, as laid out at text size `scale`.
+fn header_frames(
+    (window, rtl): (bool, bool),
+    scale: f32,
+) -> (
+    nsh_core::Bounds<nsh_core::Points>,
+    Vec<(String, nsh_core::Bounds<nsh_core::Points>)>,
+) {
+    use nsh_core::{Core, MountItem, Points, Size as Extent};
+    let tokens = crate::ui::theme::tokens().expect("the product theme");
+    let width = tokens
+        .number(crate::ui::theme::Size::PanelWidth.token())
+        .expect("the panel's width");
+    let mut core = Core::new(
+        crate::platform::TextEngine::default(),
+        Extent::new(Points(width), Points(600.0)),
+    );
+    core.set_tokens(tokens);
+    core.set_font_scale(scale);
+    core.mount_root(&match (window, rtl) {
+        (false, false) => nsh_core::element::Root::new::<Sized<false, false>>(|| ()),
+        (false, true) => nsh_core::element::Root::new::<Sized<false, true>>(|| ()),
+        (true, false) => nsh_core::element::Root::new::<Sized<true, false>>(|| ()),
+        (true, true) => nsh_core::element::Root::new::<Sized<true, true>>(|| ()),
+    });
+    let items = core.commit().expect("the header").items;
+    let frame = |node| {
+        let (left, right) = placed(&items, node);
+        let (mut top, mut id, mut height) = (0.0, Some(node), None);
+        while let Some(at) = id {
+            if let Some(laid) = items.iter().rev().find_map(|item| match item {
+                MountItem::Frame { id, frame } if *id == at => Some(*frame),
+                _ => None,
+            }) {
+                top += laid.origin.y.0;
+                height.get_or_insert(laid.size.height);
+            }
+            id = parent(&items, at);
+        }
+        nsh_core::Bounds::new(
+            nsh_core::Point::new(Points(left), Points(top)),
+            Extent::new(Points(right - left), height.expect("laid out")),
+        )
+    };
+    let text_node = |words: &str| {
+        items
+            .iter()
+            .find_map(|item| match item {
+                MountItem::Text { id, text, .. } if text.text == words => Some(*id),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("no text reads {words:?}"))
+    };
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let strings = crate::words::catalog();
+    let label = strings.get(if window {
+        Text::BackToDock
+    } else {
+        Text::OpenAsWindow
+    });
+    let button = parent(&items, text_node(&label)).expect("the label's button");
+    // The label's row, then the tab around it.
+    let tab = |word| {
+        let row = parent(&items, text_node(&strings.get(word))).expect("the tab's row");
+        parent(&items, row).expect("the tab")
+    };
+    let list = parent(&items, tab(Text::PanelChat)).expect("the tab list");
+    let header = parent(&items, list).expect("the header");
+    let mut parts = vec![(String::from(&*label), frame(button))];
+    for word in [Text::PanelChat, Text::Threads, Text::Settings] {
+        parts.push((String::from(&*strings.get(word)), frame(tab(word))));
+    }
+    parts.push((STATUS.into(), frame(text_node(STATUS))));
+    (frame(header), parts)
+}
+
+/// OSC-593: at every text size the header keeps its tabs, status and host button inside the panel
+/// and clear of each other; the status gives way before anything wraps, and never a button.
+#[test]
+fn the_header_keeps_every_control_inside_at_every_text_size() {
+    let mut wrong = Vec::new();
+    for scale in [1.0, 1.25, 1.5, 1.75, 2.0, 2.25] {
+        for (window, rtl) in [(false, false), (false, true), (true, false), (true, true)] {
+            let (header, parts) = header_frames((window, rtl), scale);
+            let at = format!("{scale}× window={window} rtl={rtl}");
+            for (i, (name, part)) in parts.iter().enumerate() {
+                // Only the status may be cut away.
+                if (part.size.width.0 < 20.0 && name != STATUS)
+                    || part.left() < header.left()
+                    || part.right() > header.right()
+                    || part.top() < header.top()
+                    || part.bottom() > header.bottom()
+                {
+                    wrong.push(format!("{at}: {name} {part:?} outside {header:?}"));
+                }
+                for (other, next) in &parts[i + 1..] {
+                    if part.left() < next.right()
+                        && next.left() < part.right()
+                        && part.top() < next.bottom()
+                        && next.top() < part.bottom()
+                    {
+                        wrong.push(format!("{at}: {name} overlaps {other}"));
+                    }
+                }
+            }
+            if scale < 1.25 && header.size.height.0 > 60.0 {
+                wrong.push(format!("{at}: one row became {header:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 /// B2: a click on the host's button (Open as window, Back to the dock) leaves the keyboard where it

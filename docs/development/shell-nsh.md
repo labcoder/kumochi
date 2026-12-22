@@ -1731,8 +1731,10 @@ surface present, not when the window system first composed the panel and drawing
 
 A 60-point header sits over the glass: Kumo's place (the overlay draws him there), the Chat,
 Tasks and Settings tabs as one nsh-base `Tabs` switch, and Kumo's state word, which says nothing
-while he is ready. Short of room, the state word gives way: it shrinks and is cut to one line
-with an ellipsis, while the host's button, Open as window or Back to the dock, keeps its width.
+while he is ready. Short of room, the state word gives way first: it shrinks and is cut to one
+line with an ellipsis, down to nothing if need be. The host's button, Open as window or Back to
+the dock, keeps its width, and at large text sizes wraps to a second row of the header, which
+grows to hold it; Kumo's place stays in the first.
 `presence::navigation::Navigation` holds the tab and Settings section;
 every opening starts on Chat with the cursor in the field. The tabs take no input, and Ctrl+,
 does nothing, until the opening is activated. Input admission ends when the opening starts to
