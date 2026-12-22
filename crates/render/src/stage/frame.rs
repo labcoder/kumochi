@@ -180,6 +180,8 @@ pub(crate) struct Card {
     pub segments: u32,
     /// Fill colour.
     pub color: Color,
+    /// The colour of the line inside its edge.
+    pub line: Color,
 }
 
 /// Whether two cards overlap, edges that only touch aside: the scene rects' own test, kept

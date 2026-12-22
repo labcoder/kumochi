@@ -193,13 +193,16 @@ pub const LINE_VERTICES: usize = 2 * ROUND_VERTICES;
 pub const LINE_INDICES: usize = 2 * ROUND_INDICES;
 /// Pieces in the hold line's slot.
 pub const LINE_PIECES: usize = 2;
-/// The backing's slot on the GPU: four cards at the most, one rounded fill each, 20 vertices
-/// at the radius a card takes today.
-pub const BACKING_VERTICES: usize = 4 * 64;
-/// Indices in the backing's slot.
-pub const BACKING_INDICES: usize = 4 * 192;
-/// Pieces in the backing's slot, one a card.
-pub const BACKING_PIECES: usize = 4;
+/// Backing cards at the most, one a picture.
+pub const BACKING_CARDS: usize = 4;
+/// Outline points a backing card may take: 20 at the radius a card takes today.
+pub const BACKING_POINTS: usize = 24;
+/// The backing's slot on the GPU: a card's fill takes a vertex a point, its line four.
+pub const BACKING_VERTICES: usize = BACKING_CARDS * 5 * BACKING_POINTS;
+/// Indices in the backing's slot: three a point for the fill at the most, and six for the line.
+pub const BACKING_INDICES: usize = BACKING_CARDS * 9 * BACKING_POINTS;
+/// Pieces in the backing's slot, a fill and a line a card.
+pub const BACKING_PIECES: usize = 2 * BACKING_CARDS;
 /// Mesh pieces: one per drawn primitive, a second for a rect with both a fill and a border,
 /// whose border charges at least five outline points, and a second for a closed line of two
 /// kept points, whose return leg is its own piece; every line charges at least one segment. A

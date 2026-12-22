@@ -21,15 +21,18 @@ use super::{
     BuildInput, Card, Color, Cursor, Failure, GeometryId, Part, Record, Shape, index, push,
 };
 use crate::limits::{
-    BACKING_INDICES, BACKING_PIECES, BACKING_VERTICES, HALO, INPUT_OBJECTS, INPUT_PRIMS,
-    MESH_INDICES, MESH_PIECES, MESH_VERTICES, MITER_LIMIT, ROUND_POINTS, ROUND_WIDTH, STROKE_CAP,
-    STROKE_JOIN, TOLERANCE, rounded_point, tessellate_fill,
+    BACKING_CARDS, BACKING_INDICES, BACKING_PIECES, BACKING_POINTS, BACKING_VERTICES, HALO,
+    INPUT_OBJECTS, INPUT_PRIMS, MESH_INDICES, MESH_PIECES, MESH_VERTICES, MITER_LIMIT,
+    ROUND_POINTS, ROUND_WIDTH, STROKE_CAP, STROKE_JOIN, TOLERANCE, rounded_point, tessellate_fill,
 };
 
 /// A hold's line, as the shell's sampler and the brain paint it: its white edge at its width,
 /// then its pink core at the core's share of it. The stage names no shell-core, so a test pins
 /// these to its `voice::line`.
 pub(crate) const HOLD_LINE: [(u32, f32); 2] = [(0x00FF_FFFF, 1.0), (0x00FF_1493, 0.6)];
+
+/// The width of the line inside a backing card's edge, in stage logical pixels.
+const BACKING_LINE: f32 = 1.0;
 
 /// One mesh vertex in primitive space. The picture pipeline interpolates `along`, `reveal`
 /// and `weight` across a triangle and reads `skip` flat from the first index. The separate
@@ -327,10 +330,10 @@ impl Mesh {
     pub(crate) fn hold_backing(
         &mut self,
         cards: impl Iterator<Item = Card>,
-    ) -> Result<[Option<(u32, u32)>; BACKING_PIECES], Failure> {
+    ) -> Result<[Option<(u32, u32)>; BACKING_CARDS], Failure> {
         self.begin(GeometryId(u64::MAX));
         self.cancel();
-        let mut ranges = [None; BACKING_PIECES];
+        let mut ranges = [None; BACKING_CARDS];
         for (card, range) in cards.zip(ranges.iter_mut()) {
             let [x, y, width, height] = card.rect;
             if ![x, y, width, height, card.radius]
@@ -342,11 +345,10 @@ impl Mesh {
             let (width, height) = (width.max(0.0), height.max(0.0));
             let radius = card.radius.max(0.0).min(width.min(height) * 0.5);
             // The card carries the scene's count for its radius; the clamp can only need fewer,
-            // and the reserved set bounds what one card may take: four cards of four corners,
-            // sixteen points a corner, fit the reserved vertices.
+            // and the reserved set bounds what one card may take.
             let segments = card
                 .segments
-                .min(u32::try_from(BACKING_VERTICES / 16).unwrap_or(u32::MAX) - 1);
+                .min(u32::try_from(BACKING_POINTS / 4).unwrap_or(u32::MAX) - 1);
             let rounded = Rounded {
                 rect: [x, y, width, height],
                 radius,
@@ -354,6 +356,20 @@ impl Mesh {
             };
             let first = index(self.indices.len())?;
             self.fill(rounded.points(), card.color)?;
+            let inset = BACKING_LINE.min(width.min(height) * 0.5);
+            if inset > 0.0 {
+                let inner = Rounded {
+                    rect: [
+                        x + inset,
+                        y + inset,
+                        width - inset * 2.0,
+                        height - inset * 2.0,
+                    ],
+                    radius: (radius - inset).max(0.0),
+                    segments,
+                };
+                self.ring(rounded, inner, card.line, Layer::Ink)?;
+            }
             let count = index(self.indices.len())? - first;
             *range = Some((first, count));
         }

@@ -50,8 +50,8 @@ use super::{
     platform::{self, Watch},
 };
 use crate::limits::{
-    ABANDONED, BACKING_INDICES, BACKING_PIECES, BACKING_VERTICES, INPUT_OBJECTS, INPUT_PRIMS,
-    LINE_INDICES, LINE_PIECES, LINE_VERTICES, MAX_LABELS, STAGE_RECORDS, UPLOADED,
+    ABANDONED, BACKING_CARDS, BACKING_INDICES, BACKING_PIECES, BACKING_VERTICES, INPUT_OBJECTS,
+    INPUT_PRIMS, LINE_INDICES, LINE_PIECES, LINE_VERTICES, MAX_LABELS, STAGE_RECORDS, UPLOADED,
 };
 
 /// The image format drawing needs, as GPUI's Windows renderer draws paths.
@@ -145,7 +145,7 @@ pub struct Gpu {
     hold_pipelines: Option<hold::Pipelines>,
     backing: StageSlot,
     /// Each backing card's index range in the slot, in the order the list draws them.
-    plates: [Option<(u32, u32)>; BACKING_PIECES],
+    plates: [Option<(u32, u32)>; BACKING_CARDS],
     #[cfg(all(test, windows))]
     on_cpu: bool,
     #[cfg(all(test, windows))]
@@ -275,7 +275,7 @@ impl Gpu {
             hold: None,
             hold_pipelines: None,
             backing,
-            plates: [None; BACKING_PIECES],
+            plates: [None; BACKING_CARDS],
         })
     }
 
@@ -518,10 +518,10 @@ impl Gpu {
     pub(crate) fn write_backing(
         &mut self,
         mesh: &Mesh,
-        plates: &[Option<(u32, u32)>; BACKING_PIECES],
+        plates: &[Option<(u32, u32)>; BACKING_CARDS],
     ) -> Result<(), GpuFailure> {
         self.backing.len = 0;
-        self.plates = [None; BACKING_PIECES];
+        self.plates = [None; BACKING_CARDS];
         self.usable()?;
         if mesh.vertices().len() > BACKING_VERTICES
             || mesh.indices().len() > BACKING_INDICES
@@ -547,7 +547,7 @@ impl Gpu {
     /// The backing's slot draws nothing from the next submission on.
     pub(crate) fn clear_backing(&mut self) {
         self.backing.len = 0;
-        self.plates = [None; BACKING_PIECES];
+        self.plates = [None; BACKING_CARDS];
     }
 
     /// Gives back `built`'s geometry slot at once, and its charge once the last submission that

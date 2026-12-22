@@ -86,8 +86,11 @@ fn plate(backing: Backing, frame: &Frame) -> Option<Card> {
     if peak <= 0.0 {
         return None;
     }
-    let mut color = color(backing.paint);
-    color.opacity *= peak;
+    let [color, line] = [backing.paint, backing.line].map(|paint| {
+        let mut color = color(paint);
+        color.opacity *= peak;
+        color
+    });
     Some(Card {
         rect: [
             backing.card.0.origin.x,
@@ -98,5 +101,6 @@ fn plate(backing: Backing, frame: &Frame) -> Option<Card> {
         radius: backing.radius,
         segments: u32::try_from(corner_segments(f64::from(backing.radius))).unwrap_or(u32::MAX),
         color,
+        line,
     })
 }

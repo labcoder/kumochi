@@ -3314,7 +3314,9 @@ title (`Presenter::dismiss_title`, the model's words, so never logged), or by it
 with the same title, or none, in the same place also say their side of each other (left, middle or
 right; upper or lower when they are further apart that way). A long title is cut to its row, never
 its place, and the button's accessible name has all of both. A failed cursor read
-closes the picker without a selection. Esc cancels and returns focus to the opener; leaving or
+closes the picker without a selection. The instructions stand beside Kumo, in a row as tall as the
+header or taller: the overlay draws him at the side the layout starts at, at one size, whatever
+the text size. Esc cancels and returns focus to the opener; leaving or
 reopening the panel cancels without pulling focus back.
 
 The drawing owner lists every card and mark on screen, whatever steps of theirs wait to be shown.

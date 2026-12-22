@@ -8,7 +8,7 @@ use kumochi_scene::{
     geom::Rect,
     layout::{CardBand, CardRect, LayoutState, SurfaceGeometry},
     record::{Others, ScreenDisplay, Surface},
-    theme::{PLATE_OPACITY, Theme},
+    theme::{PLATE_LINE_OPACITY, PLATE_OPACITY, Theme},
 };
 
 use super::{Frames, Presenter, paint::Slot, preview::restage_preview};
@@ -23,6 +23,8 @@ pub struct Backing {
     pub card: CardRect,
     /// Its fill: the drawing palette's surface at [`PLATE_OPACITY`].
     pub paint: Paint,
+    /// The line inside its edge: the drawing palette's line color at [`PLATE_LINE_OPACITY`].
+    pub line: Paint,
     /// Its corner radius.
     pub radius: f32,
 }
@@ -38,6 +40,7 @@ impl Backing {
         view.layout().standalone_diagram().then_some(Self {
             card,
             paint: Paint::from(theme.surface).faded(PLATE_OPACITY),
+            line: Paint::from(theme.line).faded(PLATE_LINE_OPACITY),
             radius: BACKING_RADIUS,
         })
     }

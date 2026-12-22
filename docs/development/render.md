@@ -1706,6 +1706,9 @@ flowchart LR
   `record` writes both into the `Picture` with the opacity the most visible diagram item
   earns: none while every diagram item is still at zero, the backing's 0.97 as they come in,
   and never more for unrelated art beside the diagram.
+- **Edge.** One logical pixel inside the card's outline is a line in the palette's line color at
+  35% (`PLATE_LINE_OPACITY`), faded with the card. Over a window of nearly the plate's own color,
+  the line is what shows where the plate ends.
 - **Lifecycle.** `Show` carries, keeps, expires and drops a card exactly as it does its
   picture's records: a cut, a swap deadline, a failed build or a hidden candidate cannot leave
   an orphan card, because the card is part of what is retained or dropped.
@@ -1719,7 +1722,7 @@ flowchart LR
   an idle stage holds none.
 - **GPU.** `Gpu::open` makes the slot's vertex, index and piece buffers at the caps of four
   cards, `BACKING_VERTICES`, `BACKING_INDICES` and `BACKING_PIECES`, and charges them to the
-  budget: 10,368 bytes. `Gpu::stage_frame` stages the pictures' records, the line's record and
+  budget: 17,152 bytes. `Gpu::stage_frame` stages the pictures' records, the line's record and
   the backing's, the one path a draw and a present share, and `write_backing` keeps each card's
   index range so `encode` draws a picture's card just under it. `FrameBuf::plate_draws` leaves a
   card out when it would cover an earlier picture that draws ink: a placement that could not
@@ -1742,14 +1745,14 @@ returns its sum, a constant (`limits::FIXED_BYTES`):
 | The stage's two lists | 5 pictures and 6,000 records each, for its one host | 2 × 384,712 |
 | One `BuildInput` batch | 4 views with their halo paint, 1,500 objects, 27,449 primitive headers, 42,048 points, 262,144 bytes of text | 2,038,188 |
 | One `Mesh` | 165,120 28-byte vertices, 376,896 indices, 47,602 16-byte pieces, and its primitive, object and halo tables | 7,118,788 |
-| The backing cards' `Mesh` | 256 28-byte vertices, 768 indices, 4 16-byte pieces, no range tables | 10,920 |
+| The backing cards' `Mesh` | 480 28-byte vertices, 864 indices, 8 16-byte pieces, no range tables | 17,640 |
 | Five geometry slots' range tables | 27,450 primitive starts, 1,500 object starts, 4,096 label primitives and 27,449 halo counts each | 5 × 242,076 |
 | lyon's working memory | an allowance, main's 2 MiB for the same tessellators | 2,097,152 |
 | One label `Sheet` | 4,096 36-byte placements | 147,544 |
 | The label page | 2,048 by 320 pixels, premultiplied BGRA | 2,621,440 |
 | The label raster's copy of one label | 1,600 UTF-16 units, its longest UTF-8 length | 3,200 |
 | The label raster's layout slots | 4,096 slots, up to 24 bytes each | 98,304 |
-| Total | | 16,758,700 |
+| Total | | 16,765,420 |
 
 The range tables are reserved when a `Gpu` opens. The page, copy and compact paint layout slots
 are charged ahead of the raster that reserves them. The slots keep only the native layout or lines

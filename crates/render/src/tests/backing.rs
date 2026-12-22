@@ -9,20 +9,24 @@ use kumochi_scene::{
     display::Paint,
     geom::{Rect, Vec2},
     layout::CardRect,
-    theme::Theme,
+    theme::{PLATE_LINE_OPACITY, Theme},
 };
 use kumochi_shell_core::presenter::{Backing, Stage};
 
 use super::{filler, fixture};
 use crate::{
     FrameBuf, GeometryId, Mesh, Outcome, Stager,
-    limits::{BACKING_INDICES, BACKING_PIECES, BACKING_VERTICES},
+    limits::{BACKING_CARDS, BACKING_INDICES, BACKING_PIECES, BACKING_VERTICES},
     record,
     stage::{Card, Carded, Show, overlaps},
 };
 
 fn paint() -> Paint {
     Paint::from(Theme::default().surface).faded(0.92)
+}
+
+fn line() -> Paint {
+    Paint::from(Theme::default().line).faded(PLATE_LINE_OPACITY)
 }
 
 /// The card a picture at `x` was placed in.
@@ -51,6 +55,7 @@ fn card(x: f32) -> Card {
         radius: 12.0,
         segments: segments(12.0),
         color: crate::input::color(paint()),
+        line: crate::input::color(line()),
     }
 }
 
@@ -199,12 +204,12 @@ fn no_backing_is_no_card_at_the_stage() {
 }
 
 #[test]
-fn the_backing_mesh_builds_a_piece_a_card() {
+fn the_backing_mesh_builds_a_fill_and_a_line_a_card() {
     let mut mesh = Mesh::cards();
     let ranges = mesh
         .hold_backing([card(0.0), card(60.0)].into_iter())
         .expect("two cards build");
-    assert_eq!(mesh.pieces().len(), 2, "one piece a card");
+    assert_eq!(mesh.pieces().len(), 4, "two pieces a card");
     assert_ne!(mesh.vertices(), []);
     let counts: Vec<u32> = ranges.iter().flatten().map(|(_, count)| *count).collect();
     assert_eq!(counts.len(), 2, "a range a card");
@@ -213,7 +218,7 @@ fn the_backing_mesh_builds_a_piece_a_card() {
         mesh.indices().len(),
         "the ranges cover every index"
     );
-    let four = (0..BACKING_PIECES)
+    let four = (0..BACKING_CARDS)
         .map(|slot| card(f32::from(u16::try_from(slot).expect("a slot fits u16")) * 60.0));
     mesh.hold_backing(four).expect("four cards build");
     assert!(
@@ -226,17 +231,49 @@ fn the_backing_mesh_builds_a_piece_a_card() {
             radius: f32::NAN,
             segments: 0,
             color: card(0.0).color,
+            line: card(0.0).line,
         },
         Card {
             rect: [0.0, 0.0, 6.0, 4.0],
             radius: 12.0,
             segments: segments(12.0),
             color: card(0.0).color,
+            line: card(0.0).line,
         },
     ];
     let ranges = mesh.hold_backing(odd.into_iter()).expect("odd cards build");
     assert_eq!(ranges[0], None, "a card that isn't finite draws nothing");
     assert!(ranges[1].is_some(), "a card smaller than its radius clamps");
+}
+
+/// Mutations: no line; a line outside the card; a line under the fill.
+#[test]
+fn a_cards_line_runs_one_pixel_inside_its_edge_over_its_fill() {
+    let mut mesh = Mesh::cards();
+    let card = card(0.0);
+    mesh.hold_backing(std::iter::once(card))
+        .expect("the card builds");
+    let colors: Vec<_> = mesh.pieces().iter().map(|piece| piece.color).collect();
+    assert_eq!(colors, [card.color, card.line], "the fill, then its line");
+    let [x, y, width, height] = card.rect;
+    let depths = mesh
+        .vertices()
+        .iter()
+        .filter(|vertex| vertex.piece == 1)
+        .map(|vertex| {
+            let [px, py] = vertex.at;
+            (px - x)
+                .min(py - y)
+                .min(x + width - px)
+                .min(y + height - py)
+        });
+    let (mut outer, mut inner) = (f32::MAX, f32::MAX);
+    for (at, depth) in depths.enumerate() {
+        let side = if at % 4 < 2 { &mut outer } else { &mut inner };
+        *side = side.min(depth);
+    }
+    assert!(outer.abs() < 1e-4, "the line starts at the edge: {outer}");
+    assert!((inner - 1.0).abs() < 1e-4, "and ends a pixel in: {inner}");
 }
 
 #[test]
@@ -295,6 +332,7 @@ fn backing() -> Backing {
             size: Vec2::new(80.0, 60.0),
         }),
         paint: paint(),
+        line: line(),
         radius: 12.0,
     }
 }
@@ -372,9 +410,10 @@ mod device {
     };
 
     const BUDGET: u64 = 64 * 1024 * 1024;
-    /// The ink's red and the plate's green, as `[B, G, R, A]`.
+    /// The ink's red, the plate's green and its line's blue, as `[B, G, R, A]`.
     const RED: [u8; 4] = [0x00, 0x00, 0xFF, 0xFF];
     const GREEN: [u8; 4] = [0x00, 0xFF, 0x00, 0xFF];
+    const BLUE: [u8; 4] = [0xFF, 0x00, 0x00, 0xFF];
     /// A pixel nothing painted.
     const NONE: [u8; 4] = [0; 4];
 
@@ -386,6 +425,10 @@ mod device {
             segments: 0,
             color: Color {
                 rgb: 0x00_FF_00,
+                opacity: 1.0,
+            },
+            line: Color {
+                rgb: 0x00_00_FF,
                 opacity: 1.0,
             },
         }
@@ -455,13 +498,17 @@ mod device {
                 })
             );
             let pixels = gpu.read(&target);
-            [[1, 1], [7, 7]].map(|[x, y]| pixels[y * 8 + x])
+            [[1, 1], [6, 6], [7, 7]].map(|[x, y]| pixels[y * 8 + x])
         };
         let backed = draw(&mut gpu);
         gpu.clear_backing();
         let cleared = draw(&mut gpu);
-        assert_eq!(backed, [RED, GREEN], "the ink over its plate");
-        assert_eq!(cleared, [RED, NONE], "a cleared plate draws nothing");
+        assert_eq!(
+            backed,
+            [RED, GREEN, BLUE],
+            "the ink over its plate, and the plate's line at its edge"
+        );
+        assert_eq!(cleared, [RED, NONE, NONE], "a cleared plate draws nothing");
         gpu.release_target(target).expect("its own target");
         gpu.release_built(red_built).expect("its own geometry");
     }

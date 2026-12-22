@@ -7,14 +7,16 @@ use kumochi_shell_core::presenter::DismissTarget;
 use kumochi_shell_core::strings::Text;
 use nsh_core::element::{
     Accessible, Element, IntoElement, ParentElement, Styled, announce_for_accessibility, dynamic,
-    effect, element_ref, px, request_animation_frame, scroll, view, when,
+    effect, element_ref, layout_rtl, px, request_animation_frame, scroll, view, when,
 };
 
 use super::Panel;
 use crate::drawing::{DismissChoice, DismissName as Name, DismissOffer};
 use crate::platform::DISMISS_ESCAPE;
 use crate::platform::shell::NativeEvent;
+use crate::platform::typing_view::header_height;
 use crate::ui::button::{Kind, compact, compact_named};
+use crate::ui::kumo::HEADER_ROOM;
 use crate::ui::text::caption;
 use crate::words::catalog;
 
@@ -228,9 +230,22 @@ impl Panel {
             .absolute()
             .inset_0()
             .flex_col()
-            .p_3()
+            .px_3()
+            .pb_3()
             .gap_2()
-            .child(caption(words.get(Text::DismissInstructions)))
+            // The overlay draws Kumo over the panel at the side the layout starts at.
+            .child(
+                view()
+                    .flex_shrink_0()
+                    .min_h(header_height)
+                    .justify_center()
+                    .py_1()
+                    .style_with(|s| {
+                        let room = px(HEADER_ROOM - 12.0);
+                        if layout_rtl() { s.pr(room) } else { s.pl(room) }
+                    })
+                    .child(caption(words.get(Text::DismissInstructions))),
+            )
             .child(
                 view()
                     .flex_row()
@@ -448,6 +463,56 @@ mod tests {
             _ => None,
         });
         assert_eq!(focused, Some(first), "the list is where to choose");
+    }
+
+    /// Kumo stands at the side the layout starts at, in points of his own, whatever the text size.
+    /// Mutations: no room beside him; room at the left alone; a row that doesn't grow.
+    #[test]
+    fn nothing_in_the_picker_is_under_kumo_at_any_text_size_or_direction() {
+        use super::super::tests::{frame_of, mount_scaled};
+
+        let [across, bottom] = crate::ui::kumo::header_reach();
+        for scale in [1.0, 1.25, 1.5, 2.0, 2.25] {
+            for rtl in [false, true] {
+                let items = mount_scaled::<MountedPicker<true>>(scale, rtl).1;
+                let words = [
+                    Text::DismissInstructions,
+                    Text::DismissPoint,
+                    Text::DismissCancel,
+                ]
+                .map(|text| catalog().get(text));
+                let frames = words.each_ref().map(|said| {
+                    let id = items
+                        .iter()
+                        .find_map(|item| match item {
+                            MountItem::Text { id, text, .. } if text.text == *said => Some(*id),
+                            _ => None,
+                        })
+                        .unwrap_or_else(|| panic!("the picker reads {said}"));
+                    frame_of(&items, id)
+                });
+                let at = format!("{scale}× rtl={rtl}");
+                for (said, frame) in words.iter().zip(frames) {
+                    let clear = if rtl {
+                        520.0 - frame.right().0
+                    } else {
+                        frame.left().0
+                    };
+                    assert!(
+                        clear >= across || frame.top().0 >= bottom,
+                        "{at}: {said:?} at {frame:?} is under Kumo, who reaches {across}, {bottom}"
+                    );
+                    assert!(
+                        frame.left().0 >= 0.0 && frame.right().0 <= 520.0,
+                        "{at}: {said:?} at {frame:?} leaves the panel"
+                    );
+                }
+                assert!(
+                    frames[1].top() >= frames[0].bottom(),
+                    "{at}: the buttons are under the instructions"
+                );
+            }
+        }
     }
 
     const LONG: &str =
