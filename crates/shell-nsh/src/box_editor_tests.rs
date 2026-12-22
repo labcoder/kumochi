@@ -1010,3 +1010,100 @@ fn an_enter_on_older_words_sends_nothing() {
         matches!(desk.pressed.as_slice(), [BoxInput::Press { words, .. }] if words == "kumo abc")
     );
 }
+
+/// The dock's field shows `shown`, the window takes it and writes `written`, and the dock takes it
+/// back. Returns the dock's box and the stamp its field still shows.
+fn handed_back_with(desk: &mut Desk, shown: &str, written: &str) -> (BoxEditor, u64) {
+    let panel = desk.mount();
+    desk.show(panel, 0);
+    assert!(panel.edited(shown));
+    let window = desk.mount();
+    desk.show(window, 1);
+    assert!(window.edited(written));
+    let stamp = panel.stamp();
+    desk.show(panel, 0);
+    assert_eq!(panel.draft.get_untracked(), written);
+    (panel, stamp)
+}
+
+/// Several keys on the same old words, a Backspace among them, or each step of a Mac composition:
+/// every one is merged from the words the field showed and the words written over them, so the
+/// written words stay whole. Mutation: merge each key against the field's previous text and the
+/// draft it already merged.
+#[test]
+fn a_second_key_on_old_words_keeps_the_written_words() {
+    for (shown, written, keys, merged) in [
+        ("hi", "hi there", &["hi ", "hi"][..], "hi there"),
+        ("hel", "hello", &["hell", "hel"], "hello"),
+        ("kumo a", "kumo abc", &["kumo ab", "kumo a"], "kumo abc"),
+        ("x ", "x nice", &["x n", "x ni", "x 你"], "x nice你"),
+    ] {
+        let runtime = Runtime::default();
+        let _entered = runtime.enter();
+        let mut desk = Desk::new();
+        let (panel, stamp) = handed_back_with(&mut desk, shown, written);
+        for key in keys {
+            let _ = panel.edited_at(key, stamp);
+        }
+        assert_eq!(panel.draft.get_untracked(), merged, "{keys:?}");
+    }
+}
+
+/// A box that left was sent its own words again under a new stamp, then enters another task: a
+/// key made on those re-sent words is the old conversation's and never reaches the task's draft.
+/// Mutation: count only stamps up to the one it left with as another slot's.
+#[test]
+fn a_key_on_re_sent_words_never_reaches_another_tasks_draft() {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let mut desk = Desk::new();
+    let (panel, window, shown) = handed_back(&mut desk);
+    desk.show(window, 1);
+    assert!(!panel.edited_at("kumo ad", shown));
+    desk.settle();
+    let resent = panel.stamp();
+    let task = SlotKey::Task(ThreadId(2));
+    let _ = desk.custody.intent(Shown::Detail(task));
+    desk.host = Host(0);
+    panel.follow(Some((task, desk.custody.pane())));
+    desk.settle();
+    assert_eq!(panel.phase.get_untracked(), Phase::Writes);
+    let _ = panel.edited_at("kumo abc secret", resent);
+    desk.settle();
+    assert_eq!(panel.draft.get_untracked(), "");
+}
+
+/// A key held while the box waits for one conversation's takeover is dropped when it enters
+/// another before that lands: it never joins the other's words. Mutation: keep held keys across
+/// an entry.
+#[test]
+fn keys_held_for_one_conversation_never_reach_the_next() {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let mut desk = Desk::new();
+    let (panel, _, left) = back_to_the_dock(&mut desk);
+    assert!(!panel.edited_at("kumo abcd", left));
+    let task = SlotKey::Task(ThreadId(2));
+    let _ = desk.custody.intent(Shown::Detail(task));
+    panel.follow(Some((task, desk.custody.pane())));
+    desk.settle();
+    assert_eq!(panel.phase.get_untracked(), Phase::Writes);
+    assert_eq!(panel.draft.get_untracked(), "");
+}
+
+/// A takeover that held keys is answered as edited, so custody knows its field holds more than
+/// the takeover's words: the window's late key after that can't replace the merged one.
+/// Mutation: answer the takeover as untouched.
+#[test]
+fn a_takeover_with_held_keys_is_answered_as_edited() {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let mut desk = Desk::new();
+    let (panel, window, left) = back_to_the_dock(&mut desk);
+    assert!(!panel.edited_at("kumo abcd", left));
+    desk.settle();
+    assert_eq!(panel.draft.get_untracked(), "kumo abcd");
+    assert!(!window.edited_at("kumo abcx", window.stamp()));
+    desk.settle();
+    assert_eq!(panel.draft.get_untracked(), "kumo abcd");
+}

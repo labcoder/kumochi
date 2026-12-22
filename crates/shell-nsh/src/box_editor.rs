@@ -50,6 +50,10 @@ pub(crate) struct BoxEditor {
     /// Edits the field made while the box waited for its takeover: each stamp's words before the
     /// first and after the last, merged onto the takeover's words when it lands.
     waited: Stored<Vec<(u64, String, String)>>,
+    /// The words the field's edits under an old stamp are merged from: what it showed there, and
+    /// the draft the first of them was merged onto, until a write sets the draft. Each later edit
+    /// under that stamp is merged from these again, so a key never moves the written words.
+    anchor: Stored<Option<(u64, String, String)>>,
     id: Stored<Option<EditorId>>,
     /// Custody's source for the field, once `Entered` said it.
     at: Stored<Option<Source>>,
@@ -62,8 +66,11 @@ pub(crate) struct BoxEditor {
     /// field still shown hears keys until it goes read-only, and those go to the draft it left.
     left: Stored<Option<Source>>,
     /// The stamp the field showed as it left, and the slot it left: an edit on it is late words
-    /// while the box is gone or writes another slot.
+    /// while the box is gone.
     left_stamp: Stored<(u64, Option<SlotKey>)>,
+    /// The first stamp whose words are the entered slot's: an edit on an older one was made on
+    /// another conversation's words and never reaches this draft.
+    own_from: Stored<u64>,
     /// The field still shows the words it left with, from a leave until it enters again or a write
     /// lands: its keys are late words for the draft it left.
     shows_left: Signal<bool>,
@@ -286,6 +293,8 @@ impl BoxEditor {
                 stored(Vec::new()),
                 stored(Vec::new()),
                 stored((0, String::new())),
+                stored(None),
+                stored(0),
             )
         });
         let (
@@ -304,6 +313,8 @@ impl BoxEditor {
             shown,
             waited,
             seen,
+            anchor,
+            own_from,
         ) = make;
         Self {
             draft,
@@ -312,12 +323,14 @@ impl BoxEditor {
             shown,
             seen,
             waited,
+            anchor,
             id,
             at,
             erased,
             entered,
             left,
             left_stamp,
+            own_from,
             shows_left,
             held,
             post,
@@ -394,7 +407,11 @@ impl BoxEditor {
         self.at.replace(None);
         self.erased.replace(None);
         self.shows_left.set(false);
+        if self.left_stamp.get().1 != Some(slot) {
+            self.own_from.replace(self.written.get_untracked() + 1);
+        }
         self.waited.with(Vec::clear);
+        self.anchor.replace(None);
         self.draft.set(String::new());
         self.write();
         self.phase.set(Phase::Waiting);
@@ -485,6 +502,7 @@ impl BoxEditor {
             basis: write.generation,
             edits: 0,
         };
+        let mut anchor = None;
         let answer = match (write.if_at, sent) {
             (Some(cond), Some(sent)) if cond != at => {
                 if self.rewritten_since(cond) {
@@ -510,13 +528,14 @@ impl BoxEditor {
             }
             (Some(cond), None) if cond != at => Answer::Declined(at),
             _ => {
-                let words = self
-                    .waited
-                    .with(std::mem::take)
-                    .into_iter()
-                    .fold(write.words.as_str().to_owned(), |draft, (_, base, text)| {
-                        merged(&base, &draft, &text).unwrap_or(draft)
-                    });
+                let words = self.waited.with(std::mem::take).into_iter().fold(
+                    write.words.as_str().to_owned(),
+                    |draft, (stamp, base, text)| {
+                        let words = merged(&base, &draft, &text).unwrap_or_else(|| draft.clone());
+                        anchor = Some((stamp, base, draft));
+                        words
+                    },
+                );
                 let edits = u32::from(words != write.words.as_str());
                 self.draft.set(words);
                 self.write();
@@ -524,6 +543,7 @@ impl BoxEditor {
             }
         };
         if let Answer::Applied(source) = answer {
+            self.anchor.replace(anchor);
             self.left.replace(None);
             self.shows_left.set(false);
             self.at.replace(Some(source));
@@ -576,11 +596,9 @@ impl BoxEditor {
     pub(crate) fn edited_at(self, text: &str, stamp: u64) -> bool {
         let newest = stamp == self.written.get_untracked();
         let phase = self.phase.get_untracked();
-        let (left_stamp, left_slot) = self.left_stamp.get();
+        let (left_stamp, _) = self.left_stamp.get();
         let base = self.saw(stamp, text);
-        let elsewhere =
-            stamp <= left_stamp && left_slot != self.entered.get().map(|(slot, _)| slot);
-        if phase == Phase::Gone || elsewhere {
+        if phase == Phase::Gone || stamp < self.own_from.get() {
             if newest || stamp == left_stamp {
                 self.late(text);
             }
@@ -599,12 +617,17 @@ impl BoxEditor {
             return false;
         }
         if newest {
+            self.anchor.replace(None);
             return self.take(text);
         }
-        let words = base.and_then(|base| {
-            self.draft
-                .with_untracked(|draft| merged(&base, draft, text))
+        let draft = self.draft.get_untracked();
+        let anchor = self.anchor.with(|anchor| {
+            if anchor.as_ref().is_none_or(|(at, ..)| *at != stamp) {
+                *anchor = base.map(|base| (stamp, base, draft));
+            }
+            anchor.clone()
         });
+        let words = anchor.and_then(|(_, base, ours)| merged(&base, &ours, text));
         let took = words.is_some_and(|words| self.take(&words));
         self.write();
         took

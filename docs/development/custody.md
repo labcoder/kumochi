@@ -60,7 +60,10 @@ box's stamp (`StampedValue`), a new stamp reaches the field even with unchanged 
 reports the stamp the field showed when it was made (`StampedEdit`). The box remembers the words each
 stamp showed, a write's until the field reports an edit under it and that edit's text after, so an
 edit made on an older stamp is merged: the field's change to those words goes onto the draft as one
-edit, and the box sends the draft again under a new stamp. The write's words and the keys both stay,
+edit, and the box sends the draft again under a new stamp. Every later edit under that stamp is merged
+from the same two texts again, the words it showed and the draft the first was merged onto, until a
+write sets the draft, so a Backspace or a composition step never moves the written words. The
+write's words and the keys both stay,
 once each and in order, whether a takeover's, a late write's, a clear's or a fill's: where both
 changed the same place the write's words come first, and elsewhere each keeps its place. A box still
 waiting for its takeover holds such edits and merges them onto the takeover's words when it lands.
@@ -74,10 +77,10 @@ Shortcut: when the field and a write changed the same words, the write's stand a
 change is lost; merge within the words if that bites. The box remembers its last eight writes'
 words the field hasn't reported on, and an edit on an older one is sent the draft again unmerged.
 
-An edit made on the words a box left with, while it is gone or writes another conversation, is late
-words for the draft it left (below), never the new conversation's, and the box's own field is sent
-its words again: a box can enter another slot while a key made on the words it left with is already
-on its way. A field is made
+An edit made on the words a box left with, while it is gone or has entered another conversation, is
+late words for the draft it left (below), and the box's own field is sent its words again. An edit under any stamp from before the box
+entered its current conversation, the box's re-sends of the words it left included, never reaches
+that conversation's draft: a box can enter another slot while such a key is already on its way. A field is made
 again for each conversation, and a new field gets the box's stamp with its first value even while its
 words are empty, so its first key is made on the newest write; a box's stamps start at 1, and 0 is a
 plain value's.
