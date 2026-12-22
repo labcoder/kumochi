@@ -4032,6 +4032,8 @@ fn watch<const SCOPED: bool>(
                     return;
                 }
             }
+            // Settings has no row for it yet.
+            Ok(Some(ControlToShell::LocalServer(_))) => {}
             Ok(Some(ControlToShell::HoldScreen { gesture, outcome })) => {
                 if events
                     .send_blocking(LinkEvent::HoldScreen {

@@ -45,9 +45,6 @@ pub enum Failure {
     /// Local connections are switched off in this build; nothing was sent.
     #[error("local connections are switched off")]
     Dormant,
-    /// The configured endpoint isn't a loopback address and port; nothing was sent.
-    #[error("the local endpoint isn't a loopback address and port")]
-    Endpoint,
     /// The request is one the wire can't carry, or the send's lease can't carry its picture;
     /// nothing was sent.
     #[error("the request body was refused")]
@@ -115,8 +112,7 @@ impl Failure {
             Self::Incomplete => ErrorKey::LocalIncomplete,
             Self::Protocol => ErrorKey::LocalUnreadable,
             Self::Unreachable => ErrorKey::LocalNotAnswering,
-            Self::Endpoint
-            | Self::Rebuild
+            Self::Rebuild
             | Self::Transport
             | Self::Withheld
             | Self::Truncated

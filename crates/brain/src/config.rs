@@ -26,7 +26,7 @@ use tuning::{
     ContextTuning, DrawingTuning, GitHubTuning, ModelTuning, OAuthTuning, RunTuning, TokenTuning,
 };
 
-mod local_server;
+pub(crate) mod local_server;
 pub(crate) mod tuning;
 
 const ASSISTANT_NAME: &str = "assistant_name";
@@ -80,6 +80,9 @@ pub(crate) enum ConfigError {
     /// A voice install, remove or cancel, which this build refuses until its installer lands.
     #[error("voice can't be installed or removed yet")]
     VoiceUnavailable,
+    /// The OS gave no random bytes for a new local server's tag; nothing changed.
+    #[error("no random bytes for a local server's tag")]
+    Random(#[from] getrandom::Error),
 }
 
 impl ConfigError {
@@ -87,9 +90,11 @@ impl ConfigError {
     pub(crate) fn key(&self) -> ErrorKey {
         match self {
             Self::Unreadable => ErrorKey::ConfigUnreadable,
-            Self::NoHome | Self::Write(_) | Self::Unconfirmed | Self::InvalidGitHubAccount => {
-                ErrorKey::SettingsRefused
-            }
+            Self::NoHome
+            | Self::Write(_)
+            | Self::Unconfirmed
+            | Self::InvalidGitHubAccount
+            | Self::Random(_) => ErrorKey::SettingsRefused,
             Self::VoiceUnavailable => ErrorKey::VoiceUnavailable,
         }
     }
@@ -513,6 +518,7 @@ impl Config {
                 table.insert(WARN_ON_WORKING_QUIT.to_owned(), Value::Boolean(enabled));
             }
             SettingsOp::SetHelpInstructions(help) => set_help(&mut table, help),
+            SettingsOp::SetLocalServer(server) => local_server::set(&mut table, server)?,
             SettingsOp::SetShortcut(Some(chord)) => {
                 let value =
                     Value::try_from(chord).expect("a shortcut is a table of small integers");
@@ -541,6 +547,8 @@ impl Config {
             | SettingsOp::LoadSpeechInput
             | SettingsOp::RemoveVoice(_)
             | SettingsOp::CancelVoiceInstall => return Err(ConfigError::VoiceUnavailable),
+            // Taken before it's staged: a check writes nothing.
+            SettingsOp::CheckLocalServer => {}
         }
         let view = view_of(&table, self.view.main_thread, self.in_use);
         Ok(Pending { path, table, view })
