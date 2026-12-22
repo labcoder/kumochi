@@ -831,17 +831,15 @@ even if the user cancels Alt+Tab.
 `presenter::owner::app_switched` goes through `escape::app_switched` and the same
 `scene_effects` dispatch as Esc. The presenter cancels overlay admissions and clears mirrored
 and held overlay IDs, remembering them across reconnects. The runs release matching snapshot
-credit first, not the hold, typed recovery or unrelated drawings. `ClearDrawing` names the
+credit first, not the hold, typed recovery or unrelated drawings. `ClearScenes` names the
 removed scenes for the brain's history. A replacement whose successor was already cleared removes
 its victims without a handoff. Frozen pictures keep their surface until the successor paints:
 a local cut drops the stage's retained overlays without dropping a screen successor's first-paint
 guard. If the successor paints first, advancing its next step ends the handoff before resetting
 the paint record. Screen marks keep their own watch. No stop or fence goes out:
-the run can draw a new scene, but a cleared scene cannot resume. The brain's existing clear also
-interrupts drawing calls not yet bound to a scene, which can include a new screen call, so this
-named clear is not selective end to end: RP4 activation waits for OSC-1658's named-only control,
-used by both automatic origins and by reconnect replay, while explicit Clear and Stop keep their
-behavior.
+the run can draw a new scene, but a cleared scene cannot resume. A draw call that has stored no
+step yet goes on, since `ClearScenes` ends only what it names
+([Two clears](ipc.md#scenes-and-recovery)); the user's Clear and Stop still end it.
 
 ### The drawing owner's sequencing
 
@@ -868,9 +866,9 @@ frame callbacks and syncs the overlay. `Presence` keeps thin wrappers named `pai
 `frame_at` arms the window's next frame or idles the loop.
 
 Two port hooks serve a shell that paints through the renderer's `Painter`; the GPUI driver keeps
-both empty defaults. `Port::cut` runs once per dispatch that sends a `ClearDrawing`, `StopScenes`,
-`StepFailed` or `SceneFailed`, and when the connection is forgotten (`forget_scene_connection`,
-public so a shell's own link end can call it). Hooking the dispatch rather than its callers means
+both empty defaults. `Port::cut` runs once per dispatch that sends a `ClearDrawing`, `ClearScenes`,
+`StopScenes`, `StepFailed` or `SceneFailed`, and when the connection is forgotten
+(`forget_scene_connection`, public so a shell's own link end can call it). Hooking the dispatch rather than its callers means
 every clear, stop and failed scene cuts, whichever path made it: `stop_run`, Esc's stop, a failed
 step or paint, a refusal or a refused send. A `StepFailed` always carries the scene's stop point,
 so it always cuts. A scene the brain removes sends nothing, so it doesn't cut; the next frame

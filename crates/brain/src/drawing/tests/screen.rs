@@ -133,6 +133,189 @@ fn a_screen_scene_is_stamped_with_the_picture_and_stored_without_its_boxes() {
 }
 
 #[test]
+fn screen_style_refuses_highlight_pad_before_replacing_marks() {
+    refuses_authored_style(
+        0,
+        "highlight",
+        "pad",
+        json!(12),
+        Delivery::CheckedReplacement,
+    );
+}
+
+#[test]
+fn screen_style_refuses_highlight_opacity_before_replacing_marks() {
+    refuses_authored_style(
+        0,
+        "highlight",
+        "opacity",
+        json!(0),
+        Delivery::CheckedReplacement,
+    );
+}
+
+#[test]
+fn screen_style_refuses_callout_opacity_in_a_streamed_continuation() {
+    refuses_authored_style(
+        1,
+        "callout",
+        "opacity",
+        json!(0),
+        Delivery::StreamedContinuation,
+    );
+}
+
+#[derive(Clone, Copy)]
+enum Delivery {
+    CheckedReplacement,
+    StreamedContinuation,
+}
+
+fn refuses_authored_style(index: usize, kind: &str, field: &str, value: Value, delivery: Delivery) {
+    let mut drawing = told(Ok(Geometry::FIXTURE));
+    let mut store = Store::default();
+    let first = screen_begin("marks", "");
+    let opened = store.run(
+        &mut drawing,
+        screen_call(1, "a", &first, &[marked("s1", "Open")]),
+    );
+    assert_eq!(shown(&opened), 2);
+    let before = drawing.scenes[0].state.step(0).expect("first step").clone();
+    drawing.defer_preparation = true;
+
+    let mut bad: Value = serde_json::from_str(&marked("s2", "Other")).expect("step");
+    bad["put"][index][kind][field] = value;
+    let bad = bad.to_string();
+    let begin = match delivery {
+        Delivery::CheckedReplacement => screen_begin("new", ""),
+        Delivery::StreamedContinuation => first,
+    };
+    let args = envelope(&begin, std::slice::from_ref(&bad));
+    let out = match delivery {
+        Delivery::CheckedReplacement => {
+            let records = crate::dispatch::validate_draw(&args)
+                .expect("preflight")
+                .records;
+            store.run(
+                &mut drawing,
+                Input::CheckedCall {
+                    thread: THREAD,
+                    run: RunId(1),
+                    call: CallId::new("b").expect("call id"),
+                    records,
+                },
+            )
+        }
+        Delivery::StreamedContinuation => {
+            store.run(&mut drawing, record_of(1, "b", 0, &begin));
+            store.run(&mut drawing, record_of(1, "b", 1, &step(&bad)))
+        }
+    };
+    let [end] = out.calls.as_slice() else {
+        panic!("expected one draw result");
+    };
+    let Some(CallError::Step(refusal)) = &end.error else {
+        panic!("expected a field refusal at put[{index}].{field}");
+    };
+    assert_eq!(refusal.code, ErrorCode::Unsupported);
+    assert_eq!(refusal.path.as_str(), format!("put[{index}].{field}"));
+    assert_eq!(end.drawn.len(), 0);
+    assert!(!out.effects.iter().any(|effect| matches!(
+        effect,
+        Effect::PrepareDrawing(_)
+            | Effect::Store(StoreOp::Drawing {
+                write: Write::Step { .. },
+                ..
+            })
+            | Effect::RetireScenes { .. }
+    )));
+    assert_eq!(shown(&out), 0);
+    assert_eq!(store.scenes.len(), 1);
+    assert_eq!(store.scenes[0].log.len(), 1);
+    assert_eq!(store.cleared, Vec::<SceneId>::new());
+    assert!(!drawing.scenes[0].gone);
+    assert_eq!(drawing.scenes[0].state.revision(), 1);
+    assert_eq!(drawing.scenes[0].state.step(0), Some(&before));
+    let native = draw_item(std::str::from_utf8(&args).expect("JSON"));
+    assert_eq!(arguments(&stored_item(native)), json!({"records": []}));
+}
+
+#[test]
+fn null_screen_style_fields_keep_the_same_defaults_as_omission() {
+    let begin = screen_begin("marks", "");
+    let plain = marked("s1", "Open");
+    let mut explicit: Value = serde_json::from_str(&plain).expect("step");
+    explicit["put"][0]["highlight"]["pad"] = Value::Null;
+    explicit["put"][0]["highlight"]["opacity"] = Value::Null;
+    explicit["put"][1]["callout"]["opacity"] = Value::Null;
+    let native = |step| {
+        let args = envelope(&begin, &[step]);
+        stored_item(draw_item(std::str::from_utf8(&args).expect("JSON")))
+    };
+    let explicit = explicit.to_string();
+    assert_eq!(native(explicit.clone()).bytes(), native(plain).bytes());
+    let mut drawing = told(Ok(Geometry::FIXTURE));
+    let mut store = Store::default();
+    let out = store.run(&mut drawing, screen_call(1, "c", &begin, &[explicit]));
+    assert_eq!(out.calls[0].drawn, [wire("s1")]);
+    assert!(out.calls[0].complete());
+    assert_eq!(shown(&out), 2);
+    assert_eq!(boxes(&stored_step(&store, 0, 0)), [PLACEHOLDER_BOX; 2]);
+}
+
+#[test]
+fn overlay_keeps_authored_pad_and_opacity_when_screen_is_available() {
+    let mut drawing = told(Ok(Geometry::FIXTURE));
+    let mut store = Store::default();
+    let body = json!({"id":"s1","put":[
+        {"shape":{"id":"t","kind":"rect","box":[160,200,80,25]}},
+        {"highlight":{"id":"h","target":{"ref":"t"},"pad":12,"opacity":0.5}},
+        {"callout":{"id":"c","target":{"ref":"t"},"text":"Open","opacity":0.25}}
+    ]});
+    let args = args("card", &[body.to_string()]);
+    let item = draw_item(std::str::from_utf8(&args).expect("JSON"));
+    assert_eq!(stored_item(item.clone()).bytes(), item.bytes());
+    let out = store.run(&mut drawing, call(1, "c", args));
+    assert_eq!(out.calls[0].drawn, [wire("s1")]);
+    assert!(out.calls[0].complete());
+    let stored = stored_step(&store, 0, 0);
+    let [_, Op::Highlight(mark), Op::Callout(label)] = &stored.put[..] else {
+        panic!("expected a shape and both styled marks");
+    };
+    assert_eq!(
+        (
+            mark.pad.map(Finite::get),
+            mark.opacity.map(Finite::get),
+            label.opacity.map(Finite::get)
+        ),
+        (Some(12.0), Some(0.5), Some(0.25)),
+    );
+}
+
+#[test]
+fn legacy_screen_pad_and_opacity_survive_replay() {
+    let geometry = Geometry::FIXTURE;
+    let begin = screen_begin("marks", "");
+    let Record::Begin(mut begin) =
+        kumochi_scene::parse_screen_draw_record(begin.as_bytes()).expect("header")
+    else {
+        panic!("expected a screen header");
+    };
+    kumochi_scene::screen::stamp(&mut begin, geometry.picture, geometry.display).expect("stamp");
+    let mut legacy: Value = serde_json::from_str(&marked("s1", "Open")).expect("step");
+    legacy["put"][0]["highlight"]["pad"] = json!(0.1);
+    legacy["put"][0]["highlight"]["opacity"] = json!(0);
+    legacy["put"][1]["callout"]["opacity"] = json!(0);
+    let recorded: Step = serde_json::from_value(legacy).expect("legacy step");
+    let log = [SceneEvent::Step {
+        revision: 1,
+        step: Arc::new(recorded.clone()),
+    }];
+    let replayed = SceneState::replay(begin, &log).expect("legacy replay");
+    assert_eq!(replayed.step(0), Some(&recorded));
+}
+
+#[test]
 fn an_overlay_scene_beside_it_is_stored_as_written() {
     let mut drawing = told(Ok(Geometry::FIXTURE));
     let mut store = Store::default();

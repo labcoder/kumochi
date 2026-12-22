@@ -612,6 +612,21 @@ impl Coordinator {
         }
     }
 
+    /// Some of `scenes` was cleared, so a live run whose first round carried it can't resend it.
+    pub(super) fn revoke_key_digest(&mut self, scenes: &[SceneId]) {
+        if let Some(carried) = self
+            .current
+            .live_mut()
+            .and_then(|run| run.key_digest.as_mut())
+            && carried
+                .scenes
+                .iter()
+                .any(|held| scenes.contains(&held.scene))
+        {
+            carried.revoked = true;
+        }
+    }
+
     pub(super) fn drawing_settle(&mut self, effects: &mut Vec<Effect>) {
         let output = self.drawing.clears_pending(self.clearing.len());
         self.drawing_output(output, effects);

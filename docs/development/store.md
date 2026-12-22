@@ -260,8 +260,10 @@ The canonical reducer is the single writer and validates admission and cuts. The
 run/thread membership, first-step name reservation, the encoded-body cap and retry identity
 by scene/revision; appends and cuts do not reload or replay earlier drawing content. A new
 scene's first step waits for every earlier typed clear to commit, including a failed user
-clear. Replacement/cap eviction itself is atomic with the first step, so recovery never has
-to hide an uncleared visible scene to fit the cap.
+clear and one that came while the step was being laid out: its finished layout waits in the
+pending slot, and a Stop, user clear or delete ends it there. Replacement/cap eviction itself is
+atomic with the first step, so recovery never has to hide an uncleared visible scene to fit the
+cap.
 
 Turn context doesn't read drawings from the store. When a build starts, the coordinator asks
 the drawing reducer for the thread's `Drawings on screen` line and passes it with the build,

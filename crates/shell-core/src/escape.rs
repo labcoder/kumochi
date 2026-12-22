@@ -319,13 +319,10 @@ pub(crate) fn app_switched(
     presenter: &mut Presenter,
     now: Instant,
 ) -> Result<Vec<Effect>, Broken> {
-    // shortcut: the brain's `ClearDrawing` also interrupts calls not yet bound to a scene, so
-    // this named clear is not selective end to end. RP4 activation waits for OSC-1658's
-    // named-only control, covering both automatic origins and reconnect replay.
     let mut effects = presenter.app_switched(now)?;
     let mut credit = 0;
     for effect in &effects {
-        if let Effect::Control(ControlToBrain::ClearDrawing { scene_ids }) = effect {
+        if let Effect::Control(ControlToBrain::ClearScenes { scene_ids }) = effect {
             credit += runs.remove_scenes(scene_ids);
         }
     }
@@ -855,7 +852,7 @@ mod tests {
         };
         draw(&mut presenter, MARKED);
         let effects = app_switched(&mut runs, &mut presenter, now).expect("a switch");
-        let clear = ControlToBrain::ClearDrawing {
+        let clear = ControlToBrain::ClearScenes {
             scene_ids: vec![MARKED],
         };
         assert_eq!(effects.len(), 1);

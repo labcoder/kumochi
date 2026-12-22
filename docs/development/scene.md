@@ -249,6 +249,12 @@ semantic admission still refuses them.
   Ordinary overlays and stored record formats are unchanged. An old screen step still
   decodes but must meet this rule if admitted again. The restriction does not make a label
   trustworthy. A box target is the only position a screen scene holds.
+- **New model steps.** After shared admission, `screen::check_authored_style` refuses populated
+  highlight `pad` and highlight or callout `opacity` with `Unsupported` at `put[i].pad` or
+  `put[i].opacity`. Omitted and null fields leave the designer defaults. This applies to new
+  steps in complete and streamed Screen calls, including continuations. No refused step reaches
+  layout, storage, or the shell, and previously committed marks stay. Ordinary drawings and the
+  admission and geometry of old records during replay are unchanged.
 - **Dressing** (`layout::screen`). Chrome is sized in logical pixels: the stamp gives
   logical pixels per canvas unit, at most `MAX_SCREEN_SCALE` (4). The numbers are the
   designer's (the marks board's "The numbers"); the ring's ellipse is drawn as today's rounded
@@ -2235,7 +2241,7 @@ waiting. Tick and completion reject at the same exact boundary. An admission tim
 only the affected scene, including any recovered rest, and releases only its previously
 mirrored semantic usage. The shell immediately sends `SceneFailed`. The tombstone
 survives failed delivery; if the scene is still in the next connection's membership,
-the shell sends `ClearDrawing` then. Late answers, commits and cut acknowledgements
+the shell sends `ClearScenes` then. Late answers, commits and cut acknowledgements
 cannot restore that scene or release its charge twice. A timely current validation or
 apply error still ends the connection; it is not converted into this timeout policy.
 
@@ -2635,7 +2641,8 @@ stateDiagram-v2
   bit, and the shown scene's picture is not kept. The successor takes the place only by
   showing that run's first mark. The watch ends if it is another run's, is no screen scene,
   leaves first, or the run ends without it. A scene whose run has ended passes nothing on.
-- **Clears** use the shell's own `ClearDrawing`: a change while a scene is shown; the time
+- **Clears** use the shell's own `ClearScenes`, which leaves a drawing that is only starting
+  alone: a change while a scene is shown, Esc's key press included; the time
   limit, `MARKS_KEPT` (60 seconds) from `run_ended` for the shown run, carried by
   `deadline` and `tick`; `screen_off`, when the setting goes off; and the next release.
   A cleared or skipped scene takes its own admission with it: the admission is cancelled,
