@@ -216,8 +216,38 @@ async fn a_right_answer_to_every_question_passes_on_both_accounts_and_costs_one_
             "summary approval chatgpt=16/24 anthropic-key=16/24 total=32/48",
         ]
     );
-    for sent in [chatgpt, key] {
-        assert_eq!(sent.0.lock().expect("peer").requests.len(), 16);
+    for (route, sent) in Route::ALL.into_iter().zip([chatgpt, key]) {
+        let carried: Vec<_> = sent
+            .0
+            .lock()
+            .expect("peer")
+            .requests
+            .iter()
+            .map(|request| {
+                let request = String::from_utf8_lossy(request);
+                if request.contains("Draws. Short.") {
+                    "file"
+                } else {
+                    "built-in"
+                }
+            })
+            .collect();
+        let said: Vec<_> = lines[..32]
+            .iter()
+            .filter(|line| line.contains(&format!(" account={} ", route.name())))
+            .map(|line| {
+                if line.contains(" tool=file ") {
+                    "file"
+                } else {
+                    "built-in"
+                }
+            })
+            .collect();
+        assert_eq!(carried.len(), 16);
+        assert_eq!(
+            carried, said,
+            "each line names the tool its request carried"
+        );
     }
     drop(session);
     let written = std::fs::read_to_string(&path).expect("the ledger");
