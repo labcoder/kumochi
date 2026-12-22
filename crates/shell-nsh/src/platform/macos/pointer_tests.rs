@@ -1193,7 +1193,7 @@ fn a_kumo_who_can_be_pulled_adds_only_his_body_to_the_mask() {
                     regions,
                     ..Pointer::default()
                 };
-                let [x, y, width, height] = bounds;
+                let [x, y, width, height] = g.proxy;
                 for row in y..y + height {
                     let row_of = |regions: &Regions, g| regions.spans(g, row).collect::<Vec<_>>();
                     let [all, bare] = [row_of(&regions, &g), row_of(&peek, &bare)];
@@ -1209,6 +1209,7 @@ fn a_kumo_who_can_be_pulled_adds_only_his_body_to_the_mask() {
                         assert_eq!(on(&all), on(&bare) || his, "{position:?} {at:?}");
                         let hit = pointer.target(at).map(|press| press.hit);
                         assert_eq!(hit == Some(Hit::Kumo), his, "{position:?} {at:?}");
+                        assert!(!his || contains(bounds, at), "{position:?} {at:?}");
                     }
                 }
                 bounds
@@ -1317,7 +1318,7 @@ fn a_grant_that_finds_no_button_or_no_esc_aborts_the_press_once() {
 }
 
 /// A press that waits is aborted and a held one lost, each once, by whatever takes the pointer or
-/// the peek from it; the same peek drawn again keeps both. Mutations: skip the pull in `cancel`, in
+/// the peek from it; the same peek drawn again keeps both and holds back the leave. Mutations: skip the pull in `cancel`, in
 /// `set` or in the watch; end it on any redraw.
 #[test]
 fn anything_that_takes_the_pointer_or_the_peek_ends_a_pull_once() {
@@ -1357,7 +1358,7 @@ fn anything_that_takes_the_pointer_or_the_peek_ends_a_pull_once() {
             }
             POINTER.with_borrow_mut(|pointer| {
                 let (g, regions) = (pointer.geometry, pointer.regions);
-                assert!(pointer.set(g, regions, Some(KUMO), AWAY).is_none());
+                assert!(pointer.set(g, regions, Some(CLEAR), AWAY).is_none());
             });
             assert_eq!(escapes(), u32::from(granted));
             lose();
