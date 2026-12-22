@@ -157,10 +157,7 @@ pub(crate) enum Trailing {
 impl Composer {
     /// The image this shows, as a press made on it carries it.
     pub(crate) fn seen(&self) -> Seen {
-        self.image
-            .as_ref()
-            .map(ImageShown::seen)
-            .unwrap_or_default()
+        self.image.as_ref().map_or_default(ImageShown::seen)
     }
 
     /// Stop while this chat's turn works; otherwise the keys until the box holds words, then Send.
