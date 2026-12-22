@@ -112,9 +112,11 @@ Nothing is captured while you hold. A hold cancelled before you let go captures 
 one cancelled after you let go, before the answer starts, sends nothing.
 
 Between holds the dock says nothing about the screenshot: not that a hold will send one, not
-that the setting is off, and not that something else will stop it. A hold is voice only,
-without a word, if the conversation's model isn't confirmed to accept screenshots when you
-press the keys, or if the model changes before you let go.
+that the setting is off, and not that something else will stop it. If the conversation's
+model isn't confirmed to accept screenshots when you press the keys, or that confirmation
+is withdrawn during the hold, only the words go as long as the hold is still active.
+Changing the task's model or the default model during the hold cancels the hold: neither the
+words nor a screenshot go.
 
 When you switch to a model that doesn't support screenshots, the conversation you have open
 says so once, in a quiet line: "GPT-5.5 doesn't support screenshots, so messages will go

@@ -181,40 +181,26 @@ fn an_own_model_answer_after_key_down_cannot_upgrade_the_hold() {
     let running = admit_pending(&mut shell, G1, now);
     let join = listening_from(&mut shell, G1, &running, now);
     release(&mut shell, ACROSS, now);
-    assert!(exclusions(&mut shell).is_empty());
+    assert_eq!(exclusions(&mut shell).len(), 0);
     receipt(&mut shell, join, now);
     assert_eq!(counts(&told(&heard)), (0, 1));
 }
 
 #[test]
-fn a_tasks_model_change_during_a_hold_sends_the_words_without_the_picture() {
+fn a_tasks_offer_lost_during_a_hold_sends_the_words_without_the_picture() {
     let now = Instant::now();
     let (mut shell, stage, heard, answer) = task_offer_request(now);
     batch(&mut shell, [answer]);
     let (join, _) = screen_hold(&mut shell, &stage, now);
-    let write = shell.chat.runs_mut().set_model(None, now).expect("a write");
-    let ControlToBrain::ThreadOp(ThreadOp::SetModel {
-        request, thread, ..
-    }) = write
-    else {
-        panic!("expected the task's model write");
-    };
     batch(
         &mut shell,
-        [LinkEvent::ModelChoice {
+        [LinkEvent::ScreenHolds {
             generation: 1,
-            reply: ControlToShell::ThreadModelSet {
-                request,
-                thread,
-                result: ChoiceRead::Found {
-                    choice: SavedChoice::Inherit,
-                    revision: ChoiceRev(2),
-                },
-            },
+            state: ScreenHolds::Off(ScreenOff::NotReady),
         }],
     );
     release(&mut shell, ACROSS, now);
-    assert!(exclusions(&mut shell).is_empty());
+    assert_eq!(exclusions(&mut shell).len(), 0);
     receipt(&mut shell, join, now);
     assert_eq!(counts(&told(&heard)), (0, 1));
 }

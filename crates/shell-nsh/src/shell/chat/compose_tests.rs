@@ -1108,7 +1108,10 @@ mod picker {
             connection: ClaudeCode,
             slug: kumo.model.clone(),
         }));
-        assert_eq!(controls_of(&opened.controls), [ask_main.clone()]);
+        assert_eq!(
+            controls_of(&opened.controls),
+            std::slice::from_ref(&ask_main)
+        );
 
         let (composer, _) = opened.carry_on();
         assert!(composer.and_then(|c| c.asking).is_some());

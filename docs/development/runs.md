@@ -954,3 +954,7 @@ model returns before dispatch, including while the screen watch starts. A commit
 selection change is such a loss even when the same target returns: it withdraws an answer
 and drains a request, so the next settle may ask again. A label change alone
 keeps the revision and the hold.
+
+A late, missing or stale screen offer leaves an otherwise valid hold voice only. An
+explicit task or default model write still cancels the hold itself; neither words nor a
+picture go.
