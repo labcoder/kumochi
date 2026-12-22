@@ -1340,6 +1340,7 @@ fn trusted_drawing_alone_takes_no_pictures_and_only_a_listed_model_does() {
     core.handle(Input::Engines(
         chatgpt,
         Availability::Ready(Ready {
+            models: vec![info("synthetic-image"), info("synthetic-text")],
             images: vec![image.clone()],
             ..Ready::fixture()
         }),
@@ -1347,6 +1348,31 @@ fn trusted_drawing_alone_takes_no_pictures_and_only_a_listed_model_does() {
     .expect("never stale");
     assert!(core.takes_pictures(chatgpt, &image));
     assert!(!core.takes_pictures(chatgpt, &text));
+}
+
+#[test]
+fn an_image_claim_for_an_unlisted_model_grants_no_picture_eligibility() {
+    let kind = ConnectionKind::ChatGpt;
+    let tag = ConnectionTag(7);
+    let absent = ModelSlug::new("unlisted-image").unwrap();
+    let mut core = Coordinator::new(ThreadId(1), ThreadId(3), RunId(9), Vec::new());
+    core.handle(Input::Engines(
+        kind,
+        Availability::Ready(Ready {
+            connection: tag,
+            models: vec![info("listed-text")],
+            images: vec![absent.clone()],
+            trusted_draw: false,
+        }),
+    ))
+    .unwrap();
+    assert_eq!(
+        (
+            core.pictured(Route { kind, tag }, Some(&absent)),
+            core.picture_models(),
+        ),
+        (false, Vec::new()),
+    );
 }
 
 /// A turn that arrives while the account fences `ChatGPT`'s history, whether its check is pending

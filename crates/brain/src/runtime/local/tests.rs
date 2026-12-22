@@ -277,6 +277,8 @@ async fn a_saved_server_is_never_contacted_while_switched_off() {
 /// saved yes to pictures.
 #[tokio::test]
 async fn a_saved_server_is_checked_as_it_was_saved() {
+    use kumochi_protocol::message::{NoticeRevision, ScreenHolds, ScreenOff};
+
     let scratch = Scratch::new("local-saved-check");
     let (listener, endpoint) = bound().await;
     serve_list(listener, LLAMA_VISION, 1);
@@ -284,9 +286,32 @@ async fn a_saved_server_is_checked_as_it_was_saved() {
     brain
         .check_saved_server(|text| Ok(LoopbackEndpoint::for_tests(text)))
         .expect("checking");
+    let slug = ModelSlug::new("local-model").unwrap();
+    let offer = |brain: &Brain| {
+        super::super::screen_gate::picture_gate(
+            &brain.coordinator,
+            Some((ConnectionKind::LocalChat, &slug)),
+            true,
+            true,
+        )
+    };
     assert_eq!(now(&brain), Availability::Finding);
+    assert_eq!(offer(&brain), ScreenHolds::Off(ScreenOff::NotReady));
     settle(&mut brain).await;
     assert_eq!(now(&brain), seeing(7));
+    assert_eq!(offer(&brain), ScreenHolds::Off(ScreenOff::ModelCantSee));
+    brain
+        .coordinator
+        .set_pictures(crate::coordinator::PictureRoutes::SHIPPED.local(true));
+    assert_eq!(
+        offer(&brain),
+        ScreenHolds::On {
+            model: kumochi_protocol::message::ModelName::new("local-model").unwrap(),
+            connection: ConnectionKind::LocalChat,
+            slug,
+            revision: NoticeRevision::FIRST,
+        }
+    );
     brain.close().await;
 }
 
