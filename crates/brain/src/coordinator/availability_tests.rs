@@ -1055,7 +1055,9 @@ fn esc_while_waiting_ends_the_turn_and_a_later_report_finds_nothing() {
         .expect("current");
     assert_eq!(
         end_of(&effects, R),
-        Some(RunEnd::Interrupted(crate::store::Interruption::Stop))
+        Some(RunEnd::Interrupted(
+            crate::store::Interruption::StoppedUnsent
+        ))
     );
     assert_eq!(core.handle(claude_ready(5)), Ok(Vec::new()));
     assert_eq!(

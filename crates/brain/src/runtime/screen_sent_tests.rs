@@ -701,8 +701,12 @@ async fn cancelling_or_failing_the_disk_authorization_never_releases_the_picture
     for (wire, kind) in [
         (
             Wire::GrantCancelled,
-            PageEventKind::HeldTurn {
-                screen: HeldScreen::Unsent,
+            PageEventKind::ConnectionFailed {
+                failure: HistoryFailure {
+                    cause: HistoryFailureCause::Stopped,
+                    delivery: DeliveryProof::NotSent,
+                },
+                screen: Some(HeldScreen::Unsent),
             },
         ),
         (

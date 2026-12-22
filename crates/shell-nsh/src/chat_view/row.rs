@@ -404,7 +404,7 @@ fn delivery_line(
 /// Kumo's sentence for what a failure's recorded cause was, and the move that fixes it here, if
 /// one does. Pick another model opens the box's own picker; the others lead to Settings ›
 /// Connections, where each sign-in and key is mended. A refusal has none: its reason went out on
-/// the live run state, and "Not sent" says the rest, as it does for a replaced message.
+/// the live run state, and "Not sent" says the rest, as it does for a stopped or replaced one.
 fn cause(cause: HistoryFailureCause) -> Option<(Text, Option<Text>)> {
     Some(match cause {
         HistoryFailureCause::ChatGptSignIn => (
@@ -429,7 +429,9 @@ fn cause(cause: HistoryFailureCause) -> Option<(Text, Option<Text>)> {
             Some(Text::AccountSignInAgain),
         ),
         HistoryFailureCause::LiveBudgetSpent => (Text::ChatCauseLiveBudgetSpent, None),
-        HistoryFailureCause::Refused | HistoryFailureCause::Replaced => return None,
+        HistoryFailureCause::Refused
+        | HistoryFailureCause::Replaced
+        | HistoryFailureCause::Stopped => return None,
     })
 }
 

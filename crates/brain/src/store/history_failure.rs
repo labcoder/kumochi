@@ -6,14 +6,17 @@ pub(super) const MAX_REASON_BYTES: u32 = 48;
 /// not `failed`, so its task still reads as stopped.
 pub(super) const REPLACED_UNSENT: &str = "connection/replaced/not_sent";
 
+/// The reason of a run the user stopped before any grant could carry its turn, `interrupted` too.
+pub(super) const STOPPED_UNSENT: &str = "connection/stopped/not_sent";
+
 /// SQL for whether a page marks the user event `e` of run `r` as failed: the run failed, or was
-/// replaced unsent. A message recorded as not sent or not accepted is marked only while no later
-/// turn of the thread may have delivered it as history: one recorded as not sent carried nothing,
-/// and one not accepted left the app but delivered no more than a message not accepted itself. A
-/// repeated message is left out of the history.
+/// stopped or replaced unsent. A message recorded as not sent or not accepted is marked only while
+/// no later turn of the thread may have delivered it as history: one recorded as not sent carried
+/// nothing, and one not accepted left the app but delivered no more than a message not accepted
+/// itself. A repeated message is left out of the history.
 macro_rules! shown_failed {
     () => {
-        "(r.state = 'failed' OR r.reason IS 'connection/replaced/not_sent') AND (
+        "(r.state = 'failed' OR coalesce(r.reason, '') GLOB 'connection/*/not_sent') AND (
              (coalesce(r.reason, '') NOT GLOB 'connection/*/not_sent'
               AND coalesce(r.reason, '') NOT GLOB 'connection/*/not_accepted')
              OR EXISTS (SELECT 1 FROM runs x WHERE x.repeats = e.id)
@@ -36,6 +39,7 @@ pub(super) fn encode(failure: HistoryFailure) -> String {
         HistoryFailureCause::Refused => "refused",
         HistoryFailureCause::AnthropicRetention => "anthropic_retention",
         HistoryFailureCause::Replaced => "replaced",
+        HistoryFailureCause::Stopped => "stopped",
     };
     let delivery = match failure.delivery {
         DeliveryProof::NotSent => "not_sent",
@@ -62,6 +66,7 @@ pub(super) fn decode(reason: &[u8]) -> Option<HistoryFailure> {
             "refused" => HistoryFailureCause::Refused,
             "anthropic_retention" => HistoryFailureCause::AnthropicRetention,
             "replaced" => HistoryFailureCause::Replaced,
+            "stopped" => HistoryFailureCause::Stopped,
             _ => return None,
         },
         delivery: match delivery {
@@ -102,6 +107,7 @@ mod tests {
                 "anthropic_retention",
             ),
             (HistoryFailureCause::Replaced, "replaced"),
+            (HistoryFailureCause::Stopped, "stopped"),
         ];
         let mut largest = 0;
         for (cause, code) in causes {

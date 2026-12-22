@@ -35,17 +35,19 @@ pub(super) fn from_finish(key: BuildKey, run: &Run, finish: &Finish) -> Failure 
     from_evidence(run, cause, first)
 }
 
-/// `outcome`, saying so when a newer turn replaced `run` before any grant could carry its words.
-/// The fixture engine answers with no grant, so an answer counts as sent too.
+/// `outcome`, saying so when the user stopped `run`, or a newer turn replaced it, before any grant
+/// could carry its words. The fixture engine answers with no grant, so an answer counts as sent too.
 pub(super) fn proven_end(run: &Run, outcome: RunEnd) -> RunEnd {
-    if outcome == RunEnd::Interrupted(Interruption::Replaced)
-        && run.progress.first_grant.is_none()
-        && !run.progress.wrote_reply
-        && !run.unstored.has_reply()
-    {
-        return RunEnd::Interrupted(Interruption::ReplacedUnsent);
+    if run.progress.first_grant.is_some() || run.progress.answered {
+        return outcome;
     }
-    outcome
+    match outcome {
+        RunEnd::Interrupted(Interruption::Stop) => RunEnd::Interrupted(Interruption::StoppedUnsent),
+        RunEnd::Interrupted(Interruption::Replaced) => {
+            RunEnd::Interrupted(Interruption::ReplacedUnsent)
+        }
+        outcome => outcome,
+    }
 }
 
 /// The cause a failed finish proves, with the first attempt's delivery when it proves one.
