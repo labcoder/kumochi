@@ -158,9 +158,11 @@ fn a_tasks_own_screen_offer_is_used_when_the_default_cannot_see() {
     let sent = told(&heard);
     assert_eq!(counts(&sent), (1, 1));
     assert!(matches!(
-        sent.first(),
-        Some(ControlToBrain::ScreenRelease { gesture: G1, lease: used, notice: Some(offer), .. })
-            if *used == lease && *offer == revision
+        sent.as_slice(),
+        [ControlToBrain::ScreenReleaseVisible {
+            gesture: G1, lease: used, notice: Some(offer), ink, ..
+        }, ControlToBrain::KeyUp { gesture: G1, .. }]
+            if *used == lease && *offer == revision && ink.path.points().is_empty()
     ));
 }
 
