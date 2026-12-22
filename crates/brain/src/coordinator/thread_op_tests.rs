@@ -173,7 +173,7 @@ fn deleting_the_main_thread_answers_not_hidden_before_anything_else() {
                 text: None,
                 revealed: None,
                 clear: None,
-                end: RunEnd::Interrupted(Interruption::Replaced),
+                end: RunEnd::Interrupted(Interruption::ReplacedUnsent),
             }),
             Effect::Store(StoreOp::BeginTurn {
                 thread: MAIN,

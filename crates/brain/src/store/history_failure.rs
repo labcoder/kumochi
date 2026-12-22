@@ -2,6 +2,26 @@ use kumochi_protocol::message::{DeliveryProof, HistoryFailure, HistoryFailureCau
 
 pub(super) const MAX_REASON_BYTES: u32 = 48;
 
+/// The reason of a run replaced before any grant could carry its turn. The run is `interrupted`,
+/// not `failed`, so its task still reads as stopped.
+pub(super) const REPLACED_UNSENT: &str = "connection/replaced/not_sent";
+
+/// SQL for the recorded failure a page may show for the user event `e` of run `r`: a failed run's
+/// reason, and [`REPLACED_UNSENT`] while no later turn of the thread may have sent the message as
+/// history. A later turn recorded as not sent carried nothing, and a repeated message is left out
+/// of the history.
+macro_rules! shown_reason {
+    () => {
+        "CASE WHEN r.state = 'failed' THEN r.reason
+              WHEN r.state = 'interrupted' AND r.reason = 'connection/replaced/not_sent' AND (
+                  EXISTS (SELECT 1 FROM runs x WHERE x.repeats = e.id)
+                  OR NOT EXISTS (SELECT 1 FROM runs l WHERE l.thread = r.thread AND l.id > r.id
+                                 AND coalesce(l.reason, '') NOT GLOB 'connection/*/not_sent'))
+              THEN r.reason END"
+    };
+}
+pub(super) use shown_reason;
+
 pub(super) fn encode(failure: HistoryFailure) -> String {
     let cause = match failure.cause {
         HistoryFailureCause::ChatGptSignIn => "chatgpt_sign_in",
@@ -12,6 +32,7 @@ pub(super) fn encode(failure: HistoryFailure) -> String {
         HistoryFailureCause::LiveBudgetSpent => "live_budget_spent",
         HistoryFailureCause::Refused => "refused",
         HistoryFailureCause::AnthropicRetention => "anthropic_retention",
+        HistoryFailureCause::Replaced => "replaced",
     };
     let delivery = match failure.delivery {
         DeliveryProof::NotSent => "not_sent",
@@ -37,6 +58,7 @@ pub(super) fn decode(reason: &[u8]) -> Option<HistoryFailure> {
             "live_budget_spent" => HistoryFailureCause::LiveBudgetSpent,
             "refused" => HistoryFailureCause::Refused,
             "anthropic_retention" => HistoryFailureCause::AnthropicRetention,
+            "replaced" => HistoryFailureCause::Replaced,
             _ => return None,
         },
         delivery: match delivery {
@@ -76,6 +98,7 @@ mod tests {
                 HistoryFailureCause::AnthropicRetention,
                 "anthropic_retention",
             ),
+            (HistoryFailureCause::Replaced, "replaced"),
         ];
         let mut largest = 0;
         for (cause, code) in causes {

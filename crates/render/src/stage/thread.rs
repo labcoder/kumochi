@@ -100,6 +100,9 @@ thread_local! {
     /// between a present's two reads of whether it can be seen.
     pub(crate) static HOOK: std::cell::Cell<Option<Hook>> =
         const { std::cell::Cell::new(None) };
+    #[cfg(windows)]
+    pub(crate) static RETIRE_WAIT: std::cell::Cell<Option<Instant>> =
+        const { std::cell::Cell::new(None) };
     /// A test's word that the window can't be seen, in place of its own read.
     pub(crate) static HIDDEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// A test's next present answers `NoImage` without presenting, as a surface with no image.
@@ -664,6 +667,10 @@ impl Stage {
         let request = self.retiring?;
         let live = self.live.as_mut().expect("a pending retire owns its host");
         let host = live.id;
+        #[cfg(all(test, windows))]
+        if let Some(until) = RETIRE_WAIT.get() {
+            return Some(until);
+        }
         let gone = match live.window.retire(clock()) {
             ControlFlow::Continue(until) => return Some(until),
             ControlFlow::Break(gone) => gone,

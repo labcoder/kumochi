@@ -646,7 +646,11 @@ fn a_new_turn_replaces_the_current_run_with_a_higher_id() {
             Effect::Revoke { run: R },
             state(R, T, Phase::Interrupted),
             run_end(R),
-            end_run(None, None, RunEnd::Interrupted(Interruption::Replaced)),
+            end_run(
+                None,
+                None,
+                RunEnd::Interrupted(Interruption::ReplacedUnsent)
+            ),
             Effect::Store(StoreOp::BeginTurn {
                 thread: T,
                 title: None,
