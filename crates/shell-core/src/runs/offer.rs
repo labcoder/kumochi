@@ -78,9 +78,39 @@ impl Offer {
 }
 
 impl Runs {
+    /// Counts what can move a screen target. A shell reads it each settle and resolves the
+    /// target only when it changed, so a frame or a tick costs one comparison.
+    pub fn screen_epoch(&self) -> u64 {
+        self.screen_epoch
+    }
+
+    pub(super) fn screen_moved(&mut self) {
+        self.screen_epoch = self.screen_epoch.wrapping_add(1);
+    }
+
+    /// A settings or catalog change outside the runs can move the request target, or leave an
+    /// owed ask with no timer: count it like a move so the shell observes it and asks again.
+    /// The shell calls this once per such event, never per tick.
+    pub fn screen_recheck(&mut self) {
+        self.screen_moved();
+    }
+
     pub(super) fn reset_screen_offer(&mut self) {
         self.screen_holds = None;
         self.screen_offer = Offer::Standing;
+        self.lose_screen_offer(None);
+        self.screen_moved();
+    }
+
+    /// The chat's selection moved: a request still owns its one reply and drains, and an answer
+    /// is withdrawn, so returning to the same target never revives either.
+    pub(super) fn selection_moved(&mut self) {
+        self.screen_moved();
+        self.screen_offer = match &self.screen_offer {
+            Offer::Waiting(..) => Offer::Draining,
+            Offer::Answered(_) => Offer::Owed,
+            _ => return,
+        };
         self.lose_screen_offer(None);
     }
 
@@ -111,6 +141,18 @@ impl Runs {
         now: Instant,
         send: impl FnOnce(ControlToBrain) -> bool,
     ) {
+        self.screen_ask_for::<{ kumochi_protocol::constants::SCOPED_GATE }>(target, now, send);
+    }
+
+    /// [`Self::screen_ask`], with `SCOPED` saying whether this Gate's control pipe admits only
+    /// the default request (`ScreenOfferFor(None)`): an own model then stays inert, unasked,
+    /// instead of ending the pair.
+    pub fn screen_ask_for<const SCOPED: bool>(
+        &mut self,
+        target: ScreenTarget<'_>,
+        now: Instant,
+        send: impl FnOnce(ControlToBrain) -> bool,
+    ) {
         if self.connection.is_none() {
             return;
         }
@@ -134,6 +176,10 @@ impl Runs {
             self.screen_offer = Offer::Owed;
             return;
         };
+        if SCOPED && own {
+            self.screen_offer = Offer::Owed;
+            return;
+        }
         let model = ScreenRecipient {
             connection,
             slug: slug.clone(),
@@ -155,20 +201,23 @@ impl Runs {
     }
 
     /// Apply only the ordered reply, on the pair that asked, before its deadline. A mismatched
-    /// answer drains the request but leaves the current target owing a new one.
+    /// answer drains the request but leaves the current target owing a new one. Returns whether
+    /// this reply was accepted, so a caller ties a side effect (clearing the shown marks) to the
+    /// answer and not to any reply that happens to say the same thing.
     pub fn screen_answered(
         &mut self,
         generation: u64,
         target: ScreenTarget<'_>,
         state: ScreenHolds,
         now: Instant,
-    ) {
+    ) -> bool {
         if self.connection != Some(generation) {
-            return;
+            return false;
         }
+        self.screen_moved();
         self.observe_screen_target(target);
         if !matches!(self.screen_offer, Offer::Waiting(..) | Offer::Draining) {
-            return;
+            return false;
         }
         let pending = std::mem::replace(&mut self.screen_offer, Offer::Owed);
         if let Offer::Waiting(asked, until) = pending
@@ -177,12 +226,15 @@ impl Runs {
         {
             self.screen_offer = Offer::Answered(asked);
             self.screen_holds = Some(state);
+            return true;
         }
+        false
     }
 
     /// A broadcast can withdraw an answered offer but cannot answer an ask. A display-name
     /// change alone keeps the same authority and the same release.
     pub fn set_screen_holds(&mut self, state: ScreenHolds) {
+        self.screen_moved();
         if let Offer::Answered(asked) = &self.screen_offer {
             let same = matches!(
                 (&self.screen_holds, &state),

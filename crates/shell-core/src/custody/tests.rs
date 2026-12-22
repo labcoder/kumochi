@@ -190,7 +190,10 @@ fn an_offer_closes_when_another_editor_mounts_on_its_host_and_not_on_a_stale_mou
     );
     show(&mut c, Shown::Detail(SlotKey::Task(B)));
     mount(&mut c, 4, PANEL, Field::Box, SlotKey::Task(B));
-    assert_eq!(c.confirm(typed(card, 2), &offer, &working), Pressed::Stale);
+    assert_eq!(
+        c.confirm(typed(card, 2), &offer, Kind::Plain, &working),
+        Pressed::Stale
+    );
 }
 
 #[test]
@@ -230,7 +233,7 @@ fn a_confirmation_queued_behind_open_spends_its_exact_offer_once() {
     };
     let new = c.new_draft();
     show(&mut c, Shown::Detail(new));
-    let sends = permit(c.confirm(typed(card, 1), &offer, &working));
+    let sends = permit(c.confirm(typed(card, 1), &offer, Kind::Plain, &working));
     assert_eq!(
         (sends.target(), sends.replaces()),
         (Some(A), Some(WORKING_B))
@@ -238,7 +241,10 @@ fn a_confirmation_queued_behind_open_spends_its_exact_offer_once() {
     // Link refused the frame, so the field is still live and the slot free: only the spent
     // offer stops a second confirmation.
     assert_eq!(c.unsent(sends), None);
-    assert_eq!(c.confirm(typed(card, 1), &offer, &working), Pressed::Stale);
+    assert_eq!(
+        c.confirm(typed(card, 1), &offer, Kind::Plain, &working),
+        Pressed::Stale
+    );
 }
 
 #[test]
@@ -405,6 +411,7 @@ fn a_refused_turn_goes_home_by_its_claim_whatever_is_selected() {
                 why: Why::NotSent,
                 write: None,
                 from: Field::Box,
+                kind: Kind::Plain,
             }]
         );
         assert_eq!(parked(&c, SlotKey::Kumo), "hi");
@@ -586,6 +593,7 @@ fn an_unkept_new_turn_returns_to_the_provisional_slot_that_sent_it() {
                 why: Why::NotSent,
                 write: None,
                 from: Field::Box,
+                kind: Kind::Plain,
             }
         ]
     );
@@ -733,7 +741,10 @@ fn a_second_editor_takes_the_words_and_ends_the_firsts_pending_action() {
         c.enter(detail, WINDOW, Field::Box, SlotKey::Task(A), pane),
         Entered::Deferred { writer, .. } if writer == card.editor
     ));
-    assert_eq!(c.confirm(typed(card, 4), &offer, &working), Pressed::Stale);
+    assert_eq!(
+        c.confirm(typed(card, 4), &offer, Kind::Plain, &working),
+        Pressed::Stale
+    );
     let took = c
         .leave(typed(card, 4), "card words".into())
         .expect("takeover");
@@ -903,7 +914,10 @@ fn a_canned_question_confirms_once() {
     let mut declined = c.clone();
     declined.decline_canned(&offer);
     assert_eq!(declined.confirm_canned(&offer, &working), Pressed::Stale);
-    assert_eq!(c.confirm(kumo, &offer, &working), Pressed::Stale);
+    assert_eq!(
+        c.confirm(kumo, &offer, Kind::Plain, &working),
+        Pressed::Stale
+    );
     let carry = permit(c.confirm_canned(&offer, &working));
     assert_eq!(carry.replaces(), Some(WORKING_B));
     assert_eq!(c.confirm_canned(&offer, &working), Pressed::Stale);
@@ -925,7 +939,7 @@ fn a_waiting_pictured_send_is_never_resumed_plain() {
     };
     assert_eq!(
         c.resume(kumo, ticket, Kind::Plain, &facts()),
-        Pressed::Kept(Keep::Unpictured)
+        Pressed::Kept(Keep::Changed)
     );
     assert!(c.pending.is_none(), "the wait ended");
 }
@@ -973,6 +987,7 @@ fn a_permit_reserves_its_slot_until_link_takes_or_refuses_its_frame() {
             why: Why::NotSent,
             write: None,
             from: Field::Box,
+            kind: Kind::Pictured,
         }]
     );
     assert_eq!(parked(&c, SlotKey::Kumo), "pic");
@@ -1109,8 +1124,14 @@ fn an_offer_needs_the_edit_count_it_was_made_at() {
     let Pressed::Asked(offer) = c.press(typed(card, 1), Kind::Plain, &working) else {
         panic!("asks first");
     };
-    assert_eq!(c.confirm(typed(card, 2), &offer, &working), Pressed::Stale);
-    assert_eq!(c.confirm(typed(card, 1), &offer, &working), Pressed::Stale);
+    assert_eq!(
+        c.confirm(typed(card, 2), &offer, Kind::Plain, &working),
+        Pressed::Stale
+    );
+    assert_eq!(
+        c.confirm(typed(card, 1), &offer, Kind::Plain, &working),
+        Pressed::Stale
+    );
 }
 
 #[test]
@@ -1125,6 +1146,7 @@ fn a_sign_in_failure_restores_the_words_and_keeps_a_new_task_that_may_be_stored(
             why: Why::NotSent,
             write: None,
             from: Field::Box,
+            kind: Kind::Plain,
         }]
     );
     assert!(c.slot(first).is_none(), "the named task stays");
@@ -1179,6 +1201,7 @@ fn a_rollback_deferred_for_a_sibling_runs_again_when_the_sibling_settles() {
                 why: Why::NotSent,
                 write: None,
                 from: Field::Box,
+                kind: Kind::Plain,
             }
         ],
         "refused, the sibling's words come home to the New draft"
@@ -1200,6 +1223,7 @@ fn a_rollback_deferred_for_a_sibling_runs_again_when_the_sibling_settles() {
                 why: Why::NotSent,
                 write: None,
                 from: Field::Box,
+                kind: Kind::Plain,
             }
         ],
         "the sibling's own unkept end rolls the task back"
@@ -1232,6 +1256,7 @@ fn a_lost_pair_detaches_an_unconfirmed_new_task_before_its_thread_is_reused() {
                 why: Why::DeliveryUnknown,
                 write: None,
                 from: Field::Box,
+                kind: Kind::Plain,
             }
         ]
     );
@@ -1327,6 +1352,7 @@ fn a_lost_pair_releases_its_waiting_permit_and_the_words_it_held() {
             why: Why::NotSent,
             write: None,
             from: Field::Box,
+            kind: Kind::Pictured,
         }]
     );
     let (again, draft) = mount(&mut c, 2, PANEL, Field::Box, SlotKey::Kumo);
@@ -1886,6 +1912,7 @@ fn only_the_open_pair_keeps_its_claims_whatever_order_the_close_was_heard_in() {
                 why: Why::DeliveryUnknown,
                 write: None,
                 from: Field::Box,
+                kind: Kind::Plain,
             }]
         ),
         "{told:?}"
@@ -1908,6 +1935,7 @@ fn a_new_pair_loses_the_old_pairs_reservation_pending_press_promotion_and_hold()
             why: Why::NotSent,
             write: None,
             from: Field::Box,
+            kind: Kind::Plain,
         }],
         "a reservation"
     );
@@ -1986,6 +2014,7 @@ fn words_come_home_naming_the_field_that_sent_them() {
             why: Why::NotSent,
             write: None,
             from: Field::Card,
+            kind: Kind::Plain,
         }]
     );
     assert_eq!(parked(&c, SlotKey::Task(A)), "one");
@@ -2012,7 +2041,10 @@ fn a_withdrawn_wait_never_resumes_and_a_question_stays() {
         panic!("the press asks first");
     };
     c.withdraw();
-    assert!(matches!(c.confirm(kumo, &offer, &asks), Pressed::Send(_)));
+    assert!(matches!(
+        c.confirm(kumo, &offer, Kind::Plain, &asks),
+        Pressed::Send(_)
+    ));
 }
 
 /// The box's Stop takes back only the waiting press it saw: a newer press waiting in its place
@@ -2409,4 +2441,90 @@ fn words_that_join_an_item_while_a_carry_is_out_outlive_it() {
     assert_eq!(c.leave(kumo, Content::default()), None);
     assert_eq!(parked(&c, SlotKey::Kumo), "first");
     assert_eq!(c.held(SlotKey::Kumo), Some(Why::NotSent));
+}
+
+/// Every way a press's kind can change between its decision and its send. Mutations: check only a
+/// pictured press; decide a confirm with the kind its question was asked under.
+#[test]
+fn a_press_that_changed_kind_while_it_waited_or_asked_is_kept() {
+    let waits = Facts {
+        admission: Admission::Wait,
+        ..facts()
+    };
+    let asks = Facts {
+        working: Some(WORKING_B),
+        ..facts()
+    };
+    for (was, is) in [
+        (Kind::Plain, Kind::Attached),
+        (Kind::Attached, Kind::Plain),
+        (Kind::Plain, Kind::Pictured),
+        (Kind::Attached, Kind::Pictured),
+    ] {
+        let mut c = Custody::default();
+        let kumo = typed(boxed(&mut c, 1, SlotKey::Kumo), 1);
+        assert_eq!(c.press(kumo, was, &waits), Pressed::Waiting);
+        let ticket = Ticket(c.waiting().expect("it waits"));
+        let resumed = c.resume(kumo, ticket, is, &facts());
+        assert_eq!(resumed, Pressed::Kept(Keep::Changed), "{was:?} to {is:?}");
+        assert_eq!(c.waiting(), None, "the wait ended");
+
+        let Pressed::Asked(offer) = c.press(kumo, was, &asks) else {
+            panic!("it asks first");
+        };
+        let confirmed = c.confirm(kumo, &offer, is, &asks);
+        assert_eq!(confirmed, Pressed::Kept(Keep::Changed), "{was:?} to {is:?}");
+        assert_eq!(c.waiting(), None, "the question ended");
+    }
+}
+
+/// The brain holds one image a pair, whichever chat sent it. Mutation: look at the pressing slot's
+/// claims alone.
+#[test]
+fn a_second_attached_send_on_the_pair_waits_until_the_first_is_named() {
+    let mut c = Custody::default();
+    let kumo = typed(boxed(&mut c, 1, SlotKey::Kumo), 1);
+    let first = permit(c.press(kumo, Kind::Attached, &facts()));
+    let _ = c.intent(Shown::Detail(SlotKey::Task(A)));
+    let task = typed(mount(&mut c, 2, WINDOW, Field::Box, SlotKey::Task(A)).0, 1);
+    let second = |c: &mut Custody, kind| c.press(task, kind, &facts());
+    assert_eq!(second(&mut c, Kind::Attached), Pressed::Kept(Keep::Busy));
+    let _ = c.sent(first, 1, "one".into());
+    assert_eq!(second(&mut c, Kind::Attached), Pressed::Kept(Keep::Busy));
+    let plain = permit(second(&mut c, Kind::Plain));
+    assert_eq!(c.unsent(plain), None);
+    let _ = c.heard(Heard::Named {
+        pair: PAIR,
+        turn: 1,
+        run: RunId(9),
+        thread: MAIN,
+    });
+    let _ = permit(second(&mut c, Kind::Attached));
+}
+
+/// Words home from an attached send say so, whichever way they came. Mutation: say `Plain`.
+#[test]
+fn words_home_from_an_attached_send_name_its_kind() {
+    let home = |told: Vec<Told>| match told.as_slice() {
+        [Told::Home { kind, .. }] => *kind,
+        told => panic!("{told:?}"),
+    };
+    let sent = || {
+        let mut c = Custody::default();
+        let kumo = typed(boxed(&mut c, 1, SlotKey::Kumo), 1);
+        let sends = permit(c.press(kumo, Kind::Attached, &facts()));
+        let _ = c.sent(sends, 1, "one".into());
+        c
+    };
+    assert_eq!(
+        home(sent().heard(refused(PAIR, 1, Some(MAIN)))),
+        Kind::Attached
+    );
+    assert_eq!(home(sent().lost(PAIR).0), Kind::Attached);
+
+    let mut c = Custody::default();
+    let kumo = typed(boxed(&mut c, 1, SlotKey::Kumo), 1);
+    let _held = permit(c.press(kumo, Kind::Attached, &facts()));
+    assert_eq!(c.leave(kumo, "one".into()), None);
+    assert_eq!(home(c.lost(PAIR).0), Kind::Attached);
 }

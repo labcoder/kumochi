@@ -9,7 +9,8 @@ use kumochi_protocol::message::{
 };
 
 use super::{
-    CarryOn, RECONNECT, Refused, RepeatDecision, RepeatRefusal, Runs, TaskReplacement, UNKEPT,
+    ATTACHED_OVERHEAD, CarryOn, RECONNECT, Refused, RepeatDecision, RepeatRefusal, Runs,
+    TaskReplacement, UNKEPT,
 };
 use crate::custody::{End, Facts, Heard, Kind};
 use crate::link::SendDenied;
@@ -104,6 +105,7 @@ impl Runs {
         let Some(offer) = consent else {
             return match kind {
                 Kind::Pictured => self.pictured_turn(text).map(drop),
+                Kind::Attached => self.unasked_turn(text, ATTACHED_OVERHEAD).map(drop),
                 Kind::Plain | Kind::Canned => self.check_draft(text),
             };
         };

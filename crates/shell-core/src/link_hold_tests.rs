@@ -465,6 +465,7 @@ fn recorded_choice_mutations_cancel_before_queueing_and_away_back_still_changes_
     let session = Session::detached(1, Incarnation(1));
     let token = link.microphone_gate().arm(GestureId(1)).expect("armed");
     let captured = link.choice_revision();
+    let account = link.account_revision();
     for (index, message) in mutations.into_iter().enumerate() {
         link.track_input(GestureId(1));
         assert!(link.send_control(&session, message.clone()));
@@ -488,6 +489,30 @@ fn recorded_choice_mutations_cancel_before_queueing_and_away_back_still_changes_
     assert_eq!(queue.try_recv(), Err(async_channel::TryRecvError::Empty));
     assert!(link.send_control(&session, ControlToBrain::Pong));
     assert_eq!(link.choice_revision(), captured + 7);
+    assert_eq!(
+        link.account_revision(),
+        account + 2,
+        "only the sign-out and the removed key can change who gets a message"
+    );
+}
+
+/// Mutation: leave the erase out of the account count.
+#[test]
+fn an_erase_moves_the_account_count_and_revokes_no_input() {
+    let mut link = LinkHandle::detached();
+    let queue = link.record_controls();
+    let session = Session::detached(1, Incarnation(1));
+    let (choice, account) = (link.choice_revision(), link.account_revision());
+    let erase = ControlToBrain::EraseProfile {
+        request: 1,
+        remove_models: false,
+    };
+    assert!(link.send_control(&session, erase.clone()));
+    assert_eq!(queue.try_recv(), Ok(erase));
+    assert_eq!(
+        (link.choice_revision(), link.account_revision()),
+        (choice, account + 1)
+    );
 }
 
 #[test]
