@@ -605,7 +605,7 @@ mod tests {
         }
     }
 
-    /// Mutation: let the row cut a title's place.
+    /// Mutations: let the row cut a title's place; stand the place under the title.
     #[test]
     fn a_long_title_leaves_its_place_and_number_whole_at_any_text_size() {
         use super::super::tests::{frame_of, mount_scaled};
@@ -613,18 +613,26 @@ mod tests {
         for scale in [1.0, 1.5, 2.25] {
             for rtl in [false, true] {
                 let items = mount_scaled::<TitledPicker>(scale, rtl).1;
-                for shown in ["(Bottom center, 1)", "(Bottom center, 2)"] {
-                    let id = items
-                        .iter()
-                        .find_map(|item| match item {
-                            MountItem::Text { id, text, .. } if text.text == shown => Some(*id),
-                            _ => None,
-                        })
-                        .expect("a place");
-                    let frame = frame_of(&items, id);
+                let texts = |shown: &str| -> Vec<_> {
+                    let ids = items.iter().filter_map(|item| match item {
+                        MountItem::Text { id, text, .. } if text.text.starts_with(shown) => {
+                            Some(*id)
+                        }
+                        _ => None,
+                    });
+                    ids.map(|id| frame_of(&items, id)).collect()
+                };
+                let titles = texts("Dismiss “");
+                let places = texts("(Bottom center, ");
+                assert_eq!([titles.len(), places.len()], [2, 2]);
+                for (title, place) in titles.iter().zip(&places) {
+                    let [first, last] = if rtl { [place, title] } else { [title, place] };
                     assert!(
-                        frame.left().0 >= 0.0 && frame.right().0 <= 520.0,
-                        "{scale}× rtl={rtl}: {shown} at {frame:?}"
+                        first.left().0 >= 0.0
+                            && first.right().0 <= last.left().0
+                            && last.right().0 <= 520.0
+                            && (title.center().y.0 - place.center().y.0).abs() < 1.0,
+                        "{scale}× rtl={rtl}: {title:?} then {place:?}"
                     );
                 }
             }

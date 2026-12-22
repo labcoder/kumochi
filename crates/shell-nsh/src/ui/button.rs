@@ -80,6 +80,7 @@ pub(crate) fn compact_named(
         .map_or_else(|| name.clone(), |detail| whole(&name, detail));
     frame(kind, Size::Compact.metrics(), || false)
         .accessibility_label(said)
+        .flex_row()
         .gap_1()
         .child(
             button_label(name, kind, || false)
