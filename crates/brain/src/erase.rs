@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use kumochi_protocol::constants::{
     AUTHORITY_FILE, CLAUDE_CODE_DIR, CLAUDE_CODE_LOCK, CONFIG_FILE, LEGACY_STORE_FILE, LOGS_DIR,
-    SESSION_LOCK, SHELL_LOCK, STORE_FILE,
+    SEAL_CONTAINER, SESSION_LOCK, SHELL_LOCK, STORE_FILE, VOICE_CONTAINER,
 };
 use kumochi_protocol::message::{Category, Remaining, ThreadId};
 use kumochi_protocol::voice::{MODELS_DIR, VoicePart};
@@ -283,6 +283,19 @@ fn publish_remove_proof(
     }
 }
 
+/// Deletes the voice and sealing workers' container profiles through `delete`, each even when the
+/// other fails.
+///
+/// # Errors
+/// The first failure.
+pub(crate) fn forget_containers(
+    delete: impl Fn(&str) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    let voice = delete(VOICE_CONTAINER);
+    let seal = delete(SEAL_CONTAINER);
+    voice.and(seal)
+}
+
 fn left(category: Category) -> Remaining {
     let mut remaining = Remaining::default();
     remaining.add(category);
@@ -292,8 +305,8 @@ fn left(category: Category) -> Remaining {
 /// Erases the profile `lock` holds, which must owe an erase, and removes its markers once
 /// nothing is left. It blocks; it runs at start, before logging, the store or the vault open.
 /// `models` is Try again's choice: `Remove` turns an owed erase that keeps the models into one that
-/// removes them; `Keep` leaves the recorded choice. `forget_container` deletes the voice worker's
-/// container, which is outside these folders.
+/// removes them; `Keep` leaves the recorded choice. `forget_container` deletes the workers'
+/// containers ([`forget_containers`]), which are outside these folders.
 ///
 /// # Errors
 /// What's still on this computer. A complete erase answers how many generation names other

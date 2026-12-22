@@ -6,10 +6,15 @@ pub(crate) mod picked {
     use std::fs::File;
     use std::path::Path;
 
-    use crate::attach::SealError;
+    use crate::attach::{SealError, Unread};
 
     pub(crate) fn open(_: &Path) -> Result<(File, u64), SealError> {
         Err(SealError::Unavailable)
+    }
+
+    /// Never reached, since no file opens; a read's failure has no reason more precise here.
+    pub(crate) fn unread(_: &std::io::Error) -> SealError {
+        SealError::Unreadable(Unread::Failed)
     }
 
     /// Nothing to cancel: no picked file is ever opened here.
@@ -37,7 +42,12 @@ pub(crate) mod seal {
         }
     }
 
-    pub(crate) fn start(_: &Path, _: &str, _: &str) -> io::Result<SealChild> {
+    pub(crate) fn start(
+        _: &Path,
+        _: &str,
+        _: &str,
+        _: &dyn Fn() -> Option<Duration>,
+    ) -> io::Result<SealChild> {
         Err(io::ErrorKind::Unsupported.into())
     }
 }
