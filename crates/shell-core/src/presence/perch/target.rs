@@ -51,16 +51,22 @@ struct Armed {
 #[derive(Debug, Default)]
 pub struct Targeting {
     drag: Option<Generation>,
+    /// The last carry to end, which a late read can't begin again.
+    over: Option<Generation>,
     armed: Option<Armed>,
     /// The last generation minted. Never reset, so generations stay unique in the process.
     next: u64,
 }
 
 impl Targeting {
-    /// The neck snapped in `drag`: candidates count from here.
-    pub fn begin(&mut self, drag: Generation) {
+    /// Candidates count for `drag` from here; `false` when it's the carry that just ended.
+    pub fn begin(&mut self, drag: Generation) -> bool {
+        if self.over == Some(drag) {
+            return false;
+        }
         self.drag = Some(drag);
         self.armed = None;
+        true
     }
 
     /// Whether `drag` is the carry candidates count for.
@@ -166,9 +172,17 @@ impl Targeting {
         (current && armed.life == Life::Live).then_some(armed.ready)?
     }
 
+    /// Hands the watch `w` on, still running, with its window and whether that changed since the
+    /// first check. Only while `drag` is still the carry and `w` live. Consumes `w` either way.
+    pub(crate) fn hand_over(&mut self, drag: Generation, w: WatchGen) -> Option<(HostId, bool)> {
+        let current = self.drag == Some(drag);
+        let armed = self.armed.take_if(|armed| armed.w == w)?;
+        (current && armed.life != Life::Ended).then_some((armed.id, armed.life == Life::Moved))
+    }
+
     /// The carry is over: nothing counts until the next `begin`.
     pub fn end(&mut self) {
-        self.drag = None;
+        self.over = self.drag.take().or(self.over);
         self.armed = None;
     }
 

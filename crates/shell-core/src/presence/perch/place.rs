@@ -1,9 +1,10 @@
 //! Where a perched Kumo sits on its host, and the no-room check. Every size converts at the
-//! host monitor's scale, and the check covers the whole straight settle from the drop, not only
-//! where it ends.
+//! host monitor's scale. `place` is GPUI's, with its card, and checks the whole straight settle
+//! from the drop; `stand` is NativeShell's, the body alone.
 
-use super::caption::WindowTarget;
-use crate::platform::host::PhysicalRect;
+use super::caption::{WindowTarget, geometry};
+use crate::platform::host::{HostFacts, PhysicalRect};
+use crate::presence::kumo::{Body, PERCH_WIDTH};
 
 /// Logical pixels nothing of Kumo's comes nearer an exclusion than, and the card's gap.
 const CLEARANCE: i32 = 4;
@@ -58,6 +59,63 @@ pub(crate) fn place(target: &WindowTarget, from: [i32; 2], extents: Extents) -> 
         })
     })
     .find(|placement| clear(target, *placement, from, clearance))
+}
+
+/// What the drawn cloud reaches from its floor's centre in any pose, in widths: half across, and up.
+const REACH: [f64; 2] = [0.52, 0.68];
+
+/// Where a card-less Kumo stands on a window.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Spot {
+    At(Body),
+    /// Its title bar is off the screen for now.
+    OffScreen,
+    /// It has nowhere for him: full screen, no caption, or narrower than he is.
+    Nowhere,
+}
+
+/// Stands Kumo on the window's top edge, or on its title bar's bottom edge when the screen has no
+/// room above. He keeps to the window's middle as far as its buttons and the screen's sides let
+/// him, at its display's scale.
+// shortcut: a borderless window filling the work area reads as full screen, so one maximized
+// without a caption gets no Kumo; a full-screen fact from the platform is the upgrade.
+pub(crate) fn stand(facts: &HostFacts) -> Spot {
+    let raw = &facts.caption;
+    let (frame, work_area) = (raw.frame, raw.work_area);
+    if !raw.captioned && frame.contains(work_area) {
+        return Spot::Nowhere;
+    }
+    let unseen = if work_area.contains(frame) {
+        Spot::Nowhere
+    } else {
+        Spot::OffScreen
+    };
+    let Some(geometry) = geometry(raw) else {
+        return unseen;
+    };
+    let bar = geometry.caption.rect.intersect(work_area);
+    let scale = f64::from(raw.monitor_dpi) / 96.0;
+    let width = PERCH_WIDTH * scale;
+    let side = REACH[0] * width + f64::from(CLEARANCE) * scale;
+    let [low, high] = [f64::from(bar.left) + side, f64::from(bar.right) - side];
+    if !bar.usable() || low > high {
+        return unseen;
+    }
+    let middle = f64::midpoint(f64::from(frame.left), f64::from(frame.right));
+    let highest = f64::from(work_area.top) + REACH[1] * width;
+    let top = f64::from(frame.top);
+    let floor = if top >= highest {
+        top
+    } else {
+        f64::from(bar.bottom).max(highest)
+    };
+    if floor > f64::from(frame.bottom.min(work_area.bottom)) {
+        return unseen;
+    }
+    Spot::At(Body {
+        floor: [middle.clamp(low, high), floor],
+        width,
+    })
 }
 
 fn sized(left: i32, top: i32, width: i32, height: i32) -> PhysicalRect {

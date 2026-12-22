@@ -11,9 +11,9 @@ pub mod bar;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Generation(u64);
 
-#[cfg(any(test, feature = "test-support"))]
 impl Generation {
-    pub(crate) fn new(n: u64) -> Self {
+    /// The drag a press stamped `n` holds, for an owner whose stamps never repeat.
+    pub fn new(n: u64) -> Self {
         Self(n)
     }
 }
