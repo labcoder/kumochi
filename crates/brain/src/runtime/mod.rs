@@ -581,6 +581,9 @@ impl Brain {
         brain
             .availability_changed(None)
             .expect("offline effects cannot fill a shell queue");
+        brain
+            .check_saved_server(crate::connections::local::endpoint::LoopbackEndpoint::configured)
+            .expect("offline effects cannot fill a shell queue");
         Ok(brain)
     }
 
