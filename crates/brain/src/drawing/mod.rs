@@ -16,6 +16,8 @@ mod reaccount;
 mod ready;
 mod scenes;
 mod screen;
+#[cfg(test)]
+mod small;
 mod snapshot;
 #[cfg(test)]
 pub(crate) mod tests;

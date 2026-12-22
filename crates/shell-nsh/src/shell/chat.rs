@@ -26,6 +26,8 @@ use kumochi_shell_core::threads::{HistoryEdge, MainHistoryInvalidation, Threads,
 
 use super::{Next, Owed, Page, Scenes, Shell};
 
+#[path = "chat/attach.rs"]
+pub(crate) mod attach;
 #[path = "chat/boxed.rs"]
 pub(crate) mod boxed;
 #[path = "chat/canned.rs"]
