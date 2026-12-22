@@ -1715,7 +1715,7 @@ fn the_picker_only_selects_a_screen_mark_outside_the_panel() {
         );
     });
     shell.apply(drawing_started());
-    show_picker_marks(&mut shell, AREA, [x + 64, y + 64]);
+    show_picker_marks(&mut shell, A, AREA, [x + 64, y + 64]);
     show_on(&mut shell, &jobs, &stage, |host, request| {
         stage.opened_on(
             host,
@@ -1762,8 +1762,125 @@ fn the_picker_only_selects_a_screen_mark_outside_the_panel() {
     assert_eq!(targets(&mut shell), [inside]);
 }
 
+/// Three drawings and two screen marks are up. Mutations: clear every drawing for one; take the
+/// topmost target for the listed one; take the oldest card under the pointer.
+#[test]
+fn the_picker_takes_one_of_several_drawings_by_pointer_or_from_the_list() {
+    use crate::drawing::DismissChoice;
+    use kumochi_protocol::geometry::{PhysicalPoint, PhysicalRect};
+    use kumochi_protocol::message::RunId;
+    use kumochi_scene::Handle;
+    use kumochi_shell_core::presence::geometry::Position;
+    use kumochi_shell_core::presenter::DismissTarget::{Card, Mark};
+
+    const AREA: PhysicalRect = PhysicalRect {
+        origin: [0, 0],
+        size: [2560, 1440],
+    };
+    let jobs = Jobs::default();
+    let (mut shell, heard, stage) = escapable(&jobs);
+    let now = Instant::now();
+    let dock = DockGeometry {
+        panel: Some(1),
+        ..DockGeometry::new(Position::BottomCenter, [0, 0, 2560, 1440], 1.0, None).expect("dock")
+    };
+    shell.drive(|driver| driver.drawings.primary = || Some((AREA, 1.0)));
+    shell.native(NativeEvent::DockPlaced(Some(dock)), now);
+    shell.native(NativeEvent::Display(Changed::default()), now);
+    open(&mut shell);
+    shell.native(NativeEvent::Typing(TypingEvent::Shown(1)), now);
+    shell.native(NativeEvent::Typing(TypingEvent::Activated(1)), now);
+    shell.drive(|driver| {
+        driver.marks_released(
+            Some(RunOrigin::Typed { turn: 9 }),
+            LeaseGeneration(9),
+            RunId(0),
+            TalkHeld::default(),
+            now,
+        );
+    });
+    shell.apply(drawing_started());
+    for (id, name) in [(A, "a"), (B, "b"), (C, "c")] {
+        let header = kept_header(name);
+        shell.apply(scene(1, DataToShell::SceneBegin { scene: id, header }, 10));
+        let filled = step(
+            r#"{"step":{"id":"s","put":[
+            {"shape":{"id":"s","kind":"rect","box":[0,0,120,100],"fill":"blue","enter":"none"}}
+        ]}}"#,
+        );
+        shell.apply(scene(1, commit_frame(id, 0, filled), 20));
+    }
+    show_picker_marks(&mut shell, D, AREA, [90, 40]);
+    show_on(&mut shell, &jobs, &stage, |host, request| {
+        stage.opened_on(
+            host,
+            request,
+            kumochi_render::Opened {
+                origin: AREA.origin,
+                size: AREA.size,
+                scale: 1.0,
+                excluded: None,
+            },
+        )
+    });
+    drop(controls(&heard));
+    let marks = [1, 0].map(|index| Mark(D, Handle::new(1, index).expect("a mark")));
+    let targets = |shell: &mut Shell| {
+        shell
+            .drive(|driver| driver.presenter().dismiss_targets())
+            .expect("the drawing owner")
+    };
+    let gone = |shell: &mut Shell, id| {
+        assert_eq!(
+            controls(&heard),
+            [ControlToBrain::DismissDrawing {
+                scene: id,
+                revision: 1,
+                cut_revision: 0
+            }]
+        );
+        shell.apply(scene(
+            1,
+            DataToShell::ScenesRemoved { scenes: vec![id] },
+            10,
+        ));
+        shell.drawn();
+        while let Some(event) = stage.answer(Outcome::Presented, None) {
+            shell.stage(event);
+            shell.drawn();
+        }
+        assert_eq!(controls(&heard), [], "nothing else is asked of the brain");
+    };
+    let listed = |ids: &[SceneId]| {
+        let cards = ids.iter().rev().map(|id| Card(*id));
+        marks.into_iter().chain(cards).collect::<Vec<_>>()
+    };
+    assert_eq!(targets(&mut shell), listed(&[A, B, C]));
+
+    let middle = shell
+        .drive(|driver| driver.presenter().dismiss_target_position(Card(B)))
+        .flatten()
+        .expect("B's card");
+    #[expect(
+        clippy::as_conversions,
+        clippy::cast_possible_truncation,
+        reason = "the fixture's display bounds its card"
+    )]
+    let point = PhysicalPoint([middle.x.round() as i32, middle.y.round() as i32]);
+    let offer = picker_offer(&mut shell, 1, now);
+    picker_confirm(&mut shell, offer, DismissChoice::Point(point), now);
+    gone(&mut shell, B);
+    assert_eq!(targets(&mut shell), listed(&[A, C]), "by pointer");
+
+    let offer = picker_offer(&mut shell, 2, now);
+    picker_confirm(&mut shell, offer, DismissChoice::Listed(Card(A)), now);
+    gone(&mut shell, A);
+    assert_eq!(targets(&mut shell), listed(&[C]), "from the list");
+}
+
 fn show_picker_marks(
     shell: &mut Shell,
+    id: SceneId,
     area: kumochi_protocol::geometry::PhysicalRect,
     [x, y]: [i32; 2],
 ) {
@@ -1771,10 +1888,10 @@ fn show_picker_marks(
     use kumochi_scene::record::ScreenDisplay;
     use kumochi_scene::{Record, parse_screen_draw_record, screen};
 
-    let Record::Begin(mut begin) =
-        parse_screen_draw_record(br#"{"begin":{"scene":"marks","surface":"screen","alt":""}}"#)
-            .expect("begin")
-    else {
+    let Record::Begin(mut begin) = parse_screen_draw_record(
+        br#"{"begin":{"scene":"marks","surface":"screen","others":"keep","alt":""}}"#,
+    )
+    .expect("begin") else {
         panic!("screen scene")
     };
     screen::stamp(
@@ -1790,7 +1907,7 @@ fn show_picker_marks(
     shell.apply(scene(
         1,
         DataToShell::SceneBegin {
-            scene: A,
+            scene: id,
             header: SceneHeader {
                 begin,
                 layout_version: header().layout_version,
@@ -1807,7 +1924,7 @@ fn show_picker_marks(
     let Record::Step(marks) = parse_screen_draw_record(marks.as_bytes()).expect("marks") else {
         panic!("mark step")
     };
-    shell.apply(scene(1, commit_frame(A, 0, marks), 20));
+    shell.apply(scene(1, commit_frame(id, 0, marks), 20));
 }
 
 fn panel_opens(shell: &Shell) -> usize {
