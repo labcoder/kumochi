@@ -33,7 +33,7 @@ fn one_uniform_scale_maps_points_to_pixels_including_negative_origins() {
             origin: [-1280, -200],
             points: [1280, 800],
             bounds: rect([-2560, -400], [2560, 1600]),
-            dpi: 192,
+            scale: 2,
         })
     );
     assert_eq!(
