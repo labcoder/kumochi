@@ -327,6 +327,7 @@ fn an_open_chat_shows_an_online_box_with_nothing_working() {
             chip: kumo_checking(),
             slot: Some(kumo_box(&shell)),
             held: None,
+            image: None,
         })
     );
 }
@@ -763,6 +764,7 @@ fn another_tasks_run_keeps_send_so_a_send_can_ask() {
             chip: kumo_checking(),
             slot: Some(kumo_box(&chat.shell)),
             held: None,
+            image: None,
         }),
         "the box still shows Send, and Esc would stop the task"
     );
@@ -815,6 +817,7 @@ fn what_the_box_is_told_never_prints_its_words() {
         chip: ChipShown::default(),
         slot: None,
         held: None,
+        image: None,
     }))];
     for next in carried {
         let shown = format!("{next:?}");
@@ -1004,12 +1007,13 @@ mod picker {
         EffortSet, ErrorKey, ModelChoice, ModelInfo, ModelName, ModelSlug, NoticeRevision,
         PlanState, SavedChoice, ScreenHolds, ScreenRecipient, SettingsOp, ThreadOp,
     };
-    use kumochi_shell_core::attach::{self, Press};
+    use kumochi_shell_core::attach::{self, AttachId, NoPick, Press};
     use kumochi_shell_core::custody::Reminder;
     use kumochi_shell_core::picker::{Click, DefaultEntry, Key};
     use kumochi_shell_core::runs::MODEL_WRITE_TIME;
 
     use super::*;
+    use crate::platform::shell::chat::attach::{AttachInput, Chip, FilePicked, ImageShown};
     use crate::platform::shell::chat::pick::{ModelRow, PickInput};
 
     fn choice(slug: &str, effort: Effort, connection: ConnectionKind) -> ModelChoice {
@@ -2054,6 +2058,151 @@ next"
         };
         assert!(*submit == expected, "{submit:?}");
         assert_eq!(kumo_press(&mut opened), Press::Plain);
+    }
+
+    /// Kumo's chat following Luna with its box mounted, on a shell that can attach images.
+    fn attaching() -> Opened {
+        let mut opened = offered(choice("gpt-a", High, ChatGpt));
+        opened.shell.offer_images_for_tests();
+        let _ = opened.field();
+        opened
+    }
+
+    fn image_of(opened: &Opened) -> ImageShown {
+        let shown = opened.shell.composer_for_tests().and_then(|c| c.image);
+        shown.expect("images can be attached")
+    }
+
+    /// Presses the picture button on the chip shown now: the file window it opens.
+    fn choose(opened: &mut Opened) -> Option<AttachId> {
+        drop(opened.step());
+        let over = image_of(opened).chip.map(|(id, _)| id);
+        let slot = SlotKey::Kumo;
+        opened.ask(Input::Attach(AttachInput::Choose { slot, over }));
+        let owed = opened.shell.owed.iter().find_map(|owed| match owed {
+            Owed::Next(Next::PickImage(id)) => Some(*id),
+            _ => None,
+        });
+        drop(opened.step());
+        owed
+    }
+
+    /// File window `id`'s answer: the seal it asks for.
+    fn answered(opened: &mut Opened, id: AttachId, answer: FilePicked) -> Option<AttachId> {
+        let _ = (opened.shell).native(NativeEvent::ImagePicked(id, answer), Instant::now());
+        let owed = opened.shell.owed.iter().find_map(|owed| match owed {
+            Owed::Next(Next::SealImage(seal)) => {
+                assert!(!format!("{seal:?}").contains("plans"));
+                Some(seal.id_for_tests())
+            }
+            _ => None,
+        });
+        drop(opened.step());
+        owed
+    }
+
+    fn a_file() -> FilePicked {
+        FilePicked::File("plans/chart.png".into())
+    }
+
+    /// From the button to a sent image: one file window, one seal, and the chip and Send's press at
+    /// each step. Mutations: open a second window; make the chip before the file; drop the seal's
+    /// answer.
+    #[test]
+    fn a_picked_file_is_sealed_then_goes_with_the_words() {
+        let mut opened = attaching();
+        drop(opened.step());
+        let empty = ImageShown {
+            chip: None,
+            picking: false,
+            off: None,
+            press: Press::Plain,
+        };
+        assert_eq!(image_of(&opened), empty);
+
+        let id = choose(&mut opened).expect("a file window");
+        let picking = ImageShown {
+            picking: true,
+            ..empty
+        };
+        assert_eq!(image_of(&opened), picking);
+        assert_eq!(choose(&mut opened), None, "one window at a time");
+
+        assert_eq!(answered(&mut opened, id, a_file()), Some(id));
+        let preparing = ImageShown {
+            chip: Some((id, Chip::Preparing)),
+            picking: false,
+            off: Some(NoPick::Preparing),
+            press: NOT_READY,
+        };
+        assert_eq!(image_of(&opened), preparing);
+        assert_eq!(kept(&opened.send("look")), [Text::AttachNotReady]);
+
+        let sealed = NativeEvent::ImageSealed(id, Ok(attach::sealed_for_tests()));
+        let _ = opened.shell.native(sealed, Instant::now());
+        drop(opened.step());
+        let shown = image_of(&opened);
+        let Some((shown_id, Chip::Ready(name))) = &shown.chip else {
+            panic!("{shown:?}");
+        };
+        assert_eq!((*shown_id, name.as_str()), (id, "chart.png"));
+        assert_eq!((shown.off, shown.press), (None, Press::Attached));
+        assert_eq!(cleared(&opened.send("look")), ["look"]);
+        drop(opened.step());
+        assert_eq!(image_of(&opened).chip, None);
+    }
+
+    /// Closing the window keeps the image held; a failed one, a refused file and a model that changed
+    /// meanwhile each leave their line, which only a press on that very chip clears. Mutations:
+    /// clear the chip as the window closes; read a file picked for another model; ignore the id.
+    #[test]
+    fn the_file_windows_other_answers_leave_the_image_or_say_why() {
+        let blocked = |opened: &Opened| match image_of(opened).chip {
+            Some((id, Chip::Blocked(why))) => (id, why),
+            chip => panic!("{chip:?}"),
+        };
+        let mut opened = attaching();
+        let id = choose(&mut opened).expect("a file window");
+        assert_eq!(answered(&mut opened, id, a_file()), Some(id));
+        let refused = NativeEvent::ImageSealed(id, Err(attach::SealError::Lost));
+        let _ = opened.shell.native(refused, Instant::now());
+        drop(opened.step());
+        assert_eq!(blocked(&opened), (id, Text::AttachFailed));
+
+        let next = choose(&mut opened).expect("Choose an image");
+        assert_eq!(answered(&mut opened, next, FilePicked::Cancelled), None);
+        assert_eq!(blocked(&opened), (id, Text::AttachFailed));
+
+        let next = choose(&mut opened).expect("Choose an image");
+        assert_eq!(answered(&mut opened, next, FilePicked::Failed), None);
+        assert_eq!(blocked(&opened), (next, Text::AttachFailed));
+
+        let last = choose(&mut opened).expect("Choose an image");
+        let _ = opened.shell.apply(saved(choice("gpt-b", High, ChatGpt)));
+        drop(opened.step());
+        assert_eq!(answered(&mut opened, last, a_file()), None);
+        assert_eq!(blocked(&opened), (last, Text::AttachRemovedChanged));
+
+        let slot = SlotKey::Kumo;
+        for (id, left) in [(next, true), (last, false)] {
+            opened.ask(Input::Attach(AttachInput::Remove { slot, id }));
+            drop(opened.step());
+            assert_eq!(image_of(&opened).chip.is_some(), left);
+        }
+    }
+
+    /// While images can't be attached the box is told of none and the button's press does nothing.
+    /// Mutation: leave the switch out of the press.
+    #[test]
+    fn a_shell_that_attaches_no_image_opens_no_file_window() {
+        let mut opened = offered(choice("gpt-a", High, ChatGpt));
+        drop(opened.step());
+        let shown = opened.shell.composer_for_tests().expect("a box");
+        assert_eq!(shown.image, None);
+        let (slot, over) = (SlotKey::Kumo, None);
+        opened.ask(Input::Attach(AttachInput::Choose { slot, over }));
+        let window = |owed: &Owed| matches!(owed, Owed::Next(Next::PickImage(_)));
+        assert!(!opened.shell.owed.iter().any(window));
     }
 
     /// An image waits while the brain can't say whether its model takes one, and is removed once it's

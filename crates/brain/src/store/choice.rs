@@ -78,7 +78,7 @@ impl StoredChoice {
 
     /// The model a saved default names: one with an unknown effort runs at the lowest, and an
     /// invalid one runs nothing.
-    pub(crate) fn as_default(self) -> Option<ModelChoice> {
+    pub(crate) fn default_model(self) -> Option<ModelChoice> {
         match self {
             Self::Absent | Self::Invalid => None,
             Self::Valid {

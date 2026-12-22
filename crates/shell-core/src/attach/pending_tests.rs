@@ -36,7 +36,10 @@ fn picked(a: &mut Attachments, now: &Context) -> AttachId {
     let over = a.shown(slot).map(|(id, _)| id);
     let id = a.pick(slot, over, now).expect("a file window");
     let file = Picked::File(Path::new("/home/me/secret-plans/chart.png"));
-    assert_eq!(a.picked(id, file, now), Some(Fit::Default));
+    assert_eq!(
+        a.picked(id, file, now).map(|ask| ask.fit),
+        Some(Fit::Default)
+    );
     id
 }
 
@@ -230,6 +233,7 @@ fn an_unknown_model_holds_the_image_until_it_is_known_again() {
 fn an_action_or_result_for_an_older_image_changes_nothing() {
     let mut a = Attachments::default();
     let old = picked(&mut a, &now());
+    assert!(a.remove(SlotKey::Kumo, old));
     let new = picked(&mut a, &now());
     a.sealed(old, Ok(sealed_for_tests()));
     assert_eq!(
@@ -257,11 +261,17 @@ fn a_file_window_changes_nothing_until_it_gives_a_file() {
         "one window at a time"
     );
     assert_eq!(a.press(SlotKey::Kumo, &now()), Press::Attached);
-    assert_eq!(a.picked(id, Picked::Cancelled, &now()), None);
+    assert_eq!(
+        a.picked(id, Picked::Cancelled, &now()).map(|ask| ask.fit),
+        None
+    );
     assert_eq!(a.press(SlotKey::Kumo, &now()), Press::Attached);
 
     let id = a.pick(SlotKey::Kumo, Some(held), &now()).expect("a window");
-    assert_eq!(a.picked(id, Picked::Failed, &now()), None);
+    assert_eq!(
+        a.picked(id, Picked::Failed, &now()).map(|ask| ask.fit),
+        None
+    );
     assert_eq!(blocked(&a, SlotKey::Kumo), Some(Blocked::Window));
     for to in [Recipient::Unknown, Recipient::Missing, Recipient::TextOnly] {
         let mut a = Attachments::default();
@@ -269,13 +279,43 @@ fn a_file_window_changes_nothing_until_it_gives_a_file() {
     }
 }
 
-/// Mutation: read a file picked for a model that changed under the window.
+/// A change seen while the window was open counts even if the model is unknown or back by its answer;
+/// an unknown model alone doesn't. Mutations: read a file picked for a model that changed under the
+/// window; forget a change once it's past; take an unknown model for a change.
 #[test]
 fn a_file_picked_for_a_model_or_conversation_that_went_is_not_read() {
     let file = Picked::File(Path::new("chart.png"));
+    let (unknown, back) = (at(SlotKey::Kumo, Recipient::Unknown), now());
+    let changed = [
+        at(SlotKey::Kumo, model("b")),
+        Context {
+            account: 1,
+            ..now()
+        },
+    ];
+    for (between, answered) in changed.iter().flat_map(|c| [(c, &unknown), (c, &back)]) {
+        let mut a = Attachments::default();
+        let id = a.pick(SlotKey::Kumo, None, &now()).expect("a window");
+        assert_eq!(a.settle(between, |_| true), []);
+        assert_eq!(a.settle(answered, |_| true), []);
+        assert!(a.picking(), "the window stays until its answer");
+        assert_eq!(a.picked(id, file, answered).map(|ask| ask.fit), None);
+        let gone = Some(Blocked::Removed(Removed::Changed));
+        assert_eq!(blocked(&a, SlotKey::Kumo), gone);
+    }
     let mut a = Attachments::default();
     let id = a.pick(SlotKey::Kumo, None, &now()).expect("a window");
-    assert_eq!(a.picked(id, file, &at(SlotKey::Kumo, model("b"))), None);
+    assert_eq!(a.settle(&unknown, |_| true), []);
+    let fit = a.picked(id, file, &now()).map(|ask| ask.fit);
+    assert_eq!(fit, Some(Fit::Default));
+
+    let mut a = Attachments::default();
+    let id = a.pick(SlotKey::Kumo, None, &now()).expect("a window");
+    assert_eq!(
+        a.picked(id, file, &at(SlotKey::Kumo, model("b")))
+            .map(|ask| ask.fit),
+        None
+    );
     assert_eq!(
         blocked(&a, SlotKey::Kumo),
         Some(Blocked::Removed(Removed::Changed))
@@ -284,7 +324,7 @@ fn a_file_picked_for_a_model_or_conversation_that_went_is_not_read() {
     let mut a = Attachments::default();
     let id = a.pick(SlotKey::Kumo, None, &now()).expect("a window");
     assert_eq!(a.settle(&now(), |_| false), []);
-    assert_eq!(a.picked(id, file, &now()), None);
+    assert_eq!(a.picked(id, file, &now()).map(|ask| ask.fit), None);
     assert_eq!(a.shown(SlotKey::Kumo), None);
 }
 
@@ -299,7 +339,9 @@ fn an_image_follows_its_draft_to_its_task_and_ends_with_it() {
     assert_eq!(a.press(new, &at(new, model("a"))), Press::Plain);
     assert_eq!(a.press(TASK, &at(TASK, model("a"))), Press::Attached);
     let file = Picked::File(Path::new("other.png"));
-    let fit = a.picked(id.expect("a window"), file, &at(TASK, model("a")));
+    let fit = a
+        .picked(id.expect("a window"), file, &at(TASK, model("a")))
+        .map(|ask| ask.fit);
     assert_eq!(fit, Some(Fit::Default));
     assert_eq!(a.press(TASK, &at(TASK, model("a"))), WAITS, "it moved too");
     a.moved(TASK, new);
@@ -331,7 +373,10 @@ fn claude_code_gets_its_own_fit() {
     let mut a = Attachments::default();
     let id = a.pick(SlotKey::Kumo, None, &now).expect("a window");
     let file = Picked::File(Path::new("chart.png"));
-    assert_eq!(a.picked(id, file, &now), Some(Fit::ClaudeCode));
+    assert_eq!(
+        a.picked(id, file, &now).map(|ask| ask.fit),
+        Some(Fit::ClaudeCode)
+    );
 }
 
 #[test]
@@ -421,4 +466,69 @@ fn no_debug_prints_a_name_a_path_or_an_images_bytes() {
             assert!(!shown.contains(secret), "{secret} in {shown}");
         }
     }
+}
+
+/// Whatever takes an image that is still being sealed cancels its seal; one that finished isn't.
+/// Mutation: hold the cancel without ending it.
+#[test]
+fn an_image_that_goes_while_it_is_sealed_cancels_its_seal() {
+    let sealing = |a: &mut Attachments| {
+        let id = a.pick(SlotKey::Kumo, None, &now()).expect("a window");
+        let file = Picked::File(Path::new("chart.png"));
+        let ask = a.picked(id, file, &now()).expect("a file to seal");
+        (id, ask.cancel)
+    };
+    let signed_out = Context {
+        account: 1,
+        ..now()
+    };
+    let takes: [fn(&mut Attachments, AttachId, &Context); 4] = [
+        |a, id, _| assert!(a.remove(SlotKey::Kumo, id)),
+        |a, _, signed_out| assert_eq!(a.settle(signed_out, |_| true), [SlotKey::Kumo]),
+        |a, _, _| assert_eq!(a.settle(&now(), |_| false), []),
+        |a, _, _| drop(std::mem::take(a)),
+    ];
+    for (n, take) in takes.into_iter().enumerate() {
+        let mut a = Attachments::default();
+        let (id, cancel) = sealing(&mut a);
+        assert_eq!(a.settle(&now(), |_| true), []);
+        assert!(
+            !cancel.cancelled(),
+            "{n}: it goes on while the image stands"
+        );
+        take(&mut a, id, &signed_out);
+        assert!(cancel.cancelled(), "{n}");
+    }
+}
+
+/// Mutations: say yes with no pair, or while one is prepared, here or in another conversation.
+#[test]
+fn a_picture_can_be_picked_only_for_a_known_model_that_takes_one() {
+    let mut a = Attachments::default();
+    assert_eq!(a.pickable(&now()), Ok(()));
+    let offline = Context {
+        pair: None,
+        ..at(SlotKey::Kumo, Recipient::Unknown)
+    };
+    assert_eq!(a.pickable(&offline), Err(NoPick::Offline));
+    for (to, why) in [
+        (Recipient::Unknown, NoPick::ModelUnknown),
+        (Recipient::Missing, NoPick::NoModel),
+        (Recipient::TextOnly, NoPick::TextOnly),
+    ] {
+        assert_eq!(a.pickable(&at(SlotKey::Kumo, to)), Err(why));
+    }
+    let id = picked(&mut a, &now());
+    assert_eq!(a.pickable(&now()), Err(NoPick::Preparing));
+    assert_eq!(a.pick(SlotKey::Kumo, Some(id), &now()), None);
+    let task = at(TASK, model("a"));
+    assert_eq!(a.pickable(&task), Err(NoPick::Preparing), "one in the app");
+    assert_eq!(a.pick(TASK, None, &task), None);
+    a.sealed(id, Ok(sealed_for_tests()));
+    assert_eq!(a.pickable(&now()), Ok(()));
+    assert_eq!(a.pickable(&task), Ok(()));
+    let id = picked(&mut a, &now());
+    assert_eq!(a.pickable(&task), Err(NoPick::Preparing));
+    assert!(a.remove(SlotKey::Kumo, id));
+    assert_eq!(a.pickable(&task), Ok(()));
 }

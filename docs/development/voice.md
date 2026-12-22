@@ -1664,6 +1664,9 @@ flowchart LR
 
 ### Welcome's microphone check
 
+At larger text sizes, Welcome stacks the microphone controls below their labels and wraps
+long action labels so they stay inside the [scrolling body](onboarding.md#welcome-at-large-text-sizes).
+
 Welcome's Voice step checks the microphone with shell-core's `voice::check::MicCheck`: one
 session on the link's `CollectionGate`, heard and never sent. `open` arms the gesture after the
 gate's latest and claims its start, and the host starts the same `MicOwner` a hold starts. A
