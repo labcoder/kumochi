@@ -1,4 +1,4 @@
-//! The pictures of one conversation's SVG diagrams: which are drawn, which stay code, and the one
+//! The pictures of one conversation's diagrams: which are drawn, which stay code, and the one
 //! drawing out. A picture previews its source, which is always a press away; nothing here is
 //! written down, and the conversation's end drops it all.
 
@@ -8,6 +8,8 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use kumochi_scene::theme::Theme;
+use kumochi_shell_core::mermaid_svg::to_svg;
 use kumochi_shell_core::svg_check::check;
 use kumochi_shell_core::svg_draw::{
     Cancel, DrawError, Fit, MAX_PIXELS, Picture, SvgWorker, TIME, draw_in_worker, worker_exe,
@@ -15,6 +17,7 @@ use kumochi_shell_core::svg_draw::{
 use kumochi_shell_core::threads::chat::RowKey;
 use nsh_core::element::{ImageSrc, Owner, Signal, Stored, signal, spawn, stored};
 
+use super::answer::diagram::Kind;
 use crate::platform::shell::chat::Stretch;
 
 /// The most pictures kept, and the most bytes of pixels they hold between them.
@@ -37,8 +40,48 @@ pub(super) enum Drawn {
     Unknown,
 }
 
-/// Draws an SVG's source, off the UI thread.
-pub(super) type Draw = Arc<dyn Fn(&str, Fit, &Cancel) -> Drawn + Send + Sync>;
+/// Draws a diagram's source, off the UI thread.
+pub(super) type Draw = Arc<dyn Fn(&str, Form, &Cancel) -> Drawn + Send + Sync>;
+
+/// What a diagram's colors come from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Ink {
+    /// An SVG's own, on white: they are usually black on nothing.
+    Own,
+    /// A Mermaid chart in Kumochi's Day palette, or its Dusk one.
+    Day,
+    Dusk,
+}
+
+impl Ink {
+    fn theme(self) -> Option<Theme> {
+        match self {
+            Self::Own => None,
+            Self::Day => Some(Theme::light()),
+            Self::Dusk => Some(Theme::default()),
+        }
+    }
+
+    /// The plate under a picture in this ink, as `0xRRGGBB`.
+    pub(super) fn plate(self) -> u32 {
+        self.theme()
+            .map_or(0x00ff_ffff, |theme| theme.surface.get())
+    }
+}
+
+/// How a diagram is drawn.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Form {
+    pub(super) fit: Fit,
+    pub(super) ink: Ink,
+}
+
+/// A diagram's source. The same text in the other language is another diagram.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub(super) struct Written {
+    pub(super) kind: Kind,
+    pub(super) text: Arc<str>,
+}
 
 /// A picture ready to show.
 #[derive(Clone, PartialEq)]
@@ -48,34 +91,36 @@ pub(super) struct Shown {
     pub(super) size: [u32; 2],
     /// The title the SVG gives itself.
     pub(super) title: Option<String>,
+    pub(super) ink: Ink,
 }
 
 impl Shown {
-    fn new(picture: Picture, title: Option<String>) -> Self {
+    fn new(picture: Picture, title: Option<String>, ink: Ink) -> Self {
         let size @ [width, height] = picture.size();
         Self {
             image: ImageSrc::rgba(width, height, picture.into_rgba()),
             size,
             title,
+            ink,
         }
     }
 }
 
-/// A drawn source at one size.
+/// A drawn source in one form.
 struct Kept {
-    source: Arc<str>,
-    fit: Fit,
+    source: Written,
+    form: Form,
     shown: Shown,
     /// When it was drawn, and when a card last showed it, by [`Store::tick`].
     drawn: u64,
     used: u64,
 }
 
-/// A mounted card, and the size it wants once it is laid out.
+/// A mounted card, and the form it wants once it is laid out.
 struct Card {
     id: u64,
-    source: Arc<str>,
-    fit: Option<Fit>,
+    source: Written,
+    form: Option<Form>,
 }
 
 /// A diagram's place: its answer, and how many of the answer's come before it.
@@ -89,7 +134,7 @@ struct Store {
     owner: Owner,
     kept: Vec<Kept>,
     cards: Vec<Card>,
-    /// Sources that stay code, by hash.
+    /// Diagrams that stay code, by hash of their [`Written`].
     refused: HashSet<u64>,
     /// The diagrams the person turned back to code.
     read: HashSet<Place>,
@@ -112,25 +157,25 @@ impl Store {
         self.clock
     }
 
-    fn drawn(&self, source: &str, fit: Fit) -> bool {
+    fn drawn(&self, source: &Written, form: Form) -> bool {
         self.kept
             .iter()
-            .any(|kept| kept.fit == fit && *kept.source == *source)
+            .any(|kept| kept.form == form && kept.source == *source)
     }
 
-    fn settled(&self, source: &str, fit: Fit) -> bool {
+    fn settled(&self, source: &Written, form: Form) -> bool {
         self.busy >= BUSY_TRIES
             || self.refused.contains(&self.hasher.hash_one(source))
-            || self.drawn(source, fit)
+            || self.drawn(source, form)
     }
 }
 
-/// Which picture a card shows: the one at its size, or the last drawn at another.
-fn face(kept: &[Kept], source: &str, fit: Option<Fit>) -> Option<usize> {
+/// Which picture a card shows: the one in its form, or the last drawn in another.
+fn face(kept: &[Kept], source: &Written, form: Option<Form>) -> Option<usize> {
     kept.iter()
         .enumerate()
-        .filter(|(_, kept)| *kept.source == *source)
-        .max_by_key(|(_, kept)| (Some(kept.fit) == fit, kept.drawn))
+        .filter(|(_, kept)| kept.source == *source)
+        .max_by_key(|(_, kept)| (Some(kept.form) == form, kept.drawn))
         .map(|(at, _)| at)
 }
 
@@ -143,7 +188,7 @@ fn room(kept: &mut Vec<Kept>, cards: &[Card]) -> bool {
         }
         let faces: Vec<_> = cards
             .iter()
-            .filter_map(|card| face(kept, &card.source, card.fit))
+            .filter_map(|card| face(kept, &card.source, card.form))
             .collect();
         let oldest = kept
             .iter()
@@ -200,19 +245,19 @@ impl Pictures {
         self.changed().update(|n| *n = n.wrapping_add(1));
     }
 
-    /// The picture of `source` at `fit`, or its last one at another size until that is drawn.
-    pub(super) fn shown(self, source: &str, fit: Option<Fit>) -> Option<Shown> {
+    /// The picture of `source` at `form`, or its last one in another form until that is drawn.
+    pub(super) fn shown(self, source: &Written, form: Option<Form>) -> Option<Shown> {
         self.changed().get();
         self.0.with(|store| {
-            let at = face(&store.kept, source, fit)?;
+            let at = face(&store.kept, source, form)?;
             Some(store.kept[at].shown.clone())
         })
     }
 
-    /// Whether asking for `source` at `fit` can change nothing: it is drawn, or stays code.
-    pub(super) fn settled(self, source: &str, fit: Fit) -> bool {
+    /// Whether asking for `source` at `form` can change nothing: it is drawn, or stays code.
+    pub(super) fn settled(self, source: &Written, form: Form) -> bool {
         self.changed().get();
-        self.0.with(|store| store.settled(source, fit))
+        self.0.with(|store| store.settled(source, form))
     }
 
     /// Whether the person turned this diagram's picture back to its code.
@@ -233,13 +278,13 @@ impl Pictures {
 
     /// Counts a mounted card, so the picture it shows isn't dropped, until [`Self::release`] takes
     /// what this returns.
-    pub(super) fn hold(self, source: &Arc<str>, fit: Option<Fit>) -> u64 {
+    pub(super) fn hold(self, source: &Written, form: Option<Form>) -> u64 {
         self.0.with(|store| {
             let id = store.tick();
             store.cards.push(Card {
                 id,
-                source: Arc::clone(source),
-                fit,
+                source: source.clone(),
+                form,
             });
             id
         })
@@ -251,7 +296,7 @@ impl Pictures {
             let used = store.tick();
             if let Some(at) = store.cards.iter().position(|card| card.id == id) {
                 let card = store.cards.swap_remove(at);
-                if let Some(at) = face(&store.kept, &card.source, card.fit) {
+                if let Some(at) = face(&store.kept, &card.source, card.form) {
                     store.kept[at].used = used;
                 }
             }
@@ -262,11 +307,11 @@ impl Pictures {
         }
     }
 
-    /// Draws `source` at `fit`, which a card on screen shows, unless a drawing is out or its
+    /// Draws `source` at `form`, which a card on screen shows, unless a drawing is out or its
     /// picture has no room. Nothing is queued: the card looks again at the next change.
-    pub(super) fn want(self, source: &Arc<str>, fit: Fit) {
+    pub(super) fn want(self, source: &Written, form: Form) {
         let started = self.0.with(|store| {
-            if store.running.is_some() || store.settled(source, fit) {
+            if store.running.is_some() || store.settled(source, form) {
                 return None;
             }
             if !room(&mut store.kept, &store.cards) {
@@ -282,23 +327,23 @@ impl Pictures {
             return;
         };
         let (tell, told) = async_channel::bounded(1);
-        let (source, asked) = (Arc::clone(source), Arc::clone(source));
+        let (source, asked) = (source.clone(), Arc::clone(&source.text));
         // A thread that never starts, or ends without a word, drops `tell`, and the block stays code.
         let working = thread::Builder::new()
             .name("diagram".into())
-            .spawn(move || drop(tell.try_send(draw(&asked, fit, &cancel))));
+            .spawn(move || drop(tell.try_send(draw(&asked, form, &cancel))));
         if let Err(error) = working {
             tracing::warn!(kind = ?error.kind(), "a diagram's thread didn't start");
         }
         owner.run(|| {
             drop(spawn(async move {
                 let drawn = told.recv().await.unwrap_or(Drawn::Refused);
-                self.landed(turn, source, fit, drawn);
+                self.landed(turn, source, form, drawn);
             }));
         });
     }
 
-    fn landed(self, turn: u64, source: Arc<str>, fit: Fit, drawn: Drawn) {
+    fn landed(self, turn: u64, source: Written, form: Form, drawn: Drawn) {
         self.0.with(|store| {
             store.running = None;
             if store.turns != turn {
@@ -313,14 +358,14 @@ impl Pictures {
                     let now = store.tick();
                     store.kept.push(Kept {
                         source,
-                        fit,
+                        form,
                         shown,
                         drawn: now,
                         used: now,
                     });
                 }
                 Drawn::Refused => {
-                    let key = store.hasher.hash_one(&*source);
+                    let key = store.hasher.hash_one(&source);
                     store.refused.insert(key);
                 }
                 Drawn::Unknown => {}
@@ -356,14 +401,21 @@ impl Pictures {
 /// Draws in the brain's contained worker, or None when this shell can't name the brain.
 pub(super) fn in_worker() -> Option<Draw> {
     let exe = worker_exe().ok()?;
-    Some(Arc::new(move |source, fit, cancel| {
+    Some(Arc::new(move |source, Form { fit, ink }, cancel| {
+        let chart = ink.theme().map(|theme| to_svg(source, &theme, cancel));
+        let source = match &chart {
+            None => source,
+            Some(Some(svg)) => svg,
+            Some(None) if cancel.cancelled() => return Drawn::Unknown,
+            Some(None) => return Drawn::Refused,
+        };
         let Ok(svg) = check(source) else {
             return Drawn::Refused;
         };
         let started = Instant::now();
         loop {
             return match draw_in_worker(SvgWorker::new(&exe), svg, fit, cancel) {
-                Ok(picture) => Drawn::Picture(Shown::new(picture, svg.title())),
+                Ok(picture) => Drawn::Picture(Shown::new(picture, svg.title(), ink)),
                 Err(DrawError::Busy) if started.elapsed() < TIME => {
                     thread::sleep(SLOT_LOOK);
                     continue;

@@ -25,7 +25,8 @@ pub const MAX_ELEMENTS: u64 = 5000;
 pub const MAX_POINTS: u64 = 50_000;
 /// The largest width, height or `viewBox` side.
 pub const MAX_SIDE: f64 = 4096.0;
-/// The most SVG blocks one answer checks; a later one stays code unread, whatever became of these.
+/// The most diagrams one answer may show, SVG and Mermaid together; a later one stays code unread,
+/// whatever became of these.
 pub const MAX_BLOCKS_PER_ANSWER: usize = 2;
 /// The longest title [`CheckedSvg::title`] gives.
 pub const TITLE_CHARS: usize = 200;
