@@ -5,7 +5,7 @@ use kumochi_protocol::message::{ConnectionKind, ModelSlug, ScreenRecipient};
 use kumochi_shell_core::attach::{Attachments, Context, FileLabel, Picked, Recipient, Shown};
 use kumochi_shell_core::custody::{Custody, SlotKey, Why};
 use kumochi_shell_core::key_paste::SavedKey;
-use nsh_core::element::{Component, Environment, NoEvent, Root, Scope};
+use nsh_core::element::{Component, Environment, JsEvent, NoEvent, Root, Scope};
 use nsh_core::{Core, EventKind, EventPayload, MountItem, NodeId, PressEvent, Size as Extent};
 
 use super::*;
@@ -96,10 +96,20 @@ impl Mounted {
         mounted
     }
 
+    /// Commits until the box has laid itself out, handing it its frames as the platform does.
     fn settle(&mut self) {
-        self.core.run_component_tasks();
-        if let Some(batch) = self.core.commit() {
-            self.items.extend(batch.items);
+        for _ in 0..4 {
+            self.core.run_component_tasks();
+            if let Some(batch) = self.core.commit() {
+                self.items.extend(batch.items);
+            }
+            let mut events = Vec::new();
+            self.core.take_events(&mut events);
+            for event in events {
+                if let JsEvent::Event(id, kind @ EventKind::Layout, payload) = event {
+                    self.core.component_event(id, kind, &payload);
+                }
+            }
         }
     }
 
