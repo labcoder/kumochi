@@ -1098,8 +1098,8 @@ the note and the separate yes above.
 The settings writer must store each endpoint and model with its tag, keep the tag only while
 both are unchanged, and draw a fresh one for any change (clearing and re-adding one included).
 It must also store the yes to pictures, as `local_server`'s `pictures`: the endpoint and model it
-was given for. When either no longer matches the server's own, pictures stay off until the user
-says yes again. The store can't stand in for that: it refuses a tag under another endpoint or
+was given for. Pictures are off while either value differs from the server's own; putting both back
+makes the saved yes count again. The store can't stand in for that: it refuses a tag under another endpoint or
 model only once a chat has stored a turn under that tag. A build that doesn't know the table
 ignores it and keeps it.
 Pictures also need:
