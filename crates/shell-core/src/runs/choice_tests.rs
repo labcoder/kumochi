@@ -536,3 +536,54 @@ fn a_missing_chat_without_a_delete_stays_missing_with_nothing_owed() {
     );
     assert_eq!(runs.model_choice(), Choice::Missing);
 }
+
+/// A task's first turn for a local model ties it to that model, with the task still selected: its
+/// choice is read again, once, and the last answer shows until the new one. A choice no turn can
+/// change isn't, nor is Kumo's, which no turn ties. Mutations: read nothing after a turn; forget the
+/// answer meanwhile; or read after every turn whatever the choice.
+#[test]
+fn a_turn_that_may_tie_a_task_to_its_local_model_reads_its_choice_again() {
+    let local = ModelChoice {
+        connection: ConnectionKind::LocalChat,
+        ..picked()
+    };
+    for (thread, choice, again) in [
+        (TASK, SavedChoice::Inherit, true),
+        (TASK, SavedChoice::Chosen(local.clone()), true),
+        (TASK, SavedChoice::Chosen(picked()), false),
+        (TASK, SavedChoice::Kept(local.clone()), false),
+        (KUMO, SavedChoice::Inherit, false),
+    ] {
+        let (mut runs, now) = settled(thread, found(choice.clone(), 1));
+        let shown = Choice::Found {
+            choice: choice.clone(),
+            revision: ChoiceRev(1),
+        };
+        runs.apply_state(RunId(5), OTHER, Phase::Thinking, None);
+        assert_eq!(
+            runs.model_read(now),
+            None,
+            "{choice:?}: another task's turn"
+        );
+        for phase in [Phase::Thinking, Phase::Answering] {
+            runs.apply_state(RunId(6), thread, phase, None);
+            assert_eq!(
+                runs.model_read(now),
+                (again && phase == Phase::Thinking).then(|| read(2, thread)),
+                "{choice:?}: {phase:?}"
+            );
+            assert_eq!(runs.model_choice(), shown);
+        }
+        if again {
+            let kept = SavedChoice::Kept(local.clone());
+            runs.apply_model(&answer(2, thread, found(kept.clone(), 2)), now);
+            assert_eq!(
+                runs.model_choice(),
+                Choice::Found {
+                    choice: kept,
+                    revision: ChoiceRev(2)
+                }
+            );
+        }
+    }
+}
