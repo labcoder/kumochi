@@ -297,8 +297,13 @@ pub(crate) fn header(
         impl Fn() -> u32 + Copy + 'static,
     ),
     choose: impl Fn(Tab, Intent) + Clone + 'static,
-    (leading, status, dismiss, action): (impl IntoElement, View, Option<View>, impl IntoElement),
-    end: HeaderEnd,
+    (leading, status, dismiss, action, end): (
+        impl IntoElement,
+        View,
+        Option<View>,
+        impl IntoElement,
+        HeaderEnd,
+    ),
 ) -> impl IntoElement {
     // The word lies over the status's space, so it has no width of its own: it is cut, down to
     // nothing, before anything wraps, and it wraps only with the host's button.
@@ -1159,8 +1164,13 @@ mod tests {
                         n.choose(tab, intent);
                     });
                 },
-                (view().w(px(40.0)), view(), None, view()),
-                HeaderEnd::mounted(),
+                (
+                    view().w(px(40.0)),
+                    view(),
+                    None,
+                    view(),
+                    HeaderEnd::mounted(),
+                ),
             )
         }
     }
@@ -1273,8 +1283,13 @@ mod tests {
                 || None,
                 (|| false, || N),
                 |_, _| {},
-                (view().w(px(40.0)), view(), None, view()),
-                HeaderEnd::mounted(),
+                (
+                    view().w(px(40.0)),
+                    view(),
+                    None,
+                    view(),
+                    HeaderEnd::mounted(),
+                ),
             )
         }
     }

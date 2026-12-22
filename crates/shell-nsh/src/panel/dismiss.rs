@@ -683,7 +683,11 @@ mod tests {
     }
 
     impl Opened {
-        fn new([width, height]: [f32; 2], font_scale: f32, rtl: bool) -> Self {
+        #[expect(
+            clippy::fn_params_excessive_bools,
+            reason = "the layout's direction, as the platform gives it"
+        )]
+        fn new(extent: [u16; 2], font_scale: f32, rtl: bool) -> Self {
             let app = nsh_core::Size::new(px(1000.0), px(800.0));
             let mut core = Core::new(crate::platform::TextEngine::default(), app);
             core.set_tokens(crate::ui::theme::tokens().expect("product theme"));
@@ -713,11 +717,12 @@ mod tests {
                 items,
                 window,
             };
-            opened.resize([width, height]);
+            opened.resize(extent);
             opened
         }
 
-        fn resize(&mut self, [width, height]: [f32; 2]) {
+        fn resize(&mut self, extent: [u16; 2]) {
+            let [width, height] = extent.map(f32::from);
             let size = nsh_core::Size::new(px(width), px(height));
             let bounds = nsh_core::Bounds::new(nsh_core::Point::new(px(0.0), px(0.0)), size);
             let state = WindowState::new(bounds, WindowPlacement::default());
@@ -762,17 +767,17 @@ mod tests {
                 MountItem::TreeOrder(order) => Some(order),
                 _ => None,
             });
-            let read = |node: NodeId| {
+            let text_in = |node: NodeId| {
                 self.items.iter().find_map(|item| match item {
                     MountItem::Text { id, text, .. }
                         if path_from_root(&self.items, *id).contains(&node) =>
                     {
-                        Some(text.text.to_string())
+                        Some(text.text.clone())
                     }
                     _ => None,
                 })
             };
-            let named = order.expect("the Tab order").iter().filter_map(|&node| {
+            let buttons = order.expect("the Tab order").iter().filter_map(|&node| {
                 let props = self.items.iter().rev().find_map(|item| match item {
                     MountItem::ViewProps { id, props } if *id == node => Some(props),
                     _ => None,
@@ -783,9 +788,9 @@ mod tests {
                     return None;
                 }
                 let name = props.accessibility.label.as_ref().map(ToString::to_string);
-                Some((name.or_else(|| read(node))?, node))
+                Some((name.or_else(|| text_in(node))?, node))
             });
-            named
+            buttons
                 .filter(|(name, _)| names.contains(&name.as_str()))
                 .collect()
         }
@@ -811,11 +816,11 @@ mod tests {
         };
         for rtl in [false, true] {
             for scale in [1.0, 1.25, 1.5, 2.25] {
-                let mut panel = Opened::new([520.0, 240.0], scale, rtl);
+                let mut panel = Opened::new([520, 240], scale, rtl);
                 assert_eq!(listed(&panel), [host.clone(), one.clone()], "words");
                 for width in (260_u16..=520).step_by(13) {
+                    panel.resize([width, 184]);
                     let width = f32::from(width);
-                    panel.resize([width, 184.0]);
                     let at = format!("{width} wide at {scale}× rtl={rtl}");
                     let shown = panel.buttons(&names);
                     assert_eq!(listed(&panel), names[..shown.len()], "{at}");
@@ -851,11 +856,11 @@ mod tests {
                         "{at}: {room} left beside {shown:?}"
                     );
                 }
-                panel.resize([403.0, 184.0]);
+                panel.resize([403, 184]);
                 if scale <= 1.0 {
                     assert_eq!(listed(&panel), names, "300% on a 1280 by 720 screen");
                 }
-                panel.resize([520.0, 600.0]);
+                panel.resize([520, 600]);
                 assert_eq!(listed(&panel), [host.clone(), one.clone()], "words again");
             }
         }
@@ -895,9 +900,9 @@ mod tests {
     /// Mutations: always return to the button; never to it; forget that the conversation can go.
     #[test]
     fn closing_the_picker_focuses_a_control_that_still_shows() {
-        const TALL: [f32; 2] = [520.0, 600.0];
-        const SHORT: [f32; 2] = [403.0, 184.0];
-        const NARROW: [f32; 2] = [280.0, 184.0];
+        const TALL: [u16; 2] = [520, 600];
+        const SHORT: [u16; 2] = [403, 184];
+        const NARROW: [u16; 2] = [280, 184];
         let words = catalog();
         let one = words.get(Text::DismissOne);
         for (from, to, moved) in [

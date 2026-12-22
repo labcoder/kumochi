@@ -672,7 +672,6 @@ impl<const WINDOW: bool> nsh_core::element::Component for Worded<WINDOW> {
             (|| false, || 0),
             |_, _| {},
             host_controls(host, header, ViewState::new(), |_| {}, None, (None, end)),
-            end,
         )
     }
 }
@@ -714,7 +713,6 @@ impl<const WINDOW: bool, const RTL: bool> nsh_core::element::Component for Sized
                 (|| true, || 12),
                 |_, _| {},
                 host_controls(host, header, ViewState::new(), |_| {}, None, (None, end)),
-                end,
             ))
     }
 }
@@ -980,7 +978,6 @@ impl<const WINDOW: bool> nsh_core::element::Component for Counted<WINDOW> {
                 None,
                 (None, end),
             ),
-            end,
         ))
     }
 }

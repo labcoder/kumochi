@@ -627,7 +627,13 @@ fn host_controls(
     press: impl Fn(ViewPress) + 'static,
     kumo: Option<(HeaderKumo, Settings)>,
     (dismiss, end): (Option<View>, HeaderEnd),
-) -> (impl IntoElement, View, Option<View>, impl IntoElement) {
+) -> (
+    impl IntoElement,
+    View,
+    Option<View>,
+    impl IntoElement,
+    HeaderEnd,
+) {
     let floating = matches!(host, HostKind::Window);
     let Header {
         navigation,
@@ -672,6 +678,7 @@ fn host_controls(
         // A press focuses the button it lands on, except in a `focusable(false)` view: the keys
         // typed as the box moves hosts stay in the box, and the button stays a Tab stop (B2).
         view().focusable(false).child(in_words).child(as_icon),
+        end,
     )
 }
 
@@ -850,7 +857,6 @@ impl Mount {
                     kumo.zip(settings),
                     (dismiss_icon, end),
                 ),
-                end,
             ))
             .child(
                 view()
