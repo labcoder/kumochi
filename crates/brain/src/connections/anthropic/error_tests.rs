@@ -205,6 +205,47 @@ fn legacy_credit_requires_the_exact_documented_http_error() {
     );
 }
 
+const RETENTION: &str = "In order to access this model, your organization or workspace must have data retention enabled.";
+
+/// Anthropic documents one sentence for a key without the 30-day retention a model needs, with
+/// "workspace" in the API reference and "Workspace" in its help center. Any other 400 stays a
+/// plain refusal. Mutations: match on "data retention" alone, or on any status.
+#[test]
+fn a_model_that_needs_data_retention_says_so_only_for_the_documented_error() {
+    let error =
+        |kind: &str, text: &str| json!({"type":"error","error":{"type":kind,"message":text}});
+    for text in [
+        RETENTION.to_owned(),
+        RETENTION.replace("workspace", "Workspace"),
+    ] {
+        let refused = answered(400, &error("invalid_request_error", &text));
+        assert_eq!(refused.kind(), Kind::Retention);
+        check(
+            &Failure::Provider(refused),
+            ErrorKey::AnthropicRetention,
+            &[Action::OpenSettings],
+            Recovery::FixRequest,
+        );
+    }
+    for (status, kind, text) in [
+        (400, "invalid_request_error", format!("{RETENTION} More.")),
+        (
+            400,
+            "invalid_request_error",
+            "data retention: field not allowed".to_owned(),
+        ),
+        (400, "new_error", RETENTION.to_owned()),
+        (404, "invalid_request_error", RETENTION.to_owned()),
+    ] {
+        check(
+            &Failure::Provider(answered(status, &error(kind, &text))),
+            ErrorKey::RequestRefused,
+            &[],
+            Recovery::FixRequest,
+        );
+    }
+}
+
 #[test]
 fn provider_body_bound_and_outermost_formatters_are_content_free() {
     let exact = Secret::new(Zeroizing::new(vec![b'x'; 1024 * 1024]));
@@ -335,6 +376,10 @@ fn every_anthropic_failure_renders_without_naming_chatgpt() {
     for status in [401, 403, 402, 429, 529, 500, 400, 404] {
         failures.push(Failure::Provider(answered(status, &json!({}))));
     }
+    failures.push(Failure::Provider(answered(
+        400,
+        &json!({"type":"error","error":{"type":"invalid_request_error","message":RETENTION}}),
+    )));
     for failure in failures {
         let id = match failure.user_error().key() {
             ErrorKey::RequestRefused => "error-request-refused",
@@ -344,6 +389,7 @@ fn every_anthropic_failure_renders_without_naming_chatgpt() {
             ErrorKey::AnthropicRateLimited => "error-anthropic-rate-limited",
             ErrorKey::AnthropicCredit => "error-anthropic-credit",
             ErrorKey::AnthropicAnswerLimit => "error-anthropic-answer-limit",
+            ErrorKey::AnthropicRetention => "error-anthropic-retention",
             _ => panic!("new Anthropic error key needs a rendering fixture"),
         };
         let pattern = bundle

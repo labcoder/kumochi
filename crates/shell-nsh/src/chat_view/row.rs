@@ -412,6 +412,7 @@ fn cause(cause: HistoryFailureCause) -> Option<(Text, Option<Text>)> {
             Text::ChatCauseAnthropicCredit,
             Some(Text::ChatOpenConnections),
         ),
+        HistoryFailureCause::AnthropicRetention => (Text::ChatCauseAnthropicRetention, None),
         HistoryFailureCause::ClaudeCodeSignedOut => (
             Text::ChatCauseClaudeSignedOut,
             Some(Text::AccountSignInAgain),

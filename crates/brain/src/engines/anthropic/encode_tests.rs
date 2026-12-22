@@ -712,6 +712,83 @@ fn a_mapped_reply_continues_its_request_with_every_block_as_it_came() {
     );
 }
 
+/// What Opus 5.6, Sonnet 5.6 and Fable 5.2 answer with a 400 unless it holds
+/// (docs/development/anthropic-messages.md): no thinking, tool-choice, sampling or strict-schema
+/// setting, an ending that isn't the assistant's, and a history a tool round only adds to, with a
+/// thinking block that streamed nothing but empty text sent back. Mutations: write any of those
+/// fields, or skip an empty thinking block.
+#[test]
+fn the_newest_models_get_only_settings_they_take_and_an_unchanged_history() {
+    for model in ["claude-opus-5-6", "claude-sonnet-5-6", "claude-fable-5-2"] {
+        let mut request = request(vec![message(Role::User, "draw a box")]);
+        request.choice.as_mut().expect("a choice").model = slug(model);
+        let (body, first) = body(&request, TAG).expect("builds");
+        let sent_first = body.sent().to_vec();
+        let mut fields: Vec<_> = sent(&first)
+            .as_object()
+            .expect("a body")
+            .keys()
+            .cloned()
+            .collect();
+        fields.sort();
+        assert_eq!(
+            fields,
+            [
+                "max_tokens",
+                "messages",
+                "model",
+                "output_config",
+                "stream",
+                "system",
+                "tools"
+            ],
+            "{model}"
+        );
+        let mut tool: Vec<_> = sent(&first)["tools"][0]
+            .as_object()
+            .expect("a tool")
+            .keys()
+            .cloned()
+            .collect();
+        tool.sort();
+        assert_eq!(tool, ["description", "input_schema", "name"], "{model}");
+        let silent = json!({"type": "thinking_delta", "thinking": ""});
+        let reply = replied(
+            &first,
+            &whole(&[
+                start_raw(0, r#"{"type":"thinking","thinking":"","signature":""}"#),
+                delta(0, &silent),
+                delta(0, &silent),
+                delta(
+                    0,
+                    &json!({"type": "signature_delta", "signature": "c2lnbmVk"}),
+                ),
+                stop(0),
+                start_raw(
+                    1,
+                    r#"{"type":"tool_use","id":"toolu_1","name":"draw","input":{}}"#,
+                ),
+                stop(1),
+            ]),
+        )
+        .expect("a whole reply");
+        let (outgoing, second) =
+            next(first, TAG, &slug(model), reply, &results(&["toolu_1"])).expect("continues");
+        assert!(
+            outgoing
+                .sent()
+                .starts_with(&sent_first[..sent_first.len() - 2]),
+            "{model}: the first request's bytes, then only additions"
+        );
+        assert_eq!(
+            second.messages[1],
+            r#"{"role":"assistant","content":[{"type":"thinking","thinking":"","signature":"c2lnbmVk"},{"type":"tool_use","id":"toolu_1","name":"draw","input":{}}]}"#,
+            "{model}"
+        );
+        assert_eq!(sent(&second)["messages"][2]["role"], "user", "{model}");
+    }
+}
+
 #[test]
 fn interleaved_requests_on_one_sign_in_and_model_each_take_only_their_own_reply() {
     let sonnet = slug("claude-sonnet-5-5");

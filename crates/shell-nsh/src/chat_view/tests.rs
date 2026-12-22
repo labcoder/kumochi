@@ -3030,6 +3030,11 @@ fn a_failed_message_says_its_recorded_cause_and_offers_only_that_causes_fix() {
             Some("Open Connections"),
         ),
         (
+            HistoryFailureCause::AnthropicRetention,
+            "Anthropic runs this model only with 30-day data retention, which this key's workspace has off. Pick another model in Settings.",
+            None,
+        ),
+        (
             HistoryFailureCause::ClaudeCodeSignedOut,
             "I’ve been signed out of Claude Code.",
             Some("Sign in again"),

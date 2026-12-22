@@ -103,6 +103,65 @@ async fn complete_catalog_preserves_names_and_order_of_known_models() {
     }
 }
 
+/// The three newest models with the capabilities their pages document, beside the older ones a
+/// saved choice may still name; a neighbouring id isn't offered. Mutation: drop any id.
+#[tokio::test]
+async fn the_newest_models_are_offered_with_their_efforts_and_pictures_beside_the_older_ones() {
+    let level = json!({ "supported": true });
+    let documented = json!({
+        "image_input": level,
+        "effort": { "supported": true, "low": level, "medium": level, "high": level,
+                    "xhigh": level, "max": level },
+    });
+    let listed = [
+        "claude-opus-5-6",
+        "claude-sonnet-5-6",
+        "claude-mythos-5-2",
+        "claude-fable-5-2",
+        "claude-haiku-5-5",
+        "claude-opus-5-5",
+        "claude-sonnet-5-5",
+        "claude-fable-5-1",
+        "claude-opus-5-6-future",
+        "claude-opus-5",
+    ];
+    let entries = listed
+        .iter()
+        .map(|id| {
+            let mut entry = model(id, "Model");
+            entry["capabilities"] = documented.clone();
+            entry
+        })
+        .collect();
+    let catalog = check(200, &body(entries)).await.expect("complete catalog");
+    let offered: Vec<_> = catalog
+        .iter()
+        .map(|model| {
+            (
+                model.info.slug.as_str(),
+                model.capabilities.images,
+                model
+                    .info
+                    .supported_efforts
+                    .map(|levels| levels.iter().collect::<Vec<_>>()),
+            )
+        })
+        .collect();
+    let all = || Some(Effort::ALL.to_vec());
+    assert_eq!(
+        offered,
+        [
+            ("claude-opus-5-6", true, all()),
+            ("claude-sonnet-5-6", true, all()),
+            ("claude-fable-5-2", true, all()),
+            ("claude-haiku-5-5", true, all()),
+            ("claude-opus-5-5", true, all()),
+            ("claude-sonnet-5-5", true, all()),
+            ("claude-fable-5-1", true, all()),
+        ]
+    );
+}
+
 #[tokio::test]
 async fn only_an_entrys_literal_true_image_input_says_it_takes_pictures() {
     let cases = [

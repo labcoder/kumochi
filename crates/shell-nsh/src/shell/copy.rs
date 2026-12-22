@@ -225,6 +225,7 @@ impl<'a> Key<'a> {
                     Some(ErrorKey::UsageLimit) => Text::PeekChatGptLimit,
                     Some(ErrorKey::AnthropicKeyRejected) => Text::PeekAnthropicKeyRejected,
                     Some(ErrorKey::AnthropicCredit) => Text::PeekAnthropicCredit,
+                    Some(ErrorKey::AnthropicRetention) => Text::PeekAnthropicRetention,
                     Some(ErrorKey::ClaudeCodeSignedOut) => Text::PeekClaudeSignedOut,
                     Some(ErrorKey::ModelUnavailable) => Text::PeekModelUnavailable,
                     Some(ErrorKey::ConnectionNeeded) => Text::PeekConnectionNeeded,
@@ -817,6 +818,11 @@ mod tests {
         );
         shell.apply(fail(1, 6, ErrorKey::SessionEnded));
         assert_eq!(lines(&mut shell), None);
+        shell.apply(fail(1, 8, ErrorKey::AnthropicRetention));
+        assert_eq!(
+            lines(&mut shell).map(|copy| copy.first),
+            Some("This model needs 30-day data retention.".into())
+        );
     }
 
     #[test]
