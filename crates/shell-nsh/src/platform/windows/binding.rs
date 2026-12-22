@@ -31,6 +31,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{PCWSTR, w};
 
+use super::backdrop;
 use crate::platform::popout::visibility::{SAMPLE, Sight};
 use crate::platform::shell::NativeEvent;
 use crate::platform::{DOCK_MARKER, PANEL_MARKER, QUIT_MARKER, WINDOW_MARKER};
@@ -346,12 +347,17 @@ unsafe extern "system" fn dock_display(
     if message == WM_NCDESTROY {
         // SAFETY: removes this window's own subclass during its final message.
         let _removed = unsafe { RemoveWindowSubclass(hwnd, Some(dock_display), id) };
+        backdrop::forget(hwnd);
+    }
+    if message == backdrop::CHANGED {
+        backdrop::changed();
+        return LRESULT(0);
     }
     let setting = (message == WM_SETTINGCHANGE)
         .then(|| u32::try_from(wparam.0).ok())
         .flatten();
     if message == WM_SYSCOLORCHANGE || setting == Some(SPI_SETHIGHCONTRAST.0) {
-        super::backdrop::contrast_changed();
+        backdrop::heard(hwnd);
     }
     if (matches!(message, WM_DPICHANGED | WM_DISPLAYCHANGE) || setting == Some(SPI_SETWORKAREA.0))
         && let Some(surface) = LIFE.get().and_then(|life| life.bound)
@@ -460,8 +466,7 @@ fn bind(surface: SurfaceId) -> Outcome {
         bound: Some(surface),
         ..life
     }));
-    // The dock's window hears contrast themes only from here on, after the watch's first read.
-    super::backdrop::contrast_changed();
+    backdrop::follow(adopted);
     Outcome::Done
 }
 
@@ -876,33 +881,57 @@ pub(super) mod tests {
         assert_eq!(outcome(retire), Outcome::Done);
     }
 
-    /// Mutations: don't read the setting at the bind; ignore either message; read it at any
-    /// setting's change.
+    /// Mutations: don't read the settings at the bind; ignore either message; read them at any
+    /// setting's change; read them inside the message.
     #[test]
-    fn the_docks_window_rereads_the_contrast_setting_at_its_bind_and_each_change() {
-        use super::super::backdrop::tests::{reread, under_contrast};
+    fn the_docks_window_rereads_the_backdrop_at_its_bind_and_after_each_change() {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            DispatchMessageW, MSG, PM_REMOVE, PeekMessageW,
+        };
 
         let parent = Window::top_level();
         let _marker = adopted(parent.0);
-        let told = under_contrast();
-        let heard = || match told.try_recv() {
-            Ok(NativeEvent::Drawable(most)) => Some(most),
-            _ => None,
+        let told = backdrop::tests::watched();
+        let read = || {
+            matches!(told.try_recv(), Ok(NativeEvent::Drawable(_)))
+                && matches!(told.try_recv(), Err(TryRecvError::Empty))
+        };
+        let turn = || {
+            let mut message = MSG::default();
+            // SAFETY: `message` is writable, and the window and its queue are this thread's.
+            while unsafe {
+                PeekMessageW(
+                    &raw mut message,
+                    Some(parent.0),
+                    backdrop::CHANGED,
+                    backdrop::CHANGED,
+                    PM_REMOVE,
+                )
+            }
+            .as_bool()
+            {
+                // SAFETY: dispatches the message this thread just took.
+                unsafe { DispatchMessageW(&raw const message) };
+            }
         };
         assert_eq!(outcome(requests().0), Outcome::Done);
-        assert_eq!(heard(), Some(reread()), "at the bind");
+        assert!(read(), "at the bind");
         let high_contrast = usize::try_from(SPI_SETHIGHCONTRAST.0).expect("an action fits");
-        for (message, wparam, expected) in [
-            (WM_SYSCOLORCHANGE, 0, Some(reread())),
-            (WM_SETTINGCHANGE, high_contrast, Some(reread())),
-            (WM_SETTINGCHANGE, 0, None),
+        for (message, wparam, rereads) in [
+            (WM_SYSCOLORCHANGE, 0, true),
+            (WM_SETTINGCHANGE, high_contrast, true),
+            (WM_SETTINGCHANGE, 0, false),
         ] {
             // SAFETY: a message to this thread's live window, handled before the call returns.
             unsafe { SendMessageW(parent.0, message, Some(WPARAM(wparam)), None) };
-            assert_eq!(heard(), expected, "message {message}, {wparam}");
-            assert_eq!(heard(), None, "once");
+            assert!(told.is_empty(), "nothing is read inside the message");
+            turn();
+            assert_eq!(read(), rereads, "message {message}, {wparam}");
         }
-        super::super::backdrop::stop();
+        backdrop::stop();
+        backdrop::heard(parent.0);
+        turn();
+        assert!(told.is_empty(), "a stopped watch tells nothing");
     }
 
     #[test]
