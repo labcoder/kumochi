@@ -552,6 +552,32 @@ fn every_path_that_clears_stops_or_fails_a_shown_scene_cuts_once() {
     }
 }
 
+/// Mutation: keep it for the drawing's next step.
+#[test]
+fn a_listed_dismissal_the_queue_refuses_is_not_asked_by_a_later_step() {
+    for refused in [true, false] {
+        let (presenter, now) = shown();
+        let mut fake = Fake::new(presenter);
+        assert!(!fake.presenter.frames.borrow().paint(|_, _| Ok::<_, ()>(())));
+        fake.refuse_control = refused;
+        let target = crate::presenter::DismissTarget::Card(LIVE);
+        let asked = fake.presenter.dismiss_listed(target, now);
+        scene_effects_at(&mut fake, asked, now);
+        fake.refuse_control = false;
+        let effects = commit_as(&mut fake.presenter, RUN, LIVE, 1, rect("b"), now);
+        scene_effects_at(&mut fake, effects, now);
+        let sent = |revision| {
+            Event::Sent(ControlToBrain::DismissDrawing {
+                scene: LIVE,
+                revision,
+                cut_revision: 0,
+            })
+        };
+        assert_eq!(fake.count(&sent(1)), 1);
+        assert_eq!(fake.count(&sent(2)), usize::from(!refused), "{refused}");
+    }
+}
+
 #[test]
 fn a_dismissal_the_queue_refuses_leaves_the_current_picture_and_pair_alone() {
     let (presenter, now) = shown();

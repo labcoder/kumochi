@@ -3311,10 +3311,30 @@ The picker also lists numbered choices with their approximate location. A failed
 closes the picker without a selection. Esc cancels and returns focus to the opener; leaving or
 reopening the panel cancels without pulling focus back.
 
-The drawing owner offers targets only after the painter confirms the whole current sample. It
-rechecks the connection, host, exact submission and display, including the display watch's
-generation and sticky change bit. A miss, stale action or ambiguous overlap without definite ink
-does nothing. A pointer over the typing panel cannot select ink behind it.
+The drawing owner lists every card and mark on screen, whatever steps of theirs wait to be shown.
+It rechecks the connection, host, stage and display, including the display watch's generation and
+sticky change bit. Then the two ways to choose differ:
+
+- **The pointer** is good only for the exact submission it was offered, confirmed whole by the
+  painter, and for a card with no step that has arrived and isn't shown. It names the revision on
+  screen and is never asked again. A miss or an ambiguous overlap without definite ink does
+  nothing. A pointer over the typing panel cannot select ink behind it.
+- **A listed choice** is good while the same drawing is still up, so it works while drawings move
+  and while they are still being drawn. The offer keeps each target's birth, the frame epoch its
+  scene took its slot at (`Presenter::dismiss_birth`): steps and edits keep it, and another drawing
+  under the same id has another. A mark must also still be in its scene.
+
+A listed card's dismissal names the newest step the shell has received and the last cut it has
+applied. The brain ignores a stale one and answers nothing, but a scene it dismisses gets no more
+steps. So a newer revision that arrives after the dismissal says it was ignored, and the presenter
+asks once more (`Presenter::dismiss_again`). Stopping the answer or losing focus doesn't take the
+choice back. It ends when the drawing goes, the brain reconnects, or the request never got into the
+queue, so a much later step can't take a drawing by surprise. A cut still waiting behind a step
+isn't in the first request; the second one has it.
+
+A choice that no longer holds dismisses nothing. The pump offers what is up now
+(`Next::DismissAgain`), and the picker opens again with a line, also spoken, that says why: the
+pointer is sent to the list, or the screen changed. The focus goes to the first choice.
 
 The focused picker owns plain Esc before other owners. Windows stamps it in the existing
 keys dispatcher so the shared screen watch does not see it as an invalidation or clear a
