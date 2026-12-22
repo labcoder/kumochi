@@ -18,6 +18,8 @@ const SIG_2: &str = "SYNTHETIC-SIGNATURE-TWO";
 const CALL: &str = "toolu_reused";
 const MODEL: &str = "claude-sonnet-5-5";
 
+#[path = "anthropic_tests/local_words.rs"]
+mod local_words;
 #[path = "anthropic_tests/pictured_stop.rs"]
 mod pictured_stop;
 
@@ -40,13 +42,17 @@ fn sse(events: &[Value]) -> Vec<u8> {
 }
 
 fn calls(signature: &str, query: &str) -> Vec<u8> {
+    tool_call(signature, "search_history", &json!({ "query": query }))
+}
+
+fn tool_call(signature: &str, name: &str, input: &Value) -> Vec<u8> {
     sse(&[
         json!({"type":"message_start","message":{"usage":{"input_tokens":5}}}),
         json!({"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"","signature":""}}),
         json!({"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"synthetic thinking"}}),
         json!({"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":signature}}),
         json!({"type":"content_block_stop","index":0}),
-        json!({"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":CALL,"name":"search_history","input":{"query":query}}}),
+        json!({"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":CALL,"name":name,"input":input}}),
         json!({"type":"content_block_stop","index":1}),
         json!({"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":9}}),
         json!({"type":"message_stop"}),
@@ -121,8 +127,13 @@ async fn play(
                 break;
             }
         }
-        let DataToShell::Models { connection, models } = shell.data().await else {
-            panic!("the verified catalog did not arrive");
+        // A drawing left on screen is shown again first.
+        let (connection, models) = loop {
+            match shell.data().await {
+                DataToShell::Models { connection, models } => break (connection, models),
+                DataToShell::RunEnd { .. } => panic!("the verified catalog did not arrive"),
+                _ => {}
+            }
         };
         assert_eq!(
             connection,

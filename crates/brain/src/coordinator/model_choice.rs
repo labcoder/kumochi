@@ -8,11 +8,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use kumochi_protocol::message::{
-    ChoiceRead, ControlToShell, DataToShell, MAX_PENDING_MODEL_READS, ModelChoice, ThreadId,
+    ChoiceRead, ConnectionKind, ControlToShell, DataToShell, MAX_PENDING_MODEL_READS, ModelChoice,
+    ModelSlug, ThreadId,
 };
 use tokio::time::Instant;
 
-use super::{Coordinator, Effect, StoreOp};
+use super::{Availability, Coordinator, Effect, StoreOp};
 use crate::recall::control::{Control, READ_TIME};
 
 /// One read on the page reader, ordered after every write accepted before it.
@@ -72,6 +73,11 @@ impl Coordinator {
         });
     }
 
+    fn local_serves(&self, model: &ModelSlug) -> bool {
+        matches!(self.availability_of(ConnectionKind::LocalChat), Availability::Ready(ready)
+            if ready.models.iter().any(|offered| offered.slug == *model))
+    }
+
     pub(super) fn set_model(
         &self,
         request: u32,
@@ -79,14 +85,10 @@ impl Coordinator {
         choice: Option<ModelChoice>,
         effects: &mut Vec<Effect>,
     ) {
-        // No build serves a local server yet, so none is saved as a thread's route, and while a
-        // local default is saved, or one may be because the settings can't be read, no thread's
-        // route changes: one that inherits it stays local.
-        if self.local_default != crate::config::DefaultIntent::Other
-            || choice.as_ref().is_some_and(|choice| {
-                choice.connection == kumochi_protocol::message::ConnectionKind::LocalChat
-            })
-        {
+        // A local choice is saved only while its server is ready and serves it.
+        if choice.as_ref().is_some_and(|choice| {
+            choice.connection == ConnectionKind::LocalChat && !self.local_serves(&choice.model)
+        }) {
             effects.push(Effect::Control(ControlToShell::ThreadModelSet {
                 request,
                 thread,

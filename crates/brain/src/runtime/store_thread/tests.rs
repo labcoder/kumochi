@@ -530,7 +530,7 @@ async fn a_stopped_task_note_is_written_once_and_only_for_a_replaced_run() {
     assert_eq!(notes, [(i64::try_from(main.0).expect("id"), expected)]);
 }
 
-/// No build serves a local server yet: a turn whose route is local, by the thread's own choice or
+/// With no server ready, a turn whose route is local, by the thread's own choice or
 /// by the default for a thread with none, keeps no text, title or thread. A cloud thread's turn
 /// under a local default is stored.
 #[tokio::test]
@@ -538,7 +538,7 @@ async fn a_stopped_task_note_is_written_once_and_only_for_a_replaced_run() {
     clippy::too_many_lines,
     reason = "one table of turns, then what each kept in every table"
 )]
-async fn a_turn_for_the_local_server_is_never_stored() {
+async fn a_turn_for_a_local_server_that_is_not_ready_is_never_stored() {
     use crate::config::DefaultIntent::{Local, Other, Unknown};
     use kumochi_protocol::message::{ConnectionKind, Effort, ModelChoice, ModelSlug};
 
@@ -549,6 +549,7 @@ async fn a_turn_for_the_local_server_is_never_stored() {
         effort: Effort::Low,
         connection,
     };
+    let local = || Local(on(ConnectionKind::LocalChat));
     store
         .begin_turn(ThreadId(2), Some("local"), RunId(1), "first")
         .expect("turn");
@@ -586,7 +587,7 @@ async fn a_turn_for_the_local_server_is_never_stored() {
             off(),
         ),
         (
-            turn(ThreadId(3), None, RunId(4), "storedcloud", Local),
+            turn(ThreadId(3), None, RunId(4), "storedcloud", local()),
             None,
         ),
         (
@@ -595,7 +596,7 @@ async fn a_turn_for_the_local_server_is_never_stored() {
                 Some("refusedtitle"),
                 RunId(5),
                 "refuseddefault",
-                Local,
+                local(),
             ),
             off(),
         ),

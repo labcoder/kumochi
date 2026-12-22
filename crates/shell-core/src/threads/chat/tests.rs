@@ -2136,31 +2136,34 @@ fn a_live_turn_past_the_kept_prefix_shows_one_cut_part_and_its_work() {
 }
 
 #[test]
-fn a_model_change_is_its_own_notice_between_messages() {
-    let mut threads = open();
-    let mut chat = ChatRows::default();
-    let (id, _) = request(&mut threads);
-    let changed = PageEvent {
-        kind: PageEventKind::ModelChanged { choice: None },
-        text: String::new(),
-        ..event(2, 0)
-    };
-    page(
-        &mut threads,
-        id,
-        vec![event(3, 1), changed, event(1, 1)],
-        None,
-    );
-    update(&mut chat, &threads);
-    assert_eq!(
-        keys(&chat),
-        [
-            RowKey::Day(Day(1)),
-            RowKey::Event(EventId(1)),
-            RowKey::Notice(Notice::ModelChanged, Some(EventId(2))),
-            RowKey::Event(EventId(3)),
-        ]
-    );
+fn a_model_change_and_a_left_out_line_are_their_own_notices_between_messages() {
+    for (kind, notice) in [
+        (
+            PageEventKind::ModelChanged { choice: None },
+            Notice::ModelChanged,
+        ),
+        (PageEventKind::TurnsLeftOut, Notice::TurnsLeftOut),
+    ] {
+        let mut threads = open();
+        let mut chat = ChatRows::default();
+        let (id, _) = request(&mut threads);
+        let line = PageEvent {
+            kind,
+            text: String::new(),
+            ..event(2, 0)
+        };
+        page(&mut threads, id, vec![event(3, 1), line, event(1, 1)], None);
+        update(&mut chat, &threads);
+        assert_eq!(
+            keys(&chat),
+            [
+                RowKey::Day(Day(1)),
+                RowKey::Event(EventId(1)),
+                RowKey::Notice(notice, Some(EventId(2))),
+                RowKey::Event(EventId(3)),
+            ]
+        );
+    }
 }
 
 /// Kumo's note that the user's turn stopped a task is its own notice, keyed by its event, between

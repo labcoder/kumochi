@@ -60,6 +60,15 @@ fn task_on(scratch: &Scratch, connection: ConnectionKind) -> Store {
     store
         .begin_turn(TASK, None, RunId(2), "second ask")
         .expect("turn");
+    if connection == ConnectionKind::LocalChat {
+        store
+            .conn_for_tests()
+            .execute(
+                "UPDATE runs SET cloud = 0, local_tag = x'0000000000000007' WHERE id = 2",
+                [],
+            )
+            .expect("stored for the server");
+    }
     store
 }
 

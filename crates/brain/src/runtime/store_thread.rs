@@ -17,7 +17,8 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use kumochi_protocol::message::{
-    ConnectionKind, Deleted, ErrorKey, HeldScreen, RunId, SceneId, ThreadId, UserError,
+    ConnectionKind, Deleted, ErrorKey, HeldScreen, LocalModelId, ModelChoice, ModelSlug, RunId,
+    SceneId, ThreadId, UserError,
 };
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::{oneshot, watch};
@@ -1047,20 +1048,17 @@ fn serve_op(
             Ok(
                 match turn_route(store, thread, local_default, local, screen)? {
                     Err(reason) => Input::TurnRefused { run, reason },
-                    Ok(Some(local)) => {
-                        let slug = named(local.endpoint, &local.model).slug;
-                        let (tag, endpoint, model) = (
-                            ConnectionTag(local.tag),
-                            local.endpoint.to_string(),
-                            local.model,
-                        );
-                        let claim = LocalClaim {
-                            tag,
-                            endpoint: &endpoint,
-                            model: &model,
-                            slug: &slug,
-                        };
-                        match store.begin_local_turn(thread, claim, run, &text, screen)? {
+                    Ok(local) => {
+                        let title = title.as_deref();
+                        let local = local.as_ref().map(LocalTurn::claim);
+                        match store.begin_routed_turn(
+                            (thread, title),
+                            run,
+                            &text,
+                            screen,
+                            replaced,
+                            local,
+                        )? {
                             LocalBind::Bound => Input::TurnStored { run },
                             LocalBind::Moved => Input::TurnRefused {
                                 run,
@@ -1076,11 +1074,6 @@ fn serve_op(
                             },
                         }
                     }
-                    Ok(None) => {
-                        let title = title.as_deref();
-                        store.begin_turn_replacing(thread, title, run, &text, screen, replaced)?;
-                        Input::TurnStored { run }
-                    }
                 },
             )
         }),
@@ -1095,22 +1088,7 @@ fn serve_op(
             let reason = match turn_route(store, thread, local_default, local, None)? {
                 Err(reason) => reason,
                 Ok(local) => {
-                    let local = local.map(|local| {
-                        (
-                            ConnectionTag(local.tag),
-                            local.endpoint.to_string(),
-                            named(local.endpoint, &local.model).slug,
-                            local.model,
-                        )
-                    });
-                    let claim = local
-                        .as_ref()
-                        .map(|(tag, endpoint, slug, model)| LocalClaim {
-                            tag: *tag,
-                            endpoint,
-                            model,
-                            slug,
-                        });
+                    let claim = local.as_ref().map(LocalTurn::claim);
                     match store.begin_repeat(thread, run, event, how, claim, replaced)? {
                         Begun::Stored => return Ok(Input::TurnStored { run }),
                         Begun::Unrepeatable => ErrorKey::NotRepeatable.into(),
@@ -1257,29 +1235,58 @@ fn picture_unavailable(screen: Option<HeldScreen>) -> ErrorKey {
     }
 }
 
-/// Where a turn of `thread` is stored: bound to the local server `local` names, on the saved
-/// route, or refused. A local task's turn is kept only bound to the server it arrived under, and
-/// with a picture only when it was taken for that server, which takes pictures; a screen that
-/// went as not included is kept as it is. One that inherits a local default, or a default that
-/// can't be read and may name it, never.
+/// A turn for a model on this computer: the server it arrived under, and the local default a
+/// thread with no choice of its own follows.
+struct LocalTurn {
+    tag: ConnectionTag,
+    endpoint: String,
+    slug: ModelSlug,
+    model: LocalModelId,
+    default: Option<ModelChoice>,
+}
+
+impl LocalTurn {
+    fn claim(&self) -> LocalClaim<'_> {
+        LocalClaim {
+            tag: self.tag,
+            endpoint: &self.endpoint,
+            model: &self.model,
+            slug: &self.slug,
+            default: self.default.as_ref(),
+        }
+    }
+}
+
+/// Who a turn of `thread` is stored for: the local server `local` names, the cloud with none, or
+/// nobody, with why. The thread's own choice says which, else the default. A local turn is kept
+/// only for the server it arrived under, and with a picture only when it was taken for that
+/// server, which takes pictures; a screen that went as not included is kept as it is. Under a
+/// default that can't be used and may name a local model, no turn is stored.
 fn turn_route(
     store: &Store,
     thread: ThreadId,
     local_default: DefaultIntent,
     local: Result<LocalArrival, UserError>,
     screen: Option<HeldScreen>,
-) -> Result<Result<Option<LocalArrival>, UserError>, StoreError> {
-    Ok(match (store.saved_route(thread)?, local_default) {
-        (Some(ConnectionKind::LocalChat), _) => match local {
-            Err(reason) => Err(reason),
-            Ok(local) if screen.is_some_and(HeldScreen::is_picture) && !local.screen => {
-                Err(picture_unavailable(screen).into())
-            }
-            Ok(local) => Ok(Some(local)),
-        },
-        (None, DefaultIntent::Local) => Err(ErrorKey::LocalOff.into()),
-        (None, DefaultIntent::Unknown) => Err(ErrorKey::ConfigUnreadable.into()),
-        _ => Ok(None),
+) -> Result<Result<Option<LocalTurn>, UserError>, StoreError> {
+    let default = match (store.saved_route(thread)?, local_default) {
+        (Some(ConnectionKind::LocalChat), _) => None,
+        (None, DefaultIntent::Local(choice)) => Some(choice),
+        (None, DefaultIntent::Unknown) => return Ok(Err(ErrorKey::ConfigUnreadable.into())),
+        _ => return Ok(Ok(None)),
+    };
+    Ok(match local {
+        Err(reason) => Err(reason),
+        Ok(local) if screen.is_some_and(HeldScreen::is_picture) && !local.screen => {
+            Err(picture_unavailable(screen).into())
+        }
+        Ok(local) => Ok(Some(LocalTurn {
+            tag: ConnectionTag(local.tag),
+            endpoint: local.endpoint.to_string(),
+            slug: named(local.endpoint, &local.model).slug,
+            model: local.model,
+            default,
+        })),
     })
 }
 

@@ -47,6 +47,7 @@ const PAGE_KINDS: &[(&str, ReadKind)] = &[
     ("task_deleted", |_| Ok(PageEventKind::TaskDeleted)),
     ("model_changed", model_changed_kind),
     ("task_stopped", task_stopped_kind),
+    ("turns_left_out", |_| Ok(PageEventKind::TurnsLeftOut)),
     ("draft", issue_kind),
     ("action", issue_kind),
 ];

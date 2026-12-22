@@ -13,10 +13,10 @@ use crate::platform::{SessionLock, SettingsRead, SettingsWrite};
 use crate::store::choice::StoredChoice;
 use kumochi_protocol::constants::{CONFIG_FILE, DEFAULT_ASSISTANT_NAME};
 use kumochi_protocol::message::{
-    AccountView, AppearanceSettings, AssistantName, DEFAULT_WARN_ON_WORKING_QUIT, DockPosition,
-    ErrorKey, HelpInstructions, MaxFrameRate, MicrophoneId, OnboardingStep, RepoName, RunId,
-    SettingsOp, SettingsView, ShellTuning, ShortcutChord, ShortcutView, SttUnload, ThreadId,
-    UserName,
+    AccountView, AppearanceSettings, AssistantName, ConnectionKind, DEFAULT_WARN_ON_WORKING_QUIT,
+    DockPosition, ErrorKey, HelpInstructions, MaxFrameRate, MicrophoneId, ModelChoice,
+    OnboardingStep, RepoName, RunId, SettingsOp, SettingsView, ShellTuning, ShortcutChord,
+    ShortcutView, SttUnload, ThreadId, UserName,
 };
 use kumochi_protocol::voice::VoicePart;
 use toml::{Table, Value};
@@ -123,15 +123,15 @@ enum Refusal {
     Unreadable,
 }
 
-/// Whether the saved default names the local server.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// What the default says about the local server, for a turn whose thread follows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DefaultIntent {
     /// It names another connection or none, or there's no settings folder.
-    #[default]
     Other,
-    /// It names the local server, however malformed the rest of it is.
-    Local,
-    /// The file exists but couldn't be read, so it may name the local server.
+    /// It's this choice of a model on this computer.
+    Local(ModelChoice),
+    /// It may name the local server but can't be used: the file couldn't be read, or the rest of
+    /// a local default is malformed.
     Unknown,
 }
 
@@ -364,9 +364,21 @@ impl Config {
             .map_or(StoredChoice::Invalid, default_choice_of)
     }
 
-    /// What the saved default says about the local server. A file that couldn't be read may
-    /// name it, so it's [`DefaultIntent::Unknown`], never a guess.
-    pub(crate) fn local_intent(&self) -> DefaultIntent {
+    /// What `choice`, the default a run takes now, says about the local server. A file that
+    /// couldn't be read may name it, so it's [`DefaultIntent::Unknown`], never a guess.
+    pub(crate) fn local_intent(&self, choice: StoredChoice) -> DefaultIntent {
+        if let StoredChoice::Valid {
+            connection: connection @ ConnectionKind::LocalChat,
+            model,
+            effort: Some(effort),
+        } = choice
+        {
+            return DefaultIntent::Local(ModelChoice {
+                model,
+                effort,
+                connection,
+            });
+        }
         match &self.table {
             Err(Refusal::Unreadable) => DefaultIntent::Unknown,
             Ok(table)
@@ -376,7 +388,7 @@ impl Config {
                     .and_then(Value::as_str)
                     == Some("LocalChat") =>
             {
-                DefaultIntent::Local
+                DefaultIntent::Unknown
             }
             Err(Refusal::NoHome) | Ok(_) => DefaultIntent::Other,
         }

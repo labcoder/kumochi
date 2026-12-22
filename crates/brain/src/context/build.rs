@@ -17,12 +17,14 @@ use crate::connections::facts::{self, Replay};
 use crate::dispatch::ToolOutput;
 use crate::engines::anthropic::encode::{KeyHistory, ToolUse};
 use crate::engines::{CallId, Opaque};
+use crate::store::Reader;
 use crate::store::StoreError;
 use crate::store::context::Snapshot;
 
 const INSTRUCTIONS: &str = include_str!("../../prompts/instructions.md");
 const REPAIR_NOTES: &str = include_str!("../../prompts/repair-notes.md");
 const KUMO_ROLE: &str = include_str!("../../prompts/kumo.md");
+const KUMO_LOCAL_ROLE: &str = include_str!("../../prompts/kumo-local.md");
 const TASK_ROLE: &str = include_str!("../../prompts/task.md");
 const HELP: &str = include_str!("../../prompts/help.md");
 
@@ -75,7 +77,7 @@ fn assemble(
     }
     let summary = supplied.summary;
     let after = summary.as_ref().map(|summary| summary.last);
-    let mut items: Vec<Item> = snapshot.conversation(turn.thread, after, bound)?;
+    let mut items: Vec<Item> = snapshot.conversation(turn.thread, Reader::Cloud, after, bound)?;
     items.extend(
         supplied
             .items
@@ -99,7 +101,11 @@ fn assemble(
         turn.key_results,
         &mut sources,
     )?;
-    append_drawings(&mut current, &supplied.drawings, turn.picture);
+    let drawings = turn
+        .picture
+        .and_then(|recipient| supplied.drawings.line_for(recipient))
+        .unwrap_or_else(|| supplied.drawings.off_screen());
+    append_drawings(&mut current, drawings);
     let unsummarized =
         fixed_bytes(&instructions, &tools) + current.iter().map(item_bytes).sum::<usize>();
     let mut total = unsummarized + summary.iter().map(item_bytes).sum::<usize>();
@@ -166,11 +172,7 @@ fn assemble(
     })
 }
 
-pub(super) fn append_drawings(
-    input: &mut [InputItem],
-    drawings: &crate::drawing::Digest,
-    picture: Option<&PictureRecipient>,
-) {
+pub(super) fn append_drawings(input: &mut [InputItem], drawings: &str) {
     if let Some(text) = input.iter_mut().find_map(|item| match item {
         InputItem::Message {
             role: Role::User,
@@ -179,11 +181,7 @@ pub(super) fn append_drawings(
         _ => None,
     }) {
         text.push_str("\nDrawings on screen: ");
-        text.push_str(
-            picture
-                .and_then(|recipient| drawings.line_for(recipient))
-                .unwrap_or_else(|| drawings.off_screen()),
-        );
+        text.push_str(drawings);
     }
 }
 
@@ -653,6 +651,15 @@ fn quote(
 /// The instructions for `run`: its names, help and role, read once when the run started.
 pub(super) fn instructions(run: &RunSnapshot) -> String {
     let role = match run.origin {
+        // A model on this computer is offered none of the tools for tasks.
+        Origin::Kumo
+            if run
+                .choice
+                .as_ref()
+                .is_some_and(|choice| choice.connection == ConnectionKind::LocalChat) =>
+        {
+            KUMO_LOCAL_ROLE
+        }
         Origin::Kumo => KUMO_ROLE,
         Origin::Task(_) => TASK_ROLE,
     };

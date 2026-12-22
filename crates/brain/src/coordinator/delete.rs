@@ -290,7 +290,7 @@ impl Coordinator {
             thread,
             run,
             repeats,
-            local_default: self.local_default,
+            local_default: crate::config::DefaultIntent::Unknown,
             local: self.local_for(&arrived),
             replaced: None,
         };

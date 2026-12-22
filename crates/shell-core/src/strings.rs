@@ -458,6 +458,7 @@ texts! {
     ModelChanged => "model-changed",
     ModelChangedDefault => "model-changed-default",
     ModelChangedLocal => "model-changed-local",
+    ChatTurnsLeftOut => "chat-turns-left-out",
     EffortLow => "effort-low",
     EffortMedium => "effort-medium",
     EffortHigh => "effort-high",

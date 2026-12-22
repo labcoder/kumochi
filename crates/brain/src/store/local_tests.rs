@@ -45,6 +45,7 @@ fn claim(tag: ConnectionTag) -> LocalClaim<'static> {
         endpoint: "127.0.0.1:1",
         model: &MODEL,
         slug: &CHOSEN,
+        default: None,
     }
 }
 
@@ -143,9 +144,9 @@ fn the_largest_tag_round_trips() {
     assert_eq!(tag_of(store.conn_for_tests(), 2), Some(vec![0xff; 8]));
 }
 
-/// The zero tag, a cloud task, the main thread and a missing thread bind and store nothing.
+/// The zero tag, a cloud task, Kumo's chat with no local choice and a missing thread store nothing.
 #[test]
-fn only_a_local_task_and_a_real_tag_bind() {
+fn only_a_local_choice_and_a_real_tag_take_a_local_turn() {
     let scratch = Scratch::new("local-bind-refused");
     let mut store = opened(&scratch);
     fresh(store.conn_for_tests(), 2, "local_chat");
@@ -156,14 +157,6 @@ fn only_a_local_task_and_a_real_tag_bind() {
             row.get(0)
         })
         .expect("main");
-    store
-        .conn_for_tests()
-        .execute(
-            "UPDATE threads SET model = 'local-model', effort = 'low', connection = 'local_chat'
-             WHERE id = ?1",
-            [main],
-        )
-        .expect("a main thread saved local");
     let main = ThreadId(u64::try_from(main).expect("positive"));
     for (thread, tag) in [
         (ThreadId(2), ConnectionTag(0)),
@@ -325,6 +318,7 @@ fn claim_on(tag: ConnectionTag, endpoint: &'static str) -> LocalClaim<'static> {
         endpoint,
         model: &MODEL,
         slug: &CHOSEN,
+        default: None,
     }
 }
 
@@ -548,4 +542,129 @@ fn an_unreadable_tag_table_refuses_and_writes_nothing() {
     assert_eq!(tag_of(conn, 2), None);
     assert_eq!(count(conn, "SELECT count(*) FROM runs"), 0);
     assert_eq!(count(conn, "SELECT count(*) FROM events"), 0);
+}
+
+/// A thread that follows a local default takes a turn for that model. A task is then that model's
+/// for good, choice and tag; Kumo's chat keeps following the default, and only its turn is marked.
+#[test]
+fn a_turn_under_a_local_default_keeps_a_task_and_only_marks_kumos_chat() {
+    use kumochi_protocol::message::{ConnectionKind, Effort, ModelChoice};
+
+    let scratch = Scratch::new("local-bind-default");
+    let mut store = opened(&scratch);
+    let main = store.main_thread().expect("main");
+    let default = ModelChoice {
+        model: CHOSEN.clone(),
+        effort: Effort::Low,
+        connection: ConnectionKind::LocalChat,
+    };
+    let own = LocalClaim {
+        default: Some(&default),
+        ..claim(ConnectionTag(7))
+    };
+    let elsewhere = ModelSlug::new("local-other").expect("slug");
+    let other = LocalClaim {
+        slug: &elsewhere,
+        ..own
+    };
+    let task = ThreadId(main.0 + 1);
+    let mut begin = |thread, title, run, local| {
+        store
+            .begin_routed_turn((thread, title), RunId(run), "said", None, None, Some(local))
+            .expect("answered")
+    };
+    assert_eq!(begin(task, Some("new"), 1, other), LocalBind::Unlisted);
+    assert_eq!(
+        begin(task, Some("new"), 1, claim(ConnectionTag(7))),
+        LocalBind::Refused,
+        "nothing says it's local"
+    );
+    assert_eq!(begin(task, Some("new"), 1, own), LocalBind::Bound);
+    assert_eq!(begin(main, None, 2, own), LocalBind::Bound);
+    let conn = store.conn_for_tests();
+    let row = |id: ThreadId| -> (Option<String>, Option<String>, Option<Vec<u8>>, i64) {
+        conn.query_row(
+            "SELECT connection, model, local_tag, model_choice_rev FROM threads WHERE id = ?1",
+            [id.0.cast_signed()],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .expect("the thread")
+    };
+    let tag = 7_u64.to_be_bytes().to_vec();
+    assert_eq!(
+        row(task),
+        (
+            Some("local_chat".to_owned()),
+            Some("local-model".to_owned()),
+            Some(tag.clone()),
+            1
+        )
+    );
+    assert_eq!(row(main), (None, None, None, 0));
+    let marked: Vec<(bool, Option<Vec<u8>>)> = conn
+        .prepare("SELECT cloud, local_tag FROM runs ORDER BY id")
+        .expect("prepared")
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .expect("read")
+        .collect::<Result<_, _>>()
+        .expect("rows");
+    assert_eq!(marked, [(false, Some(tag.clone())), (false, Some(tag))]);
+}
+
+/// The chat says turns were left out once, where a model that isn't sent them first answers.
+#[test]
+fn the_chat_says_once_where_turns_were_left_out() {
+    use kumochi_protocol::message::{ConnectionKind, Effort, ModelChoice};
+
+    let scratch = Scratch::new("local-left-out");
+    let mut store = opened(&scratch);
+    let main = store.main_thread().expect("main");
+    let default = ModelChoice {
+        model: CHOSEN.clone(),
+        effort: Effort::Low,
+        connection: ConnectionKind::LocalChat,
+    };
+    let at = |tag, endpoint| LocalClaim {
+        default: Some(&default),
+        ..claim_on(ConnectionTag(tag), endpoint)
+    };
+    let (one, two) = (at(7, "127.0.0.1:1"), at(9, "127.0.0.1:2"));
+    for (run, local, line) in [
+        (1, None, false),
+        (2, Some(one), false),
+        (3, Some(one), false),
+        (4, None, true),
+        (5, None, false),
+        (6, Some(two), false),
+        (7, Some(one), true),
+        (8, None, true),
+    ] {
+        let lines = |store: &Store| {
+            count(
+                store.conn_for_tests(),
+                "SELECT count(*) FROM events WHERE kind = 'turns_left_out'",
+            )
+        };
+        let before = lines(&store);
+        assert_eq!(
+            store
+                .begin_routed_turn((main, None), RunId(run), "said", None, None, local)
+                .expect("stored"),
+            LocalBind::Bound
+        );
+        assert_eq!(lines(&store) - before, i64::from(line), "run {run}");
+    }
+    let newest: Vec<String> = store
+        .conn_for_tests()
+        .prepare("SELECT kind FROM events ORDER BY id DESC LIMIT 2")
+        .expect("prepared")
+        .query_map([], |row| row.get(0))
+        .expect("read")
+        .collect::<Result<_, _>>()
+        .expect("rows");
+    assert_eq!(
+        newest,
+        ["user", "turns_left_out"],
+        "it comes before the turn"
+    );
 }

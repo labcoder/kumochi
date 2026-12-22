@@ -7,7 +7,7 @@
 //! [`LOCAL_CHAT`]: kumochi_protocol::constants::LOCAL_CHAT
 
 use kumochi_protocol::message::{
-    ConnectionKind, ErrorKey, LocalModelId, MAX_MODEL_NAME_CHARS, ModelInfo, ModelName,
+    ConnectionKind, ErrorKey, LocalModelId, MAX_MODEL_NAME_CHARS, ModelInfo, ModelName, ModelSlug,
 };
 use tokio::task::JoinHandle;
 
@@ -114,6 +114,9 @@ struct LocalCheck {
 #[derive(Debug, Default)]
 pub(super) struct Local {
     pub(super) server: Option<LocalServer>,
+    /// What a choice of the saved server names it by, whether or not it answers now; none while
+    /// no server is saved at an address this build allows.
+    pub(super) slug: Option<ModelSlug>,
     check: Option<LocalCheck>,
     generation: u64,
 }
@@ -201,6 +204,9 @@ impl Brain {
     ) -> Result<(), Full> {
         self.local.cancel_check();
         self.local.generation += 1;
+        self.local.slug = saved
+            .as_ref()
+            .map(|saved| named(saved.endpoint, &saved.model).slug);
         let Some(saved) = saved else {
             self.local.retire();
             return self.report_local(Availability::Unavailable(ErrorKey::LocalOff.into()), link);
@@ -325,6 +331,9 @@ impl Brain {
         server: Option<(LoopbackEndpoint, LocalModelId)>,
     ) -> Result<(), Full> {
         self.local.retire();
+        self.local.slug = server
+            .as_ref()
+            .map(|(endpoint, model)| named(*endpoint, model).slug);
         let Some((endpoint, model)) = server else {
             return self.report_local(Availability::Unavailable(ErrorKey::LocalOff.into()), None);
         };

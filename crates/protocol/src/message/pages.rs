@@ -383,6 +383,9 @@ pub enum PageEventKind {
         /// Its run that the turn replaced.
         run: RunId,
     },
+    /// The turn after it doesn't carry the ones just before it, which were for a model on this
+    /// computer. Appended.
+    TurnsLeftOut,
 }
 
 /// How a failed user turn may be sent again, from the delivery its run recorded.
@@ -706,6 +709,13 @@ mod tests {
     }
 
     #[test]
+    fn a_left_out_line_appends_its_tag() {
+        let line = PageEventKind::TurnsLeftOut;
+        assert_eq!(postcard::to_allocvec(&line).expect("line"), [15]);
+        assert_eq!(postcard::from_bytes::<PageEventKind>(&[15]), Ok(line));
+    }
+
+    #[test]
     fn a_stopped_tasks_note_appends_its_tag_and_round_trips_in_a_page() {
         use crate::frame::{self, Pipe};
 
@@ -741,7 +751,7 @@ mod tests {
     /// shell older than a kind's tag does with that tag.
     #[test]
     fn a_kind_tag_the_reader_doesnt_know_fails_its_decode() {
-        for bytes in [&[15][..], &[15, 0xac, 0x02, 7]] {
+        for bytes in [&[16][..], &[16, 0xac, 0x02, 7]] {
             assert_eq!(
                 postcard::from_bytes::<PageEventKind>(bytes),
                 Err(postcard::Error::SerdeDeCustom)

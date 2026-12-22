@@ -177,6 +177,8 @@ pub enum Notice {
     ModelChanged,
     /// Kumo's note that the user's turn in its chat stopped a working task.
     TaskStopped,
+    /// The next turn leaves out the ones before it, which were for a model on this computer.
+    TurnsLeftOut,
     Screen,
 }
 
@@ -748,6 +750,12 @@ fn project_event(
         PageEventKind::TaskStopped { .. } => {
             return Some((
                 RowKey::Notice(Notice::TaskStopped, Some(event.id)),
+                Row::Notice,
+            ));
+        }
+        PageEventKind::TurnsLeftOut => {
+            return Some((
+                RowKey::Notice(Notice::TurnsLeftOut, Some(event.id)),
                 Row::Notice,
             ));
         }

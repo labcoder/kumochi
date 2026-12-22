@@ -129,7 +129,7 @@ fn an_ask_starts_a_run_in_the_scenes_thread_with_the_parts_text_and_the_shell_fo
                 run: ASKED,
                 text: text.into(),
                 screen: None,
-                local_default: crate::config::DefaultIntent::Other,
+                local_default: crate::config::DefaultIntent::Unknown,
                 local: Err(crate::coordinator::model_unavailable()),
                 replaced: None,
                 generation: None,

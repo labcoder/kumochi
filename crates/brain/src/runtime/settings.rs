@@ -330,11 +330,10 @@ impl Brain {
                 };
                 *choice = repaired;
             }
-            // No build serves a local server yet, so none is saved as the default, and one saved by
-            // hand stays: a turn typed under it then never meets another route at the store.
+            // Only the saved server's own model is a local default; a shipped build has none.
             if let Change::User(SettingsOp::SetDefaultModel(choice)) = &change
-                && (choice.connection == kumochi_protocol::message::ConnectionKind::LocalChat
-                    || self.config.local_intent() == crate::config::DefaultIntent::Local)
+                && choice.connection == kumochi_protocol::message::ConnectionKind::LocalChat
+                && self.local.slug.as_ref() != Some(&choice.model)
             {
                 self.settled(
                     epoch,

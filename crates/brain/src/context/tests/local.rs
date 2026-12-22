@@ -37,6 +37,30 @@ fn bind(world: &World, thread: ThreadId, tag: Option<&[u8]>) {
         .expect("bound");
 }
 
+/// Marks `run` as one stored for the server whose tag the test runs carry.
+fn mark_local(world: &World, run: RunId, tag: u64) {
+    world
+        .store
+        .conn_for_tests()
+        .execute(
+            "UPDATE runs SET cloud = 0, local_tag = ?2 WHERE id = ?1",
+            rusqlite::params![i64::try_from(run.0).expect("small"), tag.to_be_bytes()],
+        )
+        .expect("marked");
+}
+
+/// [`World::run`] in `thread` for that server.
+fn local_run(
+    world: &mut World,
+    thread: ThreadId,
+    ask: &str,
+    reply: Option<&str>,
+) -> (ThreadId, RunId) {
+    let (thread, run) = world.run(Some(thread), ask, reply);
+    mark_local(world, run, 7);
+    (thread, run)
+}
+
 fn local_snapshot(task: ThreadId) -> RunSnapshot {
     RunSnapshot {
         choice: Some(local()),
@@ -82,7 +106,7 @@ fn a_local_task_sends_its_own_turns_and_answers_alone() {
     let mut world = world("ctx-local");
     let (task, _) = world.run(None, "first ask", Some("first answer"));
     on_local(&mut world, task);
-    let (_, current) = world.run(Some(task), "second ask", None);
+    let (_, current) = local_run(&mut world, task, "second ask", None);
     let run = local_snapshot(task);
     let built = built(&world, &run, (task, current), BOUND).expect("built");
     assert_eq!(
@@ -95,8 +119,17 @@ fn a_local_task_sends_its_own_turns_and_answers_alone() {
     );
     assert_eq!(built.request.choice, Some(local()));
     assert_eq!(built.sources, vec![task]);
+    let (other, asked) = world.run(None, "cloud ask", None);
     let cloud = world
-        .build(&run, (task, current), Supplied::default(), BOUND)
+        .build(
+            &RunSnapshot {
+                origin: Origin::Task(other),
+                ..run
+            },
+            (other, asked),
+            Supplied::default(),
+            BOUND,
+        )
         .expect("the cloud build");
     assert_eq!(built.request.instructions, cloud.request.instructions);
 }
@@ -110,6 +143,7 @@ fn after_a_local_round(world: &mut World, task: ThreadId, output: ToolOutput) ->
         .store
         .begin_turn(task, None, drawn, "draw a box")
         .expect("turn");
+    mark_local(world, drawn, 7);
     let call = br#"{"id":"call_0","type":"function","function":{"name":"draw","arguments":"{}"}}"#;
     world
         .store
@@ -137,7 +171,7 @@ fn after_a_local_round(world: &mut World, task: ThreadId, output: ToolOutput) ->
             RunEnd::Done,
         )
         .expect("ended");
-    world.run(Some(task), "next", None).1
+    local_run(world, task, "next", None).1
 }
 
 /// A local task's own stored round replays as its call and result between the round's text, and
@@ -273,6 +307,7 @@ fn a_local_task_holding_what_it_cannot_carry_builds_nothing() {
             .store
             .begin_turn(task, None, drawn, "draw")
             .expect("turn");
+        mark_local(&world, drawn, 7);
         world
             .store
             .end_run(
@@ -286,7 +321,7 @@ fn a_local_task_holding_what_it_cannot_carry_builds_nothing() {
                 RunEnd::Done,
             )
             .expect("ended");
-        let (_, next) = world.run(Some(task), "next", None);
+        let (_, next) = local_run(&mut world, task, "next", None);
         assert!(
             matches!(
                 built(&world, &local_snapshot(task), (task, next), BOUND),
@@ -322,14 +357,90 @@ fn only_a_live_task_on_its_own_local_route_builds() {
             Err(BuildError::Unbound)
         ));
     }
-    on_local(&mut world, main);
-    let (_, kumo) = world.run(Some(main), "ask", None);
-    let mut run = local_snapshot(main);
-    run.origin = Origin::Kumo;
+    // Kumo's chat needs no choice of its own, but a turn stored for the cloud isn't a local
+    // model's to answer, and no task's run builds from it.
+    let kumo = RunSnapshot {
+        origin: Origin::Kumo,
+        ..local_snapshot(main)
+    };
+    let (_, cloud) = world.run(Some(main), "ask", None);
     assert!(matches!(
-        built(&world, &run, (main, kumo), BOUND),
+        built(&world, &kumo, (main, cloud), BOUND),
+        Err(BuildError::NoTurn)
+    ));
+    let (_, own) = local_run(&mut world, main, "ask", None);
+    assert!(built(&world, &kumo, (main, own), BOUND).is_ok());
+    assert!(matches!(
+        built(&world, &local_snapshot(main), (main, own), BOUND),
         Err(BuildError::Origin)
     ));
+}
+
+/// In Kumo's chat a local model reads its own turns and what was said in the cloud's, a cloud
+/// model reads the cloud's alone, and neither reads another server's or one of unknown origin.
+#[test]
+fn each_model_reads_only_the_turns_it_may() {
+    let mut world = world("ctx-local-readers");
+    let main = world.main;
+    world.run(Some(main), "cloud ask", Some("cloud answer"));
+    local_run(&mut world, main, "local ask", Some("local answer"));
+    let (_, other) = world.run(Some(main), "other ask", Some("other answer"));
+    mark_local(&world, other, 9);
+    let (_, unknown) = world.run(Some(main), "unknown ask", Some("unknown answer"));
+    world
+        .store
+        .conn_for_tests()
+        .execute(
+            "UPDATE runs SET cloud = 0 WHERE id = ?1",
+            [unknown.0.cast_signed()],
+        )
+        .expect("unmarked");
+    let kumo = RunSnapshot {
+        origin: Origin::Kumo,
+        ..local_snapshot(main)
+    };
+    let (_, current) = local_run(&mut world, main, "now local", None);
+    assert_eq!(
+        built(&world, &kumo, (main, current), BOUND)
+            .expect("built")
+            .request
+            .input,
+        vec![
+            message(Role::User, "cloud ask"),
+            message(Role::Assistant, "cloud answer"),
+            message(Role::User, "local ask"),
+            message(Role::Assistant, "local answer"),
+            asked("now local"),
+        ]
+    );
+    let (_, current) = world.run(Some(main), "now cloud", None);
+    let cloud = world
+        .build(
+            &snapshot(Origin::Kumo, None),
+            (main, current),
+            Supplied::default(),
+            BOUND,
+        )
+        .expect("built");
+    let sent = format!(
+        "{:?}",
+        cloud.request.input.iter().map(said).collect::<Vec<_>>()
+    );
+    assert!(
+        sent.contains("cloud answer") && sent.contains("now cloud"),
+        "{sent}"
+    );
+    for kept in ["local ask", "local answer", "now local", "other", "unknown"] {
+        assert!(!sent.contains(kept), "{kept}: {sent}");
+    }
+}
+
+/// What a message item says; the store's own Debug never prints it.
+fn said(item: &InputItem) -> String {
+    match item {
+        InputItem::Message { text, .. } => text.clone(),
+        _ => String::new(),
+    }
 }
 
 /// Only the current turn says which drawings are on screen, as the cloud build's does. Mutation:
@@ -339,7 +450,7 @@ fn only_the_current_turn_says_which_drawings_are_on_screen() {
     let mut world = world("ctx-local-drawings");
     let (task, _) = world.run(None, "first ask", Some("first answer"));
     on_local(&mut world, task);
-    let (_, current) = world.run(Some(task), "second ask", None);
+    let (_, current) = local_run(&mut world, task, "second ask", None);
     let on_screen = crate::drawing::Digest::of(r#"[{"begin":{"name":"box"},"objects":[]}]"#);
     let built = drawn(
         &world,
@@ -368,7 +479,7 @@ fn older_runs_go_first_and_an_oversized_turn_has_no_room() {
     let mut world = world("ctx-local-bound");
     let (task, _) = world.run(None, "older", Some("older answer"));
     on_local(&mut world, task);
-    let (_, current) = world.run(Some(task), "current", None);
+    let (_, current) = local_run(&mut world, task, "current", None);
     let run = local_snapshot(task);
     let whole = crate::context::bound::request_bytes(
         &built(&world, &run, (task, current), BOUND)
@@ -391,8 +502,8 @@ fn no_older_run_is_kept_past_one_that_did_not_fit() {
     let mut world = world("ctx-local-gap");
     let (task, _) = world.run(None, "oldest", Some("oldest answer"));
     on_local(&mut world, task);
-    world.run(Some(task), &"x".repeat(4096), None);
-    let (_, current) = world.run(Some(task), "current", None);
+    local_run(&mut world, task, &"x".repeat(4096), None);
+    let (_, current) = local_run(&mut world, task, "current", None);
     let run = local_snapshot(task);
     let whole = crate::context::bound::request_bytes(
         &built(&world, &run, (task, current), BOUND)
@@ -418,7 +529,7 @@ fn a_local_task_builds_only_for_the_server_it_is_bound_to() {
     let mut world = world("ctx-local-bound");
     let (task, _) = world.run(None, "first ask", Some("first answer"));
     on_local(&mut world, task);
-    let (_, current) = world.run(Some(task), "second ask", None);
+    let (_, current) = local_run(&mut world, task, "second ask", None);
     let at = |tag| RunSnapshot {
         connection: ConnectionTag(tag),
         ..local_snapshot(task)

@@ -501,7 +501,6 @@ impl Brain {
         let drawing_scenes = store.drawing_scenes();
         let mut coordinator = Coordinator::new(main_thread, last_thread, last_run, scenes);
         coordinator.tuning = config.run_tuning();
-        coordinator.local_default = config.local_intent();
         coordinator.configure_drawing(config.drawing_tuning());
         let recovery_clears = coordinator.restore_drawings(drawing_scenes);
         // The accounts go back with the error, so their owner can still close them.
@@ -1960,10 +1959,14 @@ impl Brain {
         });
     }
 
-    /// Seeds a build, or a job's read with the names and default model now and the compaction
-    /// threshold.
+    /// Seeds a turn's write with the default now, a build, or a job's read with the names and
+    /// default model now and the compaction threshold.
     fn seed_op(&self, op: &mut StoreOp) {
         match op {
+            StoreOp::BeginTurn { local_default, .. }
+            | StoreOp::BeginRepeat { local_default, .. } => {
+                *local_default = self.config.local_intent(self.default_choice());
+            }
             StoreOp::BuildContext(build) => self.seed(build),
             StoreOp::ReadJob(read) => {
                 read.snapshot = Some(self.snapshot(read.origin));
@@ -2013,11 +2016,32 @@ impl Brain {
         }
     }
 
+    /// The default a run takes: the one the settings save, else, with no `ChatGPT` account to
+    /// choose one, the saved model on this computer.
+    pub(super) fn default_choice(&self) -> crate::store::choice::StoredChoice {
+        use crate::store::choice::StoredChoice;
+        match (self.config.default_choice(), &self.local.slug) {
+            (StoredChoice::Absent, Some(slug))
+                if matches!(
+                    self.account.view(),
+                    kumochi_protocol::message::AccountView::SignedOut { .. }
+                ) =>
+            {
+                StoredChoice::Valid {
+                    connection: ConnectionKind::LocalChat,
+                    model: slug.clone(),
+                    effort: Some(kumochi_protocol::message::Effort::Low),
+                }
+            }
+            (saved, _) => saved,
+        }
+    }
+
     /// What a run's first build, or a job's read, takes: the names and default model now.
     fn snapshot(&self, origin: Origin) -> RunSnapshot {
         let view = self.config.view();
         // An invalid default runs nothing: with no choice, a run's model check refuses it.
-        let choice = match self.config.default_choice() {
+        let choice = match self.default_choice() {
             crate::store::choice::StoredChoice::Absent
             | crate::store::choice::StoredChoice::Invalid => None,
             crate::store::choice::StoredChoice::Valid {

@@ -347,6 +347,14 @@ impl RunLedger {
         self.calls > 0 && self.steps == self.refused
     }
 
+    /// Its requests carried protected material for `recipient`; the first one stays.
+    pub(super) fn keep_for(&mut self, recipient: &crate::context::PictureRecipient) {
+        if matches!(self.author, super::Author::Public | super::Author::Local(_)) {
+            let held = std::mem::replace(&mut self.author, super::Author::Unknown);
+            self.author = held.and(super::Author::Private(recipient.clone()));
+        }
+    }
+
     pub(super) const fn untouched(&self) -> bool {
         self.calls == 0 && self.steps == 0
     }

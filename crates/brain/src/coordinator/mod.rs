@@ -1128,9 +1128,6 @@ pub struct Coordinator {
     drawing_held: Vec<(ThreadId, DataToShell, Option<RunId>)>,
     /// Whether `draw` may mark the user's screen: [`crate::drawing::SCREEN_MARKS`].
     screen_marks: crate::drawing::ScreenMarks,
-    /// Whether the saved default names the local server, which no edit changes while no build
-    /// serves it; each turn carries it to the store.
-    pub(crate) local_default: crate::config::DefaultIntent,
     /// `[tuning.runs]`, set once at start.
     pub(crate) tuning: crate::config::tuning::RunTuning,
     /// Never deleted or renamed.
@@ -1251,7 +1248,6 @@ impl Coordinator {
             drawing_held: Vec::new(),
             drawing_reply: None,
             screen_marks: crate::drawing::SCREEN_MARKS,
-            local_default: crate::config::DefaultIntent::Other,
             tuning: crate::config::tuning::RunTuning::default(),
             main_thread,
             last_thread,
@@ -2097,7 +2093,7 @@ impl Coordinator {
                 run,
                 text,
                 screen: screen.as_ref().map(|screen| screen.screen.held()),
-                local_default: self.local_default,
+                local_default: crate::config::DefaultIntent::Unknown,
                 local: local.map(|local| LocalArrival {
                     screen: local_screen(ConnectionTag(local.tag)),
                     ..local
@@ -2109,7 +2105,7 @@ impl Coordinator {
                 thread,
                 run,
                 repeats: (event, how),
-                local_default: self.local_default,
+                local_default: crate::config::DefaultIntent::Unknown,
                 local,
                 replaced,
             },

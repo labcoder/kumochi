@@ -986,6 +986,10 @@ filter skips a stored `task_stopped` row, as it skips any kind a newer brain wro
 than that filter fails the page, as with `model_changed` above. NativeShell draws it as Kumo's line
 ([shell-nsh.md](shell-nsh.md)).
 
+`TurnsLeftOut` (tag 15) is the line before a turn whose model isn't sent the ones just before it,
+which were for a model on this computer ([store.md](store.md#who-a-run-is-for)). It carries nothing.
+The tag is appended like the two above, and NativeShell draws it as a centred caption.
+
 ### Reply speech hints
 
 On queued output, `ReplySpeech { run, spoken: true }` precedes the first text of a spoken

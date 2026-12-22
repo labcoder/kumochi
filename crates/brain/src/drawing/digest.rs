@@ -8,7 +8,7 @@ use kumochi_protocol::message::{SceneId, ThreadId};
 use serde_json::json;
 
 use super::{Author, Drawing, Held, Job};
-use crate::context::PictureRecipient;
+use crate::context::{ConnectionTag, PictureRecipient, Route};
 
 /// One private scene's exact state when a protected digest listed it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -22,13 +22,15 @@ pub(crate) struct PrivateScene {
 /// (first value).
 pub(crate) const DIGEST_CAP: usize = 8 * 1024;
 
-/// One screen-free line and one line for each recipient of a visible screen scene.
+/// One line any model may read, one for each recipient of a visible screen scene, and one for each
+/// local server that drew.
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct Digest {
     #[cfg(test)]
     all: String,
     off_screen: String,
     screens: Vec<(PictureRecipient, String)>,
+    local: Vec<(ConnectionTag, String)>,
 }
 
 impl Default for Digest {
@@ -38,6 +40,7 @@ impl Default for Digest {
             all: "[]".to_owned(),
             off_screen: "[]".to_owned(),
             screens: Vec::new(),
+            local: Vec::new(),
         }
     }
 }
@@ -50,6 +53,15 @@ impl Digest {
 
     pub(crate) fn off_screen(&self) -> &str {
         &self.off_screen
+    }
+
+    /// The line for a run on the local server `tag` names: what it drew, and what any model may
+    /// read.
+    pub(crate) fn line_on(&self, tag: ConnectionTag) -> &str {
+        self.local
+            .iter()
+            .find(|(drew, _)| *drew == tag)
+            .map_or(&self.off_screen, |(_, line)| line)
     }
 
     pub(crate) fn line_for(&self, recipient: &PictureRecipient) -> Option<&str> {
@@ -72,6 +84,7 @@ impl Digest {
             all: line.to_owned(),
             off_screen: line.to_owned(),
             screens: Vec::new(),
+            local: Vec::new(),
         }
     }
 }
@@ -82,6 +95,7 @@ impl fmt::Debug for Digest {
             .screens
             .iter()
             .map(|(_, line)| line.len())
+            .chain(self.local.iter().map(|(_, line)| line.len()))
             .fold(self.off_screen.len(), usize::max);
         write!(f, "Digest {{ bytes: {bytes} }}")
     }
@@ -127,16 +141,29 @@ impl Drawing {
             .filter(|held| held.thread == thread && self.private_visible(held))
             .filter_map(|held| match &held.author {
                 Author::Private(recipient) => Some(recipient),
-                Author::Public | Author::Unknown => None,
+                Author::Public | Author::Local(_) | Author::Unknown => None,
             })
         {
             if !screens.iter().any(|(kept, _)| kept == recipient) {
                 let line = self.line(thread, |held| {
                     public(held)
+                        || matches!(held.author, Author::Local(tag)
+                            if recipient.route == Route::local(tag))
                         || (self.private_visible(held)
                             && matches!(&held.author, Author::Private(held) if held == recipient))
                 });
                 screens.push((recipient.clone(), line));
+            }
+        }
+        let mut local: Vec<(ConnectionTag, String)> = Vec::new();
+        for held in self.scenes.iter().filter(|held| held.thread == thread) {
+            if let Author::Local(tag) = held.author
+                && !local.iter().any(|(kept, _)| *kept == tag)
+            {
+                let line = self.line(thread, |held| {
+                    public(held) || held.author == Author::Local(tag)
+                });
+                local.push((tag, line));
             }
         }
         Digest {
@@ -144,6 +171,7 @@ impl Drawing {
             all: self.line(thread, |_| true),
             off_screen: self.line(thread, public),
             screens,
+            local,
         }
     }
 

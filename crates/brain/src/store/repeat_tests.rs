@@ -184,6 +184,7 @@ fn a_repeat_under_another_servers_tag_is_moved() {
                     endpoint: "127.0.0.1:1",
                     model: &model,
                     slug: &slug,
+                    default: None,
                 }),
                 None
             )
@@ -202,6 +203,7 @@ fn a_repeat_under_another_servers_tag_is_moved() {
                     endpoint: "127.0.0.1:2",
                     model: &model,
                     slug: &slug,
+                    default: None,
                 }),
                 None
             )
@@ -217,6 +219,36 @@ fn a_repeat_under_another_servers_tag_is_moved() {
         runs,
         "nothing was written"
     );
+}
+
+/// Words said to a model on this computer, or to nobody the store can name, are never sent again
+/// to a cloud one, even once Kumo's chat has changed models.
+#[test]
+fn a_local_turn_is_never_repeated_to_the_cloud() {
+    let scratch = Scratch::new("repeat-local-words");
+    let mut store = Store::open(&scratch.db()).expect("store");
+    store.recover().expect("recover");
+    let main = store.main_thread().expect("main");
+    for tag in [Some(7_u64.to_be_bytes().to_vec()), None] {
+        let (_, run) = next(&store);
+        store.begin_turn(main, None, run, WORDS).expect("turn");
+        let event = newest(&store, main);
+        store
+            .end_run(main, run, &[], failure(DeliveryProof::NotSent))
+            .expect("ended");
+        store
+            .conn
+            .execute(
+                "UPDATE runs SET cloud = 0, local_tag = ?1 WHERE id = (SELECT max(id) FROM runs)",
+                [&tag],
+            )
+            .expect("a turn that wasn't the cloud's");
+        assert_eq!(
+            repeat(&mut store, main, event, RepeatHow::TryAgain),
+            Begun::Unrepeatable,
+            "{tag:?}"
+        );
+    }
 }
 
 #[test]
@@ -395,7 +427,7 @@ fn a_repeated_turn_and_its_partial_answer_stay_out_of_the_models_context() {
     );
     let snapshot = Snapshot::begin(&store.conn).expect("snapshot");
     let said: Vec<String> = snapshot
-        .conversation(thread, None, usize::MAX)
+        .conversation(thread, super::Reader::Cloud, None, usize::MAX)
         .expect("conversation")
         .into_iter()
         .map(|item| match item.body {

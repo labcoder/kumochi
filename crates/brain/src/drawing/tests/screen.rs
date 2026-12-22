@@ -1288,3 +1288,75 @@ fn an_overlay_belongs_to_what_its_authors_were_sent() {
     assert_eq!(digest.off_screen(), "[]");
     assert_eq!(digest.recipients().count(), 0);
 }
+
+/// What a model on this computer drew is that server's to read: no cloud line lists it, not even
+/// once a cloud model draws in it too, and another server's line doesn't. Restored, it's no
+/// model's.
+#[test]
+fn a_local_models_drawing_is_read_only_by_its_own_server() {
+    use crate::context::{ConnectionTag, PictureRecipient, Route};
+
+    let cloud = recipient("seen");
+    let (own, other) = (ConnectionTag(7), ConnectionTag(9));
+    let mut drawing = Drawing::default();
+    let mut store = Store::default();
+    let mut draw = |drawing: &mut Drawing, run: u64, scene: &str, object: &str| {
+        store.run(
+            drawing,
+            call(
+                run,
+                &format!("c{run}"),
+                envelope(&begin(scene, "kept_alt"), &[text(object, object)]),
+            ),
+        );
+    };
+    draw(&mut drawing, 1, "public_scene", "public_object");
+    drawing.local_author(RunId(2), own);
+    draw(&mut drawing, 2, "local_scene", "local_object");
+    drawing.author(RunId(3), Some(&cloud));
+    draw(&mut drawing, 3, "seen_scene", "seen_object");
+    let digest = drawing.digest(THREAD);
+    let own_line = digest.line_on(own);
+    assert!(own_line.contains("public_object") && own_line.contains("local_object"));
+    assert!(!own_line.contains("seen_object"));
+    for line in [
+        digest.off_screen(),
+        digest.line_on(other),
+        digest.line_for(&cloud).expect("the recipient's line"),
+    ] {
+        assert!(line.contains("public_object"), "{line}");
+        assert!(
+            !line.contains("local_object") && !line.contains("local_scene"),
+            "{line}"
+        );
+    }
+
+    // The same server's pictured run reads it beside the screen's own.
+    let sees = PictureRecipient {
+        route: Route::local(own),
+        ..recipient("local")
+    };
+    drawing.local_author(RunId(4), own);
+    drawing.author(RunId(4), Some(&sees));
+    draw(&mut drawing, 4, "local_seen", "local_seen_object");
+    let digest = drawing.digest(THREAD);
+    let line = digest.line_for(&sees).expect("its line");
+    assert!(line.contains("local_object") && line.contains("local_seen_object"));
+    assert!(!digest.line_on(own).contains("local_seen_object"));
+
+    draw(&mut drawing, 5, "local_scene", "cloud_later");
+    draw(&mut drawing, 6, "public_scene", "public_later");
+    drawing.local_author(RunId(7), own);
+    draw(&mut drawing, 7, "public_scene", "local_later");
+    let digest = drawing.digest(THREAD);
+    assert!(!digest.off_screen().contains("local_scene"));
+    assert!(
+        !digest.off_screen().contains("public_scene"),
+        "now local too"
+    );
+    assert!(digest.line_on(own).contains("cloud_later"));
+
+    let (recovered, _) = Drawing::recover(store.visible());
+    let digest = recovered.digest(THREAD);
+    assert_eq!((digest.off_screen(), digest.line_on(own)), ("[]", "[]"));
+}

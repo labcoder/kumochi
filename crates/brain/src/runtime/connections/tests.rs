@@ -41,37 +41,51 @@ async fn a_local_choice_is_refused_by_its_own_engine_never_the_default() {
     brain.close().await;
 }
 
-/// No build serves a local server yet, so the brain refuses one as the default, whatever the
-/// shell sends, and starts no write.
+/// A model on this computer is saved as the default only when it's the saved server's own.
 #[tokio::test]
-async fn a_local_default_model_is_refused_and_nothing_is_written() {
+async fn only_the_saved_servers_model_is_kept_as_a_local_default() {
+    use crate::connections::local::endpoint::LoopbackEndpoint;
+    use crate::connections::local::named;
     use crate::runtime::settings::{Change, Queued};
-    use kumochi_protocol::message::{Effort, ModelChoice, ModelSlug, SettingsOp};
-    let scratch = Scratch::new("dormant-local-default");
+    use kumochi_protocol::message::{Effort, LocalModelId, ModelChoice, ModelSlug, SettingsOp};
+    let scratch = Scratch::new("local-default-saved");
     let mut brain = test_support::brain(&scratch, "");
-    let before = brain.config.default_choice();
-    brain.settings_ops.push_back(Queued {
-        change: Change::User(SettingsOp::SetDefaultModel(ModelChoice {
-            connection: ConnectionKind::LocalChat,
-            model: ModelSlug::new("gpt-6-luna").expect("model"),
-            effort: Effort::Low,
-        })),
-        epoch: brain.epoch + 1,
-    });
-    brain.pump_settings(None).expect("pumped");
-    assert!(brain.config_write.is_none(), "no write started");
-    assert!(brain.settings_ops.is_empty());
-    assert_eq!(brain.config.default_choice(), before);
+    let server = LoopbackEndpoint::for_tests("127.0.0.1:9");
+    let id = LocalModelId::new("m").expect("id");
+    let own = named(server, &id).slug;
+    for (serving, model, kept) in [
+        (false, own.clone(), false),
+        (true, ModelSlug::new("local-other").expect("slug"), false),
+        (true, own, true),
+    ] {
+        if serving {
+            brain
+                .set_local_server(Some((server, id.clone())))
+                .expect("serving");
+        }
+        brain.settings_ops.push_back(Queued {
+            change: Change::User(SettingsOp::SetDefaultModel(ModelChoice {
+                connection: ConnectionKind::LocalChat,
+                model: model.clone(),
+                effort: Effort::Low,
+            })),
+            epoch: brain.epoch + 1,
+        });
+        brain.pump_settings(None).expect("pumped");
+        assert_eq!(brain.config_write.is_some(), kept, "{serving} {model:?}");
+        assert!(brain.settings_ops.is_empty());
+    }
     brain.close().await;
 }
 
-/// A local default saved by hand, malformed or not, sets the coordinator's flag from the start,
-/// and no edit in the app replaces it, so a turn typed under it never meets another route.
+/// A malformed local default is unknown, so no turn that follows it is answered elsewhere, and
+/// choosing a cloud model replaces it.
 #[tokio::test]
-async fn a_saved_local_default_is_heard_at_start_and_kept() {
+async fn a_malformed_local_default_is_unknown_until_another_is_chosen() {
+    use crate::config::DefaultIntent;
     use crate::runtime::settings::{Change, Queued};
     use kumochi_protocol::message::{Effort, ModelChoice, ModelSlug, SettingsOp};
-    let scratch = Scratch::new("dormant-local-intent");
+    let scratch = Scratch::new("local-default-malformed");
     std::fs::create_dir_all(scratch.dir()).expect("folder");
     std::fs::write(
         scratch.dir().join(kumochi_protocol::constants::CONFIG_FILE),
@@ -80,11 +94,9 @@ async fn a_saved_local_default_is_heard_at_start_and_kept() {
     .expect("written");
     let mut brain = test_support::brain(&scratch, "");
     assert_eq!(
-        brain.coordinator.local_default,
-        crate::config::DefaultIntent::Local,
-        "read at start"
+        brain.config.local_intent(brain.default_choice()),
+        DefaultIntent::Unknown
     );
-    let before = brain.config.default_choice();
     brain.settings_ops.push_back(Queued {
         change: Change::User(SettingsOp::SetDefaultModel(ModelChoice {
             connection: ConnectionKind::ChatGpt,
@@ -94,12 +106,7 @@ async fn a_saved_local_default_is_heard_at_start_and_kept() {
         epoch: brain.epoch + 1,
     });
     brain.pump_settings(None).expect("pumped");
-    assert!(brain.config_write.is_none(), "no write started");
-    assert_eq!(brain.config.default_choice(), before);
-    assert_eq!(
-        brain.config.local_intent(),
-        crate::config::DefaultIntent::Local
-    );
+    assert!(brain.config_write.is_some(), "the write started");
     brain.close().await;
 }
 

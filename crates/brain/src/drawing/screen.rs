@@ -7,7 +7,7 @@ use kumochi_scene::screen::{ScreenSeen, admit, check_authored_style, stamp, with
 use kumochi_scene::{Begin, Record, Tokenizer, parse_screen_draw_record};
 
 use super::{CallError, Drawing, Output, Pend, Pending, Wait};
-use crate::context::{Geometry, NoCanvas, PictureRecipient};
+use crate::context::{ConnectionTag, Geometry, NoCanvas, PictureRecipient};
 use crate::engines::{DRAW, Opaque};
 
 /// Whether `draw` may mark the user's screen.
@@ -38,10 +38,9 @@ impl Drawing {
         if canvas.is_err() || ledger.canvas != Some(Err(NoCanvas::Changed)) {
             ledger.canvas = Some(canvas);
             if canvas.is_ok()
-                && ledger.author == super::Author::Public
                 && let Some(recipient) = recipient
             {
-                ledger.author = super::Author::Private(recipient.clone());
+                ledger.keep_for(recipient);
             }
         }
     }
@@ -53,9 +52,16 @@ impl Drawing {
         if run > self.closed
             && let Some(recipient) = recipient
         {
+            self.ledger(run).keep_for(recipient);
+        }
+    }
+
+    /// `run` is answered by the local server `tag` names, so what it draws is that server's alone.
+    pub(crate) fn local_author(&mut self, run: RunId, tag: ConnectionTag) {
+        if run > self.closed {
             let ledger = self.ledger(run);
             if ledger.author == super::Author::Public {
-                ledger.author = super::Author::Private(recipient.clone());
+                ledger.author = super::Author::Local(tag);
             }
         }
     }

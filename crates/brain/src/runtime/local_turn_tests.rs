@@ -175,8 +175,7 @@ async fn an_unused_choice_never_reaches_the_model_that_replaced_it() {
     );
     for (name, rest, thread, told) in [
         ("task", "", Some(TASK), ErrorKey::LocalModelGone),
-        // No thread follows a local default yet, whichever server it names.
-        ("default", default.as_str(), None, ErrorKey::LocalOff),
+        ("default", default.as_str(), None, ErrorKey::LocalModelGone),
     ] {
         let scratch = Scratch::new(&format!("local-turn-replaced-{name}"));
         let mut brain = started(&scratch, server, [TWO, ONE], rest);
@@ -193,5 +192,128 @@ async fn an_unused_choice_never_reaches_the_model_that_replaced_it() {
             timeout(QUIET, listener.accept()).await.is_err(),
             "{name}: the model that replaced it was asked"
         );
+    }
+}
+
+/// With no default saved, the server set up here is it while no `ChatGPT` account is there to
+/// choose one; with an account, the default is left for that account to choose.
+#[tokio::test]
+async fn the_saved_server_is_the_default_only_with_no_account() {
+    use crate::connections::vault::fake::FakeStore;
+    use crate::store::choice::StoredChoice;
+    use kumochi_protocol::message::{AccountView, Effort};
+    use std::sync::Arc;
+
+    let server = LoopbackEndpoint::for_tests("127.0.0.1:9");
+    let local = StoredChoice::Valid {
+        connection: ConnectionKind::LocalChat,
+        model: named(server, &id("m")).slug,
+        effort: Some(Effort::Low),
+    };
+    for (signed_in, expected) in [(false, local), (true, StoredChoice::Absent)] {
+        let scratch = Scratch::new(&format!("local-turn-implied-{signed_in}"));
+        let accounts = if signed_in {
+            let offline: crate::runtime::account::HttpFactory =
+                Arc::new(|| Err(crate::connections::http_client::HttpError::Configuration));
+            super::accounts::seeded_on(&scratch, &FakeStore::default(), offline, 4_000_000_000)
+        } else {
+            test_support::accounts(&scratch)
+        };
+        let mut brain = test_support::brain_with(&scratch, "", accounts);
+        brain
+            .set_local_server(Some((server, id("m"))))
+            .expect("serving");
+        assert_eq!(
+            matches!(brain.account.view(), AccountView::SignedIn { .. }),
+            signed_in
+        );
+        assert_eq!(brain.default_choice(), expected, "{signed_in}");
+        brain.close().await;
+    }
+}
+
+/// Kumo's chat and a new task, neither with a choice of its own, are answered by the local model
+/// that is the default, and what each request carries is that server's to read.
+#[tokio::test]
+async fn kumos_chat_and_a_new_task_follow_a_local_default() {
+    const ANSWER: &[u8] =
+        include_bytes!("../../fixtures/local/llama-server-b12774-tool-result-answer.sse");
+    for (name, chat) in [("chat", true), ("task", false)] {
+        let scratch = Scratch::new(&format!("local-turn-default-{name}"));
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let port = listener.local_addr().expect("address").port();
+        let server = LoopbackEndpoint::for_tests(&format!("127.0.0.1:{port}"));
+        let default = format!(
+            "[default_model]\nconnection = \"LocalChat\"\nmodel = \"{}\"\neffort = \"Low\"\n",
+            named(server, &id("m")).slug.as_str()
+        );
+        std::fs::create_dir_all(scratch.dir()).expect("folder");
+        let main = {
+            let mut store = Store::open(&scratch.db()).expect("store");
+            store.recover().expect("recover");
+            store.main_thread().expect("main")
+        };
+        let thread = chat.then_some(main);
+        let mut brain = started(&scratch, server, ["m", "m"], &default);
+        brain
+            .set_local_server(Some((server, id("m"))))
+            .expect("serving");
+        let answering = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.expect("accept");
+            let request = read_request(&mut stream).await;
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n")
+                .await
+                .expect("head");
+            stream.write_all(ANSWER).await.expect("body");
+            String::from_utf8(request).expect("text")
+        });
+        let ((control, data), mut shell) = duplex();
+        let mut tap = Tap::from_env();
+        let client = async {
+            shell.scenes().await;
+            let turn = DataToBrain::TextSubmit {
+                turn: 1,
+                screen: ScreenChoice::None,
+                thread,
+                text: "words".into(),
+            };
+            let turn = frame::encode(&turn, Pipe::Data).expect("encodes");
+            shell.data_out.write_all(&turn).await.expect("sent");
+            loop {
+                match shell.notice().await {
+                    (_, Phase::Done, _) => break,
+                    (_, Phase::Thinking | Phase::Answering, None) => {}
+                    other => panic!("{name}: {other:?}"),
+                }
+            }
+            drop(shell);
+        };
+        let (ended, ()) = tokio::join!(brain.serve(control, data, &mut tap), client);
+        assert_eq!(ended, Ended::Lost);
+        brain.close().await;
+        let request = timeout(PATIENCE, answering)
+            .await
+            .expect("served")
+            .expect("server");
+        assert!(request.contains("words"), "{name}");
+        // Kumo's chat isn't told of task tools it doesn't have here.
+        assert_eq!(
+            request.contains("You can't start, list, search or read the user's tasks."),
+            chat,
+            "{name}"
+        );
+        let store = Store::open(&scratch.db()).expect("reopen");
+        let (cloud, tagged, saved): (bool, bool, Option<String>) = store
+            .conn_for_tests()
+            .query_row(
+                "SELECT r.cloud, r.local_tag IS NOT NULL, t.connection
+                 FROM runs r JOIN threads t ON t.id = r.thread",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .expect("one run");
+        let kept = (!chat).then(|| "local_chat".to_owned());
+        assert_eq!((cloud, tagged, saved), (false, true, kept), "{name}");
     }
 }

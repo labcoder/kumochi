@@ -1,0 +1,299 @@
+//! What was said to a model on this computer, in the requests a cloud model is really sent.
+
+use kumochi_protocol::message::{ConnectionKind, Effort, LocalModelId, ModelChoice, ModelSlug};
+
+use super::*;
+use crate::connections::anthropic::tls;
+use crate::context::{ConnectionTag, Route};
+use crate::dispatch::ToolOutput;
+use crate::engines::{CallId, Opaque};
+use crate::store::{EventKind, LocalBind, LocalClaim, NewEvent, RunEnd};
+
+/// In every word a local model was told or said, and in every word of unknown origin.
+const KEPT: &str = "zqxkept";
+const MAIN: ThreadId = ThreadId(1);
+const LOCAL_TASK: ThreadId = ThreadId(2);
+const CLOUD_TASK: ThreadId = ThreadId(3);
+const UNKNOWN_TASK: ThreadId = ThreadId(4);
+
+fn answered(text: &str) -> [NewEvent<'_>; 1] {
+    [NewEvent {
+        kind: EventKind::AssistantText,
+        text: Some(text),
+        body: None,
+    }]
+}
+
+/// Stores one ended local run in `thread`, with a drawing round, a drawing on screen and an answer.
+fn local_run(store: &mut Store, thread: ThreadId, title: Option<&str>, run: RunId) {
+    let model = LocalModelId::new("m").expect("id");
+    let slug = ModelSlug::new("local-m").expect("slug");
+    let default = ModelChoice {
+        model: slug.clone(),
+        effort: Effort::Low,
+        connection: ConnectionKind::LocalChat,
+    };
+    let tag = ConnectionTag(7);
+    let claim = LocalClaim {
+        tag,
+        endpoint: "127.0.0.1:1",
+        model: &model,
+        slug: &slug,
+        default: Some(&default),
+    };
+    let ask = format!("{KEPT} ask shared");
+    assert_eq!(
+        store
+            .begin_routed_turn((thread, title), run, &ask, None, None, Some(claim))
+            .expect("stored"),
+        LocalBind::Bound
+    );
+    let call = json!({"id":"call_0","type":"function",
+        "function":{"name":"draw","arguments":format!("{{\"{KEPT}\":1}}")}});
+    store
+        .append_round(
+            (thread, run),
+            Route::local(tag),
+            Some(&format!("{KEPT} round")),
+            &[Opaque::new(call.to_string().into_bytes()).expect("small")],
+            &[(
+                CallId::new("call_0").expect("call"),
+                ToolOutput::Text(format!("{KEPT} result")),
+            )],
+        )
+        .expect("a round");
+    let header = serde_json::from_value(json!({
+        "begin":{"v":1,"scene":format!("{KEPT}-scene-{}", run.0),"surface":"overlay","alt":KEPT},
+        "layout_version":2
+    }))
+    .expect("header");
+    let Ok(kumochi_scene::Record::Step(step)) = kumochi_scene::parse_record(
+        br#"{"step":{"id":"first","put":[{"text":{"id":"zqxkept-text","at":[0,0],"text":"zqxkept"}}]}}"#,
+    ) else {
+        panic!("a step")
+    };
+    store
+        .drawing_write(&crate::drawing::Write::Step {
+            thread,
+            run,
+            target: crate::drawing::Target::New(header),
+            clear: Vec::new(),
+            revision: 1,
+            layout_version: 2,
+            step: Arc::new(step),
+            protected: true,
+        })
+        .expect("a drawing");
+    let said = format!("{KEPT} answer shared");
+    store
+        .end_run(thread, run, &answered(&said), RunEnd::Done)
+        .expect("ended");
+}
+
+fn cloud_run(store: &mut Store, thread: ThreadId, title: Option<&str>, run: RunId, words: &str) {
+    store
+        .begin_turn(thread, title, run, &format!("{words} ask"))
+        .expect("turn");
+    let said = format!("{words} answer");
+    store
+        .end_run(thread, run, &answered(&said), RunEnd::Done)
+        .expect("ended");
+}
+
+/// Forgets who `run` was for, as a build that never said would store it.
+fn unmark(store: &Store, run: RunId) {
+    store
+        .conn_for_tests()
+        .execute(
+            "UPDATE runs SET cloud = 0, local_tag = NULL WHERE id = ?1",
+            [run.0.cast_signed()],
+        )
+        .expect("unmarked");
+}
+
+/// Kumo's chat holding cloud, local and unknown turns, then a local task, a cloud one and one of
+/// unknown origin that all match the word "shared"; the runs stored.
+fn seeded_history(scratch: &Scratch) -> u64 {
+    let mut store = Store::open(&scratch.db()).expect("store");
+    store.recover().expect("recover");
+    assert_eq!(store.main_thread().expect("main"), MAIN);
+    cloud_run(&mut store, MAIN, None, RunId(1), "cloudbefore");
+    local_run(&mut store, MAIN, None, RunId(2));
+    cloud_run(&mut store, MAIN, None, RunId(3), &format!("{KEPT} unknown"));
+    unmark(&store, RunId(3));
+    let title = format!("{KEPT} title");
+    local_run(&mut store, LOCAL_TASK, Some(&title), RunId(4));
+    cloud_run(
+        &mut store,
+        CLOUD_TASK,
+        Some("cloud title"),
+        RunId(5),
+        "shared cloud",
+    );
+    cloud_run(
+        &mut store,
+        UNKNOWN_TASK,
+        Some(&title),
+        RunId(6),
+        &format!("shared {KEPT}"),
+    );
+    unmark(&store, RunId(6));
+    6
+}
+
+fn keeps_quiet(sent: &[String]) {
+    for (at, body) in sent.iter().enumerate() {
+        assert!(!body.contains(KEPT), "request {at}: {body}");
+        assert!(!body.contains("local-m"), "request {at}: {body}");
+    }
+}
+
+/// Kumo's chat moves from a local model to a cloud one, which then searches, reads and lists
+/// everything it can: no request carries a word, title, result or drawing of a local turn, or of
+/// one the store can't place.
+#[tokio::test]
+async fn a_cloud_model_is_never_sent_what_a_local_one_was_told_or_said() {
+    let scratch = Scratch::new("local-words-tools");
+    let last = seeded_history(&scratch);
+    let store = seed_key(&scratch);
+    let read = |task: ThreadId| {
+        tool_call(
+            SIG_1,
+            "read_history",
+            &json!({"task":task.0,"from":1,"to":9999}),
+        )
+    };
+    let sent = Box::pin(play(
+        &scratch,
+        store,
+        &[(1, last + 1, "now"), (2, last + 2, "again")],
+        vec![
+            calls(SIG_1, "shared"),
+            calls(SIG_1, KEPT),
+            read(LOCAL_TASK),
+            read(UNKNOWN_TASK),
+            read(CLOUD_TASK),
+            tool_call(SIG_1, "list_tasks", &json!({})),
+            answers("Done."),
+            answers("Again."),
+        ],
+    ))
+    .await;
+    assert_eq!(sent.len(), 8);
+    // The model's own search for the word is its to repeat; nothing else may hold it.
+    let sent: Vec<String> = sent
+        .into_iter()
+        .map(|body| body.replace(&format!("\"query\":\"{KEPT}\""), ""))
+        .collect();
+    keeps_quiet(&sent);
+    assert!(sent[0].contains("cloudbefore ask") && sent[0].contains("cloudbefore answer"));
+    assert!(
+        sent[1].contains("shared cloud"),
+        "the search answers: {}",
+        sent[1]
+    );
+    assert!(sent[5].contains("shared cloud answer"), "the read answers");
+    assert!(sent[6].contains("cloud title"), "the list answers");
+    assert!(sent[7].contains("Done.") && sent[7].contains("cloudbefore ask"));
+}
+
+/// Compacting Kumo's chat asks a cloud model to summarize the cloud's turns alone, and the next
+/// turn carries that summary and still nothing local.
+#[tokio::test]
+async fn a_summary_is_never_asked_for_with_local_words_in_it() {
+    let scratch = Scratch::new("local-words-summary");
+    let last = seeded_history(&scratch);
+    let first = last + 25;
+    {
+        let mut store = Store::open(&scratch.db()).expect("store");
+        store.recover().expect("recover");
+        for run in last + 1..first {
+            if run % 2 == 0 {
+                local_run(&mut store, MAIN, None, RunId(run));
+            } else {
+                cloud_run(&mut store, MAIN, None, RunId(run), "cloudlater");
+            }
+        }
+    }
+    let store = seed_key(&scratch);
+    let catalog = json!({"data":[{"type":"model","id":MODEL,"display_name":"Synthetic model"}],"has_more":false});
+    let peer = Scripted(Arc::new(Mutex::new(Script {
+        responses: [
+            http("application/json", &catalog.to_string()),
+            answers("Done."),
+            answers("Synthetic summary."),
+            answers("Again."),
+        ]
+        .into(),
+        ..Script::default()
+    })));
+    let mut brain = replay_brain(&scratch, store, peer.clone(), 3);
+    brain.compact_at = 1;
+    let mut seen = brain.observe();
+    let ((control, data), mut shell) = duplex();
+    let mut tap = Tap::from_env();
+    let client = async {
+        loop {
+            if matches!(shell.next_control().await.expect("control"),
+                Some(ControlToShell::Connections(view)) if view.anthropic == KeyView::Ready)
+            {
+                break;
+            }
+        }
+        while !matches!(shell.data().await, DataToShell::Models { .. }) {}
+        for (turn, run) in [(1, RunId(first)), (2, RunId(first + 1))] {
+            let message = DataToBrain::TextSubmit {
+                turn,
+                screen: ScreenChoice::None,
+                thread: Some(MAIN),
+                text: "now".into(),
+            };
+            let frame = frame::encode(&message, Pipe::Data).expect("encodes");
+            shell.data_out.write_all(&frame).await.expect("submitted");
+            loop {
+                let (actual, phase) = shell.state().await;
+                assert_eq!(actual, run);
+                match phase {
+                    Phase::Done => break,
+                    Phase::Thinking | Phase::Answering => {}
+                    _ => panic!("unexpected phase {phase:?}"),
+                }
+            }
+            assert!(shell.read_to_end(run).await > 0);
+            if turn == 2 {
+                break;
+            }
+            timeout(PATIENCE, async {
+                while !matches!(
+                    seen.recv().await.expect("the brain reports"),
+                    crate::runtime::Seen::StoreOpQueued(
+                        crate::coordinator::StoreOp::StoreSummary { .. }
+                    )
+                ) {}
+            })
+            .await
+            .expect("the chat is summarized");
+        }
+        drop(shell);
+    };
+    let (ended, ()) = timeout(PATIENCE, async {
+        tokio::join!(brain.serve(control, data, &mut tap), client)
+    })
+    .await
+    .expect("routed runtime finishes");
+    assert_eq!(ended, Ended::Lost);
+    brain.close().await;
+    let sent = posted(&peer);
+    keeps_quiet(&sent);
+    assert_eq!(sent.len(), 3, "the turn, the summary and the next turn");
+    assert!(sent[1].contains("cloudlater ask"), "{}", sent[1]);
+    assert!(sent[2].contains("Synthetic summary."), "{}", sent[2]);
+}
+
+fn posted(peer: &tls::Scripted) -> Vec<String> {
+    let script = peer.0.lock().expect("peer");
+    script.requests[1..]
+        .iter()
+        .map(|request| String::from_utf8_lossy(request).into_owned())
+        .collect()
+}

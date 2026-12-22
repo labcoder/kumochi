@@ -9,7 +9,7 @@ use kumochi_protocol::message::{ChoiceRead, ChoiceRev, EventId, RunId, ThreadId,
 use rusqlite::{Connection, OptionalExtension as _, Transaction, params};
 
 use super::choice::StoredChoice;
-use super::threads::{kind_of, local_tag};
+use super::threads::{LOCAL_THREAD, Reader, kind_of, local_tag};
 use super::{Generation, StoreError, rounds, row_id, sql_id};
 use crate::config::tuning::ContextTuning;
 use crate::context::{Body, ConnectionTag, Item, Summary};
@@ -180,8 +180,10 @@ impl Snapshot<'_> {
         let found = self
             .0
             .query_row(
-                "SELECT kind, state = 'live', title, connection IS 'local_chat' FROM threads
-                 WHERE id = ?1",
+                &format!(
+                    "SELECT t.kind, t.state = 'live', t.title, {LOCAL_THREAD} FROM threads t
+                     WHERE t.id = ?1"
+                ),
                 params![id],
                 |row| {
                     Ok(Source {
@@ -196,8 +198,9 @@ impl Snapshot<'_> {
         Ok(found)
     }
 
-    /// The thread's conversation after `after`, oldest first: its messages and its stored rounds'
-    /// items and results. It reads newest first and stops at the first run boundary past
+    /// What `reader` may read of the thread's conversation after `after`, oldest first: the messages
+    /// and stored rounds' items and results of the runs stored for it, and for a local server the
+    /// messages of cloud runs too. It reads newest first and stops at the first run boundary past
     /// `budget` bytes, since older runs couldn't fit the request.
     ///
     /// # Errors
@@ -205,20 +208,25 @@ impl Snapshot<'_> {
     pub(crate) fn conversation(
         &self,
         thread: ThreadId,
+        reader: Reader,
         after: Option<EventId>,
         budget: usize,
     ) -> Result<Vec<Item>, StoreError> {
         let thread = sql_id(thread.0, StoreError::NoThread)?;
         let after = after.map_or(Ok(0), |id| sql_id(id.0, StoreError::Read))?;
         let mut statement = self.0.prepare(
-            "SELECT id, run, kind, coalesce(text, ''), coalesce(body, '') FROM events
-             WHERE thread = ?1 AND id > ?2 AND run IS NOT NULL
-             AND run NOT IN (SELECT o.run FROM runs r JOIN events o ON o.id = r.repeats
-                             WHERE r.thread = ?1 AND o.run IS NOT NULL)
-             AND kind IN ('user', 'assistant_text', 'note', 'output_item', 'tool_result')
-             ORDER BY id DESC",
+            "SELECT e.id, e.run, e.kind, coalesce(e.text, ''), coalesce(e.body, '')
+             FROM events e JOIN runs s ON s.id = e.run
+             WHERE e.thread = ?1 AND e.id > ?2
+             AND e.run NOT IN (SELECT o.run FROM runs r JOIN events o ON o.id = r.repeats
+                               WHERE r.thread = ?1 AND o.run IS NOT NULL)
+             AND e.kind IN ('user', 'assistant_text', 'note', 'output_item', 'tool_result')
+             AND CASE WHEN ?3 IS NULL THEN s.cloud = 1
+                 ELSE s.local_tag IS ?3 OR (s.cloud = 1 AND e.kind IN ('user', 'assistant_text'))
+                 END
+             ORDER BY e.id DESC",
         )?;
-        let mut rows = statement.query(params![thread, after])?;
+        let mut rows = statement.query(params![thread, after, reader.local_tag()])?;
         let mut items: Vec<Item> = Vec::new();
         let mut bytes = 0_usize;
         while let Some(row) = rows.next()? {
@@ -324,7 +332,7 @@ impl Snapshot<'_> {
         Ok(found)
     }
 
-    /// The thread's ended runs with events after `after`, oldest first, each with its size.
+    /// The thread's ended cloud runs with events after `after`, oldest first, each with its size.
     ///
     /// # Errors
     /// Fails when SQLite fails.
@@ -341,6 +349,7 @@ impl Snapshot<'_> {
                         + length(CAST(coalesce(events.body, '') AS BLOB)))
              FROM events JOIN runs ON runs.id = events.run
              WHERE events.thread = ?1 AND events.id > ?2 AND runs.state <> 'active'
+             AND runs.cloud = 1
              GROUP BY events.run ORDER BY min(events.id)",
         )?;
         let rows = statement.query_map(params![thread, after], |row| {
@@ -354,7 +363,8 @@ impl Snapshot<'_> {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    /// The thread's messages after `after` through `through`, oldest first. It stops at the
+    /// The messages of the thread's cloud runs after `after` through `through`, oldest first, for
+    /// its summary, which only a cloud model writes or reads. It stops at the
     /// first run boundary past `budget` bytes, since later runs couldn't fit the request, and
     /// then also returns the first event it didn't read.
     ///
@@ -372,7 +382,8 @@ impl Snapshot<'_> {
         let through = sql_id(through.0, StoreError::Read)?;
         let mut statement = self.0.prepare(
             "SELECT id, run, kind, coalesce(text, '') FROM events
-             WHERE thread = ?1 AND id > ?2 AND id <= ?3 AND run IS NOT NULL
+             WHERE thread = ?1 AND id > ?2 AND id <= ?3
+             AND run IN (SELECT id FROM runs WHERE thread = ?1 AND cloud = 1)
              AND run NOT IN (SELECT o.run FROM runs r JOIN events o ON o.id = r.repeats
                              WHERE r.thread = ?1 AND o.run IS NOT NULL)
              AND kind IN ('user', 'assistant_text') ORDER BY id",
@@ -577,6 +588,19 @@ impl Snapshot<'_> {
             )
             .optional()?;
         Ok(bound.is_some())
+    }
+
+    /// Whether `run`'s turn was stored for the local server `tag` names. What answers a run is
+    /// read by whoever its turn was stored for, so no other model may answer it.
+    ///
+    /// # Errors
+    /// Fails when SQLite fails.
+    pub(crate) fn stored_for(&self, run: RunId, tag: ConnectionTag) -> Result<bool, StoreError> {
+        Ok(self.0.query_row(
+            "SELECT EXISTS(SELECT 1 FROM runs WHERE id = ?1 AND local_tag = ?2)",
+            params![sql_id(run.0, StoreError::NoRun)?, local_tag(tag)],
+            |row| row.get(0),
+        )?)
     }
 
     /// The local date and time to the minute when `run` started, from the system's time zone, so

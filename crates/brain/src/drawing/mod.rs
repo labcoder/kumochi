@@ -285,13 +285,16 @@ struct Held {
 }
 
 /// Which model may read a scene's metadata, from the protected material the requests of the runs
-/// that drew it carried (a picture or a protected digest), whatever its surface.
+/// that drew it carried (a picture or a protected digest) and from who answered those runs,
+/// whatever its surface.
 #[derive(Clone, PartialEq, Eq)]
 enum Author {
     /// Every run that drew it carried none.
     Public,
     /// The runs that carried any carried it for this recipient alone.
     Private(crate::context::PictureRecipient),
+    /// A model on this computer drew in it, so only that server's runs read it.
+    Local(crate::context::ConnectionTag),
     /// Restored with a run that wasn't marked public, a screen scene with no recipient, or drawn
     /// for two recipients: no model gets it.
     Unknown,
@@ -302,7 +305,14 @@ impl Author {
     fn and(self, step: Self) -> Self {
         match (self, step) {
             (author, Self::Public) => author,
-            (Self::Public, Self::Private(recipient)) => Self::Private(recipient),
+            (Self::Public, step) => step,
+            (Self::Local(held), Self::Local(tag)) if held == tag => Self::Local(held),
+            (Self::Local(tag), Self::Private(recipient))
+            | (Self::Private(recipient), Self::Local(tag))
+                if recipient.route == crate::context::Route::local(tag) =>
+            {
+                Self::Private(recipient)
+            }
             (Self::Private(held), Self::Private(recipient)) if held == recipient => {
                 Self::Private(held)
             }
@@ -310,7 +320,8 @@ impl Author {
         }
     }
 
-    /// Whether this authorship came from protected material (`runs.protected = true`).
+    /// Whether this authorship keeps the scene from some model, now and once it's restored
+    /// (`runs.protected = true`).
     const fn is_protected(&self) -> bool {
         !matches!(self, Self::Public)
     }
