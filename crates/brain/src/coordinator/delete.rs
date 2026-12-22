@@ -198,6 +198,7 @@ impl Coordinator {
             screen,
             recipient,
             picked,
+            sent_on,
         } = picture;
         let (turn, thread) = (snapshot.key.turn, snapshot.thread);
         if !self.count(effects) {
@@ -222,7 +223,7 @@ impl Coordinator {
             if recipient.route.kind == kumochi_protocol::message::ConnectionKind::LocalChat {
                 Audience::Local
             } else {
-                Audience::Any
+                sent_on.map_or(Audience::Any, Audience::SentOn)
             };
         let screen = super::hold::RunScreen::picked(snapshot.key, picked, screen, recipient);
         let start = super::Start {

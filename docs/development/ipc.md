@@ -1033,6 +1033,12 @@ words were, sent them on to. If any other cloud model would answer when the brai
 it fails with the appended `ErrorKey::LocalUnsent` (tag 71), stores nothing, makes no thread and
 sends nothing, and the shell gives the words back.
 
+Words sent on with a picture stay a `TextSubmit`, and its choice names that model:
+`ScreenChoice::AttachedSentOn(ScreenRecipient)` (choice tag 4) is `Attached` with such words, sent on to
+the image's own model, and `ScreenSentOn(Box<TypedRelease>, ScreenRecipient)` (tag 5) is `Screen` with
+them. Each is admitted as its plain form is, and its turn is stored for that model alone, or refused
+with `LocalUnsent` if another would answer.
+
 `DataToBrain::RepeatSentOn { turn, thread, event, how, working, sent_on }` appends tag 18: a `Repeat` of
 such words, sent on to the model `sent_on` names. The page marks the message that needs it with the
 appended `PageEventKind::FailedLocal { failure }` (tag 16): a failed turn that isn't the cloud's, with its
@@ -1739,10 +1745,10 @@ Each `TextSubmit` now carries `turn: u32`, counted from one per connection, and
 `screen: ScreenChoice`. The shell advances the count only after a successful enqueue and
 currently always sends `None`: a queued pair refuses `Screen` until the shared `TYPED_SCREEN`
 switch, off until the owner accepts typed screen, turns on, and refuses `Include` always. A
-`Screen` turn's words leave room for the release at its longest encoding (66 bytes, not 64), a
-refusal before its run is named gives them back, and Esc follows any `Stop` with
-`CancelPictured { through }` only when a turn it stops asked for the screen before its run was
-named. No shell sends `Include { lease }`. The appended
+`Screen` turn's words leave room for the release and the model such words were sent on to, at
+their longest encoding (132 bytes, not 64), a refusal before its run is named gives them back,
+and Esc follows any `Stop` with `CancelPictured { through }` only when a turn it stops asked for
+the screen before its run was named. No shell sends `Include { lease }`. The appended
 `Screen(Box<TypedRelease>)` carries a typed send's covered screen: its `lease`, the send's
 `t_qpc`, `excluded_qpc`, the `pointer` and the offer `notice` the check was ticked under. Its
 `Debug` prints only the lease. Until typed screen admission (OSC-1105), the brain refuses both

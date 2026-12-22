@@ -941,6 +941,8 @@ const NEW_TASK: ThreadId = ThreadId(4);
 enum Cut {
     /// Its model can't answer: its connection isn't ready.
     Refused,
+    /// Its model stops taking images, so its attached one can't go.
+    Blind,
     Stopped,
     Replaced,
     /// The shell went away, and the brain started again.
@@ -991,9 +993,20 @@ fn recipient(choice: &ModelChoice) -> ScreenRecipient {
 
 /// A peer whose key lists both models and that answers every request.
 fn answering_peer() -> Scripted {
-    let catalog = || http("application/json", &listing(&[MODEL, NAMED]).to_string());
+    checked_peer(&[true])
+}
+
+/// [`answering_peer`] on a key checked once for each of `images`: whether its models take them.
+fn checked_peer(images: &[bool]) -> Scripted {
+    let catalog = |images: &bool| {
+        let mut catalog = listing(&[MODEL, NAMED]);
+        for entry in catalog["data"].as_array_mut().expect("models") {
+            entry["capabilities"] = json!({ "image_input": { "supported": images } });
+        }
+        http("application/json", &catalog.to_string())
+    };
     Scripted(Arc::new(Mutex::new(Script {
-        responses: std::iter::once(catalog())
+        responses: (images.iter().map(catalog))
             .chain((0..12).map(|_| answers("understood")))
             .collect(),
         ..Script::default()
@@ -1007,6 +1020,26 @@ async fn connected(shell: &mut Shell<tokio::io::DuplexStream>) {
     while !matches!(shell.data().await, DataToShell::Models { connection, .. }
         if connection == ConnectionKind::AnthropicKey)
     {}
+}
+
+/// `turn`'s attached image, then its words, sent on to `to`.
+async fn submit_image(
+    shell: &mut Shell<tokio::io::DuplexStream>,
+    (turn, thread): (u32, Option<ThreadId>),
+    to: ScreenRecipient,
+) {
+    let jpeg = crate::test_support::sealed_jpeg(8, 8);
+    let len = u32::try_from(jpeg.len()).expect("small");
+    let bytes = kumochi_protocol::message::ImageBytes(zeroize::Zeroizing::new(jpeg));
+    submit(shell, DataToBrain::ImageBegin { turn, len }).await;
+    submit(shell, DataToBrain::ImageChunk { turn, bytes }).await;
+    let words = DataToBrain::TextSubmit {
+        turn,
+        screen: ScreenChoice::AttachedSentOn(to),
+        thread,
+        text: KEPT.into(),
+    };
+    submit(shell, words).await;
 }
 
 async fn submit(shell: &mut Shell<tokio::io::DuplexStream>, message: DataToBrain) {
@@ -1089,15 +1122,38 @@ async fn words_sent_on_reach_another_cloud_model_only_after_the_one_they_named()
         Some(Crashed),
     ] {
         for thread in [Some(MAIN), Some(CLOUD_TASK), None] {
-            Box::pin(sent_on_then(cut, thread)).await;
+            Box::pin(sent_on_then(cut, thread, false)).await;
+        }
+    }
+}
+
+/// The same words with an attached image keep the same rule, its model losing images included.
+/// Mutation: store words sent on with a picture as the cloud's.
+#[tokio::test]
+async fn words_sent_on_with_an_image_reach_another_cloud_model_only_after_the_one_they_named() {
+    use Cut::{Blind, Replaced, ShellLost, Stopped};
+
+    for cut in [
+        None,
+        Some(Blind),
+        Some(Stopped),
+        Some(Replaced),
+        Some(ShellLost),
+    ] {
+        for thread in [Some(MAIN), Some(CLOUD_TASK), None] {
+            Box::pin(sent_on_then(cut, thread, true)).await;
         }
     }
 }
 
 #[expect(clippy::too_many_lines, reason = "one scenario, read top to bottom")]
-async fn sent_on_then(cut: Option<Cut>, thread: Option<ThreadId>) {
+#[expect(
+    clippy::fn_params_excessive_bools,
+    reason = "whether the words go with an attached image"
+)]
+async fn sent_on_then(cut: Option<Cut>, thread: Option<ThreadId>, image: bool) {
     let cut_name = cut.map_or_else(|| "Granted".to_owned(), |cut| format!("{cut:?}"));
-    let name = format!("{cut_name}-{}", thread.map_or(0, |thread| thread.0));
+    let name = format!("{cut_name}-{}-{image}", thread.map_or(0, |thread| thread.0));
     let scratch = Scratch::new(&format!("local-sent-on-{name}"));
     let named = if cut == Some(Cut::Refused) {
         model(ConnectionKind::ClaudeCode, "opus")
@@ -1118,22 +1174,33 @@ async fn sent_on_then(cut: Option<Cut>, thread: Option<ThreadId>) {
         follow(&scratch, &named);
     }
     drop(store);
-    let peer = answering_peer();
-    let sent_on = || DataToBrain::LocalText {
-        turn: 1,
-        thread,
-        working: None,
-        sent_on: Some(recipient(&named)),
-        text: KEPT.into(),
+    let peer = if cut == Some(Cut::Blind) {
+        checked_peer(&[true, false])
+    } else {
+        answering_peer()
+    };
+    let say = async |shell: &mut Shell<tokio::io::DuplexStream>| {
+        if image {
+            return submit_image(shell, (1, thread), recipient(&named)).await;
+        }
+        let words = DataToBrain::LocalText {
+            turn: 1,
+            thread,
+            working: None,
+            sent_on: Some(recipient(&named)),
+            text: KEPT.into(),
+        };
+        submit(shell, words).await;
     };
     if cut == Some(Cut::ShellLost) {
         let mut brain = replay_brain(&scratch, vault.clone(), answering_peer(), 0);
+        brain.holds.attach_images();
         let begin = brain.hold_store(|op| matches!(op, StoreOp::BeginTurn { .. }));
         let ((control, data), mut shell) = duplex();
         let mut tap = Tap::from_env();
         let client = async {
             connected(&mut shell).await;
-            submit(&mut shell, sent_on()).await;
+            say(&mut shell).await;
             reached(&mut shell, SENT, Phase::Thinking).await;
             drop(shell);
             begin.send(()).expect("the store waits");
@@ -1147,8 +1214,9 @@ async fn sent_on_then(cut: Option<Cut>, thread: Option<ThreadId>) {
         brain.close().await;
         follow(&scratch, &next);
     }
-    let mut brain = replay_brain(&scratch, vault, peer.clone(), 4);
-    let begin = matches!(cut, Some(Cut::Stopped | Cut::Replaced))
+    let mut brain = checking_brain(&scratch, vault, peer.clone(), (2, 4));
+    brain.holds.attach_images();
+    let mut begin = matches!(cut, Some(Cut::Blind | Cut::Stopped | Cut::Replaced))
         .then(|| brain.hold_store(|op| matches!(op, StoreOp::BeginTurn { .. })));
     let mut seen = brain.observe();
     let ((control, data), mut shell) = duplex();
@@ -1157,11 +1225,21 @@ async fn sent_on_then(cut: Option<Cut>, thread: Option<ThreadId>) {
         connected(&mut shell).await;
         let mut turn = 1;
         if !matches!(cut, Some(Cut::ShellLost | Cut::Crashed)) {
-            submit(&mut shell, sent_on()).await;
+            say(&mut shell).await;
             reached(&mut shell, SENT, Phase::Thinking).await;
             match cut {
                 None => drop(reached(&mut shell, SENT, Phase::Done).await),
                 Some(Cut::Refused) => drop(reached(&mut shell, SENT, Phase::Failed).await),
+                Some(Cut::Blind) => {
+                    use kumochi_protocol::message::{ConnectionOp, ErrorKey};
+                    let check = ControlToBrain::Connection(ConnectionOp::CheckAnthropicKey);
+                    shell.send(&check).await;
+                    connected(&mut shell).await;
+                    let begin = begin.take().expect("held");
+                    begin.send(()).expect("the store waits");
+                    let why = reached(&mut shell, SENT, Phase::Failed).await;
+                    assert_eq!(why, Some(ErrorKey::ImageUnavailable.into()), "{name}");
+                }
                 Some(Cut::Stopped) => {
                     let stop = ControlToBrain::Stop {
                         run: SENT,

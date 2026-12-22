@@ -70,6 +70,16 @@ fn answers(text: &str) -> Vec<u8> {
 }
 
 fn replay_brain(scratch: &Scratch, store: FakeStore, peer: Scripted, count: u32) -> Brain {
+    checking_brain(scratch, store, peer, (1, count))
+}
+
+/// [`replay_brain`] on a key that may be checked `checks` times.
+fn checking_brain(
+    scratch: &Scratch,
+    store: FakeStore,
+    peer: Scripted,
+    (checks, count): (u32, u32),
+) -> Brain {
     let lock = scratch.db().with_file_name("offline-key-runtime.lock");
     let worker = Worker::new(
         Box::new(move || Vault::with_service(store.clone(), "offline-key-runtime", &lock)),
@@ -78,7 +88,7 @@ fn replay_brain(scratch: &Scratch, store: FakeStore, peer: Scripted, count: u32)
     let mut accounts = Accounts::spawn_unconfigured(worker, test_support::net()).expect("worker");
     accounts
         .connections
-        .use_test_transport(Transport::offline(peer, 1, count));
+        .use_test_transport(Transport::offline(peer, checks, count));
     let mut brain = test_support::brain_with(scratch, "", accounts);
     brain.compact_at = u64::MAX;
     brain

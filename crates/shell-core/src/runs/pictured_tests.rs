@@ -21,13 +21,19 @@ fn a_pictured_turn_s_longest_text_fills_a_data_frame_and_one_byte_more_is_too_lo
     let limit = Pipe::Data.max_payload() - PICTURED_OVERHEAD;
     let largest = DataToBrain::TextSubmit {
         turn: u32::MAX,
-        screen: ScreenChoice::Screen(Box::new(TypedRelease {
-            lease: LeaseGeneration(u32::MAX),
-            t_qpc: u64::MAX,
-            excluded_qpc: u64::MAX,
-            pointer: ReleasePointer(PhysicalPoint([i32::MIN, i32::MIN])),
-            notice: NoticeRevision(NonZeroU64::MAX),
-        })),
+        screen: ScreenChoice::ScreenSentOn(
+            Box::new(TypedRelease {
+                lease: LeaseGeneration(u32::MAX),
+                t_qpc: u64::MAX,
+                excluded_qpc: u64::MAX,
+                pointer: ReleasePointer(PhysicalPoint([i32::MIN, i32::MIN])),
+                notice: NoticeRevision(NonZeroU64::MAX),
+            }),
+            ScreenRecipient {
+                connection: ConnectionKind::LocalChat,
+                slug: ModelSlug::new(&"a".repeat(MAX_SLUG_BYTES)).expect("a slug"),
+            },
+        ),
         thread: Some(ThreadId(u64::MAX)),
         text: "x".repeat(limit).into(),
     };
@@ -105,7 +111,7 @@ fn an_attached_turn_names_its_model_and_is_kept_as_one_with_a_picture() {
         "look",
         AudioSession::Legacy,
         Claimed::Attached(to.clone()),
-        &Audience::Local,
+        &CLOUD,
         |turn| {
             sent = Some(turn);
             Ok(())
@@ -124,6 +130,74 @@ fn an_attached_turn_names_its_model_and_is_kept_as_one_with_a_picture() {
         Some(ControlToBrain::CancelPictured { through: 1 }),
         "a stop reaches its image"
     );
+}
+
+/// Words for the model on this computer that the user sent on keep the one cloud model they may go
+/// to beside their picture, and never go with an image for another. Mutations: drop the name from
+/// either picture; send an image whatever model its words may go to.
+#[test]
+fn a_picture_s_words_name_the_cloud_model_they_were_sent_on_to() {
+    let on = |connection, slug| ScreenRecipient {
+        connection,
+        slug: ModelSlug::new(slug).expect("a slug"),
+    };
+    let a = || on(ConnectionKind::ChatGpt, "a");
+    let here = || on(ConnectionKind::LocalChat, "here");
+    let shown = || Claimed::Pictured(Pictured(release()));
+    let screen = || Box::new(release());
+    for (claim, audience, expected) in [
+        (
+            Claimed::Attached(a()),
+            Audience::Any,
+            Some(ScreenChoice::Attached(a())),
+        ),
+        (
+            Claimed::Attached(a()),
+            Audience::SentOn(a()),
+            Some(ScreenChoice::AttachedSentOn(a())),
+        ),
+        (
+            Claimed::Attached(a()),
+            Audience::SentOn(on(ConnectionKind::ChatGpt, "b")),
+            None,
+        ),
+        (Claimed::Attached(a()), Audience::Local, None),
+        (
+            Claimed::Attached(here()),
+            Audience::Local,
+            Some(ScreenChoice::Attached(here())),
+        ),
+        (shown(), Audience::Any, Some(ScreenChoice::Screen(screen()))),
+        (
+            shown(),
+            Audience::Local,
+            Some(ScreenChoice::Screen(screen())),
+        ),
+        (
+            shown(),
+            Audience::SentOn(a()),
+            Some(ScreenChoice::ScreenSentOn(screen(), a())),
+        ),
+    ] {
+        let mut runs = connected();
+        let mut frame = None;
+        let sent = runs.submit_claimed("look", AudioSession::Legacy, claim, &audience, |turn| {
+            frame = Some(turn);
+            Ok(())
+        });
+        let went = if expected.is_some() {
+            Ok(1)
+        } else {
+            Err(Refused::Busy)
+        };
+        let expected = expected.map(|screen| DataToBrain::TextSubmit {
+            turn: 1,
+            screen,
+            thread: Some(ThreadId(1)),
+            text: "look".into(),
+        });
+        assert_eq!((sent, frame), (went, expected), "{audience:?}");
+    }
 }
 
 #[test]

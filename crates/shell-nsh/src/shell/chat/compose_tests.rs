@@ -2913,8 +2913,9 @@ next"
     }
 
     /// A press under the line, like any press, sends only the image its box showed: one that came
-    /// since refuses it, and the words stay. Mutation: read the image of a press under the line as
-    /// it is now.
+    /// since refuses it, and the words stay. They go with it as the local model's, sent on to the
+    /// image's own model. Mutations: read the image of a press under the line as it is now; send the
+    /// words as anyone's.
     #[test]
     fn a_press_under_the_line_sends_only_the_image_its_box_showed() {
         let mut opened = refused_here();
@@ -2935,9 +2936,9 @@ next"
         assert!(matches!(
             opened.turns()[..],
             [DataToBrain::TextSubmit {
-                screen: ScreenChoice::Attached(_),
+                screen: ScreenChoice::AttachedSentOn(ref to),
                 ..
-            }]
+            }] if *to == on("gpt-a")
         ));
     }
 

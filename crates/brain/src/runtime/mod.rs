@@ -2681,16 +2681,22 @@ async fn read_data<const WATCH_FATAL: bool>(
             }
             Ok(Some(DataToBrain::TextSubmit {
                 turn,
-                screen: ScreenChoice::Screen(release),
+                screen: screen @ (ScreenChoice::Screen(_) | ScreenChoice::ScreenSentOn(..)),
                 thread,
                 text,
             })) => {
                 uploads.lock().close(turn, tokio::time::Instant::now());
+                let (release, sent_on) = match screen {
+                    ScreenChoice::Screen(release) => (release, None),
+                    ScreenChoice::ScreenSentOn(release, to) => (release, Some(to)),
+                    _ => unreachable!("the arm takes only these"),
+                };
                 let typed = crate::coordinator::TypedTurn {
                     turn,
                     thread,
                     text,
                     release,
+                    sent_on,
                 };
                 if let Some(ended) = take(turns, Input::TypedScreen(typed)) {
                     return ended;
@@ -2698,10 +2704,14 @@ async fn read_data<const WATCH_FATAL: bool>(
             }
             Ok(Some(DataToBrain::TextSubmit {
                 turn,
-                screen: ScreenChoice::Attached(to),
+                screen: screen @ (ScreenChoice::Attached(_) | ScreenChoice::AttachedSentOn(_)),
                 thread,
                 text,
             })) => {
+                let sent_on = matches!(screen, ScreenChoice::AttachedSentOn(_));
+                let (ScreenChoice::Attached(to) | ScreenChoice::AttachedSentOn(to)) = screen else {
+                    unreachable!("the arm takes only these")
+                };
                 let image = uploads
                     .lock()
                     .submit(turn, to.connection, tokio::time::Instant::now());
@@ -2710,6 +2720,7 @@ async fn read_data<const WATCH_FATAL: bool>(
                     thread,
                     text,
                     to,
+                    sent_on,
                     image,
                 };
                 if let Some(ended) = take(turns, Input::Attached(attached)) {

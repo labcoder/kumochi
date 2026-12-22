@@ -2192,6 +2192,7 @@ fn typed_picture(core: &Coordinator, thread: Option<ThreadId>) -> super::super::
         screen: image(),
         recipient,
         picked: super::super::Picked::Screen,
+        sent_on: None,
     }
 }
 

@@ -2171,7 +2171,7 @@ impl LinkHandle {
         let queued_turn = match &message {
             // It goes only with its image, through [`Self::send_attached`].
             DataToBrain::TextSubmit {
-                screen: ScreenChoice::Attached(_),
+                screen: ScreenChoice::Attached(_) | ScreenChoice::AttachedSentOn(_),
                 ..
             } => return Err(SendDenied::Busy),
             DataToBrain::TextSubmit {
@@ -2186,7 +2186,7 @@ impl LinkHandle {
             | DataToBrain::AskAbout { turn, .. } => Some(*turn),
             DataToBrain::TextSubmit {
                 turn,
-                screen: ScreenChoice::Screen(_),
+                screen: ScreenChoice::Screen(_) | ScreenChoice::ScreenSentOn(..),
                 ..
             } if TYPED_SCREEN => Some(*turn),
             DataToBrain::TextSubmit { .. } if session.io.queued => {

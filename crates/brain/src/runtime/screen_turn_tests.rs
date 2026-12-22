@@ -61,6 +61,7 @@ fn typed(turn: u32) -> Input {
         thread: Some(T),
         text: "words".into(),
         release,
+        sent_on: None,
     })
 }
 
@@ -244,8 +245,36 @@ fn attached(turn: u32, image: Result<(), NoImage>) -> Input {
         thread: Some(T),
         text: "words".into(),
         to: recipient(),
+        sent_on: false,
         image,
     })
+}
+
+/// Words sent on with a picture reach the core with the model they may go to, for a screen and an
+/// attached image alike. Mutation: take either as a picture with any words.
+#[tokio::test]
+async fn a_picture_s_words_keep_the_model_they_were_sent_on_to() {
+    let ScreenChoice::Screen(release) = screen() else {
+        unreachable!()
+    };
+    let uploads = Uploads::switched_on();
+    let mut frames = vec![submit(1, ScreenChoice::ScreenSentOn(release, recipient()))];
+    frames.extend(image_frames(&sealed_jpeg(8, 8)));
+    frames.push(submit(2, ScreenChoice::AttachedSentOn(recipient())));
+    let (Input::TypedScreen(mut shown), Input::Attached(mut file)) =
+        (typed(1), attached(2, Ok(())))
+    else {
+        unreachable!()
+    };
+    shown.sent_on = Some(recipient());
+    file.sent_on = true;
+    assert_eq!(
+        read_into(frames, 0, None, &uploads).await,
+        (
+            Ended::Lost,
+            vec![Input::TypedScreen(shown), Input::Attached(file)]
+        )
+    );
 }
 
 /// Image frames are taken by the reader as they arrive, never queued, and an attached submit keeps

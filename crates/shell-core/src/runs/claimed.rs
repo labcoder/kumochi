@@ -4,8 +4,8 @@
 use std::fmt;
 
 use kumochi_protocol::message::{
-    AudioSession, DataToBrain, Phase, RepeatHow, RunId, RunOrigin, ScreenChoice, ScreenRecipient,
-    ThreadId, ThreadRow, UserError, WorkingTask,
+    AudioSession, ConnectionKind, DataToBrain, Phase, RepeatHow, RunId, RunOrigin, ScreenChoice,
+    ScreenRecipient, ThreadId, ThreadRow, UserError, WorkingTask,
 };
 
 use super::{
@@ -53,7 +53,8 @@ impl fmt::Debug for Claimed {
 }
 
 /// `message`, a turn's words, as only the model on this computer or the one they were `sent_on`
-/// to may have them. A picture names its own model, and the brain knows whose a stored turn's were.
+/// to may have them. A picture's choice says it already, and the brain knows whose a stored turn's
+/// were.
 fn for_local(message: DataToBrain, sent_on: Option<ScreenRecipient>) -> DataToBrain {
     match message {
         DataToBrain::TextSubmit {
@@ -125,11 +126,24 @@ impl Runs {
             Claimed::Plain => self.submit_with_audio(text, audio, send)?,
             Claimed::Replacing(offer) => self.confirm_task_replacement(offer, text, audio, send)?,
             Claimed::Pictured(Pictured(release)) => {
-                let screen = ScreenChoice::Screen(Box::new(release));
+                let release = Box::new(release);
+                let screen = match audience {
+                    Audience::SentOn(to) => ScreenChoice::ScreenSentOn(release, to.clone()),
+                    Audience::Any | Audience::Local => ScreenChoice::Screen(release),
+                };
                 self.submit_typed(text, audio, screen, send)?;
             }
             Claimed::Attached(to) => {
-                self.submit_typed(text, audio, ScreenChoice::Attached(to), send)?;
+                let screen = match audience {
+                    Audience::SentOn(agreed) if *agreed == to => ScreenChoice::AttachedSentOn(to),
+                    Audience::Any => ScreenChoice::Attached(to),
+                    Audience::Local if to.connection == ConnectionKind::LocalChat => {
+                        ScreenChoice::Attached(to)
+                    }
+                    // The words may not go where the image does.
+                    Audience::Local | Audience::SentOn(_) => return Err(Refused::Busy),
+                };
+                self.submit_typed(text, audio, screen, send)?;
             }
             Claimed::CarryOn {
                 task,

@@ -56,8 +56,9 @@ enum AnswerText {
 }
 /// Room in a data frame for a `TextSubmit`'s other fields [guess].
 const SUBMIT_OVERHEAD: usize = 64;
-/// Room for a pictured `TextSubmit`'s other fields, each at its longest encoding.
-const PICTURED_OVERHEAD: usize = 66;
+/// Room for a pictured `TextSubmit`'s other fields, each at its longest encoding, with the model its
+/// words were sent on to.
+const PICTURED_OVERHEAD: usize = 132;
 /// Room for an attached image's `TextSubmit`'s other fields, each at its longest encoding.
 const ATTACHED_OVERHEAD: usize = 87;
 
@@ -65,8 +66,10 @@ const ATTACHED_OVERHEAD: usize = 87;
 fn overhead(screen: &ScreenChoice) -> usize {
     match screen {
         ScreenChoice::None => SUBMIT_OVERHEAD,
-        ScreenChoice::Include { .. } | ScreenChoice::Screen(_) => PICTURED_OVERHEAD,
-        ScreenChoice::Attached(_) => ATTACHED_OVERHEAD,
+        ScreenChoice::Include { .. } | ScreenChoice::Screen(_) | ScreenChoice::ScreenSentOn(..) => {
+            PICTURED_OVERHEAD
+        }
+        ScreenChoice::Attached(_) | ScreenChoice::AttachedSentOn(_) => ATTACHED_OVERHEAD,
     }
 }
 

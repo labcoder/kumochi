@@ -301,8 +301,10 @@ that were for the local model, so they never follow a changed model to a cloud o
   ([ipc](ipc.md)). Settings and turns come on different pipes, so the brain may take a switch to a cloud
   model first; it then refuses the turn with `LocalUnsent`, and the words come home as local ones.
 - Words sent on under the line go as `LocalText` too, naming that cloud model (`Audience::SentOn`), so the
-  brain refuses them for any other. That yes is for one send: if it comes home, the words are the local
-  model's again and the next press gets the line, for the same model too.
+  brain refuses them for any other. With a picture, its `ScreenChoice` names that model instead, and an
+  attached image goes only when it's for the very model the words may go to. That yes is for one send: if
+  it comes home, the words are the local model's again and the next press gets the line, for the same model
+  too.
 - A claim records whether the local model may have had its words, and every way home keeps that: the field,
   a parked draft, the item and Restore, a lost pair, and a hold's words. `End::Unproven` marks them always,
   since only the local server fails so. An unknown reader counts as local while a default could be.
