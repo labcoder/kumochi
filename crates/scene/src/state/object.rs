@@ -82,6 +82,16 @@ pub(crate) struct Object {
     pub three: Option<std::sync::Arc<Op>>,
 }
 
+impl Object {
+    pub(crate) fn link(&self) -> Option<(&WireId, &WireId, &crate::mermaid::Link)> {
+        let link = self.work.link.as_deref()?;
+        let [.., from, to] = &*self.references else {
+            unreachable!("edge references end with the two endpoints");
+        };
+        Some((from, to, link))
+    }
+}
+
 pub(crate) struct Visual<'a> {
     pub id: &'a WireId,
     pub kind: Kind,

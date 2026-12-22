@@ -10,7 +10,7 @@
 use super::read::{Reader, Stroke, is_word, source_id, text};
 use crate::{
     Budget, ErrorCode, Text,
-    limits::MAX_OBJECT_DEPTH,
+    limits::{MAX_LIVE_OBJECTS, MAX_OBJECT_DEPTH},
     record::{Direction, Head, NodeShape},
 };
 use std::collections::BTreeMap;
@@ -76,11 +76,14 @@ pub(super) fn parse<'a>(
     src: &'a str,
     budget: usize,
     existing: &dyn Fn(&str) -> bool,
+    links: &super::Links<'_>,
 ) -> Result<Flowchart<'a>, ErrorCode> {
     let mut parser = Parser {
         read: Reader { src, pos: 0 },
         budget,
         existing,
+        links,
+        pairs: MAX_LIVE_OBJECTS,
         chart: Flowchart {
             flow: Flow {
                 dir: Direction::Down,
@@ -105,6 +108,8 @@ struct Parser<'a, 'scene> {
     read: Reader<'a>,
     budget: usize,
     existing: &'scene dyn Fn(&str) -> bool,
+    links: &'scene super::Links<'scene>,
+    pairs: usize,
     chart: Flowchart<'a>,
     nodes: BTreeMap<&'a str, usize>,
     groups: BTreeMap<&'a str, usize>,
@@ -378,9 +383,24 @@ impl<'a> Parser<'a, '_> {
             let link = self.read.link()?;
             self.read.spaces();
             let to = self.fan()?;
-            self.take(from.len() * to.len())?;
+            self.pairs = self
+                .pairs
+                .checked_sub(from.len() * to.len())
+                .ok_or(ErrorCode::OverBudget(Budget::LiveObjects))?;
             for &start in &from {
                 for &end in &to {
+                    let a = &self.chart.nodes[start];
+                    let b = &self.chart.nodes[end];
+                    if a.existing
+                        && b.existing
+                        && self
+                            .links
+                            .get(&(a.id, b.id))
+                            .is_some_and(|prior| prior.contains(&&link))
+                    {
+                        continue;
+                    }
+                    self.take(1)?;
                     self.chart.edges.push(Edge {
                         from: start,
                         to: end,
@@ -484,7 +504,7 @@ mod tests {
     use crate::{Budget, ErrorCode, Text, record::Head};
 
     fn parse(src: &str, budget: usize) -> Result<super::Flowchart<'_>, ErrorCode> {
-        super::parse(src, budget, &|_| false)
+        super::parse(src, budget, &|_| false, &super::super::Links::new())
     }
 
     #[test]

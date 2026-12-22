@@ -18,11 +18,34 @@ use crate::{
     text::Bounded,
 };
 use parse::Flowchart;
+pub(crate) use read::Link;
 use read::Stroke;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
 };
+
+impl Link {
+    pub(crate) fn from_edge(edge: &Edge, extra: Option<&Extra>) -> Self {
+        let (head, thick) = match extra {
+            Some(Extra::Link { head, thick }) => (*head, *thick),
+            _ => (Head::End, false),
+        };
+        Self {
+            label: edge.label.clone(),
+            head,
+            stroke: if thick {
+                Stroke::Thick
+            } else if edge.dash {
+                Stroke::Dotted
+            } else {
+                Stroke::Normal
+            },
+        }
+    }
+}
+
+type Links<'a> = BTreeMap<(&'a str, &'a str), Vec<&'a Link>>;
 
 /// A compiled slot's private drawing facts.
 #[derive(Debug, Clone, PartialEq)]
@@ -107,6 +130,7 @@ pub(crate) fn expand(
     let mut budget = live;
     let mut slots = MAX_STEP_OPS - plain;
     let mut charts = Vec::with_capacity(blocks);
+    let links = existing_links(existing);
     let referenced: Vec<WireId> = original
         .put
         .iter()
@@ -124,9 +148,12 @@ pub(crate) fn expand(
     for (index, op) in original.put.iter().enumerate() {
         if let Op::Mermaid(mermaid) = op {
             names.insert(mermaid.parent.as_str());
-            let chart = parse::parse(mermaid.src.as_str(), budget, &|id| {
-                existing_node(existing, &mermaid.parent, id)
-            })
+            let chart = parse::parse(
+                mermaid.src.as_str(),
+                budget,
+                &|id| existing_node(existing, &mermaid.parent, id),
+                &links,
+            )
             .map_err(|code| fail(index, code))?;
             let objects = chart.objects();
             slots = slots
@@ -183,6 +210,19 @@ pub(crate) fn expand(
         extras: Arc::new(extras),
         origins,
     })
+}
+
+fn existing_links(objects: &BTreeMap<WireId, Object>) -> Links<'_> {
+    let mut links = Links::new();
+    for object in objects.values() {
+        if let Some((from, to, link)) = object.link() {
+            links
+                .entry((from.as_str(), to.as_str()))
+                .or_default()
+                .push(link);
+        }
+    }
+    links
 }
 
 fn existing_node(objects: &BTreeMap<WireId, Object>, diagram: &WireId, name: &str) -> bool {
