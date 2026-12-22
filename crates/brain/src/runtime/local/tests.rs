@@ -238,6 +238,62 @@ async fn a_local_model_takes_pictures_only_as_its_saver_and_its_list_allow() {
     brain.close().await;
 }
 
+/// A brain whose settings name `endpoint` as the saved server, under tag 7, taking pictures.
+fn with_saved(scratch: &Scratch, endpoint: LoopbackEndpoint) -> Brain {
+    std::fs::create_dir_all(scratch.dir()).expect("folder");
+    std::fs::write(
+        scratch.dir().join(kumochi_protocol::constants::CONFIG_FILE),
+        format!(
+            "[local_server]\nendpoint = \"{endpoint}\"\nmodel = \"local-model\"\ntag = \"7\"\n\
+             pictures = true\n"
+        ),
+    )
+    .expect("written");
+    test_support::brain(scratch, "")
+}
+
+/// While the switch is off, a brain that starts with a saved server never contacts it.
+#[tokio::test]
+async fn a_saved_server_is_never_contacted_while_switched_off() {
+    let scratch = Scratch::new("local-saved-off");
+    let (listener, endpoint) = bound().await;
+    let brain = with_saved(&scratch, endpoint);
+    assert_eq!(
+        now(&brain),
+        Availability::Unavailable(ErrorKey::LocalOff.into())
+    );
+    assert!(brain.local.check.is_none());
+    assert!(timeout(QUIET, listener.accept()).await.is_err());
+    brain.close().await;
+}
+
+/// The saved server is checked under its own address, model, tag and picture answer; an address
+/// that isn't loopback starts no check.
+#[tokio::test]
+async fn a_saved_server_is_checked_as_it_was_saved() {
+    let scratch = Scratch::new("local-saved-check");
+    let endpoint = refusing().await;
+    let mut brain = with_saved(&scratch, endpoint);
+    brain
+        .check_saved_server(|_| Err(Failure::Endpoint))
+        .expect("refused");
+    assert_eq!(now(&brain), unfinished());
+    assert!(brain.local.check.is_none());
+
+    brain
+        .check_saved_server(|text| Ok(LoopbackEndpoint::for_tests(text)))
+        .expect("checking");
+    assert_eq!(now(&brain), Availability::Finding);
+    let generation = brain.local.generation;
+    answer(&mut brain, generation, Ok(Listed::Yes));
+    assert_eq!(now(&brain), seeing(7));
+    assert_eq!(
+        brain.local.server.as_ref().expect("a server").endpoint,
+        endpoint
+    );
+    brain.close().await;
+}
+
 /// An answer counts once, and only for the check still out: a stale or repeated one, success or
 /// failure, changes nothing.
 #[tokio::test]
