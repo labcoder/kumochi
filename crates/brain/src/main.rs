@@ -39,6 +39,7 @@ enum Route {
     SpeechLeafCheck(std::path::PathBuf),
     Voice,
     Seal,
+    Svg,
     Diagnostic(DevCheck),
 }
 
@@ -96,6 +97,13 @@ fn route(mut args: impl Iterator<Item = OsString>) -> Route {
         Some(arg) if arg == constants::SEAL_WORKER_ARG => {
             if args.next().is_none() {
                 Route::Seal
+            } else {
+                Route::BadArguments
+            }
+        }
+        Some(arg) if arg == constants::SVG_WORKER_ARG => {
+            if args.next().is_none() {
+                Route::Svg
             } else {
                 Route::BadArguments
             }
@@ -168,22 +176,25 @@ fn gate_shell(mut args: impl Iterator<Item = OsString>) -> Option<std::num::NonZ
 }
 
 /// What a scoped Gate brain runs as: the brain for its one shell, or that shell's sealing
-/// worker, which serves nothing outside its container.
+/// or drawing worker, which serves nothing outside its container.
 #[derive(Debug, PartialEq, Eq)]
 enum Gated {
     Shell(std::num::NonZeroU32),
     Seal,
+    Svg,
 }
 
 fn gated(args: &[OsString]) -> Option<Gated> {
     match args {
         [arg] if arg == constants::SEAL_WORKER_ARG => Some(Gated::Seal),
+        [arg] if arg == constants::SVG_WORKER_ARG => Some(Gated::Svg),
         _ => gate_shell(args.iter().cloned()).map(Gated::Shell),
     }
 }
 
-fn serve_seal() -> ExitCode {
-    match kumochi_brain::seal_worker::serve() {
+/// Runs a contained worker, whose exit is all it says of an error.
+fn serve_contained(serve: fn() -> io::Result<()>) -> ExitCode {
+    match serve() {
         Ok(()) => ExitCode::SUCCESS,
         Err(_) => ExitCode::FAILURE,
     }
@@ -199,7 +210,8 @@ fn main() -> ExitCode {
                 }
                 run_detached()
             }
-            Some(Gated::Seal) => serve_seal(),
+            Some(Gated::Seal) => serve_contained(kumochi_brain::seal_worker::serve),
+            Some(Gated::Svg) => serve_contained(kumochi_brain::svg_worker::serve),
             None => ExitCode::from(BAD_ARGUMENTS),
         };
     }
@@ -246,7 +258,8 @@ fn main() -> ExitCode {
             }
             ExitCode::SUCCESS
         }
-        Route::Seal => serve_seal(),
+        Route::Seal => serve_contained(kumochi_brain::seal_worker::serve),
+        Route::Svg => serve_contained(kumochi_brain::svg_worker::serve),
         Route::Diagnostic(diagnostic) => run_diagnostic(diagnostic),
     }
 }

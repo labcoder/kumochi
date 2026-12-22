@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use super::{End, Fit, INPUT_CAP, Refusal, SealError, SealWorker, exchange, seal_in_worker};
 use crate::attach::SealCancel;
-use crate::attach::cancel::Stop;
+use crate::worker::Stop;
 
 /// A whole sealed reply: a 1×1 image of two bytes.
 const SEALED: [u8; 15] = [0, 1, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 0xFF, 0xD8];
