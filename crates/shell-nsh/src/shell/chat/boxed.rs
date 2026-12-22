@@ -229,6 +229,22 @@ pub(super) struct Boxes {
     dropped: Rc<RefCell<Vec<Permit>>>,
     /// The hold custody retired, until the shell carries it out (`Shell::carry_out`).
     pub(super) retired: Option<Retirement>,
+    /// Where the newest lost hold's words went, and what the peek said of them.
+    lost: Option<(SlotKey, Text)>,
+}
+
+impl Boxes {
+    /// What to say of `slot`'s draft while it is a lost hold's words, untouched.
+    pub(super) fn given_back(&self, slot: SlotKey) -> Option<Text> {
+        let (lost, says) = self.lost?;
+        // shortcut: a newer loss elsewhere takes the picture's half of an older one's line; keep
+        // one per slot if that bites.
+        (self.custody.given_back(slot)).then_some(if lost == slot {
+            says
+        } else {
+            Text::HoldLostRestored
+        })
+    }
 }
 
 /// A permit held past one call. Its only way out is [`OwedPermit::take`]; one dropped instead goes
@@ -324,14 +340,15 @@ impl super::Chat {
     }
 
     /// A lost brain gave back a hold's words for `target`, the box's target now: they come home
-    /// through custody, and a fill goes to its box.
-    pub(in crate::platform::shell) fn hold_home(&self, target: Target, words: Content) {
+    /// through custody, and a fill goes to its box, which says what the peek `says` of them.
+    pub(in crate::platform::shell) fn hold_home(&self, target: Target, words: Content, says: Text) {
         let slot = match target {
             Target::Kumo => SlotKey::Kumo,
             Target::Task(thread) => SlotKey::Task(thread),
             Target::New => return,
         };
         let mut m = self.0.borrow_mut();
+        m.compose.boxes.lost = Some((slot, says));
         if let Some(fill) = m.compose.boxes.custody.spoken_home(slot, words) {
             m.tell(BoxTold::Fill(fill));
         }

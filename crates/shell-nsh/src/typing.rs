@@ -32,6 +32,7 @@ use nsh_core::element::{
     computed, dynamic, effect, element_ref, font_scale, px, reduce_motion, request_animation_frame,
     signal, stored, text, untracked, view, when,
 };
+use nsh_core::geometry::Length;
 use nsh_core::overlay::Placement;
 use nsh_core::{LiveRegion, PressEvent, StampedEdit, SubmitBehavior};
 
@@ -780,9 +781,23 @@ fn notice_rows(
     inset: impl Fn() -> nsh_core::Points + Copy + 'static,
 ) -> (impl IntoElement, impl IntoElement) {
     let BoxState {
-        composer, refusal, ..
+        composer,
+        refusal,
+        editor,
+        ..
     } = state;
-    let shown = computed(move || composer.with(|c| notice(refusal.get(), c)));
+    let given_back = computed(move || {
+        composer
+            .with(|c| c.given_back)
+            .filter(|_| !editor.edited.get())
+    });
+    let shown = computed(move || {
+        let said = refusal.get().or(given_back.get());
+        composer.with(|c| notice(said, c))
+    });
+    let live = said_once(composer, move || {
+        refusal.with(Option::is_none) && given_back.with(Option::is_some)
+    });
     let show_offline = move || shown.get() == Some(Text::MessageOffline);
     let strings = catalog();
     let offline = strings.get(Text::MessageOffline);
@@ -793,7 +808,7 @@ fn notice_rows(
             .overflow_hidden()
             .h(move || {
                 if show_offline() {
-                    nsh_core::geometry::Length::Auto
+                    Length::Auto
                 } else {
                     px(0.0).into()
                 }
@@ -814,8 +829,8 @@ fn notice_rows(
                 .filter(|&t| t != Text::MessageOffline)
                 .map_or_default(|t| strings.get(t))
         })
-        .accessibility_live_region(|| LiveRegion::Polite)
-        .flex_shrink(move || f32::from(refusal.with(Option::is_none)))
+        .accessibility_live_region(move || live.get())
+        .flex_shrink(move || f32::from(shown.with(|s| s.is_none_or(|t| t == Text::MessageOffline))))
         .mx(inset)
         .text_size(|| px(theme().number(Size::TextBody.token()).unwrap_or(14.0)))
         .line_height(|| px(theme().number(Size::LeadingBody.token()).unwrap_or(20.0)))
@@ -823,7 +838,28 @@ fn notice_rows(
     )
 }
 
-/// The core's refusal, else why Send can't be pressed.
+/// How a line about the words of the conversation the box is on is announced: politely as it comes
+/// up, and silently when the box comes back to that conversation and it still stands. The texts
+/// it is for stay mounted, since a platform announces a text's change and never a new text.
+// shortcut: it remembers one conversation, so lines standing in two are announced at each switch
+// between them; keep a set if that bites.
+fn said_once(composer: Signal<Composer>, stands: impl Fn() -> bool + 'static) -> Memo<LiveRegion> {
+    let at = computed(move || (composer.with(|c| c.slot.map(|(slot, _)| slot)), stands()));
+    let said = stored(None);
+    computed(move || {
+        let (slot, stands) = at.get();
+        match (stands, said.get() == Some(slot)) {
+            (true, true) => return LiveRegion::None,
+            (true, false) => drop(said.replace(Some(slot))),
+            (false, true) => drop(said.replace(None)),
+            (false, false) => {}
+        }
+        LiveRegion::Polite
+    })
+}
+
+/// What the box must say, a refusal or that its words came back unsent, else why Send can't be
+/// pressed.
 fn notice(refusal: Option<Text>, composer: &Composer) -> Option<Text> {
     match typing::notice(refusal, None::<()>) {
         Notice::Refusal(text) => Some(text),
@@ -1038,40 +1074,45 @@ fn held_row(
         ..
     } = state;
     let held = computed(move || composer.with(|c| c.held));
-    when(
-        move || held.get().is_some(),
-        move || {
-            let strings = catalog();
-            let why = move || match held.get() {
-                Some(Why::DeliveryUnknown) => strings.get(Text::TurnDeliveryUnknown),
-                _ => strings.get(Text::TurnUnsentKept),
-            };
-            view()
-                .flex_row()
-                .items_center()
-                .gap(px(8.0))
-                .mx(inset)
-                .mb(px(8.0))
-                .child(
-                    text(why)
-                        .accessibility_live_region(|| LiveRegion::Polite)
-                        .flex_1()
-                        .text_size(|| px(theme().number(Size::TextBody.token()).unwrap_or(14.0)))
-                        .line_height(|| {
-                            px(theme().number(Size::LeadingBody.token()).unwrap_or(20.0))
-                        })
-                        .text_color(|| theme().foreground),
-                )
-                .child(
-                    action_button(
-                        catalog().get(Text::TurnUnsentRestore),
-                        Kind::Secondary,
-                        move || !admitted.get() || editor.phase.get() != Phase::Writes,
-                    )
-                    .on_press(move || editor.restore()),
-                )
-        },
-    )
+    let holds = move || held.with(Option::is_some);
+    let live = said_once(composer, holds);
+    let strings = catalog();
+    let why = move || match held.get() {
+        Some(Why::DeliveryUnknown) => strings.get(Text::TurnDeliveryUnknown),
+        Some(Why::NotSent) => strings.get(Text::TurnUnsentKept),
+        None => String::new(),
+    };
+    view()
+        .flex_shrink_0()
+        .overflow_hidden()
+        .flex_row()
+        .items_center()
+        .gap(px(8.0))
+        .mx(inset)
+        .mb(move || px(if holds() { 8.0 } else { 0.0 }))
+        .h(move || {
+            if holds() {
+                Length::Auto
+            } else {
+                px(0.0).into()
+            }
+        })
+        .child(
+            text(why)
+                .accessibility_live_region(move || live.get())
+                .flex_1()
+                .text_size(|| px(theme().number(Size::TextBody.token()).unwrap_or(14.0)))
+                .line_height(|| px(theme().number(Size::LeadingBody.token()).unwrap_or(20.0)))
+                .text_color(|| theme().foreground),
+        )
+        .child(when(holds, move || {
+            action_button(
+                catalog().get(Text::TurnUnsentRestore),
+                Kind::Secondary,
+                move || !admitted.get() || editor.phase.get() != Phase::Writes,
+            )
+            .on_press(move || editor.restore())
+        }))
 }
 
 /// The one-task question's row: what sending stops, Not now and Send and stop it. The message box
@@ -2515,6 +2556,146 @@ mod tests {
                 .expect("the text leaf's own final accessibility props");
             assert_eq!(props.live_region, LiveRegion::Polite);
             assert!(!props.hidden);
+        }
+    }
+
+    thread_local! {
+        static PROJECTED: std::cell::Cell<Option<async_channel::Receiver<compose::Composer>>> =
+            const { std::cell::Cell::new(None) };
+    }
+
+    /// The box under a feed of the pump's projections.
+    struct Projected;
+
+    impl Component for Projected {
+        type Props = ();
+        type Event = NoEvent;
+
+        fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+            let editors = crate::platform::box_editor::Editors::new();
+            let state = BoxState {
+                editor: BoxEditor::new(editors),
+                ..BoxState::fixture("", signal(true))
+            };
+            let updates = PROJECTED.take().expect("one projection feed");
+            nsh_core::element::spawn(async move {
+                while let Ok(shown) = updates.recv().await {
+                    state.composer.set(shown);
+                    editors.took_for_tests("spoken");
+                }
+            });
+            field(element_ref(), state, || false, text(HISTORY), quiet())
+        }
+    }
+
+    /// What is said of a lost hold's words, and of an unsent item, stands in full between the
+    /// conversation and the field, in a text mounted before it so its change is announced. Coming
+    /// back to its conversation it shows again and isn't announced again. The draft's line goes
+    /// with the first edit. Mutations: mount the item's text as it comes; announce on each return;
+    /// keep the line past an edit.
+    #[test]
+    fn words_that_came_back_unsent_say_so_beside_the_field_and_are_announced_once() {
+        use kumochi_protocol::message::ThreadId;
+        use kumochi_shell_core::custody::{Custody, SlotKey};
+        use nsh_core::{EventKind, EventPayload};
+
+        let on = |slot, given_back, held| compose::Composer {
+            slot: Some((slot, Custody::default().pane())),
+            given_back,
+            held,
+            ..compose::Composer::default()
+        };
+        let line = Some(Text::HoldLostRestored);
+        for (given_back, held, copy) in [
+            (line, None, "Not sent. Your words are in the box."),
+            (None, Some(Why::NotSent), "Not sent. Your message is kept."),
+        ] {
+            let (send, updates) = async_channel::unbounded();
+            PROJECTED.set(Some(updates));
+            let mut core = Core::new(
+                TextEngine::default(),
+                Extent::new(Points(360.0), Points(600.0)),
+            );
+            core.set_tokens(palette::tokens().expect("the product theme"));
+            core.mount_root(&Root::new::<Projected>(|| ()));
+            let mounted = core.commit().expect("the box mounted").items;
+            let project = |core: &mut Core<TextEngine>, shown| {
+                send.try_send(shown).unwrap();
+                core.run_component_tasks();
+                core.commit().expect("the changed projection").items
+            };
+            let text_of = |items: &[MountItem], node| {
+                items.iter().rposition(|item| {
+                    matches!(item, MountItem::Text { id, text, .. }
+                        if *id == node && text.text == copy)
+                })
+            };
+            let live = |items: &[MountItem], node| {
+                items
+                    .iter()
+                    .enumerate()
+                    .rev()
+                    .find_map(|(at, item)| match item {
+                        MountItem::ViewProps { id, props } if *id == node => {
+                            Some((at, props.accessibility.live_region))
+                        }
+                        _ => None,
+                    })
+            };
+
+            let shown = project(&mut core, on(SlotKey::Kumo, given_back, held));
+            let node = shown.iter().find_map(|item| match item {
+                MountItem::Text { id, text, .. } if text.text == copy => Some(*id),
+                _ => None,
+            });
+            let node = node.unwrap_or_else(|| panic!("no text says {copy:?}"));
+            let region = live(&mounted, node).map(|(_, region)| region);
+            assert_eq!(region, Some(LiveRegion::Polite), "{copy}: mounted before");
+            assert_eq!(live(&shown, node), None, "{copy}: and still polite");
+            let find = |copy: &str| {
+                mounted.iter().find_map(|item| match item {
+                    MountItem::Text { id, text, .. } if text.text == copy => Some(*id),
+                    _ => None,
+                })
+            };
+            let input = mounted.iter().find_map(|item| match item {
+                MountItem::Input { id, .. } => Some(*id),
+                _ => None,
+            });
+            let input = input.expect("the field");
+            let place = |id| core.measure(id).expect("laid out");
+            let history = place(find(HISTORY).expect("the history row"));
+            let notice = place(node);
+            assert!(notice.frame.size.height.0 >= 20.0, "{copy}: a whole line");
+            assert!(history.page.y + history.frame.size.height <= notice.page.y);
+            assert!(notice.page.y + notice.frame.size.height <= place(input).page.y);
+
+            let task = SlotKey::Task(ThreadId(9));
+            let away = project(&mut core, on(task, None, None));
+            assert_eq!(text_of(&away, node), None);
+            let back = project(&mut core, on(SlotKey::Kumo, given_back, held));
+            let said = text_of(&back, node).expect("it stands again");
+            let (at, region) = live(&back, node).expect("its region changed");
+            assert_eq!(region, LiveRegion::None, "{copy}: not announced again");
+            assert!(at < said, "{copy}: silent before its words come");
+
+            if given_back.is_some() {
+                let typed = EventPayload::Text {
+                    text: "spoken on".into(),
+                    count: 1,
+                    stamp: core.input_stamp(input),
+                };
+                core.component_event(input, EventKind::ChangeText, &typed);
+                core.run_component_tasks();
+                let edited = core.commit().expect("the line goes").items;
+                let gone = edited.iter().any(|item| {
+                    matches!(item, MountItem::Text { id, text, .. }
+                        if *id == node && text.text != copy)
+                });
+                assert!(gone, "an edit takes the line");
+                let region = live(&edited, node).map(|(_, region)| region);
+                assert_eq!(region, Some(LiveRegion::Polite), "the next one is news");
+            }
         }
     }
 

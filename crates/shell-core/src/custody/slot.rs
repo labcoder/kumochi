@@ -143,6 +143,9 @@ pub(super) struct Slot {
     /// The last writer's leave, counting the late edits taken since, and the generation it left:
     /// late words are taken only while the slot still stands there.
     last_leave: Option<(Source, Gen)>,
+    /// The generation a lost brain's spoken words became the draft at: an edited or replaced draft
+    /// stands at another one or counts edits.
+    given_back: Option<Gen>,
 }
 
 impl fmt::Debug for Slot {
@@ -187,6 +190,7 @@ impl Slot {
             reserved: None,
             sent_in_field: None,
             last_leave: None,
+            given_back: None,
         }
     }
 
@@ -249,6 +253,11 @@ impl Slot {
             .map(|item| item.why)
     }
 
+    /// The draft is a lost brain's spoken words, unsent and untouched as far as custody has heard.
+    pub(super) fn given_back(&self) -> bool {
+        self.given_back == Some(self.generation) && self.seen == 0
+    }
+
     /// No editor, draft, item or permit: nothing of the slot's would be lost if it stopped showing.
     pub(super) fn idle(&self) -> bool {
         // An editor waits only behind a writer, so no writer means none waits.
@@ -309,11 +318,8 @@ impl Slot {
                             out.prior,
                         ));
                     }
-                    Purpose::Take
-                    | Purpose::Clear
-                    | Purpose::Resync
-                    | Purpose::Late
-                    | Purpose::Fill => {}
+                    Purpose::Fill => self.given_back = Some(self.generation),
+                    Purpose::Take | Purpose::Clear | Purpose::Resync | Purpose::Late => {}
                 }
             }
             Answer::Applied(source) | Answer::Declined(source) => {
@@ -400,6 +406,9 @@ impl Slot {
                 if out.purpose == Purpose::Carry {
                     self.spent_carry(&out.carried);
                 }
+                if out.purpose == Purpose::Fill {
+                    self.given_back = Some(out.generation);
+                }
                 self.generation = out.generation;
                 match out.purpose {
                     Purpose::Withdrawn if source.edits == 0 && applied => out.prior,
@@ -422,6 +431,7 @@ impl Slot {
                         if reserved.source == Some(source) && reserved.kind != Kind::Canned =>
                     {
                         left = Some(words);
+                        self.given_back = None;
                         sent = false;
                         Content::default()
                     }
@@ -594,6 +604,7 @@ impl Slot {
         let Some(source) = reserved.source.filter(|_| reserved.kind != Kind::Canned) else {
             return (None, self.generation);
         };
+        self.given_back = None;
         let clearable = self.writer == Some(source.editor)
             && self.out.is_none()
             && source.basis == self.generation;
@@ -742,6 +753,7 @@ impl Slot {
                 let (_, generation) = fresh();
                 self.parked = words;
                 self.adopt(generation);
+                self.given_back = Some(generation);
                 None
             }
             None => {
