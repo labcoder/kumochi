@@ -1,4 +1,5 @@
-//! Focused Raw Input observations. This scope cannot install a global binding.
+//! Raw Input observations for a focused shortcut editor, or for the saved custom chord from any
+//! window. Neither claims a key: every one still reaches the app in front.
 
 use std::{
     cell::{Cell, RefCell},
@@ -6,8 +7,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+use kumochi_protocol::message::ShortcutChord;
 use windows::Win32::{
-    Foundation::HWND,
+    Foundation::{HANDLE, HWND},
     System::Threading::GetCurrentProcessId,
     UI::{
         Input::KeyboardAndMouse::{
@@ -16,7 +18,8 @@ use windows::Win32::{
             VK_RWIN, VK_SHIFT,
         },
         WindowsAndMessaging::{
-            GetForegroundWindow, GetWindowThreadProcessId, KillTimer, RI_KEY_E0, SetTimer,
+            GetForegroundWindow, GetWindowThreadProcessId, KillTimer, RI_KEY_BREAK, RI_KEY_E0,
+            SetTimer,
         },
     },
 };
@@ -30,7 +33,7 @@ use super::{
 };
 use crate::input::{
     Edge, Event as Legacy, PhysicalKey, TalkHeld,
-    shortcut::{Event, Key, Modifier},
+    shortcut::{Event, Key, Modifier, Shortcut, Wants},
 };
 use crate::platform::delivery::EventTime;
 
@@ -74,13 +77,19 @@ fn escape_route(
 }
 
 pub(super) struct Focused {
-    owner: HWND,
+    /// The editor's window; none for the saved chord, which is heard from any.
+    owner: Option<HWND>,
+    /// The chord practised or heard; none while one is being set.
+    chord: Option<ShortcutChord>,
     proxy: HWND,
-    layout: HKL,
+    layout: Cell<HKL>,
     origin: Cell<(u64, Instant)>,
     state: Cell<State>,
+    wants: Cell<Wants>,
+    /// The keys down when the saved chord was last told of one, so a repeat tells nothing.
+    down: Cell<TalkHeld>,
     deadline: Cell<Option<Instant>>,
-    tell: Box<dyn Fn(Event, Instant) -> Option<Instant>>,
+    tell: Box<dyn Fn(Event, EventTime) -> Wants>,
 }
 
 impl Keys {
@@ -90,11 +99,13 @@ impl Keys {
         self.focused_layout(owner).is_some()
     }
 
-    /// Observe keyboard edges only for an owned, foreground editor. The callback receives no
-    /// printable text. Returning false never starts the scope or reports neutral.
+    /// Observe keyboard edges only for an owned, foreground editor. A practised `chord`'s keys may
+    /// go up or down together. The callback receives no printable text. Returning false never
+    /// starts the scope or reports neutral.
     pub fn focus_shortcut(
         &self,
         owner: HWND,
+        chord: Option<ShortcutChord>,
         tell: impl Fn(Event, Instant) -> Option<Instant> + 'static,
     ) -> bool {
         let proxy = PROXY.get();
@@ -110,19 +121,75 @@ impl Keys {
             State::AwaitingNeutral
         };
         let focused = Rc::new(Focused {
-            owner,
+            owner: Some(owner),
+            chord,
             proxy,
-            layout,
+            layout: Cell::new(layout),
             origin: Cell::new((crate::platform::keyboard_ticks(), Instant::now())),
             state: Cell::new(state),
+            wants: Cell::new(Wants::Keys(None)),
+            down: Cell::default(),
             deadline: Cell::new(None),
-            tell: Box::new(tell),
+            tell: Box::new(move |event, at| Wants::Keys(tell(event, at.instant))),
         });
         self.focused.replace(Some(Rc::clone(&focused)));
         if state == State::Reading {
-            focused.observed(Event::Neutral, focused.origin.get().1);
+            focused.observed(Event::Neutral, EventTime::new(focused.origin.get().1));
         }
         true
+    }
+
+    /// Hears the saved custom `chord` from any window until the next reset, telling `tell` only of
+    /// its own keys and of what ends its gesture. It starts, and starts over after any doubt, once
+    /// every key is up. False, starting nothing, when the keys can't be trusted.
+    pub fn listen_shortcut(
+        &self,
+        chord: ShortcutChord,
+        tell: impl Fn(Event, EventTime) -> Wants + 'static,
+    ) -> bool {
+        let proxy = PROXY.get();
+        if proxy.is_invalid()
+            || !self.watches_desktop()
+            || self.deliver.get().is_none()
+            || !self.escape_trusted()
+        {
+            return false;
+        }
+        let now = Instant::now();
+        let listening = Rc::new(Focused {
+            owner: None,
+            chord: Some(chord),
+            proxy,
+            layout: Cell::new(HKL::default()),
+            origin: Cell::new((crate::platform::keyboard_ticks(), now)),
+            state: Cell::new(State::AwaitingNeutral),
+            wants: Cell::new(Wants::Neutral),
+            down: Cell::default(),
+            deadline: Cell::new(None),
+            tell: Box::new(tell),
+        });
+        self.focused.replace(Some(listening));
+        self.rearm_shortcut(crate::platform::keyboard_ticks(), now);
+        true
+    }
+
+    /// Starts the saved chord's reading, or starts it over, once every key is up. `after` is the
+    /// newest keyboard tick that doesn't count.
+    pub(super) fn rearm_shortcut(&self, after: u64, now: Instant) {
+        let Some(listening) = (self.focused_scope())
+            .filter(|scope| scope.owner.is_none() && scope.wants.get() == Wants::Neutral)
+        else {
+            return;
+        };
+        if let Some(layout) = foreground_layout().filter(|_| self.shortcut_neutral()) {
+            listening.layout.set(layout);
+            let behind = crate::platform::keyboard_ticks().saturating_sub(after);
+            let origin = now.checked_sub(Duration::from_millis(behind));
+            listening.origin.set((after, origin.unwrap_or(now)));
+            listening.state.set(State::Reading);
+            listening.down.take();
+            listening.observed(Event::Neutral, EventTime::new(now));
+        }
     }
 
     pub fn reset_shortcut(&self, proxy: HWND) {
@@ -197,6 +264,10 @@ impl Focused {
         if state == State::Lost || matches!(raw, Ok(None)) {
             return;
         }
+        if self.owner.is_none() {
+            self.hear(raw, physical, now);
+            return;
+        }
         let event = (|| {
             let (device, raw) = raw.ok().flatten()?;
             let Some((Legacy::Key { edge, .. }, _)) = decoded else {
@@ -214,7 +285,7 @@ impl Focused {
                         crate::platform::keyboard_ticks(),
                     )
                     .is_some())
-                    && delegate_escape(&physical.borrow(), self.layout)
+                    && delegate_escape(&physical.borrow(), self.layout.get())
             }) {
                 EscapeRoute::WaitForControl => {
                     // The focused control owns plain Escape and returns focus; the raw copy
@@ -229,7 +300,7 @@ impl Focused {
             if slot == 0x138 {
                 return None;
             }
-            let vk = virtual_key(slot, self.layout)?;
+            let vk = virtual_key(slot, self.layout.get())?;
             if vk == VK_RMENU.0 || (vk == 0x1B && slot != 0x1) {
                 return None;
             }
@@ -240,51 +311,123 @@ impl Focused {
                 {
                     self.state.set(State::Reading);
                     self.origin.set((crate::platform::keyboard_ticks(), now));
-                    self.observed(Event::Neutral, now);
+                    self.observed(Event::Neutral, EventTime::new(now));
                 }
                 return Some(None);
             }
             let queued = queued_keyboard_tick();
             let occurred =
                 occurrence(self.origin.get(), queued, crate::platform::keyboard_ticks())?;
-            let key = meaning(vk);
-            if matches!(key, Key::Function(_)) && raw.VKey != vk {
-                return None;
-            }
-            let (id, held) = {
-                let physical = physical.borrow();
-                (
-                    physical.shortcut_key(device, slot)?,
-                    physical.shortcut_held()?,
-                )
-            };
-            if (edge == Edge::Down) != held.iter().flatten().any(|&(owner, _)| owner == id) {
-                return None;
-            }
-            Some(Some((
-                Event::Key {
-                    id,
-                    key,
-                    edge,
-                    held: self.proof(held)?,
-                },
-                occurred,
-            )))
+            let event = self.edge((device, slot), (vk, raw.VKey), edge, physical)?;
+            Some(Some((event, occurred)))
         })();
         match event {
-            Some(Some((event, occurred))) => self.observed(event, occurred),
+            Some(Some((event, occurred))) => self.observed(event, EventTime::new(occurred)),
             Some(None) => {}
             None => self.lost(now),
         }
     }
 
-    fn proof(&self, held: [Option<(PhysicalKey, u16)>; 4]) -> Option<TalkHeld<4>> {
+    /// Reads a key for the saved chord. Another key tells nothing while none of the chord's is
+    /// down, so ordinary typing costs no key-state read, and ends the gesture otherwise. A chord
+    /// key counts however long it waited in the queue, since a busy UI thread must not end a hold;
+    /// its order and the key state still bear it out.
+    fn hear(&self, raw: Result<Option<RawKey>, ()>, physical: &RefCell<Physical>, now: Instant) {
+        let wants = self.wants.get();
+        if wants == Wants::Neutral {
+            return;
+        }
+        let event = (|| {
+            let (device, raw) = raw.ok().flatten()?;
+            let flags = u32::from(raw.Flags);
+            let slot = raw.MakeCode | (u16::from(flags & RI_KEY_E0 != 0) << 8);
+            let vk = virtual_key(slot, self.layout.get());
+            let Some(vk) = vk.filter(|&vk| self.has(vk)) else {
+                return (wants == Wants::Chord).then_some(None);
+            };
+            let edge = if flags & RI_KEY_BREAK == 0 {
+                Edge::Down
+            } else {
+                Edge::Up
+            };
+            let queued = queued_keyboard_tick();
+            let (after, origin) = self.origin.get();
+            if queued <= after {
+                return None;
+            }
+            let held = physical.borrow().shortcut_held()?;
+            let held = TalkHeld(held.map(|key| key.map(|(id, _)| id)));
+            if edge == Edge::Down && self.down.get() == held {
+                return Some(None);
+            }
+            let event = self.edge((device, slot), (vk, raw.VKey), edge, physical)?;
+            self.down.set(held);
+            let occurred = origin.checked_add(Duration::from_millis(queued - after))?;
+            let mut at = EventTime::new(occurred.min(now));
+            at.queued_press = Some(queued);
+            at.layout = Some(self.layout.get().into());
+            Some(Some((event, at)))
+        })();
+        match event {
+            Some(Some((event, at))) => self.observed(event, at),
+            Some(None) => {}
+            None => self.lost(now),
+        }
+    }
+
+    /// The checked `edge` of the key at `slot` on `device`, which the layout names `vk` and the
+    /// record `named`.
+    fn edge(
+        &self,
+        (device, slot): (HANDLE, u16),
+        (vk, named): (u16, u16),
+        edge: Edge,
+        physical: &RefCell<Physical>,
+    ) -> Option<Event> {
+        let key = meaning(vk);
+        if matches!(key, Key::Function(_)) && named != vk {
+            return None;
+        }
+        let (id, held) = {
+            let physical = physical.borrow();
+            (
+                physical.shortcut_key(device, slot)?,
+                physical.shortcut_held()?,
+            )
+        };
+        if (edge == Edge::Down) != held.iter().flatten().any(|&(owner, _)| owner == id) {
+            return None;
+        }
+        let held = self.proof(held, |key, expected, down| {
+            borne_out(edge, self.has(key), expected, down)
+        })?;
+        Some(Event::Key {
+            id,
+            key,
+            edge,
+            held,
+        })
+    }
+
+    /// The keys the records say are down, if the key state now bears each one out.
+    fn proof(
+        &self,
+        held: [Option<(PhysicalKey, u16)>; 4],
+        agrees: impl Fn(u16, bool, bool) -> bool,
+    ) -> Option<TalkHeld> {
         let mut expected = [0; 4];
         for (out, (_, slot)) in expected.iter_mut().zip(held.iter().flatten()) {
-            *out = virtual_key(*slot, self.layout)?;
+            *out = virtual_key(*slot, self.layout.get())?;
         }
-        (!expected.contains(&VK_RMENU.0) && exact_async(&expected) && self.foreground_current())
-            .then(|| TalkHeld(held.map(|key| key.map(|(id, _)| id))))
+        (!expected.contains(&VK_RMENU.0)
+            && sweep(|key, down| agrees(key, expected.contains(&key), down))
+            && self.foreground_current())
+        .then(|| TalkHeld(held.map(|key| key.map(|(id, _)| id))))
+    }
+
+    fn has(&self, vk: u16) -> bool {
+        self.chord
+            .is_some_and(|chord| Shortcut::has(chord, meaning(vk)))
     }
 
     fn fire(&self, physical: &RefCell<Physical>, now: Instant) {
@@ -299,18 +442,23 @@ impl Focused {
             let held = physical.borrow().shortcut_held()?;
             Some(Event::Deadline {
                 due,
-                held: self.proof(held)?,
+                held: self.proof(held, |_, expected, down| expected == down)?,
             })
         })();
         if let Some(event) = event {
-            self.observed(event, now);
+            self.observed(event, EventTime::new(now));
         } else {
             self.lost(now);
         }
     }
 
-    fn observed(&self, event: Event, at: Instant) {
-        let next = (self.tell)(event, at);
+    fn observed(&self, event: Event, at: EventTime) {
+        let wants = (self.tell)(event, at);
+        self.wants.set(wants);
+        let next = match wants {
+            Wants::Keys(next) => next,
+            Wants::Neutral | Wants::Chord => None,
+        };
         if self.deadline.get() == next {
             return;
         }
@@ -342,12 +490,13 @@ impl Focused {
     fn lost(&self, now: Instant) {
         self.disarm();
         if self.state.replace(State::Lost) != State::Lost {
-            let _deadline = (self.tell)(Event::Uncertain, now);
+            self.wants
+                .set((self.tell)(Event::Uncertain, EventTime::new(now)));
         }
     }
 
     fn foreground_current(&self) -> bool {
-        owned_foreground(self.owner) && foreground_layout() == Some(self.layout)
+        self.owner.is_none_or(owned_foreground) && foreground_layout() == Some(self.layout.get())
     }
 }
 
@@ -417,6 +566,31 @@ fn escape_held_before_entry_does_not_wait_for_a_key_down_the_control_never_saw()
         escape_route(State::Reading, 0x1, Edge::Up, || true),
         EscapeRoute::Cancel
     );
+}
+
+/// With two keys pressed or released together the key state already shows both, so a press may find
+/// another chord key down early and a release may find any chord key either way; a key outside the
+/// chord must match its record. Mutations: match exactly; let a press find a chord key up early;
+/// let another key differ.
+#[cfg(test)]
+#[test]
+fn a_key_state_may_run_ahead_of_the_records_only_for_the_chord() {
+    for (edge, chord, expected, down, agrees) in [
+        (Edge::Down, true, true, true, true),
+        (Edge::Down, true, false, true, true),
+        (Edge::Down, true, true, false, false),
+        (Edge::Up, true, true, false, true),
+        (Edge::Up, true, false, true, true),
+        (Edge::Down, false, false, true, false),
+        (Edge::Up, false, true, false, false),
+        (Edge::Up, false, false, false, true),
+    ] {
+        assert_eq!(
+            borne_out(edge, chord, expected, down),
+            agrees,
+            "{edge:?} {chord} {expected} {down}"
+        );
+    }
 }
 
 #[cfg(test)]
@@ -491,6 +665,24 @@ fn meaning(vk: u16) -> Key {
 }
 
 fn exact_async(expected: &[u16]) -> bool {
+    sweep(|key, down| down == expected.contains(&key))
+}
+
+/// Whether a key's state now, `down`, agrees with an `edge`'s records, which say `expected`. The
+/// state can be a moment ahead of the records: with two keys pressed or released together, it
+/// already shows the second. So a press allows another chord key to be down early, a release any
+/// chord key, and every key outside the chord must match.
+#[expect(
+    clippy::fn_params_excessive_bools,
+    reason = "what the records and the key state say of one key, and whether it is the chord's"
+)]
+fn borne_out(edge: Edge, chord: bool, expected: bool, down: bool) -> bool {
+    expected == down || (chord && (edge == Edge::Up || down))
+}
+
+/// Whether `agrees` holds for every key and its state now. The generic Ctrl, Shift and Alt codes
+/// and the gamepad range don't count.
+fn sweep(agrees: impl Fn(u16, bool) -> bool) -> bool {
     let down = |key| {
         // SAFETY: a read-only state query for a virtual key on the active desktop.
         unsafe { GetAsyncKeyState(i32::from(key)) < 0 }
@@ -499,5 +691,5 @@ fn exact_async(expected: &[u16]) -> bool {
         .chain(0x08..=0xFE)
         .filter(|key| ![VK_CONTROL.0, VK_SHIFT.0, VK_MENU.0].contains(key))
         .filter(|key| !(0xC3..=0xDA).contains(key))
-        .all(|key| down(key) == expected.contains(&key))
+        .all(|key| agrees(key, down(key)))
 }

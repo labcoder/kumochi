@@ -19,9 +19,19 @@ pub enum Action {
 pub enum Target {
     Off,
     Default,
+    /// The saved custom chord, heard from any window.
+    Custom(ShortcutChord),
     Capture(u64),
     Practice(u64, ShortcutChord),
     Check(u64, ShortcutChord),
+}
+
+impl Target {
+    /// Whether this route talks and opens Chat, rather than editing or nothing.
+    #[must_use]
+    pub fn live(self) -> bool {
+        matches!(self, Self::Default | Self::Custom(_))
+    }
 }
 
 /// Changes only when the binding owner retires the last route.
@@ -80,14 +90,30 @@ enum Stage {
 }
 
 /// A Settings reply alone is never a native input lease.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Binding {
+    /// The chord every hint names: the saved one, kept while an edit or a lost pair suspends it.
+    named: ShortcutChord,
     committed: Option<(u64, ShortcutView)>,
     stage: Stage,
     serial: u64,
     checked: bool,
     unconfirmed: bool,
     feedback: Option<Feedback>,
+}
+
+impl Default for Binding {
+    fn default() -> Self {
+        Self {
+            named: super::DEFAULT,
+            committed: None,
+            stage: Stage::Idle,
+            serial: 0,
+            checked: false,
+            unconfirmed: false,
+            feedback: None,
+        }
+    }
 }
 
 impl Binding {
@@ -101,7 +127,7 @@ impl Binding {
         {
             return;
         }
-        self.committed = Some((pair, view));
+        self.commit(pair, view);
         self.unconfirmed = false;
         self.move_to(Stage::Idle, None);
     }
@@ -115,6 +141,12 @@ impl Binding {
     #[must_use]
     pub fn stored(&self) -> Option<ShortcutView> {
         self.committed.map(|(_, view)| view)
+    }
+
+    /// The chord that talks and opens Chat, for every hint that names it.
+    #[must_use]
+    pub fn named(&self) -> ShortcutChord {
+        self.named
     }
 
     #[must_use]
@@ -138,15 +170,11 @@ impl Binding {
     #[must_use]
     pub fn route(&self) -> Route {
         let target = match self.stage {
-            Stage::Idle
-                if !self.unconfirmed
-                    && matches!(
-                        self.stored(),
-                        Some(ShortcutView::Default | ShortcutView::Invalid)
-                    ) =>
-            {
-                Target::Default
-            }
+            Stage::Idle if !self.unconfirmed => match self.chord() {
+                Some(super::DEFAULT) => Target::Default,
+                Some(chord) => Target::Custom(chord),
+                None => Target::Off,
+            },
             Stage::Capture(owner) => Target::Capture(owner),
             Stage::Practice(owner) => self
                 .chord()
@@ -164,6 +192,12 @@ impl Binding {
     #[must_use]
     pub fn current(&self, serial: u64, target: Target) -> bool {
         self.checked && self.route() == (Route { serial, target })
+    }
+
+    /// Whether the live route `serial` is the current one and its listener checked it.
+    #[must_use]
+    pub fn live(&self, serial: u64) -> bool {
+        self.checked && serial == self.serial && self.route().target.live()
     }
 
     pub fn act(&mut self, owner: u64, action: Action) {
@@ -214,7 +248,7 @@ impl Binding {
             return None;
         }
         if listener == Listener::Unavailable {
-            let feedback = if self.route().target == Target::Default {
+            let feedback = if self.route().target.live() {
                 self.feedback.or(Some(Feedback::ListenerUnavailable))
             } else {
                 Some(Feedback::ListenerUnavailable)
@@ -290,7 +324,7 @@ impl Binding {
                 .value
                 .map_or(ShortcutView::Default, ShortcutView::Custom)
         };
-        self.committed = Some((pair, view));
+        self.commit(pair, view);
         self.unconfirmed = view == ShortcutView::Unverified || expected != view;
         self.move_to(
             if self.unconfirmed {
@@ -308,6 +342,11 @@ impl Binding {
             ShortcutView::Custom(chord) => Some(chord),
             ShortcutView::Unverified => None,
         }
+    }
+
+    fn commit(&mut self, pair: u64, view: ShortcutView) {
+        self.committed = Some((pair, view));
+        self.named = self.chord().unwrap_or(self.named);
     }
 
     fn move_to(&mut self, stage: Stage, feedback: Option<Feedback>) {

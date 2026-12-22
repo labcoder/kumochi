@@ -1,4 +1,5 @@
-//! Checked shortcut edges and the same gesture timing as the default.
+//! Checked shortcut edges and the same gesture timing as the default, for a press being set, a
+//! practice attempt and the saved custom chord heard from any window.
 
 use std::{fmt, time::Instant};
 
@@ -11,11 +12,6 @@ pub mod capture;
 
 /// The talk chord while none is stored, which this platform's adapter chooses.
 pub const DEFAULT: ShortcutChord = crate::platform::DEFAULT_CHORD;
-
-/// The chord the talk key answers outside Settings, which the peek and the message box name.
-// shortcut: outside Settings only the default chord is heard yet (docs/development/input.md);
-// name the stored chord once custom ones are global.
-pub const HEARD: ShortcutChord = DEFAULT;
 
 /// The sided modifiers in the normalized shortcut mask. Right Alt cannot participate.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -74,10 +70,10 @@ pub enum Event {
         id: PhysicalKey,
         key: Key,
         edge: Edge,
-        held: TalkHeld<4>,
+        held: TalkHeld,
     },
     /// A scheduled deadline with fresh proof of the held participants, not a timer alone.
-    Deadline { due: Instant, held: TalkHeld<4> },
+    Deadline { due: Instant, held: TalkHeld },
     /// Coverage or physical evidence couldn't be proved. Use this for Esc, right Alt/AltGr
     /// ambiguity, stale known makes, device or layout changes, disconnect and rebinding.
     Uncertain,
@@ -93,11 +89,23 @@ pub struct Reduction {
     pub repeat: Option<PhysicalKey>,
 }
 
+/// What a reader of checked keys wants from its adapter next.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Wants {
+    /// Every key proved up, before any key counts.
+    Neutral,
+    /// The chord's own keys only: none of them is down and no first tap is waiting for a second.
+    Chord,
+    /// Every key, and fresh proof of the held ones at this deadline.
+    Keys(Option<Instant>),
+}
+
 /// The custom input boundary. Creating it never registers keys or enables voice or screen input.
+#[derive(Clone, Copy)]
 pub struct Shortcut {
     chord: ShortcutChord,
     timing: Timing,
-    held: TalkHeld<4>,
+    held: TalkHeld,
     coverage: (u64, Option<Instant>),
 }
 
@@ -131,7 +139,7 @@ impl Shortcut {
 
     /// The exact participants remaining after this observation, including the function key.
     #[must_use]
-    pub fn held(&self) -> TalkHeld<4> {
+    pub fn held(&self) -> TalkHeld {
         self.held
     }
 
@@ -188,6 +196,16 @@ impl Shortcut {
         cancelled
     }
 
+    /// Whether `chord` has `key`.
+    #[must_use]
+    pub fn has(chord: ShortcutChord, key: Key) -> bool {
+        match key {
+            Key::Modifier(side) => chord.modifiers() & side.bit() != 0,
+            Key::Function(n) => chord.function() == Some(n),
+            Key::Other => false,
+        }
+    }
+
     fn cancel(&mut self) -> Reduction {
         if matches!(self.timing.phase, Phase::Blocked) {
             return Reduction::default();
@@ -205,16 +223,16 @@ impl Shortcut {
         id: PhysicalKey,
         key: Key,
         edge: Edge,
-        proof: TalkHeld<4>,
+        proof: TalkHeld,
         now: Instant,
     ) -> Reduction {
         let mask = self.chord.modifiers();
         let count = |bits: u8| usize::try_from(bits.count_ones()).expect("at most eight mask bits");
         let modifiers = count(mask);
         let index = match key {
-            Key::Modifier(side) if mask & side.bit() != 0 => count(mask & (side.bit() - 1)),
-            Key::Function(n) if self.chord.function() == Some(n) => modifiers,
-            _ => return self.cancel(),
+            _ if !Self::has(self.chord, key) => return self.cancel(),
+            Key::Modifier(side) => count(mask & (side.bit() - 1)),
+            _ => modifiers,
         };
         let (change, repeat) = match (edge, self.held.0[index]) {
             (Edge::Down, Some(owner)) if owner == id => (ChordEdge::Repeat, Some(id)),
@@ -253,7 +271,7 @@ impl Shortcut {
     }
 }
 
-fn same_keys(expected: TalkHeld<4>, proof: TalkHeld<4>) -> bool {
+fn same_keys(expected: TalkHeld, proof: TalkHeld) -> bool {
     expected.0.iter().flatten().count() == proof.0.iter().flatten().count()
         && expected
             .0
@@ -328,6 +346,87 @@ impl Practice {
             return Some(outcome);
         }
         None
+    }
+}
+
+/// The saved custom chord, heard from any window. Practice's recognizer, which any doubt cancels
+/// and only the next neutral arms again.
+#[derive(Clone, Copy, Debug)]
+pub struct Live {
+    shortcut: Shortcut,
+    generation: u64,
+    /// When each held key's press was queued, in keyboard ticks, in `shortcut.held`'s order.
+    queued: [Option<u64>; 4],
+}
+
+impl Live {
+    #[must_use]
+    pub fn new(chord: ShortcutChord) -> Self {
+        Self {
+            shortcut: Shortcut::new(chord, 1),
+            generation: 0,
+            queued: [None; 4],
+        }
+    }
+
+    #[must_use]
+    pub fn wants(&self) -> Wants {
+        if matches!(self.shortcut.timing.phase, Phase::Blocked) {
+            Wants::Neutral
+        } else if self.engaged() || self.shortcut.held != TalkHeld::default() {
+            Wants::Keys(self.shortcut.deadline())
+        } else {
+            Wants::Chord
+        }
+    }
+
+    /// The chord is down.
+    #[must_use]
+    pub fn pressed(&self) -> bool {
+        matches!(self.shortcut.timing.phase, Phase::Active { .. })
+    }
+
+    /// The chord is down, or its first tap's window is still open.
+    #[must_use]
+    pub fn engaged(&self) -> bool {
+        self.pressed() || self.shortcut.timing.first_tap.is_some()
+    }
+
+    #[must_use]
+    pub fn held(&self) -> TalkHeld {
+        self.shortcut.held
+    }
+
+    /// When the first of the held keys was pressed, in keyboard ticks, if every press is known.
+    #[must_use]
+    pub fn first_press(&self) -> Option<u64> {
+        self.shortcut
+            .held
+            .0
+            .iter()
+            .zip(self.queued)
+            .filter(|(key, _)| key.is_some())
+            .map(|(_, queued)| queued)
+            .min()
+            .flatten()
+    }
+
+    /// Reads `event`, which happened at `now` and was queued at keyboard tick `queued`. Keyboard
+    /// ticks can be coarser than the deadline's clock, so an event never counts as earlier than
+    /// the one before it.
+    pub fn observe(&mut self, event: Event, now: Instant, queued: Option<u64>) -> Reduction {
+        if event == Event::Neutral {
+            self.generation += 1;
+        }
+        let now = self.shortcut.coverage.1.map_or(now, |last| now.max(last));
+        let before = self.shortcut.held;
+        let reduced = self.shortcut.reduce(self.generation, event, now);
+        for (index, slot) in self.queued.iter_mut().enumerate() {
+            if self.shortcut.held.0[index] != before.0[index] {
+                *slot = self.shortcut.held.0[index].and(queued);
+            }
+        }
+        reduced
     }
 }
 

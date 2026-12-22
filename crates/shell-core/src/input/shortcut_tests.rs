@@ -1,5 +1,5 @@
 use super::capture::{Capture, Outcome};
-use super::{Event, Key, Modifier, Practice, Practiced, Reduction, Shortcut};
+use super::{Event, Key, Live, Modifier, Practice, Practiced, Reduction, Shortcut, Wants};
 use crate::input::{Edge, Effect, Gesture, PhysicalKey, TalkHeld};
 use kumochi_protocol::message::ShortcutChord;
 use std::time::{Duration, Instant};
@@ -22,7 +22,7 @@ fn id(n: u16) -> PhysicalKey {
     PhysicalKey::new(n).unwrap()
 }
 
-fn held(keys: &[u16]) -> TalkHeld<4> {
+fn held(keys: &[u16]) -> TalkHeld {
     let mut slots = [None; 4];
     for (slot, key) in slots.iter_mut().zip(keys) {
         *slot = Some(id(*key));
@@ -647,4 +647,106 @@ fn esc_cancels_a_custom_tap_or_hold_and_its_releases_cannot_finish_it() {
             assert_eq!(shortcut.deadline(), None);
         }
     }
+}
+
+/// A live left Ctrl+F6 that has proved neutral.
+fn live(t: Instant) -> Live {
+    let mut live = Live::new(ShortcutChord::new(1, Some(6)).unwrap());
+    assert_eq!(live.wants(), Wants::Neutral);
+    live.observe(Event::Neutral, t, None);
+    live
+}
+
+/// The live chord asks for its own keys while idle, for every key while one of them is down or a
+/// first tap waits, and for a neutral after any doubt, when no key counts. Mutations: want every
+/// key while idle; forget the waiting tap; keep reading after a doubt.
+#[test]
+fn a_live_chord_asks_for_what_its_state_needs() {
+    let t = Instant::now();
+    let mut live = live(t);
+    assert_eq!(live.wants(), Wants::Chord);
+    for (event, ms, wants) in [
+        (key(CTRL, 1, Edge::Down, &[1]), 1, Wants::Keys(None)),
+        (
+            key(F6, 2, Edge::Down, &[1, 2]),
+            2,
+            Wants::Keys(Some(at(t, 302))),
+        ),
+        (
+            key(F6, 2, Edge::Up, &[1]),
+            50,
+            Wants::Keys(Some(at(t, 350))),
+        ),
+        (
+            key(CTRL, 1, Edge::Up, &[]),
+            60,
+            Wants::Keys(Some(at(t, 350))),
+        ),
+    ] {
+        live.observe(event, at(t, ms), None);
+        assert_eq!(live.wants(), wants);
+    }
+    let due = at(t, 350);
+    live.observe(
+        Event::Deadline {
+            due,
+            held: held(&[]),
+        },
+        due,
+        None,
+    );
+    assert_eq!(live.wants(), Wants::Chord, "the lone tap ran out");
+
+    live.observe(key(CTRL, 1, Edge::Down, &[1]), at(t, 400), None);
+    live.observe(Event::Uncertain, at(t, 401), None);
+    assert_eq!(live.wants(), Wants::Neutral);
+    let late = live.observe(key(F6, 2, Edge::Down, &[1, 2]), at(t, 402), None);
+    assert_eq!((late, live.pressed()), (Reduction::default(), false));
+    live.observe(Event::Neutral, at(t, 403), None);
+    assert_eq!(live.wants(), Wants::Chord);
+    live.observe(key(CTRL, 1, Edge::Down, &[1]), at(t, 404), None);
+    let again = live.observe(key(F6, 2, Edge::Down, &[1, 2]), at(t, 405), None);
+    assert_eq!(again.effects, LISTENING);
+}
+
+/// The first press is the earliest queued of the keys still down, and unknown when any one's is.
+/// Mutations: take the latest; skip an unknown press; keep a released key's.
+#[test]
+fn a_live_chord_s_first_press_is_its_earliest_held_key_s() {
+    let t = Instant::now();
+    let press = |ctrl, f6| {
+        let mut live = live(t);
+        live.observe(key(CTRL, 1, Edge::Down, &[1]), t, ctrl);
+        live.observe(key(F6, 2, Edge::Down, &[1, 2]), t, f6);
+        live
+    };
+    assert_eq!(live(t).first_press(), None);
+    assert_eq!(press(Some(40), Some(55)).first_press(), Some(40));
+    assert_eq!(press(None, Some(55)).first_press(), None);
+    assert_eq!(press(Some(40), None).first_press(), None);
+    let mut tapped = press(Some(40), Some(55));
+    tapped.observe(key(CTRL, 1, Edge::Up, &[2]), at(t, 1), Some(70));
+    assert_eq!(tapped.first_press(), Some(55));
+}
+
+/// Keyboard ticks are coarser than the deadline's clock, so a key read after a deadline can be
+/// stamped before it; it counts as no earlier. Mutation: pass the key's own time through.
+#[test]
+fn a_live_key_stamped_before_the_last_event_still_ends_the_hold() {
+    let t = Instant::now();
+    let mut live = live(t);
+    live.observe(key(CTRL, 1, Edge::Down, &[1]), t, None);
+    live.observe(key(F6, 2, Edge::Down, &[1, 2]), t, None);
+    let due = at(t, 300);
+    live.observe(
+        Event::Deadline {
+            due,
+            held: held(&[1, 2]),
+        },
+        at(t, 305),
+        None,
+    );
+    let released = live.observe(key(F6, 2, Edge::Up, &[1]), at(t, 301), None);
+    let ended = [None, Some(Effect::HoldEnded), Some(Effect::Resting)];
+    assert_eq!((released.effects, released.cancelled), (ended, false));
 }

@@ -1,12 +1,14 @@
-//! A focused shortcut editor's reading of the Mac's key events, as Windows' Raw Input scope
-//! reads its records. Pure, with no system calls, so every system's tests run it: the event tap
-//! hands each `Raw` here with what it read of the system as the event arrived. How it fits:
-//! docs/development/input.md, "The Mac's focused listener".
+//! A focused shortcut editor's reading of the Mac's key events, and the saved custom chord's from
+//! any app, as Windows' Raw Input scope reads its records. Pure, with no system calls, so every
+//! system's tests run it: the event tap hands each `Raw` here with what it read of the system as
+//! the event arrived. How it fits: docs/development/input.md, "The Mac's focused listener".
 
 use std::time::{Duration, Instant};
 
+use kumochi_protocol::message::ShortcutChord;
+
 use super::mac_keys::{FN, Flags, Raw, SIDED};
-use crate::input::shortcut::{Event, Key};
+use crate::input::shortcut::{Event, Key, Shortcut, Wants};
 use crate::input::{Edge, PhysicalKey, TalkHeld};
 
 /// F1 through F20's keycodes, in order.
@@ -14,6 +16,7 @@ const FUNCTION: [u16; 20] = [
     122, 120, 99, 118, 96, 97, 98, 100, 101, 109, 103, 111, 105, 107, 113, 106, 64, 79, 80, 90,
 ];
 const ESCAPE: u16 = 53;
+const FN_KEY: u16 = FN.0;
 /// How stale a key event may be when the tap reads it, as Windows' focused scope allows.
 const COVERAGE: Duration = Duration::from_millis(50);
 
@@ -31,7 +34,8 @@ pub(crate) struct Seen {
 }
 
 /// One focused attempt: nothing counts before the keys are proved neutral, and anything it can't
-/// trust ends it with `Uncertain`, once.
+/// trust ends it with `Uncertain`, once. The saved chord's reading instead starts over at the next
+/// neutral.
 #[derive(Debug, Default)]
 pub(crate) struct Focused {
     reading: bool,
@@ -39,6 +43,10 @@ pub(crate) struct Focused {
     /// The keyboard clock when the attempt started reading: a key stamped at or before it was
     /// pressed for something else.
     origin: u64,
+    /// The chord practised or heard; none while one is being set.
+    chord: Option<ShortcutChord>,
+    /// The chord's function key is down, as its own events say in their order.
+    function: bool,
 }
 
 /// What a key event is to the editor before the attempt's state is applied.
@@ -61,8 +69,70 @@ impl Focused {
             reading: neutral,
             lost: false,
             origin: now,
+            ..Self::default()
         };
         (focused, neutral.then_some(Event::Neutral))
+    }
+
+    /// The attempt practises `chord`.
+    pub(crate) fn practising(self, chord: Option<ShortcutChord>) -> Self {
+        Self { chord, ..self }
+    }
+
+    /// `chord` heard from any app, which reads from its first [`rearm`](Self::rearm).
+    pub(crate) fn live(chord: ShortcutChord) -> Self {
+        Self {
+            chord: Some(chord),
+            ..Self::default()
+        }
+    }
+
+    /// Neutral for the saved chord, when `neutral` finds the keys so and none may be hidden: only
+    /// a key stamped after the event that proved it counts.
+    pub(crate) fn rearm(&mut self, seen: Seen, neutral: impl FnOnce() -> bool) -> Option<Event> {
+        if seen.secure || !neutral() {
+            return None;
+        }
+        self.reading = true;
+        self.lost = false;
+        self.function = false;
+        self.origin = seen.stamp.unwrap_or(seen.now);
+        Some(Event::Neutral)
+    }
+
+    /// What `raw` tells the saved chord, which wants `wants`: another key tells nothing while no
+    /// key of the chord is down, and ends the gesture otherwise. A chord key counts however long
+    /// it waited for the tap, since the system's own key state bears it out.
+    pub(crate) fn hear(
+        &mut self,
+        raw: Raw,
+        seen: Seen,
+        wants: Wants,
+        down: impl Fn(u16) -> bool,
+    ) -> Option<Event> {
+        if wants == Wants::Neutral {
+            return None;
+        }
+        if seen.secure {
+            return Some(Event::Uncertain);
+        }
+        match self.meaning(raw, &down) {
+            Meaning::Skip => None,
+            Meaning::Key(event @ Event::Key { key, edge, .. }) if self.has(key) => {
+                let ordered = seen
+                    .stamp
+                    .is_some_and(|stamp| stamp > self.origin && stamp <= seen.now);
+                Some(if ordered && (edge == Edge::Up || self.alone(&down)) {
+                    event
+                } else {
+                    Event::Uncertain
+                })
+            }
+            Meaning::Lost => Some(Event::Uncertain),
+            Meaning::Key(_) | Meaning::Distrusted => {
+                (wants != Wants::Chord).then_some(Event::Uncertain)
+            }
+        }
     }
 
     /// What `raw` tells the editor, given `seen`, `neutral`, read only while waiting for it, and
@@ -80,7 +150,7 @@ impl Focused {
         let meaning = if !seen.front || seen.secure {
             Meaning::Lost
         } else {
-            meaning(raw, down)
+            self.meaning(raw, &down)
         };
         match meaning {
             Meaning::Skip => None,
@@ -112,11 +182,7 @@ impl Focused {
             return Some(self.lose());
         }
         let flags = flags();
-        if flags.0 & FN.1 != 0
-            || SIDED
-                .iter()
-                .any(|&(_, bit, _, side)| side.is_none() && flags.0 & bit != 0)
-        {
+        if flags.0 & FN.1 != 0 && !self.takes_fn() {
             return Some(self.lose());
         }
         let Some(held) = held(flags, &down) else {
@@ -124,6 +190,7 @@ impl Focused {
         };
         if !(0..128).all(|code| {
             down(code) == PhysicalKey::new(code).is_some_and(|id| held.contains(&Some(id)))
+                || (code == FN.0 && self.takes_fn())
         }) {
             return Some(self.lose());
         }
@@ -145,6 +212,71 @@ impl Focused {
         self.lost = true;
         Event::Uncertain
     }
+
+    fn has(&self, key: Key) -> bool {
+        self.chord.is_some_and(|chord| Shortcut::has(chord, key))
+    }
+
+    /// Whether fn may stay down beside the chord: a Mac keyboard can need it to send an F-key.
+    fn takes_fn(&self) -> bool {
+        self.chord.is_some_and(|chord| chord.function().is_some())
+    }
+
+    /// Whether every key down now is the chord's.
+    fn alone(&self, down: impl Fn(u16) -> bool) -> bool {
+        (0..128).filter(|&code| down(code)).all(|code| {
+            key(code).is_some_and(|key| self.has(key)) || (code == FN.0 && self.takes_fn())
+        })
+    }
+
+    /// What `raw` is, with the chord keys down after it. The chord's function key is down as its
+    /// own events say, since the keyboard's state may already show the one the tap reads next: a
+    /// press still needs the keyboard to bear it out, and a release doesn't.
+    fn meaning(&mut self, raw: Raw, down: impl Fn(u16) -> bool) -> Meaning {
+        let (keycode, edge, flags) = match raw {
+            Raw::TapDisabled | Raw::Lifecycle => return Meaning::Lost,
+            Raw::Deadline
+            | Raw::KeyDown { repeat: true, .. }
+            | Raw::FlagsChanged {
+                keycode: FN_KEY, ..
+            } => return Meaning::Skip,
+            Raw::FlagsChanged { posted: true, .. }
+            | Raw::KeyDown { posted: true, .. }
+            | Raw::KeyUp { posted: true, .. } => return Meaning::Distrusted,
+            Raw::FlagsChanged { keycode, flags, .. } => {
+                let bit = SIDED.iter().find(|&&(code, ..)| code == keycode);
+                let edge = match bit {
+                    Some(&(_, bit, ..)) if flags.0 & bit == 0 => Edge::Up,
+                    _ => Edge::Down,
+                };
+                (keycode, edge, flags)
+            }
+            Raw::KeyDown { keycode, flags, .. } => (keycode, Edge::Down, flags),
+            Raw::KeyUp { keycode, flags, .. } => (keycode, Edge::Up, flags),
+        };
+        let Some(key) = key(keycode) else {
+            return Meaning::Distrusted;
+        };
+        if matches!(key, Key::Function(_)) && self.has(key) {
+            self.function = edge == Edge::Down;
+        }
+        let held = held(flags, |code| {
+            if self::key(code).is_some_and(|key| self.has(key)) {
+                self.function && (edge == Edge::Up || down(code))
+            } else {
+                down(code)
+            }
+        });
+        let (Some(id), Some(held)) = (PhysicalKey::new(keycode), held) else {
+            return Meaning::Distrusted;
+        };
+        Meaning::Key(Event::Key {
+            id,
+            key,
+            edge,
+            held: TalkHeld(held),
+        })
+    }
 }
 
 /// How long before `now` the keyboard stamped `stamp`; none for a stamp from the future.
@@ -159,48 +291,30 @@ pub(crate) fn neutral(flags: Flags, mut down: impl FnMut(u16) -> bool) -> bool {
     flags.0 & held == 0 && (0..128).all(|keycode| !down(keycode))
 }
 
-fn meaning(raw: Raw, down: impl Fn(u16) -> bool) -> Meaning {
-    let (keycode, edge, flags) = match raw {
-        Raw::TapDisabled | Raw::Lifecycle => return Meaning::Lost,
-        Raw::Deadline | Raw::KeyDown { repeat: true, .. } => return Meaning::Skip,
-        Raw::FlagsChanged { posted: true, .. }
-        | Raw::KeyDown { posted: true, .. }
-        | Raw::KeyUp { posted: true, .. } => return Meaning::Distrusted,
-        Raw::FlagsChanged { keycode, flags, .. } => {
-            let bit = SIDED.iter().find(|&&(code, ..)| code == keycode);
-            let edge = match bit {
-                Some(&(_, bit, ..)) if flags.0 & bit == 0 => Edge::Up,
-                _ => Edge::Down,
-            };
-            (keycode, edge, flags)
-        }
-        Raw::KeyDown { keycode, flags, .. } => (keycode, Edge::Down, flags),
-        Raw::KeyUp { keycode, flags, .. } => (keycode, Edge::Up, flags),
-    };
-    let key = match SIDED.iter().find(|&&(code, ..)| code == keycode) {
-        Some(&(.., Some(side))) => Key::Modifier(side),
-        Some(&(.., None)) => return Meaning::Distrusted,
-        None if keycode == ESCAPE => return Meaning::Distrusted,
-        None => FUNCTION
-            .iter()
-            .position(|&code| code == keycode)
-            .and_then(|n| u8::try_from(n + 1).ok())
-            .map_or(Key::Other, Key::Function),
-    };
-    let (Some(id), Some(held)) = (PhysicalKey::new(keycode), held(flags, down)) else {
-        return Meaning::Distrusted;
-    };
-    Meaning::Key(Event::Key {
-        id,
-        key,
-        edge,
-        held: TalkHeld(held),
-    })
+/// The key at `keycode`; none for Esc and right Option, which no chord can use.
+fn key(keycode: u16) -> Option<Key> {
+    match SIDED.iter().find(|&&(code, ..)| code == keycode) {
+        Some(&(.., side)) => side.map(Key::Modifier),
+        None if keycode == ESCAPE => None,
+        None => Some(
+            FUNCTION
+                .iter()
+                .position(|&code| code == keycode)
+                .and_then(|n| u8::try_from(n + 1).ok())
+                .map_or(Key::Other, Key::Function),
+        ),
+    }
 }
 
 /// The chord keys down now: the sided modifiers `flags` says are down, and the function keys
-/// `down` reads; none when more than four are.
+/// `down` reads; none when more than four are, or right Option is.
 fn held(flags: Flags, down: impl Fn(u16) -> bool) -> Option<[Option<PhysicalKey>; 4]> {
+    if SIDED
+        .iter()
+        .any(|&(_, bit, _, side)| side.is_none() && flags.0 & bit != 0)
+    {
+        return None;
+    }
     let modifiers = SIDED
         .iter()
         .filter(|&&(_, bit, _, side)| side.is_some() && flags.0 & bit != 0)

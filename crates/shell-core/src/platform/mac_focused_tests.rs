@@ -1,7 +1,8 @@
 use super::{Focused, Seen, neutral};
-use crate::input::shortcut::{Event, Key, Modifier};
+use crate::input::shortcut::{Event, Key, Modifier, Wants};
 use crate::input::{Edge, PhysicalKey, TalkHeld};
 use crate::platform::mac_keys::{Flags, Raw};
+use kumochi_protocol::message::ShortcutChord;
 use std::time::Instant;
 
 /// One millisecond of the keyboard clock.
@@ -27,7 +28,7 @@ fn id(keycode: u16) -> PhysicalKey {
     PhysicalKey::new(keycode).expect("a keycode")
 }
 
-fn held<const N: usize>(keycodes: [u16; N]) -> TalkHeld<4> {
+fn held<const N: usize>(keycodes: [u16; N]) -> TalkHeld {
     let mut held = [None; 4];
     for (slot, keycode) in held.iter_mut().zip(keycodes) {
         *slot = Some(id(keycode));
@@ -35,7 +36,7 @@ fn held<const N: usize>(keycodes: [u16; N]) -> TalkHeld<4> {
     TalkHeld(held)
 }
 
-fn key(keycode: u16, key: Key, edge: Edge, down: TalkHeld<4>) -> Event {
+fn key(keycode: u16, key: Key, edge: Edge, down: TalkHeld) -> Event {
     Event::Key {
         id: id(keycode),
         key,
@@ -340,4 +341,157 @@ fn neutral_needs_every_key_up_but_not_the_caps_lock_latch() {
     }
     assert!(!neutral(Flags(0), |code| code == 0));
     assert!(!neutral(Flags(0), |code| code == 127));
+}
+
+const LEFT_CONTROL: Key = Key::Modifier(Modifier::LeftControl);
+const F6: Key = Key::Function(6);
+const F6_CODE: u16 = 97;
+/// Every key, as while the chord is down.
+const ALL: Wants = Wants::Keys(None);
+
+/// Left Control+F6 heard from any app, reading since `ORIGIN`.
+fn live() -> Focused {
+    let mut live = Focused::live(ShortcutChord::new(1, Some(6)).expect("a chord"));
+    let start = Seen {
+        stamp: None,
+        now: ORIGIN,
+        ..NOW
+    };
+    assert_eq!(live.rearm(start, || true), Some(Event::Neutral));
+    live
+}
+
+/// The saved chord hears its own keys alone while none is down, and any other key ends it once one
+/// is; it hears nothing while it waits for neutral. A chord key counts however late the tap reads
+/// it. Mutations: tell every key while idle; ignore others while held; keep the editor's 50 ms.
+#[test]
+fn the_saved_chord_hears_only_its_own_keys_until_one_is_down() {
+    let none = |_: u16| false;
+    let mut live = live();
+    assert_eq!(
+        live.hear(press(0, 0), NOW, Wants::Chord, |code| code == 0),
+        None
+    );
+    assert_eq!(live.hear(press(53, 0), NOW, Wants::Chord, none), None);
+    assert_eq!(live.hear(flags(61, 0x40), NOW, Wants::Chord, none), None);
+    assert_eq!(live.hear(flags(59, 0x1), NOW, Wants::Neutral, none), None);
+    let late = Seen {
+        now: NOW.now + 900 * MS,
+        ..NOW
+    };
+    assert_eq!(
+        live.hear(flags(59, 0x1), late, Wants::Chord, |code| code == 59),
+        Some(key(59, LEFT_CONTROL, Edge::Down, held([59])))
+    );
+    for other in [press(0, 0x1), press(53, 0x1), flags(61, 0x41)] {
+        assert_eq!(live.hear(other, LATER, ALL, none), Some(Event::Uncertain));
+    }
+    let hidden = Seen {
+        secure: true,
+        ..LATER
+    };
+    assert_eq!(
+        live.hear(flags(59, 0x1), hidden, Wants::Chord, none),
+        Some(Event::Uncertain)
+    );
+}
+
+/// With both keys pressed or released at once the keyboard is already ahead of the first event: a
+/// press may find the other chord key down, and a release may find it up, but a press with any
+/// key outside the chord down is refused. Mutations: need the exact keys on a press; prove a
+/// release's function key by the keyboard; allow any key.
+#[test]
+fn both_chord_keys_may_change_in_the_same_instant() {
+    let mut live = live();
+    let both = |code: u16| [59, F6_CODE].contains(&code);
+    assert_eq!(
+        live.hear(flags(59, 0x1), NOW, Wants::Chord, both),
+        Some(key(59, LEFT_CONTROL, Edge::Down, held([59])))
+    );
+    assert_eq!(
+        live.hear(press(F6_CODE, 0x1), LATER, ALL, both),
+        Some(key(F6_CODE, F6, Edge::Down, held([59, F6_CODE])))
+    );
+    assert_eq!(
+        live.hear(flags(59, 0), LATER, ALL, |_| false),
+        Some(key(59, LEFT_CONTROL, Edge::Up, held([F6_CODE])))
+    );
+    assert_eq!(
+        live.hear(release(F6_CODE, 0), LATER, ALL, |_| false),
+        Some(key(F6_CODE, F6, Edge::Up, held([])))
+    );
+    assert_eq!(
+        self::live().hear(flags(59, 0x1), NOW, Wants::Chord, |code| [59, 0]
+            .contains(&code)),
+        Some(Event::Uncertain)
+    );
+}
+
+/// fn may be down beside a chord with a function key, which a Mac keyboard can need it for, and
+/// beside no other. Mutations: refuse fn always; allow it always.
+#[test]
+fn fn_may_be_down_only_beside_a_chord_with_a_function_key() {
+    let fn_and = |code| move |down: u16| [63, code].contains(&down);
+    let fn_flag = 0x80_0000;
+    assert_eq!(
+        live().hear(flags(59, 0x1 | fn_flag), NOW, Wants::Chord, fn_and(59)),
+        Some(key(59, LEFT_CONTROL, Edge::Down, held([59])))
+    );
+    let mut modifiers = Focused::live(ShortcutChord::new(1 | 4, None).expect("a chord"));
+    let start = Seen {
+        stamp: None,
+        now: ORIGIN,
+        ..NOW
+    };
+    modifiers.rearm(start, || true);
+    assert_eq!(
+        modifiers.hear(flags(59, 0x1 | fn_flag), NOW, Wants::Chord, fn_and(59)),
+        Some(Event::Uncertain)
+    );
+}
+
+/// The saved chord starts over only at a proved neutral with nothing hidden, and a key stamped at
+/// or before the event that proved it doesn't count. Mutations: rearm without the proof; rearm
+/// under secure input; keep the old origin.
+#[test]
+fn the_saved_chord_starts_over_only_after_a_proved_neutral() {
+    let mut live = live();
+    assert_eq!(live.rearm(LATER, || false), None);
+    let hidden = Seen {
+        secure: true,
+        ..LATER
+    };
+    assert_eq!(live.rearm(hidden, || true), None);
+    assert_eq!(live.rearm(LATER, || true), Some(Event::Neutral));
+    let down = |code| code == 59;
+    assert_eq!(
+        live.hear(flags(59, 0x1), LATER, Wants::Chord, down),
+        Some(Event::Uncertain)
+    );
+}
+
+/// Practice reads its chord's keys changing in the same instant as the saved chord does, where an
+/// entry being set needs the keyboard to bear each one out. Mutation: practise without the chord.
+#[test]
+fn practice_allows_both_keys_to_change_in_the_same_instant() {
+    let chord = ShortcutChord::new(1, Some(6)).ok();
+    let read = |chord, raw, down: &[u16]| {
+        let mut focused = reading().practising(chord);
+        focused.read(
+            press(F6_CODE, 0x1),
+            NOW,
+            || true,
+            |code| [59, F6_CODE].contains(&code),
+        );
+        focused.read(raw, LATER, || true, |code| down.contains(&code))
+    };
+    let control_up = flags(59, 0);
+    assert_eq!(
+        read(chord, control_up, &[]),
+        Some(key(59, LEFT_CONTROL, Edge::Up, held([F6_CODE])))
+    );
+    assert_eq!(
+        read(None, control_up, &[]),
+        Some(key(59, LEFT_CONTROL, Edge::Up, held([])))
+    );
 }
