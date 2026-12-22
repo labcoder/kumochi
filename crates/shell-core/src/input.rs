@@ -165,6 +165,14 @@ impl Gesture {
         matches!(self.timing.phase, Phase::Active { .. }) || self.timing.first_tap.is_some()
     }
 
+    /// Forgets every key held, so only a fresh chord is recognized again. Returns what it ends.
+    #[must_use]
+    pub fn reset(&mut self) -> [Option<Effect>; 3] {
+        self.down = [false; 2];
+        self.other = [0; 16];
+        self.timing.block()
+    }
+
     fn recover(
         &mut self,
         event: Event,
@@ -213,9 +221,7 @@ impl Gesture {
             if !matches!(self.timing.phase, Phase::Ready) {
                 report(hold::InputReason::Reset);
             }
-            self.down = [false; 2];
-            self.other = [0; 16];
-            return self.timing.block();
+            return self.reset();
         }
         if matches!(self.timing.phase, Phase::Blocked) {
             return [None; 3];
