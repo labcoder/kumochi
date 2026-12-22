@@ -117,6 +117,8 @@ pub(super) struct Local {
     pub(super) server: Option<LocalServer>,
     check: Option<LocalCheck>,
     generation: u64,
+    /// The settings write in flight saves or removes the server.
+    pub(super) saving: bool,
     /// Opens a saved address, or says why this build doesn't; only a test replaces it.
     pub(super) endpoint: fn(LoopbackAddress) -> Result<LoopbackEndpoint, Failure>,
 }
@@ -126,6 +128,7 @@ impl Default for Local {
         Self {
             server: None,
             check: None,
+            saving: false,
             generation: 0,
             endpoint: LoopbackEndpoint::configured,
         }

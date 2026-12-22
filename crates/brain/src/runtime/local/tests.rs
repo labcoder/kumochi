@@ -895,8 +895,8 @@ async fn a_server_is_saved_checked_again_and_removed_from_settings() {
     assert!(timeout(QUIET, listener.accept()).await.is_err());
 
     brain.local.endpoint = LoopbackEndpoint::switched_on;
-    serve_list(listener, LLAMA_VISION, 2);
-    change(&mut brain, &mut link, save).await;
+    serve_list(listener, LLAMA_VISION, 3);
+    change(&mut brain, &mut link, save.clone()).await;
     assert_eq!(told(&mut frames), [standing(LocalServerState::Checking)]);
     checked(&mut brain, &mut link).await;
     assert_eq!(
@@ -904,16 +904,18 @@ async fn a_server_is_saved_checked_again_and_removed_from_settings() {
         [standing(LocalServerState::Ready { pictures: true })]
     );
     let serving = fence(&brain);
-    change(&mut brain, &mut link, SettingsOp::CheckLocalServer).await;
-    checked(&mut brain, &mut link).await;
-    assert_eq!(
-        told(&mut frames),
-        [
-            standing(LocalServerState::Checking),
-            standing(LocalServerState::Ready { pictures: true })
-        ]
-    );
-    assert!(serving.open(), "an unchanged server keeps serving");
+    for again in [SettingsOp::CheckLocalServer, save] {
+        change(&mut brain, &mut link, again).await;
+        checked(&mut brain, &mut link).await;
+        assert_eq!(
+            told(&mut frames),
+            [
+                standing(LocalServerState::Checking),
+                standing(LocalServerState::Ready { pictures: true })
+            ]
+        );
+        assert!(serving.open(), "an unchanged server keeps serving");
+    }
     change(&mut brain, &mut link, SettingsOp::CheckLocalServer).await;
     checked(&mut brain, &mut link).await;
     assert_eq!(
