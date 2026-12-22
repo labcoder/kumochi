@@ -412,7 +412,14 @@ mod tests {
         });
         core.set_tokens(tokens().expect("product theme"));
         core.mount_root(&Root::new::<TwoHosts>(|| ()));
-        let items = core.commit().expect("both hosts' chips mounted").items;
+        let mut items = core.commit().expect("both hosts' chips mounted").items;
+        for _ in 0..64 {
+            if !core.has_paced_mounts() {
+                break;
+            }
+            items.extend(core.commit().into_iter().flat_map(|batch| batch.items));
+        }
+        assert!(!core.has_paced_mounts(), "the model list settles");
         let searches = items
             .iter()
             .filter(|item| matches!(item, MountItem::Input { .. }))

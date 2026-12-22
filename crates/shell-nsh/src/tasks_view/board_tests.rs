@@ -127,7 +127,14 @@ fn assert_far_cards_wait(width: f32, part: Part, host: &str, mut cards: Cards) {
             .map(|id| card(id, &format!("Task {id}"), None, 1))
             .collect(),
     )];
-    let (mut core, items) = mounted_at(cards, width, 360.0, part);
+    let (mut core, mut items) = mounted_at(cards, width, 360.0, part);
+    for _ in 0..64 {
+        if !core.has_paced_mounts() {
+            break;
+        }
+        items.extend(core.commit().into_iter().flat_map(|batch| batch.items));
+    }
+    assert!(!core.has_paced_mounts(), "{host} at {width} settles");
     let shown = said(&items);
     assert!(
         shown.iter().any(|text| text == "Task 1"),
