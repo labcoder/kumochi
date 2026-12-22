@@ -4292,7 +4292,7 @@ fn a_standalone_key_inline_rewrite_succeeds_and_keeps_continuation_guard() {
         let scratch = Scratch::new(&format!(
             "key-inline-preserves-guard-{revoke_before_inline}"
         ));
-        let (mut core, mut store, snapshot, recipient, scene_a) =
+        let (mut core, mut store, snapshot, recipient, _) =
             seed_private_overlay_only(&scratch, AnthropicKey);
         let next = RunId(R.0 + 1);
         let key = begin_typed_key_turn(&mut core, &mut store, next);
@@ -4357,10 +4357,7 @@ fn a_standalone_key_inline_rewrite_succeeds_and_keeps_continuation_guard() {
             })
             .expect("inline compaction started");
         if revoke_before_inline {
-            core.handle(Input::Clear {
-                scenes: vec![scene_a],
-            })
-            .unwrap();
+            core.handle(Input::ShowScreenOff).unwrap();
         }
         let model = super::super::routes::choice(AnthropicKey, "m");
         let started_inline = core
@@ -4492,10 +4489,7 @@ fn a_standalone_key_inline_rewrite_succeeds_and_keeps_continuation_guard() {
             let (inputs, _settled) = tokio::sync::mpsc::unbounded_channel();
             let send = crate::engines::SendLease::new(cont_lease, inputs)
                 .with_picture(Some(grant.clone()));
-            core.handle(Input::Clear {
-                scenes: vec![scene_a],
-            })
-            .unwrap();
+            core.handle(Input::ShowScreenOff).unwrap();
             assert!(!grant.is_open());
             assert!(send.admit().is_none());
         }
@@ -4724,6 +4718,84 @@ fn a_queued_unseen_cut_revokes_private_digest_before_store_write_settles() {
         })
         .expect("round 1 rebuilds cleanly");
     assert_eq!(rebuilt.drawings.line_for(&recipient), None);
+}
+
+/// Taking a drawing down while a Key answer runs doesn't stop the answer: round 2 resends round 1's
+/// request, which lists that drawing, whether it goes before round 2's grant or after it.
+#[test]
+fn a_key_answer_goes_on_after_a_drawing_its_first_request_listed_is_cleared() {
+    use crate::connections::model::Lease as _;
+    use crate::coordinator::SendKey;
+    use kumochi_protocol::message::{ConnectionKind::AnthropicKey, RunId};
+
+    for (all, after_grant) in [(false, false), (false, true), (true, false), (true, true)] {
+        let case = format!("all: {all}, after grant: {after_grant}");
+        let scratch = Scratch::new(&format!("key-cont-cleared-{all}-{after_grant}"));
+        let (mut core, mut store, snapshot, recipient, listed) =
+            seed_private_overlay_only(&scratch, AnthropicKey);
+        let next = RunId(R.0 + 1);
+        let key = begin_typed_key_turn(&mut core, &mut store, next);
+        let line = core.drawing.digest(T);
+        let first = built_key(&store, &snapshot, next, Some(&recipient), &[], line);
+        let wire = key_wire(&first, snapshot.connection).to_string();
+        assert!(wire.contains("digest_copy_private"));
+        admit_key_build(&mut core, key, &snapshot, first);
+        let call = key_call(&mut core, &mut store, (next, "step"), LATER_KEY_OVERLAY);
+        assert_eq!(store.commit_call(&call).unwrap(), Committed::Done);
+        core.handle_without_work(Input::CallCommitted {
+            key: call.key.clone(),
+            outcome: Committed::Done,
+            then: None,
+        })
+        .unwrap();
+        let clear = if all {
+            Input::ClearVisible
+        } else {
+            Input::Clear {
+                scenes: vec![listed],
+            }
+        };
+        if !after_grant {
+            core.handle(clear.clone()).unwrap();
+        }
+        let effects = core
+            .handle(Input::RoundStored {
+                run: next,
+                round: 1,
+            })
+            .unwrap();
+        let [Effect::Store(StoreOp::BuildContext(build))] = effects.as_slice() else {
+            panic!("round 2 build: {effects:?}");
+        };
+        let model = super::super::routes::choice(AnthropicKey, "m");
+        let Input::ContextBuilt(mut context) = super::super::routes::built_for(build.key, &model)
+        else {
+            unreachable!()
+        };
+        context.snapshot = None;
+        core.handle(Input::ContextBuilt(context)).unwrap();
+        let effects = core
+            .handle(Input::SendReady {
+                key: SendKey::Build(build.key),
+                hold: None,
+            })
+            .unwrap();
+        let Some(lease) = effects.iter().find_map(|effect| match effect {
+            Effect::Grant(lease) => Some(*lease),
+            _ => None,
+        }) else {
+            panic!("round 2 is refused, {case}: {effects:?}");
+        };
+        let grant = core.picture_grant(lease).expect("still revocable");
+        let (inputs, _settled) = tokio::sync::mpsc::unbounded_channel();
+        let send = crate::engines::SendLease::new(lease, inputs).with_picture(Some(grant));
+        if after_grant {
+            core.handle(clear).unwrap();
+        }
+        assert!(send.admit().is_some(), "{case}");
+        core.handle(Input::ShowScreenOff).unwrap();
+        assert!(send.admit().is_none(), "screen off still stops it, {case}");
+    }
 }
 
 /// Admits build `key` on the pictured Key choice, sending `request` with the draw tool.

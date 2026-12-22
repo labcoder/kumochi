@@ -1674,12 +1674,8 @@ impl Coordinator {
                     .current
                     .live_mut()
                     .and_then(|run| run.key_digest.as_mut())
-                    && carried
-                        .scenes
-                        .iter()
-                        .any(|held| scenes.contains(&held.scene))
                 {
-                    carried.revoked = true;
+                    carried.dismissed(|scene| scenes.contains(&scene));
                 }
                 self.drawing_clear(scenes.clone(), &mut effects);
                 self.clear(&scenes, &mut effects);
@@ -1692,7 +1688,7 @@ impl Coordinator {
                     .live_mut()
                     .and_then(|run| run.key_digest.as_mut())
                 {
-                    carried.revoked = true;
+                    carried.dismissed(|_| true);
                 }
                 self.drawing_input(crate::drawing::Input::ClearVisible, &mut effects)?;
                 self.clear_visible(&mut effects);

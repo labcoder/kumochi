@@ -14,7 +14,9 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
-use kumochi_protocol::message::{ConnectionKind, Deleted, Effort, HeldScreen, RunId, ThreadId};
+use kumochi_protocol::message::{
+    ConnectionKind, Deleted, Effort, HeldScreen, RunId, SceneId, ThreadId,
+};
 use tokio::time::Instant;
 
 use super::availability::sign_in_needed;
@@ -122,6 +124,14 @@ pub(super) struct KeyDigest {
     pub(super) scenes: Vec<crate::drawing::PrivateScene>,
     /// Latched once authority, image fact, or screen sharing was lost after round 1 was granted.
     pub(super) revoked: bool,
+}
+
+impl KeyDigest {
+    /// Stops watching the scenes a clear took off the screen. That withdraws nothing from the
+    /// recipient, which was already sent them.
+    pub(super) fn dismissed(&mut self, cleared: impl Fn(SceneId) -> bool) {
+        self.scenes.retain(|held| !cleared(held.scene));
+    }
 }
 
 /// Which protected context a granted lease carries, apart from an attached picture.
@@ -326,8 +336,8 @@ impl Coordinator {
             })
     }
 
-    /// Whether the protected digest carried in `run`'s first Key request is still live, unchanged,
-    /// and never lost authority since round 1 was granted.
+    /// Whether the protected digest carried in `run`'s first Key request never lost authority since
+    /// round 1 was granted, and every scene it listed is still live and unchanged or was cleared.
     fn key_digest_current(
         &self,
         run: &super::Run,
@@ -337,11 +347,12 @@ impl Coordinator {
             !carried.revoked
                 && carried.recipient == *recipient
                 && self.pictured(carried.recipient.route, Some(&carried.recipient.model))
-                && self.drawing.private_scenes_current(
-                    run.thread,
-                    &carried.recipient,
-                    &carried.scenes,
-                )
+                && (carried.scenes.is_empty()
+                    || self.drawing.private_scenes_current(
+                        run.thread,
+                        &carried.recipient,
+                        &carried.scenes,
+                    ))
         })
     }
 
