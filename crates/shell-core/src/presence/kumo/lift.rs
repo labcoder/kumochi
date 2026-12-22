@@ -15,6 +15,8 @@ pub const PERCH_WIDTH: f64 = 32.0;
 /// Kumo's spring: how long it takes to respond, in seconds, and its damping.
 const RESPONSE: f64 = 0.30;
 const DAMPING: f64 = 0.50;
+/// The drawn cloud's height, in widths.
+const TALL: f64 = 0.6;
 /// What is left of a move, in physical pixels, once it no longer shows.
 const REST: f64 = 0.25;
 
@@ -48,11 +50,13 @@ pub struct Lift {
 }
 
 impl Lift {
-    /// Grabs the body that rests at `home` by the point `at`, to carry it `width` wide, starting
-    /// from the pose `shown`: `home` itself, or one still on its way there.
-    pub fn grab(home: Body, shown: Body, at: [i32; 2], width: f64, now: Instant) -> Self {
+    /// Grabs the body `shown`, at rest or still on its way home, by the point `at`, to carry it
+    /// `width` wide. A press beside the body, as on the perch it hasn't reached, takes hold of its
+    /// nearest edge, which springs to the pointer.
+    pub fn grab(shown: Body, at: [i32; 2], width: f64, now: Instant) -> Self {
         let at = at.map(f64::from);
-        let grip = [0, 1].map(|i| (at[i] - home.floor[i]) / home.width);
+        let [across, up] = [0, 1].map(|i| (at[i] - shown.floor[i]) / shown.width);
+        let grip = [across.clamp(-0.5, 0.5), up.clamp(-TALL, 0.0)];
         Self::toward(Aim::Hand { at, grip, width }, shown, now)
     }
 
@@ -164,7 +168,7 @@ mod tests {
     #[test]
     fn the_grabbed_point_never_leaves_the_pointer_while_the_body_eases_to_the_carried_width() {
         let start = Instant::now();
-        let mut lift = Lift::grab(HOME, HOME, [736, 54], 48.0, start);
+        let mut lift = Lift::grab(HOME, [736, 54], 48.0, start);
         assert!(near(lift.body(start), HOME), "a grab moves nothing");
         for (ms, at) in [(0, [736, 54]), (40, [900, 300]), (90, [-400, 1200])] {
             lift.follow(at);
@@ -190,7 +194,7 @@ mod tests {
     #[test]
     fn a_body_let_go_starts_from_its_own_pose_and_comes_to_rest_at_home() {
         let start = Instant::now();
-        let mut lift = Lift::grab(HOME, HOME, [720, 60], 48.0, start);
+        let mut lift = Lift::grab(HOME, [720, 60], 48.0, start);
         lift.follow([900, 400]);
         let dropped = after(start, 50);
         let shown = lift.body(dropped);
@@ -207,24 +211,46 @@ mod tests {
         assert!((body.floor[0] - 720.0).abs() < 0.25 && (body.floor[1] - 70.0).abs() < 0.25);
     }
 
-    /// Mutation: grab from home whatever the return shows.
+    /// Mutation: hold him by where the point is on his perch.
     #[test]
-    fn a_grab_during_the_return_goes_on_from_the_pose_it_shows() {
+    fn a_grab_during_the_return_holds_the_point_it_took_on_the_body_shown() {
         let start = Instant::now();
-        let mut lift = Lift::grab(HOME, HOME, [720, 60], 48.0, start);
-        lift.follow([900, 400]);
-        lift.return_to(HOME, start);
-        let again = after(start, 80);
-        let shown = lift.body(again);
-        let lift = Lift::grab(HOME, shown, [720, 60], 48.0, again);
-        assert!(near(lift.body(again), shown));
-        assert!(lift.settled(after(again, 1000)));
+        let shown = Body {
+            floor: [736.0, 80.0],
+            width: 56.0,
+        };
+        // An eighth of the shown width right of its centre, and a quarter above its floor.
+        let lift = Lift::grab(shown, [743, 66], 48.0, start);
+        assert!(near(lift.body(start), shown));
+        for ms in [40, 90, 200, 1000] {
+            let body = lift.body(after(start, ms));
+            let held = Body {
+                floor: [743.0 - body.width / 8.0, 66.0 + body.width / 4.0],
+                ..body
+            };
+            assert!(near(body, held), "{ms} ms");
+        }
+    }
+
+    /// Mutation: hold him by a point off his body.
+    #[test]
+    fn a_grab_beside_the_body_brings_its_nearest_edge_to_the_pointer() {
+        let start = Instant::now();
+        let shown = Body {
+            floor: [900.0, 400.0],
+            width: 50.0,
+        };
+        let lift = Lift::grab(shown, [720, 410], 48.0, start);
+        assert!(near(lift.body(start), shown));
+        let body = lift.body(after(start, 1000));
+        let [x, floor] = body.floor;
+        assert!((x - body.width / 2.0 - 720.0).abs() < 0.25 && (floor - 410.0).abs() < 0.25);
     }
 
     #[test]
     fn reduced_motion_is_at_its_aim_at_once() {
         let start = Instant::now();
-        let mut lift = Lift::grab(HOME, HOME, [720, 70], 48.0, start);
+        let mut lift = Lift::grab(HOME, [720, 70], 48.0, start);
         lift.set_motion(Motion::Reduced);
         lift.follow([900, 400]);
         let held = Body {

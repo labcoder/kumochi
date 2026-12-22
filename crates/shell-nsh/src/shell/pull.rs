@@ -119,7 +119,7 @@ impl KumoPull {
         self.show(Some(Live {
             held: Some(stamp),
             origin,
-            lift: Lift::grab(home, shown, at, origin.held_width(home.width), now),
+            lift: Lift::grab(shown, at, origin.held_width(home.width), now),
         }));
         true
     }
