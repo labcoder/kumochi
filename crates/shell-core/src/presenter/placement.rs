@@ -4,27 +4,27 @@ use std::ops::Bound::{Excluded, Unbounded};
 use kumochi_protocol::message::{MAX_VISIBLE_SCENES, SceneId};
 use kumochi_scene::{
     Begin, SceneView,
-    display::Paint,
     geom::Rect,
     layout::{CardBand, CardRect, LayoutState, SurfaceGeometry},
-    record::{Others, ScreenDisplay, Surface},
-    theme::{PLATE_LINE_OPACITY, PLATE_OPACITY, Theme},
+    record::{Others, Rgb, ScreenDisplay, Surface},
+    theme::Theme,
 };
 
 use super::{Frames, Presenter, paint::Slot, preview::restage_preview};
 
 type Obstacle = (CardRect, CardBand);
 
-/// A drawing's backing: the card [`LayoutState::place_in_band`] fits for it, and the paint
-/// that fills it, in stage logical pixels.
+/// A drawing's backing: the card [`LayoutState::place_in_band`] fits for it, and its
+/// colors, in stage logical pixels.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Backing {
     /// The card rect, the placed extent plus [`kumochi_scene::layout::CARD_PAD`] each side.
     pub card: CardRect,
-    /// Its fill: the drawing palette's surface at [`PLATE_OPACITY`].
-    pub paint: Paint,
-    /// The line inside its edge: the drawing palette's line color at [`PLATE_LINE_OPACITY`].
-    pub line: Paint,
+    /// Its fill, drawn at [`kumochi_scene::theme::PLATE_OPACITY`]: the drawing palette's surface.
+    pub surface: Rgb,
+    /// The line inside its edge, drawn at [`kumochi_scene::theme::PLATE_LINE_OPACITY`]: the drawing
+    /// palette's line color.
+    pub line: Rgb,
     /// Its corner radius.
     pub radius: f32,
 }
@@ -39,8 +39,8 @@ impl Backing {
         let card = view.card()?;
         view.layout().standalone_diagram().then_some(Self {
             card,
-            paint: Paint::from(theme.surface).faded(PLATE_OPACITY),
-            line: Paint::from(theme.line).faded(PLATE_LINE_OPACITY),
+            surface: theme.surface,
+            line: theme.line,
             radius: BACKING_RADIUS,
         })
     }

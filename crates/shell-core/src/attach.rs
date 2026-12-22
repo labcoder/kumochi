@@ -11,6 +11,7 @@ mod worker;
 
 pub use crate::worker::Cancel as SealCancel;
 pub use intake::seal_file;
+pub(crate) use pending::turns_text;
 pub use pending::{
     AttachId, Attachments, Blocked, Context, FileLabel, Picked, Press, Recipient, Removed, Shown,
 };

@@ -1178,11 +1178,12 @@ dismiss-one = Dismiss one…
 dismiss-instructions = Point to a drawing or screen mark and activate Dismiss at pointer, or choose one from the list below.
 dismiss-point = Dismiss at pointer
 dismiss-card = Dismiss drawing { $words }
-dismiss-titled = Dismiss “{ $words }”
+# The marks around the title keep a right-to-left one from turning the words beside it.
+dismiss-titled = Dismiss “{ "\u2068" }{ $words }{ "\u2069" }”
 dismiss-mark = Dismiss screen mark { $words }
 dismiss-choice-position = { $choice } { $position }
-dismiss-position = ({ $position })
-dismiss-position-side = ({ $position }, { $side })
+dismiss-place = ({ $place })
+dismiss-place-more = { $first }, { $second }
 dismiss-left = left
 dismiss-middle = middle
 dismiss-right = right

@@ -308,23 +308,29 @@ fn instructions() -> impl IntoElement {
         .child(caption(catalog().get(Text::DismissInstructions)))
 }
 
-/// The button of the target at `index`: its title or its number, then where it is.
+/// The button of the target at `index`: its title or its number, then where it is. Only a title is
+/// cut to fit.
 fn listed(offer: &DismissOffer, index: usize) -> ButtonElement {
     let words = catalog();
     let (target, position) = offer.targets[index];
-    let Name { title, side } = &offer.names[index];
+    let Name {
+        title,
+        side,
+        numbered,
+    } = &offer.names[index];
+    let place = words.dismiss_place(position, *side, numbered.then_some(index + 1));
+    let whole = |choice: &str, place: &str| words.dismiss_target(choice, place);
+    if let Some(title) = title {
+        let choice = words.with_words(Text::DismissTitled, title);
+        return compact_named(choice, place, whole);
+    }
     let label = match target {
         DismissTarget::Card(_) => Text::DismissCard,
         DismissTarget::Mark(..) => Text::DismissMark,
     };
-    let choice = title.as_ref().map_or_else(
-        || words.with_words(label, &(index + 1).to_string()),
-        |title| words.with_words(Text::DismissTitled, title),
-    );
-    let position = position.map(|position| words.dismiss_position(position, *side));
-    compact_named(choice, position, |choice, position| {
-        words.dismiss_target(choice, position)
-    })
+    let choice = words.with_words(label, &(index + 1).to_string());
+    let name = place.map_or_else(|| choice.clone(), |place| whole(&choice, &place));
+    compact(name, Kind::Quiet, || false)
 }
 
 #[cfg(test)]
@@ -333,13 +339,15 @@ mod tests {
     use std::rc::Rc;
     use std::time::Instant;
 
+    use kumochi_protocol::message::SceneId;
     use nsh_core::element::{Component, IntoElement, NoEvent, Owner, Runtime, Scope, spawn, view};
     use nsh_core::{
         AccessibilityRole, Command, Core, EventKind, EventPayload, MountItem, NodeId, PressEvent,
     };
 
     use super::{
-        DismissChoice, DismissOffer, NativeEvent, Panel, PhysicalPoint, State, Text, catalog,
+        DismissChoice, DismissOffer, DismissTarget, NativeEvent, Panel, PhysicalPoint, State, Text,
+        catalog,
     };
     use crate::platform::shell::TypingEvent;
 
@@ -431,7 +439,12 @@ mod tests {
             items
         };
         turn(&mut core);
-        let label = catalog().with_words(Text::DismissCard, "1");
+        let words = catalog();
+        let place = words.dismiss_place(Some(Text::Center), None, None);
+        let label = words.dismiss_target(
+            &words.with_words(Text::DismissCard, "1"),
+            &place.expect("a place"),
+        );
         let press = EventPayload::Press(PressEvent::default());
         assert!(core.component_event(button(&items, &label), EventKind::Press, &press));
         let Ok(NativeEvent::ConfirmDismissal {
@@ -541,37 +554,80 @@ mod tests {
                 panic!("picker armed");
             };
             panel.dismiss_offer(serial, Some(DismissOffer::titled_for_panel_test(LONG)));
+            REPORTS.set(Some(reports));
             panel.with_dismissal(1, view(), || None)
         }
     }
 
-    /// Mutations: cut what a screen reader hears; show a title without its place; leave the side
-    /// out of an untitled one.
+    /// Mutations: cut what a screen reader hears; let a title turn the words beside it; no number;
+    /// the row's place in the list for its target.
     #[test]
-    fn a_listed_drawing_is_named_by_its_title_then_its_place() {
-        let (_core, items) = super::super::tests::mount::<TitledPicker>();
-        let heard = |name: &str| {
-            let at = button(&items, name);
-            items
-                .iter()
-                .find_map(|item| match item {
-                    MountItem::ViewProps { id, props } if *id == at => {
-                        props.accessibility.label.as_ref().map(ToString::to_string)
-                    }
-                    _ => None,
-                })
-                .expect("a spoken name")
-        };
-        assert_eq!(
-            heard(&format!("Dismiss “{LONG}”")),
-            format!("Dismiss “{LONG}” (Bottom center)")
-        );
-        assert_eq!(
-            heard("Dismiss drawing 2"),
-            "Dismiss drawing 2 (Bottom center, left)"
-        );
-        for shown in ["(Bottom center)", "(Bottom center, left)"] {
-            button(&items, shown);
+    fn two_drawings_that_read_alike_have_numbers_and_each_row_dismisses_its_own() {
+        let title = format!("Dismiss “\u{2068}{LONG}\u{2069}”");
+        for (shown, heard, scene) in [
+            (
+                "(Bottom center, 1)",
+                format!("{title} (Bottom center, 1)"),
+                3,
+            ),
+            (
+                "(Bottom center, 2)",
+                format!("{title} (Bottom center, 2)"),
+                2,
+            ),
+            (
+                "Dismiss drawing 3 (Bottom center)",
+                "Dismiss drawing 3 (Bottom center)".to_owned(),
+                1,
+            ),
+        ] {
+            let (mut core, items) = super::super::tests::mount::<TitledPicker>();
+            let reports = REPORTS.take().expect("mounted panel reports");
+            let row = button(&items, shown);
+            let said = items.iter().find_map(|item| match item {
+                MountItem::ViewProps { id, props } if *id == row => {
+                    props.accessibility.label.as_ref().map(ToString::to_string)
+                }
+                _ => None,
+            });
+            // A button without a spoken name of its own is read by its text.
+            assert_eq!(said.as_deref().unwrap_or(shown), heard);
+            let press = EventPayload::Press(PressEvent::default());
+            assert!(core.component_event(row, EventKind::Press, &press));
+            let Ok(NativeEvent::ConfirmDismissal {
+                choice: DismissChoice::Listed(target),
+                ..
+            }) = reports.try_recv()
+            else {
+                panic!("{shown} must confirm");
+            };
+            assert_eq!(target, DismissTarget::Card(SceneId(scene)), "{shown}");
+        }
+    }
+
+    /// Mutation: let the row cut a title's place.
+    #[test]
+    fn a_long_title_leaves_its_place_and_number_whole_at_any_text_size() {
+        use super::super::tests::{frame_of, mount_scaled};
+
+        for scale in [1.0, 1.5, 2.25] {
+            for rtl in [false, true] {
+                let items = mount_scaled::<TitledPicker>(scale, rtl).1;
+                for shown in ["(Bottom center, 1)", "(Bottom center, 2)"] {
+                    let id = items
+                        .iter()
+                        .find_map(|item| match item {
+                            MountItem::Text { id, text, .. } if text.text == shown => Some(*id),
+                            _ => None,
+                        })
+                        .expect("a place");
+                    let frame = frame_of(&items, id);
+                    assert!(
+                        frame.left().0 >= 0.0 && frame.right().0 <= 520.0,
+                        "{scale}× rtl={rtl}: {shown} at {frame:?}"
+                    );
+                }
+            }
         }
     }
 

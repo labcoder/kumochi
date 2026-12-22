@@ -35,6 +35,8 @@ pub(crate) struct Name {
     pub(crate) title: Option<String>,
     /// Its side of the drawings that would read the same.
     pub(crate) side: Option<Text>,
+    /// Whether another titled drawing still reads the same, so its place in the list is said too.
+    pub(crate) numbered: bool,
 }
 
 /// Why a choice dismissed nothing.
@@ -74,25 +76,18 @@ impl Offer {
         }
     }
 
-    /// Two drawings side by side, one with a title.
+    /// Two drawings with one title on one spot, then one without a title.
     pub(crate) fn titled_for_panel_test(title: &str) -> Self {
-        let card = |id| DismissTarget::Card(kumochi_protocol::message::SceneId(id));
+        let targets: Vec<_> = [3, 2, 1]
+            .map(|id| DismissTarget::Card(kumochi_protocol::message::SceneId(id)))
+            .map(|card| (card, Some(Text::BottomCenter)))
+            .to_vec();
+        let points = [Some(Vec2::new(640.0, 700.0)); 3];
+        let titles = vec![Some(title.to_owned()), Some(title.to_owned()), None];
         Self {
-            targets: vec![
-                (card(2), Some(Text::BottomCenter)),
-                (card(1), Some(Text::BottomCenter)),
-            ],
-            births: vec![2, 1],
-            names: vec![
-                Name {
-                    title: Some(title.to_owned()),
-                    side: None,
-                },
-                Name {
-                    title: None,
-                    side: Some(Text::DismissLeft),
-                },
-            ],
+            names: names(&targets, &points, titles),
+            targets,
+            births: vec![3, 2, 1],
             ..Self::for_panel_test()
         }
     }
@@ -268,19 +263,31 @@ fn names(
     points: &[Option<Vec2>],
     titles: Vec<Option<String>>,
 ) -> Vec<Name> {
+    // Two long titles can be cut to the same words, so any two titled ones in one place compare.
     let read = |at: usize| match targets[at] {
-        (DismissTarget::Card(_), position) => Some((&titles[at], position)),
+        (DismissTarget::Card(_), position) => Some((titles[at].is_some(), position)),
         (DismissTarget::Mark(..), _) => None,
     };
+    let alike = |at: usize| {
+        (0..targets.len()).filter(move |&other| read(at).is_some() && read(other) == read(at))
+    };
     let sides: Vec<_> = (0..targets.len())
+        .map(|at| side(points[at]?, alike(at).filter_map(|other| points[other])))
+        .collect();
+    let numbered: Vec<_> = (0..targets.len())
         .map(|at| {
-            let alike = |other: &usize| read(at).is_some() && read(*other) == read(at);
-            let alike = (0..targets.len()).filter(alike);
-            side(points[at]?, alike.filter_map(|other| points[other]))
+            let same = |other: usize| other != at && sides[other] == sides[at];
+            titles[at].is_some() && alike(at).any(same)
         })
         .collect();
-    let named = titles.into_iter().zip(sides);
-    named.map(|(title, side)| Name { title, side }).collect()
+    let named = titles.into_iter().zip(sides).zip(numbered);
+    named
+        .map(|((title, side), numbered)| Name {
+            title,
+            side,
+            numbered,
+        })
+        .collect()
 }
 
 /// Which side of `alike`, itself among them, the drawing at `point` is: along the way they are
@@ -350,28 +357,75 @@ mod tests {
     use super::{DismissTarget, PhysicalPoint, PhysicalRect, Text, Vec2, logical, names, side};
 
     /// Mutations: compare a titled drawing with an untitled one; compare drawings in different
-    /// places; no side.
+    /// places; no side; no number.
     #[test]
-    fn only_drawings_with_one_title_in_one_place_say_their_sides() {
+    fn drawings_in_one_place_say_their_sides_then_their_numbers() {
         let (center, top) = (Some(Text::Center), Some(Text::TopCenter));
-        let listed = [
-            (center, 90.0, None),
-            (center, 50.0, Some("Rain")),
-            (center, 10.0, None),
-            (top, 5.0, None),
-            (center, 70.0, Some("Rain")),
-            (center, 95.0, Some("Snow")),
-        ];
-        let targets: Vec<_> = (1..)
-            .zip(listed)
-            .map(|(id, (position, ..))| (DismissTarget::Card(SceneId(id)), position))
-            .collect();
-        let points = listed.map(|(_, x, _)| Some(Vec2::new(x, 40.0)));
-        let titles = listed.map(|(.., title)| title.map(str::to_owned)).to_vec();
-        let named = names(&targets, &points, titles);
-        let sides: Vec<_> = named.iter().map(|name| name.side).collect();
-        let (left, right) = (Some(Text::DismissLeft), Some(Text::DismissRight));
-        assert_eq!(sides, [right, left, left, None, right, None]);
+        let (left, middle, right) = (
+            Some(Text::DismissLeft),
+            Some(Text::DismissMiddle),
+            Some(Text::DismissRight),
+        );
+        let named = |listed: &[(Option<Text>, f32, Option<&str>)]| -> Vec<_> {
+            let targets: Vec<_> = (1..)
+                .zip(listed)
+                .map(|(id, (position, ..))| (DismissTarget::Card(SceneId(id)), *position))
+                .collect();
+            let points: Vec<_> = listed
+                .iter()
+                .map(|(_, x, _)| Some(Vec2::new(*x, 40.0)))
+                .collect();
+            let titles = listed
+                .iter()
+                .map(|(.., title)| title.map(str::to_owned))
+                .collect();
+            names(&targets, &points, titles)
+                .iter()
+                .map(|name| (name.side, name.numbered))
+                .collect()
+        };
+        assert_eq!(
+            named(&[
+                (center, 90.0, None),
+                (center, 50.0, Some("Rain")),
+                (center, 10.0, None),
+                (top, 5.0, None),
+                (center, 70.0, Some("Rain")),
+                (center, 95.0, Some("Snow")),
+            ]),
+            [
+                (right, false),
+                (left, false),
+                (left, false),
+                (None, false),
+                (middle, false),
+                (right, false),
+            ]
+        );
+        assert_eq!(
+            named(&[
+                (center, 10.0, Some("Rain")),
+                (center, 50.0, Some("Rain, first")),
+                (center, 60.0, Some("Rain, second")),
+                (center, 90.0, Some("Rain")),
+            ]),
+            [
+                (left, false),
+                (middle, true),
+                (middle, true),
+                (right, false)
+            ],
+            "two in the middle"
+        );
+        assert_eq!(
+            named(&[
+                (center, 50.0, Some("Rain")),
+                (center, 50.0, Some("Rain")),
+                (center, 50.0, None)
+            ]),
+            [(None, true), (None, true), (None, false)],
+            "one spot"
+        );
     }
 
     /// Mutations: compare along the shorter way; call the middle one a side.

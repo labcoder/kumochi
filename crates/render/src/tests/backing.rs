@@ -331,8 +331,8 @@ fn backing() -> Backing {
             origin: Vec2::new(0.0, 0.0),
             size: Vec2::new(80.0, 60.0),
         }),
-        paint: paint(),
-        line: line(),
+        surface: Theme::default().surface,
+        line: Theme::default().line,
         radius: 12.0,
     }
 }

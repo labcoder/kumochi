@@ -899,8 +899,6 @@ panel in place.
   thread of Windows' own, which only posts a message to the dock's window. `WM_SYSCOLORCHANGE`,
   and `WM_SETTINGCHANGE` for `SPI_SETHIGHCONTRAST`, make the window post itself the same one. Each
   re-reads both settings in a turn of its own. The bind re-reads them too, for a change before it.
-  A full message queue refuses the post; the watch then keeps the change, and the dock's next
-  message of any kind reads it.
 - It sends `NativeEvent::Drawable` down the shell's native channel. `Shell::native` hands
   `Next::Drawable` to the root only on a change, and never once a quit is accepted (the tray's
   Quit, or the link marked quitting by a close press).
@@ -3329,10 +3327,12 @@ when the brain's `ScreenHolds` says the setting is off.
 The docked typing panel's **Dismiss one…** opens a focused picker. Point at the drawing or mark
 without clicking, then activate **Dismiss at pointer** with Enter, Space or an assistive action.
 The picker also lists the choices with their approximate location. A drawing is named by its own
-title (`Presenter::dismiss_title`, the model's words, so never logged), or by its number. Drawings
-with the same title, or none, in the same place also say their side of each other (left, middle or
-right; upper or lower when they are further apart that way). A long title is cut to its row, never
-its place, and the button's accessible name has all of both. A failed cursor read
+title (`Presenter::dismiss_title`, the model's words, so never logged), or by its number when no
+readable title is left without control and direction characters. Titled drawings in the same place
+also say their side of each other (left, middle or right; upper or lower when they are further
+apart that way), and so do untitled ones. Titled ones that still share a side add their number,
+whatever their titles, since two long ones can be cut to the same words. A title is cut to its row,
+never what follows it, and the button's accessible name has all of both. A failed cursor read
 closes the picker without a selection. The instructions stand beside Kumo, in a row as tall as the
 header or taller: the overlay draws him at the side the layout starts at, at one size, whatever
 the text size. Esc cancels and returns focus to the opener; leaving or

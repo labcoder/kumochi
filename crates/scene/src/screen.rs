@@ -51,7 +51,9 @@ pub const LEADER_STROKE: f32 = 1.0;
 /// A label's inner padding, in logical pixels [placeholder].
 pub const LABEL_PAD: [f32; 2] = [8.0, 5.0];
 
-fn hidden_screen_label_char(ch: char) -> bool {
+/// Whether `ch` draws nothing of its own in a label.
+#[must_use]
+pub fn hidden_screen_label_char(ch: char) -> bool {
     // Unicode 17.0.0: keep Variation_Selector (PropList.txt) out of the
     // Default_Ignorable_Code_Point ranges (DerivedCoreProperties.txt).
     if matches!(ch, '\u{180b}'..='\u{180d}' | '\u{180f}' | '\u{fe00}'..='\u{fe0f}' | '\u{e0100}'..='\u{e01ef}')

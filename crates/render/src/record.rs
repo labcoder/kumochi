@@ -4,7 +4,12 @@
 use std::time::Instant;
 
 use kumochi_protocol::message::SceneId;
-use kumochi_scene::{Frame, display::corner_segments, layout::CardRect};
+use kumochi_scene::{
+    Frame,
+    display::{Paint, corner_segments},
+    layout::CardRect,
+    theme::{PLATE_LINE_OPACITY, PLATE_OPACITY},
+};
 use kumochi_shell_core::presenter::{Backing, SceneCache};
 
 use crate::{
@@ -86,11 +91,11 @@ fn plate(backing: Backing, frame: &Frame) -> Option<Card> {
     if peak <= 0.0 {
         return None;
     }
-    let [color, line] = [backing.paint, backing.line].map(|paint| {
-        let mut color = color(paint);
-        color.opacity *= peak;
-        color
-    });
+    let [color, line] = [
+        (backing.surface, PLATE_OPACITY),
+        (backing.line, PLATE_LINE_OPACITY),
+    ]
+    .map(|(rgb, opacity)| color(Paint::from(rgb).faded(opacity * peak)));
     Some(Card {
         rect: [
             backing.card.0.origin.x,

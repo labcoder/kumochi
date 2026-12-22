@@ -5,8 +5,7 @@
 
 use std::cell::RefCell;
 use std::ptr;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
+use std::sync::atomic::{AtomicPtr, Ordering};
 
 use async_channel::Sender;
 use windows::Foundation::TypedEventHandler;
@@ -44,24 +43,19 @@ struct Watch {
     natives: Sender<NativeEvent>,
     settings: UISettings,
     effects: i64,
-    /// A change whose post was refused, for the dock's next message to pick up.
-    missed: Arc<AtomicBool>,
 }
 
 impl Watch {
     fn new(natives: Sender<NativeEvent>) -> Result<Self, Unwatched> {
         let settings = UISettings::new().map_err(|_| Unwatched::Read)?;
-        let missed = Arc::new(AtomicBool::new(false));
-        let refused = Arc::clone(&missed);
-        let handler =
-            TypedEventHandler::new(move |_: Ref<'_, UISettings>, _: Ref<'_, IInspectable>| {
-                // Before the bind there is no window to tell, and the bind reads the settings again.
-                let dock = DOCK.load(Ordering::Acquire);
-                if !dock.is_null() {
-                    post(HWND(dock), &refused);
-                }
-                Ok(())
-            });
+        let handler = TypedEventHandler::new(|_: Ref<'_, UISettings>, _: Ref<'_, IInspectable>| {
+            // Before the bind there is no window to tell, and the bind reads the settings again.
+            let dock = DOCK.load(Ordering::Acquire);
+            if !dock.is_null() {
+                heard(HWND(dock));
+            }
+            Ok(())
+        });
         let effects = settings
             .AdvancedEffectsEnabledChanged(&handler)
             .map_err(|_| Unwatched::Follow)?;
@@ -69,7 +63,6 @@ impl Watch {
             natives,
             settings,
             effects,
-            missed,
         })
     }
 
@@ -117,31 +110,12 @@ pub(super) fn follow(dock: HWND) {
 }
 
 /// Has the dock's window read the settings in a turn of its own. Any thread may call this, and it
-/// waits for nothing. Windows refuses the post to a queue that is already full, so `missed` keeps
-/// it.
-fn post(dock: HWND, missed: &AtomicBool) {
-    // SAFETY: posts a message with no pointer; a window that has gone refuses it.
-    if unsafe { PostMessageW(Some(dock), CHANGED, WPARAM(0), LPARAM(0)) }.is_err() {
-        missed.store(true, Ordering::Release);
-    }
-}
-
-/// The dock's window heard that a setting may have changed.
+/// waits for nothing.
 pub(super) fn heard(dock: HWND) {
-    WATCH.with_borrow(|watch| {
-        if let Some(watch) = watch {
-            post(dock, &watch.missed);
-        }
-    });
-}
-
-/// Whether a refused change still waits to be read; asking takes it.
-pub(super) fn missed() -> bool {
-    WATCH.with_borrow(|watch| {
-        watch
-            .as_ref()
-            .is_some_and(|watch| watch.missed.swap(false, Ordering::Acquire))
-    })
+    // shortcut: Windows refuses a post to a queue already 10,000 messages long, and the dock then
+    // keeps its backdrop until the next change; keep the change for a retry if that is ever seen.
+    // SAFETY: posts a message with no pointer; a window that has gone refuses it.
+    drop(unsafe { PostMessageW(Some(dock), CHANGED, WPARAM(0), LPARAM(0)) });
 }
 
 /// Reads both settings and tells the shell, on the UI thread.

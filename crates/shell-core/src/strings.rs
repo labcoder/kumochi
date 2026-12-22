@@ -1405,15 +1405,26 @@ impl Strings {
         self.format(text.id(), Some(&args))
     }
 
-    /// Where a listed target is, and its `side` of the ones it reads the same as.
-    pub fn dismiss_position(&self, position: Text, side: Option<Text>) -> String {
+    /// Where a listed target is, then its `side` and its `number` where others read the same.
+    pub fn dismiss_place(
+        &self,
+        position: Option<Text>,
+        side: Option<Text>,
+        number: Option<usize>,
+    ) -> Option<String> {
+        let words = [position, side].into_iter().flatten();
+        let parts = words
+            .map(|text| self.get(text))
+            .chain(number.map(|number| number.to_string()));
+        let place = parts.reduce(|first, second| {
+            let mut args = FluentArgs::new();
+            args.set("first", first);
+            args.set("second", second);
+            self.format("dismiss-place-more", Some(&args))
+        })?;
         let mut args = FluentArgs::new();
-        args.set("position", self.get(position));
-        let id = side.map_or("dismiss-position", |side| {
-            args.set("side", self.get(side));
-            "dismiss-position-side"
-        });
-        self.format(id, Some(&args))
+        args.set("place", place);
+        Some(self.format("dismiss-place", Some(&args)))
     }
 
     /// A listed target's whole name, as a screen reader says it.
