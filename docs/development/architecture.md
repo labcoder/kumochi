@@ -406,6 +406,10 @@ GPUI; the shell is the crate that does. `cargo xtask check-core` holds that in C
 direct dependencies are a list in `xtask/src/check_core.rs`, so a new one is a reviewed line,
 and the whole tree is searched for a framework's name.
 
+`kumochi-svg-draw` draws a checked SVG from an answer to bounded pixels. The shell never draws in
+its own process: `shell-core::svg_draw` hands the source to the
+[drawing worker](processes.md#the-drawing-worker) and checks what comes back.
+
 `kumochi-attach-seal` is the file-to-JPEG boundary for chat attachments. It has no shell
 runtime, accounts or UI, and the shell never runs it in its own process:
 `shell-core::attach::seal_file` reads the picked file through one checked handle (see

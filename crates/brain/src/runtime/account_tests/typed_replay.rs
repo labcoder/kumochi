@@ -227,6 +227,7 @@ async fn sign_out_closes_an_active_responses_stream_and_refuses_the_next_turn() 
                 DataToShell::Models {
                     connection: ConnectionKind::ChatGpt,
                     models,
+                    ..
                 } if models.is_empty() => {}
                 DataToShell::RunEnd { run } => {
                     assert_eq!(run, next);

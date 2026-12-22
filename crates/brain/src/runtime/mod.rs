@@ -452,11 +452,13 @@ impl Brain {
             Selected::DrawMarks(engine) => {
                 marks = true;
                 let mut ready = Ready::draw_replay();
-                ready.images = ready
-                    .models
-                    .iter()
-                    .map(|model| model.slug.clone())
-                    .collect();
+                ready.images = Some(
+                    ready
+                        .models
+                        .iter()
+                        .map(|model| model.slug.clone())
+                        .collect(),
+                );
                 (engine, mpsc::unbounded_channel().1, Some(ready))
             }
             #[cfg(not(feature = "gate-fixture"))]
@@ -1809,7 +1811,8 @@ impl Brain {
                 .map_err(|Full| Ended::Lost)?;
         }
         if let Some(models) = self.account.connections.models_unsent() {
-            link.data(&models).map_err(|Full| Ended::Lost)?;
+            self.send_models(link, ConnectionKind::AnthropicKey, models)
+                .map_err(|Full| Ended::Lost)?;
         }
         if self.config.local_server().is_some() {
             self.tell_local(Some(link)).map_err(|Full| Ended::Lost)?;
@@ -2094,6 +2097,47 @@ impl Brain {
             // shortcut: a job records no connection yet; 13b tags it with the one it used.
             connection: ConnectionTag(0),
         }
+    }
+
+    /// Sends `connection`'s catalog with which of its models take an image now, as one message
+    /// that can't disagree with itself, and keeps both for [`Self::images_changed`].
+    fn send_models(
+        &self,
+        link: &mut Link<'_, '_>,
+        connection: ConnectionKind,
+        models: Vec<kumochi_protocol::message::ModelInfo>,
+    ) -> Result<(), Full> {
+        let images = self.coordinator.image_models(connection, &models);
+        link.data(&DataToShell::Models {
+            connection,
+            models: models.clone(),
+            images: images.clone(),
+        })?;
+        link.catalogs[connection] = Some((models, images));
+        Ok(())
+    }
+
+    /// Sends `connection`'s last catalog again when only its image answer changed: a catalog
+    /// still owed carries the new answer itself.
+    fn images_changed(
+        &self,
+        link: &mut Link<'_, '_>,
+        connection: ConnectionKind,
+    ) -> Result<(), Full> {
+        let owed = match connection {
+            ConnectionKind::ChatGpt => self.account.models_owed(),
+            ConnectionKind::AnthropicKey => self.account.connections.models_owed(),
+            ConnectionKind::ClaudeCode => self.claude.models_owed(),
+            ConnectionKind::LocalChat => false,
+        };
+        let Some((models, sent)) = link.catalogs[connection].as_ref().filter(|_| !owed) else {
+            return Ok(());
+        };
+        if self.coordinator.image_models(connection, models) == *sent {
+            return Ok(());
+        }
+        let models = models.clone();
+        self.send_models(link, connection, models)
     }
 
     /// Applies effects in order. Frames go to `link`, or nowhere without a shell. Once the
@@ -2390,6 +2434,14 @@ impl Brain {
                 | Effect::RevokeSpeech { .. }
                 | Effect::ArmDrain { .. }
                 | Effect::ArmQuiet { .. }) => self.speech(speech),
+            }
+        }
+        // Without a shell they're dropped: the next one hears each answer with its catalog.
+        for kind in self.coordinator.take_image_models() {
+            if let Some(shell) = link.as_deref_mut()
+                && self.images_changed(shell, kind).is_err()
+            {
+                full = true;
             }
         }
         if let Some(reason) = broken.filter(|_| shell) {
@@ -2893,6 +2945,12 @@ async fn write_data(
 struct Full;
 
 /// One connection's outgoing side.
+/// A catalog as a pair heard it, with which of its models take an image.
+type Catalog = (
+    Vec<kumochi_protocol::message::ModelInfo>,
+    Option<Vec<kumochi_protocol::message::ModelSlug>>,
+);
+
 struct Link<'a, 't> {
     out: &'a mpsc::Sender<Vec<u8>>,
     queue: &'a RefCell<DataQueue>,
@@ -2905,6 +2963,8 @@ struct Link<'a, 't> {
     text_metrics: Option<TextMetricsV1>,
     /// The snapshots still to send, once `Scenes` has gone.
     recovery: Option<Recovery>,
+    /// Each connection's catalog and image answer as this pair last heard them.
+    catalogs: crate::connections::facts::PerKind<Option<Catalog>>,
     /// Page replies waiting for room in the data queue.
     held_pages: VecDeque<Input>,
 }
@@ -2926,6 +2986,7 @@ impl<'a, 't> Link<'a, 't> {
             queued_talk_back: None,
             text_metrics: None,
             recovery: None,
+            catalogs: crate::connections::facts::PerKind::default(),
             held_pages: VecDeque::new(),
         }
     }

@@ -2011,7 +2011,7 @@ fn offered_on(kind: kumochi_protocol::message::ConnectionKind, model: &str) -> C
                 supported_efforts: None,
             }],
             trusted_draw: false,
-            images: Vec::new(),
+            images: Some(Vec::new()),
         }),
     ))
     .expect("never stale");

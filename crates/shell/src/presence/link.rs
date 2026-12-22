@@ -633,7 +633,9 @@ impl Presence {
                 DataToShell::Work { .. }
                 | DataToShell::ReplySpeech { .. }
                 | DataToShell::ReplySegment { .. } => bytes,
-                DataToShell::Models { connection, models } => {
+                DataToShell::Models {
+                    connection, models, ..
+                } => {
                     self.settings.update(cx, |state, cx| {
                         state.set_models(connection, models);
                         cx.notify();

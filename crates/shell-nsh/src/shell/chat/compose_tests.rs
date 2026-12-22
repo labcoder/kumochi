@@ -1023,6 +1023,7 @@ mod picker {
             generation: 1,
             message: DataToShell::Models {
                 connection,
+                images: None,
                 models: models
                     .iter()
                     .map(|(slug, name, levels)| ModelInfo {

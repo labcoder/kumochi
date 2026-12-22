@@ -32,7 +32,7 @@ fn a_local_choice_is_saved_only_while_its_server_serves_it() {
                 display_name: ModelName::new(model).expect("valid"),
                 supported_efforts: None,
             }],
-            images: Vec::new(),
+            images: Some(Vec::new()),
             trusted_draw: false,
         })
     };

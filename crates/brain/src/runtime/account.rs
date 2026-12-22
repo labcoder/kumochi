@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use kumochi_protocol::Secret;
 use kumochi_protocol::message::{
-    AccountOp, AccountRecovery, AccountView, Action, ControlToShell, DataToShell, ErrorKey,
+    AccountOp, AccountRecovery, AccountView, Action, ConnectionKind, ControlToShell, ErrorKey,
     ModelInfo, PlanState, SettingsOp, UserError,
 };
 use tokio::sync::{mpsc, oneshot};
@@ -648,7 +648,7 @@ impl Accounts {
                             .catalog
                             .listing
                             .as_ref()
-                            .map_or_default(|listing| listing.images.clone()),
+                            .map(|listing| listing.images.clone()),
                     });
                 }
                 Some((_, Some(Proof::Unproved))) | None => {
@@ -731,6 +731,11 @@ impl Accounts {
         images: Vec<kumochi_protocol::message::ModelSlug>,
     ) {
         self.catalog.listing = Some(Listing::fixture(models, images));
+    }
+
+    /// Whether [`Self::models_unsent`] has one to give.
+    pub(super) fn models_owed(&self) -> bool {
+        self.catalog.unsent
     }
 
     /// The catalog for the shell, once each time it changes or a shell connects.
@@ -1044,13 +1049,10 @@ impl Brain {
             .iter()
             .try_for_each(|frame| link.control(&self.composed(frame)))?;
         if let Some(models) = self.account.connections.models_unsent() {
-            link.data(&models)?;
+            self.send_models(link, ConnectionKind::AnthropicKey, models)?;
         }
         match self.account.models_unsent() {
-            Some(models) => link.data(&DataToShell::Models {
-                connection: kumochi_protocol::message::ConnectionKind::ChatGpt,
-                models,
-            }),
+            Some(models) => self.send_models(link, ConnectionKind::ChatGpt, models),
             None => Ok(()),
         }
     }
