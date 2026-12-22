@@ -1831,8 +1831,8 @@ own custody editor; the arriving view's box is read-only until custody hands it 
 words (custody.md, "The view's duties"). The box that hands over keeps an editable field, whatever
 its host's admission, until it enters again, and its last leave still takes a key already on its
 way after that: each is late words for the slot it left, which custody takes only while the slot
-stands where that leave left it, so they reach a taker that hasn't typed since and are refused
-otherwise (custody.md, "Late words"). The active view
+stands where that leave left it, so they join the taker's draft, merged onto what it typed since,
+and never reach another conversation's (custody.md, "Late words"). The active view
 supplies the tab and Settings section when it hands over, and Chat focuses the destination composer.
 A click on Open as window or Back to the dock leaves the keyboard where it was: on Windows a press
 focuses the button it lands on unless a `focusable(false)` view holds it, so the button sits in one,
