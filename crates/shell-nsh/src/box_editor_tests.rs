@@ -1107,3 +1107,54 @@ fn a_takeover_with_held_keys_is_answered_as_edited() {
     desk.settle();
     assert_eq!(panel.draft.get_untracked(), "kumo abcd");
 }
+
+/// The box enters a task, then enters it again under a new pane, before a key made on the
+/// conversation it first left arrives. The key is that conversation's and never reaches the
+/// task's draft, though the box last left the task. Mutation: judge whose words an edit was made
+/// on by the box's last leave.
+#[test]
+fn a_key_on_the_first_conversations_words_never_reaches_a_task_entered_twice() {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let mut desk = Desk::new();
+    let field = desk.mount();
+    desk.show(field, 0);
+    assert!(field.edited("draft"));
+    let shown = field.stamp();
+    let task = SlotKey::Task(ThreadId(2));
+    for _ in 0..2 {
+        let _ = desk.custody.intent(Shown::Overview);
+        let _ = desk.custody.intent(Shown::Detail(task));
+        field.follow(Some((task, desk.custody.pane())));
+        desk.settle();
+    }
+    assert_eq!(field.phase.get_untracked(), Phase::Writes);
+    let _ = field.edited_at("draftx", shown);
+    desk.settle();
+    assert_eq!(field.draft.get_untracked(), "");
+}
+
+/// Keys held for a takeover are spent by it: a send's clear afterwards empties the draft, and the
+/// keys don't come back. Mutation: keep held keys after the takeover.
+#[test]
+fn held_keys_are_spent_by_their_takeover() {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let mut desk = Desk::new();
+    let (panel, _, left) = back_to_the_dock(&mut desk);
+    typed_on(&mut desk, panel, "kumo abc", left, "def");
+    assert_eq!(panel.draft.get_untracked(), "kumo abcdef");
+    panel.press();
+    desk.settle();
+    let Pressed::Send(permit) = desk.decide(Admission::Proceed) else {
+        panic!("the press sends");
+    };
+    let clear = desk.custody.sent(permit, 1, "kumo abcdef".into()).clear;
+    let told = BoxTold::Clear {
+        write: clear.expect("the field is cleared"),
+        sent: "kumo abcdef".into(),
+    };
+    assert_eq!(desk.editors.told(told), None);
+    desk.settle();
+    assert_eq!(panel.draft.get_untracked(), "");
+}
