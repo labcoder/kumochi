@@ -12,6 +12,7 @@ use tokio::time::timeout;
 use super::{PATIENCE, duplex};
 use crate::connections::local::endpoint::LoopbackEndpoint;
 use crate::connections::local::named;
+use crate::connections::local::tests::read_request;
 use crate::coordinator::Availability;
 use crate::runtime::account::Event;
 use crate::runtime::{Brain, Ended};
@@ -75,6 +76,43 @@ async fn refused(mut brain: Brain, thread: Option<ThreadId>) -> Option<ErrorKey>
     assert_eq!(ended, Ended::Lost);
     brain.close().await;
     told
+}
+
+/// A server that takes the whole turn and then answers with something other than a stream had it, so
+/// the shell hears a failure that doesn't say otherwise.
+#[tokio::test]
+async fn a_server_that_read_the_turn_and_answered_no_stream_is_not_said_to_be_unreached() {
+    let scratch = Scratch::new("local-turn-unreadable");
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let port = listener.local_addr().expect("address").port();
+    let server = LoopbackEndpoint::for_tests(&format!("127.0.0.1:{port}"));
+    let mut brain = started(&scratch, server, ["m", "m"], "");
+    brain
+        .set_local_server(Some((server, id("m"))))
+        .expect("serving");
+    let reading = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.expect("accept");
+        let request = read_request(&mut stream).await;
+        stream
+            .write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}",
+            )
+            .await
+            .expect("write");
+        request
+    });
+    assert_eq!(
+        Box::pin(refused(brain, Some(TASK))).await,
+        Some(ErrorKey::LocalUnreadable)
+    );
+    let request = timeout(PATIENCE, reading)
+        .await
+        .expect("served")
+        .expect("server");
+    assert!(
+        String::from_utf8_lossy(&request).contains("words"),
+        "the server read the whole turn"
+    );
 }
 
 /// Nothing of a refused turn is stored, and the task is bound to no server.

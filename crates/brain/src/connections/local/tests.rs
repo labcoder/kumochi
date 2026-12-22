@@ -72,7 +72,7 @@ pub(crate) fn unheard() -> (tokio::net::TcpSocket, LoopbackEndpoint) {
 }
 
 /// The request's head and its Content-Length bytes of body.
-async fn read_request(stream: &mut TcpStream) -> Vec<u8> {
+pub(crate) async fn read_request(stream: &mut TcpStream) -> Vec<u8> {
     let mut bytes = Vec::new();
     let mut chunk = [0; 4096];
     loop {
