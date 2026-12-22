@@ -45,7 +45,7 @@ fn ready(images: &[&str]) -> Availability {
     };
     let mut ready = Ready::fixture();
     ready.models = vec![info("seen", "Seen"), info("blind", "Blind")];
-    ready.images = images.iter().map(|text| slug(text)).collect();
+    ready.images = Some(images.iter().map(|text| slug(text)).collect());
     Availability::Ready(ready)
 }
 

@@ -2350,7 +2350,7 @@ fn picture_catalog(
     brain.account.read_catalog(models.clone(), images.clone());
     let ready = Ready {
         models,
-        images,
+        images: Some(images),
         ..brain.fixture.clone().unwrap_or_else(Ready::fixture)
     };
     if let Some(fixture) = &mut brain.fixture {
@@ -2815,7 +2815,7 @@ async fn a_pending_holds_picture_closes_once_its_recipient_stops_taking_pictures
                     display_name: ModelName::new("A model").unwrap(),
                     supported_efforts: None,
                 }],
-                images,
+                images: Some(images),
                 trusted_draw: false,
             }),
         )
@@ -2959,7 +2959,7 @@ async fn a_new_sign_in_alone_revises_the_offer_once() {
                     display_name: ModelName::new("Seen").unwrap(),
                     supported_efforts: None,
                 }],
-                images: vec![seen.clone()],
+                images: Some(vec![seen.clone()]),
                 trusted_draw: false,
             }),
         )
@@ -3359,7 +3359,7 @@ async fn a_connection_control_sends_the_screen_notice_it_changed_at_once() {
                     display_name: ModelName::new("Seen").unwrap(),
                     supported_efforts: None,
                 }],
-                images: vec![seen.clone()],
+                images: Some(vec![seen.clone()]),
                 trusted_draw: false,
             }),
         ))

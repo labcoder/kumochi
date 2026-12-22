@@ -195,7 +195,7 @@ fn a_picture_capability_lost_and_restored_while_authorizing_still_withholds_the_
         panic!("ready route");
     };
     let mut no_images = ready.clone();
-    no_images.images.clear();
+    no_images.images = Some(Vec::new());
     for catalog in [no_images, ready] {
         core.handle(Input::Engines(
             ConnectionKind::ChatGpt,
@@ -471,7 +471,7 @@ fn an_attached_image_lost_after_a_send_ends_with_its_own_warning() {
     else {
         unreachable!()
     };
-    blind.images.clear();
+    blind.images = Some(Vec::new());
     let mut effects = core
         .handle(Input::Engines(kind, Availability::Ready(blind)))
         .unwrap();

@@ -5,9 +5,9 @@ use std::sync::Arc;
 
 use kumochi_protocol::Secret;
 use kumochi_protocol::message::{
-    ClaudeCodeView, ConnectionKind, ConnectionOp, ConnectionsView, ControlToShell, DataToShell,
-    KeyCheckFailure, KeyCheckOutcome, KeyRecoveryRead, KeyRemovalFailure, KeyStageFailure,
-    KeyStageId, KeyStagePlan, KeyView, RunId,
+    ClaudeCodeView, ConnectionKind, ConnectionOp, ConnectionsView, ControlToShell, KeyCheckFailure,
+    KeyCheckOutcome, KeyRecoveryRead, KeyRemovalFailure, KeyStageFailure, KeyStageId, KeyStagePlan,
+    KeyView, RunId,
 };
 use tokio::task::JoinHandle;
 
@@ -274,14 +274,15 @@ impl Connections {
                     models: self.models.iter().map(|model| model.info.clone()).collect(),
                     #[cfg(any(test, debug_assertions, feature = "gate-fixture"))]
                     trusted_draw: false,
-                    images: self
-                        .models
-                        .iter()
-                        .filter(|model| {
-                            self.fresh && verified.fence.open() && model.capabilities.images
-                        })
-                        .map(|model| model.info.slug.clone())
-                        .collect(),
+                    // An unconfirmed recheck keeps the catalog for text, and can't say which
+                    // models take pictures.
+                    images: (self.fresh && verified.fence.open()).then(|| {
+                        self.models
+                            .iter()
+                            .filter(|model| model.capabilities.images)
+                            .map(|model| model.info.slug.clone())
+                            .collect()
+                    }),
                 })
             },
         );
@@ -376,17 +377,21 @@ impl Connections {
         self.frame()
     }
 
-    pub(super) fn models_unsent(&mut self) -> Option<DataToShell> {
+    /// Whether [`Self::models_unsent`] has one to give.
+    pub(super) fn models_owed(&self) -> bool {
+        self.unsent
+    }
+
+    /// The key's catalog, if the shell hasn't heard it.
+    pub(super) fn models_unsent(&mut self) -> Option<Vec<kumochi_protocol::message::ModelInfo>> {
         // A 401 closes the fence before the account hears it, so withhold the models here too.
         let granted = self.granted();
-        std::mem::take(&mut self.unsent).then(|| DataToShell::Models {
-            connection: ConnectionKind::AnthropicKey,
-            models: self
-                .models
+        std::mem::take(&mut self.unsent).then(|| {
+            self.models
                 .iter()
                 .filter(|_| granted)
                 .map(|model| model.info.clone())
-                .collect(),
+                .collect()
         })
     }
 
