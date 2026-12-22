@@ -1,9 +1,9 @@
 //! The dock's keys on the Mac: shell-core's event tap feeding the shared [`Hold`], whose talk Esc
-//! is a Carbon hot key on Control+Option+Esc. Plain Esc is the pointer's own lease, which the keys
-//! never hold. `REPORT` wires `Keys`, so `watch` makes the tap once, and the shortcut router uses
-//! it as its listener: the default chord counts only on the router's lease. A refused tap, as
-//! without Input Monitoring, or a lost one tells the pump `KeysLost` and loses the hold, and a
-//! lost hold drops the tap.
+//! is a Carbon hot key on the default chord's keys + Esc, for that chord's holds alone. Plain Esc
+//! is the pointer's own lease, which the keys never hold. `REPORT` wires `Keys`, so `watch` makes
+//! the tap once, and the shortcut router uses it as its listener: a chord counts only on the
+//! router's lease. A refused tap, as without Input Monitoring, or a lost one tells the pump
+//! `KeysLost` and loses the hold, and a lost hold drops the tap.
 
 use std::cell::{OnceCell, RefCell};
 use std::rc::Rc;
@@ -11,9 +11,9 @@ use std::time::Instant;
 
 use async_channel::Sender;
 use kumochi_protocol::geometry::ReleasePointer;
-use kumochi_protocol::message::GestureId;
+use kumochi_protocol::message::{GestureId, ShortcutChord};
 use kumochi_shell_core::escape::TalkEscape;
-use kumochi_shell_core::input::Event;
+use kumochi_shell_core::input::{Event, shortcut as custom};
 use kumochi_shell_core::link::LinkHandle;
 use kumochi_shell_core::platform::delivery::{Deliver, EventTime};
 use kumochi_shell_core::platform::macos::escape::{self, MacEscape};
@@ -115,6 +115,22 @@ pub(super) fn release_talk(gesture: GestureId) {
             dock.hold.release_talk(gesture);
         }
     });
+}
+
+/// Follows `chord` as the saved custom chord, from the next neutral.
+pub(super) fn follow(chord: ShortcutChord) {
+    if let Some(hold) = dock_hold() {
+        hold.follow(chord);
+    }
+}
+
+/// The saved custom chord's `event` from the tap; returns what it needs next.
+pub(super) fn hear(event: custom::Event, at: EventTime) -> custom::Wants {
+    dock_hold().map_or(custom::Wants::Neutral, |hold| hold.hear(&Chord, event, at))
+}
+
+fn dock_hold() -> Option<Rc<Hold<Chord>>> {
+    DOCK.with(|cell| cell.get().map(|dock| Rc::clone(&dock.hold)))
 }
 
 /// Makes the keys with `make`, each event going through `hold` with `chord`'s help. A refusal,

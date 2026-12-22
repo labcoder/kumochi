@@ -18,7 +18,6 @@ use crate::ui::{
 };
 use crate::words::catalog;
 use kumochi_shell_core::custody::Why;
-use kumochi_shell_core::input::shortcut;
 use kumochi_shell_core::presence::navigation::{Intent, Navigation};
 use kumochi_shell_core::presence::typing::{self, Notice};
 use kumochi_shell_core::presence::wanted::Tab;
@@ -891,19 +890,19 @@ fn send_row(
         }
         field.focus();
     });
-    let (talk, caps) = (
-        strings.with_keys(Text::MessageTalkKeys, shortcut::HEARD),
-        strings.keycaps(shortcut::HEARD),
-    );
-    let keys = when(crate::platform::shortcut::keys_heard, move || {
+    let chord = computed(crate::platform::shortcut::heard_chord);
+    let keys = dynamic(move || {
+        let Some(chord) = chord.get() else {
+            return view().into_element();
+        };
         let caps = view()
             .flex_row()
             .items_center()
             .gap(px(4.0))
             .accessible(true)
-            .label(talk.clone())
-            .children(caps.iter().cloned().map(keycap));
-        end(shows(Trailing::Keys), caps)
+            .label(strings.with_keys(Text::MessageTalkKeys, chord))
+            .children(strings.keycaps(chord).into_iter().map(keycap));
+        end(shows(Trailing::Keys), caps).into_element()
     });
     view()
         .relative()
@@ -1740,8 +1739,9 @@ mod tests {
         (core, input, said)
     }
 
-    /// The talk keys an empty box shows leave once the keys are lost. Mutation: read the build's
-    /// report instead of the keys' state.
+    /// The talk keys an empty box shows are a newly saved shortcut's at once, and leave once the
+    /// keys are lost. Mutations: read the build's report instead of the keys' state; name the
+    /// default whatever is saved.
     #[test]
     fn the_empty_composer_unmounts_its_keycaps_once_the_keys_are_lost() {
         ARMED.set(true);
@@ -1767,6 +1767,24 @@ mod tests {
             })
             .expect("the talk keys of a host with keys");
         assert!(core.measure(caps).is_some(), "shown at first");
+        let custom = kumochi_protocol::message::ShortcutChord::new(1, Some(6)).unwrap();
+        crate::platform::shortcut::save_chord_now(custom);
+        core.run_component_tasks();
+        let items = core.commit().expect("the keys changed").items;
+        let named = items.iter().find_map(|item| match item {
+            MountItem::AccessibilityLabel { id, label } if *id == caps => label.clone(),
+            _ => None,
+        });
+        assert_eq!(
+            named.as_deref(),
+            Some(format!("Hold {CTRL} + F6 to speak").as_str())
+        );
+        assert!(
+            items
+                .iter()
+                .any(|item| matches!(item, MountItem::Text { text, .. } if text.text == "F6"))
+        );
+        assert!(core.measure(caps).is_some());
         crate::platform::shortcut::lose_keys_now();
         core.run_component_tasks();
         core.commit().expect("the keys left");
@@ -1813,7 +1831,10 @@ mod tests {
         };
         let strings = catalog();
         [
-            strings.with_keys(Text::MessageTalkKeys, shortcut::HEARD),
+            strings.with_keys(
+                Text::MessageTalkKeys,
+                kumochi_shell_core::input::shortcut::DEFAULT,
+            ),
             strings.get(Text::MessageSend),
             strings.get(Text::MessageStop),
         ]

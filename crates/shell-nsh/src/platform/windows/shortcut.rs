@@ -1,5 +1,5 @@
-//! Windows' focused listener: the dock's Raw Input keys, focused on an editor's window while it is
-//! in front, behind the shared router.
+//! Windows' listener: the dock's Raw Input keys, focused on an editor's window while it is in front
+//! or hearing the saved custom chord from any, behind the shared router.
 
 use std::{
     rc::Rc,
@@ -8,6 +8,7 @@ use std::{
 };
 
 use async_channel::Sender;
+use kumochi_protocol::message::ShortcutChord;
 use kumochi_shell_core::{
     input::shortcut::{
         self as shortcut_keys,
@@ -51,12 +52,21 @@ impl Listen for super::Windows {
         keys.shortcut_neutral()
     }
 
+    fn listen(keys: &Rc<Keys>, proxy: HWND, chord: ShortcutChord) -> bool {
+        super::keys::follow(chord);
+        let weak = Rc::downgrade(keys);
+        keys.listen_shortcut(chord, move |event, at| {
+            super::keys::hear(proxy, &weak, event, at)
+        })
+    }
+
     fn focus(
         keys: &Keys,
         window: &HWND,
+        chord: Option<ShortcutChord>,
         tell: impl Fn(shortcut_keys::Event, Instant) -> Option<Instant> + 'static,
     ) -> bool {
-        keys.focus_shortcut(*window, tell)
+        keys.focus_shortcut(*window, chord, tell)
     }
 
     fn can_focus(keys: &Keys, window: &HWND) -> bool {

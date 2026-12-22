@@ -61,27 +61,33 @@ pub(crate) fn arm_keys() {
 }
 
 /// Whether the dock's keys are heard now, as the pump last published them: a binding that reads
-/// it follows a later loss, so a hint names the chord only while holding it works.
+/// it follows a later loss.
 pub(crate) fn keys_heard() -> bool {
     global::<Section>().get().can_listen()
 }
 
+/// The live chord while the dock's keys are heard: a hint names it only while holding it works,
+/// and follows a newly saved one.
+pub(crate) fn heard_chord() -> Option<ShortcutChord> {
+    let section = global::<Section>().get();
+    section.can_listen().then_some(section.named)
+}
+
 #[cfg(test)]
 thread_local! {
-    static LOSING: std::cell::RefCell<Option<async_channel::Sender<()>>> =
+    static LOSING: std::cell::RefCell<Option<async_channel::Sender<Section>>> =
         const { std::cell::RefCell::new(None) };
 }
 
 /// Readies the entered runtime to lose its keys on [`lose_keys_now`], as a `KeysLost` after
-/// mounting does.
+/// mounting does, or to follow a chord on [`save_chord_now`].
 #[cfg(test)]
 pub(crate) fn lose_keys_later() {
     let (lose, losing) = async_channel::bounded(1);
     LOSING.set(Some(lose));
     drop(nsh_core::element::spawn(async move {
-        if losing.recv().await.is_ok() {
-            let gone = KeysState::Lost(KeysLoss::Failed);
-            global::<Section>().set(Section::project(&Binding::default(), gone));
+        while let Ok(section) = losing.recv().await {
+            global::<Section>().set(section);
         }
     }));
 }
@@ -89,11 +95,25 @@ pub(crate) fn lose_keys_later() {
 /// Loses the keys of the runtime readied last, once its tasks run.
 #[cfg(test)]
 pub(crate) fn lose_keys_now() {
-    LOSING
-        .take()
-        .expect("a readied runtime")
-        .try_send(())
-        .expect("its task waits");
+    let gone = KeysState::Lost(KeysLoss::Failed);
+    publish_now(Section::project(&Binding::default(), gone));
+}
+
+/// Publishes `chord` as the saved one in the runtime readied last, once its tasks run.
+#[cfg(test)]
+pub(crate) fn save_chord_now(chord: ShortcutChord) {
+    let mut binding = Binding::default();
+    binding.authoritative(1, ShortcutView::Custom(chord));
+    publish_now(Section::project(&binding, KeysState::Armed));
+}
+
+#[cfg(test)]
+fn publish_now(section: Section) {
+    LOSING.with_borrow(|losing| {
+        (losing.as_ref().expect("a readied runtime"))
+            .try_send(section)
+            .expect("its task waits");
+    });
 }
 
 pub(crate) static REQUESTED: AtomicU64 = AtomicU64::new(0);
@@ -173,6 +193,8 @@ pub(crate) enum Event {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Section {
     pub(crate) route: Route,
+    /// The chord that talks and opens Chat, which the hints name.
+    named: ShortcutChord,
     saved: Option<ShortcutView>,
     candidate: Option<ShortcutChord>,
     saving: bool,
@@ -434,6 +456,7 @@ impl Section {
     pub(super) fn project(binding: &Binding, role: KeysState) -> Self {
         Self {
             route: binding.route(),
+            named: binding.named(),
             saved: binding.stored(),
             candidate: binding.candidate(),
             saving: binding.saving(),
@@ -509,7 +532,7 @@ impl Section {
             line.push_str(&strings.shortcut_name(candidate));
             if candidate != keys::DEFAULT {
                 line.push('\n');
-                line.push_str(&strings.get(Text::ShortcutSavePracticeOnly));
+                line.push_str(&strings.get(Text::ShortcutSaveReplaces));
             }
         }
         let detail = if self.role == KeysState::Unwired && chord.is_some() {
@@ -549,15 +572,9 @@ impl Section {
             line.push('\n');
             line.push_str(&lost_line(&strings, loss));
         }
-        if let Some(note) = match self.saved {
-            Some(ShortcutView::Custom(_)) if self.can_listen() => {
-                Some(Text::ShortcutGlobalUnavailable)
-            }
-            Some(ShortcutView::Invalid) => Some(Text::ShortcutOldValue),
-            _ => None,
-        } {
+        if self.saved == Some(ShortcutView::Invalid) {
             line.push('\n');
-            line.push_str(&strings.get(note));
+            line.push_str(&strings.get(Text::ShortcutOldValue));
         }
         if self.voice_over && chord.is_some_and(voice_over_modifier) {
             line.push('\n');
@@ -1158,7 +1175,7 @@ pub(super) mod tests {
             .iter()
             .find_map(|item| match item {
                 MountItem::Text { id, text, .. }
-                    if text.text.starts_with(&format!("{LEFT_CTRL} + F6\n")) =>
+                    if text.text.starts_with(&format!("{LEFT_CTRL} + F6")) =>
                 {
                     Some(*id)
                 }
@@ -1246,12 +1263,7 @@ pub(super) mod tests {
             ShortcutView::Custom(ShortcutChord::new(1, Some(6)).unwrap()),
         );
         let section = Section::project(&binding, KeysState::Armed);
-        assert_eq!(
-            section.description(),
-            format!(
-                "{LEFT_CTRL} + F6\nThe custom shortcut is saved, but isn’t active outside this control."
-            )
-        );
+        assert_eq!(section.description(), format!("{LEFT_CTRL} + F6"));
         let (_core, items) = mount(Section::project(&binding, KeysState::Unwired));
         let labels: Vec<_> = items
             .iter()
@@ -1304,6 +1316,7 @@ pub(super) mod tests {
                 serial: 5,
                 target: Target::Off,
             },
+            named: keys::DEFAULT,
             saved: Some(ShortcutView::Default),
             candidate: Some(keys::DEFAULT),
             saving: false,
@@ -1339,8 +1352,7 @@ pub(super) mod tests {
             candidate.description(),
             format!(
                 "{DEFAULT}\nNot saved: {LEFT_CTRL} + F6\n\
-                 Saving this turns off the default shortcut. The new shortcut is for Try it here only. \
-                 Choose Restore default to use the default shortcut again."
+                 Once saved, this is your shortcut in every app. Choose Restore default to switch back."
             )
         );
         assert_eq!(
@@ -1373,10 +1385,7 @@ pub(super) mod tests {
                 saved: Some(ShortcutView::Custom(chord)),
                 ..Section::project(&Binding::default(), KeysState::Armed)
             };
-            let saved = format!(
-                "{}\nThe custom shortcut is saved, but isn’t active outside this control.",
-                strings.shortcut_name(chord)
-            );
+            let saved = strings.shortcut_name(chord);
             (section.voicing(voice_over).description(), saved)
         };
         for modifiers in [1 | 4, 2 | 4, 1 | 4 | 64] {
