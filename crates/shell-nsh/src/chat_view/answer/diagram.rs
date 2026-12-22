@@ -39,15 +39,18 @@ impl MarkdownPlugin for Finished {
 }
 
 /// Whether the fence spanning `source` has its closing line: the parser gives a closed fence one
-/// line more than its opening line and its `body`. A line of the body that only looks like a closer
-/// counts in both.
+/// line more than its opening line and its `body`, and that line ends in a fence run. Neither is
+/// enough alone: a line of the body can look like a closer, which counts in both, and a cut fence
+/// inside a quote can end on a blank quoted line, which counts only in `source`.
 fn closed(source: &str, body: &str) -> bool {
+    let source = source.trim_end();
     let lines = if body.is_empty() {
         0
     } else {
         body.matches('\n').count() + 1
     };
-    source.trim_end().matches('\n').count() == lines + 1
+    source.matches('\n').count() == lines + 1
+        && (source.ends_with("```") || source.ends_with("~~~"))
 }
 
 #[cfg(test)]
@@ -91,6 +94,14 @@ mod tests {
         assert_eq!(read(&short), plain(&short), "the closer is too short");
         let outside = format!("> ```mermaid\n> {}\n```\n", CHART.replace('\n', "\n> "));
         assert_eq!(read(&outside), plain(&outside), "the quote ended first");
+        let quoted = format!(">  ~~~mermaid\n>  {}\n>  ", CHART.replace('\n', "\n>  "));
+        assert_eq!(
+            read(&quoted),
+            plain(&quoted),
+            "a blank quoted line closes nothing"
+        );
+        let twin = format!("{quoted}~~~");
+        assert_ne!(read(&twin), plain(&twin), "the same fence, closed");
     }
 
     #[test]
