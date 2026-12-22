@@ -168,7 +168,7 @@ async fn a_text_round_sends_one_uncredentialed_post_and_streams_its_text() {
     let json: serde_json::Value = serde_json::from_str(json).expect("json");
     assert_eq!(
         json,
-        serde_json::json!({"model": "local-model", "messages": [{"role": "user", "content": "Hi"}], "stream": true})
+        serde_json::json!({"model": "local-model", "messages": [{"role": "user", "content": "Hi"}], "max_tokens": 4096, "stream": true})
     );
 }
 
@@ -369,10 +369,81 @@ async fn a_grant_ready_only_after_the_deadline_spends_nothing() {
         Poll::Ready(())
     })
     .await;
-    tokio::time::advance(ROUND_DEADLINE + Duration::from_secs(1)).await;
+    tokio::time::advance(FIRST_OUTPUT + Duration::from_secs(1)).await;
     grant.send(()).expect("the round waits for its grant");
     assert_eq!(round.await, Err(Failure::Deadline));
     assert_eq!(budget.spent(), 0);
+}
+
+/// Sends each part of a response after its pause, then closes.
+fn serve_slowly(listener: TcpListener, parts: Vec<(Duration, Vec<u8>)>) -> JoinHandle<()> {
+    tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.expect("accept");
+        read_request(&mut stream).await;
+        for (pause, part) in parts {
+            tokio::time::sleep(pause).await;
+            // A round that ended at its deadline has closed the connection.
+            if stream.write_all(&part).await.is_err() {
+                return;
+            }
+        }
+    })
+}
+
+/// A cold server may take longer than a whole usual round before its first event, whether it
+/// sends nothing meanwhile (Ollama) or a head and comments; from that event on the usual deadline
+/// applies, and a server that never starts still ends.
+#[tokio::test]
+async fn only_the_first_output_waits_past_the_rounds_deadline() {
+    const LOAD: Duration = Duration::from_millis(600);
+    const REST: Duration = Duration::from_millis(300);
+    let head = || events(b": loading\n\n");
+    let first = b"data: {\"choices\":[{\"index\":0,\"delta\":{\"reasoning\":\"Hm\"}}]}\n\n";
+    for (name, first_wait, parts, expected) in [
+        (
+            "silent load",
+            BOUND,
+            vec![(LOAD, events(TEXT))],
+            Ok(End::Stop),
+        ),
+        (
+            "comments while loading",
+            BOUND,
+            vec![(Duration::ZERO, head()), (LOAD, TEXT.to_vec())],
+            Ok(End::Stop),
+        ),
+        (
+            "a stall once it began",
+            BOUND,
+            vec![(LOAD, events(first)), (LOAD * 2, TEXT.to_vec())],
+            Err(Failure::Deadline),
+        ),
+        (
+            "never begins",
+            REST,
+            vec![(Duration::ZERO, head()), (LOAD, TEXT.to_vec())],
+            Err(Failure::Deadline),
+        ),
+    ] {
+        let (listener, endpoint) = listener().await;
+        let server = serve_slowly(listener, parts);
+        let ended = timeout(
+            BOUND,
+            stream_by(
+                endpoint,
+                &Fence::default(),
+                &body(),
+                async { Some(()) },
+                &Budget::default(),
+                |_: Piece<'_>| {},
+                (first_wait, REST),
+            ),
+        )
+        .await
+        .expect("ended");
+        assert_eq!(ended, expected, "{name}");
+        server.abort();
+    }
 }
 
 /// A sink that never takes its text, and says when it's been asked to.
@@ -402,7 +473,7 @@ async fn text_that_is_never_taken_ends_the_round_by_its_deadline() {
         async { Some(()) },
         &Budget::default(),
         sink,
-        BOUND / 4,
+        (BOUND, BOUND / 4),
     )
     .await;
     assert_eq!(ended, Err(Failure::Deadline));
@@ -528,7 +599,7 @@ async fn text_parsed_past_the_deadline_ends_the_round_by_it() {
             std::thread::sleep(deadline);
             texts(&mut text)(piece);
         },
-        deadline,
+        (deadline, BOUND),
     )
     .await;
     assert_eq!((text.as_str(), ended), ("Hi", Err(Failure::Deadline)));
@@ -549,7 +620,7 @@ fn the_request_is_fixed_text_the_endpoint_authority_and_the_json() {
         &[],
     )
     .expect("body");
-    let json = br#"{"model":"qwen3-4b","messages":[{"role":"system","content":"Be brief."},{"role":"user","content":"Hi \"there\"\r\nHost: evil"}],"stream":true}"#;
+    let json = br#"{"model":"qwen3-4b","messages":[{"role":"system","content":"Be brief."},{"role":"user","content":"Hi \"there\"\r\nHost: evil"}],"max_tokens":4096,"stream":true}"#;
     for (endpoint, host) in [
         ("127.0.0.1:8080", "127.0.0.1:8080"),
         ("[::1]:1234", "[::1]:1234"),

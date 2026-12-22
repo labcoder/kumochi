@@ -467,6 +467,10 @@ impl Coordinator {
         current.effective_effort = effective;
         current.route = Some(route);
         current.finding = None;
+        if bound.is_none() && route.kind == ConnectionKind::LocalChat {
+            current.loading = true;
+            self.rearm(key.run, crate::connections::local::FIRST_OUTPUT, effects);
+        }
         // A local task is never summarized.
         if route.kind == ConnectionKind::LocalChat && made.is_err() {
             return self.fail(key.run, Failure::Budget, effects);

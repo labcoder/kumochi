@@ -33,8 +33,12 @@ use crate::connections::model::fence::{Fence, Fenced};
 use crate::connections::model::wire::{Body, Media};
 use crate::connections::model::{Lease, error};
 
-/// From asking for the grant to the stream's last byte; trickled bytes never extend it [guess:
-/// warm recorded rounds ended in 5.4 to 13.4 s, a cold Ollama load took 137 s to its head].
+/// From asking for the grant to the stream's first event: a server that hasn't loaded its model does
+/// that first, and Ollama sends nothing until the first token [guess: a recorded cold load took
+/// 137 s to its head].
+pub const FIRST_OUTPUT: Duration = Duration::from_secs(300);
+/// From the stream's first event to its last byte; trickled bytes never extend it [guess: warm
+/// recorded rounds ended in 5.4 to 13.4 s].
 pub const ROUND_DEADLINE: Duration = Duration::from_secs(120);
 /// The longest wait for the local server to accept the connection [guess].
 pub const CONNECT_DEADLINE: Duration = Duration::from_secs(3);
@@ -92,7 +96,7 @@ pub enum Failure {
     /// The text wasn't taken in time.
     #[error("the local answer wasn't taken in time")]
     Backpressure,
-    /// The round passed [`ROUND_DEADLINE`].
+    /// The round passed [`FIRST_OUTPUT`] or [`ROUND_DEADLINE`].
     #[error("the local round ran past its deadline")]
     Deadline,
     /// The server the round was built for was replaced or removed; nothing more is written or
@@ -163,6 +167,9 @@ pub(crate) trait Sink {
     /// [`Failure::Protocol`] before any later byte is read.
     fn piece(&mut self, piece: Piece<'_>) -> ControlFlow<()>;
 
+    /// The stream's first event arrived, whatever it carried; said once, and taken as pieces are.
+    fn heard(&mut self) {}
+
     /// Waits until the pieces so far are taken, handing nothing on once `by` has passed; `Break`
     /// ends the round with [`Failure::Protocol`].
     fn taken(&mut self, by: Instant) -> impl Future<Output = ControlFlow<()>> + Send;
@@ -198,9 +205,10 @@ impl<L: Lease> Drop for Attempt<L> {
     }
 }
 
-/// Sends `body` to `endpoint` once `ask` grants a lease, and hands its pieces to `out`, then says how the stream ended. One
-/// absolute [`ROUND_DEADLINE`] covers the grant, the connection, the upload, the response and
-/// every wait on `out`. Dropping the future closes the connection before the lease settles;
+/// Sends `body` to `endpoint` once `ask` grants a lease, and hands its pieces to `out`, then says how the stream ended.
+/// [`FIRST_OUTPUT`] covers the grant, the connection, the upload and the wait for the stream's first
+/// event, which a cold server loads its model before; [`ROUND_DEADLINE`] then covers the rest, every
+/// wait on `out` included. Dropping the future closes the connection before the lease settles;
 /// nothing is retried or resent.
 ///
 /// # Errors
@@ -215,7 +223,8 @@ pub(crate) async fn stream<L: Lease>(
     budget: &Budget,
     out: impl Sink,
 ) -> Result<End, Failure> {
-    stream_by(endpoint, fence, body, ask, budget, out, ROUND_DEADLINE).await
+    let waits = (FIRST_OUTPUT, ROUND_DEADLINE);
+    stream_by(endpoint, fence, body, ask, budget, out, waits).await
 }
 
 async fn stream_by<L: Lease>(
@@ -224,29 +233,97 @@ async fn stream_by<L: Lease>(
     body: &ChatBody,
     ask: impl Future<Output = Option<L>>,
     budget: &Budget,
-    out: impl Sink,
-    deadline: Duration,
+    mut out: impl Sink,
+    (first, rest): (Duration, Duration),
 ) -> Result<End, Failure> {
-    let by = Instant::now() + deadline;
-    // The deadline is polled first, so nothing ready after it passes can still run.
+    let by = Instant::now() + first;
+    let opened = async {
+        let mut open = open(endpoint, fence, body, ask, budget, by).await?;
+        while !open.reader.heard() {
+            // Nothing says how far a load has got, so only the first output's own wait applies.
+            let left = by.saturating_duration_since(Instant::now());
+            if !open.read(&mut out, left, by).await? {
+                break;
+            }
+        }
+        Ok(open)
+    };
+    let mut open = until(by, fence, opened).await?;
+    let by = Instant::now() + rest;
+    let idle = ModelTuning::default().idle;
+    until(by, fence, async {
+        while open.read(&mut out, idle, by).await? {}
+        Ok(open.reader.finish()?)
+    })
+    .await
+}
+
+/// Runs `part` while `fence` is open and before `by`. The deadline is polled first, so nothing
+/// ready after it passes can still run.
+async fn until<T>(
+    by: Instant,
+    fence: &Fence,
+    part: impl Future<Output = Result<T, Failure>>,
+) -> Result<T, Failure> {
     tokio::select! {
         biased;
         () = sleep_until(by) => Err(Failure::Deadline),
-        ended = fence.while_open(round(endpoint, fence, body, ask, budget, out, by)) => {
-            ended.unwrap_or(Err(Failure::Retired))
-        }
+        ended = fence.while_open(part) => ended.unwrap_or(Err(Failure::Retired)),
     }
 }
 
-async fn round<L: Lease>(
+/// An event stream whose head arrived.
+struct Open {
+    conn: ModelConn<Fenced<TcpStream>>,
+    body: Body,
+    reader: Reader,
+}
+
+impl Open {
+    /// Reads the stream's next bytes, waiting at most `idle` for them, and hands their pieces to
+    /// `out`; false once the body ended.
+    async fn read(
+        &mut self,
+        out: &mut impl Sink,
+        idle: Duration,
+        by: Instant,
+    ) -> Result<bool, Failure> {
+        let Some(length) = self.conn.next(&mut self.body, idle).await? else {
+            return Ok(false);
+        };
+        let waited = !self.reader.heard();
+        let mut emitted = false;
+        let fed = self.reader.feed(&self.conn.buf[..length], &mut |piece| {
+            emitted = true;
+            out.piece(piece)
+        });
+        self.conn.buf.drain(..length);
+        // Pieces parsed past the round's deadline are cut with it, even beside a parse failure.
+        if Instant::now() >= by {
+            return Err(Failure::Deadline);
+        }
+        // The sink already holds this read's pieces, so a failure in it needs no wait.
+        fed?;
+        if waited && self.reader.heard() {
+            out.heard();
+            emitted = true;
+        }
+        if emitted {
+            taken_within(out, ModelTuning::default().backpressure, by).await?;
+        }
+        Ok(true)
+    }
+}
+
+/// Connects and sends the request, then reads the response's head, all before `by`.
+async fn open<L: Lease>(
     endpoint: LoopbackEndpoint,
     fence: &Fence,
     body: &ChatBody,
     ask: impl Future<Output = Option<L>>,
     budget: &Budget,
-    mut out: impl Sink,
     by: Instant,
-) -> Result<End, Failure> {
+) -> Result<Open, Failure> {
     let request = request(endpoint, body);
     let lease = ask.await.ok_or(Failure::Rebuild)?;
     // A picture goes only under the coordinator's grant for it, which each write rechecks.
@@ -297,33 +374,22 @@ async fn round<L: Lease>(
         .conn
         .as_mut()
         .expect("a flushed upload holds its connection");
-    let head = conn.head(tuning.idle).await?;
+    let left = by.saturating_duration_since(Instant::now());
+    let head = conn.head(left).await?;
     if head.status != 200 {
         return Err(refused(head.status));
     }
     if head.media != Media::EventStream {
         return Err(Failure::Protocol);
     }
-    let mut body = Body::new(head.framing);
-    let mut reader = Reader::default();
-    while let Some(length) = conn.next(&mut body, tuning.idle).await? {
-        let mut emitted = false;
-        let fed = reader.feed(&conn.buf[..length], &mut |piece| {
-            emitted = true;
-            out.piece(piece)
-        });
-        conn.buf.drain(..length);
-        // Pieces parsed past the round's deadline are cut with it, even beside a parse failure.
-        if Instant::now() >= by {
-            return Err(Failure::Deadline);
-        }
-        // The sink already holds this read's pieces, so a failure in it needs no wait.
-        fed?;
-        if emitted {
-            taken_within(&mut out, tuning.backpressure, by).await?;
-        }
-    }
-    Ok(reader.finish()?)
+    Ok(Open {
+        conn: attempt
+            .conn
+            .take()
+            .expect("a read head holds its connection"),
+        body: Body::new(head.framing),
+        reader: Reader::default(),
+    })
 }
 
 /// The whole request to `endpoint`: fixed text, the endpoint's own authority and the body. It

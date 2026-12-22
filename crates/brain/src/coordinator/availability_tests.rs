@@ -10,7 +10,9 @@ use kumochi_protocol::message::{
 use super::{BuildKey, ContextBuilt, Coordinator, Effect, Input, R, StoreOp, T, delta, draw_call};
 use crate::context::{Built, ConnectionTag, ModelRequest, Origin, Route, RunSnapshot, ToolSchema};
 use crate::coordinator::availability::{connection_needed, local_moved, model_unavailable};
-use crate::coordinator::{Availability, JobKey, Ready, RefusedKey, RoundItems, SendKey};
+use crate::coordinator::{
+    Availability, JobKey, Ready, RefusedKey, RoundItems, SendKey, WALL_CLOCK,
+};
 use crate::engines::{EngineFailure, Finish, TurnEvent};
 use crate::store::{Failure, RunEnd};
 
@@ -1410,6 +1412,45 @@ fn a_local_choice_is_refused_and_never_answered_on_chatgpt() {
         core.handle(built_on(ConnectionKind::LocalChat, "haiku")),
         Ok(failed(Some(open(ErrorKey::ModelUnavailable))))
     );
+}
+
+/// A cold local server loads its model before its first output, so until then the run's deadline
+/// holds that wait too; the first output starts the usual wall clock, once.
+#[tokio::test(start_paused = true)]
+async fn a_local_runs_wall_clock_starts_at_its_first_output() {
+    let armed = |effects: Vec<Effect>| {
+        effects.into_iter().find_map(|effect| match effect {
+            Effect::ArmDeadlineAt { run: R, at } => {
+                Some(at.duration_since(tokio::time::Instant::now()))
+            }
+            _ => None,
+        })
+    };
+    let began = |core: &mut Coordinator| {
+        core.handle(Input::Engine {
+            key: key(1),
+            event: TurnEvent::Began,
+        })
+        .expect("current")
+    };
+    for (kind, waits) in [
+        (
+            ConnectionKind::LocalChat,
+            Some(crate::connections::local::FIRST_OUTPUT + WALL_CLOCK),
+        ),
+        (ConnectionKind::AnthropicKey, None),
+    ] {
+        let mut core = turn_after(vec![kind_ready(kind, 5)]);
+        let effects = core.handle(built_on(kind, "haiku")).expect("current");
+        assert!(
+            effects
+                .iter()
+                .any(|effect| matches!(effect, Effect::StartEngine { .. }))
+        );
+        assert_eq!(armed(effects), waits, "{kind:?}");
+        assert_eq!(armed(began(&mut core)), waits.map(|_| WALL_CLOCK));
+        assert_eq!(armed(began(&mut core)), None, "only the first output");
+    }
 }
 
 /// A local route takes no picture with every switch on, even ready with an image model, while

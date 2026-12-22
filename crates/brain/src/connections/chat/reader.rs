@@ -106,6 +106,8 @@ pub(crate) struct Reader {
 /// What the stream has carried so far.
 #[derive(Default)]
 struct Round {
+    /// Whether an event arrived; a comment that only keeps the connection open isn't one.
+    heard: bool,
     state: State,
     text: usize,
     /// Each started call's id, in index order.
@@ -147,6 +149,11 @@ impl Reader {
         Ok(())
     }
 
+    /// Whether the stream's first event has arrived: reasoning, text, a call or its end.
+    pub(crate) fn heard(&self) -> bool {
+        self.round.heard
+    }
+
     /// How the stream ended, once its body has ended.
     ///
     /// # Errors
@@ -174,6 +181,7 @@ impl Round {
         if matches!(self.state, State::Done(_)) {
             return Err(Broken::Protocol);
         }
+        self.heard = true;
         if data == b"[DONE]" {
             let State::Finished(end) = self.state else {
                 return Err(Broken::Protocol);

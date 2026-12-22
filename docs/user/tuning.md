@@ -88,7 +88,8 @@ uses its own fixed turn limit. The counts below can only be made lower.
 rounds_count = 8
 # 2–16: tool calls one answer may make.
 calls_count = 16
-# 30–240 seconds: the time available to process an answer, separate from discovery.
+# 30–240 seconds: the time available to process an answer, separate from discovery. For a model on
+# this computer it starts once the answer does, since loading the model can take minutes.
 wall_clock_s = 120
 # 8–60 seconds: how long a message to Claude Code waits while Kumochi is still looking for it.
 finding_wait_s = 30

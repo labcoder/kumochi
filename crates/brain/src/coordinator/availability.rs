@@ -5,6 +5,8 @@
 //! and the run ends once none is left; after, only a change to the route's own kind ends it. The
 //! model check (S4) runs once, on the first build, against the route's catalog.
 
+use std::time::Duration;
+
 use kumochi_protocol::message::{
     Action, ConnectionKind, DeliveryProof, Effort, ErrorKey, HistoryFailureCause, ModelChoice,
     ModelInfo, ModelSlug, RunId, UserError, effective_effort,
@@ -527,12 +529,19 @@ impl Coordinator {
             }
             current.finding = None;
             let run = current.id;
-            let at = now + self.tuning.wall_clock;
-            current.control.0.end = at.into_std();
-            effects.push(Effect::ArmDeadlineAt { run, at });
+            self.rearm(run, Duration::ZERO, effects);
             self.build(run, 1, effects);
         }
         true
+    }
+
+    /// Starts `run`'s wall clock again from now, with `more` on top.
+    pub(super) fn rearm(&mut self, run: RunId, more: Duration, effects: &mut Vec<Effect>) {
+        let at = tokio::time::Instant::now() + more + self.tuning.wall_clock;
+        if let Ok(current) = self.current(run) {
+            current.control.0.end = at.into_std();
+            effects.push(Effect::ArmDeadlineAt { run, at });
+        }
     }
 
     /// A typed turn on Claude Code that arrived while it was being found and has no sign-in for it
