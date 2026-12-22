@@ -146,7 +146,7 @@ fn section_tabs(
                         name,
                         selected,
                         (marked, counted),
-                        shown == Tab::Tasks,
+                        shown,
                         move |e: &PressEvent| {
                             if admitted.get_untracked() && e.clicks > 0 {
                                 pointed(shown, Intent::Activated);
@@ -166,7 +166,7 @@ fn tab_face(
         impl Fn() -> bool + Copy + 'static,
         impl Fn() -> u32 + Copy + 'static,
     ),
-    counts: bool,
+    shown: Tab,
     press: impl Fn(&PressEvent) + 'static,
 ) -> impl IntoElement {
     view()
@@ -196,7 +196,7 @@ fn tab_face(
                 }),
         )
         .child(when(marked, attention_dot))
-        .children(counts.then(|| count_slot(counted)))
+        .children((shown == Tab::Tasks).then(|| count_slot(counted)))
 }
 
 /// The count's place. Above default text it is as wide as the widest count whether or not one
