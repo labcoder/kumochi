@@ -1,4 +1,4 @@
-// Modified for Kumochi: input write stamps; sensitive inputs; auto focus as its batch ends (docs/development/shell-nsh.md).
+// Modified for Kumochi: input write stamps; sensitive inputs; auto focus as its batch ends; a held return submits once (docs/development/shell-nsh.md).
 //! Text inputs: an `NSTextField` (single line; `NSSecureTextField` for
 //! `secureTextEntry`) or an `NSTextView` in an `NSScrollView`
 //! (`multiline`) at the content box the core laid out (inside padding and
@@ -505,6 +505,26 @@ struct Ctx {
     surface: Weak<Surface>,
     view: objc2::rc::Weak<NSView>,
     input: Weak<InputState>,
+}
+
+/// What a return does in an ordinary field (Modified for Kumochi).
+#[derive(Debug, PartialEq, Eq)]
+enum Return {
+    Breaks,
+    Submits { blur: bool },
+    Nothing,
+}
+
+/// `breaks`: the return breaks the line whatever `behavior` is, as Shift+Return does. A held return
+/// submits once, and never a field the focus moved to under it.
+fn on_return(behavior: SubmitBehavior, breaks: bool) -> Return {
+    match behavior {
+        SubmitBehavior::Newline => Return::Breaks,
+        _ if breaks => Return::Breaks,
+        _ if crate::navigation::current_repeat() => Return::Nothing,
+        SubmitBehavior::Submit => Return::Submits { blur: false },
+        SubmitBehavior::BlurAndSubmit => Return::Submits { blur: true },
+    }
 }
 
 impl Ctx {
@@ -1068,17 +1088,13 @@ impl Ctx {
         // submits on return (Option+Return and Control+Return are
         // commands of their own: see `command`).
         let shift = input.key_mods.get().contains(NSEventModifierFlags::Shift);
-        match behavior {
-            SubmitBehavior::Newline => false,
-            _ if multiline && shift => false,
-            SubmitBehavior::Submit => {
-                self.submitted(false);
+        match on_return(behavior, multiline && shift) {
+            Return::Breaks => false,
+            Return::Submits { blur } => {
+                self.submitted(blur);
                 true
             }
-            SubmitBehavior::BlurAndSubmit => {
-                self.submitted(true);
-                true
-            }
+            Return::Nothing => true,
         }
     }
 
