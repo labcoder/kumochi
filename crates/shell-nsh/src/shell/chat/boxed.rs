@@ -457,9 +457,11 @@ impl Model {
         }
     }
 
-    /// Once per settle: permits dropped unanswered go back, then only `open` is open, so what
-    /// custody holds on any other pair comes home as delivery unknown.
-    pub(super) fn box_settle(&mut self, open: Option<u64>) {
+    /// Once per settle: permits dropped unanswered go back, then only `pair` isn't lost, so what
+    /// custody holds on any other pair comes home as delivery unknown. A closed pair is lost only
+    /// once the link says so: its last frames, a hold's words or receipt among them, can still be
+    /// queued ahead of that.
+    pub(super) fn box_settle(&mut self, pair: Option<u64>) {
         let dropped = std::mem::take(&mut *self.compose.boxes.dropped.borrow_mut());
         let lost = dropped.len();
         for permit in dropped {
@@ -472,7 +474,7 @@ impl Model {
                 "box permits were dropped unanswered; their slots are freed"
             );
         }
-        let (told, retired) = self.compose.boxes.custody.paired(open);
+        let (told, retired) = self.compose.boxes.custody.paired(pair);
         self.retired(retired);
         self.box_told(told);
         debug_assert_eq!(lost, 0, "every owed permit is sent or unsent");

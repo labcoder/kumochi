@@ -1787,6 +1787,17 @@ fn held_words(chat: &mut Opened, words: &str) {
     });
 }
 
+/// The brain stored the thinking hold's turn, as it tells pair 1.
+fn held_stored(chat: &mut Opened) {
+    let _ = chat.shell.apply(LinkEvent::Data {
+        generation: 1,
+        message: DataToShell::HoldStored {
+            gesture: GestureId(1),
+        },
+        bytes: 6,
+    });
+}
+
 /// What the peek says of the hold now.
 fn hold_says(chat: &Opened) -> Option<Text> {
     chat.shell.hold.failed(Instant::now()).map(|(_, text)| text)
@@ -1819,6 +1830,59 @@ fn a_brain_lost_before_it_stores_a_held_turn_fills_the_empty_box_with_its_words(
     );
 }
 
+/// A dead pair wakes the pump with a `Tick` before the link says it is lost, and the brain's last
+/// frames can still be queued behind that wake. The hold waits for the loss itself: its words come
+/// home once, whether they were heard before the wake or after it and whether or not a run was named,
+/// and a receipt heard after it still keeps them out of the box. Mutation: settle custody on the
+/// open pair, not the held one.
+#[test]
+fn a_wake_between_the_pairs_end_and_its_loss_keeps_the_held_words() {
+    for (named, late, stored) in [
+        (false, false, false),
+        (false, true, false),
+        (true, false, false),
+        (true, false, true),
+    ] {
+        let case = format!("named {named}, late {late}, stored {stored}");
+        let mut chat = chat_open();
+        let (field, _) = chat.mount(1);
+        if named {
+            hold_tests::thinking_in_chat(&mut chat.shell);
+        } else {
+            hold_tests::sent(&mut chat.shell);
+        }
+        if !late {
+            held_words(&mut chat, MARK);
+        }
+        chat.shell.session.as_ref().expect("pair 1 is up").close();
+        let _ = chat.shell.native(NativeEvent::Tick, Instant::now());
+        let told = chat.box_told();
+        assert!(told.is_empty(), "{case}: nothing before the loss: {told:?}");
+        if late {
+            held_words(&mut chat, MARK);
+        }
+        if stored {
+            held_stored(&mut chat);
+        }
+        let _ = chat.shell.apply(LinkEvent::State(LinkState::Reconnecting));
+        let told = chat.box_told();
+        if stored {
+            assert!(told.is_empty(), "{case}: {told:?}");
+            assert_eq!(hold_says(&chat), None, "{case}");
+            continue;
+        }
+        let [BoxTold::Fill(write)] = told.as_slice() else {
+            panic!("{case}: the words come home as one fill: {told:?}");
+        };
+        assert_eq!((write.if_at, write.words.as_str()), (Some(field), MARK));
+        assert_eq!(hold_says(&chat), Some(Text::HoldLostRestored), "{case}");
+        chat.apply(write);
+        let _ = chat.shell.apply(LinkEvent::Connected(session(2)));
+        let told = chat.box_told();
+        assert!(told.is_empty(), "{case}: only once: {told:?}");
+    }
+}
+
 /// Once the brain says it stored the held turn, a loss gives nothing back and says nothing was
 /// lost. Mutation: drop the `HoldStored` route.
 #[test]
@@ -1827,13 +1891,7 @@ fn a_brain_lost_after_it_stored_the_held_turn_gives_nothing_back() {
     let _ = chat.mount(1);
     hold_tests::thinking_in_chat(&mut chat.shell);
     held_words(&mut chat, MARK);
-    let _ = chat.shell.apply(LinkEvent::Data {
-        generation: 1,
-        message: DataToShell::HoldStored {
-            gesture: GestureId(1),
-        },
-        bytes: 6,
-    });
+    held_stored(&mut chat);
     let _ = chat.shell.apply(LinkEvent::State(LinkState::Reconnecting));
     let told = chat.box_told();
     assert!(told.is_empty(), "{told:?}");
