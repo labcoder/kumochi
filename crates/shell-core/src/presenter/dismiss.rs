@@ -75,6 +75,18 @@ impl Presenter {
         self.frames.borrow().birth(id)
     }
 
+    /// A listed drawing's own title on one line, or none without one. It is the model's words: do
+    /// not log it.
+    #[must_use]
+    pub fn dismiss_title(&self, target: DismissTarget) -> Option<String> {
+        let DismissTarget::Card(id) = target else {
+            return None;
+        };
+        let title = self.scenes.get(&id)?.state.view().header().title.as_ref()?;
+        let words: Vec<_> = title.as_str().split_whitespace().collect();
+        (!words.is_empty()).then(|| words.join(" "))
+    }
+
     /// A sampled position to help distinguish targets in the keyboard list.
     pub fn dismiss_target_position(&self, target: DismissTarget) -> Option<Vec2> {
         let frames = self.frames.borrow();

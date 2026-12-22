@@ -294,6 +294,12 @@ texts! {
     DismissInstructions => "dismiss-instructions",
     DismissPoint => "dismiss-point",
     DismissCard => "dismiss-card",
+    DismissTitled => "dismiss-titled",
+    DismissLeft => "dismiss-left",
+    DismissMiddle => "dismiss-middle",
+    DismissRight => "dismiss-right",
+    DismissUpper => "dismiss-upper",
+    DismissLower => "dismiss-lower",
     DismissMark => "dismiss-mark",
     DismissCancel => "dismiss-cancel",
     DismissChecking => "dismiss-checking",
@@ -1399,14 +1405,22 @@ impl Strings {
         self.format(text.id(), Some(&args))
     }
 
-    pub fn dismiss_target(&self, text: Text, index: usize, position: Option<Text>) -> String {
-        let choice = self.with_words(text, &index.to_string());
-        let Some(position) = position else {
-            return choice;
-        };
+    /// Where a listed target is, and its `side` of the ones it reads the same as.
+    pub fn dismiss_position(&self, position: Text, side: Option<Text>) -> String {
+        let mut args = FluentArgs::new();
+        args.set("position", self.get(position));
+        let id = side.map_or("dismiss-position", |side| {
+            args.set("side", self.get(side));
+            "dismiss-position-side"
+        });
+        self.format(id, Some(&args))
+    }
+
+    /// A listed target's whole name, as a screen reader says it.
+    pub fn dismiss_target(&self, choice: &str, position: &str) -> String {
         let mut args = FluentArgs::new();
         args.set("choice", choice);
-        args.set("position", self.get(position));
+        args.set("position", position);
         self.format("dismiss-choice-position", Some(&args))
     }
 

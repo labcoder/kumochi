@@ -3307,7 +3307,11 @@ when the brain's `ScreenHolds` says the setting is off.
 
 The docked typing panel's **Dismiss one…** opens a focused picker. Point at the drawing or mark
 without clicking, then activate **Dismiss at pointer** with Enter, Space or an assistive action.
-The picker also lists numbered choices with their approximate location. A failed cursor read
+The picker also lists the choices with their approximate location. A drawing is named by its own
+title (`Presenter::dismiss_title`, the model's words, so never logged), or by its number. Drawings
+with the same title, or none, in the same place also say their side of each other (left, middle or
+right; upper or lower when they are further apart that way). A long title is cut to its row, never
+its place, and the button's accessible name has all of both. A failed cursor read
 closes the picker without a selection. Esc cancels and returns focus to the opener; leaving or
 reopening the panel cancels without pulling focus back.
 

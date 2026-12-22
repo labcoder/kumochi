@@ -53,7 +53,7 @@ mod prepare;
 
 pub(crate) use cover::Bound;
 use cover::{Covers, HostDriver, answer};
-pub(crate) use dismiss::{Choice as DismissChoice, Offer as DismissOffer};
+pub(crate) use dismiss::{Choice as DismissChoice, Name as DismissName, Offer as DismissOffer};
 pub(crate) use driver::Driver;
 
 pub(crate) use prepare::text_profiles;

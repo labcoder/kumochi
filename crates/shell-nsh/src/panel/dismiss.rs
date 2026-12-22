@@ -11,10 +11,10 @@ use nsh_core::element::{
 };
 
 use super::Panel;
-use crate::drawing::{DismissChoice, DismissOffer};
+use crate::drawing::{DismissChoice, DismissName as Name, DismissOffer};
 use crate::platform::DISMISS_ESCAPE;
 use crate::platform::shell::NativeEvent;
-use crate::ui::button::{Kind, compact};
+use crate::ui::button::{Kind, compact, compact_named};
 use crate::ui::text::caption;
 use crate::words::catalog;
 
@@ -272,12 +272,17 @@ impl Panel {
                                     DismissTarget::Card(_) => Text::DismissCard,
                                     DismissTarget::Mark(..) => Text::DismissMark,
                                 };
+                                let Name { title, side } = &offer.names[index];
+                                let choice = title.as_ref().map_or_else(
+                                    || words.with_words(label, &(index + 1).to_string()),
+                                    |title| words.with_words(Text::DismissTitled, title),
+                                );
+                                let position = position
+                                    .map(|position| words.dismiss_position(position, *side));
                                 let choose = Rc::clone(&choose);
-                                let row = compact(
-                                    words.dismiss_target(label, index + 1, position),
-                                    Kind::Quiet,
-                                    || false,
-                                )
+                                let row = compact_named(choice, position, |choice, position| {
+                                    words.dismiss_target(choice, position)
+                                })
                                 .on_press(move || {
                                     choose.choose_dismissal(serial, || {
                                         Some(DismissChoice::Listed(target))
@@ -404,7 +409,7 @@ mod tests {
             items
         };
         turn(&mut core);
-        let label = catalog().dismiss_target(Text::DismissCard, 1, Some(Text::Center));
+        let label = catalog().with_words(Text::DismissCard, "1");
         let press = EventPayload::Press(PressEvent::default());
         assert!(core.component_event(button(&items, &label), EventKind::Press, &press));
         let Ok(NativeEvent::ConfirmDismissal {
@@ -443,6 +448,59 @@ mod tests {
             _ => None,
         });
         assert_eq!(focused, Some(first), "the list is where to choose");
+    }
+
+    const LONG: &str =
+        "How rain comes back from the sea, over the hills and down again, twice a year";
+
+    struct TitledPicker;
+
+    impl Component for TitledPicker {
+        type Props = ();
+        type Event = NoEvent;
+
+        fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+            let (send, reports) = async_channel::unbounded();
+            let panel = Panel::new(send, Owner::current());
+            panel.begin(1, Instant::now());
+            panel.window_life.set(Some(1));
+            panel.arm_dismissal(1);
+            let Ok(NativeEvent::ArmDismissal { serial, .. }) = reports.try_recv() else {
+                panic!("picker armed");
+            };
+            panel.dismiss_offer(serial, Some(DismissOffer::titled_for_panel_test(LONG)));
+            panel.with_dismissal(1, view(), || None)
+        }
+    }
+
+    /// Mutations: cut what a screen reader hears; show a title without its place; leave the side
+    /// out of an untitled one.
+    #[test]
+    fn a_listed_drawing_is_named_by_its_title_then_its_place() {
+        let (_core, items) = super::super::tests::mount::<TitledPicker>();
+        let heard = |name: &str| {
+            let at = button(&items, name);
+            items
+                .iter()
+                .find_map(|item| match item {
+                    MountItem::ViewProps { id, props } if *id == at => {
+                        props.accessibility.label.as_ref().map(ToString::to_string)
+                    }
+                    _ => None,
+                })
+                .expect("a spoken name")
+        };
+        assert_eq!(
+            heard(&format!("Dismiss “{LONG}”")),
+            format!("Dismiss “{LONG}” (Bottom center)")
+        );
+        assert_eq!(
+            heard("Dismiss drawing 2"),
+            "Dismiss drawing 2 (Bottom center, left)"
+        );
+        for shown in ["(Bottom center)", "(Bottom center, left)"] {
+            button(&items, shown);
+        }
     }
 
     fn press_pointer<const FOUND: bool>() {
