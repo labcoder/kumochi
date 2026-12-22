@@ -61,7 +61,7 @@ fn staged_links_make_only_the_requested_nodes_and_arrows() {
         r#"{"alt":"Stages","links":[{"from":"Start","to":"Fork"},{"from":"Fork","to":"Left","stage":2},{"from":"Fork","to":"Right","stage":2}]}"#,
     )
     .expect("valid links");
-    assert!(expansion.notes.is_empty());
+    assert_eq!(expansion.notes, [] as [&str; 0]);
     let (mut scene, steps) = records(expansion);
     let mut budget = GlobalBudget::default();
     assert_eq!(steps.len(), 2);
@@ -137,7 +137,7 @@ fn shape_text_only_merges_with_one_matching_label_at_the_same_position() {
         r#"{"alt":"Two matches","shapes":[{"kind":"circle","text":"OK"},{"kind":"square","text":"OK"},{"kind":"text","text":"OK"}]}"#,
     )
     .expect("ambiguous repeat remains authored text");
-    assert!(expansion.notes.is_empty());
+    assert_eq!(expansion.notes, [] as [&str; 0]);
     let (_, steps) = records(expansion);
     assert!(matches!(
         &*steps[0].put,
@@ -289,14 +289,15 @@ fn reader_rejects_undocumented_fields_types_and_stage_skips() {
 #[test]
 fn complete_argument_and_stage_bounds_accept_the_limit_and_refuse_one_more() {
     let picture = r#"{"alt":"x","shapes":[{"kind":"circle"}]}"#;
-    let at_limit = format!("{picture}{}", " ".repeat(MAX_ARGS - picture.len()));
+    let mut at_limit = format!("{picture}{}", " ".repeat(MAX_ARGS - picture.len()));
     assert_eq!(
         records(new(&at_limit).expect("at the argument limit"))
             .1
             .len(),
         1
     );
-    assert_eq!(new(&(at_limit + " ")).unwrap_err(), SmallError::TooLarge);
+    at_limit.push(' ');
+    assert_eq!(new(&at_limit).unwrap_err(), SmallError::TooLarge);
     let long = "x".repeat(280);
     let links: Vec<_> = (0..24)
         .map(|i| json!({"from":format!("A{i}{long}"),"to":format!("B{i}{long}")}))
