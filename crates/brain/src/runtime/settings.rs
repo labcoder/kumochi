@@ -238,6 +238,7 @@ impl Brain {
         voice: Option<VoiceWrite>,
         github: Option<GitHubWrite>,
     ) {
+        self.local.saving = matches!(op, Some(SettingsOp::SetLocalServer(_)));
         #[cfg(test)]
         let gate = self.config_gate.take();
         let profile = std::sync::Arc::clone(&self.profile);
@@ -343,6 +344,14 @@ impl Brain {
                 )?;
                 continue;
             }
+            // A server this build may not open is never saved.
+            if let Change::User(SettingsOp::SetLocalServer(Some(server))) = &change
+                && let Err(failure) = (self.local.endpoint)(server.address)
+            {
+                let reason = failure.user_error().key();
+                self.settled(epoch, Outcome::Refused(reason), link.as_deref_mut())?;
+                continue;
+            }
             let model = matches!(&change, Change::User(SettingsOp::SetDefaultModel(_)));
             let op = match &change {
                 Change::User(op) => Some(op.clone()),
@@ -386,6 +395,11 @@ impl Brain {
                         self.voice_op(Installer::reload_input, link)?;
                         answered?;
                     }
+                    continue;
+                }
+                Change::User(SettingsOp::CheckLocalServer) => {
+                    self.settled(epoch, Outcome::Accepted, link.as_deref_mut())?;
+                    self.check_saved_server(link.as_deref_mut())?;
                     continue;
                 }
                 Change::SupersededVoiceSetup => {
@@ -513,6 +527,7 @@ impl Brain {
     ) -> Result<(), Full> {
         self.owed_written(&written);
         let input_was_enabled = self.config.view().hold_to_talk;
+        let server_was = self.config.local_server();
         let mut defaulted = false;
         let mut lost = false;
         let outcome = match written {
@@ -625,6 +640,17 @@ impl Brain {
                 |installer| installer.set_input_enabled(input_enabled),
                 voice_link,
             )?;
+        }
+        // Every save checks its server, an unchanged one too: it may be running now. A removed or
+        // replaced server is retired with its settings, in the same step.
+        let saved = std::mem::take(&mut self.local.saving) && outcome == Outcome::Applied;
+        if saved || self.config.local_server() != server_was {
+            let link = if answered.is_ok() {
+                link.as_deref_mut()
+            } else {
+                None
+            };
+            self.check_saved_server(link)?;
         }
         answered?;
         let pumped = self.pump_settings(link);
