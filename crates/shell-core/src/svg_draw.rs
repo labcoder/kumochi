@@ -4,7 +4,7 @@
 //! its source and doesn't prove it: the renderer can leave something out without a word.
 
 use std::io::{self, Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -26,6 +26,14 @@ pub const WORKER_MEMORY: usize = 256 * 1024 * 1024;
 const LOOK: Duration = Duration::from_millis(10);
 /// The shell's one drawing worker.
 static SLOT: Slot = Slot::new();
+
+/// The executable a drawing worker runs from: the brain the shell starts.
+///
+/// # Errors
+/// This process can't name its own executable, or on a Mac no bundle holds the brain.
+pub fn worker_exe() -> io::Result<PathBuf> {
+    crate::platform::brain_path(&std::env::current_exe()?)
+}
 
 /// Why a drawing gave no picture, so its source stays code. It carries no source or pixel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
