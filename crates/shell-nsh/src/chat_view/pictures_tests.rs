@@ -1110,7 +1110,7 @@ fn room_counts_bytes_with_the_largest_picture_still_to_come() {
 
 #[test]
 fn a_source_the_check_refuses_starts_no_worker() {
-    let draw = in_worker().expect("this test's executable");
+    let draw = drawing("no-brain-here".into());
     let fit = Fit::new([10, 10], 1.0).unwrap();
     let cancelled = Cancel::new();
     cancelled.cancel();

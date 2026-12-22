@@ -4,6 +4,7 @@
 
 use std::collections::HashSet;
 use std::hash::{BuildHasher, RandomState};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -428,8 +429,12 @@ impl Pictures {
 
 /// Draws in the brain's contained worker, or None when this shell can't name the brain.
 pub(super) fn in_worker() -> Option<Draw> {
-    let exe = worker_exe().ok()?;
-    Some(Arc::new(move |source, form, cancel| {
+    worker_exe().ok().map(drawing)
+}
+
+/// Draws in a worker started from `exe`, once the source passes the check.
+fn drawing(exe: PathBuf) -> Draw {
+    Arc::new(move |source, form, cancel| {
         let chart = form.ink.theme().map(|theme| to_svg(source, &theme, cancel));
         let source = match &chart {
             None => source,
@@ -458,7 +463,7 @@ pub(super) fn in_worker() -> Option<Draw> {
                 }
             };
         }
-    }))
+    })
 }
 
 #[cfg(test)]
