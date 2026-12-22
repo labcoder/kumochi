@@ -152,11 +152,16 @@ fn parsed(markdown: &str) -> Document {
 }
 
 /// How many diagrams of `markdown` count toward the two its answer may show as pictures. Only text
-/// with a fence and a diagram's name in it is parsed.
+/// with a fence, and a diagram's name or an `&` that can spell one, is parsed.
 fn drawable(markdown: &str) -> usize {
+    if !["```", "~~~"].iter().any(|fence| markdown.contains(fence)) {
+        return 0;
+    }
     let lower = markdown.to_ascii_lowercase();
-    let holds = |words: [&str; 2]| words.iter().any(|word| lower.contains(word));
-    if !holds(["```", "~~~"]) || !holds(["svg", "mermaid"]) {
+    if !["svg", "mermaid", "&"]
+        .iter()
+        .any(|word| lower.contains(word))
+    {
         return 0;
     }
     diagram::number(&mut parsed(markdown))
@@ -670,12 +675,14 @@ fn shown_address(address: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    /// Mutation: the look for a diagram's name minds its case.
+    /// Mutations: the look for a diagram's name minds its case, or skips a name written with a
+    /// character reference.
     #[test]
     fn diagrams_are_counted_in_any_case_and_only_in_fences() {
         for (text, count) in [
             ("```SVG\n<svg/>\n```", 1),
             ("```xml\n<svg/>\n```\n\n~~~Mermaid\nflowchart TD\n~~~", 2),
+            ("~~~merm&#97;id\nflowchart LR\nA --> B\n~~~", 1),
             ("```rust\nlet svg = 1;\n```", 0),
             ("```rust\nlet x = 1;\n```", 0),
             ("An svg in words", 0),
