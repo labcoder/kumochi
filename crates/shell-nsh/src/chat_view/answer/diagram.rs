@@ -10,34 +10,56 @@ use nsh_base::text_view::{
 
 /// The name of the node a finished diagram's code block sits in.
 pub(super) const NODE: &str = "diagram";
-/// An SVG's place among those of its text, from 0. A node without one never shows as a picture.
+/// A diagram's place among those of its text, from 0. A node without one never shows as a picture.
 const PLACE: &str = "place";
+
+/// What a finished diagram is written in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(in super::super) enum Kind {
+    Svg,
+    Mermaid,
+}
+
+impl Kind {
+    fn of(language: &str, source: &str) -> Option<Self> {
+        let named = |name: &str| language.eq_ignore_ascii_case(name);
+        if named("mermaid") {
+            Some(Self::Mermaid)
+        } else if named("svg") || (named("xml") && source.trim_start().starts_with("<svg")) {
+            Some(Self::Svg)
+        } else {
+            None
+        }
+    }
+}
 
 /// Puts each finished diagram's code block in a node named [`NODE`], which shows, copies and reads
 /// as the code block alone does.
 pub(super) struct Finished;
 
-/// Numbers the SVGs of `document` in the order they are written, and returns how many there are.
+/// Numbers the diagrams of `document` in the order they are written, and returns how many there are.
 /// One in a footnote gets no number and stays code: the parser reads those last, in the order they
 /// are referred to.
 pub(super) fn number(document: &mut Document) -> usize {
     let mut count = 0;
     each(&mut document.blocks, &mut |node| {
-        if svg(node).is_some() {
-            node.attributes.insert(PLACE.into(), count.to_string());
-            count += 1;
-        }
+        node.attributes.insert(PLACE.into(), count.to_string());
+        count += 1;
     });
     count
 }
 
-/// The place and source of a numbered SVG.
-pub(super) fn drawable(node: &CustomNode) -> Option<(usize, &str)> {
+/// The place, kind and source of a numbered diagram.
+pub(super) fn drawable(node: &CustomNode) -> Option<(usize, Kind, &str)> {
     let place = node.attributes.get(PLACE)?.parse().ok()?;
-    Some((place, svg(node)?))
+    let [Block::CodeBlock(code)] = node.children.as_slice() else {
+        return None;
+    };
+    let kind = Kind::of(code.language.as_deref()?, &code.code)?;
+    Some((place, kind, &code.code))
 }
 
-/// What a reader hears of `document`, with the SVGs in `shown` by the name of their picture and
+/// What a reader hears of `document`, with the diagrams in `shown` by the name of their picture and
 /// every other one as its code.
 pub(super) fn spoken(document: &Document, shown: &BTreeMap<usize, String>) -> String {
     if shown.is_empty() {
@@ -45,23 +67,12 @@ pub(super) fn spoken(document: &Document, shown: &BTreeMap<usize, String>) -> St
     }
     let mut document = document.clone();
     each(&mut document.blocks, &mut |node| {
-        let name = drawable(node).and_then(|(place, _)| shown.get(&place));
+        let name = drawable(node).and_then(|(place, ..)| shown.get(&place));
         if let Some(text) = name.cloned() {
             node.content = vec![Inline::Text { text }];
         }
     });
     document.plain_text()
-}
-
-fn svg(node: &CustomNode) -> Option<&str> {
-    match node.children.as_slice() {
-        [Block::CodeBlock(code)] if !is_mermaid(code.language.as_deref()?) => Some(&code.code),
-        _ => None,
-    }
-}
-
-fn is_mermaid(language: &str) -> bool {
-    language.eq_ignore_ascii_case("mermaid")
 }
 
 /// Visits the finished diagrams in `blocks`, in the order they are written.
@@ -91,10 +102,8 @@ impl MarkdownPlugin for Finished {
         let Node::Code(code) = node else {
             return None;
         };
-        let language = code.lang.as_deref()?;
-        let named = |name: &str| language.eq_ignore_ascii_case(name);
-        let svg = named("svg") || (named("xml") && code.value.trim_start().starts_with("<svg"));
-        if !(svg || is_mermaid(language)) || !closed(cx.node_source(node)?, &code.value) {
+        Kind::of(code.lang.as_deref()?, &code.value)?;
+        if !closed(cx.node_source(node)?, &code.value) {
             return None;
         }
         let mut block = CodeBlock::new(code.lang.clone(), code.value.clone());
@@ -125,6 +134,7 @@ mod tests {
     use nsh_base::text_view::{Block, Document, Parser};
 
     use super::super::{options, read};
+    use super::Kind;
     use super::NODE;
 
     const CHART: &str = "flowchart LR\nA[Start] --> B[Done]";
@@ -207,7 +217,7 @@ mod tests {
     }
 
     #[test]
-    fn svgs_are_numbered_as_written_and_no_other_diagram_is() {
+    fn diagrams_are_numbered_as_written() {
         let svg = |n: usize| format!("```svg\n<svg id=\"{n}\"/>\n```");
         let whole = format!(
             "[^late]: Noted\n\n    {}\n\n```mermaid\n{CHART}\n```\n\n- {}\n\n> {}\n\n\
@@ -220,9 +230,12 @@ mod tests {
         let mut document = read(&whole);
         let mut found = Vec::new();
         super::each(&mut document.blocks, &mut |node| {
-            found.extend(super::drawable(node).map(|(place, source)| (place, source.to_owned())));
+            let (place, kind, source) = super::drawable(node).expect("a numbered diagram");
+            found.push((place, kind, source.to_owned()));
         });
-        let expected = [0, 1, 2].map(|n| (n, format!("<svg id=\"{n}\"/>")));
+        let svg = |place, id| (place, Kind::Svg, format!("<svg id=\"{id}\"/>"));
+        let chart = (0, Kind::Mermaid, CHART.to_owned());
+        let expected = [chart, svg(1, 0), svg(2, 1), svg(3, 2)];
         assert_eq!(found, expected);
         let [footnote] = document.footnotes.as_slice() else {
             panic!("one footnote");

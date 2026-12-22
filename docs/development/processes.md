@@ -314,7 +314,8 @@ and are `Interrupted` after.
   shuts the job down: it marks the job refusing under `platform::spawn_lock()`, which every start
   into a job holds until its process exists, and only then terminates it. So a respawn that loses
   the race to quit fails at once instead of landing in the job, and its supervisor stops without
-  an error.
+  an error. `Job::terminate` alone waits for no lock, so a start already under way when it's called
+  can still land in the job.
 - Helpers inherit no handles except each worker's two explicit stdin/stdout handles. A worker's
   stderr is disconnected.
   Nothing secret is ever on their command lines.
@@ -442,7 +443,8 @@ runs off the UI thread:
 
 ### The drawing worker
 
-The shell draws an SVG that [the check](svg-check.md) passed in `kumochid --svg-worker`, through
+The shell draws an SVG that [the check](svg-check.md) passed, a model's own or one written from a
+Mermaid flowchart, in `kumochid --svg-worker`, through
 `shell-core::svg_draw::draw_in_worker`. Chat calls it only while `DIAGRAM_PICTURES` is on
 ([shell-nsh.md](shell-nsh.md)). It starts, contains and
 ends its worker as sealing does (`shell-core::worker`), with these differences:
