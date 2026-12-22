@@ -168,7 +168,12 @@ current key's latest Check verified it. An inconclusive Check, a failed load, a 
 replaced key clears it, and only the next verifying Check of the current generation restores it,
 so meanwhile the key keeps text and omits pictures with the truthful `ModelCantSee` line.
 
-The model list and order are unchanged. For each listed model, the picker receives only the
+Only the documented models, `known` in `connections/anthropic/models.rs`, are offered, in the
+provider's order; any other stays hidden until a release adds it. To add one, read its Anthropic
+model page, check its request rules against anthropic-messages.md ("Models that refuse a changed
+history"), then add its exact id there and its row to that table.
+
+For each listed model, the picker receives only the
 levels whose `capabilities.effort.<level>.supported` is literally `true` under an effort object
 with `supported: true`, as documented by the [Anthropic Models API](https://platform.claude.com/docs/en/api/models/list).
 Missing, false, malformed or unknown levels do not fail the Check or become picker options.

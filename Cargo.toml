@@ -144,6 +144,8 @@ gpui-pre-windows = { path = "vendor/gpui-pre-windows" }
 gpui-pre-macos = { path = "vendor/gpui-pre-macos" }
 # wgpu-core 29.0.4 reporting a device removed under a queue write (docs/development/render.md).
 wgpu-core = { path = "vendor/wgpu-core" }
+# Keep the shared Markdown reader from aborting on adjacent list items and Setext headings.
+markdown = { path = "vendor/markdown" }
 
 [patch."https://github.com/longbridge/nsh"]
 nsh-core = { path = "vendor/nsh-core" }

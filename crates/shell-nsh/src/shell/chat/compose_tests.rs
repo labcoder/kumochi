@@ -1017,12 +1017,24 @@ mod picker {
         }
     }
 
+    /// A catalog whose every model takes an image.
     fn catalog(connection: ConnectionKind, models: &[(&str, &str, &[Effort])]) -> LinkEvent {
+        let slugs: Vec<_> = models.iter().map(|(slug, ..)| *slug).collect();
+        catalog_seeing(connection, models, Some(&slugs))
+    }
+
+    /// A catalog that says only `images` take one, or doesn't say.
+    fn catalog_seeing(
+        connection: ConnectionKind,
+        models: &[(&str, &str, &[Effort])],
+        images: Option<&[&str]>,
+    ) -> LinkEvent {
+        let slug = |slug: &&str| ModelSlug::new(slug).expect("slug");
         LinkEvent::Data {
             generation: 1,
             message: DataToShell::Models {
                 connection,
-                images: None,
+                images: images.map(|slugs| slugs.iter().map(slug).collect()),
                 models: models
                     .iter()
                     .map(|(slug, name, levels)| ModelInfo {
@@ -1402,6 +1414,82 @@ mod picker {
         );
         assert!(pick_another(&mut opened), "the box's own picker opens");
         assert_eq!(controls_of(&opened.controls), [], "opening picks nothing");
+    }
+
+    #[test]
+    fn a_message_data_retention_failed_opens_the_boxs_picker_with_no_card() {
+        use kumochi_protocol::message::{
+            DeliveryProof, HistoryFailure, HistoryFailureCause, PageEventKind,
+        };
+
+        for (cause, opens) in [
+            (HistoryFailureCause::AnthropicRetention, true),
+            (HistoryFailureCause::AnthropicCredit, false),
+        ] {
+            let failure = HistoryFailure {
+                cause,
+                delivery: DeliveryProof::NotAccepted,
+            };
+            for kind in [
+                PageEventKind::ConnectionFailed {
+                    failure,
+                    screen: None,
+                },
+                PageEventKind::Repeated {
+                    how: RepeatHow::AskAgain,
+                    failure: Some(failure),
+                    screen: None,
+                },
+            ] {
+                let mut opened = offered(choice("gpt-a", High, ChatGpt));
+                opened.stored(kind);
+                drop(opened.step());
+                assert_eq!(opened.shell.chat.card(), None);
+                let _ = opened.shell.native(
+                    NativeEvent::Chat(opened.visit.clone(), chat::Input::PickModel),
+                    Instant::now(),
+                );
+                let picker = opened.step().0.and_then(|c| c.chip.picker);
+                assert_eq!(picker.is_some(), opens, "{cause:?}");
+                assert_eq!(controls_of(&opened.controls), [], "opening picks nothing");
+            }
+        }
+    }
+
+    #[test]
+    fn a_tasks_message_data_retention_failed_opens_the_picker_on_the_tasks_own_choice() {
+        use kumochi_protocol::message::{
+            DeliveryProof, HistoryFailure, HistoryFailureCause, PageEventKind,
+        };
+
+        let mut opened = task_on(SavedChoice::Chosen(choice("opus", High, ClaudeCode)));
+        opened.shell.chat.fixture_task(
+            OWN,
+            vec![PageEvent {
+                id: EventId(1),
+                created_ms: 0,
+                run: None,
+                kind: PageEventKind::ConnectionFailed {
+                    failure: HistoryFailure {
+                        cause: HistoryFailureCause::AnthropicRetention,
+                        delivery: DeliveryProof::NotAccepted,
+                    },
+                    screen: None,
+                },
+                text: "my words".into(),
+                cut: false,
+            }],
+        );
+        let _ = opened.shell.native(
+            NativeEvent::Chat(opened.visit.clone(), chat::Input::PickModel),
+            Instant::now(),
+        );
+        let picker = opened.step().0.and_then(|c| c.chip.picker);
+        let picker = picker.expect("the box's picker opens");
+        assert!(
+            picker.default.is_some(),
+            "only a chat's own offers the default"
+        );
     }
 
     #[test]
@@ -1814,8 +1902,6 @@ mod picker {
 
         check(&mut opened, 2, 1, KeyView::Ready);
         assert_eq!(kumo_press(&mut opened), Press::Attached);
-        // Until the link can carry the image, its send ends here.
-        assert_eq!(kept(&opened.send("look")), [Text::TurnNotSent]);
 
         check(&mut opened, 3, 2, KeyView::Ready);
         assert_eq!(kumo_press(&mut opened), CHOOSE);
@@ -1834,20 +1920,12 @@ mod picker {
             (None, Why::NotSent),
             (Some(ErrorKey::LocalOff), Why::NotSent),
             (Some(ErrorKey::LocalNotAnswering), Why::NotSent),
+            (Some(ErrorKey::ImageUnavailable), Why::NotSent),
             (Some(ErrorKey::LocalMoved), Why::DeliveryUnknown),
         ] {
             let mut opened = kumo_with_image();
-            let at = opened.field();
-            let source = Source {
-                edits: at.edits + 1,
-                ..at
-            };
-            opened.shell.send_attached_for_tests(source, "look");
-            let told = opened.box_told();
-            let [BoxTold::Clear { write, .. }] = told.as_slice() else {
-                panic!("{told:?}");
-            };
-            let cleared = opened.apply(write);
+            assert_eq!(cleared(&opened.send("look")), ["look"]);
+            let cleared = opened.field();
             assert_eq!(kumo_press(&mut opened), Press::Plain, "the image went");
             opened.ask(Input::Box(BoxInput::Leave {
                 source: Source {
@@ -1901,6 +1979,145 @@ next"
         }
     }
 
+    /// The account changes after the brain began the run but before the shell hears so. The turn is
+    /// taken back, not stopped; the name that crossed it still binds the words, and the run's loss of
+    /// its image brings them back once, asking for an image. Mutations: tell the brain to stop; end
+    /// the claim with the run.
+    #[test]
+    fn an_account_change_that_crosses_the_runs_name_loses_no_words() {
+        let mut opened = kumo_with_image();
+        assert_eq!(cleared(&opened.send("look")), ["look"]);
+        drop(controls_of(&opened.controls));
+        let session = opened.shell.open_session().expect("open");
+        let change = ControlToBrain::AccountOp(AccountOp::SignIn);
+        assert!(opened.shell.link.send_control(&session, change.clone()));
+        let withdraw = ControlToBrain::WithdrawAttached { turn: 1 };
+        assert_eq!(controls_of(&opened.controls), [withdraw, change]);
+
+        let state = |phase, error| LinkEvent::RunState {
+            generation: 1,
+            run: RunId(5),
+            thread: KUMO,
+            phase,
+            error,
+            origin: Some(RunOrigin::Typed { turn: 1 }),
+        };
+        let _ = opened.shell.apply(state(Phase::Thinking, None));
+        assert!(
+            !opened
+                .box_told()
+                .iter()
+                .any(|told| matches!(told, BoxTold::Write(_)))
+        );
+        let lost = || state(Phase::Failed, Some(ErrorKey::ImageUnavailable.into()));
+        let _ = opened.shell.apply(lost());
+        let home = |told: &[BoxTold]| -> Vec<String> {
+            (told.iter())
+                .filter_map(|told| match told {
+                    BoxTold::Write(write) => Some(write.words.as_str().to_owned()),
+                    _ => None,
+                })
+                .collect()
+        };
+        assert_eq!(home(&opened.box_told()), ["look"]);
+        assert_eq!(kumo_press(&mut opened), CHOOSE);
+        let _ = opened.shell.apply(lost());
+        assert_eq!(home(&opened.box_told()), Vec::<String>::new(), "once");
+        assert_eq!(opened.turns().len(), 1, "never sent again");
+    }
+
+    /// The image goes with the words it was attached to, for the model it was attached for, and
+    /// leaves the box. Mutations: write the words as a plain turn; keep the image.
+    #[test]
+    fn a_ready_image_goes_with_the_words_and_leaves_the_box() {
+        let mut opened = kumo_with_image();
+        while opened.sent.try_recv().is_ok() {}
+        assert_eq!(cleared(&opened.send("look")), ["look"]);
+        let sent: Vec<_> = std::iter::from_fn(|| opened.sent.try_recv().ok()).collect();
+        let [
+            DataToBrain::ImageBegin { turn: 1, len: 3 },
+            DataToBrain::ImageChunk { turn: 1, bytes },
+            submit,
+        ] = sent.as_slice()
+        else {
+            panic!("{sent:?}");
+        };
+        assert_eq!(bytes.0.as_slice(), attach::sealed_for_tests().jpeg());
+        let expected = DataToBrain::TextSubmit {
+            turn: 1,
+            screen: ScreenChoice::Attached(on("gpt-a")),
+            thread: Some(KUMO),
+            text: "look".into(),
+        };
+        assert!(*submit == expected, "{submit:?}");
+        assert_eq!(kumo_press(&mut opened), Press::Plain);
+    }
+
+    /// An image waits while the brain can't say whether its model takes one, and is removed once it's
+    /// told the model takes none. Mutations: drop the answer; read an unsaid one as no.
+    #[test]
+    fn an_image_waits_for_word_that_its_model_takes_one() {
+        let seeing = |images| {
+            let models: [(&str, &str, &[Effort]); 2] =
+                [("gpt-a", "Luna", &[High]), ("gpt-b", "Terra", &[High])];
+            catalog_seeing(ChatGpt, &models, images)
+        };
+        let mut opened = kumo_with_image();
+        let _ = opened.shell.apply(seeing(None));
+        assert_eq!(kumo_press(&mut opened), NOT_READY);
+        assert_eq!(kept(&opened.send("look")), [Text::AttachNotReady]);
+        let _ = opened.shell.apply(seeing(Some(&["gpt-a"])));
+        assert_eq!(kumo_press(&mut opened), Press::Attached);
+        let _ = opened.shell.apply(seeing(Some(&["gpt-b"])));
+        assert_eq!(kumo_press(&mut opened), CHOOSE);
+        assert_eq!(opened.turns(), []);
+    }
+
+    /// Pressed over speech, the image stays shown until the pair takes turns, then goes with its
+    /// words. Mutation: send a drained press as a plain turn.
+    #[test]
+    fn an_image_pressed_over_speech_goes_with_its_words_once_it_stops() {
+        let t0 = Instant::now();
+        let mut opened = kumo_with_image();
+        speak(&opened.shell, Some((7, t0 + NEVER)));
+        pair_reads(&opened, TurnBlock::Speech, Some(ActiveRun::Ended(RunId(7))));
+        opened.press_at("look", t0);
+        assert!(opened.box_told().is_empty(), "the words wait");
+        assert_eq!(opened.turns(), []);
+        assert_eq!(
+            opened.shell.attached_for_tests(SlotKey::Kumo),
+            Press::Attached
+        );
+        pair_reads(&opened, TurnBlock::Open, None);
+        tick(&mut opened.shell, t0 + RECHECK);
+        assert_eq!(cleared(&opened.box_told()), ["look"]);
+        let sent = opened.turns();
+        let [DataToBrain::TextSubmit { screen, .. }] = sent.as_slice() else {
+            panic!("{sent:?}");
+        };
+        assert_eq!(*screen, ScreenChoice::Attached(on("gpt-a")));
+        assert_eq!(kumo_press(&mut opened), Press::Plain);
+    }
+
+    /// Refused by the runs or by the link, the words and the image both stay. Mutation: let the
+    /// image go with a refused send.
+    #[test]
+    fn a_refused_send_keeps_the_words_and_the_image() {
+        let long = "x".repeat(kumochi_protocol::frame::Pipe::Data.max_payload());
+        for (words, text) in [
+            (long.as_str(), Text::TurnTooLong),
+            ("look", Text::TurnOffline),
+        ] {
+            let mut opened = kumo_with_image();
+            if text == Text::TurnOffline {
+                opened.sent.close();
+            }
+            assert_eq!(kept(&opened.send(words)), [text]);
+            assert_eq!(opened.turns(), []);
+            assert_eq!(kumo_press(&mut opened), Press::Attached);
+        }
+    }
+
     /// Whatever state the image is in, a press of the box never sends the words without it.
     /// Mutation: take only a ready image into the press's kind.
     #[test]
@@ -1911,12 +2128,6 @@ next"
                 Some(Err(attach::SealError::Lost)),
                 Text::AttachChoose,
                 CHOOSE,
-            ),
-            // Until the link can carry the image, a ready one stays too.
-            (
-                Some(Ok(attach::sealed_for_tests())),
-                Text::TurnNotSent,
-                Press::Attached,
             ),
         ] {
             let mut opened = offered(choice("gpt-a", High, ChatGpt));

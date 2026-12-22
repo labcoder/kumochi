@@ -1689,8 +1689,12 @@ flowchart LR
   budget, the stage uses the original opaque stroke and returns that mode in the same receipt.
   For example, a 7680×4320 surface and mask would need 1,061,683,216 bytes before the fixed
   buffers, above the 863,371,264-byte cap. The opaque stroke uses the already charged line slot.
-  It rebuilds on each submitted hold frame and clears while a split picture build owns the
-  scratch mesh; a release without a confirmed frozen frame is voice only. Close to the budget,
+  The same presented stroke revision reuses that slot, without tessellating or uploading again.
+  While a split picture owns the scratch mesh, a newer moving revision on the same display can
+  keep the last presented stroke of that hold on screen, but earns no trail receipt until its own
+  geometry draws. A frozen frame may reuse only the exact presented geometry and still needs its
+  own successful present; otherwise the busy stage draws no trail and release is voice only.
+  Close to the budget,
   freeing picture resources mid-hold can let a later frame use the fading mask instead. An
   opaque frozen receipt releases the full stroke, without fading. Other failures still refuse
   the hold; a picture cut fences older
@@ -1732,7 +1736,7 @@ flowchart LR
   picture's kept slot or the preview's request palette; `Frames::backing` is what the painter
   reads, and `Frames::card` hands over the card every placed picture was given, backed or not.
   `record` writes both into the `Picture` with the opacity the most visible diagram item
-  earns: none while every diagram item is still at zero, the backing's 0.92 as they come in,
+  earns: none while every diagram item is still at zero, the backing's 0.97 as they come in,
   and never more for unrelated art beside the diagram.
 - **Lifecycle.** `Show` carries, keeps, expires and drops a card exactly as it does its
   picture's records: a cut, a swap deadline, a failed build or a hidden candidate cannot leave

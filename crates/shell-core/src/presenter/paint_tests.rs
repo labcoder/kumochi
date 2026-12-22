@@ -85,8 +85,8 @@ pub(super) fn anchored(count: usize) -> Step {
             pieces -= 1;
         }
         assert!(pieces >= 2);
-        let length = (pieces - 2) * 10;
-        operations.push(format!(r#"{{"line":{{"id":"wire{index}","from":{{"ref":"anchor"}},"to":[{length},0],"dash":true}}}}"#));
+        let end_x = (pieces - 2) * 10 + 1;
+        operations.push(format!(r#"{{"line":{{"id":"wire{index}","from":{{"ref":"anchor"}},"to":[{end_x},0],"dash":true}}}}"#));
         index += 1;
         left -= pieces;
     }

@@ -174,10 +174,10 @@ mod tests {
 
         let job = Job::limited(4).expect("the job");
         let job = job.without_terminate().expect("the handle");
-        assert!(job.terminate().is_err(), "the job refuses");
         let arg = format!("--exact {SILENT} --ignored --nocapture silent-child");
         let exe = std::env::current_exe().expect("test executable");
         let (process, pipes) = Job::spawn_piped(&exe, &arg, &[&job]).expect("the child starts");
+        assert!(job.terminate().is_err(), "the job refuses");
         let end = super::Ender::new(job, process);
         let started = Instant::now();
         let stop = Stop {

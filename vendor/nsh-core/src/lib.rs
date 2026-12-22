@@ -164,7 +164,7 @@ pub use crate::{
         ReturnKeyType, RevealOptions, ScreenAnimation, ScreenProp, ScrollAlignment, ScrollProp,
         ScrollbarSetting, SheetDetent, SnapAlignment, StampedEdit, StampedValue, StatusBarConfig, StatusBarSetting,
         StatusBarStyle, SubmitBehavior, Tag, TextDrop, TouchEvent, TouchPhase, TouchPoint,
-        TransitionFallback, Viewability, WebElement, WebInput, WebKey, WebLoad, WebSource,
+        TransitionFallback, ValueFate, Viewability, WebElement, WebInput, WebKey, WebLoad, WebSource,
         WheelDelta, WheelEvent, dialog_default_button,
     },
     props::{

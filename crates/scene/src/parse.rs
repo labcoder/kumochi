@@ -1,16 +1,19 @@
 //! Strict JSON decoding without propagating parser diagnostic text.
 
 use crate::{
-    ErrorCode, FieldPath, Op, Record, StepError,
+    ErrorCode, FieldPath, Op, Record, StepError, WireId,
     limits::MAX_RECORD_BYTES,
     record::{Surface, Target, Version},
 };
+
+mod ids;
+pub use ids::DrawRecord;
 
 /// Parses the closed 2D draw-tool surface, excluding even null solid-only fields.
 /// # Errors
 /// Returns the first typed decoding failure or an unsupported surface or 3D field.
 pub fn parse_draw_record(bytes: &[u8]) -> Result<Record, StepError> {
-    parse_draw(bytes, None)
+    parse_input(bytes, None, 0).map(|input| input.record)
 }
 
 /// [`parse_draw_record`] with the screen surface and box targets admitted, as `draw` will parse
@@ -18,16 +21,83 @@ pub fn parse_draw_record(bytes: &[u8]) -> Result<Record, StepError> {
 /// # Errors
 /// As [`parse_draw_record`]; a model-written display is `Unsupported`.
 pub fn parse_screen_draw_record(bytes: &[u8]) -> Result<Record, StepError> {
-    parse_draw(bytes, Some(Surface::Screen))
+    parse_screen_draw_record_at(bytes, 0)
 }
 
-fn parse_draw(bytes: &[u8], extra: Option<Surface>) -> Result<Record, StepError> {
+/// Parses a record in a draw call, using its zero-based position when generating omitted ids.
+/// # Errors
+/// As [`parse_screen_draw_record`].
+pub fn parse_screen_draw_record_at(bytes: &[u8], index: u32) -> Result<Record, StepError> {
+    parse_draw_input(bytes, index).map(|input| input.record)
+}
+
+/// Parses a draw record and retains which ids were omitted until the draw call is known.
+/// # Errors
+/// As [`parse_screen_draw_record`].
+pub fn parse_draw_input(bytes: &[u8], index: u32) -> Result<DrawRecord, StepError> {
+    parse_input(bytes, Some(Surface::Screen), index)
+}
+
+fn parse_input(bytes: &[u8], extra: Option<Surface>, index: u32) -> Result<DrawRecord, StepError> {
+    let mut omitted = ids::Omitted::default();
+    match parse_draw(bytes, extra, index, &mut omitted) {
+        Ok(record) => Ok(omitted.parsed(record, index)),
+        Err(error) => Err(name_draw_error(
+            error,
+            bytes,
+            omitted.step_position(index),
+            index,
+        )),
+    }
+}
+
+fn name_draw_error(
+    mut error: StepError,
+    bytes: &[u8],
+    position: Option<u32>,
+    index: u32,
+) -> StepError {
+    #[derive(serde::Deserialize)]
+    struct Envelope {
+        step: Name,
+    }
+    #[derive(serde::Deserialize)]
+    struct Name {
+        id: Option<WireId>,
+    }
+    if position.is_some() {
+        return error.for_draw_step(position);
+    }
+    if error.step.is_none()
+        && bytes.len() <= MAX_RECORD_BYTES
+        && let Ok(envelope) = serde_json::from_slice::<Envelope>(bytes)
+    {
+        if envelope.step.id.is_none() {
+            return error.for_draw_step(Some(index.max(1)));
+        }
+        error.step = envelope.step.id;
+    }
+    error
+}
+
+fn parse_draw(
+    bytes: &[u8],
+    extra: Option<Surface>,
+    index: u32,
+    omitted: &mut ids::Omitted,
+) -> Result<Record, StepError> {
     let record = match parse_record(bytes) {
         Err(error)
             if error.code == ErrorCode::MissingField
                 && matches!(error.path.as_str(), "v" | "surface") =>
         {
             parse_record(&draw_defaults(bytes)?)?
+        }
+        Err(error)
+            if error.code == ErrorCode::MissingField
+                && error.path.as_str().rsplit('.').next() == Some("id") =>
+        {
+            parse_record(&ids::defaults(bytes, index, omitted)?.ok_or(error)?)?
         }
         record => record?,
     };

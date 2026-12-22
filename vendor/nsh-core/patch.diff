@@ -1508,7 +1508,7 @@ index 6c63e63..54ada2c 100644
                  cx.same_lines = Some(SameLines {
                      narrowest: size.width.0,
 diff --git a/src/core/tests.rs b/src/core/tests.rs
-index f7b1e56..6434726 100644
+index f7b1e56..6a18790 100644
 --- a/src/core/tests.rs
 +++ b/src/core/tests.rs
 @@ -1,3 +1,4 @@
@@ -1640,7 +1640,7 @@ index f7b1e56..6434726 100644
              }
          ));
          assert!(c.component_event(input, EventKind::Focus, &EventPayload::None));
-@@ -21504,6 +21563,213 @@ mod components {
+@@ -21504,6 +21563,234 @@ mod components {
          );
      }
  
@@ -1789,6 +1789,8 @@ index f7b1e56..6434726 100644
 +        let first = values(&batch.items);
 +        assert_eq!(first.len(), 1, "{first:?}");
 +        assert_eq!((first[0].1.as_str(), first[0].2), ("", 7));
++        c.remount();
++        assert_eq!(values(&c.commit().unwrap().items), first, "a remount sends the stamp again");
 +        let button = (batch.items.iter())
 +            .find_map(|i| match i {
 +                MountItem::Events { id, events } if events.contains(EventKind::Press) => Some(*id),
@@ -1817,7 +1819,19 @@ index f7b1e56..6434726 100644
 +        );
 +    }
 +
-+    /// A stamped value's Debug shows no text, and a sensitive input keeps none.
++    /// An app value the input already shows only takes its stamp, even when it is stale; one the
++    /// user typed past is dropped; any other is shown.
++    #[test]
++    fn an_app_values_fate_follows_its_text_then_its_count() {
++        use crate::ValueFate;
++        assert_eq!(ValueFate::of(0, 1, true), ValueFate::Shown);
++        assert_eq!(ValueFate::of(1, 1, true), ValueFate::Shown);
++        assert_eq!(ValueFate::of(0, 1, false), ValueFate::Stale);
++        assert_eq!(ValueFate::of(1, 1, false), ValueFate::Apply);
++        assert_eq!(ValueFate::of(2, 1, false), ValueFate::Apply);
++    }
++
++    /// A stamped value's Debug and a stamped edit's show no text, and a sensitive input keeps none.
 +    #[test]
 +    fn a_stamped_value_hides_its_text_and_a_sensitive_input_refuses_it() {
 +        let value = crate::StampedValue {
@@ -1827,6 +1841,13 @@ index f7b1e56..6434726 100644
 +        let shown = format!("{:?}", Prop::StampedValue(value.clone()));
 +        assert_eq!(shown, "StampedValue(StampedValue { len: 10, stamp: 3 })");
 +        assert!(!shown.as_bytes().windows(10).any(|w| w == b"SENTINEL-7"));
++        let edit = crate::StampedEdit {
++            text: "SENTINEL-8".into(),
++            stamp: 4,
++        };
++        let shown = format!("{:?}", [edit]);
++        assert_eq!(shown, "[StampedEdit { len: 10, stamp: 4 }]");
++        assert!(!shown.as_bytes().windows(10).any(|w| w == b"SENTINEL-8"));
 +        let mut c = input_core();
 +        apply(
 +            &mut c,
@@ -1854,7 +1875,7 @@ index f7b1e56..6434726 100644
      /// Measures its box when pressed (and a ref no element carries).
      #[component]
      fn Ruler() -> impl IntoElement {
-@@ -25598,6 +25864,791 @@ mod components {
+@@ -25598,6 +25885,791 @@ mod components {
              .collect()
      }
  
@@ -2646,7 +2667,7 @@ index f7b1e56..6434726 100644
      #[test]
      fn the_platform_answers_file_requests() {
          use crate::file_dialog::{FileFilter, FileRequest, OpenDialog};
-@@ -35533,6 +36584,222 @@ mod rust_windows {
+@@ -35533,6 +36605,222 @@ mod rust_windows {
          ));
      }
  
@@ -2869,7 +2890,7 @@ index f7b1e56..6434726 100644
      #[component]
      fn SetsOwnTitle() -> impl IntoElement {
          view().child(window().id("settings").title("Static title").content(|| {
-@@ -43503,11 +44770,12 @@ fn a_click_into_a_field_shows_its_focus_but_leaves_its_tooltip_to_the_pointer()
+@@ -43503,11 +44791,12 @@ fn a_click_into_a_field_shows_its_focus_but_leaves_its_tooltip_to_the_pointer()
  }
  
  #[test]
@@ -2885,7 +2906,7 @@ index f7b1e56..6434726 100644
      for os in [crate::platform::Os::Windows, crate::platform::Os::Linux] {
          let mut c = core_on(os);
          add(
-@@ -43521,11 +44789,47 @@ fn a_focus_before_any_input_shows_its_ring_but_no_tooltip() {
+@@ -43521,11 +44810,47 @@ fn a_focus_before_any_input_shows_its_ring_but_no_tooltip() {
          c.commit();
          c.set_states(2, FOCUSED);
          c.commit();
@@ -2934,7 +2955,7 @@ index f7b1e56..6434726 100644
  #[test]
  fn the_keyboard_focus_shows_no_tooltip_on_macos_and_ios() {
      use StyleValue::Number;
-@@ -59104,6 +60408,63 @@ fn a_scroll_view_keeps_what_it_shows_through_a_resize() {
+@@ -59104,6 +60429,63 @@ fn a_scroll_view_keeps_what_it_shows_through_a_resize() {
      assert_eq!(scrolled(&batch), 0.0);
  }
  
@@ -2998,7 +3019,7 @@ index f7b1e56..6434726 100644
  /// A text whose lines change just ahead of its width stops being measured
  /// ahead: it would be typeset twice per width.
  #[test]
-@@ -76545,3 +77906,312 @@ fn canvas_current_color_paints_with_the_text_color() {
+@@ -76545,3 +77927,312 @@ fn canvas_current_color_paints_with_the_text_color() {
          CanvasOp::FillStyle(Paint::Color(Color(0xff00_00ff)))
      );
  }
@@ -4545,7 +4566,7 @@ index d7eb1a0..282aa2d 100644
      /// Where the text of an input goes (inside padding and border).
      InputContent {
 diff --git a/src/ops.rs b/src/ops.rs
-index c1d8952..b024f0c 100644
+index c1d8952..6072cae 100644
 --- a/src/ops.rs
 +++ b/src/ops.rs
 @@ -1,3 +1,4 @@
@@ -4640,7 +4661,7 @@ index c1d8952..b024f0c 100644
      /// `snapToInterval`: stops at multiples of this length (0: off).
      #[prop(js = "snapToInterval", on = SCROLLING)]
      SnapInterval(Points),
-@@ -3653,6 +3697,47 @@ pub fn dialog_default_button(buttons: &[DialogButton]) -> Option<usize> {
+@@ -3653,6 +3697,73 @@ pub fn dialog_default_button(buttons: &[DialogButton]) -> Option<usize> {
          .rposition(|b| b.style == DialogButtonStyle::Default)
  }
  
@@ -4655,6 +4676,32 @@ index c1d8952..b024f0c 100644
 +    pub text: String,
 +    /// The write the text is from: a new stamp is a new write.
 +    pub stamp: u64,
++}
++
++/// What an app's value does to an input, on every platform.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum ValueFate {
++    /// The input already shows the text: it takes the stamp and nothing else.
++    Shown,
++    /// The input shows the text from now on.
++    Apply,
++    /// The user typed since the app saw the input's edits: it keeps its text and its stamp, and
++    /// reports nothing again (it reported that text already).
++    Stale,
++}
++
++impl ValueFate {
++    /// A value sent when the core had seen `count` of the input's edits, to an input the user
++    /// edited `typed` times; `equal` when the input already shows its text.
++    pub fn of(count: u32, typed: u32, equal: bool) -> Self {
++        if equal {
++            Self::Shown
++        } else if count < typed {
++            Self::Stale
++        } else {
++            Self::Apply
++        }
++    }
 +}
 +
 +/// An edit of an input bound with [`StampedValue`]: its whole text, and the stamp of the last
@@ -4688,7 +4735,7 @@ index c1d8952..b024f0c 100644
  /// A non-style property of a host node.
  #[derive(Debug, Clone, PartialEq, HostProps)]
  pub enum Prop {
-@@ -3876,6 +3961,8 @@ pub enum Prop {
+@@ -3876,6 +3987,8 @@ pub enum Prop {
      /// `value`: the text, controlled by JS.
      #[prop(js = "value", on = INPUT, shared)]
      Value(String),
@@ -4697,7 +4744,7 @@ index c1d8952..b024f0c 100644
      /// `defaultValue`: the initial text.
      #[prop(js = "defaultValue", once, on = INPUT)]
      DefaultValue(String),
-@@ -3888,6 +3975,10 @@ pub enum Prop {
+@@ -3888,6 +4001,10 @@ pub enum Prop {
      /// `masked`: the text is hidden (passwords).
      #[prop(js = "masked", on = INPUT)]
      Secure(bool),
@@ -4708,7 +4755,7 @@ index c1d8952..b024f0c 100644
      /// `keyboardType`: the keyboard layout.
      #[prop(js = "keyboardType", on = INPUT)]
      KeyboardType(KeyboardType),
-@@ -4645,7 +4736,12 @@ mod tests {
+@@ -4645,7 +4762,12 @@ mod tests {
                  Some((name, value.parse().ok()?))
              })
              .collect();
@@ -4721,7 +4768,7 @@ index c1d8952..b024f0c 100644
              let prop = kind.prop_name().trim_start_matches("on");
              let mut name = String::new();
              for (i, c) in prop.chars().enumerate() {
-@@ -4662,7 +4758,7 @@ mod tests {
+@@ -4662,7 +4784,7 @@ mod tests {
          }
          assert_eq!(
              codes.len(),
@@ -5863,7 +5910,7 @@ index 9b89f8f..a24d297 100644
  scroll::ScrollHost::now ->                                       # time
  scroll::ScrollState.zoom                                         # a zoom scale factor
 diff --git a/src/element/host.rs b/src/element/host.rs
-index 564ac85..9901b54 100644
+index 564ac85..09f116a 100644
 --- a/src/element/host.rs
 +++ b/src/element/host.rs
 @@ -1,3 +1,4 @@
@@ -5950,7 +5997,7 @@ index 564ac85..9901b54 100644
      /// What a paste does (`pasteBehavior`; default: insert its text).
      /// [`Self::on_paste`] hears what was pasted either way.
      pub fn paste_behavior(self, behavior: impl IntoReactive<PasteBehavior>) -> Self {
-@@ -920,6 +970,17 @@ impl Input {
+@@ -920,6 +970,27 @@ impl Input {
          )
      }
  
@@ -5960,6 +6007,16 @@ index 564ac85..9901b54 100644
 +    pub fn on_stamped_change<M>(self, listener: impl IntoListener<crate::StampedEdit, M>) -> Self {
 +        self.listen(
 +            EventKind::ChangeText,
++            listener.into_listener(),
++            events::stamped_edit,
++        )
++    }
++
++    /// The return (enter) key was pressed in an input bound with [`Self::stamped_value`]: its text
++    /// and the stamp of the last value it showed ([`crate::StampedEdit`]).
++    pub fn on_stamped_submit<M>(self, listener: impl IntoListener<crate::StampedEdit, M>) -> Self {
++        self.listen(
++            EventKind::SubmitEditing,
 +            listener.into_listener(),
 +            events::stamped_edit,
 +        )
@@ -5988,7 +6045,7 @@ index ac9686d..97aaea0 100644
  
  /// The interfaces of the host props, by the elements their props apply
 diff --git a/src/lib.rs b/src/lib.rs
-index 2452ff3..439b52d 100644
+index 2452ff3..96f67e1 100644
 --- a/src/lib.rs
 +++ b/src/lib.rs
 @@ -1,3 +1,4 @@
@@ -6004,15 +6061,18 @@ index 2452ff3..439b52d 100644
  pub mod shader;
  pub mod shape;
  pub mod single_instance;
-@@ -160,7 +162,7 @@ pub use crate::{
+@@ -160,9 +162,9 @@ pub use crate::{
          MouseEvent, NativeProp, NodeId, Op, OverlayProp, PasteBehavior, PasteEvent, PastedFile,
          PayloadValue, PinchEvent, PinchPhase, PointerType, PressEvent, Prop, ROOT_ID, ResizeMode,
          ReturnKeyType, RevealOptions, ScreenAnimation, ScreenProp, ScrollAlignment, ScrollProp,
 -        ScrollbarSetting, SheetDetent, SnapAlignment, StatusBarConfig, StatusBarSetting,
 +        ScrollbarSetting, SheetDetent, SnapAlignment, StampedEdit, StampedValue, StatusBarConfig, StatusBarSetting,
          StatusBarStyle, SubmitBehavior, Tag, TextDrop, TouchEvent, TouchPhase, TouchPoint,
-         TransitionFallback, Viewability, WebElement, WebInput, WebKey, WebLoad, WebSource,
+-        TransitionFallback, Viewability, WebElement, WebInput, WebKey, WebLoad, WebSource,
++        TransitionFallback, ValueFate, Viewability, WebElement, WebInput, WebKey, WebLoad, WebSource,
          WheelDelta, WheelEvent, dialog_default_button,
+     },
+     props::{
 diff --git a/src/sensitive.rs b/src/sensitive.rs
 new file mode 100644
 index 0000000..ae3a283

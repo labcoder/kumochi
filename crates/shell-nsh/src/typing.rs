@@ -649,7 +649,7 @@ fn field_input(
                 let changed = Rc::clone(&changed);
                 move |edit: &StampedEdit| {
                     if editor.edited_at(&edit.text, edit.stamp) {
-                        changed(&edit.text);
+                        changed(&editor.draft.get_untracked());
                     }
                 }
             })
@@ -657,9 +657,9 @@ fn field_input(
                 let focused = Rc::clone(&focused);
                 move || focused()
             })
-            .on_submit(move |_: &str| {
+            .on_stamped_submit(move |edit: &StampedEdit| {
                 if admitted.get_untracked() {
-                    editor.press();
+                    editor.submitted(edit.stamp);
                 }
             })
             .on_key_press({
@@ -2255,6 +2255,26 @@ mod tests {
         };
         core.component_event(input, EventKind::SubmitEditing, &submit);
         assert_eq!(ASKED.with_borrow(Clone::clone), ["Send(hello)"]);
+    }
+
+    /// Enter made on words older than the box's newest write asks nothing: the field doesn't show
+    /// the draft yet. Mutation: press on any Enter.
+    #[test]
+    fn enter_on_older_words_asks_nothing() {
+        use nsh_core::{EventKind, EventPayload};
+
+        DRAFT.set(Some("for task 4".into()));
+        let (mut core, input, _) = sending(compose::Composer {
+            online: true,
+            ..compose::Composer::default()
+        });
+        let submit = EventPayload::Text {
+            text: "for task".into(),
+            count: 1,
+            stamp: core.input_stamp(input) - 1,
+        };
+        core.component_event(input, EventKind::SubmitEditing, &submit);
+        assert_eq!(ASKED.with_borrow(Clone::clone), Vec::<String>::new());
     }
 
     /// Enter presses the box's own draft whatever words the native submit carried, as a late

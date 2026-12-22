@@ -223,23 +223,23 @@ fn mark(args: &str, thing: &Thing) -> Option<Marks> {
     if args.len() > MAX_ARGS {
         return None;
     }
-    let (records, trailing) = validate_draw(args.as_bytes()).ok()?.records.into_parts();
-    let (end, steps) = records.split_last()?;
-    if trailing
-        || !matches!(end, Record::End(_))
-        || steps.iter().any(|r| matches!(r, Record::End(_)))
-    {
+    // A missing `end` and text after the records still draw, but nothing may follow an `end`.
+    let (records, _) = validate_draw(args.as_bytes()).ok()?.records.into_parts();
+    let (_, before) = records.split_last()?;
+    if before.iter().any(|r| matches!(r.record, Record::End(_))) {
         return None;
     }
     let mut says = String::new();
-    let Verdict::Accepted(marks) =
-        check_records(records.into_iter().map(|r| Some(Ok(r))), SIZE, |step| {
+    let Verdict::Accepted(marks) = check_records(
+        records.into_iter().map(|r| Some(Ok(r.record))),
+        SIZE,
+        |step| {
             if let Some(say) = &step.say {
                 says.push_str(say.as_str());
                 says.push('\n');
             }
-        })
-    else {
+        },
+    ) else {
         return None;
     };
     let (truth, _) = truths(&[thing], SIZE);
@@ -722,5 +722,23 @@ mod tests {
             let (passed, said) = score(trial, text, calls, marks.as_ref());
             assert_eq!((passed, said.as_str()), (pass, metrics), "{text:?}");
         }
+    }
+
+    #[test]
+    fn a_boxed_row_counts_without_an_end_record_but_not_with_a_record_after_it() {
+        const END: &str = r#",{"end":{}}"#;
+        let row = &super::layout(5)[ROW];
+        let on_target = |args: &str| mark(args, row).map(|marks| marks.on_target);
+        let whole = boxed(&[ROW_BOX]);
+        let open = whole.replace(END, "");
+        assert_ne!(open, whole, "the call had an end to leave out");
+        assert_eq!(on_target(&open), Some(true));
+        assert_eq!(
+            on_target(&format!("{open}}}")),
+            Some(true),
+            "text after the records is ignored"
+        );
+        let after = whole.replace(END, &END.repeat(2));
+        assert_eq!(on_target(&after), None);
     }
 }
