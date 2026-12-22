@@ -349,8 +349,10 @@ unsafe extern "system" fn dock_display(
         let _removed = unsafe { RemoveWindowSubclass(hwnd, Some(dock_display), id) };
         backdrop::forget(hwnd);
     }
-    if message == backdrop::CHANGED {
+    if backdrop::missed() || message == backdrop::CHANGED {
         backdrop::changed();
+    }
+    if message == backdrop::CHANGED {
         return LRESULT(0);
     }
     let setting = (message == WM_SETTINGCHANGE)
@@ -882,11 +884,11 @@ pub(super) mod tests {
     }
 
     /// Mutations: don't read the settings at the bind; ignore either message; read them at any
-    /// setting's change; read them inside the message.
+    /// setting's change; read them inside the message; drop a change whose post is refused.
     #[test]
     fn the_docks_window_rereads_the_backdrop_at_its_bind_and_after_each_change() {
         use windows::Win32::UI::WindowsAndMessaging::{
-            DispatchMessageW, MSG, PM_REMOVE, PeekMessageW,
+            DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, WM_NULL,
         };
 
         let parent = Window::top_level();
@@ -927,6 +929,14 @@ pub(super) mod tests {
             assert!(told.is_empty(), "nothing is read inside the message");
             turn();
             assert_eq!(read(), rereads, "message {message}, {wparam}");
+        }
+        let gone = Window::top_level().0;
+        backdrop::heard(gone);
+        assert!(told.is_empty(), "a window that has gone refuses the post");
+        for rereads in [true, false] {
+            // SAFETY: a message to this thread's live window, handled before the call returns.
+            unsafe { SendMessageW(parent.0, WM_NULL, None, None) };
+            assert_eq!(read(), rereads, "one message picks up a refused change");
         }
         backdrop::stop();
         backdrop::heard(parent.0);
