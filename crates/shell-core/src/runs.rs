@@ -1958,14 +1958,7 @@ impl Runs {
                 run,
                 text_start,
                 text_end,
-            } => {
-                if matches!(self.answer_text, AnswerText::HistoryPrefix)
-                    && self.shown.as_ref().is_some_and(|shown| shown.run == run)
-                    && let Some(shown) = self.view(run)
-                {
-                    shown.pacing.unsegmented(text_start..text_end, &shown.text);
-                }
-            }
+            } => self.reply_unsegmented(run, text_start..text_end),
             DataToShell::ReplyMood { run, mood } => self.apply_expression(run, mood),
             DataToShell::Work { run, work } => {
                 if let Some(shown) = self.view(run) {
@@ -2001,6 +1994,15 @@ impl Runs {
                 // Presence hands the catalog to Settings, so it never reaches here.
                 // shortcut: voice frames are credited and dropped until slice 7's PR 6 plays them.
             }
+        }
+    }
+
+    fn reply_unsegmented(&mut self, run: RunId, range: std::ops::Range<u32>) {
+        if matches!(self.answer_text, AnswerText::HistoryPrefix)
+            && self.shown.as_ref().is_some_and(|shown| shown.run == run)
+            && let Some(shown) = self.view(run)
+        {
+            shown.pacing.unsegmented(range, &shown.text);
         }
     }
 
