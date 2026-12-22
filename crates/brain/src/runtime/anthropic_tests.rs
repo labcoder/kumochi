@@ -98,6 +98,33 @@ fn seed_key(scratch: &Scratch) -> FakeStore {
     store
 }
 
+/// Types `text` into Kumo's chat as `turn` and reads its answer, `run`, to the end.
+async fn answered_turn(
+    shell: &mut Shell<tokio::io::DuplexStream>,
+    turn: u32,
+    run: RunId,
+    text: &str,
+) {
+    let message = DataToBrain::TextSubmit {
+        turn,
+        screen: ScreenChoice::None,
+        thread: Some(ThreadId(1)),
+        text: text.into(),
+    };
+    let frame = frame::encode(&message, Pipe::Data).expect("encodes");
+    shell.data_out.write_all(&frame).await.expect("submitted");
+    loop {
+        let (actual, phase) = shell.state().await;
+        assert_eq!(actual, run);
+        match phase {
+            Phase::Done => break,
+            Phase::Thinking | Phase::Answering => {}
+            _ => panic!("unexpected phase {phase:?}"),
+        }
+    }
+    assert!(shell.read_to_end(run).await > 0);
+}
+
 async fn play(
     scratch: &Scratch,
     store: FakeStore,
@@ -142,25 +169,7 @@ async fn play(
         assert_eq!(models.len(), 1);
         assert_eq!(models[0].slug.as_str(), MODEL);
         for &(turn, id, text) in turns {
-            let run = RunId(id);
-            let message = DataToBrain::TextSubmit {
-                turn,
-                screen: ScreenChoice::None,
-                thread: Some(ThreadId(1)),
-                text: text.into(),
-            };
-            let frame = frame::encode(&message, Pipe::Data).expect("encodes");
-            shell.data_out.write_all(&frame).await.expect("submitted");
-            loop {
-                let (actual, phase) = shell.state().await;
-                assert_eq!(actual, run);
-                match phase {
-                    Phase::Done => break,
-                    Phase::Thinking | Phase::Answering => {}
-                    _ => panic!("unexpected phase {phase:?}"),
-                }
-            }
-            assert!(shell.read_to_end(run).await > 0);
+            answered_turn(&mut shell, turn, RunId(id), text).await;
         }
         drop(shell);
     };
