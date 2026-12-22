@@ -3,6 +3,7 @@
 //! clock from the caller (docs/development/render.md).
 
 use std::{
+    ops::ControlFlow,
     sync::{Arc, mpsc::TryRecvError},
     thread,
     time::{Duration, Instant},
@@ -128,6 +129,8 @@ enum Labels {
 /// before the device, and the route and the queues last.
 pub(crate) struct Stage {
     live: Option<Live>,
+    /// The retire's receipt is due only once the window proof settles.
+    retiring: Option<RequestId>,
     slots: [Option<Built>; UPLOADED],
     gpu: Option<Gpu>,
     /// How the stage opens its device: the system's choice, or the software adapter for a stage
@@ -195,6 +198,7 @@ impl Stage {
     ) -> Self {
         Self {
             live: None,
+            retiring: None,
             slots: [const { None }; UPLOADED],
             gpu: None,
             open: Gpu::open,
@@ -235,6 +239,9 @@ impl Stage {
     /// frame to ride, then one read of the device before the wait.
     pub(crate) fn turn(&mut self, clock: &impl Fn() -> Instant) -> Turn {
         self.messages();
+        if let Some(until) = self.finish_retire(clock) {
+            return Turn::Idle(Some(until));
+        }
         if self.inbox.take_warm() {
             self.warm(clock());
         }
@@ -264,7 +271,12 @@ impl Stage {
                     host,
                     lease,
                 }) => self.restore(request, host, lease),
-                Ok(Control::Retire { request, host }) => self.retire(request, host),
+                Ok(Control::Retire { request, host }) => {
+                    self.retire(request, host);
+                    if let Some(until) = self.finish_retire(clock) {
+                        return Turn::Idle(Some(until));
+                    }
+                }
                 Ok(Control::Tick) => self.want(clock()),
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => return Turn::End,
@@ -625,10 +637,40 @@ impl Stage {
 
     /// A retire for a host the stage holds no window for touches nothing and answers gone.
     fn retire(&mut self, request: RequestId, host: HostId) {
-        let gone = match self.live.take_if(|live| live.id == host) {
-            Some(live) => self.teardown(live),
-            None => true,
+        if let Some(mut live) = self.live.take_if(|live| live.id == host) {
+            self.prepare_teardown(&mut live);
+            #[cfg(test)]
+            step(Step::Destroy);
+            self.live = Some(live);
+            self.retiring = Some(request);
+        } else {
+            self.retired(request, host, true);
+        }
+    }
+
+    /// Takes the final proof without waiting on the platform. Until then the closed host keeps
+    /// its slot and the next control waits behind this one.
+    fn finish_retire(&mut self, clock: &impl Fn() -> Instant) -> Option<Instant> {
+        let request = self.retiring?;
+        let live = self.live.as_mut().expect("a pending retire owns its host");
+        let host = live.id;
+        let gone = match live.window.retire(clock()) {
+            ControlFlow::Continue(until) => return Some(until),
+            ControlFlow::Break(gone) => gone,
         };
+        self.retiring = None;
+        if gone {
+            self.live = None;
+        }
+        self.retired(request, host, gone);
+        None
+    }
+
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "the retire receipt carries the platform's yes-or-no proof"
+    )]
+    fn retired(&mut self, request: RequestId, host: HostId, gone: bool) {
         self.reap();
         self.post(Report::Retired {
             request,
@@ -637,11 +679,11 @@ impl Stage {
         });
     }
 
-    /// Blanks, hides, gives the geometries and the surface back, destroys the window and reads
-    /// once that it is gone. A failed blank or hide destroys the window before the release, the
-    /// strongest blank there is, so nothing stays on screen through the release's wait. A window
-    /// that isn't gone stays held, so no other opens beside it.
-    fn teardown(&mut self, mut live: Live) -> bool {
+    /// Blanks and hides before giving the geometries and the surface back. A failed blank or
+    /// hide destroys the window before the release, the strongest blank there is, so nothing
+    /// stays on screen through the release's wait.
+    fn prepare_teardown(&mut self, live: &mut Live) {
+        live.ended = true;
         if !live.window.visual().blank() || !hide(&live.window) {
             #[cfg(test)]
             step(Step::Destroy);
@@ -653,14 +695,6 @@ impl Stage {
             step(Step::Release);
             self.release(surface);
         }
-        #[cfg(test)]
-        step(Step::Destroy);
-        let gone = live.window.destroy();
-        if !gone {
-            live.ended = true;
-            self.live = Some(live);
-        }
-        gone
     }
 
     /// The host ends unasked, once: blank, hide, give up its geometries and lists, then `Ended`. A
@@ -1493,8 +1527,14 @@ impl Drop for Stage {
     fn drop(&mut self) {
         let (host, gone) = match self.live.take() {
             None => (None, true),
-            Some(live) if !thread::panicking() => (Some(live.id), self.teardown(live)),
-            Some(mut live) => (Some(live.id), live.window.destroy()),
+            Some(mut live) => {
+                if !thread::panicking() && self.retiring.is_none() {
+                    self.prepare_teardown(&mut live);
+                    #[cfg(test)]
+                    step(Step::Destroy);
+                }
+                (Some(live.id), live.window.destroy())
+            }
         };
         self.post(Report::Stopped { host, gone });
     }
