@@ -90,6 +90,112 @@ fn groups() -> Vec<Value> {
 }
 
 #[test]
+fn an_untitled_kitchen_and_serve_get_separate_space_without_moving_earlier_boxes() {
+    let kitchen = [
+        json!({"diagram":{"id":"kitchen"}}),
+        json!({"node":{"id":"prep","in":"kitchen","label":"Prep"}}),
+        json!({"node":{"id":"cook","in":"kitchen","label":"Cook"}}),
+        json!({"edge":{"id":"inside","from":"prep","to":"cook"}}),
+    ];
+    let serve = json!({"node":{"id":"serve","label":"Serve"}});
+    let edge = json!({"edge":{"id":"outside","from":"cook","to":"serve"}});
+    for surface in [
+        SurfaceGeometry::Overlay {
+            default_canvas: [960.0, 600.0],
+        },
+        SurfaceGeometry::default(),
+    ] {
+        let mut header = scene().header().clone();
+        if matches!(surface, SurfaceGeometry::Overlay { .. }) {
+            header.surface = kumochi_scene::record::Surface::Overlay;
+        }
+        for (first, next) in [
+            (
+                vec![],
+                [kitchen.to_vec(), vec![serve.clone(), edge.clone()]].concat(),
+            ),
+            (kitchen.to_vec(), vec![serve.clone(), edge.clone()]),
+            (
+                vec![serve.clone()],
+                [kitchen.to_vec(), vec![edge.clone()]].concat(),
+            ),
+        ] {
+            let mut scene = SceneState::begin(header.clone()).expect("scene");
+            let mut budget = GlobalBudget::default();
+            let mut before = LayoutState::new(&scene);
+            if !first.is_empty() {
+                before = picture_on(
+                    &mut scene,
+                    &mut budget,
+                    &before,
+                    json!({"id":"first","put":first}),
+                    surface,
+                )
+                .after;
+            }
+            let after = picture_on(
+                &mut scene,
+                &mut budget,
+                &before,
+                json!({"id":"next","put":next}),
+                surface,
+            )
+            .after;
+            for name in ["prep", "cook", "serve"] {
+                if let Some(old) = before.bounds(&id(name)).expect("safe bounds") {
+                    assert_eq!(bounds(&after, name), old, "{name} moved");
+                }
+            }
+            let group = bounds(&after, "kitchen");
+            let outside = bounds(&after, "serve");
+            assert!(!group.intersects(outside), "{group:?} overlaps {outside:?}");
+            if before.handle(&id("serve")).is_none() {
+                let (origin, arrow) = match surface {
+                    SurfaceGeometry::Overlay { .. } => ([668.0, 16.0], Vec2::new(72.0, 8.0)),
+                    SurfaceGeometry::Inline { .. } => ([140.0, 240.0], Vec2::new(8.0, 72.0)),
+                };
+                assert_rect(outside, origin, [80.0, 40.0]);
+                assert_eq!(bounds(&after, "outside").size, arrow);
+            }
+            let (_, replay) = recover(
+                scene.header().clone(),
+                scene.recovery_log(),
+                surface,
+                &Arc::new(Theme::default()),
+                &mut Measure,
+                &AtomicBool::new(false),
+                None,
+            )
+            .expect("replay");
+            assert_eq!(replay.items(), after.items());
+        }
+    }
+}
+
+#[test]
+fn a_loose_box_can_use_the_empty_space_between_group_members() {
+    for (spread, y) in [(25, 16.0), (24, 128.0)] {
+        let mut scene = scene();
+        let before = LayoutState::new(&scene);
+        let after = picture(
+            &mut scene,
+            &mut GlobalBudget::default(),
+            &before,
+            json!({"id":"across","put":[
+                {"diagram":{"id":"pair"}},
+                {"node":{"id":"a","label":"A","in":"pair"}},
+                {"node":{"id":"b","label":"B","in":"pair"}},
+                {"anim":{"target":"a","track":"x","keys":[[0,-spread]]}},
+                {"anim":{"target":"b","track":"x","keys":[[0,spread]]}},
+                {"node":{"id":"middle","label":"Middle"}}
+            ]}),
+        )
+        .after;
+        assert_rect(bounds(&after, "middle"), [140.0, y], [80.0, 40.0]);
+    }
+}
+
+#[test]
 fn edges_belong_to_the_exact_least_common_diagram_of_their_nodes() {
     for (from, to, parent) in [
         ("a", "b", "outer"),

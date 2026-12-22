@@ -1756,6 +1756,15 @@ An edge's `in` must be exactly that least common diagram, or admission returns
 Preparation indexes children once and caches group depths for bottom-up placement;
 content unions retain identifier order and ranked members retain handle order.
 
+An untitled, unboxed root still fits its own layout independently. Before routing
+cross-group edges, preparation checks its nodes against ungrouped nodes at rest.
+Only intersecting node rectangles trigger a move: unused space inside the group's
+bounds is free. The new ungrouped nodes move together, to the right on a wide
+overlay or below the occupied rows. If the ungrouped node was there first, the
+root's new direct nodes move instead, to the left when space permits. Earlier
+nodes are not repositioned to make room. Replay follows the same rule, even if
+a later removal hides the original overlap.
+
 The 48-node and 96-edge limits apply per diagram, not per nested drawing. Clusters
 consume the scene's existing object and depth budgets rather than its direct-node
 budget. Incremental additions keep earlier node rectangles and cluster placements
