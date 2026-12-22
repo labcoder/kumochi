@@ -213,7 +213,7 @@ platform module names (`platform::BACKEND`). Only the stage side names wgpu.
   textures ask wgpu for, not measured video memory. The record buffer, 6,002 records of 64
   bytes, is the first charge: the most one of the stage's lists holds
   (`limits::STAGE_RECORDS`), the hold line's record and the backing's. The line's slot comes
-  with it, 3,162,176 bytes, and the backing's, 17,152 bytes (both below).
+  with it, 3,162,176 bytes, and the backing's, 9,856 bytes (both below).
   An operation reserves its whole charge with checked arithmetic
   before it creates anything and creates inside validation and out-of-memory error scopes.
   wgpu holds a resource until the last submission that uses it, so a released charge waits for
@@ -1750,7 +1750,7 @@ flowchart LR
   an idle stage holds none.
 - **GPU.** `Gpu::open` makes the slot's vertex, index and piece buffers at the caps of four
   cards, `BACKING_VERTICES`, `BACKING_INDICES` and `BACKING_PIECES`, and charges them to the
-  budget: 17,152 bytes. `Gpu::stage_frame` stages the pictures' records, the line's record and
+  budget: 9,856 bytes. `Gpu::stage_frame` stages the pictures' records, the line's record and
   the backing's, the one path a draw and a present share, and `write_backing` keeps each card's
   index range so `encode` draws a picture's card just under it. `FrameBuf::plate_draws` leaves a
   card out when it would cover an earlier picture that draws ink: a placement that could not
@@ -1773,7 +1773,7 @@ returns its sum, a constant (`limits::FIXED_BYTES`):
 | The stage's two lists | 5 pictures and 6,000 records each, for its one host | `Show::BYTES` |
 | One `BuildInput` batch | 4 views with their halo paint, 1,500 objects, 27,449 primitive headers, 42,048 points, 262,144 bytes of text | 2,038,188 |
 | One `Mesh` | 165,120 28-byte vertices, 376,896 indices, 47,602 16-byte pieces, and its primitive, object and halo tables | 7,118,788 |
-| The backing cards' `Mesh` | 480 28-byte vertices, 864 indices, 8 16-byte pieces, no range tables | 17,640 |
+| The backing cards' `Mesh` | 240 28-byte vertices, 720 indices, 8 16-byte pieces, no range tables | 10,344 |
 | Five geometry slots' range tables | 27,450 primitive starts, 1,500 object starts, 4,096 label primitives and 27,449 halo counts each | 5 × 242,076 |
 | lyon's working memory | an allowance, main's 2 MiB for the same tessellators | 2,097,152 |
 | One label `Sheet` | 4,096 36-byte placements | 147,544 |

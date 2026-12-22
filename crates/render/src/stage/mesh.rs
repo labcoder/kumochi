@@ -369,12 +369,49 @@ impl Mesh {
                     radius: (radius - inset).max(0.0),
                     segments,
                 };
-                self.ring(rounded, inner, card.line, Layer::Ink)?;
+                self.card_line(rounded, inner, card.line)?;
             }
             let count = index(self.indices.len())? - first;
             *range = Some((first, count));
         }
         Ok(ranges)
+    }
+
+    /// A backing card's line between `outer` and `inner`. It is whole from its first frame, so
+    /// neighbouring edges share vertices, where a border that draws on needs [`Mesh::ring`].
+    fn card_line(&mut self, outer: Rounded, inner: Rounded, color: Color) -> Result<(), Failure> {
+        let piece = self.piece(Piece {
+            color,
+            dashed: false,
+            revealed: false,
+            length: 0.0,
+            retrace: false,
+            layer: Layer::Ink,
+        })?;
+        let points = outer.len();
+        if self.vertices.len() + 2 * points > self.caps.vertices
+            || self.indices.len() + 6 * points > self.caps.indices
+        {
+            return Err(Failure::Build);
+        }
+        let base = index(self.vertices.len())?;
+        let count = index(points)?;
+        for at in 0..points {
+            self.vertices
+                .extend([outer.at(at), inner.at(at)].map(|at| Vertex {
+                    at,
+                    along: 0.0,
+                    skip: 0.0,
+                    reveal: 0.0,
+                    weight: 1.0,
+                    piece,
+                }));
+        }
+        for at in 0..count {
+            let [a, b] = [at, (at + 1) % count].map(|at| base + 2 * at);
+            self.indices.extend([a, b, b + 1, a, b + 1, a + 1]);
+        }
+        Ok(())
     }
 
     /// Builds a hold's line over `points` at `width` in place of whatever this mesh held, for

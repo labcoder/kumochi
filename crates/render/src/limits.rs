@@ -195,10 +195,10 @@ pub const LINE_INDICES: usize = 2 * ROUND_INDICES;
 pub const LINE_PIECES: usize = 2;
 /// Backing cards at the most, one a picture.
 pub const BACKING_CARDS: usize = 4;
-/// Outline points a backing card may take: 20 at the radius a card takes today.
-pub const BACKING_POINTS: usize = 24;
-/// The backing's slot on the GPU: a card's fill takes a vertex a point, its line four.
-pub const BACKING_VERTICES: usize = BACKING_CARDS * 5 * BACKING_POINTS;
+/// Outline points a backing card may take: what the radius a card takes today needs.
+pub const BACKING_POINTS: usize = 20;
+/// The backing's slot on the GPU: a card's fill takes a vertex a point, its line two.
+pub const BACKING_VERTICES: usize = BACKING_CARDS * 3 * BACKING_POINTS;
 /// Indices in the backing's slot: three a point for the fill at the most, and six for the line.
 pub const BACKING_INDICES: usize = BACKING_CARDS * 9 * BACKING_POINTS;
 /// Pieces in the backing's slot, a fill and a line a card.

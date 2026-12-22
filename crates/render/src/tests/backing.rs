@@ -269,7 +269,7 @@ fn a_cards_line_runs_one_pixel_inside_its_edge_over_its_fill() {
         });
     let (mut outer, mut inner) = (f32::MAX, f32::MAX);
     for (at, depth) in depths.enumerate() {
-        let side = if at % 4 < 2 { &mut outer } else { &mut inner };
+        let side = if at % 2 == 0 { &mut outer } else { &mut inner };
         *side = side.min(depth);
     }
     assert!(outer.abs() < 1e-4, "the line starts at the edge: {outer}");
