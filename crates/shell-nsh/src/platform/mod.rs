@@ -654,6 +654,24 @@ pub(crate) const ADOPTED: &str = "adopted";
 pub(crate) type PanelFrame =
     Result<Option<Placement>, kumochi_shell_core::presence::stage::admission::SiteChanged>;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ComposerFocus {
+    Request,
+    Deferred,
+    #[cfg(target_os = "macos")]
+    Already(NodeId),
+}
+
+impl ComposerFocus {
+    fn early(self) -> Option<NodeId> {
+        match self {
+            #[cfg(target_os = "macos")]
+            Self::Already(node) => Some(node),
+            Self::Request | Self::Deferred => None,
+        }
+    }
+}
+
 /// The shared windows' asks of the system, on the UI thread.
 pub(crate) trait Panels {
     fn bind_key(
@@ -720,7 +738,7 @@ pub(crate) trait Panels {
     /// in front, `Refused` when it can't be, `Shown` for an opening already tried. `None` to ask
     /// again inside a dock turn. `field` is the panel's own input, which a platform may focus in
     /// the same turn.
-    fn show(opening: u64, field: Option<NodeId>) -> Option<(TypingEvent, panel::ComposerFocus)>;
+    fn show(opening: u64, field: Option<NodeId>) -> Option<(TypingEvent, ComposerFocus)>;
 
     /// Whether the activated panel still holds the keyboard for `opening`. If an early `field`
     /// was reported, it must still be the first responder.

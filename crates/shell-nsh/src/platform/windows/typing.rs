@@ -10,6 +10,7 @@ use nsh_core::NodeId;
 use nsh_core::desktop::{WindowAttributes, WindowPointerEvents};
 
 use super::{binding, dock};
+use crate::platform::ComposerFocus;
 use crate::platform::panel::{self, Location, Shaped};
 use crate::platform::shell::connections::{Host, KeyBinding};
 use crate::platform::shell::{DockGeometry, TypingAsk, TypingEvent};
@@ -133,9 +134,9 @@ impl crate::platform::Panels for super::Windows {
             .is_some_and(|shown| binding::panel() == Some(shown.window))
     }
 
-    fn show(opening: u64, _field: Option<NodeId>) -> Option<(TypingEvent, panel::ComposerFocus)> {
+    fn show(opening: u64, _field: Option<NodeId>) -> Option<(TypingEvent, ComposerFocus)> {
         serving::show(opening, focus::activate, focus::foreground)
-            .map(|event| (event, panel::ComposerFocus::Request))
+            .map(|event| (event, ComposerFocus::Request))
     }
 
     fn confirm_field(opening: u64, _field: Option<NodeId>) -> bool {

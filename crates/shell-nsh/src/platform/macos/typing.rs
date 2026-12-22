@@ -17,8 +17,9 @@ use nsh_platform_macos::objc2_app_kit::{
 use nsh_platform_macos::objc2_foundation::{NSRect, NSUserDefaults};
 
 use super::{binding, dock};
+use crate::platform::ComposerFocus;
 use crate::platform::panel::serving::{self, Slot};
-use crate::platform::panel::{self, ComposerFocus, Location, Placement, Shaped};
+use crate::platform::panel::{self, Location, Placement, Shaped};
 use crate::platform::shell::connections::{Host, KeyBinding};
 use crate::platform::shell::{DockGeometry, TypingAsk, TypingEvent};
 

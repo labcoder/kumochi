@@ -14,6 +14,7 @@ use kumochi_shell_core::presence::navigation::Intent;
 #[cfg(test)]
 use kumochi_shell_core::presence::navigation::Navigation;
 use kumochi_shell_core::presence::wanted::{Front, Landing, Tab};
+use nsh_core::JsonValue;
 use nsh_core::desktop::{
     WindowAttributes, WindowFrame, WindowKind, WindowPointerEvents, WindowPosition,
 };
@@ -23,7 +24,6 @@ use nsh_core::element::{
     element_ref, native, point, px, run_on_main_thread, signal, size, spawn, stored, timer,
     timer_until, view,
 };
-use nsh_core::{JsonValue, NodeId};
 
 use crate::platform::app;
 use crate::platform::box_editor::BoxEditor;
@@ -31,7 +31,9 @@ use crate::platform::settings_view::Settings;
 use crate::platform::shell::{ANSWER, DockGeometry, NativeEvent, TypingAsk, TypingEvent, before};
 use crate::platform::shortcut::PairedLease;
 use crate::platform::surface_view::{Header, ViewState};
-use crate::platform::{ADOPTED, Os, PANEL_MARKER, Panels as _, Watch as _, typing_view};
+use crate::platform::{
+    ADOPTED, ComposerFocus, Os, PANEL_MARKER, Panels as _, Watch as _, typing_view,
+};
 use crate::ui::motion::Reveal;
 
 #[path = "panel/dismiss.rs"]
@@ -144,24 +146,6 @@ enum Acquired {
     Told(TypingEvent, ComposerFocus),
     /// The dock confirmed a newer placement than the one the step was asked for.
     Replaced,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ComposerFocus {
-    Request,
-    Deferred,
-    #[cfg(target_os = "macos")]
-    Already(NodeId),
-}
-
-impl ComposerFocus {
-    fn early(self) -> Option<NodeId> {
-        match self {
-            #[cfg(target_os = "macos")]
-            Self::Already(node) => Some(node),
-            Self::Request | Self::Deferred => None,
-        }
-    }
 }
 
 /// What installing the current placement's region came to.
