@@ -144,7 +144,8 @@ fn a_repeat_and_its_page_kind_and_refusal_append_their_tags() {
         (ErrorKey::ImageScreenOff, 67),
         (ErrorKey::LocalNotAnswering, 68),
         (ErrorKey::LocalModelGone, 69),
-        (ErrorKey::LocalUnsent, 70),
+        (ErrorKey::AnthropicRetention, 70),
+        (ErrorKey::LocalUnsent, 71),
     ] {
         assert_eq!(postcard::to_allocvec(&key).unwrap(), [tag]);
     }

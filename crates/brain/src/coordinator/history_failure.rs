@@ -61,6 +61,7 @@ pub(super) fn cause(
             let cause = match error.kind() {
                 Kind::Authentication => HistoryFailureCause::AnthropicKeyRejected,
                 Kind::Credit => HistoryFailureCause::AnthropicCredit,
+                Kind::Retention => HistoryFailureCause::AnthropicRetention,
                 _ => return None,
             };
             (cause, http_rejection(error.status()))

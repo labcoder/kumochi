@@ -927,7 +927,8 @@ goes with the old connection, its read slot is freed, and Browse reads its first
   A failed submit leaves that error intact. Local submission refusals are separate, shown only
   in the typing panel in preference to the retained brain error. Reconnecting or accepting a
   `SettingsView` clears the local refusal; a successful submit clears both. A new key goes at
-  the end of `ErrorKey` (the newest is `LocalModelGone`, tag 69 after `LocalNotAnswering`'s 68), and
+  the end of `ErrorKey` (the newest is `LocalUnsent`, tag 71 after `AnthropicRetention`'s 70; an
+  older `pipe-dump` prints a recorded control frame that carries it as undecodable and goes on), and
   also in its feature's group in the catalog list,
   `error_id` in `shell-core`'s `strings.rs` (or `Text::id` for shell-only text), and
   `locales/en/shell.ftl`.
@@ -1028,7 +1029,7 @@ The pipe tap records only the operation and length. See [Reply mood](reply-mood.
 typed turn written for the local model: a `TextSubmit` with no screen or, with `working`, a
 `ReplaceTask`, and it's counted, queued and answered as they are. A switch to a cloud model on the
 control pipe can reach the brain first. If a cloud model would answer when the brain stores the
-turn, it fails with the appended `ErrorKey::LocalUnsent` (tag 70), stores nothing, makes no
+turn, it fails with the appended `ErrorKey::LocalUnsent` (tag 71), stores nothing, makes no
 thread and sends nothing, and the shell gives the words back.
 
 ### Repeating a message

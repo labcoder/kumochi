@@ -2101,7 +2101,7 @@ index c6ec59a..7cb1546 100644
  }
  
 diff --git a/src/text_input.rs b/src/text_input.rs
-index c6bf889..a6ca0e4 100644
+index c6bf889..91833fb 100644
 --- a/src/text_input.rs
 +++ b/src/text_input.rs
 @@ -1,3 +1,4 @@
@@ -2112,7 +2112,7 @@ index c6bf889..a6ca0e4 100644
 @@ -56,6 +57,13 @@
  //! Input accessory views (`inputAccessoryViewID`) belong over a software
  //! keyboard and have no meaning on the desktop: they are never shown.
-
+ 
 +mod sensitive;
 +pub use sensitive::bind_sensitive;
 +pub(crate) use sensitive::group::{
@@ -2123,6 +2123,15 @@ index c6bf889..a6ca0e4 100644
  use std::{
      cell::{Cell, OnceCell, RefCell},
      ptr::NonNull,
+@@ -65,7 +73,7 @@ use std::{
+ use block2::RcBlock;
+ use nsh_core::{
+     Bounds, Color, EventKind, EventPayload, InputConfig, PayloadValue, Points, SubmitBehavior,
+-    TextAlign, ViewKind,
++    TextAlign, ValueFate, ViewKind,
+     geometry::{Point, Size, px},
+     tailwind::state,
+     text_edit::{char_len, clip_chars},
 @@ -106,6 +114,7 @@ use crate::{
  /// The view that edits.
  #[derive(Clone)]
@@ -2164,7 +2173,7 @@ index c6bf889..a6ca0e4 100644
              Editor::Area { view, .. } => Some(Retained::from(&***view as &NSText)),
          }
 @@ -177,6 +190,7 @@ impl Editor {
-
+ 
      fn ns_text(&self) -> Retained<NSString> {
          match self {
 +            Editor::Sensitive(_) => NSString::new(),
@@ -2182,7 +2191,7 @@ index c6bf889..a6ca0e4 100644
          Some((r.location as u32, (r.location + r.length) as u32))
      }
 @@ -273,6 +290,10 @@ impl Editor {
-
+ 
      /// Selects `start..end` (UTF-16, clamped to the text).
      fn select(&self, start: u32, end: u32) -> bool {
 +        if let Editor::Sensitive(field) = self {
@@ -2223,7 +2232,7 @@ index c6bf889..a6ca0e4 100644
 @@ -340,10 +368,17 @@ impl Editor {
          }
      }
-
+ 
 +    fn can_focus(&self) -> bool {
 +        !matches!(self, Editor::Sensitive(field) if field.editable().is_none())
 +    }
@@ -2241,7 +2250,7 @@ index c6bf889..a6ca0e4 100644
 @@ -372,6 +407,12 @@ struct Lift {
      alpha: f32,
  }
-
+ 
 +#[derive(Clone, Copy, PartialEq, Eq)]
 +enum PendingFocus {
 +    Automatic,
@@ -2276,7 +2285,7 @@ index c6bf889..a6ca0e4 100644
      /// marked text.
 @@ -514,6 +559,11 @@ impl Ctx {
      }
-
+ 
      fn key_press(&self, key: &str) {
 +        if !matches!(key, "Enter" | "Escape" | "Backspace")
 +            && self.input.upgrade().is_some_and(|input| input.sensitive())
@@ -2354,7 +2363,7 @@ index c6bf889..a6ca0e4 100644
              if let Some((start, end)) = pending {
 @@ -872,16 +933,36 @@ impl Ctx {
      }
-
+ 
      /// Submits the input's live draft value (`blur`: and unfocuses it).
 -    fn submit_editing(&self, input: &InputState, blur: bool) {
 +    fn submit_editing(&self, input: &InputState, blur: bool) -> bool {
@@ -2388,7 +2397,7 @@ index c6bf889..a6ca0e4 100644
          }
 +        true
      }
-
+ 
      /// Return submitted the input (`blur`: and unfocuses it).
 @@ -937,6 +1018,7 @@ impl Ctx {
              return false;
@@ -2414,7 +2423,7 @@ index c6bf889..a6ca0e4 100644
 +            SubmitBehavior::BlurAndSubmit => self.submit_editing(&input, true),
          }
      }
-
+ 
 @@ -1040,6 +1116,9 @@ impl Ctx {
          let Some(input) = self.user_edit() else {
              return true;
@@ -2439,7 +2448,7 @@ index c6bf889..a6ca0e4 100644
              }
 @@ -3051,6 +3127,10 @@ define_class!(
  );
-
+ 
  impl InputState {
 +    pub(crate) fn sensitive(&self) -> bool {
 +        self.config.borrow().sensitive
@@ -2451,7 +2460,7 @@ index c6bf889..a6ca0e4 100644
 @@ -3137,12 +3217,17 @@ impl InputState {
          self.cx.caret_later();
      }
-
+ 
 -    /// JS's text, unless the user typed since JS saw `count`.
 -    fn apply_value(&self, text: &str, count: u32) {
 -        if count < self.count.get() || self.editor.borrow().text() == text {
@@ -2459,17 +2468,17 @@ index c6bf889..a6ca0e4 100644
 +    /// JS's text, unless the user typed since JS saw `count`. The field
 +    /// reports `stamp` with its edits once it shows the text.
 +    fn apply_value(&self, text: &str, count: u32, stamp: u64) {
-+        match fate(count, self.count.get(), self.editor.borrow().text() == text) {
-+            Fate::Shown => self.shown_stamp.set(stamp),
-+            Fate::Apply => {
++        match ValueFate::of(count, self.count.get(), self.editor.borrow().text() == text) {
++            ValueFate::Shown => self.shown_stamp.set(stamp),
++            ValueFate::Apply => {
 +                self.replace_text(text);
 +                self.shown_stamp.set(stamp);
 +            }
-+            Fate::Stale => {}
++            ValueFate::Stale => {}
          }
 -        self.replace_text(text);
      }
-
+ 
      /// The text color: an animated one over the config's.
 @@ -3310,10 +3395,12 @@ pub(crate) fn create(surface: &Rc<Surface>, view: &NshView) {
              placeholder,
@@ -2485,7 +2494,7 @@ index c6bf889..a6ca0e4 100644
              clipping: Cell::new(false),
              marking: Cell::new(false),
 @@ -3606,6 +3693,9 @@ fn new_editor(
-
+ 
  impl Drop for InputState {
      fn drop(&mut self) {
 +        if let Editor::Sensitive(field) = self.editor.get_mut() {
@@ -2524,11 +2533,11 @@ index c6bf889..a6ca0e4 100644
 +    }
      input.clear_undo(&editor);
  }
-
+ 
 @@ -4357,9 +4456,84 @@ fn placeholder(
      }
  }
-
+ 
 +fn defer_focus(surface: &Surface, input: &Rc<InputState>, intent: PendingFocus) {
 +    let mut pending = surface.pending_sensitive_focus.borrow_mut();
 +    pending.retain(|weak| {
@@ -2635,7 +2644,7 @@ index c6bf889..a6ca0e4 100644
      });
  }
 @@ -4489,7 +4673,103 @@ fn surroundings(view: &NshView, bounds: Bounds<Points>, content: Bounds<Points>)
-
+ 
  fn set_hidden(input: &InputState, hidden: bool) {
      if input.pad.isHidden() != hidden {
 +        if let Editor::Sensitive(field) = &*input.editor.borrow() {
@@ -2737,7 +2746,7 @@ index c6bf889..a6ca0e4 100644
 +        }
      }
  }
-
+ 
 @@ -4550,6 +4830,7 @@ fn place(view: &NshView, input: &InputState) {
      }
      let editor = input.editor.borrow();
@@ -2746,7 +2755,7 @@ index c6bf889..a6ca0e4 100644
          Editor::Line { field, .. } => {
              // One line, centered in the box as UIKit centers it; a box
              // shorter than the line grows around its center. The cell
-@@ -5056,21 +5337,46 @@ pub(crate) fn current_text(view: &NshView) -> Option<String> {
+@@ -5056,18 +5337,21 @@ pub(crate) fn current_text(view: &NshView) -> Option<String> {
  /// `InputValue`: JS's text, unless the user typed since JS saw `count`;
  /// during a composition it waits for the composition to end. True when it
  /// is dropped as stale now: a selection JS set with it is stale too.
@@ -2770,33 +2779,8 @@ index c6bf889..a6ca0e4 100644
 +    input.apply_value(text, count, stamp);
      stale
  }
-
-+/// What an app value does to the field.
-+#[derive(Debug, PartialEq, Eq)]
-+enum Fate {
-+    /// The field already shows the text: it takes the stamp and nothing else.
-+    Shown,
-+    /// The field shows the text from now on.
-+    Apply,
-+    /// The user typed since the app saw `count`: the field keeps its text and
-+    /// its stamp.
-+    Stale,
-+}
-+
-+fn fate(count: u32, typed: u32, equal: bool) -> Fate {
-+    if equal {
-+        Fate::Shown
-+    } else if count < typed {
-+        Fate::Stale
-+    } else {
-+        Fate::Apply
-+    }
-+}
-+
- /// The view's animated values changed (a frame of a native animation):
- /// applies an animated text color to the editor.
- pub(crate) fn animated(view: &NshView) {
-@@ -5084,6 +5390,7 @@ pub(crate) fn animated(view: &NshView) {
+ 
+@@ -5084,6 +5368,7 @@ pub(crate) fn animated(view: &NshView) {
      }
      let color = input.text_color();
      match &*input.editor.borrow() {
@@ -2804,7 +2788,7 @@ index c6bf889..a6ca0e4 100644
          Editor::Line { field, .. } => {
              field.setTextColor(Some(&color));
              match field.currentEditor() {
-@@ -5125,18 +5432,39 @@ pub(crate) fn accessibility_element(view: &NshView) -> Retained<NSView> {
+@@ -5125,18 +5410,39 @@ pub(crate) fn accessibility_element(view: &NshView) -> Retained<NSView> {
          .input
          .as_ref()
          .map(|i| i.editor.borrow().clone());
@@ -2827,7 +2811,7 @@ index c6bf889..a6ca0e4 100644
      }
 +    focus(view);
  }
-
+ 
  /// `focus()`.
  pub(crate) fn focus(view: &NshView) {
      let input = view.state().input.clone();
@@ -2848,8 +2832,8 @@ index c6bf889..a6ca0e4 100644
 +        focus_claimed(&surface, view);
      }
  }
-
-@@ -5144,6 +5472,7 @@ pub(crate) fn focus(view: &NshView) {
+ 
+@@ -5144,6 +5450,7 @@ pub(crate) fn focus(view: &NshView) {
  pub(crate) fn blur(view: &NshView) {
      let input = view.state().input.clone();
      if let Some(input) = input {
@@ -2857,7 +2841,7 @@ index c6bf889..a6ca0e4 100644
          input.cx.unfocus();
      }
  }
-@@ -5151,6 +5480,11 @@ pub(crate) fn blur(view: &NshView) {
+@@ -5151,6 +5458,11 @@ pub(crate) fn blur(view: &NshView) {
  /// Unfocuses whatever input of the surface has focus, in any of its
  /// windows (the main one and the app's own).
  pub(crate) fn blur_all(surface: &Rc<Surface>) {
@@ -2869,7 +2853,7 @@ index c6bf889..a6ca0e4 100644
      let roots = std::iter::once(surface.root.clone()).chain(crate::window::roots(surface));
      for root in roots {
          if let Some(window) = root.ns().window()
-@@ -5245,9 +5579,11 @@ pub(crate) fn editing_in(root: &NshView) -> bool {
+@@ -5245,9 +5557,11 @@ pub(crate) fn editing_in(root: &NshView) -> bool {
      else {
          return false;
      };
@@ -2882,9 +2866,9 @@ index c6bf889..a6ca0e4 100644
 +            .downcast_ref::<NSView>()
 +            .is_some_and(|v| crate::view::is_descendant(v, root))
  }
-
+ 
  /// Clips a replacement to the characters left by the selected range.
-@@ -5308,6 +5644,10 @@ pub(crate) fn paste(view: &NshView) {
+@@ -5308,6 +5622,10 @@ pub(crate) fn paste(view: &NshView) {
      let Some(input) = view.state().input.clone() else {
          return;
      };
@@ -2895,24 +2879,6 @@ index c6bf889..a6ca0e4 100644
      let Some(editor) = input.editor.borrow().editing() else {
          return;
      };
-@@ -5381,6 +5721,17 @@ fn input_text(string: &NSString, range: NSRange) -> String {
- mod tests {
-     use super::*;
-
-+    /// An app value the field already shows only takes its stamp, even when it is stale; one the
-+    /// user typed past is dropped; any other is shown.
-+    #[test]
-+    fn an_app_values_fate_follows_its_text_then_its_count() {
-+        assert_eq!(fate(0, 1, true), Fate::Shown);
-+        assert_eq!(fate(1, 1, true), Fate::Shown);
-+        assert_eq!(fate(0, 1, false), Fate::Stale);
-+        assert_eq!(fate(1, 1, false), Fate::Apply);
-+        assert_eq!(fate(2, 1, false), Fate::Apply);
-+    }
-+
-     #[test]
-     fn input_text_preserves_unicode_and_replaces_incomplete_surrogates() {
-         let string = NSString::from_str("a😀かな");
 diff --git a/src/text_input/sensitive.rs b/src/text_input/sensitive.rs
 new file mode 100644
 index 0000000..01e6046

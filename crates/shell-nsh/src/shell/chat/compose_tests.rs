@@ -1408,6 +1408,82 @@ mod picker {
     }
 
     #[test]
+    fn a_message_data_retention_failed_opens_the_boxs_picker_with_no_card() {
+        use kumochi_protocol::message::{
+            DeliveryProof, HistoryFailure, HistoryFailureCause, PageEventKind,
+        };
+
+        for (cause, opens) in [
+            (HistoryFailureCause::AnthropicRetention, true),
+            (HistoryFailureCause::AnthropicCredit, false),
+        ] {
+            let failure = HistoryFailure {
+                cause,
+                delivery: DeliveryProof::NotAccepted,
+            };
+            for kind in [
+                PageEventKind::ConnectionFailed {
+                    failure,
+                    screen: None,
+                },
+                PageEventKind::Repeated {
+                    how: RepeatHow::AskAgain,
+                    failure: Some(failure),
+                    screen: None,
+                },
+            ] {
+                let mut opened = offered(choice("gpt-a", High, ChatGpt));
+                opened.stored(kind);
+                drop(opened.step());
+                assert_eq!(opened.shell.chat.card(), None);
+                let _ = opened.shell.native(
+                    NativeEvent::Chat(opened.visit.clone(), chat::Input::PickModel),
+                    Instant::now(),
+                );
+                let picker = opened.step().0.and_then(|c| c.chip.picker);
+                assert_eq!(picker.is_some(), opens, "{cause:?}");
+                assert_eq!(controls_of(&opened.controls), [], "opening picks nothing");
+            }
+        }
+    }
+
+    #[test]
+    fn a_tasks_message_data_retention_failed_opens_the_picker_on_the_tasks_own_choice() {
+        use kumochi_protocol::message::{
+            DeliveryProof, HistoryFailure, HistoryFailureCause, PageEventKind,
+        };
+
+        let mut opened = task_on(SavedChoice::Chosen(choice("opus", High, ClaudeCode)));
+        opened.shell.chat.fixture_task(
+            OWN,
+            vec![PageEvent {
+                id: EventId(1),
+                created_ms: 0,
+                run: None,
+                kind: PageEventKind::ConnectionFailed {
+                    failure: HistoryFailure {
+                        cause: HistoryFailureCause::AnthropicRetention,
+                        delivery: DeliveryProof::NotAccepted,
+                    },
+                    screen: None,
+                },
+                text: "my words".into(),
+                cut: false,
+            }],
+        );
+        let _ = opened.shell.native(
+            NativeEvent::Chat(opened.visit.clone(), chat::Input::PickModel),
+            Instant::now(),
+        );
+        let picker = opened.step().0.and_then(|c| c.chip.picker);
+        let picker = picker.expect("the box's picker opens");
+        assert!(
+            picker.default.is_some(),
+            "only a chat's own offers the default"
+        );
+    }
+
+    #[test]
     fn leaving_the_chat_closes_the_picker() {
         let mut opened = offered(choice("gpt-a", High, ChatGpt));
         opened.ask(Input::Pick(PickInput::Open));

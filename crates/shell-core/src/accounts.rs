@@ -117,6 +117,7 @@ impl Accounts {
             | ErrorKey::AnthropicRateLimited
             | ErrorKey::AnthropicCredit
             | ErrorKey::AnthropicAnswerLimit
+            | ErrorKey::AnthropicRetention
             | ErrorKey::ClaudeCodeNotFound
             | ErrorKey::ClaudeCodeUnsupported
             | ErrorKey::ClaudeCodeSignedOut
