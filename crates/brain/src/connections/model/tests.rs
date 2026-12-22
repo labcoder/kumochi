@@ -772,11 +772,11 @@ async fn a_host_that_refuses_or_closes_before_any_write_is_unreachable() {
     impl Connect for Host {
         type Io = DuplexStream;
 
-        async fn connect(&self) -> io::Result<DuplexStream> {
-            match self {
+        fn connect(&self) -> impl Future<Output = io::Result<DuplexStream>> + Send {
+            std::future::ready(match self {
                 Self::Refuses => Err(io::ErrorKind::ConnectionRefused.into()),
                 Self::Closes => Ok(tokio::io::duplex(1 << 20).0),
-            }
+            })
         }
     }
 
