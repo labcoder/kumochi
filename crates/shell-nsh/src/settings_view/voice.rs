@@ -20,8 +20,8 @@ use super::super::shell::voice_settings::{
 use super::{Mode, line};
 use crate::platform::{Aids as _, Os};
 use crate::ui::button::{Kind, action, action_button, compact, wrap_label};
-use crate::ui::dropdown::dropdown;
-use crate::ui::setting::{action_strip, row, title};
+use crate::ui::dropdown::{dropdown, fitting_dropdown};
+use crate::ui::setting::{Placement, action_strip, row, row_with_placement, title};
 use crate::ui::switch::switch;
 use crate::ui::text::caption;
 use crate::words::catalog;
@@ -377,9 +377,10 @@ fn preview(
         move || screen.with(|s| s.voice.as_ref().is_none_or(|v| !v.talking_back.supported)),
         |_| {},
     );
-    row(
+    row_with_placement(
         local(Text::VoiceKumo),
         line(move || status().0.failed.then(|| local(Text::VoicePreviewFailed))),
+        Placement::LargeText,
         |_| view().flex_row().gap(px(8.0)).child(play).child(voice),
     )
 }
@@ -480,7 +481,7 @@ fn microphone(
                     .chain(devices.iter().map(|device| device.name.clone()))
                     .collect();
                 let ids: Vec<_> = devices.iter().map(|device| device.id.clone()).collect();
-                dropdown(
+                fitting_dropdown(
                     label.clone(),
                     titles,
                     Some(local(Text::SettingsChoose)),
@@ -513,7 +514,13 @@ fn microphone(
             _ => view().into_element(),
         })
     };
-    row(local(Text::VoiceMicrophone), notes, control).style_when(
+    row_with_placement(
+        local(Text::VoiceMicrophone),
+        notes,
+        Placement::Compact,
+        control,
+    )
+    .style_when(
         move || mode == Mode::Welcome && font_scale() > 1.0,
         |style| style.flex_col().items_stretch().gap(px(8.0)),
     )
@@ -703,7 +710,7 @@ fn idle(screen: Signal<Screen>, press: impl Fn(VoicePress) + Clone + 'static) ->
             (!read().read_only).then(|| local(Text::VoiceFreeMemoryHelp))
         }))
         .child(line(move || feedback(&read())));
-    row(label.clone(), notes, |notes| {
+    row_with_placement(label.clone(), notes, Placement::LargeText, |notes| {
         dropdown(
             label,
             STT_UNLOAD_OPTIONS
@@ -1099,20 +1106,176 @@ mod tests {
         }
     }
 
-    /// The Voice page over `voice`, as Settings shows it.
+    #[derive(Clone, PartialEq, nsh_core::element::Props)]
+    struct PageProps {
+        welcome: bool,
+        selected_mic: Option<String>,
+    }
+
     struct Page;
 
     impl Component for Page {
-        type Props = ();
+        type Props = PageProps;
         type Event = NoEvent;
 
-        fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+        fn view(props: PageProps, _: Scope<NoEvent>) -> impl IntoElement {
+            let mut voice = VoiceDisplay::installed([670_478_772, 65_051_089]);
+            if let Some(name) = props.selected_mic {
+                let Observation::Available { devices, .. } = &mut voice.microphone.observed else {
+                    panic!("the fixture microphone is available");
+                };
+                let device = &mut Arc::make_mut(devices)[0];
+                device.name = name;
+                voice.microphone.selected = Some(device.id.clone());
+            }
             let screen = signal(Screen {
                 appearance_generation: Some(1),
-                voice: Some(Arc::new(VoiceDisplay::installed([670_478_772, 65_051_089]))),
+                voice: Some(Arc::new(voice)),
                 ..Screen::default()
             });
-            content(screen, |_| {}, Mode::Settings)
+            let mode = if props.welcome {
+                Mode::Welcome
+            } else {
+                Mode::Settings
+            };
+            content(screen, |_| {}, mode)
+        }
+    }
+
+    fn mounted_voice(
+        props: PageProps,
+        (width, font_scale, rtl): (f32, f32, bool),
+    ) -> (Core<ApproxTextEngine>, Vec<MountItem>) {
+        let window = Size::new(Points(width), Points(656.0));
+        let mut core = Core::new(ApproxTextEngine, window);
+        core.set_tokens(tokens::tokens().expect("the theme reads"));
+        core.set_font_scale(font_scale);
+        core.set_environment(nsh_core::element::Environment {
+            window,
+            font_scale,
+            rtl,
+            ..Default::default()
+        });
+        core.mount_root(&Root::new::<Page>(move || props.clone()));
+        let mut items = core.commit().expect("the Voice rows mounted").items;
+        core.run_component_tasks();
+        items.extend(core.commit().map_or_default(|batch| batch.items));
+        (core, items)
+    }
+
+    fn bounds(core: &Core<ApproxTextEngine>, id: u32) -> nsh_core::Bounds<Points> {
+        let node = core.measure(id).expect("the control is laid out");
+        nsh_core::Bounds::new(node.page, node.frame.size)
+    }
+
+    #[test]
+    fn a_long_microphone_name_keeps_its_arrow_and_full_accessible_value() {
+        use nsh_core::{EllipsizeMode, EventKind, EventPayload, PressEvent};
+
+        const NAME: &str = "Headset Microphone (Realtek High Definition Audio)";
+        for (welcome, narrow) in [(true, 304.0), (false, 332.0)] {
+            for (width, scale) in [(384.0, 1.0), (384.0, 1.25), (narrow, 2.25)] {
+                for rtl in [false, true] {
+                    let (mut core, items) = mounted_voice(
+                        PageProps {
+                            welcome,
+                            selected_mic: Some(NAME.into()),
+                        },
+                        (width, scale, rtl),
+                    );
+                    let (trigger, spoken) = control(&items, &local(Text::VoiceMicrophone));
+                    assert_eq!(
+                        spoken
+                            .value
+                            .as_ref()
+                            .and_then(|value| value.text.as_deref()),
+                        Some(NAME)
+                    );
+                    let button = bounds(&core, trigger);
+                    let label = text_id(&items, NAME);
+                    let arrow = items
+                        .iter()
+                        .find_map(|item| match item {
+                            MountItem::Text { id, text, .. }
+                                if &*text.text == "▾" && parent(&items, *id) == Some(trigger) =>
+                            {
+                                Some(bounds(&core, *id))
+                            }
+                            _ => None,
+                        })
+                        .expect("the microphone trigger has an arrow");
+                    assert!(
+                        button.origin.x >= Points::ZERO
+                            && button.right() <= Points(width)
+                            && arrow.origin.x >= button.origin.x
+                            && arrow.right() <= button.right()
+                            && arrow.size.width > Points::ZERO,
+                        "{}× rtl={rtl}: trigger {button:?}, arrow {arrow:?} in {width}pt",
+                        scale
+                    );
+                    let selected = bounds(&core, label);
+                    assert!(
+                        selected.origin.x >= button.origin.x && selected.right() <= button.right()
+                    );
+                    assert!(
+                        if rtl {
+                            selected.origin.x >= arrow.right()
+                        } else {
+                            selected.right() <= arrow.origin.x
+                        },
+                        "the name and arrow do not overlap: {selected:?}, {arrow:?}"
+                    );
+                    assert!(items.iter().any(|item| matches!(item,
+                        MountItem::Text { id, text, .. } if *id == label
+                            && text.max_lines == 1 && text.ellipsize == EllipsizeMode::Tail
+                    )));
+
+                    assert!(core.component_event(
+                        trigger,
+                        EventKind::Press,
+                        &EventPayload::Press(PressEvent::default()),
+                    ));
+                    core.run_component_tasks();
+                    let opened = core.commit().expect("opening mounts the list").items;
+                    assert!(opened.iter().any(|item| matches!(item,
+                        MountItem::Text { text, .. } if &*text.text == NAME && text.max_lines == 0
+                    )));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn voice_labels_stack_only_when_their_controls_need_the_room() {
+        for (width, scale, stacked) in [
+            (304.0, 1.0, false),
+            (304.0, 2.25, true),
+            (584.0, 2.25, false),
+        ] {
+            for rtl in [false, true] {
+                let (core, items) = mounted_voice(
+                    PageProps {
+                        welcome: true,
+                        selected_mic: Some("USB".into()),
+                    },
+                    (width, scale, rtl),
+                );
+                for name in [Text::VoiceKumo, Text::VoiceFreeMemory] {
+                    let label = bounds(&core, text_id(&items, &local(name)));
+                    let trigger = bounds(&core, control(&items, &local(name)).0);
+                    if stacked {
+                        assert!(
+                            label.bottom() <= trigger.origin.y && label.size.width >= Points(160.0),
+                            "{name:?} needs a full line above its picker: {label:?}, {trigger:?}"
+                        );
+                    } else {
+                        assert!(
+                            label.origin.y < trigger.bottom() && trigger.origin.y < label.bottom(),
+                            "{name:?} should stay beside its picker at {width}pt and {scale}×"
+                        );
+                    }
+                }
+            }
         }
     }
 
@@ -1259,12 +1422,13 @@ mod tests {
 
     #[test]
     fn a_model_row_says_what_it_does_its_status_and_size_and_names_the_model_to_screen_readers() {
-        let mut core = Core::new(ApproxTextEngine, Size::new(Points(584.0), Points(656.0)));
-        core.set_tokens(tokens::tokens().expect("the theme reads"));
-        core.mount_root(&Root::new::<Page>(|| ()));
-        let mut items = core.commit().map_or_default(|batch| batch.items);
-        core.run_component_tasks();
-        items.extend(core.commit().map_or_default(|batch| batch.items));
+        let (_, items) = mounted_voice(
+            PageProps {
+                welcome: false,
+                selected_mic: None,
+            },
+            (584.0, 1.0, false),
+        );
         let description = |words: &str| {
             let id = text_id(&items, words);
             items.iter().rev().find_map(|item| match item {

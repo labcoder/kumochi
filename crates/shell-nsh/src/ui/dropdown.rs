@@ -3,6 +3,7 @@
 
 use nsh_base::{SelectElement, SelectItem, SelectValue, select, theme};
 use nsh_core::element::{Accessible, ParentElement, Prop, SharedString, Styled, px, text, view};
+use nsh_core::geometry::relative;
 
 use super::control::{clear, pressable_view};
 use super::theme::{Size, length};
@@ -17,6 +18,29 @@ pub(crate) fn dropdown(
     chosen: impl Fn() -> Option<usize> + Clone + 'static,
     disabled: impl Fn() -> bool + Clone + 'static,
     choose: impl Fn(usize) + 'static,
+) -> SelectElement {
+    picker(label, titles, placeholder, chosen, disabled, choose, false)
+}
+
+pub(crate) fn fitting_dropdown(
+    label: String,
+    titles: Vec<String>,
+    placeholder: impl Into<Prop<Option<String>>>,
+    chosen: impl Fn() -> Option<usize> + Clone + 'static,
+    disabled: impl Fn() -> bool + Clone + 'static,
+    choose: impl Fn(usize) + 'static,
+) -> SelectElement {
+    picker(label, titles, placeholder, chosen, disabled, choose, true)
+}
+
+fn picker(
+    label: String,
+    titles: Vec<String>,
+    placeholder: impl Into<Prop<Option<String>>>,
+    chosen: impl Fn() -> Option<usize> + Clone + 'static,
+    disabled: impl Fn() -> bool + Clone + 'static,
+    choose: impl Fn(usize) + 'static,
+    fit: bool,
 ) -> SelectElement {
     let placeholder = placeholder.into();
     let items: Vec<_> = titles
@@ -35,6 +59,10 @@ pub(crate) fn dropdown(
         }
     };
     select()
+        .style_when(
+            move || fit,
+            |style| style.min_w(px(0.0)).max_w(relative(1.0)),
+        )
         .items(items)
         .value(move || {
             SelectValue::from(value().map(|place| SharedString::from(place.to_string())))
@@ -78,10 +106,15 @@ pub(crate) fn dropdown(
                     })
                     .text_size(|| px(length(Size::TextBody, 14.0)))
                     .line_height(|| px(length(Size::LeadingBody, 20.0)))
+                    .style_when(
+                        move || fit,
+                        |style| style.flex_shrink(1.0).min_w(px(0.0)).truncate(),
+                    )
                     .text_color(ink),
                 )
                 .child(
                     text("▾")
+                        .style_when(move || fit, Styled::flex_shrink_0)
                         .accessibility_elements_hidden(true)
                         .text_size(px(10.0))
                         .text_color(|| theme().muted_foreground),
