@@ -4,7 +4,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, mpsc};
 use std::time::{Duration, Instant};
 
-use super::{End, Fit, INPUT_CAP, Refusal, SealError, exchange, seal_in_worker};
+use super::{End, Fit, INPUT_CAP, Refusal, SealError, SealWorker, exchange, seal_in_worker};
+use crate::attach::SealCancel;
+use crate::attach::cancel::Stop;
 
 /// A whole sealed reply: a 1×1 image of two bytes.
 const SEALED: [u8; 15] = [0, 1, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 0xFF, 0xD8];
@@ -47,6 +49,16 @@ struct Run {
 /// Runs the exchange against a worker that has written its reply and, if it `closes`, closed
 /// its stdout, failing if the call hasn't returned in 10 s.
 fn run(worker: Worker, input: usize, within: Duration) -> Run {
+    run_cancelled(worker, input, within, None)
+}
+
+/// [`run`], cancelled after `cancelled` when there is one.
+fn run_cancelled(
+    worker: Worker,
+    input: usize,
+    within: Duration,
+    cancelled: Option<Duration>,
+) -> Run {
     let Worker {
         reply,
         closes,
@@ -64,9 +76,20 @@ fn run(worker: Worker, input: usize, within: Duration) -> Run {
     };
     let (sent, outcome) = mpsc::channel();
     let started = Instant::now();
+    let stop = Stop {
+        deadline: started + within,
+        cancel: SealCancel::new(),
+    };
+    if let Some(wait) = cancelled {
+        let cancel = stop.cancel.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(wait);
+            cancel.cancel();
+        });
+    }
     std::thread::spawn(move || {
         let input = vec![7; input];
-        let result = exchange(stdin, stdout, &fake, Fit::Default, &input, started + within);
+        let result = exchange(stdin, stdout, &fake, Fit::Default, &input, &stop);
         let result = result.map(|sealed| sealed.size());
         sent.send((result, fake.ended.load(Ordering::SeqCst)))
             .expect("the test waits");
@@ -127,6 +150,22 @@ fn a_silent_worker_is_ended_at_the_deadline() {
 }
 
 #[test]
+fn a_cancel_ends_a_silent_worker_at_once() {
+    let run = run_cancelled(
+        Worker {
+            reply: &[],
+            closes: false,
+            exits: false,
+        },
+        LARGE,
+        Duration::from_secs(30),
+        Some(Duration::from_millis(50)),
+    );
+    assert_eq!((run.result, run.ended), (Err(SealError::Cancelled), true));
+    assert!(run.took < Duration::from_secs(5), "{:?}", run.took);
+}
+
+#[test]
 fn a_worker_that_lingers_after_its_reply_is_ended() {
     let run = run(
         Worker {
@@ -157,20 +196,62 @@ fn a_worker_that_exits_after_its_reply_is_left_alone() {
 #[test]
 fn an_input_over_the_cap_is_refused_before_any_worker_starts() {
     let deadline = Instant::now() + Duration::from_secs(5);
-    let missing = Path::new("no such worker");
-    let sealed = seal_in_worker(missing, Fit::Default, &vec![0; INPUT_CAP + 1], deadline);
+    let profile = format!("KumochiTest.{}.over-cap", std::process::id());
+    let missing = SealWorker::in_profile(Path::new("no such worker"), &profile);
+    let cancel = SealCancel::new();
+    let sealed = seal_in_worker(
+        missing,
+        Fit::Default,
+        &vec![0; INPUT_CAP + 1],
+        deadline,
+        &cancel,
+    );
     assert_eq!(
         sealed.map(drop),
         Err(SealError::Refused(Refusal::InputTooLarge))
     );
-    let at_cap = seal_in_worker(missing, Fit::Default, &vec![0; INPUT_CAP], deadline);
+    let at_cap = seal_in_worker(
+        missing,
+        Fit::Default,
+        &vec![0; INPUT_CAP],
+        deadline,
+        &cancel,
+    );
+    #[cfg(windows)]
+    kumochi_process::Container::delete(&profile).expect("the test's profile is deleted");
     assert_eq!(at_cap.map(drop), Err(SealError::Unavailable));
+}
+
+#[test]
+fn a_seal_out_of_time_or_cancelled_starts_no_worker() {
+    let profile = format!("KumochiTest.{}.never-started", std::process::id());
+    let worker = SealWorker::in_profile(Path::new("no such worker"), &profile);
+    let late = seal_in_worker(
+        worker,
+        Fit::Default,
+        b"x",
+        Instant::now(),
+        &SealCancel::new(),
+    );
+    assert_eq!(late.map(drop), Err(SealError::TimedOut));
+    let cancel = SealCancel::new();
+    cancel.cancel();
+    let soon = Instant::now() + Duration::from_secs(5);
+    let cancelled = seal_in_worker(worker, Fit::Default, b"x", soon, &cancel);
+    assert_eq!(cancelled.map(drop), Err(SealError::Cancelled));
 }
 
 #[cfg(not(windows))]
 #[test]
 fn sealing_fails_closed_without_a_contained_worker() {
     let deadline = Instant::now() + Duration::from_secs(5);
-    let sealed = seal_in_worker(Path::new("kumochid"), Fit::Default, b"\x89PNG", deadline);
+    let worker = SealWorker::in_profile(Path::new("kumochid"), "KumochiTest.never-started");
+    let sealed = seal_in_worker(
+        worker,
+        Fit::Default,
+        b"\x89PNG",
+        deadline,
+        &SealCancel::new(),
+    );
     assert_eq!(sealed.map(drop), Err(SealError::Unavailable));
 }

@@ -1795,7 +1795,7 @@ impl Store {
         loop {
             let fresh = Output {
                 effects: out.effects[seen..].to_vec(),
-                calls: Vec::new(),
+                ..Output::default()
             };
             seen = out.effects.len();
             if fresh.effects.is_empty() {
@@ -3491,7 +3491,7 @@ fn a_failed_cut_write_is_owed_and_holds_back_later_writes() {
 
     let retried = Output {
         effects: drawing.retry(),
-        calls: Vec::new(),
+        ..Output::default()
     };
     assert_eq!(trace(&retried), ["write cut 1@2:1"]);
     assert!(!drawing.needs_retry());

@@ -805,7 +805,7 @@ fn watch_platform(
         Os::wire(route.clone());
         Os::watch_cleanup(reports);
         let backdrop = Os::backdrop_start(route.clone());
-        Os::fullscreen_start();
+        Os::fullscreen_start(&route);
         // The mouse worker makes its window on its own thread, and a start before that refuses.
         Os::screen_prepare(&route);
         if let Some(link) = link {

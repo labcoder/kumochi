@@ -783,7 +783,7 @@ fn a_screen_call_waiting_on_its_lookup_its_layout_or_its_write_when_sharing_goes
                     &mut both,
                     Output {
                         effects: off.effects.clone(),
-                        calls: Vec::new(),
+                        ..Output::default()
                     },
                 );
                 (off, store.settle(&mut drawing, both))
@@ -824,7 +824,7 @@ fn a_held_screen_scene_s_step_being_written_when_sharing_goes_off_shows_nothing(
         &mut both,
         Output {
             effects: off.effects.clone(),
-            calls: Vec::new(),
+            ..Output::default()
         },
     );
     let settled = store.settle(&mut drawing, both);
@@ -973,7 +973,7 @@ fn a_skipped_scene_s_step_being_written_settles_into_its_one_result_and_shows_no
                 &mut both,
                 Output {
                     effects: out.effects.clone(),
-                    calls: Vec::new(),
+                    ..Output::default()
                 },
             );
         }

@@ -403,10 +403,11 @@ pub(crate) trait Watch {
     /// Ends the screen watch.
     fn screen_shutdown();
 
-    /// Starts watching for fullscreen on the primary display.
-    fn fullscreen_start();
+    /// Starts watching the window in front: which app it belongs to, and whether it's fullscreen on
+    /// the primary display.
+    fn fullscreen_start(route: &Sender<NativeEvent>);
 
-    /// Stops watching for fullscreen.
+    /// Stops watching the window in front.
     fn fullscreen_stop() -> Option<Self::Summary>;
 
     /// Tells `route` the richest backdrop the system can draw, now and at each change.
