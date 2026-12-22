@@ -4656,6 +4656,8 @@ the pinned source tree with the patches applied, as above; the backends' run in 
 input step.
 
 For a conditional composer write, `StampedValue::stage` opts into `Input::on_input_write`.
+If the input is offscreen and has no native view yet, its first mount carries the pending
+stage and the edit count from when the write was requested.
 The field either shows that exact stamp or rejects it; a value received during composition
 is rejected after the final edit and composition end. The view can cancel a stage up to the
 native claim, even when a mount or its result is in transit. Only the composer decides whether

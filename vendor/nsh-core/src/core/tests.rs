@@ -21815,6 +21815,59 @@ mod components {
     }
 
     #[test]
+    fn a_stage_waiting_offscreen_reaches_the_first_native_view() {
+        let mut c = core();
+        add(
+            &mut c,
+            2,
+            Tag::Scroll,
+            ROOT_ID,
+            &[("height", StyleValue::Number(100.0))],
+        );
+        apply(&mut c, child_view(4, 2, 3040.0, &[]));
+        apply(&mut c, child_view(6, 4, 3000.0, &[]));
+        add(
+            &mut c,
+            8,
+            Tag::Input,
+            4,
+            &[("height", StyleValue::Number(40.0))],
+        );
+        assert!(!created_in(&c.commit().unwrap()).contains(&8));
+        let stage = crate::InputStage::new(None);
+        c.apply(Op::SetProp {
+            id: 8,
+            prop: Prop::StampedValue(crate::StampedValue {
+                stamp: 5,
+                text: "new".into(),
+                stage: Some(stage.clone()),
+            }),
+        })
+        .unwrap();
+        c.commit();
+        c.set_scroll_offset(2, point(Points::ZERO, Points(2940.0)), 0);
+        let batch = c.commit().unwrap();
+        assert!(created_in(&batch).contains(&8));
+        let values: Vec<_> = batch
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                MountItem::InputValue {
+                    id: 8,
+                    text,
+                    count,
+                    stamp,
+                    stage,
+                } => Some((text.as_str(), *count, *stamp, stage.as_ref())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(values, [("new", 0, 5, Some(&stage))]);
+        assert!(values[0].3.unwrap().claim());
+        assert!(stage.cancel());
+    }
+
+    #[test]
     fn a_stage_compares_against_the_edits_seen_when_requested() {
         let mut c = core();
         add(&mut c, 2, Tag::Input, ROOT_ID, &[]);

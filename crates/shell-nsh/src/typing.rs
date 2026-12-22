@@ -3128,13 +3128,15 @@ mod tests {
                 .payload()
             )
         );
+        let accepted = std::rc::Rc::new(std::cell::Cell::new(None));
+        let result = std::rc::Rc::clone(&accepted);
         step(
             &mut core,
             Box::new(move |_, _, editor| {
-                assert_eq!(editor.stamp(), next);
-                assert_eq!(editor.draft.get_untracked(), "😀日本!");
+                result.set(Some((editor.stamp(), editor.draft.get_untracked())));
             }),
         );
+        assert_eq!(accepted.take(), Some((next, "😀日本!".into())));
     }
 
     /// An empty draft taking over the same field is a write of its own: the field is sent the

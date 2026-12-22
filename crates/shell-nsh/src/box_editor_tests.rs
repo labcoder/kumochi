@@ -945,6 +945,105 @@ fn leaving_settles_a_native_write_once_even_before_its_result_arrives() {
 }
 
 #[test]
+fn a_clear_rejected_after_an_edit_or_cancelled_mark_is_decided_again() {
+    for suffix in ["日本", ""] {
+        let runtime = Runtime::default();
+        let _entered = runtime.enter();
+        let mut desk = Desk::new();
+        let field = desk.mount();
+        desk.show(field, 0);
+        field.delivery.with(|d| d.bound = true);
+        assert!(field.edited("sent"));
+        field.press(Seen::default());
+        desk.settle();
+        let Pressed::Send(permit) = desk.decide(Admission::Proceed) else {
+            panic!()
+        };
+        let write = desk.custody.sent(permit, 1, "sent".into()).clear.unwrap();
+        let shown = field.stamp();
+        desk.editors.told(BoxTold::Clear {
+            write,
+            sent: "sent".into(),
+        });
+        let first = field.value()();
+        assert_eq!(first.text, "");
+        field.press(Seen::default());
+        assert!(desk.posted.borrow().is_empty());
+        if suffix.is_empty() {
+            field.begin_composition();
+            assert!(!field.end_composition());
+        } else {
+            assert!(field.native_edit(&nsh_core::StampedEdit {
+                text: format!("sent{suffix}"),
+                stamp: shown,
+            }));
+        }
+        assert!(!first.stage.unwrap().claim());
+        assert!(!field.delivered(nsh_core::InputWrite {
+            stamp: first.stamp,
+            shown: false,
+        }));
+        assert!(desk.posted.borrow().is_empty());
+        let retry = field.value()();
+        assert_eq!(retry.stamp, first.stamp + 1);
+        assert_eq!(retry.text, suffix);
+        assert!(retry.stage.unwrap().claim());
+        field.delivered(nsh_core::InputWrite {
+            stamp: retry.stamp,
+            shown: true,
+        });
+        assert_eq!(field.draft.get_untracked(), suffix);
+        assert!(matches!(
+            desk.posted.borrow().as_slice(),
+            [BoxInput::Answered {
+                answer: Answer::Applied(_),
+                ..
+            }]
+        ));
+        if !suffix.is_empty() {
+            desk.settle();
+            field.press(Seen::default());
+            assert!(matches!(
+                desk.posted.borrow().as_slice(),
+                [BoxInput::Press { words, .. }] if words == suffix
+            ));
+        }
+    }
+}
+
+#[test]
+fn leaving_before_a_late_join_is_shown_keeps_the_late_version_for_restore() {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let mut desk = Desk::new();
+    let dock = desk.mount();
+    desk.show(dock, 0);
+    assert!(dock.edited("abc"));
+    let window = desk.mount();
+    desk.show(window, 1);
+    window.delivery.with(|d| d.bound = true);
+    assert!(window.edited("abcx"));
+    assert!(!dock.edited("abc!"));
+    desk.settle();
+    let proposal = window.value()();
+    assert_eq!(proposal.text, "abcx!");
+    window.leave();
+    assert!(!proposal.stage.unwrap().claim());
+    desk.settle();
+    assert_eq!(desk.custody.held(SlotKey::Kumo), Some(Why::NotSent));
+    desk.show(dock, 0);
+    assert_eq!(dock.draft.get_untracked(), "abcx");
+    assert_eq!(
+        desk.custody
+            .restore(dock.at.get().unwrap(), "abcx")
+            .unwrap()
+            .words
+            .as_str(),
+        "abc!\n\nabcx"
+    );
+}
+
+#[test]
 fn a_link_loss_does_not_answer_a_clear_in_place_of_the_field() {
     let runtime = Runtime::default();
     let _entered = runtime.enter();

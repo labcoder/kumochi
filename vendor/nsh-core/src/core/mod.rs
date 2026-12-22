@@ -11393,9 +11393,7 @@ impl<M: TextEngine> Core<M> {
             input.content = None;
             flags |= dirty::INPUT;
             // A new input shows a stamped value's stamp even while its text is empty.
-            if (!input.value.is_empty() || input.stamp != 0)
-                && input.stage.as_ref().is_none_or(|(stage, _)| stage.shown())
-            {
+            if !input.value.is_empty() || input.stamp != 0 {
                 flags |= dirty::INPUT_VALUE;
             }
         }
