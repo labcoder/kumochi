@@ -5241,8 +5241,8 @@ mod tests {
     }
 
     /// What RichEdit draws for selected text: the field's own pair, exactly,
-    /// and the system's while a contrast theme is on, back again once
-    /// Windows tells of its end.
+    /// and the system's while a contrast theme is on, by the real setting
+    /// again once Windows tells of a change.
     #[test]
     fn an_explicit_selection_color_draws_as_set_until_a_contrast_theme() {
         use windows::Win32::Graphics::Gdi::{COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT, GetSysColor};
@@ -5278,6 +5278,7 @@ mod tests {
         };
         let ink = colorref(cfg.style.color);
         let own = (colorref(Color(0x6659_e9ff)), true);
+        let real = crate::system::high_contrast();
         crate::system::simulate_high_contrast(false);
         assert_eq!(drawn(ink), own);
 
@@ -5289,11 +5290,17 @@ mod tests {
                 GetSysColor(COLOR_HIGHLIGHTTEXT),
             )
         };
-        assert_eq!(drawn(COLORREF(text)), (COLORREF(back), true));
+        let system = (COLORREF(back), true);
+        assert_eq!(drawn(COLORREF(text)), system);
 
-        // The test's own system has no contrast theme on.
+        crate::system::simulate_high_contrast(!real);
         crate::system::settings_changed(&surface);
-        assert_eq!(drawn(ink), own);
+        let (ink, pair) = if real {
+            (COLORREF(text), system)
+        } else {
+            (ink, own)
+        };
+        assert_eq!(drawn(ink), pair);
     }
 
     #[test]

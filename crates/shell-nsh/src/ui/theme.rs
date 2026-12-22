@@ -585,6 +585,10 @@ pub(crate) mod tests {
     fn selected_text_reads_and_its_selection_shows_in_every_field_of_both_looks() {
         for look in [Look::Day, Look::Dusk] {
             let (config, color, grounds) = empty_field(look);
+            if !Os::THEMED_SELECTION {
+                assert_eq!(config.selection_color, None, "{look:?}: the system's own");
+                continue;
+            }
             let fill = config
                 .selection_color
                 .expect("a field paints the theme's selection");
