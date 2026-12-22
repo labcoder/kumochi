@@ -460,7 +460,8 @@ mod ingress {
     #[test]
     fn a_silent_drawing_prefix_is_named_without_the_audible_suffix() {
         let mut runs = Runs::for_chat_history();
-        let line = "猫".repeat(341) + "é";
+        let mut line = "猫".repeat(341);
+        line.push('é');
         for message in [
             DataToShell::ReplySpeech {
                 run: RUN,
@@ -508,7 +509,7 @@ mod ingress {
         runs.speech_stopped(RUN);
         assert!(!runs.shown().unwrap().pacing.paced());
         assert_eq!(shown(&runs).len(), 1030);
-        assert_eq!(named, [0..1025]);
+        assert_eq!(named, std::slice::from_ref(&(0..1025)));
     }
 
     #[test]
@@ -571,7 +572,10 @@ mod ingress {
         let view = runs.shown().unwrap();
         assert!(view.pacing.paced());
         assert_eq!(view.part(0).0, format!("Café{line}\n\nGo."));
-        assert_eq!(view.unspoken(0).collect::<Vec<_>>(), [5..1037]);
+        assert_eq!(
+            view.unspoken(0).collect::<Vec<_>>(),
+            std::slice::from_ref(&(5..1037))
+        );
     }
 
     #[test]
@@ -629,7 +633,10 @@ mod ingress {
         assert!(view.pacing.paced());
         assert_eq!(view.part(1), ("é", true));
         assert_eq!(view.unspoken(0).next(), None);
-        assert_eq!(view.unspoken(1).collect::<Vec<_>>(), [0..2]);
+        assert_eq!(
+            view.unspoken(1).collect::<Vec<_>>(),
+            std::slice::from_ref(&(0..2))
+        );
     }
 
     #[test]

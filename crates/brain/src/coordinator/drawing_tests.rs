@@ -585,9 +585,9 @@ fn an_unspoken_say_between_closed_text_and_a_held_reply_is_one_paragraph() {
 fn only_the_unassigned_drawing_line_has_a_range_hint_in_plain_narration() {
     use kumochi_protocol::message::Narration;
 
-    let scratch = Scratch::new("plain-drawing-say-range");
-    let mut store = open(&scratch);
     for (suffix, expected) in [("x", Vec::new()), ("é", vec![(0, 1025)])] {
+        let scratch = Scratch::new("plain-drawing-say-range");
+        let mut store = open(&scratch);
         let mut core = super::fresh();
         core.register_queued_output(24_000, OutputGeneration(1), Narration::Plain)
             .unwrap();
@@ -599,7 +599,8 @@ fn only_the_unassigned_drawing_line_has_a_range_hint_in_plain_narration() {
         })
         .unwrap();
         super::admit(&mut core, R);
-        let line = "猫".repeat(341) + suffix;
+        let mut line = "猫".repeat(341);
+        line.push_str(suffix);
         let write = step_pending(
             &mut core,
             &mut store,
