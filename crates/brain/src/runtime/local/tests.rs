@@ -19,6 +19,8 @@ use crate::runtime::account::Event;
 use crate::test_support::{self, Scratch};
 
 const LLAMA: &[u8] = include_bytes!("../../../fixtures/local/llama-server-b12774-models.http");
+const LLAMA_VISION: &[u8] =
+    include_bytes!("../../../fixtures/local/llama-server-b12774-vision-models.http");
 /// How long a test waits to be sure something didn't happen.
 const QUIET: Duration = Duration::from_millis(200);
 /// The most a test waits, so a regression fails rather than hangs.
@@ -47,6 +49,10 @@ async fn refusing() -> LoopbackEndpoint {
 /// Answers each of `times` connections with the recorded llama-server list, then closes every
 /// later one unanswered.
 fn serve(listener: TcpListener, times: usize) {
+    serve_list(listener, LLAMA, times);
+}
+
+fn serve_list(listener: TcpListener, list: &'static [u8], times: usize) {
     tokio::spawn(async move {
         for _ in 0..times {
             let (mut stream, _) = listener.accept().await.expect("accept");
@@ -57,7 +63,7 @@ fn serve(listener: TcpListener, times: usize) {
                 assert_ne!(read, 0, "the request ended early");
                 request.extend_from_slice(&chunk[..read]);
             }
-            stream.write_all(LLAMA).await.expect("write");
+            stream.write_all(list).await.expect("write");
         }
         while let Ok((stream, _)) = listener.accept().await {
             drop(stream);
@@ -235,6 +241,65 @@ async fn a_local_model_takes_pictures_only_as_its_saver_and_its_list_allow() {
         settle(&mut brain).await;
     }
     assert_eq!(now(&brain), ready(6));
+    brain.close().await;
+}
+
+/// A brain whose settings name `endpoint` as the saved server, under tag 7, taking pictures.
+fn with_saved(scratch: &Scratch, endpoint: LoopbackEndpoint) -> Brain {
+    std::fs::create_dir_all(scratch.dir()).expect("folder");
+    std::fs::write(
+        scratch.dir().join(kumochi_protocol::constants::CONFIG_FILE),
+        format!(
+            "[local_server]\nendpoint = \"{endpoint}\"\nmodel = \"local-model\"\ntag = \"7\"\n\
+             pictures = {{ endpoint = \"{endpoint}\", model = \"local-model\" }}\n"
+        ),
+    )
+    .expect("written");
+    test_support::brain(scratch, "")
+}
+
+/// While the switch is off, a brain that starts with a saved server never contacts it.
+#[tokio::test]
+async fn a_saved_server_is_never_contacted_while_switched_off() {
+    let scratch = Scratch::new("local-saved-off");
+    let (listener, endpoint) = bound().await;
+    let brain = with_saved(&scratch, endpoint);
+    assert_eq!(
+        now(&brain),
+        Availability::Unavailable(ErrorKey::LocalOff.into())
+    );
+    assert!(brain.local.check.is_none());
+    assert!(timeout(QUIET, listener.accept()).await.is_err());
+    brain.close().await;
+}
+
+/// The saved address is asked for the saved model, which then serves under the saved tag with the
+/// saved yes to pictures.
+#[tokio::test]
+async fn a_saved_server_is_checked_as_it_was_saved() {
+    let scratch = Scratch::new("local-saved-check");
+    let (listener, endpoint) = bound().await;
+    serve_list(listener, LLAMA_VISION, 1);
+    let mut brain = with_saved(&scratch, endpoint);
+    brain
+        .check_saved_server(|text| Ok(LoopbackEndpoint::for_tests(text)))
+        .expect("checking");
+    assert_eq!(now(&brain), Availability::Finding);
+    settle(&mut brain).await;
+    assert_eq!(now(&brain), seeing(7));
+    brain.close().await;
+}
+
+/// A saved address the endpoint refuses starts no check and says why.
+#[tokio::test]
+async fn a_refused_address_starts_no_check() {
+    let scratch = Scratch::new("local-saved-refused");
+    let mut brain = with_saved(&scratch, refusing().await);
+    brain
+        .check_saved_server(|_| Err(Failure::Endpoint))
+        .expect("refused");
+    assert_eq!(now(&brain), unfinished());
+    assert!(brain.local.check.is_none());
     brain.close().await;
 }
 

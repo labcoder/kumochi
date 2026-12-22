@@ -561,15 +561,9 @@ impl Shell {
         }
     }
 
-    /// Closes a question or held send its visit, target, pair or task no longer backs, and owes
-    /// the box what changed.
-    pub(super) fn compose_settle(&mut self, now: Instant) {
+    /// Closes input the visit, target, pair or task no longer backs before intent follows it.
+    pub(super) fn settle_compose_input(&mut self) {
         self.screen_settle();
-        let online = self.open_session().is_some();
-        let stops = !matches!(
-            self.escape_decision(escape::Panel::Open, now),
-            escape::Escape::Dismiss
-        );
         // Read under a shared borrow: admission reads the runs too.
         let asking = {
             let m = self.chat.0.borrow();
@@ -589,7 +583,6 @@ impl Shell {
                     }
             })
         };
-        let target = self.chip_settle();
         let mut m = self.chat.0.borrow_mut();
         if !asking {
             m.close_question();
@@ -600,6 +593,18 @@ impl Shell {
         let open = self.open_session().map(|session| session.generation());
         m.box_settle(open);
         m.canned_settle();
+    }
+
+    /// Owes the box what changed, after input returned to the visible conversation.
+    pub(super) fn compose_settle(&mut self, now: Instant) {
+        let open = self.open_session().map(|session| session.generation());
+        let online = open.is_some();
+        let stops = !matches!(
+            self.escape_decision(escape::Panel::Open, now),
+            escape::Escape::Dismiss
+        );
+        let target = self.chip_settle();
+        let mut m = self.chat.0.borrow_mut();
         let boxed = m.follow_box();
         let backing = self.attach_now(&m);
         m.attach_settle(&backing);
@@ -629,7 +634,7 @@ impl Shell {
             }),
             chip: pick::chat_chip(
                 &self.prefs,
-                &m.runs.model_choice(),
+                &m.chip_choice(),
                 target,
                 m.compose.picker.as_ref().map(|(_, picker)| picker),
             ),
