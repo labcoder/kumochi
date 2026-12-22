@@ -1025,7 +1025,8 @@ and destroys its compositor target and host window itself, on its own queue.
   since it last asked, then `Signal`, then `Timer`; a count left by a wake already answered only
   sleeps again. The first wait that takes a watch gives it the semaphore, and a completion before
   then is still answered, since the wait reads the count first. Nothing signals while nothing is
-  handed, so an idle stage takes no wake. Main's occlusion notes on the host reach the same
+  handed, so an idle stage takes no wake. Main's occlusion notes, screen changes and retirement
+  proofs reach the same
   semaphore the watch's way: each wait hands it to the stage's lane, a note keeps what main read
   before it signals, and the wait answers a note as `Signal`, since the turn after any wake reads
   the host again. A note before the wait took the lane is still answered. `dispatch` notes
@@ -1099,13 +1100,14 @@ presents a retained drawing as well as the replay's.
   answered with where the panel reads, `Show`, `Hide` and `Destroy`. Main answers in the lane's one
   reply slot. A wait takes only its own ticket's answer. A deferred destroy cannot overwrite an
   answer to a newer ticket, or prove success after its own deadline.
-- **Bound.** Each op gets `MAIN_OP_DEADLINE` (150 ms). A retire's teardown waits for three at most
-  (`TEARDOWN_MAIN_OPS`): the hide its blank also is, a destroy after that hide fails, and the last
-  destroy, so its ops take at most three deadlines. An open waits for five at most
+- **Bound.** Synchronous main ops get `MAIN_OP_DEADLINE` (150 ms). Teardown can wait for the
+  hide and a fallback destroy (`TEARDOWN_MAIN_OPS`). Final Mac retirement waits without
+  blocking the stage for `RETIRE_PROOF_GRACE` (2 s), within its 5 s `RETIRE_DEADLINE`.
+  Windows retains its 3 s overall deadline and synchronous retirement. An open waits for five at most
   (`OPEN_MAIN_OPS`): the open, the place, the show, the stack read and the destroy after a refused
   stack, of which one main doesn't answer uses two: the open and its destroy. `limits.rs` asserts
-  that the release's polling (`RELEASE_WAIT`, 2,000 polls of at least 1 ms), each set of ops and
-  `STAGE_SLACK` fit `RETIRE_DEADLINE` and `OPEN_DEADLINE`.
+  that the release's polling (`RELEASE_WAIT`, 2,000 polls of at least 1 ms), each set of ops,
+  any retirement proof wait, and `STAGE_SLACK` fit their overall deadlines.
 - **Cancel.** The stage owns at most one host, so one watermark per lane, `retired`, cancels
   its stale ops: a retire raises it to the host's generation before it posts `Destroy`. Main
   drops every op at or below the watermark unrun, but `Destroy`. A dropped op answers `Gone`
@@ -1121,10 +1123,11 @@ presents a retained drawing as well as the replay's.
   alive and registered through the current event turn. If the first proof is incomplete, a
   windowless event in this app's queue lets AppKit finish that turn without user input. Main
   reads the proof again on later dispatches about 8 ms apart, at most one queued recheck per
-  destroy, through the same 150 ms deadline. The stage keeps the retired window's slot and
-  control order while it waits in its normal event loop for the answer or deadline. A drawing
-  arriving meanwhile waits rather than opening a second host. A deadline without both proofs
-  leaves the window unproved.
+  destroy, with the last check scheduled before the deadline. Tracking a status menu can keep
+  the panel registered after it is ordered out. Blanking and hiding still happen immediately;
+  the longer wait is only for proof. The stage keeps the retired window's slot and control
+  order in its normal event loop. A drawing arriving meanwhile waits rather than opening a
+  second host. Proof at or after the deadline cannot turn `Lost` into `Gone`.
 - **Quit.** `kumochi_render::retire_all` is the one render call at quit. The NativeShell shell
   calls it on every system in the quit's last UI-thread barrier, before the backend's release,
   and skips it with the rest of that barrier when the pump doesn't settle in time. It does
@@ -1138,8 +1141,9 @@ Its tests (`platform/macos/hosts/tests.rs`) drive the registry through a fake ma
 newer open, a destroy that times out, a destroy's deadline, an open that times out, a failed
 opener, a close proved on a later turn, an unverifiable close, a proof after its deadline, a
 second open, `retire_all` with closable and stuck panels, and
-a wait that ends at its deadline or at its answer, and a second semaphore handed to a lane,
-which a debug assertion refuses. Beside them: a show keeps what the system
+a wait that ends at its deadline or at its answer. A timely proof wakes the stage, and an older
+answer cannot replace the newer one or wake it again. A second semaphore handed to a lane is
+refused by a debug assertion. Beside them: a show keeps what the system
 reads, not a constant; a show not ordered in answers false and keeps nothing; a place and a stack
 read each answer their own read, given their anchor; and an older generation's write never
 overwrites a newer one's.
@@ -1272,11 +1276,12 @@ hosted drawing to look at.
    drawing's pixels. A capture that is all clear while the stage reports every present shown
    means the layer's drawables never reached the window server (see Configure).
 
-Also recorded there: that right after `close`, inside its autorelease pool and once the entry lets
-go, the panel's weak reference reads nil and its number finds no window, so `Destroy` answers `Gone`
-on its first try (if AppKit keeps it a run-loop turn longer, the first answer is `Ran(false)` and
-the stage's next `Destroy` must read it gone); that ordering below an anchor at the anchor's level
-reads `Behind`; and that the panel hosts the layer at the display's scale with no stale size. And
+Also recorded there: whether both the panel's weak reference and its window number are gone
+right after `close`, or only once a later AppKit turn ends; that ordering below an anchor at the
+anchor's level reads `Behind`; and that the panel hosts the layer at the display's scale with no
+stale size. When main can't prove retirement immediately, it posts one windowless wake and
+rechecks on later turns. Rechecks stop scheduling before the proof deadline; only a proof in
+time answers `Gone`, and a timed-out proof cannot free the stage's host slot. And
 measured there: the Mac's surface release time and each main op's latency, against
 `MAIN_OP_DEADLINE` and `STAGE_SLACK`, since the budget `limits.rs` asserts counts the release's
 floor, not its ceiling.
@@ -1287,7 +1292,8 @@ floor, not its ceiling.
 body the first `open` spawns; tests drive a `Stage` built by hand, with the turn's clock passed
 in.
 
-- **One turn.** It dispatches the thread's messages, takes every control in the order sent,
+- **One turn.** It dispatches the thread's messages, checks any pending retirement and waits again
+  if its receipt is still out, then takes controls in the order sent,
   presents a hidden host that reads visible again ("A hidden host"), removes the holds that ran
   out and presents what is left, then takes at most one frame while the device has room for it,
   then posts a tick that is due with no frame to ride, then reads the device once
@@ -1327,7 +1333,9 @@ in.
     read back keeps the cover, so it can be asked again. A window closed from outside answers
     `ok: false` until the stage takes its end, so a caller must not ask again in a loop.
   - `Retire` blanks, hides, gives the geometries and the surface back through the device,
-    destroys the window and reads once that it is gone. A failed blank or hide destroys the
+    then destroys the window. On Windows the proof is synchronous; on Mac the stage sleeps
+    on the receipt's wake or its deadline with the window hidden, and takes no following
+    control or frame before the receipt. A failed blank or hide destroys the
     window before the release, so nothing stays on screen through the release's wait of up to
     about 2 s. A window that isn't gone stays held, so no second one opens beside it. A retire
     for a host the stage holds no window for touches nothing and answers `gone: true`.
