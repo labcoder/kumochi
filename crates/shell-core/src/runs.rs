@@ -1928,13 +1928,7 @@ impl Runs {
                     self.answered_from(run);
                 }
             }
-            DataToShell::RunEnd { run } => {
-                self.end_expression_data(run);
-                self.end(run, |live| live.data_ended = true);
-                if let Some(shown) = self.shown.as_mut().filter(|shown| shown.run == run) {
-                    shown.pacing.ended();
-                }
-            }
+            DataToShell::RunEnd { run } => self.end_data(run),
             DataToShell::ReplySpeech { run, spoken } => {
                 if let Some(shown) = self.view(run) {
                     if spoken {
@@ -1994,6 +1988,14 @@ impl Runs {
                 // Presence hands the catalog to Settings, so it never reaches here.
                 // shortcut: voice frames are credited and dropped until slice 7's PR 6 plays them.
             }
+        }
+    }
+
+    fn end_data(&mut self, run: RunId) {
+        self.end_expression_data(run);
+        self.end(run, |live| live.data_ended = true);
+        if let Some(shown) = self.shown.as_mut().filter(|shown| shown.run == run) {
+            shown.pacing.ended();
         }
     }
 
