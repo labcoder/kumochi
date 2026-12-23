@@ -167,6 +167,7 @@ pub(crate) use app::shortcut_section;
 
 use crate::launch::{Launch, LaunchError};
 use capture::{Held, Op, Reply};
+use kumochi_shell_core::platform::host::HostId;
 use panel::{Location, Placement, Shaped};
 use shell::tray::Ticket;
 use shell::voice_settings::Work;
@@ -362,6 +363,15 @@ pub(crate) trait Dock {
     /// Puts Kumo's own window at `frame`, in physical pixels where `scale` make a point of the
     /// dock's display, neither raising it nor taking the keyboard. On the UI thread.
     fn place_kumo(_frame: [i32; 4], _scale: f32) {}
+
+    /// Shows Kumo's own window directly above `host`'s in the stacking order, or above every
+    /// window with none, and never takes the keyboard; whether it's there. On the UI thread.
+    fn stand_kumo(_host: Option<HostId>) -> bool {
+        false
+    }
+
+    /// Hides Kumo's own window until it next stands somewhere. On the UI thread.
+    fn hide_kumo() {}
 
     /// Tells the pump `event` from the UI thread.
     fn tell(_event: NativeEvent) {}

@@ -25,7 +25,8 @@ use super::{BODY, BOX, Place, Words, pull_body};
 use crate::platform::app::dock_window_attributes;
 use crate::platform::shell::DockGeometry;
 use crate::platform::shell::pull::{KumoPull, Off};
-use crate::platform::{ADOPTED, Dock as _, KUMO_MARKER, Os};
+use crate::platform::shell::seat::{self, Pose};
+use crate::platform::{ADOPTED, KUMO_MARKER};
 use crate::ui::theme::{Size, length};
 use crate::words::with_catalog;
 
@@ -33,10 +34,13 @@ use crate::words::with_catalog;
 /// longer name is cut short.
 const LABEL: [f64; 3] = [320.0, 32.0, 10.0];
 
+/// The surface under him where there is none: too far below to take his shadow, in body units.
+const NOWHERE: f32 = -1e3;
+
 /// The window in physical pixels: its size, where in it the centre of his floor stands, and the
 /// box his picture draws in: its left and size.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Sheet {
+pub(crate) struct Sheet {
     size: [i32; 2],
     foot: [f64; 2],
     cloud: [i32; 3],
@@ -51,7 +55,7 @@ impl Sheet {
         clippy::as_conversions,
         reason = "a few hundred pixels"
     )]
-    fn new(home: Body, scale: f32) -> Self {
+    pub(crate) fn new(home: Body, scale: f32) -> Self {
         let [across, rise, drop] = BOX.map(f64::from);
         let unit = home.width.max(HELD_WIDTH * f64::from(scale)) / f64::from(BODY);
         let step = f64::from(scale).ceil();
@@ -78,28 +82,28 @@ impl Sheet {
         clippy::as_conversions,
         reason = "a place on the desktop fits an i32"
     )]
-    fn frame(self, body: Body) -> [i32; 4] {
+    pub(crate) fn frame(self, body: Body) -> [i32; 4] {
         let [x, y] = [0, 1].map(|i| (body.floor[i] - self.foot[i]).round() as i32);
         let [width, height] = self.size;
         [x, y, width, height]
     }
 
-    /// `body` in this window, `scale` of whose pixels make a point, lit and shaded by the `perch`
-    /// as the peek has it.
+    /// `body` in this window, `scale` of whose pixels make a point, over a `surface` that many body
+    /// units above his floor.
     #[expect(
         clippy::cast_possible_truncation,
         clippy::as_conversions,
         reason = "a few hundred points"
     )]
-    fn place(self, body: Body, perch: Place, scale: f64) -> Place {
+    fn place(self, body: Body, surface: f32, scale: f64) -> Place {
         let [left, width, height] = self.cloud.map(|side| (f64::from(side) / scale) as f32);
         let [x, y] = self.foot.map(|side| (side / scale) as f32);
         let unit = (body.width / scale) as f32 / BODY;
         Place {
             frame: [left, 0.0, width, height],
-            k: [x - left, y, unit, perch.k[3]],
+            k: [x - left, y, unit, surface],
             reach: y / unit,
-            peek_share: perch.peek_share,
+            peek_share: 1.0,
             ..Place::default()
         }
     }
@@ -157,6 +161,7 @@ pub(super) fn off_the_peek(
         let Some(g) = geometry.get_untracked() else {
             return;
         };
+        // Only a pull off the open peek opens it.
         let Some(home) = pull_body(g) else {
             return;
         };
@@ -171,8 +176,8 @@ pub(super) fn off_the_peek(
     computed(move || live.get() && lifted.with(Option::is_some))
 }
 
-/// The window around him as `off` has him; `live` once he shows in it. None if it can't open: the
-/// peek goes on drawing him.
+/// The window around him as `off` has him; `live` once he shows in it. None if it can't open: the peek goes on
+/// drawing him.
 #[expect(
     clippy::cast_precision_loss,
     clippy::as_conversions,
@@ -216,12 +221,20 @@ fn content(
     effect(move || live.set(adopted.get() && ready.get()));
     let placed = Cell::new(None);
     effect(move || {
-        let frame = sheet.frame(off.get().body);
+        let Off { body, seat, .. } = off.get();
+        let seat = seat.map(|seat| seat.revision);
+        let next = Some((sheet.frame(body), seat));
         // Moved after this commit's views are mounted, the marker's pin among them.
-        if adopted.get() && placed.replace(Some(frame)) != Some(frame) {
+        if adopted.get() && placed.replace(next) != next {
             #[cfg(test)]
-            tests::PLACED.with_borrow_mut(|placed| placed.push(frame));
-            drop(run_on_main_thread(move || Os::place_kumo(frame, scale)));
+            tests::PLACED.with_borrow_mut(|placed| placed.push(sheet.frame(body)));
+            let pose = Pose {
+                sheet,
+                scale,
+                body,
+                seat,
+            };
+            drop(run_on_main_thread(move || seat::pose(pose)));
         }
     });
     let (perch, drawn) = (picture.perch, picture.drawn);
@@ -234,7 +247,16 @@ fn content(
         let scale = points
             .filter(|points| *points > 0.0)
             .map_or(f64::from(scale), |points| f64::from(sheet.size[0]) / points);
-        let place = sheet.place(off.get().body, perch.get()?, scale);
+        let Off { body, seat, .. } = off.get();
+        let surface = match seat {
+            Some(seat) => -fall(body, seat.body),
+            None => perch.with(|perch| {
+                perch
+                    .filter(|perch| perch.drawn())
+                    .map_or(NOWHERE, |perch| perch.k[3])
+            }),
+        };
+        let place = sheet.place(body, surface, scale);
         Some(if live.get() { place } else { place.vacated() })
     });
     let refused = signal(false);
@@ -274,14 +296,38 @@ fn content(
         }))
 }
 
+/// How far `body` is from `seat`, in his own body units.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::as_conversions,
+    reason = "a distance on the desktop fits an f32"
+)]
+fn fall(body: Body, seat: Body) -> f32 {
+    let [across, down] = [0, 1].map(|i| body.floor[i] - seat.floor[i]);
+    (across.hypot(down) / body.width) as f32 * BODY
+}
+
 /// The label for the window he would be dropped on, centred under `foot`, his floor in the window,
-/// in points.
+/// in points. Once it has shown, that window can take him.
 fn label(
     off: Signal<Off>,
     live: Signal<bool>,
     foot: impl Fn() -> [f32; 2] + Copy + 'static,
 ) -> impl IntoElement {
     let offer = computed(move || off.with(|off| off.offer).filter(|_| live.get()));
+    effect(move || {
+        let Some(offer) = offer.get() else {
+            return;
+        };
+        // Another offer before then runs this again, which drops the task.
+        spawn(async move {
+            next_frame().await;
+            next_frame().await;
+            #[cfg(test)]
+            tests::LABELLED.with_borrow_mut(|shown| shown.push(offer.watch));
+            drop(run_on_main_thread(move || seat::shown(offer.watch)));
+        });
+    });
     #[expect(
         clippy::cast_possible_truncation,
         clippy::as_conversions,
