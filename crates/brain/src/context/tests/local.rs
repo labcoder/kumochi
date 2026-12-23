@@ -226,6 +226,13 @@ fn a_local_task_replays_its_own_rounds_and_is_offered_draw_alone() {
     );
     let offered: Vec<_> = built.request.tools.iter().map(|tool| tool.name).collect();
     assert_eq!(offered, ["draw"]);
+    let properties = built.request.tools[0].parameters["properties"]
+        .as_object()
+        .expect("the full draw tool fits");
+    assert_eq!(
+        properties.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["records"]
+    );
 }
 
 /// A result that quotes history or recalls other threads, however its call pairs up, is never
@@ -542,7 +549,7 @@ fn a_small_context_is_offered_no_drawing_and_told_to_say_so() {
     let (_, current) = local_run(&mut world, task, "draw a cat", None);
     let run = local_snapshot(task);
     let drawings = crate::drawing::Digest::of(r#"[{"begin":{"name":"box"},"objects":[]}]"#);
-    for (size, draws) in [(None, false), (Some(32_768), true)] {
+    for (size, draws) in [(Some(1_024), false), (None, true), (Some(32_768), true)] {
         let limits = Window::of(size).limits(run.origin);
         let bound = limits.bound;
         let built = limited(&world, &run, (task, current), &drawings, limits).expect("built");
