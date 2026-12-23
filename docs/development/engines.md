@@ -126,6 +126,8 @@ every build against every delete it accepts, so no generation stamps are needed:
 - **Exposure.** Each build keeps the threads it may have read before their delete: those with a
   delete pending when it began, and every delete accepted after. The set outlives the deletes'
   answers, so a delete answered before the result arrives still voids it.
+  A compact drawing call still queued when a source is deleted is dropped with that attempt;
+  neither its drawing nor its tool result is written.
 - **Admission.** A result whose sources meet that set, or a delete still pending, is dropped. If
   the delete is still pending, the rebuild waits for its answer, so its read sees it; otherwise
   the rebuild starts at once. A clean result starts the engine with `RunRequest { origin,
