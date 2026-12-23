@@ -1,8 +1,12 @@
 // Added for Kumochi: playing one open file (docs/development/shell-nsh.md).
 use std::{
+    cell::UnsafeCell,
     fs::File,
     net::TcpListener,
-    os::windows::{fs::OpenOptionsExt, io::AsRawHandle},
+    os::windows::{
+        fs::OpenOptionsExt,
+        io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    },
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -13,11 +17,17 @@ use std::{
 };
 
 use windows::Win32::{
+    Foundation::{ERROR_IO_PENDING, HANDLE, WAIT_OBJECT_0},
     Media::MediaFoundation::{
         IMFMediaEngineNotify, IMFMediaEngineNotify_Impl, MF_MEDIA_ENGINE_EVENT_ERROR,
         MF_MEDIA_ENGINE_EVENT_FIRSTFRAMEREADY,
     },
-    System::Com::{COINIT_MULTITHREADED, CoInitializeEx, STATFLAG_NONAME, STREAM_SEEK},
+    Storage::FileSystem::FILE_FLAG_OVERLAPPED,
+    System::{
+        Com::{COINIT_MULTITHREADED, CoInitializeEx, STATFLAG_NONAME, STREAM_SEEK},
+        IO::{CancelIoEx, DeviceIoControl, OVERLAPPED},
+        Threading::{CreateEventW, INFINITE, WaitForSingleObject},
+    },
 };
 
 use super::*;
@@ -64,10 +74,13 @@ fn stream(bytes: &[u8]) -> (Scratch, IStream) {
 }
 
 fn read(stream: &IStream, want: u32) -> (HRESULT, Vec<u8>) {
-    let (mut buf, mut got) = (vec![0u8; want as usize], 0);
+    // Never initialized, as COM lets a caller leave it.
+    let (mut buf, mut got) = (Vec::<u8>::with_capacity(want as usize), 0);
     // SAFETY: a live stream and a buffer of `want` bytes.
     let result = unsafe { stream.Read(buf.as_mut_ptr().cast(), want, Some(&mut got)) };
-    buf.truncate(got as usize);
+    assert!(got <= want);
+    // SAFETY: the stream wrote the `got` bytes it reports, and `buf` has room for them.
+    unsafe { buf.set_len(got as usize) };
     (result, buf)
 }
 
@@ -102,19 +115,15 @@ fn the_stream_reads_the_open_file_and_stops_at_its_end() {
 fn the_stream_gives_its_length_and_no_name_and_takes_no_write() {
     let (_file, stream) = stream(b"\0\0\0\x08ftyp0123");
     let mut stat = STATSTG::default();
-    // SAFETY: calls on a live stream with pointers to locals.
-    unsafe {
-        stream.Stat(&mut stat, STATFLAG_NONAME).unwrap();
-        assert_eq!((stat.cbSize, stat.pwcsName.is_null()), (12, true));
-        assert_eq!(
-            stream.Write([0u8; 1].as_ptr().cast(), 1, None),
-            STG_E_ACCESSDENIED
-        );
-        assert_eq!(
-            stream.SetSize(0).map_err(|error| error.code()),
-            Err(STG_E_ACCESSDENIED)
-        );
-    }
+    // SAFETY: a call on a live stream with a pointer to a local.
+    unsafe { stream.Stat(&mut stat, STATFLAG_NONAME) }.unwrap();
+    assert_eq!((stat.cbSize, stat.pwcsName.is_null()), (12, true));
+    // SAFETY: a call on a live stream with one byte to read.
+    let written = unsafe { stream.Write([0u8; 1].as_ptr().cast(), 1, None) };
+    assert_eq!(written, STG_E_ACCESSDENIED);
+    // SAFETY: a call on a live stream.
+    let resized = unsafe { stream.SetSize(0) }.map_err(|error| error.code());
+    assert_eq!(resized, Err(STG_E_ACCESSDENIED));
 }
 
 #[implement(IMFMediaEngineNotify)]
@@ -144,11 +153,10 @@ fn play(load: impl FnOnce(Mf, &IMFMediaEngine)) -> Outcome {
     let mf = mf::get().expect("Media Foundation");
     let engine = engine(mf, None, &Report(sent).into()).expect("a media engine");
     load(mf, &engine);
-    // SAFETY: calls on a live engine; it is not used after `Shutdown`.
-    unsafe {
-        engine.SetMuted(true).unwrap();
-        engine.Play().ok();
-    }
+    // SAFETY: a call on a live engine.
+    unsafe { engine.SetMuted(true) }.unwrap();
+    // SAFETY: as above.
+    unsafe { engine.Play() }.ok();
     let until = Instant::now() + Duration::from_secs(5);
     let outcome = loop {
         let left = until.saturating_duration_since(Instant::now());
@@ -161,8 +169,8 @@ fn play(load: impl FnOnce(Mf, &IMFMediaEngine)) -> Outcome {
             Err(_) => break Outcome::Nothing,
         }
     };
-    // SAFETY: as above.
-    unsafe { engine.Shutdown().unwrap() };
+    // SAFETY: as above; the engine is not used afterwards.
+    unsafe { engine.Shutdown() }.unwrap();
     outcome
 }
 
@@ -184,14 +192,77 @@ fn server() -> (String, Arc<AtomicUsize>) {
     (address, calls)
 }
 
-/// Win32's `OVERLAPPED`: its first word is `PENDING` until the request ends.
-#[repr(C)]
-struct Request {
-    status: AtomicUsize,
-    rest: [usize; 3],
+/// A batch oplock on a file: Windows ends it when anyone else opens the file, and they wait until
+/// it is dropped.
+struct Oplock {
+    file: File,
+    /// Set when the request ends.
+    ended: OwnedHandle,
+    /// Windows writes to it until the request ends.
+    request: Box<UnsafeCell<OVERLAPPED>>,
 }
 
-const PENDING: usize = 0x103;
+impl Oplock {
+    fn new(path: &Path) -> Self {
+        const FSCTL_REQUEST_BATCH_OPLOCK: u32 = 0x9_0008;
+        let until = Instant::now() + Duration::from_secs(10);
+        loop {
+            let file = File::options()
+                .read(true)
+                .custom_flags(FILE_FLAG_OVERLAPPED.0)
+                .open(path)
+                .unwrap();
+            // SAFETY: no pointers but a null name.
+            let ended = unsafe { CreateEventW(None, true, false, None) }.unwrap();
+            // SAFETY: the event just made, which nothing else owns.
+            let ended = unsafe { OwnedHandle::from_raw_handle(ended.0) };
+            let request = Box::new(UnsafeCell::new(OVERLAPPED {
+                hEvent: HANDLE(ended.as_raw_handle()),
+                ..Default::default()
+            }));
+            // SAFETY: a live overlapped handle; `drop` keeps the request until Windows is done
+            // with it.
+            let asked = unsafe {
+                DeviceIoControl(
+                    HANDLE(file.as_raw_handle()),
+                    FSCTL_REQUEST_BATCH_OPLOCK,
+                    None,
+                    0,
+                    None,
+                    0,
+                    None,
+                    Some(request.get()),
+                )
+            };
+            let refused = asked.map_err(|error| error.code());
+            if refused == Err(ERROR_IO_PENDING.to_hresult()) {
+                return Oplock {
+                    file,
+                    ended,
+                    request,
+                };
+            }
+            // A virus scanner may still have the new file open.
+            assert!(Instant::now() < until, "no oplock: {refused:?}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// Whether the request ends within `wait` milliseconds.
+    fn ends(&self, wait: u32) -> bool {
+        // SAFETY: a live event.
+        unsafe { WaitForSingleObject(HANDLE(self.ended.as_raw_handle()), wait) == WAIT_OBJECT_0 }
+    }
+}
+
+impl Drop for Oplock {
+    fn drop(&mut self) {
+        let file = HANDLE(self.file.as_raw_handle());
+        // SAFETY: a live handle and its request; one that ended already is an error to ignore.
+        unsafe { CancelIoEx(file, Some(self.request.get())) }.ok();
+        assert!(self.ends(INFINITE), "Windows is done with the request");
+    }
+}
 
 /// Sees anyone open a file to read it, this process included.
 struct Watch {
@@ -201,64 +272,24 @@ struct Watch {
 }
 
 impl Watch {
-    /// Asks for a batch oplock, which ends when someone else opens the file: they wait until this
-    /// handle is closed.
     fn new(path: &Path) -> Self {
-        windows::core::link!("kernel32.dll" "system" fn DeviceIoControl(
-            file: *mut c_void, code: u32, input: *const c_void, input_len: u32,
-            output: *mut c_void, output_len: u32, returned: *mut u32, request: *mut c_void
-        ) -> i32);
-        const FILE_FLAG_OVERLAPPED: u32 = 0x4000_0000;
-        const FSCTL_REQUEST_BATCH_OPLOCK: u32 = 0x9_0008;
-        const ERROR_IO_PENDING: i32 = 997;
-        let until = Instant::now() + Duration::from_secs(10);
-        let (file, request) = loop {
-            let file = File::options()
-                .read(true)
-                .custom_flags(FILE_FLAG_OVERLAPPED)
-                .open(path)
-                .unwrap();
-            // Windows writes to it when the request ends, so it is never freed.
-            let request: &'static Request = Box::leak(Box::new(Request {
-                status: AtomicUsize::new(0),
-                rest: [0; 3],
-            }));
-            // SAFETY: a live overlapped handle, and a request that lives for the whole process.
-            let ended = unsafe {
-                DeviceIoControl(
-                    file.as_raw_handle(),
-                    FSCTL_REQUEST_BATCH_OPLOCK,
-                    std::ptr::null(),
-                    0,
-                    std::ptr::null_mut(),
-                    0,
-                    std::ptr::null_mut(),
-                    std::ptr::from_ref(request).cast_mut().cast(),
-                )
-            };
-            let error = std::io::Error::last_os_error();
-            if ended == 0 && error.raw_os_error() == Some(ERROR_IO_PENDING) {
-                break (file, request);
-            }
-            // A virus scanner may still have the new file open.
-            assert!(Instant::now() < until, "no oplock: {error}");
-            std::thread::sleep(Duration::from_millis(50));
-        };
         let (opened, done) = (
             Arc::new(AtomicBool::new(false)),
             Arc::new(AtomicBool::new(false)),
         );
-        let (seen, ended) = (opened.clone(), done.clone());
+        let (seen, stop, path) = (opened.clone(), done.clone(), path.to_owned());
+        let (sent, ready) = mpsc::channel();
         let thread = std::thread::spawn(move || {
-            while !ended.load(Ordering::SeqCst) {
-                if request.status.load(Ordering::SeqCst) != PENDING {
+            let oplock = Oplock::new(&path);
+            sent.send(()).unwrap();
+            while !stop.load(Ordering::SeqCst) {
+                if oplock.ends(5) {
                     seen.store(true, Ordering::SeqCst);
                     break;
                 }
-                std::thread::sleep(Duration::from_millis(5));
             }
-            drop(file);
         });
+        ready.recv().expect("an oplock");
         Watch {
             opened,
             done,

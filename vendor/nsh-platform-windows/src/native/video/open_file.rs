@@ -35,15 +35,12 @@ pub(super) fn load(mf: Mf, engine: &IMFMediaEngine, file: &VideoFile) -> Result<
     let bytes = mf.byte_stream(&stream)?;
     // The type chooses the MP4 reader. The name is no address, so a relative one in the file has
     // nothing to resolve against.
-    // SAFETY: calls on live interfaces with terminated strings.
-    unsafe {
-        bytes
-            .cast::<IMFAttributes>()?
-            .SetString(&MF_BYTESTREAM_CONTENT_TYPE, w!("video/mp4"))?;
-        engine
-            .cast::<IMFMediaEngineEx>()?
-            .SetSourceFromByteStream(&bytes, &BSTR::from("video.mp4"))
-    }
+    let attributes = bytes.cast::<IMFAttributes>()?;
+    // SAFETY: a call on a live interface with a terminated string.
+    unsafe { attributes.SetString(&MF_BYTESTREAM_CONTENT_TYPE, w!("video/mp4")) }?;
+    let engine = engine.cast::<IMFMediaEngineEx>()?;
+    // SAFETY: a call on a live engine with a live stream, which it takes a reference to.
+    unsafe { engine.SetSourceFromByteStream(&bytes, &BSTR::from("video.mp4")) }
 }
 
 /// A [`VideoFile`] as COM reads one, on Media Foundation's own threads.
@@ -56,11 +53,16 @@ struct FileStream {
 impl ISequentialStream_Impl for FileStream_Impl {
     fn Read(&self, pv: *mut c_void, cb: u32, pcbread: *mut u32) -> HRESULT {
         let mut at = self.at.lock().unwrap_or_else(PoisonError::into_inner);
-        let read = if cb == 0 {
+        let want = self.file.len().saturating_sub(*at).min(cb.into()) as usize;
+        let read = if want == 0 {
             0
         } else {
-            // SAFETY: the caller's buffer of `cb` bytes, only written to.
-            let buf = unsafe { std::slice::from_raw_parts_mut(pv.cast::<u8>(), cb as usize) };
+            let pv = pv.cast::<u8>();
+            // A caller may leave its buffer uninitialized, which a slice may not be.
+            // SAFETY: the caller's buffer of `cb` bytes, of which `want` is no more.
+            unsafe { pv.write_bytes(0, want) };
+            // SAFETY: those bytes, now initialized, are this call's alone until it returns.
+            let buf = unsafe { std::slice::from_raw_parts_mut(pv, want) };
             match self.file.read_at(buf, *at) {
                 Ok(read) => read as u32,
                 Err(error) => return Error::from(error).code(),

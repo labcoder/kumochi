@@ -1717,7 +1717,9 @@ impl VideoHost {
             // SAFETY: AVPlayer's documented API.
             let _: () = unsafe { msg_send![&player, pause] };
         }
-        self.loader = None;
+        if let Some(loader) = self.loader.take() {
+            loader.close();
+        }
     }
 
     /// Shows the player in a layer, or with the system's controls.

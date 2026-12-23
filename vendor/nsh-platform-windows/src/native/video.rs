@@ -309,8 +309,8 @@ impl VideoItem {
         self.want_frame.set(Some(surface.clock() + FRAME_WAIT));
     }
 
-    /// Stops the engine and forgets the source (the last frame stays, for
-    /// a removal animation).
+    /// Stops the engine and lets go of the source and its open file (the last
+    /// frame stays, for a removal animation).
     pub(crate) fn close(&self) {
         self.serial.set(self.serial.get() + 1);
         // Take the engine out first: `Shutdown` pumps the thread's messages,
@@ -330,6 +330,9 @@ impl VideoItem {
             &self.status.buffering,
         ] {
             flag.set(false);
+        }
+        if let Some(props) = self.props.borrow_mut().as_mut() {
+            props.file = None;
         }
         self.natural.set((0, 0));
         self.want_frame.set(None);
@@ -956,21 +959,20 @@ fn engine(
     notify: &IMFMediaEngineNotify,
 ) -> Result<IMFMediaEngine> {
     let attributes = mf.attributes(3)?;
-    // SAFETY: COM calls with valid attributes; the factory needs Media
-    // Foundation started (`mf` shows it is).
-    unsafe {
-        if let Some(manager) = manager {
-            attributes.SetUnknown(&MF_MEDIA_ENGINE_DXGI_MANAGER, manager)?;
-        }
-        attributes.SetUnknown(&MF_MEDIA_ENGINE_CALLBACK, notify)?;
-        attributes.SetUINT32(
-            &MF_MEDIA_ENGINE_VIDEO_OUTPUT_FORMAT,
-            DXGI_FORMAT_B8G8R8A8_UNORM.0 as u32,
-        )?;
-        let factory: IMFMediaEngineClassFactory =
-            CoCreateInstance(&CLSID_MFMediaEngineClassFactory, None, CLSCTX_INPROC_SERVER)?;
-        factory.CreateInstance(0, &attributes)
+    if let Some(manager) = manager {
+        // SAFETY: a call on the attributes just made with a live interface.
+        unsafe { attributes.SetUnknown(&MF_MEDIA_ENGINE_DXGI_MANAGER, manager) }?;
     }
+    // SAFETY: as above.
+    unsafe { attributes.SetUnknown(&MF_MEDIA_ENGINE_CALLBACK, notify) }?;
+    let format = DXGI_FORMAT_B8G8R8A8_UNORM.0 as u32;
+    // SAFETY: a call on the attributes just made.
+    unsafe { attributes.SetUINT32(&MF_MEDIA_ENGINE_VIDEO_OUTPUT_FORMAT, format) }?;
+    // SAFETY: COM runs on this thread, and Media Foundation is started (`mf` shows it is).
+    let factory: IMFMediaEngineClassFactory =
+        unsafe { CoCreateInstance(&CLSID_MFMediaEngineClassFactory, None, CLSCTX_INPROC_SERVER) }?;
+    // SAFETY: a call on the factory just made with the attributes it needs.
+    unsafe { factory.CreateInstance(0, &attributes) }
 }
 
 /// A BGRA texture of `size` pixels and the Direct2D bitmap on it.
@@ -1084,6 +1086,31 @@ impl IMFMediaEngineNotify_Impl for Notify_Impl {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_removed_video_lets_go_of_its_file_while_its_last_frame_shows() {
+        use std::{fs::File, os::windows::fs::OpenOptionsExt};
+
+        let name = format!("nsh-removed-video-{}", std::process::id());
+        let path = std::env::temp_dir().join(name);
+        std::fs::write(&path, b"\0\0\0\x08ftyp").unwrap();
+        // Refused while any other handle is open.
+        let alone = || File::options().read(true).share_mode(0).open(&path);
+        let file = VideoFile::mp4(File::open(&path).unwrap()).unwrap();
+        let surface = Surface::new(Default::default());
+        let item = VideoItem::new(&surface, 2);
+        *item.props.borrow_mut() = Some(VideoProps {
+            file,
+            controls: true,
+            ..Default::default()
+        });
+        assert!(alone().is_err(), "the video holds the file");
+        // The view keeps the item for its removal animation.
+        drop(crate::native::Host::Video(item.clone()));
+        assert!(alone().is_ok(), "nothing holds the file");
+        assert!(item.controls(), "the rest still draws the last frame");
+        std::fs::remove_file(&path).unwrap();
+    }
 
     #[test]
     fn formats_times() {

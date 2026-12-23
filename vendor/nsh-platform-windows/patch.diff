@@ -1,5 +1,5 @@
 diff --git a/Cargo.toml b/Cargo.toml
-index 7a12838..7372bd2 100644
+index 7a12838..b3a14f8 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
 @@ -1,3 +1,4 @@
@@ -26,7 +26,7 @@ index 7a12838..7372bd2 100644
  ]
  net = [
      "nsh-core/loader",
-@@ -92,7 +94,18 @@ rich-editor = ["nsh-base/rich-editor"]
+@@ -92,7 +94,22 @@ rich-editor = ["nsh-base/rich-editor"]
  shader = ["nsh-engine/shader"]
  svg = ["nsh-core/svg"]
  term = ["nsh-base/term"]
@@ -40,12 +40,16 @@ index 7a12838..7372bd2 100644
 +    "windows/Win32_System_WinRT_Graphics_Capture",
 +]
  updater = ["nsh-core/updater"]
-+# Videos alone, without the sounds `media` adds. Imports no Media Foundation DLL.
-+video = ["windows/Win32_Media_MediaFoundation"]
++# Videos alone, without the sounds `media` adds. Imports no Media Foundation DLL. The video tests
++# need `Win32_System_IO`.
++video = [
++    "windows/Win32_Media_MediaFoundation",
++    "windows/Win32_System_IO",
++]
  webp = [
      "nsh-core/animation",
      "image/webp",
-@@ -127,23 +140,33 @@ features = [
+@@ -127,23 +144,33 @@ features = [
  default-features = false
  
  [target."cfg(windows)".dependencies.nsh-base]
@@ -19971,7 +19975,7 @@ index 5aa9a27..9f02c89 100644
      EventPayload::Map(vec![("message", PayloadValue::Str(message))])
  }
 diff --git a/src/native/video.rs b/src/native/video.rs
-index b66d328..49c30a5 100644
+index b66d328..ae35968 100644
 --- a/src/native/video.rs
 +++ b/src/native/video.rs
 @@ -1,3 +1,4 @@
@@ -20084,7 +20088,7 @@ index b66d328..49c30a5 100644
              Err(err) => {
                  self.status.failed.set(true);
                  log::warn!(target: "js", "video {source}: cannot create a media engine: {err}");
-@@ -274,13 +289,20 @@ impl VideoItem {
+@@ -274,21 +289,28 @@ impl VideoItem {
          };
          self.emitter
              .emit(EventKind::LoadStart, || EventPayload::None);
@@ -20108,7 +20112,27 @@ index b66d328..49c30a5 100644
              log::warn!(target: "js", "video {source}: no such file");
          }
          *self.engine.borrow_mut() = Some(engine);
-@@ -861,22 +883,6 @@ fn media_error(code: u16, hr: i32) -> String {
+         self.want_frame.set(Some(surface.clock() + FRAME_WAIT));
+     }
+ 
+-    /// Stops the engine and forgets the source (the last frame stays, for
+-    /// a removal animation).
++    /// Stops the engine and lets go of the source and its open file (the last
++    /// frame stays, for a removal animation).
+     pub(crate) fn close(&self) {
+         self.serial.set(self.serial.get() + 1);
+         // Take the engine out first: `Shutdown` pumps the thread's messages,
+@@ -309,6 +331,9 @@ impl VideoItem {
+         ] {
+             flag.set(false);
+         }
++        if let Some(props) = self.props.borrow_mut().as_mut() {
++            props.file = None;
++        }
+         self.natural.set((0, 0));
+         self.want_frame.set(None);
+         self.progress_at.set(f64::NEG_INFINITY);
+@@ -861,22 +886,6 @@ fn media_error(code: u16, hr: i32) -> String {
      }
  }
  
@@ -20131,7 +20155,7 @@ index b66d328..49c30a5 100644
  thread_local! {
      /// The device manager media engines decode with: the thread's Direct3D
      /// device, its reset token, and the device generation it holds.
-@@ -888,7 +894,7 @@ pub(super) fn clear_thread_cache() {
+@@ -888,7 +897,7 @@ pub(super) fn clear_thread_cache() {
  }
  
  /// The thread's DXGI device manager, holding the current device.
@@ -20140,7 +20164,7 @@ index b66d328..49c30a5 100644
      let gfx = gfx::get()?;
      let generation = gfx::generation();
      MANAGER.with(|slot| {
-@@ -903,13 +909,7 @@ fn device_manager() -> Result<IMFDXGIDeviceManager> {
+@@ -903,13 +912,7 @@ fn device_manager() -> Result<IMFDXGIDeviceManager> {
              return Ok(manager.clone());
          }
          protect(&gfx);
@@ -20155,7 +20179,7 @@ index b66d328..49c30a5 100644
          // SAFETY: a call on the manager just made.
          unsafe { manager.ResetDevice(&gfx.d3d, token)? };
          *slot = Some((manager.clone(), token, generation));
-@@ -932,30 +932,37 @@ fn protect(gfx: &gfx::Gfx) {
+@@ -932,38 +935,44 @@ fn protect(gfx: &gfx::Gfx) {
  
  /// A media engine reporting to a [`Notify`] for video `id` of surface
  /// `key` (which lives on `ui`), source `serial`.
@@ -20180,8 +20204,6 @@ index b66d328..49c30a5 100644
          ui,
          id,
          serial,
--    }
--    .into();
 +    };
 +    engine(mf, Some(&manager), &notify.into())
 +}
@@ -20193,10 +20215,14 @@ index b66d328..49c30a5 100644
 +    notify: &IMFMediaEngineNotify,
 +) -> Result<IMFMediaEngine> {
 +    let attributes = mf.attributes(3)?;
-     // SAFETY: COM calls with valid attributes; the factory needs Media
++    if let Some(manager) = manager {
++        // SAFETY: a call on the attributes just made with a live interface.
++        unsafe { attributes.SetUnknown(&MF_MEDIA_ENGINE_DXGI_MANAGER, manager) }?;
+     }
+-    .into();
+-    // SAFETY: COM calls with valid attributes; the factory needs Media
 -    // Foundation started (above).
-+    // Foundation started (`mf` shows it is).
-     unsafe {
+-    unsafe {
 -        let mut attributes: Option<IMFAttributes> = None;
 -        MFCreateAttributes(&mut attributes, 3)?;
 -        let attributes = attributes.ok_or_else(|| {
@@ -20204,13 +20230,59 @@ index b66d328..49c30a5 100644
 -        })?;
 -        attributes.SetUnknown(&MF_MEDIA_ENGINE_DXGI_MANAGER, &manager)?;
 -        attributes.SetUnknown(&MF_MEDIA_ENGINE_CALLBACK, &notify)?;
-+        if let Some(manager) = manager {
-+            attributes.SetUnknown(&MF_MEDIA_ENGINE_DXGI_MANAGER, manager)?;
-+        }
-+        attributes.SetUnknown(&MF_MEDIA_ENGINE_CALLBACK, notify)?;
-         attributes.SetUINT32(
-             &MF_MEDIA_ENGINE_VIDEO_OUTPUT_FORMAT,
-             DXGI_FORMAT_B8G8R8A8_UNORM.0 as u32,
+-        attributes.SetUINT32(
+-            &MF_MEDIA_ENGINE_VIDEO_OUTPUT_FORMAT,
+-            DXGI_FORMAT_B8G8R8A8_UNORM.0 as u32,
+-        )?;
+-        let factory: IMFMediaEngineClassFactory =
+-            CoCreateInstance(&CLSID_MFMediaEngineClassFactory, None, CLSCTX_INPROC_SERVER)?;
+-        factory.CreateInstance(0, &attributes)
+-    }
++    // SAFETY: as above.
++    unsafe { attributes.SetUnknown(&MF_MEDIA_ENGINE_CALLBACK, notify) }?;
++    let format = DXGI_FORMAT_B8G8R8A8_UNORM.0 as u32;
++    // SAFETY: a call on the attributes just made.
++    unsafe { attributes.SetUINT32(&MF_MEDIA_ENGINE_VIDEO_OUTPUT_FORMAT, format) }?;
++    // SAFETY: COM runs on this thread, and Media Foundation is started (`mf` shows it is).
++    let factory: IMFMediaEngineClassFactory =
++        unsafe { CoCreateInstance(&CLSID_MFMediaEngineClassFactory, None, CLSCTX_INPROC_SERVER) }?;
++    // SAFETY: a call on the factory just made with the attributes it needs.
++    unsafe { factory.CreateInstance(0, &attributes) }
+ }
+ 
+ /// A BGRA texture of `size` pixels and the Direct2D bitmap on it.
+@@ -1078,6 +1087,31 @@ impl IMFMediaEngineNotify_Impl for Notify_Impl {
+ mod tests {
+     use super::*;
+ 
++    #[test]
++    fn a_removed_video_lets_go_of_its_file_while_its_last_frame_shows() {
++        use std::{fs::File, os::windows::fs::OpenOptionsExt};
++
++        let name = format!("nsh-removed-video-{}", std::process::id());
++        let path = std::env::temp_dir().join(name);
++        std::fs::write(&path, b"\0\0\0\x08ftyp").unwrap();
++        // Refused while any other handle is open.
++        let alone = || File::options().read(true).share_mode(0).open(&path);
++        let file = VideoFile::mp4(File::open(&path).unwrap()).unwrap();
++        let surface = Surface::new(Default::default());
++        let item = VideoItem::new(&surface, 2);
++        *item.props.borrow_mut() = Some(VideoProps {
++            file,
++            controls: true,
++            ..Default::default()
++        });
++        assert!(alone().is_err(), "the video holds the file");
++        // The view keeps the item for its removal animation.
++        drop(crate::native::Host::Video(item.clone()));
++        assert!(alone().is_ok(), "nothing holds the file");
++        assert!(item.controls(), "the rest still draws the last frame");
++        std::fs::remove_file(&path).unwrap();
++    }
++
+     #[test]
+     fn formats_times() {
+         assert_eq!(clock(0.0), "0:00");
 diff --git a/src/native/video/clip.mp4 b/src/native/video/clip.mp4
 new file mode 100644
 index 0000000000000000000000000000000000000000..fe1a7f679af526857d694183c0311a77436b4336
@@ -20242,10 +20314,10 @@ HcmV?d00001
 
 diff --git a/src/native/video/mf.rs b/src/native/video/mf.rs
 new file mode 100644
-index 0000000..ae6bd90
+index 0000000..d369894
 --- /dev/null
 +++ b/src/native/video/mf.rs
-@@ -0,0 +1,130 @@
+@@ -0,0 +1,126 @@
 +// Added for Kumochi: Media Foundation loaded by name (docs/development/shell-nsh.md).
 +//! The functions of `mfplat.dll` videos need, loaded by name for the first one. Windows N
 +//! editions ship without that library, and a program that imports it doesn't start there; loaded
@@ -20255,7 +20327,7 @@ index 0000000..ae6bd90
 +
 +use windows::{
 +    Win32::{
-+        Foundation::{ERROR_PROC_NOT_FOUND, HMODULE},
++        Foundation::ERROR_PROC_NOT_FOUND,
 +        Media::MediaFoundation::{
 +            IMFAttributes, IMFByteStream, IMFDXGIDeviceManager, MF_VERSION, MFSTARTUP_FULL,
 +        },
@@ -20267,6 +20339,7 @@ index 0000000..ae6bd90
 +    core::{Error, HRESULT, Interface, PCSTR, PCWSTR, Result, Type, s, w},
 +};
 +
++type Function = unsafe extern "system" fn() -> isize;
 +type Startup = unsafe extern "system" fn(u32, u32) -> HRESULT;
 +type CreateAttributes = unsafe extern "system" fn(*mut *mut c_void, u32) -> HRESULT;
 +type CreateDeviceManager = unsafe extern "system" fn(*mut u32, *mut *mut c_void) -> HRESULT;
@@ -20288,68 +20361,63 @@ index 0000000..ae6bd90
 +}
 +
 +fn start(library: PCWSTR) -> Result<Mf> {
-+    // SAFETY: a system library, from System32 only, never freed; each function has the signature
-+    // the Windows SDK's headers give it.
-+    unsafe {
-+        let library = LoadLibraryExW(library, None, LOAD_LIBRARY_SEARCH_SYSTEM32)?;
-+        let startup: Startup = std::mem::transmute(function(library, s!("MFStartup"))?);
-+        let mf = Mf {
-+            create_attributes: std::mem::transmute::<_, CreateAttributes>(function(
-+                library,
-+                s!("MFCreateAttributes"),
-+            )?),
-+            create_device_manager: std::mem::transmute::<_, CreateDeviceManager>(function(
-+                library,
-+                s!("MFCreateDXGIDeviceManager"),
-+            )?),
-+            create_byte_stream: std::mem::transmute::<_, CreateByteStream>(function(
-+                library,
-+                s!("MFCreateMFByteStreamOnStream"),
-+            )?),
-+        };
-+        startup(MF_VERSION, MFSTARTUP_FULL).ok()?;
-+        Ok(mf)
-+    }
-+}
-+
-+/// # Safety
-+///
-+/// `library` must be loaded.
-+unsafe fn function(library: HMODULE, name: PCSTR) -> Result<unsafe extern "system" fn() -> isize> {
-+    // SAFETY: the caller's guarantee, and a terminated name.
-+    unsafe { GetProcAddress(library, name) }
-+        .ok_or_else(|| Error::from_hresult(ERROR_PROC_NOT_FOUND.to_hresult()))
++    // SAFETY: a terminated name, looked for in System32 only; the library is never freed.
++    let library = unsafe { LoadLibraryExW(library, None, LOAD_LIBRARY_SEARCH_SYSTEM32) }?;
++    let function = |name: PCSTR| {
++        // SAFETY: the library just loaded and a terminated name.
++        unsafe { GetProcAddress(library, name) }
++            .ok_or_else(|| Error::from_hresult(ERROR_PROC_NOT_FOUND.to_hresult()))
++    };
++    let startup = function(s!("MFStartup"))?;
++    // SAFETY: the signature the Windows SDK's headers give `MFStartup`.
++    let startup = unsafe { std::mem::transmute::<Function, Startup>(startup) };
++    let attributes = function(s!("MFCreateAttributes"))?;
++    let device_manager = function(s!("MFCreateDXGIDeviceManager"))?;
++    let byte_stream = function(s!("MFCreateMFByteStreamOnStream"))?;
++    let mf = Mf {
++        // SAFETY: the headers' signature for `MFCreateAttributes`.
++        create_attributes: unsafe { std::mem::transmute::<Function, CreateAttributes>(attributes) },
++        // SAFETY: the headers' signature for `MFCreateDXGIDeviceManager`.
++        create_device_manager: unsafe {
++            std::mem::transmute::<Function, CreateDeviceManager>(device_manager)
++        },
++        // SAFETY: the headers' signature for `MFCreateMFByteStreamOnStream`.
++        create_byte_stream: unsafe {
++            std::mem::transmute::<Function, CreateByteStream>(byte_stream)
++        },
++    };
++    // SAFETY: `MFStartup`, with the version these signatures are of.
++    unsafe { startup(MF_VERSION, MFSTARTUP_FULL) }.ok()?;
++    Ok(mf)
 +}
 +
 +impl Mf {
 +    /// An empty store with room for `count` attributes.
 +    pub(super) fn attributes(self, count: u32) -> Result<IMFAttributes> {
 +        let mut made = std::ptr::null_mut();
-+        // SAFETY: Media Foundation is started; on success `made` is an owned interface.
-+        unsafe {
-+            (self.create_attributes)(&mut made, count).ok()?;
-+            IMFAttributes::from_abi(made)
-+        }
++        // SAFETY: Media Foundation is started, and `made` is a local to write to.
++        unsafe { (self.create_attributes)(&mut made, count) }.ok()?;
++        // SAFETY: on success `made` is an interface of this type, owned here.
++        unsafe { IMFAttributes::from_abi(made) }
 +    }
 +
 +    /// A Direct3D device manager and its reset token.
 +    pub(super) fn device_manager(self) -> Result<(IMFDXGIDeviceManager, u32)> {
 +        let (mut token, mut made) = (0, std::ptr::null_mut());
-+        // SAFETY: as above.
-+        unsafe {
-+            (self.create_device_manager)(&mut token, &mut made).ok()?;
-+            Ok((IMFDXGIDeviceManager::from_abi(made)?, token))
-+        }
++        // SAFETY: Media Foundation is started, and both are locals to write to.
++        unsafe { (self.create_device_manager)(&mut token, &mut made) }.ok()?;
++        // SAFETY: on success `made` is an interface of this type, owned here.
++        Ok((unsafe { IMFDXGIDeviceManager::from_abi(made) }?, token))
 +    }
 +
 +    /// `stream` as Media Foundation reads one.
 +    pub(super) fn byte_stream(self, stream: &IStream) -> Result<IMFByteStream> {
 +        let mut made = std::ptr::null_mut();
-+        // SAFETY: as above; `stream` is live, and the byte stream takes a reference of its own.
-+        unsafe {
-+            (self.create_byte_stream)(stream.as_raw(), &mut made).ok()?;
-+            IMFByteStream::from_abi(made)
-+        }
++        // SAFETY: Media Foundation is started, `stream` is live and the byte stream takes a
++        // reference of its own; `made` is a local to write to.
++        unsafe { (self.create_byte_stream)(stream.as_raw(), &mut made) }.ok()?;
++        // SAFETY: on success `made` is an interface of this type, owned here.
++        unsafe { IMFByteStream::from_abi(made) }
 +    }
 +}
 +
@@ -20378,10 +20446,10 @@ index 0000000..ae6bd90
 +}
 diff --git a/src/native/video/open_file.rs b/src/native/video/open_file.rs
 new file mode 100644
-index 0000000..ebbf5ae
+index 0000000..527151c
 --- /dev/null
 +++ b/src/native/video/open_file.rs
-@@ -0,0 +1,146 @@
+@@ -0,0 +1,148 @@
 +// Added for Kumochi: playing one open file (docs/development/shell-nsh.md).
 +//! Plays a [`VideoFile`]: the engine gets its bytes as a stream, with no path or address to open
 +//! anything by.
@@ -20419,15 +20487,12 @@ index 0000000..ebbf5ae
 +    let bytes = mf.byte_stream(&stream)?;
 +    // The type chooses the MP4 reader. The name is no address, so a relative one in the file has
 +    // nothing to resolve against.
-+    // SAFETY: calls on live interfaces with terminated strings.
-+    unsafe {
-+        bytes
-+            .cast::<IMFAttributes>()?
-+            .SetString(&MF_BYTESTREAM_CONTENT_TYPE, w!("video/mp4"))?;
-+        engine
-+            .cast::<IMFMediaEngineEx>()?
-+            .SetSourceFromByteStream(&bytes, &BSTR::from("video.mp4"))
-+    }
++    let attributes = bytes.cast::<IMFAttributes>()?;
++    // SAFETY: a call on a live interface with a terminated string.
++    unsafe { attributes.SetString(&MF_BYTESTREAM_CONTENT_TYPE, w!("video/mp4")) }?;
++    let engine = engine.cast::<IMFMediaEngineEx>()?;
++    // SAFETY: a call on a live engine with a live stream, which it takes a reference to.
++    unsafe { engine.SetSourceFromByteStream(&bytes, &BSTR::from("video.mp4")) }
 +}
 +
 +/// A [`VideoFile`] as COM reads one, on Media Foundation's own threads.
@@ -20440,11 +20505,16 @@ index 0000000..ebbf5ae
 +impl ISequentialStream_Impl for FileStream_Impl {
 +    fn Read(&self, pv: *mut c_void, cb: u32, pcbread: *mut u32) -> HRESULT {
 +        let mut at = self.at.lock().unwrap_or_else(PoisonError::into_inner);
-+        let read = if cb == 0 {
++        let want = self.file.len().saturating_sub(*at).min(cb.into()) as usize;
++        let read = if want == 0 {
 +            0
 +        } else {
-+            // SAFETY: the caller's buffer of `cb` bytes, only written to.
-+            let buf = unsafe { std::slice::from_raw_parts_mut(pv.cast::<u8>(), cb as usize) };
++            let pv = pv.cast::<u8>();
++            // A caller may leave its buffer uninitialized, which a slice may not be.
++            // SAFETY: the caller's buffer of `cb` bytes, of which `want` is no more.
++            unsafe { pv.write_bytes(0, want) };
++            // SAFETY: those bytes, now initialized, are this call's alone until it returns.
++            let buf = unsafe { std::slice::from_raw_parts_mut(pv, want) };
 +            match self.file.read_at(buf, *at) {
 +                Ok(read) => read as u32,
 +                Err(error) => return Error::from(error).code(),
@@ -20530,15 +20600,19 @@ index 0000000..ebbf5ae
 +mod tests;
 diff --git a/src/native/video/open_file_tests.rs b/src/native/video/open_file_tests.rs
 new file mode 100644
-index 0000000..87be777
+index 0000000..bd21aa8
 --- /dev/null
 +++ b/src/native/video/open_file_tests.rs
-@@ -0,0 +1,457 @@
+@@ -0,0 +1,488 @@
 +// Added for Kumochi: playing one open file (docs/development/shell-nsh.md).
 +use std::{
++    cell::UnsafeCell,
 +    fs::File,
 +    net::TcpListener,
-+    os::windows::{fs::OpenOptionsExt, io::AsRawHandle},
++    os::windows::{
++        fs::OpenOptionsExt,
++        io::{AsRawHandle, FromRawHandle, OwnedHandle},
++    },
 +    path::{Path, PathBuf},
 +    sync::{
 +        Arc,
@@ -20549,11 +20623,17 @@ index 0000000..87be777
 +};
 +
 +use windows::Win32::{
++    Foundation::{ERROR_IO_PENDING, HANDLE, WAIT_OBJECT_0},
 +    Media::MediaFoundation::{
 +        IMFMediaEngineNotify, IMFMediaEngineNotify_Impl, MF_MEDIA_ENGINE_EVENT_ERROR,
 +        MF_MEDIA_ENGINE_EVENT_FIRSTFRAMEREADY,
 +    },
-+    System::Com::{COINIT_MULTITHREADED, CoInitializeEx, STATFLAG_NONAME, STREAM_SEEK},
++    Storage::FileSystem::FILE_FLAG_OVERLAPPED,
++    System::{
++        Com::{COINIT_MULTITHREADED, CoInitializeEx, STATFLAG_NONAME, STREAM_SEEK},
++        IO::{CancelIoEx, DeviceIoControl, OVERLAPPED},
++        Threading::{CreateEventW, INFINITE, WaitForSingleObject},
++    },
 +};
 +
 +use super::*;
@@ -20600,10 +20680,13 @@ index 0000000..87be777
 +}
 +
 +fn read(stream: &IStream, want: u32) -> (HRESULT, Vec<u8>) {
-+    let (mut buf, mut got) = (vec![0u8; want as usize], 0);
++    // Never initialized, as COM lets a caller leave it.
++    let (mut buf, mut got) = (Vec::<u8>::with_capacity(want as usize), 0);
 +    // SAFETY: a live stream and a buffer of `want` bytes.
 +    let result = unsafe { stream.Read(buf.as_mut_ptr().cast(), want, Some(&mut got)) };
-+    buf.truncate(got as usize);
++    assert!(got <= want);
++    // SAFETY: the stream wrote the `got` bytes it reports, and `buf` has room for them.
++    unsafe { buf.set_len(got as usize) };
 +    (result, buf)
 +}
 +
@@ -20638,19 +20721,15 @@ index 0000000..87be777
 +fn the_stream_gives_its_length_and_no_name_and_takes_no_write() {
 +    let (_file, stream) = stream(b"\0\0\0\x08ftyp0123");
 +    let mut stat = STATSTG::default();
-+    // SAFETY: calls on a live stream with pointers to locals.
-+    unsafe {
-+        stream.Stat(&mut stat, STATFLAG_NONAME).unwrap();
-+        assert_eq!((stat.cbSize, stat.pwcsName.is_null()), (12, true));
-+        assert_eq!(
-+            stream.Write([0u8; 1].as_ptr().cast(), 1, None),
-+            STG_E_ACCESSDENIED
-+        );
-+        assert_eq!(
-+            stream.SetSize(0).map_err(|error| error.code()),
-+            Err(STG_E_ACCESSDENIED)
-+        );
-+    }
++    // SAFETY: a call on a live stream with a pointer to a local.
++    unsafe { stream.Stat(&mut stat, STATFLAG_NONAME) }.unwrap();
++    assert_eq!((stat.cbSize, stat.pwcsName.is_null()), (12, true));
++    // SAFETY: a call on a live stream with one byte to read.
++    let written = unsafe { stream.Write([0u8; 1].as_ptr().cast(), 1, None) };
++    assert_eq!(written, STG_E_ACCESSDENIED);
++    // SAFETY: a call on a live stream.
++    let resized = unsafe { stream.SetSize(0) }.map_err(|error| error.code());
++    assert_eq!(resized, Err(STG_E_ACCESSDENIED));
 +}
 +
 +#[implement(IMFMediaEngineNotify)]
@@ -20680,11 +20759,10 @@ index 0000000..87be777
 +    let mf = mf::get().expect("Media Foundation");
 +    let engine = engine(mf, None, &Report(sent).into()).expect("a media engine");
 +    load(mf, &engine);
-+    // SAFETY: calls on a live engine; it is not used after `Shutdown`.
-+    unsafe {
-+        engine.SetMuted(true).unwrap();
-+        engine.Play().ok();
-+    }
++    // SAFETY: a call on a live engine.
++    unsafe { engine.SetMuted(true) }.unwrap();
++    // SAFETY: as above.
++    unsafe { engine.Play() }.ok();
 +    let until = Instant::now() + Duration::from_secs(5);
 +    let outcome = loop {
 +        let left = until.saturating_duration_since(Instant::now());
@@ -20697,8 +20775,8 @@ index 0000000..87be777
 +            Err(_) => break Outcome::Nothing,
 +        }
 +    };
-+    // SAFETY: as above.
-+    unsafe { engine.Shutdown().unwrap() };
++    // SAFETY: as above; the engine is not used afterwards.
++    unsafe { engine.Shutdown() }.unwrap();
 +    outcome
 +}
 +
@@ -20720,14 +20798,77 @@ index 0000000..87be777
 +    (address, calls)
 +}
 +
-+/// Win32's `OVERLAPPED`: its first word is `PENDING` until the request ends.
-+#[repr(C)]
-+struct Request {
-+    status: AtomicUsize,
-+    rest: [usize; 3],
++/// A batch oplock on a file: Windows ends it when anyone else opens the file, and they wait until
++/// it is dropped.
++struct Oplock {
++    file: File,
++    /// Set when the request ends.
++    ended: OwnedHandle,
++    /// Windows writes to it until the request ends.
++    request: Box<UnsafeCell<OVERLAPPED>>,
 +}
 +
-+const PENDING: usize = 0x103;
++impl Oplock {
++    fn new(path: &Path) -> Self {
++        const FSCTL_REQUEST_BATCH_OPLOCK: u32 = 0x9_0008;
++        let until = Instant::now() + Duration::from_secs(10);
++        loop {
++            let file = File::options()
++                .read(true)
++                .custom_flags(FILE_FLAG_OVERLAPPED.0)
++                .open(path)
++                .unwrap();
++            // SAFETY: no pointers but a null name.
++            let ended = unsafe { CreateEventW(None, true, false, None) }.unwrap();
++            // SAFETY: the event just made, which nothing else owns.
++            let ended = unsafe { OwnedHandle::from_raw_handle(ended.0) };
++            let request = Box::new(UnsafeCell::new(OVERLAPPED {
++                hEvent: HANDLE(ended.as_raw_handle()),
++                ..Default::default()
++            }));
++            // SAFETY: a live overlapped handle; `drop` keeps the request until Windows is done
++            // with it.
++            let asked = unsafe {
++                DeviceIoControl(
++                    HANDLE(file.as_raw_handle()),
++                    FSCTL_REQUEST_BATCH_OPLOCK,
++                    None,
++                    0,
++                    None,
++                    0,
++                    None,
++                    Some(request.get()),
++                )
++            };
++            let refused = asked.map_err(|error| error.code());
++            if refused == Err(ERROR_IO_PENDING.to_hresult()) {
++                return Oplock {
++                    file,
++                    ended,
++                    request,
++                };
++            }
++            // A virus scanner may still have the new file open.
++            assert!(Instant::now() < until, "no oplock: {refused:?}");
++            std::thread::sleep(Duration::from_millis(50));
++        }
++    }
++
++    /// Whether the request ends within `wait` milliseconds.
++    fn ends(&self, wait: u32) -> bool {
++        // SAFETY: a live event.
++        unsafe { WaitForSingleObject(HANDLE(self.ended.as_raw_handle()), wait) == WAIT_OBJECT_0 }
++    }
++}
++
++impl Drop for Oplock {
++    fn drop(&mut self) {
++        let file = HANDLE(self.file.as_raw_handle());
++        // SAFETY: a live handle and its request; one that ended already is an error to ignore.
++        unsafe { CancelIoEx(file, Some(self.request.get())) }.ok();
++        assert!(self.ends(INFINITE), "Windows is done with the request");
++    }
++}
 +
 +/// Sees anyone open a file to read it, this process included.
 +struct Watch {
@@ -20737,64 +20878,24 @@ index 0000000..87be777
 +}
 +
 +impl Watch {
-+    /// Asks for a batch oplock, which ends when someone else opens the file: they wait until this
-+    /// handle is closed.
 +    fn new(path: &Path) -> Self {
-+        windows::core::link!("kernel32.dll" "system" fn DeviceIoControl(
-+            file: *mut c_void, code: u32, input: *const c_void, input_len: u32,
-+            output: *mut c_void, output_len: u32, returned: *mut u32, request: *mut c_void
-+        ) -> i32);
-+        const FILE_FLAG_OVERLAPPED: u32 = 0x4000_0000;
-+        const FSCTL_REQUEST_BATCH_OPLOCK: u32 = 0x9_0008;
-+        const ERROR_IO_PENDING: i32 = 997;
-+        let until = Instant::now() + Duration::from_secs(10);
-+        let (file, request) = loop {
-+            let file = File::options()
-+                .read(true)
-+                .custom_flags(FILE_FLAG_OVERLAPPED)
-+                .open(path)
-+                .unwrap();
-+            // Windows writes to it when the request ends, so it is never freed.
-+            let request: &'static Request = Box::leak(Box::new(Request {
-+                status: AtomicUsize::new(0),
-+                rest: [0; 3],
-+            }));
-+            // SAFETY: a live overlapped handle, and a request that lives for the whole process.
-+            let ended = unsafe {
-+                DeviceIoControl(
-+                    file.as_raw_handle(),
-+                    FSCTL_REQUEST_BATCH_OPLOCK,
-+                    std::ptr::null(),
-+                    0,
-+                    std::ptr::null_mut(),
-+                    0,
-+                    std::ptr::null_mut(),
-+                    std::ptr::from_ref(request).cast_mut().cast(),
-+                )
-+            };
-+            let error = std::io::Error::last_os_error();
-+            if ended == 0 && error.raw_os_error() == Some(ERROR_IO_PENDING) {
-+                break (file, request);
-+            }
-+            // A virus scanner may still have the new file open.
-+            assert!(Instant::now() < until, "no oplock: {error}");
-+            std::thread::sleep(Duration::from_millis(50));
-+        };
 +        let (opened, done) = (
 +            Arc::new(AtomicBool::new(false)),
 +            Arc::new(AtomicBool::new(false)),
 +        );
-+        let (seen, ended) = (opened.clone(), done.clone());
++        let (seen, stop, path) = (opened.clone(), done.clone(), path.to_owned());
++        let (sent, ready) = mpsc::channel();
 +        let thread = std::thread::spawn(move || {
-+            while !ended.load(Ordering::SeqCst) {
-+                if request.status.load(Ordering::SeqCst) != PENDING {
++            let oplock = Oplock::new(&path);
++            sent.send(()).unwrap();
++            while !stop.load(Ordering::SeqCst) {
++                if oplock.ends(5) {
 +                    seen.store(true, Ordering::SeqCst);
 +                    break;
 +                }
-+                std::thread::sleep(Duration::from_millis(5));
 +            }
-+            drop(file);
 +        });
++        ready.recv().expect("an oplock");
 +        Watch {
 +            opened,
 +            done,

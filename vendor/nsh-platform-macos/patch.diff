@@ -9024,7 +9024,7 @@ index 288b9f3..d590994 100644
      surface.stop();
      window.close();
 diff --git a/src/native.rs b/src/native.rs
-index 0ffb955..c004ffd 100644
+index 0ffb955..237ba8c 100644
 --- a/src/native.rs
 +++ b/src/native.rs
 @@ -1,3 +1,4 @@
@@ -9162,23 +9162,33 @@ index 0ffb955..c004ffd 100644
                  Some(player)
              })()
          };
-@@ -1699,6 +1717,7 @@ impl VideoHost {
+@@ -1699,6 +1717,9 @@ impl VideoHost {
              // SAFETY: AVPlayer's documented API.
              let _: () = unsafe { msg_send![&player, pause] };
          }
-+        self.loader = None;
++        if let Some(loader) = self.loader.take() {
++            loader.close();
++        }
      }
  
      /// Shows the player in a layer, or with the system's controls.
 diff --git a/src/native/open_file.rs b/src/native/open_file.rs
 new file mode 100644
-index 0000000..5167b62
+index 0000000..9b39168
 --- /dev/null
 +++ b/src/native/open_file.rs
-@@ -0,0 +1,182 @@
+@@ -0,0 +1,339 @@
 +// Added for Kumochi: playing one open file (docs/development/shell-nsh.md).
 +//! Plays a [`VideoFile`]: AVFoundation asks a resource loader for the bytes of an address only it
 +//! answers, and the asset may follow no reference to another file or address.
++
++use std::{
++    io,
++    sync::{
++        Arc,
++        atomic::{AtomicBool, Ordering},
++    },
++};
 +
 +use dispatch2::{DispatchQueue, DispatchRetained, GlobalQueueIdentifier};
 +use nsh_core::VideoFile;
@@ -9187,7 +9197,9 @@ index 0000000..5167b62
 +    rc::{Retained, autoreleasepool},
 +    runtime::{AnyObject, Bool},
 +};
-+use objc2_foundation::{NSData, NSDictionary, NSNumber, NSObject, NSString, NSURL};
++use objc2_foundation::{
++    NSData, NSDictionary, NSError, NSNumber, NSObject, NSPOSIXErrorDomain, NSString, NSURL,
++};
 +
 +use super::class;
 +
@@ -9210,31 +9222,29 @@ index 0000000..5167b62
 +        &[&*NSNumber::new_usize(FORBID_ALL)],
 +    );
 +    let loader = FileLoader::new(file.clone());
-+    // SAFETY: AVFoundation's documented API, sent dynamically.
-+    unsafe {
-+        let asset: Retained<AnyObject> = msg_send![
-+            class(c"AVURLAsset")?,
-+            URLAssetWithURL: &*url,
-+            options: &*options
-+        ];
-+        let restrictions: usize = msg_send![&asset, referenceRestrictions];
-+        if restrictions != FORBID_ALL {
-+            log::error!("AVFoundation did not take the video's reference restrictions");
-+            return None;
-+        }
-+        let resources: Retained<AnyObject> = msg_send![&asset, resourceLoader];
-+        let _: () = msg_send![
-+            &resources,
-+            setDelegate: &*loader,
-+            queue: &*loader.ivars().queue
-+        ];
-+        Some((asset, loader))
++    let class = class(c"AVURLAsset")?;
++    // SAFETY: `AVURLAsset`'s documented constructor.
++    let asset: Retained<AnyObject> =
++        unsafe { msg_send![class, URLAssetWithURL: &*url, options: &*options] };
++    // SAFETY: `AVAsset`'s documented property.
++    let restrictions: usize = unsafe { msg_send![&asset, referenceRestrictions] };
++    if restrictions != FORBID_ALL {
++        log::error!("AVFoundation did not take the video's reference restrictions");
++        return None;
 +    }
++    // SAFETY: `AVURLAsset`'s documented property.
++    let resources: Retained<AnyObject> = unsafe { msg_send![&asset, resourceLoader] };
++    let queue = &*loader.ivars().queue;
++    // SAFETY: `AVAssetResourceLoader`'s documented method; it keeps the queue, not the delegate.
++    let _: () = unsafe { msg_send![&resources, setDelegate: &*loader, queue: queue] };
++    Some((asset, loader))
 +}
 +
 +pub(super) struct Ivars {
 +    file: VideoFile,
 +    queue: DispatchRetained<DispatchQueue>,
++    /// The video closed: what is still being sent stops.
++    closed: Arc<AtomicBool>,
 +}
 +
 +define_class!(
@@ -9248,14 +9258,14 @@ index 0000000..5167b62
 +        #[unsafe(method(resourceLoader:shouldWaitForLoadingOfRequestedResource:))]
 +        fn load(&self, _loader: &AnyObject, request: &AnyObject) -> Bool {
 +            let request = Request(request.retain());
-+            let file = self.ivars().file.clone();
++            let (file, closed) = (self.ivars().file.clone(), self.ivars().closed.clone());
 +            // A long answer must not hold up the next request, nor its own cancellation.
 +            DispatchQueue::global_queue(GlobalQueueIdentifier::QualityOfService(
 +                dispatch2::DispatchQoS::UserInitiated,
 +            ))
 +            .exec_async(move || {
 +                let request = request;
-+                request.answer(&file);
++                request.answer(&file, &closed);
 +            });
 +            Bool::YES
 +        }
@@ -9267,9 +9277,15 @@ index 0000000..5167b62
 +        let this = Self::alloc().set_ivars(Ivars {
 +            file,
 +            queue: DispatchQueue::new("nsh.open-file", None),
++            closed: Arc::default(),
 +        });
 +        // SAFETY: `NSObject`'s `init`.
 +        unsafe { msg_send![super(this), init] }
++    }
++
++    /// Ends what is still being sent: the player may outlive the video for its last frame.
++    pub(super) fn close(&self) {
++        self.ivars().closed.store(true, Ordering::Relaxed);
 +    }
 +}
 +
@@ -9280,54 +9296,114 @@ index 0000000..5167b62
 +unsafe impl Send for Request {}
 +
 +impl Request {
-+    fn answer(&self, file: &VideoFile) {
-+        // SAFETY: `AVAssetResourceLoadingRequest`'s documented API, sent dynamically.
-+        unsafe {
-+            let info: Option<Retained<AnyObject>> = msg_send![&self.0, contentInformationRequest];
-+            if let Some(info) = info {
-+                let kind = NSString::from_str("public.mpeg-4");
-+                let _: () = msg_send![&info, setContentType: &*kind];
-+                let _: () = msg_send![&info, setContentLength: file.len() as i64];
-+                let _: () = msg_send![&info, setByteRangeAccessSupported: Bool::YES];
-+            }
-+            if self.send(file).is_ok() {
-+                let _: () = msg_send![&self.0, finishLoading];
++    fn answer(&self, file: &VideoFile, closed: &AtomicBool) {
++        self.describe(file);
++        let ended = || {
++            // SAFETY: `AVAssetResourceLoadingRequest`'s documented property.
++            let cancelled: Bool = unsafe { msg_send![&self.0, isCancelled] };
++            if cancelled.as_bool() {
++                Some(End::Cancelled)
 +            } else {
-+                let _: () =
-+                    msg_send![&self.0, finishLoadingWithError: std::ptr::null::<AnyObject>()];
++                let closed = closed.load(Ordering::Relaxed);
++                closed.then(|| End::Failed(io::ErrorKind::Interrupted.into()))
++            }
++        };
++        match self.send(file, ended) {
++            // AVFoundation has let go of a request it cancelled: nothing may finish it.
++            End::Cancelled => {}
++            End::Sent => {
++                // SAFETY: the request's documented method.
++                let _: () = unsafe { msg_send![&self.0, finishLoading] };
++            }
++            End::Failed(error) => {
++                const EIO: i32 = 5;
++                let code = error.raw_os_error().unwrap_or(EIO);
++                // SAFETY: a constant of Foundation's.
++                let domain = unsafe { NSPOSIXErrorDomain };
++                let error = NSError::new(code as isize, domain);
++                // SAFETY: the request's documented method.
++                let _: () = unsafe { msg_send![&self.0, finishLoadingWithError: &*error] };
 +            }
 +        }
 +    }
 +
-+    /// Sends the bytes the request asks for, until it is cancelled.
-+    fn send(&self, file: &VideoFile) -> std::io::Result<()> {
-+        // SAFETY: `AVAssetResourceLoadingDataRequest`'s documented API, sent dynamically.
-+        unsafe {
-+            let data: Option<Retained<AnyObject>> = msg_send![&self.0, dataRequest];
-+            let Some(data) = data else { return Ok(()) };
-+            let start: i64 = msg_send![&data, requestedOffset];
-+            let length: isize = msg_send![&data, requestedLength];
-+            let to_end: Bool = msg_send![&data, requestsAllDataToEndOfResource];
-+            let (mut at, end) = range(start, length, to_end.as_bool(), file.len());
-+            let mut chunk = vec![0; CHUNK];
-+            while at < end {
-+                let cancelled: Bool = msg_send![&self.0, isCancelled];
-+                if cancelled.as_bool() {
-+                    return Ok(());
-+                }
-+                let want = usize::try_from(end - at).unwrap_or(CHUNK).min(CHUNK);
-+                let read = file.read_at(&mut chunk[..want], at)?;
-+                if read == 0 {
-+                    return Err(std::io::ErrorKind::UnexpectedEof.into());
-+                }
-+                autoreleasepool(|_| {
-+                    let bytes = NSData::with_bytes(&chunk[..read]);
-+                    let _: () = msg_send![&data, respondWithData: &*bytes];
-+                });
-+                at += read as u64;
-+            }
++    /// Says what the file is, when the request asks.
++    fn describe(&self, file: &VideoFile) {
++        // SAFETY: `AVAssetResourceLoadingRequest`'s documented property.
++        let info: Option<Retained<AnyObject>> =
++            unsafe { msg_send![&self.0, contentInformationRequest] };
++        let Some(info) = info else { return };
++        let kind = NSString::from_str("public.mpeg-4");
++        // SAFETY: `AVAssetResourceLoadingContentInformationRequest`'s documented property.
++        let _: () = unsafe { msg_send![&info, setContentType: &*kind] };
++        // SAFETY: as above.
++        let _: () = unsafe { msg_send![&info, setContentLength: file.len() as i64] };
++        // SAFETY: as above.
++        let _: () = unsafe { msg_send![&info, setByteRangeAccessSupported: Bool::YES] };
++    }
++
++    /// Sends the bytes the request asks for, until `ended` says it is over.
++    fn send(&self, file: &VideoFile, ended: impl Fn() -> Option<End>) -> End {
++        // SAFETY: `AVAssetResourceLoadingRequest`'s documented property.
++        let data: Option<Retained<AnyObject>> = unsafe { msg_send![&self.0, dataRequest] };
++        let Some(data) = data else {
++            return ended().unwrap_or(End::Sent);
++        };
++        // SAFETY: `AVAssetResourceLoadingDataRequest`'s documented property.
++        let start: i64 = unsafe { msg_send![&data, requestedOffset] };
++        // SAFETY: as above.
++        let length: isize = unsafe { msg_send![&data, requestedLength] };
++        // SAFETY: as above.
++        let to_end: Bool = unsafe { msg_send![&data, requestsAllDataToEndOfResource] };
++        let range = range(start, length, to_end.as_bool(), file.len());
++        send(file, range, ended, |bytes| {
++            autoreleasepool(|_| {
++                let bytes = NSData::with_bytes(bytes);
++                // SAFETY: the data request's documented method, which keeps the data.
++                let _: () = unsafe { msg_send![&data, respondWithData: &*bytes] };
++            });
++        })
++    }
++}
++
++/// How a request ends.
++#[derive(Debug)]
++enum End {
++    /// With every byte it asked for.
++    Sent,
++    /// AVFoundation cancelled it.
++    Cancelled,
++    /// The file could not be read, or the video closed.
++    Failed(io::Error),
++}
++
++/// Gives `give` the bytes of `file` from `at` to `end`, piece by piece, until `ended`.
++fn send(
++    file: &VideoFile,
++    (mut at, end): (u64, u64),
++    ended: impl Fn() -> Option<End>,
++    mut give: impl FnMut(&[u8]),
++) -> End {
++    let mut chunk = vec![0; CHUNK.min(usize::try_from(end - at).unwrap_or(CHUNK))];
++    loop {
++        if let Some(ended) = ended() {
++            return ended;
 +        }
-+        Ok(())
++        if at == end {
++            return End::Sent;
++        }
++        let want = chunk.len().min(usize::try_from(end - at).unwrap_or(CHUNK));
++        let read = match file.read_at(&mut chunk[..want], at) {
++            Ok(0) => return End::Failed(io::ErrorKind::UnexpectedEof.into()),
++            Ok(read) => read,
++            Err(error) => return End::Failed(error),
++        };
++        // The read may have taken a while.
++        if let Some(ended) = ended() {
++            return ended;
++        }
++        give(&chunk[..read]);
++        at += read as u64;
 +    }
 +}
 +
@@ -9344,7 +9420,90 @@ index 0000000..5167b62
 +
 +#[cfg(test)]
 +mod tests {
-+    use super::range;
++    use std::{cell::Cell, fs::File, time::Instant};
++
++    use super::*;
++
++    /// A second of video, its `moov` after its `mdat`.
++    const CLIP: &[u8] = include_bytes!("../../../nsh-platform-windows/src/native/video/clip.mp4");
++
++    /// `bytes` as an open file with no name left, and a handle that can change it.
++    fn opened(bytes: &[u8]) -> (VideoFile, File) {
++        let name = format!("nsh-open-file-{:?}", std::thread::current().id());
++        let path = std::env::temp_dir().join(name);
++        std::fs::write(&path, bytes).unwrap();
++        let change = File::options().write(true).open(&path).unwrap();
++        let file = VideoFile::mp4(File::open(&path).unwrap());
++        std::fs::remove_file(path).unwrap();
++        (file.unwrap().expect("an MP4"), change)
++    }
++
++    /// Whether AVFoundation can play `file`, and for how many seconds. Waits for the answer.
++    fn loads(asset: &AnyObject) -> (bool, f64) {
++        // SAFETY: `AVAsset`'s documented properties, read off the main thread.
++        let playable: Bool = unsafe { msg_send![asset, isPlayable] };
++        // SAFETY: as above.
++        let duration: super::super::CMTime = unsafe { msg_send![asset, duration] };
++        (playable.as_bool(), duration.seconds())
++    }
++
++    #[test]
++    fn avfoundation_reads_the_open_file_and_nothing_once_it_closed() {
++        assert!(super::super::av_foundation());
++        let (file, _) = opened(CLIP);
++        let (whole, _loader) = asset(&file).expect("references forbidden");
++        assert_eq!(loads(&whole), (true, 1.0));
++
++        let begun = Instant::now();
++        let (closed, loader) = asset(&file).expect("references forbidden");
++        loader.close();
++        assert!(!loads(&closed).0, "a closed video is not read");
++        let (cut, change) = opened(CLIP);
++        change.set_len(100).unwrap();
++        let (cut, _loader) = asset(&cut).expect("references forbidden");
++        assert!(!loads(&cut).0, "a file cut short is an error");
++        assert!(begun.elapsed().as_secs() < 5, "each request was ended");
++    }
++
++    /// What `send` gives of a file a little over two pieces long, all but its first bytes, and
++    /// how it ends when `ended` says so at its `n`th question.
++    fn sent(ended: impl Fn(u32) -> Option<End>, cut: Option<u64>) -> (usize, End) {
++        let mut bytes = vec![7; 2 * CHUNK + 1];
++        bytes[..8].copy_from_slice(b"\0\0\0\x08ftyp");
++        let (file, change) = opened(&bytes);
++        if let Some(len) = cut {
++            change.set_len(len).unwrap();
++        }
++        let (asked, mut got) = (Cell::new(0), Vec::new());
++        let ended = || {
++            asked.set(asked.get() + 1);
++            ended(asked.get())
++        };
++        let end = send(&file, (4, file.len()), ended, |piece| {
++            got.extend_from_slice(piece);
++        });
++        assert!(got == bytes[4..4 + got.len()], "the file's own bytes");
++        (got.len(), end)
++    }
++
++    #[test]
++    fn a_request_ends_as_sent_cancelled_or_failed() {
++        let whole = 2 * CHUNK - 3;
++        assert!(matches!(sent(|_| None, None), (n, End::Sent) if n == whole));
++        // Before the first read, during it, and after the last piece.
++        for (question, given) in [(1, 0), (2, 0), (3, CHUNK), (5, whole)] {
++            let cancel = |n| (n == question).then_some(End::Cancelled);
++            let (got, end) = sent(cancel, None);
++            assert!(matches!(end, End::Cancelled), "{question}: {end:?}");
++            assert_eq!(got, given, "{question}");
++        }
++        let (got, end) = sent(|_| None, Some(4 + CHUNK as u64));
++        assert_eq!(got, CHUNK);
++        let End::Failed(error) = end else {
++            panic!("{end:?}")
++        };
++        assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
++    }
 +
 +    #[test]
 +    fn a_request_stays_inside_the_file() {

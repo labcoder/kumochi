@@ -7,7 +7,7 @@ use std::{ffi::c_void, sync::OnceLock};
 
 use windows::{
     Win32::{
-        Foundation::{ERROR_PROC_NOT_FOUND, HMODULE},
+        Foundation::ERROR_PROC_NOT_FOUND,
         Media::MediaFoundation::{
             IMFAttributes, IMFByteStream, IMFDXGIDeviceManager, MF_VERSION, MFSTARTUP_FULL,
         },
@@ -19,6 +19,7 @@ use windows::{
     core::{Error, HRESULT, Interface, PCSTR, PCWSTR, Result, Type, s, w},
 };
 
+type Function = unsafe extern "system" fn() -> isize;
 type Startup = unsafe extern "system" fn(u32, u32) -> HRESULT;
 type CreateAttributes = unsafe extern "system" fn(*mut *mut c_void, u32) -> HRESULT;
 type CreateDeviceManager = unsafe extern "system" fn(*mut u32, *mut *mut c_void) -> HRESULT;
@@ -40,68 +41,63 @@ pub(super) fn get() -> Result<Mf> {
 }
 
 fn start(library: PCWSTR) -> Result<Mf> {
-    // SAFETY: a system library, from System32 only, never freed; each function has the signature
-    // the Windows SDK's headers give it.
-    unsafe {
-        let library = LoadLibraryExW(library, None, LOAD_LIBRARY_SEARCH_SYSTEM32)?;
-        let startup: Startup = std::mem::transmute(function(library, s!("MFStartup"))?);
-        let mf = Mf {
-            create_attributes: std::mem::transmute::<_, CreateAttributes>(function(
-                library,
-                s!("MFCreateAttributes"),
-            )?),
-            create_device_manager: std::mem::transmute::<_, CreateDeviceManager>(function(
-                library,
-                s!("MFCreateDXGIDeviceManager"),
-            )?),
-            create_byte_stream: std::mem::transmute::<_, CreateByteStream>(function(
-                library,
-                s!("MFCreateMFByteStreamOnStream"),
-            )?),
-        };
-        startup(MF_VERSION, MFSTARTUP_FULL).ok()?;
-        Ok(mf)
-    }
-}
-
-/// # Safety
-///
-/// `library` must be loaded.
-unsafe fn function(library: HMODULE, name: PCSTR) -> Result<unsafe extern "system" fn() -> isize> {
-    // SAFETY: the caller's guarantee, and a terminated name.
-    unsafe { GetProcAddress(library, name) }
-        .ok_or_else(|| Error::from_hresult(ERROR_PROC_NOT_FOUND.to_hresult()))
+    // SAFETY: a terminated name, looked for in System32 only; the library is never freed.
+    let library = unsafe { LoadLibraryExW(library, None, LOAD_LIBRARY_SEARCH_SYSTEM32) }?;
+    let function = |name: PCSTR| {
+        // SAFETY: the library just loaded and a terminated name.
+        unsafe { GetProcAddress(library, name) }
+            .ok_or_else(|| Error::from_hresult(ERROR_PROC_NOT_FOUND.to_hresult()))
+    };
+    let startup = function(s!("MFStartup"))?;
+    // SAFETY: the signature the Windows SDK's headers give `MFStartup`.
+    let startup = unsafe { std::mem::transmute::<Function, Startup>(startup) };
+    let attributes = function(s!("MFCreateAttributes"))?;
+    let device_manager = function(s!("MFCreateDXGIDeviceManager"))?;
+    let byte_stream = function(s!("MFCreateMFByteStreamOnStream"))?;
+    let mf = Mf {
+        // SAFETY: the headers' signature for `MFCreateAttributes`.
+        create_attributes: unsafe { std::mem::transmute::<Function, CreateAttributes>(attributes) },
+        // SAFETY: the headers' signature for `MFCreateDXGIDeviceManager`.
+        create_device_manager: unsafe {
+            std::mem::transmute::<Function, CreateDeviceManager>(device_manager)
+        },
+        // SAFETY: the headers' signature for `MFCreateMFByteStreamOnStream`.
+        create_byte_stream: unsafe {
+            std::mem::transmute::<Function, CreateByteStream>(byte_stream)
+        },
+    };
+    // SAFETY: `MFStartup`, with the version these signatures are of.
+    unsafe { startup(MF_VERSION, MFSTARTUP_FULL) }.ok()?;
+    Ok(mf)
 }
 
 impl Mf {
     /// An empty store with room for `count` attributes.
     pub(super) fn attributes(self, count: u32) -> Result<IMFAttributes> {
         let mut made = std::ptr::null_mut();
-        // SAFETY: Media Foundation is started; on success `made` is an owned interface.
-        unsafe {
-            (self.create_attributes)(&mut made, count).ok()?;
-            IMFAttributes::from_abi(made)
-        }
+        // SAFETY: Media Foundation is started, and `made` is a local to write to.
+        unsafe { (self.create_attributes)(&mut made, count) }.ok()?;
+        // SAFETY: on success `made` is an interface of this type, owned here.
+        unsafe { IMFAttributes::from_abi(made) }
     }
 
     /// A Direct3D device manager and its reset token.
     pub(super) fn device_manager(self) -> Result<(IMFDXGIDeviceManager, u32)> {
         let (mut token, mut made) = (0, std::ptr::null_mut());
-        // SAFETY: as above.
-        unsafe {
-            (self.create_device_manager)(&mut token, &mut made).ok()?;
-            Ok((IMFDXGIDeviceManager::from_abi(made)?, token))
-        }
+        // SAFETY: Media Foundation is started, and both are locals to write to.
+        unsafe { (self.create_device_manager)(&mut token, &mut made) }.ok()?;
+        // SAFETY: on success `made` is an interface of this type, owned here.
+        Ok((unsafe { IMFDXGIDeviceManager::from_abi(made) }?, token))
     }
 
     /// `stream` as Media Foundation reads one.
     pub(super) fn byte_stream(self, stream: &IStream) -> Result<IMFByteStream> {
         let mut made = std::ptr::null_mut();
-        // SAFETY: as above; `stream` is live, and the byte stream takes a reference of its own.
-        unsafe {
-            (self.create_byte_stream)(stream.as_raw(), &mut made).ok()?;
-            IMFByteStream::from_abi(made)
-        }
+        // SAFETY: Media Foundation is started, `stream` is live and the byte stream takes a
+        // reference of its own; `made` is a local to write to.
+        unsafe { (self.create_byte_stream)(stream.as_raw(), &mut made) }.ok()?;
+        // SAFETY: on success `made` is an interface of this type, owned here.
+        unsafe { IMFByteStream::from_abi(made) }
     }
 }
 

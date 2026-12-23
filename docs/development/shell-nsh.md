@@ -4216,14 +4216,19 @@ flowchart LR
 
 - **One file.** The player gets the open handle's bytes and no path, so there is no file or folder
   to grant. `VideoFile`'s `Debug` prints the length only. The caller opens the file, checks that it
-  is the local file it meant, and drops its `VideoFile` when the play ends.
+  is the local file it meant, and drops its `VideoFile` when the play ends. A closed video lets go
+  of the file too, though its last frame may still show for a removal animation; a system thread
+  that is mid-read keeps it until that read ends.
+- **Its first length.** Each read names its own place in the file and stops at the length the file
+  had when it was opened. A file cut short while it plays ends early on Windows and fails on the Mac.
 - **Only an MP4.** Each system picks a reader by content, and a playlist's reader fetches what the
   playlist names. So `VideoFile::mp4` refuses a file that doesn't start with an `ftyp` box.
 - **No other file or address.** An MP4 can say that its pictures are elsewhere. Microsoft documents
   that its MP4 reader has no external tracks. `open_file_tests.rs` checks it on Windows 11: it plays
   crafted files and watches both the address and the file they name, after controls that show each
-  would be seen. On the Mac the asset forbids every such reference, and isn't
-  used unless AVFoundation confirms it.
+  would be seen. On the Mac the asset forbids every such reference, and isn't used unless
+  AVFoundation confirms it. `cargo test -p nsh-platform-macos --lib native::open_file` loads an open
+  file that way without a window.
 - **The Windows feature.** The vendored backend's own `media` feature adds sounds and XAudio2 to
   videos, so the copy splits out `video`, which turns on more of the `windows` crate and nothing
   else. `media` stays banned.

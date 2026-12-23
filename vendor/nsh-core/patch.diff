@@ -9454,17 +9454,16 @@ index c944733..8c7f97a 100644
          false
 diff --git a/src/video_file.rs b/src/video_file.rs
 new file mode 100644
-index 0000000..58115b6
+index 0000000..940aa99
 --- /dev/null
 +++ b/src/video_file.rs
-@@ -0,0 +1,143 @@
+@@ -0,0 +1,174 @@
 +// Added for Kumochi: one open file as a video's source (docs/development/shell-nsh.md).
-+use std::{
-+    fmt,
-+    fs::File,
-+    io::{self, Read, Seek, SeekFrom},
-+    sync::{Arc, Mutex, PoisonError},
-+};
++#[cfg(unix)]
++use std::os::unix::fs::FileExt;
++#[cfg(windows)]
++use std::os::windows::fs::FileExt;
++use std::{fmt, fs::File, io, sync::Arc};
 +
 +/// An MP4 the app already opened, for a video to play. The player reads it through this handle
 +/// and is given no path, so it reaches this file and no other.
@@ -9474,7 +9473,7 @@ index 0000000..58115b6
 +pub struct VideoFile(Arc<Opened>);
 +
 +struct Opened {
-+    file: Mutex<File>,
++    file: File,
 +    len: u64,
 +}
 +
@@ -9487,10 +9486,7 @@ index 0000000..58115b6
 +    /// When the file's length or first bytes can't be read.
 +    pub fn mp4(file: File) -> io::Result<Option<Self>> {
 +        let len = file.metadata()?.len();
-+        let video = Self(Arc::new(Opened {
-+            file: Mutex::new(file),
-+            len,
-+        }));
++        let video = Self(Arc::new(Opened { file, len }));
 +        let mut head = [0; 8];
 +        let read = video.read_at(&mut head, 0)?;
 +        Ok((read == head.len() && head[4..] == *b"ftyp").then_some(video))
@@ -9503,17 +9499,22 @@ index 0000000..58115b6
 +    }
 +
 +    /// Fills `buf` from `offset` on and says how much it read: less than `buf` holds only at the
-+    /// file's end. Any thread may read.
++    /// file's end, and nothing past [`Self::len`], however long the file grew. Any thread may read:
++    /// each read names its own place, so another handle's cursor can't move it.
 +    ///
 +    /// # Errors
 +    /// When the file can't be read there.
 +    pub fn read_at(&self, buf: &mut [u8], offset: u64) -> io::Result<usize> {
-+        // Every read seeks first, so one that panicked left nothing behind.
-+        let mut file = self.0.file.lock().unwrap_or_else(PoisonError::into_inner);
-+        file.seek(SeekFrom::Start(offset))?;
++        let left = usize::try_from(self.0.len.saturating_sub(offset)).unwrap_or(usize::MAX);
++        let want = buf.len().min(left);
 +        let mut filled = 0;
-+        while filled < buf.len() {
-+            match file.read(&mut buf[filled..]) {
++        while filled < want {
++            let (rest, at) = (&mut buf[filled..want], offset + filled as u64);
++            #[cfg(unix)]
++            let read = self.0.file.read_at(rest, at);
++            #[cfg(windows)]
++            let read = self.0.file.seek_read(rest, at);
++            match read {
 +                Ok(0) => break,
 +                Ok(read) => filled += read,
 +                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
@@ -9580,6 +9581,36 @@ index 0000000..58115b6
 +        assert_eq!(video.read_at(&mut buf, 18).unwrap(), 0);
 +        assert_eq!(video.read_at(&mut buf, u64::from(u32::MAX)).unwrap(), 0);
 +        std::fs::remove_file(path).ok();
++    }
++
++    #[test]
++    fn a_file_that_grew_or_shrank_is_read_within_its_first_length() {
++        let (path, file) = opened("resized", b"\0\0\0\x08ftyp0123");
++        let video = VideoFile::mp4(file).unwrap().unwrap();
++        let resized = File::options().write(true).open(&path).unwrap();
++        let mut buf = [0; 8];
++        resized.set_len(100).unwrap();
++        assert_eq!(video.len(), 12);
++        assert_eq!(video.read_at(&mut buf, 8).unwrap(), 4);
++        assert_eq!(&buf, b"0123\0\0\0\0");
++        assert_eq!(video.read_at(&mut buf, 12).unwrap(), 0);
++        resized.set_len(10).unwrap();
++        assert_eq!(video.read_at(&mut buf, 8).unwrap(), 2);
++        assert_eq!(video.read_at(&mut buf, 10).unwrap(), 0);
++        std::fs::remove_file(path).ok();
++    }
++
++    /// Windows moves the shared cursor and never reads from it, so only Unix can show this.
++    #[cfg(unix)]
++    #[test]
++    fn a_read_leaves_the_cursor_of_a_second_handle_alone() {
++        use std::io::Seek;
++        let (path, file) = opened("cursor", b"\0\0\0\x08ftyp0123");
++        std::fs::remove_file(path).ok();
++        let mut second = file.try_clone().unwrap();
++        let video = VideoFile::mp4(file).unwrap().unwrap();
++        assert_eq!(video.read_at(&mut [0; 4], 8).unwrap(), 4);
++        assert_eq!(second.stream_position().unwrap(), 0);
 +    }
 +
 +    #[test]

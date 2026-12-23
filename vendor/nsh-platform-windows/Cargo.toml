@@ -104,8 +104,12 @@ test-support = [
     "windows/Win32_System_WinRT_Graphics_Capture",
 ]
 updater = ["nsh-core/updater"]
-# Videos alone, without the sounds `media` adds. Imports no Media Foundation DLL.
-video = ["windows/Win32_Media_MediaFoundation"]
+# Videos alone, without the sounds `media` adds. Imports no Media Foundation DLL. The video tests
+# need `Win32_System_IO`.
+video = [
+    "windows/Win32_Media_MediaFoundation",
+    "windows/Win32_System_IO",
+]
 webp = [
     "nsh-core/animation",
     "image/webp",
