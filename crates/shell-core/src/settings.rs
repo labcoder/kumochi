@@ -1130,7 +1130,10 @@ impl Settings {
         let failed = self
             .pending
             .front_mut()
-            .filter(|_| settings_error(error.key()))
+            .filter(|pending| {
+                settings_error(error.key())
+                    || pending.slot == Slot::LocalServer && error.key() == ErrorKey::LocalOff
+            })
             .map(|pending| {
                 pending.failed = true;
                 pending.slot

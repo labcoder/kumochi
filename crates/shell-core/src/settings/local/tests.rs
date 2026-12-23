@@ -139,11 +139,20 @@ fn a_server_is_found_and_saved_by_picking_its_model() {
         host.rows(),
         [("gemma4:12b".into(), false), ("far:cloud".into(), false)]
     );
-    assert_eq!(host.press(LocalPress::Pick(id("far:cloud"))), []);
+    assert_eq!(
+        host.press(LocalPress::Pick(address(AT), id("far:cloud"))),
+        []
+    );
     let save = SettingsOp::SetLocalServer(Some(server("gemma4:12b", false)));
-    assert_eq!(host.press(LocalPress::Pick(id("gemma4:12b"))), [save]);
+    assert_eq!(
+        host.press(LocalPress::Pick(address(AT), id("gemma4:12b"))),
+        [save]
+    );
     assert_eq!(host.status(), Some(says(Text::SettingsSaving)));
-    assert_eq!(host.press(LocalPress::Pick(id("gemma4:12b"))), []);
+    assert_eq!(
+        host.press(LocalPress::Pick(address(AT), id("gemma4:12b"))),
+        []
+    );
     host.answered();
     let ready = LocalServerState::Ready { pictures: false };
     host.told(server("gemma4:12b", false), LocalServerState::Checking);
@@ -168,12 +177,17 @@ fn a_list_of_another_address_is_not_shown() {
     host.answered();
     host.settings.set_local_models(other, Ok(list(&["old"])));
     assert_eq!((host.status(), host.rows()), (None, vec![]));
-    assert_eq!(host.press(LocalPress::Pick(id("old"))), []);
+    assert_eq!(host.press(LocalPress::Pick(address(AT), id("old"))), []);
     host.press(LocalPress::Find);
-    assert_eq!(host.press(LocalPress::Pick(id("old"))), []);
+    assert_eq!(host.press(LocalPress::Pick(address(AT), id("old"))), []);
     host.answered();
     host.settings.set_local_models(other, Ok(list(&["late"])));
     assert_eq!(host.status(), Some(says(Text::LocalFinding)));
+    (host.settings).set_local_models(address(AT), Ok(list(&["both"])));
+    let elsewhere = LocalPress::Pick(other, id("both"));
+    assert_eq!(host.press(elsewhere), [], "a row of the address before");
+    host.press(LocalPress::Find);
+    host.answered();
     host.settings.set_local_models(address(AT), Ok(list(&[])));
     assert_eq!(host.status(), Some(says(Text::LocalNoModels)));
     host.press(LocalPress::Find);
@@ -227,7 +241,10 @@ fn screenshots_are_a_separate_yes_that_another_model_does_not_inherit() {
     host.told(server("eyes", true), ready(true));
     assert_eq!(host.section().pictures, Some(true));
     let other = SettingsOp::SetLocalServer(Some(server("words", false)));
-    assert_eq!(host.press(LocalPress::Pick(id("words"))), [other]);
+    assert_eq!(
+        host.press(LocalPress::Pick(address(AT), id("words"))),
+        [other]
+    );
     host.answered();
     host.told(server("words", false), ready(false));
     assert_eq!(host.section().pictures, None, "its list says so");
@@ -302,11 +319,14 @@ fn a_refused_save_is_said_and_a_removed_server_leaves_nothing() {
         server("eyes", false),
         LocalServerState::Ready { pictures: false },
     );
-    host.press(LocalPress::Pictures(server("eyes", true)));
-    let refused = UserError::from(ErrorKey::SettingsRefused);
-    host.settings.error(refused.clone());
-    host.answered();
-    assert_eq!(host.status(), Some(LocalStatus::Error(refused)));
+    for key in [ErrorKey::LocalOff, ErrorKey::SettingsRefused] {
+        host.press(LocalPress::Pictures(server("eyes", true)));
+        let refused = UserError::from(key);
+        host.settings.error(refused.clone());
+        host.answered();
+        assert_eq!(host.status(), Some(LocalStatus::Error(refused)));
+        assert!(!host.section().busy, "nothing more is told");
+    }
     assert_eq!(host.section().pictures, Some(false));
     assert_eq!(
         host.press(LocalPress::Remove),
@@ -343,7 +363,7 @@ fn a_press_and_the_section_print_no_address_or_model() {
     host.typed("Zebra-7731");
     host.told(server("Zebra-7731", false), LocalServerState::Checking);
     let press = LocalPress::Address("Zebra-7731".to_owned());
-    let pick = LocalPress::Pick(id("Zebra-7731"));
+    let pick = LocalPress::Pick(address(AT), id("Zebra-7731"));
     let yes = LocalPress::Pictures(server("Zebra-7731", true));
     let text = format!("{press:?}{pick:?}{yes:?}{:?}", host.section());
     assert!(!text.contains("Zebra"), "{text}");

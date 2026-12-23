@@ -724,7 +724,8 @@ stateDiagram-v2
   address, or for a server no longer saved, isn't shown. The brain answers `ListLocalModels` before
   it sends that list, and from then on never sends an older one. So a list that arrives while a
   request is unanswered is an older request's, even at the same address, and is dropped.
-- **Only a listed model is picked,** and never one that runs on Ollama's servers.
+- **Only a listed model is picked,** at the address its row was read at, and never one that runs on
+  Ollama's servers.
 - **One save at a time, to the end.** The answer to `SetLocalServer` comes before the `LocalServer`
   that tells what it left, so a taken save stays in progress until that arrives. A refused one ends at once.
 - **One read of an address at a time.** A list read has its own place in the queue of settings

@@ -67,8 +67,8 @@ pub enum LocalPress {
     Address(String),
     /// Read which models the server at the typed address lists.
     Find,
-    /// Answer with this model, which the server at the address shown lists.
-    Pick(LocalModelId),
+    /// Answer with this model, listed by the server at this address.
+    Pick(LoopbackAddress, LocalModelId),
     /// The server shown, with the user's new answer about screenshots.
     Pictures(LocalServer),
     /// Check the saved server, and read its list, again.
@@ -83,7 +83,7 @@ impl fmt::Debug for LocalPress {
             Self::Shown => f.write_str("Shown"),
             Self::Address(text) => write!(f, "Address(len {})", text.len()),
             Self::Find => f.write_str("Find"),
-            Self::Pick(model) => write!(f, "Pick({model:?})"),
+            Self::Pick(_, model) => write!(f, "Pick({model:?})"),
             Self::Pictures(server) => write!(f, "Pictures({})", server.pictures),
             Self::Check => f.write_str("Check"),
             Self::Remove => f.write_str("Remove"),
@@ -116,6 +116,8 @@ pub enum LocalStatus {
 /// One model to pick.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LocalRow {
+    /// Where its server listens.
+    pub address: LoopbackAddress,
     pub model: LocalModelId,
     pub name: ModelName,
     pub chosen: bool,
@@ -219,8 +221,10 @@ impl Settings {
             })
         };
         let chosen = saved.map(|saved| &saved.server.model);
-        let mut rows: Vec<_> = (list.into_iter().flat_map(|list| &list.rows))
-            .map(|row| LocalRow {
+        let mut rows: Vec<_> = (local.address().zip(list).into_iter())
+            .flat_map(|(address, list)| list.rows.iter().map(move |row| (address, row)))
+            .map(|(address, row)| LocalRow {
+                address,
                 model: row.model.clone(),
                 name: row.name.clone(),
                 chosen: Some(&row.model) == chosen,
@@ -229,10 +233,11 @@ impl Settings {
             })
             .collect();
         // The saved model shows even while its server can't be asked, or no longer lists it.
-        if let Some(model) = chosen
+        if let Some(LocalServer { address, model, .. }) = saved.map(|saved| &saved.server)
             && !rows.iter().any(|row| row.chosen)
         {
             let row = LocalRow {
+                address: *address,
                 model: model.clone(),
                 name: model.shown(),
                 chosen: true,
@@ -285,16 +290,16 @@ impl Settings {
                     && self.send_local(SettingsOp::CheckLocalServer, Slot::LocalRead, &send)
                     && self.read_local(saved.address, send)
             }),
-            LocalPress::Pick(model) => {
+            LocalPress::Pick(address, model) => {
                 let listed = |list: &LocalModelList| {
                     let mut rows = list.rows.iter();
                     rows.any(|row| row.model == model && !row.remote)
                 };
                 let found = self.local.found().and_then(|found| found.as_ref().ok());
-                let Some(address) = self.local.address().filter(|_| found.is_some_and(listed))
-                else {
+                // Another address can list the same model, and only the one the user saw is saved.
+                if self.local.address() != Some(address) || !found.is_some_and(listed) {
                     return false;
-                };
+                }
                 if saved.is_some_and(|saved| saved.model == model) {
                     return false;
                 }
