@@ -1250,6 +1250,9 @@ run a normal product session.
 
 ## Held words after a lost brain
 
+NativeShell keeps a hold's words in custody instead (custody.md, "The spoken path"): there this slot has no
+words and only says that a pending hold was lost. The rest is the GPUI shell's.
+
 `Voice.recovery` is one slot, created when a hold is accepted and separate from the
 microphone hold's teardown. It records `Stamp.session`, the gesture, the target thread and
 selection revision, whether the hold asked for a picture, and the words once a matching
@@ -1259,18 +1262,12 @@ selection revision, whether the hold asked for a picture, and the words once a m
 - The hold owner's `end` discards its pending gesture's copy before any cancel goes to the brain;
   `cancel_voice` discards recovery as part of ordinary cancellation, so
   Esc, a cancel, a typed submit, a target change, deleting the thread, quitting and the brain's
-  Empty and Cancelled all drop it. `escape` also
+  Empty, Cancelled and failures (Busy and ChoiceChanged included) all drop it. `escape` also
   drops it when no hold is pending, for an Esc during the answer. A newer accepted hold
   replaces it. Late words for a dropped slot have nothing to fill.
 - A held run's `Failed` or `Interrupted` drops it too, matched by the hold's gesture or by the
-  run its Thinking named, even after Answering ended the microphone hold. Another run's failure
-  leaves a newer hold's slot alone.
-- The exceptions are a hold the brain refuses (`HoldStatus::Failed`: Busy or ChoiceChanged can follow
-  its words) and a run whose turn it never kept (`TurnKept` with `kept` false, `Applied::unkept`): the words exist
-  only here. NativeShell brings them home once the failure and the words, which come on two pipes,
-  are both here (`Owner::unkept`), to the conversation the hold was for, New included. A Stop or an
-  Esc before the failure still drops them. The peek says "Not sent. Your words are in the box."; a
-  loss after either adds nothing.
+  run its Thinking named, so a run that wasn't stored never gives its words back, even after
+  Answering ended the microphone hold. Another run's failure leaves a newer hold's slot alone.
 - The shared voice owner does not recover words covered by a privacy request that may have
   committed before the link ended. A refused request does not block recovery.
 - Its lifetime is bounded by events, not time: a receipt that never comes keeps the one

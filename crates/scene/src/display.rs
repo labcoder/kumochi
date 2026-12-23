@@ -164,6 +164,8 @@ pub struct DisplayList {
 /// Prim-unit dash and gap of a dashed stroke, measured before the item transform, so dashes
 /// scale with their object and their count never depends on pose or display.
 pub const DASH: [f32; 2] = [6.0, 4.0];
+/// How far a halo reaches past the ink on each side, in primitive units.
+pub const HALO: f32 = 2.0;
 /// Vertices one tessellation build may emit: a third of lyon's u16 vertex index space.
 pub const BUILD_VERTEX_LIMIT: usize = 21_845;
 /// Fill units of one fill: what [`tessellate_fill`] emits for it, as [`fill_units`] counts.

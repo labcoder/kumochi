@@ -543,6 +543,7 @@ async fn a_turn_or_repeat_that_replaced_a_tasks_run_notes_it_in_kumos_chat() {
 
 /// The note an admitted repeat queues after the stopped run's ending is written once, and a note
 /// for a run that merely ended writes nothing: the stored run must be `replaced` in a task thread.
+/// Only the written one is answered, naming Kumo's chat so the shell rereads it.
 #[tokio::test]
 async fn a_stopped_task_note_is_written_once_and_only_for_a_replaced_run() {
     let scratch = Scratch::new("stopped-note-once");
@@ -568,7 +569,7 @@ async fn a_stopped_task_note_is_written_once_and_only_for_a_replaced_run() {
     store
         .end_run(finished, RunId(2), &[], RunEnd::Done)
         .expect("done");
-    let (acks, _replies) = mpsc::unbounded_channel();
+    let (acks, mut replies) = mpsc::unbounded_channel();
     let custody = crate::test_support::custody(&store);
     let thread = StoreThread::spawn(store, custody, acks, Schedule::default()).expect("thread");
     // The op an admitted repeat queues after the stopped run's ending, and the same op for a run
@@ -584,6 +585,8 @@ async fn a_stopped_task_note_is_written_once_and_only_for_a_replaced_run() {
         run: RunId(2),
     }));
     thread.close().await.expect("closed");
+    let answered: Vec<_> = std::iter::from_fn(|| replies.try_recv().ok()).collect();
+    assert_eq!(answered, [Input::LineNoted { thread: main }]);
     let conn = Connection::open(scratch.db()).expect("raw open");
     let mut notes = conn
         .prepare("SELECT thread, body FROM events WHERE kind = 'task_stopped'")

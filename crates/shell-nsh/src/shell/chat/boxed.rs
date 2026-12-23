@@ -8,7 +8,7 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use kumochi_protocol::message::{
-    AppName, Content, ErrorKey, GestureId, RunId, ScreenRecipient, ThreadId,
+    AppName, Content, ErrorKey, GestureId, HoldStatus, RunId, ScreenRecipient, ThreadId,
 };
 use kumochi_shell_core::attach::{self, Attachments, Press, Recipient};
 use kumochi_shell_core::custody::{
@@ -21,7 +21,7 @@ use kumochi_shell_core::presence::typing::{
     self, Admission, Decision, ScreenCheck, Submission, Ticked, Unpictured,
 };
 use kumochi_shell_core::runs::{
-    Choice, Claimed, Refused, RunTail, Target, TaskReplacement, Unconfirmed, Unkept,
+    Choice, Claimed, Refused, RunTail, Target, TaskReplacement, Unconfirmed,
 };
 use kumochi_shell_core::strings::Text;
 use kumochi_shell_core::tasks::Open;
@@ -280,6 +280,21 @@ pub(super) struct Boxes {
     pub(super) retired: Option<Retirement>,
     /// Where the newest lost hold's words went, and what the peek said of them.
     lost: Option<(SlotKey, Text)>,
+    /// What the peek says next of a hold's words that came back to the box.
+    spoken: Option<Text>,
+}
+
+/// What a hold's words that came back say, in the peek and beside the box.
+#[expect(
+    clippy::fn_params_excessive_bools,
+    reason = "whether the hold asked for a picture"
+)]
+pub(in crate::platform::shell) const fn spoken_says(pictured: bool) -> Text {
+    if pictured {
+        Text::HoldLostRestoredPictured
+    } else {
+        Text::HoldLostRestored
+    }
 }
 
 impl Boxes {
@@ -435,9 +450,8 @@ impl super::Chat {
         call(&mut self.0.borrow_mut().compose.boxes.custody)
     }
 
-    /// A lost brain gave back a hold's words for `target`, the box's target now: they come home
-    /// through custody, and a fill goes to its box, which says what the peek `says` of them. `to`
-    /// is who the hold was for.
+    /// A hold's words come home for `target`, as after a loss. `to` is who the hold was for.
+    #[cfg(test)]
     pub(in crate::platform::shell) fn hold_home(
         &self,
         target: Target,
@@ -450,35 +464,48 @@ impl super::Chat {
             Target::Task(thread) => SlotKey::Task(thread),
             Target::New => return,
         };
-        self.0.borrow_mut().spoken_home(slot, words, to, says);
+        let mut m = self.0.borrow_mut();
+        let told = custody::Told::Spoken {
+            slot,
+            why: custody::Why::DeliveryUnknown,
+            write: (m.compose.boxes.custody).spoken_home(slot, words, to),
+            pictured: says == Text::HoldLostRestoredPictured,
+        };
+        m.box_told(vec![told]);
+        m.refresh();
     }
 
-    /// The brain refused a hold or never kept its turn: its words come home as a lost hold's do,
-    /// with the brain's reason if it gave one. A hold `aimed` at New goes back there once its run's
-    /// thread rolled back.
-    pub(in crate::platform::shell) fn hold_unkept(
+    /// The brain's status for a hold: a negative one brings its words home.
+    pub(in crate::platform::shell) fn hold_status(
         &self,
-        unkept: Unkept,
-        aimed: Option<ThreadId>,
-        words: Content,
-        to: &Reader,
-        says: Text,
+        gesture: GestureId,
+        pair: u64,
+        status: HoldStatus,
     ) {
         let mut m = self.0.borrow_mut();
-        let made = (unkept.thread)
-            .filter(|t| aimed.is_some() || m.compose.boxes.custody.has(SlotKey::Task(*t)));
-        let slot = match made.map(|thread| m.runs.addressed(thread)) {
-            Some(Target::Kumo) => SlotKey::Kumo,
-            Some(Target::Task(thread)) => SlotKey::Task(thread),
-            Some(Target::New) | None => {
-                let boxes = &mut m.compose.boxes;
-                *(boxes.new).get_or_insert_with(|| boxes.custody.new_draft())
-            }
-        };
-        m.spoken_home(slot, words, to, says);
-        if unkept.reason.is_some() {
-            m.compose.boxes.custody.turned_down(slot, unkept.reason);
-        }
+        let covers = m.unanswered();
+        let custody = &mut m.compose.boxes.custody;
+        custody.status(gesture, pair, status);
+        let told = custody.refused(gesture, pair, status, covers);
+        m.box_told(told);
+    }
+
+    /// What the brain heard of a hold.
+    pub(in crate::platform::shell) fn hold_words(
+        &self,
+        gesture: GestureId,
+        pair: u64,
+        words: Content,
+    ) {
+        let mut m = self.0.borrow_mut();
+        let covers = m.unanswered();
+        let told = (m.compose.boxes.custody).words(gesture, pair, words, covers);
+        m.box_told(told);
+    }
+
+    /// What the peek owes of the words that just came back to the box.
+    pub(in crate::platform::shell) fn take_spoken(&self) -> Option<Text> {
+        self.0.borrow_mut().compose.boxes.spoken.take()
     }
 
     /// The pair is ending: words a clear or erase still unanswered may have removed don't come home.
@@ -546,13 +573,14 @@ impl super::Chat {
 }
 
 impl Model {
-    /// A hold's words come home to `slot`, whose box says what the peek `says` of them.
-    fn spoken_home(&mut self, slot: SlotKey, words: Content, to: &Reader, says: Text) {
-        self.compose.boxes.lost = Some((slot, says));
-        if let Some(fill) = self.compose.boxes.custody.spoken_home(slot, words, to) {
-            self.tell(BoxTold::Fill(fill));
+    /// The slots a clear or erase the user confirmed, still unanswered, covers.
+    fn unanswered(&self) -> impl Fn(SlotKey) -> bool + use<> {
+        let unconfirmed = self.runs.unconfirmed();
+        move |slot| match unconfirmed {
+            Some(Unconfirmed::Everything) => true,
+            Some(Unconfirmed::MainChat(_)) => slot == SlotKey::Kumo,
+            None => false,
         }
-        self.refresh();
     }
 
     /// Where box presses go now. Opening New shows its one draft until a run names it.
@@ -597,6 +625,24 @@ impl Model {
                 },
                 custody::Told::Moved { from, to } => {
                     (self.compose.boxes).moved(from, to, &mut self.compose.attached);
+                }
+                custody::Told::Spoken {
+                    slot,
+                    why,
+                    write,
+                    pictured,
+                } => {
+                    let says = spoken_says(pictured);
+                    self.compose.boxes.lost = Some((slot, says));
+                    // The loss told the peek itself, before the pair went.
+                    let shown = self.compose.boxes.custody.box_slot() == Some(slot);
+                    if shown && why == custody::Why::NotSent {
+                        self.compose.boxes.spoken = Some(says);
+                    }
+                    if let Some(fill) = write {
+                        self.tell(BoxTold::Fill(fill));
+                    }
+                    self.refresh();
                 }
                 custody::Told::Home {
                     slot,
@@ -643,13 +689,9 @@ impl Model {
     /// the words that come home.
     pub(super) fn box_heard(&mut self, heard: Option<Heard>, reason: Option<ErrorKey>) {
         if let Some(heard) = heard {
-            let unconfirmed = self.runs.unconfirmed();
+            let covers = self.unanswered();
             let custody = &mut self.compose.boxes.custody;
-            let told = custody.heard_under(heard, |slot| match unconfirmed {
-                Some(Unconfirmed::Everything) => true,
-                Some(Unconfirmed::MainChat(_)) => slot == SlotKey::Kumo,
-                None => false,
-            });
+            let told = custody.heard_under(heard, reason, covers);
             for home in &told {
                 if let custody::Told::Home { slot, .. } = home {
                     custody.turned_down(*slot, reason);

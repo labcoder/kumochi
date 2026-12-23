@@ -260,6 +260,7 @@ impl Harness {
                 out,
                 language: SpokenLanguage::English,
                 gpu: None,
+                supertonic: None,
             })
             .expect("nothing else is waiting");
         events
@@ -383,6 +384,7 @@ fn unload_while_full_rejects_the_waiting_speak_and_drops_the_model() {
             out,
             language: SpokenLanguage::English,
             gpu: None,
+            supertonic: None,
         }),
         Err(TtsBusy)
     );

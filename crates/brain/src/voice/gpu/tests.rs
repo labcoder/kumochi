@@ -1,3 +1,4 @@
+use std::sync::Mutex;
 use std::time::Duration;
 
 use kumochi_protocol::message::{
@@ -5,6 +6,7 @@ use kumochi_protocol::message::{
     SpokenLanguage::{self, English},
 };
 use tokio::runtime::Handle;
+use tokio::sync::mpsc;
 use tokio::time::timeout;
 
 use super::*;
@@ -12,7 +14,9 @@ use crate::coordinator::{Effect, speaking};
 use crate::platform::voice_wire::{SpeakFailure, VoiceReply, VoiceRequest};
 use crate::runtime::tts_input;
 use crate::supervise::fixture;
+use crate::voice::Reports;
 use crate::voice::pump::Pump;
+use crate::voice::resident::{Command, retire, track_loss};
 use crate::voice::tts::{Engine, TtsError, TtsEvent, TtsHandle};
 use crate::voice_gpu::{End, supervisor::GpuVoice};
 
