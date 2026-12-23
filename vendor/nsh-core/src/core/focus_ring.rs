@@ -15,7 +15,8 @@
 //! content, not its viewport: a view scrolled partly out of sight shows its
 //! ring again once scrolled back, while a ring past the content's edge
 //! never shows. What is around a scroll view clips only what shows in it, so
-//! a view scrolled out of sight is measured where the viewport ends. When the ring does not fit, the mounted style draws it
+//! a view scrolled out of sight is measured where the viewport ends.
+//! When the ring does not fit, the mounted style draws it
 //! inside the view's border box instead (the outline's offset becomes
 //! minus its width, ring shadows become inset), so every platform shows it
 //! whole.

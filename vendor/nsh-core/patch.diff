@@ -8629,7 +8629,7 @@ index 120d7ea..b8ade73 100644
 
      /// Text block `key` gets its view: what it was laid out with while
 diff --git a/src/core/focus_ring.rs b/src/core/focus_ring.rs
-index c944733..2608618 100644
+index c944733..77b54f5 100644
 --- a/src/core/focus_ring.rs
 +++ b/src/core/focus_ring.rs
 @@ -1,3 +1,4 @@
@@ -8637,17 +8637,18 @@ index c944733..2608618 100644
  //! A focus ring an ancestor would clip is drawn inside its view.
  //!
  //! A focus ring drawn outward (`outline` with a non-negative offset, or a
-@@ -13,7 +14,8 @@
+@@ -13,7 +14,9 @@
  //! clipping ancestor up to its layout root. A scroll view clips to its
  //! content, not its viewport: a view scrolled partly out of sight shows its
  //! ring again once scrolled back, while a ring past the content's edge
 -//! never shows. When the ring does not fit, the mounted style draws it
 +//! never shows. What is around a scroll view clips only what shows in it, so
-+//! a view scrolled out of sight is measured where the viewport ends. When the ring does not fit, the mounted style draws it
++//! a view scrolled out of sight is measured where the viewport ends.
++//! When the ring does not fit, the mounted style draws it
  //! inside the view's border box instead (the outline's offset becomes
  //! minus its width, ring shadows become inset), so every platform shows it
  //! whole.
-@@ -126,6 +128,10 @@ impl<M: TextEngine> Core<M> {
+@@ -126,6 +129,10 @@ impl<M: TextEngine> Core<M> {
              {
                  return true;
              }
