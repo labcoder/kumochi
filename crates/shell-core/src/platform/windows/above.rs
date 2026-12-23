@@ -3,31 +3,34 @@
 //! and sends nothing into the other app's thread.
 
 use windows::Win32::Foundation::HWND;
+use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::WindowsAndMessaging::{
-    GW_HWNDPREV, GWL_EXSTYLE, GetWindow, GetWindowLongPtrW, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos, WS_EX_TOPMOST,
+    GW_HWNDPREV, GetWindow, GetWindowInfo, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SetWindowPos, WINDOWINFO, WS_EX_TOPMOST,
 };
 
+use super::host::id_of;
 use crate::platform::host::{AboveError, HostId};
 
 /// Puts `own` directly above host `id`; nothing moves when it's already there. Our window ends
 /// in the host's band: always-on-top with an always-on-top host, ordinary with an ordinary one.
+/// Nothing is ordered for a host that is gone or is another process's or thread's window by
+/// now, or for a window that isn't this thread's own. After an ordering that can't be confirmed
+/// it fails too, and ours may have moved.
 pub(crate) fn place_above(own: usize, id: HostId) -> Result<(), AboveError> {
     let own = handle(own);
     let host = handle(id.window);
-    let over = above(host);
-    if over == Some(own) {
-        return Ok(());
+    // SAFETY: a plain read of the calling thread's id.
+    let this_thread = unsafe { GetCurrentThreadId() };
+    if id_of(host) != id || id_of(own).thread != this_thread {
+        return Err(AboveError);
     }
-    let after = match slot(
-        over.map(|window| (window, band(window))),
-        band(host),
-        band(own),
-    ) {
-        Slot::After(window) => window,
-        Slot::Top => HWND_TOP,
-        Slot::Topmost => HWND_TOPMOST,
-        Slot::NoTopmost => HWND_NOTOPMOST,
+    let after = match wanted(own, host)? {
+        None => return Ok(()),
+        Some(Slot::After(window)) => window,
+        Some(Slot::Top) => HWND_TOP,
+        Some(Slot::Topmost) => HWND_TOPMOST,
+        Some(Slot::NoTopmost) => HWND_NOTOPMOST,
     };
     // SAFETY: `own` is this thread's window; a stale handle on either side only fails the call.
     unsafe {
@@ -42,11 +45,21 @@ pub(crate) fn place_above(own: usize, id: HostId) -> Result<(), AboveError> {
         )
     }
     .map_err(|_| AboveError)?;
-    if above(host) == Some(own) {
-        Ok(())
-    } else {
-        Err(AboveError)
+    match wanted(own, host)? {
+        None => Ok(()),
+        Some(_) => Err(AboveError),
     }
+}
+
+/// Where `own` must go to be directly above `host`, read now; none when it's there. Fails when
+/// either window, or the one just above the host, is no window any more.
+fn wanted(own: HWND, host: HWND) -> Result<Option<Slot<HWND>>, AboveError> {
+    let read = |window| band(window).ok_or(AboveError);
+    let over = match above(host) {
+        Some(window) => Some((window, read(window)?)),
+        None => None,
+    };
+    Ok(slot(over, read(host)?, (own, read(own)?)))
 }
 
 /// Where our window goes in the z-order.
@@ -69,16 +82,24 @@ enum Band {
     Topmost,
 }
 
-/// The slot directly above a host, given the window just above it and the bands of that window,
-/// the host and our own. Behind an always-on-top window above an ordinary host, ours would join
-/// the always-on-top band and show over every ordinary window, so it goes to the top of the
-/// host's own band instead.
-fn slot<H>(over: Option<(H, Band)>, host: Band, own: Band) -> Slot<H> {
-    match (over, host, own) {
-        (Some((window, band)), ..) if band == host => Slot::After(window),
-        (_, Band::Topmost, _) => Slot::Topmost,
-        (_, Band::Ordinary, Band::Topmost) => Slot::NoTopmost,
-        (_, Band::Ordinary, Band::Ordinary) => Slot::Top,
+/// The slot directly above a host, given the window just above it with its band, the host's
+/// band, and our own window with its band; none when ours is there already. Behind an
+/// always-on-top window above an ordinary host, ours would join the always-on-top band and show
+/// over every ordinary window, so it goes to the top of the host's own band instead. For the
+/// same reason ours just above the host isn't there while it's in another band: the last
+/// always-on-top window sits just above the first ordinary one.
+fn slot<H: Copy + PartialEq>(
+    over: Option<(H, Band)>,
+    host: Band,
+    own: (H, Band),
+) -> Option<Slot<H>> {
+    match (over, host, own.1) {
+        (Some((window, band)), ..) if band == host => {
+            (window != own.0).then_some(Slot::After(window))
+        }
+        (_, Band::Topmost, _) => Some(Slot::Topmost),
+        (_, Band::Ordinary, Band::Topmost) => Some(Slot::NoTopmost),
+        (_, Band::Ordinary, Band::Ordinary) => Some(Slot::Top),
     }
 }
 
@@ -88,14 +109,19 @@ fn above(window: HWND) -> Option<HWND> {
     unsafe { GetWindow(window, GW_HWNDPREV) }.ok()
 }
 
-fn band(window: HWND) -> Band {
-    // SAFETY: a stale handle only returns 0.
-    let style = unsafe { GetWindowLongPtrW(window, GWL_EXSTYLE) };
-    if u32::try_from(style & 0xFFFF_FFFF).unwrap_or(0) & WS_EX_TOPMOST.0 == 0 {
+/// A window's band; none for a handle that is no window any more.
+fn band(window: HWND) -> Option<Band> {
+    let mut info = WINDOWINFO {
+        cbSize: u32::try_from(size_of::<WINDOWINFO>()).ok()?,
+        ..WINDOWINFO::default()
+    };
+    // SAFETY: `info` is sized for the call and outlives it; a stale handle only fails it.
+    unsafe { GetWindowInfo(window, &raw mut info) }.ok()?;
+    Some(if info.dwExStyle.0 & WS_EX_TOPMOST.0 == 0 {
         Band::Ordinary
     } else {
         Band::Topmost
-    }
+    })
 }
 
 fn handle(window: usize) -> HWND {
@@ -104,6 +130,8 @@ fn handle(window: usize) -> HWND {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{Mutex, MutexGuard, PoisonError};
+
     use windows::Win32::Foundation::HWND;
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DestroyWindow, HWND_BOTTOM, HWND_TOP, HWND_TOPMOST, SWP_NOACTIVATE,
@@ -112,26 +140,52 @@ mod tests {
     use windows::core::{PCWSTR, w};
 
     use super::Band::{Ordinary, Topmost};
-    use super::{Slot, above, band, place_above, slot};
-    use crate::platform::host::{AboveError, HostId};
+    use super::{Slot, above, band, id_of, place_above, slot};
+    use crate::platform::host::AboveError;
 
     /// Mutations: go behind an always-on-top window above an ordinary host; leave an
-    /// always-on-top window of ours in its band; put ours under an always-on-top host.
+    /// always-on-top window of ours in its band; put ours under an always-on-top host; take
+    /// ours just above the host as there, whatever its band; order ours again when it's there.
     #[test]
     fn the_slot_is_directly_above_the_host_in_the_hosts_own_band() {
+        let (ordinary, topmost) = ((9, Ordinary), (9, Topmost));
         assert_eq!(
-            slot(Some((7, Ordinary)), Ordinary, Ordinary),
-            Slot::After(7)
+            slot(Some((7, Ordinary)), Ordinary, ordinary),
+            Some(Slot::After(7))
         );
-        assert_eq!(slot(Some((7, Ordinary)), Ordinary, Topmost), Slot::After(7));
-        assert_eq!(slot(Some((7, Topmost)), Topmost, Ordinary), Slot::After(7));
-        assert_eq!(slot(Some((7, Topmost)), Ordinary, Ordinary), Slot::Top);
-        assert_eq!(slot(Some((7, Topmost)), Ordinary, Topmost), Slot::NoTopmost);
-        let none = None::<(u8, super::Band)>;
-        assert_eq!(slot(none, Ordinary, Ordinary), Slot::Top);
-        assert_eq!(slot(none, Ordinary, Topmost), Slot::NoTopmost);
-        assert_eq!(slot(none, Topmost, Ordinary), Slot::Topmost);
-        assert_eq!(slot(none, Topmost, Topmost), Slot::Topmost);
+        assert_eq!(
+            slot(Some((7, Ordinary)), Ordinary, topmost),
+            Some(Slot::After(7))
+        );
+        assert_eq!(
+            slot(Some((7, Topmost)), Topmost, ordinary),
+            Some(Slot::After(7))
+        );
+        assert_eq!(
+            slot(Some((7, Topmost)), Ordinary, ordinary),
+            Some(Slot::Top)
+        );
+        assert_eq!(
+            slot(Some((7, Topmost)), Ordinary, topmost),
+            Some(Slot::NoTopmost)
+        );
+        assert_eq!(slot(None, Ordinary, ordinary), Some(Slot::Top));
+        assert_eq!(slot(None, Ordinary, topmost), Some(Slot::NoTopmost));
+        assert_eq!(slot(None, Topmost, ordinary), Some(Slot::Topmost));
+        assert_eq!(slot(None, Topmost, topmost), Some(Slot::Topmost));
+        assert_eq!(slot(Some(ordinary), Ordinary, ordinary), None, "there");
+        assert_eq!(slot(Some(topmost), Topmost, topmost), None, "there");
+        assert_eq!(
+            slot(Some(topmost), Ordinary, topmost),
+            Some(Slot::NoTopmost),
+            "the last always-on-top window just above the first ordinary one isn't there"
+        );
+    }
+
+    /// The tests with real windows share one z-order, so they run one at a time.
+    fn alone() -> MutexGuard<'static, ()> {
+        static ORDER: Mutex<()> = Mutex::new(());
+        ORDER.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// A hidden, disabled window of the system STATIC class: it has a place in the z-order and
@@ -173,46 +227,99 @@ mod tests {
         .expect("a hidden test window reorders");
     }
 
-    fn id(window: HWND) -> HostId {
-        HostId {
-            window: window.0.expose_provenance(),
-            process: 0,
-            thread: 0,
-        }
-    }
-
     /// With real windows: ours goes directly above the host from the bottom, again after the
     /// host is raised over it, and out of the always-on-top band for an ordinary host.
     #[test]
     fn our_window_goes_directly_above_the_host_and_back_after_a_raise() {
+        let _alone = alone();
         let [host, own] = [(); 2].map(|()| window());
         let ours = own.0.expose_provenance();
         order(own, HWND_BOTTOM);
         assert_ne!(above(host), Some(own));
-        assert_eq!(place_above(ours, id(host)), Ok(()));
+        assert_eq!(place_above(ours, id_of(host)), Ok(()));
         assert_eq!(above(host), Some(own));
-        assert_eq!(place_above(ours, id(host)), Ok(()), "already there");
+        assert_eq!(place_above(ours, id_of(host)), Ok(()), "already there");
 
         order(host, HWND_TOP);
         assert_ne!(above(host), Some(own), "the raised host is over ours");
-        assert_eq!(place_above(ours, id(host)), Ok(()));
+        assert_eq!(place_above(ours, id_of(host)), Ok(()));
         assert_eq!(above(host), Some(own));
 
         order(own, HWND_TOPMOST);
-        assert_eq!(band(own), Topmost);
+        assert_eq!(band(own), Some(Topmost));
         order(host, HWND_TOP);
-        assert_eq!(place_above(ours, id(host)), Ok(()));
+        assert_eq!(place_above(ours, id_of(host)), Ok(()));
         assert_eq!(above(host), Some(own));
-        assert_eq!(band(own), Ordinary, "ours leaves the always-on-top band");
+        assert_eq!(
+            band(own),
+            Some(Ordinary),
+            "ours leaves the always-on-top band"
+        );
 
         // SAFETY: destroys this thread's own test window.
         unsafe { DestroyWindow(host) }.expect("the host is destroyed");
+        // SAFETY: destroys this thread's own test window.
+        unsafe { DestroyWindow(own) }.expect("ours is destroyed");
+    }
+
+    /// Ours as the last always-on-top window is just above the first ordinary one, and still
+    /// shows over every ordinary window: being adjacent isn't being placed.
+    #[test]
+    fn an_always_on_top_window_of_ours_just_above_an_ordinary_host_is_moved_into_its_band() {
+        let _alone = alone();
+        let [host, own] = [(); 2].map(|()| window());
+        order(host, HWND_TOP);
+        order(own, HWND_TOPMOST);
+        if let Some(last) = above(host).filter(|last| *last != own) {
+            order(own, last);
+        }
+        assert_eq!(above(host), Some(own), "ours is the last always-on-top one");
+        assert_eq!(band(own), Some(Topmost));
+        assert_eq!(place_above(own.0.expose_provenance(), id_of(host)), Ok(()));
+        assert_eq!(above(host), Some(own));
+        assert_eq!(band(own), Some(Ordinary));
+        for window in [host, own] {
+            // SAFETY: destroys this thread's own test window.
+            unsafe { DestroyWindow(window) }.expect("a test window is destroyed");
+        }
+    }
+
+    /// A host that is gone, a handle that is another thread's window by now, or a window that
+    /// isn't ours: each fails before anything is ordered, so ours stays where it was.
+    /// Mutations: order before checking the host; take any live host handle as the host.
+    #[test]
+    fn nothing_is_ordered_for_a_host_that_is_gone_or_a_window_that_is_not_ours() {
+        let _alone = alone();
+        let [host, other, own] = [(); 3].map(|()| window());
+        let ours = own.0.expose_provenance();
+        let gone = id_of(host);
+        order(own, other);
+        assert_eq!(above(own), Some(other), "ours is right behind another");
+        // SAFETY: destroys this thread's own test window.
+        unsafe { DestroyWindow(host) }.expect("the host is destroyed");
         assert_eq!(
-            place_above(ours, id(host)),
+            place_above(ours, gone),
             Err(AboveError),
             "a host that is gone"
         );
-        // SAFETY: destroys this thread's own test window.
-        unsafe { DestroyWindow(own) }.expect("ours is destroyed");
+        assert_eq!(above(own), Some(other), "ours didn't move");
+        assert_eq!(band(host), None, "a window that is gone has no band");
+        let mut another = id_of(other);
+        another.thread += 1;
+        assert_eq!(
+            place_above(ours, another),
+            Err(AboveError),
+            "the handle is another thread's window now"
+        );
+        assert_eq!(above(own), Some(other), "ours didn't move");
+        assert_eq!(
+            place_above(0, id_of(other)),
+            Err(AboveError),
+            "no window of ours"
+        );
+        for window in [other, own] {
+            // SAFETY: destroys this thread's own test window.
+            unsafe { DestroyWindow(window) }.expect("a test window is destroyed");
+        }
     }
 }

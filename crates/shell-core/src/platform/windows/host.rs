@@ -111,7 +111,7 @@ fn handle(window: usize) -> HWND {
     HWND(std::ptr::with_exposed_provenance_mut(window))
 }
 
-fn id_of(window: HWND) -> HostId {
+pub(super) fn id_of(window: HWND) -> HostId {
     let mut process = 0;
     // SAFETY: `process` outlives the call; a stale handle only returns zeros.
     let thread = unsafe { GetWindowThreadProcessId(window, Some(&raw mut process)) };

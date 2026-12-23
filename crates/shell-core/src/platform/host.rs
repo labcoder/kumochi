@@ -209,7 +209,8 @@ pub fn watch_host(
 /// called again.
 ///
 /// # Errors
-/// [`AboveError`] when our window isn't found or can't go there; it stays where it was.
+/// [`AboveError`] when our window or the host isn't found, and then ours stays where it was;
+/// and when the order can't be confirmed after ordering, when ours may have moved.
 pub fn place_above(own: usize, id: HostId) -> Result<(), AboveError> {
     #[cfg(any(windows, target_os = "macos"))]
     return above::place_above(own, id);

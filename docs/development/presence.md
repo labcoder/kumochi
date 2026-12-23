@@ -1320,8 +1320,9 @@ C2b-2's carry calls them; kumo.md, "The carry", says how.
   where he sat until then, and the same covers a window sliding into a tile or a zoom. The
   system's steps are up to 33 ms apart (measured), so two equal looks aren't enough. A window
   still changing after 1 second is an app resizing itself: it's told and followed again, and
-  nothing is held until it has been still for 100 ms. A resize by hand has a button down and
-  is followed step by step, and a press during a hold ends it.
+  nothing is held until it has been still for 100 ms, whatever the mouse does meanwhile. A
+  resize by hand has a button down and is followed step by step, and a press during a hold
+  ends it.
   While a Space slides away its windows are still on screen for a moment with their title
   bars on no display; `read` answers `Covered` for that too, so a Space switch never reads as
   gone. A window that stays listed but leaves the screen is told as `Moved`, and `read` answers
@@ -1348,8 +1349,13 @@ C2b-2's carry calls them; kumo.md, "The carry", says how.
   (`platform/windows/above.rs`). Our window ends in the host's band: when the window just
   above an ordinary host is always-on-top, as the taskbar is, ours goes to the top of the
   ordinary windows rather than behind that one, where it would become always-on-top and show
-  over everything. The watch's foreground hook tells the host coming forward. shortcut: a host
-  raised without becoming the foreground window isn't heard.
+  over everything. For the same reason ours counts as placed only when it's just above the host
+  and in its band: the last always-on-top window sits just above the first ordinary one.
+  Nothing is ordered unless the host is still that process's and thread's window and ours is
+  the calling thread's own, and the order is read again after the call: when it can't be
+  confirmed `place_above` fails, and ours may have moved. The watch's foreground hook tells the
+  host coming forward. shortcut: a host raised without becoming the foreground window isn't
+  heard.
 - On the Mac `place_above` is `orderWindow(.above, relativeTo:)` with the host's window number
   (`platform/macos/above.rs`), which works across apps with no permission and changes neither
   the front app nor the key window (measured on macOS 26.5). The watch's look reads the
@@ -1362,7 +1368,8 @@ C2b-2's carry calls them; kumo.md, "The carry", says how.
   comes forward with it (measured on macOS 26.5), so the window directly above says nothing of
   a raise. For the same reason `place_above` orders nothing while ours is the nearest of ours
   in front of the host, whatever stands between the two, and never fights for the place
-  directly above. shortcut: another app's window that ends up between ours and the host, as
+  directly above. A host that isn't on screen is refused, so a caller that last read it on
+  screen can't order against it as its Space slides away. shortcut: another app's window that ends up between ours and the host, as
   when all our windows are brought forward at once, covers the host and not ours until the
   host is next raised.
 - `presence::perch::caption` applies §10.4's caption rules. When the reported title bar and
