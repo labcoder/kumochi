@@ -18,8 +18,9 @@ pub(crate) const GPU_VOICE_HEADROOM: u64 = 256 << 20;
 /// agrees with [guess for the fraction]. A load that never reached the device's own memory, a
 /// split across devices, or a driver that reports no budget lowers it by less.
 pub(crate) const SPILL_FLOOR: u64 = MEASURED / 4 * 3;
-/// The least free memory a load may leave, in bytes: below it this process is at its budget, where
-/// Windows starts moving its memory to shared memory, which the reported drop can't show [guess].
+/// The least free memory a load may leave, or a Speak end with, in bytes: below it this process is
+/// at its budget, where Windows starts moving its memory to shared memory, which the reported drop
+/// can't show [guess].
 pub(crate) const BUDGET_FLOOR: u64 = 64 << 20;
 
 /// Whether `free` bytes hold the voice and its headroom.
@@ -33,9 +34,9 @@ pub(crate) const fn spilled(before: u64, after: u64) -> bool {
     before.saturating_sub(after) < SPILL_FLOOR
 }
 
-/// Whether a load that left `after` bytes free put this process at its budget.
-pub(crate) const fn over_budget(after: u64) -> bool {
-    after < BUDGET_FLOOR
+/// Whether `free` bytes, after a load or a Speak, put this process at its budget.
+pub(crate) const fn over_budget(free: u64) -> bool {
+    free < BUDGET_FLOOR
 }
 
 #[cfg(test)]

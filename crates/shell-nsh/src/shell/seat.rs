@@ -45,6 +45,8 @@ enum Ask {
     /// The label for a watch is on screen.
     Shown(WatchGen),
     Pose(Pose),
+    /// The screen capture that covered his window is over.
+    Uncovered,
     /// Whether the dock shows its peek and its panel.
     Dock([bool; 2]),
     /// The dock's scale.
@@ -80,6 +82,14 @@ impl<H: Hosts> Desk<H> {
             Ask::Still => return [self.sample(now), None],
             Ask::Shown(watch) => self.perch.shown(watch),
             Ask::Pose(pose) => return [self.pose(&pose), None],
+            // Hidden meanwhile, his window wasn't shown again.
+            Ask::Uncovered if self.perch.host().is_none() => {
+                self.hosts.stand(None);
+            }
+            Ask::Uncovered if self.perch.body().is_some() => {
+                return [self.follow(Look::Stay(true)), None];
+            }
+            Ask::Uncovered => {}
             Ask::Dock(open) => {
                 let was = std::mem::replace(&mut self.dock, open);
                 let opened = (0..2).any(|part| open[part] && !was[part]);
@@ -273,6 +283,11 @@ pub(crate) fn shown(watch: WatchGen) {
 
 pub(crate) fn pose(pose: Pose) {
     ask(Ask::Pose(pose));
+}
+
+/// The screen capture that covered his window is over: it stands where it belongs by now.
+pub(crate) fn uncovered() {
+    ask(Ask::Uncovered);
 }
 
 /// The dock is confirmed as `geometry`: one that opened, or changed scale, calls him home.

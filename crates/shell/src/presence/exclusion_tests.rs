@@ -92,7 +92,7 @@ fn actual_presence_terminals_match_nonempty_owner_session_input_and_duplicates(
     let key = acquire_presence(&owner, CaptureFor::Turn(7), cx);
     assert_eq!(
         fixture.borrow().affinities(),
-        [EXCLUDED, EXCLUDED, EXCLUDED, EXCLUDED, 8, 16, 32, 64]
+        [EXCLUDED, EXCLUDED, EXCLUDED, EXCLUDED, 8, 16, 32, 64, 128]
     );
     for (generation, capture_for) in [
         (8, CaptureFor::Turn(7)),
@@ -209,7 +209,7 @@ fn actual_timer_uses_original_deadline_and_cannot_retire_a_successor(
     );
     assert_eq!(
         fixture.borrow().affinities(),
-        [EXCLUDED, EXCLUDED, EXCLUDED, EXCLUDED, 8, 16, 32, 64]
+        [EXCLUDED, EXCLUDED, EXCLUDED, EXCLUDED, 8, 16, 32, 64, 128]
     );
     cx.dispatcher
         .scheduler()
@@ -256,7 +256,7 @@ fn actual_timer_retains_restoration_failure_at_its_original_deadline(
     assert!(owner.read_with(cx, |this, _| this.exclusion.lease().unwrap().revoked()));
     assert_eq!(
         fixture.borrow().affinities(),
-        [0, EXCLUDED, EXCLUDED, 4, 8, 16, 32, 64]
+        [0, EXCLUDED, EXCLUDED, 4, 8, 16, 32, 64, 128]
     );
 }
 
@@ -296,7 +296,7 @@ fn actual_replacement_and_state_keep_old_debt_without_matching_new_sessions(
         );
         assert_eq!(
             fixture.borrow().affinities(),
-            [0, EXCLUDED, EXCLUDED, 4, 8, 16, 32, 64]
+            [0, EXCLUDED, EXCLUDED, 4, 8, 16, 32, 64, 128]
         );
     }
     receive(&owner, LinkEvent::State(LinkState::Reconnecting), cx);
@@ -347,7 +347,7 @@ fn actual_shown_overlay_can_clear_or_disconnect_while_restoration_debt_blocks_sh
             assert!(this.exclusion.lease().unwrap().revoked());
             assert_eq!(
                 fixture.borrow().affinities(),
-                [0, EXCLUDED, EXCLUDED, 4, 8, 16, 32, 64]
+                [0, EXCLUDED, EXCLUDED, 4, 8, 16, 32, 64, 128]
             );
             if let Some(session) = this.session.clone() {
                 assert_eq!(
@@ -381,7 +381,7 @@ fn actual_quit_cleans_a_nonempty_owner_and_does_not_forgive_failed_restoration(
                 assert!(this.exclusion.lease().unwrap().revoked());
                 assert_eq!(
                     fixture.borrow().affinities(),
-                    [0, EXCLUDED, EXCLUDED, 4, 8, 16, 32, 64]
+                    [0, EXCLUDED, EXCLUDED, 4, 8, 16, 32, 64, 128]
                 );
             } else {
                 assert!(this.exclusion.lease().is_none());
