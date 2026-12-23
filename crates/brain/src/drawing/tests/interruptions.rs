@@ -2,6 +2,7 @@
 //! double keeps a deleted thread's scenes, so a restart after a delete isn't read here.
 
 use super::*;
+use crate::drawing::RedrawPolicy;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Moment {
@@ -24,13 +25,28 @@ enum Happens {
     LateStop,
 }
 
+/// Which redraw: a cloud model's with a free place on the stage, one with every place taken, or one
+/// from a model on this computer or Claude Code, which replaces the old drawing as it is saved.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Way {
+    Cloud,
+    CloudFull,
+    Older,
+}
+
 /// Until a redraw has shown, nothing but the user's own clear or delete leaves the person with no
 /// drawing, now or after a restart.
 #[test]
 fn an_interrupted_redraw_never_leaves_no_drawing() {
     use Happens as H;
     let (mut wrong, mut cells) = (Vec::new(), 0);
-    for moment in [Moment::Asked, Moment::Saving, Moment::Saved, Moment::Shown] {
+    for (way, moment) in [Way::Cloud, Way::CloudFull, Way::Older]
+        .into_iter()
+        .flat_map(|way| {
+            [Moment::Asked, Moment::Saving, Moment::Saved, Moment::Shown]
+                .map(|moment| (way, moment))
+        })
+    {
         for event in [
             H::Stop,
             H::RunFails,
@@ -68,14 +84,52 @@ fn an_interrupted_redraw_never_leaves_no_drawing() {
                     index: 0,
                 },
             );
+            let mut new = SceneId(2);
+            if way == Way::CloudFull {
+                for name in ["x", "y", "z"] {
+                    let mut other = call(1, name, args(name, &[text(name, name)]));
+                    if let Input::Call { thread, .. } = &mut other {
+                        *thread = ThreadId(8);
+                    }
+                    store.run(&mut drawing, other);
+                    for input in [
+                        Input::StepReady {
+                            run: RunId(1),
+                            scene: new,
+                            index: 0,
+                        },
+                        Input::StepShown {
+                            run: RunId(1),
+                            scene: new,
+                            index: 0,
+                        },
+                    ] {
+                        store.run(&mut drawing, input);
+                    }
+                    new.0 += 1;
+                }
+            }
             store.run(&mut drawing, closed(1));
             let mut all = Vec::new();
             let mut open = drawing
-                .handle(call(
-                    2,
-                    "new",
-                    replacement_args("new", &[text("new", "new")]),
-                ))
+                .handle_with(
+                    Input::CheckedCall {
+                        thread: THREAD,
+                        run: RunId(2),
+                        call: CallId::new("new").expect("id"),
+                        records: crate::dispatch::validate_draw(&replacement_args(
+                            "new",
+                            &[text("new", "new")],
+                        ))
+                        .expect("preflight")
+                        .records,
+                    },
+                    if way == Way::Older {
+                        RedrawPolicy::Legacy
+                    } else {
+                        RedrawPolicy::Cloud
+                    },
+                )
                 .expect("lookup");
             if moment >= Moment::Saving {
                 let answer = store.answer(&sent(&open).expect("lookup").1);
@@ -93,7 +147,7 @@ fn an_interrupted_redraw_never_leaves_no_drawing() {
                     &mut drawing,
                     Input::StepReady {
                         run: RunId(2),
-                        scene: SceneId(2),
+                        scene: new,
                         index: 0,
                     },
                 );
@@ -101,7 +155,7 @@ fn an_interrupted_redraw_never_leaves_no_drawing() {
                     &mut drawing,
                     Input::StepShown {
                         run: RunId(2),
-                        scene: SceneId(2),
+                        scene: new,
                         index: 0,
                     },
                 );
@@ -122,6 +176,7 @@ fn an_interrupted_redraw_never_leaves_no_drawing() {
                 let cuts = drawing
                     .scenes
                     .iter()
+                    .filter(|held| held.scene == SceneId(1) || held.scene == new)
                     .map(|held| {
                         let old = held.scene == SceneId(1);
                         let name = if old { "old" } else { "new" };
@@ -151,7 +206,7 @@ fn an_interrupted_redraw_never_leaves_no_drawing() {
                 H::StepRefused if saved => vec![
                     Input::StepFailed {
                         run: RunId(2),
-                        scene: SceneId(2),
+                        scene: new,
                         index: 0,
                         reason: SceneFailure::Timeout,
                         cut: cut(0, vec![]),
@@ -159,11 +214,11 @@ fn an_interrupted_redraw_never_leaves_no_drawing() {
                     closed(2),
                 ],
                 H::SceneRefused if saved => {
-                    vec![Input::SceneFailed { scene: SceneId(2) }, closed(2)]
+                    vec![Input::SceneFailed { scene: new }, closed(2)]
                 }
                 H::Cleared => vec![
                     Input::Clear {
-                        scenes: drawing.scenes.iter().map(|held| held.scene).collect(),
+                        scenes: vec![SceneId(1), new],
                     },
                     drop_run(),
                 ],
@@ -204,6 +259,7 @@ fn an_interrupted_redraw_never_leaves_no_drawing() {
             let live: Vec<_> = drawing
                 .scenes
                 .iter()
+                .filter(|held| held.scene == SceneId(1) || held.scene == new)
                 .map(|held| {
                     (
                         held.scene.0,
@@ -216,6 +272,7 @@ fn an_interrupted_redraw_never_leaves_no_drawing() {
             let kept: Vec<_> = recovered
                 .scenes
                 .iter()
+                .filter(|held| held.scene == SceneId(1) || held.scene == new)
                 .map(|held| {
                     (
                         held.scene.0,
@@ -227,11 +284,11 @@ fn an_interrupted_redraw_never_leaves_no_drawing() {
             cells += 1;
             let taken = matches!(event, H::Cleared | H::Deleted);
             if taken && !live.is_empty() {
-                wrong.push(format!("CAME BACK: {moment:?} | {event:?}"));
+                wrong.push(format!("CAME BACK: {way:?} | {moment:?} | {event:?}"));
             }
             if !taken && moment < Moment::Shown && (live.is_empty() || kept.is_empty()) {
                 wrong.push(format!(
-                    "BOTH LOST: {moment:?} | {event:?} | {}",
+                    "BOTH LOST: {way:?} | {moment:?} | {event:?} | {}",
                     all.join("; ")
                 ));
             }
