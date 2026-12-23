@@ -1,7 +1,8 @@
 //! The local server's model list: one bounded `GET /v1/models` to the loopback endpoint, read
-//! only to learn whether the saved model is listed and whether the list says it reads text alone.
-//! No credential is sent, and no id, byte or status text is logged or kept past the check. See docs/development/engines.md, "The local
-//! server's check".
+//! only to learn whether the saved model is listed, whether the list says it reads text alone and
+//! how large its context is. For a server whose list gives no size, also Ollama's `GET /api/ps`,
+//! which says it for a loaded model. No credential is sent, and no id, byte or status text is
+//! logged or kept. See docs/development/engines.md, "The local server's check".
 
 use std::fmt;
 use std::future::poll_fn;
@@ -11,12 +12,12 @@ use std::time::Duration;
 
 use kumochi_protocol::message::{LocalModelId, MAX_LOCAL_MODEL_BYTES};
 use serde::Deserialize;
-use serde::de::{self, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
+use serde::de::{self, DeserializeOwned, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde_json::value::RawValue;
 use tokio::time::{Instant, sleep_until, timeout_at};
 
 use super::endpoint::LoopbackEndpoint;
-use super::{CONNECT_DEADLINE, Failure, refused};
+use super::{CONNECT_DEADLINE, FIRST_OUTPUT, Failure, refused};
 use crate::config::tuning::ModelTuning;
 use crate::connections::model::budget::Budget;
 use crate::connections::model::conn::{ModelConn, Upload};
@@ -42,8 +43,8 @@ pub(crate) enum Listed {
     Yes,
 }
 
-/// What the server at `endpoint` lists for `model`, by its exact id, within one absolute
-/// [`CATALOG_DEADLINE`] and while `fence` stays open.
+/// What the server at `endpoint` lists for `model`, by its exact id, and the context size its list
+/// gives, if any, within one absolute [`CATALOG_DEADLINE`] and while `fence` stays open.
 ///
 /// # Errors
 /// Why the list wasn't read; see [`Failure`]. A revoked fence ends it as [`Failure::Retired`].
@@ -52,15 +53,56 @@ pub(crate) async fn lists(
     fence: &Fence,
     budget: &Budget,
     model: &LocalModelId,
-) -> Result<Listed, Failure> {
+) -> Result<(Listed, Option<u32>), Failure> {
     let entries = listed(endpoint, fence, budget, CATALOG_DEADLINE).await?;
     Ok(
         match entries.iter().find(|entry| entry.id == model.as_str()) {
-            None => Listed::No,
-            Some(entry) if entry.text_only => Listed::TextOnly,
-            Some(_) => Listed::Yes,
+            None => (Listed::No, None),
+            Some(entry) if entry.text_only => (Listed::TextOnly, entry.context),
+            Some(entry) => (Listed::Yes, entry.context),
         },
     )
+}
+
+/// The context size the server at `endpoint` runs `model` with, for a server whose list gives none:
+/// what Ollama's `/api/ps` says while the model is loaded. `None` when it isn't loaded, or from a
+/// server that doesn't know `/api/ps` or gives no size there. A busy server has as long to answer as
+/// it has for the turn itself, [`FIRST_OUTPUT`].
+///
+/// # Errors
+/// As [`lists`], when the server wasn't reached or didn't finish its answer.
+pub(crate) async fn sized(
+    endpoint: LoopbackEndpoint,
+    fence: &Fence,
+    budget: &Budget,
+    model: &LocalModelId,
+) -> Result<Option<u32>, Failure> {
+    let by = Instant::now() + FIRST_OUTPUT;
+    let running: Running = match asked(endpoint, fence, budget, by, "/api/ps").await {
+        Err(Failure::Refused { .. } | Failure::Protocol) => return Ok(None),
+        answered => answered?,
+    };
+    if running.models.len() > MAX_LISTED {
+        return Ok(None);
+    }
+    Ok(running
+        .models
+        .iter()
+        .filter(|loaded| loaded.model == model.as_str())
+        .filter_map(|loaded| loaded.context_length)
+        .min())
+}
+
+/// `{ "models": [ { "model": …, "context_length": … }, … ] }`, every other member ignored.
+#[derive(Deserialize)]
+struct Running {
+    models: Vec<Loaded>,
+}
+
+#[derive(Deserialize)]
+struct Loaded {
+    model: String,
+    context_length: Option<u32>,
 }
 
 /// The entries the server lists, in its order, each id once.
@@ -71,11 +113,24 @@ async fn listed(
     deadline: Duration,
 ) -> Result<Vec<Entry>, Failure> {
     let by = Instant::now() + deadline;
+    let listing: Listing = asked(endpoint, fence, budget, by, "/v1/models").await?;
+    Ok(listing.data.0)
+}
+
+/// The server's answer to `GET path`, read as `T` before `by` and while `fence` stays open.
+async fn asked<T: DeserializeOwned>(
+    endpoint: LoopbackEndpoint,
+    fence: &Fence,
+    budget: &Budget,
+    by: Instant,
+    path: &str,
+) -> Result<T, Failure> {
     let read = fence.while_open(async {
         if !budget.reserve() {
             return Err(Failure::Spent);
         }
-        read(endpoint, fence, by).await
+        let bytes = read(endpoint, fence, by, path).await?;
+        serde_json::from_slice(&bytes).map_err(|_| Failure::Protocol)
     });
     // The deadline is polled first, so nothing ready after it passes can still count.
     let ended = tokio::select! {
@@ -83,7 +138,7 @@ async fn listed(
         () = sleep_until(by) => return Err(Failure::Deadline),
         ended = read => ended,
     };
-    // A list, or its failure, parsed as the deadline passed is still too late.
+    // An answer, or its failure, parsed as the deadline passed is still too late.
     if Instant::now() >= by {
         return Err(Failure::Deadline);
     }
@@ -94,9 +149,10 @@ async fn read(
     endpoint: LoopbackEndpoint,
     fence: &Fence,
     by: Instant,
-) -> Result<Vec<Entry>, Failure> {
+    path: &str,
+) -> Result<Vec<u8>, Failure> {
     let request = format!(
-        "GET /v1/models HTTP/1.1\r\nHost: {}\r\nAccept: application/json\r\n\
+        "GET {path} HTTP/1.1\r\nHost: {}\r\nAccept: application/json\r\n\
          Accept-Encoding: identity\r\nConnection: close\r\n\r\n",
         endpoint.authority()
     );
@@ -122,7 +178,11 @@ async fn read(
     let head = match uploaded {
         Err(_) if Instant::now() >= by => return Err(Failure::Deadline),
         Err(failure) => return Err(failure.into()),
-        Ok(Upload::Flushed) => conn.head(idle).await?,
+        // A server can be busy with another answer, so only `by` ends this wait.
+        Ok(Upload::Flushed) => {
+            let left = by.saturating_duration_since(Instant::now());
+            conn.head(left).await?
+        }
         Ok(Upload::Refused(head)) => head,
     };
     if head.status != 200 {
@@ -137,14 +197,13 @@ async fn read(
         bytes.extend_from_slice(&conn.buf[..length]);
         conn.buf.drain(..length);
     }
-    let listing: Listing = serde_json::from_slice(&bytes).map_err(|_| Failure::Protocol)?;
-    Ok(listing.data.0)
+    Ok(bytes)
 }
 
 /// `{ "data": [ { "id": …, "architecture": { "input_modalities": [ … ] } }, … ] }`, objects at
-/// every level; `architecture` and `input_modalities` may be absent or null, every other member is
-/// ignored, and a repeated `data` or `id` is refused. An `architecture` in any other shape, or a
-/// repeated one, says its model reads text alone, so it can only narrow.
+/// every level; `architecture` and `input_modalities` may be absent or null, every other member but
+/// `meta` is ignored, and a repeated `data` or `id` is refused. An `architecture` in any other
+/// shape, or a repeated one, says its model reads text alone, so it can only narrow.
 struct Listing {
     data: Ids,
 }
@@ -152,11 +211,12 @@ struct Listing {
 struct Ids(Vec<Entry>);
 
 /// One listed model: its id, and whether its `architecture`, when given, leaves out `image` or
-/// breaks its shape.
+/// breaks its shape, and the context size llama-server's `meta` gives it.
 #[derive(PartialEq, Eq)]
 struct Entry {
     id: String,
     text_only: bool,
+    context: Option<u32>,
 }
 
 impl fmt::Debug for Entry {
@@ -165,6 +225,7 @@ impl fmt::Debug for Entry {
         f.debug_struct("Entry")
             .field("id", &self.id.len())
             .field("text_only", &self.text_only)
+            .field("context", &self.context)
             .finish()
     }
 }
@@ -214,6 +275,7 @@ impl<'de> Visitor<'de> for EntryFields {
 
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Entry, A::Error> {
         let (mut id, mut architecture, mut text_only) = (None, false, false);
+        let mut context = None;
         while let Some(key) = map.next_key::<String>()? {
             match key.as_str() {
                 "id" => {
@@ -226,6 +288,9 @@ impl<'de> Visitor<'de> for EntryFields {
                     text_only |= architecture || reads_text_alone(raw);
                     architecture = true;
                 }
+                "meta" => {
+                    context = smaller(context, meta_context(map.next_value()?));
+                }
                 _ => {
                     map.next_value::<IgnoredAny>()?;
                 }
@@ -234,8 +299,20 @@ impl<'de> Visitor<'de> for EntryFields {
         Ok(Entry {
             id: id.ok_or_else(|| de::Error::missing_field("id"))?,
             text_only,
+            context,
         })
     }
+}
+
+/// The context size in an entry's `meta`; one in any other shape gives none.
+fn meta_context(meta: &RawValue) -> Option<u32> {
+    let meta: serde_json::Value = serde_json::from_str(meta.get()).ok()?;
+    u32::try_from(meta.get("n_ctx")?.as_u64()?).ok()
+}
+
+/// The smaller of two sizes given for one model, or the one that was given.
+fn smaller(one: Option<u32>, other: Option<u32>) -> Option<u32> {
+    one.into_iter().chain(other).min()
 }
 
 /// Whether an entry's `architecture` says its model reads text alone: modalities naming no
@@ -329,9 +406,13 @@ impl<'de> Visitor<'de> for Bounded {
             if !(1..=MAX_LOCAL_MODEL_BYTES).contains(&entry.id.len()) {
                 continue;
             }
-            // A repeated id is kept once, as text alone when any of its entries says so.
+            // A repeated id is kept once, as text alone when any of its entries says so, and with
+            // the smallest context any gives.
             match kept.iter_mut().find(|known| known.id == entry.id) {
-                Some(known) => known.text_only |= entry.text_only,
+                Some(known) => {
+                    known.text_only |= entry.text_only;
+                    known.context = smaller(known.context, entry.context);
+                }
                 None => kept.push(entry),
             }
         }
