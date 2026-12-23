@@ -71,29 +71,38 @@ impl Display {
 /// Every display that maps exactly, each at its own scale, in Quartz's order. One with a
 /// fractional scale, a fractional or overflowing rectangle, or points another display already
 /// covers (a mirror's copy) is left out. The display at the Quartz origin is decided first, so a
-/// copy never displaces it. A mirrored display maps like any other; a caller that mustn't use
-/// one reads [`Screen::mirrored`] by its ID.
+/// copy never displaces it. One left out for its place decides nothing for the others: neither
+/// the largest scale nor an overlap. A mirrored display maps like any other; a caller that
+/// mustn't use one reads [`Screen::mirrored`] by its ID.
 #[must_use]
 pub fn displays(screens: &[Screen]) -> Vec<Display> {
-    let exact: Vec<Exact> = screens.iter().filter_map(Exact::of).collect();
-    let mut order: Vec<usize> = (0..exact.len()).collect();
-    order.sort_by_key(|&at| exact[at].origin != [0, 0]);
-    let mut kept: Vec<usize> = Vec::with_capacity(order.len());
-    for at in order {
-        if !kept.iter().any(|&other| exact[other].overlaps(&exact[at])) {
-            kept.push(at);
+    let mut exact: Vec<Exact> = screens.iter().filter_map(Exact::of).collect();
+    loop {
+        let mut order: Vec<usize> = (0..exact.len()).collect();
+        order.sort_by_key(|&at| exact[at].origin != [0, 0]);
+        let mut kept: Vec<usize> = Vec::with_capacity(order.len());
+        for at in order {
+            if !kept.iter().any(|&other| exact[other].overlaps(&exact[at])) {
+                kept.push(at);
+            }
         }
+        kept.sort_unstable();
+        let largest = kept.iter().map(|&at| exact[at].scale).max().unwrap_or(1);
+        let placed: Vec<Display> = kept
+            .iter()
+            .filter_map(|&at| exact[at].placed(largest))
+            .collect();
+        if placed.len() == kept.len() {
+            return placed;
+        }
+        // One that can't be placed at this scale goes, and the rest are decided again without
+        // it; the largest scale's own display always can be, so its scale stands.
+        exact.retain(|display| display.placed(largest).is_some());
     }
-    kept.sort_unstable();
-    let Some(largest) = kept.iter().map(|&at| exact[at].scale).max() else {
-        return Vec::new();
-    };
-    kept.into_iter()
-        .filter_map(|at| exact[at].placed(largest))
-        .collect()
 }
 
-/// A display whose pixels are exactly its whole points times a whole scale, not yet placed.
+/// A display whose pixels are exactly its whole points times a whole scale, and whose origin
+/// fits at its own scale, the least it can be placed at; not yet placed.
 struct Exact {
     id: u32,
     origin: [i32; 2],
@@ -120,13 +129,14 @@ impl Exact {
             return None;
         }
         let [x, y] = screen.origin.map(|side| i32::try_from(whole(side)?).ok());
-        Some(Self {
+        let exact = Self {
             id: screen.id,
             origin: [x?, y?],
             points: [width, height],
             pixels,
             scale,
-        })
+        };
+        exact.placed(scale).is_some().then_some(exact)
     }
 
     /// Whether the two share any point.

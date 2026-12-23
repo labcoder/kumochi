@@ -113,9 +113,15 @@ pixel to both.
   a software mirror's copy; the display at the Quartz origin is decided first, so a copy never
   displaces it. With hardware mirroring Quartz lists the set's one display, which maps like any
   other.
-- Only a primary that doesn't map refuses the desktop (`UnsupportedLayout`). The dock then has
-  nowhere to go until the next screen-parameters notification, as for `Lagging`; no other
-  display is ever taken for the primary.
+- One left out because its origin doesn't fit decides nothing for the others: it neither sets
+  the largest scale nor wins an overlap. A display that does map at a scale so large that
+  another's origin no longer fits beside it still leaves that other out; no real desktop is
+  near those numbers.
+- Only a primary that doesn't map refuses the desktop (`UnsupportedLayout`). The primary is the
+  first display Quartz lists at its origin. The dock then has nowhere to go until the next
+  screen-parameters notification, as for `Lagging`; no other display is ever taken for the
+  primary, not even a mirror's copy over the same points while the primary's own mode can't be
+  read.
 
 ```mermaid
 flowchart LR

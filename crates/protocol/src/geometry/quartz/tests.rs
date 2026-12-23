@@ -170,6 +170,40 @@ fn a_display_whose_origin_would_overflow_is_left_out() {
     );
 }
 
+/// A display left out for its place decides nothing for the others. Mutations: choose the
+/// largest scale before asking whether its display can be placed; let a display win an overlap
+/// and then fail to be placed.
+#[test]
+fn a_display_that_cannot_be_placed_changes_nothing_for_the_others() {
+    let beside = [BUILT_IN_MAPPED, external_mapped([1728, 0], [3456, 0])];
+    // Its scale passes every check of its own, and its origin fits at no scale from there up.
+    let vast = screen(3, [101.0, 1200.0], [1.0, 1.0], [44_739_242, 44_739_242]);
+    assert_eq!(displays(&[BUILT_IN, external([1728.0, 0.0])]), beside);
+    assert_eq!(displays(&[BUILT_IN, external([1728.0, 0.0]), vast]), beside);
+
+    // Two over the same points: the first fits at 1× but not beside the 2× built-in, so the
+    // second, which does, is the one kept.
+    let small = |id: u32, x: f64| screen(id, [x, 0.0], [8.0, 4.0], [8, 4]);
+    let last_that_fits = Display {
+        id: 4,
+        origin: [-1_073_741_824, 0],
+        points: [8, 4],
+        bounds: PhysicalRect {
+            origin: [i32::MIN, 0],
+            size: [8, 4],
+        },
+        scale: 1,
+    };
+    assert_eq!(
+        displays(&[
+            BUILT_IN,
+            small(3, -1_073_741_825.0),
+            small(4, -1_073_741_824.0)
+        ]),
+        [BUILT_IN_MAPPED, last_that_fits]
+    );
+}
+
 /// Hardware mirroring lists one display, which maps like any other. Software mirroring lists
 /// every copy over the same points, and only the first is kept. Mutation: refuse a mirrored
 /// display.
