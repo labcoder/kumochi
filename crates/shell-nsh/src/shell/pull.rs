@@ -3,6 +3,7 @@
 //! him where he is. How it works: docs/development/kumo.md, "The pull".
 
 use std::cell::{Cell, RefCell};
+use std::fmt;
 use std::rc::{Rc, Weak};
 use std::time::Instant;
 
@@ -41,11 +42,18 @@ impl Origin {
 }
 
 /// Kumo off his perch, as the view draws him.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Default, PartialEq)]
 pub(crate) struct Off {
     pub(crate) body: Body,
     /// The window he would be dropped on.
     pub(crate) offer: Option<Offer>,
+}
+
+/// The offer carries screen text: only whether there is one shows.
+impl fmt::Debug for Off {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Off({:?}, offer: {})", self.body, self.offer.is_some())
+    }
 }
 
 #[derive(Clone, Copy)]

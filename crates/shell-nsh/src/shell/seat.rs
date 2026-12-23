@@ -58,8 +58,11 @@ impl Hosts for System {
     type Watch = HostWatch;
 
     fn at(&self, point: [i32; 2]) -> Option<HostFacts> {
-        // A test's pointer is over nothing, whatever this desktop has there.
-        host::host_at(point).filter(|_| !cfg!(test))
+        // A test's pointer is over nothing, and reads nothing of this desktop.
+        if cfg!(test) {
+            return None;
+        }
+        host::host_at(point)
     }
 
     fn watch(&self, id: HostId, w: WatchGen, heard: &Notices) -> Option<HostWatch> {
