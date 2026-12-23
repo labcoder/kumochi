@@ -29,7 +29,7 @@ use crate::coordinator::{Availability, BuildKey, Input, LocalArrival, Ready, Ser
 use crate::engines::local::LocalEngine;
 use crate::engines::{self, Cancel, Engine, RunRequest};
 
-/// The most models Settings is sent to pick from [Kumo's choice].
+/// The most models Settings is sent to pick from [guess].
 const MAX_ROWS: usize = 64;
 
 /// One configured local server. A new endpoint or model is a new server with another name.

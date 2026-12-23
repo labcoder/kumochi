@@ -65,6 +65,8 @@ enum Step {
     Refuse,
     WrongRefuse,
     Name,
+    /// The brain says it stored the oldest named turn.
+    Keep,
     Reply,
     Fail(End),
     Show(Shown),
@@ -105,6 +107,8 @@ struct Entry {
     home: SlotKey,
     words: Vec<u32>,
     canned: bool,
+    /// Esc ended it: it holds up no press and names no New draft.
+    stopped: bool,
 }
 
 /// A permit waiting for Link, kept as data since a permit is a one-use token.
@@ -505,19 +509,6 @@ impl World {
             replaces: None,
         };
         let sent = self.c.sent(permit, turn, text(&waiting.words));
-        if let Some(turn) = sent.disposed {
-            let disposed = self
-                .ledger
-                .iter()
-                .find(|e| e.pair == waiting.pair && e.turn == turn)
-                .expect("a disposed turn was sent");
-            assert!(
-                disposed.home == waiting.home && disposed.run.is_some(),
-                "only the same slot's named turn is disposed"
-            );
-            let pair = waiting.pair;
-            self.dispose(|entry| entry.pair == pair && entry.turn == turn);
-        }
         let field = self
             .index(waiting.editor)
             .filter(|_| waiting.kind != Kind::Canned)
@@ -571,6 +562,7 @@ impl World {
                 waiting.words
             },
             canned: waiting.kind == Kind::Canned,
+            stopped: false,
         });
     }
 
@@ -616,7 +608,7 @@ impl World {
                     || self
                         .ledger
                         .iter()
-                        .any(|e| e.home == editor.slot && e.run.is_none()),
+                        .any(|e| e.home == editor.slot && e.run.is_none() && !e.stopped),
                 "busy with nothing under way"
             ),
             Pressed::Kept(Keep::Held) => assert!(self.c.held(editor.slot).is_some()),
@@ -824,6 +816,7 @@ impl World {
                 entry.run = Some(run);
                 entry.thread = Some(thread);
                 let (pair, turn, home) = (entry.pair, entry.turn, entry.home);
+                let stopped = entry.stopped;
                 let event = Heard::Named {
                     pair,
                     turn,
@@ -832,7 +825,10 @@ impl World {
                 };
                 let told = self.c.heard(event);
                 let mut moves = Vec::new();
-                if matches!(home, SlotKey::New(_)) && !self.keys.contains(&SlotKey::Task(thread)) {
+                if matches!(home, SlotKey::New(_))
+                    && !stopped
+                    && !self.keys.contains(&SlotKey::Task(thread))
+                {
                     moves.push((home, SlotKey::Task(thread)));
                     self.provisional.push(Provisional {
                         new: home,
@@ -843,6 +839,19 @@ impl World {
                 }
                 self.rehome_all(&moves);
                 self.moves(&told, &moves);
+                self.homes(told, &[]);
+            }
+            Step::Keep => {
+                let Some(at) = self.ledger.iter().position(|e| e.run.is_some()) else {
+                    return;
+                };
+                let entry = self.ledger[at].clone();
+                let (pair, run) = (entry.pair, entry.run.expect("named"));
+                self.provisional
+                    .retain(|p| p.pair != pair || SlotKey::Task(p.thread) != entry.home);
+                self.dispose(|left| left.pair == pair && left.turn == entry.turn);
+                let told = self.c.heard(Heard::Kept { pair, run });
+                self.moves(&told, &[]);
                 self.homes(told, &[]);
             }
             Step::Reply | Step::Fail(_) => {
@@ -880,10 +889,11 @@ impl World {
                         .retain(|p| p.thread != thread || p.pair != entry.pair),
                     _ => {}
                 }
-                let returns =
-                    matches!(step, Step::Fail(End::Unsent | End::Unkept)) && !entry.canned;
+                let returns = matches!(step, Step::Fail(End::Unkept)) && !entry.canned;
                 let told = self.c.heard(event);
-                if returns {
+                let waits = matches!(step, Step::Fail(End::Other)) && !entry.canned;
+                if waits {
+                } else if returns {
                     self.ledger
                         .retain(|left| left.pair != entry.pair || left.turn != entry.turn);
                 } else {
@@ -972,7 +982,12 @@ impl World {
 
     fn veto(&mut self, veto: Veto) {
         match veto {
-            Veto::Stop => self.dispose(|_| true),
+            Veto::Stop => {
+                self.dispose(|entry| entry.canned);
+                self.ledger
+                    .iter_mut()
+                    .for_each(|entry| entry.stopped = true);
+            }
             Veto::StopFor { .. } => unreachable!("the model never presses the box's Stop"),
             Veto::Delete(thread) => {
                 let key = SlotKey::Task(thread);
@@ -1238,8 +1253,8 @@ fn a_named_claim_survives_every_short_order() {
     let mut prefix = TYPED_KUMO.to_vec();
     prefix.extend([Step::Name, Step::Type(Ed::First)]);
     let alphabet = [
-        Step::Reply,
-        Step::Fail(End::Unsent),
+        Step::Keep,
+        Step::Fail(End::Unkept),
         Step::Fail(End::Other),
         Step::Press(Ed::Latest),
         Step::Refuse,
@@ -1333,7 +1348,7 @@ fn a_new_tasks_claim_survives_every_short_order() {
         Step::Name,
         Step::Refuse,
         Step::Fail(End::Unkept),
-        Step::Fail(End::Unsent),
+        Step::Keep,
         Step::Reply,
         Step::Lose,
         Step::Type(Ed::Latest),

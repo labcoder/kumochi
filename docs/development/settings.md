@@ -510,7 +510,8 @@ installed part, and an install adds its part to `installed` under epoch 0 once i
 Missing `hold_to_talk` uses the named on-by-default choice; a present value of the wrong type
 fails closed to off without rewriting the file. Its setter changes no other voice preference.
 
-`show_screen` is whether a hold may also show the model a picture of the screen, taken when the
+`show_screen` is whether a hold (never a typed message that asks for the screen, which carries its
+own consent) may also show the model a picture of the screen, taken when the
 hold is released. `SetShowScreen` saves it. A press the link can't take keeps the saved value and
 shows the row's unavailable line, which a new press replaces and a disconnect clears. It has
 its own key so that `screen_holds`, a choice about the window under the pointer, is never read
@@ -518,7 +519,8 @@ as consent to the whole screen. A file without `show_screen` reads as `DEFAULT_S
 with one exception: someone who refused the window's picture isn't switched to the whole screen
 unasked, so a `screen_holds` that is stored off, or isn't a boolean and so reads as off, makes a
 missing `show_screen` off too. A value of the wrong type reads as off, and so does a file that
-can't be read. The Privacy tab's checkbox sends the op (`presence/settings/privacy.rs`);
+can't be read. Only a stored `false`, under either key, counts as the user's own Off, which leaves typed
+messages their offer; the others offer nothing. The Privacy tab's checkbox sends the op (`presence/settings/privacy.rs`);
 `screen_holds` keeps its key, and no interface sets it any more. `ScreenHolds` speaks for `show_screen`
 ([ipc](ipc.md#screen-holds)). The brain checks it when a screen hold is recognized, released and run, and turning it
 off withdraws every run's screen picture ([engines](engines.md)). `screen_holds` withdraws
@@ -650,8 +652,8 @@ no shell is connected, and Quit and close write what's left before they end.
   budget. Its waits for ended runs and for the store each keep their own 2 s, so closing as a
   whole can take longer.
 - A change becomes the settings only once the file is replaced, so a failed write changes
-  neither memory nor disk. An unconfirmed one (macOS only) is taken with the screen off, and
-  every later change is refused until a restart. A leftover `config.toml.tmp` is never read; the next write overwrites
+  neither memory nor disk. An unconfirmed one (macOS only) is taken with the screen off, typed
+  messages included, and every later change is refused until a restart. A leftover `config.toml.tmp` is never read; the next write overwrites
   it.
 - Keys this build doesn't know survive every write, so a newer build's settings outlive a
   downgrade.

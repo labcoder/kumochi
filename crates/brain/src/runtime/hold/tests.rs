@@ -1511,10 +1511,13 @@ async fn saturated_audio_still_reads_credit_behind_a_full_turn_queue() {
     let (turns, mut held_turns) = mpsc::channel(MAX_PENDING_TURNS);
     for turn in 0..u32::try_from(MAX_PENDING_TURNS).unwrap() {
         turns
-            .try_send(Input::Turn {
-                turn,
-                thread: None,
-                text: "held".into(),
+            .try_send(crate::runtime::Turn {
+                app: None,
+                input: Input::Turn {
+                    turn,
+                    thread: None,
+                    text: "held".into(),
+                },
             })
             .unwrap();
     }
@@ -1581,7 +1584,10 @@ async fn saturated_audio_still_reads_credit_behind_a_full_turn_queue() {
     );
     assert!(matches!(
         held_turns.try_recv(),
-        Ok(Input::Turn { turn: 0, .. })
+        Ok(crate::runtime::Turn {
+            input: Input::Turn { turn: 0, .. },
+            ..
+        })
     ));
     brain.holds.lost();
     brain.close().await;
@@ -2411,6 +2417,8 @@ async fn the_threads_choice_rechecks_the_gate_and_a_closed_gate_closes_the_part_
     link.recovery = Some(crate::runtime::Recovery::new(&[], 1024));
     let (mut rig, sol, luna) = sees_on_sol(&mut brain);
     brain.holds.display_capture = true;
+    // The switch off then leaves an offer for typed messages only, which no hold may use.
+    brain.holds.typed.on = true;
     // The pin, the switch, and how the part ends: open (`None`), or closed with its line, if any.
     let cases = [
         (Some(luna), true, Some(Some(ScreenClass::ModelCantSee))),

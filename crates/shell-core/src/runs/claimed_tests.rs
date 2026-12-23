@@ -7,7 +7,7 @@ use kumochi_protocol::message::{
 };
 
 use super::{Claimed, Refused, Runs};
-use crate::custody::Audience;
+use crate::custody::{Audience, End, Heard};
 
 const MAIN: ThreadId = ThreadId(1);
 const CLOUD: Audience = Audience::Any;
@@ -255,38 +255,11 @@ fn a_refused_claimed_send_keeps_the_older_recovery_and_its_turn() {
 }
 
 #[test]
-fn custody_hears_each_end_that_returns_words_as_its_own_and_any_other_as_the_runs() {
-    use crate::custody::{End, Heard};
-
-    let unkept = [
-        ErrorKey::ConfigUnreadable,
-        ErrorKey::LocalOff,
-        ErrorKey::LocalUnsent,
-    ];
-    let unsent = [
-        ErrorKey::SessionEnded,
-        ErrorKey::AccountRefused,
-        ErrorKey::SignInNeeded,
-        ErrorKey::ConnectionNeeded,
-        ErrorKey::ClaudeCodeSignedOut,
-        ErrorKey::AnthropicKeyRejected,
-        ErrorKey::RenewalUnconfirmed,
-        ErrorKey::LocalNotAnswering,
-        ErrorKey::LocalModelGone,
-        ErrorKey::LocalTooLong,
-        ErrorKey::LocalRemote,
-        ErrorKey::LocalOllamaOld,
-    ];
-    let unproven = [
-        ErrorKey::LocalMoved,
-        ErrorKey::LocalUnfinished,
-        ErrorKey::LocalRefused,
-        ErrorKey::LocalUnreadable,
-    ];
+fn custody_hears_a_failure_alone_as_no_word_on_where_the_words_are() {
     let retry =
         UserError::new(ErrorKey::AccountOffline, Vec::new(), vec![Action::Retry]).expect("bounded");
     let ended = |error: Option<UserError>, phase| {
-        Runs::heard(1, RunId(5), MAIN, phase, error.as_ref(), None)
+        Runs::default().heard(1, RunId(5), MAIN, phase, error.as_ref(), None)
     };
     let end = |end| {
         Some(Heard::Ended {
@@ -296,26 +269,14 @@ fn custody_hears_each_end_that_returns_words_as_its_own_and_any_other_as_the_run
             end,
         })
     };
-    for key in unkept {
-        assert_eq!(
-            ended(Some(key.into()), Phase::Failed),
-            end(End::Unkept),
-            "{key:?}"
-        );
-    }
-    for key in unsent {
-        assert_eq!(
-            ended(Some(key.into()), Phase::Failed),
-            end(End::Unsent),
-            "{key:?}"
-        );
-    }
-    for key in unproven {
-        assert_eq!(
-            ended(Some(key.into()), Phase::Failed),
-            end(End::Unproven),
-            "{key:?}"
-        );
+    for key in [
+        ErrorKey::ConfigUnreadable,
+        ErrorKey::LocalOff,
+        ErrorKey::SignInNeeded,
+        ErrorKey::LocalMoved,
+    ] {
+        let heard = ended(Some(key.into()), Phase::Failed);
+        assert_eq!(heard, end(End::Other), "{key:?}");
     }
     assert_eq!(ended(Some(retry), Phase::Failed), end(End::Other));
     assert_eq!(ended(None, Phase::Interrupted), end(End::Other));
@@ -326,7 +287,7 @@ fn custody_hears_each_end_that_returns_words_as_its_own_and_any_other_as_the_run
         "an untyped run names no claim"
     );
     assert_eq!(
-        Runs::heard(
+        Runs::default().heard(
             1,
             RunId(5),
             MAIN,
@@ -341,4 +302,33 @@ fn custody_hears_each_end_that_returns_words_as_its_own_and_any_other_as_the_run
             thread: MAIN,
         })
     );
+}
+
+/// Once the brain says it never kept a run's turn, that run's failure brings the words home whatever
+/// its error; the same failure of any other run is a kept turn's. Mutations: read the error alone;
+/// take the brain's word for another run, or past a lost pair.
+#[test]
+fn a_turn_the_brain_never_kept_comes_home_whatever_the_error() {
+    let mut runs = Runs::default();
+    runs.turn_unkept(RunId(5));
+    let end = |runs: &Runs, run, key: Option<ErrorKey>| {
+        let error = key.map(UserError::from);
+        match runs.heard(1, RunId(run), MAIN, Phase::Failed, error.as_ref(), None) {
+            Some(Heard::Ended { end, .. }) => end,
+            other => panic!("a failure ends the run: {other:?}"),
+        }
+    };
+    for (key, unkept) in [
+        (None, End::Unkept),
+        (Some(ErrorKey::ModelUnavailable), End::Unkept),
+        (Some(ErrorKey::ScreenUnavailable), End::Unkept),
+        (Some(ErrorKey::LocalModelGone), End::Unkept),
+        (Some(ErrorKey::LocalOff), End::Unkept),
+        (Some(ErrorKey::LocalMoved), End::UnkeptLocal),
+    ] {
+        assert_eq!(end(&runs, 5, key), unkept, "{key:?}");
+        assert_eq!(end(&runs, 6, key), End::Other, "{key:?}: another run");
+    }
+    runs.disconnected();
+    assert_eq!(end(&runs, 5, None), End::Other, "the next pair's run 5");
 }

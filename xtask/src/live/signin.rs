@@ -340,6 +340,7 @@ mod tests {
             choice: None,
             task: None,
             last_line: String::new(),
+            app: None,
         };
         vec![
             Ok(Frame::Control(ControlToShell::Settings {

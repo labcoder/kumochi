@@ -272,7 +272,7 @@ mod tests {
             let message = ControlToShell::LocalModels { address, result };
             assert_eq!(
                 postcard::to_allocvec(&message).expect("encodes"),
-                [&[51, 7][..], b"[::1]:9", &tail].concat()
+                [&[52, 7][..], b"[::1]:9", &tail].concat()
             );
             assert!(!format!("{message:?}").contains("Zebra"), "{message:?}");
         }

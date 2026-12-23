@@ -19,6 +19,7 @@ use crate::test_support::Scratch;
 
 const TIME: &str = "Tuesday 4 November 2026, 09:30";
 
+mod app;
 mod image;
 mod key_rounds;
 mod local;

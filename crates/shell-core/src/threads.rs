@@ -1558,6 +1558,9 @@ impl Threads {
                 self.replace_events(events, next);
             }
             Read::Repair | Read::Refresh => {
+                if read == Read::Refresh {
+                    self.drop_removed(None, &events, next);
+                }
                 let mut fresh = Vec::new();
                 for event in events {
                     if newest.is_none_or(|id| event.id > id) {
@@ -1577,7 +1580,8 @@ impl Threads {
                 self.events.splice(0..0, fresh);
                 self.trim_events(HistoryEdge::Newer);
             }
-            Read::WindowRefresh(_) => {
+            Read::WindowRefresh(before) => {
+                self.drop_removed(Some(before), &events, next);
                 for event in events {
                     if let Some(shown) = self.events.iter_mut().find(|shown| shown.id == event.id) {
                         shown.kind = event.kind;
@@ -1608,6 +1612,16 @@ impl Threads {
             window.refresh = refresh
                 .filter(|before| self.events.last().is_some_and(|oldest| *before > oldest.id));
         }
+    }
+
+    /// Drops the rows the store no longer has: a page read `before` a row holds every one from there
+    /// down to `next`.
+    fn drop_removed(&mut self, before: Option<EventId>, page: &[PageEvent], next: Option<EventId>) {
+        self.events.retain(|shown| {
+            before.is_some_and(|before| shown.id >= before)
+                || next.is_some_and(|next| shown.id < next)
+                || page.iter().any(|event| event.id == shown.id)
+        });
     }
 
     fn replace_events(&mut self, events: Vec<PageEvent>, next: Option<EventId>) {

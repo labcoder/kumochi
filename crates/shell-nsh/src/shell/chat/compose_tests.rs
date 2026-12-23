@@ -349,6 +349,18 @@ impl Opened {
     }
 
     fn stored_words(&mut self, kind: PageEventKind, text: String) {
+        self.paged(vec![PageEvent {
+            id: EventId(1),
+            created_ms: 0,
+            run: None,
+            kind,
+            text,
+            cut: false,
+        }]);
+    }
+
+    /// Kumo's history reads `events`, newest first.
+    fn paged(&mut self, events: Vec<PageEvent>) {
         let _ = self.shell.apply(LinkEvent::Data {
             generation: 1,
             bytes: 40,
@@ -356,14 +368,7 @@ impl Opened {
                 request: self.read.take().expect("Kumo's history was read"),
                 thread: ThreadId(1),
                 next: None,
-                events: vec![PageEvent {
-                    id: EventId(1),
-                    created_ms: 0,
-                    run: None,
-                    kind,
-                    text,
-                    cut: false,
-                }],
+                events,
             },
         });
     }
@@ -374,7 +379,11 @@ impl Opened {
 
     /// Presses event 1's repeat under the line naming `under`.
     fn repeat_under(&mut self, under: Option<ScreenRecipient>) {
-        let input = chat::Input::Repeat(EventId(1), RepeatHow::AskAgain, under);
+        self.repeat_as(RepeatHow::AskAgain, under);
+    }
+
+    fn repeat_as(&mut self, how: RepeatHow, under: Option<ScreenRecipient>) {
+        let input = chat::Input::Repeat(EventId(1), how, under);
         let _ = self
             .shell
             .native(NativeEvent::Chat(self.visit.clone(), input), Instant::now());
@@ -2153,19 +2162,19 @@ mod picker {
         assert_eq!(opened.turns(), []);
     }
 
-    /// Words sent with an image come back as any others do, said as not sent or as delivery unknown,
+    /// Words sent with an image that the brain never kept come back as any others do, said as not sent,
     /// and the image never does: the box asks for a choice instead of sending them alone. Mutation:
     /// ask for no choice when the words come home.
     #[test]
     fn words_sent_with_an_image_come_back_as_any_do_and_without_it() {
         use kumochi_shell_core::custody::Why;
 
-        for (failed, why) in [
-            (None, Why::NotSent),
-            (Some(ErrorKey::LocalOff), Why::NotSent),
-            (Some(ErrorKey::LocalNotAnswering), Why::NotSent),
-            (Some(ErrorKey::ImageUnavailable), Why::NotSent),
-            (Some(ErrorKey::LocalMoved), Why::DeliveryUnknown),
+        for failed in [
+            None,
+            Some(ErrorKey::LocalOff),
+            Some(ErrorKey::LocalNotAnswering),
+            Some(ErrorKey::ImageUnavailable),
+            Some(ErrorKey::LocalMoved),
         ] {
             let mut opened = kumo_with_image();
             assert_eq!(cleared(&opened.send("look")), ["look"]);
@@ -2188,6 +2197,11 @@ mod picker {
             };
             if let Some(key) = failed {
                 let _ = opened.shell.apply(state(Phase::Thinking, None));
+                let _ = opened.shell.apply(LinkEvent::TurnKept {
+                    generation: 1,
+                    run: RunId(5),
+                    kept: false,
+                });
                 let _ = opened.shell.apply(state(Phase::Failed, Some(key.into())));
             } else {
                 let _ = opened.shell.apply(LinkEvent::TurnRefused {
@@ -2198,7 +2212,7 @@ mod picker {
                 });
             }
             let held = opened.step().0.and_then(|composer| composer.held);
-            assert_eq!(held, Some(why), "{failed:?}");
+            assert_eq!(held, Some(Why::NotSent), "{failed:?}");
             assert_eq!(kumo_press(&mut opened), CHOOSE, "{failed:?}");
 
             let (fresh, draft) = opened.mount(10);
@@ -2224,50 +2238,60 @@ next"
     }
 
     /// The account changes after the brain began the run but before the shell hears so. The turn is
-    /// taken back, not stopped; the name that crossed it still binds the words, and the run's loss of
-    /// its image brings them back once, asking for an image. Mutations: tell the brain to stop; end
-    /// the claim with the run.
+    /// taken back, not stopped; the name that crossed it still binds the words, and if the brain never
+    /// kept the turn, the run's loss of its image brings them back once, asking for an image. A kept
+    /// one's words stay in the chat. Mutations: tell the brain to stop; end the claim with the run.
     #[test]
     fn an_account_change_that_crosses_the_runs_name_loses_no_words() {
-        let mut opened = kumo_with_image();
-        assert_eq!(cleared(&opened.send("look")), ["look"]);
-        drop(controls_of(&opened.controls));
-        let session = opened.shell.open_session().expect("open");
-        let change = ControlToBrain::AccountOp(AccountOp::SignIn);
-        assert!(opened.shell.link.send_control(&session, change.clone()));
-        let withdraw = ControlToBrain::WithdrawAttached { turn: 1 };
-        assert_eq!(controls_of(&opened.controls), [withdraw, change]);
+        for kept in [false, true] {
+            let mut opened = kumo_with_image();
+            assert_eq!(cleared(&opened.send("look")), ["look"]);
+            drop(controls_of(&opened.controls));
+            let session = opened.shell.open_session().expect("open");
+            let change = ControlToBrain::AccountOp(AccountOp::SignIn);
+            assert!(opened.shell.link.send_control(&session, change.clone()));
+            let withdraw = ControlToBrain::WithdrawAttached { turn: 1 };
+            assert_eq!(controls_of(&opened.controls), [withdraw, change]);
 
-        let state = |phase, error| LinkEvent::RunState {
-            generation: 1,
-            run: RunId(5),
-            thread: KUMO,
-            phase,
-            error,
-            origin: Some(RunOrigin::Typed { turn: 1 }),
-        };
-        let _ = opened.shell.apply(state(Phase::Thinking, None));
-        assert!(
-            !opened
-                .box_told()
-                .iter()
-                .any(|told| matches!(told, BoxTold::Write(_)))
-        );
-        let lost = || state(Phase::Failed, Some(ErrorKey::ImageUnavailable.into()));
-        let _ = opened.shell.apply(lost());
-        let home = |told: &[BoxTold]| -> Vec<String> {
-            (told.iter())
-                .filter_map(|told| match told {
-                    BoxTold::Write(write) => Some(write.words.as_str().to_owned()),
-                    _ => None,
-                })
-                .collect()
-        };
-        assert_eq!(home(&opened.box_told()), ["look"]);
-        assert_eq!(kumo_press(&mut opened), CHOOSE);
-        let _ = opened.shell.apply(lost());
-        assert_eq!(home(&opened.box_told()), Vec::<String>::new(), "once");
-        assert_eq!(opened.turns().len(), 1, "never sent again");
+            let state = |phase, error| LinkEvent::RunState {
+                generation: 1,
+                run: RunId(5),
+                thread: KUMO,
+                phase,
+                error,
+                origin: Some(RunOrigin::Typed { turn: 1 }),
+            };
+            let _ = opened.shell.apply(state(Phase::Thinking, None));
+            assert!(
+                !opened
+                    .box_told()
+                    .iter()
+                    .any(|told| matches!(told, BoxTold::Write(_)))
+            );
+            let lost = || state(Phase::Failed, Some(ErrorKey::ImageUnavailable.into()));
+            let _ = opened.shell.apply(LinkEvent::TurnKept {
+                generation: 1,
+                run: RunId(5),
+                kept,
+            });
+            let _ = opened.shell.apply(lost());
+            let home = |told: &[BoxTold]| -> Vec<String> {
+                (told.iter())
+                    .filter_map(|told| match told {
+                        BoxTold::Write(write) => Some(write.words.as_str().to_owned()),
+                        _ => None,
+                    })
+                    .collect()
+            };
+            let expected: &[&str] = if kept { &[] } else { &["look"] };
+            assert_eq!(home(&opened.box_told()), expected, "kept {kept}");
+            if !kept {
+                assert_eq!(kumo_press(&mut opened), CHOOSE);
+            }
+            let _ = opened.shell.apply(lost());
+            assert_eq!(home(&opened.box_told()), Vec::<String>::new(), "once");
+            assert_eq!(opened.turns().len(), 1, "never sent again");
+        }
     }
 
     /// The image goes with the words it was attached to, for the model it was attached for, and
@@ -2432,6 +2456,27 @@ next"
             drop(opened.step());
             assert_eq!(image_of(&opened).chip.is_some(), left);
         }
+    }
+
+    /// The file window belongs to the host it opened over, so the tray's toggle and the tray's
+    /// Settings leave that host until it closes, and work again then. Mutation: let them through.
+    #[test]
+    fn a_host_stays_while_its_file_window_is_open() {
+        let mut opened = attaching();
+        let moved = |opened: &mut Opened| {
+            let _ = (opened.shell).native(NativeEvent::TrayClicked, Instant::now());
+            let moved = opened
+                .shell
+                .owed
+                .iter()
+                .any(|owed| matches!(owed, Owed::Next(Next::Typing(_) | Next::Window(_))));
+            drop(opened.step());
+            moved
+        };
+        let id = choose(&mut opened).expect("a file window");
+        assert!(!moved(&mut opened));
+        assert_eq!(answered(&mut opened, id, FilePicked::Cancelled), None);
+        assert!(moved(&mut opened));
     }
 
     /// The words can't go while the user is choosing their image: neither alone nor with the image
@@ -2660,6 +2705,11 @@ next"
             source,
             words: words.into(),
         }));
+        let _ = opened.shell.apply(LinkEvent::TurnKept {
+            generation: 1,
+            run: RunId(5),
+            kept: false,
+        });
         let _ = opened
             .shell
             .apply(named(Phase::Failed, Some(ErrorKey::LocalOff.into())));
@@ -3249,6 +3299,11 @@ next"
                 assert_eq!(cleared(&opened.send("mine")), ["mine"]);
                 if named {
                     let _ = opened.shell.apply(fifth(Phase::Thinking, None));
+                    let _ = opened.shell.apply(LinkEvent::TurnKept {
+                        generation: 1,
+                        run: RunId(5),
+                        kept: false,
+                    });
                     let _ = opened.shell.apply(fifth(Phase::Failed, reason));
                 } else {
                     let _ = opened.shell.apply(refused(1, reason));
@@ -3316,6 +3371,44 @@ next"
         assert!(opened.box_told().is_empty(), "the run keeps them");
         assert_eq!(says(&mut opened), None);
         assert_eq!(answered_by(&opened), Some(Answer::BrokeOff));
+    }
+
+    /// A message the brain never kept comes back whatever went wrong, with the brain's reason beside it
+    /// or plainly not sent, and the chat claims no answer. The same failure of a message it kept brings
+    /// nothing back. Mutations: read the error alone; bring back every failed message.
+    #[test]
+    fn a_message_the_brain_cant_store_comes_back_whatever_the_error() {
+        for error in [
+            None,
+            Some(ErrorKey::ModelUnavailable),
+            Some(ErrorKey::ScreenUnavailable),
+            Some(ErrorKey::LocalMoved),
+        ] {
+            let line = error.map_or(Said::Text(Text::TurnNotSent), Said::Error);
+            let mut opened = offered(choice("gpt-a", High, ChatGpt));
+            opened.stored(PageEventKind::User);
+            assert_eq!(cleared(&opened.send("mine")), ["mine"]);
+            let _ = opened.shell.apply(fifth(Phase::Thinking, None));
+            let _ = opened.shell.apply(LinkEvent::TurnKept {
+                generation: 1,
+                run: RunId(5),
+                kept: false,
+            });
+            assert!(opened.box_told().is_empty(), "the failure says why");
+            let _ = opened.shell.apply(fifth(Phase::Failed, error));
+            assert_eq!(home(&mut opened), "mine");
+            assert_eq!(says(&mut opened), Some(line));
+            assert_eq!(answered_by(&opened), None, "{line:?}");
+        }
+        for error in [None, Some(ErrorKey::ModelUnavailable)] {
+            let mut opened = offered(choice("gpt-a", High, ChatGpt));
+            opened.stored(PageEventKind::User);
+            assert_eq!(cleared(&opened.send("mine")), ["mine"]);
+            let _ = opened.shell.apply(fifth(Phase::Thinking, None));
+            let _ = opened.shell.apply(fifth(Phase::Failed, error));
+            assert!(opened.box_told().is_empty(), "{error:?}: the brain kept it");
+            assert_eq!(says(&mut opened), None);
+        }
     }
 
     /// Words turned down while the box holds newer ones wait behind Restore, and the reason with
@@ -3497,6 +3590,67 @@ next"
         }
     }
 
+    /// A turn that fell back to the model on this computer was written for a cloud one, so the line
+    /// its repeat waits under says it moved, not who it was written for. Mutation: say one line
+    /// for both.
+    #[test]
+    fn a_turn_that_fell_back_says_it_moved_before_it_goes_to_a_cloud_model() {
+        use kumochi_protocol::message::{
+            DeliveryProof, FallbackReason, HistoryFailure, HistoryFailureCause,
+        };
+
+        let failure = |delivery| {
+            Some(HistoryFailure {
+                cause: HistoryFailureCause::Replaced,
+                delivery,
+            })
+        };
+        for (failure, how, press) in [
+            (
+                failure(DeliveryProof::NotSent),
+                RepeatHow::TryAgain,
+                "Try again",
+            ),
+            (
+                failure(DeliveryProof::PartialAnswer),
+                RepeatHow::AskAgain,
+                "Ask again",
+            ),
+        ] {
+            let mut opened = offered(choice("gpt-a", High, ChatGpt));
+            drop(opened.step());
+            let event = |id, kind| PageEvent {
+                id: EventId(id),
+                created_ms: 0,
+                run: Some(RunId(1)),
+                kind,
+                text: String::new(),
+                cut: false,
+            };
+            let line = PageEventKind::FellBack {
+                why: FallbackReason::Outage,
+                from: ChatGpt,
+                model: ModelName::new("Qwen").expect("name"),
+            };
+            opened.paged(vec![
+                event(2, line),
+                event(1, PageEventKind::FailedLocal { failure }),
+            ]);
+            opened.repeat_as(how, None);
+            assert_eq!(opened.repeats(), []);
+            let asked = opened
+                .shell
+                .chat
+                .repeat_line(EventId(1), &crate::words::catalog());
+            assert_eq!(
+                asked.map(|(line, _)| line),
+                Some(format!(
+                    "I moved this one to the model on this computer. Press {press} to send it to Luna."
+                ))
+            );
+        }
+    }
+
     /// A send let go for the local model waits for speech to end, and the default moves to a cloud
     /// one meanwhile: it isn't written, and the next press gets the line. Mutation: write the frame
     /// whoever would read it now.
@@ -3640,6 +3794,13 @@ next"
                 (Phase::Thinking, None),
                 (Phase::Failed, Some(ErrorKey::LocalUnsent.into())),
             ] {
+                if phase == Phase::Failed {
+                    let _ = opened.shell.apply(LinkEvent::TurnKept {
+                        generation: 1,
+                        run: RunId(5),
+                        kept: false,
+                    });
+                }
                 let _ = opened.shell.apply(LinkEvent::RunState {
                     generation: 1,
                     run: RunId(5),
@@ -4038,6 +4199,7 @@ fn stopped_row(title: &str, latest: RunId) -> ThreadRow {
             state: TaskState::NeedsYou,
         }),
         last_line: String::new(),
+        app: None,
     }
 }
 
