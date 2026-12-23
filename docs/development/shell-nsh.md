@@ -759,9 +759,10 @@ Changing it never quits the app or cancels a question already waiting for captur
 A fresh Quit uses the latest confirmed setting.
 
 The working-task quit question holds what `ui::question` does (`question::content`) in a window of
-its own. It opens at 380 by 272 points times the text size, and NativeShell keeps an opening window
-inside its display's work area. Where that leaves too little room, or the text grows while it is
-open, its body scrolls and its title and buttons stay in view.
+its own. It opens at 380 by 272 points times the text size. On Windows, NativeShell keeps an opening
+window inside its display's work area; it doesn't on macOS, where the text size is always 100%.
+Where there is too little room, or the text grows while it is open, its body scrolls and its title
+and buttons stay in view.
 
 While a working-task quit question can still be canceled, General replaces Quit with
 **Cancel Quit**. The question initially takes the keyboard on Cancel. Once it has received
