@@ -2125,8 +2125,9 @@ of view while that warning is up. In a shared footer the reminder is a reading s
 keys to scroll through wrapped copy. Send and a fresh Enter on the same editor still answer it,
 but held Enter does not.
 The Latest slot still keeps its height while its control comes and goes, except where the footer
-is shared: there the slot takes height only with its control, and the page scrolls by it, so the
-list keeps its size.
+is shared: there the slot lies over the list's end and takes no height, so Latest coming or going
+moves nothing. What stands over the box, such as a reminder or a kept message, is counted before
+the split, so the card gives way to it before the conversation does.
 
 shortcut: a local-only setup can show No model yet for a moment at start, until the local
 catalog arrives, since local chat has no Connections state; add one if it's seen.
@@ -3211,7 +3212,9 @@ unconfirmed task is always sent, is in [Labels and inline rename](panels.md#labe
   `Threads::prepare_rename` (the brain's own `ThreadTitle` rule: not blank, at most 80 characters,
   one line; titles needn't be unique) and answers `Next::Renamed`. No reason closes the editor and
   hands Rename the focus: the rename went, or nothing changed. A reason keeps it open with the text
-  under the field in a polite live region: the title's rule, offline, or a full control queue. The
+  under the field in a polite live region: the title's rule, offline, or a full control queue. In
+  a short dock the heading stays where it is while the field is open, and the field is revealed as
+  it opens. The
   brain doesn't answer a rename; Browse reads its list again until the new title shows.
 
 ```mermaid

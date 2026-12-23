@@ -3197,8 +3197,9 @@ fn latest_comes_without_moving_the_words_in_a_short_dock() {
     }
 }
 
-/// OSC-1955: a message that came back, an image that can't go and Enter's refusal over the box.
-/// Mutation: leave the box's rows out of what its page may take.
+/// A message that came back, an image that can't go and Enter's refusal, all at the box. While the
+/// page has any room, nothing at the box scrolls, so no scroll position can cut the box.
+/// Mutation: leave the box's rows out of what the page may take.
 #[test]
 fn a_refused_image_keeps_a_tasks_box_whole_at_large_text() {
     let title = "Focus check task";
@@ -3218,7 +3219,15 @@ fn a_refused_image_keeps_a_tasks_box_whole_at_large_text() {
                     items.extend(next_frame(&mut core));
                     items.extend(settle_recovery_panel(&mut core));
                     follow_scrolls(&mut core, &mut items, 0);
-                    assert_box_is_whole(&core, &items, title, &format!("{environment:?}, {card}"));
+                    let case = format!("{height}, text x{scale}, card {card}");
+                    assert_box_is_whole(&core, &items, title, &case);
+                    let parts = shared_parts(&items, title);
+                    let end = recovery_scroll_chain(&items, &[parts.footer])[0].1;
+                    assert!(
+                        card || end <= px(0.5)
+                            || visible_frame(&core, parts.page.0).size.height <= px(0.5),
+                        "{case}: {end:?} of the box's part is past the dock"
+                    );
                 }
             }
         }
