@@ -152,6 +152,16 @@ enum DrawOffer {
     Small,
 }
 
+impl DrawOffer {
+    fn of(tool: &crate::context::ToolSchema) -> Self {
+        if crate::context::window::is_small_draw(tool) {
+            Self::Small
+        } else {
+            Self::Full
+        }
+    }
+}
+
 impl Build {
     pub(super) fn new(
         key: BuildKey,
@@ -561,13 +571,7 @@ impl Coordinator {
             .tools
             .iter()
             .find(|tool| tool.name == DRAW)
-            .map(|tool| {
-                if crate::context::window::is_small_draw(tool) {
-                    DrawOffer::Small
-                } else {
-                    DrawOffer::Full
-                }
-            })
+            .map(DrawOffer::of)
             .or_else(|| self.trusted_draw().then_some(DrawOffer::Full));
         let current = self.current(key.run)?;
         let thread = current.thread;

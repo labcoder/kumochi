@@ -434,14 +434,10 @@ impl Coordinator {
             text,
             items: items
                 .into_iter()
-                .map(|(_, item)| {
-                    if screen && small_draw {
-                        crate::drawing::stored_small_item(item)
-                    } else if screen {
-                        crate::drawing::stored_item(item)
-                    } else {
-                        item
-                    }
+                .map(|(_, item)| match (screen, small_draw) {
+                    (true, true) => crate::drawing::stored_small_item(item),
+                    (true, false) => crate::drawing::stored_item(item),
+                    (false, _) => item,
                 })
                 .collect(),
             key_calls: key_calls.into_iter().map(|(_, call)| call).collect(),
