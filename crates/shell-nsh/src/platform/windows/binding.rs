@@ -15,6 +15,7 @@ use std::sync::OnceLock;
 use std::thread::LocalKey;
 
 use async_channel::Sender;
+use kumochi_shell_core::platform::host::{HostId, place_above};
 use kumochi_shell_core::platform::presence::{self, focus};
 use kumochi_shell_core::presence::surface::{Failure, Op, Outcome, Receipt, Request, SurfaceId};
 use nsh_core::{JsonValue, NodeId, ROOT_ID};
@@ -25,11 +26,11 @@ use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GA_PARENT, GA_ROOT, GW_HWNDPREV, GetAncestor,
-    GetWindow, GetWindowRect, GetWindowThreadProcessId, IsIconic, RegisterClassExW,
-    SPI_SETHIGHCONTRAST, SPI_SETWORKAREA, SW_RESTORE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SWP_NOZORDER, SetParent, SetWindowPos, ShowWindow, WINDOW_EX_STYLE, WM_ACTIVATE, WM_CLOSE,
-    WM_DISPLAYCHANGE, WM_DPICHANGED, WM_NCDESTROY, WM_SETTINGCHANGE, WM_SYSCOLORCHANGE,
-    WM_WINDOWPOSCHANGED, WNDCLASSEXW, WS_DISABLED, WS_POPUP,
+    GetWindow, GetWindowRect, GetWindowThreadProcessId, HWND_TOPMOST, IsIconic, RegisterClassExW,
+    SPI_SETHIGHCONTRAST, SPI_SETWORKAREA, SW_HIDE, SW_RESTORE, SW_SHOWNA, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetParent, SetWindowPos, ShowWindow,
+    WINDOW_EX_STYLE, WM_ACTIVATE, WM_CLOSE, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_NCDESTROY,
+    WM_SETTINGCHANGE, WM_SYSCOLORCHANGE, WM_WINDOWPOSCHANGED, WNDCLASSEXW, WS_DISABLED, WS_POPUP,
 };
 use windows::core::{PCWSTR, w};
 
@@ -306,6 +307,31 @@ pub(super) fn place_kumo(frame: [i32; 4]) -> bool {
         unsafe { SetWindowPos(window, None, x, y, width, height, flags) }.ok();
     }
     bounds(window) == Some(frame)
+}
+
+/// Shows Kumo's own window directly above `host`'s, or above every window but a shown quit
+/// question; whether it's there.
+pub(super) fn stand_kumo(host: Option<HostId>) -> bool {
+    let Some(window) = panel_like(Kind::Kumo) else {
+        return false;
+    };
+    let Some(host) = host else {
+        let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW;
+        // SAFETY: the marker names this thread's own live top-level window.
+        let stands = unsafe { SetWindowPos(window, Some(HWND_TOPMOST), 0, 0, 0, 0, flags) }.is_ok();
+        quit_on_top(&[window]);
+        return stands;
+    };
+    // SAFETY: the marker names this thread's own live top-level window.
+    let _was_visible = unsafe { ShowWindow(window, SW_SHOWNA) };
+    place_above(window.0.expose_provenance(), host).is_ok()
+}
+
+pub(super) fn hide_kumo() {
+    if let Some(window) = panel_like(Kind::Kumo) {
+        // SAFETY: the marker names this thread's own live top-level window.
+        let _was_visible = unsafe { ShowWindow(window, SW_HIDE) };
+    }
 }
 
 fn panel_like(kind: Kind) -> Option<HWND> {

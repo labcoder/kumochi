@@ -765,10 +765,11 @@ Where there is too little room, or the text grows while it is open, its body scr
 and buttons stay in view.
 
 The question opens `AboveDock`, as the dock and its panel do, so an open dock stays open behind it.
-On Windows each of those windows goes over the others as it comes forward, so `binding::quit_on_top`
-puts the panel and the dock that owns it back behind a shown question after the panel moves or is
-clicked, and the dock and its proxy after a confirmed dock pass, without activating any of them. A hidden question is left alone. On macOS nothing puts it back: a click
-on the panel can still cover it.
+On Windows a topmost window goes over the others as it comes forward, so `binding::quit_on_top` puts
+Kumochi's back behind a shown question, without activating any: the panel and the dock that owns it
+after the panel moves or is clicked, the dock and its proxy after a confirmed dock pass, and Kumo's
+own window as it is raised. A hidden question is left alone. On macOS nothing puts them back: a
+click on the panel can still cover the question.
 
 While a working-task quit question can still be canceled, General replaces Quit with
 **Cancel Quit**. The question initially takes the keyboard on Cancel. Once it has received
@@ -2554,6 +2555,13 @@ sequenceDiagram
   one as well. Their texts stay mounted and only change, as a platform announces a changed text,
   not a new one. What is said of words that came back or wait is announced as it comes up and not
   again when the box returns to that conversation (`said_once`).
+  A redraw that lost the old drawing uses this same line and the peek's glance, only on
+  the connection and task that received the failure. When the presenter rejects saved stills
+  in its recovery batch, those lines say once that a saved drawing couldn't be shown. An accepted
+  typed, spoken, or repeated turn clears the replacement line for its own conversation and
+  the saved-drawing line in any conversation; a refused turn does not clear either. Higher
+  priority refusals, questions and Stop or Retry controls still take their places. Ordinary
+  reconnect, eviction, dismissal and erase do not report a drawing failure.
 - **Keys.** Enter sends (`SubmitBehavior::Submit`); Shift + Enter breaks the line. During an
   input-method composition the pin's editor keeps Enter and Esc and reports neither. Esc goes to
   one decision in the pump (`shell/escape.rs`), with the panel and the pop-out as its sources: an
