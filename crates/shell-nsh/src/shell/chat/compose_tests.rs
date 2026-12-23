@@ -3783,8 +3783,8 @@ next"
     }
 
     /// A turn whose chat's model isn't read yet, as a new task's first isn't, starts its ten seconds
-    /// once the answer names the model on this computer. Mutation: take an unread one for a cloud
-    /// model's.
+    /// once the answer names the model on this computer. So does one sent under a pick of it that is
+    /// still out. Mutations: take an unread one for a cloud model's; take a pick still out for one.
     #[test]
     fn a_turn_named_before_its_model_is_read_waits_from_the_answer() {
         let mut opened = chat_open();
@@ -3795,14 +3795,25 @@ next"
         assert!(!wakes_at(&mut opened, now).contains(&(now + TEN)));
         (opened.shell).read_answered(1, found(SavedChoice::Inherit, 0));
         assert!(wakes_at(&mut opened, now + TEN).contains(&(now + TEN * 2)));
+
+        let here = choice("here", Low, ConnectionKind::LocalChat);
+        let mut opened = offered_to(here, SavedChoice::Chosen(choice("gpt-a", High, ChatGpt)));
+        opened.ask(Input::Pick(PickInput::Open));
+        opened.ask(Input::Pick(PickInput::UseDefault));
+        let _ = opened.send("my words");
+        let _ = opened.shell.apply(stop::typed_state(5, 1, Phase::Thinking));
+        assert!(!wakes_at(&mut opened, now).contains(&(now + TEN)));
+        let default = written(2, KUMO, found(SavedChoice::Inherit, 1));
+        let _ = opened.shell.apply(default);
+        assert!(wakes_at(&mut opened, now + TEN).contains(&(now + TEN * 2)));
     }
 
     /// A pick of the model on this computer made after a cloud turn was sent isn't the turn's: not one
     /// still being saved as the turn is named, nor one saved before it is named or while its chat's
-    /// choice is unread, nor the chat's own return to a default that is local. A local chat's own pick
-    /// of a cloud model may be the turn's while it's still out. Mutations: count a pick not saved yet;
-    /// trust a default saved since the send; read the default again with the choice; trust a choice
-    /// picked since the send; take a choice whose write is still out.
+    /// choice is unread, nor the chat's own return to a default that is local. A pick of a cloud
+    /// model that is still out as the turn is sent is the turn's. Mutations: count a pick not saved
+    /// yet; trust a default saved since the send; read the default again with the choice; trust a
+    /// choice picked since the send.
     #[test]
     fn a_pick_made_after_a_cloud_turn_was_sent_is_not_the_turns() {
         let here = || choice("here", Low, ConnectionKind::LocalChat);
@@ -3839,7 +3850,13 @@ next"
         opened.ask(Input::Pick(PickInput::UseDefault));
         let _ = opened.send("my words");
         let _ = opened.shell.apply(named());
-        never(opened, "the chat's own pick, sent under while still out");
+        opened.shell.chat_settle(Instant::now());
+        let default = written(2, KUMO, found(SavedChoice::Inherit, 1));
+        let _ = opened.shell.apply(default);
+        never(
+            opened,
+            "the chat's own pick, still out as the turn was sent",
+        );
 
         let mut opened = chat_open();
         let _ = opened.shell.apply(defaulting(cloud()));

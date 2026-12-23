@@ -310,13 +310,12 @@ pub(crate) struct StoppedRow {
 
 impl Model {
     /// Whether a turn of `thread` sent under `default` went to the model on this computer; `None`
-    /// until the chat's choice is read. A pick of it still out may be the one the turn took.
+    /// until the chat's choice is read, or a pick of it still out is answered.
     fn sent_here(&self, thread: ThreadId, default: Option<ConnectionKind>) -> Option<bool> {
         if self.runs.thread() != Some(thread) {
             return None;
         }
         match self.runs.model_choice() {
-            _ if self.runs.model_asked().is_some() => Some(false),
             Choice::Found { choice, .. } => {
                 let sent = match choice {
                     SavedChoice::Inherit => default,
