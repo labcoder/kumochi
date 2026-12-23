@@ -77,7 +77,7 @@ impl<H: Hosts> Desk<H> {
             Ask::Step(stamp, input) => return self.step(stamp, input, now),
             Ask::Still => return [self.sample(now), None],
             Ask::Shown(watch) => self.perch.shown(watch),
-            Ask::Pose(pose) => self.pose(pose),
+            Ask::Pose(pose) => self.pose(&pose),
             Ask::Dock(open) => {
                 let was = std::mem::replace(&mut self.dock, open);
                 let opened = (0..2).any(|part| open[part] && !was[part]);
@@ -176,7 +176,7 @@ impl<H: Hosts> Desk<H> {
     }
 
     /// Follows the view's `pose`, unless he has sat, moved with his host or left it since.
-    fn pose(&mut self, pose: Pose) {
+    fn pose(&mut self, pose: &Pose) {
         self.sheet = Some((pose.sheet, pose.scale));
         let seat = self.perch.host().map(|_| self.perch.revision());
         if pose.seat != seat {

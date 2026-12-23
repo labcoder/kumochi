@@ -246,13 +246,13 @@ fn content(
             }
         }
     });
-    let sent = Cell::new(None);
+    let last = Cell::new(None);
     effect(move || {
         let Off { body, seat, .. } = off.get();
         let seat = seat.map(|seat| seat.revision);
         let next = Some((sheet.frame(body), seat));
         // Moved after this commit's views are mounted, the marker's pin among them.
-        if adopted.get() && sent.replace(next) != next {
+        if adopted.get() && last.replace(next) != next {
             let pose = Pose {
                 sheet,
                 scale,
