@@ -101,14 +101,20 @@ pub(in crate::platform::macos) fn ready(body: Body) -> Option<usize> {
 /// Puts our windows `own`, front to back, directly above `host`'s; whether they are there. Two are
 /// read again, since a press may land on the second only while the first shows him over it.
 pub(in crate::platform::macos) fn stack(own: &[usize], host: HostId) -> bool {
-    if place_above(own, host).is_err() {
-        return false;
-    }
     if own.len() == 1 {
-        return true;
+        return place_above(own, host).is_ok();
     }
-    // `AppKit` sends an order on with its next transaction, and the list has none of it before.
-    CATransaction::flush();
+    stands(own, host)
+        || place_above(own, host).is_ok() && {
+            // `AppKit` sends an order on with its next transaction, and the list has none of it
+            // before. The read then waits for the system to take it, about 5 ms.
+            CATransaction::flush();
+            stands(own, host)
+        }
+}
+
+/// Whether `own` are there already, which moving them doesn't change.
+pub(in crate::platform::macos) fn stands(own: &[usize], host: HostId) -> bool {
     stands_above(own, host)
 }
 

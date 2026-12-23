@@ -44,10 +44,12 @@ pub(super) fn grip(grip: Option<(HostId, Perched)>) -> bool {
     retire() && own.is_some_and(|own| stack(&[own], host))
 }
 
-/// Moves it to him, clear until the two are confirmed in order above the host's window.
+/// Moves it to him, clear until the two are confirmed in order above the host's window. That is read
+/// before the move if it can be: right after one the system answers only once it has drawn that.
 fn put(own: usize, host: HostId, seat: Perched) -> bool {
+    let there = shown().is_some_and(|number| native::stands(&[own, number], host));
     native::ready(seat.body)
-        .is_some_and(|number| stack(&[own, number], host) && native::paint(seat.body))
+        .is_some_and(|number| (there || stack(&[own, number], host)) && native::paint(seat.body))
 }
 
 /// Ends a press on it that no grant has answered and takes it off the screen; whether it's gone.
@@ -79,6 +81,7 @@ pub(super) mod native {
         pub(super) static STACK: Cell<Option<(usize, Option<usize>)>> = const { Cell::new(None) };
         /// The system leaves the pair out of order.
         pub(super) static REFUSE_PAIR: Cell<bool> = const { Cell::new(false) };
+        static PAIRED: Cell<bool> = const { Cell::new(false) };
         pub(in crate::platform::macos) static BODY: Cell<Option<Body>> = const { Cell::new(None) };
         pub(in crate::platform::macos) static UP: Cell<bool> = const { Cell::new(false) };
         /// His window is on screen.
@@ -100,11 +103,16 @@ pub(super) mod native {
         PICTURE.get().then_some(HANDLE)
     }
 
-    pub(super) fn stack(own: &[usize], _: HostId) -> bool {
+    pub(super) fn stack(own: &[usize], host: HostId) -> bool {
         let pair = own.get(1).copied();
         UP.set(UP.get() || pair.is_some());
         STACK.set(Some((own[0], pair)));
-        pair.is_none() || !REFUSE_PAIR.get()
+        PAIRED.set(pair.is_some());
+        pair.is_none() || stands(own, host)
+    }
+
+    pub(super) fn stands(_: &[usize], _: HostId) -> bool {
+        PAIRED.get() && !REFUSE_PAIR.get()
     }
 
     pub(super) fn paint(body: Body) -> bool {
@@ -118,6 +126,7 @@ pub(super) mod native {
 
     pub(super) fn hide() -> bool {
         clear();
+        PAIRED.set(false);
         UP.set(false);
         true
     }
@@ -145,15 +154,15 @@ mod tests {
     }
 
     /// Mutations: give it pixels before the pair is confirmed, or keep them once it isn't; say he is
-    /// above his host when he may not be; put it under a window that isn't on the screen; leave it up
-    /// with no seat.
+    /// above his host when he may not be; put it under a window that isn't on the screen; order the two
+    /// again for each place he follows his host to; leave it up with no seat.
     #[test]
     fn the_handle_has_pixels_only_under_a_kumo_confirmed_above_his_host() {
         let up = || (UP.get(), BODY.get(), shown());
         let gone = (false, None, None);
-        for x in [300.0, 340.0] {
+        for (x, ordered) in [(300.0, Some((KUMO, Some(HANDLE)))), (340.0, None)] {
             assert!(grip(Some((HOST, sat(x)))));
-            assert_eq!(STACK.take(), Some((KUMO, Some(HANDLE))));
+            assert_eq!(STACK.take(), ordered);
             assert_eq!(up(), (true, Some(sat(x).body), Some(HANDLE)));
         }
         REFUSE_PAIR.set(true);
