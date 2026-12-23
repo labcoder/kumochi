@@ -4353,6 +4353,11 @@ Windows patch draws an outline in the theme's window text or window colour, whic
 dark as the app's own dark ring or as light as its light one. The app's surfaces keep their look
 under the theme, so a weaker colour could vanish on them: with neither, the ring keeps its own.
 
+A question (`ui::question`) takes its room from its own dialog, which the platform sizes to the
+window it opens in: the dock or the pop-out. `window()` is only ever the dock's outer size. The
+card is never wider than that room and leaves 16 points above and below it; past that its body
+scrolls, so the title and both buttons stay in view.
+
 For path-only file requests, the shared `EventPayload::FileRequest` formatter shows the request
 ID, path count and failure status, never the paths or error text. `JsEvent` forwards to that
 formatter; the waiting task still receives the original paths or error. Unsupported requests
