@@ -780,6 +780,60 @@ fn records_follow_paint_items_range_for_range() {
 }
 
 #[test]
+fn a_diagram_box_keeps_its_words_distinct_from_its_animated_fill() {
+    let view = fixture::view(
+        "s",
+        &[r##"{"id":"draw","put":[
+            {"diagram":{"id":"d","enter":"none"}},
+            {"node":{"id":"b","in":"d","label":"Readable","enter":"none"}},
+            {"anim":{"target":"b","track":"color","keys":[[0,"#0000ff"],[400,"#ff0000"]]}}
+        ]}"##
+            .to_owned()],
+        &mut GlobalBudget::default(),
+    );
+    let mut cache = Stager::new().stage(&view);
+    let mut frame = kumochi_scene::Frame::new();
+    view.frame(fixture::SETTLED, &mut frame)
+        .expect("fresh frame");
+    let mut records = FrameBuf::new();
+    record(
+        &mut records,
+        SceneId(1),
+        None,
+        None,
+        None,
+        &frame,
+        &mut *cache,
+    )
+    .expect("records the box");
+    let [picture] = records.pictures() else {
+        panic!("one picture");
+    };
+    let mut input = BuildInput::new();
+    let mut mesh = Mesh::new();
+    build(&mut input, &mut mesh, render(&*cache)).expect("builds the box");
+    let box_record = records
+        .records(picture)
+        .iter()
+        .find(|record| record.color.is_some_and(|color| color.rgb == 0xff0000))
+        .expect("the box uses the final red of its track");
+    let start = mesh
+        .range(box_record)
+        .expect("the box has fill geometry")
+        .start as usize;
+    let vertex = mesh.vertices()[mesh.indices()[start] as usize];
+    let box_fill = mesh.pieces()[vertex.piece as usize];
+    assert_ne!(
+        box_fill.color.rgb, 0xff0000,
+        "the box's own fill is not red"
+    );
+    assert!(
+        box_fill.layer != Layer::Ink || box_record.count == 1,
+        "one override recolours both fill and text, so they end up the same red"
+    );
+}
+
+#[test]
 fn a_range_stays_inside_its_own_object() {
     let one = line([Vec2::new(0.0, 0.0), Vec2::new(10.0, 0.0)]);
     let two = cache(0, 2, &[one]);
