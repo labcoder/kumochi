@@ -1881,13 +1881,13 @@ fn a_turn_sent_on_is_never_the_clouds_without_a_grant() {
 
 /// Words sent on to a cloud model by name are the cloud's once that model has them, or may: a send
 /// that carries them may have written, or the model began to answer. That's written once. A send that
-/// wrote nothing leaves them the user's, whichever comes first, its receipt or its failure.
-/// Mutations: write it at the grant; write it for a send that wrote nothing or for a failure; forget
-/// the model after a send that wrote nothing.
+/// wrote nothing leaves them the user's, whichever comes first, its receipt or the round's end, however
+/// that ended. Mutations: write it at the grant; write it for a send that wrote nothing, for a
+/// round's end or for its usage; forget the model after a send that wrote nothing.
 #[test]
 fn a_turn_sent_on_is_the_clouds_only_once_its_model_may_have_it() {
     use crate::connections::anthropic::error::Failure as Anthropic;
-    use crate::engines::{EngineFailure, Finish, TurnEvent};
+    use crate::engines::{EngineFailure, Finish, Tokens, TurnEvent, Usage};
 
     let again = || Input::Turn {
         turn: 2,
@@ -1909,7 +1909,9 @@ fn a_turn_sent_on_is_the_clouds_only_once_its_model_may_have_it() {
             EngineFailure::Anthropic(Anthropic::Unreachable),
         )))
     };
-    let ends: [&dyn Fn() -> Input; 3] = [&stop, &again, &fails];
+    let cut = || event(TurnEvent::Finished(Finish::Truncated));
+    let empty = || event(TurnEvent::Finished(Finish::Completed));
+    let ends: [&dyn Fn() -> Input; 5] = [&stop, &again, &fails, &cut, &empty];
     for ends in ends {
         let (mut core, lease) = sent_on_granted();
         let sent = core
@@ -1937,6 +1939,11 @@ fn a_turn_sent_on_is_the_clouds_only_once_its_model_may_have_it() {
 
         for receipt_first in [false, true] {
             let (mut core, lease) = sent_on_granted();
+            let used = event(TurnEvent::Usage(Usage {
+                whole: Tokens::default(),
+                first_request: None,
+            }));
+            assert_eq!(reached(&core.handle(used).expect("current")), 0);
             let mut inputs = [Input::SendUnsent { lease }, ends()];
             if !receipt_first {
                 inputs.reverse();

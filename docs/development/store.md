@@ -363,9 +363,10 @@ the task's tag, or stay unknown when it has none. A writer that doesn't say leav
   model `sent_on` names. A summary's rewrite doesn't carry them, so it doesn't count. Words sent on
   with a screenshot or an attached image follow the same rule. A turn refused, stopped, replaced or
   lost with nothing written stays local for good, and so does one whose mark couldn't be written or
-  whose send hadn't said yet when the brain ended. When the mark lands after the run ended, the
-  thread's page is announced again. Until then the task is kept from other threads whole, but it isn't tied to a
-  local model (`TIED`): its own cloud requests leave that run out.
+  whose send never said whether it wrote: the brain ended first, or Claude Code's process couldn't be
+  confirmed ended. When the mark lands after the run ended, the thread's page is announced again.
+  Until then the task is kept from other threads whole, but it isn't tied to a local model (`TIED`):
+  its own cloud requests leave that run out.
 - **Kumo's chat** can hold both kinds, so `Snapshot::conversation` filters its runs, and
   `uncovered` and `span` give a summary the cloud's alone.
 - **A task** is one or the other for good from its first local turn. `LOCAL_THREAD` is the one test

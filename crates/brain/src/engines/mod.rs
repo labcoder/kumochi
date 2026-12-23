@@ -415,6 +415,14 @@ pub enum TurnEvent {
     Finished(Finish),
 }
 
+impl TurnEvent {
+    /// Whether it's part of a model's answer, which only a model that has the question gives. A
+    /// round's end isn't: a child process can start and stop before anything is written to it.
+    pub(crate) fn answers(&self) -> bool {
+        !matches!(self, Self::Began | Self::Usage(_) | Self::Finished(_))
+    }
+}
+
 impl fmt::Debug for TurnEvent {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
