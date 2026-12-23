@@ -431,7 +431,8 @@ runs off the UI thread:
 - `Job::capped` also denies its processes the desktop, with every restriction a job has: they can't
   read or set the clipboard, reach another process's windows or global atoms, or change a desktop,
   display or system setting. The container alone isn't enough: on Windows Server 2025 a contained
-  process was refused the clipboard until it put a window of its own in front, and then read it.
+  process was refused the clipboard until it put a window of its own in front, and then read it. On
+  CI's Windows 11 it read it without a window too.
   The restrictions hold when Kumochi itself runs in a job, such as a terminal's. When that outer
   job restricts the desktop too, Windows refuses the start, and there is no unrestricted fallback.
 - An input over the 25 MiB cap is refused before any worker starts.
