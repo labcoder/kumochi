@@ -149,6 +149,7 @@ impl SceneState {
             &original,
             revision,
             &self.reserved,
+            &self.objects,
             MAX_LIVE_OBJECTS - minimum.objects,
         )?;
         parents::resolve(&mut expansion.run, &self.objects);
@@ -196,6 +197,12 @@ impl SceneState {
                 let handle = Handle::new(revision, index)
                     .map_err(|code| fail(object::path(index, v.name).field("id"), code))?;
                 let mut object = object::object(&v, op, handle, index, step)?;
+                if let crate::Op::Edge(edge) = op {
+                    object.work.link = Some(Arc::new(mermaid::Link::from_edge(
+                        edge,
+                        expansion.extras.get(&index),
+                    )));
+                }
                 if let Some(segments) = expansion
                     .extras
                     .get(&index)

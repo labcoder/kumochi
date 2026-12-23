@@ -4,9 +4,7 @@
 
 use std::time::Instant;
 
-use kumochi_protocol::message::{
-    ConnectionKind, ControlToBrain, ModelChoice, SavedChoice, ThreadId,
-};
+use kumochi_protocol::message::{ControlToBrain, SavedChoice, ThreadId};
 use kumochi_shell_core::link::LinkEvent;
 use kumochi_shell_core::picker::{Pick, Picker};
 use kumochi_shell_core::runs::{Choice, ScreenTarget, Target};
@@ -25,7 +23,8 @@ pub(super) enum ChipTarget {
     Chat(ThreadId),
     /// Not answered for this chat yet, or a write is unanswered: the chip reads Checking.
     Unsettled,
-    /// The brain takes no write for it: the chat is gone, or the default is local or unknown.
+    /// The brain takes no write for it: the chat is gone or stays on its local model, or there's
+    /// no default.
     ReadOnly,
 }
 
@@ -52,11 +51,9 @@ impl Shell {
     /// gets a choice of its own from here.
     pub(super) fn chip_target(&self) -> ChipTarget {
         let m = self.chat.0.borrow();
-        // shortcut: the brain refuses every write to a chat on a local model, and to every chat
-        // while its saved default is local or its settings couldn't be read; the shell sees the
-        // last only as no default. Revisit when LOCAL_CHAT ships a route a chat may be set to.
-        let remote = |choice: &ModelChoice| choice.connection != ConnectionKind::LocalChat;
-        let writable = self.prefs.default_model_choice().is_some_and(remote);
+        // shortcut: no default also means settings the brain couldn't read, so no chat is written
+        // then; let one be once the brain tells the two apart.
+        let writable = self.prefs.default_model_choice().is_some();
         match (m.chip_choice(), m.runs.thread()) {
             (Choice::NoThread, _) => ChipTarget::Global,
             (
@@ -68,7 +65,7 @@ impl Shell {
             ) if m.runs.target() == Target::Kumo => ChipTarget::Global,
             (Choice::Unknown, _) => ChipTarget::Unsettled,
             (Choice::Found { choice, .. }, Some(thread))
-                if writable && !matches!(&choice, SavedChoice::Chosen(own) if !remote(own)) =>
+                if writable && !matches!(choice, SavedChoice::Kept(_)) =>
             {
                 ChipTarget::Chat(thread)
             }

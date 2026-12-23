@@ -4,10 +4,10 @@
 
 use std::rc::Rc;
 
-use crate::platform::box_editor::{BoxEditor, Phase};
+use crate::platform::box_editor::{BoxEditor, Phase, answers};
 use crate::platform::shell::chat::compose::{self, Composer, Trailing};
 use crate::ui::{
-    button::{Kind, action_button, compact},
+    button::{COMPACT_ICON, Kind, action_button, compact},
     control::{Pressable, clear},
     focus::keep_focus,
     keycap::keycap,
@@ -25,11 +25,12 @@ use kumochi_shell_core::presence::wanted::Tab;
 use kumochi_shell_core::strings::{Strings, Text};
 use nsh_base::{tab, tabs, theme};
 use nsh_core::desktop::{WindowAttributes, WindowFrameStyle};
+use nsh_core::element::desktop::current_window;
 use nsh_core::element::{
     Accessible, ComponentBuilder, Element, ElementRef, FontWeight, Interactive, IntoElement,
     IntoElements, Memo, ParentElement, SharedString, Signal, Styled, View, after_render, cleanup,
     computed, dynamic, effect, element_ref, font_scale, px, reduce_motion, request_animation_frame,
-    stored, text, untracked, view, when,
+    signal, stored, text, untracked, view, when,
 };
 use nsh_core::overlay::Placement;
 use nsh_core::{LiveRegion, PressEvent, StampedEdit, SubmitBehavior};
@@ -218,6 +219,82 @@ fn count_slot(count: impl Fn() -> u32 + Copy + 'static) -> impl IntoElement {
         .child(when(move || count() > 0, move || count_chip(count)))
 }
 
+/// The height from which a host has room for a second row under its header's first.
+const TALL: f32 = 240.0;
+const HEADER_GAP: f32 = 12.0;
+pub(crate) const ICON_GAP: f32 = 8.0;
+
+/// What stands at the end of a host's header.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum EndShows {
+    /// The host's button in words. The panel's Dismiss one… has a row of its own.
+    Words,
+    /// Icons in a short panel: Dismiss one…, then the host's button.
+    BothIcons,
+    DismissIcon,
+    WindowIcon,
+    Nothing,
+}
+
+/// The end of the header, by the size of the window it is in. The app's `window()` is another
+/// window's.
+#[derive(Clone, Copy)]
+pub(crate) struct HeaderEnd {
+    /// How wide Kumo's place and the tabs are.
+    lead: Signal<f32>,
+    tall: Memo<bool>,
+    pub(crate) shows: Memo<EndShows>,
+}
+
+impl HeaderEnd {
+    /// For the window that is rendering.
+    pub(crate) fn mounted() -> Self {
+        let window = current_window();
+        let content = computed(move || window.state().map(|state| state.content_bounds.size));
+        let tall = computed(move || content.get().is_none_or(|size| size.height >= px(TALL)));
+        let lead = signal(f32::INFINITY);
+        let shows = computed(move || {
+            let Some(size) = content.get().filter(|_| !tall.get()) else {
+                return EndShows::Words;
+            };
+            let room = size.width.0 - 2.0 * header_side().0 - lead.get() - HEADER_GAP;
+            // shortcut: the tabs leave no room for an icon in a panel under about 335 points wide
+            // (410 at 150% text), so nothing there dismisses one drawing alone. The tray menu has
+            // the host's button.
+            if room >= 2.0 * COMPACT_ICON + ICON_GAP {
+                EndShows::BothIcons
+            } else if room >= COMPACT_ICON {
+                EndShows::DismissIcon
+            } else {
+                EndShows::Nothing
+            }
+        });
+        Self { lead, tall, shows }
+    }
+
+    pub(crate) fn with_dismissal(self, available: impl Fn() -> bool + 'static) -> Self {
+        Self {
+            shows: computed(move || match self.shows.get() {
+                EndShows::BothIcons | EndShows::DismissIcon if !available() => EndShows::WindowIcon,
+                shows => shows,
+            }),
+            ..self
+        }
+    }
+
+    /// For a host whose button keeps its words at any height.
+    pub(crate) fn in_words(self) -> Self {
+        Self {
+            shows: computed(|| EndShows::Words),
+            ..self
+        }
+    }
+
+    fn icons(self) -> bool {
+        self.shows.get() != EndShows::Words
+    }
+}
+
 /// The panel's header: Kumo's place (the overlay draws him there), the Chat, Tasks and Settings
 /// tabs as one switch, and Kumo's state word. Its tabs take no input until `admitted`, so nothing
 /// can take the focus from the field before the opening is confirmed in front.
@@ -231,7 +308,13 @@ pub(crate) fn header(
         impl Fn() -> u32 + Copy + 'static,
     ),
     choose: impl Fn(Tab, Intent) + Clone + 'static,
-    (leading, status, action): (impl IntoElement, View, impl IntoElement),
+    (leading, status, dismiss, action, end): (
+        impl IntoElement,
+        View,
+        Option<View>,
+        impl IntoElement,
+        HeaderEnd,
+    ),
 ) -> impl IntoElement {
     // The word lies over the status's space, so it has no width of its own: it is cut, down to
     // nothing, before anything wraps, and it wraps only with the host's button.
@@ -249,6 +332,8 @@ pub(crate) fn header(
                 .right(px(0.0))
                 .flex_row()
                 .items_center()
+                // The icons' room counts no gap, so the word keeps its own.
+                .style_with(move |s| if end.icons() { s.pe(px(HEADER_GAP)) } else { s })
                 .child(
                     text(move || word().unwrap_or_default())
                         .flex_shrink(1.0)
@@ -264,18 +349,18 @@ pub(crate) fn header(
         .flex_row()
         // shortcut: default text, and a host under 240 points tall, keep one row, so a first
         // waiting task never adds one; a dock too narrow for it clips the host's button.
-        .style_with(|s| {
-            if font_scale() > 1.0 && nsh_core::element::window().height >= px(WRAP_FROM) {
+        .style_with(move |s| {
+            if font_scale() > 1.0 && end.tall.get() {
                 s.flex_wrap()
             } else {
                 s
             }
         })
         .items_center()
-        .gap_x(px(12.0))
+        .gap_x(px(HEADER_GAP))
         .min_h(header_height)
         .flex_shrink_0()
-        .px(|| px(theme().number(Size::PadPanel.token()).unwrap_or(16.0)))
+        .px(header_side)
         // Two items, so there is never a third row: Kumo's place with the tabs, then the word
         // with the button. The first holds its row at the header's height, where the overlay
         // draws Kumo.
@@ -284,6 +369,12 @@ pub(crate) fn header(
                 .flex_row()
                 .items_center()
                 .gap(px(12.0))
+                // A header that isn't laid out, as under the picker, keeps its last width.
+                .on_layout(move |frame: &nsh_core::Bounds<nsh_core::Points>| {
+                    if frame.size.width > px(0.0) {
+                        end.lead.set(frame.size.width.0);
+                    }
+                })
                 .child(view().h(header_height).justify_center().child(leading))
                 .child(section_tabs(
                     navigation,
@@ -300,8 +391,15 @@ pub(crate) fn header(
                 .self_stretch()
                 .flex_row()
                 .items_center()
-                .gap(px(12.0))
+                .style_with(move |s| {
+                    if end.icons() {
+                        s
+                    } else {
+                        s.gap(px(HEADER_GAP))
+                    }
+                })
                 .child(status)
+                .children(dismiss)
                 .child(action),
         )
 }
@@ -356,9 +454,6 @@ fn count_chip(count: impl Fn() -> u32 + 'static) -> impl IntoElement {
         )
 }
 
-/// The host height from which the header may take a second row and leave the box its room.
-const WRAP_FROM: f32 = 240.0;
-
 fn attention_dot() -> impl IntoElement {
     view()
         .absolute()
@@ -378,6 +473,11 @@ const TABS: [(Tab, Text); 3] = [
     (Tab::Tasks, Text::Threads),
     (Tab::Settings, Text::Settings),
 ];
+
+/// The room at each side of the header and of the row under it.
+pub(crate) fn header_side() -> nsh_core::Points {
+    px(theme().number(Size::PadPanel.token()).unwrap_or(16.0))
+}
 
 pub(crate) fn header_height() -> nsh_core::Points {
     px(theme().number(Size::Header.token()).unwrap_or(60.0))
@@ -581,6 +681,11 @@ pub(crate) fn field(
                         .outline_color(|| theme().primary)
                 })
                 .child(field_input(field, state, events))
+                .child(answers(state.editor, field, move || {
+                    if state.admitted.get_untracked() {
+                        (state.editor).press(state.composer.with_untracked(Composer::seen));
+                    }
+                }))
                 .child(send_row(state, field, compose))
                 .child(view().h(px(8.0)).min_h(px(ACTION_GAP_MIN)).flex_shrink(1.0)),
         )
@@ -659,7 +764,7 @@ fn field_input(
             })
             .on_stamped_submit(move |edit: &StampedEdit| {
                 if admitted.get_untracked() {
-                    editor.submitted(edit.stamp);
+                    editor.submitted(edit.stamp, composer.with_untracked(Composer::seen));
                 }
             })
             .on_key_press({
@@ -691,7 +796,10 @@ fn notice_rows(
     inset: impl Fn() -> nsh_core::Points + Copy + 'static,
 ) -> (impl IntoElement, impl IntoElement) {
     let BoxState {
-        composer, refusal, ..
+        composer,
+        refusal,
+        editor,
+        ..
     } = state;
     let shown = computed(move || composer.with(|c| notice(refusal.get(), c)));
     let show_offline = move || shown.get() == Some(Text::MessageOffline);
@@ -720,13 +828,16 @@ fn notice_rows(
                 .accessibility_live_region(|| LiveRegion::Polite),
             ),
         text(move || {
-            shown
-                .get()
-                .filter(|&t| t != Text::MessageOffline)
-                .map_or_default(|t| strings.get(t))
+            editor.reminded().unwrap_or_else(|| {
+                (shown.get())
+                    .filter(|&t| t != Text::MessageOffline)
+                    .map_or_default(|t| strings.get(t))
+            })
         })
         .accessibility_live_region(|| LiveRegion::Polite)
-        .flex_shrink(move || f32::from(refusal.with(Option::is_none)))
+        .flex_shrink(move || {
+            f32::from(refusal.with(Option::is_none) && editor.reminded().is_none())
+        })
         .mx(inset)
         .text_size(|| px(theme().number(Size::TextBody.token()).unwrap_or(14.0)))
         .line_height(|| px(theme().number(Size::LeadingBody.token()).unwrap_or(20.0)))
@@ -787,7 +898,7 @@ fn send_row(
     })
     .on_press(move || {
         if shows(Trailing::Send)() && sendable() {
-            editor.press();
+            editor.press(composer.with_untracked(Composer::seen));
         }
         field.focus();
     });
@@ -1075,7 +1186,13 @@ mod tests {
                         n.choose(tab, intent);
                     });
                 },
-                (view().w(px(40.0)), view(), view()),
+                (
+                    view().w(px(40.0)),
+                    view(),
+                    None,
+                    view(),
+                    HeaderEnd::mounted(),
+                ),
             )
         }
     }
@@ -1188,7 +1305,13 @@ mod tests {
                 || None,
                 (|| false, || N),
                 |_, _| {},
-                (view().w(px(40.0)), view(), view()),
+                (
+                    view().w(px(40.0)),
+                    view(),
+                    None,
+                    view(),
+                    HeaderEnd::mounted(),
+                ),
             )
         }
     }
@@ -2114,7 +2237,7 @@ mod tests {
     #[test]
     fn a_press_that_started_on_a_replaced_question_answers_nothing() {
         use kumochi_protocol::message::{RunId, ThreadId, WorkingTask};
-        use kumochi_shell_core::custody::{Custody, Facts, Pressed, SlotKey};
+        use kumochi_shell_core::custody::{Custody, Facts, Pressed, Reader, SlotKey};
         use kumochi_shell_core::presence::typing::Admission;
         use nsh_core::{EventKind, EventPayload};
 
@@ -2126,6 +2249,7 @@ mod tests {
                 turn: 1,
                 working: Some(working),
                 needs_you: &[],
+                to: Reader::Unknown { local: false },
             };
             match custody.press_canned(SlotKey::Kumo, &facts) {
                 Pressed::Asked(offer) => offer,
@@ -2726,6 +2850,143 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    /// An Enter going down, or a repeat of one held down.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Down {
+        Anew,
+        Held,
+    }
+
+    /// What the platform makes of an Enter in the field.
+    fn enter(
+        core: &mut Core<TextEngine>,
+        input: nsh_core::NodeId,
+        keymap: &mut std::sync::Arc<nsh_core::keymap::Keymap>,
+        down: Down,
+    ) {
+        use nsh_core::keymap::{KeyMatch, Keystroke};
+        use nsh_core::{EventKind, EventPayload, PayloadValue, ROOT_ID};
+
+        if let Some(batch) = core.commit() {
+            for item in batch.items {
+                if let MountItem::Keymap(next) = item {
+                    *keymap = next;
+                }
+            }
+        }
+        let stroke = Keystroke::parse("enter", nsh_core::platform::Os::Windows).expect("a key");
+        match keymap.find(stroke, true, down == Down::Held) {
+            KeyMatch::Fire(id) => {
+                let id = EventPayload::Value(PayloadValue::Number(f64::from(id)));
+                core.component_event(ROOT_ID, EventKind::KeyCommand, &id);
+            }
+            KeyMatch::Held => {}
+            _ => {
+                let text = EventPayload::Text {
+                    text: "mine".into(),
+                    count: 0,
+                    stamp: core.input_stamp(input),
+                };
+                core.component_event(input, EventKind::SubmitEditing, &text);
+            }
+        }
+        core.run_component_tasks();
+    }
+
+    /// Enter sends once and brings the line up; held down, its repeats never answer the line; let
+    /// go and pressed again, it does. Mutation: bind no key under the line, bind one that repeats,
+    /// or let the field's Enter answer.
+    #[test]
+    fn only_an_enter_pressed_anew_answers_the_line() {
+        use crate::platform::shell::chat::boxed::{BoxInput, BoxTold};
+
+        let (mut core, input) = relinking();
+        take_over(&mut core, "mine");
+        let posted: Rc<std::cell::RefCell<Vec<BoxInput>>> = Rc::default();
+        let post = Rc::clone(&posted);
+        step(
+            &mut core,
+            Box::new(move |_, _, editor| {
+                editor.connect(move |input| {
+                    if let compose::Input::Box(input) = input {
+                        post.borrow_mut().push(input);
+                    }
+                });
+            }),
+        );
+        core.set_states(input, nsh_core::tailwind::state::FOCUSED);
+        core.run_component_tasks();
+        let mut keymap = std::sync::Arc::default();
+        enter(&mut core, input, &mut keymap, Down::Anew);
+        let editor = match &posted.take()[..] {
+            [BoxInput::Press { source, .. }] => source.editor,
+            other => panic!("one press: {other:?}"),
+        };
+        let line = a_line();
+        step(
+            &mut core,
+            Box::new(move |editors, _, _| {
+                let model = "Luna".to_owned();
+                let told = BoxTold::Remind {
+                    editor,
+                    line,
+                    model,
+                };
+                assert_eq!(editors.told(told), None);
+            }),
+        );
+        for _ in 0..3 {
+            enter(&mut core, input, &mut keymap, Down::Held);
+        }
+        assert!(posted.borrow().is_empty(), "held: {posted:?}");
+        enter(&mut core, input, &mut keymap, Down::Anew);
+        assert!(
+            matches!(&posted.take()[..], [BoxInput::PressAgain { line: under, .. }] if *under == line),
+            "let go and pressed again"
+        );
+    }
+
+    /// The line custody shows for a local model's words about to go to a cloud one.
+    fn a_line() -> kumochi_shell_core::custody::Reminder {
+        use kumochi_protocol::message::{ConnectionKind, ModelSlug, ScreenRecipient, ThreadId};
+        use kumochi_shell_core::custody::{
+            Answer, Custody, EditorId, Entered, Facts, Field, Host, Kind, Pressed, Reader, SlotKey,
+            Source,
+        };
+
+        let mut custody = Custody::default();
+        let _ = custody.spoken_home(SlotKey::Kumo, "mine".into(), &Reader::Local);
+        let pane = custody.pane();
+        let editor = EditorId(1);
+        let Entered::Took { write, .. } =
+            custody.enter(editor, Host(0), Field::Box, SlotKey::Kumo, pane)
+        else {
+            panic!("a free slot takes its box");
+        };
+        let at = Source {
+            editor,
+            basis: write.generation,
+            edits: 0,
+        };
+        let _ = custody.answered(write.id, Answer::Applied(at));
+        let facts = Facts {
+            pair: Some(1),
+            admission: kumochi_shell_core::presence::typing::Admission::Proceed,
+            main: Some(ThreadId(1)),
+            turn: 1,
+            working: None,
+            needs_you: &[],
+            to: Reader::Cloud(ScreenRecipient {
+                connection: ConnectionKind::ChatGpt,
+                slug: ModelSlug::new("luna").expect("a slug"),
+            }),
+        };
+        match custody.press(at, Kind::Plain, &facts) {
+            Pressed::Reminded(line) => line,
+            other => panic!("the line: {other:?}"),
+        }
     }
 
     /// Custody moves the box to Task 3's slot; then, before its takeover lands, the read-only

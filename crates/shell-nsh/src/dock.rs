@@ -12,6 +12,7 @@ use nsh_core::element::{
 };
 use nsh_core::time::now;
 
+use crate::platform::shell::pull::KumoPull;
 use crate::platform::shell::{DockGeometry, PeekCopy, Told};
 use crate::platform::{Dock, Os};
 use crate::ui::kumo::{self, Preset};
@@ -82,6 +83,7 @@ pub(super) fn content(
     (backdrop, appearance): (Memo<Backdrop>, Signal<AppearanceSettings>),
     voices: (Signal<VoiceLevel>, VoiceLevel),
     chords: Signal<u64>,
+    pulls: KumoPull,
 ) -> View {
     let pill = view()
         .size_full()
@@ -159,6 +161,7 @@ pub(super) fn content(
             <Os as Dock>::peek_action,
             voices,
             chords,
+            pulls,
         ))
 }
 
@@ -216,6 +219,7 @@ mod tests {
                     VoiceLevel::default(),
                 ),
                 signal(0),
+                KumoPull::default(),
             )
         }
     }

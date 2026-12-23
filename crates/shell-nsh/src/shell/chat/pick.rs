@@ -137,7 +137,7 @@ pub(super) fn chat_chip(
     let model = match choice {
         Choice::Unknown => ModelShown::Checking,
         Choice::Found {
-            choice: SavedChoice::Chosen(own),
+            choice: SavedChoice::Chosen(own) | SavedChoice::Kept(own),
             ..
         } => model_shown(settings, Some(own)),
         Choice::Found {

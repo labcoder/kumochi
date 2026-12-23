@@ -154,7 +154,9 @@ fn one_deadline_covers_the_write_the_read_and_the_exit() {
         ("never replies", silent, small()),
         ("never exits", lingers, small()),
     ] {
-        let (drawn, _, took) = run(plays, svg, within(time));
+        let started = Instant::now();
+        let (drawn, ..) = run(plays, svg, within(time));
+        let took = started.elapsed();
         assert_eq!(drawn, Err(DrawError::TimedOut), "{name}");
         assert!(took >= time, "{name}: {took:?}");
         assert!(took < Duration::from_secs(2), "{name}: {took:?}");

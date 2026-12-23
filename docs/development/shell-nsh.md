@@ -633,14 +633,17 @@ Settings is drawn as Paper lays it out, from five more:
   screen readers read the notes after the control's name. `ui::setting::wrapping_row` is the
   same row for a wide control in a narrow host: when the label column would fall below 160
   points, as General's 280-point help box does at the panel's width, the control takes its own
-  line under the label instead of fragmenting its title and notes. `ui::setting::title` is a
-  section's heading, at Paper's 20/26 (`text-heading`).
+  line under the label instead of fragmenting its title and notes. The Voice preview and idle
+  rows use that same rule only above 100% text. The microphone keeps a more compact label
+  column at 100% so the system default still fits beside it at the narrowest width.
+  `ui::setting::title` is a section's heading, at Paper's 20/26 (`text-heading`).
 - `ui::switch::switch` for a setting that is on or off: a 36 × 20 track that fills with `primary`
   while the thumb slides to its end, without the slide under reduced motion.
-- `ui::dropdown::dropdown` for one of a list: NativeShell's `select` behind an outlined trigger
-  that shows the choice. Its items are named by their place in the list. With none chosen, the
-  trigger shows the caller's placeholder, muted, and screen readers hear it as the value: the
-  microphone's "Choose one" when the saved one isn't connected.
+- `ui::dropdown::dropdown` for one of a list: NativeShell's `select` behind an outlined trigger.
+  The microphone uses `fitting_dropdown`: its closed trigger ellipsizes the visible choice rather
+  than moving its arrow; the list and the accessible value keep the full choice. With none chosen,
+  the trigger shows the caller's placeholder, muted, and screen readers hear it as the value:
+  the microphone's "Choose one" when the saved one isn't connected.
 - `ui::radio::card` for one of a few side by side (Theme, Backdrop): a card picturing the choice
   over a ring that fills with a `primary` dot. The card's edge turns `primary` while chosen, and
   the pointer's tint lies over the picture only, not behind the ring and label. The picture is
@@ -2007,7 +2010,11 @@ repeat on its delivery line: Try again for one that was never sent, whatever its
 repeat carries no picture, and one whose hold reads `Unsent` is labelled Try again without
 the image), and Ask again for one that may have been read (a broken-off answer, an unproven
 delivery, or no recorded delivery), labelled Ask again without the image when it reads `Image`. Not delivered offers none: its cause's
-move mends it. The button's name is its label and the message's words. A press goes to the pump as
+move mends it. A message written for the model on this computer that a cloud model would now get
+(`Shell::repeat`) sends nothing on the first press: its row shows "You wrote this for the model on
+this computer. Press Try again to send it to …", read out politely, and a press under that line sends
+it to that model only. If the model has changed since, the line changes and nothing goes.
+The button's name is its label and the message's words. A press goes to the pump as
 `chat::Input::Repeat`, which asks `Runs` and presses it through custody as a canned press
 (`Custody::press_canned`, sent as `Claimed::Repeat`): it waits for its pair's `TextReady`, and
 one that would stop another task's run asks the box's question first,
@@ -2099,11 +2106,64 @@ history drops an old row as a new one arrives. A native overscroll remains under
 #### Answers as rich text
 
 A settled answer (`chat_view/answer.rs`) is drawn by NativeShell's `TextView` over the stored
-Markdown, which stays the source. The answer being written stays on the plain `append_text`
-path: the pin's view rebuilds its whole last block every frame, so streaming through it would
-lay out the growing block again on each frame. The live answer turns into rich text in the same
-row once it settles (the handoff keeps the key); live formatting waits on an append path in the
-pin (OSC-1402). Plain paragraphs keep the body's 14/20 type and a blank line's spacing (inline code
+Markdown, which stays the source. Both Chat hosts use `chat_view/writing.rs` while it grows.
+The row reads only `Shown::part`, after speech pacing, never the unrevealed reply. The scan
+keeps offsets into that append-only part. A blank line, heading, list marker or fenced block
+can end the preceding paragraph. Blank lines and shorter runs inside a fence don't close it.
+At a boundary, only the newly completed byte range goes to a new `TextView`. The row
+keeps earlier ranges mounted by their starts: appending to a single Markdown view would
+read its last paragraph again and could change earlier links when a definition arrived.
+The views share the settled styles, safe link and image handlers, Copy code and one status
+note. Copy has its own row above the horizontally scrolling code, including when a picture
+falls back to code. There is no marker repair. Cross-range references, previews and the
+finished-diagram pass wait for settle.
+
+The open block is one `append_text` with the caret. A heading takes the pin's type and
+top margin, including across ranges. Code uses the mono face. A bullet replaces its typed
+marker once the space arrives. A sibling starts when its marker has the same delimiter
+and starts before the previous item's content column. The previous step formats, including
+its nested items, paragraphs and fences. The gap goes between steps, not wrapped lines.
+Across a split, retain the list's loose spacing and the displayed number, not necessarily
+the number typed in the Markdown. Apply that number after parsing so a wider number never
+changes the indentation needed by a child.
+If a list turns loose later, earlier steps keep their original spacing until the answer finishes.
+Inline marks and table rows stay literal until the block or step ends. Selecting across the two
+parts holds the split, not arriving text, so a block isn't reformatted beneath a selection.
+The row exposes one answer name on the 500 ms clock, not another name per appended word.
+Retirement still clears it immediately.
+
+The live scan recognizes top-level markers, not every Markdown container. Indented markers
+and setext headings can stay plain until the block closes. An HTML container such as `<pre>`
+can span a split at a blank line, so marks inside it may format while writing. Reference
+links and footnotes defined in another range may stay literal. Stop and completion hand the
+original source to the usual reader with the same row key for the final interpretation.
+
+For a headless comparison, run `cargo test -p kumochi-shell-nsh --locked --profile bundle
+writing_frame_cost -- --ignored --nocapture --test-threads=1` on Windows. The optimized
+Dev profile keeps the assertions required by the Windows test hooks. For a closer release
+comparison replace `--profile bundle` with `--release` and these three Cargo arguments:
+
+```text
+--config profile.release.package.nsh-engine.debug-assertions=true
+--config profile.release.package.nsh-platform-windows.debug-assertions=true
+--config profile.release.package.kumochi-protocol.debug-assertions=true
+```
+
+Use `--release` alone in place of `--profile bundle` on macOS. This times the
+answer in a 520 × 600 core, from synthetic delivery through publication and commit, not the
+GPU or screen reader. Compare the retained plain and split paths at the same scale, including
+the 16–32 KiB growth case, after 24 warm frames over 120 changes (p95 target 0.37 ms).
+For list comparisons use the same test file on both revisions. Compare `loose steps live`
+(12 items with four fences) and `tight steps live` (40 short items) between builds, not
+against the raw append control. Ordinary changed frames have a 256-allocation budget.
+Report mounting completed blocks
+separately: the dense case finishes one or two rich paragraphs on every measured frame.
+It exceeded both targets on Windows; that tradeoff was accepted, not a pass.
+It reports peak allocation requests on the test thread, marker-removal height changes and
+first display separately. The whole-paragraph comparison uses the finished reader as a
+cost estimate, not a shipped threshold or a measurement of styled append.
+
+Plain paragraphs keep the body's 14/20 type and a blank line's spacing (inline code
 gets a shorter leading, so its monospace face can't make its line taller), and the
 pin's `preserve_line_breaks` option keeps single line breaks (standard Markdown joins them with
 spaces), so the switch only adds what formatting adds. A row reads its Markdown once
@@ -2168,19 +2228,19 @@ anything reads the focus.
 
 #### Diagram pictures
 
-Off until `DIAGRAM_PICTURES` turns on. Then a settled answer's first two finished SVGs show as
-pictures; Mermaid and everything else stay code. They count as written, across all the rows work
-splits an answer into and with the refused ones, whichever row mounts first. A row counts nothing
-while its answer's first rows may not be loaded, and an SVG in a footnote stays code.
+Off until `DIAGRAM_PICTURES` turns on. Then a settled answer's first two finished diagrams, SVG and
+Mermaid alike, show as pictures; everything else stays code. They count as written, across all the
+rows work splits an answer into and with the refused ones, whichever row mounts first. A row counts
+nothing while its answer's first rows may not be loaded, and a diagram in a footnote stays code.
 
 ```mermaid
 flowchart LR
   node[diagram node] --> card[answer/picture.rs: the card]
   card -->|on screen, at this size| kept[Conversation's Pictures]
-  kept -->|one at a time| thread[a thread: svg_check, then the drawing worker]
+  kept -->|one at a time| thread[a thread: a chart as SVG, svg_check, then the drawing worker]
   thread -->|pixels and title| kept
   thread -->|refused| code[stays code until the conversation closes]
-  kept --> plate[picture on a white plate, Show code under it]
+  kept --> plate[picture on a plate, Show code under it]
 ```
 
 - **Nothing starts early.** A card shows its code block and asks for a picture only when its box
@@ -2190,20 +2250,35 @@ flowchart LR
 - **The size** is the card's width less the plate's room and at most 560 points tall, in the
   display's pixels, never over the SVG's own size. After a resize the last picture stays, scaled,
   until the new one lands.
+- **Larger** shows beside Show code under a picture a larger box would draw larger, going by the size
+  the SVG gives itself. It draws that one diagram in a box twice as wide and tall, still never over
+  the SVG's own size, and becomes Smaller. A picture wider than the card then scrolls sideways in its
+  plate. Until the larger one lands the usual one stays. If it can't be drawn the diagram goes back
+  to its usual size and stays a picture, and nothing else is given up on. The choice lasts as long
+  as the conversation.
+- **Mermaid** is read and laid out by the scene crate, and `shell-core::mermaid_svg` writes that
+  layout as an SVG for the same check and worker. Only its flowcharts draw
+  ([scene.md](scene.md#bounded-mermaid-flowcharts)); any other diagram stays code. Labels are
+  sized and broken by `WideMeasure`, whose advances are at least Segoe UI's, so the text the worker
+  sets fits its box. The layout runs in the shell, on the diagram's thread and outside the worker's
+  deadline, so the whole chart, not each group, is held to 48 nodes and 96 links before it starts,
+  and leaving the conversation cancels it.
 - **`Pictures`** belongs to the conversation, so the panel and the window share it. It keys a picture
-  by source and size, keeps at most 8 and 32 MiB, counting the largest picture still to come, and
-  drops the one unseen longest, never the one a mounted card shows, the old size included. With no
+  by source, language, size and ink, keeps at most 8 and 32 MiB, counting the largest picture still
+  to come, and drops the one unseen longest, never the one a mounted card shows, the old size included. With no
   room, a card waits as it is until another goes.
-- **A refusal** (the check, the worker, its deadline or its start) is remembered by the source's
-  hash, so scrolling never tries again. A drawing that found the worker's slot still taken is asked
+- **A refusal** (the check, the worker, its deadline or its start) is remembered by the hash
+  of the source and its language, so scrolling never tries again. A drawing that found the worker's slot still taken is asked
   for again; after three in a row, what isn't drawn stays code while the conversation is open.
 - **Leaving the conversation** drops the pictures and cancels the drawing out. So do a cleared chat,
   a lost connection and an erase, which `Model::forget` marks and tells even a hidden view. That
   view takes the old rows down at once, without waiting for a frame. What a cancelled drawing still
   returns belongs to an earlier turn of `Pictures::follow` and is dropped.
-- **The plate** is white in both looks, since a diagram's ink is usually black on nothing, with the
-  card's corner and border. The picture is an Image named by the SVG's title, or Diagram. The
-  message's own name says that in place of the code, which it reads only while the card shows it.
+- **The plate** has the card's corner and border. Under an SVG it is white in both looks, since its
+  ink is usually black on nothing. A chart is drawn in the drawings' Day or Dusk palette on that
+  palette's surface; when the look changes, the old picture stays until the new one lands. The
+  picture is an Image named by the SVG's title, or Diagram, which a chart always is. The message's
+  own name says that in place of the code, which it reads only while the card shows it.
 - **The focus** inside the code, on Copy code, holds the picture back until it leaves.
 - **Show code** is an ordinary button Tab reaches. It turns the card back to its code block, with
   its Copy code, and becomes Show picture. The choice is that one diagram's and lasts as long as the
@@ -2508,9 +2583,10 @@ sequenceDiagram
     `MODEL_WRITE_TIME`, rereads, and the chip and an open picker go back to the saved choice
     without a line, as a refused default save does.
   - `ReadOnly`, disabled too: a chat the brain answered `Missing` (deleted elsewhere) shows the
-    default, and while the default is local, or none because the brain couldn't read its settings,
-    the brain refuses every chat's write, so a chat's chip shows its choice but can't be pressed;
-    so does a chat whose own choice is a local model. A chat's picker never lists local models.
+    default, and with no default, which may mean the brain couldn't read its settings, a chat's chip
+    shows its choice but can't be pressed. Neither can one the brain answered `Kept`, a task that
+    holds a turn of its local model; a task only set to one may still change. A chat's picker never
+    lists local models.
 
   The open picker keeps the target it opened on (`Compose::picker`). `chip_settle` closes it once
   the chip edits something else, such as another chat, a New chat promoted to a task or a chat
@@ -2531,6 +2607,8 @@ sequenceDiagram
   as a centred caption, "Now on Terra · High", named by shell-core's `picker::changed_line` from
   the catalogs the pump copies into the chat on each `Models`. A model no catalog lists is named
   by its id; a line read before its catalog arrives keeps the id until its row is drawn again.
+- **The left-out line.** A stored `TurnsLeftOut` event ([store.md](store.md#who-a-run-is-for)) is a
+  centred caption before the turn it's about: `chat-turns-left-out`.
 
 shortcut: no + menu yet, since + has nothing to offer before "Include my screen"
 (N-8.4) and "Screen settings…" (N-6.6).
@@ -3386,11 +3464,33 @@ when the brain's `ScreenHolds` says the setting is off.
 
 ### Dismiss one drawing or mark
 
-The docked typing panel's **Dismiss one…** opens a focused picker. Point at the drawing or mark
-without clicking, then activate **Dismiss at pointer** with Enter, Space or an assistive action.
-The picker also lists numbered choices with their approximate location. A failed cursor read
-closes the picker without a selection. Esc cancels and returns focus to the opener; leaving or
-reopening the panel cancels without pulling focus back.
+The docked typing panel's **Dismiss one…** opens a focused picker. The shell publishes availability
+only when it changes, from the drawing owner's repaint sample and receipt and the same eligible
+targets the picker lists. With no target or no working connection, drawing host or stage, the button is not
+mounted. In a tall panel its place between the header and the conversation keeps the same height
+without it, so the conversation and composer do not move. The header stays where the overlay
+draws Kumo; Settings and the task list keep their whole height.
+
+A panel under 240 points tall, by its own window's height, uses header icons instead (`HeaderEnd`):
+**Dismiss one…**, then **Open as window**. Each keeps its whole name for a screen reader and in its
+tooltip. Where only one fits it is **Dismiss one…** if available, otherwise **Open as window**.
+Under about 335 points wide, or 410 at 150% text, neither fits. Point at the drawing or mark without
+clicking, then activate **Dismiss at pointer** with Enter, Space or an assistive action.
+The picker also lists the choices with their approximate location. A drawing is named by its own
+title (`Presenter::dismiss_title`, the model's words, so never logged), or by its number when no
+readable title is left without control and direction characters. Titled drawings in the same place
+also say their side of each other (left, middle or right; upper or lower when they are further
+apart that way), and so do untitled ones. A titled one that still shares its place and side
+with any other row, a mark's included, adds its number: two long titles can be cut to the same
+words, and a title can read like a numbered name. Names start at the same edge of their rows.
+A titled row keeps its location and number at the far end. Only the title is cut to fit, and the
+button's accessible name has all of both. A failed cursor read
+closes the picker without a selection. The instructions stand beside Kumo, in a row as tall as the
+header or taller: the overlay draws him at the side the layout starts at, at one size, whatever
+the text size. Esc cancels and returns focus to the opener, or to the
+selected tab if the opener went while the picker was open. An availability change does not close
+an open picker. If the opener itself had focus when it went, focus moves to the selected tab;
+otherwise focus stays where it is. Leaving or reopening the panel cancels without pulling focus back.
 
 A visible hold trail blocks the picker while it is sampling or waiting on the capture, but
 the picker can list drawings again as soon as the trail starts fading.
@@ -3601,13 +3701,16 @@ applies each call's steps at once.
   stored (voice.md, "Held words after a lost brain"). A lost link runs `hold_lost` before
   `Runs::disconnected` forgets the pair's main chat, so `lose` can still match the hold's target
   with the box's; a pair the shell ends itself (`end_session`, the drawing owner's seal) does the
-  same through `Shell::pair_lost`. Words it gives back go through custody (`Custody::spoken_home`,
+  same through `Shell::pair_lost`. The closed pair alone ends nothing: the wake that comes before the
+  link's loss leaves the hold as it is (custody.md, "The pump"). Words it gives back go through custody (`Custody::spoken_home`,
   custody.md, "The spoken path"): into the box's empty field, its idle draft, or otherwise its
   unsent item with Restore, never over a draft. The peek shows `lost` before the status, so a
   loss with no live copy (the turn was stored, revoked or dropped) shows no `HoldLost`. The
   refresh that shows `lost` takes it, so a failed reconnect attempt or a new pair's connect
   doesn't show it again. "Your words are in the box" also stands when the box held words and
-  they wait behind Restore instead.
+  they wait behind Restore instead. A scene control refused because the link had already closed the
+  pair makes the drawing owner drop the session; `Shell::drive` sees it gone and runs `pair_lost`
+  there too.
 - **Peek.** The turn begins at Listening (`PeekEvent::TurnBegan`) and ends with the hold
   (`TurnEnded`, its ending from the last notice). A run that takes the hold over (`Answering`
   or `Done`) still releases its input there, but when its speech is bound on the open pair and
@@ -4146,6 +4249,15 @@ same git revision. The root patches the existing `longbridge/nsh` source rather 
 a fork. `cargo xtask check-vendor` checks the resolved paths and patch records. On an
 upgrade, re-vendor the packages and their Apache licence, then reapply or retire the patches.
 
+Both native Tab walkers use mounted views. A bounded scrolling form must keep its offscreen
+controls mounted so Tab or Shift+Tab can reach them before native focus scrolls them into view.
+Welcome, the Settings body, confirmation and erase recovery, and the drawing dismissal choices
+use the Rust-only `Scroll::keep_content_mounted`. The scroll window still clips painting and
+hit testing, and hidden or disabled controls still take no Tab stop. The setting applies to
+one viewport: nested scrolls have their own policy, and chat history, Tasks and the model
+picker list keep their existing culling or virtualization. Upstream `58f2f641` still culls these
+views before building the native Tab order; the opt-out is recorded in the `nsh-core` patch.
+
 For path-only file requests, the shared `EventPayload::FileRequest` formatter shows the request
 ID, path count and failure status, never the paths or error text. `JsEvent` forwards to that
 formatter; the waiting task still receives the original paths or error. Unsupported requests
@@ -4544,6 +4656,12 @@ both types prints only the length and stamp. The core's tests, `stamp` in its li
 the pinned source tree with the patches applied, as above; the backends' run in CI's Windows text
 input step.
 
+The Windows and macOS backends' patches submit a field only on a fresh Return. Upstream submits on a
+held key's repeats too, so one long press sent twice, or pressed a button that hands the focus to a
+field and then submitted that field. A repeat that would submit is taken and does nothing; one that
+breaks a line (Shift+Return, or a field that doesn't submit) still does.
+`an_ordinary_held_return_submits_no_field_it_moves_to` holds both to it.
+
 The `nsh-core` patch finishes a computation that a read earlier in its own run disposed, such as a
 list letting a row go while one of the row's memos catches up (OSC-1727). Upstream stops that run
 with `resume_unwind`, and Kumochi's release profile is `panic = "abort"`, so the shell ended there.
@@ -4653,7 +4771,7 @@ changing the viewport. A stale mapping carries only direction; a partial mount c
 authorize paging. The handler may measure the offset only when the engine installed it and
 no newer command superseded it. The ordinary coalesced `on_scroll` is unchanged.
 
-The active assistant reply binds the append-only history preview to its own raw text node.
+The open part of the active assistant reply binds its append-only preview to a raw text node.
 Each append copies only the new suffix into that node. The core keeps at most three
 attributed snapshots per opted-in text and extends only an unshared snapshot, keeping
 mounted text immutable. Rebinding, replacement, style or attachment changes rebuild
@@ -4663,14 +4781,15 @@ reply's settled lines and typesets again only its last few; each cut it settles 
 checked against a standalone layout of the same text. Each frame's layout shares those
 settled lines rather than copying them, and drawing skips the lines the window doesn't show.
 Right-to-left text, bidi controls, a new width or a replacement take the full path. Reuse
-needs the text measured and laid out at one width, so while it writes the reply row is
-85% of the list wide instead of shrinking to its text.
+needs the text measured and laid out at one width, so open prose is 85% of the list wide
+instead of shrinking to its text; code can use the full width. CoreText takes the normal
+preparation path for the open block.
 The reply's accessible name reads the latest body on mount and focus/selection,
 then at most every 500 ms while writing, independently of animation frames.
 Completion and privacy retirement bypass that timer.
 
-Windows retains a text selection through an append only for a named, mounted streaming answer.
-Its `nsh:append:` identity includes the conversation lifetime, thread and run. Rewriting the body,
+The writing row has one selectable area across its texts. The Windows single-text append
+identity `nsh:append:` includes the conversation lifetime, thread, run, part and start. Rewriting the body,
 changing that identity, hiding the selected text or closing its window clears the selection
 and Copy target. Keyboard and menu Copy resolve only within the receiving window. Showing
 a previously hidden window or tab does not restore its retired selection.

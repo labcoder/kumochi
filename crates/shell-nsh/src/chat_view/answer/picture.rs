@@ -1,9 +1,8 @@
-//! A finished SVG in a settled answer, as a picture card: its code until the picture is drawn, then
-//! the picture on a white plate, with Show code under it. Nothing is asked for until the block is
-//! on screen.
+//! A finished diagram in a settled answer, as a picture card: its code until the picture is drawn,
+//! then the picture on a plate, with Show code under it. Nothing is asked for until the block is on
+//! screen.
 
 use std::rc::Rc;
-use std::sync::Arc;
 use std::time::Duration;
 
 use kumochi_shell_core::strings::{Strings, Text};
@@ -15,16 +14,17 @@ use nsh_base::{
     TextViewClasses, TextViewCodeAction, TextViewCodeActionEvent, TextViewMenuItem, text_view,
     theme,
 };
-use nsh_core::color::white;
+use nsh_core::color::rgb;
 use nsh_core::element::{
     AccessibilityRole, Accessible, Element, ElementRef, Interactive, IntoElement, Memo, Owner,
-    ParentElement, Styled, cleanup, computed, dynamic, effect, element_ref, image, pixel_ratio, px,
-    relative, signal, spawn, stored, timer, untracked, use_context, view, watch_scroll, when,
+    ParentElement, Styled, cleanup, computed, dark, dynamic, effect, element_ref, image,
+    pixel_ratio, px, relative, scroll, signal, spawn, stored, timer, untracked, use_context, view,
+    watch_scroll, when,
 };
 use nsh_core::geometry::{Bounds, Points};
 
 use super::super::Conversation;
-use super::super::pictures::{Pictures, Shown};
+use super::super::pictures::{Form, Ink, Pictures, Place, Shown, Written};
 use super::{COPY_CODE, Names, Notes, copy, copy_face, diagram};
 use crate::ui::button::{COMPACT_LINK_INSET, Kind, compact};
 use crate::ui::theme::{Size, length};
@@ -32,8 +32,10 @@ use crate::ui::theme::{Size, length};
 /// The plate's room around the picture, and its border.
 const PLATE: f32 = 12.0;
 const BORDER: f32 = 1.0;
-/// The tallest a picture shows.
+/// The tallest a picture shows, before Larger.
 const TALLEST: f32 = 560.0;
+/// How many times its usual size Larger may draw a picture.
+const LARGER: f32 = 2.0;
 /// How long after a change a card looks at where it is, so a fast scroll past one starts nothing
 /// at each step.
 const LOOK: Duration = Duration::from_millis(150);
@@ -45,15 +47,16 @@ pub(in super::super) struct Screen {
     pub(in super::super) active: Memo<bool>,
 }
 
-/// The box a picture gets in a card `width` points wide, on a display of `ratio` pixels a point.
+/// The box a picture gets in a card `width` points wide, on a display of `ratio` pixels a point,
+/// `times` its usual size.
 #[expect(
     clippy::as_conversions,
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
     reason = "`as` saturates, and Fit refuses an empty box and cuts a large one"
 )]
-fn fit(width: Points, ratio: f32) -> Option<Fit> {
-    let side = |points: f32| (points * ratio).floor() as u32;
+fn fit(width: Points, ratio: f32, times: f32) -> Option<Fit> {
+    let side = |points: f32| (points * times * ratio).floor() as u32;
     let inside = width.0 - 2.0 * (PLATE + BORDER);
     Fit::new([side(inside), side(TALLEST)], ratio)
 }
@@ -75,22 +78,50 @@ pub(super) fn card(
 ) -> impl IntoElement + use<> {
     let (code, copied) = (node.children.clone(), Rc::clone(strings));
     let code = move || code_block(code.clone(), &copied, notes);
-    let numbered = diagram::drawable(node).filter(|&(place, _)| place < MAX_BLOCKS_PER_ANSWER);
-    let Some((place, source)) = numbered else {
+    let numbered = diagram::drawable(node).filter(|&(place, ..)| place < MAX_BLOCKS_PER_ANSWER);
+    let Some((place, kind, source)) = numbered else {
         return view().child(code());
     };
-    let (source, pictures) = (Arc::<str>::from(source), row.conversation.pictures);
+    let pictures = row.conversation.pictures;
+    let source = Written {
+        kind,
+        text: source.into(),
+    };
     let answer = row.conversation.chat.with(|chat| chat.answer_of(row.key));
     let above = super::drawable_above(row.conversation, row.key);
     // An answer's first two are drawn, whatever becomes of them. Its rows can mount in any order.
     let nth = computed(move || Some(above.get()? + place).filter(|&n| n < MAX_BLOCKS_PER_ANSWER));
+    let at = computed(move || nth.get().map(|n| (answer, n)));
+    let large = computed(move || at.get().filter(|&at| pictures.enlarged(at)));
     let (frame, width) = (element_ref(), signal(Points(0.0)));
-    let fit = computed(move || nth.get().and_then(|_| fit(width.get(), pixel_ratio())));
-    ask_on_screen(frame, pictures, &source, fit);
+    let boxes = computed(move || {
+        nth.get()?;
+        let boxed = |times| fit(width.get(), pixel_ratio(), times);
+        Some([boxed(1.0)?, boxed(LARGER)?])
+    });
+    let form = computed(move || {
+        let ink = match kind {
+            diagram::Kind::Svg => Ink::Own,
+            diagram::Kind::Mermaid if dark() => Ink::Dusk,
+            diagram::Kind::Mermaid => Ink::Day,
+        };
+        let [usual, larger] = boxes.get()?;
+        let fit = if large.get().is_some() { larger } else { usual };
+        Some(Form { fit, ink })
+    });
+    ask_on_screen(frame, pictures, &source, form, large);
 
-    let shown = computed(move || nth.get().and_then(|_| pictures.shown(&source, fit.get())));
-    let at = move || nth.get().map(|n| (answer, n));
-    let reads = computed(move || at().is_some_and(|at| pictures.reads_code(at)));
+    let of = source.clone();
+    let shown = computed(move || nth.get().and_then(|_| pictures.shown(&of, form.get())));
+    let grows = computed(move || {
+        let natural = shown.with(|shown| shown.as_ref().map(|shown| shown.natural));
+        let sizes = boxes.get().zip(natural);
+        let grows = sizes.is_some_and(|([usual, larger], natural)| {
+            usual.fitted(natural) != larger.fitted(natural)
+        });
+        grows && !pictures.given_up(&source)
+    });
+    let reads = computed(move || at.get().is_some_and(|at| pictures.reads_code(at)));
     // The code goes only once the focus has left it, so a picture landing never drops the focus.
     let (block, held) = (element_ref(), signal(false));
     block.on_focus_in(move || held.set(true));
@@ -99,10 +130,10 @@ pub(super) fn card(
     let face = computed(move || {
         let shown = shown.get().filter(|_| !reads.get() && !held.get())?;
         let name = shown.title.clone().unwrap_or_else(|| plain.clone());
-        Some((shown, name))
+        Some((shown, name, large.get()))
     });
     effect(move || {
-        let Some((_, name)) = face.get() else {
+        let Some((_, name, _)) = face.get() else {
             return;
         };
         row.names.update(|names| drop(names.insert(place, name)));
@@ -121,63 +152,109 @@ pub(super) fn card(
         .child(dynamic(move || {
             face.get().map_or_else(
                 || view().element_ref(&block).child(code()).into_element(),
-                |(shown, name)| plate(shown, name).into_element(),
+                |(shown, name, large)| plate(shown, name, large).into_element(),
             )
         }))
         .child(when(
             move || face.with(Option::is_some) || (reads.get() && shown.with(Option::is_some)),
             move || {
-                let words = Rc::clone(&words);
-                let label = move || {
-                    words.get(if reads.get() {
-                        Text::ChatShowPicture
+                let sized = move || {
+                    let sized = grows.get() || large.get().is_some();
+                    sized && face.with(Option::is_some)
+                };
+                buttons(&words, pictures, at, reads, large, computed(sized))
+            },
+        ))
+}
+
+/// Show code, and Larger or Smaller while the picture is `sized`: it can grow, or has.
+fn buttons(
+    words: &Rc<Strings>,
+    pictures: Pictures,
+    at: Memo<Option<Place>>,
+    reads: Memo<bool>,
+    large: Memo<Option<Place>>,
+    sized: Memo<bool>,
+) -> impl IntoElement + use<> {
+    let word = {
+        let words = Rc::clone(words);
+        move |text| words.get(text)
+    };
+    let press = move |act: fn(Pictures, Place)| {
+        move || {
+            if let Some(at) = at.get_untracked() {
+                act(pictures, at);
+            }
+        }
+    };
+    let code = word.clone();
+    let code = move || {
+        code(if reads.get() {
+            Text::ChatShowPicture
+        } else {
+            Text::ChatShowCode
+        })
+    };
+    view()
+        .flex_row()
+        .pt(px(4.0))
+        .child(
+            compact(code, Kind::Link, || false)
+                .ml(px(-COMPACT_LINK_INSET))
+                .on_press(press(Pictures::turn)),
+        )
+        .child(when(
+            move || sized.get(),
+            move || {
+                let word = word.clone();
+                let size = move || {
+                    word(if large.get().is_some() {
+                        Text::ChatSmaller
                     } else {
-                        Text::ChatShowCode
+                        Text::ChatLarger
                     })
                 };
-                view().flex_row().pt(px(4.0)).child(
-                    compact(label, Kind::Link, || false)
-                        .ml(px(-COMPACT_LINK_INSET))
-                        .on_press(move || {
-                            if let Some(at) = untracked(at) {
-                                pictures.turn(at);
-                            }
-                        }),
-                )
+                compact(size, Kind::Link, || false).on_press(press(Pictures::resize))
             },
         ))
 }
 
 /// Asks for the picture once `frame` is inside its conversation's list, looking when the list
-/// moves, its contents or the card's size change, or a drawing ends.
-fn ask_on_screen(frame: ElementRef, pictures: Pictures, source: &Arc<str>, fit: Memo<Option<Fit>>) {
+/// moves, its contents or the picture's form change, or a drawing ends.
+fn ask_on_screen(
+    frame: ElementRef,
+    pictures: Pictures,
+    source: &Written,
+    form: Memo<Option<Form>>,
+    large: Memo<Option<Place>>,
+) {
     let Some(screen) = use_context::<Screen>() else {
         return;
     };
-    let of = Arc::clone(source);
+    let of = source.clone();
     effect(move || {
-        let card = pictures.hold(&of, fit.get());
+        let card = pictures.hold(&of, form.get());
         cleanup(move || pictures.release(card));
     });
     let (owner, looking) = (Owner::current(), stored(false));
-    let of = Arc::clone(source);
+    let of = source.clone();
     let look = Rc::new(move || {
-        let ready = screen.active.get() && fit.get().is_some_and(|f| !pictures.settled(&of, f));
+        let ready = screen.active.get() && form.get().is_some_and(|f| !pictures.settled(&of, f));
         if !ready || looking.replace(true) {
             return;
         }
-        let of = Arc::clone(&of);
+        let of = of.clone();
         owner.run(|| {
             drop(spawn(async move {
                 timer(LOOK).await;
                 let (block, list) = (frame.measure().await, screen.list.measure().await);
                 looking.replace(false);
-                if let (Some(block), Some(list), Some(fit)) = (block, list, fit.get_untracked())
+                if let (Some(block), Some(list), Some(form)) = (block, list, form.get_untracked())
                     && screen.active.get_untracked()
                     && block.page.y < list.page.y + list.frame.size.height
                     && list.page.y < block.page.y + block.frame.size.height
                 {
-                    pictures.want(&of, fit);
+                    pictures.want(&of, form, large.get_untracked());
                 }
             }));
         });
@@ -187,32 +264,41 @@ fn ask_on_screen(frame: ElementRef, pictures: Pictures, source: &Arc<str>, fit: 
     watch_scroll(move || screen.list.node(), move |_| moved());
 }
 
-/// The picture at its own size, or as wide as the card when that is less, on a plate that is white
-/// in both looks, since a diagram's ink is usually black on nothing.
+/// The picture on the plate its [`Ink`] is read on. A `large` one is at its own size, and scrolls
+/// sideways when that is wider than the card. Any other is within the card and [`TALLEST`],
+/// whatever box its pixels were drawn for.
 #[expect(
     clippy::as_conversions,
     clippy::cast_precision_loss,
     reason = "a picture's side is at most 2,048"
 )]
-fn plate(shown: Shown, name: String) -> impl IntoElement + use<> {
+fn plate(shown: Shown, name: String, large: Option<Place>) -> impl IntoElement + use<> {
     let [width, height] = shown.size.map(|side| side as f32);
-    view()
+    let widest = if large.is_some() {
+        f32::INFINITY
+    } else {
+        TALLEST * width / height
+    };
+    let picture = image(shown.image)
+        .accessible(true)
+        .role(AccessibilityRole::Image)
+        .label(name)
+        .w(move || px((width / pixel_ratio()).min(widest)))
+        .aspect_ratio(width / height);
+    let plate = view()
         .self_start()
         .max_w(relative(1.0))
-        .p(px(PLATE))
         .border(px(BORDER))
         .border_color(|| theme().border)
         .rounded(|| px(length(Size::RadiusCard, 10.0)))
-        .bg(white())
-        .child(
-            image(shown.image)
-                .accessible(true)
-                .role(AccessibilityRole::Image)
-                .label(name)
-                .w(move || px(width / pixel_ratio()))
-                .max_w(relative(1.0))
-                .aspect_ratio(width / height),
-        )
+        .overflow_hidden()
+        .bg(rgb(shown.ink.plate()));
+    if large.is_some() {
+        let room = view().p(px(PLATE)).child(picture.flex_shrink(0.0));
+        plate.child(scroll().horizontal().child(room))
+    } else {
+        plate.p(px(PLATE)).child(picture.max_w(relative(1.0)))
+    }
 }
 
 /// The block as an answer without pictures shows it. The styles come down from the answer's view.
@@ -243,9 +329,18 @@ mod tests {
 
     #[test]
     fn a_picture_gets_the_card_less_the_plate_and_at_most_560_points_of_height() {
-        assert_eq!(fit(Points(480.0), 1.0), Fit::new([454, 560], 1.0));
-        assert_eq!(fit(Points(480.0), 1.5), Fit::new([681, 840], 1.5));
-        assert_eq!(fit(Points(27.0), 1.0), Fit::new([1, 560], 1.0));
-        assert_eq!(fit(Points(26.0), 1.0), None, "no room inside the plate");
+        assert_eq!(fit(Points(480.0), 1.0, 1.0), Fit::new([454, 560], 1.0));
+        assert_eq!(fit(Points(480.0), 1.5, 1.0), Fit::new([681, 840], 1.5));
+        assert_eq!(fit(Points(27.0), 1.0, 1.0), Fit::new([1, 560], 1.0));
+        assert_eq!(
+            fit(Points(26.0), 1.0, 1.0),
+            None,
+            "no room inside the plate"
+        );
+        assert_eq!(
+            fit(Points(480.0), 1.5, LARGER),
+            Fit::new([1362, 1680], 1.5),
+            "twice the box, at no more pixels to a unit"
+        );
     }
 }

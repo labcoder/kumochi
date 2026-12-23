@@ -27,7 +27,9 @@ use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-use kumochi_protocol::message::{Content, RunId, SceneCuts, SceneFailure, SceneId, ThreadId, Work};
+use kumochi_protocol::message::{
+    ConnectionKind, Content, RunId, SceneCuts, SceneFailure, SceneId, ThreadId, Work,
+};
 use kumochi_scene::display::{PaintWork, TextMetricsV1, WideMeasure};
 use kumochi_scene::layout::LayoutState;
 use kumochi_scene::theme::Theme;
@@ -287,32 +289,77 @@ struct Held {
 }
 
 /// Which model may read a scene's metadata, from the protected material the requests of the runs
-/// that drew it carried (a picture or a protected digest), whatever its surface.
+/// that drew it carried (a picture or a protected digest) and from who answered those runs,
+/// whatever its surface.
 #[derive(Clone, PartialEq, Eq)]
 enum Author {
     /// Every run that drew it carried none.
     Public,
     /// The runs that carried any carried it for this recipient alone.
     Private(crate::context::PictureRecipient),
+    /// A model on this computer drew in it, so only that server's runs read it.
+    Local(crate::context::ConnectionTag),
     /// Restored with a run that wasn't marked public, a screen scene with no recipient, or drawn
     /// for two recipients: no model gets it.
     Unknown,
+    /// As [`Self::Unknown`], and a run that wasn't the cloud's drew in it: a run it's kept from
+    /// can't draw in it either.
+    Kept,
 }
 
 impl Author {
+    /// The local server whose runs alone may read it.
+    fn tag(&self) -> Option<crate::context::ConnectionTag> {
+        match self {
+            Self::Local(tag) => Some(*tag),
+            Self::Private(recipient) if recipient.route.kind == ConnectionKind::LocalChat => {
+                Some(recipient.route.tag)
+            }
+            Self::Public | Self::Private(_) | Self::Unknown | Self::Kept => None,
+        }
+    }
+
+    /// Whether a run that isn't the cloud's drew in it.
+    fn is_local(&self) -> bool {
+        *self == Self::Kept || self.tag().is_some()
+    }
+
+    /// Whether `run` may learn nothing of a scene with this authorship but that its name is taken.
+    fn hides_from(&self, run: &Self) -> bool {
+        self.is_local() && (*self == Self::Kept || self.tag() != run.tag())
+    }
+
+    /// This authorship once no model may read what it covers.
+    fn revoked(&self) -> Self {
+        if self.is_local() {
+            Self::Kept
+        } else {
+            Self::Unknown
+        }
+    }
+
     /// Folds another step's authorship into `self`.
     fn and(self, step: Self) -> Self {
         match (self, step) {
             (author, Self::Public) => author,
-            (Self::Public, Self::Private(recipient)) => Self::Private(recipient),
+            (Self::Public, step) => step,
+            (Self::Local(held), Self::Local(tag)) if held == tag => Self::Local(held),
+            (Self::Local(tag), Self::Private(recipient))
+            | (Self::Private(recipient), Self::Local(tag))
+                if recipient.route == crate::context::Route::local(tag) =>
+            {
+                Self::Private(recipient)
+            }
             (Self::Private(held), Self::Private(recipient)) if held == recipient => {
                 Self::Private(held)
             }
+            (held, step) if held.is_local() || step.is_local() => Self::Kept,
             _ => Self::Unknown,
         }
     }
 
-    /// Whether this authorship came from protected material (`runs.protected = true`).
+    /// Whether this authorship keeps the scene from some model, now and once it's restored
+    /// (`runs.protected = true`).
     const fn is_protected(&self) -> bool {
         !matches!(self, Self::Public)
     }
@@ -537,10 +584,10 @@ impl Drawing {
                 committers: vec![None; usize::try_from(state.revision()).unwrap_or_default()],
                 refused_through: 0,
                 state,
-                author: if stored.public {
-                    Author::Public
-                } else {
-                    Author::Unknown
+                author: match (stored.cloud, stored.public) {
+                    (true, true) => Author::Public,
+                    (true, false) => Author::Unknown,
+                    (false, _) => Author::Kept,
                 },
                 gone: false,
                 replaced: false,

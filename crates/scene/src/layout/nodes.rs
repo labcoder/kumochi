@@ -19,6 +19,8 @@ use std::{
 
 /// Smallest initial fit, so 15 px labels stay at least 12 px.
 const FIT_FLOOR: f32 = 0.8;
+const DIAMOND_MAX_ASPECT: f32 = 2.2;
+const DIAMOND_EDGE_CLEARANCE: f32 = 4.0;
 
 fn fit_transform(group: &Placed) -> Affine {
     if matches!(&*group.source, Op::Diagram(diagram) if diagram.parent.is_none()) {
@@ -81,8 +83,13 @@ pub(super) fn place(
                 size = Vec2::new(diameter, diameter);
             }
             NodeShape::Diamond => {
-                let extent = (text.x + text.y).max(80.0);
-                size = Vec2::new(extent, extent);
+                let height = (2.0 * text.y)
+                    .max(80.0)
+                    .max(text.y + text.x / DIAMOND_MAX_ASPECT);
+                let square = (text.x + text.y).max(80.0);
+                let widest = square + 2.0 * (diagram::NODE_GAP - DIAMOND_EDGE_CLEARANCE);
+                let width = (text.x / (1.0 - text.y / height)).clamp(80.0, widest);
+                size = Vec2::new(width, (text.y / (1.0 - text.x / width)).max(80.0));
             }
             _ => {}
         }
@@ -94,6 +101,9 @@ pub(super) fn place(
         let Some((handle, source)) = sources.get(id) else {
             continue;
         };
+        if matches!(&**source, Op::Diagram(d) if d.title.is_some()) {
+            groups.entry(Some(*handle)).or_default();
+        }
         let Op::Node(node) = &**source else {
             continue;
         };
@@ -229,11 +239,26 @@ pub(super) fn place(
         let group_id = parent.and_then(|handle| state.handles.get(&handle).cloned());
         let group = group_id.as_ref().and_then(|id| state.objects.get(id));
         let cluster = group.is_some_and(|group| compound::is_cluster(state, group));
-        let viewport = group
-            .and_then(|group| match &*group.source {
-                Op::Diagram(diagram) => diagram.bounds.map(rect),
+        let diagram = group.and_then(|group| match &*group.source {
+            Op::Diagram(diagram) => Some(diagram),
+            _ => None,
+        });
+        let style = TextStyle {
+            size: build.theme.font_size,
+            bold: true,
+        };
+        let title = diagram
+            .and_then(|diagram| diagram.title.as_ref())
+            .or_else(|| match parent.and_then(|handle| state.extra(handle)) {
+                Some(Extra::Group { title, .. }) if cluster => title.as_ref(),
                 _ => None,
-            })
+            });
+        let title = match title {
+            Some(text) => Some((text.clone(), build.measure(text, style, Some(180.0))?)),
+            None => None,
+        };
+        let viewport = diagram
+            .and_then(|diagram| diagram.bounds.map(rect))
             .unwrap_or(build.viewport);
         let direction = compound::direction(state, parent, surface);
         let gap = labels.get(&parent).map_or(diagram::RANK_GAP, |label| {
@@ -317,12 +342,11 @@ pub(super) fn place(
         // shortcut: only unboxed top-level diagrams fit their initial batch; boxed, nested and
         // diagram-less batches stay unscaled until a render shows one overflowing.
         let fits = initial
-            && group.is_some_and(|group| {
-                group.item.parent.is_none()
-                    && matches!(&*group.source, Op::Diagram(diagram) if diagram.parent.is_none() && diagram.bounds.is_none())
-            });
+            && !cluster
+            && group.is_some_and(|group| group.item.parent.is_none())
+            && diagram.is_some_and(|d| d.parent.is_none() && d.bounds.is_none());
         // shortcut: slots retain model pose units; upgrade when scaled or rotated reflow is needed.
-        let view = match group {
+        let mut view = match group {
             Some(group) if !cluster && !initial => fit_transform(group)
                 .compose(Affine::pose(
                     1.0,
@@ -334,6 +358,12 @@ pub(super) fn place(
                 .bounds(viewport),
             _ => viewport,
         };
+        if let Some((_, size)) = &title
+            && !cluster
+        {
+            let (framed, _) = compound::banded(placement.bounds, *size);
+            view.origin.y += placement.bounds.origin.y - framed.origin.y;
+        }
         let translate = Vec2::new(
             view.center().x - placement.bounds.center().x,
             view.origin.y + 16.0 - placement.bounds.origin.y,
@@ -474,19 +504,9 @@ pub(super) fn place(
         }
         if let Some(group_id) = group_id {
             // A cluster's parent ranks its contents, so they must be measured before it.
-            let contents = cluster
+            let contents = (cluster || title.is_some())
                 .then(|| compound::contents(members.iter().filter_map(|id| state.objects.get(id))))
                 .flatten();
-            let style = TextStyle {
-                size: build.theme.font_size,
-                bold: true,
-            };
-            let title = match parent.and_then(|group| state.extra(group)) {
-                Some(Extra::Group {
-                    title: Some(title), ..
-                }) if cluster => Some((title.clone(), build.measure(title, style, Some(180.0))?)),
-                _ => None,
-            };
             let group = state
                 .objects
                 .get_mut(&group_id)
@@ -511,7 +531,11 @@ pub(super) fn place(
                 }
             }
             if let Some((text, size)) = title {
-                let (bounds, origin) = compound::banded(contents.unwrap_or_default(), size);
+                let contents = contents.unwrap_or_else(|| Rect {
+                    origin: if cluster { Vec2::default() } else { translate },
+                    size: Vec2::default(),
+                });
+                let (bounds, origin) = compound::banded(contents, size);
                 group.item.bounds = bounds;
                 group.item.primitives = Arc::from([
                     Prim::Rect {
@@ -632,10 +656,10 @@ fn free_slot(
     };
     let mut cursor = across(viewport.origin) + 16.0;
     for occupied in &same_rank {
-        if cursor + across_size + 15.0 <= across(occupied.origin) {
+        if cursor + across_size + diagram::NODE_GAP * 0.5 <= across(occupied.origin) {
             break;
         }
-        cursor = cursor.max(across(occupied.max()) + 30.0);
+        cursor = cursor.max(across(occupied.max()) + diagram::NODE_GAP);
     }
     let center = if dir == Direction::Right {
         Vec2::new(along, cursor + across_size * 0.5)

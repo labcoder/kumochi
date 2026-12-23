@@ -77,7 +77,8 @@ Where it's small beside other content (`Focus::Ambient`), Balanced keeps it slow
 `kumo_pace` gives the `Pacer` a `Pace::Calm(30)`, which divides the reported refresh by the
 largest whole number, at least two, that still reaches 30 where the display allows, so every
 frame waits the same whole number of refreshes and never fewer than two. Uncapped admits every
-callback ambient too. With no known valid refresh rate, ambient Kumo admits every callback,
+callback ambient too, and so does Kumo off his perch while his body moves
+(`Presenter::set_carried`), so he never trails the pointer. With no known valid refresh rate, ambient Kumo admits every callback,
 since waiting a calm pace's whole interval between callbacks that can't be placed could fall
 far below it; a callback that reports none keeps the last valid one.
 

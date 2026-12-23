@@ -6,16 +6,30 @@ use std::rc::Rc;
 
 use kumochi_protocol::message::Content;
 use kumochi_shell_core::custody::{
-    Answer, EditorId, Entered, Field, Offer, Pane, SlotKey, Source, Write,
+    Answer, EditorId, Entered, Field, Offer, Pane, Reminder, SlotKey, Source, Write,
 };
 use kumochi_shell_core::strings::Text;
 use nsh_core::StampedValue;
-use nsh_core::element::{Owner, Signal, Stored, create_root, signal, stored, untracked};
+use nsh_core::element::{
+    ElementRef, IntoElement, KeyOptions, Owner, Signal, Stored, Styled, create_root, on_key_with,
+    signal, stored, untracked, view, when,
+};
+use nsh_core::keymap::When;
 
+use crate::platform::shell::chat::attach::Seen;
 use crate::platform::shell::chat::boxed::{BoxInput, BoxTold};
 use crate::platform::shell::chat::compose;
+use crate::words::catalog;
 
 type Post = Rc<dyn Fn(compose::Input)>;
+
+/// The line that says the field's words were for the model on this computer, and the cloud model
+/// Send would take them to. Edits keep it; an emptied field ends it.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct ReminderLine {
+    line: Reminder,
+    model: String,
+}
 
 /// Writes a box remembers the words of until its field reports a stamp, besides the field's last
 /// edit: an edit made on an older one is sent the draft again, unmerged.
@@ -86,6 +100,8 @@ pub(crate) struct BoxEditor {
     shows_left: Signal<bool>,
     /// Its field is about to be made again for another conversation: it enters nothing until then.
     held: Stored<bool>,
+    /// The line over the field, while it shows.
+    reminder: Signal<Option<ReminderLine>>,
     post: Stored<Option<Post>>,
     editors: Editors,
     owner: Owner,
@@ -132,7 +148,7 @@ impl Editors {
     /// Which field a tell is for: a card's reply, or the box's, also once its editor is gone.
     pub(crate) fn field(self, told: &BoxTold) -> Field {
         let editor = match told {
-            BoxTold::Entered { editor, .. } => Some(*editor),
+            BoxTold::Entered { editor, .. } | BoxTold::Remind { editor, .. } => Some(*editor),
             BoxTold::Write(write) | BoxTold::Fill(write) | BoxTold::Clear { write, .. } => {
                 Some(write.editor)
             }
@@ -170,6 +186,15 @@ impl Editors {
             BoxTold::Clear { write, sent } => {
                 if let Some(editor) = self.find(write.editor) {
                     editor.apply(&write, Some(&sent));
+                }
+            }
+            BoxTold::Remind {
+                editor,
+                line,
+                model,
+            } => {
+                if let Some(editor) = self.find(editor) {
+                    editor.reminder.set(Some(ReminderLine { line, model }));
                 }
             }
             BoxTold::Resume(ticket) => {
@@ -306,6 +331,7 @@ impl BoxEditor {
                 stored(None),
                 stored(0),
                 stored(String::new()),
+                signal(None),
             )
         });
         let (dock_keys, first_dock_stamp) =
@@ -329,6 +355,7 @@ impl BoxEditor {
             anchor,
             own_from,
             took,
+            reminder,
         ) = make;
         Self {
             draft,
@@ -350,6 +377,7 @@ impl BoxEditor {
             own_from,
             shows_left,
             held,
+            reminder,
             post,
             editors,
             owner,
@@ -423,6 +451,7 @@ impl BoxEditor {
         self.id.replace(Some(id));
         self.at.replace(None);
         self.erased.replace(None);
+        self.reminder.set(None);
         self.shows_left.set(false);
         if self.left_stamp.get().1 != Some(slot) {
             self.own_from.replace(self.written.get_untracked() + 1);
@@ -581,6 +610,7 @@ impl BoxEditor {
             self.took.replace(write.words.as_str().to_owned());
             self.anchor.replace(anchor);
             self.left.replace(None);
+            self.reminder.set(None);
             self.shows_left.set(false);
             self.at.replace(Some(source));
             self.phase.set(Phase::Writes);
@@ -744,6 +774,8 @@ impl BoxEditor {
             && let Some(at) = at
         {
             self.erased.replace(Some(at));
+            self.reminder.set(None);
+            self.post(BoxInput::Emptied { source: at });
         }
         self.draft.set(text.to_owned());
         true
@@ -775,11 +807,12 @@ impl BoxEditor {
         });
     }
 
-    /// Enter, made on the write `stamp` names: a press only on the newest, so it never sends words
-    /// the field didn't show; the field is being sent them.
-    pub(crate) fn submitted(self, stamp: u64) {
-        if stamp == self.written.get_untracked() {
-            self.press();
+    /// Enter, as the field reports it, made on the write `stamp` names: a press only on the newest,
+    /// so it never sends words the field didn't show; the field is being sent them. A held Enter's
+    /// repeats look like presses here, so none answers the line ([`answers`] does).
+    pub(crate) fn submitted(self, stamp: u64, seen: Seen) {
+        if stamp == self.written.get_untracked() && self.reminder.with_untracked(Option::is_none) {
+            self.press(seen);
         }
     }
 
@@ -821,14 +854,43 @@ impl BoxEditor {
             })
     }
 
-    /// Enter or Send, with words.
-    pub(crate) fn press(self) {
+    /// Send, or an Enter that went down anew ([`answers`]), with words, on the image the box
+    /// shows. Under the line it's the
+    /// second press, which sends them on.
+    pub(crate) fn press(self, seen: Seen) {
         if self.draft.with_untracked(|d| d.trim().is_empty()) {
             return;
         }
-        if self.post_at(|source, words| BoxInput::Press { source, words }) {
+        let line = self.reminder.get_untracked();
+        if line.is_some() {
+            self.reminder.set(None);
+        }
+        if self.post_at(|source, words| match line {
+            Some(ReminderLine { line, .. }) => BoxInput::PressAgain {
+                source,
+                words,
+                line,
+                seen,
+            },
+            None => BoxInput::Press {
+                source,
+                words,
+                seen,
+            },
+        }) {
             self.editors.pressed.replace(self.id.get());
         }
+    }
+
+    /// The line over the field, as the person reads it, while the box writes.
+    pub(crate) fn reminded(self) -> Option<String> {
+        if self.phase.get() != Phase::Writes {
+            return None;
+        }
+        let model = self
+            .reminder
+            .with(|line| line.as_ref().map(|line| line.model.clone()))?;
+        Some(catalog().with_model(Text::TurnWrittenForLocal, &model))
     }
 
     pub(crate) fn not_now(self, offer: Option<Offer>) {
@@ -848,6 +910,31 @@ impl BoxEditor {
     pub(crate) fn restore(self) {
         self.post_at(|source, field| BoxInput::Restore { source, field });
     }
+}
+
+/// Under the line, an Enter that goes down anew in `editor`'s `field` runs `press`. The window's
+/// keys come before the field and know a held key's repeats, which they drop; the field reports
+/// each repeat as another Enter ([`BoxEditor::submitted`]).
+pub(crate) fn answers(
+    editor: BoxEditor,
+    field: ElementRef,
+    press: impl Fn() + Clone + 'static,
+) -> impl IntoElement {
+    let focused = signal(false);
+    field.on_focus_in(move || focused.set(true));
+    field.on_focus_out(move || focused.set(false));
+    when(
+        move || focused.get() && editor.reminded().is_some(),
+        move || {
+            let press = press.clone();
+            let options = KeyOptions {
+                when: When::Always,
+                ..KeyOptions::default()
+            };
+            on_key_with("enter", options, move |_| press());
+            view().absolute()
+        },
+    )
 }
 
 /// The edit that makes `new` of `base`: the byte range of `base` it replaces, and what it puts

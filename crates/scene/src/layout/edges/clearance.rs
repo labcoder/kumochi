@@ -1,8 +1,15 @@
-use super::{Affine, Arc, Build, Handle, LayoutState, Op, Placed, PrepareError, Prim, Rect, Vec2};
+use super::{
+    Affine, Arc, Build, Handle, LayoutState, Op, Placed, PrepareError, Prim, Rect, Routes, Vec2,
+};
 use crate::{ErrorCode, WireId, display::Item, layout::primitives::layout_error, record::Head};
 use std::collections::{BTreeMap, btree_map::Entry};
 
 const LIMIT: f32 = crate::layout::diagram::RANK_GAP;
+
+struct Obstructions<'a> {
+    nodes: &'a [(Handle, Rect)],
+    lanes: &'a [(Vec2, f32)],
+}
 
 fn can_reuse(before: &LayoutState, after: &LayoutState) -> bool {
     if before.revision == before.cut_revision {
@@ -32,12 +39,7 @@ fn can_reuse(before: &LayoutState, after: &LayoutState) -> bool {
         {
             return false;
         }
-        if let Op::Edge(edge) = &*object.source {
-            if edge.label.is_some() {
-                return false;
-            }
-            has_edges = true;
-        }
+        has_edges |= matches!(&*object.source, Op::Edge(_));
     }
     has_edges && old.next().is_none()
 }
@@ -103,44 +105,47 @@ pub(super) fn aligned(
         .unwrap_or(0.0))
 }
 
-pub(in crate::layout) fn route(
-    state: &mut LayoutState,
-    build: &Build<'_>,
-    skipped: &[Handle],
-) -> Result<Vec<(WireId, Item)>, PrepareError> {
-    let edges: Vec<_> = state
+fn routing_order(state: &LayoutState, routes: &Routes) -> (Vec<WireId>, bool) {
+    let mut edges: Vec<_> = state
         .objects
         .iter()
         .filter(|(_, object)| {
-            matches!(&*object.source, Op::Edge(edge) if edge.label.is_none())
+            matches!(&*object.source, Op::Edge(_))
                 && object.item.opacity > 0.0
                 && object.item.transform == Affine::default()
         })
         .map(|(id, _)| id.clone())
         .collect();
+    let by_revision = routes.parallel.values().any(|peers| {
+        peers
+            .windows(2)
+            .any(|pair| pair[0].revision() != pair[1].revision())
+    });
+    if by_revision {
+        edges.sort_by_cached_key(|id| state.objects[id].item.handle.revision());
+    }
+    (edges, by_revision)
+}
+
+pub(in crate::layout) fn route(
+    state: &mut LayoutState,
+    build: &Build<'_>,
+    routes: &Routes,
+) -> Result<Vec<(WireId, Item)>, PrepareError> {
+    let (edges, by_revision) = routing_order(state, routes);
     if edges.is_empty() {
         return Ok(Vec::new());
     }
     let mut bases = BTreeMap::new();
-    let obstacles: Vec<_> = state
-        .objects
-        .values()
-        .filter(|node| matches!(&*node.source, Op::Node(_)) && node.item.opacity > 0.0)
-        .map(|node| {
-            let bounds = resting_world(state, node, &mut bases)?.bounds(node.item.bounds);
-            if !bounds.within_canvas() {
-                return Err(layout_error(ErrorCode::OutOfRange));
-            }
-            Ok((node.item.handle, bounds))
-        })
-        .collect::<Result<_, PrepareError>>()?;
+    let obstacles = node_obstacles(state, &mut bases)?;
     let mut original = Vec::new();
     let mut blocked = Vec::new();
+    let mut lanes = Vec::new();
     for id in edges {
         build.check_cancel()?;
         let object = &state.objects[&id];
         let Op::Edge(edge) = &*object.source else {
-            unreachable!("unlabelled edge");
+            unreachable!("edge collected by the routing pass");
         };
         let [Some(from), Some(to)] = [&edge.from, &edge.to].map(|id| state.objects.get(id)) else {
             continue;
@@ -148,10 +153,13 @@ pub(in crate::layout) fn route(
         let head = super::head_style(state, object.item.handle);
         let world = resting_world(state, object, &mut bases)?;
         let endpoints = [from.item.handle, to.item.handle];
-        let fallback = if skipped.binary_search(&object.item.handle).is_ok() {
-            if !stroke_blocked(&object.item, world, endpoints, &obstacles) {
-                continue;
-            }
+        let peers = routes.parallel.get(&super::endpoint_key(endpoints));
+        let skipped = routes.skipped.binary_search(&object.item.handle).is_ok();
+        let retry = skipped && stroke_blocked(&object.item, world, endpoints, &obstacles);
+        if skipped && !retry && peers.is_none() {
+            continue;
+        }
+        let fallback = if retry {
             let mut ordinary = object.item.clone();
             let points = super::curve(object.anchors, object.edge_direction, 0.0);
             super::set_curve(&mut ordinary, &points, head, None)?;
@@ -159,24 +167,85 @@ pub(in crate::layout) fn route(
         } else {
             None
         };
-        let detour = detour(
-            object,
-            world,
-            [from, to],
-            fallback.as_ref().unwrap_or(&object.item),
-            head,
-            &obstacles,
-            &mut blocked,
-        );
-        if let Some(points) = detour {
+        lanes.clear();
+        for &handle in peers
+            .into_iter()
+            .flatten()
+            .filter(|&&peer| peer != object.item.handle)
+        {
+            let peer_id = &state.handles[&handle];
+            let peer = &state.objects[peer_id];
+            let age = handle.revision().cmp(&object.item.handle.revision());
+            if peer.item.opacity > 0.0 && !age.is_gt() {
+                let world = resting_world(state, peer, &mut bases)?;
+                let (points, width) = stroke(&peer.item);
+                let middle = if age.is_eq()
+                    && peer_id > &id
+                    && routes.skipped.binary_search(&handle).is_ok()
+                    && stroke_blocked(&peer.item, world, endpoints, &obstacles)
+                {
+                    let ordinary = super::curve(peer.anchors, peer.edge_direction, 0.0);
+                    ordinary[ordinary.len() / 2]
+                } else {
+                    points[points.len() / 2]
+                };
+                lanes.push((
+                    world.point(middle),
+                    (width * 0.5 + 1.0) * world.0[0].hypot(world.0[1]),
+                ));
+            }
+        }
+        let mut search = |lanes: &[_]| {
+            detour(
+                object,
+                world,
+                [from, to],
+                fallback.as_ref().unwrap_or(&object.item),
+                head,
+                Obstructions {
+                    nodes: &obstacles,
+                    lanes,
+                },
+                &mut blocked,
+            )
+        };
+        let points = search(&lanes);
+        let points = if points.is_none() && !lanes.is_empty() {
+            search(&[])
+        } else {
+            points
+        };
+        if let Some(points) = points {
             let object = state.objects.get_mut(&id).expect("edge exists");
             original.push((id, fallback.unwrap_or_else(|| object.item.clone())));
-            super::set_curve(&mut object.item, &points, head, None)?;
+            let size = super::chip_size(object);
+            super::set_curve(&mut object.item, &points, head, size)?;
         } else if let Some(fallback) = fallback {
             state.objects.get_mut(&id).expect("edge exists").item = fallback;
         }
     }
+    if by_revision {
+        original.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    }
     Ok(original)
+}
+
+fn node_obstacles(
+    state: &LayoutState,
+    bases: &mut BTreeMap<Handle, Affine>,
+) -> Result<Vec<(Handle, Rect)>, PrepareError> {
+    state
+        .objects
+        .values()
+        .filter(|node| matches!(&*node.source, Op::Node(_)) && node.item.opacity > 0.0)
+        .map(|node| {
+            let bounds = resting_world(state, node, bases)?.bounds(node.item.bounds);
+            if !bounds.within_canvas() {
+                return Err(layout_error(ErrorCode::OutOfRange));
+            }
+            Ok((node.item.handle, bounds))
+        })
+        .collect()
 }
 
 fn resting_world(
@@ -247,7 +316,7 @@ fn detour(
     [from, to]: [&Placed; 2],
     item: &Item,
     head: Head,
-    obstacles: &[(Handle, Rect)],
+    Obstructions { nodes, lanes }: Obstructions<'_>,
     blocked: &mut Vec<(f32, f32)>,
 ) -> Option<Arc<[Vec2]>> {
     let (original, width) = stroke(item);
@@ -256,8 +325,8 @@ fn detour(
     let padding = Vec2::new(2.0 * margin, 2.0 * margin);
     let bounds = world.bounds(item.bounds);
     let footprint = Rect::centered(bounds.center(), bounds.size + padding);
-    let others = || others(obstacles, [from.item.handle, to.item.handle]);
-    if !others().any(|rect| footprint.intersects(rect)) {
+    let others = || others(nodes, [from.item.handle, to.item.handle]);
+    if lanes.is_empty() && !others().any(|rect| footprint.intersects(rect)) {
         return None;
     }
     let local = world.inverse()?;
@@ -270,6 +339,11 @@ fn detour(
     } else {
         (LIMIT * 3.0, Vec2::default())
     };
+    let reach = if lanes.is_empty() {
+        limit
+    } else {
+        limit + prior.x.hypot(prior.y)
+    };
     let chord = points[points.len() - 1] - points[0];
     let horizontal = chord.x.abs() >= chord.y.abs();
     for swap in [!horizontal, horizontal] {
@@ -279,11 +353,38 @@ fn detour(
             [bounds.origin, bounds.max()].map(axes),
             others().map(|rect| [rect.origin, rect.max()].map(axes)),
             margin,
-            limit,
+            reach,
             blocked,
         );
+        if !lanes.is_empty() {
+            let normal = if chord == Vec2::default() {
+                match edge.edge_direction {
+                    super::Direction::Right => Vec2::new(0.0, 1.0),
+                    super::Direction::Down => Vec2::new(1.0, 0.0),
+                }
+            } else {
+                Vec2::new(-chord.y, chord.x)
+            };
+            let across = axes(normal).y;
+            let length = normal.x.hypot(normal.y);
+            let middle = points[points.len() / 2];
+            for &(peer, radius) in lanes {
+                let d = peer - middle;
+                let center = d.x * normal.x + d.y * normal.y;
+                let room = (margin + radius + 4.0) * length;
+                if across.abs() <= f32::EPSILON {
+                    if center.abs() < room {
+                        blocked.push((f32::NEG_INFINITY, f32::INFINITY));
+                    }
+                } else {
+                    let a = (center - room) / across;
+                    let b = (center + room) / across;
+                    blocked.push((a.min(b), a.max(b)));
+                }
+            }
+        }
         let candidates = nearest_offsets(blocked)?;
-        for offset in bounded_offsets(candidates, limit) {
+        for offset in bounded_offsets(candidates, reach) {
             let shift = axes(Vec2::new(0.0, offset));
             let total = prior + shift;
             if total.x.hypot(total.y) > limit {
