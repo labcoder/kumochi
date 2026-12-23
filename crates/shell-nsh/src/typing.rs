@@ -8,7 +8,7 @@ use crate::platform::box_editor::{BoxEditor, Phase, answers};
 use crate::platform::shell::chat::compose::{self, Composer, Said, Trailing, kept_line};
 use crate::ui::{
     button::{COMPACT_ICON, Kind, action_button, compact},
-    control::{Pressable, clear, focus_ring},
+    control::{Pressable, RING_REACH, clear, focus_ring},
     focus::keep_focus,
     keycap::keycap,
     motion::{ComposerFrame, LIGHT_MS},
@@ -570,7 +570,6 @@ const ACTION_HEIGHT: f32 = 28.0;
 const ACTION_GAP_MIN: f32 = 2.0;
 /// What the talk keys leave the model chip at 100% text; past it their names are cut.
 const CHIP_MIN: f32 = 64.0;
-const RING_SPACE: f32 = 4.0;
 
 #[derive(Clone, Copy)]
 struct FooterScroll {
@@ -733,7 +732,7 @@ pub(crate) fn field(
         .child(
             view()
                 .flex_1()
-                .min_h(move || px(f32::from(!shares_footer.get()) * RING_SPACE))
+                .min_h(px(0.0))
                 .children(conversation.into_elements()),
         )
         .child(
@@ -748,9 +747,9 @@ pub(crate) fn field(
                 .child(refusal)
                 .child(
                     composer_plate(field, state, inset, keyed, footer.focused, events)
-                        .mt(move || px(f32::from(shares_footer.get()) * RING_SPACE)),
+                        .mt(px(RING_REACH)),
                 )
-                .child(view().h(inset).min_h(px(RING_SPACE)).flex_shrink(1.0)),
+                .child(view().h(inset).min_h(px(RING_REACH)).flex_shrink(1.0)),
         )
 }
 
@@ -812,7 +811,7 @@ fn composer_min() -> nsh_core::Points {
 }
 
 pub(crate) fn minimum_room() -> nsh_core::Points {
-    composer_min() + px(2.0 * RING_SPACE)
+    composer_min() + px(2.0 * RING_REACH)
 }
 
 /// The native field, made again for each address the box takes (`BoxState::seat`) once its box
@@ -3201,11 +3200,20 @@ mod tests {
 
     #[test]
     fn the_tight_footer_keeps_space_for_the_composers_top_ring() {
+        assert_footer_keeps_space_for_the_composers_ring::<true>();
+    }
+
+    #[test]
+    fn the_separate_footer_keeps_the_composers_ring_outside() {
+        assert_footer_keeps_space_for_the_composers_ring::<false>();
+    }
+
+    fn assert_footer_keeps_space_for_the_composers_ring<const SHARED: bool>() {
         use nsh_core::{EventKind, EventPayload, MountItem};
 
         let mut core = Core::new(TextEngine::default(), Extent::new(px(403.0), px(84.0)));
         core.set_tokens(palette::tokens().expect("the product theme"));
-        core.mount_root(&Root::new::<Relinking<true>>(|| ()));
+        core.mount_root(&Root::new::<Relinking<SHARED>>(|| ()));
         let items = core.commit().expect("the box mounted").items;
         let input = items
             .iter()
@@ -3237,9 +3245,24 @@ mod tests {
         let end = (end - clip.frame.size.height).max(px(0.0));
         core.set_scroll_offset(footer, nsh_core::element::point(px(0.0), end), 0);
         let body = core.measure(composer).expect("the composer");
+        assert_eq!(body.page.y, px(4.0), "the box stays put at 100% text");
         assert!(
             body.page.y - clip.page.y >= px(4.0),
-            "the top ring fits inside the footer at its end"
+            "the top ring fits inside the footer at its end: box {:?}, clip {:?}",
+            body.page,
+            clip.page,
+        );
+        core.set_states(input, nsh_core::tailwind::state::FOCUSED);
+        let focused = core.commit().expect("the focused footer");
+        assert_eq!(
+            focused.items.iter().rev().find_map(|item| match item {
+                MountItem::ViewStyle { id, style } if *id == composer => {
+                    Some((style.outline.width, style.outline.offset))
+                }
+                _ => None,
+            }),
+            Some((px(2.0), px(2.0))),
+            "the focus outline stays outside the composer"
         );
     }
 
