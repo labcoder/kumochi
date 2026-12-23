@@ -4,6 +4,7 @@
 use std::rc::Rc;
 
 use kumochi_protocol::message::{ErrorKey, Phase, ThreadId};
+use kumochi_shell_core::button::Size as ButtonSize;
 use kumochi_shell_core::custody::SlotKey;
 use kumochi_shell_core::strings::{Strings, Text};
 use kumochi_shell_core::tasks::{Ago, Group, List, Open, Pending, Sleeping, Tally, ago};
@@ -23,7 +24,7 @@ use crate::platform::shell::chat::boxed::BoxTold;
 use crate::platform::shell::chat::compose::{self, kept_line};
 use crate::platform::shell::chat::tasks::{Card, CardLine, Cards, Opened};
 use crate::platform::typing_view::replace_question;
-use crate::ui::button::{Kind, action, action_button, compact};
+use crate::ui::button::{Kind, action, action_button, compact, cut_to_fit, growing};
 use crate::ui::control::{Pressable, clear, focus_ring, inked};
 use crate::ui::focus::{self, keep_focus};
 use crate::ui::text::{body, heading, muted, muted_on_card};
@@ -400,19 +401,27 @@ pub(crate) fn task_header(
                         move || {
                             let (named, send) = (Rc::clone(&named), send.clone());
                             view()
+                                .flex_shrink(1.0)
+                                .min_w(px(0.0))
                                 .flex_row()
                                 .items_center()
                                 .gap(px(8.0))
                                 .child(mark(Group::NeedsYou))
                                 .child(
-                                    action_button(
-                                        move || {
-                                            next().map_or_default(|(_, title)| {
-                                                named.with_task(Text::TasksNext, &title)
-                                            })
-                                        },
-                                        Kind::Link,
-                                        || false,
+                                    growing(
+                                        cut_to_fit(
+                                            move || {
+                                                next()
+                                                    .map_or_default(|(_, title)| {
+                                                        named.with_task(Text::TasksNext, &title)
+                                                    })
+                                                    .into()
+                                            },
+                                            Kind::Link,
+                                            ButtonSize::Default,
+                                            || false,
+                                        ),
+                                        ButtonSize::Default,
                                     )
                                     .on_press(move || {
                                         if let Some((id, _)) = next() {
