@@ -1200,11 +1200,17 @@ fn plain_kitchen_groups_prep_and_cook_but_not_serve() {
             &*group.primitives,
             [
                 Prim::Rect {
+                    fill: None,
                     border: Some(_),
                     ..
                 },
+                Prim::Rect {
+                    fill: Some(fill),
+                    border: None,
+                    ..
+                },
                 Prim::Text { .. }
-            ]
+            ] if *fill == Theme::default().surface.into()
         ));
         let kitchen = bounds(&first.after, "kitchen");
         for name in ["prep", "cook"] {
@@ -1274,11 +1280,17 @@ fn a_plain_diagram_needs_only_a_title_for_a_frame() {
         &*labelled(&items, "Kitchen").primitives,
         [
             Prim::Rect {
+                fill: None,
                 border: Some(_),
                 ..
             },
+            Prim::Rect {
+                fill: Some(fill),
+                border: None,
+                ..
+            },
             Prim::Text { .. }
-        ]
+        ] if *fill == Theme::default().surface.into()
     ));
 }
 
