@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use kumochi_protocol::message::ShortcutChord;
 
-use crate::input::shortcut::{HEARD, Modifier};
+use crate::input::shortcut::{DEFAULT, Modifier};
 use crate::input::{Edge, Event, Key, PhysicalKey, TalkHeld};
 use crate::platform::delivery::{EventTime, Refusal};
 
@@ -29,7 +29,7 @@ const POSTED_BANK: u16 = 512;
 /// no event, and the keys' release would then never be seen.
 // shortcut: the tick bounds a revoked hold at a quarter second; drop it if Apple documents a
 // revoke notification.
-const TICK: Duration = Duration::from_millis(250);
+pub(crate) const TICK: Duration = Duration::from_millis(250);
 
 /// The `CGEventType`s the tap hears: the two it is disabled by, and the three it listens for.
 const DISABLED_BY_TIMEOUT: u32 = 0xFFFF_FFFE;
@@ -77,12 +77,13 @@ impl std::fmt::Debug for Chord {
     }
 }
 
-/// The chord the tap hears: the one the talk key answers outside Settings.
+/// The default chord, which the tap decodes; a saved custom one is `mac_focused`'s.
 #[cfg_attr(
     not(target_os = "macos"),
     expect(dead_code, reason = "only the Mac's tap and talk Esc read it")
 )]
-pub(crate) const TALK: Chord = Chord::of(HEARD).expect("the heard chord is two modifiers alone");
+pub(crate) const TALK: Chord =
+    Chord::of(DEFAULT).expect("the default chord is two modifiers alone");
 
 /// What the event tap hands over. `posted` marks an event another process posted rather than the
 /// keyboard: the tap is to set it when the event's `kCGEventSourceStateID` isn't the HID system
@@ -128,6 +129,21 @@ impl std::fmt::Debug for Raw {
     }
 }
 
+/// The Carbon modifiers of `chord`'s keys, which don't tell the sides apart.
+pub(crate) const fn carbon(chord: ShortcutChord) -> u32 {
+    let mut carbon = 0;
+    let mut row = 0;
+    while row < SIDED.len() {
+        if let (.., mask, Some(modifier)) = SIDED[row]
+            && chord.modifiers() & modifier.bit() != 0
+        {
+            carbon |= mask;
+        }
+        row += 1;
+    }
+    carbon
+}
+
 impl Chord {
     /// `chord`'s two keys, when it is two modifiers alone, as the gesture's chord is; else none.
     pub(crate) const fn of(chord: ShortcutChord) -> Option<Self> {
@@ -135,24 +151,25 @@ impl Chord {
             return None;
         }
         let mut keys = [(0, 0); 2];
-        let mut carbon = 0;
         let mut found = 0;
         let mut row = 0;
         while row < SIDED.len() {
-            if let (keycode, bit, mask, Some(modifier)) = SIDED[row]
+            if let (keycode, bit, _, Some(modifier)) = SIDED[row]
                 && chord.modifiers() & modifier.bit() != 0
             {
                 if found == keys.len() {
                     return None;
                 }
                 keys[found] = (keycode, bit);
-                carbon |= mask;
                 found += 1;
             }
             row += 1;
         }
         if found == keys.len() {
-            Some(Self { keys, carbon })
+            Some(Self {
+                keys,
+                carbon: carbon(chord),
+            })
         } else {
             None
         }
@@ -319,9 +336,10 @@ impl Chord {
                 key: Key::ChordFirst | Key::ChordSecond,
                 edge: Edge::Up,
             } => {
-                time.held = TalkHeld(self.keys.map(|(keycode, bit)| {
-                    PhysicalKey::new(keycode).filter(|_| flags.0 & bit != 0)
-                }));
+                let [first, second] = self
+                    .keys
+                    .map(|(keycode, bit)| PhysicalKey::new(keycode).filter(|_| flags.0 & bit != 0));
+                time.held = TalkHeld([first, second, None, None]);
             }
             _ => {}
         }

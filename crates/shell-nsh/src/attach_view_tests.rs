@@ -5,7 +5,7 @@ use kumochi_protocol::message::{ConnectionKind, ModelSlug, ScreenRecipient};
 use kumochi_shell_core::attach::{Attachments, Context, FileLabel, Picked, Recipient, Shown};
 use kumochi_shell_core::custody::{Custody, SlotKey, Why};
 use kumochi_shell_core::key_paste::SavedKey;
-use nsh_core::element::{Component, Environment, JsEvent, NoEvent, Root, Scope};
+use nsh_core::element::{Component, Environment, JsEvent, NoEvent, Root, Scope, signal};
 use nsh_core::{Core, EventKind, EventPayload, MountItem, NodeId, PressEvent, Size as Extent};
 
 use super::*;
@@ -59,7 +59,7 @@ impl Component for Boxed {
             dismiss: || {},
             compose,
         };
-        field(element_ref(), state, || false, (), events)
+        field(element_ref(), &state, || false, (), ((), || false), events)
     }
 }
 
@@ -454,7 +454,7 @@ fn a_narrow_box_with_large_text_keeps_every_control_whole() {
         (blocked(), true, 1.5, [360.0, 480.0]),
         // About what the smallest pop-out leaves the box.
         (blocked(), true, 1.5, [520.0, 380.0]),
-        // Shorter than Chat's least size leaves: Send, off until the user chooses, is cut.
+        // Shorter than Chat's least size leaves: the box scrolls to Send, off until the user chooses.
         (blocked(), true, 1.0, [360.0, 260.0]),
     ] {
         let state = format!("{image:?}, {full}, at {font_scale}");

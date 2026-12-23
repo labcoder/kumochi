@@ -1,14 +1,16 @@
 //! A settled answer drawn as rich text: the pin's Markdown view over the stored text, with every way
 //! that text could reach outside the app closed or routed through Kumochi's own checks.
 
+use std::cell::OnceCell;
 use std::collections::BTreeMap;
 use std::ops::Range;
 use std::rc::Rc;
 use std::time::Duration;
 
 use kumochi_shell_core::strings::{Strings, Text};
+use kumochi_shell_core::svg_check::MAX_BLOCKS_PER_ANSWER;
 use kumochi_shell_core::threads::chat::RowKey;
-use nsh_base::text_view::{Block, CustomNode, Document, Image, Inline, Parser};
+use nsh_base::text_view::{Block, CustomNode, Document, Image, Inline, MarkdownStream, Parser};
 use nsh_base::{
     MarkdownOptions, TextViewClasses, TextViewCodeAction, TextViewCodeActionEvent,
     TextViewContextMenuSelectEvent, TextViewImageContext, TextViewLinkPressEvent, TextViewLinks,
@@ -150,9 +152,22 @@ fn parsed(markdown: &str) -> Document {
         .markdown(markdown)
 }
 
-/// How many diagrams of `markdown` count toward the two its answer may show as pictures.
+pub(super) fn loose_item(markdown: &str) -> bool {
+    let doc = Parser::new().options(options()).markdown(markdown);
+    matches!(doc.blocks.first(), Some(Block::List { loose: true, .. }))
+}
+
+/// How many diagrams of `markdown` count toward the two its answer may show as pictures. Only text
+/// with a fence, and a diagram's name or an `&` that can spell one, is parsed.
 fn drawable(markdown: &str) -> usize {
     if !["```", "~~~"].iter().any(|fence| markdown.contains(fence)) {
+        return 0;
+    }
+    let lower = markdown.to_ascii_lowercase();
+    if !["svg", "mermaid", "&"]
+        .iter()
+        .any(|word| lower.contains(word))
+    {
         return 0;
     }
     diagram::number(&mut parsed(markdown))
@@ -164,6 +179,169 @@ pub(super) type Names = Signal<BTreeMap<usize, String>>;
 /// What a reader hears of a settled answer, which is what its row shows.
 pub(super) fn spoken(document: &Document, names: Names) -> String {
     names.with(|names| diagram::spoken(document, names))
+}
+
+/// Range boundaries for one immutable source and its drawn full text.
+#[derive(Default)]
+pub(super) struct PlainRanges {
+    edges: BTreeMap<usize, Edge>,
+    written: Prefix,
+    streaming: Prefix,
+}
+
+enum Edge {
+    Written {
+        at: usize,
+        repaired: OnceCell<Option<usize>>,
+    },
+    Repaired(Option<usize>),
+}
+
+impl PlainRanges {
+    /// Prefer the written reading. Streaming repairs an edge inside open syntax, but must
+    /// leave its letters intact so the name never substitutes alt text or a link address.
+    pub(super) fn text(&mut self, source: &str, ranges: &[Range<usize>], full: &str) -> String {
+        let mut out = String::new();
+        for range in ranges {
+            if range.is_empty() {
+                continue;
+            }
+            if range.start == 0 && range.end == source.len() {
+                out.push_str(full);
+                continue;
+            }
+            let start = self.written(source, full, range.start);
+            let end = self.written(source, full, range.end);
+            let drawn = start
+                .zip(end)
+                .filter(|(start, end)| start <= end)
+                .or_else(|| {
+                    let start = self.repaired(source, full, range.start)?;
+                    let end = self.repaired(source, full, range.end)?;
+                    Some((start, end))
+                });
+            if let Some((start, end)) = drawn {
+                out.push_str(full.get(start..end).unwrap_or_default());
+            }
+        }
+        out
+    }
+
+    fn written(&mut self, source: &str, full: &str, at: usize) -> Option<usize> {
+        match self.edges.entry(at).or_insert_with(|| {
+            let text = self.written.text(source, at, Read::Written);
+            match boundary_at(full, source, at, &text) {
+                Some(at) => Edge::Written {
+                    at,
+                    repaired: OnceCell::new(),
+                },
+                None => Edge::Repaired(self.streaming.boundary(source, full, at, &text)),
+            }
+        }) {
+            Edge::Written { at, .. } => Some(*at),
+            Edge::Repaired(_) => None,
+        }
+    }
+
+    fn repaired(&mut self, source: &str, full: &str, at: usize) -> Option<usize> {
+        match self.edges.get(&at)? {
+            Edge::Written {
+                at: drawn,
+                repaired,
+            } => *repaired.get_or_init(|| {
+                let written = &full[..full.floor_char_boundary(*drawn)];
+                self.streaming.boundary(source, full, at, written)
+            }),
+            Edge::Repaired(at) => *at,
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn parses(&self) -> (usize, usize) {
+        (self.written.parses, self.streaming.parses)
+    }
+}
+
+/// Where a source boundary's drawn prefix puts it in `full`. A parser trims the trailing
+/// whitespace of a prefix; the whitespace a following word shows is put back, so a range that
+/// starts or ends between two sentences keeps exactly the space the drawing has, while a block's
+/// closing newline stays syntax.
+fn boundary_at(full: &str, source: &str, boundary: usize, text: &str) -> Option<usize> {
+    let trimmed = text.trim_end_matches(char::is_whitespace);
+    if !full.starts_with(trimmed) {
+        return None;
+    }
+    // Whitespace before a boundary that another word follows is drawn (a sentence's space, a
+    // kept line break). Whitespace at a block's edge is the syntax that ends it, and the drawn
+    // block does not carry it.
+    let followed_by_word = source
+        .get(boundary..)?
+        .chars()
+        .next()
+        .is_some_and(|c| !c.is_whitespace());
+    let source_space = if followed_by_word {
+        source
+            .get(..boundary)?
+            .chars()
+            .rev()
+            .take_while(|c| c.is_whitespace())
+            .map(char::len_utf8)
+            .sum::<usize>()
+    } else {
+        0
+    };
+    let full_space = full
+        .get(trimmed.len()..)?
+        .chars()
+        .take_while(|c| c.is_whitespace())
+        .map(char::len_utf8)
+        .sum::<usize>();
+    Some(trimmed.len() + source_space.min(full_space))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Read {
+    /// The source as written, for a settled answer.
+    Written,
+    /// The source with the syntax open at its end closed, as a streaming reply is drawn.
+    Streaming,
+}
+
+#[derive(Default)]
+struct Prefix {
+    reader: Option<Box<MarkdownStream>>,
+    #[cfg(test)]
+    parses: usize,
+}
+
+impl Prefix {
+    fn text(&mut self, source: &str, end: usize, read: Read) -> String {
+        let Some(prefix) = source.get(..end).filter(|p| !p.is_empty()) else {
+            return String::new();
+        };
+        #[cfg(test)]
+        {
+            self.parses += 1;
+        }
+        self.reader
+            .get_or_insert_with(|| {
+                let mut options = options();
+                options.streaming = read == Read::Streaming;
+                Box::new(MarkdownStream::new(Parser::new().options(options)))
+            })
+            .update(prefix.to_owned())
+            .plain_text()
+    }
+
+    fn boundary(&mut self, source: &str, full: &str, at: usize, written: &str) -> Option<usize> {
+        let text = self.text(source, at, Read::Streaming);
+        let boundary = boundary_at(full, source, at, &text)?;
+        letters(written).eq(letters(&text)).then_some(boundary)
+    }
+}
+
+fn letters(text: &str) -> impl Iterator<Item = char> + '_ {
+    text.chars().filter(|c| c.is_alphanumeric())
 }
 
 /// A settled row's answer, read again only when its body changes.
@@ -212,7 +390,7 @@ where
 }
 
 pub(super) fn prefix(
-    batches: Memo<Vec<Range<usize>>>,
+    batches: Memo<Vec<Batch>>,
     read: impl Fn(Range<usize>) -> (SharedString, f32) + 'static,
     strings: Rc<Strings>,
 ) -> impl IntoElement {
@@ -225,19 +403,42 @@ pub(super) fn prefix(
                 .gap(|| px(length(Size::LeadingBody, 20.0)))
                 .child(each(
                     batches,
-                    |range| range.start,
-                    move |range, _| {
-                        let (body, top) = read(range.get_untracked());
-                        formatted(Source::Prefix(body, top), &strings, notes, |_| {})
+                    |batch| batch.range.start,
+                    move |batch, _| {
+                        let batch = batch.get_untracked();
+                        let (body, top) = read(batch.range);
+                        formatted(
+                            Source::Prefix(body, top, batch.step, batch.loose_end),
+                            &strings,
+                            notes,
+                            |_| {},
+                        )
                     },
                 )),
         )
         .child(caption)
 }
 
+#[derive(Clone, PartialEq)]
+pub(super) struct Batch {
+    pub(super) range: Range<usize>,
+    pub(super) step: Option<Step>,
+    pub(super) loose_end: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct Step {
+    pub(super) number: Option<u32>,
+    pub(super) loose: bool,
+}
+
+pub(super) fn item_margin() -> f32 {
+    15.0 * 0.25 - length(Size::LeadingBody, 20.0)
+}
+
 enum Source {
     Settled(Memo<Document>, picture::Row),
-    Prefix(SharedString, f32),
+    Prefix(SharedString, f32, Option<Step>, bool),
 }
 
 fn styles() {
@@ -247,16 +448,22 @@ fn styles() {
     provide_context(
         parts
             .part(TextViewPart::CodeBlockHeader, |style| {
-                style.opacity(COPY_AT_REST)
+                style
+                    .relative()
+                    .self_end()
+                    .mb(px(10.0))
+                    .opacity(COPY_AT_REST)
             })
             .part(TextViewPart::CodeBlock, |style| {
                 let t = theme();
                 style
+                    .flex_col_reverse()
                     .rounded(px(length(Size::RadiusCard, 10.0)))
                     .bg(t.card)
                     .text_size(px(length(Size::TextCode, 13.0)))
                     .line_height(px(length(Size::LeadingCode, 20.0)))
             })
+            .part(TextViewPart::CodeBlockCode, |style| style.pt(px(4.0)))
             // Code in a line keeps the line's pitch: at the body's leading, the monospace face's
             // other ascent and descent would make that line taller. Its own fill and side room
             // make it a chip in either look; the pin's faint tint barely shows.
@@ -320,10 +527,27 @@ where
                     })
                 })
         }
-        Source::Prefix(markdown, top) => text_view()
+        Source::Prefix(markdown, top, None, false) => text_view()
             .mt(px(top))
             .options(options())
             .markdown(Some(markdown)),
+        Source::Prefix(markdown, top, step, loose_end) => {
+            let mut doc = Parser::new().options(options()).markdown(&markdown);
+            if let Some(step) = step
+                && let Some(Block::List { start, loose, .. }) = doc.blocks.first_mut()
+            {
+                *loose |= step.loose;
+                if let Some(number) = step.number {
+                    *start = number;
+                }
+            }
+            if loose_end && let Some(Block::List { loose, .. }) = doc.blocks.last_mut() {
+                *loose = true;
+            }
+            text_view()
+                .mt(move || px(if step.is_some() { item_margin() } else { top }))
+                .document(Some(doc))
+        }
     };
     body
         .selectable(true)
@@ -383,7 +607,8 @@ where
 }
 
 /// How many diagrams the rows above `key`'s hold of its answer, or None while its first rows may not be
-/// loaded. Those rows are settled, so each is read once.
+/// loaded. Those rows are settled, so each is read once, and none past the last picture an answer
+/// may show.
 fn drawable_above(conversation: super::Conversation, key: RowKey) -> Memo<Option<usize>> {
     let rows = computed(move || {
         conversation.page.with(|_| ());
@@ -393,8 +618,14 @@ fn drawable_above(conversation: super::Conversation, key: RowKey) -> Memo<Option
     });
     computed(move || {
         let rows = rows.get()?;
-        let count = |&row: &RowKey| drawable(&untracked(|| conversation.body(row)).0);
-        Some(rows.iter().map(count).sum())
+        let mut count = 0;
+        for &row in &rows {
+            if count >= MAX_BLOCKS_PER_ANSWER {
+                break;
+            }
+            count += drawable(&untracked(|| conversation.body(row)).0);
+        }
+        Some(count)
     })
 }
 
@@ -613,6 +844,22 @@ fn shown_address(address: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// Mutations: the look for a diagram's name minds its case, or skips a name written with a
+    /// character reference.
+    #[test]
+    fn diagrams_are_counted_in_any_case_and_only_in_fences() {
+        for (text, count) in [
+            ("```SVG\n<svg/>\n```", 1),
+            ("```xml\n<svg/>\n```\n\n~~~Mermaid\nflowchart TD\n~~~", 2),
+            ("~~~merm&#97;id\nflowchart LR\nA --> B\n~~~", 1),
+            ("```rust\nlet svg = 1;\n```", 0),
+            ("```rust\nlet x = 1;\n```", 0),
+            ("An svg in words", 0),
+        ] {
+            assert_eq!(super::drawable(text), count, "{text}");
+        }
+    }
+
     #[test]
     fn a_part_shows_only_the_links_in_its_own_text() {
         let cards = |urls: &[&str]| -> Vec<(String, PreviewShown)> {
@@ -944,5 +1191,189 @@ mod tests {
         let answer = read("Notes\n===\n===\n<https://example.test>\n-");
         assert_eq!(answer.plain_text(), "Notes\n\n=== https://example.test");
         assert_eq!(link_urls(&answer), ["https://example.test"]);
+    }
+
+    #[test]
+    fn a_range_is_named_by_its_drawn_words_not_its_marks() {
+        let source = "**Hello. World.**";
+        let full = read(source).plain_text();
+        assert_eq!(plain_ranges(source, Some(0..8), &full), "Hello.");
+        assert_eq!(plain_ranges(source, Some(8..17), &full), " World.");
+
+        let source = "[Hello. World.](https://x.example) tail. More.";
+        let full = read(source).plain_text();
+        assert_eq!(plain_ranges(source, Some(0..7), &full), "Hello.");
+        assert_eq!(plain_ranges(source, Some(7..40), &full), " World. tail.");
+        assert_eq!(plain_ranges(source, Some(40..46), &full), " More.");
+
+        let source = "`Hello. World.` tail. More.";
+        let full = read(source).plain_text();
+        assert_eq!(plain_ranges(source, Some(0..7), &full), "Hello.");
+        assert_eq!(plain_ranges(source, Some(7..21), &full), " World. tail.");
+
+        let source = "Escaped \\*star. More.";
+        let full = read(source).plain_text();
+        assert_eq!(plain_ranges(source, Some(0..15), &full), "Escaped *star.");
+    }
+
+    #[test]
+    fn a_written_reading_keeps_literal_punctuation() {
+        let source = "Use * literally and **bold**";
+        let full = read(source).plain_text();
+        assert_eq!(full, "Use * literally and bold");
+        assert_eq!(plain_ranges(source, Some(0..5), &full), "Use *");
+        assert_eq!(plain_ranges(source, Some(4..9), &full), "* lit");
+
+        let source = "a 😀 **b**";
+        let full = read(source).plain_text();
+        assert_eq!(plain_ranges(source, Some(0..6), &full), "a 😀");
+        assert_eq!(plain_ranges(source, Some(0..7), &full), "a 😀 ");
+    }
+
+    #[test]
+    fn an_unmapped_range_is_left_out_rather_than_named_by_source() {
+        let source = "![alt. text](img.png) tail. More.";
+        let full = read(source).plain_text();
+        assert_eq!(plain_ranges(source, Some(0..6), &full), "");
+        assert_eq!(plain_ranges(source, Some(6..27), &full), "");
+        assert_eq!(
+            plain_ranges(source, Some(0..27), &full),
+            "alt. text tail.",
+            "a whole image is drawn by its alt text"
+        );
+
+        let source = "| a. b | c |\n|---|---|\n| d. e | f |\n\nAfter. Text.";
+        let full = read(source).plain_text();
+        assert_eq!(plain_ranges(source, Some(0..4), &full), "");
+        assert_eq!(plain_ranges(source, Some(4..13), &full), "");
+        assert_eq!(plain_ranges(source, Some(0..36), &full), "a. b\tc\nd. e\tf");
+        assert_eq!(plain_ranges(source, Some(36..43), &full), "\n\nAfter.");
+        assert_eq!(plain_ranges(source, Some(43..49), &full), " Text.");
+    }
+
+    #[test]
+    fn a_whole_range_is_the_documents_plain_text() {
+        let source = "# Plan\n\nName: **Kumo**";
+        let full = read(source).plain_text();
+        assert_eq!(plain_ranges(source, Some(0..source.len()), &full), full);
+        assert_eq!(plain_ranges(source, Some(0..0), &full), "");
+    }
+
+    fn plain_ranges(source: &str, range: Option<Range<usize>>, full: &str) -> String {
+        range.map_or_else(String::new, |range| {
+            PlainRanges::default().text(source, &[range], full)
+        })
+    }
+
+    fn uncached_range(source: &str, range: Range<usize>, full: &str) -> String {
+        if range.is_empty() {
+            return String::new();
+        }
+        if range == (0..source.len()) {
+            return full.to_owned();
+        }
+        let prefixes = |streaming| {
+            let mut options = options();
+            options.streaming = streaming;
+            let parser = Parser::new().options(options).plugin(diagram::Finished);
+            [range.start, range.end].map(|at| {
+                parser
+                    .markdown(source.get(..at).unwrap_or_default())
+                    .plain_text()
+            })
+        };
+        let drawn = |[start, end]: &[String; 2]| {
+            let start = boundary_at(full, source, range.start, start)?;
+            let end = boundary_at(full, source, range.end, end)?;
+            (start <= end).then_some(start..end)
+        };
+        let written = prefixes(false);
+        let streaming = prefixes(true);
+        drawn(&written)
+            .or_else(|| {
+                written
+                    .iter()
+                    .zip(&streaming)
+                    .all(|(a, b)| letters(a).eq(letters(b)))
+                    .then(|| drawn(&streaming))
+                    .flatten()
+            })
+            .and_then(|range| full.get(range))
+            .unwrap_or_default()
+            .to_owned()
+    }
+
+    #[test]
+    fn cached_names_match_the_uncached_parser_on_random_reply_ranges() {
+        let fragments = [
+            "Hello 😀 世界 and **bold words**.",
+            "An *open mark and escaped \\*star",
+            "Some `code here` and **more**.",
+            "Before ![alt. text](img.png) after.",
+            "[link words](https://example.test) and [ref].",
+            "| a. b | c |\n| --- | --- |\n| d. e | f |",
+            "```mermaid\nflowchart LR\nA --> B\n```",
+            "[ref]: https://example.test",
+            "> Quoted\n> and continued.",
+            "End.\r\nNext &amp; \u{a0} word.",
+        ];
+        let mut seed = 48_u32;
+        let mut pick = |len| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            usize::try_from(seed >> 16).unwrap() % len
+        };
+        for n in 0..48 {
+            let mut parts = fragments.map(|_| "");
+            for (index, part) in parts.iter_mut().enumerate() {
+                *part = if n < fragments.len() {
+                    fragments[(index + n) % fragments.len()]
+                } else {
+                    fragments[pick(fragments.len())]
+                };
+            }
+            let source = parts.join("\n\n");
+            let full = read(&source).plain_text();
+            let cuts: Vec<_> = source
+                .char_indices()
+                .map(|(at, _)| at)
+                .chain([source.len()])
+                .collect();
+            let mut cache = PlainRanges::default();
+            let mut start = 0;
+            for _ in 0..20 {
+                let end = cuts[pick(cuts.len())];
+                let range = start.min(end)..start.max(end);
+                assert_eq!(
+                    cache.text(&source, std::slice::from_ref(&range), &full),
+                    uncached_range(&source, range.clone(), &full),
+                    "{range:?} of {source:?}"
+                );
+                start = end;
+            }
+        }
+    }
+
+    #[test]
+    fn cached_names_read_shared_edges_once_and_only_repair_when_needed() {
+        let source = "First. Second. Third.";
+        let full = read(source).plain_text();
+        let mut cache = PlainRanges::default();
+        assert_eq!(cache.text(source, &[0..6, 6..14], &full), "First. Second.");
+        assert_eq!(cache.parses(), (2, 0));
+        assert_eq!(
+            cache.text(source, &[6..14, 14..21], &full),
+            " Second. Third."
+        );
+        assert_eq!(cache.parses(), (3, 0));
+        assert_eq!(cache.text(source, &[0..6, 14..21], &full), "First. Third.");
+        assert_eq!(cache.parses(), (3, 0));
+
+        let source = "abc **def** xyz.";
+        let full = read(source).plain_text();
+        let mut cache = PlainRanges::default();
+        for _ in 0..2 {
+            assert_eq!(cache.text(source, &[0..8, 8..11], &full), "abc def");
+            assert_eq!(cache.parses(), (2, 2));
+        }
     }
 }

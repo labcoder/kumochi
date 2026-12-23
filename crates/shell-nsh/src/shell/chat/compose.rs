@@ -5,7 +5,9 @@
 use std::fmt;
 use std::time::Instant;
 
-use kumochi_protocol::message::{ControlToBrain, GestureId, RunId, RunOrigin, WorkingTask};
+use kumochi_protocol::message::{
+    ControlToBrain, ErrorKey, GestureId, RunId, RunOrigin, UserError, WorkingTask,
+};
 use kumochi_shell_core::attach;
 use kumochi_shell_core::escape::{self, MovingStop};
 use kumochi_shell_core::link::{InputFence, LinkEvent, Session};
@@ -13,7 +15,7 @@ use kumochi_shell_core::picker::Picker;
 use kumochi_shell_core::presence::typing::{self, Decision, ScreenCheck, Submission};
 use kumochi_shell_core::presenter::owner::{self, Port};
 use kumochi_shell_core::runs::{Runs, TaskReplacement};
-use kumochi_shell_core::strings::Text;
+use kumochi_shell_core::strings::{Strings, Text};
 
 use kumochi_shell_core::custody::{self, Heard, Offer, Pane, SlotKey, Source, Veto, Why};
 
@@ -134,8 +136,44 @@ pub(crate) struct Composer {
     pub(crate) slot: Option<(SlotKey, Pane)>,
     /// Why that slot holds an unsent item, shown with Restore.
     pub(crate) held: Option<Why>,
+    /// The brain's reason for turning that item down.
+    pub(crate) held_for: Option<ErrorKey>,
+    /// What to say of that slot's draft while it is words that came back, untouched.
+    pub(crate) given_back: Option<Said>,
+    pub(crate) drawing_notice: Option<Text>,
     /// That slot's image and the picture button; none where no image can be attached.
     pub(crate) image: Option<ImageShown>,
+}
+
+/// A line beside the box: the shell's own, or the brain's reason in the words of its error.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Said {
+    Text(Text),
+    Error(ErrorKey),
+}
+
+impl From<Text> for Said {
+    fn from(text: Text) -> Self {
+        Self::Text(text)
+    }
+}
+
+impl Said {
+    pub(crate) fn words(self, strings: &Strings) -> String {
+        match self {
+            Self::Text(text) => strings.get(text),
+            Self::Error(key) => strings.error(&key.into()),
+        }
+    }
+}
+
+/// `text` about words that are kept, then the brain's reason for turning them down.
+pub(crate) fn kept_line(strings: &Strings, text: Text, reason: Option<ErrorKey>) -> String {
+    let kept = strings.get(text);
+    match reason {
+        Some(key) => format!("{kept} {}", strings.error(&key.into())),
+        None => kept,
+    }
 }
 
 /// What ends the message box's second row.
@@ -208,6 +246,9 @@ impl fmt::Debug for Composer {
             .field("chip", &self.chip)
             .field("slot", &self.slot)
             .field("held", &self.held)
+            .field("held_for", &self.held_for)
+            .field("given_back", &self.given_back)
+            .field("drawing_notice", &self.drawing_notice)
             .field("image", &self.image)
             .finish()
     }
@@ -254,6 +295,8 @@ pub(super) struct Compose {
     /// The canned press waiting for its pair's `TextReady`, and once custody resumed it.
     pub(super) canned: Option<Canned>,
     pub(super) resumed: Option<(Canned, custody::Ticket)>,
+    /// The repeat a row holds back until the user sends its words on.
+    pub(super) repeat_line: Option<super::canned::RepeatLine>,
     /// Why the last Carry on wasn't sent, for the control that pressed it.
     pub(super) carried: Option<(Issuer, Text)>,
     /// The pair, turn and control of the newest Carry on sent, whose refusal says so.
@@ -536,7 +579,8 @@ impl Shell {
     pub(crate) fn compose_heard(&mut self, event: &LinkEvent) {
         match *event {
             LinkEvent::TextReady { generation } => {
-                (self.chat.0.borrow_mut()).box_heard(Some(Heard::Ready { pair: generation }));
+                let ready = Heard::Ready { pair: generation };
+                (self.chat.0.borrow_mut()).box_heard(Some(ready), None);
                 self.canned_resumed();
             }
             LinkEvent::RunState {
@@ -552,7 +596,7 @@ impl Shell {
             {
                 let heard = Runs::heard(generation, run, thread, phase, error.as_ref(), origin);
                 let mut m = self.chat.0.borrow_mut();
-                m.box_heard(heard);
+                m.box_heard(heard, error.as_ref().map(UserError::key));
                 if let Some(RunOrigin::Typed { turn }) = origin {
                     m.carry_on_named(generation, turn);
                 }
@@ -571,13 +615,14 @@ impl Shell {
                 // settles its ledger.
                 drop(m.runs.refused(turn, thread, reason.as_ref()));
                 m.carry_on_refused(generation, turn);
-                m.box_heard(Some(Heard::Refused {
+                let refused = Heard::Refused {
                     pair: generation,
                     turn,
                     target: thread,
-                }));
+                };
+                m.box_heard(Some(refused), reason.as_ref().map(UserError::key));
                 let pictured = (m.compose.pictured).take_if(|p| (p.0, p.1) == (generation, turn));
-                if let Some((_, _, editor)) = pictured {
+                if let Some((_, _, editor)) = pictured.filter(|_| reason.is_none()) {
                     let text = Text::TypedScreenFailed;
                     m.tell(super::boxed::BoxTold::Kept { editor, text });
                 }
@@ -616,8 +661,7 @@ impl Shell {
         if m.visit.is_none() {
             m.compose.picker = None;
         }
-        let open = self.open_session().map(|session| session.generation());
-        m.box_settle(open);
+        m.box_settle(self.session.as_ref().map(Session::generation));
         m.canned_settle();
     }
 
@@ -639,11 +683,27 @@ impl Shell {
             custody::Shown::Detail(slot) => Some(slot),
             custody::Shown::Overview => None,
         };
+        let drawing_notice = slot
+            .filter(|_| !m.runs.maintenance_connection())
+            .and_then(|slot| {
+                let thread = match slot {
+                    SlotKey::Kumo => m
+                        .threads
+                        .settings
+                        .as_ref()
+                        .map(|settings| settings.main_thread),
+                    SlotKey::Task(thread) => Some(thread),
+                    SlotKey::New(_) => None,
+                };
+                self.drawing_notice(thread)
+            });
         let image = slot.and_then(|slot| m.image_shown(slot, &backing));
-        let custody = &m.compose.boxes.custody;
-        let (slot, held) = (
-            slot.map(|slot| (slot, custody.pane())),
-            slot.and_then(|slot| custody.held(slot)),
+        let drafts = &m.compose.boxes;
+        let (slot, held, held_for, given_back) = (
+            slot.map(|slot| (slot, drafts.custody.pane())),
+            slot.and_then(|slot| drafts.custody.held(slot)),
+            slot.and_then(|slot| drafts.custody.held_for(slot)),
+            slot.and_then(|slot| drafts.given_back(slot)),
         );
         // Another task's run asks before it stops, so Send stays for it.
         let working = online && m.runs.working() && m.runs.hold_warning().is_none();
@@ -667,6 +727,9 @@ impl Shell {
             ),
             slot,
             held,
+            held_for,
+            given_back,
+            drawing_notice,
             image,
         };
         let told = std::mem::take(&mut m.compose.told);
@@ -690,6 +753,13 @@ impl Shell {
     pub(crate) fn box_slot_for_tests(&self) -> Option<(SlotKey, Pane)> {
         let m = self.chat.0.borrow();
         m.compose.shown.as_ref().and_then(|shown| shown.slot)
+    }
+
+    /// What the last composer says of the box's draft, and why its slot holds an unsent item.
+    pub(crate) fn box_says_for_tests(&self) -> (Option<Said>, Option<Why>) {
+        let m = self.chat.0.borrow();
+        let shown = m.compose.shown.as_ref().expect("the box shows");
+        (shown.given_back, shown.held)
     }
 
     /// Attaches an image to `slot` as its button will while `slot` shows and its model is `to`:

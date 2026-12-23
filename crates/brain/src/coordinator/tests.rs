@@ -30,6 +30,8 @@ mod draw_tool;
 mod drawing;
 #[path = "engine_tests.rs"]
 mod engines;
+#[path = "fallback_tests.rs"]
+mod fallback;
 #[path = "history_failure_tests.rs"]
 mod history_failure;
 #[path = "hold_tests.rs"]
@@ -213,6 +215,7 @@ fn built(run: RunId, attempt: u64, sources: &[ThreadId]) -> Input {
         },
         snapshot: None,
         result: Ok(Built {
+            left_out: false,
             request: request(),
             sources: sources.to_vec(),
         }),
@@ -405,8 +408,9 @@ fn a_turn_is_stored_before_the_engine_starts() {
                 run: R,
                 text: "  \n  Draw a cat\nplease".into(),
                 screen: None,
-                local_default: crate::config::DefaultIntent::Other,
+                local_default: crate::config::DefaultIntent::Unknown,
                 local: Err(crate::coordinator::model_unavailable()),
+                audience: crate::coordinator::Audience::Any,
                 replaced: None,
                 generation: None,
             }),
@@ -624,7 +628,7 @@ fn a_stop_before_the_turn_is_stored_ends_it_after_the_turn_and_the_engine_never_
             text: None,
             revealed: Some(Vec::new()),
             clear: None,
-            end: RunEnd::Interrupted(Interruption::Stop),
+            end: RunEnd::Interrupted(Interruption::StoppedUnsent),
         })]
     );
 }
@@ -657,8 +661,9 @@ fn a_new_turn_replaces_the_current_run_with_a_higher_id() {
                 run: RunId(11),
                 text: "again".into(),
                 screen: None,
-                local_default: crate::config::DefaultIntent::Other,
+                local_default: crate::config::DefaultIntent::Unknown,
                 local: Err(crate::coordinator::model_unavailable()),
+                audience: crate::coordinator::Audience::Any,
                 replaced: Some(WorkingTask { thread: T, run: R }),
                 generation: None,
             }),
@@ -873,8 +878,9 @@ fn a_failed_ending_is_reported_after_done_after_stop_and_after_a_replacement() {
                 run: RunId(11),
                 text: "again".into(),
                 screen: None,
-                local_default: crate::config::DefaultIntent::Other,
+                local_default: crate::config::DefaultIntent::Unknown,
                 local: Err(crate::coordinator::model_unavailable()),
+                audience: crate::coordinator::Audience::Any,
                 replaced: Some(WorkingTask { thread: T, run: R }),
                 generation: None,
             }),
@@ -1186,28 +1192,6 @@ fn a_deadline_after_done_leaves_the_finished_run_alone() {
     );
 }
 
-/// A turn carries whether the saved default named the local server, for the store to judge it by.
-#[test]
-fn a_turn_carries_the_saved_local_intent_to_the_store() {
-    let mut core = fresh();
-    core.local_default = crate::config::DefaultIntent::Local;
-    let effects = core
-        .handle(Input::Turn {
-            turn: 1,
-            thread: None,
-            text: "b".into(),
-        })
-        .expect("turn");
-    let carried: Vec<_> = effects
-        .iter()
-        .filter_map(|effect| match effect {
-            Effect::Store(StoreOp::BeginTurn { local_default, .. }) => Some(*local_default),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(carried, vec![crate::config::DefaultIntent::Local]);
-}
-
 /// A turn the store refused before keeping it fails with the store's reason.
 #[test]
 fn a_refused_turn_fails_with_its_reason() {
@@ -1315,8 +1299,9 @@ fn a_replacement_is_stored_and_started_only_after_the_runs_before_it() {
             run,
             text: text.into(),
             screen: None,
-            local_default: crate::config::DefaultIntent::Other,
+            local_default: crate::config::DefaultIntent::Unknown,
             local: Err(crate::coordinator::model_unavailable()),
+            audience: crate::coordinator::Audience::Any,
             replaced: replaced.map(|run| WorkingTask { thread: T, run }),
             generation: None,
         })
@@ -1397,7 +1382,7 @@ fn a_replacement_is_stored_and_started_only_after_the_runs_before_it() {
                 text: None,
                 revealed: Some(Vec::new()),
                 clear: None,
-                end: RunEnd::Interrupted(Interruption::Stop),
+                end: RunEnd::Interrupted(Interruption::StoppedUnsent),
             }),
             turn(c, "c", None),
         ]

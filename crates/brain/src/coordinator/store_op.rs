@@ -1,8 +1,8 @@
 //! What the core loop asks of the store thread, and the answer a failed write gets.
 
 use kumochi_protocol::message::{
-    Content, DataToShell, Deleted, EventId, HeldScreen, ModelChoice, PageOf, RunId, SceneId, Step,
-    ThreadId, ThreadTitle, UserError, WorkingTask,
+    Content, DataToShell, Deleted, EventId, HeldScreen, ModelChoice, PageOf, RunId, SceneId,
+    ScreenRecipient, Step, ThreadId, ThreadTitle, UserError, WorkingTask,
 };
 
 use std::{fmt, ops::Deref};
@@ -288,6 +288,18 @@ fn unspoken_chat_debug_redacts_text_and_bytes() {
 use super::{Input, MainChatStored};
 use crate::store::{Generation, RunEnd, SceneTarget, TitleSource};
 
+/// Who may answer a turn's words.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Audience {
+    /// Whichever model its thread has.
+    #[default]
+    Any,
+    /// Only the model on this computer, which they were written for.
+    Local,
+    /// That model, or this cloud one, which the user sent them on to by name.
+    SentOn(ScreenRecipient),
+}
+
 /// The local server a turn arrived under, with the identity it had then: a parked turn carries
 /// this, never the live server's later.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -298,9 +310,28 @@ pub struct LocalArrival {
     pub(crate) endpoint: crate::connections::local::endpoint::LoopbackEndpoint,
     /// The model it served when the turn arrived.
     pub(crate) model: kumochi_protocol::message::LocalModelId,
-    /// The turn's screen was taken for this server's model, which takes pictures, so a local
-    /// task's turn may keep it.
+    /// The turn's screen was taken for this server's model, which takes pictures, so a turn for
+    /// it may keep it.
     pub(crate) screen: bool,
+    /// Its model's context size; none until a run asks for one its list didn't give.
+    pub(crate) window: Option<crate::context::window::Window>,
+}
+
+impl LocalArrival {
+    /// Whether `other` is the same server: its tag, endpoint and model all. What a later check read
+    /// of its context or pictures doesn't make it another one.
+    pub(crate) fn same_server(&self, other: &Self) -> bool {
+        self.tag == other.tag && self.endpoint == other.endpoint && self.model == other.model
+    }
+
+    /// The choice that names it, as a default that stands in for none saved does.
+    pub(super) fn choice(&self) -> kumochi_protocol::message::ModelChoice {
+        kumochi_protocol::message::ModelChoice {
+            model: crate::connections::local::named(self.endpoint, &self.model).slug,
+            effort: kumochi_protocol::message::Effort::Low,
+            connection: kumochi_protocol::message::ConnectionKind::LocalChat,
+        }
+    }
 }
 
 /// A store operation: a bounded side read, or a write in one transaction.
@@ -371,10 +402,13 @@ pub enum StoreOp {
         text: Content,
         /// What a screen hold carried into the turn; `None` for every other turn.
         screen: Option<HeldScreen>,
-        /// Whether the saved default names the local server; the runtime sets it.
+        /// What a thread with no choice of its own follows; the runtime fills it in as the write
+        /// goes out, and one it left out refuses such a thread's turn.
         local_default: crate::config::DefaultIntent,
-        /// The local server when the turn arrived, which a local task must be bound to, or why none
-        /// was ready, which such a task's turn is refused with.
+        /// Who may answer it: refused if its route is another's.
+        audience: Audience,
+        /// The local server when the turn arrived, which a turn for a local model is stored for, or
+        /// why none was ready, which such a turn is refused with.
         local: Result<LocalArrival, UserError>,
         /// The run this turn's run replaced, and its thread, as the coordinator ended it.
         replaced: Option<kumochi_protocol::message::WorkingTask>,
@@ -392,6 +426,8 @@ pub enum StoreOp {
         repeats: (EventId, kumochi_protocol::message::RepeatHow),
         /// As [`StoreOp::BeginTurn`]'s.
         local_default: crate::config::DefaultIntent,
+        /// The cloud model the user sent the words on to, when it's named.
+        audience: Audience,
         /// The local server when the turn arrived, as [`StoreOp::BeginTurn`]'s.
         local: Result<LocalArrival, UserError>,
         /// As [`StoreOp::BeginTurn`]'s.
@@ -524,9 +560,17 @@ pub enum StoreOp {
         /// The model and effort, or `None` to inherit.
         choice: Option<ModelChoice>,
     },
-    /// Note the user's committed default model in Kumo's conversation; `DefaultModelNoted`
+    /// Note the user's committed default model in Kumo's conversation; `LineNoted`
     /// answers once it's stored.
     NoteDefaultModel(ModelChoice),
+    /// Say in this thread that older turns don't fit the context of the local model `run` answers
+    /// on, once until the thread's model changes; `LineNoted` answers once it's stored.
+    NoteOlderLeftOut {
+        /// The run's thread.
+        thread: ThreadId,
+        /// The run whose request left them out.
+        run: RunId,
+    },
     /// Read a thread's committed model choice on the page reader; `ModelRead` answers.
     ReadModel(super::ModelRead),
     /// A tool call's write and its ledger row, in one transaction; answered by `CallCommitted`.
@@ -572,6 +616,26 @@ pub enum StoreOp {
         /// The run.
         run: RunId,
     },
+    /// The first request carrying a run's words was granted to the cloud model the user sent them
+    /// on to, so the run is ordinary cloud history from here. A failed write leaves it local.
+    ReachedCloud {
+        /// The run.
+        run: RunId,
+        /// That model.
+        to: ScreenRecipient,
+    },
+    /// A run whose cloud model has nothing of an answer to give moves to a local server: from here
+    /// it's that server's alone. Answered by `FellBack`, and nothing is sent before.
+    FallBack {
+        /// Kumo's chat.
+        thread: ThreadId,
+        /// The run.
+        run: RunId,
+        /// The server.
+        local: LocalArrival,
+        /// What the chat says of it.
+        moved: crate::store::FellBack,
+    },
 }
 
 /// A summary's text. Its `Debug` shows only the length, so formatting a write never prints it.
@@ -585,6 +649,18 @@ impl fmt::Debug for SummaryText {
 }
 
 impl StoreOp {
+    /// The cloud model the user sent the words of the turn this begins on to, when it's named.
+    pub(super) fn sent_on(&self) -> Option<ScreenRecipient> {
+        match self {
+            Self::BeginTurn { audience, .. } | Self::BeginRepeat { audience, .. } => match audience
+            {
+                Audience::SentOn(to) => Some(to.clone()),
+                Audience::Any | Audience::Local => None,
+            },
+            _ => None,
+        }
+    }
+
     /// The run a write belongs to; page reads and clears have none.
     pub fn run(&self) -> Option<RunId> {
         match self {
@@ -620,6 +696,7 @@ impl StoreOp {
             | Self::StoreSummary { .. }
             | Self::SetModel { .. }
             | Self::NoteDefaultModel(_)
+            | Self::NoteOlderLeftOut { .. }
             | Self::ReadModel(_)
             | Self::Heard { .. }
             | Self::GrantScreen { .. }
@@ -628,7 +705,9 @@ impl StoreOp {
             | Self::WithdrawScreen { .. }
             | Self::RepairScreen { .. }
             | Self::CantSeeScreen { .. }
-            | Self::SentScreen { .. } => None,
+            | Self::SentScreen { .. }
+            | Self::ReachedCloud { .. }
+            | Self::FallBack { .. } => None,
         }
     }
 
@@ -701,6 +780,10 @@ impl StoreOp {
             | Self::CommitStep { run, .. }
             | Self::EndRun { run, .. } => Input::StoreFailed { run: *run },
             Self::RoundItems(round) => Input::StoreFailed { run: round.run },
+            Self::FallBack { run, .. } => Input::FellBack {
+                run: *run,
+                stored: false,
+            },
             Self::ClearScenes { scenes } => Input::ScenesCleared {
                 scenes: scenes.clone(),
                 ok: false,
@@ -755,7 +838,9 @@ impl StoreOp {
             | Self::RepairScreen { .. }
             | Self::CantSeeScreen { .. }
             | Self::SentScreen { .. }
-            | Self::NoteDefaultModel(_) => return None,
+            | Self::ReachedCloud { .. }
+            | Self::NoteDefaultModel(_)
+            | Self::NoteOlderLeftOut { .. } => return None,
         })
     }
 }

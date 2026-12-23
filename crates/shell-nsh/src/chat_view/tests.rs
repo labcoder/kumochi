@@ -44,6 +44,42 @@ use kumochi_shell_core::threads::chat::Connected;
 
 const MAIN: ThreadId = ThreadId(2);
 
+fn unspoken_bits(ids: &[u32]) -> [u64; kumochi_shell_core::speaker::SEGMENT_WORDS] {
+    let mut bits = [0; kumochi_shell_core::speaker::SEGMENT_WORDS];
+    for &id in ids {
+        let id = usize::try_from(id).expect("test segment id");
+        bits[id / 64] |= 1_u64 << (id % 64);
+    }
+    bits
+}
+
+fn kumo_names(m: &Mounted) -> Vec<String> {
+    let mut names: Vec<String> = m
+        .props
+        .values()
+        .filter(|p| !p.accessibility.hidden)
+        .filter_map(|p| p.accessibility.label.as_deref())
+        .filter(|label| label.starts_with("Kumo: "))
+        .map(str::to_owned)
+        .collect();
+    names.sort();
+    names
+}
+
+fn writing_name(m: &Mounted, id: NodeId) -> Option<Arc<str>> {
+    let append = &m.props[&id].accessibility;
+    assert!(
+        append.hidden,
+        "the append label is not exposed independently"
+    );
+    assert_eq!(
+        kumo_names(m),
+        [append.label.as_deref().expect("the cached append name")],
+        "only the grouped Text exposes the live name"
+    );
+    append.label.clone()
+}
+
 enum Change {
     Publish,
     Active(bool),
@@ -90,7 +126,7 @@ fn fixture_list(
 ) -> impl IntoElement {
     let visit = signal(None::<Visit>);
     effect(move || visit.set(active().then(|| Visit::new(host))));
-    content(
+    let (history, recovery) = content(
         conversation,
         field,
         active,
@@ -99,11 +135,15 @@ fn fixture_list(
             inputs.try_send(input).expect("mounted input receiver");
         },
         move || connections.set(connections.get() + 1),
-        Moves {
-            manage_usage: computed(|| true),
-            pick_model: computed(move || picks.get()),
-        },
-    )
+        (
+            Moves {
+                manage_usage: computed(|| true),
+                pick_model: computed(move || picks.get()),
+            },
+            || false,
+        ),
+    );
+    view().size_full().flex_col().child(history).child(recovery)
 }
 
 impl Component for App {
@@ -214,6 +254,15 @@ fn request(threads: &mut Threads, expected: &PageOf) -> u32 {
 
 fn reply(threads: &mut Threads, expected: &PageOf, ids: RangeInclusive<u64>, next: Option<u64>) {
     let request = request(threads, expected);
+    receive_history(threads, request, ids, next);
+}
+
+fn receive_history(
+    threads: &mut Threads,
+    request: u32,
+    ids: RangeInclusive<u64>,
+    next: Option<u64>,
+) {
     threads.receive(
         DataToShell::Page {
             request,
@@ -991,6 +1040,782 @@ fn a_writing_reply_mounts_every_body_revision_but_names_it_on_the_accessibility_
     assert!(named(&mounted, "First reply 🙂 immediately"));
 }
 
+/// While speech paces a reply, its reveals change the text but not the name a screen reader
+/// reads, even when the reveal completes the text; once speech opens the run, the whole text is
+/// named again. An ordinary gap between segments doesn't count as a skip.
+#[test]
+fn a_paced_reply_is_not_announced_until_speech_opens_it() {
+    use kumochi_protocol::message::SegmentId;
+    use kumochi_shell_core::speaker::Frontier;
+
+    let clock = nsh_core::time::Clock::manual(SystemTime::UNIX_EPOCH);
+    let _time = clock.enter();
+    let mut mounted = Mounted::new(0);
+    mounted.chat.fixture_update(|threads, _| {
+        reply(threads, &older(None), 997..=999, None);
+    });
+    let run = RunId(7);
+    mounted.chat.fixture_update(|_, runs| {
+        runs.apply_state(run, MAIN, Phase::Answering, None);
+        for message in [
+            DataToShell::ReplySpeech { run, spoken: true },
+            DataToShell::AssistantText {
+                run,
+                delta: "One. Two.".into(),
+            },
+            DataToShell::ReplySegment {
+                run,
+                segment: SegmentId(0),
+                text_end: 5,
+            },
+            DataToShell::ReplySegment {
+                run,
+                segment: SegmentId(1),
+                text_end: 9,
+            },
+        ] {
+            runs.apply_data(message, 1);
+        }
+    });
+    mounted.change(Change::Publish);
+    let id = mounted
+        .props
+        .iter()
+        .find_map(|(&id, p)| {
+            p.native_id
+                .as_deref()
+                .filter(|tag| tag.starts_with("nsh:append:"))
+                .map(|_| id)
+        })
+        .expect("the live text is mounted");
+    let name = |m: &Mounted| writing_name(m, id);
+    let frontier = |m: &mut Mounted,
+                    started: Option<u32>,
+                    finished: Option<u32>,
+                    silent: bool,
+                    unspoken: &[u32]| {
+        m.chat.fixture_update(|_, runs| {
+            runs.frontier(
+                Frontier {
+                    run,
+                    started: started.map(SegmentId),
+                    finished: finished.map(SegmentId),
+                    silent,
+                    heard: false,
+                    unspoken: unspoken_bits(unspoken),
+                },
+                Instant::now(),
+            );
+        });
+        m.change(Change::Publish);
+        clock.advance_to(clock.now() + Duration::from_millis(500));
+        m.flush(Frames::Hold);
+    };
+    assert_eq!(name(&mounted), Some("Kumo: ".into()));
+    frontier(&mut mounted, Some(0), None, false, &[]);
+    assert_eq!(&mounted.text[&id].text, "One. \u{fffc}");
+    assert_eq!(
+        name(&mounted),
+        Some("Kumo: ".into()),
+        "a paced reveal is not announced"
+    );
+    frontier(&mut mounted, Some(0), Some(0), false, &[]);
+    assert_eq!(
+        name(&mounted),
+        Some("Kumo: ".into()),
+        "an ordinary gap between segments isn't a skip"
+    );
+    frontier(&mut mounted, Some(1), Some(0), false, &[]);
+    assert_eq!(&mounted.text[&id].text, "One. Two.\u{fffc}");
+    assert_eq!(
+        name(&mounted),
+        Some("Kumo: ".into()),
+        "a reveal that completes the text is still not announced"
+    );
+    frontier(&mut mounted, Some(1), Some(1), false, &[0]);
+    assert_eq!(
+        name(&mounted),
+        Some("Kumo: One. ".into()),
+        "only the segment with no audio is named"
+    );
+    frontier(&mut mounted, None, None, true, &[]);
+    assert_eq!(
+        name(&mounted),
+        Some("Kumo: One. Two.".into()),
+        "the whole reply is named once speech opens it"
+    );
+}
+
+/// A part of the reply speech already paced names as the live row does: quiet while pacing
+/// hides it, and its shown text once speech opens the run. A stored part (one before a work
+/// row) is named by its own shown text, not by its paced rich document.
+#[test]
+fn a_stored_part_is_named_by_what_was_shown() {
+    use kumochi_protocol::message::{SegmentId, Tool, Work};
+    use kumochi_shell_core::speaker::Frontier;
+
+    let clock = nsh_core::time::Clock::manual(SystemTime::UNIX_EPOCH);
+    let _time = clock.enter();
+    let mut mounted = Mounted::new(0);
+    mounted.chat.fixture_update(|threads, _| {
+        reply(threads, &older(None), 997..=999, None);
+    });
+    let run = RunId(7);
+    mounted.chat.fixture_update(|_, runs| {
+        runs.apply_state(run, MAIN, Phase::Answering, None);
+        for message in [
+            DataToShell::ReplySpeech { run, spoken: true },
+            DataToShell::AssistantText {
+                run,
+                delta: "First. ".into(),
+            },
+            DataToShell::ReplySegment {
+                run,
+                segment: SegmentId(0),
+                text_end: 7,
+            },
+            DataToShell::Work {
+                run,
+                work: Work::CallStarted {
+                    call: 0,
+                    tool: Tool::Draw,
+                },
+            },
+            DataToShell::AssistantText {
+                run,
+                delta: "Second.".into(),
+            },
+            DataToShell::ReplySegment {
+                run,
+                segment: SegmentId(1),
+                text_end: 14,
+            },
+        ] {
+            runs.apply_data(message, 1);
+        }
+    });
+    mounted.change(Change::Publish);
+    mounted.flush(Frames::Hold);
+    let frontier = |m: &mut Mounted,
+                    started: Option<u32>,
+                    finished: Option<u32>,
+                    silent: bool,
+                    unspoken: &[u32]| {
+        m.chat.fixture_update(|_, runs| {
+            runs.frontier(
+                Frontier {
+                    run,
+                    started: started.map(SegmentId),
+                    finished: finished.map(SegmentId),
+                    silent,
+                    heard: false,
+                    unspoken: unspoken_bits(unspoken),
+                },
+                Instant::now(),
+            );
+        });
+        m.change(Change::Publish);
+        clock.advance_to(clock.now() + Duration::from_millis(500));
+        m.flush(Frames::Hold);
+    };
+    frontier(&mut mounted, Some(0), None, false, &[]);
+    assert_eq!(
+        kumo_names(&mounted),
+        ["Kumo: "],
+        "the stored part holds at the speaker while the live part has no text yet"
+    );
+    frontier(&mut mounted, Some(1), Some(0), false, &[]);
+    assert_eq!(
+        kumo_names(&mounted),
+        ["Kumo: ", "Kumo: "],
+        "every part holds at the speaker even with the whole reply shown"
+    );
+    frontier(&mut mounted, Some(1), Some(1), false, &[0]);
+    assert_eq!(
+        kumo_names(&mounted),
+        ["Kumo: ", "Kumo: First."],
+        "only the stored part with no audio is named"
+    );
+    frontier(&mut mounted, None, None, true, &[]);
+    assert_eq!(
+        kumo_names(&mounted),
+        ["Kumo: First.", "Kumo: Second."],
+        "opening the run names each part by its whole text"
+    );
+}
+
+/// A stored part of the paced reply is named by its drawn text, not its Markdown source, when
+/// its segment had no audio. The live part stays at the speaker.
+#[test]
+fn a_silent_stored_part_is_named_by_its_drawn_text() {
+    use kumochi_protocol::message::{SegmentId, Tool, Work};
+    use kumochi_shell_core::speaker::Frontier;
+
+    let clock = nsh_core::time::Clock::manual(SystemTime::UNIX_EPOCH);
+    let _time = clock.enter();
+    let mut mounted = Mounted::new(0);
+    mounted.chat.fixture_update(|threads, _| {
+        reply(threads, &older(None), 997..=999, None);
+    });
+    let run = RunId(7);
+    mounted.chat.fixture_update(|_, runs| {
+        runs.apply_state(run, MAIN, Phase::Answering, None);
+        for message in [
+            DataToShell::ReplySpeech { run, spoken: true },
+            DataToShell::AssistantText {
+                run,
+                delta: "**First.** ".into(),
+            },
+            DataToShell::ReplySegment {
+                run,
+                segment: SegmentId(0),
+                text_end: 11,
+            },
+            DataToShell::Work {
+                run,
+                work: Work::CallStarted {
+                    call: 0,
+                    tool: Tool::Draw,
+                },
+            },
+            DataToShell::AssistantText {
+                run,
+                delta: "Second.".into(),
+            },
+            DataToShell::ReplySegment {
+                run,
+                segment: SegmentId(1),
+                text_end: 18,
+            },
+        ] {
+            runs.apply_data(message, 1);
+        }
+    });
+    mounted.change(Change::Publish);
+    mounted.flush(Frames::Hold);
+    let frontier = |m: &mut Mounted,
+                    started: Option<u32>,
+                    finished: Option<u32>,
+                    silent: bool,
+                    unspoken: &[u32]| {
+        m.chat.fixture_update(|_, runs| {
+            runs.frontier(
+                Frontier {
+                    run,
+                    started: started.map(SegmentId),
+                    finished: finished.map(SegmentId),
+                    silent,
+                    heard: false,
+                    unspoken: unspoken_bits(unspoken),
+                },
+                Instant::now(),
+            );
+        });
+        m.change(Change::Publish);
+        clock.advance_to(clock.now() + Duration::from_millis(500));
+        m.flush(Frames::Hold);
+    };
+    frontier(&mut mounted, Some(1), Some(1), false, &[0]);
+    assert_eq!(
+        kumo_names(&mounted),
+        ["Kumo: ", "Kumo: First."],
+        "the stored part names its drawn words, without the marks"
+    );
+    frontier(&mut mounted, None, None, true, &[]);
+    assert_eq!(
+        kumo_names(&mounted),
+        ["Kumo: First.", "Kumo: Second."],
+        "opening the run names each part"
+    );
+
+    mounted.chat.fixture_update(|_, runs| {
+        runs.apply_state(run, MAIN, Phase::Done, None);
+    });
+    mounted.change(Change::Publish);
+    mounted.key("ArrowUp");
+    assert_eq!(mounted.selected_message(), "Kumo: Second.");
+    mounted.chat.fixture_update(|_, runs| {
+        runs.apply_data(
+            DataToShell::AssistantText {
+                run,
+                delta: " **At last.**".into(),
+            },
+            1,
+        );
+    });
+    mounted.change(Change::Publish);
+    assert!(mounted.words().contains(&"Second. At last."));
+    assert_eq!(mounted.selected_message(), "Kumo: Second. At last.");
+    mounted.key("ArrowUp");
+    assert_eq!(mounted.selected_message(), "Kumo: First.");
+}
+
+/// A stored part with both spoken and unspoken segments names only the unspoken drawn words,
+/// even when a mark spans the boundary.
+#[test]
+fn a_mixed_stored_part_names_only_its_unspoken_drawn_text() {
+    use kumochi_protocol::message::{SegmentId, Tool, Work};
+    use kumochi_shell_core::speaker::Frontier;
+
+    let clock = nsh_core::time::Clock::manual(SystemTime::UNIX_EPOCH);
+    let _time = clock.enter();
+    let mut mounted = Mounted::new(0);
+    mounted.chat.fixture_update(|threads, _| {
+        reply(threads, &older(None), 997..=999, None);
+    });
+    let run = RunId(7);
+    mounted.chat.fixture_update(|_, runs| {
+        runs.apply_state(run, MAIN, Phase::Answering, None);
+        for message in [
+            DataToShell::ReplySpeech { run, spoken: true },
+            DataToShell::AssistantText {
+                run,
+                delta: "First. **Second. Third.**".into(),
+            },
+            DataToShell::ReplySegment {
+                run,
+                segment: SegmentId(0),
+                text_end: 7,
+            },
+            DataToShell::ReplySegment {
+                run,
+                segment: SegmentId(1),
+                text_end: 17,
+            },
+            DataToShell::Work {
+                run,
+                work: Work::CallStarted {
+                    call: 0,
+                    tool: Tool::Draw,
+                },
+            },
+            DataToShell::AssistantText {
+                run,
+                delta: "Fourth.".into(),
+            },
+            DataToShell::ReplySegment {
+                run,
+                segment: SegmentId(2),
+                text_end: 31,
+            },
+        ] {
+            runs.apply_data(message, 1);
+        }
+    });
+    mounted.change(Change::Publish);
+    mounted.flush(Frames::Hold);
+    let frontier = |m: &mut Mounted, unspoken: &[u32]| {
+        m.chat.fixture_update(|_, runs| {
+            runs.frontier(
+                Frontier {
+                    run,
+                    started: Some(SegmentId(2)),
+                    finished: Some(SegmentId(2)),
+                    silent: false,
+                    heard: false,
+                    unspoken: unspoken_bits(unspoken),
+                },
+                Instant::now(),
+            );
+        });
+        m.change(Change::Publish);
+        clock.advance_to(clock.now() + Duration::from_millis(500));
+        m.flush(Frames::Hold);
+    };
+    frontier(&mut mounted, &[1]);
+    assert_eq!(
+        kumo_names(&mounted),
+        ["Kumo: ", "Kumo: Second. "],
+        "only the unspoken sentence is named, with its mark applied"
+    );
+    frontier(&mut mounted, &[0, 1]);
+    assert_eq!(
+        kumo_names(&mounted),
+        ["Kumo: ", "Kumo: First. Second. "],
+        "a silent-bit change updates the same part without more text"
+    );
+    mounted.chat.disconnected();
+    mounted.change(Change::Publish);
+    assert_eq!(kumo_names(&mounted), Vec::<String>::new());
+}
+
+/// A silent segment keeps its text in the name when later speech starts, and a later silent
+/// segment adds only its own text. An ordinary gap changes nothing.
+#[test]
+fn a_coalesced_skip_does_not_reannounce_later_speech() {
+    use kumochi_protocol::message::SegmentId;
+    use kumochi_shell_core::speaker::Frontier;
+
+    let clock = nsh_core::time::Clock::manual(SystemTime::UNIX_EPOCH);
+    let _time = clock.enter();
+    let mut mounted = Mounted::new(0);
+    mounted.chat.fixture_update(|threads, _| {
+        reply(threads, &older(None), 997..=999, None);
+    });
+    let run = RunId(7);
+    mounted.chat.fixture_update(|_, runs| {
+        runs.apply_state(run, MAIN, Phase::Answering, None);
+        for message in [
+            DataToShell::ReplySpeech { run, spoken: true },
+            DataToShell::AssistantText {
+                run,
+                delta: "One. Two. Three.".into(),
+            },
+            DataToShell::ReplySegment {
+                run,
+                segment: SegmentId(0),
+                text_end: 5,
+            },
+            DataToShell::ReplySegment {
+                run,
+                segment: SegmentId(1),
+                text_end: 10,
+            },
+            DataToShell::ReplySegment {
+                run,
+                segment: SegmentId(2),
+                text_end: 16,
+            },
+        ] {
+            runs.apply_data(message, 1);
+        }
+    });
+    mounted.change(Change::Publish);
+    let id = mounted
+        .props
+        .iter()
+        .find_map(|(&id, p)| {
+            p.native_id
+                .as_deref()
+                .filter(|tag| tag.starts_with("nsh:append:"))
+                .map(|_| id)
+        })
+        .expect("the live text is mounted");
+    let name = |m: &Mounted| writing_name(m, id);
+    let frontier = |m: &mut Mounted, started: u32, finished: u32, unspoken: &[u32]| {
+        m.chat.fixture_update(|_, runs| {
+            runs.frontier(
+                Frontier {
+                    run,
+                    started: Some(SegmentId(started)),
+                    finished: Some(SegmentId(finished)),
+                    silent: false,
+                    heard: false,
+                    unspoken: unspoken_bits(unspoken),
+                },
+                Instant::now(),
+            );
+        });
+        m.change(Change::Publish);
+        clock.advance_to(clock.now() + Duration::from_millis(500));
+        m.flush(Frames::Hold);
+    };
+    frontier(&mut mounted, 1, 1, &[0]);
+    assert_eq!(name(&mounted), Some("Kumo: One. ".into()));
+    frontier(&mut mounted, 1, 1, &[0]);
+    assert_eq!(
+        name(&mounted),
+        Some("Kumo: One. ".into()),
+        "an ordinary gap changes nothing"
+    );
+    frontier(&mut mounted, 1, 2, &[0, 2]);
+    assert_eq!(&mounted.text[&id].text, "One. Two. Three.\u{fffc}");
+    assert_eq!(
+        name(&mounted),
+        Some("Kumo: One. Three.".into()),
+        "a later silent segment adds only its own text"
+    );
+}
+
+/// `RunEnd` before the shell polls the frontier opens the run, so the whole reply is named and a
+/// later frontier cannot hide it again.
+#[test]
+fn an_end_before_the_frontier_poll_names_the_whole_reply() {
+    use kumochi_protocol::message::SegmentId;
+    use kumochi_shell_core::speaker::Frontier;
+
+    let clock = nsh_core::time::Clock::manual(SystemTime::UNIX_EPOCH);
+    let _time = clock.enter();
+    let mut mounted = Mounted::new(0);
+    mounted.chat.fixture_update(|threads, _| {
+        reply(threads, &older(None), 997..=999, None);
+    });
+    let run = RunId(7);
+    mounted.chat.fixture_update(|_, runs| {
+        runs.apply_state(run, MAIN, Phase::Answering, None);
+        for message in [
+            DataToShell::ReplySpeech { run, spoken: true },
+            DataToShell::AssistantText {
+                run,
+                delta: "One. Two.".into(),
+            },
+            DataToShell::ReplySegment {
+                run,
+                segment: SegmentId(0),
+                text_end: 5,
+            },
+            DataToShell::ReplySegment {
+                run,
+                segment: SegmentId(1),
+                text_end: 9,
+            },
+            DataToShell::RunEnd { run },
+        ] {
+            runs.apply_data(message, 1);
+        }
+    });
+    mounted.change(Change::Publish);
+    mounted.flush(Frames::Hold);
+    mounted.chat.fixture_update(|_, runs| {
+        runs.frontier(
+            Frontier {
+                run,
+                started: Some(SegmentId(1)),
+                finished: Some(SegmentId(1)),
+                silent: false,
+                heard: false,
+                unspoken: unspoken_bits(&[0, 1]),
+            },
+            Instant::now(),
+        );
+    });
+    mounted.change(Change::Publish);
+    clock.advance_to(clock.now() + Duration::from_millis(500));
+    mounted.flush(Frames::Hold);
+    let names = kumo_names(&mounted);
+    assert_eq!(names, ["Kumo: One. Two."]);
+}
+
+/// A stored history reply keeps its own drawn name while a live reply is paced; only the live
+/// rows follow the unspoken ranges.
+#[test]
+fn a_history_reply_keeps_its_drawn_name_while_a_live_reply_is_paced() {
+    use kumochi_protocol::message::SegmentId;
+    use kumochi_shell_core::speaker::Frontier;
+
+    let clock = nsh_core::time::Clock::manual(SystemTime::UNIX_EPOCH);
+    let _time = clock.enter();
+    let mut mounted = Mounted::new(0);
+    mounted.chat.fixture_update(|threads, _| {
+        let request = request(threads, &older(None));
+        threads.receive(
+            DataToShell::Page {
+                request,
+                thread: MAIN,
+                events: vec![PageEvent {
+                    id: EventId(1000),
+                    created_ms: 0,
+                    run: None,
+                    kind: PageEventKind::AssistantText,
+                    text: "**Old.**".into(),
+                    cut: false,
+                }],
+                next: None,
+            },
+            1,
+        );
+    });
+    let run = RunId(7);
+    mounted.chat.fixture_update(|_, runs| {
+        runs.apply_state(run, MAIN, Phase::Answering, None);
+        for message in [
+            DataToShell::ReplySpeech { run, spoken: true },
+            DataToShell::AssistantText {
+                run,
+                delta: "One. Two.".into(),
+            },
+            DataToShell::ReplySegment {
+                run,
+                segment: SegmentId(0),
+                text_end: 5,
+            },
+            DataToShell::ReplySegment {
+                run,
+                segment: SegmentId(1),
+                text_end: 9,
+            },
+        ] {
+            runs.apply_data(message, 1);
+        }
+    });
+    mounted.change(Change::Publish);
+    mounted.flush(Frames::Hold);
+    mounted.chat.fixture_update(|_, runs| {
+        runs.frontier(
+            Frontier {
+                run,
+                started: Some(SegmentId(1)),
+                finished: Some(SegmentId(1)),
+                silent: false,
+                heard: false,
+                unspoken: unspoken_bits(&[0]),
+            },
+            Instant::now(),
+        );
+    });
+    mounted.change(Change::Publish);
+    clock.advance_to(clock.now() + Duration::from_millis(500));
+    mounted.flush(Frames::Hold);
+    assert_eq!(
+        kumo_names(&mounted),
+        ["Kumo: Old.", "Kumo: One. "],
+        "history keeps its drawn name and the live row names only its silent segment"
+    );
+}
+
+/// A segment that finishes without starting had no audio, so the voice never says its text:
+/// the name gives the shown text back while the run stays paced. An ordinary gap doesn't.
+#[test]
+fn a_silent_segment_names_its_shown_text() {
+    use kumochi_protocol::message::SegmentId;
+    use kumochi_shell_core::speaker::Frontier;
+
+    let clock = nsh_core::time::Clock::manual(SystemTime::UNIX_EPOCH);
+    let _time = clock.enter();
+    let mut mounted = Mounted::new(0);
+    mounted.chat.fixture_update(|threads, _| {
+        reply(threads, &older(None), 997..=999, None);
+    });
+    let run = RunId(7);
+    mounted.chat.fixture_update(|_, runs| {
+        runs.apply_state(run, MAIN, Phase::Answering, None);
+        for message in [
+            DataToShell::ReplySpeech { run, spoken: true },
+            DataToShell::AssistantText {
+                run,
+                delta: "One. Two.".into(),
+            },
+            DataToShell::ReplySegment {
+                run,
+                segment: SegmentId(0),
+                text_end: 5,
+            },
+            DataToShell::ReplySegment {
+                run,
+                segment: SegmentId(1),
+                text_end: 9,
+            },
+        ] {
+            runs.apply_data(message, 1);
+        }
+    });
+    mounted.change(Change::Publish);
+    mounted.flush(Frames::Hold);
+    let id = mounted
+        .props
+        .iter()
+        .find_map(|(&id, p)| {
+            p.native_id
+                .as_deref()
+                .filter(|tag| tag.starts_with("nsh:append:"))
+                .map(|_| id)
+        })
+        .expect("the live text is mounted");
+    let state = |m: &Mounted| {
+        m.chat.read(|_, _, shown| {
+            let shown = shown.expect("the run shows");
+            (
+                shown.pacing.paced(),
+                shown.pacing.unspoken().collect::<Vec<_>>(),
+                m.props[&id].accessibility.label.clone(),
+            )
+        })
+    };
+    let frontier =
+        |m: &mut Mounted, started: Option<u32>, finished: Option<u32>, unspoken: &[u32]| {
+            m.chat.fixture_update(|_, runs| {
+                runs.frontier(
+                    Frontier {
+                        run,
+                        started: started.map(SegmentId),
+                        finished: finished.map(SegmentId),
+                        silent: false,
+                        heard: false,
+                        unspoken: unspoken_bits(unspoken),
+                    },
+                    Instant::now(),
+                );
+            });
+            m.change(Change::Publish);
+            clock.advance_to(clock.now() + Duration::from_millis(500));
+            m.flush(Frames::Hold);
+        };
+    frontier(&mut mounted, Some(0), Some(0), &[]);
+    assert_eq!(
+        state(&mounted),
+        (true, vec![], Some("Kumo: ".into())),
+        "an ordinary gap between segments isn't a skip"
+    );
+    frontier(&mut mounted, Some(0), Some(1), &[1]);
+    assert_eq!(&mounted.text[&id].text, "One. Two.\u{fffc}");
+    assert_eq!(
+        state(&mounted),
+        (
+            true,
+            std::iter::once(5..9).collect::<Vec<_>>(),
+            Some("Kumo: Two.".into())
+        ),
+        "only the segment with no audio gives its text back, still paced"
+    );
+}
+
+#[test]
+fn a_paced_drawing_line_names_only_the_silent_text_on_the_grouped_row() {
+    use kumochi_protocol::message::SegmentId;
+    use kumochi_shell_core::speaker::Frontier;
+
+    let mut mounted = Mounted::new(0);
+    let run = RunId(7);
+    let line = format!("{}é", "猫".repeat(341));
+    mounted.chat.fixture_update(|threads, runs| {
+        reply(threads, &older(None), 997..=999, None);
+        runs.apply_state(run, MAIN, Phase::Answering, None);
+        for message in [
+            DataToShell::ReplySpeech { run, spoken: true },
+            DataToShell::AssistantText {
+                run,
+                delta: line.clone().into(),
+            },
+            DataToShell::ReplyUnsegmented {
+                run,
+                text_start: 0,
+                text_end: 1025,
+            },
+            DataToShell::AssistantText {
+                run,
+                delta: "\n\nGo.".into(),
+            },
+            DataToShell::ReplySegment {
+                run,
+                segment: SegmentId(0),
+                text_end: 1030,
+            },
+        ] {
+            runs.apply_data(message, 1);
+        }
+        runs.frontier(
+            Frontier {
+                run,
+                started: Some(SegmentId(0)),
+                finished: Some(SegmentId(0)),
+                silent: false,
+                heard: true,
+                unspoken: unspoken_bits(&[]),
+            },
+            Instant::now(),
+        );
+    });
+    mounted.change(Change::Publish);
+    mounted.flush(Frames::Hold);
+
+    mounted.chat.read(|_, _, shown| {
+        let shown = shown.expect("the reply is shown");
+        assert!(shown.pacing.paced());
+        assert_eq!(shown.part(0).0, format!("{line}\n\nGo."));
+    });
+    assert_eq!(kumo_names(&mounted), [format!("Kumo: {line}")]);
+}
+
 #[test]
 fn day_labels_follow_the_local_date_across_midnight() {
     let noon = SystemTime::UNIX_EPOCH + Duration::from_hours(12);
@@ -1458,18 +2283,21 @@ impl ScrollHost for ThumbHost {
     fn start_ticking(&self) {}
 }
 
-fn hold_thumb_at_end(m: &mut Mounted) -> ThumbHost {
-    m.scroll(m.end() - 120.0);
-    m.reading(HistoryEdge::Inside);
-    let sample = m.physical_sample();
+fn scroll_host(sample: &ReaderScrollEvent) -> ThumbHost {
     let mut state = ScrollState::default();
     state.content = sample.content_size;
     state.y = sample.offset.y;
     state.indicator = true;
-    let thumb = ThumbHost {
+    ThumbHost {
         state: RefCell::new(state),
         viewport: sample.size,
-    };
+    }
+}
+
+fn hold_thumb_at_end(m: &mut Mounted) -> ThumbHost {
+    m.scroll(m.end() - 120.0);
+    m.reading(HistoryEdge::Inside);
+    let thumb = scroll_host(&m.physical_sample());
     scroll::thumb_begin(&thumb);
     scroll::thumb_move(&thumb, point(px(0.0), px(20.0)));
     let end = thumb.state.borrow().y.0;
@@ -2159,6 +2987,114 @@ fn page_down_walks_an_evicted_edge_but_follows_at_the_true_end() {
         );
     });
     assert_eq!(m.button("Latest ↓"), None);
+}
+
+fn apply_reader_inputs(m: &mut Mounted) {
+    m.settle();
+    while let Ok(input) = m.inputs.try_recv() {
+        m.chat.fixture_input(&input);
+    }
+}
+
+#[test]
+fn wheel_can_request_older_history_when_the_edge_arrives_before_its_geometry() {
+    let mut m = Mounted::new(1);
+    m.scroll(0.0);
+    apply_reader_inputs(&mut m);
+    let mut in_flight = 0;
+    m.chat
+        .fixture_update(|threads, _| in_flight = request(threads, &older(Some(201))));
+    m.change(Change::Publish);
+    m.chat
+        .fixture_update(|threads, _| receive_history(threads, in_flight, 151..=200, Some(151)));
+    m.change(Change::Publish);
+    assert_eq!(m.window(), (151, 250));
+
+    let wheel = scroll_host(&m.physical_sample());
+    scroll::wheel(&wheel, point(px(0.0), px(-20_000.0)));
+    let clamp = wheel.state.borrow().y;
+    assert_eq!(clamp, px(0.0), "the wheel reached the top");
+    let mut sample = m.sample_to(clamp.0);
+    assert!(sample.delta.y.0 < 0.0, "wheel crosses newly loaded history");
+    sample.geometry_available = false;
+    m.native_reader(sample);
+    apply_reader_inputs(&mut m);
+    scroll::wheel(&wheel, point(px(0.0), px(-110.0)));
+    assert_eq!(
+        wheel.state.borrow().y,
+        clamp,
+        "no new native motion at the clamp"
+    );
+    m.chat.fixture_update(|threads, _| {
+        let _ = request(threads, &older(Some(151)));
+    });
+}
+
+#[test]
+fn thumb_can_request_newer_history_at_a_clamp_without_current_geometry() {
+    let mut m = Mounted::new(4);
+    m.chat.fixture_update(|threads, _| {
+        threads.older_events();
+        reply(threads, &older(Some(51)), 50..=50, Some(50));
+    });
+    m.change(Change::Publish);
+    assert_eq!(m.window(), (50, 249), "the newest message was evicted");
+    m.scroll(m.end() - 400.0);
+    apply_reader_inputs(&mut m);
+    let thumb = scroll_host(&m.physical_sample());
+    scroll::thumb_begin(&thumb);
+    scroll::thumb_move(&thumb, point(px(0.0), px(240.0)));
+    let clamp = thumb.state.borrow().y;
+    assert!((clamp.0 - m.end()).abs() < 1.0, "the thumb reached the end");
+    let mut sample = m.sample_to(clamp.0);
+    assert!(sample.delta.y.0 > 0.0, "the thumb moved to its bottom stop");
+    sample.geometry_available = false;
+    m.native_reader(sample);
+    apply_reader_inputs(&mut m);
+    scroll::thumb_move(&thumb, point(px(0.0), px(260.0)));
+    assert_eq!(
+        thumb.state.borrow().y,
+        clamp,
+        "the held thumb cannot move past its stop"
+    );
+    scroll::thumb_end(&thumb);
+    m.chat.fixture_update(|threads, _| {
+        let _ = request(
+            threads,
+            &PageOf::EventsAfter {
+                thread: MAIN,
+                after: EventId(249),
+            },
+        );
+    });
+}
+
+#[test]
+fn continuing_with_page_up_and_home_requests_the_next_older_page_not_a_duplicate() {
+    let mut m = Mounted::new(1);
+    m.move_to(160.0);
+    m.settle();
+    m.key("PageUp");
+    apply_reader_inputs(&mut m);
+    let mut in_flight = 0;
+    m.chat
+        .fixture_update(|threads, _| in_flight = request(threads, &older(Some(201))));
+    m.key("Home");
+    apply_reader_inputs(&mut m);
+    m.chat.fixture_update(|threads, _| {
+        assert!(
+            threads.requests().is_empty(),
+            "one outstanding read owns the edge"
+        );
+        receive_history(threads, in_flight, 151..=200, Some(151));
+    });
+    m.change(Change::Publish);
+    assert_eq!(m.window(), (151, 250));
+    m.key("Home");
+    apply_reader_inputs(&mut m);
+    m.chat.fixture_update(|threads, _| {
+        let _ = request(threads, &older(Some(151)));
+    });
 }
 
 #[test]
@@ -3263,6 +4199,22 @@ fn a_replaced_and_a_refused_message_both_read_not_sent_and_only_the_newest_tries
     assert_eq!(m.words(), expected);
 }
 
+/// A message stopped before it was sent says so with no cause, and tries again.
+#[test]
+fn a_message_stopped_before_it_was_sent_reads_not_sent_and_tries_again() {
+    let stopped = PageEventKind::ConnectionFailed {
+        failure: HistoryFailure {
+            cause: HistoryFailureCause::Stopped,
+            delivery: DeliveryProof::NotSent,
+        },
+        screen: None,
+    };
+    let m = stored(&[(stopped, MINE)]);
+    let mut expected = vec!["Copy", "Jan 1, 1970", "Not sent", "Try again", MINE];
+    expected.sort_unstable();
+    assert_eq!(m.words(), expected);
+}
+
 #[test]
 fn the_newest_failed_message_offers_its_repeat_named_for_its_words() {
     use kumochi_protocol::message::RepeatHow;
@@ -3320,7 +4272,7 @@ fn the_newest_failed_message_offers_its_repeat_named_for_its_words() {
         m.press(label);
         let pressed = m.inputs.try_recv().expect("the press asks the core");
         assert!(
-            matches!(pressed, Input::Repeat(EventId(2), asked) if asked == how),
+            matches!(pressed, Input::Repeat(EventId(2), asked, None) if asked == how),
             "{label}"
         );
         assert!(m.inputs.is_empty());
@@ -3352,6 +4304,41 @@ fn a_pressed_repeat_reads_sending_disabled_and_a_refusal_shows_its_reason_beside
     assert!(!m.props[&again].accessibility.state.disabled);
     assert!(m.words().contains(&"This one can't be sent again."));
     assert!(m.words().contains(&MINE), "the message itself is unchanged");
+}
+
+/// A held-back repeat's row shows its line and stays pressable, and the press says which model that
+/// line named; a message that was never the local model's shows none.
+#[test]
+fn a_repeat_pressed_under_its_line_names_the_model_it_showed() {
+    use kumochi_protocol::message::{ConnectionKind, ModelSlug, RepeatHow, ScreenRecipient};
+
+    let line = "You wrote this for the model on this computer. Press Ask again to send it to Luna.";
+    let to = ScreenRecipient {
+        connection: ConnectionKind::ChatGpt,
+        slug: ModelSlug::new("luna").expect("valid"),
+    };
+    for local in [true, false] {
+        let kind = if local {
+            PageEventKind::FailedLocal { failure: None }
+        } else {
+            PageEventKind::FailedUser
+        };
+        let mut m = stored(&[(kind, MINE)]);
+        assert!(!m.words().contains(&line));
+        m.press("Ask again");
+        let first = m.inputs.try_recv().expect("the press asks the core");
+        assert!(matches!(
+            first,
+            Input::Repeat(EventId(1), RepeatHow::AskAgain, None)
+        ));
+        m.chat.fixture_repeat_line(EventId(1), to.clone(), "Luna");
+        m.change(Change::Publish);
+        assert_eq!(m.words().contains(&line), local);
+        m.press("Ask again");
+        let second = m.inputs.try_recv().expect("the press asks the core");
+        let named = local.then(|| to.clone());
+        assert!(matches!(second, Input::Repeat(EventId(1), _, under) if under == named));
+    }
 }
 
 #[test]

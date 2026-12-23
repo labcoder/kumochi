@@ -40,7 +40,7 @@ impl Recipient {
         let choice = match runs.model_choice() {
             Choice::Unknown => return Self::Unknown,
             Choice::Found {
-                choice: SavedChoice::Chosen(own),
+                choice: SavedChoice::Chosen(own) | SavedChoice::Kept(own),
                 ..
             } => own,
             Choice::Missing
@@ -179,7 +179,7 @@ impl FileLabel {
 }
 
 /// Unicode's bidirectional controls, which could make a name read as another.
-fn turns_text(c: char) -> bool {
+pub(crate) fn turns_text(c: char) -> bool {
     matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
 }
 

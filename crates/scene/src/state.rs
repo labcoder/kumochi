@@ -18,7 +18,7 @@ use crate::{
     layout::heap,
     limits::{MAX_LIVE_OBJECTS, MAX_STEPS},
     mermaid,
-    record::Track,
+    record::{Start, Track},
     text::Bounded,
     three::view::ViewUpdate,
 };
@@ -371,6 +371,22 @@ impl SceneState {
     pub fn activated(&self) -> u32 {
         self.activated
     }
+    /// Whether an unpainted step can still owe its live narration boundary. A cut drops the
+    /// step's objects, not its queued speech promise. Recovery retires the replayed steps.
+    pub fn has_unshown_speech_start(&self) -> bool {
+        self.steps
+            .range(self.activated.saturating_add(1)..)
+            .any(|(_, stored)| {
+                !stored.retired && {
+                    let step = self.original(stored.event);
+                    step.start == Start::Speech
+                        && step
+                            .say
+                            .as_ref()
+                            .is_some_and(|say| !say.as_str().trim().is_empty())
+                }
+            })
+    }
     /// Returns the number of prospectively surviving objects.
     pub fn object_count(&self) -> usize {
         self.objects.len()
@@ -447,6 +463,40 @@ impl SceneState {
     /// Returns a surviving object's handle.
     pub fn handle(&self, id: &WireId) -> Option<Handle> {
         self.objects.get(id).map(|o| o.handle)
+    }
+    /// A new step without its animations of objects never drawn in this scene, when it has any
+    /// and what is left changes the drawing and is valid here, whatever the global budget says.
+    /// Otherwise the step stands as written, so a refusal names the positions the model wrote.
+    /// An object since removed is no slip, any other reference to a missing object stays refused,
+    /// and a screen step takes no animation at all.
+    #[must_use]
+    pub fn without_lone_anims(&self, step: &Step) -> Option<Step> {
+        // shortcut: beside a Mermaid, whose node ids are read later, a lone animation is refused.
+        if self.header.surface == crate::record::Surface::Screen
+            || step
+                .put
+                .iter()
+                .any(|op| matches!(op, crate::Op::Mermaid(_)))
+        {
+            return None;
+        }
+        let put: BTreeSet<&WireId> = step
+            .put
+            .iter()
+            .filter_map(object::model)
+            .map(|o| o.id)
+            .collect();
+        let lone = |op: &crate::Op| {
+            matches!(op, crate::Op::Anim(anim)
+                if !put.contains(&anim.target) && !self.reserved.contains(&anim.target))
+        };
+        if !step.put.iter().any(lone) {
+            return None;
+        }
+        let mut rest = step.clone();
+        rest.put.retain(|op| !lone(op));
+        let changes = !(rest.put.is_empty() && rest.set.is_empty() && rest.remove.is_empty());
+        (changes && self.admit_local(&rest, None, WorldCheck::Skip).is_ok()).then_some(rest)
     }
     /// Returns a kept step by zero-based lifetime commit index.
     pub fn step(&self, index: u32) -> Option<&Step> {

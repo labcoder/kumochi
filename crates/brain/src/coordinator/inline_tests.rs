@@ -75,6 +75,7 @@ fn compact_built(attempt: u64, sources: &[ThreadId]) -> Input {
             JobAsk {
                 generation: G,
                 built: Built {
+                    left_out: false,
                     request: request(),
                     sources: sources.to_vec(),
                 },
@@ -205,6 +206,22 @@ fn a_summary_too_large_for_the_turn_is_rewritten_under_the_run_then_built_again(
         Ok(ends_failed(Failure::Budget)),
         "a second too-large build in the episode fails on its budget"
     );
+}
+
+/// The rewrite's own request holds none of the turn's words, so its grant isn't theirs: words sent
+/// on to a cloud model by name stay local until the build after it is granted. Mutation: count any
+/// grant of the run.
+#[test]
+fn a_summarys_grant_never_makes_a_turn_sent_on_the_clouds() {
+    let mut core = compacting();
+    let live = core.current.live_mut().expect("current");
+    live.sent_on = Some(kumochi_protocol::message::ScreenRecipient {
+        connection: kumochi_protocol::message::ConnectionKind::ChatGpt,
+        slug: kumochi_protocol::message::ModelSlug::new("luna").expect("slug"),
+    });
+    assert_eq!(core.handle(ready(2)), Ok(granted(2)));
+    let live = core.current.live().expect("current");
+    assert!(live.sent_on.is_some(), "still to be granted");
 }
 
 #[test]
@@ -498,6 +515,7 @@ fn chatgpt_inline_and_its_rebuild_use_the_same_granted_effort() {
             key: read.key,
             snapshot: None,
             result: Ok(Built {
+                left_out: false,
                 request: crate::context::ModelRequest {
                     choice: Some(rebuilt_choice),
                     ..request()

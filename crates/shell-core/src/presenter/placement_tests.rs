@@ -8,11 +8,10 @@ use crate::presenter::{BACKING_RADIUS, Effect};
 use kumochi_protocol::message::{ControlToBrain, DataToShell, MAX_VISIBLE_SCENES, SceneId};
 use kumochi_scene::{
     Frame, WireId,
-    display::Paint,
     geom::{Affine, Rect, Vec2},
     layout::CardRect,
     record::Others,
-    theme::{PLATE_OPACITY, Theme},
+    theme::Theme,
 };
 
 fn stage() -> Rect {
@@ -706,10 +705,8 @@ fn backings_back_a_standalone_diagram_and_nothing_else() {
         "a diagram is backed; freeform art and one loose object are not"
     );
     let backing = frames.backing(LIVE).expect("the first diagram is backed");
-    assert_eq!(
-        backing.paint,
-        Paint::from(Theme::default().surface).faded(PLATE_OPACITY)
-    );
+    let theme = Theme::default();
+    assert_eq!([backing.surface, backing.line], [theme.surface, theme.line]);
     assert_eq!(backing.radius, BACKING_RADIUS);
     assert_eq!(
         [LIVE, SceneId(LIVE.0 + 1), SceneId(LIVE.0 + 2)].map(|id| frames.card(id)),
@@ -1577,7 +1574,9 @@ fn a_step_that_arrived_unseen_stops_the_pointer_but_not_the_list() {
         draw(&mut presenter, LIVE, Others::Clear, [120, 80], now);
         shown_cards(&mut presenter);
         assert_eq!(presenter.dismiss_birth(target), None, "never on screen");
+        assert!(!presenter.has_dismiss_target(), "never on screen");
         assert!(!presenter.frames.borrow().paint(|_, _| Ok::<_, ()>(())));
+        assert!(presenter.has_dismiss_target());
         (presenter, now)
     };
     for applied in [false, true] {

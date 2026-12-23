@@ -27,6 +27,7 @@ use crate::platform::shell::connections::{Admission, Input, KeyBinding, Projecti
 use crate::platform::{Os, Panels};
 use crate::ui::button::{Kind, action};
 use crate::ui::control::focus_ring;
+use crate::ui::setting::{field_height, large_text, large_text_label_min};
 use crate::ui::text::{body, muted};
 use crate::ui::theme::{Size, length, text_input};
 use crate::words::catalog;
@@ -598,7 +599,7 @@ pub(super) fn row(
             });
             view()
                 .children(row.notice.map(|n| muted(catalog().get(n))))
-                .child(actions(row, mode, press.clone()))
+                .child(actions(row, press.clone()))
         }))
 }
 
@@ -671,8 +672,9 @@ fn controls(
         .on_paste_request(move || editor.paste())
         .on_submit(move |_: &str| editor.submit())
         .flex_1()
+        .basis(large_text_label_min)
         .min_w(px(0.0))
-        .h(px(34.0))
+        .h(|| field_height() - px(2.0))
         .px(px(10.0))
         .rounded_md()
         .border_1()
@@ -698,6 +700,7 @@ fn controls(
     });
     view()
         .flex_row()
+        .style_when(large_text, Styled::flex_wrap)
         .items_center()
         .gap(px(8.0))
         .child(field)

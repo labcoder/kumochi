@@ -9,9 +9,10 @@ use kumochi_shell_core::settings::Error;
 use kumochi_shell_core::strings::{Strings, Text};
 use nsh_base::{SelectEvent, theme};
 use nsh_core::element::{
-    AccessibilityRole, Accessible, ComponentBuilder, Element, ElementRef, Input, Interactive,
-    IntoElement, ParentElement, Scroll, ScrollEvent, Scrollable, Signal, Stored, Styled, computed,
-    dynamic, element_ref, font_scale, pixel_ratio, px, reduce_motion, scroll, signal, stored, view,
+    AccessibilityRole, Accessible, ComponentBuilder, Element, ElementRef, FluentBuilder, Input,
+    Interactive, IntoElement, ParentElement, Scroll, ScrollEvent, Scrollable, Signal, Stored,
+    Styled, computed, dynamic, element_ref, font_scale, pixel_ratio, px, reduce_motion, scroll,
+    signal, stored, view,
 };
 use nsh_core::geometry::{Bounds, Length, Points, point};
 use nsh_core::{LiveRegion, RevealOptions, ScrollAlignment};
@@ -97,8 +98,8 @@ pub(super) fn welcome(
         finish_later,
         &strings,
     );
-    let mut scroller = scroll().flex_1().min_h(|| {
-        heading_line() + outward_clearance(NATIVE_FOCUS_REVEAL_MAX_MARGIN) + focus_gutter()
+    let mut scroller = scroll().keep_content_mounted().flex_1().min_h(|| {
+        heading_line() + outward_clearance(NATIVE_FOCUS_REVEAL_MAX_MARGIN) + focus_gutter() * 2.0
     });
     let content = match step {
         Welcome::Language => language(&strings, notice, list_open).into_element(),
@@ -175,6 +176,7 @@ fn welcome_layout(
 ) -> nsh_core::element::View {
     let group_gap = || px(length(Size::GapGroup, 20.0));
     let spacer = || view().h(group_gap).flex_shrink(1.0);
+    // A name page ends in help, not in a control, and its editor keeps its own room.
     let has_name = step.field().is_some();
     view()
         .flex_1()
@@ -191,13 +193,17 @@ fn welcome_layout(
                 .flatten(),
         )
         .child(
-            scroller.child(
-                view()
-                    .gap(group_gap)
-                    .style_when(move || has_name, |style| style.px(focus_gutter))
-                    .child(title(step, settings.screen, Rc::clone(strings)))
-                    .child(content),
-            ),
+            scroller
+                .mx(|| -focus_gutter())
+                .when(!has_name, |scroller| scroller.mb(|| -focus_gutter()))
+                .child(
+                    view()
+                        .gap(group_gap)
+                        .px(focus_gutter)
+                        .when(!has_name, |page| page.pb(focus_gutter))
+                        .child(title(step, settings.screen, Rc::clone(strings)))
+                        .child(content),
+                ),
         )
         .child(spacer())
         .child(footer)
@@ -593,7 +599,6 @@ impl NameEditorReveal {
                 );
                 (self.padded_height.get() + margin - gutter).max(minimum)
             })
-            .mx(|| -focus_gutter())
             .on_layout(move |bounds: &Bounds<Points>| {
                 let previous = height.replace(bounds.size.height);
                 if previous == Points::ZERO && bounds.size.height > Points::ZERO {

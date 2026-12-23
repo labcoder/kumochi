@@ -2,7 +2,9 @@
 //! press sends a claimed turn, and the words come home by custody's rules alone.
 
 use kumochi_protocol::message::{ErrorKey, UserError};
-use kumochi_shell_core::custody::{Answer, EditorId, Entered, Offer, Pane, Source, Write};
+use kumochi_shell_core::custody::{
+    Answer, EditorId, Entered, Facts, Kind, Offer, Pane, Pressed, Reader, Source, Why, Write,
+};
 
 use super::*;
 use crate::platform::shell::chat::attach::Seen;
@@ -1815,7 +1817,7 @@ fn a_duplicate_stop_leaves_a_send_pressed_again_on_the_drain() {
 }
 
 /// The thinking hold's words, as the brain tells them on pair 1.
-fn held_words(chat: &mut Opened, words: &str) {
+pub(super) fn held_words(chat: &mut Opened, words: &str) {
     let _ = chat.shell.apply(LinkEvent::Data {
         generation: 1,
         message: DataToShell::HoldWords {
@@ -1823,6 +1825,17 @@ fn held_words(chat: &mut Opened, words: &str) {
             words: words.into(),
         },
         bytes: 40,
+    });
+}
+
+/// The brain stored the thinking hold's turn, as it tells pair 1.
+fn held_stored(chat: &mut Opened) {
+    let _ = chat.shell.apply(LinkEvent::Data {
+        generation: 1,
+        message: DataToShell::HoldStored {
+            gesture: GestureId(1),
+        },
+        bytes: 6,
     });
 }
 
@@ -1858,6 +1871,156 @@ fn a_brain_lost_before_it_stores_a_held_turn_fills_the_empty_box_with_its_words(
     );
 }
 
+/// While a box holds a lost hold's words untouched, the composer says of them what the peek
+/// did, wherever the box went meanwhile, and stops once they are edited or sent. Mutations: never
+/// project it; say it of another conversation's box; keep it past an edit or a send.
+#[test]
+fn a_box_says_its_words_came_back_unsent_until_they_are_edited_or_sent() {
+    let says = |chat: &mut Opened| {
+        drop(chat.step());
+        chat.shell.box_says_for_tests()
+    };
+    let task = ThreadId(9);
+    let go = |chat: &mut Opened, thread| {
+        assert!(chat.shell.chat.runs_mut().select_thread(Some(thread)));
+    };
+    let given_back = || {
+        let mut chat = chat_open();
+        go(&mut chat, task);
+        let _ = chat.mount(1);
+        hold_tests::thinking_in(&mut chat.shell, task);
+        held_words(&mut chat, MARK);
+        assert_eq!(says(&mut chat), (None, None), "not before the loss");
+        let _ = chat.shell.apply(LinkEvent::State(LinkState::Reconnecting));
+        let told = chat.box_told();
+        let [BoxTold::Fill(write)] = told.as_slice() else {
+            panic!("the words come home as one fill: {told:?}");
+        };
+        let field = chat.apply(write);
+        assert_eq!(says(&mut chat), (Some(Text::HoldLostRestored.into()), None));
+        let _ = chat.shell.apply(LinkEvent::Connected(session(2)));
+        assert_eq!(says(&mut chat), (Some(Text::HoldLostRestored.into()), None));
+        (chat, field)
+    };
+    let leave = |chat: &mut Opened, source, words: &str| {
+        let words = words.into();
+        assert!(chat.boxed(BoxInput::Leave { source, words }).is_empty());
+    };
+
+    let (mut chat, field) = given_back();
+    leave(&mut chat, field, MARK);
+    go(&mut chat, ThreadId(10));
+    let (other, words) = chat.mount(2);
+    assert_eq!((words.as_str(), says(&mut chat)), ("", (None, None)));
+    leave(&mut chat, other, "");
+    go(&mut chat, task);
+    let (field, words) = chat.mount(3);
+    assert_eq!(words, MARK);
+    assert_eq!(says(&mut chat), (Some(Text::HoldLostRestored.into()), None));
+    leave(&mut chat, Source { edits: 1, ..field }, "edited");
+    assert_eq!(says(&mut chat), (None, None), "edited");
+
+    let (mut chat, field) = given_back();
+    let _ = chat.shell.chat.custody(|custody| {
+        let facts = Facts {
+            pair: Some(2),
+            admission: kumochi_shell_core::presence::typing::Admission::Proceed,
+            main: Some(ThreadId(1)),
+            turn: 1,
+            working: None,
+            needs_you: &[],
+            to: Reader::Unknown { local: false },
+        };
+        let Pressed::Send(permit) = custody.press(field, Kind::Plain, &facts) else {
+            panic!("the untouched words can be sent");
+        };
+        custody.sent(permit, 1, MARK.into())
+    });
+    assert_eq!(says(&mut chat), (None, None), "sent as they were");
+}
+
+/// A lost hold's words that wait behind Restore are the item's to tell of, not the draft's, and a
+/// lost picture is told of with words that reached the box. Mutations: say the words are in a box
+/// that kept its own; drop the picture's loss.
+#[test]
+fn given_back_words_behind_restore_or_with_a_lost_picture_say_so() {
+    let mut chat = chat_open();
+    let (field, _) = chat.mount(1);
+    hold_tests::thinking_in_chat(&mut chat.shell);
+    held_words(&mut chat, MARK);
+    let _ = chat.shell.apply(LinkEvent::State(LinkState::Reconnecting));
+    let told = chat.box_told();
+    let [BoxTold::Fill(write)] = told.as_slice() else {
+        panic!("the words come home as one fill: {told:?}");
+    };
+    let answer = Answer::Declined(Source { edits: 1, ..field });
+    let id = write.id;
+    assert!(chat.boxed(BoxInput::Answered { id, answer }).is_empty());
+    let says = chat.shell.box_says_for_tests();
+    assert_eq!(says, (None, Some(Why::NotSent)));
+
+    let mut chat = chat_open();
+    let says = Text::HoldLostRestoredPictured;
+    let to = Reader::Unknown { local: false };
+    let words = MARK.into();
+    chat.shell.chat.hold_home(Target::Kumo, words, &to, says);
+    drop(chat.step());
+    assert_eq!(chat.shell.box_says_for_tests(), (Some(says.into()), None));
+}
+
+/// A dead pair wakes the pump with a `Tick` before the link says it is lost, and the brain's last
+/// frames can still be queued behind that wake. The hold waits for the loss itself: its words come
+/// home once, whether they were heard before the wake or after it and whether or not a run was named,
+/// and a receipt heard after it still keeps them out of the box. Mutation: settle custody on the
+/// open pair, not the held one.
+#[test]
+fn a_wake_between_the_pairs_end_and_its_loss_keeps_the_held_words() {
+    for (named, late, stored) in [
+        (false, false, false),
+        (false, true, false),
+        (true, false, false),
+        (true, false, true),
+    ] {
+        let case = format!("named {named}, late {late}, stored {stored}");
+        let mut chat = chat_open();
+        let (field, _) = chat.mount(1);
+        if named {
+            hold_tests::thinking_in_chat(&mut chat.shell);
+        } else {
+            hold_tests::sent(&mut chat.shell);
+        }
+        if !late {
+            held_words(&mut chat, MARK);
+        }
+        chat.shell.session.as_ref().expect("pair 1 is up").close();
+        let _ = chat.shell.native(NativeEvent::Tick, Instant::now());
+        let told = chat.box_told();
+        assert!(told.is_empty(), "{case}: nothing before the loss: {told:?}");
+        if late {
+            held_words(&mut chat, MARK);
+        }
+        if stored {
+            held_stored(&mut chat);
+        }
+        let _ = chat.shell.apply(LinkEvent::State(LinkState::Reconnecting));
+        let told = chat.box_told();
+        if stored {
+            assert!(told.is_empty(), "{case}: {told:?}");
+            assert_eq!(hold_says(&chat), None, "{case}");
+            continue;
+        }
+        let [BoxTold::Fill(write)] = told.as_slice() else {
+            panic!("{case}: the words come home as one fill: {told:?}");
+        };
+        assert_eq!((write.if_at, write.words.as_str()), (Some(field), MARK));
+        assert_eq!(hold_says(&chat), Some(Text::HoldLostRestored), "{case}");
+        chat.apply(write);
+        let _ = chat.shell.apply(LinkEvent::Connected(session(2)));
+        let told = chat.box_told();
+        assert!(told.is_empty(), "{case}: only once: {told:?}");
+    }
+}
+
 /// Once the brain says it stored the held turn, a loss gives nothing back and says nothing was
 /// lost. Mutation: drop the `HoldStored` route.
 #[test]
@@ -1866,13 +2029,7 @@ fn a_brain_lost_after_it_stored_the_held_turn_gives_nothing_back() {
     let _ = chat.mount(1);
     hold_tests::thinking_in_chat(&mut chat.shell);
     held_words(&mut chat, MARK);
-    let _ = chat.shell.apply(LinkEvent::Data {
-        generation: 1,
-        message: DataToShell::HoldStored {
-            gesture: GestureId(1),
-        },
-        bytes: 6,
-    });
+    held_stored(&mut chat);
     let _ = chat.shell.apply(LinkEvent::State(LinkState::Reconnecting));
     let told = chat.box_told();
     assert!(told.is_empty(), "{told:?}");

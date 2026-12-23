@@ -14,7 +14,7 @@ use std::time::Duration;
 use kumochi_protocol::Secret;
 use kumochi_protocol::message::{
     AccountOp, AccountRecovery, AccountView, Action, ConnectionKind, ControlToShell, ErrorKey,
-    ModelInfo, PlanState, SettingsOp, UserError,
+    FallbackReason, ModelInfo, PlanState, SettingsOp, UserError,
 };
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::{AbortHandle, JoinHandle};
@@ -126,11 +126,13 @@ pub(crate) enum Event {
         proof: Proof,
     },
     /// The local server check started under `generation` answered: what its list says of its
-    /// model.
+    /// model, and the context size it gives, if any.
     LocalChecked {
         generation: u64,
-        result:
-            Result<crate::connections::local::catalog::Listed, crate::connections::local::Failure>,
+        result: Result<
+            (crate::connections::local::catalog::Listed, Option<u32>),
+            crate::connections::local::Failure,
+        >,
     },
 }
 
@@ -713,6 +715,16 @@ impl Accounts {
             .map(|listing| listing.models.as_slice())
     }
 
+    /// Why no catalog was read, once the last read failed. Starting another read clears it. Most
+    /// failures read as offline whatever came back, so only the ones that say more are named.
+    pub(super) fn unread(&self) -> Option<FallbackReason> {
+        Some(match self.catalog.failure.as_ref()?.key() {
+            ErrorKey::PlanUnavailable => FallbackReason::PlanUnavailable,
+            ErrorKey::TrustStoreUnavailable => FallbackReason::Unreachable,
+            _ => FallbackReason::Unavailable,
+        })
+    }
+
     #[cfg(test)]
     pub(super) fn catalog_read_pending(&self) -> bool {
         self.catalog.read.is_some()
@@ -944,7 +956,8 @@ impl Brain {
 
     /// The brain's own repair of `default_model`, for one connection's half: Claude Code's only
     /// while `ChatGPT` has no account at all, else `ChatGPT`'s, so a session that ends for a while
-    /// never moves anyone to Claude Code. An invalid default is never touched.
+    /// never moves anyone to Claude Code. It starts from the default in effect, so the model on this
+    /// computer that stands in for none saved isn't replaced. An invalid default is never touched.
     pub(super) fn repaired_default(&self) -> Option<kumochi_protocol::message::ModelChoice> {
         if matches!(
             self.config.default_choice(),
@@ -952,7 +965,7 @@ impl Brain {
         ) {
             return None;
         }
-        let current = &self.config.view().default_model;
+        let current = self.default_model();
         if matches!(self.account.view(), AccountView::SignedOut { .. }) {
             return self.claude.repaired_default(current.as_ref());
         }
@@ -1037,6 +1050,7 @@ impl Brain {
             self.apply(effects, link.as_deref_mut()).map_err(|_| Full)?;
         }
         self.key_route_changed(link.as_deref_mut())?;
+        self.tell_implied_default(link.as_deref_mut())?;
         if read {
             self.repair_default(link.as_deref_mut())?;
         }

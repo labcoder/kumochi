@@ -43,7 +43,8 @@ One holder at a time:
 
 Every `Write` has an id. Without `if_at` (a takeover) the editor applies it; with `if_at: Some(source)`
 only while its field is still exactly at that source. Either way it answers `answered(id, Applied(source))`
-or `answered(id, Declined(source))` once, before any later event of its own. A slot has at most one write
+or `answered(id, Declined(source))` once; overlapping late words get `Conflict(source)` instead.
+The answer precedes any later press or leave. A slot has at most one write
 in flight, and until its answer nothing the writer sends is current.
 
 A takeover's words stay the slot's until it is applied. An editor that unmounts before its takeover reaches
@@ -52,8 +53,10 @@ at the leave, or declined, never reached the field, so the leave parks its words
 Such a leave hands back an empty field and changes no draft, so it moves no generation: a refused turn
 from that slot still finds it untouched and refills it.
 
-`Applied` means the box's draft holds the write's words at that source. Its field gets them at the
-engine's next mount batch, and NativeShell's input on Windows and macOS drops an app's value as stale
+`Applied` means the box's draft holds the write's words at that source. A takeover makes a read-only
+box editable and goes to its field at the next mount. A conditional change to a mounted field is
+instead **staged**: `BoxEditor` keeps the request, its proposed text and its answer until the field
+shows the stamp. An edit is still on the old words until then. NativeShell drops an app's value as stale
 when the user typed since the engine last saw the field, so a key typed in that gap leaves the field
 showing its older text plus the key. So the field says which write it shows: each value carries the
 box's stamp (`StampedValue`), a new stamp reaches the field even with unchanged words, and every edit
@@ -85,11 +88,18 @@ again for each conversation, and a new field gets the box's stamp with its first
 words are empty, so its first key is made on the newest write; a box's stamps start at 1, and 0 is a
 plain value's.
 
-Shortcut: an input method holds an app's value until its composition ends, and a commit that changed
-the text then drops it, so the box sends its words again over the whole composition, not one key. On
-Windows nothing is reported until the commit, so a fill can land meanwhile; on the Mac each
-composition change is an edit, so a clear that arrives mid-composition is sent again over every later
-change (OSC-1873). Upgrade: a stamped value ends the composition when it arrives.
+**Input methods.** A composition holds the request, not an answer or a precomputed replacement.
+The box counts only the last text at composition end, not marked intermediates. A cancelled mark
+may have no edit. Then it decides the request on the actual draft. Even if the native composition
+started before the editor heard about it, the field rejects the staged stamp after the composition
+ends. An intervening edit or mark makes the editor reconsider the request; only an accepted stamp
+installs the proposed text. A fill that no longer fits stays behind Restore. A clear rechecks the
+sent prefix. A stale result cannot settle another attempt.
+
+The dock, window and reply fields share this rule. A lost link does not own the field's answer.
+On leave or teardown the editor cancels any delivery not already claimed by the native field,
+settles it once and only then hands off its snapshot. If the native field already claimed the
+stamp but its event is still queued, the snapshot includes that write.
 
 ~~~mermaid
 sequenceDiagram
@@ -163,13 +173,16 @@ generation:
 - while the takeover of those words is still out, they replace its words, and once it is applied a
   late write conditional on the taker's fresh source follows;
 - while a late write is out, they wait for its answer, the newest whole field only: applied, they
-  follow it as the next late write; declined, they're dropped;
+  follow it as the next late write; on conflict, the newest whole version waits behind Restore;
 - once the taker applied its takeover, a late write goes out at once, unless a press waits to send:
   merged in, the late words would bring back the sent ones, so they're dropped.
 
 A write marked `late` lands on a taker still at the generation its source names, typed on since or
 not: the box merges the late words onto its draft from the words of the write it applied there, as it
-merges an old-stamp edit, and declines only where both changed the same words. It answers where its
+merges an old-stamp edit. When both changed the same words it reports a conflict: the taker's text
+stays in place and the slot keeps the other version as an unsent item. A stale generation is simply
+declined. A successful join carries its splice so the native editor can keep the selection on the
+same letters, including a caret immediately before a late append. It answers where its
 field then stands, so the next late write names that. Each applied late write moves the generation the
 next late edit waits on. Anything else changes nothing: a later send, write or leave moves the slot
 past the leave. So late words never reach another conversation's draft, never replace newer typing, and
@@ -268,6 +281,8 @@ A press is decided once, from the editor's own slot and fresh `Facts`:
 | no pair, or Kumo with no main thread | `Kept(Offline)` |
 | the slot holds an unsent item | `Kept(Held)`: restore it first |
 | the field still holds sent words its clear didn't reach | `Kept(Sent)` |
+| the words were for the model on this computer and `Facts::to` is a cloud model the user hasn't sent them on to | `Reminded(Reminder)`: nothing goes, the words stay, and the box says whose they were ("Words for the model on this computer") |
+| the same words, while it isn't known who would get them | `Kept(Changed)` |
 | a permit is out for the slot, or it has a turn the brain hasn't named | `Kept(Busy)` |
 | the pair waits for `TextReady` | `Waiting`; `heard(Ready)` returns a `Ticket` the editor posts back behind its queued events, and `resume` decides it again as a press |
 | another task works | `Asked(Offer)`; `confirm` answers exactly that offer once, from the same source, pair, turn and working run |
@@ -288,6 +303,56 @@ and an unsent item or sent words in the slot's field don't hold them. They reach
 `Waiting`, `Asked` and `Send` like any press, and a sent one reserves its slot until the brain names its
 run. `confirm_canned` and `decline_canned` answer the offer by its id alone, and a waiting one is decided
 again by `resume_canned` with the ticket `heard(Ready)` returns.
+
+**Words for the model on this computer.** A slot remembers when its draft or its unsent item holds words
+that were for the local model, so they never follow a changed model to a cloud one by themselves:
+- `Reader::of` says who a press goes to now, from the brain's committed answers: `Local`, `Cloud` with its
+  connection and model, or `Unknown` while an answer or a write is outstanding. A pick of the local model is
+  `Local` from the moment it's made, since the brain checks such a send again. A card's task is read from
+  its row (`Reader::of_row`).
+- A plain turn or a confirmed replacement whose reader is `Local` goes as `LocalText`
+  ([ipc](ipc.md)). Settings and turns come on different pipes, so the brain may take a switch to a cloud
+  model first; it then refuses the turn with `LocalUnsent`, and the words come home as local ones.
+- Words sent on under the line go as `LocalText` too, naming that cloud model (`Audience::SentOn`), so the
+  brain refuses them for any other. With a picture, its `ScreenChoice` names that model instead, and an
+  attached image goes only when it's for the very model the words may go to. That yes is for one send: if
+  it comes home, the words are the local model's again and the next press gets the line, for the same model
+  too.
+- A claim records whether the local model may have had its words, and every way home keeps that: the field,
+  a parked draft, the item and Restore, a lost pair, and a hold's words. `End::Unproven` marks them always,
+  since only the local server fails so. An unknown reader counts as local while a default could be.
+- A late edit keeps the local mark of the field it came from, even if the new writer emptied its
+  field before the edit arrived. This holds both for a join and for words kept behind Restore.
+  A press blocked during composition or native delivery leaves the reminder in place.
+- A press waiting for its pair or its question marks its words too, and `goes(permit, to)` is asked just
+  before each frame is written, so a default changed in between sends nothing. The permit keeps whose its
+  words were, and the model the user sent them on to, from the press: emptying, retyping or leaving the
+  field meanwhile changes only the draft.
+- `Reminded` carries a `Reminder`, and the box shows "You wrote this for the model on this computer. Press
+  Send again to send it to …". Only a press that carries that line back (`press_under`) for that same model
+  sends the words; a different model brings a new line.
+- The brain keeps words sent on as local ones until a request carrying them is granted to that model
+  ([store](store.md#who-a-run-is-for)). Try again and Ask again on a turn that isn't the cloud's
+  (`Mine::for_local`) follow the same rule outside the box: the first press sends nothing and the row
+  names the model that would get the words now, and only a press under that name sends them, as
+  `RepeatSentOn`. Another model gets a line of its own.
+- Edits keep the mark. An emptied field ends it (`emptied`), as does the clear of a sent one.
+
+```mermaid
+stateDiagram-v2
+  [*] --> Local: words for the local model come home, or wait
+  Local --> Told: press for a cloud model, nothing sent
+  Told --> Told: an edit, or another model (a new line)
+  Told --> Sent: press under that model's line
+  Local --> Sent: press for the local model
+  Local --> [*]: the field is emptied
+  Told --> [*]: the field is emptied
+```
+
+NativeShell's `BoxEditor` keeps the line and posts `PressAgain` with it. Only a separate press answers it: a
+click on Send, or an Enter let go and pressed again. A field reports a held Enter's repeats as presses, so
+under the line its Enter answers nothing (`submitted`), and a window key bound while the line shows over the
+focused field (`answers`), which drops a held key's repeats, takes the new press.
 
 **One un-named turn per slot.** Ordinary turns don't wait for the previous run: once the brain takes a
 turn it refuses it or names its run in the same step. But taking it can wait past a round trip, behind
@@ -457,8 +522,8 @@ cancel.
 as `Told::Moved`, and rolled back by the same rule.
 
 A hold's words never pass through custody while the brain has them. If the brain is lost before it stores
-the turn, shell-core's voice state gives back its copy for the box's slot, and `spoken_home(slot, words)`
-brings it home. Custody can't see a field's text, so these words never replace a draft:
+the turn, shell-core's voice state gives back its copy for the box's slot, and `spoken_home(slot, words, to)`
+brings it home, with who the hold was for. Custody can't see a field's text, so these words never replace a draft:
 - with no editor, no item, no write or permit out and nothing parked, they are parked at a fresh
   generation;
 - with a quiet writer (no item, write, permit or sent words in its field), a fill conditioned on the
@@ -469,6 +534,18 @@ brings it home. Custody can't see a field's text, so these words never replace a
   what parks; an empty field leaving at its source parks the spoken words;
 - otherwise they join the item.
 
+`given_back(slot)` says what brought the slot's draft back (`Back`), while the draft is those words, untouched
+as far as custody has heard: such a hold, or a turn the brain turned down, with its reason if it gave one. The
+draft still stands at the generation they landed at, with no edits counted. It outlives a leave and a
+takeover. An edit, any other draft and a send end it, as does a `Reminder` for them ("Words for the model on
+this computer"), whatever becomes of the press under it; a press the brain then turns down begins it anew.
+The pump gives the brain's reason with `turned_down`, for the words its `heard` just brought home. An item
+turned down keeps the reason (`held_for`) until Restore brings both into the field. The
+item has one reason for all its words, so a lost hold's words that share it with a turned-down message are
+said under that message's reason; on their own there they begin no line. A
+field's edits reach custody only as it presses, answers or leaves, so the box also stops saying it itself at
+the first edit.
+
 A carry (a refill or a Restore) spends only the item it went out with: words that joined the item while
 it was out stay held.
 
@@ -478,9 +555,12 @@ NativeShell's chat model (`shell/chat/boxed.rs`) wires custody in and decides no
 
 - A run state for the open session becomes a `Heard` only through `Runs::heard`, the one owner of which
   failure brings words home (`UNKEPT` as `Unkept`, `RECONNECT` as `SignIn`, any other end as `Other`).
-- Every settle calls `box_settle(open)`, which first gives back any permit the pump dropped untaken, then
-  calls `paired(open)` with the open session's generation: whatever custody holds on any other pair comes
-  home as delivery unknown, so the order a close and a new `Connected` are heard in doesn't matter.
+- Every settle calls `box_settle(pair)`, which first gives back any permit the pump dropped untaken, then
+  calls `paired(pair)` with the generation of the session the shell still has: whatever custody holds on
+  any other pair comes home as delivery unknown. A dead pair's session closes, and wakes the pump, before
+  the link's loss is heard, and the brain's last frames can still be queued then. So a closed session
+  stays the shell's until `LinkEvent::State`, a new `Connected` or the shell's own end of the pair, and a
+  hold on it isn't ended before `Shell::hold_lost` can give its words back.
 - A permit's frame goes only while `Runs` still targets the permit's thread on the permit's pair, through
   `Runs::submit_claimed`; then `sent` takes the words. A refused frame and a box's press while a card's
   reply holds the target give the permit back through `unsent`, which frees the slot. A permit waiting on the

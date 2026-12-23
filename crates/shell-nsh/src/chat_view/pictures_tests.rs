@@ -31,6 +31,10 @@ use super::*;
 use crate::platform::shell::Shell;
 use crate::platform::shell::chat::{Chat, Host, Input, Visit};
 
+#[cfg(windows)]
+#[path = "pictures_worker_tests.rs"]
+mod worker;
+
 const SVG: &str = "<svg viewBox=\"0 0 40 20\"><rect/></svg>";
 const CHART: &str = "flowchart LR\nA --> B";
 const MAIN: ThreadId = ThreadId(1);
@@ -83,11 +87,15 @@ impl Component for App {
             visit,
             |_, _| {},
             || {},
-            Moves {
-                manage_usage: computed(|| true),
-                pick_model: computed(|| true),
-            },
+            (
+                Moves {
+                    manage_usage: computed(|| true),
+                    pick_model: computed(|| true),
+                },
+                || false,
+            ),
         )
+        .0
     }
 }
 
@@ -107,6 +115,8 @@ struct Mounted {
     images: HashMap<NodeId, [u32; 2]>,
     fills: HashMap<NodeId, u32>,
     applied: HashMap<NodeId, u32>,
+    /// Each time a view was told whether the focus can be on it.
+    focusable: Vec<(NodeId, bool)>,
 }
 
 impl Mounted {
@@ -178,6 +188,7 @@ impl Mounted {
             images: HashMap::new(),
             fills: HashMap::new(),
             applied: HashMap::new(),
+            focusable: Vec::new(),
         };
         mounted.settle();
         mounted
@@ -200,6 +211,7 @@ impl Mounted {
             for item in batch.into_iter().flat_map(|batch| batch.items) {
                 match item {
                     MountItem::ViewProps { id, props } => {
+                        self.focusable.extend(props.focusable.map(|can| (id, can)));
                         self.props.insert(id, props);
                     }
                     MountItem::ViewStyle { id, style, .. } => {
@@ -348,6 +360,24 @@ impl Mounted {
         self.settle();
     }
 
+    /// The scroll view of the one picture made larger, which is that picture to a screen reader.
+    fn larger(&self) -> NodeId {
+        let mut named = self.props.iter().filter_map(|(&id, props)| {
+            let seen = &props.accessibility;
+            let within = seen.label.is_some() && !self.images.contains_key(&id);
+            (within && seen.role == AccessibilityRole::Image).then_some(id)
+        });
+        let (Some(area), None) = (named.next(), named.next()) else {
+            panic!("one larger picture");
+        };
+        area
+    }
+
+    /// Whether Tab stops at it, for the arrow keys to move.
+    fn moves_by_keys(&self) -> bool {
+        self.props[&self.larger()].focus_stop(false)
+    }
+
     /// Where the text holding `words` starts.
     fn left(&self, words: &str) -> Points {
         let (&id, _) = self
@@ -358,9 +388,13 @@ impl Mounted {
         self.core.measure(id).expect("it is laid out").page.x
     }
 
-    /// The button reading `label`, which must be a stop for Tab.
+    /// The highest button reading `label`, which must be a stop for Tab.
     fn button(&self, label: &str) -> Option<NodeId> {
-        let (&words, _) = self.text.iter().find(|(_, text)| *text == label)?;
+        let reading = self.text.iter().filter(|(_, text)| *text == label);
+        let top = |id: &NodeId| self.core.measure(*id).map_or(f32::MAX, |at| at.page.y.0);
+        let words = reading
+            .map(|(&id, _)| id)
+            .min_by(|a, b| top(a).total_cmp(&top(b)))?;
         let around = std::iter::successors(Some(words), |id| self.parents.get(id).copied());
         let button = |id: &NodeId| {
             let props = self.props.get(id);
@@ -395,16 +429,25 @@ fn picture(size: [u32; 2], title: Option<&str>) -> Drawn {
     inked(size, title, Ink::Own)
 }
 
-fn inked([width, height]: [u32; 2], title: Option<&str>, ink: Ink) -> Drawn {
+fn inked(size: [u32; 2], title: Option<&str>, ink: Ink) -> Drawn {
+    of(size, size, title, ink)
+}
+
+/// A picture its box kept to a quarter of its size.
+fn limited(size: [u32; 2]) -> Drawn {
+    of(size.map(|side| side * 4), size, None, Ink::Own)
+}
+
+/// A drawing of `natural` units, in `size` pixels.
+fn of(natural: [u32; 2], size: [u32; 2], title: Option<&str>, ink: Ink) -> Drawn {
+    let [width, height] = size;
+    let rgba = vec![255; bytes_of(size).try_into().unwrap()];
     Drawn::Picture(Shown {
-        image: ImageSrc::rgba(
-            width,
-            height,
-            vec![255; bytes_of([width, height]).try_into().unwrap()],
-        ),
-        size: [width, height],
+        image: ImageSrc::rgba(width, height, rgba),
+        size,
         title: title.map(str::to_owned),
         ink,
+        natural: natural.map(|side| u16::try_from(side).map_or(f32::MAX, f32::from)),
     })
 }
 
@@ -913,6 +956,200 @@ fn a_resized_card_keeps_its_old_picture_until_the_new_one_lands() {
     assert_eq!(m.images.values().collect::<Vec<_>>(), [&[30, 15]]);
 }
 
+#[test]
+fn larger_draws_one_picture_at_twice_its_size_in_a_plate_that_scrolls() {
+    let twice = format!("{}\n\n{}", fenced(SVG), fenced(SVG));
+    let mut m = Mounted::new(&[&twice]);
+    let asked = m.next();
+    let usual = asked.form.fit;
+    assert!(usual.admits([400, 560]) && !usual.admits([480, 1]) && !usual.admits([1, 561]));
+    m.answer(asked, limited([440, 100]));
+    assert_eq!(m.images.len(), 2);
+
+    m.press("Larger");
+    assert!(m.button("Smaller").is_some() && m.button("Larger").is_some());
+    let asked = m.next();
+    let large = asked.form.fit;
+    assert!(large.admits([800, 1_120]) && !large.admits([960, 1]) && !large.admits([1, 1_121]));
+    assert!(
+        m.images.values().all(|size| *size == [440, 100]),
+        "it waits"
+    );
+    m.answer(asked, limited([880, 200]));
+    let mut sizes: Vec<_> = m.images.values().copied().collect();
+    sizes.sort_unstable();
+    assert_eq!(sizes, [[440, 100], [880, 200]], "the other stays");
+
+    let (&image, _) = m.images.iter().find(|(_, size)| size[0] == 880).unwrap();
+    let wide = |id| m.core.measure(id).expect("it is laid out").frame.size.width;
+    assert_eq!(wide(image), Points(880.0), "at its own size");
+    assert_eq!(
+        wide(m.parents[&image]),
+        Points(904.0),
+        "with room each side"
+    );
+    let around = std::iter::successors(Some(image), |id| m.parents.get(id).copied());
+    let within = around.skip(1).map(wide).find(|width| width.0 < 880.0);
+    assert!(within.is_some_and(|width| width.0 <= 480.0), "{within:?}");
+    let named = m.props.values().filter(|props| {
+        let name = props.accessibility.label.as_deref();
+        name == Some("Diagram")
+    });
+    assert_eq!(named.count(), 2, "each picture is named once");
+    assert!(
+        m.moves_by_keys(),
+        "Tab stops at a picture wider than its card"
+    );
+
+    m.press("Smaller");
+    assert!(m.images.values().all(|size| *size == [440, 100]));
+    m.press("Larger");
+    assert!(m.images.values().any(|size| *size == [880, 200]));
+    m.asks_nothing();
+}
+
+#[test]
+fn a_picture_drawn_larger_stands_in_for_the_usual_one_only_at_the_usual_size() {
+    let tall = |size| of([300, 1_050], size, None, Ink::Own);
+    let twice = format!("{}\n\n{}", fenced(SVG), fenced(SVG));
+    let mut m = Mounted::new(&[&twice]);
+    let asked = m.next();
+    m.answer(asked, tall([160, 560]));
+    m.scroll_to(0.0);
+    m.press("Larger");
+    let asked = m.next();
+    m.answer(asked, tall([300, 1_050]));
+    let heights = |m: &Mounted| {
+        let height = |id: &NodeId| {
+            m.core
+                .measure(*id)
+                .expect("it is laid out")
+                .frame
+                .size
+                .height
+        };
+        let mut heights: Vec<_> = m.images.keys().map(|id| height(id).0).collect();
+        heights.sort_unstable_by(f32::total_cmp);
+        heights
+    };
+    assert_eq!(heights(&m), [560.0, 1_050.0]);
+    assert!(!m.moves_by_keys(), "Tab passes one that fits its card");
+
+    m.core.set_viewport(Size::new(Points(470.0), Points(300.0)));
+    m.settle();
+    assert!(m.images.values().all(|size| *size == [300, 1_050]));
+    assert_eq!(heights(&m), [560.0, 1_050.0], "until each is drawn again");
+    m.press("Smaller");
+    assert_eq!(heights(&m), [560.0, 560.0]);
+    let asked = m.next();
+    assert!(!asked.form.fit.admits([1, 561]));
+    m.answer(asked, Drawn::Refused);
+    assert_eq!(heights(&m), [560.0, 560.0], "and when it can't be");
+    assert!(m.button("Larger").is_none() && m.button("Smaller").is_none());
+}
+
+/// A Mac takes the focus off a view told it can't have it, even when it can again at once.
+#[test]
+fn a_wide_picture_drawn_again_never_stops_taking_the_focus() {
+    let mut m = Mounted::new(&[&fenced(SVG)]);
+    let asked = m.next();
+    m.answer(asked, limited([440, 100]));
+    m.press("Larger");
+    let asked = m.next();
+    m.answer(asked, limited([880, 200]));
+    let area = m.larger();
+    assert!(m.moves_by_keys());
+
+    m.focusable.clear();
+    m.core.set_viewport(Size::new(Points(440.0), Points(300.0)));
+    m.settle();
+    let asked = m.next();
+    m.answer(asked, limited([760, 172]));
+    assert!(m.images.values().any(|size| *size == [760, 172]));
+    assert_eq!(m.larger(), area, "the same view");
+    let told = m.focusable.iter().filter(|(id, _)| *id == area);
+    assert!(told.clone().all(|(_, can)| *can), "{told:?}");
+    assert!(m.moves_by_keys());
+}
+
+#[test]
+fn only_a_shown_picture_its_box_limits_can_be_larger() {
+    let mut m = Mounted::new(&[&fenced(SVG)]);
+    let asked = m.next();
+    assert_eq!(m.button("Larger"), None, "code has no size");
+    m.answer(asked, picture([40, 20], None));
+    assert_eq!(m.button("Larger"), None, "it is at its own size");
+
+    let mut m = Mounted::new(&[&fenced(SVG)]);
+    let asked = m.next();
+    m.answer(asked, picture([280, 560], None));
+    assert_eq!(m.button("Larger"), None, "it only happens to fill its box");
+
+    let mut m = Mounted::new(&[&fenced(SVG)]);
+    let asked = m.next();
+    m.answer(asked, limited([440, 100]));
+    assert!(m.button("Larger").is_some());
+    m.press("Show code");
+    assert_eq!(m.button("Larger"), None);
+}
+
+#[test]
+fn a_picture_that_cannot_grow_goes_back_to_its_usual_size() {
+    for failed in [|| Drawn::Refused, || Drawn::Unknown] {
+        let mut m = Mounted::new(&[&fenced(SVG)]);
+        let asked = m.next();
+        m.answer(asked, limited([440, 100]));
+        for _ in 0..3 {
+            m.press("Larger");
+            let asked = m.next();
+            m.answer(asked, failed());
+            assert!(m.images.values().eq(&[[440, 100]]));
+            assert!(m.button("Larger").is_some() && m.button("Smaller").is_none());
+            m.asks_nothing();
+        }
+
+        m.core.set_viewport(Size::new(Points(400.0), Points(300.0)));
+        m.settle();
+        let asked = m.next();
+        assert!(!asked.form.fit.admits([400, 1]), "it is still drawn");
+        m.answer(asked, limited([340, 80]));
+        assert!(m.images.values().eq(&[[340, 80]]));
+    }
+}
+
+#[test]
+fn nothing_grows_once_the_worker_is_given_up_on() {
+    let other = SVG.replace("40", "50");
+    let mut m = Mounted::new(&[&fenced(SVG), &fenced(&other)]);
+    let asked = m.next();
+    m.answer(asked, limited([440, 100]));
+    for _ in 0..3 {
+        let asked = m.next();
+        m.answer(asked, Drawn::Unknown);
+    }
+    m.asks_nothing();
+    assert_eq!(m.images.len(), 1);
+    assert!(m.button("Show code").is_some() && m.button("Larger").is_none());
+}
+
+#[test]
+fn a_larger_picture_is_its_usual_size_after_leaving_and_coming_back() {
+    let mut m = Mounted::new(&[&fenced(SVG)]);
+    let asked = m.next();
+    let usual = asked.form;
+    m.answer(asked, limited([440, 100]));
+    m.press("Larger");
+    let out = m.next();
+    m.tell(|conversation, _| {
+        let here = conversation.chat.with(|chat| chat.stretch());
+        assert!(conversation.pictures.follow((here.0, Some(ThreadId(9)))));
+        assert!(conversation.pictures.follow(here));
+    });
+    m.answer(out, limited([880, 200]));
+    assert!(m.images.is_empty());
+    assert_eq!(m.next().form, usual);
+}
+
 fn boxed(side: u32) -> Form {
     Form {
         fit: Fit::new([side, side], 1.0).unwrap(),
@@ -993,7 +1230,7 @@ fn room_counts_bytes_with_the_largest_picture_still_to_come() {
 
 #[test]
 fn a_source_the_check_refuses_starts_no_worker() {
-    let draw = in_worker().expect("this test's executable");
+    let draw = drawing("no-brain-here".into());
     let fit = Fit::new([10, 10], 1.0).unwrap();
     let cancelled = Cancel::new();
     cancelled.cancel();

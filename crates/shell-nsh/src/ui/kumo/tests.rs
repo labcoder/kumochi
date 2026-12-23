@@ -3,9 +3,10 @@
     reason = "these words are copied constants and exact products, so they compare exactly"
 )]
 
+use std::cell::RefCell;
 use std::time::{Duration, Instant};
 
-use kumochi_protocol::message::{KumoRate, ReplyMood};
+use kumochi_protocol::message::{AppearanceSettings, KumoRate, ReplyMood};
 use kumochi_shell_core::link::LinkState;
 use kumochi_shell_core::presence::frame_rate::Focus;
 use kumochi_shell_core::presence::geometry::Position;
@@ -15,9 +16,20 @@ use kumochi_shell_core::presence::kumo::{
 };
 use kumochi_shell_core::presence::role::Report;
 use kumochi_shell_core::voice::level::VoiceLevel;
+use nsh_core::element::{
+    Component, IntoElement, NoEvent, ParentElement, Scope, SignalEquals, signal, signal_with,
+    spawn, view,
+};
+use nsh_core::time::now;
 
-use super::{DockPlacement, Input, KumoTravel, Place, Preset, SPREAD, Stage, Words, words};
-use crate::platform::shell::{DockGeometry, Told};
+use super::view::{displayed_facts, on_peek};
+use super::{
+    Body, DockPlacement, Input, KumoTravel, Place, Preset, SPREAD, Stage, Words, pull_body, words,
+};
+use crate::platform::shell::pointer::PullInput;
+use crate::platform::shell::pull::{KumoPull, Origin};
+use crate::platform::shell::{DockGeometry, PeekCopy, Told};
+use crate::ui::motion::Reveal;
 use crate::ui::theme::{Backdrop, Look, Size};
 use crate::words::catalog;
 
@@ -43,7 +55,7 @@ pub(super) fn place(
     header: f32,
 ) -> Option<Place> {
     let at = (travel, header);
-    Some(DockPlacement::new(geometry, width)?.at(KumoTravel {
+    Some(DockPlacement::new(geometry, width, false)?.at(KumoTravel {
         glass: at,
         body: at,
     }))
@@ -67,7 +79,7 @@ fn near(got: [f32; 4], want: [f32; 4]) -> bool {
         .all(|(got, want)| (got - want).abs() < 1e-6)
 }
 
-fn open(position: Position, scale: f32) -> DockGeometry {
+pub(super) fn open(position: Position, scale: f32) -> DockGeometry {
     DockGeometry::new(position, AREA, scale, Some(Visibility::Open)).expect("the desktop fits it")
 }
 
@@ -1073,6 +1085,25 @@ fn the_welcome_face_follows_the_level_only_with_full_motion() {
     }
 }
 
+/// The panel's header keeps his space at the side the layout starts at. Mutation: draw him at the
+/// left in both directions.
+#[test]
+fn the_header_kumo_stands_at_the_side_the_layout_starts_at() {
+    let geometry = open(Position::TopCenter, 1.0);
+    let [left, _, width, ..] = geometry.local_shape(geometry.shapes.panel());
+    let whole = KumoTravel {
+        glass: (1.0, 1.0),
+        body: (1.0, 1.0),
+    };
+    for (rtl, expected) in [(false, left + 40.0), (true, left + width - 40.0)] {
+        let place = DockPlacement::new(geometry, None, rtl)
+            .expect("the panel fits")
+            .at(whole);
+        let across = place.frame[0] + place.k[0];
+        assert!((across - expected).abs() < 1e-3, "rtl={rtl}: {across}");
+    }
+}
+
 /// Both header paths carry the header factor into the placement: the docked panel from the
 /// reveal's panel share, the pop-out header from the size the header draws at. Mutation: leave
 /// the header out of `Place`'s construction.
@@ -1192,6 +1223,7 @@ fn both_header_paths_send_the_header_palette() {
                 |_| {},
                 (heard, VoiceLevel::default()),
                 signal(0),
+                KumoPull::default(),
             ))
         }
     }
@@ -1416,4 +1448,188 @@ fn the_header_mix_keeps_its_hue() {
         let c = mixed[1].light.to_rgb();
         assert!(c.b >= c.r, "at {at}: {c:?}");
     }
+}
+
+/// A press takes Kumo where he is drawn and nowhere else, and only on the open peek. Mutations:
+/// the body in points; one for a peek that Chat covers.
+#[test]
+fn the_body_a_press_takes_is_the_one_drawn_on_the_open_peek() {
+    for scale in [1.0, 1.5, 2.0] {
+        for position in [
+            Position::TopCenter,
+            Position::MiddleLeft,
+            Position::BottomRight,
+        ] {
+            let g = open(position, scale);
+            let body = pull_body(g).expect("the open peek has Kumo");
+            let [x, top, side, _] = g.shapes.kumo();
+            let scale = f64::from(scale);
+            assert!((body.width - 64.0 * scale).abs() < 1e-3);
+            let floor = [
+                f64::from(x) + f64::from(side) / 2.0,
+                f64::from(top + side) + 6.0 * scale,
+            ];
+            for (got, want) in body.floor.into_iter().zip(floor) {
+                assert!(
+                    (got - want).abs() < 0.1 * scale,
+                    "{position:?} at {scale}: {got} not {want}"
+                );
+            }
+        }
+    }
+    let peek = open(Position::TopCenter, 1.0);
+    for gone in [
+        DockGeometry {
+            visibility: Some(Visibility::Rest),
+            ..peek
+        },
+        DockGeometry {
+            panel: Some(1),
+            ..peek
+        },
+        DockGeometry {
+            preview: Some(Position::TopLeft),
+            ..peek
+        },
+    ] {
+        assert_eq!(pull_body(gone), None);
+    }
+}
+
+/// Mutations: leave the box behind; keep the puffs with the body; stretch the box to the width.
+#[test]
+fn a_lifted_body_takes_its_box_along_and_leaves_its_puffs_and_shadow_behind() {
+    let g = open(Position::TopCenter, 2.0);
+    let rest = place(g, None, 1.0, 0.0).expect("the peek holds Kumo");
+    let home = pull_body(g).expect("open");
+    let same = rest.lifted(home, g);
+    assert!(near(same.frame, rest.frame) && near(same.k, rest.k));
+    let away = Body {
+        floor: [home.floor[0] + 60.0, home.floor[1] + 80.0],
+        width: 96.0,
+    };
+    let lifted = rest.lifted(away, g);
+    let [left, top, width, height] = rest.frame;
+    let far = 1e-3;
+    assert!(
+        (lifted.frame[0] - left - 30.0).abs() < far && (lifted.frame[1] - top - 40.0).abs() < far
+    );
+    assert_eq!(lifted.frame[2..], [width, height]);
+    assert_eq!(lifted.k[..2], rest.k[..2]);
+    assert!((lifted.k[2] - 48.0 / 1.82).abs() < far, "48 points wide");
+    assert!(lifted.k[3] < -1.0, "nothing under him catches his shadow");
+    for (puff, still) in lifted.puffs.into_iter().zip(rest.puffs) {
+        assert!((puff[0] + 30.0 - still[0]).abs() < far && (puff[1] + 40.0 - still[1]).abs() < far);
+        assert_eq!(puff[3], 0.0, "50 points away the trail is gone");
+    }
+}
+
+/// What the pump does to the pull next.
+type Act = fn(&KumoPull, Instant);
+
+thread_local! {
+    pub(super) static PULL: RefCell<Option<(KumoPull, async_channel::Receiver<Act>)>> =
+        const { RefCell::new(None) };
+}
+
+/// The open peek at the top centre with a pull, whose further steps `PULL` hands over.
+pub(super) struct Peek;
+
+impl Component for Peek {
+    type Props = ();
+    type Event = NoEvent;
+
+    fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+        let (pulls, inputs) = PULL.take().expect("the pull");
+        let pump = pulls.clone();
+        spawn(async move {
+            while let Ok(act) = inputs.recv().await {
+                act(&pump, now());
+            }
+        });
+        let geometry = signal(Some(open(Position::TopCenter, 1.0)));
+        let reveal = Reveal::new(geometry, None);
+        let quiet = signal(Told::only(Facts {
+            voice: Voice::Off,
+            ..Facts::READY
+        }));
+        view().children(on_peek(
+            displayed_facts(quiet, reveal, None),
+            geometry,
+            None,
+            reveal,
+            signal(PeekCopy::default()),
+            signal(AppearanceSettings::default()),
+            |_| {},
+            (
+                signal_with(VoiceLevel::default(), SignalEquals::Never),
+                VoiceLevel::default(),
+            ),
+            signal(0),
+            pulls,
+        ))
+    }
+}
+
+/// The view draws a pull that began with no view, follows it, and sleeps once it is held still and
+/// once it is home. Mutations: keep the pull in the mount; ask for a frame while a grip is still;
+/// never wake the view for a move.
+#[test]
+fn a_view_mounted_during_a_pull_draws_it_and_sleeps_when_nothing_moves() {
+    use std::time::SystemTime;
+
+    use nsh_core::element::Root;
+    use nsh_core::time::Clock;
+    use nsh_core::{ApproxTextEngine, Core, EventKind, MountItem, Points, Size};
+
+    let clock = Clock::manual(SystemTime::UNIX_EPOCH);
+    let _time = clock.enter();
+    let pulls = KumoPull::enabled();
+    pulls.placed(Some(open(Position::TopCenter, 1.0)), clock.now());
+    assert!(pulls.grab(7, Origin::Dock, [800, 60], clock.now()));
+    pulls.step(PullInput::Move([830, 160]), clock.now());
+    let (tell, inputs) = async_channel::unbounded();
+    PULL.replace(Some((pulls, inputs)));
+
+    let mut core = Core::new(ApproxTextEngine, Size::new(Points(584.0), Points(656.0)));
+    core.set_tokens(crate::ui::theme::tokens().expect("the product theme"));
+    core.mount_root(&Root::new::<Peek>(|| ()));
+    let mut unit = 0.0;
+    let mut run = |frames: u32| {
+        let mut asked = 0;
+        for _ in 0..frames {
+            let at = clock.now() + Duration::from_nanos(16_666_667);
+            clock.advance_to(at);
+            if core.wants_frame() {
+                asked += 1;
+                core.run_frame(at);
+            }
+            core.run_component_tasks();
+            for item in core.commit().into_iter().flat_map(|batch| batch.items) {
+                if let MountItem::Shader {
+                    id,
+                    layer: Some(layer),
+                } = item
+                {
+                    unit = f32::from_bits(layer.uniforms[4 * 8 + 2]);
+                    if let Some(payload) = core.shader_first_frame(id, layer.source_revision) {
+                        core.component_event(id, EventKind::Ready, &payload);
+                    }
+                }
+            }
+        }
+        (asked, unit * 1.82)
+    };
+    let (_, held) = run(90);
+    assert!((held - 48.0).abs() < 0.3, "drawn as held: {held}");
+    assert_eq!(run(30).0, 0, "a grip held still asks for nothing");
+    tell.try_send(|pulls, at| pulls.step(PullInput::Move([840, 170]), at))
+        .expect("pumped");
+    let asked = run(30).0;
+    assert!((1..=2).contains(&asked), "one move, then sleep: {asked}");
+    tell.try_send(|pulls, at| pulls.step(PullInput::Lost, at))
+        .expect("pumped");
+    let (_, home) = run(90);
+    assert!((home - 64.0).abs() < 1e-3, "home on the peek: {home}");
+    assert_eq!(run(30).0, 0, "and asleep");
 }

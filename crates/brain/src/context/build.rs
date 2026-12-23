@@ -17,13 +17,16 @@ use crate::connections::facts::{self, Replay};
 use crate::dispatch::ToolOutput;
 use crate::engines::anthropic::encode::{KeyHistory, ToolUse};
 use crate::engines::{CallId, Opaque};
+use crate::store::Reader;
 use crate::store::StoreError;
 use crate::store::context::Snapshot;
 
 const INSTRUCTIONS: &str = include_str!("../../prompts/instructions.md");
 const REPAIR_NOTES: &str = include_str!("../../prompts/repair-notes.md");
 const KUMO_ROLE: &str = include_str!("../../prompts/kumo.md");
+const KUMO_LOCAL_ROLE: &str = include_str!("../../prompts/kumo-local.md");
 const TASK_ROLE: &str = include_str!("../../prompts/task.md");
+const NO_DRAWING: &str = include_str!("../../prompts/no-drawing.md");
 const HELP: &str = include_str!("../../prompts/help.md");
 
 /// The round being built.
@@ -55,6 +58,11 @@ pub(crate) fn build(
     Ok(built)
 }
 
+/// Whose request `id`'s is: its model may also read that run while its words wait to reach it.
+fn reader(run: &RunSnapshot, id: RunId) -> Reader<'_> {
+    (run.choice.as_ref()).map_or(Reader::Cloud, |model| Reader::Answering { run: id, model })
+}
+
 fn assemble(
     snapshot: &Snapshot<'_>,
     run: &RunSnapshot,
@@ -75,7 +83,7 @@ fn assemble(
     }
     let summary = supplied.summary;
     let after = summary.as_ref().map(|summary| summary.last);
-    let mut items: Vec<Item> = snapshot.conversation(turn.thread, after, bound)?;
+    let mut items = snapshot.conversation(turn.thread, reader(run, turn.run), after, bound)?;
     items.extend(
         supplied
             .items
@@ -86,7 +94,7 @@ fn assemble(
     let runs = runs(snapshot, items, turn.run)?;
     let (current, older) = runs.split_last().ok_or(BuildError::NoTurn)?;
 
-    let tools = tools(run.origin);
+    let tools = crate::dispatch::fit_draw(tools(run.origin), run.choice.as_ref());
     let instructions = turn_instructions(run, &tools);
     let mut sources = BTreeSet::from([turn.thread]);
     let summary = summary.map(|summary| summary_item(summary.first, summary.last, &summary.text));
@@ -99,15 +107,13 @@ fn assemble(
         turn.key_results,
         &mut sources,
     )?;
-    append_drawings(&mut current, &supplied.drawings, turn.picture);
+    let drawings = &supplied.drawings;
+    append_drawings(&mut current, drawings, turn.picture, drawings.off_screen());
     let unsummarized =
         fixed_bytes(&instructions, &tools) + current.iter().map(item_bytes).sum::<usize>();
     let mut total = unsummarized + summary.iter().map(item_bytes).sum::<usize>();
     if total > bound {
-        let room = summary
-            .is_some()
-            .then(|| bound.checked_sub(unsummarized))
-            .flatten();
+        let room = summary.and_then(|_| bound.checked_sub(unsummarized));
         return Err(BuildError::TooLarge { room });
     }
     // A deletion note follows the last run that began before it, never splitting one, and is
@@ -156,6 +162,7 @@ fn assemble(
         .chain(current)
         .collect();
     Ok(Built {
+        left_out: false,
         request: ModelRequest {
             choice: run.choice.clone(),
             instructions,
@@ -166,10 +173,12 @@ fn assemble(
     })
 }
 
+/// Says in the turn which `drawings` are on screen: those `picture` sees, or `unseen`.
 pub(super) fn append_drawings(
     input: &mut [InputItem],
     drawings: &crate::drawing::Digest,
     picture: Option<&PictureRecipient>,
+    unseen: &str,
 ) {
     if let Some(text) = input.iter_mut().find_map(|item| match item {
         InputItem::Message {
@@ -182,7 +191,7 @@ pub(super) fn append_drawings(
         text.push_str(
             picture
                 .and_then(|recipient| drawings.line_for(recipient))
-                .unwrap_or_else(|| drawings.off_screen()),
+                .unwrap_or(unseen),
         );
     }
 }
@@ -653,6 +662,15 @@ fn quote(
 /// The instructions for `run`: its names, help and role, read once when the run started.
 pub(super) fn instructions(run: &RunSnapshot) -> String {
     let role = match run.origin {
+        // A model on this computer is offered none of the tools for tasks.
+        Origin::Kumo
+            if run
+                .choice
+                .as_ref()
+                .is_some_and(|choice| choice.connection == ConnectionKind::LocalChat) =>
+        {
+            KUMO_LOCAL_ROLE
+        }
         Origin::Kumo => KUMO_ROLE,
         Origin::Task(_) => TASK_ROLE,
     };
@@ -674,6 +692,16 @@ pub(super) fn instructions(run: &RunSnapshot) -> String {
     if let Some(help) = &run.help_instructions {
         instructions.push_str("\n\n");
         instructions.push_str(fill(HELP, &[("{help}", help.as_str())]).trim_end());
+    }
+    instructions
+}
+
+/// [`instructions`] for a local `run`, which says so when it isn't offered a tool to `draw` with.
+pub(super) fn local_instructions(run: &RunSnapshot, draw: Option<&super::ToolSchema>) -> String {
+    let mut instructions = instructions(run);
+    if draw.is_none() {
+        instructions.push_str("\n\n");
+        instructions.push_str(NO_DRAWING.trim_end());
     }
     instructions
 }

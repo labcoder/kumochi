@@ -348,7 +348,9 @@ fn each_address_gets_its_own_box_and_a_named_new_task_keeps_its() {
 /// did; only a tell that says nothing leaves it. Mutation: leave the notice to the next edit.
 #[test]
 fn a_sent_press_clears_the_last_refusal() {
-    use kumochi_shell_core::custody::{Custody, Facts, Field, Host, Kind, Pressed, SlotKey};
+    use kumochi_shell_core::custody::{
+        Custody, Facts, Field, Host, Kind, Pressed, Reader, SlotKey,
+    };
     use kumochi_shell_core::presence::typing::Admission;
 
     use crate::platform::shell::chat::boxed::BoxTold;
@@ -395,6 +397,7 @@ fn a_sent_press_clears_the_last_refusal() {
         turn: 1,
         working: None,
         needs_you: &[],
+        to: Reader::Unknown { local: false },
     };
     let Pressed::Send(permit) = custody.press(source, Kind::Plain, &facts) else {
         panic!("the press sends");
@@ -668,6 +671,7 @@ impl<const WINDOW: bool> nsh_core::element::Component for Worded<WINDOW> {
             row: signal(None),
             targets: None,
         };
+        let end = HeaderEnd::mounted();
         typing_view::header(
             header.navigation,
             header.admitted,
@@ -675,7 +679,7 @@ impl<const WINDOW: bool> nsh_core::element::Component for Worded<WINDOW> {
             || Some(STATUS.into()),
             (|| false, || 0),
             |_, _| {},
-            host_controls(host, header, ViewState::new(), |_| {}, None),
+            host_controls(host, header, ViewState::new(), |_| {}, None, (None, end)),
         )
     }
 }
@@ -700,6 +704,7 @@ impl<const WINDOW: bool, const RTL: bool> nsh_core::element::Component for Sized
             row: signal(None),
             targets: None,
         };
+        let end = HeaderEnd::mounted();
         view()
             .size_full()
             .flex_col()
@@ -715,7 +720,7 @@ impl<const WINDOW: bool, const RTL: bool> nsh_core::element::Component for Sized
                 || Some(STATUS.into()),
                 (|| true, || 12),
                 |_, _| {},
-                host_controls(host, header, ViewState::new(), |_| {}, None),
+                host_controls(host, header, ViewState::new(), |_| {}, None, (None, end)),
             ))
     }
 }
@@ -961,6 +966,7 @@ impl<const WINDOW: bool> nsh_core::element::Component for Counted<WINDOW> {
             row: signal(None),
             targets: None,
         };
+        let end = HeaderEnd::mounted();
         view().size_full().flex_col().child(typing_view::header(
             header.navigation,
             header.admitted,
@@ -978,6 +984,7 @@ impl<const WINDOW: bool> nsh_core::element::Component for Counted<WINDOW> {
                 ViewState::new(),
                 |_| {},
                 None,
+                (None, end),
             ),
         ))
     }

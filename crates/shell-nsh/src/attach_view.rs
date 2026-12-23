@@ -13,7 +13,7 @@ use nsh_core::element::desktop::{WindowRef, current_window};
 use nsh_core::element::{
     Accessible, Element, ElementRef, Interactive, IntoElement, Memo, ParentElement, SharedString,
     Signal, Stored, Styled, View, canvas, computed, effect, element_ref, px, reduce_motion,
-    request_animation_frame, signal, stored, text, view, when,
+    request_animation_frame, stored, text, view, when,
 };
 use nsh_core::geometry::Bounds;
 use nsh_core::{EllipsizeMode, LiveRegion, Points};
@@ -44,8 +44,7 @@ pub(crate) struct Attaching {
     /// Where a press leaves it for the pump's answer.
     presses: Stored<Presses>,
     field: ElementRef,
-    /// What the image's row takes of the card, which keeps room for it above the words.
-    pub(crate) height: Signal<Points>,
+    height: Signal<Points>,
     compose: Rc<dyn Fn(compose::Input)>,
 }
 
@@ -61,7 +60,7 @@ impl Attaching {
             window: current_window(),
             presses: state.presses,
             field,
-            height: signal(px(0.0)),
+            height: state.image_height,
             compose: Rc::new(compose),
         }
     }

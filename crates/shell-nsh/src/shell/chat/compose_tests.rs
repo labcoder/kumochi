@@ -4,8 +4,8 @@
 use async_channel::Receiver;
 use kumochi_protocol::message::{
     ControlToBrain, DataToBrain, DataToShell, Deleted, DockPosition, EventId, GestureId, PageEvent,
-    PageEventKind, PageOf, Phase, RepeatHow, RunId, RunOrigin, ScreenChoice, TaskFact, TaskRun,
-    TaskRunOutcome, TaskState, ThreadId, ThreadKind, ThreadRow, WorkingTask,
+    PageEventKind, PageOf, Phase, RepeatHow, RunId, RunOrigin, ScreenChoice, ScreenRecipient,
+    TaskFact, TaskRun, TaskRunOutcome, TaskState, ThreadId, ThreadKind, ThreadRow, WorkingTask,
 };
 use kumochi_render::{Report as StageReport, fixture as stage};
 use kumochi_shell_core::custody::{Pane, SlotKey, Source};
@@ -20,7 +20,7 @@ use super::*;
 use crate::drawing::tests::{staged, system_dark};
 use crate::platform::shell::chat::attach::Seen;
 use crate::platform::shell::chat::boxed::{BoxInput, BoxTold};
-use crate::platform::shell::chat::compose::{Asking, Composer, Input, Told, Trailing};
+use crate::platform::shell::chat::compose::{Asking, Composer, Input, Said, Told, Trailing};
 use crate::platform::shell::chat::pick::{ChipShown, ModelShown};
 use crate::platform::shell::chat::{self, Host, Visit};
 use crate::platform::shell::hold::tests as hold_tests;
@@ -119,6 +119,186 @@ fn run_state(thread: u64, run: u64, phase: Phase) -> LinkEvent {
     }
 }
 
+fn accepted_turn(thread: u64, run: u64, origin: RunOrigin) -> LinkEvent {
+    LinkEvent::RunState {
+        generation: 1,
+        run: RunId(run),
+        thread: ThreadId(thread),
+        phase: Phase::Thinking,
+        error: None,
+        origin: Some(origin),
+    }
+}
+
+#[test]
+fn a_late_drawing_failure_shows_in_the_mounted_box() {
+    const LINE: &str = "The replacement couldn't be drawn. Your previous drawings were removed.";
+    let mut opened = chat_open();
+    opened.shell.apply(run_state(1, 7, Phase::Thinking));
+    opened.step();
+    opened.shell.apply(run_state(1, 7, Phase::Done));
+    let before = opened.step().0;
+    let notice = |generation, thread, run| LinkEvent::DrawingNotice {
+        generation,
+        key: ErrorKey::DrawingReplacementFailed,
+        thread: ThreadId(thread),
+        run: RunId(run),
+    };
+    for (generation, thread, run) in [(0, 1, 7), (1, 8, 6)] {
+        opened.shell.apply(notice(generation, thread, run));
+        assert!(
+            !opened.shell.owed.iter().any(
+                |owed| matches!(owed, Owed::Next(Next::PeekCopy(copy)) if copy.second == LINE)
+            )
+        );
+        assert_eq!(opened.step().0, None);
+    }
+    opened.shell.apply(notice(1, 1, 7));
+    let peek = opened
+        .shell
+        .owed
+        .iter()
+        .find_map(|owed| match owed {
+            Owed::Next(Next::PeekCopy(copy)) => Some(copy.clone()),
+            _ => None,
+        })
+        .expect("the notice updates the peek");
+    assert_eq!(peek.action, None);
+    let frame = crate::ui::card::tests::mounted_glance(peek, LINE);
+    assert_eq!(frame.size.height, nsh_core::Points(32.0));
+    assert!(frame.size.width <= nsh_core::Points(316.0));
+    let after = opened.step().0;
+    opened.shell.apply(notice(1, 1, 7));
+    assert_eq!(opened.step().0, None, "a duplicate does not update the box");
+    let words =
+        crate::platform::typing_view::tests::mounted_box_text(before.into_iter().chain(after));
+    assert_eq!(
+        words.iter().filter(|text| text.as_str() == LINE).count(),
+        1,
+        "{words:?}",
+    );
+    opened.shell.apply(accepted_turn(
+        8,
+        8,
+        RunOrigin::Hold {
+            gesture: GestureId(1),
+        },
+    ));
+    opened.shell.apply(run_state(8, 8, Phase::Done));
+    opened.step();
+    assert_eq!(
+        opened.shell.peek_drawing_notice(),
+        Some(Text::DrawingReplacementFailed),
+        "another conversation keeps this line"
+    );
+    assert_eq!(cleared(&opened.send("draw it again")), ["draw it again"]);
+    opened.shell.apply(LinkEvent::TurnRefused {
+        generation: 1,
+        turn: 1,
+        thread: Some(ThreadId(1)),
+        reason: None,
+    });
+    let told = opened.box_told();
+    let [BoxTold::Write(write)] = told.as_slice() else {
+        panic!("the refused words return to the box: {told:?}");
+    };
+    opened.at = Some(opened.apply(write));
+    opened.step();
+    assert_eq!(
+        opened.shell.peek_drawing_notice(),
+        Some(Text::DrawingReplacementFailed),
+        "the refused turn leaves the line"
+    );
+    assert_eq!(
+        cleared(&opened.send("try another drawing")),
+        ["try another drawing"]
+    );
+    opened
+        .shell
+        .apply(accepted_turn(1, 9, RunOrigin::Typed { turn: 2 }));
+    let composer = opened.step().0.expect("the accepted turn updates the box");
+    assert_eq!(composer.drawing_notice, None);
+    assert_eq!(opened.shell.peek_drawing_notice(), None);
+    opened.shell.apply(notice(1, 1, 7));
+    assert_eq!(opened.shell.peek_drawing_notice(), None, "no old duplicate");
+    opened.shell.apply(LinkEvent::Connected(session(2)));
+    opened.shell.apply(settings_at(2, DockPosition::Center));
+    opened.shell.apply(notice(1, 1, 7));
+    assert_eq!(opened.step().0.and_then(|shown| shown.drawing_notice), None);
+}
+
+#[test]
+fn rejected_saved_drawings_share_one_notice_in_the_mounted_box() {
+    use kumochi_shell_core::presenter::fixture::{snapshot, step};
+
+    const LINE: &str = "A saved drawing couldn't be shown.";
+    let jobs = crate::drawing::tests::Jobs::default();
+    let (painter, _stage) = stage::painter();
+    let mut opened = chat_open_with(|link| {
+        Shell::drawing(
+            link,
+            Drawings::new(
+                staged(),
+                painter,
+                crate::drawing::tests::queued(&jobs),
+                system_dark,
+            ),
+        )
+    });
+    let ids = [SceneId(10), SceneId(11)];
+    let scenes = ids.map(|id| SceneDescriptorV1::new(id, 1, 1, 1).unwrap());
+    opened.shell.apply(LinkEvent::ScenesV1 {
+        generation: 1,
+        scenes: Bounded::new(scenes.to_vec()).unwrap(),
+    });
+    for id in ids {
+        let bad = step(
+            r#"{"step":{"id":"t","put":[{"text":{"id":"t","at":[10,10],"text":"unshapeable"}}]}}"#,
+        );
+        opened.shell.apply(scene(1, snapshot(id, bad), 64));
+    }
+    let before = opened.step().0;
+    assert_eq!(
+        super::super::drawing_tests::prepare(&mut opened.shell, &jobs),
+        1
+    );
+    assert_eq!(
+        controls(&opened.controls),
+        [ControlToBrain::ClearScenes {
+            scene_ids: ids.to_vec()
+        }],
+    );
+    assert_eq!(
+        opened
+            .shell
+            .owed
+            .iter()
+            .filter(|owed| {
+                matches!(owed, Owed::Next(Next::PeekCopy(copy)) if copy.second == LINE)
+            })
+            .count(),
+        1,
+    );
+    let after = opened.step().0;
+    let words =
+        crate::platform::typing_view::tests::mounted_box_text(before.into_iter().chain(after));
+    assert_eq!(
+        words.iter().filter(|text| text.as_str() == LINE).count(),
+        1,
+        "{words:?}"
+    );
+    opened.shell.apply(accepted_turn(
+        8,
+        9,
+        RunOrigin::Hold {
+            gesture: GestureId(1),
+        },
+    ));
+    let composer = opened.step().0.expect("the accepted hold updates the box");
+    assert_eq!(composer.drawing_notice, None);
+    assert_eq!(opened.shell.peek_drawing_notice(), None);
+}
+
 const TASK: WorkingTask = WorkingTask {
     thread: ThreadId(8),
     run: RunId(2),
@@ -155,7 +335,9 @@ impl Opened {
             .filter(|frame| {
                 matches!(
                     frame,
-                    DataToBrain::TextSubmit { .. } | DataToBrain::ReplaceTask { .. }
+                    DataToBrain::TextSubmit { .. }
+                        | DataToBrain::ReplaceTask { .. }
+                        | DataToBrain::LocalText { .. }
                 )
             })
             .collect()
@@ -183,7 +365,12 @@ impl Opened {
     }
 
     fn repeat(&mut self) {
-        let input = chat::Input::Repeat(EventId(1), RepeatHow::AskAgain);
+        self.repeat_under(None);
+    }
+
+    /// Presses event 1's repeat under the line naming `under`.
+    fn repeat_under(&mut self, under: Option<ScreenRecipient>) {
+        let input = chat::Input::Repeat(EventId(1), RepeatHow::AskAgain, under);
         let _ = self
             .shell
             .native(NativeEvent::Chat(self.visit.clone(), input), Instant::now());
@@ -191,7 +378,12 @@ impl Opened {
 
     fn repeats(&self) -> Vec<DataToBrain> {
         std::iter::from_fn(|| self.sent.try_recv().ok())
-            .filter(|frame| matches!(frame, DataToBrain::Repeat { .. }))
+            .filter(|frame| {
+                matches!(
+                    frame,
+                    DataToBrain::Repeat { .. } | DataToBrain::RepeatSentOn { .. }
+                )
+            })
             .collect()
     }
 
@@ -338,6 +530,9 @@ fn an_open_chat_shows_an_online_box_with_nothing_working() {
             chip: kumo_checking(),
             slot: Some(kumo_box(&shell)),
             held: None,
+            held_for: None,
+            given_back: None,
+            drawing_notice: None,
             image: None,
         })
     );
@@ -775,6 +970,9 @@ fn another_tasks_run_keeps_send_so_a_send_can_ask() {
             chip: kumo_checking(),
             slot: Some(kumo_box(&chat.shell)),
             held: None,
+            held_for: None,
+            given_back: None,
+            drawing_notice: None,
             image: None,
         }),
         "the box still shows Send, and Esc would stop the task"
@@ -828,6 +1026,9 @@ fn what_the_box_is_told_never_prints_its_words() {
         chip: ChipShown::default(),
         slot: None,
         held: None,
+        held_for: None,
+        given_back: None,
+        drawing_notice: None,
         image: None,
     }))];
     for next in carried {
@@ -1019,8 +1220,10 @@ mod picker {
         PlanState, SavedChoice, ScreenHolds, ScreenRecipient, SettingsOp, ThreadOp,
     };
     use kumochi_shell_core::attach::{self, AttachId, NoPick, Press};
+    use kumochi_shell_core::custody::{Reader, Reminder};
     use kumochi_shell_core::picker::{Click, DefaultEntry, Key};
     use kumochi_shell_core::runs::MODEL_WRITE_TIME;
+    use kumochi_shell_core::threads::chat::{Answer, Row};
 
     use super::*;
     use crate::platform::shell::chat::attach::{AttachInput, Chip, FilePicked, ImageShown};
@@ -2773,38 +2976,60 @@ next"
         assert_eq!(controls_of(&opened.controls), []);
     }
 
-    /// The brain refuses every write to a chat on a local model, and to every chat while the
-    /// default is local or unread (no default here). Mutations: let a chat's chip write whatever
-    /// the default; read no default as writable; let a chat on a local model write.
+    /// The brain refuses every write to a chat that holds turns of its local model, and to every
+    /// chat while no default is read. A chat only set to a local model may still change it, and a
+    /// local default leaves other chats alone. Mutations: read no default as writable; let a kept
+    /// chat write; or hold every local choice.
     #[test]
-    fn a_chat_the_brain_takes_no_write_for_shows_a_read_only_chip() {
+    fn only_a_chat_the_brain_takes_no_write_for_shows_a_read_only_chip() {
         let local = ConnectionKind::LocalChat;
         let here = choice("here", Low, local);
         let opus = choice("opus", High, ClaudeCode);
+        let cloud = || defaulting(choice("gpt-a", High, ChatGpt));
         let here_shown = ModelShown::Model {
             name: "Here".into(),
             effort: None,
         };
-        for (default, own, shown) in [
-            (defaulting(here.clone()), &opus, model("Opus", High)),
+        for (default, own, shown, read_only) in [
             (
                 settings_at(1, DockPosition::Center),
-                &opus,
+                SavedChoice::Chosen(opus.clone()),
                 model("Opus", High),
+                true,
             ),
             (
-                defaulting(choice("gpt-a", High, ChatGpt)),
-                &here,
+                cloud(),
+                SavedChoice::Kept(here.clone()),
+                here_shown.clone(),
+                true,
+            ),
+            (
+                cloud(),
+                SavedChoice::Chosen(here.clone()),
                 here_shown,
+                false,
+            ),
+            (
+                defaulting(here),
+                SavedChoice::Chosen(opus),
+                model("Opus", High),
+                false,
             ),
         ] {
-            let mut opened = task_on(SavedChoice::Chosen(own.clone()));
+            let mut opened = task_on(own.clone());
             let _ = opened.shell.apply(catalog(local, &[("here", "Here", &[])]));
             let _ = opened.shell.apply(default);
-            let chip = opened.step().0.expect("read-only").chip;
-            assert_eq!((&chip.model, chip.read_only), (&shown, true), "{shown:?}");
+            let shows = opened.step().0;
             opened.ask(Input::Pick(PickInput::Open));
-            assert_eq!(opened.step().0, None, "no popover: {shown:?}");
+            let opens = opened.step().0;
+            assert_eq!(opens.is_none(), read_only, "{own:?}: a popover");
+            let chip = opens.or(shows).expect("a chip").chip;
+            assert_eq!(
+                (&chip.model, chip.read_only),
+                (&shown, read_only),
+                "{own:?}"
+            );
+            assert_eq!(chip.picker.is_some(), !read_only, "{own:?}");
             // The screen ask for the chat's own model may go out; no write may.
             let sent = controls_of(&opened.controls);
             assert!(
@@ -2813,6 +3038,624 @@ next"
                     .any(|sent| matches!(sent, ControlToBrain::ThreadOp(_))),
                 "no write: {sent:?}"
             );
+        }
+    }
+
+    /// Kumo's box after its turn 1, `mine`, went to a local default that refused it, with the
+    /// words back in the field.
+    fn refused_here() -> Opened {
+        let local = ConnectionKind::LocalChat;
+        let mut opened = offered(choice("here", Low, local));
+        let _ = opened.shell.apply(catalog(local, &[("here", "Here", &[])]));
+        assert!(matches!(opened.send("mine")[..], [BoxTold::Clear { .. }]));
+        assert_eq!(opened.turns().len(), 1);
+        let _ = opened.shell.apply(LinkEvent::TurnRefused {
+            generation: 1,
+            turn: 1,
+            thread: Some(ThreadId(1)),
+            reason: None,
+        });
+        let told = opened.box_told();
+        let [BoxTold::Write(write)] = told.as_slice() else {
+            panic!("the words come home: {told:?}");
+        };
+        assert_eq!(write.words.as_str(), "mine");
+        opened.at = Some(opened.apply(write));
+        opened
+    }
+
+    fn again(opened: &mut Opened, line: Reminder) -> Vec<BoxTold> {
+        again_on(opened, line, Seen::default())
+    }
+
+    /// [`again`] on a box that showed `seen`.
+    fn again_on(opened: &mut Opened, line: Reminder, seen: Seen) -> Vec<BoxTold> {
+        let source = opened.field();
+        opened.boxed(BoxInput::PressAgain {
+            source,
+            words: "mine".into(),
+            line,
+            seen,
+        })
+    }
+
+    fn reminded(told: &[BoxTold]) -> (Reminder, &str) {
+        match told {
+            [BoxTold::Remind { line, model, .. }] => (*line, model),
+            other => panic!("the line, naming the model: {other:?}"),
+        }
+    }
+
+    /// Words a local model was sent go to the cloud default that replaced it only by a press under
+    /// the line naming that model. Mutations: decide a press with no reader; name no model; or take
+    /// any second press as an answer.
+    #[test]
+    fn local_words_reach_a_new_cloud_default_only_under_its_line() {
+        let mut opened = refused_here();
+        let _ = opened
+            .shell
+            .apply(defaulting(choice("gpt-a", High, ChatGpt)));
+        let told = opened.send("mine");
+        let (line, model) = reminded(&told);
+        assert_eq!(model, "Luna");
+        assert_eq!(opened.turns(), []);
+        let _ = opened
+            .shell
+            .apply(defaulting(choice("gpt-b", High, ChatGpt)));
+        let told = again(&mut opened, line);
+        let (line, model) = reminded(&told);
+        assert_eq!(model, "Terra", "another model has its own line");
+        assert_eq!(opened.turns(), []);
+        assert!(matches!(
+            again(&mut opened, line)[..],
+            [BoxTold::Clear { .. }]
+        ));
+        assert_eq!(
+            opened.turns(),
+            [DataToBrain::LocalText {
+                turn: 2,
+                thread: Some(KUMO),
+                working: None,
+                sent_on: Some(on("gpt-b")),
+                text: "mine".into(),
+            }],
+            "only for the model the line named"
+        );
+    }
+
+    /// Words held for the local model that a lost brain gives back say so, and are still its own:
+    /// the cloud default that came with the next pair gets them only under its line. From then on
+    /// the box never says again that they came back unsent; a press under the line that can't go
+    /// says why. Mutations: bring them home as anyone's; say they came back once the line goes.
+    #[test]
+    fn a_lost_holds_words_for_the_local_model_stay_its_own() {
+        let here = choice("here", Low, ConnectionKind::LocalChat);
+        let mut opened = offered(here);
+        let _ = opened.field();
+        hold_tests::thinking_in_chat(&mut opened.shell);
+        super::boxed::held_words(&mut opened, "mine");
+        drop(opened.box_told());
+        let _ = opened
+            .shell
+            .apply(LinkEvent::State(LinkState::Reconnecting));
+        let told = opened.box_told();
+        let [BoxTold::Fill(write)] = told.as_slice() else {
+            panic!("the words come home as one fill: {told:?}");
+        };
+        assert_eq!(write.words.as_str(), "mine");
+        let field = opened.apply(write);
+        let _ = opened.shell.apply(LinkEvent::Connected(session(2)));
+        let cloud = defaulting(choice("gpt-a", High, ChatGpt));
+        for mut event in [cloud, catalog(ChatGpt, &[("gpt-a", "Luna", &[High])])] {
+            if let LinkEvent::Settings { generation, .. } | LinkEvent::Data { generation, .. } =
+                &mut event
+            {
+                *generation = 2;
+            }
+            let _ = opened.shell.apply(event);
+        }
+        drop(opened.step());
+        answer_selected_model(&mut opened, KUMO, found(SavedChoice::Inherit, 0));
+        let lost = (Some(Text::HoldLostRestored.into()), None);
+        assert_eq!(opened.shell.box_says_for_tests(), lost);
+        let told = opened.boxed(BoxInput::Press {
+            source: field,
+            words: "mine".into(),
+            seen: Seen::default(),
+        });
+        let (line, model) = reminded(&told);
+        assert_eq!(model, "Luna");
+        assert_eq!(opened.turns(), [], "nothing goes on the first press");
+        drop(opened.step());
+        let nothing = (None, None);
+        assert_eq!(opened.shell.box_says_for_tests(), nothing, "the line does");
+        let _ = opened
+            .shell
+            .apply(LinkEvent::State(LinkState::Reconnecting));
+        opened.at = Some(field);
+        let told = again(&mut opened, line);
+        assert_eq!(kept(&told), [Text::TurnOffline], "refused, it says why");
+        drop(opened.step());
+        assert_eq!(opened.shell.box_says_for_tests(), nothing, "and only that");
+    }
+
+    /// Pair 1's run 5 for turn 1 of Kumo's box, in `phase`.
+    fn fifth(phase: Phase, error: Option<ErrorKey>) -> LinkEvent {
+        LinkEvent::RunState {
+            generation: 1,
+            run: RunId(5),
+            thread: KUMO,
+            phase,
+            error: error.map(Into::into),
+            origin: (phase == Phase::Thinking).then_some(RunOrigin::Typed { turn: 1 }),
+        }
+    }
+
+    fn refused(turn: u32, reason: Option<ErrorKey>) -> LinkEvent {
+        LinkEvent::TurnRefused {
+            generation: 1,
+            turn,
+            thread: Some(KUMO),
+            reason: reason.map(Into::into),
+        }
+    }
+
+    /// The words the box is told to take, applied.
+    fn home(opened: &mut Opened) -> String {
+        let told = opened.box_told();
+        let [BoxTold::Write(write)] = told.as_slice() else {
+            panic!("the words come home and nothing else is told: {told:?}");
+        };
+        opened.at = Some(opened.apply(write));
+        write.words.as_str().to_owned()
+    }
+
+    /// How Kumo's last answer stands in the chat's rows.
+    fn answered_by(opened: &Opened) -> Option<Answer> {
+        opened.shell.chat.read(|_, rows, _| {
+            rows.rows().iter().rev().find_map(|(_, row)| match row {
+                Row::Kumo(answer) => Some(*answer),
+                _ => None,
+            })
+        })
+    }
+
+    fn says(opened: &mut Opened) -> Option<Said> {
+        drop(opened.step());
+        opened.shell.box_says_for_tests().0
+    }
+
+    /// A message the brain turned down comes back with the brain's own reason beside it, or plainly
+    /// not sent when it gave none, whether it was refused before a run or failed before it was kept.
+    /// The reason goes with an edit, an emptied field or the next send, and the same refusal again
+    /// says it again, once. Mutations: drop the reason of either answer; say it past an edit; leave
+    /// it up through the next send.
+    #[test]
+    fn a_message_the_brain_turns_down_comes_back_with_its_reason() {
+        let unsent = ErrorKey::LocalUnsent;
+        let unreadable = ErrorKey::ConfigUnreadable;
+        for (named, reason, line) in [
+            (false, Some(unsent), Said::Error(unsent)),
+            (false, None, Said::Text(Text::TurnNotSent)),
+            (true, Some(unsent), Said::Error(unsent)),
+            (true, Some(unreadable), Said::Error(unreadable)),
+        ] {
+            let back = || {
+                let mut opened = offered(choice("gpt-a", High, ChatGpt));
+                opened.stored(PageEventKind::User);
+                assert_eq!(cleared(&opened.send("mine")), ["mine"]);
+                if named {
+                    let _ = opened.shell.apply(fifth(Phase::Thinking, None));
+                    let _ = opened.shell.apply(fifth(Phase::Failed, reason));
+                } else {
+                    let _ = opened.shell.apply(refused(1, reason));
+                }
+                assert_eq!(home(&mut opened), "mine");
+                assert_eq!(says(&mut opened), Some(line));
+                assert_eq!(
+                    answered_by(&opened),
+                    None,
+                    "{line:?}: the chat claims no answer"
+                );
+                opened
+            };
+            let mut opened = back();
+            let source = opened.field();
+            let edited = BoxInput::Leave {
+                source: Source { edits: 1, ..source },
+                words: "mine too".into(),
+            };
+            assert!(opened.boxed(edited).is_empty());
+            assert_eq!(says(&mut opened), None, "edited");
+
+            let mut opened = back();
+            let source = opened.field();
+            assert!(
+                opened
+                    .boxed(BoxInput::Emptied {
+                        source: Source { edits: 1, ..source }
+                    })
+                    .is_empty()
+            );
+            assert_eq!(says(&mut opened), None, "emptied");
+
+            let mut opened = back();
+            opened.at = opened.at.map(|at| Source { edits: 0, ..at });
+            assert_eq!(cleared(&opened.send("mine")), ["mine"]);
+            assert_eq!(says(&mut opened), None, "on its way again");
+            let _ = opened.shell.apply(refused(2, Some(ErrorKey::LocalUnsent)));
+            assert_eq!(home(&mut opened), "mine");
+            assert_eq!(says(&mut opened), Some(Said::Error(ErrorKey::LocalUnsent)));
+        }
+    }
+
+    /// A run that kept the message and then failed keeps its words and tells the box nothing: the
+    /// chat says its answer broke off, which it never says of a message the brain didn't keep.
+    /// Mutation: bring its words home, or drop what the chat says of it.
+    #[test]
+    fn a_kept_message_whose_answer_fails_says_so_in_the_chat_and_not_in_the_box() {
+        let mut opened = offered(choice("gpt-a", High, ChatGpt));
+        opened.stored(PageEventKind::User);
+        assert_eq!(cleared(&opened.send("mine")), ["mine"]);
+        let _ = opened.shell.apply(fifth(Phase::Thinking, None));
+        let _ = opened.shell.apply(fifth(Phase::Answering, None));
+        let _ = opened.shell.apply(LinkEvent::Data {
+            generation: 1,
+            message: DataToShell::AssistantText {
+                run: RunId(5),
+                delta: "Half".into(),
+            },
+            bytes: 4,
+        });
+        let _ = opened
+            .shell
+            .apply(fifth(Phase::Failed, Some(ErrorKey::AccountOffline)));
+        assert!(opened.box_told().is_empty(), "the run keeps them");
+        assert_eq!(says(&mut opened), None);
+        assert_eq!(answered_by(&opened), Some(Answer::BrokeOff));
+    }
+
+    /// Words turned down while the box holds newer ones wait behind Restore, and the reason with
+    /// them. Restored, they are the box's own again, still unsent for that reason. Mutation: say
+    /// the reason of the newer words, or of nothing.
+    #[test]
+    fn words_that_wait_behind_restore_keep_the_reason() {
+        use kumochi_shell_core::custody::Why;
+
+        let mut opened = offered(choice("gpt-a", High, ChatGpt));
+        assert_eq!(cleared(&opened.send("mine")), ["mine"]);
+        let cleared = opened.field();
+        let typed = Source {
+            edits: cleared.edits + 1,
+            ..cleared
+        };
+        let _ = opened.shell.apply(refused(1, Some(ErrorKey::LocalUnsent)));
+        let told = opened.box_told();
+        let [BoxTold::Write(write)] = told.as_slice() else {
+            panic!("the words are offered: {told:?}");
+        };
+        let declined = BoxInput::Answered {
+            id: write.id,
+            answer: kumochi_shell_core::custody::Answer::Declined(typed),
+        };
+        assert!(opened.boxed(declined).is_empty());
+        let shown = opened.shell.composer_for_tests().expect("a box");
+        assert_eq!(
+            (shown.given_back, shown.held, shown.held_for),
+            (None, Some(Why::NotSent), Some(ErrorKey::LocalUnsent))
+        );
+        opened.ask(Input::Box(BoxInput::Restore {
+            source: typed,
+            field: String::new(),
+        }));
+        assert_eq!(home(&mut opened), "mine");
+        drop(opened.step());
+        let shown = opened.shell.composer_for_tests().expect("a box");
+        assert_eq!(
+            (shown.given_back, shown.held, shown.held_for),
+            (Some(Said::Error(ErrorKey::LocalUnsent)), None, None)
+        );
+    }
+
+    /// A press under "Press Send again" that the brain turns down says why, never again that a lost
+    /// hold's words came back. Mutation: drop the brain's reason, or keep the hold's line.
+    #[test]
+    fn a_refused_second_press_says_the_brains_reason() {
+        let mut opened = offered(choice("gpt-a", High, ChatGpt));
+        let source = opened.field();
+        let here = Reader::Local;
+        (opened.shell.chat).hold_home(Target::Kumo, "mine".into(), &here, Text::HoldLostRestored);
+        let told = opened.box_told();
+        let [BoxTold::Fill(write)] = told.as_slice() else {
+            panic!("the hold's words come home: {told:?}");
+        };
+        assert_eq!(write.if_at, Some(source));
+        opened.at = Some(opened.apply(write));
+        assert_eq!(says(&mut opened), Some(Text::HoldLostRestored.into()));
+        let source = opened.field();
+        let told = opened.boxed(BoxInput::Press {
+            source,
+            words: "mine".into(),
+            seen: Seen::default(),
+        });
+        let (line, _) = reminded(&told);
+        assert_eq!(says(&mut opened), None, "Press Send again stands alone");
+        let told = again(&mut opened, line);
+        let [BoxTold::Clear { write, .. }] = told.as_slice() else {
+            panic!("the second press sends: {told:?}");
+        };
+        opened.at = Some(opened.apply(write));
+        let _ = opened.shell.apply(refused(1, Some(ErrorKey::LocalUnsent)));
+        assert_eq!(home(&mut opened), "mine");
+        assert_eq!(says(&mut opened), Some(Said::Error(ErrorKey::LocalUnsent)));
+    }
+
+    /// A press under the line, like any press, sends only the image its box showed: one that came
+    /// since refuses it, and the words stay. They go with it as the local model's, sent on to the
+    /// image's own model. Mutations: read the image of a press under the line as it is now; send the
+    /// words as anyone's.
+    #[test]
+    fn a_press_under_the_line_sends_only_the_image_its_box_showed() {
+        let mut opened = refused_here();
+        opened.shell.offer_images_for_tests();
+        let _ = opened
+            .shell
+            .apply(defaulting(choice("gpt-a", High, ChatGpt)));
+        let told = opened.send("mine");
+        let (line, _) = reminded(&told);
+        let id = choose(&mut opened).expect("a file window");
+        assert_eq!(answered(&mut opened, id, a_file()), Some(id));
+        sealed(&mut opened, id);
+        assert_eq!(kept(&again(&mut opened, line)), [Text::AttachOther]);
+        assert_eq!(opened.turns(), []);
+        let ready = image_of(&opened).seen();
+        let told = again_on(&mut opened, line, ready);
+        assert!(matches!(told[..], [BoxTold::Clear { .. }]), "{told:?}");
+        assert!(matches!(
+            opened.turns()[..],
+            [DataToBrain::TextSubmit {
+                screen: ScreenChoice::AttachedSentOn(ref to),
+                ..
+            }] if *to == on("gpt-a")
+        ));
+    }
+
+    /// Try again on words that never reached the cloud model they were sent on to sends nothing
+    /// before the row names the model that would get them now, and only a press under that name
+    /// sends them, to it. A changed default gets a line of its own; the model on this computer
+    /// needs none. Mutations: send any second press; take the line of another model; or ask for
+    /// every failed message.
+    #[test]
+    fn local_words_are_tried_again_only_for_the_cloud_model_the_row_named() {
+        let here = choice("here", Low, ConnectionKind::LocalChat);
+        let local = PageEventKind::FailedLocal { failure: None };
+        let mut opened = offered(choice("gpt-a", High, ChatGpt));
+        drop(opened.step());
+        opened.stored(local.clone());
+        let line = |opened: &Opened| {
+            let asked = opened
+                .shell
+                .chat
+                .repeat_line(EventId(1), &crate::words::catalog());
+            asked.map(|(line, to)| (line, to.slug.as_str().to_owned()))
+        };
+        assert_eq!(line(&opened), None);
+        opened.repeat_under(None);
+        assert_eq!(opened.repeats(), []);
+        let says = |model| {
+            format!(
+                "You wrote this for the model on this computer. Press Ask again to send it to \
+                 {model}."
+            )
+        };
+        assert_eq!(line(&opened), Some((says("Luna"), "gpt-a".to_owned())));
+        let _ = opened
+            .shell
+            .apply(defaulting(choice("gpt-b", High, ChatGpt)));
+        opened.repeat_under(Some(on("gpt-a")));
+        assert_eq!(opened.repeats(), [], "another model has its own line");
+        assert_eq!(line(&opened), Some((says("Terra"), "gpt-b".to_owned())));
+        opened.repeat_under(None);
+        assert_eq!(opened.repeats(), [], "not a press under the line");
+        opened.repeat_under(Some(on("gpt-b")));
+        let (turn, thread, event) = (1, KUMO, EventId(1));
+        let (how, working) = (RepeatHow::AskAgain, None);
+        assert_eq!(
+            opened.repeats(),
+            [DataToBrain::RepeatSentOn {
+                turn,
+                thread,
+                event,
+                how,
+                working,
+                sent_on: on("gpt-b"),
+            }]
+        );
+        assert_eq!(line(&opened), None);
+        for (kind, default) in [
+            (PageEventKind::FailedUser, choice("gpt-a", High, ChatGpt)),
+            (local, here),
+        ] {
+            let mut opened = offered(default);
+            drop(opened.step());
+            opened.stored(kind);
+            opened.repeat_under(None);
+            assert_eq!(
+                opened.repeats(),
+                [DataToBrain::Repeat {
+                    turn,
+                    thread,
+                    event,
+                    how,
+                    working,
+                }]
+            );
+            assert_eq!(line(&opened), None);
+        }
+    }
+
+    /// A send let go for the local model waits for speech to end, and the default moves to a cloud
+    /// one meanwhile: it isn't written, and the next press gets the line. Mutation: write the frame
+    /// whoever would read it now.
+    #[test]
+    fn a_drained_local_send_never_goes_to_the_cloud_default_that_came_meanwhile() {
+        let t0 = Instant::now();
+        let here = choice("here", Low, ConnectionKind::LocalChat);
+        let mut opened = offer_in(speaking_box(t0), here, SavedChoice::Inherit);
+        opened.press_at("mine", t0);
+        assert_eq!(opened.box_told().len(), 0, "the words wait in the field");
+        let _ = opened
+            .shell
+            .apply(defaulting(choice("gpt-a", High, ChatGpt)));
+        pair_reads(&opened, TurnBlock::Open, None);
+        tick(&mut opened.shell, t0 + RECHECK);
+        let told = opened.box_told();
+        assert!(matches!(told[..], [BoxTold::Kept { .. }]), "{told:?}");
+        assert_eq!(opened.turns(), []);
+        let source = opened.field();
+        let (words, seen) = ("mine".into(), Seen::default());
+        let told = opened.boxed(BoxInput::Press {
+            source,
+            words,
+            seen,
+        });
+        assert_eq!(reminded(&told).1, "Luna");
+        assert_eq!(opened.turns(), []);
+    }
+
+    /// The field emptied while that send waits lets go of the draft only: the words waiting to go
+    /// are still the local model's. Mutation: ask the draft, not the permit, whose they were.
+    #[test]
+    fn emptying_the_field_never_frees_a_waiting_local_send_for_a_cloud_model() {
+        let t0 = Instant::now();
+        let here = choice("here", Low, ConnectionKind::LocalChat);
+        let mut opened = offer_in(speaking_box(t0), here, SavedChoice::Inherit);
+        opened.press_at("mine", t0);
+        let field = opened.field();
+        let source = Source {
+            edits: field.edits + 1,
+            ..field
+        };
+        drop(opened.boxed(BoxInput::Emptied { source }));
+        let _ = opened
+            .shell
+            .apply(defaulting(choice("gpt-a", High, ChatGpt)));
+        pair_reads(&opened, TurnBlock::Open, None);
+        tick(&mut opened.shell, t0 + RECHECK);
+        assert_eq!(opened.turns(), []);
+    }
+
+    /// While Carry on lends input to a stopped task, Kumo's box is told nothing about that task's
+    /// model. Mutation: read the lent task's choice for the box.
+    #[test]
+    fn a_lent_tasks_model_is_never_named_over_kumos_box() {
+        let mut opened = refused_here();
+        opened.noted();
+        assert!(opened.listed(&[stopped_row("Pricing notes", STOPPED.1)]));
+        opened.carry_on();
+        assert_eq!(opened.target(), Target::Task(STOPPED.0));
+        let theirs = SavedChoice::Chosen(choice("gpt-b", High, ChatGpt));
+        answer_selected_model(&mut opened, STOPPED.0, found(theirs, 1));
+        let source = opened.field();
+        let (words, seen) = ("mine".into(), Seen::default());
+        let told = opened.boxed(BoxInput::Press {
+            source,
+            words,
+            seen,
+        });
+        assert!(matches!(told[..], [BoxTold::Kept { .. }]), "{told:?}");
+    }
+
+    /// The same words go to the local model again with no line, and wait while a default just picked
+    /// has no answer. Mutation: read the default the shell shows while its write is unanswered.
+    #[test]
+    fn local_words_go_back_to_a_local_model_and_wait_for_an_unsettled_default() {
+        let mut opened = refused_here();
+        assert!(matches!(opened.send("mine")[..], [BoxTold::Clear { .. }]));
+        assert!(matches!(
+            opened.turns()[..],
+            [DataToBrain::LocalText { turn: 2, .. }]
+        ));
+
+        let mut opened = refused_here();
+        opened.ask(Input::Pick(PickInput::Open));
+        opened.ask(Input::Pick(PickInput::Model(1, Click::Double)));
+        let told = opened.send("mine");
+        assert!(matches!(told[..], [BoxTold::Kept { .. }]), "{told:?}");
+        assert_eq!(opened.turns(), []);
+    }
+
+    /// Words sent right after picking the model on this computer, or a local default again, say they're its own, before the
+    /// pick is saved, so the brain can't give them to the cloud model still saved. Refused, they
+    /// come back as local words: the next press gets the line. Mutation: say so only once saved.
+    #[test]
+    fn words_sent_while_a_local_pick_is_saving_are_marked_for_it() {
+        for (thread, own) in [(Some(KUMO), false), (None, false), (Some(OWN), true)] {
+            let local = ConnectionKind::LocalChat;
+            let here = choice("here", Low, local);
+            let cloud = choice("gpt-a", High, ChatGpt);
+            let mut opened = offered(if own { here.clone() } else { cloud });
+            let _ = opened
+                .shell
+                .apply(catalog(local, &[("here", "Here", &[Low])]));
+            assert!(thread == Some(KUMO) || opened.shell.chat.runs_mut().select_thread(thread));
+            if own {
+                drop(opened.step());
+                let theirs = SavedChoice::Chosen(choice("gpt-b", High, ChatGpt));
+                answer_selected_model(&mut opened, OWN, found(theirs, 1));
+            }
+            drop(opened.step());
+            drop(controls_of(&opened.controls));
+            opened.ask(Input::Pick(PickInput::Open));
+            if own {
+                opened.ask(Input::Pick(PickInput::UseDefault));
+                assert_eq!(controls_of(&opened.controls), set(3, OWN, None));
+            } else {
+                opened.ask(Input::Pick(PickInput::Model(3, Click::Double)));
+                assert_eq!(controls_of(&opened.controls), sets(here));
+            }
+            assert!(matches!(opened.send("mine")[..], [BoxTold::Clear { .. }]));
+            assert_eq!(
+                opened.turns(),
+                [DataToBrain::LocalText {
+                    turn: 1,
+                    thread,
+                    working: None,
+                    sent_on: None,
+                    text: "mine".into(),
+                }]
+            );
+            if thread != Some(KUMO) {
+                continue;
+            }
+            let _ = opened.shell.apply(LinkEvent::Error {
+                generation: 1,
+                error: ErrorKey::SettingsRefused.into(),
+            });
+            let _ = opened.shell.apply(saved(choice("gpt-a", High, ChatGpt)));
+            for (phase, error) in [
+                (Phase::Thinking, None),
+                (Phase::Failed, Some(ErrorKey::LocalUnsent.into())),
+            ] {
+                let _ = opened.shell.apply(LinkEvent::RunState {
+                    generation: 1,
+                    run: RunId(5),
+                    thread: KUMO,
+                    phase,
+                    error,
+                    origin: (phase == Phase::Thinking).then_some(RunOrigin::Typed { turn: 1 }),
+                });
+            }
+            let told = opened.box_told();
+            let Some(BoxTold::Write(write)) = told.iter().find(|t| matches!(t, BoxTold::Write(_)))
+            else {
+                panic!("the words come home: {told:?}");
+            };
+            assert_eq!(write.words.as_str(), "mine");
+            opened.at = Some(opened.apply(write));
+            let told = opened.send("mine");
+            assert_eq!(reminded(&told).1, "Luna");
+            assert_eq!(opened.turns(), []);
         }
     }
 
@@ -2966,9 +3809,9 @@ fn speaking_box(t0: Instant) -> Opened {
 fn written(chat: &Opened) -> Vec<String> {
     (chat.turns().into_iter())
         .map(|frame| match frame {
-            DataToBrain::TextSubmit { text, .. } | DataToBrain::ReplaceTask { text, .. } => {
-                text.as_str().to_owned()
-            }
+            DataToBrain::TextSubmit { text, .. }
+            | DataToBrain::ReplaceTask { text, .. }
+            | DataToBrain::LocalText { text, .. } => text.as_str().to_owned(),
             other => panic!("{other:?}"),
         })
         .collect()

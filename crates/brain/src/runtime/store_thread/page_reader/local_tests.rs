@@ -60,6 +60,15 @@ fn task_on(scratch: &Scratch, connection: ConnectionKind) -> Store {
     store
         .begin_turn(TASK, None, RunId(2), "second ask")
         .expect("turn");
+    if connection == ConnectionKind::LocalChat {
+        store
+            .conn_for_tests()
+            .execute(
+                "UPDATE runs SET cloud = 0, local_tag = x'0000000000000007' WHERE id = 2",
+                [],
+            )
+            .expect("stored for the server");
+    }
     store
 }
 
@@ -80,6 +89,18 @@ fn control() -> Control {
 
 /// A picture route that names the task's model, which a cloud build would picture.
 fn build(control: Control, connection: ConnectionKind) -> BuildContext {
+    let mut arrived = crate::coordinator::Arrived::of(connection, ConnectionTag(7));
+    if connection == ConnectionKind::LocalChat {
+        arrived.set_local(Some(crate::coordinator::LocalArrival {
+            tag: 7,
+            endpoint: crate::connections::local::endpoint::LoopbackEndpoint::for_tests(
+                "127.0.0.1:1",
+            ),
+            model: kumochi_protocol::message::LocalModelId::new("local-model").expect("id"),
+            screen: false,
+            window: Some(crate::context::window::Window::of(Some(32_768))),
+        }));
+    }
     BuildContext {
         control,
         key: BuildKey {
@@ -91,7 +112,7 @@ fn build(control: Control, connection: ConnectionKind) -> BuildContext {
         origin: Origin::Task(TASK),
         snapshot: Some(snapshot()),
         first: true,
-        arrived: crate::coordinator::Arrived::of(connection, ConnectionTag(7)),
+        arrived,
         drawings: crate::drawing::Digest::default(),
         picture_models: vec![(
             Route {
@@ -219,6 +240,64 @@ fn no_title_or_summary_is_read_for_a_local_task() {
             !titled,
             "{connection:?}"
         );
+    }
+}
+
+/// A task saved on a cloud model gets no title or summary from it while one of its turns may have
+/// been a local model's: one stored for a local server, one of unknown origin, or a message with no
+/// run. A notice with no run is no turn.
+#[test]
+fn no_cloud_job_reads_a_task_that_holds_a_local_turn() {
+    for (change, titled) in [
+        (
+            "UPDATE runs SET cloud = 1, local_tag = NULL WHERE id = 1",
+            true,
+        ),
+        (
+            "UPDATE runs SET cloud = 0, local_tag = x'0000000000000007' WHERE id = 1",
+            false,
+        ),
+        (
+            "UPDATE runs SET cloud = 0, local_tag = NULL WHERE id = 1",
+            false,
+        ),
+        (
+            "INSERT INTO events (thread, kind, text, created_ms) VALUES (2, 'user', 'x', 0)",
+            false,
+        ),
+        (
+            "INSERT INTO events (thread, kind, text, created_ms) VALUES (2, 'assistant_text', 'x', 0)",
+            false,
+        ),
+        (
+            "INSERT INTO events (thread, kind, text, created_ms) VALUES (2, 'model_changed', 'x', 0)",
+            true,
+        ),
+    ] {
+        for kind in [JobKind::Title, JobKind::Compact] {
+            let scratch = Scratch::new("page-local-turn-jobs");
+            let store = task_on(&scratch, ConnectionKind::AnthropicKey);
+            let marked = store.conn_for_tests().execute(change, []).expect("marked");
+            assert_eq!(marked, 1);
+            let side = store.side();
+            let read = ReadJob {
+                control: control(),
+                key: JobKey {
+                    thread: TASK,
+                    serial: 1,
+                },
+                kind,
+                origin: Origin::Task(TASK),
+                snapshot: Some(snapshot()),
+                compact_at: 0,
+            };
+            let job = super::context::read_job(Some(&side), read, ContextTuning::default(), || ());
+            let found = job.result.expect("read").is_some();
+            assert!(titled || !found, "{change} {kind:?}");
+            if kind == JobKind::Title {
+                assert_eq!(found, titled, "{change}");
+            }
+        }
     }
 }
 

@@ -1,48 +1,26 @@
-//! The Mac desktop as the presence places onto it: Quartz displays mapped onto physical pixels
-//! with one integer scale, refusing any arrangement that doesn't map exactly. Plain data, no
-//! operating-system calls; a Mac presence adapter reads the displays and the visible frame and
-//! hands them here.
+//! The Mac desktop as the presence places onto it: Quartz displays mapped onto physical pixels,
+//! each at its own integer scale, and the primary among them. Plain data, no operating-system
+//! calls; a Mac presence adapter reads the displays and the visible frame and hands them here.
 //!
-//! The rules match the screen worker's (`brain/src/platform/macos/capture/layout.rs`), so the
-//! shell never places onto a desktop whose picture the worker would refuse.
-// shortcut: two copies of the mapping rules; move the worker onto this one when its owner opens
-// that file.
+//! The mapping is the screen worker's too (`kumochi_protocol::geometry::quartz`), so a physical
+//! point names the same pixel to both. A display that doesn't map is left out alone; only a
+//! primary that doesn't map leaves nothing to place onto.
 
+use kumochi_protocol::geometry::quartz;
+pub use kumochi_protocol::geometry::quartz::{Display, Screen};
 use kumochi_protocol::geometry::{PhysicalPoint, PhysicalRect};
 
 use super::geometry::peek::DisplayTop;
 
-/// The DPI the screen worker reads as one physical pixel per point; its scale must fit with it.
-const POINT_DPI: u32 = 96;
-
-/// One active display as Quartz reports it: top-left global bounds in points, and its mode's
-/// size in pixels.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Screen {
-    pub id: u32,
-    pub origin: [f64; 2],
-    pub points: [f64; 2],
-    pub pixels: [usize; 2],
-    pub mirrored: bool,
-}
-
-/// A display on physical pixels: physical = points × scale, with one scale everywhere.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Display {
-    pub id: u32,
-    pub origin: [i32; 2],
-    pub points: [u32; 2],
-    pub bounds: PhysicalRect,
-    pub scale: u32,
-}
-
-/// The arrangement can't be placed onto exactly: no display, no primary at the origin,
-/// mirroring, a fractional or mixed scale, a fractional or overflowing rectangle, or overlap.
+/// Nothing to place onto: the primary doesn't map onto physical pixels exactly. There is no
+/// display at the Quartz origin, or the first one there has a mode that can't be read, a
+/// fractional scale or a fractional or overflowing rectangle.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
-#[error("the display arrangement doesn't map onto physical pixels exactly")]
+#[error("the primary display doesn't map onto physical pixels exactly")]
 pub struct UnsupportedLayout;
 
-/// Every display mapped with one scale, and the primary (the display at the Quartz origin).
+/// Every display that maps, each at its own scale, and the primary (the first display Quartz
+/// lists at its origin).
 #[derive(Debug, PartialEq, Eq)]
 pub struct Desktop {
     displays: Vec<Display>,
@@ -51,27 +29,19 @@ pub struct Desktop {
 
 impl Desktop {
     /// # Errors
-    /// [`UnsupportedLayout`] for any arrangement the screen worker would refuse, or one with no
-    /// display at the Quartz origin.
+    /// [`UnsupportedLayout`] when the primary, the first display Quartz lists at its origin,
+    /// doesn't map. Another display is never taken for it, not even a mirror's copy over the
+    /// same points.
     pub fn map(screens: &[Screen]) -> Result<Self, UnsupportedLayout> {
-        let mut displays: Vec<Display> = Vec::with_capacity(screens.len());
-        for screen in screens {
-            let display = mapped(screen).ok_or(UnsupportedLayout)?;
-            let mixed = displays
-                .first()
-                .is_some_and(|first| first.scale != display.scale);
-            if mixed
-                || displays
-                    .iter()
-                    .any(|other| overlap(other.bounds, display.bounds))
-            {
-                return Err(UnsupportedLayout);
-            }
-            displays.push(display);
-        }
+        let primary = screens
+            .iter()
+            .find(|screen| screen.origin.map(quartz::whole) == [Some(0), Some(0)])
+            .ok_or(UnsupportedLayout)?
+            .id;
+        let displays = quartz::displays(screens);
         let primary = displays
             .iter()
-            .position(|display| display.origin == [0, 0])
+            .position(|display| display.id == primary && display.origin == [0, 0])
             .ok_or(UnsupportedLayout)?;
         Ok(Self { displays, primary })
     }
@@ -104,7 +74,8 @@ impl Desktop {
     }
 
     /// The display under a Quartz point, chosen in points before any scaling, and the point on
-    /// physical pixels. A point on no display, or not a finite number, has neither.
+    /// that display's physical pixels. A point on no display that maps, or not a finite number,
+    /// has neither.
     pub fn physical(&self, point: [f64; 2]) -> Option<(&Display, PhysicalPoint)> {
         let display = self.displays.iter().find(|display| {
             (0..2).all(|axis| {
@@ -113,7 +84,12 @@ impl Desktop {
             })
         })?;
         let scale = f64::from(display.scale);
-        let [x, y] = point.map(|side| pixel((side * scale).floor()));
+        let offset = display.offset();
+        // Rounded on the display's own scale first, then moved by whole pixels to its place.
+        let [x, y] = [0, 1].map(|axis| {
+            let own = pixel((point[axis] * scale).floor())?;
+            i32::try_from(i64::from(own) + offset[axis]).ok()
+        });
         Some((display, PhysicalPoint([x?, y?])))
     }
 
@@ -142,51 +118,6 @@ impl Desktop {
     }
 }
 
-fn mapped(screen: &Screen) -> Option<Display> {
-    if screen.mirrored {
-        return None;
-    }
-    let [width, height] = screen.points.map(|side| u32::try_from(whole(side)?).ok());
-    let [width, height] = [width?, height?];
-    let [wide, high] = screen.pixels.map(|side| u32::try_from(side).ok());
-    let size = [wide?, high?];
-    if width == 0 || size[0] % width != 0 {
-        return None;
-    }
-    let scale = size[0] / width;
-    if scale == 0
-        || height == 0
-        || size[1] != height.checked_mul(scale)?
-        || POINT_DPI.checked_mul(scale).is_none()
-    {
-        return None;
-    }
-    let factor = i32::try_from(scale).ok()?;
-    let [x, y] = screen.origin.map(|side| i32::try_from(whole(side)?).ok());
-    let origin = [x?, y?];
-    let [left, top] = origin.map(|side| side.checked_mul(factor));
-    Some(Display {
-        id: screen.id,
-        origin,
-        points: [width, height],
-        bounds: PhysicalRect {
-            origin: [left?, top?],
-            size,
-        },
-        scale,
-    })
-}
-
-#[expect(
-    clippy::as_conversions,
-    clippy::cast_possible_truncation,
-    clippy::float_cmp,
-    reason = "only a whole value inside i32's range is converted, so nothing is lost"
-)]
-fn whole(value: f64) -> Option<i64> {
-    (value.trunc() == value && value.abs() <= f64::from(i32::MAX)).then_some(value as i64)
-}
-
 /// A whole pixel inside the primary display, which starts at the origin and spans at most
 /// `u32::MAX` pixels; not a number has none.
 #[expect(
@@ -210,18 +141,6 @@ fn edge(value: f64) -> Option<u32> {
 fn pixel(value: f64) -> Option<i32> {
     (value.trunc() == value && value >= f64::from(i32::MIN) && value <= f64::from(i32::MAX))
         .then_some(value as i32)
-}
-
-fn span(rect: PhysicalRect, axis: usize) -> (i64, i64) {
-    let start = i64::from(rect.origin[axis]);
-    (start, start + i64::from(rect.size[axis]))
-}
-
-fn overlap(a: PhysicalRect, b: PhysicalRect) -> bool {
-    (0..2).all(|axis| {
-        let ((a0, a1), (b0, b1)) = (span(a, axis), span(b, axis));
-        a0 < b1 && b0 < a1
-    })
 }
 
 #[cfg(test)]

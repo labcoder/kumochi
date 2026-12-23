@@ -8,14 +8,15 @@ use std::time::{Duration, Instant, SystemTime};
 
 use kumochi_protocol::message::{
     ConnectionKind, DataToShell, DraftId, EventId, GestureId, HistoryFailureCause, ModelInfo,
-    PageEventKind, Phase, RunId, SceneId, SettingsView, TaskRun, TaskRunOutcome, ThreadId,
-    ThreadRow, WorkingTask,
+    PageEventKind, Phase, RepeatHow, RunId, SceneId, ScreenRecipient, SettingsView, TaskRun,
+    TaskRunOutcome, ThreadId, ThreadRow, WorkingTask,
 };
 use kumochi_shell_core::custody::Veto;
 use kumochi_shell_core::link::{LinkEvent, PageSend, Session, policy};
 use kumochi_shell_core::presence::wanted::{Generation, Tab};
 use kumochi_shell_core::runs::{Applied, Runs, ScreenTarget, Shown, Target};
 use kumochi_shell_core::settings::Settings;
+use kumochi_shell_core::speaker::SEGMENT_WORDS;
 use kumochi_shell_core::strings::{Strings, Text};
 use kumochi_shell_core::tasks::{self as task_intent, Open, Sleeping};
 use kumochi_shell_core::threads::chat::{
@@ -101,10 +102,12 @@ pub(crate) enum Input {
     /// Pick another model, on the card or on a message its model's data retention failed: open the
     /// box's picker.
     PickModel,
-    /// A message's Try again or Ask again, as its row offered it.
+    /// A message's Try again or Ask again, as its row offered it, under the line that asked
+    /// whether its words may go to this cloud model, if it showed one.
     Repeat(
         kumochi_protocol::message::EventId,
         kumochi_protocol::message::RepeatHow,
+        Option<kumochi_protocol::message::ScreenRecipient>,
     ),
     /// Carry on, on Kumo's note that the user's turn stopped a task.
     CarryOn(EventId),
@@ -544,6 +547,21 @@ impl Chat {
         }
     }
 
+    /// What `event`'s repeat was last held back to ask: its line, and the model it names.
+    pub(crate) fn repeat_line(
+        &self,
+        event: EventId,
+        strings: &Strings,
+    ) -> Option<(String, ScreenRecipient)> {
+        let m = self.0.borrow();
+        let asked = (m.compose.repeat_line.as_ref()).filter(|asked| asked.event == event)?;
+        let line = match asked.how {
+            RepeatHow::TryAgain => Text::ChatTryAgainWrittenForLocal,
+            RepeatHow::AskAgain => Text::ChatAskAgainWrittenForLocal,
+        };
+        Some((strings.with_model(line, &asked.model), asked.to.clone()))
+    }
+
     /// Test fixture: what `key`'s answer shows for `url`, as if the brain had answered.
     #[cfg(test)]
     pub(crate) fn fixture_preview(&self, key: RowKey, url: &str, shown: preview::PreviewShown) {
@@ -702,6 +720,15 @@ impl Chat {
 
     pub(super) fn runs_mut(&self) -> RefMut<'_, Runs> {
         RefMut::map(self.0.borrow_mut(), |m| &mut m.runs)
+    }
+
+    pub(super) fn peek_thread(&self) -> Option<ThreadId> {
+        let m = self.0.borrow();
+        if m.lent.is_some() {
+            m.member().0.open
+        } else {
+            m.runs.thread()
+        }
     }
 
     pub(super) fn settings(&self, view: &SettingsView, pair: &Session) {
@@ -980,6 +1007,7 @@ pub(super) fn takes(message: &DataToShell) -> bool {
             | DataToShell::ReplyMood { .. }
             | DataToShell::ReplySpeech { .. }
             | DataToShell::ReplySegment { .. }
+            | DataToShell::ReplyUnsegmented { .. }
             | DataToShell::ThreadList { .. }
             | DataToShell::TaskPage { .. }
             | DataToShell::Page { .. }
@@ -993,18 +1021,26 @@ pub(super) fn takes(message: &DataToShell) -> bool {
 }
 
 impl Shell {
-    /// Shows the live reply as far as playback has reached, and asks to be woken at the run's
-    /// pacing deadline. The output owner's changes wake the pump with a `Tick`.
-    fn pace(&mut self, now: Instant) {
+    /// Ends a fenced answer, shows the reply as far as playback has reached and asks to be woken at
+    /// the run's pacing deadline. The output owner's changes wake the pump with a `Tick`.
+    fn settle_answer(&mut self, now: Instant) {
         let level = self.session.as_ref().and_then(Session::frontier);
         let mut m = self.chat.0.borrow_mut();
         if let Some(level) = level {
             m.runs.frontier(level, now);
         }
         m.runs.pace(now);
+        if let Some(mut live) = m.phase
+            && live.answer == Answer::Writing
+            && m.runs.output_fenced(live.run)
+        {
+            live.answer = Answer::Stopped;
+            m.phase = Some(live);
+            m.refresh();
+        }
         let current = m.runs.shown().map(paced);
         let published = std::mem::replace(&mut m.published, current);
-        if current.map(|(rows, _)| rows) != published.map(|(rows, _)| rows) {
+        if current.map(|paced| paced.rows) != published.map(|paced| paced.rows) {
             m.refresh();
         } else if current != published {
             m.changed |= m.visit.is_some();
@@ -1054,8 +1090,8 @@ impl Shell {
             self.chat.0.borrow_mut().retiring.waiting.extend(cancels);
             self.send_preview_cancels();
         }
-        if let Input::Repeat(event, how) = input {
-            self.repeat(visit, event, how);
+        if let Input::Repeat(event, how, under) = input {
+            self.repeat(visit, event, how, under.as_ref());
         } else if let Input::CarryOn(event) = input {
             self.carry_on_from_chat(&visit, event);
         } else if let Input::ShowDrawing(scene) = input {
@@ -1173,7 +1209,7 @@ impl Shell {
     pub(super) fn chat_settle(&mut self, now: Instant) {
         self.send_preview_cancels();
         self.follow_drawn();
-        self.pace(now);
+        self.settle_answer(now);
         // A host lost this turn moves the target first, so custody follows where input is now.
         let hosts = {
             let m = self.chat.0.borrow();
@@ -1368,7 +1404,8 @@ impl Shell {
             | DataToShell::RunEnd { .. }
             | DataToShell::ReplyMood { .. }
             | DataToShell::ReplySpeech { .. }
-            | DataToShell::ReplySegment { .. } => {
+            | DataToShell::ReplySegment { .. }
+            | DataToShell::ReplyUnsegmented { .. } => {
                 let before = m.answer();
                 let prefix = |s: &Shown| (s.text.len().min(s.pacing.revealed()), s.cut);
                 let old_prefix = m.runs.shown().map(prefix);
@@ -1387,6 +1424,7 @@ impl Shell {
             DataToShell::EventsChanged { thread } => {
                 m.threads.events_changed(thread);
                 m.browse.events_changed(thread);
+                m.runs.events_changed(thread);
                 m.refresh();
                 bytes
             }
@@ -1432,11 +1470,22 @@ impl Shell {
     }
 }
 
-/// The live reply's rows and how far it is revealed.
-type Paced = ((u32, Option<usize>), usize);
+/// The live reply's rows, how far it is revealed, and what its accessible name depends on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Paced {
+    rows: (u32, Option<usize>),
+    revealed: usize,
+    /// The unspoken bits and the announced segment ends, so a skip-only change refreshes the
+    /// name even when the visible text does not move.
+    name: ([u64; SEGMENT_WORDS], usize),
+}
 
 fn paced(shown: &Shown) -> Paced {
-    (rows(shown), shown.pacing.revealed())
+    Paced {
+        rows: rows(shown),
+        revealed: shown.pacing.revealed(),
+        name: shown.pacing.name_state(),
+    }
 }
 
 /// What the turn's rows show: its work, and while paced, how many of its parts show text or the

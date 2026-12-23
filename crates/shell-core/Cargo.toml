@@ -44,11 +44,14 @@ objc2-app-kit = { version = "=0.3.2", default-features = false, features = [
     "std",
     "NSAccessibility",
     "NSApplication",
+    "NSEvent",
+    "NSGraphics",
     "NSResponder",
     "NSRunningApplication",
     "NSScreen",
     "NSWindow",
     "NSWorkspace",
+    "block2",
     "libc",
 ] }
 objc2-core-foundation = { version = "=0.3.2", default-features = false, features = [
@@ -63,11 +66,13 @@ objc2-core-foundation = { version = "=0.3.2", default-features = false, features
 ] }
 objc2-foundation = { version = "=0.3.2", default-features = false, features = [
     "std",
+    "NSDate",
     "NSDictionary",
     "NSKeyValueObserving",
     "NSNotification",
     "NSOperation",
     "NSString",
+    "NSTimer",
     "NSURL",
     "block2",
 ] }
@@ -109,6 +114,7 @@ windows = { version = "0.62", features = [
     "Wdk_Storage_FileSystem",
     "Wdk_System_SystemServices",
     "Win32_Foundation",
+    "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
     "Win32_Media_Audio",
     "Win32_Security_Credentials",

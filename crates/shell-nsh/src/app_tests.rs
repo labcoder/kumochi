@@ -2776,6 +2776,356 @@ fn welcome_pages_keep_the_body_and_footer_reachable() {
     }
 }
 
+#[test]
+fn welcome_tab_walks_body_controls_and_footer_in_reading_order() {
+    use nsh_core::element::Environment;
+    use nsh_core::platform::{Idiom, Os};
+
+    for os in [Os::Windows, Os::MacOs] {
+        for (width, height, font_scale) in [
+            (360.0, 320.0, 2.25),
+            (440.0, 620.0, 1.0),
+            (360.0, 320.0, 1.0),
+        ] {
+            for step in [
+                Welcome::Connect,
+                Welcome::Ready,
+                Welcome::Language,
+                Welcome::Greeting,
+                Welcome::YourName,
+                Welcome::Permissions,
+                Welcome::Shortcut,
+                Welcome::Voice,
+            ] {
+                let window = Size::new(Points(width), Points(height));
+                let mut core = Core::new(nsh_core::ApproxTextEngine, window);
+                core.set_content_culling(true);
+                core.set_tokens(theme::tokens().expect("the product theme"));
+                core.set_font_scale(font_scale);
+                core.set_environment(Environment {
+                    os,
+                    idiom: Idiom::Desktop,
+                    window,
+                    font_scale,
+                    ..Environment::default()
+                });
+                core.set_tree_order_tracking(true);
+                WELCOME_ART_STEP.set(step);
+                core.mount_root(&Root::new::<WelcomeArtPage>(|| ()));
+                let mut items = Vec::new();
+                commit_welcome_reveal(&mut core, &mut items, (Points::ZERO, 0));
+                let body: &[&str] = match step {
+                    Welcome::Connect => &["ChatGPT plan, Continue with ChatGPT"],
+                    Welcome::Ready => &["Take a short tour"],
+                    Welcome::Language => &["Language"],
+                    Welcome::Greeting => &["Assistant's name"],
+                    Welcome::YourName => &["Your name"],
+                    Welcome::Permissions => &["Input Monitoring, Open Settings"],
+                    Welcome::Shortcut => &["Shortcut", "Press to set", "Try it here"],
+                    Welcome::Voice => &[
+                        "Use voice",
+                        "Check microphone",
+                        "Speak answers aloud",
+                        "Play",
+                        "Kumo’s voice",
+                        "Free up memory when idle",
+                    ],
+                };
+                let mut expected = body.to_vec();
+                if step != Welcome::Language {
+                    expected.push("Back");
+                }
+                expected.push("Finish later");
+                expected.push(if step == Welcome::Ready {
+                    "Finish"
+                } else {
+                    "Continue"
+                });
+                let case = format!("{os:?} {step:?} {width}x{height} {font_scale}×");
+                assert_mounted_tabs(&core, &items, &expected, &case);
+                for (control, name) in mounted_tab_order(&core, &items) {
+                    let fault = crate::platform::panel::ring_fault(&mut core, control);
+                    assert_eq!(fault, None, "{case}: {name}'s focus ring");
+                }
+            }
+        }
+    }
+}
+
+pub(in crate::platform) fn assert_mounted_tabs(
+    core: &Core<impl nsh_core::TextEngine>,
+    items: &[MountItem],
+    expected: &[&str],
+    case: &str,
+) {
+    let stops = mounted_tab_order(core, items);
+    let [forward, backward] = [false, true].map(|back| {
+        let mut at = None;
+        (0..stops.len())
+            .map(|_| {
+                at = nsh_core::input::tab_stop(at, stops.len(), back, true);
+                stops[at.expect("next Tab stop")].1.as_str()
+            })
+            .collect::<Vec<_>>()
+    });
+    let reversed: Vec<_> = expected.iter().copied().rev().collect();
+    assert_eq!(
+        (forward.as_slice(), backward.as_slice()),
+        (expected, reversed.as_slice()),
+        "{case}: Tab and Shift+Tab"
+    );
+}
+
+fn mounted_tab_order(
+    core: &Core<impl nsh_core::TextEngine>,
+    items: &[MountItem],
+) -> Vec<(nsh_core::NodeId, String)> {
+    let order = items
+        .iter()
+        .rev()
+        .find_map(|item| match item {
+            MountItem::TreeOrder(order) => Some(order),
+            _ => None,
+        })
+        .expect("Tab traversal order");
+    order
+        .iter()
+        .filter_map(|&node| {
+            let frame = core.measure(node)?.frame;
+            if frame.size.width <= Points::ZERO || frame.size.height <= Points::ZERO {
+                return None;
+            }
+            items.iter().rev().find_map(|item| match item {
+                MountItem::ViewProps { id, props }
+                    if *id == node
+                        && props.focus_stop(core.listens(node, nsh_core::EventKind::Press)) =>
+                {
+                    Some((
+                        node,
+                        props.accessibility.label.as_deref().map_or_else(
+                            || {
+                                items
+                                    .iter()
+                                    .find_map(|item| match item {
+                                        MountItem::Text { id, text, .. }
+                                            if ready_parent(items, *id) == Some(node) =>
+                                        {
+                                            Some(text.text.clone())
+                                        }
+                                        _ => None,
+                                    })
+                                    .unwrap_or_else(|| "unnamed".to_owned())
+                            },
+                            str::to_owned,
+                        ),
+                    ))
+                }
+                MountItem::Input { id, config } if *id == node && config.editable => {
+                    let label = items.iter().rev().find_map(|item| match item {
+                        MountItem::ViewProps { id, props } if *id == node => {
+                            props.accessibility.label.as_deref()
+                        }
+                        _ => None,
+                    });
+                    Some((node, label.unwrap_or("editor").to_owned()))
+                }
+                _ => None,
+            })
+        })
+        .collect()
+}
+
+#[derive(Clone, Copy, Debug)]
+enum ScrollForm {
+    Settings(kumochi_shell_core::presence::navigation::Section),
+    EraseQuestion,
+    Maintenance,
+    EraseRefused,
+}
+
+thread_local! {
+    static SCROLL_FORM: Cell<ScrollForm> = const { Cell::new(ScrollForm::EraseQuestion) };
+}
+
+struct MountedScrollForm;
+
+impl Component for MountedScrollForm {
+    type Props = ();
+    type Event = NoEvent;
+
+    fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+        use crate::platform::grants_view::{GrantRow, GrantsDisplay};
+        use crate::platform::settings_view::{self, GeneralDisplay, VoiceDisplay};
+        use kumochi_protocol::message::{Category, Remaining};
+        use kumochi_shell_core::grants::{Access, Grant, Offer, RowState, Seen};
+        use kumochi_shell_core::link::LinkState;
+        use kumochi_shell_core::runs::{EraseStatus, Maintenance, Refusal};
+        use nsh_core::element::Styled;
+
+        let form = SCROLL_FORM.get();
+        let mut remaining = Remaining::default();
+        remaining.add(Category::Connections);
+        let (page, status) = match form {
+            ScrollForm::Maintenance => (
+                Page::Maintenance,
+                EraseStatus::Maintenance(Maintenance::Incomplete {
+                    remaining,
+                    retry: Some(2),
+                }),
+            ),
+            ScrollForm::EraseRefused => (Page::Refused, EraseStatus::Refused(Refusal::TooOld)),
+            _ => (Page::Hidden, EraseStatus::Available),
+        };
+        let grants = GrantsDisplay {
+            rows: vec![GrantRow {
+                grant: Grant::Keys,
+                state: RowState {
+                    seen: Seen {
+                        access: Access::Off,
+                        offer: Offer::Settings,
+                    },
+                    failed: false,
+                    revision: 1,
+                    prompt: false,
+                    open: None,
+                },
+                reopen: false,
+            }],
+            ..GrantsDisplay::default()
+        };
+        let settings = Settings::new(super::super::shortcut_section);
+        settings.screen.set(Screen {
+            page,
+            status,
+            link: LinkState::Connected,
+            window: 1,
+            opening: Some(1),
+            appearance_generation: Some(1),
+            assistant: "Kumo".to_owned(),
+            general: Arc::new(GeneralDisplay {
+                assistant_saved: "Kumo".to_owned(),
+                position: Some(0),
+                ..GeneralDisplay::default()
+            }),
+            voice: Some(Arc::new(VoiceDisplay::installed([670_478_772, 65_051_089]))),
+            grants: Arc::new(grants),
+            ..Screen::default()
+        });
+        match form {
+            ScrollForm::Settings(section) => settings_view::content(
+                settings,
+                move || section,
+                signal(None),
+                (px(160.0), settings_view::section_refs()),
+                |_| {},
+                |_, _| {},
+                |_, _| {},
+                (|| true, |_| {}),
+            )
+            .into_element(),
+            ScrollForm::EraseQuestion => {
+                let (open, question) = erase_view::consent(settings.screen, || true, |_, _| {});
+                open();
+                view().size_full().child(question).into_element()
+            }
+            ScrollForm::Maintenance | ScrollForm::EraseRefused => {
+                erase_view::content(1, settings, |_| {}, |_, _, _, _| {}, |_| {}).into_element()
+            }
+        }
+    }
+}
+
+#[test]
+fn settings_and_recovery_tabs_reach_the_bottom_of_the_form() {
+    use kumochi_shell_core::presence::navigation::Section;
+    use nsh_core::element::Environment;
+    use nsh_core::platform::{Idiom, Os};
+
+    for (form, height, expected) in [
+        (
+            ScrollForm::Settings(Section::General),
+            480.0,
+            &[
+                "General",
+                "Kumo’s name",
+                "Your name",
+                "How Kumo should help",
+                "Language",
+                "Bar position",
+                "Kumo’s frame rate",
+                "Quit Kumochi",
+            ][..],
+        ),
+        (
+            ScrollForm::Settings(Section::Voice),
+            480.0,
+            &[
+                "Voice",
+                "Use voice",
+                "Remove",
+                "Microphone",
+                "Speak answers aloud",
+                "Remove",
+                "Play",
+                "Kumo’s voice",
+                "Free up memory when idle",
+            ],
+        ),
+        (
+            ScrollForm::Settings(Section::Privacy),
+            480.0,
+            &[
+                "Privacy",
+                "Input Monitoring, Open Settings",
+                "Clear Kumo’s chat, Clear…",
+                "Delete everything, Delete…",
+                "Your files, Open folder",
+            ],
+        ),
+        (
+            ScrollForm::EraseQuestion,
+            320.0,
+            &[
+                &catalog().get(kumochi_shell_core::strings::Text::EraseConfirmTitle),
+                "Also remove downloaded voice models",
+                "Cancel",
+            ],
+        ),
+        (
+            ScrollForm::Maintenance,
+            480.0,
+            &[
+                "Try again",
+                "What to do about remaining sign-ins (opens in browser)",
+            ],
+        ),
+        (
+            ScrollForm::EraseRefused,
+            96.0,
+            &["How to start a fresh profile (opens in browser)", "Close"],
+        ),
+    ] {
+        let window = Size::new(Points(520.0), Points(height));
+        let mut core = Core::new(nsh_core::ApproxTextEngine, window);
+        core.set_content_culling(true);
+        core.set_tokens(theme::tokens().expect("theme"));
+        core.set_font_scale(2.25);
+        core.set_environment(Environment {
+            window,
+            font_scale: 2.25,
+            os: Os::Windows,
+            idiom: Idiom::Desktop,
+            ..Environment::default()
+        });
+        core.set_tree_order_tracking(true);
+        SCROLL_FORM.set(form);
+        core.mount_root(&Root::new::<MountedScrollForm>(|| ()));
+        let mut items = Vec::new();
+        welcome_settled(&mut core, &mut items);
+        assert_mounted_tabs(&core, &items, expected, &format!("{form:?}"));
+    }
+}
+
 fn assert_welcome_page_reachable(step: Welcome, environment: &nsh_core::element::Environment) {
     use kumochi_shell_core::strings::Text;
     use nsh_core::AccessibilityRole;
@@ -2863,23 +3213,20 @@ fn assert_welcome_page_reachable(step: Welcome, environment: &nsh_core::element:
     } else if environment.font_scale > 2.0
         && matches!(
             step,
-            Welcome::Connect | Welcome::Permissions | Welcome::Voice | Welcome::Shortcut
+            Welcome::Connect
+                | Welcome::Permissions
+                | Welcome::Voice
+                | Welcome::Shortcut
+                | Welcome::Ready
         )
     {
-        assert_welcome_body_control(
-            &mut core,
-            &mut items,
-            scroll,
-            position,
-            content.height,
-            step,
-        );
+        assert_welcome_body_control(&mut core, &items, scroll, position, content.height, step);
     }
 }
 
 fn assert_welcome_body_control(
     core: &mut Core<impl nsh_core::TextEngine>,
-    items: &mut Vec<MountItem>,
+    items: &[MountItem],
     scroll: nsh_core::NodeId,
     position: (Points, u32),
     content_height: Points,
@@ -2892,11 +3239,10 @@ fn assert_welcome_body_control(
         Welcome::Permissions => Text::GrantOpenSettings,
         Welcome::Voice => Text::OnboardingVoiceCheck,
         Welcome::Shortcut => Text::ShortcutCapture,
+        Welcome::Ready => Text::OnboardingTour,
         _ => unreachable!("this page has no action in the focus matrix"),
     };
     let action = catalog().get(action);
-    core.set_content_culling(false);
-    welcome_settled(core, items);
     let (label, control) = items
         .iter()
         .find_map(|item| match item {
@@ -2911,7 +3257,6 @@ fn assert_welcome_body_control(
             _ => None,
         })
         .unwrap_or_else(|| panic!("{step:?} has a keyboard control for {action}"));
-    core.set_content_culling(true);
     let label = welcome_frame_in_window(items, label);
     let button = welcome_frame_in_window(items, control);
     assert!(
@@ -3197,6 +3542,11 @@ fn assert_greeting_reflows_but_does_not_follow_scroll(
         "the shorter heading moves the editor up"
     );
     assert_welcome_focus_ring(core, scroll, editor, Points(4.0), Welcome::Greeting);
+    let heading = ready_text(
+        &edited,
+        &catalog().with_names(kumochi_shell_core::strings::Text::OnboardingGreeting, "W"),
+    )
+    .expect("the mounted heading updates with the name");
 
     core.set_scroll_offset(scroll, Point::new(Points::ZERO, Points::ZERO), applied);
     let mut scrolled = Vec::new();
@@ -3206,12 +3556,15 @@ fn assert_greeting_reflows_but_does_not_follow_scroll(
     let viewport = core.measure(scroll).expect("the viewport");
     assert!(field.page.y >= viewport.page.y + viewport.frame.size.height);
     assert!(
-        ready_text(
-            &scrolled,
-            &catalog().with_names(kumochi_shell_core::strings::Text::OnboardingGreeting, "W")
-        )
-        .is_some()
+        !scrolled
+            .iter()
+            .any(|item| matches!(item, MountItem::Delete { id } if *id == heading)),
+        "scrolling back to the heading must not remount it"
     );
+    let heading = core.measure(heading).expect("the updated heading");
+    assert!(heading.frame.size.height > Points::ZERO);
+    assert!(heading.page.y < viewport.page.y + viewport.frame.size.height);
+    assert!(heading.page.y + heading.frame.size.height > viewport.page.y);
 }
 
 #[test]

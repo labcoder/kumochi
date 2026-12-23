@@ -151,6 +151,14 @@ Code's MCP list offers the same schema and prompt. Responses sends
 `strict: false` specifically for this tool: optional scene fields remain optional.
 Fenced Mermaid text is not a tool call; diagrams use the Mermaid scene operation.
 
+Sonnet 5.6 on an Anthropic key gets a smaller `draw`: `crates/brain/prompts/draw-short.md` and the
+schema in `draw-short.json`, about 10,600 tokens less on every request. `dispatch::fit_draw` swaps
+it in as the request is built. It is offered only to the model it was tested with, matched exactly;
+every other model keeps the full one. Both take the same records through the same parser. A test
+fails when the full schema gains a field or a choice that the smaller one lacks, but not when only
+one wording changes, so each prompt's first line names the other. `dispatch::sent` drops that line,
+and no model sees it.
+
 The serialized parameter schema was 30,704 UTF-8 bytes in the accepted live gate
 at `bc2dfaa` (2026-11-06). A test holds export growth below 32 KiB; exceeding it
 requires reviewing the request overhead. That is a review budget, not a provider
@@ -369,9 +377,8 @@ preflight and prompt offer the overlay and the screen.
   step whose own geometry can't be laid out, such as a label with no side left (`NoRoom` at
   `put[i].callout` in that step), fails the call with that error and the usual retry hint. In
   any other scene it is still written uncounted.
-- **Authored style.** New Screen steps pass the [designer-style check](scene.md#the-screen-surface)
-  before preparation, a step write, or any replacement clear. Ordinary admission errors still
-  take precedence, such as `OutOfRange` for `pad: 0` or `opacity` above 1.
+- **Authored style.** New Screen steps lose the [style Kumochi chooses](scene.md#the-screen-surface)
+  before admission, so a written `pad` or `opacity` is ignored, not refused.
 - **Stored forms.** The `scene_step` row holds the step from `without_boxes`, and
   `scene_begin` the stamped header; the scene and the shell keep the real boxes in memory. While
   marks are on, every round of a run that took up a screen hold's picture stores its native items
@@ -379,8 +386,8 @@ preflight and prompt offer the overlay and the screen.
   permission to draw can be withdrawn after the boxes exist. It reads the whole envelope first and
   parses each record as the reducer does: a call that opens with a `begin` and names no screen
   surface is stored as it came, box targets included; one screen scene, a screen `begin`, steps
-  that pass both `scene::screen::admit` and `scene::screen::check_authored_style`, and an optional
-  `end` last, keeps its records with every box replaced. Omitted ids stay omitted in this model
+  that pass `scene::screen::admit`, and an optional `end` last, keeps its records with every box
+  replaced and without the style Kumochi chooses. Omitted ids stay omitted in this model
   history, while the stored scene steps keep their admitted ids. Anything else, such as unreadable arguments,
   content after the records array, a second `begin`, an early `end`, or an unsupported screen
   field, is stored as `{"records":[]}`. Other runs store their items as they came. Every result of

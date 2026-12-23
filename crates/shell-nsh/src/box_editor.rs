@@ -6,17 +6,34 @@ use std::rc::Rc;
 
 use kumochi_protocol::message::Content;
 use kumochi_shell_core::custody::{
-    Answer, EditorId, Entered, Field, Offer, Pane, SlotKey, Source, Write,
+    Answer, EditorId, Entered, Field, Offer, Pane, Reminder, SlotKey, Source, Write,
 };
 use kumochi_shell_core::strings::Text;
-use nsh_core::StampedValue;
-use nsh_core::element::{Owner, Signal, Stored, create_root, signal, stored, untracked};
+use nsh_core::element::{
+    ElementRef, IntoElement, KeyOptions, Owner, Signal, Stored, Styled, create_root, on_key_with,
+    signal, stored, untracked, view, when,
+};
+use nsh_core::keymap::When;
+use nsh_core::{InputSplice, StampedValue};
 
 use crate::platform::shell::chat::attach::Seen;
 use crate::platform::shell::chat::boxed::{BoxInput, BoxTold};
 use crate::platform::shell::chat::compose;
+use crate::words::catalog;
 
 type Post = Rc<dyn Fn(compose::Input)>;
+
+#[path = "box_delivery.rs"]
+mod delivery;
+use delivery::{Delivery, Request};
+
+/// The line that says the field's words were for the model on this computer, and the cloud model
+/// Send would take them to. Edits keep it; an emptied field ends it.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct ReminderLine {
+    line: Reminder,
+    model: String,
+}
 
 /// Writes a box remembers the words of until its field reports a stamp, besides the field's last
 /// edit: an edit made on an older one is sent the draft again, unmerged.
@@ -45,9 +62,13 @@ enum DockKeys {
 pub(crate) struct BoxEditor {
     pub(crate) draft: Signal<String>,
     pub(crate) phase: Signal<Phase>,
+    /// The draft was edited since the write that set it.
+    pub(crate) edited: Signal<bool>,
     /// How many writes set the draft, from 1: the stamp that sends each one to its field, which
     /// reports with each edit the stamp it showed then (custody.md, "The write handshake").
     written: Signal<u64>,
+    requested: Signal<u64>,
+    delivery: Stored<Delivery>,
     dock_keys: Signal<DockKeys>,
     first_dock_stamp: Stored<u64>,
     /// The words of each write since the field's last edit, by stamp: an edit made on an older
@@ -87,6 +108,8 @@ pub(crate) struct BoxEditor {
     shows_left: Signal<bool>,
     /// Its field is about to be made again for another conversation: it enters nothing until then.
     held: Stored<bool>,
+    /// The line over the field, while it shows.
+    reminder: Signal<Option<ReminderLine>>,
     post: Stored<Option<Post>>,
     editors: Editors,
     owner: Owner,
@@ -133,7 +156,7 @@ impl Editors {
     /// Which field a tell is for: a card's reply, or the box's, also once its editor is gone.
     pub(crate) fn field(self, told: &BoxTold) -> Field {
         let editor = match told {
-            BoxTold::Entered { editor, .. } => Some(*editor),
+            BoxTold::Entered { editor, .. } | BoxTold::Remind { editor, .. } => Some(*editor),
             BoxTold::Write(write) | BoxTold::Fill(write) | BoxTold::Clear { write, .. } => {
                 Some(write.editor)
             }
@@ -160,17 +183,26 @@ impl Editors {
             BoxTold::Entered { editor, entered } => self.entered(editor, entered),
             BoxTold::Write(write) => {
                 if let Some(editor) = self.find(write.editor) {
-                    editor.apply(&write, None);
+                    editor.receive(Request::Write(write));
                 }
             }
             BoxTold::Fill(write) => {
                 if let Some(editor) = self.find(write.editor) {
-                    editor.fill(&write);
+                    editor.receive(Request::Fill(write));
                 }
             }
             BoxTold::Clear { write, sent } => {
                 if let Some(editor) = self.find(write.editor) {
-                    editor.apply(&write, Some(&sent));
+                    editor.receive(Request::Clear(write, sent));
+                }
+            }
+            BoxTold::Remind {
+                editor,
+                line,
+                model,
+            } => {
+                if let Some(editor) = self.find(editor) {
+                    editor.reminder.set(Some(ReminderLine { line, model }));
                 }
             }
             BoxTold::Resume(ticket) => {
@@ -207,7 +239,7 @@ impl Editors {
         match entered {
             Entered::Took { write, source } => {
                 editor.at.replace(Some(source));
-                editor.apply(&write, None);
+                editor.receive(Request::Write(write));
             }
             Entered::Deferred { writer, source } => {
                 editor.at.replace(Some(source));
@@ -307,10 +339,12 @@ impl BoxEditor {
                 stored(None),
                 stored(0),
                 stored(String::new()),
+                signal(None),
             )
         });
-        let (dock_keys, first_dock_stamp) =
-            owner.run(|| (signal(DockKeys::Unrestricted), stored(0)));
+        let (dock_keys, first_dock_stamp, edited) =
+            owner.run(|| (signal(DockKeys::Unrestricted), stored(0), signal(false)));
+        let (requested, delivery) = owner.run(|| (signal(1), stored(Delivery::default())));
         let (
             draft,
             phase,
@@ -330,11 +364,15 @@ impl BoxEditor {
             anchor,
             own_from,
             took,
+            reminder,
         ) = make;
         Self {
             draft,
             phase,
+            edited,
             written,
+            requested,
+            delivery,
             dock_keys,
             first_dock_stamp,
             shown,
@@ -351,6 +389,7 @@ impl BoxEditor {
             own_from,
             shows_left,
             held,
+            reminder,
             post,
             editors,
             owner,
@@ -375,9 +414,15 @@ impl BoxEditor {
     /// write reaches the field even when its words are unchanged or empty. An edit changes no
     /// stamp and sends nothing: the field already shows it.
     pub(crate) fn value(self) -> impl Fn() -> StampedValue + Copy + 'static {
-        move || StampedValue {
-            stamp: self.written.get(),
-            text: self.draft.get_untracked(),
+        move || {
+            self.requested.get();
+            self.delivery
+                .with(|d| d.value())
+                .unwrap_or_else(|| StampedValue {
+                    stamp: self.written.get_untracked(),
+                    text: self.draft.get_untracked(),
+                    stage: None,
+                })
         }
     }
 
@@ -396,6 +441,7 @@ impl BoxEditor {
     fn post_at(self, input: impl FnOnce(Source, String) -> BoxInput) -> bool {
         let at = self.at.get().filter(|_| {
             self.phase.get_untracked() == Phase::Writes
+                && !self.delivery.with(|d| d.busy())
                 && self.dock_allows(self.stamp(), Phase::Writes)
         });
         if let Some(at) = at {
@@ -424,6 +470,7 @@ impl BoxEditor {
         self.id.replace(Some(id));
         self.at.replace(None);
         self.erased.replace(None);
+        self.reminder.set(None);
         self.shows_left.set(false);
         if self.left_stamp.get().1 != Some(slot) {
             self.own_from.replace(self.written.get_untracked() + 1);
@@ -451,6 +498,7 @@ impl BoxEditor {
 
     /// The field unmounts, or enters elsewhere: it stops writing and hands custody its words.
     pub(crate) fn leave(self) {
+        self.finish_delivery();
         // shortcut: a field that leaves typed on between a press and its clear parks the sent
         // words with the rest; take them off in the slot if that bites.
         let Some(Some(id)) = self.id.try_with(Option::take) else {
@@ -512,17 +560,24 @@ impl BoxEditor {
     /// Custody's write for this field. A conditional one lands only while the field is still at
     /// its source; a clear also takes just the sent words off a field typed on since (B8), and late
     /// words join what was typed since the write they name.
-    fn apply(self, write: &Write, sent: Option<&str>) {
+    fn decide(self, request: Request) {
         let Some(at) = self.at.get() else {
             return;
         };
+        let (write, sent) = request.parts();
         let fresh = Source {
             editor: write.editor,
             basis: write.generation,
             edits: 0,
         };
         let mut anchor = None;
+        let mut change = None;
         let answer = match (write.if_at, sent) {
+            _ if matches!(request, Request::Fill(_))
+                && !self.draft.with_untracked(String::is_empty) =>
+            {
+                Answer::Declined(at)
+            }
             (Some(cond), Some(sent)) if cond != at => {
                 if self.rewritten_since(cond) {
                     Answer::Applied(Source { edits: 1, ..fresh })
@@ -537,8 +592,7 @@ impl BoxEditor {
                         Some(rest) => {
                             let rest = rest.trim_start().to_owned();
                             let edits = u32::from(!rest.is_empty());
-                            self.draft.set(rest);
-                            self.write();
+                            change = Some((rest, None));
                             Answer::Applied(Source { edits, ..fresh })
                         }
                         None => Answer::Declined(at),
@@ -546,20 +600,17 @@ impl BoxEditor {
                 }
             }
             (Some(cond), None) if write.late => {
-                let words = (cond.editor == at.editor && cond.basis == at.basis)
-                    .then(|| {
-                        let ours = self.draft.get_untracked();
-                        self.took.with(|took| merged(took, &ours, &write.words))
-                    })
-                    .flatten();
-                match words {
-                    Some(words) => {
-                        let edits = u32::from(words != write.words.as_str());
-                        self.draft.set(words);
-                        self.write();
-                        Answer::Applied(Source { edits, ..fresh })
-                    }
-                    None => Answer::Declined(at),
+                if cond.editor != at.editor || cond.basis != at.basis {
+                    Answer::Declined(at)
+                } else if let Some((words, splice)) = self.took.with(|took| {
+                    self.draft
+                        .with_untracked(|ours| join(took, ours, &write.words))
+                }) {
+                    let edits = u32::from(words != write.words.as_str());
+                    change = Some((words, Some(splice)));
+                    Answer::Applied(Source { edits, ..fresh })
+                } else {
+                    Answer::Conflict(at)
                 }
             }
             (Some(cond), None) if cond != at => Answer::Declined(at),
@@ -573,17 +624,30 @@ impl BoxEditor {
                     },
                 );
                 let edits = u32::from(words != write.words.as_str());
-                self.draft.set(words);
-                self.write();
+                change = Some((words, None));
                 Answer::Applied(Source { edits, ..fresh })
             }
         };
+        if let Some((words, splice)) = change {
+            if write.if_at.is_some() && self.delivery.with(|d| d.bound) {
+                self.stage(request, words, splice, answer);
+                return;
+            }
+            self.draft.set(words);
+            self.write();
+        }
+        self.answer(write, answer, anchor);
+    }
+
+    fn answer(self, write: &Write, answer: Answer, anchor: Option<(u64, String, String)>) {
         if let Answer::Applied(source) = answer {
             self.took.replace(write.words.as_str().to_owned());
             self.anchor.replace(anchor);
             self.left.replace(None);
+            self.reminder.set(None);
             self.shows_left.set(false);
             self.at.replace(Some(source));
+            self.edited.set(source.edits > 0);
             self.phase.set(Phase::Writes);
         }
         self.post(BoxInput::Answered {
@@ -658,30 +722,11 @@ impl BoxEditor {
             }
     }
 
-    /// Custody's fill: it lands only on a field still empty at its source, else it is declined and
-    /// the words stay the slot's item.
-    fn fill(self, write: &Write) {
-        let Some(at) = self.at.get() else {
-            return;
-        };
-        if self.draft.with_untracked(String::is_empty) {
-            self.apply(write, None);
-        } else {
-            self.post(BoxInput::Answered {
-                id: write.id,
-                answer: Answer::Declined(at),
-            });
-        }
-    }
-
     /// The field's words changed, made on the write `stamp` names; false when it can't be typed in
     /// or nothing changed. An edit made on older words is merged onto the draft from the words
     /// that stamp showed, with the field's earlier edits on it, and the field is sent the draft
     /// again; while the box waits, it is held for the takeover's words. A field that left, or
     /// whose words were another slot's, sends its whole text to the draft it left as late words.
-    // shortcut: an input method holds the write until its composition ends and then drops it, so
-    // the composition is merged only once it reports (OSC-1873). Upgrade: a stamped value ends the
-    // composition when it arrives.
     // shortcut: two changes to the same words, the field's and a write's, keep the write's and
     // drop the field's; merge within the words if that bites.
     pub(crate) fn edited_at(self, text: &str, stamp: u64) -> bool {
@@ -745,7 +790,10 @@ impl BoxEditor {
             && let Some(at) = at
         {
             self.erased.replace(Some(at));
+            self.reminder.set(None);
+            self.post(BoxInput::Emptied { source: at });
         }
+        self.edited.set(true);
         self.draft.set(text.to_owned());
         true
     }
@@ -765,8 +813,13 @@ impl BoxEditor {
 
     /// The draft goes to the field under a new stamp.
     fn write(self) {
-        self.written.update(|n| *n += 1);
-        let stamp = self.written.get_untracked();
+        let stamp = self.requested.get_untracked() + 1;
+        self.remember(stamp);
+        self.requested.set(stamp);
+    }
+
+    fn remember(self, stamp: u64) {
+        self.written.set(stamp);
         let words = self.draft.get_untracked();
         self.shown.with(|shown| {
             shown.push((stamp, words));
@@ -776,10 +829,11 @@ impl BoxEditor {
         });
     }
 
-    /// Enter, made on the write `stamp` names: a press only on the newest, so it never sends words
-    /// the field didn't show; the field is being sent them.
+    /// Enter, as the field reports it, made on the write `stamp` names: a press only on the newest,
+    /// so it never sends words the field didn't show; the field is being sent them. A held Enter's
+    /// repeats look like presses here, so none answers the line ([`answers`] does).
     pub(crate) fn submitted(self, stamp: u64, seen: Seen) {
-        if stamp == self.written.get_untracked() {
+        if stamp == self.written.get_untracked() && self.reminder.with_untracked(Option::is_none) {
             self.press(seen);
         }
     }
@@ -822,18 +876,43 @@ impl BoxEditor {
             })
     }
 
-    /// Enter or Send, with words, on the image the box shows.
+    /// Send, or an Enter that went down anew ([`answers`]), with words, on the image the box
+    /// shows. Under the line it's the
+    /// second press, which sends them on.
     pub(crate) fn press(self, seen: Seen) {
         if self.draft.with_untracked(|d| d.trim().is_empty()) {
             return;
         }
-        if self.post_at(|source, words| BoxInput::Press {
-            source,
-            words,
-            seen,
+        let line = self.reminder.with_untracked(|r| r.as_ref().map(|r| r.line));
+        if self.post_at(|source, words| match line {
+            Some(line) => BoxInput::PressAgain {
+                source,
+                words,
+                line,
+                seen,
+            },
+            None => BoxInput::Press {
+                source,
+                words,
+                seen,
+            },
         }) {
+            if line.is_some() {
+                self.reminder.set(None);
+            }
             self.editors.pressed.replace(self.id.get());
         }
+    }
+
+    /// The line over the field, as the person reads it, while the box writes.
+    pub(crate) fn reminded(self) -> Option<String> {
+        if self.phase.get() != Phase::Writes {
+            return None;
+        }
+        let model = self
+            .reminder
+            .with(|line| line.as_ref().map(|line| line.model.clone()))?;
+        Some(catalog().with_model(Text::TurnWrittenForLocal, &model))
     }
 
     pub(crate) fn not_now(self, offer: Option<Offer>) {
@@ -855,6 +934,31 @@ impl BoxEditor {
     }
 }
 
+/// Under the line, an Enter that goes down anew in `editor`'s `field` runs `press`. The window's
+/// keys come before the field and know a held key's repeats, which they drop; the field reports
+/// each repeat as another Enter ([`BoxEditor::submitted`]).
+pub(crate) fn answers(
+    editor: BoxEditor,
+    field: ElementRef,
+    press: impl Fn() + Clone + 'static,
+) -> impl IntoElement {
+    let focused = signal(false);
+    field.on_focus_in(move || focused.set(true));
+    field.on_focus_out(move || focused.set(false));
+    when(
+        move || focused.get() && editor.reminded().is_some(),
+        move || {
+            let press = press.clone();
+            let options = KeyOptions {
+                when: When::Always,
+                ..KeyOptions::default()
+            };
+            on_key_with("enter", options, move |_| press());
+            view().absolute()
+        },
+    )
+}
+
 /// The edit that makes `new` of `base`: the byte range of `base` it replaces, and what it puts
 /// there.
 fn splice<'a>(base: &str, new: &'a str) -> (usize, usize, &'a str) {
@@ -873,12 +977,29 @@ fn splice<'a>(base: &str, new: &'a str) -> (usize, usize, &'a str) {
 /// `base` with both `ours` and `theirs`' changes to it, when they change different words; at the
 /// same place ours goes first, as the write was made before the key that didn't show it yet.
 fn merged(base: &str, ours: &str, theirs: &str) -> Option<String> {
+    let (start, end, inserted) = joining(base, ours, theirs)?;
+    Some([&ours[..start], inserted, &ours[end..]].concat())
+}
+
+fn join(base: &str, ours: &str, theirs: &str) -> Option<(String, InputSplice)> {
+    let (start, end, inserted) = joining(base, ours, theirs)?;
+    let units = |s: &str| u32::try_from(s.encode_utf16().count()).ok();
+    let splice = InputSplice {
+        start: units(&ours[..start])?,
+        end: units(&ours[..end])?,
+        inserted: units(inserted)?,
+    };
+    Some(([&ours[..start], inserted, &ours[end..]].concat(), splice))
+}
+
+fn joining<'a>(base: &str, ours: &str, theirs: &'a str) -> Option<(usize, usize, &'a str)> {
     let (ts, te, ti) = splice(base, theirs);
     let (os, oe, oi) = splice(base, ours);
     if oe <= ts {
-        Some([&base[..os], oi, &base[oe..ts], ti, &base[te..]].concat())
+        let start = os + oi.len() + (ts - oe);
+        Some((start, start + (te - ts), ti))
     } else if te <= os {
-        Some([&base[..ts], ti, &base[te..os], oi, &base[oe..]].concat())
+        Some((ts, te, ti))
     } else {
         None
     }

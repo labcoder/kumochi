@@ -3,7 +3,7 @@
 use nsh_base::theme;
 use nsh_core::element::{
     AccessibilityRole, Accessible, AdaptiveColor, AnyElement, FontWeight, IntoElement,
-    IntoReactive, ParentElement, SharedString, Styled, px, text, view,
+    IntoReactive, ParentElement, SharedString, Styled, font_scale, px, text, view,
 };
 
 use super::theme::{Size, length};
@@ -34,13 +34,30 @@ pub(crate) fn heading(
     content: impl IntoReactive<SharedString>,
     size: Size,
     leading: Size,
-) -> impl IntoElement {
+) -> nsh_core::element::Text {
     text(content)
         .role(AccessibilityRole::Header)
         .font_weight(FontWeight::SEMIBOLD)
         .text_size(move || px(length(size, 20.0)))
         .line_height(move || px(length(leading, 26.0)))
         .text_color(|| theme().foreground)
+}
+
+/// `sentence` before its buttons in a row that wraps: it takes the room they leave, and they go
+/// under it where that is less than a few words.
+pub(crate) fn before_buttons(sentence: nsh_core::element::Text) -> nsh_core::element::Text {
+    sentence
+        .w(|| px(160.0 * font_scale()))
+        .min_w(px(0.0))
+        .flex_grow(1.0)
+        .flex_shrink(1.0)
+}
+
+/// What a control's tooltip shows; a screen reader reads the control's own name.
+// shortcut: macOS tooltips skip the focus; add a focus caption when the Mac shell comes.
+pub(crate) fn tooltip(words: impl Into<SharedString>) -> AnyElement {
+    let words = words.into();
+    note(move || words.clone())
 }
 
 /// A Settings description, status or note: muted, at Paper's caption size.
@@ -51,8 +68,7 @@ pub(crate) fn caption(content: impl IntoReactive<SharedString>) -> nsh_core::ele
         .text_color(|| theme().muted_foreground)
 }
 
-/// A control's note, for its `tooltip`: what its accessible name says, so screen readers skip the
-/// copy. With no words there is none.
+/// [`tooltip`] with words that change; with no words there is none.
 pub(crate) fn note(words: impl Fn() -> SharedString + Clone + 'static) -> AnyElement {
     let shown = words.clone();
     view()

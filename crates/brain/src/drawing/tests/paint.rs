@@ -71,6 +71,25 @@ fn a_first_step_past_the_caps_writes_nothing_and_keeps_earlier_drawings() {
     assert_eq!(fills(&drawing), [Some(30 * 48), Some(12 * 48)]);
 }
 
+/// What local scenes paint is never a cloud run's to hear of: they leave, and its step is drawn.
+#[test]
+fn local_scenes_leave_before_a_cloud_run_hears_there_is_too_much_to_paint() {
+    let mut drawing = Drawing::default();
+    let mut store = Store::default();
+    drawing.local_author(RunId(1), crate::context::ConnectionTag(7));
+    store.run(
+        &mut drawing,
+        call(1, "c1", args("s1", &[circles("one", 0, 30)])),
+    );
+    let out = store.run(
+        &mut drawing,
+        call(2, "c2", args("s2", &[circles("one", 0, 13)])),
+    );
+    assert_eq!(out.calls[0].error, None);
+    assert_eq!(store.cleared, [SceneId(1)]);
+    assert_eq!(fills(&drawing), [Some(13 * 48)]);
+}
+
 #[test]
 fn dismissing_a_card_releases_its_charge_without_interrupting_an_unrelated_new_card() {
     let mut drawing = Drawing::default();

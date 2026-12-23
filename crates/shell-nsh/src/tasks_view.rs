@@ -3,7 +3,8 @@
 
 use std::rc::Rc;
 
-use kumochi_protocol::message::{Phase, ThreadId};
+use kumochi_protocol::message::{ErrorKey, Phase, ThreadId};
+use kumochi_shell_core::button::Size as ButtonSize;
 use kumochi_shell_core::custody::SlotKey;
 use kumochi_shell_core::strings::{Strings, Text};
 use kumochi_shell_core::tasks::{Ago, Group, List, Open, Pending, Sleeping, Tally, ago};
@@ -14,17 +15,17 @@ use nsh_core::element::{
     cleanup, computed, each, effect, element_ref, provide_context, px, request_animation_frame,
     scroll, signal, stored, text, untracked, use_context, view, when,
 };
-use nsh_core::{LiveRegion, StampedEdit, SubmitBehavior};
+use nsh_core::{EllipsizeMode, LiveRegion, StampedEdit, SubmitBehavior};
 
-use crate::platform::box_editor::{BoxEditor, Editors, Phase as Writing};
+use crate::platform::box_editor::{BoxEditor, Editors, Phase as Writing, answers};
 use crate::platform::shell::chat::TasksInput;
 use crate::platform::shell::chat::attach::Seen;
 use crate::platform::shell::chat::boxed::BoxTold;
-use crate::platform::shell::chat::compose;
+use crate::platform::shell::chat::compose::{self, kept_line};
 use crate::platform::shell::chat::tasks::{Card, CardLine, Cards, Opened};
 use crate::platform::typing_view::replace_question;
-use crate::ui::button::{Kind, action, action_button, compact};
-use crate::ui::control::{Pressable, clear, inked};
+use crate::ui::button::{Kind, action, action_button, compact, cut_to_fit, growing};
+use crate::ui::control::{Pressable, clear, focus_ring, inked};
 use crate::ui::focus::{self, keep_focus};
 use crate::ui::text::{body, heading, muted, muted_on_card};
 use crate::ui::theme::{Size, Tone, length, text_input};
@@ -46,7 +47,7 @@ pub(crate) struct TasksState {
     /// The boxes and reply fields mounted now, by editor.
     pub(crate) editors: Editors,
     /// Why a card's last reply wasn't sent, under that card whether or not its field is open.
-    pub(crate) notice: Signal<Option<(ThreadId, Text)>>,
+    pub(crate) notice: Signal<Option<(ThreadId, Text, Option<ErrorKey>)>>,
     /// The task whose Delete… question shows; each host asks its own.
     pub(crate) asking: Signal<Option<ThreadId>>,
     /// The open task whose name is being edited, with why the last words weren't sent.
@@ -93,7 +94,7 @@ impl TasksState {
             (cards.groups.iter()).any(|(_, group)| group.iter().any(|card| card.id == thread))
         };
         if matches!(cards.list, List::Ready | List::Narrow) {
-            if (self.notice).with_untracked(|n| n.is_some_and(|(thread, _)| !listed(thread))) {
+            if (self.notice).with_untracked(|n| n.is_some_and(|(thread, ..)| !listed(thread))) {
                 self.notice.set(None);
             }
             let asks = |thread| {
@@ -122,17 +123,18 @@ impl TasksState {
     /// shows under its card, so one whose sent field closed still says so; a sent reply that
     /// leaves its field empty closes it.
     pub(crate) fn told(self, told: BoxTold) {
-        let to = match &told {
-            BoxTold::Unsent { thread, .. } => Some(*thread),
-            _ => self.answering.get_untracked(),
+        let (to, reason) = match &told {
+            BoxTold::Unsent { thread, reason, .. } => (Some(*thread), *reason),
+            _ => (self.answering.get_untracked(), None),
         };
         let cleared = match &told {
             BoxTold::Clear { write, .. } => Some(write.editor),
             _ => None,
         };
+        let reminds = matches!(told, BoxTold::Remind { .. });
         if let Some((text, thread)) = self.editors.told(told).zip(to) {
-            self.notice.set(Some((thread, text)));
-        } else if cleared.is_some()
+            self.notice.set(Some((thread, text, reason)));
+        } else if (cleared.is_some() || reminds)
             && let Some(thread) = to
         {
             self.unsay(thread);
@@ -144,7 +146,7 @@ impl TasksState {
 
     /// Takes `thread`'s notice away, leaving another card's.
     fn unsay(self, thread: ThreadId) {
-        if (self.notice).with_untracked(|notice| notice.is_some_and(|(on, _)| on == thread)) {
+        if (self.notice).with_untracked(|notice| notice.is_some_and(|(on, ..)| on == thread)) {
             self.notice.set(None);
         }
     }
@@ -255,6 +257,7 @@ pub(crate) fn content(
                         .px(px(12.0))
                         .rounded(px(10.0))
                         .bg(|| theme().secondary)
+                        .focus_visible(focus_ring)
                         .text_size(|| px(length(Size::TextBody, 14.0)))
                         .line_height(|| px(length(Size::LeadingBody, 20.0))),
                 )
@@ -398,19 +401,28 @@ pub(crate) fn task_header(
                         move || {
                             let (named, send) = (Rc::clone(&named), send.clone());
                             view()
+                                .flex_shrink(1.0)
+                                .min_w(px(0.0))
                                 .flex_row()
                                 .items_center()
                                 .gap(px(8.0))
                                 .child(mark(Group::NeedsYou))
                                 .child(
-                                    action_button(
-                                        move || {
-                                            next().map_or_default(|(_, title)| {
-                                                named.with_task(Text::TasksNext, &title)
-                                            })
-                                        },
-                                        Kind::Link,
-                                        || false,
+                                    growing(
+                                        cut_to_fit(
+                                            move || {
+                                                next()
+                                                    .map_or_default(|(_, title)| {
+                                                        named.with_task(Text::TasksNext, &title)
+                                                    })
+                                                    .into()
+                                            },
+                                            Kind::Link,
+                                            ButtonSize::Default,
+                                            EllipsizeMode::Tail,
+                                            || false,
+                                        ),
+                                        ButtonSize::Default,
                                     )
                                     .on_press(move || {
                                         if let Some((id, _)) = next() {
@@ -771,22 +783,26 @@ fn notice_line(
 ) -> impl IntoElement + use<> {
     let strings = Rc::clone(strings);
     let said = move || {
-        (state.notice).with(|notice| notice.filter(|(on, _)| *on == thread).map(|(_, text)| text))
+        (state.notice).with(|notice| {
+            (notice.filter(|(on, ..)| *on == thread)).map(|(_, text, reason)| (text, reason))
+        })
     };
     when(
         move || said().is_some(),
         move || {
             let strings = Rc::clone(&strings);
-            caption(move || said().map_or_default(|text| strings.get(text)))
-                .pl(px(24.0))
-                .accessibility_live_region(|| LiveRegion::Polite)
-                .text_color(move || {
-                    let t = theme();
-                    match face {
-                        Face::List => inked(t.destructive, t.foreground, 0.3),
-                        Face::Column => t.destructive,
-                    }
-                })
+            caption(move || {
+                said().map_or_default(|(text, reason)| kept_line(&strings, text, reason))
+            })
+            .pl(px(24.0))
+            .accessibility_live_region(|| LiveRegion::Polite)
+            .text_color(move || {
+                let t = theme();
+                match face {
+                    Face::List => inked(t.destructive, t.foreground, 0.3),
+                    Face::Column => t.destructive,
+                }
+            })
         },
     )
 }
@@ -837,6 +853,11 @@ fn reply<S: Fn(TasksInput) + Clone + 'static>(
             && draft.with(|words| !words.trim().is_empty())
             && cards.with(|c| c.asking.is_none())
     };
+    let press = move || {
+        if sendable() {
+            editor.press(Seen::default());
+        }
+    };
     let opened = send;
     let open_label = strings.get(Text::TasksOpenTask);
     let field = element_ref();
@@ -859,26 +880,29 @@ fn reply<S: Fn(TasksInput) + Clone + 'static>(
                 .border_color(|| theme().primary)
                 .bg(|| theme().secondary)
                 .child(
-                    text_input()
+                    editor
+                        .bind(
+                            text_input(),
+                            move || {
+                                state.unsay(thread);
+                                if cards.with_untracked(|c| {
+                                    c.asking.as_ref().is_some_and(|q| q.thread == thread)
+                                }) {
+                                    editor.not_now(None);
+                                }
+                            },
+                            move || {
+                                if state.answering.get_untracked() == Some(thread) {
+                                    state.answering.set(None);
+                                }
+                            },
+                        )
                         .element_ref(&field)
                         .label(hint.clone())
                         .placeholder(hint)
-                        .stamped_value(editor.value())
                         // Read-only only while a key would reach no draft (`BoxEditor::hears`).
                         .readonly(move || !editor.hears())
                         .submit_behavior(SubmitBehavior::Submit)
-                        .on_stamped_change(move |edit: &StampedEdit| {
-                            if !editor.edited_at(&edit.text, edit.stamp) {
-                                return;
-                            }
-                            state.unsay(thread);
-                            // The question asked about the words as they were, so an edit takes it back.
-                            if cards.with_untracked(|c| {
-                                c.asking.as_ref().is_some_and(|q| q.thread == thread)
-                            }) {
-                                editor.not_now(None);
-                            }
-                        })
                         .on_stamped_submit(move |edit: &StampedEdit| {
                             if sendable() {
                                 editor.submitted(edit.stamp, Seen::default());
@@ -901,13 +925,11 @@ fn reply<S: Fn(TasksInput) + Clone + 'static>(
                     compact(strings.get(Text::MessageSend), Kind::Primary, move || {
                         !sendable()
                     })
-                    .on_press(move || {
-                        if sendable() {
-                            editor.press(Seen::default());
-                        }
-                    }),
+                    .on_press(press),
                 ),
         )
+        .child(answers(editor, field, press))
+        .child(reminder(editor))
         .child(question(cards, thread, editor, field))
         .child(view().flex_row().child(action(
             open_label,
@@ -915,6 +937,21 @@ fn reply<S: Fn(TasksInput) + Clone + 'static>(
             || false,
             move || opened(TasksInput::Open(Open::Task(thread))),
         )))
+}
+
+/// The line under a reply whose words were for the model on this computer (`BoxEditor::reminded`).
+fn reminder(editor: BoxEditor) -> impl IntoElement {
+    when(
+        move || editor.reminded().is_some(),
+        move || {
+            caption(move || editor.reminded().unwrap_or_default())
+                .accessibility_live_region(|| LiveRegion::Polite)
+                .text_color(|| {
+                    let t = theme();
+                    inked(t.destructive, t.foreground, 0.3)
+                })
+        },
+    )
 }
 
 /// The box's one-task question under `thread`'s reply, open while that reply would stop another

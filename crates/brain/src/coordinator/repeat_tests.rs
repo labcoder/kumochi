@@ -21,6 +21,7 @@ fn repeat_turn(turn: u32, working: Option<WorkingTask>) -> Input {
         event: EventId(5),
         how: RepeatHow::AskAgain,
         working,
+        sent_on: None,
     }
 }
 
@@ -40,7 +41,8 @@ fn a_repeat_starts_a_run_whose_turn_the_store_writes_from_the_event() {
                 thread: T,
                 run,
                 repeats: (EventId(5), RepeatHow::AskAgain),
-                local_default: crate::config::DefaultIntent::Other,
+                local_default: crate::config::DefaultIntent::Unknown,
+                audience: crate::coordinator::Audience::Any,
                 local: Err(crate::coordinator::model_unavailable()),
                 replaced: None,
             }),
@@ -123,7 +125,8 @@ fn a_repeat_behind_a_live_run_writes_its_begin_first_and_leaves_the_run_current(
             thread: T,
             run: repeat_run,
             repeats: (EventId(5), RepeatHow::AskAgain),
-            local_default: crate::config::DefaultIntent::Other,
+            local_default: crate::config::DefaultIntent::Unknown,
+            audience: crate::coordinator::Audience::Any,
             local: Err(crate::coordinator::model_unavailable()),
             replaced: None,
         })]),
@@ -196,6 +199,7 @@ fn a_promoted_repeat_notes_the_task_it_stopped_after_its_ending() {
         event: EventId(5),
         how: RepeatHow::AskAgain,
         working: Some(working),
+        sent_on: None,
     })
     .expect("the repeat is admitted");
     let effects = core
@@ -255,6 +259,7 @@ fn an_admitted_repeats_note_is_persisted_once_after_the_stopped_runs_ending() {
         event: EventId(5),
         how: RepeatHow::AskAgain,
         working: Some(working),
+        sent_on: None,
     })
     .expect("the repeat is admitted");
     let effects = core
@@ -470,6 +475,7 @@ fn admitting_a_repeat_leaves_the_live_run_current_and_a_refused_turn_changes_not
         event: EventId(5),
         how: RepeatHow::AskAgain,
         working: None,
+        sent_on: None,
     })
     .expect("the repeat is admitted");
     assert_ne!(core.owner_generation(), before, "the owner changed");
@@ -593,6 +599,7 @@ fn clearing_the_main_chat_is_busy_while_a_repeat_admits_there() {
         event: EventId(5),
         how: RepeatHow::AskAgain,
         working: Some(working),
+        sent_on: None,
     })
     .expect("the repeat is admitted");
     let key = ClearMainKey {
@@ -792,6 +799,7 @@ fn a_repeat_keeps_the_identity_it_arrived_under() {
         endpoint: LoopbackEndpoint::for_tests(endpoint),
         model: kumochi_protocol::message::LocalModelId::new("local-model").expect("id"),
         screen: false,
+        window: Some(crate::context::window::Window::of(Some(32_768))),
     };
     let a = arrival("127.0.0.1:1");
     core.handle(ready()).expect("A is ready");

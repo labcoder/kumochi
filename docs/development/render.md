@@ -213,7 +213,7 @@ platform module names (`platform::BACKEND`). Only the stage side names wgpu.
   textures ask wgpu for, not measured video memory. The record buffer, 6,002 records of 64
   bytes, is the first charge: the most one of the stage's lists holds
   (`limits::STAGE_RECORDS`), the hold line's record and the backing's. The line's slot comes
-  with it, 3,162,176 bytes, and the backing's, 10,368 bytes (both below).
+  with it, 3,162,176 bytes, and the backing's, 9,856 bytes (both below).
   An operation reserves its whole charge with checked arithmetic
   before it creates anything and creates inside validation and out-of-memory error scopes.
   wgpu holds a resource until the last submission that uses it, so a released charge waits for
@@ -1661,6 +1661,16 @@ vertices a label:
 - **Colour.** The texel is premultiplied, so the label's and the record's opacity scale it once,
   clamped to 1, and blending is premultiplied. An override replaces the colour of a label
   without colour glyphs, `override × coverage`, and fades every label by its opacity.
+- **Words on a recoloured fill.** An override also paints its item's own fill, so words on that
+  fill (`LabelHalo::Filled`, which preparation decides as [`Item::grounded`](scene.md)) don't
+  take it. The label's vertex stage picks their ink from the override's colour in that frame: the
+  label's own where it reads at 4.5:1, otherwise the palette's foreground or surface
+  (`theme::label_inks`), whichever reads better. The ink switches in the frame where the fill
+  crosses the threshold, with no blend. On a midtone
+  neither may reach 4.5:1; the worst grey leaves 3.9:1 in Dusk and 4.0:1 in Day. The ratio takes
+  the fill as opaque. The two inks travel in the label's halo words, which such a label doesn't
+  use, so its 40 bytes, the records and the CPU's work per frame stay as they were. A label with
+  colour glyphs keeps its raster's ink, on a recoloured fill too.
 
 At the caps the five slots request about 52.6 MB of the device's budget: meshes of 32-byte GPU
 pieces, a full 2,621,440-byte atlas and 4,096 labels each, and the record buffer.
@@ -1746,6 +1756,9 @@ flowchart LR
   `record` writes both into the `Picture` with the opacity the most visible diagram item
   earns: none while every diagram item is still at zero, the backing's 0.97 as they come in,
   and never more for unrelated art beside the diagram.
+- **Edge.** One logical pixel inside the card's outline is a line in the palette's line color at
+  35% (`PLATE_LINE_OPACITY`), faded with the card. Over a window of nearly the plate's own color,
+  the line is what shows where the plate ends.
 - **Lifecycle.** `Show` carries, keeps, expires and drops a card exactly as it does its
   picture's records: a cut, a swap deadline, a failed build or a hidden candidate cannot leave
   an orphan card, because the card is part of what is retained or dropped.
@@ -1759,7 +1772,7 @@ flowchart LR
   an idle stage holds none.
 - **GPU.** `Gpu::open` makes the slot's vertex, index and piece buffers at the caps of four
   cards, `BACKING_VERTICES`, `BACKING_INDICES` and `BACKING_PIECES`, and charges them to the
-  budget: 10,368 bytes. `Gpu::stage_frame` stages the pictures' records, the line's record and
+  budget: 9,856 bytes. `Gpu::stage_frame` stages the pictures' records, the line's record and
   the backing's, the one path a draw and a present share, and `write_backing` keeps each card's
   index range so `encode` draws a picture's card just under it. `FrameBuf::plate_draws` leaves a
   card out when it would cover an earlier picture that draws ink: a placement that could not
@@ -1782,7 +1795,7 @@ returns its sum, a constant (`limits::FIXED_BYTES`):
 | The stage's two lists | 5 pictures and 6,000 records each, for its one host | `Show::BYTES` |
 | One `BuildInput` batch | 4 views with their halo paint, 1,500 objects, 27,449 primitive headers, 42,048 points, 262,144 bytes of text | 2,038,188 |
 | One `Mesh` | 165,120 28-byte vertices, 376,896 indices, 47,602 16-byte pieces, and its primitive, object and halo tables | 7,118,788 |
-| The backing cards' `Mesh` | 256 28-byte vertices, 768 indices, 4 16-byte pieces, no range tables | 10,920 |
+| The backing cards' `Mesh` | 240 28-byte vertices, 720 indices, 8 16-byte pieces, no range tables | 10,344 |
 | Five geometry slots' range tables | 27,450 primitive starts, 1,500 object starts, 4,096 label primitives and 27,449 halo counts each | 5 × 242,076 |
 | lyon's working memory | an allowance, main's 2 MiB for the same tessellators | 2,097,152 |
 | One label `Sheet` | 4,096 36-byte placements | 147,544 |

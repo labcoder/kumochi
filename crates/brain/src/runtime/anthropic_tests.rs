@@ -18,6 +18,8 @@ const SIG_2: &str = "SYNTHETIC-SIGNATURE-TWO";
 const CALL: &str = "toolu_reused";
 const MODEL: &str = "claude-sonnet-5-5";
 
+#[path = "anthropic_tests/local_words.rs"]
+pub(super) mod local_words;
 #[path = "anthropic_tests/pictured_stop.rs"]
 mod pictured_stop;
 
@@ -40,13 +42,17 @@ fn sse(events: &[Value]) -> Vec<u8> {
 }
 
 fn calls(signature: &str, query: &str) -> Vec<u8> {
+    tool_call(signature, "search_history", &json!({ "query": query }))
+}
+
+fn tool_call(signature: &str, name: &str, input: &Value) -> Vec<u8> {
     sse(&[
         json!({"type":"message_start","message":{"usage":{"input_tokens":5}}}),
         json!({"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"","signature":""}}),
         json!({"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"synthetic thinking"}}),
         json!({"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":signature}}),
         json!({"type":"content_block_stop","index":0}),
-        json!({"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":CALL,"name":"search_history","input":{"query":query}}}),
+        json!({"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":CALL,"name":name,"input":input}}),
         json!({"type":"content_block_stop","index":1}),
         json!({"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":9}}),
         json!({"type":"message_stop"}),
@@ -64,6 +70,16 @@ fn answers(text: &str) -> Vec<u8> {
 }
 
 fn replay_brain(scratch: &Scratch, store: FakeStore, peer: Scripted, count: u32) -> Brain {
+    checking_brain(scratch, store, peer, (1, count))
+}
+
+/// [`replay_brain`] on a key that may be checked `checks` times.
+fn checking_brain(
+    scratch: &Scratch,
+    store: FakeStore,
+    peer: Scripted,
+    (checks, count): (u32, u32),
+) -> Brain {
     let lock = scratch.db().with_file_name("offline-key-runtime.lock");
     let worker = Worker::new(
         Box::new(move || Vault::with_service(store.clone(), "offline-key-runtime", &lock)),
@@ -72,7 +88,7 @@ fn replay_brain(scratch: &Scratch, store: FakeStore, peer: Scripted, count: u32)
     let mut accounts = Accounts::spawn_unconfigured(worker, test_support::net()).expect("worker");
     accounts
         .connections
-        .use_test_transport(Transport::offline(peer, 1, count));
+        .use_test_transport(Transport::offline(peer, checks, count));
     let mut brain = test_support::brain_with(scratch, "", accounts);
     brain.compact_at = u64::MAX;
     brain
@@ -90,6 +106,33 @@ fn seed_key(scratch: &Scratch) -> FakeStore {
         format!("default_model = {{ connection = \"AnthropicKey\", model = \"{MODEL}\", effort = \"Medium\" }}\n"),
     ).expect("settings");
     store
+}
+
+/// Types `text` into Kumo's chat as `turn` and reads its answer, `run`, to the end.
+async fn answered_turn(
+    shell: &mut Shell<tokio::io::DuplexStream>,
+    turn: u32,
+    run: RunId,
+    text: &str,
+) {
+    let message = DataToBrain::TextSubmit {
+        turn,
+        screen: ScreenChoice::None,
+        thread: Some(ThreadId(1)),
+        text: text.into(),
+    };
+    let frame = frame::encode(&message, Pipe::Data).expect("encodes");
+    shell.data_out.write_all(&frame).await.expect("submitted");
+    loop {
+        let (actual, phase) = shell.state().await;
+        assert_eq!(actual, run);
+        match phase {
+            Phase::Done => break,
+            Phase::Thinking | Phase::Answering => {}
+            _ => panic!("unexpected phase {phase:?}"),
+        }
+    }
+    assert!(shell.read_to_end(run).await > 0);
 }
 
 async fn play(
@@ -140,35 +183,21 @@ async fn play_among(
                 break;
             }
         }
-        let DataToShell::Models {
-            connection, models, ..
-        } = shell.data().await
-        else {
-            panic!("the verified catalog did not arrive");
+        // A drawing left on screen is shown again first.
+        let (connection, models) = loop {
+            match shell.data().await {
+                DataToShell::Models {
+                    connection, models, ..
+                } => break (connection, models),
+                DataToShell::RunEnd { .. } => panic!("the verified catalog did not arrive"),
+                _ => {}
+            }
         };
         assert_eq!(connection, ConnectionKind::AnthropicKey);
         let slugs: Vec<_> = models.iter().map(|model| model.slug.as_str()).collect();
         assert_eq!(slugs, offered);
         for &(turn, id, text) in turns {
-            let run = RunId(id);
-            let message = DataToBrain::TextSubmit {
-                turn,
-                screen: ScreenChoice::None,
-                thread: Some(ThreadId(1)),
-                text: text.into(),
-            };
-            let frame = frame::encode(&message, Pipe::Data).expect("encodes");
-            shell.data_out.write_all(&frame).await.expect("submitted");
-            loop {
-                let (actual, phase) = shell.state().await;
-                assert_eq!(actual, run);
-                match phase {
-                    Phase::Done => break,
-                    Phase::Thinking | Phase::Answering => {}
-                    _ => panic!("unexpected phase {phase:?}"),
-                }
-            }
-            assert!(shell.read_to_end(run).await > 0);
+            answered_turn(&mut shell, turn, RunId(id), text).await;
         }
         drop(shell);
     };
@@ -759,6 +788,15 @@ async fn a_refused_post_leaves_the_key_unconfirmed_and_the_next_ask_unsent() {
             Some(HistoryFailureCause::AnthropicCredit),
         ),
         (
+            503,
+            include_str!("../../fixtures/anthropic/billing-error.json"),
+            KeyView::Ready,
+            3,
+            ErrorKey::AnthropicCredit,
+            ErrorKey::AnthropicCredit,
+            Some(HistoryFailureCause::AnthropicCredit),
+        ),
+        (
             400,
             r#"{"type":"error","error":{"type":"invalid_request_error","message":"In order to access this model, your organization or workspace must have data retention enabled."}}"#,
             KeyView::Ready,
@@ -876,7 +914,7 @@ async fn a_refused_post_leaves_the_key_unconfirmed_and_the_next_ask_unsent() {
         assert_eq!(
             rows[0].kind,
             match status {
-                400 | 402 => kind,
+                400 | 402 | 503 => kind,
                 // The rejected key's next ask is refused before any post, so it's saved as not sent.
                 401 => PageEventKind::ConnectionFailed {
                     failure: HistoryFailure {

@@ -543,6 +543,239 @@ fn cardinal_directions_change_the_actual_node_order() {
 }
 
 #[test]
+fn a_later_chart_connects_to_the_original_nested_box_without_redefining_it() {
+    for cook in ["cook", "cook[Cook]", "cook[Chef]"] {
+        let mut scene = scene();
+        let mut budget = GlobalBudget::default();
+        let before = LayoutState::new(&scene);
+        let kitchen = graph("flowchart LR\nsubgraph Kitchen\nprep[Prep]-->cook[Cook]\nend");
+        let first = picture(&mut scene, &mut budget, &before, &kitchen);
+        let original = scene.handle(&id("cook")).expect("Cook");
+        let serve = typed(&json!({"id":"next","put":[{"mermaid":{
+            "in":"target","src":format!("flowchart LR\n{cook}-->serve[Serve]")
+        }}]}));
+        let second = picture(&mut scene, &mut budget, &first.after, &serve);
+        let items = second.after.items();
+        assert_eq!(labelled(&items, "Cook").handle, original);
+        assert_eq!(
+            labelled(&items, "Cook").parent,
+            scene.handle(&id("Kitchen"))
+        );
+        assert_eq!(
+            Some(labelled(&items, "Serve").handle),
+            scene.handle(&id("serve"))
+        );
+        assert_eq!(
+            scene.object_count(),
+            9,
+            "only root, Serve and its edge are new"
+        );
+        let frame = at_rest(&second.after);
+        let arrow = edge_handle(&second.after, &frame, "cook", "serve");
+        assert_eq!(arrow.revision(), 2);
+        let (replayed, recovered) = recover(
+            scene.header().clone(),
+            scene.recovery_log(),
+            SurfaceGeometry::default(),
+            &Arc::new(Theme::default()),
+            &mut Measure,
+            &AtomicBool::new(false),
+            None,
+        )
+        .expect("both source steps replay");
+        assert_eq!(replayed.step(1), Some(&serve));
+        assert_eq!(recovered.items(), items);
+    }
+}
+
+#[test]
+fn resending_a_chart_with_one_more_box_keeps_one_copy_of_the_first_link() {
+    let mut scene = scene();
+    let mut budget = GlobalBudget::default();
+    let before = LayoutState::new(&scene);
+    let chart = "flowchart LR\nprep[Prep]-->|then|cook[Cook]";
+    let first = picture(&mut scene, &mut budget, &before, &graph(chart));
+    let original = labelled(&first.after.items(), "then").handle;
+    let resend = typed(&json!({"id":"next","put":[{"mermaid":{
+        "in":"target","src":format!("{chart}\ncook-->|then|serve[Serve]")
+    }}]}));
+    let second = picture(&mut scene, &mut budget, &first.after, &resend);
+    assert_eq!(
+        scene.object_count(),
+        8,
+        "only root, Serve and its edge are new"
+    );
+    let frame = at_rest(&second.after);
+    assert_eq!(edge_handle(&second.after, &frame, "prep", "cook"), original);
+    assert_eq!(
+        edge_handle(&second.after, &frame, "cook", "serve").revision(),
+        2
+    );
+    let (replayed, recovered) = recover(
+        scene.header().clone(),
+        scene.recovery_log(),
+        SurfaceGeometry::default(),
+        &Arc::new(Theme::default()),
+        &mut Measure,
+        &AtomicBool::new(false),
+        None,
+    )
+    .expect("chart and resend replay");
+    assert_eq!(replayed.step(1), Some(&resend));
+    assert_eq!(recovered.items(), second.after.items());
+}
+
+#[test]
+fn only_exact_links_from_prior_steps_are_skipped() {
+    let mut scene = scene();
+    let mut budget = GlobalBudget::default();
+    let first = graph("flowchart LR\na-->|then|b");
+    let Admission::New(candidate) = scene.admit(&first, &budget).expect("first link") else {
+        panic!("new chart");
+    };
+    scene.commit(candidate, &mut budget).expect("commit");
+    let variants = "flowchart LR\na-->|then|b\nb-->|then|a\na-.->|then|b\na==>|then|b\na---|then|b\na<-->|then|b\na-->|now|b\na-->|now|b";
+    for (step, added) in [("next", 7), ("again", 0)] {
+        let resend = typed(&json!({"id":step,"put":[{"mermaid":{
+            "in":"target","src":variants
+        }}]}));
+        let Admission::New(candidate) = scene.admit(&resend, &budget).expect("resend") else {
+            panic!("new chart");
+        };
+        let count = scene.object_count();
+        scene.commit(candidate, &mut budget).expect("commit");
+        assert_eq!(scene.object_count(), count + 1 + added);
+    }
+}
+
+#[test]
+fn exact_link_matching_uses_the_live_edge_label_and_excludes_removed_edges() {
+    let mut scene = scene();
+    let mut budget = GlobalBudget::default();
+    let before = LayoutState::new(&scene);
+    let start = typed(&json!({"id":"start","put":[
+        {"diagram":{"id":"target"}},
+        {"node":{"in":"target","id":"a","label":"A"}},
+        {"node":{"in":"target","id":"b","label":"B"}},
+        {"edge":{"id":"ab","from":"a","to":"b","label":"old"}},
+        {"edge":{"id":"ba","from":"b","to":"a"}}
+    ]}));
+    let first = picture(&mut scene, &mut budget, &before, &start);
+    let edit = typed(&json!({"id":"edit","set":[{"target":"ab","label":"new"}],"remove":["ba"]}));
+    let edited = picture(&mut scene, &mut budget, &first.after, &edit);
+    let resend = typed(&json!({"id":"next","put":[{"mermaid":{
+        "in":"target","src":"flowchart LR\na-->|new|b\na-->|old|b\nb-->a"
+    }}]}));
+    let last = picture(&mut scene, &mut budget, &edited.after, &resend);
+    assert_eq!(scene.object_count(), 7);
+    let items = last.after.items();
+    assert_eq!(labelled(&items, "old").handle.revision(), 3);
+    assert_eq!(
+        Some(labelled(&items, "new").handle),
+        scene.handle(&id("ab"))
+    );
+}
+
+#[test]
+fn a_stopped_arrow_without_its_delayed_boxes_does_not_block_the_next_chart() {
+    let mut scene = scene();
+    let mut budget = GlobalBudget::default();
+    let before = LayoutState::new(&scene);
+    let start = typed(
+        &json!({"id":"start","say":"one two three four five six","put":[
+            {"diagram":{"id":"d"}},
+            {"node":{"in":"d","id":"a","label":"A","delay":600}},
+            {"node":{"in":"d","id":"b","label":"B","delay":600}},
+            {"edge":{"id":"ab","from":"a","to":"b"}}
+        ]}),
+    );
+    let first = picture(&mut scene, &mut budget, &before, &start);
+    let mut view = SceneView::new(&before, 0);
+    let layout = first.after.clone();
+    view.activate(first, 0, 2_000, &mut Frame::new())
+        .expect("activate");
+    let arrow = scene.handle(&id("ab")).expect("arrow");
+    scene
+        .stop(
+            &StopCut {
+                activated: 1,
+                revealed: Bounded::new(view.stop(550)).expect("bounded cut"),
+            },
+            &mut budget,
+        )
+        .expect("stop before the boxes");
+    assert_eq!(scene.handle(&id("ab")), Some(arrow));
+    assert_eq!(scene.handle(&id("a")), None);
+    assert_eq!(scene.handle(&id("b")), None);
+    let kept = layout.cut(&scene).expect("detached arrow");
+    let next = picture(
+        &mut scene,
+        &mut budget,
+        &kept,
+        &graph("flowchart LR\nx-->y"),
+    );
+    assert_eq!(
+        edge_handle(&next.after, &at_rest(&next.after), "x", "y").revision(),
+        2
+    );
+    assert_eq!(scene.handle(&id("ab")), Some(arrow));
+}
+
+#[test]
+fn skipped_links_bound_fanout_work_without_charging_live_slots() {
+    let mut scene = scene();
+    let mut budget = GlobalBudget::default();
+    let first = graph(&full_graph().replace("n583\nn584\n", "n0-->n1\n"));
+    let Admission::New(candidate) = scene.admit(&first, &budget).expect("599 objects") else {
+        panic!("new graph");
+    };
+    scene.commit(candidate, &mut budget).expect("commit");
+    assert_eq!(scene.object_count(), 599);
+    let repeat = |count| {
+        typed(&json!({"id":"next","put":[{"mermaid":{
+            "in":"target","src":format!("flowchart LR\n{}-->n1", vec!["n0";count].join(" & "))
+        }}]}))
+    };
+    rejected(
+        &scene,
+        &budget,
+        &repeat(601),
+        ErrorCode::OverBudget(Budget::LiveObjects),
+        "put[0].mermaid.src",
+    );
+    let Admission::New(candidate) = scene.admit(&repeat(600), &budget).expect("one new root")
+    else {
+        panic!("new root");
+    };
+    scene.commit(candidate, &mut budget).expect("commit");
+    assert_eq!(scene.object_count(), 600);
+}
+
+#[test]
+fn a_mermaid_reference_cannot_take_an_id_from_another_diagram_or_kind() {
+    let mut scene = scene();
+    let mut budget = GlobalBudget::default();
+    let before = LayoutState::new(&scene);
+    let first = typed(&json!({"id":"first","put":[
+        {"diagram":{"id":"target"}},{"diagram":{"id":"other"}},
+        {"node":{"id":"cook","in":"other","label":"Cook"}},
+        {"text":{"id":"word","at":[20,20],"text":"Cook"}}
+    ]}));
+    picture(&mut scene, &mut budget, &before, &first);
+    for name in ["cook", "word", "target"] {
+        rejected(
+            &scene,
+            &budget,
+            &typed(&json!({"id":"next","put":[{"mermaid":{
+                "in":"target","src":format!("flowchart LR\n{name}-->serve[Serve]")
+            }}]})),
+            ErrorCode::IdReused,
+            "put[0].mermaid.src",
+        );
+    }
+}
+
+#[test]
 fn root_references_do_not_override_first_closed_group_membership() {
     let mut scene = scene();
     let mut budget = GlobalBudget::default();
@@ -941,6 +1174,163 @@ fn group_labels_and_edge_heads_survive_set_cut_and_recovery() {
 }
 
 #[test]
+fn plain_kitchen_groups_prep_and_cook_but_not_serve() {
+    for nested in [false, true] {
+        let mut scene = scene();
+        let mut budget = GlobalBudget::default();
+        let before = LayoutState::new(&scene);
+        let parent = nested.then_some("flow");
+        let mut put = vec![
+            json!({"diagram":{"id":"kitchen","in":parent,"title":"Kitchen"}}),
+            json!({"node":{"id":"prep","in":"kitchen","label":"Prep"}}),
+            json!({"node":{"id":"cook","in":"kitchen","label":"Cook"}}),
+            json!({"node":{"id":"serve","in":parent,"label":"Serve"}}),
+            json!({"edge":{"id":"inside","from":"prep","to":"cook"}}),
+            json!({"edge":{"id":"outside","from":"cook","to":"serve"}}),
+        ];
+        if nested {
+            put.insert(0, json!({"diagram":{"id":"flow"}}));
+        }
+        let step = typed(&json!({"id":"start","put":put}));
+        let first = picture(&mut scene, &mut budget, &before, &step);
+        let items = first.after.items();
+        let group = labelled(&items, "Kitchen");
+        assert_eq!(Some(group.handle), scene.handle(&id("kitchen")));
+        assert!(matches!(
+            &*group.primitives,
+            [
+                Prim::Rect {
+                    fill: None,
+                    border: Some(_),
+                    ..
+                },
+                Prim::Rect {
+                    fill: Some(fill),
+                    border: None,
+                    ..
+                },
+                Prim::Text { .. }
+            ] if *fill == Theme::default().surface.into()
+        ));
+        let kitchen = bounds(&first.after, "kitchen");
+        for name in ["prep", "cook"] {
+            assert_eq!(kitchen.union(bounds(&first.after, name)), kitchen);
+        }
+        assert!(!kitchen.intersects(bounds(&first.after, "serve")));
+        assert_eq!(
+            Some(edge_handle(
+                &first.after,
+                &at_rest(&first.after),
+                "cook",
+                "serve"
+            )),
+            scene.handle(&id("outside"))
+        );
+        let (_, replay) = recover(
+            scene.header().clone(),
+            scene.recovery_log(),
+            SurfaceGeometry::default(),
+            &Arc::new(Theme::default()),
+            &mut Measure,
+            &AtomicBool::new(false),
+            None,
+        )
+        .expect("recover Kitchen");
+        assert_eq!(replay.items(), items);
+    }
+}
+
+#[test]
+fn a_plain_long_title_and_its_frame_grow_like_a_mermaid_subgraph() {
+    let title = "A title that is intentionally longer than the node";
+    let plain = typed(&json!({"id":"start","put":[
+        {"diagram":{"id":"target"}},
+        {"diagram":{"id":"chart","in":"target","dir":"down"}},
+        {"diagram":{"id":"g","in":"chart","title":title}},
+        {"node":{"id":"A","in":"g","label":"A"}}
+    ]}));
+    let mermaid = graph(&format!("flowchart TB\nsubgraph g[{title}]\nA\nend"));
+    let grow = typed(&json!({"id":"grow","put":[
+        {"node":{"id":"B","in":"g","label":"B"}},
+        {"edge":{"id":"next","from":"A","to":"B"}}
+    ]}));
+    let render = |step: &Step| {
+        let mut scene = scene();
+        let mut budget = GlobalBudget::default();
+        let before = LayoutState::new(&scene);
+        let first = picture(&mut scene, &mut budget, &before, step);
+        let second = picture(&mut scene, &mut budget, &first.after, &grow);
+        assert_rect(bounds(&first.after, "g"), [82.0, 32.0, 196.0, 82.0]);
+        assert_rect(bounds(&second.after, "g"), [8.0, 32.0, 220.0, 194.0]);
+        [first.after.items(), second.after.items()]
+    };
+    assert_eq!(render(&plain), render(&mermaid));
+}
+
+#[test]
+fn a_plain_diagram_needs_only_a_title_for_a_frame() {
+    let mut scene = scene();
+    let before = LayoutState::new(&scene);
+    let step = typed(&json!({"id":"start","put":[{"diagram":{"id":"d","title":"Kitchen"}}]}));
+    let prepared = picture(&mut scene, &mut GlobalBudget::default(), &before, &step);
+    assert_eq!(scene.object_count(), 1);
+    assert_rect(bounds(&prepared.after, "d"), [144.0, 32.0, 72.0, 42.0]);
+    let items = prepared.after.items();
+    assert!(matches!(
+        &*labelled(&items, "Kitchen").primitives,
+        [
+            Prim::Rect {
+                fill: None,
+                border: Some(_),
+                ..
+            },
+            Prim::Rect {
+                fill: Some(fill),
+                border: None,
+                ..
+            },
+            Prim::Text { .. }
+        ] if *fill == Theme::default().surface.into()
+    ));
+}
+
+#[test]
+fn a_boxed_diagram_keeps_its_title_inside_the_given_viewport() {
+    let mut scene = scene();
+    let before = LayoutState::new(&scene);
+    let step = typed(&json!({"id":"start","put":[
+        {"diagram":{"id":"d","box":[30,60,320,240],"title":"Kitchen"}},
+        {"node":{"id":"a","in":"d","label":"Cook"}}
+    ]}));
+    let prepared = picture(&mut scene, &mut GlobalBudget::default(), &before, &step);
+    assert_rect(bounds(&prepared.after, "d"), [142.0, 76.0, 96.0, 82.0]);
+    assert_eq!(
+        world_title_origin(&prepared.after, "Kitchen"),
+        Vec2::new(100.0, 84.0)
+    );
+}
+
+#[test]
+fn later_boxes_in_a_rightward_diagram_stay_in_the_row_below_its_title() {
+    let mut scene = scene();
+    let mut budget = GlobalBudget::default();
+    let before = LayoutState::new(&scene);
+    let step = typed(&json!({"id":"start","put":[
+        {"diagram":{"id":"d","title":"Kitchen","box":[30,60,600,300],"dir":"right"}},
+        {"node":{"id":"prep","in":"d","label":"Prep"}}
+    ]}));
+    let first = picture(&mut scene, &mut budget, &before, &step);
+    let grow = typed(&json!({"id":"grow","put":[
+        {"node":{"id":"cook","in":"d","label":"Cook"}},
+        {"edge":{"id":"next","from":"prep","to":"cook"}}
+    ]}));
+    let second = picture(&mut scene, &mut budget, &first.after, &grow);
+    assert_rect(bounds(&second.after, "prep"), [290.0, 110.0, 80.0, 40.0]);
+    assert_rect(bounds(&second.after, "cook"), [442.0, 110.0, 80.0, 40.0]);
+    assert_rect(bounds(&second.after, "d"), [282.0, 76.0, 248.0, 82.0]);
+}
+
+#[test]
 fn nested_title_bands_have_the_recorded_literal_geometry() {
     let mut scene = scene();
     let before = LayoutState::new(&scene);
@@ -1207,6 +1597,35 @@ fn full_graph() -> String {
         source.push_str("end\n");
     }
     source
+}
+
+#[test]
+fn a_link_between_two_existing_boxes_charges_only_its_root_and_edge() {
+    let mut scene = scene();
+    let mut budget = GlobalBudget::default();
+    let first = graph(&full_graph().replace("n583\nn584\n", ""));
+    let Admission::New(candidate) = scene.admit(&first, &budget).expect("598 objects") else {
+        panic!("new chart");
+    };
+    scene.commit(candidate, &mut budget).expect("commit");
+    assert_eq!(scene.object_count(), 598);
+    let link = |to| {
+        typed(&json!({"id":"next","put":[{"mermaid":{
+            "in":"target","src":format!("flowchart LR\nn0-->{to}")
+        }}]}))
+    };
+    rejected(
+        &scene,
+        &budget,
+        &link("new"),
+        ErrorCode::OverBudget(Budget::LiveObjects),
+        "put[0].mermaid.src",
+    );
+    let Admission::New(candidate) = scene.admit(&link("n1"), &budget).expect("600 objects") else {
+        panic!("new link");
+    };
+    scene.commit(candidate, &mut budget).expect("commit");
+    assert_eq!(scene.object_count(), 600);
 }
 
 #[test]

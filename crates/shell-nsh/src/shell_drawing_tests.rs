@@ -440,6 +440,7 @@ fn the_root_s_drawing_owner_draws_through_serve_in_place_of_the_refuser() {
         Some(link),
         chat::Chat::default(),
         CutView::default(),
+        pull::KumoPull::default(),
         link_events,
         native_events,
         Some(Drawing {
@@ -487,6 +488,7 @@ fn a_root_whose_preparations_did_not_start_links_nothing_and_quits() {
         link,
         chat::Chat::default(),
         CutView::default(),
+        pull::KumoPull::default(),
         link_events,
         native_events,
         drawing,
@@ -519,6 +521,7 @@ fn a_normal_launch_on_a_non_hosting_stage_credits_a_retained_drawing_and_never_f
         Some(link),
         chat::Chat::default(),
         CutView::default(),
+        pull::KumoPull::default(),
         link_events,
         native_events,
         None::<NoDrawing>,
@@ -1693,6 +1696,153 @@ fn picker_confirm(
     );
 }
 
+const DISMISS_AREA: kumochi_protocol::geometry::PhysicalRect =
+    kumochi_protocol::geometry::PhysicalRect {
+        origin: [0, 0],
+        size: [2560, 1440],
+    };
+
+fn dismissal_panel(jobs: &Jobs) -> (Shell, Receiver<ControlToBrain>, fixture::Stage) {
+    use kumochi_shell_core::presence::geometry::Position;
+
+    let (mut shell, heard, stage) = escapable(jobs);
+    let now = Instant::now();
+    let dock =
+        DockGeometry::new(Position::BottomCenter, [0, 0, 2560, 1440], 1.0, None).expect("dock");
+    shell.drive(|driver| driver.drawings.primary = || Some((DISMISS_AREA, 1.0)));
+    shell.native(NativeEvent::DockPlaced(Some(dock)), now);
+    shell.native(NativeEvent::Display(Changed::default()), now);
+    open(&mut shell);
+    shell.native(NativeEvent::Typing(TypingEvent::Shown(1)), now);
+    shell.native(NativeEvent::Typing(TypingEvent::Activated(1)), now);
+    (shell, heard, stage)
+}
+
+pub(super) fn dismissal_updates(shell: &mut Shell) -> Vec<bool> {
+    let mut changed = Vec::new();
+    super::settle(shell, &mut drop, &mut |event| {
+        if let Next::DismissAvailable(available) = event {
+            changed.push(available);
+        }
+    });
+    changed
+}
+
+#[test]
+fn a_failed_primary_read_is_retried_on_the_next_drawing_sample_not_an_idle_turn() {
+    thread_local! {
+        static READS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    let jobs = Jobs::default();
+    let (mut shell, _heard, stage) = dismissal_panel(&jobs);
+    shell.apply(drawing_started());
+    shell.apply(scene(1, begin(A), 10));
+    shell.apply(scene(1, commit_frame(A, 0, step(FILLED)), 20));
+    prepare(&mut shell, &jobs);
+    shell.drawn();
+    let [(host, request)] = opens(&stage)[..] else {
+        panic!("the drawing opens one host");
+    };
+    shell.stage(stage.opened_on(
+        host,
+        request,
+        kumochi_render::Opened {
+            origin: DISMISS_AREA.origin,
+            size: DISMISS_AREA.size,
+            scale: 1.0,
+            excluded: None,
+        },
+    ));
+    shell.drawn();
+    shell.drive(|driver| {
+        driver.drawings.primary = || {
+            READS.with(|reads| {
+                let first = reads.replace(reads.get() + 1) == 0;
+                (!first).then_some((DISMISS_AREA, 1.0))
+            })
+        };
+    });
+    assert_eq!(dismissal_updates(&mut shell), [false; 0]);
+    assert_eq!(READS.get(), 1);
+    assert_eq!(dismissal_updates(&mut shell), [false; 0]);
+    assert_eq!(READS.get(), 1, "the same sample costs no display read");
+
+    let receipt = stage
+        .answer(Outcome::Presented, None)
+        .expect("the first paint");
+    shell.stage(receipt);
+    shell.drawn();
+    assert_eq!(dismissal_updates(&mut shell), [true]);
+    assert_eq!(READS.get(), 2);
+
+    let mut next = rect("next");
+    next.start = kumochi_scene::record::Start::Now;
+    shell.apply(scene(1, commit_frame(A, 1, next), 20));
+    prepare(&mut shell, &jobs);
+    shell.drawn();
+    shell.stage(
+        stage
+            .answer(Outcome::Presented, None)
+            .expect("the next paint on the same host"),
+    );
+    shell.drawn();
+    assert_eq!(dismissal_updates(&mut shell), [false; 0]);
+    assert_eq!(READS.get(), 2, "the same display and host already matched");
+}
+
+#[test]
+fn the_panel_is_told_once_when_the_first_and_last_target_change_availability() {
+    let jobs = Jobs::default();
+    let (mut shell, heard, stage) = dismissal_panel(&jobs);
+    let now = Instant::now();
+    let changes = dismissal_updates;
+    assert_eq!(changes(&mut shell), [false; 0]);
+    dismissible_drawing(&mut shell);
+    assert_eq!(changes(&mut shell), [false; 0], "nothing is presented");
+    show_on(&mut shell, &jobs, &stage, |host, request| {
+        stage.opened_on(
+            host,
+            request,
+            kumochi_render::Opened {
+                origin: DISMISS_AREA.origin,
+                size: DISMISS_AREA.size,
+                scale: 1.0,
+                excluded: None,
+            },
+        )
+    });
+    assert_eq!(changes(&mut shell), [true]);
+    let offer = picker_offer(&mut shell, 1, now);
+    assert_eq!(
+        offered_targets(&offer),
+        [kumochi_shell_core::presenter::DismissTarget::Card(A)]
+    );
+    assert_eq!(changes(&mut shell), [false; 0], "no duplicate update");
+    drop(controls(&heard));
+    picker_confirm(
+        &mut shell,
+        offer,
+        crate::drawing::DismissChoice::Listed(kumochi_shell_core::presenter::DismissTarget::Card(
+            A,
+        )),
+        now,
+    );
+    assert_eq!(
+        controls(&heard),
+        [ControlToBrain::DismissDrawing {
+            scene: A,
+            revision: 1,
+            cut_revision: 0,
+        }]
+    );
+    assert_eq!(changes(&mut shell), [false; 0], "still on screen");
+    shell.apply(scene(1, DataToShell::ScenesRemoved { scenes: vec![A] }, 10));
+    shell.drawn();
+    assert_eq!(changes(&mut shell), [false]);
+    assert_eq!(changes(&mut shell), [false; 0]);
+}
+
 #[test]
 fn the_picker_only_selects_a_screen_mark_outside_the_panel() {
     use crate::drawing::DismissChoice;
@@ -1785,6 +1935,18 @@ fn picking(
     jobs: &Jobs,
     drawings: &[(SceneId, &str)],
 ) -> (Shell, Receiver<ControlToBrain>, fixture::Stage) {
+    let untitled: Vec<_> = drawings
+        .iter()
+        .map(|&(id, step)| (id, step, None))
+        .collect();
+    picking_titled(jobs, &untitled)
+}
+
+/// [`picking`] with a title for each drawing that has one.
+fn picking_titled(
+    jobs: &Jobs,
+    drawings: &[(SceneId, &str, Option<&str>)],
+) -> (Shell, Receiver<ControlToBrain>, fixture::Stage) {
     use kumochi_protocol::geometry::PhysicalRect;
     use kumochi_protocol::message::RunId;
     use kumochi_shell_core::presence::geometry::Position;
@@ -1815,8 +1977,9 @@ fn picking(
         );
     });
     shell.apply(drawing_started());
-    for (id, first) in drawings {
-        let header = kept_header(&format!("s{}", id.0));
+    for (id, first, title) in drawings {
+        let mut header = kept_header(&format!("s{}", id.0));
+        header.begin.title = title.map(|title| title.to_owned().try_into().expect("a title"));
         shell.apply(scene(1, DataToShell::SceneBegin { scene: *id, header }, 10));
         shell.apply(scene(1, commit_frame(*id, 0, step(first)), 20));
     }
@@ -1846,6 +2009,40 @@ const RESTLESS: &str = r#"{"step":{"id":"s","put":[
     {"shape":{"id":"s","kind":"rect","box":[0,0,120,100],"fill":"blue","enter":"fade","dur":30000}},
     {"anim":{"target":"s","track":"x","ease":"linear","keys":[[0,0],[30000,40]]}}
 ]}}"#;
+
+/// Mutations: keep the title's own line breaks; print a title.
+#[test]
+fn the_list_names_a_drawing_by_its_title_on_one_line_and_never_logs_it() {
+    use kumochi_shell_core::presenter::DismissTarget;
+
+    let jobs = Jobs::default();
+    let (mut shell, _heard, _stage) = picking_titled(
+        &jobs,
+        &[
+            (A, FILLED, None),
+            (B, FILLED, None),
+            (C, FILLED, Some(" Rain\n cycle ")),
+        ],
+    );
+    let offer = picker_offer(&mut shell, 1, Instant::now());
+    let named: Vec<_> = [A, B, C]
+        .into_iter()
+        .map(|id| {
+            let at = offered_targets(&offer)
+                .iter()
+                .position(|target| *target == DismissTarget::Card(id))
+                .expect("listed");
+            let name = &offer.names[at];
+            (name.title.as_deref(), name.side)
+        })
+        .collect();
+    assert_eq!(
+        named,
+        [(None, None), (None, None), (Some("Rain cycle"), None)],
+        "each stands in a part of the display of its own"
+    );
+    assert!(!format!("{offer:?}").contains("Rain"));
+}
 
 /// The two marks [`picking`] shows, then the cards of `ids`: the picker's order.
 fn listed(ids: &[SceneId]) -> Vec<kumochi_shell_core::presenter::DismissTarget> {
@@ -4852,6 +5049,44 @@ fn a_drawing_seal_still_gives_the_held_words_back() {
     shell.apply(scene(1, begin(A), 10));
     shell.apply(scene(1, commit_frame(A, 0, step(STILL_A)), 20));
     assert!(shell.session.is_none(), "the seal ended the pair");
+    shell.apply(LinkEvent::State(LinkState::Reconnecting));
+    let says = shell.hold.failed(Instant::now()).map(|(_, text)| text);
+    assert_eq!(says, Some(Text::HoldLostRestored));
+}
+
+/// The link closes the pair and wakes the pump while a shown drawing's next step is being prepared,
+/// and its loss isn't heard yet. The step's refused control drops the session as a seal does, and
+/// gives a released hold's words back the same way, before custody ends the hold. Mutation: count
+/// only a sealed pair as lost.
+#[test]
+fn a_scene_control_refused_on_a_closed_pair_still_gives_the_held_words_back() {
+    use super::hold::tests::{ready_on, released_on};
+
+    let jobs = Jobs::default();
+    let (mut shell, heard, stage) = escapable(&jobs);
+    shell.apply(drawing_started());
+    shell.apply(scene(1, begin(A), 10));
+    shell.apply(scene(1, commit_frame(A, 0, rect("a")), 20));
+    show(&mut shell, &jobs, &stage);
+    let settings = super::tests::settings_at(1, DockPosition::Center);
+    let ready = ready_on((shell, heard), settings);
+    let (mut shell, _heard) = released_on(ready, Instant::now());
+    shell.apply(LinkEvent::Data {
+        generation: 1,
+        message: DataToShell::HoldWords {
+            gesture: GestureId(1),
+            words: "held".into(),
+        },
+        bytes: 4,
+    });
+    shell.apply(scene(1, commit_frame(A, 1, rect("a2")), 20));
+    shell.session.as_ref().expect("pair 1 is up").close();
+    shell.native(NativeEvent::Tick, Instant::now());
+    shell.chat_settle(Instant::now());
+    prepare(&mut shell, &jobs);
+    shell.drawn();
+    assert!(shell.session.is_none(), "the refusal dropped the session");
+    shell.chat_settle(Instant::now());
     shell.apply(LinkEvent::State(LinkState::Reconnecting));
     let says = shell.hold.failed(Instant::now()).map(|(_, text)| text);
     assert_eq!(says, Some(Text::HoldLostRestored));

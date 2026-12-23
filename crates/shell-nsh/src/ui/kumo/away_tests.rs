@@ -1,0 +1,601 @@
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime};
+
+use kumochi_shell_core::platform::host::fixture::sentinel;
+use kumochi_shell_core::presence::geometry::Position;
+use nsh_core::access::{Access, Capabilities};
+use nsh_core::desktop::{DesktopCommand, WindowEvent, WindowState};
+use nsh_core::element::{Environment, Root};
+use nsh_core::geometry::Bounds;
+use nsh_core::platform::Os as System;
+use nsh_core::time::Clock;
+use nsh_core::{
+    ApproxTextEngine, Command, Core, EventKind, EventPayload, MountItem, NodeId, Points, Size,
+};
+
+use super::super::tests::{PULL, Peek, open as peek};
+use super::*;
+use crate::platform::app::app_capabilities;
+use crate::platform::shell::pointer::PullInput;
+use crate::platform::shell::pull::{Origin, offer};
+
+thread_local! {
+    /// Every frame the window was sent to.
+    pub(super) static PLACED: RefCell<Vec<[i32; 4]>> = const { RefCell::new(Vec::new()) };
+    /// Whether the system refuses to move it.
+    static REFUSED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// The window sent to `frame`, and whether it got there.
+pub(super) fn placed(frame: [i32; 4]) -> bool {
+    PLACED.with_borrow_mut(|placed| placed.push(frame));
+    !REFUSED.get()
+}
+
+fn access(declared: Capabilities) -> Arc<Access> {
+    Arc::new(Access {
+        declared,
+        ..Access::default()
+    })
+}
+
+/// Where `place` draws his floor's centre on the desktop, in a window at `frame`.
+fn floor(place: Place, frame: [i32; 4], scale: f64) -> [f64; 2] {
+    [0, 1].map(|i| f64::from(frame[i]) + f64::from(place.frame[i] + place.k[i]) * scale)
+}
+
+/// Mutations: round the window at home; size it for the hand alone, or without his label; keep his
+/// width in pixels.
+#[test]
+fn his_window_holds_him_at_every_scale_and_lands_him_on_the_peek_s_own_pixels() {
+    for scale in [1.0_f32, 1.25, 1.5, 2.0] {
+        let g = peek(Position::MiddleLeft, scale);
+        let home = pull_body(g).expect("open");
+        let sheet = Sheet::new(home, scale);
+        let wide = f64::from(scale);
+        let [label, high, gap] = LABEL.map(|part| part * wide);
+        let ([x, y], [width, height]) = (sheet.foot, sheet.size.map(f64::from));
+        assert!(
+            x >= label / 2.0 && x + label / 2.0 <= width && y + gap + high <= height,
+            "room for the label"
+        );
+        let frame = sheet.frame(home);
+        assert!(
+            frame
+                .iter()
+                .all(|side| f64::from(*side) % wide.ceil() == 0.0),
+            "{scale}: {frame:?}"
+        );
+        let perch = super::super::tests::place(g, None, 1.0, 0.0).expect("the peek holds him");
+        let drawn = sheet.place(home, perch, wide);
+        let at = floor(drawn, frame, wide);
+        assert!(
+            (at[0] - home.floor[0])
+                .abs()
+                .max((at[1] - home.floor[1]).abs())
+                < 1e-3
+        );
+        assert!(
+            (drawn.k[2] - perch.k[2]).abs() < 1e-4,
+            "the peek's own size"
+        );
+        assert_eq!(drawn.k[3], perch.k[3], "the peek's shadow under him");
+
+        let held = Body {
+            floor: [900.3, 411.8],
+            width: 48.0 * wide,
+        };
+        let away = sheet.frame(held);
+        assert_eq!(away[2..], frame[2..], "it moves and never resizes");
+        let drawn = sheet.place(held, perch, wide);
+        let at = floor(drawn, away, wide);
+        assert!(
+            (at[0] - held.floor[0])
+                .abs()
+                .max((at[1] - held.floor[1]).abs())
+                <= 0.501
+        );
+        assert!((drawn.k[2] * BODY - 48.0).abs() < 1e-3);
+        for (body, width) in [(home, home.width), (held, held.width)] {
+            let unit = width / f64::from(BODY);
+            let [left, top, wide, high] = sheet.frame(body).map(f64::from);
+            let [across, rise, drop] = BOX.map(|part| f64::from(part) * unit);
+            assert!(
+                left <= body.floor[0] - across + 0.5 && left + wide >= body.floor[0] + across - 0.5
+            );
+            assert!(top <= body.floor[1] - rise + 0.5 && top + high >= body.floor[1] + drop - 0.5);
+        }
+    }
+}
+
+/// The desktop as the renderer has it: which layer draws whom, and where.
+struct Desktop {
+    core: Core<ApproxTextEngine>,
+    clock: Clock,
+    window: Option<NodeId>,
+    /// Each layer's floor centre across its box and his unit, the peek's first.
+    layers: Vec<(NodeId, [f32; 2])>,
+    /// Every text on screen, and its height in points.
+    texts: Vec<(NodeId, String, f32)>,
+    /// The shader source each layer was last sent.
+    sources: HashMap<NodeId, u64>,
+    /// Whether the renderer has drawn a frame of his window's layer.
+    draws: bool,
+}
+
+impl Desktop {
+    /// The peek mounted with whatever `PULL` holds.
+    fn mounted(clock: Clock) -> Self {
+        Self::mounted_with(clock, access(app_capabilities()))
+    }
+
+    fn mounted_with(clock: Clock, access: Arc<Access>) -> Self {
+        let mut core = Core::new(ApproxTextEngine, Size::new(Points(584.0), Points(656.0)));
+        core.set_environment(Environment {
+            os: System::MacOs,
+            ..Environment::default()
+        });
+        core.set_access(access);
+        core.set_tokens(crate::ui::theme::tokens().expect("the product theme"));
+        core.mount_root(&Root::new::<Peek>(|| ()));
+        Self {
+            core,
+            clock,
+            window: None,
+            layers: Vec::new(),
+            texts: Vec::new(),
+            sources: HashMap::new(),
+            draws: false,
+        }
+    }
+
+    /// Runs `frames` frames.
+    fn run(&mut self, frames: u32) {
+        for _ in 0..frames {
+            let at = self.clock.now() + Duration::from_nanos(16_666_667);
+            self.clock.advance_to(at);
+            if self.core.wants_frame() {
+                self.core.run_frame(at);
+            }
+            self.core.run_component_tasks();
+            self.settle();
+        }
+    }
+
+    fn settle(&mut self) {
+        loop {
+            while let Some(batch) = self.core.commit() {
+                self.mount(batch.items);
+            }
+            let tasks = self.core.take_main_thread_tasks();
+            if tasks.is_empty() {
+                return;
+            }
+            for task in tasks {
+                task.run();
+            }
+            self.core.run_component_tasks();
+        }
+    }
+
+    fn mount(&mut self, items: Vec<MountItem>) {
+        for item in items {
+            match item {
+                MountItem::Shader {
+                    id,
+                    layer: Some(layer),
+                } => {
+                    let seen = [32, 34].map(|word| f32::from_bits(layer.uniforms[word]));
+                    if let Some((_, words)) = self.layers.iter_mut().find(|(node, _)| *node == id) {
+                        *words = seen;
+                    } else {
+                        self.layers.push((id, seen));
+                    }
+                    self.sources.insert(id, layer.source_revision);
+                    if (self.draws || self.layers[0].0 == id)
+                        && let Some(payload) =
+                            self.core.shader_first_frame(id, layer.source_revision)
+                    {
+                        self.core.component_event(id, EventKind::Ready, &payload);
+                    }
+                }
+                MountItem::Command {
+                    id,
+                    command: Command::Desktop(command),
+                } if matches!(*command, DesktopCommand::OpenWindow(ref open) if open.options.id == "kumo") =>
+                {
+                    let DesktopCommand::OpenWindow(open) = *command else {
+                        unreachable!("matched above");
+                    };
+                    let got = &open.options.attributes;
+                    assert_eq!((got.focusable, got.activate), (Some(false), Some(false)));
+                    assert_eq!(got.transparent, Some(true));
+                    self.window = Some(id);
+                }
+                MountItem::Text {
+                    id, text, content, ..
+                } => {
+                    self.texts.retain(|(node, ..)| *node != id);
+                    self.texts
+                        .push((id, text.text.clone(), content.size.height.0));
+                }
+                MountItem::Delete { id } => {
+                    self.texts.retain(|(node, ..)| *node != id);
+                    self.layers.retain(|(node, _)| *node != id);
+                    self.window.take_if(|window| *window == id);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// The system reports his window on screen, `width` points wide.
+    fn shown(&mut self, width: f32) {
+        self.reported(width, [true, false]);
+    }
+
+    fn reported(&mut self, width: f32, [visible, minimized]: [bool; 2]) {
+        let mut state = WindowState::default();
+        (state.visible, state.minimized) = (visible, minimized);
+        state.content_bounds = Bounds::new(point(px(0.0), px(0.0)), size(px(width), px(100.0)));
+        self.core.component_event(
+            self.window.expect("his window"),
+            EventKind::Window,
+            &EventPayload::Window(Box::new(WindowEvent::State(Box::new(state)))),
+        );
+        self.settle();
+    }
+
+    /// The renderer says his window's layer has drawn its first frame.
+    fn ready(&mut self) {
+        let (id, _) = self.layers[1];
+        let source = self.sources[&id];
+        if let Some(payload) = self.core.shader_first_frame(id, source) {
+            self.core.component_event(id, EventKind::Ready, &payload);
+        }
+        self.settle();
+    }
+
+    /// Whether each layer draws him: the peek's, then his window's.
+    fn draws_him(&self) -> Vec<bool> {
+        self.layers.iter().map(|(_, [x, _])| *x > 0.0).collect()
+    }
+}
+
+/// Mutations: leave him on the peek too; vacate the peek before his window shows him; close the
+/// window as he lands; keep it open after; tell the pump nothing of it.
+#[test]
+fn he_is_drawn_once_from_the_grab_to_the_landing() {
+    let clock = Clock::manual(SystemTime::UNIX_EPOCH);
+    let _time = clock.enter();
+    let pulls = KumoPull::enabled();
+    let g = peek(Position::TopCenter, 1.0);
+    pulls.placed(Some(g), clock.now());
+    assert!(pulls.grab(7, Origin::Dock, [800, 60], clock.now()));
+    pulls.step(PullInput::Move([830, 360]), clock.now());
+    let (tell, inputs) = async_channel::unbounded();
+    PULL.replace(Some((pulls.clone(), inputs)));
+    PLACED.take();
+
+    let mut desktop = Desktop::mounted(clock);
+    desktop.run(3);
+    let home = pull_body(g).expect("open");
+    let sheet = Sheet::new(home, 1.0);
+    assert_eq!(
+        desktop.draws_him(),
+        [true, false],
+        "his window isn't up yet"
+    );
+    assert!(PLACED.take().is_empty(), "nor known to the system");
+    #[expect(
+        clippy::cast_precision_loss,
+        clippy::as_conversions,
+        reason = "a small window"
+    )]
+    desktop.shown(sheet.size[0] as f32);
+    assert_eq!(
+        desktop.draws_him(),
+        [true, false],
+        "its shader hasn't drawn"
+    );
+    desktop.draws = true;
+    desktop.run(1);
+    assert_eq!(desktop.draws_him(), [false, true], "handed over at once");
+
+    desktop.run(90);
+    let [x, y, width, height] = *PLACED.take().last().expect("moved");
+    assert_eq!([width, height], sheet.size);
+    let grip = [830.0, 360.0];
+    let at = [f64::from(x) + sheet.foot[0], f64::from(y) + sheet.foot[1]];
+    assert!(
+        (at[0] - grip[0]).hypot(at[1] - grip[1]) < 48.0,
+        "under the hand: {at:?}"
+    );
+    assert!(
+        (desktop.layers[1].1[1] * BODY - 48.0).abs() < 0.3,
+        "carried at 48"
+    );
+
+    let window = desktop.window;
+    tell.try_send(|pulls, at| pulls.step(PullInput::Lost, at))
+        .expect("pumped");
+    assert!(
+        (0..90).any(|_| {
+            desktop.run(1);
+            desktop.draws_him()[0]
+        }),
+        "he comes home"
+    );
+    assert!(pulls.away(), "his window is still open");
+    tell.try_send(|pulls, at| {
+        assert!(pulls.grab(8, Origin::Dock, [800, 60], at));
+        pulls.step(PullInput::Move([830, 360]), at);
+    })
+    .expect("pumped");
+    for _ in 0..30 {
+        desktop.run(1);
+        assert_eq!(desktop.window, window, "caught as he landed, he keeps it");
+        assert_ne!(desktop.draws_him()[0], desktop.draws_him()[1], "drawn once");
+    }
+
+    tell.try_send(|pulls, at| pulls.step(PullInput::Lost, at))
+        .expect("pumped");
+    let mut landed = false;
+    for _ in 0..90 {
+        desktop.run(1);
+        let draws = desktop.draws_him();
+        landed |= draws[0];
+        let shows = draws.iter().filter(|shown| **shown).count();
+        assert_eq!(shows, 1, "never gone and never two of him");
+        assert!(desktop.window.is_some() || landed, "the peek has him first");
+    }
+    assert_eq!(PLACED.take().last(), Some(&sheet.frame(home)));
+    assert_eq!(desktop.draws_him(), [true], "home, and his window gone");
+    assert!(desktop.window.is_none());
+    assert!(!pulls.away(), "a capture may go ahead");
+}
+
+/// Mutation: hand over once his window has drawn, though the system can't move it yet.
+#[test]
+fn a_window_that_draws_before_the_system_has_it_leaves_him_on_the_peek() {
+    let clock = Clock::manual(SystemTime::UNIX_EPOCH);
+    let _time = clock.enter();
+    let pulls = KumoPull::enabled();
+    let g = peek(Position::TopCenter, 1.0);
+    pulls.placed(Some(g), clock.now());
+    assert!(pulls.grab(7, Origin::Dock, [800, 60], clock.now()));
+    let (_tell, inputs) = async_channel::unbounded();
+    PULL.replace(Some((pulls, inputs)));
+    PLACED.take();
+
+    let mut desktop = Desktop::mounted(clock);
+    desktop.draws = true;
+    desktop.run(5);
+    assert_eq!(desktop.draws_him(), [true, false]);
+    assert!(PLACED.take().is_empty(), "nowhere to put him yet");
+    #[expect(
+        clippy::cast_precision_loss,
+        clippy::as_conversions,
+        reason = "a small window"
+    )]
+    desktop.shown(Sheet::new(pull_body(g).expect("open"), 1.0).size[0] as f32);
+    desktop.run(1);
+    assert_eq!(desktop.draws_him(), [false, true]);
+}
+
+/// Mutations: name the window before his own shows; leave the name up over nothing; keep its size in
+/// points where his window keeps pixels.
+#[test]
+fn the_label_shows_with_him_while_a_window_would_take_him() {
+    let clock = Clock::manual(SystemTime::UNIX_EPOCH);
+    let _time = clock.enter();
+    let pulls = KumoPull::enabled();
+    let g = peek(Position::TopCenter, 1.0);
+    pulls.placed(Some(g), clock.now());
+    assert!(pulls.grab(7, Origin::Dock, [800, 60], clock.now()));
+    let (tell, inputs) = async_channel::unbounded();
+    PULL.replace(Some((pulls, inputs)));
+    let mut desktop = Desktop::mounted(clock);
+    let named = |desktop: &Desktop| {
+        let name = "Drop on SENTINEL-TITLE-7f3a";
+        let label = desktop.texts.iter().find(|(_, text, _)| text == name);
+        label.map(|(.., height)| *height)
+    };
+    tell.try_send(|pulls, _| pulls.offered(7, Some(offer())))
+        .expect("pumped");
+    desktop.run(5);
+    assert_eq!(named(&desktop), None, "his window isn't up yet");
+    #[expect(
+        clippy::cast_precision_loss,
+        clippy::as_conversions,
+        reason = "a small window"
+    )]
+    let width = Sheet::new(pull_body(g).expect("open"), 1.0).size[0] as f32;
+    desktop.shown(width);
+    desktop.draws = true;
+    desktop.run(5);
+    let height = named(&desktop).expect("named");
+    desktop.shown(width / 2.0);
+    desktop.run(1);
+    let there = named(&desktop).expect("still named");
+    assert!(
+        (there * 2.0 - height).abs() < 0.1,
+        "as many pixels on a display of twice the scale: {height}, {there}"
+    );
+    tell.try_send(|pulls, _| pulls.offered(7, None))
+        .expect("pumped");
+    desktop.run(5);
+    assert_eq!(named(&desktop), None, "over nothing");
+}
+
+/// Mutation: hang the label by the points of the display he is over, in a window that keeps its
+/// pixels.
+#[test]
+fn his_label_stays_inside_the_one_window_across_displays_of_other_scales() {
+    for opened in [1.0_f32, 1.5, 2.0] {
+        let g = peek(Position::TopCenter, opened);
+        let sheet = Sheet::new(pull_body(g).expect("open"), opened);
+        let [wide, high] = sheet.size.map(f64::from);
+        let perch = super::super::tests::place(g, None, 1.0, 0.0).expect("the peek holds him");
+        let body = Body {
+            floor: [900.0, 400.0],
+            width: 48.0 * f64::from(opened),
+        };
+        for here in [1.0_f32, 1.5, 2.0] {
+            let drawn = sheet.place(body, perch, f64::from(here));
+            let [left, top, width, height] =
+                hung(drawn, opened / here).map(|part| f64::from(part * here));
+            let near = |a: f64, b: f64| (a - b).abs() < 0.01;
+            assert!(near(width, 320.0 * f64::from(opened)), "{opened} on {here}");
+            assert!(
+                left > -0.01 && left + width < wide + 0.01,
+                "{opened} on {here}"
+            );
+            assert!(near(top, sheet.foot[1] + 10.0 * f64::from(opened)));
+            assert!(top + height <= high, "{opened} on {here}");
+        }
+    }
+}
+
+/// Mutation: name an app that gave no name.
+#[test]
+fn the_label_names_the_app_or_says_so_without_one() {
+    with_catalog(|words| {
+        assert_eq!(drop_on(words, &sentinel()), "Drop on SENTINEL-TITLE-7f3a");
+        assert_eq!(drop_on(words, &Label::new(&[])), "Drop on this app");
+    });
+}
+
+/// Mutation: let his window go on showing him where he was, or start to, once the peek has him back.
+#[test]
+fn a_return_with_no_way_back_leaves_no_second_kumo_where_he_was() {
+    for ready in [true, false] {
+        let clock = Clock::manual(SystemTime::UNIX_EPOCH);
+        let _time = clock.enter();
+        let pulls = KumoPull::enabled();
+        let g = peek(Position::TopCenter, 1.0);
+        pulls.placed(Some(g), clock.now());
+        assert!(pulls.grab(7, Origin::Dock, [800, 60], clock.now()));
+        pulls.step(PullInput::Move([830, 360]), clock.now());
+        let (tell, inputs) = async_channel::unbounded();
+        PULL.replace(Some((pulls, inputs)));
+        let mut desktop = Desktop::mounted(clock);
+        desktop.run(3);
+        #[expect(
+            clippy::cast_precision_loss,
+            clippy::as_conversions,
+            reason = "a small window"
+        )]
+        desktop.shown(Sheet::new(pull_body(g).expect("open"), 1.0).size[0] as f32);
+        desktop.draws = ready;
+        desktop.run(1);
+        assert_eq!(desktop.draws_him(), [!ready, ready]);
+
+        tell.try_send(|pulls, at| pulls.step(PullInput::Aborted, at))
+            .expect("pumped");
+        desktop.run(1);
+        assert_eq!(desktop.draws_him(), [true, false], "at once");
+        assert!(desktop.window.is_some());
+        desktop.ready();
+        assert_eq!(desktop.draws_him(), [true, false], "a late first frame");
+        desktop.run(3);
+        assert_eq!(desktop.draws_him(), [true]);
+    }
+}
+
+/// Mutations: hand over to a window the system hasn't shown yet; keep him in one that is minimized.
+#[test]
+fn a_window_that_is_not_on_screen_leaves_him_on_the_peek() {
+    let clock = Clock::manual(SystemTime::UNIX_EPOCH);
+    let _time = clock.enter();
+    let pulls = KumoPull::enabled();
+    let g = peek(Position::TopCenter, 1.0);
+    pulls.placed(Some(g), clock.now());
+    assert!(pulls.grab(7, Origin::Dock, [800, 60], clock.now()));
+    let (_tell, inputs) = async_channel::unbounded();
+    PULL.replace(Some((pulls, inputs)));
+    PLACED.take();
+    let mut desktop = Desktop::mounted(clock);
+    desktop.draws = true;
+    desktop.run(3);
+    #[expect(
+        clippy::cast_precision_loss,
+        clippy::as_conversions,
+        reason = "a small window"
+    )]
+    let width = Sheet::new(pull_body(g).expect("open"), 1.0).size[0] as f32;
+    for (visible, minimized, draws) in [
+        (false, false, [true, false]),
+        (true, false, [false, true]),
+        (true, true, [true, false]),
+        (true, false, [false, true]),
+    ] {
+        desktop.reported(width, [visible, minimized]);
+        desktop.run(1);
+        assert!(!PLACED.with_borrow(Vec::is_empty), "moved while hidden");
+        assert_eq!(desktop.draws_him(), draws, "{visible} {minimized}");
+    }
+}
+
+/// Mutation: hand over once the first move is sent, wherever the window is.
+#[test]
+fn a_window_whose_first_move_is_refused_leaves_him_on_the_peek_until_one_works() {
+    let clock = Clock::manual(SystemTime::UNIX_EPOCH);
+    let _time = clock.enter();
+    let pulls = KumoPull::enabled();
+    let g = peek(Position::TopCenter, 1.0);
+    pulls.placed(Some(g), clock.now());
+    assert!(pulls.grab(7, Origin::Dock, [800, 60], clock.now()));
+    let (tell, inputs) = async_channel::unbounded();
+    PULL.replace(Some((pulls, inputs)));
+    let mut desktop = Desktop::mounted(clock);
+    desktop.draws = true;
+    desktop.run(60);
+    PLACED.take();
+    REFUSED.set(true);
+    #[expect(
+        clippy::cast_precision_loss,
+        clippy::as_conversions,
+        reason = "a small window"
+    )]
+    desktop.shown(Sheet::new(pull_body(g).expect("open"), 1.0).size[0] as f32);
+    desktop.run(5);
+    assert_eq!(PLACED.take().len(), 1, "one move under a still grip");
+    assert_eq!(desktop.draws_him(), [true, false]);
+
+    REFUSED.set(false);
+    let pull: fn(&KumoPull, Instant) = |pulls, at| pulls.step(PullInput::Move([830, 360]), at);
+    tell.try_send(pull).expect("pumped");
+    desktop.run(2);
+    assert_eq!(desktop.draws_him(), [false, true]);
+}
+
+/// Mutation: ask for a window again on every move of a pull that was refused one.
+#[test]
+fn a_refused_window_is_asked_for_once_a_pull() {
+    let clock = Clock::manual(SystemTime::UNIX_EPOCH);
+    let _time = clock.enter();
+    let pulls = KumoPull::enabled();
+    let g = peek(Position::TopCenter, 1.0);
+    pulls.placed(Some(g), clock.now());
+    assert!(pulls.grab(7, Origin::Dock, [800, 60], clock.now()));
+    let (tell, inputs) = async_channel::unbounded();
+    PULL.replace(Some((pulls, inputs)));
+    let mut desktop = Desktop::mounted_with(clock, access(Capabilities::default()));
+    desktop.run(5);
+    assert!(desktop.window.is_none(), "refused");
+    desktop.core.set_access(access(app_capabilities()));
+    let pull: fn(&KumoPull, Instant) = |pulls, at| pulls.step(PullInput::Move([830, 360]), at);
+    tell.try_send(pull).expect("pumped");
+    desktop.run(20);
+    assert!(desktop.window.is_none(), "not again in this one");
+    assert_eq!(desktop.draws_him(), [true], "the peek draws him");
+    tell.try_send(|pulls, at| pulls.step(PullInput::Lost, at))
+        .expect("pumped");
+    desktop.run(90);
+    tell.try_send(|pulls, at| assert!(pulls.grab(8, Origin::Dock, [800, 60], at)))
+        .expect("pumped");
+    desktop.run(5);
+    assert!(desktop.window.is_some(), "the next one asks");
+}

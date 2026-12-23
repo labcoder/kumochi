@@ -79,8 +79,12 @@ kumochi-protocol.workspace = true
 kumochi-shell-core = { workspace = true, features = ["test-support"] }
 # The fake stage the pump's drawing tests answer a painter with.
 kumochi-render = { path = "../render", features = ["test-support"] }
+# Kumo's tests draw with his shader, which only the Windows and Mac platform crates turn on.
+nsh-core = { workspace = true, features = ["shader"] }
 
 [target.'cfg(windows)'.dev-dependencies]
+# The job a drawing worker can't start in.
+kumochi-process.workspace = true
 # The test hooks and display capture the vendored platform crate's own hosting tests use; never
 # in a shipped build (shell-nsh.md).
 nsh-platform-windows = { workspace = true, features = ["test-support"] }

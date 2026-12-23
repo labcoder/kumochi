@@ -1,10 +1,10 @@
 //! The dock's keys on the UI thread: core's keyboard dispatcher on the dock's proxy and the shared
-//! [`Hold`] it feeds, whose talk Esc is Ctrl+Alt+Esc. Plain Esc is one registration on the proxy,
-//! held while a drawing is shown or the dock's drag is held, so neither refuses the other; its
-//! press goes to the pump's Esc, and the drawing's refusal goes to the pump too, which offers Esc's
-//! control on the peek instead. A drawing gives the registration back while a Kumochi window is in
-//! front ([`foreground`]), so that window's own Esc, an editor's composition or a shortcut capture,
-//! sees the key. A lost hold gives plain Esc back too.
+//! [`Hold`] it feeds, whose talk Esc is Ctrl+Alt+Esc for the default chord's holds alone. Plain Esc
+//! is one registration on the proxy, held while a drawing is shown or the dock's drag is held, so
+//! neither refuses the other; its press normally goes to the pump's Esc, and the drawing's refusal
+//! goes to the pump too, which offers Esc's control on the peek instead. A drawing gives the
+//! registration back while a Kumochi window is in front ([`foreground`]), so that window's own Esc,
+//! an editor's composition or a shortcut capture sees the key. A lost hold gives plain Esc back too.
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::{Rc, Weak};
@@ -12,9 +12,9 @@ use std::time::Instant;
 
 use async_channel::Sender;
 use kumochi_protocol::geometry::ReleasePointer;
-use kumochi_protocol::message::GestureId;
+use kumochi_protocol::message::{GestureId, ShortcutChord};
 use kumochi_shell_core::escape::{self, Front, TalkEscape};
-use kumochi_shell_core::input::Event;
+use kumochi_shell_core::input::{Event, shortcut as custom};
 use kumochi_shell_core::link::LinkHandle;
 use kumochi_shell_core::platform::delivery::EventTime;
 use kumochi_shell_core::platform::keys::dispatch::{self, EscapeHotkey, Keys, KeysError};
@@ -41,9 +41,16 @@ struct Chord {
 impl ChordKeys for Chord {
     type Talk = EscapeHotkey;
 
-    fn take_talk(&self, talk: &mut TalkEscape<EscapeHotkey>) -> bool {
+    fn take_talk(
+        &self,
+        talk: &mut TalkEscape<EscapeHotkey>,
+        custom: Option<ShortcutChord>,
+    ) -> bool {
         self.keys.upgrade().is_some_and(|keys| {
-            let register = || EscapeHotkey::register_with_talk_keys(self.proxy, &keys);
+            let register = || match custom {
+                Some(chord) => EscapeHotkey::register_with_chord(self.proxy, &keys, chord),
+                None => EscapeHotkey::register_with_talk_keys(self.proxy, &keys),
+            };
             talk.acquire(register).is_ok()
         })
     }
@@ -148,6 +155,32 @@ pub(super) fn release_talk(gesture: GestureId) {
             hold.hold.release_talk(gesture);
         }
     });
+}
+
+/// Follows `chord` as the saved custom chord, from the next neutral.
+pub(super) fn follow(chord: ShortcutChord) {
+    HOLD.with(|cell| {
+        if let Some(hold) = cell.get() {
+            hold.hold.follow(chord);
+        }
+    });
+}
+
+/// The saved custom chord's `event` from `keys` on `proxy`; returns what it needs next.
+pub(super) fn hear(
+    proxy: HWND,
+    keys: &Weak<Keys>,
+    event: custom::Event,
+    at: EventTime,
+) -> custom::Wants {
+    HOLD.with(|cell| {
+        cell.get().map_or(custom::Wants::Neutral, |hold| {
+            let keys = Weak::clone(keys);
+            let wants = hold.hold.hear(&Chord { proxy, keys }, event, at);
+            hold.post_rebuild(proxy);
+            wants
+        })
+    })
 }
 
 /// The dock keys' one plain Esc on the armed proxy, shared by a shown drawing and a held drag.
@@ -291,15 +324,19 @@ impl KeysUi {
             }
             return true;
         }
+        self.observe_message(|| self.keys.on_message(hwnd, message, wparam, lparam))
+    }
+
+    fn observe_message<T>(&self, dispatch: impl FnOnce() -> T) -> T {
         let before = self.keys.shortcut_epoch();
-        let handled = self.keys.on_message(hwnd, message, wparam, lparam);
+        let result = dispatch();
         let continuity = if self.keys.shortcut_epoch() == before {
             Continuity::Kept
         } else {
             Continuity::Broke
         };
         shortcut::heard(continuity, &self.keys);
-        handled
+        result
     }
 
     /// Arms Raw Input on `proxy`, the dock's live proxy; a refusal fails the role for good.
@@ -319,6 +356,22 @@ impl KeysUi {
             self.hold.hold.send(NativeEvent::KeysLost(KeysLoss::Failed));
             self.hold.hold.lose();
         }
+    }
+
+    pub(super) fn stopping(&self) -> bool {
+        self.hold.hold.stopping()
+    }
+
+    /// Fence even a released hold's tracked input, without sending a second plain Esc to the pump.
+    pub(super) fn pull_escape(&self, proxy: HWND) {
+        self.observe_message(|| {
+            self.keys.on_claimed_plain_escape(proxy, |at| {
+                self.hold
+                    .hold
+                    .pull_escape(self.stamp, &self.chord(proxy), at);
+                self.hold.post_rebuild(proxy);
+            });
+        });
     }
 
     /// Ends the hold and gives its Esc back, then stops what `arm` started: while `proxy`, the
@@ -361,6 +414,7 @@ pub(super) mod tests {
     use super::*;
     use crate::platform::shell::HoldKey;
     use crate::platform::shell::KeyEffect::{Ended, Escape, EscapeRefused, OpenInput, Recognized};
+    use crate::platform::shortcut::tests::Ratchet;
 
     /// Where the keys see the pointer in tests.
     pub(super) const POINTER: PhysicalPoint = PhysicalPoint([640, 360]);
@@ -424,7 +478,11 @@ pub(super) mod tests {
 
     impl KeysUi {
         /// `event` as the armed dispatcher delivers it, for no window, so no Esc is registered.
-        fn deliver(&self, event: Event, at: Instant) -> Option<Instant> {
+        pub(in crate::platform::windows) fn deliver(
+            &self,
+            event: Event,
+            at: Instant,
+        ) -> Option<Instant> {
             self.deliver_queued(event, at, 2)
         }
 
@@ -459,7 +517,7 @@ pub(super) mod tests {
     }
 
     /// Both chord keys down and up at `at`, inside the hold's threshold.
-    fn tap(keys: &KeysUi, at: Instant) {
+    pub(in crate::platform::windows) fn tap(keys: &KeysUi, at: Instant) {
         for edge in [Edge::Down, Edge::Up] {
             for held in [Key::ChordFirst, Key::ChordSecond] {
                 keys.deliver(key(held, edge), at);
@@ -493,6 +551,18 @@ pub(super) mod tests {
             ],
             "the owner retired the first hold's gate, so the second arms"
         );
+    }
+
+    /// A custom hold's Esc is its own lease, so the default's is still free. Mutation: register the
+    /// default's for it.
+    #[test]
+    fn a_custom_chord_s_escape_is_not_the_default_s() {
+        let _told = wired(ready());
+        let keys = KeysUi::new().expect("wired");
+        let mut talk = TalkEscape::default();
+        let custom = ShortcutChord::new(4, Some(6)).ok();
+        assert!(keys.chord(HWND::default()).take_talk(&mut talk, custom));
+        assert!(EscapeHotkey::register_with_talk_keys(HWND::default(), &keys.keys).is_ok());
     }
 
     /// What the pump heard of each recognized hold's generation, and the keys' effects.
@@ -710,6 +780,27 @@ pub(super) mod tests {
         cancel_revokes_a_released_hold_s_tracked_tail(Event::Escape);
     }
 
+    #[test]
+    fn a_pull_escape_ends_a_live_chord_even_when_the_older_tail_is_tracked() {
+        let _ratchet = Ratchet::at(0, 0);
+        let link = ready();
+        let told = wired(link.clone());
+        let keys = KeysUi::new().expect("wired");
+        let due = hold(&keys, Instant::now());
+        link.track_input(GestureId(1));
+        release(&keys, due);
+        heard(&told);
+        hold(&keys, due + LATER);
+        assert!(talk_held());
+        keys.pull_escape(HWND::default());
+        assert!(!link.input_is(GestureId(1)));
+        assert!(!talk_held());
+        assert_eq!(
+            heard(&told),
+            [(1, Recognized(GestureId(2))), (1, Ended(GestureId(2)))]
+        );
+    }
+
     /// The route lost as hold 2's recognition is sent, after hold 1's release: hold 1's tracked
     /// tail is revoked and hold 2's armed generation retires, so a later hold arms. Mutations:
     /// revoke by generation on loss; drop the loss's `cancel_current`.
@@ -849,6 +940,7 @@ pub(super) mod tests {
 
     #[test]
     fn an_uncertain_escape_release_refuses_every_later_hold() {
+        let _ratchet = Ratchet::at(0, 0);
         let told = wired(ready());
         let keys = KeysUi::new().expect("wired");
         let due = hold(&keys, Instant::now());
@@ -873,6 +965,7 @@ pub(super) mod tests {
     /// Mutation: drop the Esc trust from the end.
     #[test]
     fn an_end_whose_escape_couldn_t_go_back_is_not_continuous() {
+        let _ratchet = Ratchet::at(0, 0);
         let told = wired(ready());
         let keys = KeysUi::new().expect("wired");
         let due = hold(&keys, Instant::now());
@@ -1034,7 +1127,6 @@ pub(super) mod tests {
         use kumochi_shell_core::input::shortcut::binding::{Route, Target};
         use windows::Win32::UI::WindowsAndMessaging::WM_USER;
 
-        use crate::platform::shortcut::tests::Ratchet;
         use crate::platform::shortcut::{ACTIVE, CLOSED_THROUGH};
 
         let _told = wired(ready());

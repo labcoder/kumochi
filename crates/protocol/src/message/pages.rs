@@ -293,6 +293,8 @@ pub enum HistoryFailureCause {
     AnthropicRetention,
     /// A newer turn replaced the turn before any request could carry it. Appended.
     Replaced,
+    /// The user stopped the turn before any request could carry it. Appended.
+    Stopped,
 }
 
 /// What is known about a saved failure's delivery.
@@ -388,6 +390,54 @@ pub enum PageEventKind {
         /// Its run that the turn replaced.
         run: RunId,
     },
+    /// The turn after it doesn't carry the ones just before it, which were for a model on this
+    /// computer. Appended.
+    TurnsLeftOut,
+    /// A failed user turn written for a model on this computer, which the user sent on to a cloud
+    /// model that never got it, or one a cloud model couldn't take that fell back to the model on
+    /// this computer. Sent again to a cloud model, it needs their yes again. Appended.
+    FailedLocal {
+        /// Its recorded failure, as [`PageEventKind::ConnectionFailed`] carries one.
+        failure: Option<HistoryFailure>,
+    },
+    /// Older turns no longer fit the context of the model on this computer that answers here.
+    /// Appended.
+    OlderLeftOut,
+    /// The cloud model provably never got the turn before it, or refused it before any answer, so
+    /// the model on this computer took it. Appended.
+    FellBack {
+        /// What stopped the cloud model.
+        why: FallbackReason,
+        /// The connection that was to answer.
+        from: super::ConnectionKind,
+        /// The model on this computer, as its picker shows it.
+        model: super::ModelName,
+    },
+}
+
+/// Why a turn went to the model on this computer instead of the chosen cloud one. The store keeps
+/// these names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FallbackReason {
+    /// The connection is signed out, or its saved sign-in can't be used.
+    SignedOut,
+    /// The plan's usage limit was reached.
+    PlanUsedUp,
+    /// The account can't use its plan in this app.
+    PlanUnavailable,
+    /// The provider refused the key.
+    KeyRefused,
+    /// The key's account is out of credit.
+    OutOfCredit,
+    /// No connection to the provider could be opened.
+    Unreachable,
+    /// The provider answered that it isn't taking requests now.
+    Outage,
+    /// Claude Code can't be started.
+    NotWorking,
+    /// The provider wasn't available before the turn was sent, and nothing says more: it may have
+    /// answered something else with a reply nobody could use. Appended.
+    Unavailable,
 }
 
 /// How a failed user turn may be sent again, from the delivery its run recorded.
@@ -589,6 +639,16 @@ mod tests {
                 },
                 &[9, 8, 0, 0],
             ),
+            (
+                PageEventKind::ConnectionFailed {
+                    failure: HistoryFailure {
+                        cause: HistoryFailureCause::Stopped,
+                        delivery: DeliveryProof::NotSent,
+                    },
+                    screen: None,
+                },
+                &[9, 9, 0, 0],
+            ),
         ];
         let events = kinds
             .into_iter()
@@ -735,6 +795,68 @@ mod tests {
     }
 
     #[test]
+    fn each_left_out_line_appends_its_tag() {
+        for (line, tag) in [
+            (PageEventKind::TurnsLeftOut, 15),
+            (PageEventKind::OlderLeftOut, 17),
+        ] {
+            assert_eq!(postcard::to_allocvec(&line).expect("line"), [tag]);
+            assert_eq!(postcard::from_bytes::<PageEventKind>(&[tag]), Ok(line));
+        }
+    }
+
+    #[test]
+    fn a_failed_turn_for_the_local_model_appends_its_tag() {
+        let refused = HistoryFailure {
+            cause: HistoryFailureCause::Refused,
+            delivery: DeliveryProof::NotSent,
+        };
+        for (failure, bytes) in [(None, &[16, 0][..]), (Some(refused), &[16, 1, 6, 0])] {
+            let kind = PageEventKind::FailedLocal { failure };
+            assert_eq!(postcard::to_allocvec(&kind).expect("kind"), bytes);
+            assert_eq!(postcard::from_bytes::<PageEventKind>(bytes), Ok(kind));
+        }
+    }
+
+    #[test]
+    fn a_fallbacks_line_appends_its_tag() {
+        use crate::message::{ConnectionKind, ModelName};
+
+        for (tag, why) in [
+            FallbackReason::SignedOut,
+            FallbackReason::PlanUsedUp,
+            FallbackReason::PlanUnavailable,
+            FallbackReason::KeyRefused,
+            FallbackReason::OutOfCredit,
+            FallbackReason::Unreachable,
+            FallbackReason::Outage,
+            FallbackReason::NotWorking,
+            FallbackReason::Unavailable,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let line = PageEventKind::FellBack {
+                why,
+                from: ConnectionKind::ChatGpt,
+                model: ModelName::new("Qwen").expect("a name"),
+            };
+            let bytes = [
+                18,
+                u8::try_from(tag).expect("small"),
+                0,
+                4,
+                b'Q',
+                b'w',
+                b'e',
+                b'n',
+            ];
+            assert_eq!(postcard::to_allocvec(&line).expect("line"), bytes);
+            assert_eq!(postcard::from_bytes::<PageEventKind>(&bytes), Ok(line));
+        }
+    }
+
+    #[test]
     fn a_stopped_tasks_note_appends_its_tag_and_round_trips_in_a_page() {
         use crate::frame::{self, Pipe};
 
@@ -770,7 +892,7 @@ mod tests {
     /// shell older than a kind's tag does with that tag.
     #[test]
     fn a_kind_tag_the_reader_doesnt_know_fails_its_decode() {
-        for bytes in [&[15][..], &[15, 0xac, 0x02, 7]] {
+        for bytes in [&[19][..], &[19, 0xac, 0x02, 7]] {
             assert_eq!(
                 postcard::from_bytes::<PageEventKind>(bytes),
                 Err(postcard::Error::SerdeDeCustom)

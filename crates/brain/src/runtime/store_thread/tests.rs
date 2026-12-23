@@ -363,7 +363,8 @@ async fn a_repeat_is_stored_once_and_then_refused() {
         thread: ThreadId(2),
         run,
         repeats: (event, RepeatHow::TryAgain),
-        local_default: crate::config::DefaultIntent::Other,
+        local_default: crate::config::DefaultIntent::Other(None),
+        audience: crate::coordinator::Audience::Any,
         local: Err(kumochi_protocol::message::ErrorKey::LocalOff.into()),
         replaced: None,
     };
@@ -380,6 +381,69 @@ async fn a_repeat_is_stored_once_and_then_refused() {
             reason: ErrorKey::NotRepeatable.into(),
         }
     );
+    thread.close().await.expect("closed");
+}
+
+/// A failed cloud turn tried again on a local model ties its task to that model as a first turn
+/// does, and says so before the repeat is answered.
+#[tokio::test]
+async fn a_repeat_on_a_local_model_ties_its_task() {
+    use kumochi_protocol::message::{
+        DeliveryProof, HistoryFailure, HistoryFailureCause, LocalModelId, RepeatHow,
+    };
+
+    let scratch = Scratch::new("repeat-ties");
+    let server = crate::connections::local::endpoint::LoopbackEndpoint::for_tests("127.0.0.1:1");
+    let model = LocalModelId::new("local-model").expect("id");
+    let mut store = Store::open(&scratch.db()).expect("store");
+    store
+        .begin_turn(ThreadId(2), Some("t"), RunId(1), "words")
+        .expect("turn");
+    let failure = HistoryFailure {
+        cause: HistoryFailureCause::AnthropicCredit,
+        delivery: DeliveryProof::NotSent,
+    };
+    store
+        .end_run_with_connection_failure(ThreadId(2), RunId(1), &[], failure)
+        .expect("failed");
+    let (events, _) = store
+        .pages()
+        .events_page(ThreadId(2), None, 1)
+        .expect("page");
+    let slug = crate::connections::local::named(server, &model).slug;
+    store
+        .conn_for_tests()
+        .execute(
+            "UPDATE threads SET model = ?1, effort = 'low', connection = 'local_chat' WHERE id = 2",
+            [slug.as_str()],
+        )
+        .expect("a local choice");
+    let (acks, mut replies) = mpsc::unbounded_channel();
+    let custody = crate::test_support::custody(&store);
+    let thread = StoreThread::spawn(store, custody, acks, Schedule::default()).expect("thread");
+    assert!(thread.send(StoreOp::BeginRepeat {
+        thread: ThreadId(2),
+        run: RunId(2),
+        repeats: (events[0].id, RepeatHow::TryAgain),
+        local_default: crate::config::DefaultIntent::Other(None),
+        audience: crate::coordinator::Audience::Any,
+        local: Ok(crate::coordinator::LocalArrival {
+            tag: 7,
+            endpoint: server,
+            model,
+            screen: false,
+            window: None,
+        }),
+        replaced: None,
+    }));
+    for expected in [
+        Input::TaskTied {
+            thread: ThreadId(2),
+        },
+        Input::TurnStored { run: RunId(2) },
+    ] {
+        assert_eq!(reply(&mut replies).await, expected);
+    }
     thread.close().await.expect("closed");
 }
 
@@ -431,13 +495,14 @@ async fn a_turn_or_repeat_that_replaced_a_tasks_run_notes_it_in_kumos_chat() {
             thread: task,
             run: RunId(2),
         });
-        let (run, local_default) = (RunId(3), crate::config::DefaultIntent::Other);
+        let (run, local_default) = (RunId(3), crate::config::DefaultIntent::Other(None));
         assert!(thread.send(if repeat {
             StoreOp::BeginRepeat {
                 thread: main,
                 run,
                 repeats: (event, RepeatHow::TryAgain),
                 local_default,
+                audience: crate::coordinator::Audience::Any,
                 local: Err(kumochi_protocol::message::ErrorKey::LocalOff.into()),
                 replaced,
             }
@@ -450,6 +515,7 @@ async fn a_turn_or_repeat_that_replaced_a_tasks_run_notes_it_in_kumos_chat() {
                 screen: None,
                 local_default,
                 local: Err(kumochi_protocol::message::ErrorKey::LocalOff.into()),
+                audience: crate::coordinator::Audience::Any,
                 replaced,
                 generation: None,
             }
@@ -530,7 +596,7 @@ async fn a_stopped_task_note_is_written_once_and_only_for_a_replaced_run() {
     assert_eq!(notes, [(i64::try_from(main.0).expect("id"), expected)]);
 }
 
-/// No build serves a local server yet: a turn whose route is local, by the thread's own choice or
+/// With no server ready, a turn whose route is local, by the thread's own choice or
 /// by the default for a thread with none, keeps no text, title or thread. A cloud thread's turn
 /// under a local default is stored.
 #[tokio::test]
@@ -538,7 +604,7 @@ async fn a_stopped_task_note_is_written_once_and_only_for_a_replaced_run() {
     clippy::too_many_lines,
     reason = "one table of turns, then what each kept in every table"
 )]
-async fn a_turn_for_the_local_server_is_never_stored() {
+async fn a_turn_for_a_local_server_that_is_not_ready_is_never_stored() {
     use crate::config::DefaultIntent::{Local, Other, Unknown};
     use kumochi_protocol::message::{ConnectionKind, Effort, ModelChoice, ModelSlug};
 
@@ -549,6 +615,7 @@ async fn a_turn_for_the_local_server_is_never_stored() {
         effort: Effort::Low,
         connection,
     };
+    let local = || Local(on(ConnectionKind::LocalChat));
     store
         .begin_turn(ThreadId(2), Some("local"), RunId(1), "first")
         .expect("turn");
@@ -575,6 +642,7 @@ async fn a_turn_for_the_local_server_is_never_stored() {
         screen: None,
         local_default,
         local: Err(kumochi_protocol::message::ErrorKey::LocalOff.into()),
+        audience: crate::coordinator::Audience::Any,
         replaced: None,
         generation: None,
     };
@@ -582,11 +650,11 @@ async fn a_turn_for_the_local_server_is_never_stored() {
     let unknown = || Some(kumochi_protocol::message::ErrorKey::ConfigUnreadable.into());
     for (op, refused) in [
         (
-            turn(ThreadId(2), None, RunId(3), "refusedown", Other),
+            turn(ThreadId(2), None, RunId(3), "refusedown", Other(None)),
             off(),
         ),
         (
-            turn(ThreadId(3), None, RunId(4), "storedcloud", Local),
+            turn(ThreadId(3), None, RunId(4), "storedcloud", local()),
             None,
         ),
         (
@@ -595,12 +663,12 @@ async fn a_turn_for_the_local_server_is_never_stored() {
                 Some("refusedtitle"),
                 RunId(5),
                 "refuseddefault",
-                Local,
+                local(),
             ),
             off(),
         ),
         (
-            turn(ThreadId(5), Some("new"), RunId(6), "storednew", Other),
+            turn(ThreadId(5), Some("new"), RunId(6), "storednew", Other(None)),
             None,
         ),
         (
@@ -1041,8 +1109,9 @@ async fn an_op_fails_while_the_store_cant_reopen_and_the_next_is_stored_once_it_
         run,
         text: text.into(),
         screen: None,
-        local_default: crate::config::DefaultIntent::Other,
+        local_default: crate::config::DefaultIntent::Other(None),
         local: Err(kumochi_protocol::message::ErrorKey::LocalOff.into()),
+        audience: crate::coordinator::Audience::Any,
         replaced: None,
         generation: None,
     };
@@ -1571,8 +1640,9 @@ fn every_operation_gets_one_reply_in_order() {
             run,
             text: "hi".into(),
             screen: None,
-            local_default: crate::config::DefaultIntent::Other,
+            local_default: crate::config::DefaultIntent::Other(None),
             local: Err(kumochi_protocol::message::ErrorKey::LocalOff.into()),
+            audience: crate::coordinator::Audience::Any,
             replaced: None,
             generation: None,
         },
@@ -1679,8 +1749,9 @@ fn a_round_the_reader_would_refuse_fails_its_run_and_the_thread_goes_on() {
             run: RunId(1),
             text: "hi".into(),
             screen: None,
-            local_default: crate::config::DefaultIntent::Other,
+            local_default: crate::config::DefaultIntent::Other(None),
             local: Err(kumochi_protocol::message::ErrorKey::LocalOff.into()),
+            audience: crate::coordinator::Audience::Any,
             replaced: None,
             generation: None,
         },
@@ -1692,8 +1763,9 @@ fn a_round_the_reader_would_refuse_fails_its_run_and_the_thread_goes_on() {
             run: RunId(2),
             text: "again".into(),
             screen: None,
-            local_default: crate::config::DefaultIntent::Other,
+            local_default: crate::config::DefaultIntent::Other(None),
             local: Err(kumochi_protocol::message::ErrorKey::LocalOff.into()),
+            audience: crate::coordinator::Audience::Any,
             replaced: None,
             generation: None,
         },
@@ -1705,8 +1777,9 @@ fn a_round_the_reader_would_refuse_fails_its_run_and_the_thread_goes_on() {
             run: RunId(3),
             text: "once more".into(),
             screen: None,
-            local_default: crate::config::DefaultIntent::Other,
+            local_default: crate::config::DefaultIntent::Other(None),
             local: Err(kumochi_protocol::message::ErrorKey::LocalOff.into()),
+            audience: crate::coordinator::Audience::Any,
             replaced: None,
             generation: None,
         },
@@ -1780,8 +1853,9 @@ fn a_heard_point_is_stored_and_answers_nothing() {
         run,
         text: text.into(),
         screen: None,
-        local_default: crate::config::DefaultIntent::Other,
+        local_default: crate::config::DefaultIntent::Other(None),
         local: Err(kumochi_protocol::message::ErrorKey::LocalOff.into()),
+        audience: crate::coordinator::Audience::Any,
         replaced: None,
         generation: None,
     };
@@ -1865,8 +1939,9 @@ fn a_held_turns_screen_is_stored_with_its_turn() {
         run,
         text: "hi".into(),
         screen: Some(HeldScreen::NotIncluded(ScreenClass::TooLarge)),
-        local_default: crate::config::DefaultIntent::Other,
+        local_default: crate::config::DefaultIntent::Other(None),
         local: Err(kumochi_protocol::message::ErrorKey::LocalOff.into()),
+        audience: crate::coordinator::Audience::Any,
         replaced: None,
         generation: None,
     }));
@@ -1902,8 +1977,9 @@ fn a_typed_screen_turn_is_written_only_at_its_reads_generation() {
         run,
         text: "hi".into(),
         screen,
-        local_default: crate::config::DefaultIntent::Other,
+        local_default: crate::config::DefaultIntent::Other(None),
         local: Err(kumochi_protocol::message::ErrorKey::LocalOff.into()),
+        audience: crate::coordinator::Audience::Any,
         replaced: None,
         generation,
     };
@@ -2278,8 +2354,9 @@ fn measure_delete_during_a_purge() {
                 run: turn.1,
                 text: "a measured turn".into(),
                 screen: None,
-                local_default: crate::config::DefaultIntent::Other,
+                local_default: crate::config::DefaultIntent::Other(None),
                 local: Err(kumochi_protocol::message::ErrorKey::LocalOff.into()),
+                audience: crate::coordinator::Audience::Any,
                 replaced: None,
                 generation: None,
             }));
@@ -2344,8 +2421,9 @@ fn a_withdrawn_screen_is_stored_after_its_turn() {
         run,
         text: "hi".into(),
         screen: Some(HeldScreen::Attached),
-        local_default: crate::config::DefaultIntent::Other,
+        local_default: crate::config::DefaultIntent::Other(None),
         local: Err(kumochi_protocol::message::ErrorKey::LocalOff.into()),
+        audience: crate::coordinator::Audience::Any,
         replaced: None,
         generation: None,
     }));
@@ -2382,8 +2460,9 @@ fn an_unsent_screen_is_recorded_after_its_turn() {
         run,
         text: "hi".into(),
         screen: Some(HeldScreen::Screen),
-        local_default: crate::config::DefaultIntent::Other,
+        local_default: crate::config::DefaultIntent::Other(None),
         local: Err(kumochi_protocol::message::ErrorKey::LocalOff.into()),
+        audience: crate::coordinator::Audience::Any,
         replaced: None,
         generation: None,
     }));
@@ -2394,8 +2473,9 @@ fn an_unsent_screen_is_recorded_after_its_turn() {
         run: other,
         text: "hey".into(),
         screen: Some(HeldScreen::Attached),
-        local_default: crate::config::DefaultIntent::Other,
+        local_default: crate::config::DefaultIntent::Other(None),
         local: Err(kumochi_protocol::message::ErrorKey::LocalOff.into()),
+        audience: crate::coordinator::Audience::Any,
         replaced: None,
         generation: None,
     }));
@@ -2525,8 +2605,9 @@ fn a_job_key_picture_authorization_is_refused_without_touching_the_store() {
             run: RunId(id),
             text: "hi".into(),
             screen: Some(HeldScreen::Screen),
-            local_default: crate::config::DefaultIntent::Other,
+            local_default: crate::config::DefaultIntent::Other(None),
             local: Err(kumochi_protocol::message::ErrorKey::LocalOff.into()),
+            audience: crate::coordinator::Audience::Any,
             replaced: None,
             generation: None,
         }));
@@ -2687,7 +2768,8 @@ fn an_invalid_picture_authorization_leaves_an_owed_correction_for_the_next_valid
 
 /// A local task's turn is stored only bound to the server it arrived under: the first stamps a
 /// fresh task, the same server continues it, and so does a screen taken for that server while it
-/// takes pictures; another server, no ready server or any other screen keeps nothing.
+/// takes pictures; another server, no ready server or any other screen keeps nothing. Only the first
+/// says the task is tied, once that's committed.
 #[tokio::test]
 #[expect(
     clippy::too_many_lines,
@@ -2719,15 +2801,17 @@ async fn a_local_turn_is_stored_only_bound_to_its_server() {
         run,
         text: text.into(),
         screen,
-        local_default: crate::config::DefaultIntent::Other,
+        local_default: crate::config::DefaultIntent::Other(None),
         local: local.map_or(Err(ErrorKey::LocalNotAnswering.into()), |(tag, screen)| {
             Ok(crate::coordinator::LocalArrival {
                 tag,
                 endpoint: server,
                 model: model.clone(),
                 screen,
+                window: Some(crate::context::window::Window::of(Some(32_768))),
             })
         }),
+        audience: crate::coordinator::Audience::Any,
         replaced: None,
         generation: None,
     };
@@ -2794,6 +2878,12 @@ async fn a_local_turn_is_stored_only_bound_to_its_server() {
         ),
     ] {
         assert!(thread.send(op));
+        if run == RunId(1) {
+            let tied = Input::TaskTied {
+                thread: ThreadId(2),
+            };
+            assert_eq!(reply(&mut replies).await, tied);
+        }
         let expected = match refused {
             None => Input::TurnStored { run },
             Some(reason) => Input::TurnRefused { run, reason },
@@ -2856,8 +2946,5 @@ async fn a_stored_default_note_names_kumos_conversation() {
             connection: ConnectionKind::ChatGpt,
         }),
     );
-    assert_eq!(
-        reply(&mut replies).await,
-        Input::DefaultModelNoted { thread: main }
-    );
+    assert_eq!(reply(&mut replies).await, Input::LineNoted { thread: main });
 }
