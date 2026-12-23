@@ -1,144 +1,231 @@
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use kumochi_protocol::message::Phase;
 
-use super::{Excerpt, Outcome};
+use super::{Outcome, WORD, Writing, Written, letters};
 use crate::presence::wanted::Ending;
 use crate::strings::Text;
+
+/// A reply written out from `start`, stepped when it asks to be, with no marks to take out.
+struct Run {
+    writing: Writing,
+    now: Instant,
+    /// Each step's time in seconds, and the letters written by then.
+    steps: Vec<(f32, usize)>,
+    window: String,
+    at: Written,
+}
+
+impl Run {
+    fn new() -> Self {
+        Self {
+            writing: Writing::default(),
+            now: Instant::now(),
+            steps: Vec::new(),
+            window: String::new(),
+            at: Written::default(),
+        }
+    }
+
+    /// Writes `text` until nothing asks to go on, or for `time`.
+    fn write(&mut self, text: &str, whole: bool, time: Duration) {
+        let start = self.now;
+        loop {
+            let (window, at) = self
+                .writing
+                .write((text, 0), whole, self.now, str::to_owned);
+            (self.window, self.at) = (window, at);
+            self.steps
+                .push(((self.now - start).as_secs_f32(), self.writing.letters()));
+            match self.writing.next() {
+                Some(next) if next < start + time => self.now = next,
+                _ => break,
+            }
+        }
+        self.now = self.now.max(start + time);
+    }
+}
+
+const FOREVER: Duration = Duration::from_secs(600);
+
+/// A burst is written two letters at a time at 35 a second, and nothing asks to go on once the
+/// last is written. Mutations: show what came at once; ask for a step with nothing left.
+#[test]
+fn a_burst_is_written_out_evenly() {
+    let text = "word ".repeat(40);
+    let mut run = Run::new();
+    run.write(&text, true, FOREVER);
+    assert_eq!(run.steps[0].1, 0);
+    for pair in run.steps.windows(2) {
+        assert!(pair[1].1 - pair[0].1 <= 2, "{pair:?}");
+    }
+    let (end, written) = *run.steps.last().expect("steps");
+    assert_eq!((written, run.at.whole), (160, true));
+    assert!((4.4..4.8).contains(&end), "160 letters took {end} s");
+    assert_eq!(run.writing.next(), None);
+}
+
+/// However far ahead the reply is, the last letter comes about 10 seconds after its end, and the
+/// pace grows into it. Mutations: keep the steady pace; jump to the faster one.
+#[test]
+fn a_reply_far_ahead_is_caught_up_within_ten_seconds() {
+    for words in [100, 800, 6000] {
+        let text = "word ".repeat(words);
+        let mut run = Run::new();
+        run.write(&text, true, FOREVER);
+        let (end, written) = *run.steps.last().expect("steps");
+        assert_eq!((written, run.at.whole), (words * 4, true));
+        assert!(end <= 10.5, "{words} words took {end} s");
+        let paces: Vec<f32> = (run.steps.windows(2))
+            .take(20)
+            .map(|pair| f32::from(u16::try_from(pair[1].1 - pair[0].1).expect("few")))
+            .collect();
+        let last = paces.last().expect("steps");
+        assert!(paces[0] <= 2.0 + last / 4.0, "{words}: {paces:?}");
+    }
+}
+
+/// Waiting for more text costs nothing and saves up no letters. Mutation: count the wait.
+#[test]
+fn text_that_comes_late_is_written_from_when_it_comes() {
+    let mut run = Run::new();
+    run.write("Yes, ", false, Duration::from_secs(5));
+    assert_eq!((run.writing.letters(), run.at.whole), (4, false));
+    assert_eq!(run.writing.next(), None, "nothing to write");
+    run.steps.clear();
+    run.write("Yes, at six in the evening.", true, FOREVER);
+    assert!(run.steps.iter().all(|(at, n)| *at > 0.1 || *n < 10));
+    assert_eq!((run.writing.letters(), run.at.whole), (22, true));
+}
+
+/// The words handed on start near the newest: the blocks before are let go of, whatever their size, with their letters counted. Mutations: hand on the
+/// whole reply; stop reading at the first window; lose count of the letters let go.
+#[test]
+fn only_the_newest_words_are_handed_on() {
+    let blocks: String = (0..200)
+        .map(|n| format!("Block {n} of some words.\n\n"))
+        .collect();
+    let solid = "雲".repeat(5000);
+    let line = "word ".repeat(3000);
+    for text in [&blocks, &solid, &line] {
+        let mut run = Run::new();
+        run.write(text, true, FOREVER);
+        assert_eq!(run.writing.letters(), letters(text));
+        assert_eq!(run.at.before + letters(&run.window), letters(text));
+        assert!(run.at.whole && run.window.len() <= 2048);
+        assert!(text.replace("\n\n", "\n").trim_end().ends_with(&run.window));
+    }
+    let shown = format!("{:?} {:?}", Writing::default(), Written::default());
+    assert!(!shown.contains("text"), "a place, no text: {shown}");
+}
+
+/// Words after a tool's work start the card over, with the ones before counted. Mutation: go on
+/// with the older words first.
+#[test]
+fn newer_words_after_work_take_over() {
+    let mut writing = Writing::default();
+    let now = Instant::now();
+    let write = |writing: &mut Writing, text: &str, part, ms| {
+        let now = now + Duration::from_millis(ms);
+        writing.write((text, part), false, now, str::to_owned)
+    };
+    let _ = write(&mut writing, "Let me check.", 0, 0);
+    let (words, at) = write(&mut writing, "Let me check.", 0, 200);
+    assert_eq!(words, "Let me check.");
+    assert_eq!((at.before, writing.letters()), (0, 7));
+    let (words, at) = write(&mut writing, "Let me check.It's six.", 13, 228);
+    assert_eq!((words.as_str(), at.before), ("It's", 7));
+    assert!(writing.letters() <= 9, "{writing:?}");
+}
 
 fn seconds(count: u64) -> Ending {
     Ending::Read(Duration::from_secs(count))
 }
 
-/// The card holds 80 letters, a wide one counting twice, and a cut falls between words unless one
-/// word takes most of it. Mutations: cut one letter early or late; count wide letters once; cut
-/// inside a word.
-#[test]
-fn a_reply_is_cut_at_a_word_once_the_card_is_full() {
-    let exact = format!("{} {}", "a".repeat(39), "b".repeat(40));
-    let long = "c".repeat(81);
-    for (reply, text, cut) in [
-        ("Yes.", "Yes.", false),
-        ("  two\n\n lines\t", "two lines", false),
-        (&exact, &exact, false),
-        (
-            &format!("{} {} c", "a".repeat(39), "b".repeat(38)),
-            &format!("{} {} c", "a".repeat(39), "b".repeat(38)),
-            false,
-        ),
-        (&format!("{exact} c"), &format!("{exact}…"), true),
-        (
-            &format!("{} {}", "a".repeat(41), "b".repeat(39)),
-            &format!("{}…", "a".repeat(41)),
-            true,
-        ),
-        (&long, &format!("{}…", "c".repeat(80)), true),
-        (&"雲".repeat(40), &"雲".repeat(40), false),
-        (&"雲".repeat(41), &format!("{}…", "雲".repeat(40)), true),
-    ] {
-        let excerpt = Excerpt::of(reply).expect("it has words");
-        assert_eq!((excerpt.text.as_str(), excerpt.cut), (text, cut), "{reply}");
-    }
-    assert_eq!(Excerpt::of(" \n\t"), None);
-    assert_eq!(Excerpt::of(""), None);
-}
-
-/// Two seconds and one more for every 12 letters, within 6 to 12; a cut one always gets 12.
-#[test]
-fn a_reply_stays_as_long_as_it_takes_to_read() {
-    for (letters, want) in [
-        (1, 6),
-        (48, 6),
-        (49, 7),
-        (60, 7),
-        (61, 8),
-        (80, 9),
-        (81, 12),
-    ] {
-        let excerpt = Excerpt::of(&"a".repeat(letters)).expect("it has words");
-        assert_eq!(excerpt.reading(), Duration::from_secs(want), "{letters}");
-    }
-}
-
-/// What the card shows and for how long, for every way a reply nothing speaks can go. Mutations:
-/// wait for a full card's run to end; end a short reply before its run does; call a drawing empty.
+/// What the card shows and for how long, for every way a reply nothing speaks can go: 2 seconds
+/// and one more for every 12 letters, within 6 to 12. Mutations: call a drawing empty; end them
+/// all alike; count a long reply's time without a limit.
 #[test]
 fn a_reply_nothing_speaks_ends_the_turn_as_its_outcome_says() {
-    let short = Excerpt::of("Yes.");
-    let full = Excerpt::of(&"a".repeat(81));
-    let (done, failed) = (Some(Phase::Done), Some(Phase::Failed));
-    let stopped = Some(Phase::Interrupted);
-    for (name, ended, words, drawn, want) in [
-        ("nothing yet", None, &None, false, None),
-        ("drawing", None, &None, true, None),
-        ("short, unfinished", None, &short, false, None),
+    let (done, failed, stopped) = (Phase::Done, Phase::Failed, Phase::Interrupted);
+    for (name, ended, drawings, letters, want) in [
+        ("done", done, 0, 1, (Outcome::Said, None, seconds(6))),
+        ("59 letters", done, 0, 59, (Outcome::Said, None, seconds(6))),
+        ("60 letters", done, 0, 60, (Outcome::Said, None, seconds(7))),
         (
-            "full, unfinished",
-            None,
-            &full,
-            false,
-            Some((Outcome::Full, None, seconds(12))),
-        ),
-        (
-            "done",
+            "119 letters",
             done,
-            &short,
-            false,
-            Some((Outcome::Said, None, seconds(6))),
+            0,
+            119,
+            (Outcome::Said, None, seconds(11)),
         ),
-        (
-            "done, full",
-            done,
-            &full,
-            true,
-            Some((Outcome::Said, None, seconds(12))),
-        ),
+        ("long", done, 0, 30_000, (Outcome::Said, None, seconds(12))),
         (
             "drew only",
             done,
-            &None,
-            true,
-            Some((Outcome::Said, None, Ending::Dropped)),
+            1,
+            0,
+            (Outcome::Said, None, Ending::Dropped),
         ),
         (
             "empty",
             done,
-            &None,
-            false,
-            Some((Outcome::Empty, Some(Text::PeekReplyEmpty), seconds(6))),
+            0,
+            0,
+            (Outcome::Empty, Some(Text::PeekReplyEmpty), seconds(6)),
         ),
         (
             "stopped",
             stopped,
-            &full,
-            false,
-            Some((Outcome::Stopped, Some(Text::ChatStopped), seconds(6))),
+            0,
+            400,
+            (Outcome::Stopped, Some(Text::ChatStopped), seconds(6)),
         ),
         (
             "failed",
             failed,
-            &full,
-            true,
-            Some((Outcome::Failed, Some(Text::PeekReplyFailed), Ending::Failed)),
+            0,
+            9,
+            (Outcome::Failed, Some(Text::PeekReplyFailed), Ending::Failed),
         ),
     ] {
-        let got = Outcome::of(ended, words.as_ref(), drawn)
-            .map(|outcome| (outcome, outcome.word(), outcome.ending(words.as_ref())));
+        let outcome = Outcome::of(Some(ended), letters + drawings).expect("it ended");
+        let got = (outcome, outcome.word(), outcome.ending(letters));
         assert_eq!(got, want, "{name}");
     }
+    assert_eq!(Outcome::of(None, 1), None);
     let lost = Outcome::BrokeOff;
     assert_eq!(
-        (lost.word(), lost.ending(None)),
+        (lost.word(), lost.ending(9)),
         (Some(Text::ChatBrokeOff), Ending::Failed)
     );
 }
 
-/// Reply text never reaches a log through the excerpt. Mutation: derive its `Debug`.
+/// Words show whole, and a run without a space a few letters at a time; blank lines take no room.
+/// Mutations: cut inside a word; wait for a space that never comes; keep the blank line.
 #[test]
-fn an_excerpt_s_debug_output_has_no_reply_text() {
-    let excerpt = Excerpt::of("Sentinel words").expect("it has words");
-    let bytes = format!("{:?}", b"Sentinel").replace(['[', ']'], "");
-    let shown = format!("{excerpt:?}");
-    assert_eq!(shown, "Excerpt { text_len: 14, cut: false }");
-    assert!(!shown.contains(&bytes));
+fn words_show_whole() {
+    let mut run = Run::new();
+    let mut seen = Vec::new();
+    for _ in 0..40 {
+        run.write(
+            "Rain until six.\n\nThen dry.",
+            true,
+            Duration::from_millis(50),
+        );
+        if seen.last() != Some(&run.window) {
+            seen.push(run.window.clone());
+        }
+    }
+    let want = [
+        "Rain",
+        "Rain until",
+        "Rain until six.",
+        "Rain until six.\nThen",
+    ];
+    assert_eq!(seen[..4], want);
+    assert_eq!(seen[4..], ["Rain until six.\nThen dry."]);
+    let mut run = Run::new();
+    run.write(&"雲".repeat(100), true, Duration::from_millis(500));
+    assert_eq!(letters(&run.window), run.writing.letters() + WORD);
 }

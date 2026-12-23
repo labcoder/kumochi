@@ -1,85 +1,160 @@
-//! The part of a hold's unspoken reply the peek's card shows, and how long that takes to read.
+//! A hold's unspoken reply on the peek's card: how fast its newest words are written there, and how
+//! it ends.
 
-use std::fmt;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use kumochi_protocol::message::Phase;
 
 use crate::presence::wanted::{Ending, FAILED_LINGER};
 use crate::strings::Text;
 
-/// What the card's two lines hold at the default text size, in Latin letters.
-const CARD: usize = 80;
-/// Time to notice the words, before reading them.
+/// Time to notice the last words, before reading them.
 const NOTICE: Duration = Duration::from_secs(2);
 const LETTERS_A_SECOND: usize = 12;
-/// A cut reply's time: its words, the way to the rest, and choosing to follow it.
-const CUT: Duration = Duration::from_secs(12);
+const LONGEST: Duration = Duration::from_secs(12);
 
-/// A reply's beginning on one line, cut at a word to what the card holds.
-#[derive(Clone, Default, PartialEq, Eq)]
-pub struct Excerpt {
-    pub text: String,
-    /// The reply goes on past the card, so no later text changes what shows.
-    pub cut: bool,
+/// Letters written a second while the reply isn't ahead [tuned by eye].
+const PACE: usize = 35;
+/// How far behind the reply the writing may finish.
+const CATCH_UP: Duration = Duration::from_secs(10);
+/// How long the pace takes to change, so it never jumps.
+const EASE: Duration = Duration::from_millis(500);
+const TICK: Duration = Duration::from_millis(50);
+/// The Markdown read at once.
+const READ: usize = 2048;
+/// Written letters kept for the card, more than its lines hold.
+const KEPT: usize = 200;
+/// A longer run without a space is written in part, as in a script without them.
+const WORD: usize = 16;
+
+/// How far a reply has been written. It holds a place in the reply's text and no text.
+#[derive(Clone, Debug, Default)]
+pub struct Writing {
+    /// The first byte still read.
+    from: usize,
+    /// The letters before it.
+    before: usize,
+    /// The thousandths of a letter written, from the reply's start.
+    thousandths: usize,
+    /// Letters a second.
+    pace: usize,
+    /// The last step while words wait to be written.
+    stepped: Option<Instant>,
+    due: Option<Instant>,
 }
 
-impl fmt::Debug for Excerpt {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Excerpt")
-            .field("text_len", &self.text.len())
-            .field("cut", &self.cut)
-            .finish()
+/// Where a reply's written words stand in it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Written {
+    /// The letters before them. Spaces aren't letters.
+    pub before: usize,
+    /// Nothing more will be written.
+    pub whole: bool,
+}
+
+fn letters(text: &str) -> usize {
+    text.chars().filter(|c| !c.is_whitespace()).count()
+}
+
+/// Where the text after the first block of `rest` begins, so letting go of the block rewraps
+/// nothing.
+/// shortcut: a block too long to read at once is cut at a line or a space, where the lines on the
+/// card wrap anew once and the marks around the cut show; carry both over if that is seen.
+fn next_block(rest: &str) -> Option<usize> {
+    let half = &rest[..rest.floor_char_boundary(READ / 2)];
+    let cut = |at: &str| half.rfind(at).map(|start| start + at.len());
+    half.find("\n\n").map(|start| start + 2).or_else(|| {
+        (rest.len() > READ).then(|| cut("\n").or_else(|| cut(" ")).unwrap_or(half.len()))
+    })
+}
+
+/// `words` as far as `written` letters, to the end of the word there.
+fn revealed(mut words: String, written: usize) -> String {
+    let mut seen = 0;
+    let end = words.char_indices().find_map(|(at, letter)| {
+        let space = letter.is_whitespace();
+        seen += usize::from(!space);
+        (seen > written && space || seen > written + WORD).then_some(at)
+    });
+    words.truncate(end.unwrap_or(words.len()));
+    words
+}
+
+impl Writing {
+    /// Writes on in `text` from its byte `part`, `whole` once no more of it will come, and says the
+    /// newest words written. `plain` takes the marks out.
+    pub fn write(
+        &mut self,
+        (text, part): (&str, usize),
+        whole: bool,
+        now: Instant,
+        plain: impl Fn(&str) -> String,
+    ) -> (String, Written) {
+        if self.from < part {
+            self.from = part;
+            self.before = self.thousandths.div_ceil(1000);
+            self.thousandths = self.before * 1000;
+        }
+        while let Some(end) = next_block(&text[self.from..]) {
+            let gone = self.before + letters(&plain(&text[self.from..self.from + end]));
+            if self.letters() < gone + KEPT {
+                break;
+            }
+            self.from += end;
+            self.before = gone;
+        }
+        let rest = &text[self.from..];
+        let read = rest.floor_char_boundary(READ);
+        let words = plain(&rest[..read]);
+        let lines = words.lines().map(str::trim).filter(|line| !line.is_empty());
+        let words = lines.collect::<Vec<_>>().join("\n");
+        let here = self.before + letters(&words);
+        self.step(here, rest.len() - read, whole, now);
+        let written = Written {
+            before: self.before,
+            whole: whole && self.stepped.is_none() && read == rest.len(),
+        };
+        (revealed(words, self.letters() - self.before), written)
+    }
+
+    fn step(&mut self, here: usize, unread: usize, whole: bool, now: Instant) {
+        let due = now + CATCH_UP;
+        let due = if whole {
+            *self.due.get_or_insert(due)
+        } else {
+            due
+        };
+        let left = millis(due.saturating_duration_since(now).max(TICK));
+        let past = millis(self.stepped.map_or(Duration::ZERO, |at| now - at));
+        let behind = ((here + unread) * 1000).saturating_sub(self.thousandths);
+        let (eased, ease) = (past.min(millis(EASE)), millis(EASE));
+        let pace = self.pace.max(PACE) * (ease - eased) + (behind / left).max(PACE) * eased;
+        self.pace = pace.div_ceil(ease);
+        self.thousandths = (self.thousandths + self.pace * past).min(here * 1000);
+        self.stepped = (self.thousandths < here * 1000).then_some(now);
+    }
+
+    /// The letters written, from the reply's start.
+    #[must_use]
+    pub fn letters(&self) -> usize {
+        self.thousandths / 1000
+    }
+
+    /// When to write on, or `None` with nothing left to write.
+    #[must_use]
+    pub fn next(&self) -> Option<Instant> {
+        self.stepped.map(|at| at + TICK)
     }
 }
 
-impl Excerpt {
-    /// The beginning of `reply`, its marks already gone; none while it has no words.
-    #[must_use]
-    pub fn of(reply: &str) -> Option<Self> {
-        let (mut text, mut used) = (String::new(), 0);
-        for word in reply.split_whitespace() {
-            let before = text.len();
-            if before > 0 {
-                text.push(' ');
-                used += 1;
-            }
-            for letter in word.chars() {
-                used += width(letter);
-                if used > CARD {
-                    // A word longer than half the card, as in a script without spaces, is cut inside.
-                    if before * 2 > text.len() {
-                        text.truncate(before);
-                    }
-                    text.push('…');
-                    return Some(Self { text, cut: true });
-                }
-                text.push(letter);
-            }
-        }
-        (!text.is_empty()).then_some(Self { text, cut: false })
-    }
-
-    /// How long the card stays once these words won't change.
-    #[must_use]
-    pub fn reading(&self) -> Duration {
-        if self.cut {
-            return CUT;
-        }
-        let letters: usize = self.text.chars().map(width).sum();
-        let seconds = u64::try_from(letters.div_ceil(LETTERS_A_SECOND)).unwrap_or(u64::MAX);
-        NOTICE
-            .saturating_add(Duration::from_secs(seconds))
-            .clamp(FAILED_LINGER, CUT)
-    }
+fn millis(time: Duration) -> usize {
+    usize::try_from(time.as_millis()).unwrap_or(usize::MAX)
 }
 
 /// What a reply nothing speaks has come to, as the card shows it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Outcome {
-    /// It's still being written, past what the card holds.
-    Full,
-    /// It's complete, in words, drawings or both.
+    /// It's complete, in words, drawings or both, and its words are all written.
     Said,
     Empty,
     Stopped,
@@ -89,20 +164,15 @@ pub enum Outcome {
 }
 
 impl Outcome {
-    /// The outcome of a reply with `words` so far, or `None` while the card waits on it. `ended` is
-    /// its run's terminal phase, `Done` only once its text is all in too.
+    /// The outcome of a reply whose run's terminal phase is `ended`, `Done` only once its words are
+    /// all written, or `None` while the card waits on it. `came` counts its letters and drawings.
     #[must_use]
-    #[expect(
-        clippy::fn_params_excessive_bools,
-        reason = "whether a drawing shows, which the shell reads from its presenter"
-    )]
-    pub fn of(ended: Option<Phase>, words: Option<&Excerpt>, drawn: bool) -> Option<Self> {
-        match (ended, words) {
-            (Some(Phase::Failed), _) => Some(Self::Failed),
-            (Some(Phase::Interrupted), _) => Some(Self::Stopped),
-            (Some(_), None) if !drawn => Some(Self::Empty),
-            (Some(_), _) => Some(Self::Said),
-            (None, words) => words.is_some_and(|words| words.cut).then_some(Self::Full),
+    pub fn of(ended: Option<Phase>, came: usize) -> Option<Self> {
+        match ended? {
+            Phase::Failed => Some(Self::Failed),
+            Phase::Interrupted => Some(Self::Stopped),
+            _ if came > 0 => Some(Self::Said),
+            _ => Some(Self::Empty),
         }
     }
 
@@ -110,7 +180,7 @@ impl Outcome {
     #[must_use]
     pub fn word(self) -> Option<Text> {
         match self {
-            Self::Full | Self::Said => None,
+            Self::Said => None,
             Self::Empty => Some(Text::PeekReplyEmpty),
             Self::Stopped => Some(Text::ChatStopped),
             Self::Failed => Some(Text::PeekReplyFailed),
@@ -118,20 +188,20 @@ impl Outcome {
         }
     }
 
-    /// How the peek's turn ends on it.
+    /// How the peek's turn ends on it, after `letters` were written.
     #[must_use]
-    pub fn ending(self, words: Option<&Excerpt>) -> Ending {
+    pub fn ending(self, letters: usize) -> Ending {
         match self {
-            Self::Full | Self::Said => words.map_or(Ending::Dropped, |w| Ending::Read(w.reading())),
+            Self::Said if letters == 0 => Ending::Dropped,
+            Self::Said => {
+                let seconds = u64::try_from(letters / LETTERS_A_SECOND).unwrap_or(u64::MAX);
+                let time = NOTICE.saturating_add(Duration::from_secs(seconds));
+                Ending::Read(time.clamp(FAILED_LINGER, LONGEST))
+            }
             Self::Empty | Self::Stopped => Ending::Read(FAILED_LINGER),
             Self::Failed | Self::BrokeOff => Ending::Failed,
         }
     }
-}
-
-/// East Asian letters and emoji are drawn about twice as wide as Latin ones.
-fn width(letter: char) -> usize {
-    if letter >= '\u{2E80}' { 2 } else { 1 }
 }
 
 #[cfg(test)]

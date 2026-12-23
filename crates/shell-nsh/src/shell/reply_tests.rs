@@ -19,7 +19,6 @@ const LONG: &str = "**Sentinel** draft: the last thing you changed was the prici
                     of its rows are still guesses. The rest matches the sheet.";
 const LONG_SAID: &str = "Sentinel draft: the last thing you changed was the pricing table, and two \
                          of its rows are still guesses. The rest matches the sheet.";
-const MORE: &str = "Click for the rest in Chat";
 
 /// What the pump asked for: the peek's visibility, its last copy and what a screen reader hears.
 #[derive(Default)]
@@ -28,11 +27,15 @@ struct Asked {
     copy: Option<PeekCopy>,
     said: Vec<Announcement>,
     escape: usize,
+    wakes: Vec<Instant>,
 }
 
 impl Asked {
-    fn lines(&self) -> Option<(&str, &str, bool)> {
-        (self.copy.as_ref()).map(|copy| (&*copy.first, &*copy.second, copy.reply))
+    /// Line one, line two, and whether a reply is written there to its end.
+    fn lines(&self) -> Option<(&str, &str, Option<bool>)> {
+        let copy = self.copy.as_ref()?;
+        let written = copy.reply.map(|written| written.whole);
+        Some((&copy.first, &copy.second, written))
     }
 
     fn said(&self) -> Vec<&str> {
@@ -49,6 +52,7 @@ fn at(shell: &mut Shell, now: Instant) -> Asked {
             Owed::Next(Next::PeekCopy(copy)) => asked.copy = Some(copy),
             Owed::Next(Next::Announce(said)) => asked.said.push(said),
             Owed::Next(Next::Escape(_)) => asked.escape += 1,
+            Owed::Next(Next::Wake(at)) => asked.wakes.push(at),
             _ => {}
         }
     }
@@ -72,6 +76,29 @@ fn answering(now: Instant) -> (Shell, Heard) {
     (shell, heard)
 }
 
+/// Steps the pump at each wake it asks for from `from` until the reply is written out, and says
+/// when that was, what it asked for on the way and how many steps it took.
+#[track_caller]
+fn written(shell: &mut Shell, from: Instant) -> (Instant, Asked, usize) {
+    let (mut now, mut steps) = (from.max(Instant::now()), 1);
+    let mut all = at(shell, now);
+    while let Some(next) = (shell.hold.answered.as_ref())
+        .filter(|answer| answer.outcome.is_none() && answer.writing.next().is_some())
+        .and_then(|answer| answer.wake)
+    {
+        assert!(next > now, "it wakes to write on");
+        now = next;
+        steps += 1;
+        let asked = at(shell, now);
+        all.copy = asked.copy.or(all.copy);
+        all.peek.extend(asked.peek);
+        all.said.extend(asked.said);
+        all.wakes.extend(asked.wakes);
+        all.escape += asked.escape;
+    }
+    (now, all, steps)
+}
+
 /// The peek closes `seconds` after `from`, and not a moment sooner.
 #[track_caller]
 fn closes_after(shell: &mut Shell, from: [Instant; 2], seconds: u64) -> Asked {
@@ -83,19 +110,19 @@ fn closes_after(shell: &mut Shell, from: [Instant; 2], seconds: u64) -> Asked {
     asked
 }
 
-/// A short reply shows as it comes, waits for its end, is said once and closes after its reading
-/// time, and plain Esc stays with the app the user is in. Mutations: drop the turn at the first
-/// text, as before; start the time at the first text; hold Esc for the card.
+/// A short reply is written out as it comes, waits for its end, is said once and closes after its
+/// reading time, and plain Esc stays with the app the user is in. Mutations: drop the turn at the
+/// first text; start the time at the first text; hold Esc for the card.
 #[test]
 fn a_short_reply_shows_until_it_has_been_read() {
     let now = Instant::now();
     let (mut shell, _heard) = answering(now);
     text(&mut shell, "Yes, ");
-    let first = at(&mut shell, now);
-    assert_eq!(first.lines(), Some(("Yes,", "", true)));
+    let (now, first, _) = written(&mut shell, now);
+    assert_eq!(first.lines(), Some(("Yes,", "", Some(false))));
     text(&mut shell, "at **six**.");
-    let rest = at(&mut shell, now + Duration::from_secs(60));
-    assert_eq!(rest.lines(), Some(("Yes, at six.", "", true)));
+    let (now, rest, _) = written(&mut shell, now + Duration::from_secs(60));
+    assert_eq!(rest.lines(), Some(("Yes, at six.", "", Some(false))));
     assert_eq!((rest.peek, rest.said.len()), (vec![], 0), "it isn't over");
     answer(&mut shell, Phase::Done);
     assert_eq!(
@@ -105,61 +132,60 @@ fn a_short_reply_shows_until_it_has_been_read() {
     );
     let before = Instant::now();
     tell(&mut shell, DataToShell::RunEnd { run: ANSWER });
-    let after = Instant::now();
-    let done = at(&mut shell, after);
-    assert_eq!(done.said(), ["Yes, at six."]);
-    let closed = closes_after(&mut shell, [before, after], 6);
-    assert_eq!(closed.said(), [""; 0], "said once");
+    let now = Instant::now();
+    let done = at(&mut shell, now);
+    let closed = closes_after(&mut shell, [before, now], 6);
+    let said = [&first, &done, &closed].map(|asked| asked.said().join("/"));
+    assert_eq!(said.concat(), "Yes, at six.", "said once");
     assert_eq!(first.escape + done.escape + closed.escape, 0);
-    let later = at(&mut shell, after + Duration::from_secs(7));
-    assert_ne!(later.lines().map(|(.., reply)| reply), Some(true));
+    let later = at(&mut shell, now + Duration::from_secs(7));
+    assert!(later.wakes.is_empty() && later.copy.is_none(), "all quiet");
 }
 
-/// A reply past the card closes 12 seconds after the card is full, though it's still being
-/// written; once it's complete a screen reader hears all of it, with the card closed. Mutations:
-/// wait for the end of a cut reply; announce the excerpt; drop the announcement with the card.
+/// A long reply that comes at once is said whole when it's complete, written out to its last
+/// words, and closes after the time to read them. Nothing wakes the pump to write after that.
+/// Mutations: start the time at the reply's end; announce the written words; wake again.
 #[test]
-fn a_long_reply_closes_without_its_end_and_is_said_whole() {
+fn a_long_reply_is_written_out_then_read() {
     let now = Instant::now();
     let (mut shell, _heard) = answering(now);
-    let (some, rest) = LONG.split_at(110);
-    let before = Instant::now();
-    text(&mut shell, some);
-    let after = Instant::now();
-    let full = at(&mut shell, after);
-    let (first, second, reply) = full.lines().expect("the card changed");
-    assert_eq!(
-        (first, second, reply),
-        (
-            "Sentinel draft: the last thing you changed was the pricing table, and two of its…",
-            MORE,
-            true
-        )
-    );
-    let closed = closes_after(&mut shell, [before, after], 12);
-    assert_eq!(full.said().len() + closed.said().len(), 0, "not complete");
-    text(&mut shell, rest);
+    text(&mut shell, LONG);
     end(&mut shell);
-    let done = at(&mut shell, after + Duration::from_secs(13));
-    assert_eq!((done.said(), &done.peek), (vec![LONG_SAID], &vec![]));
-    assert!(done.said[0].is_current(None), "with no peek open");
-    let shown = format!("{:?} {:?}", done.said, full.copy);
+    let now = Instant::now();
+    let begun = at(&mut shell, now);
+    assert_eq!(begun.said(), [LONG_SAID], "at its end, not the card's");
+    assert_eq!(begun.lines(), Some(("Sentinel", "", Some(false))));
+    assert!(begun.said[0].is_current(None), "with no peek open");
+    let shown = format!("{:?} {:?}", begun.said, begun.copy);
     assert!(!shown.contains("Sentinel"), "{shown}");
+    let (end, all, steps) = written(&mut shell, now);
+    let letters = LONG_SAID.chars().filter(|c| *c != ' ').count();
+    assert_eq!(all.lines(), Some((LONG_SAID, "", Some(true))));
+    assert_eq!((all.said.len(), all.peek.len()), (0, 0));
+    assert!(steps > 40, "{letters} letters in {steps} steps");
+    let took = (end - now).as_secs_f32();
+    assert!(
+        (2.5..4.0).contains(&took),
+        "{letters} letters took {took} s"
+    );
+    let close = end + Duration::from_secs(11);
+    assert!(all.wakes.iter().all(|at| *at <= end || *at == close));
+    let closed = closes_after(&mut shell, [end, end], 11);
+    assert!(closed.said.is_empty());
 }
 
 /// Each way a reply can end without its words has its own line, once, for 6 seconds. Mutations:
 /// end them all alike; call an unfinished reply complete when the pair goes.
 #[test]
 fn a_reply_that_did_not_come_says_so() {
-    type Case = (&'static str, u64, fn(&mut Shell), &'static str, bool);
+    type Case = (&'static str, u64, fn(&mut Shell), &'static str);
     let cases: [Case; 6] = [
-        ("empty", 1, |shell| end(shell), "No answer came back.", true),
+        ("empty", 1, |shell| end(shell), "No answer came back."),
         (
             "stopped",
             1,
             |shell| answer(shell, Phase::Interrupted),
             "Stopped",
-            true,
         ),
         (
             "stopped midway",
@@ -169,7 +195,6 @@ fn a_reply_that_did_not_come_says_so() {
                 answer(shell, Phase::Interrupted);
             },
             "Stopped",
-            true,
         ),
         (
             "failed in a task",
@@ -179,7 +204,6 @@ fn a_reply_that_did_not_come_says_so() {
                 answer_on(shell, ThreadId(9), Phase::Failed);
             },
             "The reply failed.",
-            false,
         ),
         (
             "pair lost",
@@ -189,20 +213,18 @@ fn a_reply_that_did_not_come_says_so() {
                 shell.apply(LinkEvent::State(LinkState::Reconnecting));
             },
             "The answer broke off.",
-            false,
         ),
         (
-            "pair lost once full",
+            "pair lost while it is written",
             1,
             |shell| {
                 text(shell, LONG);
                 shell.apply(LinkEvent::State(LinkState::Reconnecting));
             },
             "The answer broke off.",
-            false,
         ),
     ];
-    for (name, thread, then, line, reply) in cases {
+    for (name, thread, then, line) in cases {
         let now = Instant::now();
         let (mut shell, heard) = placed_ready(now);
         if thread == 9 {
@@ -217,15 +239,12 @@ fn a_reply_that_did_not_come_says_so() {
         let after = Instant::now();
         let asked = at(&mut shell, after);
         let lines = if name.starts_with("pair lost") {
-            ("Offline", line, reply)
+            ("Offline", line, None)
         } else {
-            (line, "", reply)
+            (line, "", None)
         };
         assert_eq!(asked.lines(), Some(lines), "{name}");
         assert_eq!(asked.said(), [line], "{name}");
-        if name == "pair lost once full" {
-            continue;
-        }
         let closed = closes_after(&mut shell, [before, after], 6);
         assert_eq!(closed.said(), [""; 0], "{name}");
     }
@@ -266,12 +285,12 @@ fn a_newer_hold_takes_the_card_from_the_reply() {
     let now = Instant::now();
     let (mut shell, _heard) = answering(now);
     text(&mut shell, "Yes, ");
-    assert_eq!(at(&mut shell, now).lines(), Some(("Yes,", "", true)));
+    assert_eq!(at(&mut shell, now).lines(), Some(("Yes,", "", Some(false))));
     shell.apply_hold([Step::TurnBegan], now);
     end(&mut shell);
     let asked = at(&mut shell, now + Duration::from_secs(20));
     assert_eq!((asked.said(), &asked.peek), (vec![], &vec![]));
-    assert_eq!(asked.lines().map(|(.., reply)| reply), Some(false));
+    assert_eq!(asked.lines().map(|(.., reply)| reply), Some(None));
 }
 
 /// The pointer on the card keeps the words there. Mutation: close at the end of the time.
@@ -281,7 +300,7 @@ fn the_pointer_keeps_the_reply_open() {
     let (mut shell, _heard) = answering(now);
     text(&mut shell, "Yes.");
     end(&mut shell);
-    let _ = at(&mut shell, now);
+    let (now, ..) = written(&mut shell, now);
     shell.native(NativeEvent::Pointer(PeekEvent::HoverEntered), now);
     let asked = at(&mut shell, now + Duration::from_secs(60));
     assert_eq!(
@@ -304,7 +323,7 @@ fn only_the_hold_s_own_reply_shows() {
     let now = Instant::now();
     let (mut shell, _heard) = answering(now);
     text(&mut shell, "Yes, ");
-    assert_eq!(at(&mut shell, now).lines(), Some(("Yes,", "", true)));
+    assert_eq!(at(&mut shell, now).lines(), Some(("Yes,", "", Some(false))));
     let other = RunId(ANSWER.0 + 1);
     shell.apply(LinkEvent::RunState {
         generation: 1,
@@ -320,5 +339,5 @@ fn only_the_hold_s_own_reply_shows() {
     assert_eq!(shown.as_deref(), Some("Other"), "Chat has it");
     let asked = at(&mut shell, now);
     let copy = asked.copy.expect("the reply left the card");
-    assert!(!copy.reply && copy.first != "Other");
+    assert!(copy.reply.is_none() && copy.first != "Other");
 }

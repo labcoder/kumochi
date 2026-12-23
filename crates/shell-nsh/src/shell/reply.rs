@@ -1,6 +1,6 @@
 //! The answer to a hold on the bare peek. Its speech holds the peek's turn as shell-core's
-//! `owner::answered_ending` decides. A reply nothing speaks shows on the card, ends the turn as its
-//! `Outcome` says, and is announced once, whole, when it's complete.
+//! `owner::answered_ending` decides. A reply nothing speaks is written out on the card, ends the turn
+//! as its `Outcome` says, and is announced once, whole, when it's complete.
 
 use std::borrow::Cow;
 use std::sync::Arc;
@@ -12,15 +12,12 @@ use kumochi_shell_core::presence::wanted::{Ending, Event as SurfaceEvent, PeekEv
 use kumochi_shell_core::runs::Shown;
 use kumochi_shell_core::strings::Text;
 use kumochi_shell_core::voice::owner;
-use kumochi_shell_core::voice::reply::{Excerpt, Outcome};
+use kumochi_shell_core::voice::reply::{Outcome, Writing, Written};
 
 use super::peek::Peek;
 use super::{Announcement, Next, Owed, Scenes, Shell};
 use crate::platform::chat_view::plain;
 use crate::words::catalog;
-
-/// How much of a reply's Markdown is read for the card, which holds far less.
-const READ: usize = 1024;
 
 /// The run that took the last hold over, on its pair.
 #[derive(Default)]
@@ -30,7 +27,11 @@ pub(super) struct Answered {
     thread: Option<ThreadId>,
     speaks: Option<bool>,
     ended: Option<Phase>,
-    words: Option<Excerpt>,
+    writing: Writing,
+    /// The written words the card may show.
+    words: Option<(String, Written)>,
+    /// The wake asked for to write on.
+    wake: Option<Instant>,
     /// None while it holds the peek's turn.
     outcome: Option<Outcome>,
     /// The peek closed on its outcome.
@@ -40,31 +41,28 @@ pub(super) struct Answered {
 }
 
 impl Answered {
-    /// What the card says in the state's place, and whether the reply goes on in Chat. A failure
-    /// has its own line, and so has the connection.
-    pub(super) fn card(&self) -> Option<(Cow<'_, str>, bool)> {
-        match self.outcome {
-            _ if self.closed => None,
-            Some(Outcome::Failed | Outcome::BrokeOff) => None,
-            Some(outcome) if let Some(word) = outcome.word() => {
-                Some((Cow::Owned(catalog().get(word)), false))
-            }
-            _ => (self.words.as_ref()).map(|words| (Cow::Borrowed(&*words.text), words.cut)),
-        }
+    /// The line that takes the words' place on the card. A failure has its own line, and so has the
+    /// connection.
+    pub(super) fn word(&self) -> Option<Text> {
+        (self.outcome.filter(|_| !self.closed))
+            .filter(|outcome| matches!(outcome, Outcome::Empty | Outcome::Stopped))
+            .and_then(Outcome::word)
+    }
+
+    /// The words the card shows in the state's place, and how much of them is written.
+    pub(super) fn words(&self) -> Option<(Cow<'_, str>, Written)> {
+        (self.words.as_ref())
+            .filter(|_| !self.closed && matches!(self.outcome, None | Some(Outcome::Said)))
+            .map(|(words, written)| (Cow::Borrowed(&**words), *written))
     }
 }
 
-/// The beginning of `shown`'s newest words: what follows its last work, once that says anything.
-fn excerpt(shown: &Shown) -> Option<Excerpt> {
-    (0..=shown.turn.groups().len()).rev().find_map(|part| {
-        let (text, _) = shown.part(part);
-        let read = &text[..text.floor_char_boundary(READ)];
-        let words = Excerpt::of(&plain(read)).or_else(|| Excerpt::of(read))?;
-        Some(Excerpt {
-            cut: words.cut || read.len() < text.len(),
-            ..words
-        })
-    })
+/// Where `shown`'s newest words begin: after its last work, once that says anything.
+fn newest(shown: &Shown) -> Option<usize> {
+    let part = (0..=shown.turn.groups().len())
+        .rev()
+        .find(|part| !shown.part(*part).0.trim().is_empty())?;
+    Some(shown.turn.part(part).start)
 }
 
 impl Shell {
@@ -110,21 +108,30 @@ impl Shell {
         }
         let (hosted, held) = (self.peek.as_ref()).map_or((false, false), Peek::shows);
         answer.closed |= answer.outcome.is_some() && !held;
-        let words = shown.and_then(excerpt);
+        let said = answer.words.is_some();
+        let complete = answer.ended == Some(Phase::Done) && !runs.state_ended(answer.run);
+        let words = shown.and_then(|shown| {
+            let from = newest(shown)?;
+            let words = answer.words.take_if(|_| answer.outcome.is_some());
+            Some(words.unwrap_or_else(|| {
+                (answer.writing).write((&shown.text, from), complete, now, plain)
+            }))
+        });
         let (outcome, left) = if pair.is_none() {
-            let whole = !matches!(
-                answer.outcome,
-                None | Some(Outcome::Full | Outcome::BrokeOff)
-            );
+            let whole = match answer.outcome {
+                None => answer.told.is_some(),
+                outcome => outcome != Some(Outcome::BrokeOff),
+            };
             (Some(Outcome::BrokeOff), whole || answer.closed)
         } else {
-            let ended = (answer.ended)
-                .filter(|phase| *phase != Phase::Done || !runs.state_ended(answer.run));
+            let written = words.as_ref().is_none_or(|(_, written)| written.whole);
+            let ended =
+                (answer.ended).filter(|phase| *phase != Phase::Done || (complete && written));
             let drawn =
                 matches!(&self.scenes, Scenes::Drawn(drawings) if drawings.presenter().drawn());
-            let cleared = answer.words.is_some() && words.is_none();
+            let cleared = said && words.is_none();
             (
-                Outcome::of(ended, words.as_ref(), drawn),
+                Outcome::of(ended, usize::from(words.is_some() || drawn)),
                 cleared || runs.thread() != answer.thread,
             )
         };
@@ -143,8 +150,9 @@ impl Shell {
         if answer.told.is_none()
             && let Some(said) = match word {
                 Some(word) => Some(catalog().get(word)),
-                None => (shown.filter(|_| outcome == Some(Outcome::Said) && words.is_some()))
-                    .map(|shown| plain(&shown.text)),
+                None => {
+                    (shown.filter(|_| complete && words.is_some())).map(|shown| plain(&shown.text))
+                }
             }
         {
             let live = answer.told.insert(Arc::new(()));
@@ -155,7 +163,7 @@ impl Shell {
         answer.words = words;
         let before = std::mem::replace(&mut answer.outcome, outcome);
         if let Some(outcome) = outcome.filter(|_| !answer.closed && before != outcome) {
-            let ending = outcome.ending(answer.words.as_ref());
+            let ending = outcome.ending(answer.writing.letters());
             if outcome == Outcome::Failed && self.hold.failed(now).is_none() {
                 self.hold.failed = word.map(|word| (now, word));
             }
@@ -164,6 +172,11 @@ impl Shell {
                 (Some(_), Some(_)) => self.peek_event(PeekEvent::Failed(now), now),
                 (Some(_), None) => {}
             }
+        }
+        let next = (answer.writing.next()).filter(|_| answer.outcome.is_none());
+        if let Some(at) = next.filter(|_| answer.wake.is_none_or(|wake| wake <= now)) {
+            answer.wake = Some(at);
+            self.owed.push(Owed::Next(Next::Wake(at)));
         }
         self.hold.answered = Some(answer);
     }

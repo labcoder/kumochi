@@ -10,19 +10,16 @@ use kumochi_shell_core::link::Refusal;
 use kumochi_shell_core::presence::geometry::peek::Action;
 use kumochi_shell_core::presence::kumo::Mood;
 use kumochi_shell_core::strings::{Strings, Text};
+use kumochi_shell_core::voice::reply::Written;
 
 use super::{KeysLoss, KeysRole, KeysState, LinkState, Offer, Session, Settings};
 use crate::words::with_catalog;
 
 #[derive(Clone, PartialEq, Eq)]
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "independent facts the card reads, one a part"
-)]
 pub(crate) struct PeekCopy {
     pub first: String,
-    /// Line one is a hold's reply, on up to two lines with the second line under them.
-    pub reply: bool,
+    /// Line one is a hold's reply, being written over two lines, and how much of it is.
+    pub reply: Option<Written>,
     pub state_end: Option<usize>,
     /// At rest, the shortcut hint that takes the state's place.
     pub hint: Option<Hint>,
@@ -83,7 +80,7 @@ impl PeekCopy {
     /// Whether the second line stands on its own: under a hint, the hint's column carries it.
     pub(crate) fn glance(&self) -> bool {
         self.hint.is_none()
-            && (!self.reply || self.action.is_some())
+            && (self.reply.is_none() || self.action.is_some())
             && (!self.second.is_empty() || !self.model.is_empty())
     }
 
@@ -185,7 +182,7 @@ impl<'a> Glance<'a> {
 pub(super) struct Key<'a> {
     first: Text,
     /// A hold's unspoken reply, in the state's place.
-    reply: Option<Cow<'a, str>>,
+    reply: Option<(Cow<'a, str>, Written)>,
     hint: Option<(Text, ShortcutChord)>,
     second: Option<Text>,
     detail: Cow<'a, str>,
@@ -344,23 +341,21 @@ impl<'a> Key<'a> {
         }
     }
 
-    /// Shows a hold's unspoken reply in the state's place, and the way to the rest once it's cut.
-    /// A new hold's warning takes the card back.
-    pub(super) fn reply(self, card: Option<(Cow<'a, str>, bool)>) -> Self {
-        match card {
-            Some((words, cut))
-                if !self.destructive && self.second != Some(Text::PeekTaskRunning) =>
-            {
-                Self {
-                    reply: Some(words),
-                    hint: None,
-                    second: cut.then_some(Text::PeekReplyMore),
-                    detail: Cow::Borrowed(""),
-                    model: Cow::Borrowed(""),
-                    ..self
-                }
-            }
-            _ => self,
+    /// Shows a hold's unspoken reply, or the `word` it came to, in the state's place. A new hold's
+    /// warning takes the card back.
+    pub(super) fn answer(self, word: Option<Text>, reply: Option<(Cow<'a, str>, Written)>) -> Self {
+        let warned = self.destructive || self.second == Some(Text::PeekTaskRunning);
+        if warned || (word.is_none() && reply.is_none()) {
+            return self;
+        }
+        Self {
+            first: word.unwrap_or(self.first),
+            reply,
+            hint: None,
+            second: None,
+            detail: Cow::Borrowed(""),
+            model: Cow::Borrowed(""),
+            ..self
         }
     }
 
@@ -412,7 +407,7 @@ impl<'a> Key<'a> {
         }
         let copy = self.render();
         *previous = Key {
-            reply: self.reply.map(|words| Cow::Owned(words.into_owned())),
+            reply: (self.reply).map(|(words, at)| (Cow::Owned(words.into_owned()), at)),
             detail: Cow::Owned(self.detail.into_owned()),
             model: Cow::Owned(self.model.into_owned()),
             stops: self.stops.map(|task| Cow::Owned(task.into_owned())),
@@ -457,9 +452,8 @@ impl<'a> Key<'a> {
                 first = sentence;
                 end
             };
-            let reply = self.reply.as_deref();
-            if let Some(words) = reply {
-                words.clone_into(&mut first);
+            if let Some((words, _)) = &self.reply {
+                (**words).clone_into(&mut first);
             }
             let hint = self.hint.map(|(line, chord)| {
                 let (before, after) = words.around_keys(line);
@@ -472,7 +466,7 @@ impl<'a> Key<'a> {
             });
             PeekCopy {
                 first,
-                reply: reply.is_some(),
+                reply: (self.reply.as_ref()).map(|(_, written)| *written),
                 state_end,
                 hint,
                 second: match self.stops.as_deref() {

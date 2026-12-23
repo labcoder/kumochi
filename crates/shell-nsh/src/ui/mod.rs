@@ -25,3 +25,4 @@ pub(crate) mod theme;
 
 #[cfg(test)]
 mod sensitive_tests;
+pub(crate) mod written;
