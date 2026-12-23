@@ -119,7 +119,8 @@ fn a_desktop_whose_primary_does_not_map_is_refused() {
 }
 
 /// A display at another scale, one that doesn't map, one over the primary's own points or a
-/// mirrored primary leaves the primary exactly where it is alone. Mutation: refuse the desktop for any of them.
+/// mirrored primary leaves the primary exactly where it is alone. Mutations: refuse the desktop
+/// for any of them; scale the primary's work area or top edge by the desktop's largest scale.
 #[test]
 fn the_primary_is_placed_onto_whatever_sits_beside_it() {
     let alone = Desktop::map(&[BUILT_IN]).unwrap();
@@ -142,6 +143,28 @@ fn the_primary_is_placed_onto_whatever_sits_beside_it() {
     .unwrap();
     assert_eq!(mirrored.primary().bounds, alone.primary().bounds);
     assert_eq!(mirrored.primary().scale, 2);
+
+    // The other way round: a 1× primary keeps its own scale beside the 2× built-in.
+    let monitor = screen(2, [0.0, 0.0], [1920.0, 1080.0], [1920, 1080]);
+    let built_in = Screen {
+        origin: [1920.0, 0.0],
+        ..BUILT_IN
+    };
+    let desktop = Desktop::map(&[built_in, monitor]).unwrap();
+    assert_eq!(
+        desktop.work_area([0.5, 0.0, 1919.0, 1055.0]),
+        Some(PhysicalRect {
+            origin: [1, 25],
+            size: [1918, 1055]
+        })
+    );
+    assert_eq!(
+        desktop.display_top([800.0, 900.0, 30.0]),
+        Some(DisplayTop {
+            width: 1920,
+            cutout: Some([800, 1020, 30])
+        })
+    );
 }
 
 /// The pointer on a 1× display beside the 2× primary reads on that display's pixels, and on a
