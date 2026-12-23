@@ -64,7 +64,8 @@ also proves that no answer began is a separate question, which `RejectionOrigin`
 cloud transports. `Unproven` came before the upload finished, or inside a stream. `AfterUpload`
 was read after the flush, but its final head had begun before it, or its body was cut, unreadable
 or not the provider's error. `Whole` began after the flush and carried the provider's whole error
-object: here an `error` with a message or direct admission's `detail`, with no `output` beside it.
+object and nothing else: here an `error` with a message or direct admission's `detail`, alone in
+its body, so an answer or an event with an error in it proves nothing.
 Interim heads count for nothing. A gateway's own page, or an empty body, is `AfterUpload`.
 
 **No replay.** Once any request byte has been written, a write, flush or read failure ends the

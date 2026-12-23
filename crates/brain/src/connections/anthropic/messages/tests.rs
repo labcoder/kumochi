@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::connections::model::conn::Connect;
+use crate::connections::model::error::RejectionOrigin;
 use serde_json::json;
 use std::future::{Future, poll_fn, ready};
 use std::io;
@@ -737,7 +738,8 @@ async fn early_provider_refusal_closes_before_lease_and_recovery_stays_closed() 
 
 /// A 401 is the key's own refusal whatever its body does: one cut short still reports it, at the
 /// early refusal and at the final head alike, but as no proof that the message was turned down.
-/// Mutation: answer a 401 from its head as a whole refusal.
+/// The rest of a body is never waited for. Mutations: answer a 401 from its head as a whole
+/// refusal; wait for its body.
 #[tokio::test(start_paused = true)]
 async fn a_401_head_with_a_cut_body_is_still_the_keys_refusal() {
     for (early, eof) in [(false, false), (false, true), (true, false), (true, true)] {
@@ -762,17 +764,13 @@ async fn a_401_head_with_a_cut_body_is_still_the_keys_refusal() {
             (error.status(), error.kind()),
             (401, super::super::error::Kind::Authentication)
         );
-        let (origin, waited) = match (early, eof) {
-            (true, _) => (RejectionOrigin::Unproven, 0),
-            (false, true) => (RejectionOrigin::AfterUpload, 0),
-            (false, false) => (RejectionOrigin::AfterUpload, 1),
+        let origin = if early {
+            RejectionOrigin::Unproven
+        } else {
+            RejectionOrigin::AfterUpload
         };
         assert_eq!(error.origin, origin, "early {early}, eof {eof}");
-        assert_eq!(
-            since.elapsed().as_secs(),
-            waited,
-            "early {early}, eof {eof}"
-        );
+        assert_eq!(since.elapsed(), Duration::ZERO, "early {early}, eof {eof}");
     }
 }
 
@@ -780,7 +778,8 @@ const REFUSED: &[u8] =
     br#"{"type":"error","error":{"type":"overloaded_error","message":"SYNTHETIC"}}"#;
 
 /// Only the provider's own error object proves a refusal; the status still names what went wrong
-/// for any other body. Mutation: take every framed body as whole.
+/// for any other body. Mutations: take every framed body as whole; take one with an answer beside
+/// its error.
 #[tokio::test]
 async fn only_a_whole_error_object_proves_the_message_was_refused() {
     use super::super::error::Kind;
@@ -814,6 +813,24 @@ async fn only_a_whole_error_object_proves_the_message_was_refused() {
         (
             503,
             br#"{"type":"error","error":{"type":"api_error"}}"#,
+            Kind::Api,
+            AfterUpload,
+        ),
+        (
+            503,
+            br#"{"type":"error","error":{"type":"api_error","message":"SYNTHETIC"},"request_id":"req_1"}"#,
+            Kind::Api,
+            Whole,
+        ),
+        (
+            503,
+            br#"{"type":"error","error":{"type":"api_error","message":"SYNTHETIC"},"content":[{"type":"text","text":"Hi"},{"type":"tool_use","id":"toolu_1","name":"draw","input":{}}]}"#,
+            Kind::Api,
+            AfterUpload,
+        ),
+        (
+            503,
+            br#"{"type":"error","error":{"type":"api_error","message":"SYNTHETIC"},"delta":{}}"#,
             Kind::Api,
             AfterUpload,
         ),
