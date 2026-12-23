@@ -2557,8 +2557,8 @@ screen, which is always so while `TYPED_SCREEN` is off.
 
 - **A press hands back the offer it was drawn for** (`asked`), or takes the screen off once it's
   included, even if nothing could be offered now. It takes no picture, and gives the field the focus.
-  What a press asks keys the button, so one queued before that changed reaches a button that's gone:
-  a late "take it off" can't include the screen under a new offer.
+  A change to what a press asks remakes the button, so a press queued before it reaches a button
+  that's gone: a late "take it off" can't include the screen under a new offer.
 - **Off always says why**: the button's name and note are the pump's reason (`ScreenWhy::text`).
 - **The chip says what goes where.** Its note and what a screen reader hears name the model the
   screenshot goes to, and that Send takes it.

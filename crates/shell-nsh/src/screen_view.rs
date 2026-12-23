@@ -61,7 +61,6 @@ pub(crate) fn screen_button(attaching: &Attaching) -> impl IntoElement {
                 field.focus();
             },
         )
-        .key(format!("{asked:?}"))
     };
     when(
         move || drawn.with(Option::is_some),
