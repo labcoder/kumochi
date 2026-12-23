@@ -175,7 +175,8 @@ NativeShell's pull is built but off: `PULL_ENABLED` in `crates/shell-nsh/src/she
   what Kumo stands on. The peek's leave is held back while the pull has the pointer and told as it
   ends. A new opening of the peek, a panel over it, a moved dock and a display change each end the
   pull as `Lost` (`DockGeometry::keeps_pull`), and so does a link on its way out, even if the pump
-  is stuck. An Esc still queued behind the release wins over it.
+  is stuck. An Esc still queued behind the release wins over it. `Up` can drop him, so it is told
+  only once capture and Esc are both given back, and a give-back that fails is `Lost`.
 - **On the Mac** `AppKit` sends the pressing panel the whole drag, so the grant takes only plain
   Esc, and with Esc refused there is no pull (the bar's drag goes on without it). An Esc the system
   keeps as he is let go makes that release `Lost`. The 100 ms watch on the button starts with the
