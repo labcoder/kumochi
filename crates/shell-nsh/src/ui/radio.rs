@@ -3,8 +3,8 @@
 
 use nsh_base::{RadioElement, radio, theme};
 use nsh_core::element::{
-    Accessible, AdaptiveColor, ComponentBuilder, IntoElement, ParentElement, Styled, View, px,
-    text, view,
+    Accessible, AdaptiveColor, ComponentBuilder, IntoElement, ParentElement, Styled, View,
+    font_scale, px, text, view,
 };
 
 use kumochi_shell_core::button::motion;
@@ -12,6 +12,7 @@ use nsh_core::PointerEvents;
 
 use super::control::{clear, focus_ring, hovered, pressed};
 use super::setting::large_text;
+use super::text::caption;
 use super::theme::{Size, length};
 
 /// The width a card asks for at larger text, taking the next line where it has less.
@@ -77,6 +78,34 @@ pub(crate) fn card(
                 .gap(px(8.0))
                 .child(ring(checked).flex_shrink_0())
                 .child(label_text(label, ink)),
+        )
+}
+
+/// A choice on a line of its own in a list: its ring, `label`, and what it says under it.
+pub(crate) fn row(
+    label: String,
+    notes: impl IntoIterator<Item = String>,
+    checked: impl Fn() -> bool + Clone + 'static,
+    disabled: impl Fn() -> bool + Clone + 'static,
+    pick: impl Fn() + 'static,
+) -> RadioElement {
+    let ink = ink(disabled.clone());
+    // Level with the label's first line, however tall larger text makes it.
+    let level = || px((length(Size::LeadingBody, 20.0) * font_scale().max(1.0) - 18.0) / 2.0);
+    chosen(checked.clone(), disabled, pick)
+        .accessibility_label(Some(label.clone().into()))
+        .flex_row()
+        .gap(px(10.0))
+        .py(px(8.0))
+        .focus_visible(focus_ring)
+        .child(view().flex_shrink_0().pt(level).child(ring(checked)))
+        .child(
+            view()
+                .flex_1()
+                .min_w(px(0.0))
+                .gap(px(2.0))
+                .child(label_text(label, ink))
+                .children(notes.into_iter().map(caption)),
         )
 }
 

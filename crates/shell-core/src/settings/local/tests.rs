@@ -1,7 +1,7 @@
 use std::cell::RefCell;
 
 use kumochi_protocol::local_tier::Memory;
-use kumochi_protocol::message::{ErrorKey, LocalModelRow};
+use kumochi_protocol::message::ErrorKey;
 
 use super::*;
 use crate::settings::tests::view;
@@ -261,6 +261,19 @@ fn screenshots_are_a_separate_yes_that_another_model_does_not_inherit() {
     assert_eq!(host.section().pictures, None, "its check found text alone");
     host.told(server("words", false), ready(false));
     assert_eq!(host.section().pictures, Some(false), "nothing says so yet");
+}
+
+/// A saved name can since have been given to a model on Ollama's servers, which no turn is sent to.
+#[test]
+fn a_saved_model_that_runs_elsewhere_is_not_ready() {
+    let mut host = Host::new();
+    let ready = LocalServerState::Ready { pictures: false };
+    host.told(server("far:cloud", false), ready);
+    assert_eq!(host.status(), Some(says(Text::LocalReady)));
+    host.press(LocalPress::Shown);
+    host.answered();
+    (host.settings).set_local_models(address(AT), Ok(list(&["far:cloud"])));
+    assert_eq!(host.status(), Some(says(Text::LocalRemote)));
 }
 
 /// The answer to a save comes before the server it left, and nothing is saved over it in between.

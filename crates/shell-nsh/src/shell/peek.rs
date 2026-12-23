@@ -11,6 +11,7 @@ use kumochi_shell_core::presence::wanted::{
     Ask, Asker, DockState, Effect, Event, Generation, Landing, Live, PanelReport, PanelStatus,
     PeekEvent, Surfaces, Tab, WindowReport, WindowStatus,
 };
+use kumochi_shell_core::settings::Save;
 
 use super::pull::PULL_ENABLED;
 use super::voice_settings::SettingsHost;
@@ -766,6 +767,17 @@ impl Shell {
                 let admission = super::voice_settings::Admission { host, generation };
                 if self.settings_admitted(admission) {
                     self.pick(super::chat::pick::PickAt::Settings(admission), input);
+                }
+            }
+            SettingsPress::Local { generation, press } => {
+                let admission = super::voice_settings::Admission { host, generation };
+                if self.local_chat && self.settings_admitted(admission) {
+                    let pair = self
+                        .session
+                        .as_ref()
+                        .filter(|session| session.open() && session.generation() == generation)
+                        .map(|session| (&self.link, session));
+                    self.prefs.apply_save(Save::Local(press), pair);
                 }
             }
             SettingsPress::OpenDocument {

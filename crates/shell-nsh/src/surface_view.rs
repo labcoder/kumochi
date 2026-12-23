@@ -1043,6 +1043,7 @@ fn preference(generation: u64, press: settings_view::PreferencePress) -> ViewPre
         }
         settings_view::PreferencePress::Grant(press) => SettingsPress::Grant { generation, press },
         settings_view::PreferencePress::Pick(input) => SettingsPress::Pick { generation, input },
+        settings_view::PreferencePress::Local(press) => SettingsPress::Local { generation, press },
         settings_view::PreferencePress::Open(document) => SettingsPress::OpenDocument {
             generation,
             document,

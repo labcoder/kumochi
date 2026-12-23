@@ -4,8 +4,8 @@
 use std::fmt;
 
 use kumochi_protocol::message::{
-    ErrorKey, LocalModelId, LocalModelList, LocalServer, LocalServerState, LocalServerView,
-    LoopbackAddress, ModelName, UserError,
+    ErrorKey, LocalModelId, LocalModelList, LocalModelRow, LocalServer, LocalServerState,
+    LocalServerView, LoopbackAddress, ModelName, UserError,
 };
 
 use super::{Pending, Settings, SettingsOp, Slot};
@@ -46,14 +46,16 @@ impl Local {
         self.asked.is_some() && self.asked == self.address()
     }
 
+    /// What the list read last says of the saved model.
+    fn listed(&self, saved: &LocalServerView) -> Option<&LocalModelRow> {
+        let list = self.found()?.as_ref().ok()?;
+        let mut rows = list.rows.iter();
+        rows.find(|row| row.model == saved.server.model)
+    }
+
     /// The saved model's list says it reads text alone.
     fn text_only(&self, saved: &LocalServerView) -> bool {
-        let listed = self.found().and_then(|found| found.as_ref().ok());
-        let row = listed.and_then(|list| {
-            let mut rows = list.rows.iter();
-            rows.find(|row| row.model == saved.server.model)
-        });
-        row.is_some_and(|row| row.text_only)
+        self.listed(saved).is_some_and(|row| row.text_only)
             || saved.server.pictures && saved.state == LocalServerState::Ready { pictures: false }
     }
 }
@@ -202,6 +204,12 @@ impl Settings {
         } else if let Some(saved) = saved {
             Some(match &saved.state {
                 LocalServerState::Checking => LocalStatus::Text(Text::LocalChecking),
+                // The check doesn't ask where a model runs, and one passed on is never answered with.
+                LocalServerState::Ready { .. }
+                    if local.listed(saved).is_some_and(|row| row.remote) =>
+                {
+                    LocalStatus::Text(Text::LocalRemote)
+                }
                 LocalServerState::Ready { .. } => LocalStatus::Text(Text::LocalReady),
                 // Its own words speak of a task.
                 LocalServerState::Unavailable(error) if error.key() == ErrorKey::LocalModelGone => {
