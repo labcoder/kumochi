@@ -1251,7 +1251,8 @@ database row or a pending shell turn.
 - `AccountOp` is on the tap's content-free list. `Account` isn't, because it carries the email.
 - `Models` goes out after a connection's account view, and again whenever the list changes; an
   empty one means the account no longer has one. Claude Code's is every model while a launch
-  would be admitted ([claude-code](claude-code.md#a-question)). Nothing revokes it.
+  would be admitted ([claude-code](claude-code.md#a-question)). Nothing revokes it. The local
+  route's is the [saved server's one model](engines.md#the-local-servers-check).
 - The image list in `Models` is `Coordinator::image_models`, which asks `picture_model`, the same
   rule every other picture check uses, about each model in the catalog. It never depends on
   whether the user shares their screen. It's absent, unknown, when the answer isn't known for every

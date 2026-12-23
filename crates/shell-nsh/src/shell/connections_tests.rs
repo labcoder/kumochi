@@ -763,6 +763,57 @@ fn the_chat_asks_for_a_model_only_once_every_engine_reads_not_set_up() {
     assert_eq!(shell.chat.card(), None, "a key that works can answer");
 }
 
+/// A saved local model is all someone needs: once its list arrives nothing asks for a model, and the
+/// chip has its name, whether or not its server has answered.
+#[test]
+fn a_listed_local_model_is_a_model_to_think_with_and_names_the_chip() {
+    use kumochi_protocol::message::{
+        ConnectionKind, DataToShell, Effort, ModelChoice, ModelInfo, ModelName, ModelSlug,
+    };
+    use kumochi_shell_core::picker::{Chip, chip};
+    use kumochi_shell_core::threads::chat::Card;
+
+    let (mut shell, _controls) = with_panel(Instant::now());
+    let choice = ModelChoice {
+        model: ModelSlug::new("local-0000000000000007").expect("slug"),
+        effort: Effort::Low,
+        connection: ConnectionKind::LocalChat,
+    };
+    let list = |models| LinkEvent::Data {
+        generation: 1,
+        message: DataToShell::Models {
+            connection: ConnectionKind::LocalChat,
+            models,
+            images: None,
+        },
+        bytes: 20,
+    };
+    shell.apply(LinkEvent::Account {
+        generation: 1,
+        view: AccountView::SignedOut {
+            revocation_unconfirmed: false,
+        },
+    });
+    shell.apply(key_row(KeyView::Missing));
+    assert_eq!(shell.chat.card(), Some(Card::NoModel));
+
+    let name = ModelName::new("qwen3:4b").expect("name");
+    shell.apply(list(vec![ModelInfo {
+        slug: choice.model.clone(),
+        display_name: name.clone(),
+        supported_efforts: None,
+    }]));
+    assert_eq!(shell.chat.card(), None);
+    let named = Chip::Model {
+        name: &name,
+        effort: None,
+    };
+    assert_eq!(chip(&shell.prefs, Some(&choice)), named);
+
+    shell.apply(list(Vec::new()));
+    assert_eq!(shell.chat.card(), Some(Card::NoModel), "it was removed");
+}
+
 #[test]
 fn a_paste_press_owes_a_read_and_wake_then_each_reply_sends_its_op() {
     let now = Instant::now();
