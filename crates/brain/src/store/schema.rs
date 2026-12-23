@@ -7,6 +7,7 @@ use super::StoreError;
 /// Each entry moves the schema up one version; append, never edit.
 pub(super) const MIGRATIONS: &[&str] = &[
     V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18, V19, V20, V21,
+    V22,
 ];
 const ORDINARY_VERSION: usize = MIGRATIONS.len();
 /// The newest version a build from before the profile's writer lock knows.
@@ -343,6 +344,12 @@ UPDATE runs SET local_tag = (SELECT local_tag FROM threads WHERE threads.id = ru
 CREATE INDEX runs_not_cloud ON runs (thread) WHERE cloud = 0;
 CREATE INDEX events_no_run ON events (thread)
     WHERE run IS NULL AND kind IN ('user', 'assistant_text');
+";
+
+/// The app a task was started from, by its own name, never a window's title; NULL for every other
+/// thread. It goes with the row, so deleting the task removes it.
+const V22: &str = "
+ALTER TABLE threads ADD COLUMN app TEXT CHECK (app IS NULL OR kind = 'thread');
 ";
 
 /// Brings the schema up to date.

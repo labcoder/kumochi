@@ -4482,9 +4482,12 @@ have fixed messages on both desktops. Windows reports thread-start failure with 
 and logs only the HRESULT for open/save dialog failures.
 This hardens diagnostics before delivery; it does not enable a picker or change `pick_files`.
 
-`nsh-core` also has a dormant, single-file `element::pick_path_for` request. It requires
-the render-captured window and a separate, per-engine backend. Neither desktop registers
-one. Ordinary file-dialog support does not opt in, and refusal never opens a fallback.
+`nsh-core` also has a dormant, single-file `element::pick_path_for` request, with a title and
+file types of its own. It requires
+the render-captured window and a separate, per-engine backend (`Core::set_pick_backend`, which a
+platform reaches through `EngineControl::set_pick_backend`). Windows registers one as its engine
+starts; macOS registers none, so it refuses there. Nothing in the shell asks yet.
+Ordinary file-dialog support does not opt in, and refusal never opens a fallback.
 Copies of `FileRequest::OwnedOpen` share one start right. Cancellation before claim rules
 out a start even if a batch is lost. After claim it requests closure; only the running
 owner can acknowledge cleanup. Losing that owner leaves the request unretired.
@@ -4503,6 +4506,17 @@ closed to new requests even if it is attached again. Window records drop before 
 reactive graph, so shutdown requests closure outside graph teardown. A caller must keep the same
 control through cleanup and result disposal or transfer: retirement alone does not prove
 disposal. No file is read and no attachment is authorized by this request.
+
+On Windows (`file_requests::pick_owned`) the dialog runs on a thread of its own, over the exact
+window that asked. Just before it shows, the thread checks that the window is still its thread's and
+that the choice wasn't revoked, as closing the window does, and answers as cancelled otherwise. A
+window that closes in the instant after that check is an accepted limit. The dialog is modal and
+Kumochi never closes it from outside: the close step a ticket registers does nothing here, and a
+choice revoked while the dialog is up is dropped when it returns. So a caller keeps the window alive
+while it waits. Quitting doesn't wait for the thread. The picked file isn't added to Windows' recent files. A failed dialog logs its HRESULT
+only: `with_com` turns an error into its code before the apartment closes, since the error can hold a
+COM object. COM is uninitialized by a guard, so a panic can't skip it, and the ticket is acknowledged
+only after the dialog is released.
 
 Ordinary workspace tests don't run the vendored core and engine tests. CI runs their library
 tests only for changes under `vendor/`, in a disposable NativeShell source tree at the pin.
