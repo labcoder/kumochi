@@ -462,7 +462,7 @@ async fn a_stop_during_the_load_closes_it_and_never_sends_the_message() {
     })
     .await
     .expect("the turn ends as stopped");
-    assert_eq!(turns(&server), [] as [String; 0]);
+    assert!(turns(&server).is_empty(), "nothing of it was sent");
     answered(&mut brain, &scratch, 2, "again").await;
     let [sent] = &turns(&server)[..] else {
         panic!("only the next turn is sent");

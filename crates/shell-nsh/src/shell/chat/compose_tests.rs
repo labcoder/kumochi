@@ -3651,6 +3651,7 @@ next"
         }
     }
 
+    type End<'a> = &'a dyn Fn(&mut Opened);
     const TEN: Duration = Duration::from_secs(10);
     const NONE: [Instant; 0] = [];
 
@@ -3705,7 +3706,7 @@ next"
                 },
             });
         };
-        let ends: [(&str, &dyn Fn(&mut Opened)); 8] = [
+        let ends: [(&str, End<'_>); 8] = [
             ("word", &|o| drop(o.shell.apply(word()))),
             ("answering", &|o| {
                 drop(o.shell.apply(state(Phase::Answering)));
@@ -3728,7 +3729,7 @@ next"
             let t0 = Instant::now();
             let mut opened = thinking(choice("here", Low, ConnectionKind::LocalChat));
             assert_eq!(wakes_at(&mut opened, t0), [t0 + TEN], "{name}");
-            for early in [Duration::ZERO, TEN - Duration::from_millis(1)] {
+            for early in [Duration::ZERO, Duration::from_millis(9_999)] {
                 assert_eq!(wakes_at(&mut opened, t0 + early), NONE, "{name}: one wake");
                 assert!(!opened.shell.chat.slow(), "{name}: early");
             }
