@@ -86,7 +86,10 @@ What an edit showed stays shown: a later edit with no range never turns replaced
 words back to unknown. The box checks an edit's range against the two texts and ignores one
 that isn't the edit between them. An edit that puts the same words over a range counts as an
 edit. A composition's edits reach the draft as one, with the one range that covers them; that
-range is checked against the text before and after the composition, not each step. The box
+range is checked against the text before and after the composition, not each step. When one of
+a composition's edits gives no range the rest can't join it, so what each range showed until
+then is recorded at once, checked against its own two texts. A field reports a composition's
+range when it commits; a cancelled composition reports none. The box
 keeps a record for every source it sent from until a write lands, which changes the words under
 every range and ends them. An erase is known apart from the ranges, as before them: the source
 of the last edit that emptied the field, which a write doesn't end. Neither desktop's field

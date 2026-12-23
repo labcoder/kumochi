@@ -815,19 +815,9 @@ impl BoxEditor {
     /// The draft becomes `text`, as an edit of the field's; false when it already was and no
     /// range of it was replaced. A `splice` that isn't the edit between the two texts says nothing.
     fn take(self, text: &str, splice: Option<InputSplice>) -> bool {
-        let splice = splice.filter(|edit| {
-            (edit.end > edit.start || edit.inserted > 0)
-                && self.draft.with_untracked(|draft| fits(draft, text, *edit))
-        });
-        if splice.is_none() && self.draft.with_untracked(|d| d == text) {
+        if !(self.draft).with_untracked(|draft| self.replaced(draft, text, splice)) {
             return false;
         }
-        let before = self.draft.with_untracked(|draft| units(draft));
-        self.posted.with(|posted| {
-            for (_, sent) in posted {
-                *sent = sent.after(before, splice);
-            }
-        });
         let at = self.at.with(|at| {
             if let Some(at) = at {
                 at.edits += 1;
@@ -843,6 +833,24 @@ impl BoxEditor {
         }
         self.edited.set(true);
         self.draft.set(text.to_owned());
+        true
+    }
+
+    /// Each press's words after an edit made `after` of `before`, by `splice` if it is the edit
+    /// between the two; false when it said no range and changed nothing.
+    pub(super) fn replaced(self, before: &str, after: &str, splice: Option<InputSplice>) -> bool {
+        let splice = splice.filter(|edit| {
+            (edit.end > edit.start || edit.inserted > 0) && fits(before, after, *edit)
+        });
+        if splice.is_none() && before == after {
+            return false;
+        }
+        let before = units(before);
+        self.posted.with(|posted| {
+            for (_, sent) in posted {
+                *sent = sent.after(before, splice);
+            }
+        });
         true
     }
 
