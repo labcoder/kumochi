@@ -1,4 +1,4 @@
-// Modified for Kumochi: share the detached test fixture (docs/development/shell-nsh.md).
+// Modified for Kumochi: share the detached fixture and release the old picture's clip (docs/development/shell-nsh.md).
 //! Texts painted off the main thread.
 //!
 //! A content layer drawn by its delegate (`drawLayer:inContext:`) is drawn
@@ -1365,6 +1365,9 @@ pub(super) fn show(layer: &CALayer, raster: &Raster) -> bool {
     }
     // SAFETY: an IOSurface is a valid `contents` object.
     unsafe { layer.setContents(Some(&object)) };
+    if layer.masksToBounds() {
+        layer.setMasksToBounds(false);
+    }
     true
 }
 
@@ -2581,6 +2584,157 @@ pub(super) mod tests {
         let b = &rasters.0.get(&b).expect("the second raster").surface;
         assert!(std::ptr::eq(&**a, &**b), "the texts share an atlas");
         &**a as *const IOSurfaceRef
+    }
+
+    #[test]
+    fn shrinking_text_above_the_viewport_does_not_leave_its_last_line_visible() {
+        let _guard = detached_views_lock();
+        let engine = CoreTextEngine::default();
+        let surface = mounted_surface();
+        let mut state = State::default();
+        let mut items = Vec::from(create_and_insert(701, 0.0, -64.0, 180.0, 84.0));
+        items.push(positioned_text_item(
+            &engine,
+            701,
+            "one\ntwo\nthree\nfour",
+            4.0,
+        ));
+        submit(&surface, &MountBatch { items }, &mut state);
+        let text = mounted_view(&surface, 701);
+        let layer = text.shown_layer().expect("the text layer");
+        let viewport = layer.superlayer().expect("the viewport");
+        assert!(!layer.masksToBounds(), "ordinary text needs no clip");
+        assert!(
+            alpha_before(&layer_pixels(&viewport), 70),
+            "the last line shows"
+        );
+
+        let items = vec![
+            frame_item(701, 0.0, -64.0, 210.0, 62.0),
+            positioned_text_item(&engine, 701, "one\ntwo\nthree", 96.0),
+        ];
+        submit(&surface, &MountBatch { items }, &mut state);
+        assert!(text.is_stale(), "the shorter text waits above the viewport");
+        assert_eq!(layer.bounds().size.height, 62.0);
+        assert!(
+            !alpha_before(&layer_pixels(&viewport), 70),
+            "the removed line still shows below the new bounds"
+        );
+
+        let items = vec![frame_item(701, 0.0, 0.0, 210.0, 62.0)];
+        submit(&surface, &MountBatch { items }, &mut state);
+        layer.displayIfNeeded();
+        let pixels = layer_pixels(&viewport);
+        assert!(!alpha_before(&pixels, 70));
+        assert!(alpha_from(&pixels, 90), "the replacement shows on return");
+        assert!(!layer.masksToBounds(), "the redraw retired the old picture");
+    }
+
+    #[test]
+    fn a_frame_only_shrink_clips_the_old_picture_until_the_new_raster_arrives() {
+        let _guard = detached_views_lock();
+        let engine = CoreTextEngine::default();
+        let surface = mounted_surface();
+        let mut state = State::default();
+        let mut items = Vec::from(create_and_insert(703, 0.0, -64.0, 180.0, 84.0));
+        let old = positioned_text_item(&engine, 703, "a\nb\nc\nd", 96.0);
+        items.push(old.clone());
+        submit(&surface, &MountBatch { items }, &mut state);
+        let text = mounted_view(&surface, 703);
+        let layer = text.shown_layer().expect("the text layer");
+        let viewport = layer.superlayer().expect("the viewport");
+        assert!(alpha_from(&layer_pixels(&viewport), 90));
+
+        for height in [40.0, 62.0] {
+            let items = vec![frame_item(703, 0.0, -64.0, 180.0, height)];
+            submit(&surface, &MountBatch { items }, &mut state);
+            assert!(!text.is_stale(), "only the frame changed");
+            assert!(!alpha_from(&layer_pixels(&viewport), 90));
+        }
+        submit(&surface, &MountBatch { items: vec![old] }, &mut state);
+        assert!(!alpha_from(&layer_pixels(&viewport), 90));
+
+        let items = vec![
+            frame_item(703, 0.0, 0.0, 180.0, 84.0),
+            positioned_text_item(&engine, 703, "new", 4.0),
+        ];
+        submit(&surface, &MountBatch { items }, &mut state);
+        let pixels = layer_pixels(&viewport);
+        assert!(alpha_before(&pixels, 70));
+        assert!(!alpha_from(&pixels, 90));
+        assert!(!layer.masksToBounds(), "the fresh raster needs no clip");
+    }
+
+    #[test]
+    fn narrowing_unchanged_lines_keeps_the_picture_without_a_clip() {
+        let _guard = detached_views_lock();
+        let engine = CoreTextEngine::default();
+        let surface = mounted_surface();
+        let mut state = State::default();
+        let mut items = Vec::from(create_and_insert(704, 0.0, 0.0, 180.0, 32.0));
+        let mut label = positioned_text_item(&engine, 704, "same", 4.0);
+        if let MountItem::Text { content, .. } = &mut label {
+            content.size.width = Points(176.0);
+        }
+        items.push(label.clone());
+        submit(&surface, &MountBatch { items }, &mut state);
+        let layer = mounted_view(&surface, 704).shown_layer().unwrap();
+        let old = layer_contents(&layer).expect("the initial picture");
+        if let MountItem::Text { content, .. } = &mut label {
+            content.size.width = Points(100.0);
+        }
+        let items = vec![frame_item(704, 0.0, 0.0, 104.0, 32.0), label.clone()];
+        submit(&surface, &MountBatch { items }, &mut state);
+        assert_eq!(layer_contents(&layer), Some(old));
+        assert!(!layer.masksToBounds(), "the same lines need no clip");
+
+        surface.live_resize(true);
+        if let MountItem::Text { content, .. } = &mut label {
+            content.size.width = Points(80.0);
+        }
+        let items = vec![frame_item(704, 0.0, 0.0, 84.0, 32.0), label];
+        submit(&surface, &MountBatch { items }, &mut state);
+        assert_eq!(layer.bounds().size.width, 84.0);
+        assert_eq!(layer_contents(&layer), Some(old));
+        assert!(!layer.masksToBounds(), "placed after the text batch");
+        surface.live_resize(false);
+        assert_eq!(layer_contents(&layer), Some(old));
+        assert!(!layer.masksToBounds(), "after the drag ends");
+    }
+
+    #[test]
+    fn a_column_shrinking_to_the_left_of_the_viewport_cannot_overpaint_its_neighbor() {
+        let _guard = detached_views_lock();
+        let engine = CoreTextEngine::default();
+        let surface = mounted_surface();
+        let mut state = State::default();
+        let mut items = Vec::from(create_and_insert(705, -64.0, 0.0, 180.0, 32.0));
+        let old = positioned_text_item(&engine, 705, "wide", 96.0);
+        items.push(old.clone());
+        submit(&surface, &MountBatch { items }, &mut state);
+        let text = mounted_view(&surface, 705);
+        let viewport = text.shown_layer().unwrap().superlayer().unwrap();
+        assert!(alpha_before(&layer_pixels(&viewport), 70));
+
+        let items = vec![frame_item(705, -64.0, 0.0, 80.0, 32.0)];
+        submit(&surface, &MountBatch { items }, &mut state);
+        assert!(!text.is_stale(), "still visible, only the width changed");
+        assert!(!alpha_before(&layer_pixels(&viewport), 70));
+
+        let label = positioned_text_item(&engine, 705, "new", 4.0);
+        let items = vec![
+            frame_item(705, -64.0, 0.0, 160.0, 32.0),
+            old,
+            frame_item(705, -64.0, 0.0, 62.0, 32.0),
+            label.clone(),
+            label.clone(),
+        ];
+        submit(&surface, &MountBatch { items }, &mut state);
+        assert!(text.is_stale());
+        assert!(!alpha_before(&layer_pixels(&viewport), 70));
+        let items = vec![label];
+        submit(&surface, &MountBatch { items }, &mut state);
+        assert!(!alpha_before(&layer_pixels(&viewport), 70));
     }
 
     /// A hidden text already marked stale keeps its new text and layout but
