@@ -720,7 +720,7 @@ nothing settles.
   An active trail is never replaced by a warm. An unused mask can be evicted under pressure,
   and a real draw still prepares missing resources and decides admission.
 - **Give-back.** Windows' heaps keep part of what a dropped device freed. So `GIVE_BACK_AFTER`
-  (10 s) after the stage let its device go, it asks for that memory back. Any way of letting go
+  (25 s) after the stage let its device go, it asks for that memory back. Any way of letting go
   counts: a retire, a refused open, a warm's end or a loss. The time runs from the end of that
   turn, after its cleanup, and the thread wakes for it once while it lives. A stage in use again by
   then doesn't ask until its next let-go. `platform::GIVE_BACK` asks every low-fragmentation heap in
@@ -1939,6 +1939,10 @@ shell's numbers, and the fixture draws no labels, so the label raster and its pa
   with the independent device ("A device lost mid-frame"). A test that asked the heaps to give
   memory back at that point, 30 seconds in, was left with +14.8 to +14.9 and +9.0 to +9.2 MiB,
   against limits of 15 and 10. The call took at most 0.12 ms, with nothing else busy. The stage now
-  asks by itself, 10 seconds in (**Give-back**, above).
+  asks by itself (**Give-back**, above). Asked 10 seconds in, it was left with +14.9 to +15.0 and
+  +10.1 to +11.2 MiB. After a second retire about 4 MiB more comes back late, and in all three
+  logged runs that was between 23 and 24 seconds. So it asks at 25, which left +14.7 to +14.9 and
+  +8.9 to +9.2 MiB. That leaves about a second to spare and is not a measured best: the bench reads
+  at 30.
 - The first open of a process took 83 to 152 ms to its first present. "First present" is the
   stage's answer, not ink on the display; the first-ink bar is measured outside the process.
