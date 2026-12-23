@@ -4649,9 +4649,18 @@ use, so Cargo runs its unit tests from the workspace. The tray tests run only on
 
 The macOS backend announces a text that changes in a live region. Upstream compared labels, but
 VoiceOver reads a plain text's value, so its label is never set and no change was announced
-(OSC-1949). `access::update` now compares what VoiceOver reads. A text that becomes empty, or that is
-hidden with a view around it, isn't announced, nor is a text as it first mounts. The test needs a Mac:
-`cargo test -p nsh-platform-macos --lib a_changed_text_in_a_live_region_is_announced_once`.
+(OSC-1949). `access::update` now compares what VoiceOver reads, and that is what it announces. A
+text isn't announced as it first mounts, nor when it becomes empty. Kumochi keeps hidden windows
+mounted, and the dock and the pop-out can both hold Settings, so a change is announced only from a
+view that shows in a window on the screen (`access::is_on_screen`): not one ordered out, in the Dock
+or of a hidden app. The window may be covered and needs no focus. An alert that appears is read as
+before, whether or not its window is on the screen yet.
+
+`tests/live_regions.rs` holds the cases, with two windows showing the same state. It stands in for
+AppKit's `NSAccessibilityPostNotificationWithUserInfo`, so it hears each announcement where it leaves
+the backend, not what VoiceOver speaks. Like `hidden_window_popups` it puts small windows on the
+screen for a few seconds: `cargo test -p nsh-platform-macos --test live_regions`, which the macOS
+workflow runs.
 
 On macOS `NshView::set_content_frame` clips a retained text picture when its layer shrinks.
 An old line can still reach the next paragraph from above the viewport or the next column

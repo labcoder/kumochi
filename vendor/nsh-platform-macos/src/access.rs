@@ -711,11 +711,9 @@ fn worth_reading(text: &str, said: &[String], gone: &[String]) -> bool {
 /// Whether `view` is in a window with nothing around it hidden from
 /// VoiceOver.
 fn is_shown(view: &NshView) -> bool {
-    view.ns().window().is_some() && !is_hidden(view)
-}
-
-/// Whether `view` or a view around it is hidden from VoiceOver.
-fn is_hidden(view: &NshView) -> bool {
+    if view.ns().window().is_none() {
+        return false;
+    }
     let mut at = Some(view.clone());
     while let Some(v) = at {
         if v.try_state().is_some_and(|s| {
@@ -723,11 +721,22 @@ fn is_hidden(view: &NshView) -> bool {
                 .and_then(|a| a.spec.as_deref())
                 .is_some_and(|spec| spec.hidden)
         }) {
-            return true;
+            return false;
         }
         at = v.parent_view();
     }
-    false
+    true
+}
+
+/// Whether a change in `view` is read out: it is shown ([`is_shown`]), in
+/// AppKit too, in a window on the screen, which may be covered and needs no
+/// focus. A window ordered out, in the Dock or of a hidden app is off the
+/// screen, though its views stay mounted and go on changing.
+fn is_on_screen(view: &NshView) -> bool {
+    let ns = view.ns();
+    is_shown(view)
+        && !ns.isHiddenOrHasHiddenAncestor()
+        && ns.window().is_some_and(|window| window.isVisible())
 }
 
 /// `view` or the nearest view around it that is an alert.
@@ -965,13 +974,15 @@ pub(crate) fn text_changed(view: &NshView) {
             old => old.is_none(),
         }
     };
-    let changed = update(view);
+    let read = update(view);
     // Inside an alert: the alert is read whole, a new text too (content
     // added to an alert that was there).
     if let Some(alert) = alert_around(view) {
         read_when_applied(alert);
-    } else if changed && !first {
-        announce_live(view);
+    } else if let Some(read) = read
+        && !first
+    {
+        announce_live(view, &read);
     }
 }
 
@@ -1020,10 +1031,6 @@ pub(crate) fn focus(view: &NshView) {
 /// regions).
 pub(crate) fn announce(element: &NSView, text: &str, priority: NSAccessibilityPriorityLevel) {
     PENDING.with_borrow_mut(|p| p.said.push(text.to_owned()));
-    // The unit tests' detached views have no application to announce from.
-    if cfg!(test) {
-        return;
-    }
     let text = NSString::from_str(text);
     let priority = NSNumber::new_isize(priority.0);
     // SAFETY: immutable AppKit constants with values of their documented
@@ -1046,9 +1053,9 @@ pub(crate) fn announce(element: &NSView, text: &str, priority: NSAccessibilityPr
     }
 }
 
-/// Brings what AppKit knows of the view up to date; true if what VoiceOver
-/// reads of it changed.
-fn update(view: &NshView) -> bool {
+/// Brings what AppKit knows of the view up to date; what VoiceOver now
+/// reads of it, if that changed.
+fn update(view: &NshView) -> Option<String> {
     let (spec, old, live) = {
         let mut s = view.state_mut();
         let s = &mut *s;
@@ -1068,7 +1075,7 @@ fn update(view: &NshView) -> bool {
             spec.role = Ax::Generic;
         }
         if s.access().and_then(|acc| acc.spec.as_deref()) == Some(&spec) {
-            return false;
+            return None;
         }
         let live_region = a.live_region;
         let old = s.access.as_deref_mut().and_then(|acc| acc.spec.take());
@@ -1085,23 +1092,24 @@ fn update(view: &NshView) -> bool {
     if spec.role == Ax::Alert {
         ANY_ALERT.set(true);
     }
-    let read_changed = old.is_some_and(|o| o.read() != spec.read());
+    let read = old
+        .is_some_and(|o| o.read() != spec.read())
+        .then(|| spec.read().unwrap_or_default().to_owned());
     let is_text = view.state().text.is_some();
-    let read = spec.read().map(str::to_owned);
     view.state_mut().access_mut().spec = Some(Box::new(spec));
     if appeared {
         read_when_applied(view.clone());
-    } else if read_changed && !is_text {
+    } else if let Some(read) = &read
+        && !is_text
+    {
         // A label changed in an alert: the alert is read whole.
         if let Some(alert) = alert_around(view) {
             read_when_applied(alert);
-        } else if live != LiveRegion::None
-            && let Some(read) = &read
-        {
-            announce(view.ns(), read, priority(live));
+        } else {
+            announce_change(view, read, live);
         }
     }
-    read_changed
+    read
 }
 
 /// Views with press handlers are buttons.
@@ -1698,25 +1706,25 @@ fn priority(live: LiveRegion) -> NSAccessibilityPriorityLevel {
     }
 }
 
-/// A text view's text changed: announces it if it is in a live region.
-fn announce_live(view: &NshView) {
+/// A text view now reads `read`: announces it if it is in a live region.
+fn announce_live(view: &NshView, read: &str) {
     let mut at = Some(view.clone());
     while let Some(v) = at {
         let live = v.state().props().accessibility.live_region;
         if live != LiveRegion::None {
-            let text = view
-                .state()
-                .text
-                .as_ref()
-                .map(|t| spoken(&t.text).into_owned());
-            if let Some(text) = text.filter(|text| !text.trim().is_empty())
-                && !is_hidden(view)
-            {
-                announce(view.ns(), &text, priority(live));
-            }
+            announce_change(view, read, live);
             return;
         }
         at = v.parent_view();
+    }
+}
+
+/// `view` now reads `read`: announces it if `live` asks for that and the
+/// user can come to it ([`is_on_screen`]). Two windows can show the same
+/// state, and only the one on the screen says it.
+fn announce_change(view: &NshView, read: &str, live: LiveRegion) {
+    if live != LiveRegion::None && !read.trim().is_empty() && is_on_screen(view) {
+        announce(view.ns(), read, priority(live));
     }
 }
 
@@ -1774,77 +1782,6 @@ mod tests {
         assert!(!worth_reading("Saved", &[], &gone));
         // Another alert in its place is read.
         assert!(worth_reading("Could not save", &[], &gone));
-    }
-
-    /// A text that changes in a live region is announced once each time it
-    /// says something new; not as it is mounted, nor empty, nor while it
-    /// or a view around it is hidden.
-    #[test]
-    fn a_changed_text_in_a_live_region_is_announced_once() {
-        use nsh_core::{
-            AttributedText, Bounds, MountItem, Point, Points, ROOT_ID, ResolvedTextStyle, Size,
-            TextEngine as _, ViewProps,
-        };
-        const REGION: u32 = 7_000;
-        const TEXT: u32 = 7_001;
-        let _guard = crate::text::detached_views_lock();
-        let surface = crate::text::mounted_surface();
-        let engine = crate::text::CoreTextEngine::default();
-        // What applying `items` announces.
-        let said = |items: Vec<MountItem>| {
-            PENDING.take();
-            for item in &items {
-                surface.mounter.borrow_mut().apply(&surface, item);
-            }
-            PENDING.take().said
-        };
-        let text = |words: &str| {
-            let mut text = AttributedText::default();
-            text.push(words, ResolvedTextStyle::default());
-            let text = Arc::new(text);
-            let prepared = engine.prepare(&text);
-            let size = engine.measure(&prepared, Some(Points(200.0)));
-            let layout = engine.layout(&prepared, size);
-            let content = Bounds::new(Point::default(), Size::new(Points(200.0), Points(20.0)));
-            MountItem::Text {
-                id: TEXT,
-                text,
-                layout,
-                content,
-            }
-        };
-        let region = |hidden| {
-            let mut props = Box::<ViewProps>::default();
-            props.accessibility.live_region = LiveRegion::Polite;
-            props.accessibility.hidden = hidden;
-            MountItem::ViewProps { id: REGION, props }
-        };
-        let put = |parent, child| MountItem::Insert {
-            parent,
-            child,
-            before: None,
-        };
-        let mounted = said(vec![
-            MountItem::Create {
-                id: REGION,
-                kind: ViewKind::View,
-            },
-            region(false),
-            MountItem::Create {
-                id: TEXT,
-                kind: ViewKind::Text,
-            },
-            put(ROOT_ID, REGION),
-            put(REGION, TEXT),
-            text("Saved"),
-        ]);
-        assert_eq!(mounted, [""; 0]);
-        assert_eq!(said(vec![text("Saving…")]), ["Saving…"]);
-        assert_eq!(said(vec![text("Saving…")]), [""; 0]);
-        assert_eq!(said(vec![text("")]), [""; 0]);
-        assert_eq!(said(vec![text("Not saved")]), ["Not saved"]);
-        assert_eq!(said(vec![region(true), text("Saved")]), [""; 0]);
-        assert_eq!(said(vec![region(false), text("Saving…")]), ["Saving…"]);
     }
 
     #[test]
