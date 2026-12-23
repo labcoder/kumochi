@@ -1644,6 +1644,7 @@ impl Coordinator {
                 self.store_failed(run, Some(reason), &mut effects)?;
             }
             Input::ShellLost => {
+                self.drawing_input(crate::drawing::Input::RedrawDisconnected, &mut effects)?;
                 self.preview_lost(&mut effects);
                 self.begin_model_session();
                 for (_, _, end) in &mut self.drawing_held {
