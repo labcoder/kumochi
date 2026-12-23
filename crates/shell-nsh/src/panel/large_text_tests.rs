@@ -1226,39 +1226,67 @@ fn a_long_name_is_cut_beside_its_buttons_at_any_text_size() {
     assert!(found.is_empty(), "{}", found.join("\n"));
 }
 
-/// The dock on a small display, where the talk keys of an empty box leave the chip little room.
+/// The dock on a small display, where an empty box shows its talk keys beside the model chip: the
+/// default chord, then a long one.
 #[test]
 fn the_talk_keys_stay_clear_of_the_model_chip_at_any_text_size() {
     use crate::platform::shortcut::{lose_keys_later, save_chord_now};
+    use kumochi_protocol::message::ShortcutChord;
     use kumochi_shell_core::input::shortcut::DEFAULT;
 
+    let long = ShortcutChord::new(0b1011_0100, None).expect("an allowed chord");
+    let strings = catalog();
     let mut found = Vec::new();
-    for scale in [1.0, 1.5, 2.25] {
-        for rtl in [false, true] {
-            let mut page = scene(size(px(403.0), px(184.0)), scale, rtl, || {
-                lose_keys_later();
-                let state = chat(PageEventKind::User);
-                state.composer(Composer {
-                    chip: ChipShown::default(),
-                    ..online(SlotKey::Kumo)
+    for chord in [DEFAULT, long] {
+        let (caps, said) = (
+            strings.keycaps(chord),
+            strings.with_keys(Text::MessageTalkKeys, chord),
+        );
+        for scale in [1.0, 1.5, 2.25] {
+            for rtl in [false, true] {
+                let mut page = scene(size(px(403.0), px(184.0)), scale, rtl, || {
+                    lose_keys_later();
+                    let state = chat(PageEventKind::User);
+                    state.composer(Composer {
+                        chip: ChipShown::default(),
+                        ..online(SlotKey::Kumo)
+                    });
+                    on(Tab::Chat, state)
                 });
-                on(Tab::Chat, state)
-            });
-            save_chord_now(DEFAULT);
-            page.settle();
-            let texts = page.texts();
-            let of = |words: &str| {
-                let shown = texts.iter().find(|(.., text)| text == words);
-                shown.map(|(_, at, _)| *at).expect("it shows")
-            };
-            let window = Bounds::new(nsh_core::Point::default(), page.extent);
-            let chip = of(&catalog().get(Text::ModelChoose));
-            for cap in catalog().keycaps(DEFAULT) {
-                let at = of(&cap);
-                if !beside(at, window) || overlap(at, chip) {
+                save_chord_now(chord);
+                page.settle();
+                let at = format!("{caps:?} at {scale}×, rtl={rtl}");
+                let texts = page.texts();
+                let window = Bounds::new(nsh_core::Point::default(), page.extent);
+                let chip = texts
+                    .iter()
+                    .find(|(.., text)| *text == strings.get(Text::ModelChoose))
+                    .map(|(_, at, _)| *at);
+                let keys: Vec<_> = texts
+                    .iter()
+                    .filter(|(.., text)| caps.contains(text))
+                    .map(|(_, at, _)| *at)
+                    .collect();
+                if chip.is_none_or(|chip| chip.size.width < px(36.0 * scale)) {
+                    found.push(format!("{at}: the chip's words at {chip:?}"));
+                }
+                if keys.len() != caps.len()
+                    || keys.iter().any(|key| {
+                        !beside(*key, window) || chip.is_some_and(|chip| overlap(*key, chip))
+                    })
+                {
                     found.push(format!(
-                        "at {scale}×, rtl={rtl}: {cap} at {at:?}, the chip's words at {chip:?}"
+                        "{at}: keys at {keys:?}, the chip's words at {chip:?}"
                     ));
+                }
+                let heard = page.items.iter().any(|item| {
+                    matches!(item, MountItem::ViewProps { props, .. }
+                        if props.accessibility.label.as_deref() == Some(said.as_str()))
+                        || matches!(item, MountItem::AccessibilityLabel { label, .. }
+                            if label.as_deref() == Some(said.as_str()))
+                });
+                if !heard {
+                    found.push(format!("{at}: a screen reader isn't told {said:?}"));
                 }
             }
         }

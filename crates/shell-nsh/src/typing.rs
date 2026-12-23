@@ -568,6 +568,8 @@ const FIELD_PAD: f32 = 12.0;
 const FIELD_MAX: f32 = 6.0 * 20.0 + 2.0 * FIELD_PAD;
 const ACTION_HEIGHT: f32 = 28.0;
 const ACTION_GAP_MIN: f32 = 2.0;
+/// What the talk keys leave the model chip at 100% text; past it their names are cut.
+const CHIP_MIN: f32 = 64.0;
 const RING_SPACE: f32 = 4.0;
 
 #[derive(Clone, Copy)]
@@ -1096,8 +1098,18 @@ fn send_row(
             .gap(px(4.0))
             .accessible(true)
             .label(strings.with_keys(Text::MessageTalkKeys, chord))
-            .children(strings.keycaps(chord).into_iter().map(keycap));
-        end(shows(Trailing::Keys), caps).into_element()
+            .flex_shrink(1.0)
+            .min_w(px(0.0))
+            .children(
+                strings
+                    .keycaps(chord)
+                    .into_iter()
+                    .map(|key| keycap(key).flex_shrink(1.0).min_w(px(0.0))),
+            );
+        end(shows(Trailing::Keys), caps)
+            .flex_shrink(1.0)
+            .min_w(px(0.0))
+            .into_element()
     });
     view()
         .relative()
@@ -1109,7 +1121,7 @@ fn send_row(
         .child(
             view()
                 .flex_1()
-                .min_w(px(0.0))
+                .min_w(|| px(CHIP_MIN * font_scale()))
                 .h_full()
                 .flex_row()
                 .items_center()

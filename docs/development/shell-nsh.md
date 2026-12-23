@@ -1941,7 +1941,8 @@ Beside a button, words follow one rule at every text size. A sentence is never c
 its buttons go under it when they leave it less than a few words' room (`ui::text::before_buttons`;
 in a chat row, when the sentence and its button don't fit on one line). A name is cut with "…" and
 keeps its whole self for a screen reader, and its buttons keep their size: Next and the message
-box's model chip take one line (`ui::button::cut_to_fit`), an open task's name two.
+box's model chip take one line (`ui::button::cut_to_fit`), an open task's name two. The talk keys in
+an empty box are cut too, once they would leave the chip less than its smallest width (`CHIP_MIN`).
 
 **After a relaunch.** A window left open comes back where the system brings an app's windows
 back, and there's no Kumochi setting for it. The pump keeps whether the window is open

@@ -24,7 +24,7 @@ use crate::platform::shell::chat::boxed::BoxTold;
 use crate::platform::shell::chat::compose::{self, kept_line};
 use crate::platform::shell::chat::tasks::{Card, CardLine, Cards, Opened};
 use crate::platform::typing_view::replace_question;
-use crate::ui::button::{Kind, action, action_button, compact, cut_to_fit};
+use crate::ui::button::{Kind, action, action_button, compact, cut_to_fit, growing};
 use crate::ui::control::{Pressable, clear, focus_ring, inked};
 use crate::ui::focus::{self, keep_focus};
 use crate::ui::text::{body, heading, muted, muted_on_card};
@@ -408,17 +408,20 @@ pub(crate) fn task_header(
                                 .gap(px(8.0))
                                 .child(mark(Group::NeedsYou))
                                 .child(
-                                    cut_to_fit(
-                                        move || {
-                                            next()
-                                                .map_or_default(|(_, title)| {
-                                                    named.with_task(Text::TasksNext, &title)
-                                                })
-                                                .into()
-                                        },
-                                        Kind::Link,
+                                    growing(
+                                        cut_to_fit(
+                                            move || {
+                                                next()
+                                                    .map_or_default(|(_, title)| {
+                                                        named.with_task(Text::TasksNext, &title)
+                                                    })
+                                                    .into()
+                                            },
+                                            Kind::Link,
+                                            ButtonSize::Default,
+                                            || false,
+                                        ),
                                         ButtonSize::Default,
-                                        || false,
                                     )
                                     .on_press(move || {
                                         if let Some((id, _)) = next() {
