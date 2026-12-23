@@ -77,6 +77,16 @@ pub(crate) async fn measure(voice: &Arc<Resident>, tts: TtsHandle, mut say: impl
             ));
         }
     }
+    for turn in 1..=3 {
+        let (stopped, _) = speak(&mut pump, LONG, SpokenLanguage::Spanish);
+        sleep(Duration::from_millis(50)).await;
+        pump.revoke(stopped);
+        let (_, asked) = speak(&mut pump, LONG, SpokenLanguage::Spanish);
+        say(&format!(
+            "stop after 50 ms, then a long answer try={turn} {}",
+            heard(&mut pump, asked).await
+        ));
+    }
     say("done");
 }
 
