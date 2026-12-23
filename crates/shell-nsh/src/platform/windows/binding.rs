@@ -25,12 +25,13 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GA_PARENT, GA_ROOT, GW_HWNDNEXT, GetAncestor,
-    GetWindow, GetWindowRect, GetWindowThreadProcessId, HWND_TOPMOST, IsIconic, RegisterClassExW,
-    SET_WINDOW_POS_FLAGS, SPI_SETHIGHCONTRAST, SPI_SETWORKAREA, SW_HIDE, SW_RESTORE, SW_SHOWNA,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetParent, SetWindowPos,
-    ShowWindow, WINDOW_EX_STYLE, WM_CLOSE, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_NCDESTROY,
-    WM_SETTINGCHANGE, WM_SYSCOLORCHANGE, WNDCLASSEXW, WS_DISABLED, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GA_PARENT, GA_ROOT, GW_HWNDNEXT, GW_HWNDPREV,
+    GetAncestor, GetWindow, GetWindowRect, GetWindowThreadProcessId, HWND_TOPMOST, IsIconic,
+    RegisterClassExW, SET_WINDOW_POS_FLAGS, SPI_SETHIGHCONTRAST, SPI_SETWORKAREA, SW_HIDE,
+    SW_RESTORE, SW_SHOWNA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
+    SetParent, SetWindowPos, ShowWindow, WINDOW_EX_STYLE, WM_ACTIVATE, WM_CLOSE, WM_DISPLAYCHANGE,
+    WM_DPICHANGED, WM_NCDESTROY, WM_SETTINGCHANGE, WM_SYSCOLORCHANGE, WM_WINDOWPOSCHANGED,
+    WNDCLASSEXW, WS_DISABLED, WS_POPUP,
 };
 use windows::core::{PCWSTR, w};
 
@@ -41,7 +42,7 @@ use crate::platform::{
     DOCK_MARKER, KUMO_MARKER, PANEL_MARKER, PUFF_MARKER, QUIT_MARKER, WINDOW_MARKER,
 };
 
-/// The most windows a walk down the z-order reads.
+/// The most windows a walk of the z-order reads.
 const Z_WALK_LIMIT: usize = 4096;
 
 /// The marker's window class, registered in this process only.
@@ -84,6 +85,8 @@ thread_local! {
     static KUMO: Cell<Option<Life>> = const { Cell::new(None) };
     static PUFFS: Cell<Option<Life>> = const { Cell::new(None) };
     static QUIT_NATIVE: Cell<Option<(u64, Option<HWND>)>> = const { Cell::new(None) };
+    /// Whether `quit_on_top` is moving windows.
+    static ORDERING: Cell<bool> = const { Cell::new(false) };
     /// Where the bound marker's end is told, once the root has handed it over.
     static NOTICES: OnceCell<Sender<NativeEvent>> = const { OnceCell::new() };
     /// Each marker's destruction witness, a new one for each marker.
@@ -205,6 +208,70 @@ pub(super) fn activate_quit(ticket: u64) -> bool {
     true
 }
 
+/// Puts `raised`, the dock, the panel, Kumo's own window and the puffs' sheet back behind a shown
+/// quit question, where they came over it, in the order they had and without activating any. Each
+/// move tells the panel, whose own call then does nothing: one pass ends whether or not Windows
+/// takes the order.
+pub(super) fn quit_on_top(raised: HWND) {
+    let Some((_, Some(question))) = QUIT_NATIVE.get() else {
+        return;
+    };
+    if !presence::shown_topmost(question) {
+        return;
+    }
+    if ORDERING.replace(true) {
+        return;
+    }
+    let ours = [
+        Some(raised),
+        dock(),
+        panel(),
+        panel_like(Kind::Kumo),
+        panel_like(Kind::Puffs),
+    ];
+    let over: Vec<_> = above(question)
+        .filter(|window| ours.contains(&Some(*window)))
+        .collect();
+    for window in over {
+        let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+        // Behind the question by handle: HWND_TOPMOST was seen to do nothing for a shown window, so
+        // raising the question isn't sure to work.
+        // SAFETY: two of this thread's windows, and only the z-order changes.
+        unsafe { SetWindowPos(window, Some(question), 0, 0, 0, 0, flags) }.ok();
+    }
+    ORDERING.set(false);
+}
+
+/// The windows over `window`, nearest first. Other apps can reorder theirs during the walk, so it
+/// is bounded.
+fn above(window: HWND) -> impl Iterator<Item = HWND> {
+    // SAFETY: a stale handle only fails the call.
+    let previous = |at: &HWND| unsafe { GetWindow(*at, GW_HWNDPREV) }.ok();
+    std::iter::successors(previous(&window), previous).take(Z_WALK_LIMIT)
+}
+
+/// The typing panel comes to the front as it opens and at a click; an open quit question stays
+/// over it.
+extern "system" fn panel_order(
+    hwnd: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    id: usize,
+    _: usize,
+) -> LRESULT {
+    if message == WM_NCDESTROY {
+        // SAFETY: removes this window's own subclass during its final message.
+        let _removed = unsafe { RemoveWindowSubclass(hwnd, Some(panel_order), id) };
+    }
+    // SAFETY: forwards the unchanged window message along the subclass chain.
+    let answer = unsafe { DefSubclassProc(hwnd, message, wparam, lparam) };
+    if matches!(message, WM_WINDOWPOSCHANGED | WM_ACTIVATE) {
+        quit_on_top(hwnd);
+    }
+    answer
+}
+
 extern "system" fn quit_life(
     hwnd: HWND,
     message: u32,
@@ -260,7 +327,11 @@ pub(super) fn place_kumo(frame: [i32; 4]) -> bool {
 /// Moves the puffs' sheet to `frame` as [`place_kumo`] does, and directly behind Kumo's own window
 /// while that is there.
 pub(super) fn place_puffs(frame: [i32; 4]) -> bool {
-    moved(Kind::Puffs, panel_like(Kind::Kumo), frame)
+    let placed = moved(Kind::Puffs, panel_like(Kind::Kumo), frame);
+    if let Some(sheet) = panel_like(Kind::Puffs) {
+        quit_on_top(sheet);
+    }
+    placed
 }
 
 fn moved(kind: Kind, under: Option<HWND>, frame: [i32; 4]) -> bool {
@@ -297,7 +368,8 @@ fn below(window: HWND, above: HWND) -> bool {
     .any(|at| at == window)
 }
 
-/// Shows Kumo's own window directly above `host`'s, or above every window; whether it's there.
+/// Shows Kumo's own window directly above `host`'s, or above every window but a shown quit
+/// question; whether it's there.
 pub(super) fn stand_kumo(host: Option<HostId>) -> bool {
     let Some(window) = panel_like(Kind::Kumo) else {
         return false;
@@ -305,7 +377,9 @@ pub(super) fn stand_kumo(host: Option<HostId>) -> bool {
     let Some(host) = host else {
         let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW;
         // SAFETY: the marker names this thread's own live top-level window.
-        return unsafe { SetWindowPos(window, Some(HWND_TOPMOST), 0, 0, 0, 0, flags) }.is_ok();
+        let stands = unsafe { SetWindowPos(window, Some(HWND_TOPMOST), 0, 0, 0, 0, flags) }.is_ok();
+        quit_on_top(window);
+        return stands;
     };
     // SAFETY: the marker names this thread's own live top-level window.
     let _was_visible = unsafe { ShowWindow(window, SW_SHOWNA) };
@@ -696,6 +770,11 @@ impl NativeComponent for Marker {
             // The question may show before its marker is adopted; then it asks from here.
             activate_quit(ticket);
         }
+        if matches!(self.1, Kind::Panel) && owned(window, parent) {
+            // SAFETY: the panel marker names this thread's own top-level window, and the subclass
+            // stores no pointer.
+            let _ordered = unsafe { SetWindowSubclass(parent, Some(panel_order), 1, 0) };
+        }
         self::life(self.1).set(Some(Life {
             adopted: Some(parent),
             ..life
@@ -806,10 +885,14 @@ pub(super) mod tests {
 
     impl Window {
         fn new(style: WINDOW_STYLE, parent: Option<HWND>) -> Self {
+            Self::extended(WINDOW_EX_STYLE(0), style, parent)
+        }
+
+        fn extended(ex: WINDOW_EX_STYLE, style: WINDOW_STYLE, parent: Option<HWND>) -> Self {
             // SAFETY: a system class and no menu or creation data.
             let made = unsafe {
                 CreateWindowExW(
-                    WINDOW_EX_STYLE(0),
+                    ex,
                     w!("STATIC"),
                     PCWSTR::null(),
                     style | WS_DISABLED,
@@ -972,6 +1055,66 @@ pub(super) mod tests {
         drop(window);
         assert!(quit_hidden(7), "native destruction ends this exact window");
         assert!(!quit_hidden(8), "it says nothing about a later question");
+    }
+
+    /// Mutations: leave the question behind the panel, the puffs or Kumo; put back the panel without
+    /// its dock; put them back for a hidden question.
+    #[test]
+    fn a_shown_quit_question_goes_back_over_kumochis_other_windows() {
+        use windows::Win32::UI::WindowsAndMessaging::{SW_HIDE, SW_SHOWNOACTIVATE, WS_EX_TOPMOST};
+
+        // SAFETY: every window here is this thread's own zero-area fixture, never activated.
+        let show = |window: HWND, how| unsafe { ShowWindow(window, how) };
+        let behind = |window: HWND, front: HWND| {
+            let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+            // SAFETY: as above; only the z-order changes.
+            unsafe { SetWindowPos(window, Some(front), 0, 0, 0, 0, flags) }.expect("ordered");
+        };
+        let moved = |window: HWND, x| {
+            let flags = SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
+            // SAFETY: as above; only the position changes.
+            unsafe { SetWindowPos(window, None, x, 0, 0, 0, flags) }.expect("moved");
+        };
+        let over = |front: HWND, back: HWND| above(back).any(|window| window == front);
+
+        // Made topmost: CI seems to ignore HWND_TOPMOST for a shown window.
+        let topmost = |owner| Window::extended(WS_EX_TOPMOST, WS_POPUP, owner);
+        let (dock, question) = (topmost(None), topmost(None));
+        let panel = topmost(Some(dock.0));
+        // Adopted while hidden: a shown question asks for the foreground as its marker arrives.
+        let mut marker = Marker::new(Kind::Quit);
+        move_under(marker.window().expect("the one quit marker"), question.0);
+        marker.set_prop(ADOPTED, Some(&JsonValue::from(7_u64)));
+        let _dock = dock_under(dock.0);
+        for window in [&dock, &panel, &question] {
+            let _was_visible = show(window.0, SW_SHOWNOACTIVATE);
+            assert!(presence::shown_topmost(window.0), "in the topmost band");
+        }
+        behind(question.0, dock.0);
+        moved(panel.0, 1);
+        assert!(over(dock.0, question.0), "nothing puts it back yet");
+
+        let _panel = panel_under(panel.0);
+        moved(panel.0, 2);
+        assert!(over(question.0, panel.0), "over the panel");
+        assert!(over(panel.0, dock.0), "which stays over its dock");
+
+        let (sheet, kumo) = (topmost(None), topmost(None));
+        let _sheet = adopted_as(Kind::Puffs, sheet.0);
+        let _kumo = adopted_as(Kind::Kumo, kumo.0);
+        let _was_visible = show(sheet.0, SW_SHOWNOACTIVATE);
+        behind(question.0, sheet.0);
+        assert!(place_puffs([1, 1, 0, 0]));
+        assert!(over(question.0, sheet.0), "over the puffs");
+        behind(question.0, kumo.0);
+        assert!(stand_kumo(None));
+        assert!(over(question.0, kumo.0), "over Kumo");
+        assert!(over(kumo.0, sheet.0), "who stays over his puffs");
+
+        let _was_visible = show(question.0, SW_HIDE);
+        behind(question.0, dock.0);
+        moved(panel.0, 3);
+        assert!(over(dock.0, question.0), "a hidden question stays back");
     }
 
     /// The dock's bind and the retire behind it, as the pump asks them.
