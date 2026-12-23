@@ -92,14 +92,14 @@ fn system(visible: bool, minimized: bool, reduce_motion: bool) -> Environment {
 }
 
 impl Page {
-    fn open(environment: Environment) -> (Self, Vec<MountItem>) {
+    fn open(environment: &Environment) -> (Self, Vec<MountItem>) {
         let clock = Clock::manual(SystemTime::UNIX_EPOCH);
         let time = clock.enter();
         let (changes, told) = async_channel::unbounded();
         CHANGES.set(Some(told));
         let mut core = Core::new(ApproxTextEngine, Size::new(Points(520.0), Points(600.0)));
         core.set_tokens(theme::tokens().expect("the theme reads"));
-        core.set_environment(environment);
+        core.set_environment(*environment);
         core.mount_root(&Root::new::<About>(|| ()));
         let mut page = Self {
             core,
@@ -185,18 +185,20 @@ const LIVE: fn() -> Environment = || system(true, false, false);
 /// keeps making them.
 #[test]
 fn about_s_kumo_keeps_making_happy_moves() {
-    let (mut page, items) = Page::open(LIVE());
-    let (kumo, words) = items
+    let (mut page, items) = Page::open(&LIVE());
+    let (kumo, [x, floor, unit]) = items
         .iter()
         .find_map(|item| match item {
             MountItem::Shader {
                 id,
                 layer: Some(layer),
-            } => Some((*id, layer.uniforms.clone())),
+            } => {
+                let word = |at: usize| f32::from_bits(layer.uniforms[at]);
+                Some((*id, [32, 33, 34].map(word)))
+            }
             _ => None,
         })
         .expect("About draws the shaded Kumo");
-    let [x, floor, unit] = [32, 33, 34].map(|word| f32::from_bits(words[word]));
     assert!(unit > 64.0 / KUMO_UNITS, "larger than on the peek");
     let frame = page.core.measure(kumo).expect("laid out").frame;
     let below = frame.size.height.0 - floor;
@@ -220,7 +222,7 @@ fn about_s_kumo_keeps_making_happy_moves() {
 /// Something else on the screen changing leaves Kumo mounted, mid-move or not.
 #[test]
 fn a_screen_update_leaves_about_s_kumo_mounted() {
-    let (mut page, items) = Page::open(LIVE());
+    let (mut page, items) = Page::open(&LIVE());
     assert_eq!(drawn(&items), 1);
     assert_eq!(drawn(&page.tell(Change::Screen)), 0);
 }
@@ -228,7 +230,7 @@ fn a_screen_update_leaves_about_s_kumo_mounted() {
 /// Under reduced motion he smiles and holds still: no frame, and no timer to wake for.
 #[test]
 fn about_s_kumo_is_still_under_reduced_motion() {
-    let (mut page, items) = Page::open(system(true, false, true));
+    let (mut page, items) = Page::open(&system(true, false, true));
     assert_eq!(drawn(&items), 1, "he is drawn once");
     page.watch(Duration::from_secs(1));
     assert!(page.sleeps());
@@ -253,7 +255,7 @@ fn about_s_kumo_takes_no_frames_out_of_sight() {
         }),
     ];
     for (name, set) in cases {
-        let (mut page, _) = Page::open(LIVE());
+        let (mut page, _) = Page::open(&LIVE());
         let start = page.at;
         while !page.core.wants_frame() && page.at < start + Duration::from_secs(20) {
             page.watch(FRAME);
