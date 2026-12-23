@@ -27,6 +27,10 @@ type Post = Rc<dyn Fn(compose::Input)>;
 mod delivery;
 use delivery::{Delivery, Request};
 
+#[path = "box_sent.rs"]
+mod sent;
+use sent::{Sent, fits, units};
+
 /// The line that says the field's words were for the model on this computer, and the cloud model
 /// Send would take them to. Edits keep it; an emptied field ends it.
 #[derive(Clone, PartialEq, Eq)]
@@ -38,6 +42,10 @@ pub(crate) struct ReminderLine {
 /// Writes a box remembers the words of until its field reports a stamp, besides the field's last
 /// edit: an edit made on an older one is sent the draft again, unmerged.
 const UNSEEN: usize = 8;
+
+/// Sources a box remembers posting from: a clear for an older one finds no record and is decided
+/// as if an edit hadn't said its range.
+const POSTED: usize = 8;
 
 /// Whether a box's field may be typed in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -89,9 +97,10 @@ pub(crate) struct BoxEditor {
     id: Stored<Option<EditorId>>,
     /// Custody's source for the field, once `Entered` said it.
     at: Stored<Option<Source>>,
-    /// The source of the last edit that emptied the field: an erase after a clear's `if_at` and
-    /// before a new draft proves that draft a rewrite, not the sent words plus an append.
-    erased: Stored<Option<Source>>,
+    /// The sources the field posted from, and what its edits since made of the words it held at
+    /// each: a clear names the one its press was made at. A write keeps only those whose words
+    /// were gone before it.
+    posted: Stored<Vec<(Source, Sent)>>,
     /// The slot and pane the current editor entered with.
     entered: Stored<Option<(SlotKey, Pane)>>,
     /// The source the field last left at, counting the edits made since, until a write lands: a
@@ -326,7 +335,7 @@ impl BoxEditor {
                 signal(1),
                 stored(None),
                 stored(None),
-                stored(None),
+                stored(Vec::new()),
                 stored(None),
                 stored(None),
                 stored(None),
@@ -351,7 +360,7 @@ impl BoxEditor {
             written,
             id,
             at,
-            erased,
+            posted,
             entered,
             left,
             post,
@@ -382,7 +391,7 @@ impl BoxEditor {
             took,
             id,
             at,
-            erased,
+            posted,
             entered,
             left,
             left_stamp,
@@ -445,7 +454,16 @@ impl BoxEditor {
                 && self.dock_allows(self.stamp(), Phase::Writes)
         });
         if let Some(at) = at {
-            self.post(input(at, self.draft.get_untracked()));
+            let words = self.draft.get_untracked();
+            self.posted.with(|posted| {
+                if posted.iter().all(|(source, _)| *source != at) {
+                    if posted.len() == POSTED {
+                        posted.remove(0);
+                    }
+                    posted.push((at, Sent::Whole(units(&words))));
+                }
+            });
+            self.post(input(at, words));
         }
         at.is_some()
     }
@@ -469,7 +487,7 @@ impl BoxEditor {
         });
         self.id.replace(Some(id));
         self.at.replace(None);
-        self.erased.replace(None);
+        self.posted.with(Vec::clear);
         self.reminder.set(None);
         self.shows_left.set(false);
         if self.left_stamp.get().1 != Some(slot) {
@@ -579,16 +597,20 @@ impl BoxEditor {
                 Answer::Declined(at)
             }
             (Some(cond), Some(sent)) if cond != at => {
-                if self.rewritten_since(cond) {
-                    Answer::Applied(Source { edits: 1, ..fresh })
-                } else {
-                    // shortcut: a rewrite typed without an observed erase (select all, then
-                    // type) begins with the sent words and loses them (sent "a", the field
-                    // retyped as "apple" keeps "pple"); track the edit's span if that bites.
-                    match self
-                        .draft
-                        .with_untracked(|d| d.strip_prefix(sent).map(str::to_owned))
-                    {
+                let fate = self.posted.with(|posted| {
+                    let found = posted.iter().find(|(source, _)| *source == cond);
+                    found.map_or(Sent::Unknown, |(_, fate)| *fate)
+                });
+                let draft = self.draft.get_untracked();
+                match fate {
+                    Sent::Replaced if !draft.is_empty() => {
+                        Answer::Applied(Source { edits: 1, ..fresh })
+                    }
+                    // shortcut: after an edit that didn't say its range, a draft that begins
+                    // with the sent words is taken for them and an append, so one retyped over
+                    // them loses them (sent "a", retyped as "apple", keeps "pple"). Decline
+                    // instead once both desktops' fields say what each edit replaced.
+                    Sent::Whole(_) | Sent::Unknown => match draft.strip_prefix(sent) {
                         Some(rest) => {
                             let rest = rest.trim_start().to_owned();
                             let edits = u32::from(!rest.is_empty());
@@ -596,7 +618,8 @@ impl BoxEditor {
                             Answer::Applied(Source { edits, ..fresh })
                         }
                         None => Answer::Declined(at),
-                    }
+                    },
+                    Sent::Replaced | Sent::Broken => Answer::Declined(at),
                 }
             }
             (Some(cond), None) if write.late => {
@@ -642,6 +665,9 @@ impl BoxEditor {
     fn answer(self, write: &Write, answer: Answer, anchor: Option<(u64, String, String)>) {
         if let Answer::Applied(source) = answer {
             self.took.replace(write.words.as_str().to_owned());
+            // A write changes the words under every range; that the sent ones were gone stays so.
+            self.posted
+                .with(|posted| posted.retain(|(_, sent)| *sent == Sent::Replaced));
             self.anchor.replace(anchor);
             self.left.replace(None);
             self.reminder.set(None);
@@ -722,14 +748,16 @@ impl BoxEditor {
             }
     }
 
-    /// The field's words changed, made on the write `stamp` names; false when it can't be typed in
-    /// or nothing changed. An edit made on older words is merged onto the draft from the words
-    /// that stamp showed, with the field's earlier edits on it, and the field is sent the draft
-    /// again; while the box waits, it is held for the takeover's words. A field that left, or
-    /// whose words were another slot's, sends its whole text to the draft it left as late words.
+    /// The field's words changed, made on the write `stamp` names, by `splice` if the field said
+    /// what the edit replaced; false when it can't be typed in or nothing changed. An edit that
+    /// puts the same words over a range is a change. An edit made on older words is merged onto
+    /// the draft from the words that stamp showed, with the field's earlier edits on it, and the
+    /// field is sent the draft again; while the box waits, it is held for the takeover's words. A
+    /// field that left, or whose words were another slot's, sends its whole text to the draft it
+    /// left as late words.
     // shortcut: two changes to the same words, the field's and a write's, keep the write's and
     // drop the field's; merge within the words if that bites.
-    pub(crate) fn edited_at(self, text: &str, stamp: u64) -> bool {
+    pub(crate) fn edited_by(self, text: &str, stamp: u64, splice: Option<InputSplice>) -> bool {
         let newest = stamp == self.written.get_untracked();
         let phase = self.phase.get_untracked();
         if !self.dock_allows(stamp, phase) {
@@ -760,7 +788,7 @@ impl BoxEditor {
         }
         if newest {
             self.anchor.replace(None);
-            return self.take(text);
+            return self.take(text, splice);
         }
         let draft = self.draft.get_untracked();
         let anchor = self.anchor.with(|anchor| {
@@ -770,16 +798,28 @@ impl BoxEditor {
             anchor.clone()
         });
         let words = anchor.and_then(|(_, base, ours)| merged(&base, &ours, text));
-        let took = words.is_some_and(|words| self.take(&words));
+        let took = words.is_some_and(|words| self.take(&words, None));
         self.write();
         took
     }
 
-    /// The draft becomes `text`, as an edit of the field's; false when it already was.
-    fn take(self, text: &str) -> bool {
-        if self.draft.with_untracked(|d| d == text) {
+    /// The draft becomes `text`, as an edit of the field's; false when it already was and no
+    /// range of it was replaced. A `splice` that isn't the edit between the two texts says nothing.
+    fn take(self, text: &str, splice: Option<InputSplice>) -> bool {
+        let splice = splice.filter(|edit| {
+            (edit.end > edit.start || edit.inserted > 0)
+                && self.draft.with_untracked(|draft| fits(draft, text, *edit))
+        });
+        if splice.is_none() && self.draft.with_untracked(|d| d == text) {
             return false;
         }
+        self.posted.with(|posted| {
+            self.draft.with_untracked(|before| {
+                for (_, sent) in posted {
+                    *sent = sent.after(before, text, splice);
+                }
+            });
+        });
         let at = self.at.with(|at| {
             if let Some(at) = at {
                 at.edits += 1;
@@ -789,7 +829,6 @@ impl BoxEditor {
         if text.is_empty()
             && let Some(at) = at
         {
-            self.erased.replace(Some(at));
             self.reminder.set(None);
             self.post(BoxInput::Emptied { source: at });
         }
@@ -844,6 +883,12 @@ impl BoxEditor {
         self.edited_at(text, self.written.get_untracked())
     }
 
+    /// An edit made on the write `stamp` names, by a field that doesn't say what it replaced.
+    #[cfg(test)]
+    pub(crate) fn edited_at(self, text: &str, stamp: u64) -> bool {
+        self.edited_by(text, stamp, None)
+    }
+
     /// The stamp of the box's newest write.
     pub(crate) fn stamp(self) -> u64 {
         self.written.get_untracked()
@@ -863,17 +908,6 @@ impl BoxEditor {
                 words: text.into(),
             });
         }
-    }
-
-    /// Whether the field was emptied after `clear`'s source and filled since, so it holds a
-    /// replacement draft rather than the sent words with an append.
-    fn rewritten_since(self, clear: Source) -> bool {
-        !self.draft.with_untracked(String::is_empty)
-            && self.erased.get().is_some_and(|erased| {
-                erased.editor == clear.editor
-                    && erased.basis == clear.basis
-                    && erased.edits > clear.edits
-            })
     }
 
     /// Send, or an Enter that went down anew ([`answers`]), with words, on the image the box

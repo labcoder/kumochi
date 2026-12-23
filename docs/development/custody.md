@@ -76,6 +76,19 @@ takeover of words the window had shown (`kumo abc`) into the dock's older field 
 (`kumo adef`); with a drop and re-send in its place, keys typed at once kept only the first
 (`kumo abcd`) (OSC-939).
 
+**What an edit replaced.** Two edits can leave the same text: typing `apple` over a sent `a`
+and adding `pple` after it both leave `apple`, and typing `a` over `a` leaves the text as it
+was. So an edit can also say the range of the text before it that it replaced, in UTF-16 units,
+and how much it put there (`StampedEdit::splice`). From each source it posts, the box follows
+what the edits since made of the words it held there (`Sent`): still whole at the start of the
+field, every one replaced or erased, changed in part, or unknown after an edit that gave no
+range. It checks each range against the two texts and ignores one that isn't the edit between
+them. An edit that puts the same words over a range counts as an edit, and a composition's edits
+count as one, with what they replaced between them. A write that lands changes the words
+under every range, so what the box followed becomes unknown, except that sent words already
+replaced or erased stay so. Neither desktop's field says its ranges yet (OSC-1852), so every
+edit is unknown today.
+
 Shortcut: when the field and a write changed the same words, the write's stand and the field's
 change is lost; merge within the words if that bites. The box remembers its last eight writes'
 words the field hasn't reported on, and an edit on an older one is sent the draft again unmerged.
@@ -122,8 +135,9 @@ sequenceDiagram
   before. Declined, nothing changes. Erase and a delete instead forget every editor on what they clear, so
   no answer is heard; the view mounts again, and the takeover replaces the field.
 - **A declined clear blocks an immediate resend.** The box's clear takes just the sent words off a field
-  typed on after them and keeps the rest, so it declines only when an edit went inside or before them
-  and the field no longer begins with them. Then the sent words stay in the field: until the user's next
+  typed on after them and keeps the rest, and a draft that replaced every sent word stays whole as new
+  words. It declines when an edit changed part of them or put words before them. Then the sent words
+  stay in the field: until the user's next
   edit, a press there is `Kept(Sent)` and Restore waits; this follows the words into another editor
   through `leave`. The field still shows them, so a send after that edit repeats them (shortcut: custody
   can't see the text; upgrade if a repeat after such an edit bites). A pictured
@@ -261,9 +275,12 @@ already merges.
   edit each time, until a write lands; change nothing of the field's own draft.
 - Apply a conditional write only while the field is still at its source. A late one also lands on a
   field typed on since at the same generation, merged from the words of the write applied there. A
-  box's clear also lands on a field typed on since the press: one emptied after that source and retyped keeps the new draft whole;
-  otherwise, while it still begins with the sent words, the clear takes those off and keeps the rest.
-  Any other field declines.
+  box's clear also lands on a field typed on since the press, by what its edits made of the sent
+  words ("The write handshake"): replaced or erased, the new draft stays whole; still whole at the
+  start, the clear takes them off and keeps the rest; changed in part, it declines. Shortcut:
+  after an edit that gave no range, a draft that still begins with the sent words is taken for
+  them and an append, so one typed over them without an erase loses them (sent `a`, retyped as
+  `apple`, keeps `pple`). Decline it instead once both desktops' fields say their ranges.
 - Post a `Resume` for a `Ticket` only from the editor that pressed, with its current source and words.
 - Every `enter` is answered. The pump answers one for a visit that isn't current as `Stale`, and the view
   answers one it has no visit to post with the same way; a refused box enters again as its host's next visit

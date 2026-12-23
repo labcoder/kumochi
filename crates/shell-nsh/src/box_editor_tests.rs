@@ -409,46 +409,232 @@ fn an_erase_before_the_press_leaves_an_appended_draft_to_the_clear() {
     assert_eq!(field.draft.get_untracked(), "pple");
 }
 
+/// Sent words the field erased stay gone for their clear when another write reaches the field
+/// first: the words that write brought are kept whole, though they begin with the sent ones.
+/// Mutation: forget what the field erased once a write lands.
+#[test]
+fn a_clear_keeps_words_written_after_an_erase() {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let mut desk = Desk::new();
+    let field = desk.mount();
+    desk.show(field, 0);
+    assert!(field.edited("a"));
+    field.press(Seen::default());
+    desk.settle();
+    let Pressed::Send(permit) = desk.decide(Admission::Proceed) else {
+        panic!("the press sends");
+    };
+    assert!(field.edited(""));
+    let clear = desk.custody.sent(permit, 1, "a".into()).clear;
+    let clear = clear.expect("the field is cleared");
+    let write = Write {
+        if_at: None,
+        words: "apple".into(),
+        ..clear.clone()
+    };
+    assert_eq!(desk.editors.told(BoxTold::Write(write)), None);
+    assert_eq!(field.draft.get_untracked(), "apple");
+    let told = BoxTold::Clear {
+        write: clear,
+        sent: "a".into(),
+    };
+    assert_eq!(desk.editors.told(told), None);
+    assert_eq!(field.draft.get_untracked(), "apple");
+}
+
+/// A field's text after an edit, and the range the edit says it replaced: its start and end in
+/// the text before, and how much it put there.
+type Edit<'a> = (&'a str, Option<(u32, u32, u32)>);
+
+/// The answer to the clear of `sent` once the field made `edits` after its press: the edits an
+/// applied clear leaves counted, `None` when it declined, and what the field then holds.
+fn cleared_after(sent: &str, edits: &[Edit<'_>]) -> (Option<u32>, String) {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let mut desk = Desk::new();
+    let field = desk.mount();
+    desk.show(field, 0);
+    assert!(field.edited(sent));
+    field.press(Seen::default());
+    desk.settle();
+    let Pressed::Send(permit) = desk.decide(Admission::Proceed) else {
+        panic!("the press sends");
+    };
+    for &(text, splice) in edits {
+        let splice = splice.map(|(start, end, inserted)| InputSplice {
+            start,
+            end,
+            inserted,
+        });
+        field.edited_by(text, field.stamp(), splice);
+    }
+    desk.posted.borrow_mut().clear();
+    let write = desk.custody.sent(permit, 1, sent.into()).clear;
+    let told = BoxTold::Clear {
+        write: write.expect("the field is cleared"),
+        sent: sent.into(),
+    };
+    assert_eq!(desk.editors.told(told), None);
+    let answer = match desk.posted.borrow().as_slice() {
+        [
+            BoxInput::Answered {
+                answer: Answer::Applied(at),
+                ..
+            },
+        ] => Some(at.edits),
+        [
+            BoxInput::Answered {
+                answer: Answer::Declined(_),
+                ..
+            },
+        ] => None,
+        other => panic!("one answer: {other:?}"),
+    };
+    desk.settle();
+    (answer, field.draft.get_untracked())
+}
+
+/// OSC-1852: a clear that lands after an edit takes off only the words its press sent. Typing
+/// "apple" over a sent "a" and adding "pple" after it leave the same text, and typing "a" over
+/// it leaves the text as it was; the range each edit replaced tells them apart. Mutation: decide
+/// by whether the draft still begins with the sent words.
 #[test]
 fn a_late_clear_removes_only_the_original_sent_range() {
-    let remaining = |start, insert: &str| {
+    let left = |start, insert: &str| {
+        let mut input = nsh_core::text_edit::Model::default();
+        input.set_text("a");
+        input.select(start, 1);
+        assert_eq!(input.insert(insert, None).as_deref(), Some(insert));
+        let replaced = (u32::try_from(start).unwrap(), 1, units(insert));
+        cleared_after("a", &[(input.text(), Some(replaced))]).1
+    };
+    assert_eq!(
+        [left(1, "pple"), left(0, "apple"), left(0, "a")],
+        ["pple", "apple", "a"]
+    );
+}
+
+/// The sent words go only while every edit since the press left them whole at the start of the
+/// field; replaced, the draft is new words and stays, counted as an edit; changed in part, the
+/// clear declines. Ranges count UTF-16 units, so one emoji is two. Mutations: count characters,
+/// take the last edit's range for all of them, or strip a prefix a paste cut into.
+#[test]
+fn a_clear_follows_what_each_edit_replaced() {
+    let (grin, twice) = ("\u{1F600}", "\u{1F600}\u{1F600}");
+    let rows: [(&str, &[Edit<'_>], Option<u32>, &str); 8] = [
+        // Added after an emoji, and the second of two emoji typed over itself.
+        (grin, &[("\u{1F600}!", Some((2, 2, 1)))], Some(1), "!"),
+        (twice, &[(twice, Some((2, 4, 2)))], None, twice),
+        // Two edits before the clear: an append, then the sent word typed over.
+        (
+            "a",
+            &[("ab", Some((1, 1, 1))), ("ab", Some((0, 1, 1)))],
+            Some(1),
+            "ab",
+        ),
+        // An append, then a Backspace inside it.
+        (
+            "a",
+            &[("apple", Some((1, 1, 4))), ("appl", Some((4, 5, 0)))],
+            Some(1),
+            "ppl",
+        ),
+        // A paste over the end of the sent words that begins with the letters it covered.
+        (
+            "hello",
+            &[("hello there", Some((3, 5, 8)))],
+            None,
+            "hello there",
+        ),
+        // The same letter put in before the sent one.
+        ("a", &[("aa", Some((0, 0, 1)))], None, "aa"),
+        // Part of them changed, then everything selected and retyped.
+        (
+            "hello",
+            &[("help", Some((3, 5, 1))), ("hello", Some((0, 4, 5)))],
+            Some(1),
+            "hello",
+        ),
+        // Erased by an edit that said nothing of its range, then retyped.
+        (
+            "a",
+            &[("", None), ("apple", Some((0, 0, 5)))],
+            Some(1),
+            "apple",
+        ),
+    ];
+    for (row, (sent, edits, answer, left)) in rows.into_iter().enumerate() {
+        assert_eq!(
+            cleared_after(sent, edits),
+            (answer, left.to_owned()),
+            "row {row}"
+        );
+    }
+}
+
+/// A range that isn't the edit between the two texts says nothing, and until both desktops'
+/// fields say their ranges such an edit is decided as before them: a draft that begins with the
+/// sent words loses them. Mutation: trust a range that claims more than the text changed.
+#[test]
+fn a_range_that_is_not_the_edit_says_nothing() {
+    for wrong in [(0, 1, 4), (0, 2, 5), (1, 0, 4)] {
+        let edits = [("apple", Some(wrong))];
+        assert_eq!(
+            cleared_after("a", &edits),
+            (Some(1), "pple".into()),
+            "{wrong:?}"
+        );
+    }
+}
+
+/// A composition's edits reach the draft as one, with what they replaced between them: composed
+/// after the sent words it stays an append, and composed over them the commit is new words
+/// though it spells the same. Mutation: keep only the last marked edit's range.
+#[test]
+fn a_composition_says_what_all_its_edits_replaced() {
+    for (marks, left) in [
+        (
+            [
+                ("sent\u{306B}", (4, 4, 1)),
+                ("sent\u{65E5}\u{672C}", (4, 5, 2)),
+            ],
+            "\u{65E5}\u{672C}",
+        ),
+        ([("\u{306B}", (0, 4, 1)), ("sent", (0, 1, 4))], "sent"),
+    ] {
         let runtime = Runtime::default();
         let _entered = runtime.enter();
         let mut desk = Desk::new();
         let field = desk.mount();
         desk.show(field, 0);
-        let mut input = nsh_core::text_edit::Model::default();
-        input.set_text("a");
-        assert!(field.edited(input.text()));
+        assert!(field.edited("sent"));
         field.press(Seen::default());
         desk.settle();
         let Pressed::Send(permit) = desk.decide(Admission::Proceed) else {
             panic!("the press sends");
         };
-        input.select(start, 1);
-        assert_eq!(input.insert(insert, None).as_deref(), Some(insert));
-        field.edited(input.text());
-        let clear = desk
-            .custody
-            .sent(permit, 1, "a".into())
-            .clear
-            .expect("the field is cleared");
-        let told = BoxTold::Clear {
-            write: clear,
-            sent: "a".into(),
-        };
-        assert_eq!(desk.editors.told(told), None);
-        desk.settle();
-        field.draft.get_untracked()
-    };
-    assert_eq!(
-        [
-            remaining(1, "pple"),
-            remaining(0, "apple"),
-            remaining(0, "a")
-        ],
-        ["pple", "apple", "a"]
-    );
+        let stamp = field.stamp();
+        field.begin_composition();
+        for (text, (start, end, inserted)) in marks {
+            assert!(!field.native_edit(&nsh_core::StampedEdit {
+                text: text.into(),
+                stamp,
+                splice: Some(InputSplice {
+                    start,
+                    end,
+                    inserted,
+                }),
+            }));
+        }
+        assert!(field.end_composition());
+        let write = desk.custody.sent(permit, 1, "sent".into()).clear;
+        desk.editors.told(BoxTold::Clear {
+            write: write.expect("the field is cleared"),
+            sent: "sent".into(),
+        });
+        assert_eq!(field.draft.get_untracked(), left);
+    }
 }
 
 /// A ticket resumes the box that pressed and no other: a box that mounted since posts nothing.
@@ -906,7 +1092,8 @@ fn a_return_waits_for_the_field_before_spending_its_words() {
     field.begin_composition();
     assert!(!field.native_edit(&nsh_core::StampedEdit {
         text: "日本".into(),
-        stamp: shown
+        stamp: shown,
+        splice: None,
     }));
     assert!(field.end_composition());
     assert!(!field.delivered(nsh_core::InputWrite {
@@ -1018,6 +1205,7 @@ fn a_clear_rejected_after_an_edit_or_cancelled_mark_is_decided_again() {
             assert!(field.native_edit(&nsh_core::StampedEdit {
                 text: format!("sent{suffix}"),
                 stamp: shown,
+                splice: None,
             }));
         }
         assert!(!first.stage.unwrap().claim());
@@ -1137,7 +1325,8 @@ fn a_composition_finishing_after_handoff_goes_to_the_new_writer() {
     dock.begin_composition();
     assert!(!dock.native_edit(&nsh_core::StampedEdit {
         stamp: dock.stamp(),
-        text: "日本".into()
+        text: "日本".into(),
+        splice: None,
     }));
     let window = desk.mount();
     desk.show(window, 1);

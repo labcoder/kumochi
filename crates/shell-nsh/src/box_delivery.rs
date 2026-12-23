@@ -126,10 +126,20 @@ impl BoxEditor {
     pub(super) fn native_edit(self, edit: &StampedEdit) -> bool {
         self.delivery.with(Delivery::invalidate);
         if self.delivery.with(|d| d.composing) {
-            self.delivery.with(|d| d.last = Some(edit.clone()));
+            // The draft sees a composition's edits as one: what they replaced between them.
+            self.delivery.with(|d| {
+                let splice = match &d.last {
+                    Some(last) => (last.splice.zip(edit.splice)).and_then(|(a, b)| a.then(b)),
+                    None => edit.splice,
+                };
+                d.last = Some(StampedEdit {
+                    splice,
+                    ..edit.clone()
+                });
+            });
             return false;
         }
-        self.edited_at(&edit.text, edit.stamp)
+        self.edited_by(&edit.text, edit.stamp, edit.splice)
     }
 
     pub(super) fn begin_composition(self) {
@@ -144,7 +154,7 @@ impl BoxEditor {
             d.composing = false;
             (d.last.take(), d.waiting.take())
         });
-        let changed = last.is_some_and(|edit| self.edited_at(&edit.text, edit.stamp));
+        let changed = last.is_some_and(|edit| self.edited_by(&edit.text, edit.stamp, edit.splice));
         if let Some(request) = waiting {
             self.decide(request);
         }
