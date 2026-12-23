@@ -1059,6 +1059,12 @@ fn the_prompt_example_draws_two_steps_without_promising_an_overlay_canvas() {
             "drawn: [point]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing; don't add an unsolicited recap of the drawing, and still answer anything else the user asked; the marks' positions are not kept after this turn",
         ),
         (
+            "prompt-evidence",
+            None,
+            &["in", "out"][..],
+            "drawn: [in, out]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing; don't add an unsolicited recap of the drawing, and still answer anything else the user asked; the marks' positions are not kept after this turn",
+        ),
+        (
             "prompt-diagram",
             Some([600, 360]),
             &["cycle", "fall"][..],
@@ -1094,7 +1100,7 @@ fn the_prompt_example_draws_two_steps_without_promising_an_overlay_canvas() {
         assert_eq!(ends(&effects), [true]);
         assert_prefix(&store, steps);
     }
-    let sine: Value = serde_json::from_str(examples[2]).expect("sine JSON");
+    let sine: Value = serde_json::from_str(examples[3]).expect("sine JSON");
     let data = sine["records"][1]["step"]["put"][1]["series"]["data"]
         .as_array()
         .expect("sine data");
