@@ -3028,27 +3028,23 @@ next"
     /// it up through the next send.
     #[test]
     fn a_message_the_brain_turns_down_comes_back_with_its_reason() {
-        let unsent = Some(ErrorKey::LocalUnsent);
-        for (events, line) in [
-            (vec![refused(1, unsent)], Said::Error(ErrorKey::LocalUnsent)),
-            (vec![refused(1, None)], Said::Text(Text::TurnNotSent)),
-            (
-                vec![fifth(Phase::Thinking, None), fifth(Phase::Failed, unsent)],
-                Said::Error(ErrorKey::LocalUnsent),
-            ),
-            (
-                vec![
-                    fifth(Phase::Thinking, None),
-                    fifth(Phase::Failed, Some(ErrorKey::ConfigUnreadable)),
-                ],
-                Said::Error(ErrorKey::ConfigUnreadable),
-            ),
+        let unsent = ErrorKey::LocalUnsent;
+        let unreadable = ErrorKey::ConfigUnreadable;
+        for (named, reason, line) in [
+            (false, Some(unsent), Said::Error(unsent)),
+            (false, None, Said::Text(Text::TurnNotSent)),
+            (true, Some(unsent), Said::Error(unsent)),
+            (true, Some(unreadable), Said::Error(unreadable)),
         ] {
             let back = || {
                 let mut opened = offered(choice("gpt-a", High, ChatGpt));
+                opened.stored(PageEventKind::User);
                 assert_eq!(cleared(&opened.send("mine")), ["mine"]);
-                for event in events.clone() {
-                    let _ = opened.shell.apply(event);
+                if named {
+                    let _ = opened.shell.apply(fifth(Phase::Thinking, None));
+                    let _ = opened.shell.apply(fifth(Phase::Failed, reason));
+                } else {
+                    let _ = opened.shell.apply(refused(1, reason));
                 }
                 assert_eq!(home(&mut opened), "mine");
                 assert_eq!(says(&mut opened), Some(line));
@@ -3095,6 +3091,7 @@ next"
     #[test]
     fn a_kept_message_whose_answer_fails_says_so_in_the_chat_and_not_in_the_box() {
         let mut opened = offered(choice("gpt-a", High, ChatGpt));
+        opened.stored(PageEventKind::User);
         assert_eq!(cleared(&opened.send("mine")), ["mine"]);
         let _ = opened.shell.apply(fifth(Phase::Thinking, None));
         let _ = opened.shell.apply(fifth(Phase::Answering, None));

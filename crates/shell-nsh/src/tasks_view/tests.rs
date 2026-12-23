@@ -714,7 +714,7 @@ fn a_cards_refusal_shows_under_it_and_its_sent_reply_closes_it() {
         shows(state),
         (
             "21 to 25".into(),
-            Some((ThreadId(2), Text::TurnBusy)),
+            Some((ThreadId(2), Text::TurnBusy, None)),
             Some(ThreadId(2))
         )
     );
