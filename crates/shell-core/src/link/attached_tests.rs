@@ -3,15 +3,15 @@ use std::io;
 use async_channel::bounded;
 use kumochi_protocol::frame::{self, Pipe};
 use kumochi_protocol::message::{
-    AccountOp, ConnectionKind, ConnectionOp, ControlToBrain, DataToBrain, Effort, ImageBytes,
-    Incarnation, MAX_IMAGE_BYTES, MAX_IMAGE_CHUNK, ModelChoice, ModelSlug, ScreenChoice,
-    ScreenRecipient, SettingsOp,
+    AccountOp, AppName, ConnectionKind, ConnectionOp, ControlToBrain, DataToBrain, Effort,
+    ImageBytes, Incarnation, MAX_IMAGE_BYTES, MAX_IMAGE_CHUNK, ModelChoice, ModelSlug,
+    ScreenChoice, ScreenRecipient, SettingsOp,
 };
 use zeroize::Zeroizing;
 
 use super::attached::{Attached, Guarded};
 use super::reader::DataEnd;
-use super::{DataOut, LinkHandle, SendDenied, Session, write_data};
+use super::{DataOut, LinkHandle, Outgoing, SendDenied, Session, write_data};
 use crate::attach::sealed_of;
 
 fn submit(turn: u32, text: &str) -> DataToBrain {
@@ -291,4 +291,106 @@ fn the_longest_chunk_frame_fits_its_guarded_buffer() {
         (guarded.bytes.as_ptr(), guarded.bytes.capacity()),
         (start, room)
     );
+}
+
+fn plain(turn: u32) -> DataToBrain {
+    DataToBrain::TextSubmit {
+        turn,
+        screen: ScreenChoice::None,
+        thread: None,
+        text: "look".into(),
+    }
+}
+
+fn from_notes(message: DataToBrain) -> Outgoing {
+    let app = AppName::new("Notes").expect("a name");
+    Outgoing::linked(message, Some(app))
+}
+
+fn notes(turn: u32) -> DataToBrain {
+    let app = AppName::new("Notes").expect("a name");
+    DataToBrain::TaskApp { turn, app }
+}
+
+/// The name goes directly before the turn's submit, after its upload, so an upload cut short has
+/// named nothing. Mutations: write the name first, or after the submit.
+#[test]
+fn a_linked_turns_app_goes_directly_before_its_submit() {
+    let linked = || {
+        let sealed = sealed_of(&jpeg(3));
+        let attached = Attached::new(from_notes(submit(7, "look")), sealed).expect("attached");
+        DataOut::Attached(Some(Box::new(attached)))
+    };
+    let mut wire = Vec::new();
+    assert_eq!(written(&mut wire, vec![linked()]), DataEnd::Drained);
+    let [
+        DataToBrain::ImageBegin { turn: 7, len: 3 },
+        DataToBrain::ImageChunk { turn: 7, .. },
+        name,
+        last,
+    ] = &frames(&wire)[..]
+    else {
+        panic!("an upload, a name and a submit");
+    };
+    assert_eq!((name, last), (&notes(7), &submit(7, "look")));
+
+    let mut pipe = Breaks {
+        left: 2,
+        wire: Vec::new(),
+    };
+    assert_eq!(written(&mut pipe, vec![linked()]), DataEnd::Failed);
+    let sent = frames(&pipe.wire);
+    assert_eq!(sent.len(), 2);
+    assert!(!sent.contains(&notes(7)), "a cut upload names no app");
+}
+
+/// Mutation: let the writer go on after a name whose turn it couldn't write.
+#[test]
+fn nothing_follows_an_app_whose_turn_failed() {
+    let linked = |text: String| {
+        let message = DataToBrain::TextSubmit {
+            turn: 7,
+            screen: ScreenChoice::None,
+            thread: None,
+            text: text.as_str().into(),
+        };
+        DataOut::Linked(Box::new([notes(7), message]))
+    };
+    let mut wire = Vec::new();
+    let items = vec![linked("look".into()), DataOut::Submit(plain(8))];
+    assert_eq!(written(&mut wire, items), DataEnd::Drained);
+    assert_eq!(frames(&wire), [notes(7), plain(7), plain(8)]);
+
+    let long = "x".repeat(Pipe::Data.max_payload());
+    let mut wire = Vec::new();
+    let items = vec![linked(long), DataOut::Submit(plain(7))];
+    assert_eq!(written(&mut wire, items), DataEnd::Partial);
+    assert_eq!(frames(&wire), [notes(7)]);
+}
+
+/// A linked send the link refuses, with an image or without, leaves nothing for the turn that takes
+/// its number. Mutation: queue the name by itself, ahead of its turn.
+#[test]
+fn a_refused_linked_turn_names_no_app_for_the_next_of_its_number() {
+    use std::sync::atomic::Ordering;
+    let (link, sent) = LinkHandle::recording();
+    let session = Session::detached(1, Incarnation(1));
+    session.alive.store(false, Ordering::Release);
+    let (denied, _) = link
+        .send_attached(
+            &session,
+            from_notes(submit(1, "look")),
+            sealed_of(&[1, 2, 3]),
+        )
+        .expect_err("closed");
+    assert_eq!(denied, SendDenied::Offline);
+    assert_eq!(
+        link.send_data(&session, from_notes(plain(1))),
+        Err(SendDenied::Offline)
+    );
+    session.alive.store(true, Ordering::Release);
+    assert_eq!(link.send_data(&session, plain(1)), Ok(()));
+    assert_eq!(link.send_data(&session, from_notes(plain(2))), Ok(()));
+    let sent: Vec<_> = std::iter::from_fn(|| sent.try_recv().ok()).collect();
+    assert_eq!(sent, [plain(1), notes(2), plain(2)]);
 }

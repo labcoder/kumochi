@@ -3354,21 +3354,18 @@ impl Typed {
         assert!(next.is_none());
     }
 
-    /// The box on Kumo's slot, entered and answered on first use, at its latest source.
+    /// The box on the slot shown, entered and answered on first use, at its latest source.
     fn field(&mut self, now: Instant) -> kumochi_shell_core::custody::Source {
         use chat::boxed::{BoxInput, BoxTold};
-        use kumochi_shell_core::custody::{Answer, EditorId, Entered, SlotKey, Source};
+        use kumochi_shell_core::custody::{Answer, EditorId, Entered, Source};
 
         if let Some(at) = self.at {
             return at;
         }
         let editor = EditorId(1);
-        let pane = self.shell.chat.box_pane_for_tests();
-        let enter = BoxInput::Enter {
-            editor,
-            slot: SlotKey::Kumo,
-            pane,
-        };
+        self.shell.chat_settle(now);
+        let (slot, pane) = self.shell.box_slot_for_tests().expect("a box shows");
+        let enter = BoxInput::Enter { editor, slot, pane };
         self.ask(chat::compose::Input::Box(enter), now);
         let told = self.told_box(now);
         let [
@@ -3378,7 +3375,7 @@ impl Typed {
             }),
         ] = told.as_slice()
         else {
-            panic!("the box takes Kumo's slot: {told:?}");
+            panic!("the box takes its slot: {told:?}");
         };
         let at = Source {
             editor,
@@ -3526,6 +3523,42 @@ fn a_pictured_send_goes_once_after_its_last_exclude_and_the_watch_start() {
     };
     assert_eq!((write.if_at, sent.as_str()), (pressed, WORDS));
     assert!(!typed.checked(), "the check was used");
+}
+
+/// A linked new task's pictured message carries the app too. Mutation: write it without.
+#[test]
+fn a_pictured_new_task_says_the_app_it_is_linked_to() {
+    let now = Instant::now();
+    let mut typed = typed_ready(now);
+    assert!(typed.shell.chat.runs_mut().select_thread(None));
+    let app = kumochi_protocol::message::AppName::new("Notes").expect("a name");
+    typed.shell.chat.link_new(app.clone());
+    typed.shell.chat_settle(now);
+    typed.shell.exclusion_turn(now);
+    typed.send_pictured(WORDS, now);
+    let lease = typed.covered(now);
+    watch_started(&mut typed.shell, lease, now);
+    let sent: Vec<_> = std::iter::from_fn(|| typed.sent.try_recv().ok())
+        .filter(|frame| {
+            matches!(
+                frame,
+                DataToBrain::TextSubmit { .. } | DataToBrain::TaskApp { .. }
+            )
+        })
+        .collect();
+    let [
+        name,
+        DataToBrain::TextSubmit {
+            turn: 1,
+            screen: ScreenChoice::Screen(_),
+            thread: None,
+            ..
+        },
+    ] = &sent[..]
+    else {
+        panic!("{sent:?}");
+    };
+    assert_eq!(*name, DataToBrain::TaskApp { turn: 1, app });
 }
 
 /// With "Kumo can see what you see" off, holds have no offer, a message without the tick goes as

@@ -271,9 +271,7 @@ pub(super) struct Boxes {
     pub(super) custody: Custody,
     /// The New draft opening New shows, until a run names it.
     new: Option<SlotKey>,
-    /// The app each new task's draft is linked to. It stays with the draft as its words go and come
-    /// back, and follows it to the task a run names, which may still roll back.
-    apps: Vec<(SlotKey, AppName)>,
+    links: Vec<Link>,
     /// New drafts a rollback gave back while `new` held words, oldest first.
     queued: Vec<SlotKey>,
     /// Permits an [`OwedPermit`] dropped unanswered, freed at the next settle.
@@ -299,6 +297,15 @@ impl Boxes {
             Back::Turn(None) => Text::TurnNotSent.into(),
         })
     }
+}
+
+/// The app a new task's draft is linked to. It keeps the draft's own key, which a rollback gives back
+/// after a run named a task for it.
+struct Link {
+    slot: SlotKey,
+    app: AppName,
+    /// It went with the draft's words, so only their coming home brings it back.
+    sent: bool,
 }
 
 /// A permit held past one call. Its only way out is [`OwedPermit::take`]; one dropped instead goes
@@ -365,21 +372,29 @@ impl Boxes {
         *(self.new).get_or_insert_with(|| self.custody.new_draft())
     }
 
+    /// The app the next words from `slot` link their new task to.
     pub(super) fn app(&self, slot: SlotKey) -> Option<&AppName> {
-        (self.apps.iter().find(|(at, _)| *at == slot)).map(|(_, app)| app)
+        (self.links.iter())
+            .find(|link| link.slot == slot && !link.sent)
+            .map(|link| &link.app)
+    }
+
+    /// The app to send with `permit`'s words, read as they go.
+    pub(super) fn app_with(&self, permit: &Permit) -> Option<AppName> {
+        self.app(self.custody.slot_of_permit(permit)?).cloned()
+    }
+
+    /// Words went from `slot`, with its link if it had one left. One that went before is forgotten.
+    fn link_went(&mut self, slot: SlotKey) {
+        self.links
+            .retain_mut(|link| link.slot != slot || !std::mem::replace(&mut link.sent, true));
     }
 
     fn unlink(&mut self, slot: SlotKey) {
-        self.apps.retain(|(at, _)| *at != slot);
+        self.links.retain(|link| link.slot != slot);
     }
 
-    /// The app to send with `permit`'s words, read as they go: only a new task's have one.
-    pub(super) fn app_with(&self, permit: &Permit) -> Option<AppName> {
-        let slot = (permit.target().is_none()).then(|| self.custody.slot_of_permit(permit))??;
-        self.app(slot).cloned()
-    }
-
-    /// Custody rekeyed a draft, and its image and app go with it. A New draft that holds only one
+    /// Custody rekeyed a draft, and its image goes with it. A New draft that holds only one
     /// of those isn't empty, which custody can't know.
     fn moved(&mut self, from: SlotKey, to: SlotKey, attached: &mut Attachments) {
         self.queued.retain(|key| *key != from);
@@ -401,11 +416,6 @@ impl Boxes {
             _ => {}
         }
         attached.moved(from, to);
-        for (at, _) in &mut self.apps {
-            if *at == from {
-                *at = to;
-            }
-        }
     }
 }
 
@@ -481,6 +491,25 @@ impl super::Chat {
             None => return,
         };
         m.compose.boxes.custody.forget_sent(slot);
+    }
+
+    /// Links the New draft to `app`, in place of any other. A send of it that waits is taken back:
+    /// it was pressed before the box showed the link.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the seat's double tap links it (OSC-184)")
+    )]
+    pub(in crate::platform::shell) fn link_new(&self, app: AppName) {
+        let mut m = self.0.borrow_mut();
+        let boxes = &mut m.compose.boxes;
+        let slot = boxes.new_slot();
+        boxes.unlink(slot);
+        boxes.links.push(Link {
+            slot,
+            app,
+            sent: false,
+        });
+        m.attach_changed(slot);
     }
 
     /// Custody follows the box before a hold is admitted for it.
@@ -577,6 +606,10 @@ impl Model {
                     kind,
                 } => {
                     self.box_write(write);
+                    let links = &mut self.compose.boxes.links;
+                    if let Some(link) = links.iter_mut().find(|link| link.slot == slot) {
+                        link.sent = false;
+                    }
                     if kind == Kind::Attached {
                         self.compose.attached.came_back(slot);
                     }
@@ -626,36 +659,14 @@ impl Model {
         }
     }
 
-    /// Links the New draft to `app`, in place of any other. A send of it that waits is taken back:
-    /// it was pressed before the box showed the link.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the seat's double tap links it (OSC-184)")
-    )]
-    pub(super) fn link_new(&mut self, app: AppName) {
-        let boxes = &mut self.compose.boxes;
-        let slot = boxes.new_slot();
-        boxes.unlink(slot);
-        boxes.apps.push((slot, app));
-        self.attach_changed(slot);
-    }
-
     /// The link's remove button on `slot`'s box. A send that waits goes on, without it.
     pub(super) fn unlink(&mut self, slot: SlotKey) {
         self.compose.boxes.unlink(slot);
     }
 
-    /// The app `slot`'s box says its new task is linked to, until its first message goes.
-    pub(super) fn app_shown(&self, slot: SlotKey) -> Option<AppName> {
-        let unsent = matches!(slot, SlotKey::New(_)) && !self.runs.new_task_owed();
-        (self.compose.boxes.app(slot).filter(|_| unsent)).cloned()
-    }
-
     pub(super) fn veto(&mut self, veto: Veto) {
-        match veto {
-            Veto::Erase => self.compose.boxes.apps.clear(),
-            Veto::Delete(thread) => self.compose.boxes.unlink(SlotKey::Task(thread)),
-            Veto::Stop | Veto::StopFor { .. } | Veto::ClearMain => {}
+        if matches!(veto, Veto::Erase) {
+            self.compose.boxes.links.clear();
         }
         let (told, retired) = self.compose.boxes.custody.veto(veto);
         self.retired(retired);
@@ -1031,6 +1042,12 @@ impl Model {
     }
 
     pub(super) fn sent(&mut self, permit: Permit, turn: u32, words: Content) -> custody::Sent {
+        let boxes = &mut self.compose.boxes;
+        if permit.target().is_none()
+            && let Some(slot) = boxes.custody.slot_of_permit(&permit)
+        {
+            boxes.link_went(slot);
+        }
         self.follow_sent(permit.target());
         self.compose.boxes.custody.sent(permit, turn, words)
     }

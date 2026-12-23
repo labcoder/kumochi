@@ -777,7 +777,7 @@ pub(crate) fn field(
                 .child(question(state, field, inset))
                 .child(held_row(state, inset))
                 .child(refusal)
-                .child(linked_row(state, inset, unlink))
+                .child(linked_row(state, field, inset, unlink))
                 .child(
                     composer_plate(field, state, inset, keyed, footer.focused, events)
                         .mt(px(RING_REACH)),
@@ -1331,6 +1331,7 @@ fn held_row(
 /// The app a new task will be linked to, directly over the box, and the button that removes it.
 fn linked_row(
     state: &BoxState,
+    field: ElementRef,
     inset: impl Fn() -> nsh_core::Points + Copy + 'static,
     compose: impl Fn(compose::Input) + Clone + 'static,
 ) -> impl IntoElement {
@@ -1378,6 +1379,8 @@ fn linked_row(
                 if let Some((slot, _)) = composer.with_untracked(|c| c.slot) {
                     compose(compose::Input::Unlink(slot));
                 }
+                // The pressed button goes, so the words get its focus.
+                field.focus();
             })
         }))
 }

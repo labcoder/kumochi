@@ -1065,7 +1065,7 @@ fn what_the_box_is_told_never_prints_its_words() {
         given_back: None,
         drawing_notice: None,
         image: None,
-        app: None,
+        app: Some(kumochi_protocol::message::AppName::new(MARK).expect("a name")),
     }))];
     for next in carried {
         let shown = format!("{next:?}");
@@ -2680,6 +2680,33 @@ next"
         );
         assert_eq!(opened.offer(), None);
         assert_eq!(kumo_press(&mut opened), Press::Attached);
+    }
+
+    /// The image, then the app, then the words. Mutation: send the image's words without the app.
+    #[test]
+    fn a_linked_new_task_sends_its_image_then_its_app_then_its_words() {
+        let mut opened = offered(choice("gpt-a", High, ChatGpt));
+        assert!(opened.shell.chat.runs_mut().select_thread(None));
+        let _ = opened.field();
+        let (slot, _) = opened.shell.box_slot_for_tests().expect("a box");
+        opened.link("Notes");
+        let image = Some(Ok(attach::sealed_for_tests()));
+        (opened.shell).attach_for_tests(slot, &on("gpt-a"), image);
+        drop(opened.step());
+        while opened.sent.try_recv().is_ok() {}
+        let told = opened.send("look");
+        assert_eq!(cleared(&told), ["look"], "{told:?}");
+        let sent: Vec<_> = std::iter::from_fn(|| opened.sent.try_recv().ok()).collect();
+        let [
+            DataToBrain::ImageBegin { turn: 1, .. },
+            DataToBrain::ImageChunk { turn: 1, .. },
+            DataToBrain::TaskApp { turn: 1, app },
+            DataToBrain::TextSubmit { turn: 1, .. },
+        ] = sent.as_slice()
+        else {
+            panic!("{sent:?}");
+        };
+        assert_eq!(app.as_str(), "Notes");
     }
 
     /// A rolled-back New draft waits behind the one shown when that one holds only an image.

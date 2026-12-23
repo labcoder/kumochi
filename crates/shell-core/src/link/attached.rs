@@ -1,6 +1,6 @@
-//! An attached turn on the data pipe: its image's frames, the app its new task is linked to, if any,
-//! then the `TextSubmit` naming the image. They are queued as one item, so neither ever goes without the other. The wire's side is in
-//! `docs/development/ipc.md`, "Attached images".
+//! An attached turn on the data pipe: its image's frames, the app its new task is linked to, if it
+//! is, then the `TextSubmit` naming the image. They are queued as one item, so none ever goes without
+//! the others. The wire's side is in `docs/development/ipc.md`, "Attached images".
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
 

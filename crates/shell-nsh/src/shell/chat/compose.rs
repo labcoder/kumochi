@@ -705,7 +705,7 @@ impl Shell {
                 self.drawing_notice(thread)
             });
         let image = slot.and_then(|slot| m.image_shown(slot, &backing));
-        let app = slot.and_then(|slot| m.app_shown(slot));
+        let app = slot.and_then(|slot| m.compose.boxes.app(slot).cloned());
         let drafts = &m.compose.boxes;
         let (slot, held, held_for, given_back) = (
             slot.map(|slot| (slot, drafts.custody.pane())),
@@ -803,6 +803,11 @@ impl Shell {
     pub(crate) fn attached_for_tests(&self, slot: SlotKey) -> attach::Press {
         let m = self.chat.0.borrow();
         m.compose.attached.press(slot, &self.attach_now(&m))
+    }
+
+    /// Whether `slot`'s next words would go linked to an app.
+    pub(crate) fn links_for_tests(&self, slot: SlotKey) -> bool {
+        self.chat.0.borrow().compose.boxes.app(slot).is_some()
     }
 
     /// Takes `slot`'s image off as its chip's button will.
