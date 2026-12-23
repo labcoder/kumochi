@@ -627,6 +627,8 @@ texts! {
     ScreenAccessPath => "screen-access-path",
     ScreenAccessGranted => "screen-access-granted",
     MarksSkipped => "marks-skipped",
+    DrawingReplacementFailed => "error-drawing-replacement-failed",
+    SavedDrawingRejected => "saved-drawing-rejected",
     VoiceRestartRequired => "voice-restart-required",
     VoiceInstalledFailed => "voice-installed-failed",
     VoiceNotInstalledFailed => "voice-not-installed-failed",

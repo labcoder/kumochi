@@ -724,6 +724,15 @@ impl Chat {
         RefMut::map(self.0.borrow_mut(), |m| &mut m.runs)
     }
 
+    pub(super) fn peek_thread(&self) -> Option<ThreadId> {
+        let m = self.0.borrow();
+        if m.lent.is_some() {
+            m.member().0.open
+        } else {
+            m.runs.thread()
+        }
+    }
+
     pub(super) fn settings(&self, view: &SettingsView, pair: &Session) {
         let mut m = self.0.borrow_mut();
         if m.threads
