@@ -10,11 +10,14 @@ use std::rc::Rc;
 use std::thread::LocalKey;
 
 use async_channel::Sender;
+use kumochi_shell_core::platform::host::{HostId, place_above};
 use kumochi_shell_core::presence::surface::{Failure, Op, Outcome, Receipt, Request, SurfaceId};
 use nsh_core::{JsonValue, NodeId, ROOT_ID};
 use nsh_platform_macos::objc2::MainThreadMarker;
 use nsh_platform_macos::objc2::rc::{Retained, Weak};
-use nsh_platform_macos::objc2_app_kit::{NSApplication, NSTextView, NSView, NSWindow};
+use nsh_platform_macos::objc2_app_kit::{
+    NSApplication, NSNormalWindowLevel, NSStatusWindowLevel, NSTextView, NSView, NSWindow,
+};
 use nsh_platform_macos::{ComponentContext, Components, NativeComponent, native_view};
 
 use super::dock;
@@ -132,23 +135,47 @@ pub(super) fn panel(mtm: MainThreadMarker) -> Option<Retained<NSWindow>> {
     apart(window, [host.as_ref(), dock.as_ref()])
 }
 
-/// Moves Kumo's own window to `frame`: the one its marker sits in, unless that's the host's or the
-/// dock's. Whether it is there now.
+/// Kumo's own window: the one its marker sits in, unless that's the host's or the dock's.
+fn kumo(mtm: MainThreadMarker) -> Option<Retained<NSWindow>> {
+    let window = named_view(&KUMO).and_then(|view| view.window());
+    let host = native_view(mtm, ROOT_ID).and_then(|root| root.window());
+    let dock = DOCK.with_borrow(|life| life.as_ref()?.view.window());
+    apart(window, [host.as_ref(), dock.as_ref()])
+}
+
+/// Moves Kumo's own window to `frame`, and says whether it is there now.
 pub(super) fn place_kumo(frame: [i32; 4], scale: f32) -> bool {
     let Some(mtm) = MainThreadMarker::new() else {
         return false;
     };
-    let window = named_view(&KUMO).and_then(|view| view.window());
-    let host = native_view(mtm, ROOT_ID).and_then(|root| root.window());
-    let dock = DOCK.with_borrow(|life| life.as_ref()?.view.window());
     let frame = dock::primary(mtm).and_then(|primary| dock::frame(frame, scale, primary));
-    let (Some(window), Some(frame)) = (apart(window, [host.as_ref(), dock.as_ref()]), frame) else {
+    let (Some(window), Some(frame)) = (kumo(mtm), frame) else {
         return false;
     };
     window.setFrame_display(frame, false);
     // AppKit rounds a window's corner to a whole point.
     let at = window.frame().origin;
     (at.x - frame.origin.x).abs() < 1.0 && (at.y - frame.origin.y).abs() < 1.0
+}
+
+/// Shows Kumo's own window directly above `host`'s, or on the dock's level above every window;
+/// none when it can't go there.
+pub(super) fn stand_kumo(host: Option<HostId>) -> Option<()> {
+    let window = kumo(MainThreadMarker::new()?)?;
+    let Some(host) = host else {
+        window.setLevel(NSStatusWindowLevel);
+        window.orderFrontRegardless();
+        return Some(());
+    };
+    // On any other level he would show over every window.
+    window.setLevel(NSNormalWindowLevel);
+    place_above(usize::try_from(window.windowNumber()).ok()?, host).ok()
+}
+
+pub(super) fn hide_kumo() {
+    if let Some(window) = MainThreadMarker::new().and_then(kumo) {
+        window.orderOut(None);
+    }
 }
 
 /// The text view of the multi-line input `node` mounts in `window`. Single-line,
