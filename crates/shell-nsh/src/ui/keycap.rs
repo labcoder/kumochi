@@ -22,6 +22,7 @@ pub(crate) fn keycap(label: String) -> View {
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_size(|| px(length(Size::TextKeycap, 11.0)))
                 .line_height(|| px(length(Size::LeadingKeycap, 12.0)))
-                .text_color(|| theme().foreground),
+                .text_color(|| theme().foreground)
+                .truncate(),
         )
 }
