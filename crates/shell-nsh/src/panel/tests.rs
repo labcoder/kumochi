@@ -403,6 +403,7 @@ impl Component for TaskOpenPanel {
                 title: "Clouds deck".into(),
                 group: None,
                 stopped: None,
+                app: None,
             },
             ..Cards::default()
         });
@@ -2463,6 +2464,7 @@ impl<const LOCAL_DRAFT: bool, const REDOCK: bool> Component
                     title,
                     group: Some(Group::Earlier),
                     stopped: None,
+                    app: None,
                 },
                 ..Cards::default()
             });

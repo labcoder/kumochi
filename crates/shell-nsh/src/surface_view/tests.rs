@@ -198,6 +198,7 @@ fn the_conversation_waits_for_the_page_of_what_the_box_addresses() {
         title: String::new(),
         group: None,
         stopped: None,
+        app: None,
     };
     let on_task = Some(Target::Task(task));
     assert!(caught_up(on_task, &open, Some(task)));
@@ -267,6 +268,7 @@ fn a_task_named_before_browse_lists_it_reads_as_a_new_one() {
                 title: title.into(),
                 group: None,
                 stopped: None,
+                app: None,
             },
             ..Cards::default()
         });
@@ -300,6 +302,7 @@ fn each_address_gets_its_own_box_and_a_named_new_task_keeps_its() {
         title: format!("task {id}"),
         group: None,
         stopped: None,
+        app: None,
     };
     let seat = state
         .box_state(signal(true), BoxEditor::new(state.editors()))

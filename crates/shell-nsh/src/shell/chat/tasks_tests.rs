@@ -89,6 +89,7 @@ fn the_tasks_tab_reads_the_list_while_shown_and_its_replies_are_credited() {
                 choice: None,
                 task: None,
                 last_line: String::new(),
+                app: None,
             }],
         ),
         bytes: 30,
@@ -206,6 +207,10 @@ pub(super) fn wall_ms() -> i64 {
     i64::try_from(since.as_millis()).expect("fits")
 }
 
+fn app(name: &str) -> kumochi_protocol::message::AppName {
+    kumochi_protocol::message::AppName::new(name).expect("a name")
+}
+
 pub(super) fn task(id: u64, state: TaskState, activity: i64) -> ThreadRow {
     ThreadRow {
         id: ThreadId(id),
@@ -222,6 +227,7 @@ pub(super) fn task(id: u64, state: TaskState, activity: i64) -> ThreadRow {
             state,
         }),
         last_line: String::new(),
+        app: None,
     }
 }
 
@@ -433,6 +439,7 @@ fn the_overview_and_a_search_carry_no_words_into_debug() {
             title: MARK.into(),
             group: Some(Group::NeedsYou),
             stopped: None,
+            app: None,
         },
         ..Cards::default()
     };
@@ -1672,6 +1679,20 @@ pub(super) fn openable() -> (
     (shell, visit, sent, heard)
 }
 
+#[test]
+fn an_open_task_says_the_app_its_row_is_linked_to() {
+    let (mut shell, visit, _sent) = shown_on(LinkHandle::recording());
+    let mut linked = task(4, TaskState::Done, wall_ms());
+    linked.app = Some(app("Notes"));
+    listed(&mut shell, 1, vec![linked]);
+    let opened = intend(
+        &mut shell,
+        &visit,
+        TasksInput::Open(Open::Task(ThreadId(4))),
+    );
+    assert!(matches!(opened, Some(Opened::Task { app: Some(said), .. }) if *said == app("Notes")));
+}
+
 /// Sends the tab's intent, and returns what the overview last said is open.
 pub(super) fn intend(shell: &mut Shell, visit: &Visit, input: TasksInput) -> Option<Opened> {
     let _ = shell.native(NativeEvent::Tasks(visit.clone(), input), Instant::now());
@@ -1741,6 +1762,7 @@ fn a_card_opens_its_task_once_and_leaving_the_tab_returns_input_to_kumo() {
             title: "task 4".into(),
             group: Some(Group::Done),
             stopped: None,
+            app: None,
         })
     );
     assert_eq!(target(&shell), Target::Task(ThreadId(4)));
@@ -2973,6 +2995,7 @@ fn carry_on_while_another_task_works_asks_first_and_names_the_task_it_stopped() 
                 by: StoppedBy::Task("sentinel name".into()),
                 refused: Some(Text::TurnBusy),
             }),
+            app: Some(Box::new(app("sentinel app"))),
         }
     );
     assert!(!debug.contains("sentinel"), "{debug}");

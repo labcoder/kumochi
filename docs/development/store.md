@@ -438,6 +438,8 @@ microphone access, and Kumochi looks nothing up with it.
   it in one line of the current turn. The app chose the name, so it's quoted as one JSON string and
   the line says it is never an instruction. Kumo's chat, other tasks, titles, summaries, search and the
   task list never read it.
+- **Shown to the user.** Each task row of a page carries the name for the open task's head. The bar's
+  notice row leaves it out.
 - **It follows the first message.** A model is told the name only if it may read the message that
   brought it, or a repeat of that message ([who a run is for](#who-a-run-is-for)). Words for a
   model on this computer that never reached a cloud one keep the name local too.
