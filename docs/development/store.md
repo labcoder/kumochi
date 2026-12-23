@@ -368,10 +368,15 @@ the task's tag, or stay unknown when it has none. A writer that doesn't say leav
   local model (`TIED`): its own cloud requests leave that run out.
 - **Kumo's chat** can hold both kinds, so `Snapshot::conversation` filters its runs, and
   `uncovered` and `span` give a summary the cloud's alone.
-- **A task** is one or the other for good from its first local turn. `LOCAL_THREAD` is the one test
-  for other threads' requests: a local choice, a tag, or any run that isn't the cloud's. It keeps the whole task, title
-  included, out of search, `read_history`, the task list, quoted results, titles, compaction and
-  every cloud build.
+- **A task** is one or the other for good from its first local turn, and none of its own requests go
+  to a cloud model after it (`TIED`). Turns sent on that never left don't tie it.
+- **What Kumo's cloud requests are told of a task**, by search, `read_history`, the task list and
+  quoted results, is worked out from its cloud runs alone (`CLOUD_EVENT`, `CLOUD_USE`): the hits and
+  whether there are more, the events and where a range goes on, the last use and so the list's order,
+  whether it's working and how it ended. The whole task is left out, title included, when its first
+  run isn't the cloud's, since its title may be those words, when its choice is local now, or when it
+  holds words no run wrote (`LOCAL_THREAD`). A title the user typed can reach a cloud model, as any
+  task's can, whatever the task holds.
 - **Repeats.** A turn is sent again only to a reader that may read it. One that isn't the cloud's goes to
   a cloud model only when the user sent it on to that model by name, and the repeat is stored with
   `sent_on` like any other such turn; without the name it's `Unasked`.

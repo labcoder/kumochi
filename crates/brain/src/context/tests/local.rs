@@ -722,6 +722,50 @@ fn kumo_never_quotes_a_local_tasks_history() {
     );
 }
 
+/// A Kumo run's history result quotes a task's cloud turns and none of its others, and says no more
+/// follow, even when the local one repeats a cloud one. Mutations: quote every run; let a local
+/// repeat stand for the turn it repeats.
+#[test]
+fn kumo_quotes_only_the_cloud_turns_of_a_mixed_task() {
+    let mut world = world("ctx-mixed-quote");
+    let main = world.main;
+    let (task, _) = world.run(None, "cloud ask", Some("cloud reply"));
+    let asked = world.events(task)[0];
+    let (_, local) = local_run(&mut world, task, "secret ask", Some("secret reply"));
+    world
+        .store
+        .conn_for_tests()
+        .execute(
+            "UPDATE runs SET repeats = ?2, repeat = 'ask_again' WHERE id = ?1",
+            rusqlite::params![
+                i64::try_from(local.0).expect("small"),
+                i64::try_from(asked.0).expect("small")
+            ],
+        )
+        .expect("a repeat");
+    let ids = world.events(task);
+    let (_, kumo_run) = world.run(Some(main), "ask", None);
+    let last = *world.events(main).last().expect("an event");
+    let supplied = Supplied {
+        summary: None,
+        items: history(kumo_run, last, vec![whole(&ids, task)]),
+        ..Supplied::default()
+    };
+    let built = world
+        .build(
+            &snapshot(Origin::Kumo, None),
+            (main, kumo_run),
+            supplied,
+            BOUND,
+        )
+        .expect("built");
+    let quoted = quoted(&built);
+    assert_eq!(quoted[0]["text"], "user: cloud ask\nassistant: cloud reply");
+    assert_eq!(quoted[0]["events"], json!([ids[0].0, ids[1].0]));
+    assert_eq!(quoted[0]["continue_from"], json!(null));
+    assert!(!format!("{:?}", built.request).contains("secret"));
+}
+
 /// A local round is stored only as its calls, each answered once and in order, since that is
 /// the only shape its encoder sends back; anything else writes nothing.
 #[test]

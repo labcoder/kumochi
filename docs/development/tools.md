@@ -32,7 +32,8 @@ the model receives its result only after the store acknowledges that commit.
 `recall::Query` describes word-OR event search, an inclusive event range, or task metadata.
 `Snapshot::select_recall` checks the frozen origin independently of dispatch: Kumo reaches
 live tasks, while a task reaches only itself and cannot list tasks. SQL excludes the main
-conversation, deleting tasks and non-conversation events. Search quotes each word instead of
+conversation, deleting tasks, non-conversation events and every turn that isn't the cloud's
+([who a run is for](store.md#who-a-run-is-for)). Search quotes each word instead of
 executing user FTS syntax, ranks with bm25 and breaks ties by descending event ID. Queries
 are limited to 1,024 UTF-8 bytes and 32 words; control characters and tokenless words fail.
 
@@ -50,8 +51,8 @@ The stored `recall` output contains selectors, not task titles, snippets or sour
   the output says so, and continuation advances beyond it. Replay cannot grow the prefix or
   rediscover continuation after append or rename.
 - Task metadata keeps at most one hundred selected task IDs. It rereads titles, persisted
-  activity, latest outcome and last-use time. Equal shown titles are flagged. A truncated
-  list cannot establish that a title is unique outside its shown entries; select by ID or
+  activity, latest outcome and last-use time, all from the task's cloud runs. Equal shown titles
+  are flagged. A truncated list cannot establish that a title is unique outside its shown entries; select by ID or
   ask for clarification. There is no paging or archive option.
 
 Native result replay dereferences these selectors inside the same snapshot as the rest of
