@@ -116,9 +116,11 @@ fn shape_contour(shape: &Shape, rect: Rect) -> Arc<[Vec2]> {
 }
 
 /// Whether `label` lies whole inside `contour`: no edge enters it, and its center has a winding,
-/// which then is all of the label's.
+/// which then is all of the label's. A wrapped label may reach the outline exactly, so a 64th of a
+/// pixel on each side absorbs rounding.
 fn covers(contour: &[Vec2], label: Rect) -> bool {
-    let (center, half) = (label.center(), label.size * 0.5);
+    let center = label.center();
+    let half = label.size * 0.5 - Vec2::new(0.015_625, 0.015_625);
     let mut winding = 0;
     for (a, b) in contour.iter().zip(contour.iter().cycle().skip(1)) {
         let (a, b) = (*a - center, *b - center);

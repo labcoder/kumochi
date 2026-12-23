@@ -189,6 +189,7 @@ fn only_words_on_their_item_s_own_solid_fill_keep_an_ink_apart_from_a_colour_tra
         {"edge":{"id":"e","in":"g","from":"a","to":"b","label":"arrow"}},
         {"shape":{"id":"f","kind":"rect","box":[0,0,80,40],"fill":"blue","label":"filled"}},
         {"shape":{"id":"o","kind":"rect","box":[0,50,80,40],"label":"outline"}},
+        {"shape":{"id":"u","kind":"rect","box":[10.2,0,80,80],"width":0,"fill":"blue","label":"wall to wall"}},
         {"shape":{"id":"k","kind":"circle","box":[90,0,60,60],"fill":"blue","label":"round"}},
         {"shape":{"id":"l","kind":"polygon","fill":"blue","label":"cutout",
             "points":[[0,0],[240,0],[240,40],[40,40],[40,240],[0,240]]}},
@@ -239,7 +240,15 @@ fn only_words_on_their_item_s_own_solid_fill_keep_an_ink_apart_from_a_colour_tra
         assert_eq!(
             filled,
             [
-                "box", "callout", "clear", "column", "diamond", "filled", "round", "sub"
+                "box",
+                "callout",
+                "clear",
+                "column",
+                "diamond",
+                "filled",
+                "round",
+                "sub",
+                "wall to wall"
             ]
         );
         assert_eq!(
