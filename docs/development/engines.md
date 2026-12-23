@@ -1165,6 +1165,8 @@ sequenceDiagram
   - Any other answer isn't counted: a 404 only says the name is unknown, and a 429 or 503 says nothing
     of it. By its source an Ollama as old as 0.5.0 answers 404, so it still shows Ready and then fails
     each turn.
+  - Accepted limit: another server with an old version and the same greeting that answers 500 there for
+    a reason of its own is called an old Ollama too, until a check it answers otherwise.
   - Anything but three numbers, a development build's `0.0.0`, and a server that refuses the path or
     doesn't answer it all count as new enough.
 - **The list Settings picks from.** `SettingsOp::ListLocalModels(address)` reads `/v1/models` and then
