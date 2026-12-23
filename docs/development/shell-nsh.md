@@ -2605,8 +2605,9 @@ screen, which is always so while `TYPED_SCREEN` is off.
 - **Custody.** Each press carries the source it was made at, never the words a native submit
   reported, so custody refuses a stale press, and a write applies only while the field is still
   at its `if_at`. A sent press's clear follows what the field's edits since made of the sent
-  words (custody.md, "The write handshake"): it keeps a draft that replaced them whole and takes
-  them off one that only added after them. Words that
+  words (custody.md, "The write handshake"): it keeps a draft that replaced them whole, takes
+  them off one that only added after them, and keeps every word after an edit that didn't say
+  what it replaced. Words that
   come home show in an untouched box, or else as the slot's "Not sent" item with Restore.
 - **Writes reach the field.** The field, and a Needs you card's reply field, show
   `BoxEditor::value`: the draft, stamped with how many writes changed it. Each such write sends
