@@ -66,6 +66,8 @@ struct Desk<H: Hosts> {
     /// Something may still take a press where he sat.
     gripped: bool,
     dock: [bool; 2],
+    /// The window he just landed on and that seat's revision, until its app's name is looked up.
+    unnamed: Option<(HostId, u64)>,
 }
 
 impl<H: Hosts> Desk<H> {
@@ -78,6 +80,7 @@ impl<H: Hosts> Desk<H> {
             down: false,
             gripped: false,
             dock: [false; 2],
+            unnamed: None,
         }
     }
 
@@ -148,6 +151,9 @@ impl<H: Hosts> Desk<H> {
             PullInput::Up(at) => {
                 let lifted = self.perch.has_lifted(stamp);
                 let landed = self.perch.released(stamp, at).filter(|_| self.stand());
+                self.unnamed = landed
+                    .and(self.perch.host())
+                    .map(|host| (host, self.perch.revision()));
                 if landed.is_none() {
                     self.perch.call_home();
                 }
@@ -339,6 +345,22 @@ impl Hosts for System {
     }
 }
 
+/// Finds the name of the app `host` belongs to, off this thread, and tells the pump it for the seat
+/// that began at `seat`.
+fn name_app(host: HostId, seat: u64) {
+    let Some(natives) = Os::natives() else { return };
+    // With no thread to look on there is no name, and so no link.
+    drop(
+        std::thread::Builder::new()
+            .name("kumochi-app-name".into())
+            .spawn(move || {
+                if let Some(app) = host::app_name(host) {
+                    drop(natives.try_send(NativeEvent::KumoApp(seat, app)));
+                }
+            }),
+    );
+}
+
 thread_local! {
     static DESK: RefCell<Desk<System>> = RefCell::new(Desk::new(System, Notices::default()));
     /// What was asked and nobody has served yet: a native call can hear more from inside itself.
@@ -415,9 +437,14 @@ fn settle() {
                 None if desk.perch.waiting() => desk.look(now()),
                 None => return,
             };
+            let unnamed = desk.unnamed.take();
             drop(desk);
             for event in told.into_iter().flatten() {
                 Os::tell(event);
+            }
+            // After the landing, which has to reach the pump before the name found for it.
+            if let Some((host, seat)) = unnamed {
+                name_app(host, seat);
             }
         }
     });

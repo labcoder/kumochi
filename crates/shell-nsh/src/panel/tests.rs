@@ -270,6 +270,53 @@ impl Component for StartingPanel {
     }
 }
 
+/// A panel that lands on New, which the pump shows by then.
+struct LandingPanel;
+
+impl Component for LandingPanel {
+    type Props = ();
+    type Event = NoEvent;
+
+    fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+        use crate::platform::shell::chat::tasks::{Cards, Opened};
+        let (send, _reports) = async_channel::unbounded();
+        let state = ViewState::new();
+        state.show_tasks(Cards {
+            list: kumochi_shell_core::tasks::List::Ready,
+            open: Opened::New,
+            ..Cards::default()
+        });
+        let panel = Panel::make(send, Owner::current(), None, None, None, state);
+        panel.window_life.set(Some(1));
+        let field = element_ref();
+        panel.field.set(Some(field));
+        let now = Instant::now();
+        let (_arrival, _stopped) = panel.begin_with_lease(1, now, None, Some(Landing::NewTask));
+        let bodies = panel.bodies(1, field);
+        panel.finish(1, TypingEvent::Activated(1), now);
+        bodies
+    }
+}
+
+/// Mutation: land as a press on the Tasks tab does, which leaves the keyboard on the tabs.
+#[test]
+fn a_panel_that_lands_on_a_new_task_gives_its_box_the_focus() {
+    let (mut core, mut items) = mount::<LandingPanel>();
+    items.extend(turn(&mut core));
+    items.extend(next_frame(&mut core));
+    let focused: Vec<_> = items
+        .iter()
+        .filter_map(|item| match item {
+            MountItem::Command {
+                id,
+                command: Command::Focus,
+            } => Some(*id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(focused, [labelled(&items, "Start a task")]);
+}
+
 #[test]
 fn new_task_hands_the_box_the_focus_once_it_shows() {
     let (mut core, mut items) = mount::<StartingPanel>();
@@ -2534,7 +2581,8 @@ fn redock_steps(
                             .is_some()
                     );
                     opening += 1;
-                    (_, _stopped) = panel.begin_with_lease(opening, now, None, tab);
+                    (_, _stopped) =
+                        panel.begin_with_lease(opening, now, None, tab.map(Landing::Tab));
                 }
                 Redock::Admit => panel.finish(opening, TypingEvent::Activated(opening), now),
                 Redock::ShowRecovery => {

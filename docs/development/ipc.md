@@ -1104,8 +1104,9 @@ replaces the first, and a hold that ends takes it along. A hold for an open task
 takes a name only once it has admitted the hold. The shell can't send one with words sooner, because the
 microphone starts after that.
 
-Kumochi's shell sends both for a linked New draft ([custody](custody.md#a-new-tasks-link)), and nothing
-links one yet.
+Kumochi's shell sends both for a linked New draft ([custody](custody.md#a-new-tasks-link)).
+Only a double tap while Kumo sits on an app links one, and he can't be dropped on one while
+`PULL_ENABLED` is off.
 
 ### Repeating a message
 

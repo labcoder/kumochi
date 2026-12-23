@@ -3941,3 +3941,97 @@ fn leaving_the_tasks_panel_schedules_the_chat_request_in_the_same_settle() {
     });
     assert!(read, "the returned chat is read in this settle");
 }
+
+/// Drops Kumo on an app as the seat `revision`, off any other, and finds its name to be `app`.
+fn drop_kumo(shell: &mut Shell, revision: u64, app: Option<&str>) {
+    use crate::platform::shell::pointer::PullInput;
+    use crate::platform::shell::{pull, seat::Perched};
+    use kumochi_shell_core::presence::geometry::{Position, peek::Visibility};
+
+    let now = Instant::now();
+    let peek = crate::platform::shell::DockGeometry::new(
+        Position::Center,
+        [0, 0, 800, 600],
+        1.0,
+        Some(Visibility::Open),
+    );
+    shell.native(NativeEvent::Perched(None), now);
+    shell.pulls = pull::KumoPull::enabled();
+    shell.pulls.placed(peek, now);
+    assert!(
+        shell
+            .pulls
+            .grab(revision, pull::Origin::Dock, [400, 60], now)
+    );
+    let body = kumochi_shell_core::presence::kumo::Body {
+        floor: [300.0, 200.0],
+        width: 32.0,
+    };
+    let landed = PullInput::Landed(Perched { revision, body });
+    shell.native(NativeEvent::Pull(revision, landed), now);
+    if let Some(app) = app {
+        let app = kumochi_protocol::message::AppName::new(app).expect("a name");
+        shell.native(NativeEvent::KumoApp(revision, app), now);
+    }
+    owed(shell);
+}
+
+/// Mutations: open Kumo's chat; link before the panel is asked for; keep an older app's link; let one
+/// drop start two tasks.
+#[test]
+fn a_double_tap_while_kumo_sits_on_an_app_opens_a_new_task_linked_to_it_once() {
+    let (mut shell, visit, _sent) = shown_on(LinkHandle::recording());
+    let now = Instant::now();
+    let tap = |shell: &mut Shell| {
+        let keys = NativeEvent::Keys {
+            stamp: 1,
+            effect: KeyEffect::OpenInput,
+        };
+        assert!(shell.native(keys, now).is_none());
+        owed(shell)
+    };
+    let close = |shell: &mut Shell, visit: &Visit, opening| {
+        shell.native(NativeEvent::Tasks(visit.clone(), TasksInput::Leave), now);
+        shell.native(NativeEvent::Typing(TypingEvent::Escape(opening)), now);
+        shell.chat_settle(now);
+        owed(shell);
+    };
+    let arrive = |shell: &mut Shell, opening| {
+        active(shell, opening);
+        let visit = Visit::new(Host::Panel(opening));
+        let enter = TasksInput::Enter(String::new());
+        shell.native(NativeEvent::Tasks(visit.clone(), enter), now);
+        shell.native(
+            NativeEvent::Chat(visit.clone(), crate::platform::shell::chat::Input::Enter),
+            now,
+        );
+        shell.chat_settle(now);
+        let shown = shell.composer_for_tests().expect("the box shows");
+        assert!(matches!(shown.slot, Some((SlotKey::New(_), _))));
+        (visit, shown.app.map(String::from))
+    };
+    close(&mut shell, &visit, 1);
+
+    drop_kumo(&mut shell, 4, Some("Notes"));
+    shell.native(NativeEvent::Fullscreen(Primary::Fullscreen), now);
+    assert_eq!(tap(&mut shell), Vec::<String>::new(), "nothing opens");
+    shell.native(NativeEvent::Fullscreen(Primary::Clear), now);
+    owed(&mut shell);
+    assert_eq!(
+        tap(&mut shell),
+        ["NewTask { opening: 2, position: Center, shortcut: None }"]
+    );
+    let (visit, app) = arrive(&mut shell, 2);
+    assert_eq!(app.as_deref(), Some("Notes"));
+    close(&mut shell, &visit, 2);
+    assert_eq!(tap(&mut shell), ["Open { opening: 3, position: Center }"]);
+    shell.native(NativeEvent::Typing(TypingEvent::Escape(3)), now);
+    shell.native(NativeEvent::Typing(TypingEvent::Refused(3)), now);
+
+    drop_kumo(&mut shell, 9, None);
+    assert_eq!(
+        tap(&mut shell),
+        ["NewTask { opening: 4, position: Center, shortcut: None }"]
+    );
+    assert_eq!(arrive(&mut shell, 4).1, None, "no name, and not Notes");
+}

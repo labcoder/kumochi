@@ -622,9 +622,11 @@ Only `Surfaces` asks for a hide, and the hide names its opening.
 - **Requests to type.** Only a click inside the open peek, the shortcut's double tap, the tray's
   icon or Open command and the window's "Back to the dock" make one; a hover, a tap or click on the bar, voice and
   every report never do. While a window exists, minimized or not, every request but "Back to the
-  dock" shows that window on the asked tab instead. The double tap does nothing under a
-  fullscreen app; an unknown fullscreen state counts as clear. Esc restores the previous app
-  only for a peek click or a double tap, never for a tray ask.
+  dock" shows that window on the asked tab instead. A double tap while Kumo sits on an app
+  (`SeatedDoubleTap`) asks for the New task box, with the keyboard in it
+  ([kumo](kumo.md#the-seat)). The double tap does nothing under a fullscreen app; an unknown
+  fullscreen state counts as clear. Esc restores the previous app only for a peek click or a
+  double tap, never for a tray ask.
 - **Leaving.** A departure to another app closes the panel only after its activation. The tray's
   icon closes a wanted panel, and a tray click within 250 ms of a departure's close is that same
   gesture and does nothing. A fullscreen report closes the docked panel itself and leaves the

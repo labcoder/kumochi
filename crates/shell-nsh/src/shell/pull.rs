@@ -7,6 +7,7 @@ use std::fmt;
 use std::rc::{Rc, Weak};
 use std::time::Instant;
 
+use kumochi_protocol::message::AppName;
 use kumochi_shell_core::presence::kumo::{Body, HELD_WIDTH, Lift, Motion, PEEK_WIDTH, PERCH_WIDTH};
 
 use super::DockGeometry;
@@ -68,6 +69,8 @@ struct State {
     dock: Cell<Option<DockGeometry>>,
     live: Cell<Option<Live>>,
     seat: Cell<Option<Perched>>,
+    /// The seat his last drop began and its app's name once found, until a new task takes it.
+    dropped: RefCell<Option<(u64, Option<AppName>)>>,
     offer: Cell<Option<Offer>>,
     /// The pointer moved him since the last sample.
     moved: Cell<bool>,
@@ -108,6 +111,7 @@ impl KumoPull {
             dock: Cell::new(None),
             live: Cell::new(None),
             seat: Cell::new(None),
+            dropped: RefCell::new(None),
             offer: Cell::new(None),
             moved: Cell::new(false),
             framing: Cell::new(false),
@@ -185,6 +189,7 @@ impl KumoPull {
         self.0.offer.set(None);
         if let PullInput::Landed(seat) = input {
             self.0.seat.set(Some(seat));
+            self.0.dropped.replace(Some((seat.revision, None)));
             live.origin = Origin::App(seat);
             live.lift.return_to(seat.body, now);
             self.show(Some(live));
@@ -216,6 +221,9 @@ impl KumoPull {
     // the settle along if a desk shows the jump.
     pub(crate) fn perched(&self, seat: Option<Perched>, now: Instant) {
         let was = self.0.seat.replace(seat);
+        if seat.is_none() {
+            self.0.dropped.take();
+        }
         if self.held().is_some() || (seat, was) == (None, None) {
             return;
         }
@@ -229,6 +237,25 @@ impl KumoPull {
             })
         });
         self.show(leaving);
+    }
+
+    /// The app under the seat that began at `seat` is `app`. One found for an older seat is dropped.
+    pub(crate) fn named(&self, seat: u64, app: AppName) {
+        if let Some((began, name)) = &mut *self.0.dropped.borrow_mut()
+            && *began == seat
+        {
+            *name = Some(app);
+        }
+    }
+
+    /// Whether he sits where he was dropped and no new task was started from there yet.
+    pub(crate) fn dropped(&self) -> bool {
+        self.held().is_none() && self.0.dropped.borrow().is_some()
+    }
+
+    /// A new task starts from his seat: its app's name, if one was found. A drop starts one task.
+    pub(super) fn take_dropped(&self) -> Option<AppName> {
+        self.0.dropped.take()?.1
     }
 
     /// Follows the dock as confirmed: a body on its way to a peek that moved or closed goes to
@@ -309,6 +336,7 @@ impl KumoPull {
 
     /// Drops the pull, the seat and his picture.
     pub(super) fn cancel(&self) {
+        self.0.dropped.take();
         if self.0.seat.take().is_some() || self.0.live.get().is_some() {
             self.show(None);
         }
@@ -658,6 +686,41 @@ mod tests {
         assert!(!pulls.away());
         pulls.perched(None, home);
         assert_eq!(pulls.sample(home, FULL), (None, false));
+    }
+
+    /// Mutations: take a name found for an older seat; keep one past its seat; start a task from
+    /// him in the hand, or a second one from the same drop.
+    #[test]
+    fn a_drop_starts_one_task_named_for_its_own_seat() {
+        let now = Instant::now();
+        let app = |name| AppName::new(name).expect("a name");
+        let pulls = pulled(now);
+        assert!(!pulls.dropped());
+        pulls.step(PullInput::Landed(seat(4, 500.0)), now);
+        pulls.named(3, app("Mail"));
+        pulls.named(4, app("Notes"));
+        pulls.perched(Some(seat(6, 560.0)), now);
+        assert!(pulls.dropped());
+
+        assert!(pulls.grab(8, Origin::App(seat(6, 560.0)), [560, 290], now));
+        assert!(!pulls.dropped(), "in the hand");
+        pulls.step(PullInput::Escaped, now);
+        assert!(pulls.dropped(), "given back");
+        assert_eq!(pulls.take_dropped(), Some(app("Notes")));
+        assert!(!pulls.dropped());
+        pulls.named(4, app("Notes"));
+        assert_eq!(pulls.take_dropped(), None);
+
+        for over in [
+            |pulls: &KumoPull, now| pulls.perched(None, now),
+            |pulls: &KumoPull, _| pulls.cancel(),
+        ] {
+            let pulls = pulled(now);
+            pulls.step(PullInput::Landed(seat(4, 500.0)), now);
+            pulls.named(4, app("Notes"));
+            over(&pulls, now);
+            assert!(!pulls.dropped());
+        }
     }
 
     /// Mutation: fly him home in the units of a scale the dock no longer has.

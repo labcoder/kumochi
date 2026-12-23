@@ -295,6 +295,12 @@ sequenceDiagram
 - **The end.** The host closing or being minimized, a title bar too small for him, and the dock
   opening its peek or its panel each end the seat (`Perched(None)`). He flies home from where he
   is, above every window again.
+- **A new task from there.** The first double tap after a drop opens New task instead of Kumo's
+  chat, its box [linked](custody.md#a-new-tasks-link) to the app he sits on. Once he has landed,
+  `seat::name_app` looks the app's name up on a thread of its own, and `KumoPull` takes it only for
+  the seat that drop began. With no name by the double tap the box has no link. One drop starts one
+  task, so the next double tap opens his chat, and so does one with him in the hand. A host that is
+  covered or on another space still counts, since he keeps that seat.
 - **Another scale.** His window keeps the dock's scale it opened at, which on the Mac is also the
   unit of every place on the desktop. When the dock's scale changes, the seat ends and he is on the
   dock at once, with no flight.

@@ -253,6 +253,10 @@ impl crate::platform::Dock for super::Mac {
         super::binding::tell(event);
     }
 
+    fn natives() -> Option<Sender<NativeEvent>> {
+        super::binding::natives()
+    }
+
     fn offer(id: Option<u64>) -> Option<bool> {
         Some(offer(id))
     }

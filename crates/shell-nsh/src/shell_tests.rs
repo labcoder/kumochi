@@ -4696,3 +4696,55 @@ fn a_chat_reply_shows_its_mood_until_its_done_window_or_anything_that_ends_it() 
     shell.apply(settings_at(2, DockPosition::Center));
     assert_eq!(shown(&shell), None, "the old pair's mood doesn't come back");
 }
+
+/// Mutations: open outside the lease; keep a drop once Kumochi's own window took it.
+#[test]
+fn a_seated_double_tap_keeps_its_lease_and_uses_the_drop_in_an_open_window_too() {
+    let chord = kumochi_protocol::message::ShortcutChord::new(1, Some(6)).unwrap();
+    let now = Instant::now();
+    let mut shell = pullable(LinkHandle::detached(), now);
+    shell.apply(LinkEvent::Connected(session(1)));
+    let mut settings = settings_at(1, DockPosition::TopCenter);
+    let LinkEvent::Settings { view, .. } = &mut settings else {
+        unreachable!()
+    };
+    view.shortcut = ShortcutView::Custom(chord);
+    shell.apply(settings);
+    let serial = shell.shortcut.route.serial;
+    let _ratchet = crate::platform::shortcut::tests::Ratchet::at(serial, 9);
+    crate::platform::shortcut::CLOSED_THROUGH.store(0, std::sync::atomic::Ordering::SeqCst);
+    let checked = ShortcutEvent::Checked(serial, Listener::Ready);
+    shell.native(NativeEvent::Shortcut(checked), now);
+    press_kumo(&mut shell, 7, pull::Origin::Dock, now);
+    shell.native(NativeEvent::Pull(7, pointer::PullInput::Landed(SEAT)), now);
+    shell.owed.clear();
+    let open = KeyEffect::CheckedOpen(ShortcutLease { serial, epoch: 9 });
+    keyed(&mut shell, 1, open);
+    assert!(shell.owed.iter().any(|owed| matches!(
+        owed,
+        Owed::Next(Next::Typing(TypingAsk::NewTask {
+            shortcut: Some(_),
+            ..
+        }))
+    )));
+
+    let mut shell = pullable(LinkHandle::detached(), now);
+    assert!(shell.apply(LinkEvent::Connected(session(1))).is_some());
+    profile(&mut shell, 1);
+    shell.native(NativeEvent::Picked(Pick::Window(Tab::Chat)), now);
+    let generation = shell.popout().expect("asked").generation;
+    shell.window_event(WindowEvent::Report(generation, WindowReport::Shown), now);
+    press_kumo(&mut shell, 7, pull::Origin::Dock, now);
+    shell.pulls.step(pointer::PullInput::Landed(SEAT), now);
+    for landing in [Landing::NewTask, Landing::Tab(Tab::Chat)] {
+        shell.owed.clear();
+        keyed(&mut shell, 1, KeyEffect::OpenInput);
+        assert!(
+            shell.owed.iter().any(|owed| matches!(
+                owed,
+                Owed::Next(Next::Window(WindowAsk::Show { landing: shown, .. })) if *shown == landing
+            )),
+            "{landing:?}"
+        );
+    }
+}
