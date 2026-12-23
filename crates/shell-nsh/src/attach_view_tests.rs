@@ -13,8 +13,12 @@ use crate::platform::TextEngine;
 use crate::platform::shell::chat::attach::ImageShown;
 use crate::platform::shell::chat::compose::Trailing;
 use crate::platform::shell::chat::pick::ChipShown;
+use crate::platform::shell::chat::screen_send::ScreenInput;
 use crate::platform::typing_view::{BoxEvents, field};
 use crate::ui::theme::tokens;
+
+#[path = "screen_view_tests.rs"]
+mod screen;
 
 const NOT_READY: Press = Press::Kept(Text::AttachNotReady);
 
@@ -23,6 +27,7 @@ thread_local! {
     static DRAFT: Cell<&'static str> = const { Cell::new("") };
     static REFUSED: Cell<Option<Text>> = const { Cell::new(None) };
     static ASKED: RefCell<Vec<AttachInput>> = const { RefCell::new(Vec::new()) };
+    static SCREENED: RefCell<Vec<ScreenInput>> = const { RefCell::new(Vec::new()) };
     static STEPS: RefCell<Option<async_channel::Sender<Step>>> = const { RefCell::new(None) };
 }
 
@@ -48,10 +53,10 @@ impl Component for Boxed {
                 step(state.composer, state.presses);
             }
         });
-        let compose = |input| {
-            if let compose::Input::Attach(asked) = input {
-                ASKED.with_borrow_mut(|all| all.push(asked));
-            }
+        let compose = |input| match input {
+            compose::Input::Attach(asked) => ASKED.with_borrow_mut(|all| all.push(asked)),
+            compose::Input::Screen(asked) => SCREENED.with_borrow_mut(|all| all.push(asked)),
+            _ => {}
         };
         let events = BoxEvents {
             changed: |_: &str| {},
@@ -75,6 +80,7 @@ impl Mounted {
 
     fn sized(shown: Composer, draft: &'static str, [w, h]: [f32; 2], font_scale: f32) -> Self {
         ASKED.with_borrow_mut(Vec::clear);
+        SCREENED.with_borrow_mut(Vec::clear);
         SHOWN.set(shown);
         DRAFT.set(draft);
         let window = Extent::new(Points(w), Points(h));
@@ -164,14 +170,7 @@ impl Mounted {
 
     /// The button whose words, and so whose name, are `words`.
     fn button_reading(&self, words: &str) -> Option<NodeId> {
-        let text = self.items.iter().rev().find_map(|item| match item {
-            MountItem::Text { id, text, .. }
-                if text.text == words && self.core.measure(*id).is_some() =>
-            {
-                Some(*id)
-            }
-            _ => None,
-        })?;
+        let text = self.text_of(words)?;
         let mut path = Vec::new();
         self.core.key_path(text, &mut path);
         path.into_iter().find(|node| {
@@ -217,22 +216,43 @@ impl Mounted {
     }
 
     fn reads(&self, words: &str) -> bool {
-        self.items.iter().any(|item| {
-            matches!(item, MountItem::Text { id, text, .. }
-                if text.text == words && self.core.measure(*id).is_some())
+        self.text_of(words).is_some()
+    }
+
+    /// The text that reads `words`.
+    fn text_of(&self, words: &str) -> Option<NodeId> {
+        self.items.iter().rev().find_map(|item| match item {
+            MountItem::Text { id, text, .. }
+                if text.text == words && self.core.measure(*id).is_some() =>
+            {
+                Some(*id)
+            }
+            _ => None,
         })
+    }
+
+    /// How many times the box asked the platform for the focus.
+    fn focuses(&self) -> usize {
+        let focus = nsh_core::Command::Focus;
+        (self.items.iter())
+            .filter(|item| matches!(item, MountItem::Command { command, .. } if *command == focus))
+            .count()
     }
 
     fn press(&mut self, name: &str) -> Vec<AttachInput> {
         let id = (self.named(name).or_else(|| self.button_reading(name)))
             .unwrap_or_else(|| panic!("no {name:?}"));
+        self.press_on(id);
+        ASKED.take()
+    }
+
+    fn press_on(&mut self, id: NodeId) {
         self.core.component_event(
             id,
             EventKind::Press,
             &EventPayload::Press(PressEvent::default()),
         );
         self.settle();
-        ASKED.take()
     }
 }
 
@@ -585,20 +605,14 @@ fn a_press_names_the_image_it_was_drawn_for() {
 fn the_field_takes_the_focus_as_the_file_window_closes() {
     let idle = || shown(None, None, Press::Plain);
     let mut mounted = Mounted::new(Some(idle()), "look");
-    let focuses = |mounted: &Mounted| {
-        let focus = nsh_core::Command::Focus;
-        (mounted.items.iter())
-            .filter(|item| matches!(item, MountItem::Command { command, .. } if *command == focus))
-            .count()
-    };
-    let before = focuses(&mounted);
+    let before = mounted.focuses();
     mounted.show(ImageShown {
         picking: true,
         ..idle()
     });
-    assert_eq!(focuses(&mounted), before);
+    assert_eq!(mounted.focuses(), before);
     mounted.show(idle());
     mounted.core.run_frame(nsh_core::time::now());
     mounted.settle();
-    assert_eq!(focuses(&mounted), before + 1);
+    assert_eq!(mounted.focuses(), before + 1);
 }

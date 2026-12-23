@@ -1,0 +1,185 @@
+use kumochi_protocol::message::NoticeRevision;
+use kumochi_shell_core::presence::typing::ScreenCheck;
+
+use super::*;
+use crate::platform::shell::chat::screen_send::{ScreenShown, ScreenWhy};
+
+const OFFERED: ScreenCheck = ScreenCheck {
+    target: 1,
+    clears: 2,
+    pair: 3,
+    choice: 4,
+    notice: NoticeRevision::FIRST,
+};
+
+fn boxed(
+    offer: Result<ScreenCheck, ScreenWhy>,
+    included: Option<ScreenCheck>,
+    gone: Option<Text>,
+) -> Composer {
+    Composer {
+        screen: Some(ScreenShown {
+            offer,
+            included,
+            gone,
+        }),
+        ..composer(Some(shown(None, None, Press::Plain)))
+    }
+}
+
+fn mounted(composer: Composer) -> Mounted {
+    Mounted::sized(composer, "look", [520.0, 600.0], 1.0)
+}
+
+/// Mutations: leave the reason out of the name; let an off button be pressed; turn it off while
+/// the screen is included; leave the model out of what the chip says; drop the line.
+#[test]
+fn the_screen_button_says_what_it_does_or_why_not_and_its_row_what_goes() {
+    let strings = catalog();
+    let goes = "When you send this message, one screenshot of your screen goes to Luna with it.";
+    let removed = strings.get(Text::TypedScreenRemoved);
+    let (include, leave) = (Text::TypedScreenInclude, Text::TypedScreenRemove);
+    let (not_ready, ticked) = (Err(ScreenWhy::NotReady), Some(OFFERED));
+    for (offer, included, gone, name, off) in [
+        (Ok(OFFERED), None, None, include, false),
+        (
+            Err(ScreenWhy::Model),
+            None,
+            None,
+            Text::TypedScreenModel,
+            true,
+        ),
+        (not_ready, None, None, Text::TypedScreenNotReady, true),
+        (
+            Err(ScreenWhy::Setting),
+            None,
+            None,
+            Text::TypedScreenSetting,
+            true,
+        ),
+        (
+            Err(ScreenWhy::Window),
+            None,
+            None,
+            Text::TypedScreenWindow,
+            true,
+        ),
+        (
+            Err(ScreenWhy::Image),
+            None,
+            None,
+            Text::TypedScreenImage,
+            true,
+        ),
+        (Ok(OFFERED), ticked, None, leave, false),
+        (not_ready, ticked, None, leave, false),
+        (
+            Ok(OFFERED),
+            None,
+            Some(Text::TypedScreenRemoved),
+            include,
+            false,
+        ),
+    ] {
+        let state = format!("{offer:?} {included:?} {gone:?}");
+        let mut mounted = mounted(boxed(offer, included, gone));
+        assert_eq!(mounted.off(&strings.get(name)), off, "{state}");
+        assert_eq!(mounted.named(goes).is_some(), included.is_some(), "{state}");
+        assert_eq!(mounted.reads(&removed), gone.is_some(), "{state}");
+        mounted.press(&strings.get(name));
+        let asked = match (included, offer) {
+            (Some(_), _) => vec![ScreenInput::Remove],
+            (None, Ok(check)) => vec![ScreenInput::Include(check)],
+            (None, Err(_)) => Vec::new(),
+        };
+        assert_eq!(SCREENED.take(), asked, "{state}");
+    }
+}
+
+/// Mutations: draw the button whatever the pump offers; keep the row's height without a line.
+#[test]
+fn no_screen_shows_where_typed_messages_cannot_include_it() {
+    let mounted = mounted(composer(None));
+    assert_eq!(
+        mounted.named(&catalog().get(Text::TypedScreenInclude)),
+        None
+    );
+    assert!(!mounted.reads(&catalog().get(Text::TypedScreenChip)));
+}
+
+/// Mutations: leave the focus on the pressed button; leave the chip's button without its ask.
+#[test]
+fn the_chips_button_takes_the_screen_off_and_the_field_gets_the_focus() {
+    let mut mounted = mounted(boxed(Ok(OFFERED), Some(OFFERED), None));
+    let leave = catalog().get(Text::TypedScreenRemove);
+    let both = mounted.all_named(&leave);
+    let chip = both.iter().copied().min_by(|a, b| {
+        let [a, b] = [a, b].map(|id| mounted.edges(*id)[1]);
+        a.total_cmp(&b)
+    });
+    assert_eq!(both.len(), 2, "the button and the chip's");
+    let before = mounted.focuses();
+    mounted.press_on(chip.expect("the chip's"));
+    assert_eq!(SCREENED.take(), [ScreenInput::Remove]);
+    assert_eq!(mounted.focuses(), before + 1);
+}
+
+/// Both buttons, the model, Send and the row above keep apart in the smallest dock with large text.
+/// Mutations: leave the row out of the card's least height; let the model's name take the row.
+#[test]
+fn the_screen_keeps_every_control_whole_in_a_narrow_box() {
+    let strings = catalog();
+    let model = "A model with a very long name that a connection lists in full, preview";
+    let gone = Some(Text::TypedScreenRemoved);
+    for (included, gone, font_scale, height) in [
+        (Some(OFFERED), None, 1.0, 150.0),
+        (Some(OFFERED), None, 1.5, 180.0),
+        (Some(OFFERED), None, 2.25, 220.0),
+        (None, gone, 1.0, 200.0),
+        (None, gone, 2.25, 420.0),
+    ] {
+        let state = format!("{included:?} {gone:?} at {font_scale}");
+        let shown = Composer {
+            chip: ChipShown {
+                model: ModelShown::Model {
+                    name: model.into(),
+                    effort: None,
+                },
+                ..ChipShown::default()
+            },
+            ..boxed(Ok(OFFERED), included, gone)
+        };
+        let mounted = Mounted::sized(shown, "look", [360.0, height], font_scale);
+        let lowest = |name: &str| {
+            let all = mounted
+                .all_named(name)
+                .into_iter()
+                .map(|id| mounted.edges(id));
+            all.max_by(|a, b| a[1].total_cmp(&b[1]))
+                .unwrap_or_else(|| panic!("{state}: no {name:?}"))
+        };
+        let screen = lowest(&strings.get(match included {
+            Some(_) => Text::TypedScreenRemove,
+            None => Text::TypedScreenInclude,
+        }));
+        let picture = lowest(&strings.get(Text::AttachOpen));
+        let (chip, send) = (lowest(model), lowest(&strings.get(Text::MessageSend)));
+        let field = (mounted.items.iter())
+            .find_map(|item| match item {
+                MountItem::Input { id, .. } => Some(mounted.edges(*id)),
+                _ => None,
+            })
+            .expect("the field");
+        let row = mounted.text_of(&strings.get(match included {
+            Some(_) => Text::TypedScreenChip,
+            None => Text::TypedScreenRemoved,
+        }));
+        let row = mounted.edges(row.expect("the row's words"));
+        let state = format!("{state}: {row:?} {field:?} {picture:?} {screen:?} {chip:?} {send:?}");
+        assert!(row[2] <= field[2] && row[3] <= field[1], "{state}");
+        assert!(field[3] <= screen[1], "{state}");
+        assert!(picture[2] <= screen[0] && screen[2] <= chip[0], "{state}");
+        assert!(chip[2] <= send[0] && chip[2] - chip[0] > 60.0, "{state}");
+        assert!(send[2] <= field[2] && send[3] < height, "{state}");
+    }
+}

@@ -6,6 +6,7 @@ use std::rc::Rc;
 
 use crate::platform::attach_view::{Attaching, image_row, picture_button, send_off};
 use crate::platform::box_editor::{BoxEditor, Phase, answers};
+use crate::platform::screen_view::screen_button;
 use crate::platform::shell::chat::compose::{self, Composer, Said, Trailing, kept_line};
 use crate::ui::{
     button::{COMPACT_ICON, Kind, action_button, compact},
@@ -529,7 +530,7 @@ pub(crate) struct BoxState {
 }
 
 impl BoxState {
-    /// The box's least height: its image's row, a line of words and row two.
+    /// The box's least height: its picture's row, a line of words and row two.
     fn composer_min(&self) -> Points {
         self.image_height.get() + field_min() + px(ACTION_HEIGHT + ACTION_GAP_MIN + 2.0)
     }
@@ -1153,7 +1154,8 @@ fn send_row(
                 .flex_row()
                 .items_center()
                 .gap(px(4.0))
-                .child(picture_button(attaching))
+                .child(picture_button(attaching.clone()))
+                .child(screen_button(&attaching))
                 .child(picker::model_chip(
                     computed(move || composer.with(|c| c.chip.clone())),
                     move || admitted.get(),
