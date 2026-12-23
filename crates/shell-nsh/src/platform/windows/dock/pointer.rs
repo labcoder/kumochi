@@ -24,7 +24,7 @@ use super::super::keys::{DragEscape, EscapeLease, escape_lease};
 use super::{KeysUi, Preview, binding};
 use crate::platform::shell::pointer::{Dragged, Left, PeekPointer, PullInput};
 use crate::platform::shell::pull::Origin;
-use crate::platform::shell::seat;
+use crate::platform::shell::seat::{self, Perched};
 use crate::platform::shell::{DockGeometry, NativeEvent};
 
 /// The note for keys that couldn't give plain Esc back, so Windows may still hold it for them.
@@ -111,10 +111,7 @@ impl Pointer {
         if geometry.is_none() {
             self.cancel();
         }
-        let kept = previous
-            .zip(geometry)
-            .is_some_and(|(old, new)| old.keeps_pull(new));
-        if !kept {
+        if !self.rules.keeps_pull(previous, geometry) {
             self.cancel_pull();
         }
         if previous != geometry {
@@ -302,19 +299,95 @@ impl Pointer {
         }
     }
 
+    /// A mouse message on the handle of a Kumo seated as `seat`: a press asks for his pull, which the
+    /// dock's proxy holds once it is granted, and until then its end here ends it.
+    pub(super) fn handle(
+        &self,
+        hwnd: HWND,
+        msg: u32,
+        (wparam, lparam): (WPARAM, LPARAM),
+        seat: Option<Perched>,
+        over: &HoverBoundary,
+    ) {
+        let point = || {
+            let [left, top, ..] = binding::bounds(hwnd)?;
+            let [x, y] = signed_words(lparam.0.cast_unsigned());
+            Some([left.checked_add(x)?, top.checked_add(y)?])
+        };
+        over.on_pointer(
+            hwnd,
+            if msg == WM_MOUSELEAVE {
+                msg
+            } else {
+                WM_MOUSEMOVE
+            },
+        );
+        match (msg, point(), seat) {
+            (WM_LBUTTONDOWN, Some(at), Some(seat)) => self.press_handle(at, seat, over),
+            (WM_MOUSEMOVE, Some(at), Some(_)) if wparam.0 & MK_LBUTTON != 0 => {
+                if self.rules.asked_off_a_seat() {
+                    self.rules.pulled(Event::Move {
+                        at,
+                        pressed: Some(Button::Left),
+                    });
+                }
+            }
+            _ => self.drop_handle(),
+        }
+    }
+
+    fn press_handle(&self, at: [i32; 2], seat: Perched, over: &HoverBoundary) {
+        // Touch and pen don't pull him, on any perch.
+        if is_promoted_mouse()
+            || !native::mouse_message()
+            || super::busy()
+            || self.geometry.get().is_none()
+            || !over.inside()
+            || !native::admitted(&self.keys)
+            || native::primary_down(HWND::default()) != Some(true)
+        {
+            return;
+        }
+        let stamp = input(Input::stamp);
+        if timer_id(stamp).is_some()
+            && let Some(ask) = self.rules.ask_kumo(stamp, Origin::App(seat), at)
+            && !binding::try_tell(ask)
+        {
+            self.rules.pulled(Event::SourceClosed);
+        }
+    }
+
+    /// Ends a press on the handle that still waits for its grant.
+    pub(super) fn drop_handle(&self) {
+        if self.rules.asked_off_a_seat() {
+            self.cancel_pull();
+        }
+    }
+
     /// The pump admitted the press `stamp` on Kumo: takes the pointer and plain Esc for it if it
     /// still waits and nothing queued ends it, else aborts it. A stale grant does nothing.
     pub(super) fn grant_pull(&self, hwnd: HWND, stamp: u64) {
         if !self.rules.asked(stamp) {
             return;
         }
+        let origin = self.rules.pull_origin();
+        // A release still queued on the handle ends the press as much as one on the proxy.
+        let pressed = match origin {
+            Some(Origin::App(_)) => super::handle::shown(),
+            _ => Some(hwnd),
+        };
         let down = native::admitted(&self.keys)
             && native::can_capture(hwnd)
+            && pressed.is_some_and(native::can_capture)
             && native::primary_down(HWND::default()) == Some(true);
         // Each read may dispatch a sent message that ended the press.
         if down
             && self.rules.asked(stamp)
             && self.capture(hwnd, stamp)
+            && match origin {
+                Some(Origin::App(sat)) => seat::lift(stamp, sat.revision),
+                _ => true,
+            }
             && let Some(caught_up) = self.rules.hold_kumo(stamp)
         {
             seat::tell(caught_up);
@@ -841,7 +914,7 @@ pub(super) mod native {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::super::tests::DOCK_SURFACE;
     use kumochi_shell_core::presence::geometry::peek::{Click, Hit};
     use kumochi_shell_core::presence::geometry::{Position, peek::Visibility};
@@ -853,7 +926,7 @@ mod tests {
     use crate::platform::windows::keys::tests::plain_id;
     use crate::ui::kumo::pull_body;
 
-    fn uncaptured(pointer: &Pointer) {
+    pub(in crate::platform::windows::dock) fn uncaptured(pointer: &Pointer) {
         assert_eq!(native::owner(), HWND::default());
         assert_eq!(plain_id(&pointer.keys), None);
         assert_eq!(native::TIMER.get(), None);
@@ -871,7 +944,7 @@ mod tests {
         (stamp, press)
     }
 
-    fn open_proxy() -> (super::super::DockUi, DockGeometry) {
+    pub(in crate::platform::windows::dock) fn open_proxy() -> (super::super::DockUi, DockGeometry) {
         let mut g = DockGeometry::new(
             Position::TopCenter,
             [0, 0, 800, 600],
@@ -1759,5 +1832,65 @@ mod tests {
             matches!(told.try_recv(), Ok(NativeEvent::Pull(id, PullInput::Up(_))) if id == kept)
         );
         uncaptured(pointer);
+    }
+
+    /// Mutations: take a press on no seat; hold him for a seat he has left; tell its ending twice;
+    /// keep a press the pointer left with.
+    #[test]
+    fn a_press_on_the_handle_asks_for_the_seat_it_was_made_on_and_ends_once() {
+        use super::super::super::binding::tests::Window;
+        use kumochi_shell_core::presence::kumo::Body;
+
+        let _turn = super::super::tests::turn();
+        let (dock, _) = open_proxy();
+        let (notices, told) = async_channel::unbounded();
+        binding::watch(notices);
+        let (handle, over) = (Window::top_level(), HoverBoundary::default());
+        let body = Body {
+            floor: [300.0, 200.0],
+            width: 32.0,
+        };
+        let seat = Some(Perched { revision: 4, body });
+        let at = LPARAM(5 | (6 << 16));
+        let send = |message, buttons, seat| {
+            let with = (WPARAM(buttons), at);
+            dock.pointer.handle(handle.0, message, with, seat, &over);
+        };
+        send(WM_LBUTTONDOWN, MK_LBUTTON, None);
+        assert!(told.try_recv().is_err(), "no seat");
+        for ending in [
+            (WM_LBUTTONUP, 0),
+            (WM_MOUSELEAVE, 0),
+            (WM_MOUSEMOVE, 0),
+            (WM_RBUTTONUP, MK_LBUTTON),
+        ] {
+            send(WM_LBUTTONDOWN, MK_LBUTTON, seat);
+            let Ok(NativeEvent::GrabKumo(press, Origin::App(asked), [5, 6])) = told.try_recv()
+            else {
+                panic!("the handle asks for the seat");
+            };
+            assert_eq!(Some(asked), seat);
+            let stamp = *press.upgrade().expect("still down");
+            send(WM_MOUSEMOVE, MK_LBUTTON, seat);
+            assert!(told.try_recv().is_err(), "still waiting");
+            send(ending.0, ending.1, seat);
+            let ended = told.try_recv();
+            assert!(matches!(ended, Ok(NativeEvent::Pull(id, PullInput::Aborted)) if id == stamp));
+            assert_eq!(press.upgrade(), None);
+            dock.pointer.grant_pull(dock.proxy.hwnd(), stamp);
+            assert!(told.try_recv().is_err(), "told once");
+        }
+
+        send(WM_LBUTTONDOWN, MK_LBUTTON, seat);
+        let Ok(NativeEvent::GrabKumo(press, ..)) = told.try_recv() else {
+            panic!("the handle asks again");
+        };
+        let stamp = *press.upgrade().expect("still down");
+        dock.pointer.grant_pull(dock.proxy.hwnd(), stamp);
+        assert!(
+            matches!(told.try_recv(), Ok(NativeEvent::Pull(id, PullInput::Aborted)) if id == stamp),
+            "nobody sits there any more"
+        );
+        uncaptured(&dock.pointer);
     }
 }
