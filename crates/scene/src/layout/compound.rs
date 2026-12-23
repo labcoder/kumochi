@@ -5,7 +5,7 @@
 
 use super::{
     PrepareError, SurfaceGeometry, diagram,
-    primitives::text_origin,
+    primitives::{plate_bounds, text_origin},
     state::{LayoutState, Placed},
 };
 use crate::{
@@ -14,7 +14,7 @@ use crate::{
     geom::{Affine, Rect, Vec2},
     limits::MAX_OBJECT_DEPTH,
     mermaid::Extra,
-    record::{Align, Direction},
+    record::Direction,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -291,10 +291,10 @@ pub(super) fn separate_roots(
     Ok(!moved.is_empty())
 }
 
-/// A titled cluster's rectangle around its children's `contents`, and its title's origin: a band
+/// A titled cluster's rectangle around its children's `contents`, and its title's ink: a band
 /// as tall as the title plus the padding sits above the contents, and the rectangle widens to fit
 /// a wider title. It is computed from the contents alone, so recomputing never adds a second band.
-pub(super) fn banded(contents: Rect, title: Vec2) -> (Rect, Vec2) {
+pub(super) fn banded(contents: Rect, title: Vec2) -> (Rect, Rect) {
     let band = title.y + PAD;
     let width = contents.size.x.max(title.x);
     let bounds = Rect {
@@ -309,22 +309,18 @@ pub(super) fn banded(contents: Rect, title: Vec2) -> (Rect, Vec2) {
     };
     (
         bounds,
-        text_origin(
-            Rect {
-                origin: Vec2::new(
-                    bounds.center().x - title.x * 0.5,
-                    bounds.origin.y + FRAME_PAD,
-                ),
-                size: title,
-            },
-            Some(180.0),
-            Align::Center,
-        ),
+        Rect {
+            origin: Vec2::new(
+                bounds.center().x - title.x * 0.5,
+                bounds.origin.y + FRAME_PAD,
+            ),
+            size: title,
+        },
     )
 }
 
-/// A group's frame and title moved to its final padded bounds and title origin.
-pub(super) fn retitle(primitives: &[Prim], bounds: Rect, origin: Vec2) -> Arc<[Prim]> {
+/// A group's frame and plated title moved to its final padded bounds and title origin.
+pub(super) fn retitle(primitives: &[Prim], bounds: Rect, title: Rect) -> Arc<[Prim]> {
     primitives
         .iter()
         .map(|primitive| match primitive {
@@ -334,7 +330,11 @@ pub(super) fn retitle(primitives: &[Prim], bounds: Rect, origin: Vec2) -> Arc<[P
                 border,
                 ..
             } => Prim::Rect {
-                rect: bounds,
+                rect: if border.is_some() {
+                    bounds
+                } else {
+                    plate_bounds(title)
+                },
                 radius: *radius,
                 fill: *fill,
                 border: *border,
@@ -347,7 +347,7 @@ pub(super) fn retitle(primitives: &[Prim], bounds: Rect, origin: Vec2) -> Arc<[P
                 align,
                 ..
             } => Prim::Text {
-                origin,
+                origin: text_origin(title, *max_width, *align),
                 text: text.clone(),
                 style: *style,
                 color: *color,

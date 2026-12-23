@@ -921,16 +921,16 @@ fn update_group_bounds(state: &mut LayoutState) {
             };
             let (bounds, title) = match object.title {
                 Some(size) => {
-                    let (bounds, origin) = compound::banded(contents, size);
-                    (bounds, Some(origin))
+                    let (bounds, ink) = compound::banded(contents, size);
+                    (bounds, Some(ink))
                 }
                 None => (contents, None),
             };
             if bounds != object.item.bounds {
                 object.item.bounds = bounds;
-                if let Some(origin) = title {
+                if let Some(ink) = title {
                     object.item.primitives =
-                        compound::retitle(&object.item.primitives, bounds, origin);
+                        compound::retitle(&object.item.primitives, bounds, ink);
                 }
                 changed = true;
             }
