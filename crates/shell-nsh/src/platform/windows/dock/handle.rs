@@ -225,9 +225,9 @@ mod tests {
         HANDLE.take();
     }
 
-    /// Mutations: leave the handle up as his window is hidden, destroyed or no longer found, or a press
-    /// on it waiting; put it up under a hidden one; lift him by that press once another window has his
-    /// place.
+    /// Mutations: leave the handle up as his window is hidden or no longer found, or a press on it
+    /// waiting; put it up under a hidden one; lift him by that press once another window has his
+    /// place; hold him for a seat he has left.
     #[test]
     fn the_handle_and_a_press_on_it_go_with_his_window() {
         use super::super::DOCK;
@@ -245,23 +245,27 @@ mod tests {
         let host = Window::top_level();
         let grip = || grip(Some((id(host.0), seat(300.0))));
         let at = LPARAM(32 | (22 << 16));
-        for way in ["hidden", "destroyed", "not found"] {
-            let kumo = Window::shown();
-            let marker = kumo_under(kumo.0);
-            assert!(grip());
+        let press = || {
             let handle = shown().expect("shown");
             // SAFETY: a press on this thread's own live window, handled before the call returns.
             unsafe { SendMessageW(handle, WM_LBUTTONDOWN, Some(WPARAM(1)), Some(at)) };
             let Ok(NativeEvent::GrabKumo(press, ..)) = told.try_recv() else {
                 panic!("the handle asks");
             };
-            let stamp = *press.upgrade().expect("still down");
+            *press.upgrade().expect("still down")
+        };
+        for way in ["hidden", "destroyed", "not found"] {
+            let kumo = Window::shown();
+            let marker = kumo_under(kumo.0);
+            assert!(grip());
+            let stamp = press();
 
             // A dock turn holds the dock out of its place meanwhile.
             let turned = DOCK.take();
             match way {
                 "hidden" => {
                     binding::hide_kumo();
+                    assert_eq!(shown(), None, "with his window");
                     assert!(!grip(), "under a hidden window");
                 }
                 "destroyed" => drop(kumo),
@@ -282,8 +286,19 @@ mod tests {
             assert!(shown().is_some(), "and he sits still");
             uncaptured(&pointer);
         }
-        HANDLE.take();
-        drop(DOCK.take());
+
+        // The handle is up and the press still waits, but nobody is seated.
+        let kumo = Window::shown();
+        let _marker = kumo_under(kumo.0);
+        assert!(grip());
+        let stamp = press();
+        pointer.grant_pull(proxy, stamp);
+        // Dropped here even if a check fails, the handle first: at the thread's end it is too late.
+        let _dock = DOCK.take();
+        let _handle = HANDLE.take();
+        let ended = told.try_recv();
+        assert!(matches!(ended, Ok(NativeEvent::Pull(id, PullInput::Aborted)) if id == stamp));
+        uncaptured(&pointer);
     }
 
     /// Keeps its window on the screen, as a system that refuses to hide it would.
