@@ -204,7 +204,8 @@ impl fmt::Debug for LocalSection {
 }
 
 /// The models to suggest for `memory`, best first, each taking its row out of `rows`. Of several rows
-/// for one model it takes the same one whichever is in use, so a pick moves nothing.
+/// for one model it takes the same one whichever is in use, and a listed one first, so a pick moves
+/// nothing.
 fn suggest(memory: Memory, rows: &mut Vec<LocalRow>) -> Vec<LocalSuggestion> {
     let offered = fitting(memory);
     let best = offered.last();
@@ -212,7 +213,7 @@ fn suggest(memory: Memory, rows: &mut Vec<LocalRow>) -> Vec<LocalSuggestion> {
         let same = rows.iter().enumerate();
         let row = same
             .filter(|(_, row)| row.tier == Some(*tier))
-            .min_by_key(|&(_, row)| (row.blocked, row.missing, row.model.as_str()))
+            .min_by_key(|&(_, row)| (row.missing, row.blocked, row.model.as_str()))
             .map(|(place, _)| place);
         LocalSuggestion {
             tier: *tier,

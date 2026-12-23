@@ -415,6 +415,10 @@ impl Host {
         for row in &mut list.rows {
             row.tier = LocalTier::named(row.model.own_name());
         }
+        self.reads(list);
+    }
+
+    fn reads(&mut self, list: LocalModelList) {
         self.press(LocalPress::Find);
         self.answered();
         self.settings.set_local_models(address(AT), Ok(list));
@@ -550,6 +554,33 @@ fn a_pick_moves_no_suggestion() {
             Text::LocalNotListed
         ]
     );
+}
+
+/// A listed model keeps its place even when it can't be picked: a saved one that isn't listed takes
+/// no suggestion from it, and leaves nothing to fill when another is picked.
+#[test]
+fn a_pick_moves_no_model_that_runs_elsewhere() {
+    let mut host = Host::new();
+    let ready = LocalServerState::Ready { pictures: false };
+    host.told(server("gemma-4-12b-it-Q4_K_M.gguf", false), ready.clone());
+    let mut far = list(&[BALANCED, LIGHT]);
+    far.memory = Graphics(11 * GIB);
+    (far.rows[0].tier, far.rows[0].remote) = (Some(Balanced), true);
+    far.rows[1].tier = Some(Light);
+    host.reads(far);
+    let remote = Some((BALANCED.to_owned(), false));
+    let light = |chosen| (Light, false, Some((LIGHT.to_owned(), chosen)));
+    assert_eq!(
+        host.suggested(),
+        [(Balanced, true, remote.clone()), light(false)]
+    );
+    let kept = [("gemma-4-12b-it-Q4_K_M.gguf".to_owned(), true)];
+    assert_eq!(host.rows(), kept);
+    assert_eq!(host.pick(LIGHT).len(), 1);
+    host.answered();
+    host.told(server(LIGHT, false), ready);
+    assert_eq!(host.suggested(), [(Balanced, true, remote), light(true)]);
+    assert_eq!(host.rows(), []);
 }
 
 /// A suggestion says when its model never ran on a computer like this one.
