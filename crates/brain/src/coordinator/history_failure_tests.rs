@@ -1,9 +1,11 @@
-use kumochi_protocol::message::{DeliveryProof, ErrorKey, HistoryFailure, HistoryFailureCause};
+use kumochi_protocol::message::{
+    DeliveryProof, ErrorKey, HistoryFailure, HistoryFailureCause, SceneCuts,
+};
 
 use super::super::history_failure::delivery;
 use super::{
-    BuildKey, Coordinator, Effect, Failure, Input, Interruption, R, RunEnd, SendKey, T, TurnEvent,
-    end_run, engine_key, started,
+    BuildKey, Coordinator, Effect, Failure, Input, Interruption, R, RunEnd, SendKey, StoreOp, T,
+    TurnEvent, end_run, engine_key, fresh, started,
 };
 use crate::connections::model::error::{Failure as Responses, ProviderError, RejectionOrigin};
 use crate::engines::{EngineFailure, Finish};
@@ -377,5 +379,62 @@ fn a_replaced_message_is_not_sent_only_before_any_grant() {
             effects.contains(&end_run(None, None, RunEnd::Interrupted(why))),
             "{granted}"
         );
+    }
+}
+
+/// Esc and Stop reach the brain as `Stop`, or as `StopScenes` while a drawing shows. Either saves
+/// the message as not sent only while no grant could have carried it, its turn stored or not.
+/// Mutation: save every stopped run as not sent, or none.
+#[test]
+fn a_stopped_message_is_not_sent_only_before_any_grant() {
+    let stops: [fn() -> Input; 2] = [
+        || Input::Stop {
+            run: R,
+            revealed: Vec::new(),
+        },
+        || Input::StopScenes {
+            run: R,
+            cuts: SceneCuts::new(Vec::new()).expect("no cuts"),
+        },
+    ];
+    let unstored = || {
+        let mut core = fresh();
+        core.handle(Input::Turn {
+            turn: 1,
+            thread: Some(T),
+            text: "hi".into(),
+        })
+        .expect("turn");
+        core
+    };
+    let granted = || {
+        let mut core = started();
+        grant(&mut core);
+        core
+    };
+    for (state, why) in [
+        ("unstored", Interruption::StoppedUnsent),
+        ("ungranted", Interruption::StoppedUnsent),
+        ("granted", Interruption::Stop),
+    ] {
+        for stop in stops {
+            let mut core = match state {
+                "unstored" => unstored(),
+                "granted" => granted(),
+                _ => started(),
+            };
+            let mut effects = core.handle(stop()).expect("current");
+            if state == "unstored" {
+                effects.extend(core.handle(Input::TurnStored { run: R }).expect("ending"));
+            }
+            let ends: Vec<_> = effects
+                .iter()
+                .filter_map(|effect| match effect {
+                    Effect::Store(StoreOp::EndRun { end, .. }) => Some(*end),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(ends, [RunEnd::Interrupted(why)], "{state}: {:?}", stop());
+        }
     }
 }
