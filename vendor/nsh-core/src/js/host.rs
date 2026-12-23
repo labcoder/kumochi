@@ -1,4 +1,4 @@
-// Modified for Kumochi: sensitive inputs (docs/development/shell-nsh.md).
+// Modified for Kumochi: staged input writes; sensitive inputs (docs/development/shell-nsh.md).
 //! The props of host elements as JS sets them: how each one is decoded
 //! from the JS value and what its TypeScript type is, from one definition.
 //! `#[derive(HostProps)]` on [`crate::Prop`] (and the enums it nests) maps
@@ -1214,6 +1214,7 @@ pub const INTERNAL_EVENTS: &[EventKind] = &[
     // A sensitive input's state and paste requests (`crate::sensitive`): Rust components only.
     EventKind::SensitiveChange,
     EventKind::PasteRequest,
+    EventKind::InputWrite,
 ];
 
 /// The interfaces of the host props, by the elements their props apply

@@ -123,6 +123,7 @@ pub(super) fn content(
         .child(muted(strings.about_version(env!("CARGO_PKG_VERSION"))))
         .child(
             view()
+                .w_full()
                 .flex_row()
                 .flex_wrap()
                 .justify_center()

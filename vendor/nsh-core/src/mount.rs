@@ -1128,6 +1128,8 @@ pub enum MountItem {
         /// The app's stamp for this value ([`crate::StampedValue`]), 0 when
         /// plain: the input reports it with its edits once it shows the text.
         stamp: u64,
+        /// An opt-in delivery result, bound to the edit count at staging.
+        stage: Option<crate::InputStage>,
     },
     /// Where the text of an input goes (inside padding and border).
     InputContent {
