@@ -4300,9 +4300,13 @@ that test red.
 
 ## Videos
 
-Nothing in the shell shows a video yet. The backends can play one local MP4 inside this process,
-from a file the shell already opened: `video_file(VideoFile)`. A string source, path or URL, is
-still refused, because the root's capabilities grant no file or host.
+A message the person wrote that names a local MP4 can show a card that plays it. It is off:
+`CHAT_VIDEO` in `crates/protocol/src/constants.rs` stays false until the desk checks on Windows and
+the Mac pass, and until then no message is read for a path and no file is opened (OSC-961).
+
+The backends play one local MP4 inside this process, from a file the shell already opened:
+`video_file(VideoFile)`. A string source, path or URL, is still refused, because the root's
+capabilities grant no file or host.
 
 ```mermaid
 flowchart LR
@@ -4339,7 +4343,54 @@ flowchart LR
 - **Windows N.** Those editions have no `mfplat.dll`, and a program that imports it doesn't start.
   `video/mf.rs` loads it by name for the first video, so there only the video fails, with an error.
 
-**The risk.** The system's decoders run in the shell's process with the user's rights, and they are
+### The card in chat
+
+```mermaid
+flowchart LR
+    M["the person's message"] -->|"ClipPath::in_message"| C["card: name, Play video"]
+    C -->|press| O["ClipPath::open, off the UI thread"]
+    O -->|checked file| P["the one Player"]
+    O -->|why not| L["a line on the card"]
+    P --> V["video_file and our controls"]
+```
+
+- **Which messages.** The first full path to an `.mp4` in the person's own message, in quotes or bare
+  (`shell-core::clip`). A network path, a device path, a web address, a relative path and one through
+  `..` show no card, and neither does a path in an answer. The model gets the same text as before, and
+  `ClipPath`'s `Debug` leaves the path out.
+- **A model's words in the person's turn.** One stored user turn isn't the person's own: an
+  [ask about a drawing's part](runs.md#asking-about-a-part) quotes the part's label, its description
+  and the drawing's text, all written by the model. A path in one of those would get a card. This
+  shell doesn't send that ask, and the card is off. Before it is switched on, a stored turn has to say
+  whether the person wrote it.
+- **Nothing before the press.** The card doesn't look at the file, or even at whether it is there.
+- **The checks at the press** (`shell-core::platform::clip`). The folders are looked at from the root
+  down, and a linked one, a junction too, is refused before anything in it is looked at. Windows
+  keeps each one open until the file is, so it can't be renamed to put a link in its place. OneDrive's
+  mark on a synced folder isn't a link, so a synced file plays when its content is on the device. An
+  online-only one is refused, not fetched. Windows is asked what the drive letter stands for before
+  the drive is looked at, since looking at a mapped drive could sign in to its server; only a local
+  disk volume passes. The open file must then still be where its path says. On the Mac each folder's
+  volume must be local and its listing here, and the open itself refuses a link anywhere on the path
+  (`O_NOFOLLOW_ANY`, from macOS 11). The Mac doesn't keep the folders open, so one swapped for a link
+  between the look and the open could be looked into, but nothing in it is opened.
+- **One player.** `shell-core::clip::Player` has room for one play. Starting another ends it, and a
+  file or an event that comes late for an ended play is dropped. The view mounts the video only while
+  its play lasts, so ending the play closes the file. Until then
+  Windows won't let the file be deleted, renamed or saved over.
+- **What ends it.** The video's end, its card scrolled fully out of sight (looked at 150 ms after a
+  scroll, as a diagram's is), its window hiding (the Mac's Hide too; losing the focus or being covered
+  isn't hiding), another thread, Clear chat, Delete everything, and sending a message, which lays the
+  list out anew. Coming back shows the card, and playing takes a new press.
+- **Talking.** The talk keys going down pause it, and it doesn't start again by itself.
+- **Controls.** One button through every state, so a press never takes the focus from under the
+  keyboard, then a seek bar and the time. An arrow key moves the bar by a hundredth of the video. They
+  are ours on both systems: the backends' own bars can't be reached by keyboard on Windows and tell
+  the shell of no pause.
+
+### The risk
+
+The system's decoders run in the shell's process with the user's rights, and they are
 large native code reading a file someone else may have made. A bug in one could crash Kumochi or
 run code in it. What limits that: a person chose the file and pressed Play, the format is one, the
 decoders are the system's own and get its updates, and on Windows a third-party reader or decoder the
@@ -4699,7 +4750,8 @@ the test, not traced further).
 
 `tests/hidden_window_popups.rs` holds the cases: a menu mounted in a window never shown, one
 mounted in a minimized window, a window that hides or minimizes with its menu open, a menu
-mounted while the whole app is hidden (Hide, then Unhide brings it back with its window), and a
+mounted while the whole app is hidden (Hide, then Unhide brings it back with its window), a window
+of the app's own that reports the app's Hide while another covers it (`states_changed`), and a
 field focused in a menu mounted in a hidden or minimized window while another window is key. That
 other window keeps the keyboard until the field's window shows and becomes key, and then a key
 the app hands out reaches the field with no click. It needs a real window, so it runs on the
