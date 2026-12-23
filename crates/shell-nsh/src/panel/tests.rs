@@ -2011,26 +2011,22 @@ fn panel_at(opening: u64, area: [i32; 4], scale: f32) -> DockGeometry {
     }
 }
 
-struct PanelWithoutModel;
+struct PanelWithoutModel<const LOCAL_DRAFT: bool>;
 
 #[derive(Clone, PartialEq, nsh_core::element::Props)]
 struct PanelWithoutModelProps {
     task: Option<String>,
-    local_draft: bool,
 }
 
 thread_local! {
     static RECOVERY_BOX: std::cell::Cell<Option<(Sender<Told>, async_channel::Receiver<NativeEvent>)>> = const { std::cell::Cell::new(None) };
 }
 
-impl Component for PanelWithoutModel {
+impl<const LOCAL_DRAFT: bool> Component for PanelWithoutModel<LOCAL_DRAFT> {
     type Props = PanelWithoutModelProps;
     type Event = NoEvent;
 
-    fn view(
-        PanelWithoutModelProps { task, local_draft }: Self::Props,
-        _: Scope<NoEvent>,
-    ) -> impl IntoElement {
+    fn view(PanelWithoutModelProps { task }: Self::Props, _: Scope<NoEvent>) -> impl IntoElement {
         use crate::platform::shell::chat::tasks::{Cards, Opened};
         use crate::platform::shell::chat::{Chat, Input};
         use kumochi_protocol::message::ThreadId;
@@ -2052,7 +2048,7 @@ impl Component for PanelWithoutModel {
         let state = ViewState::with_chat(crate::platform::chat_view::Conversation::new(chat), None);
         state.composer(crate::platform::shell::chat::compose::Composer {
             online: true,
-            slot: local_draft.then(|| {
+            slot: LOCAL_DRAFT.then(|| {
                 (
                     SlotKey::Kumo,
                     kumochi_shell_core::custody::Custody::default().pane(),
@@ -2087,7 +2083,7 @@ impl Component for PanelWithoutModel {
         let (_arrival, _stopped) = panel.begin(1, now);
         let bodies = panel.bodies(1, field);
         panel.finish(1, TypingEvent::Activated(1), now);
-        if local_draft {
+        if LOCAL_DRAFT {
             let (tell, receipts) = async_channel::unbounded();
             drop(spawn(async move {
                 while let Ok(receipt) = receipts.recv().await {
@@ -2154,21 +2150,26 @@ fn task_detail_recovery_shares_the_short_viewport_at_large_text() {
 
 #[test]
 fn local_draft_answer_and_recovery_stay_reachable_in_the_short_dock() {
-    for by_enter in [true, false] {
-        answer_local_draft_in_the_short_dock(by_enter);
+    for answer in [LocalAnswer::Enter, LocalAnswer::Send] {
+        answer_local_draft_in_the_short_dock(answer);
     }
+}
+
+enum LocalAnswer {
+    Enter,
+    Send,
 }
 
 const RECOVERY_DRAFT: &str = "a draft for the local model";
 
-fn answer_local_draft_in_the_short_dock(by_enter: bool) {
+fn answer_local_draft_in_the_short_dock(answer: LocalAnswer) {
     use crate::platform::shell::chat::compose::Input;
 
     let environment = Environment {
         font_scale: 2.25,
         ..shown_at(Os::Windows, size(px(403.0), px(184.0)), 2.0)
     };
-    let (mut core, mut items) = mount_recovery_panel(&environment, None, true);
+    let (mut core, mut items) = mount_recovery_panel::<true>(&environment, None);
     let (receipt, reports) = RECOVERY_BOX.take().expect("the dock is mounted");
     let take_box = || {
         std::iter::from_fn(|| reports.try_recv().ok()).find_map(|event| match event {
@@ -2209,6 +2210,7 @@ fn answer_local_draft_in_the_short_dock(by_enter: bool) {
     assert_recovery_order(&items, [action, reminder, input]);
     assert_recovery_order(&items, [reminder, input, send]);
     assert_recovery_reveal(&mut core, &chain, action, label);
+    assert_recovery_reveal(&mut core, &[(footer, end)], send, send);
     assert_reminder_reveal(&mut core, footer, end, reminder);
     core.set_states(input, nsh_core::tailwind::state::FOCUSED);
     assert!(core.component_event(input, EventKind::Focus, &EventPayload::None));
@@ -2221,7 +2223,7 @@ fn answer_local_draft_in_the_short_dock(by_enter: bool) {
     );
     assert!(core.component_event(input, EventKind::SubmitEditing, &submit));
     assert!(take_box().is_none(), "held Enter cannot answer the line");
-    if by_enter {
+    if matches!(answer, LocalAnswer::Enter) {
         let map = items
             .iter()
             .rev()
@@ -2337,7 +2339,7 @@ fn show_local_reminder(
     let tell = |told| {
         receipt
             .try_send(Told::Box(told))
-            .expect("the mounted panel takes the receipt")
+            .expect("the mounted panel takes the receipt");
     };
     tell(BoxTold::Entered { editor, entered });
     items.extend(settle_recovery_panel(core));
@@ -2379,20 +2381,18 @@ fn show_local_reminder(
     (source, line)
 }
 
-fn mount_recovery_panel(
+fn mount_recovery_panel<const LOCAL_DRAFT: bool>(
     environment: &Environment,
     task: Option<&'static str>,
-    local_draft: bool,
 ) -> (Core<TextEngine>, Vec<MountItem>) {
     let mut core = Core::new(TextEngine::default(), environment.window);
     core.set_content_culling(true);
     core.set_tree_order_tracking(true);
     core.set_tokens(crate::ui::theme::tokens().expect("product theme"));
     resize_recovery_panel(&mut core, environment);
-    core.mount_root(&Root::new::<PanelWithoutModel>(move || {
+    core.mount_root(&Root::new::<PanelWithoutModel<LOCAL_DRAFT>>(move || {
         PanelWithoutModelProps {
             task: task.map(str::to_owned),
-            local_draft,
         }
     }));
     let mut items = settle_recovery_panel(&mut core);
@@ -2417,7 +2417,7 @@ fn recovery_panel_cases(
         font_scale,
         ..shown_at(os, extent, ratio)
     };
-    let (mut core, mut items) = mount_recovery_panel(&environment(extent, scale), task, false);
+    let (mut core, mut items) = mount_recovery_panel::<false>(&environment(extent, scale), task);
     let (button, label, _) = recovery_action(&items);
     let button_path = path_from_root(&items, label);
     let hint = task.map_or_else(|| "Message Kumo".into(), |title| format!("Message {title}"));

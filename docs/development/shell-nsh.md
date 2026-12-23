@@ -2063,8 +2063,9 @@ the header, not the length of the draft, decides which viewport can scroll. Focu
 returns the viewport to the box; crossing the size boundary does not replace the editor. The
 header and virtual history stay outside that viewport. In the shared layout, the editor's top
 focus-ring clearance is inside the scroll clip. The local-draft reminder is a reading stop in
-that footer; Send and a fresh Enter on the same editor still answer it, but held Enter does not.
-The Latest slot still keeps its height while its control comes and goes.
+that footer, with arrow keys to scroll through wrapped copy. Send and a fresh Enter on the same
+editor still answer it, but held Enter does not. The Latest slot still keeps its height while
+its control comes and goes.
 
 shortcut: a local-only setup can show No model yet for a moment at start, until the local
 catalog arrives, since local chat has no Connections state; add one if it's seen.
