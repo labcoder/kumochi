@@ -1530,6 +1530,7 @@ fn page_of(from: u64, at: u64, diagram: &str) -> Vec<PageEvent> {
             format!("Line {id} of it.")
         },
         cut: false,
+        written: false,
     };
     (from..from + 50).rev().map(event).collect()
 }
