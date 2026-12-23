@@ -243,3 +243,40 @@ async fn a_retired_voice_takes_no_more_words_and_its_last_ones_are_dropped() {
     );
     assert!(rig.requests.try_recv().is_err(), "nothing more was sent");
 }
+
+/// Audio made before the voice retired isn't heard after, whether it was read ahead or not, and a
+/// reply another voice speaks goes on.
+#[tokio::test]
+async fn audio_already_made_stops_when_its_voice_retires() {
+    let mut rig = rig();
+    let speak = |rig: &mut Rig, run, language, credit| {
+        rig.pump.set_supertonic(Some(&rig.voice));
+        let text = "Uno.".to_owned();
+        rig.pump
+            .speak(run, SegmentId(0), RATE, text, language, None);
+        rig.pump.credit(run, credit);
+    };
+    speak(&mut rig, RUN, Spanish, 1);
+    rig.answer(spoken(RATE, 44_100)).await;
+    let samples = vec![2_048; 4_410];
+    let first = TtsEvent::Pcm {
+        segment: 0,
+        samples,
+    };
+    assert_eq!(rig.event().await, first);
+    let waits = timeout(Duration::from_millis(100), rig.pump.next()).await;
+    assert!(waits.is_err(), "the next frame waits for credit");
+    rig.voice.lost();
+    rig.pump.credit(RUN, 1_000_000);
+    assert_eq!(rig.event().await, failed(0, TtsError::Synthesis));
+    let more = timeout(Duration::from_millis(100), rig.pump.next()).await;
+    assert!(more.is_err(), "nothing of it is left");
+
+    rig.pump.tts().load(PathBuf::new(), 1);
+    speak(&mut rig, RunId(2), English, 1_000_000);
+    assert!(matches!(rig.event().await, TtsEvent::Pcm { .. }));
+    assert!(matches!(
+        rig.event().await,
+        TtsEvent::Done { segment: 0, .. }
+    ));
+}
