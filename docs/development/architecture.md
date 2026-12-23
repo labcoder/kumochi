@@ -418,10 +418,11 @@ runtime, accounts or UI, and the shell never runs it in its own process:
 sealing worker and re-exports only what its reply carries.
 It takes bytes, not paths, and the call blocks, so it never runs on the UI thread. It admits PNG, JPEG, GIF and WebP by
 content, checks the 25 MiB input limit, then the 8192-pixel side limit and the 16-million-pixel
-area limit on the canvas the header declares, before decoding pixels, and takes only the first
-frame. It composites transparency onto white, applies orientation and fits within 1568 pixels
-per side (1280×720 for the Claude Code seed). It re-encodes at quality 85, with one
-lower-quality retry if needed to fit 2 MiB. The result is a new JPEG in a zeroizing buffer:
+area limit on the canvas the header declares, before decoding pixels, and takes one
+still: the first frame, or an animated PNG's default image, which its animation may leave out.
+It composites transparency onto white, applies orientation and fits within 1568 pixels per side
+(1280×720 for the Claude Code seed). It re-encodes at quality 85, with one lower-quality
+retry if needed to fit 2 MiB. The result is a new JPEG in a zeroizing buffer:
 source metadata (EXIF, GPS, XMP, comments) and decoder diagnostics do not leave this boundary,
 and an embedded ICC profile is dropped, so the pixels are read as sRGB.
 

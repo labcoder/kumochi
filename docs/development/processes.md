@@ -326,8 +326,8 @@ and are `Interrupted` after.
   the race to quit fails at once instead of landing in the job, and its supervisor stops without
   an error. `Job::terminate` alone waits for no lock, so a start already under way when it's called
   can still land in the job.
-- Helpers inherit no handles except each worker's two explicit stdin/stdout handles. A worker's
-  stderr is disconnected.
+- Helpers inherit no handles except each worker's two explicit stdin/stdout handles and, for a
+  contained worker, its profile's `.in-use` file (above). A worker's stderr is disconnected.
   Nothing secret is ever on their command lines.
 - **Starting a helper with an explicit launch** (`platform::spawn`, for Claude Code) takes an
   argument vector, a working folder and the whole environment: nothing is inherited from the
@@ -411,7 +411,8 @@ runs off the UI thread:
   to a replaced file or another process's rewrite is made again on the next try without a new wait. The waits for the profile, the grant and the spawn lock count
   toward the caller's deadline, each checked again after its waits. The last check is when the
   spawn lock is taken: a deadline or cancel that comes while the pipes and the launch are made
-  still starts the worker, and the watchdog below ends it at once. The worker inherits only its stdin and stdout, and its environment is only the
+  still starts the worker, and the watchdog below ends it at once. The worker inherits only its stdin, stdout and
+  its profile's `.in-use` file, and its environment is only the
   Windows folder and its profile's own folder, as for every contained worker, which also starts in
   the system folder and not in whichever folder the shell is.
 - The worker's job, made with `Job::capped`, ends it when its last handle closes (so the shell's

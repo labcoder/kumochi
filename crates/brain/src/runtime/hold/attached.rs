@@ -1,8 +1,8 @@
 //! An image the user attached to a typed turn (OSC-857): its upload, assembled by the data reader
 //! in one zeroed, dump-excluded buffer of exactly its declared length, bounded in size, chunk and
 //! time, then held in the pair's one slot until its turn's run takes it or the turn is refused.
-//! The turn queue carries only the turn, so a stop reaches the bytes at once. Dormant: every
-//! attached turn is refused in order and its upload zeroed.
+//! The turn queue carries only the turn, so a stop reaches the bytes at once. With
+//! `ATTACH_IMAGES` off, every attached turn is refused in order and its upload's frames dropped.
 
 use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
