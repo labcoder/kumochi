@@ -214,8 +214,14 @@ NativeShell's pull is built but off: `PULL_ENABLED` in `crates/shell-nsh/src/she
   refuses a pull while a capture may still take a frame or its windows aren't restored, so neither
   window opens under one. The handle on a seated Kumo (below) has no slot: it is off the screen
   before his window is covered, or the capture is refused, and it is back once that is over.
-- shortcut: he and his label keep the size in pixels that the dock's display gave them, settled
-  before the switch goes on.
+- **Another display.** His size in the hand is 48 points of the display the pointer is on, so it eases
+  to more or fewer pixels as he crosses (`KumoPull::over`). The Mac has one unit for the whole
+  desktop, so nothing changes there. The label is as big as text on the display of the window it
+  names. His window is sized once, with room for both on the display of the largest scale: the label
+  under him or over his head, and him at the widest his spring takes him. It works out how many
+  pixels make its own point from its laid-out width. The window's reported state has the size Windows
+  suggests for the new display until he has been still a moment. shortcut: a display of a larger
+  scale plugged in while he is away can cut him off there until he has been home.
 
 ## The label
 

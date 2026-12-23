@@ -1373,6 +1373,35 @@ fn only_the_press_that_holds_kumo_ends_his_pull_and_lets_the_dock_go() {
     }
 }
 
+/// Mutations: carry him at the dock's scale wherever he is; take a display nobody knows for one of
+/// another scale.
+#[test]
+fn kumo_is_carried_at_the_size_of_the_display_he_is_over() {
+    use kumochi_protocol::geometry::PhysicalRect;
+    use pointer::PullInput::Move;
+
+    let second = PhysicalRect {
+        origin: [1920, 0],
+        size: [3840, 2160],
+    };
+    crate::ui::kumo::DISPLAYS.replace(vec![(second, 2.0)]);
+    let now = Instant::now();
+    let mut shell = pullable(LinkHandle::detached(), now);
+    press_kumo(&mut shell, 7, pull::Origin::Dock, now);
+    let motion = kumochi_shell_core::presence::kumo::Motion::Reduced;
+    for (at, carried) in [
+        ([1919, 300], 48.0),
+        ([1920, 300], 96.0),
+        ([1920, -5], 96.0),
+        ([5759, 300], 96.0),
+    ] {
+        shell.native(NativeEvent::Pull(7, Move(at)), now);
+        let width = shell.pulls.sample(now, motion).0.expect("held").body.width;
+        assert!((width - carried).abs() < 0.01, "{at:?}: {width}");
+    }
+    crate::ui::kumo::DISPLAYS.take();
+}
+
 /// Mutation: hold the peek and the dock for a pull that began on an app.
 #[test]
 fn a_pull_from_another_app_leaves_the_dock_free() {

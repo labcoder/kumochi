@@ -1,5 +1,8 @@
 //! Host geometry changes re-place existing views without restarting their clocks or preparing.
-use std::ops::Bound::{self, Excluded, Included, Unbounded};
+use std::{
+    cell::Cell,
+    ops::Bound::{self, Excluded, Included, Unbounded},
+};
 
 use kumochi_protocol::message::{MAX_VISIBLE_SCENES, SceneId};
 use kumochi_scene::{
@@ -94,14 +97,17 @@ fn occupies_band(id: SceneId, slot: &Slot, previously_selected: &[Option<SceneId
 /// misses what the older ones show, or while no other place is better. Any other goes where its
 /// whole canvas misses their reserved cards at its normal scale, or else what they show, or else
 /// at the bottom of the stage if only its empty canvas covers what they show there: a drawing
-/// mostly fills its canvas from the top, so it grows away from them.
+/// mostly fills its canvas from the top, so it grows away from them. One with no size yet can
+/// be made smaller instead. Any other keeps `most`, its scale limit.
 fn kept_stage(
     stage: Rect,
     older: impl Iterator<Item = Occupied> + Clone,
     view: &SceneView,
     placed: Option<CardBand>,
+    most: Option<f32>,
 ) -> CardBand {
-    let whole = CardBand::from(stage);
+    let mut whole = CardBand::from(stage);
+    whole.most = most.unwrap_or(whole.most);
     if view.card().is_none() {
         return whole;
     }
@@ -114,22 +120,50 @@ fn kept_stage(
     if let Some(placed) = placed.filter(misses) {
         return placed;
     }
-    clear_stage(stage, older.map(|[reserved, _]| reserved), view)
+    clear_stage(stage, whole, older.map(|[reserved, _]| reserved), view)
         .or_else(|| {
             let (_, canvas) = view.card_geometry().filter(|_| placed != Some(whole))?;
-            clear_stage(stage, shown.clone(), view)
+            clear_stage(stage, whole, shown.clone(), view)
                 .or_else(|| Some(whole.bottom(canvas)).filter(misses))
         })
         .or(placed.filter(|&band| card_in(band).is_some()))
+        .or_else(|| smaller(stage, whole, shown.clone(), view).filter(|_| most.is_none()))
         .unwrap_or(whole)
+}
+
+/// The least a drawing is shrunk to, as a share of its usual size.
+const LEAST_SIZE: f32 = 0.6;
+/// The least its words are shrunk to, in logical pixels.
+const LEAST_WORDS: f32 = 12.0;
+
+/// The clear region that keeps a drawing largest, at the size that fits it there, unless that is
+/// too small.
+fn smaller(
+    stage: Rect,
+    whole: CardBand,
+    older: impl Iterator<Item = Obstacle> + Clone,
+    view: &SceneView,
+) -> Option<CardBand> {
+    let layout = view.layout();
+    let best = Cell::new(None::<CardBand>);
+    free_region(whole, older, &|region| {
+        let better = |region: &CardBand| best.get().is_none_or(|best| region.most > best.most);
+        if let Some(region) = layout.fitted(stage, region).filter(better) {
+            best.set(Some(region));
+        }
+        false
+    });
+    let usual = layout.place_in_band(stage, whole)?.transform.0[0];
+    let least = (usual * LEAST_SIZE).max(LEAST_WORDS / layout.smallest_words());
+    best.get().filter(|best| best.most >= least)
 }
 
 fn clear_stage(
     stage: Rect,
+    whole: CardBand,
     older: impl Iterator<Item = Obstacle> + Clone,
     view: &SceneView,
 ) -> Option<CardBand> {
-    let whole = stage.into();
     let obstacles = older.clone();
     let clear = |card: CardRect| {
         obstacles
@@ -141,8 +175,11 @@ fn clear_stage(
             .place_in_band(stage, region)
             .is_some_and(|placed| clear(placed.card))
     };
-    if let Some(current_stage) = view.band().filter(|&band| fits(band)) {
-        return Some(current_stage);
+    if let Some(mut current_stage) = view.band() {
+        current_stage.most = whole.most;
+        if fits(current_stage) {
+            return Some(current_stage);
+        }
     }
     if fits(whole) {
         return Some(whole);
@@ -231,7 +268,9 @@ impl Presenter {
         cards.sort_unstable_by_key(|slot| slot.map(|(peer, _)| peer));
         let older = cards.into_iter().flatten().map(|(_, card)| card);
         let placed = view.band().filter(|_| shown);
-        Some((stage, kept_stage(stage, older, view, placed)))
+        let sized = self.scenes.get(&id).and_then(|scene| scene.most);
+        let most = placed.map(|band| band.most).or(sized);
+        Some((stage, kept_stage(stage, older, view, placed, most)))
     }
 
     pub(super) fn recovery_stage_for(
@@ -245,7 +284,7 @@ impl Presenter {
             .scenes
             .range(..id)
             .filter_map(|(_, scene)| scene.occupied());
-        Some((stage, kept_stage(stage, older, view, None)))
+        Some((stage, kept_stage(stage, older, view, None, None)))
     }
 
     pub(super) fn refresh_kept_after(&mut self, id: SceneId) {
@@ -304,11 +343,11 @@ impl Presenter {
                 continue;
             };
             let theme = std::sync::Arc::clone(&scene.theme);
-            let view = &mut self
-                .scenes
-                .get_mut(&peer)
-                .expect("the peer was just read")
-                .view;
+            let scene = self.scenes.get_mut(&peer).expect("the peer was just read");
+            if self.selected_cards.contains(&Some(peer)) {
+                scene.most = Some(band.most);
+            }
+            let view = &mut scene.view;
             if view.set_band(stage, band) {
                 self.frames
                     .borrow_mut()
@@ -364,6 +403,7 @@ impl Presenter {
         restage_preview(self.preview.as_mut(), stage, &mut frames);
         for (id, scene) in &mut self.scenes {
             if scene.state.view().header().surface == Surface::Overlay {
+                scene.most = None;
                 scene.view.set_stage(stage);
                 frames.reposition(*id, &scene.view, &scene.theme, None);
             }

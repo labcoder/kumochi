@@ -410,7 +410,12 @@ A New draft can be linked to an app, by the app's name alone ([ipc](ipc.md#the-a
   if its words come home after.
 - **Setting one takes a waiting send back**, since it was pressed before the box showed the link. Removing
   one doesn't: the send goes on without it.
+- **One set after the words went is for the next new task.** Until a run is named, New still shows the
+  draft they left. When that draft becomes the task, the link moves to a New draft of its own, ahead of any
+  that waits. If those words come home after all, they come without the link they went with.
 - A New draft that holds only a link isn't empty, so a draft that comes back waits behind it.
+- **A sent link stays in memory** until its draft sends again, an erase or quitting, also once its task is
+  deleted: one app name for each linked task, never logged or stored by the shell.
 
 ### An attached image
 

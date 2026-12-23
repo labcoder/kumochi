@@ -312,11 +312,10 @@ fn link_selection_uses_the_current_name_of_a_relabeled_box() {
 fn a_compact_drawing_after_stop_waits_for_the_earlier_cut_to_be_saved() {
     let (mut drawing, mut store, pending) = compact_behind_cut();
     assert!(drawing.pending_for(RunId(2)));
-    let busy = drawing
+    let later = drawing
         .handle(local(2, "tea", drawing.small_targets(THREAD, LOCAL), TEA))
         .expect("later call");
-    assert_eq!(busy.calls.len(), 1);
-    assert!(busy.calls[0].compact_busy());
+    assert_eq!(later.calls, []);
     drawing.hold_reply_text(build(2), "after the drawing");
     let settled = store.settle(&mut drawing, pending);
     assert_eq!(
@@ -328,16 +327,23 @@ fn a_compact_drawing_after_stop_waits_for_the_earlier_cut_to_be_saved() {
             "write step 1",
             "begin 2",
             "step 2#0",
-            "end 2 true"
+            "lookup",
+            "write step 1",
+            "begin 3",
+            "step 3#0",
+            "end 2 true",
+            "end 3 true"
         ]
     );
     assert_eq!(settled.calls[0].scene, Some(SceneId(2)));
     assert_eq!(settled.calls[0].error, None);
+    assert_eq!(settled.calls[1].scene, Some(SceneId(3)));
+    assert_eq!(settled.calls[1].error, None);
     let commit = settled.effects.iter().position(|effect| {
         matches!(
             effect,
             Effect::Data(DataToShell::SceneStepCommit {
-                scene: SceneId(2),
+                scene: SceneId(3),
                 ..
             })
         )
@@ -399,6 +405,156 @@ fn withdrawing_only_the_owning_build_drops_its_waiting_compact_drawing() {
     assert!(!drawing.pending_for(RunId(2)));
     let settled = store.settle(&mut drawing, pending);
     assert_eq!(trace(&settled), ["write cut 1@2:1", "cut 1@2:1"]);
+    assert_eq!(store.visible().len(), 1);
+}
+
+const POUR: &str = r#"{"alt":"Pouring tea","links":[{"from":"Kettle","to":"Mug","stage":2}]}"#;
+const MARK: &str = r#"{"alt":"A sun","shapes":[{"kind":"circle","color":"orange"}]}"#;
+
+/// Sends one round's calls before the store answers any of them, each with the targets the round's
+/// request captured.
+fn round(drawing: &mut Drawing, run: u64, calls: &[(&str, &str)]) -> Output {
+    let targets = drawing.small_targets(THREAD, LOCAL);
+    let mut all = Output::default();
+    for (id, args) in calls {
+        let out = drawing
+            .handle(local(run, id, targets.clone(), args))
+            .expect("a call of this round");
+        merge(&mut all, out);
+    }
+    all
+}
+
+/// Each result's call, scene and error, in the order they went.
+fn results(out: &Output) -> Vec<(&str, Option<SceneId>, Option<CallError>)> {
+    out.calls
+        .iter()
+        .map(|end| (end.call.as_str(), end.scene, end.error.clone()))
+        .collect()
+}
+
+#[test]
+fn calls_of_one_round_draw_in_order_and_may_add_to_an_earlier_ones_drawing() {
+    let mut drawing = Drawing::default();
+    let mut store = Store::default();
+    drawing.local_author(RunId(1), LOCAL);
+    let calls = [
+        ("mark", MARK),
+        ("tea", TEA),
+        ("pour", POUR),
+        ("bad", r#"{"alt":"Bad","links":[]}"#),
+        ("rain", RAIN),
+    ];
+    let sent = round(&mut drawing, 1, &calls);
+    assert_eq!(trace(&sent), ["lookup"]);
+    assert_eq!(results(&sent), []);
+    let settled = store.settle(&mut drawing, sent);
+    let empty = super::super::small::SmallError::Empty.call_error();
+    let mut ended = results(&settled);
+    ended.sort_by_key(|(id, ..)| calls.iter().position(|(sent, _)| sent == id));
+    assert_eq!(
+        ended,
+        [
+            ("mark", Some(SceneId(1)), None),
+            ("tea", Some(SceneId(2)), None),
+            ("pour", Some(SceneId(2)), None),
+            ("bad", None, Some(empty)),
+            ("rain", Some(SceneId(3)), None),
+        ]
+    );
+    let steps: Vec<_> = trace(&settled)
+        .into_iter()
+        .filter(|line| line.starts_with("step"))
+        .collect();
+    assert_eq!(steps, ["step 1#0", "step 2#0", "step 2#1", "step 3#0"]);
+}
+
+#[test]
+fn a_waiting_call_is_stale_once_more_than_its_rounds_steps_changed_a_drawing() {
+    let stale = || Some(super::super::small::SmallError::StaleTarget.call_error());
+    for (gone, first) in [(1, None), (2, Some(CallError::Failed))] {
+        let mut drawing = Drawing::default();
+        let mut store = Store::default();
+        drawing.local_author(RunId(1), LOCAL);
+        store.run(&mut drawing, local(1, "park", Vec::new(), PARK));
+        store.run(&mut drawing, closed(1));
+        drawing.local_author(RunId(2), LOCAL);
+        let mut out = round(&mut drawing, 2, &[("tea", TEA), ("pour", POUR)]);
+        // A clear owed once the first call's step is in the store keeps the second one waiting.
+        for clears in [0, 1] {
+            assert_eq!(trace(&drawing.clears_pending(clears)), Vec::<String>::new());
+            let (serial, write) = sent(&out).expect("the first call's write");
+            let reply = Ok(store.answer(&write));
+            out = drawing
+                .handle(Input::Written { serial, reply })
+                .expect("the pending write");
+        }
+        let left = drawing
+            .handle(Input::SceneFailed {
+                scene: SceneId(gone),
+            })
+            .expect("a drawing left");
+        merge(&mut out, left);
+        let settled = store.settle(&mut drawing, out);
+        let mut ended = results(&settled);
+        ended.sort_by_key(|(id, ..)| *id);
+        assert_eq!(
+            ended,
+            [("pour", None, stale()), ("tea", Some(SceneId(2)), first)],
+            "drawing {gone} left"
+        );
+    }
+}
+
+#[test]
+fn closing_or_withdrawing_a_round_drops_every_waiting_call() {
+    let calls = [("tea", TEA), ("pour", POUR), ("rain", RAIN)];
+    let mut drawing = Drawing::default();
+    let mut store = Store::default();
+    drawing.local_author(RunId(1), LOCAL);
+    let mut sent = round(&mut drawing, 1, &calls);
+    let stopped = drawing
+        .handle(Input::RunClosed {
+            run: RunId(1),
+            loss: Loss::Drop,
+        })
+        .expect("Stop");
+    merge(&mut sent, stopped);
+    assert_eq!(
+        results(&sent),
+        calls.map(|(id, _)| (id, None, Some(CallError::Interrupted)))
+    );
+    let settled = store.settle(&mut drawing, sent);
+    assert_eq!(trace(&settled), ["lookup"]);
+    assert_eq!(store.visible(), []);
+
+    drawing.local_author(RunId(2), LOCAL);
+    let sent = round(&mut drawing, 2, &calls);
+    for waiting in ["pour", "rain"] {
+        assert_eq!(
+            drawing.withdraw_small(build(2)),
+            Some(CallId::new(waiting).unwrap())
+        );
+    }
+    assert_eq!(drawing.withdraw_small(build(2)), None);
+    let settled = store.settle(&mut drawing, sent);
+    assert_eq!(results(&settled), [("tea", Some(SceneId(1)), None)]);
+}
+
+#[test]
+fn a_round_holds_no_more_waiting_calls_than_the_run_may_make() {
+    let mut drawing = Drawing::default();
+    let mut store = Store::default();
+    drawing.tuning.calls = 2;
+    drawing.local_author(RunId(1), LOCAL);
+    let sent = round(
+        &mut drawing,
+        1,
+        &[("tea", TEA), ("pour", POUR), ("rain", RAIN)],
+    );
+    assert_eq!(results(&sent), [("rain", None, Some(CallError::Exhausted))]);
+    let settled = store.settle(&mut drawing, sent);
+    assert_eq!(settled.calls.len(), 3);
     assert_eq!(store.visible().len(), 1);
 }
 
@@ -512,6 +668,60 @@ fn the_shared_object_limit_never_clears_hidden_drawings_for_a_compact_call() {
     ));
     assert_eq!(store.visible(), before);
     assert_eq!(store.cleared, []);
+}
+
+#[test]
+fn a_later_call_goes_on_with_the_stages_of_this_answers_drawing() {
+    let mut drawing = Drawing::default();
+    let mut store = Store::default();
+    drawing.local_author(RunId(1), LOCAL);
+    store.run(&mut drawing, local(1, "one", Vec::new(), TEA));
+
+    let mut call = |run, id: &str, args: &str| {
+        let targets = drawing.small_targets(THREAD, LOCAL);
+        let out = store.run(&mut drawing, local(run, id, targets, args));
+        let error = out.calls[0].error.clone();
+        (trace(&out), out.calls[0].scene, error)
+    };
+    let (steps, scene, error) = call(
+        1,
+        "two",
+        r#"{"alt":"More","links":[{"from":"Kettle","to":"Pour","stage":2},{"from":"Pour","to":"Mug","stage":3}]}"#,
+    );
+    assert_eq!(error, None);
+    assert_eq!(scene, Some(SceneId(1)));
+    assert_eq!(
+        steps,
+        [
+            "write step 2",
+            "step 1#1",
+            "write step 3",
+            "step 1#2",
+            "end 1 true"
+        ]
+    );
+
+    let refused = Some(super::super::small::SmallError::Stage.call_error());
+    for (id, args) in [
+        (
+            "skips",
+            r#"{"alt":"Skips","links":[{"from":"Pour","to":"Cup","stage":4},{"from":"Cup","to":"Sip","stage":6}]}"#,
+        ),
+        (
+            "falls",
+            r#"{"alt":"Falls","links":[{"from":"Pour","to":"Cup","stage":4},{"from":"Cup","to":"Sip"}]}"#,
+        ),
+        (
+            "new",
+            r#"{"alt":"New","links":[{"from":"Moon","to":"Tide","stage":2}]}"#,
+        ),
+    ] {
+        assert_eq!(
+            call(1, id, args),
+            (Vec::new(), None, refused.clone()),
+            "{id}"
+        );
+    }
 }
 
 #[test]
