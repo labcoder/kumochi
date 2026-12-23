@@ -591,6 +591,35 @@ fn show_screen_starts_on_unless_the_window_choice_was_refused_persists_and_a_bad
 }
 
 #[test]
+fn show_screen_is_saved_off_only_by_a_stored_false() {
+    let scratch = Scratch::new("config-show-screen-saved-off");
+    let dir = dir(&scratch);
+    for (file, saved) in [
+        ("", false),
+        ("[voice]\nshow_screen = false\n", true),
+        ("[voice]\nshow_screen = true\nscreen_holds = false\n", false),
+        ("[voice]\nscreen_holds = false\n", true),
+        (
+            "[voice]\nshow_screen = \"false\"\nscreen_holds = false\n",
+            false,
+        ),
+        ("[voice]\nscreen_holds = \"false\"\n", false),
+        ("voice = false\n", false),
+        ("[voice]\nshow_screen = false\nnot toml [", false),
+    ] {
+        std::fs::write(dir.join(CONFIG_FILE), file).unwrap();
+        let config = Config::load(Some(dir.clone()), ThreadId(1));
+        assert_eq!(config.show_screen_saved_off(), saved, "{file}");
+    }
+    assert!(!Config::load(None, ThreadId(1)).show_screen_saved_off());
+    std::fs::write(dir.join(CONFIG_FILE), "[voice]\nshow_screen = false\n").unwrap();
+    let mut config = Config::load(Some(dir), ThreadId(1));
+    let pending = config.stage(SettingsOp::SetTaskbar(true)).unwrap();
+    config.unconfirmed(pending);
+    assert!(!config.show_screen_saved_off(), "an unconfirmed write");
+}
+
+#[test]
 fn show_screen_reads_as_off_when_the_file_cant_be_read() {
     let scratch = Scratch::new("config-show-screen-unread");
     let dir = dir(&scratch);

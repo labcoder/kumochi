@@ -622,6 +622,7 @@ fn stale_retry_is_not_rendered_after_switching_tasks(cx: &mut TestAppContext) {
                     choice: None,
                     task: None,
                     last_line: String::new(),
+                    app: None,
                 },
                 cx,
             );

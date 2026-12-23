@@ -45,8 +45,8 @@ use std::time::Duration;
 use kumochi_protocol::frame::{self, Pipe};
 use kumochi_protocol::message::DataToBrain::{Hello, QueuedHello, TextMetrics};
 use kumochi_protocol::message::{
-    AudioSession, ClearChatOutcome, ConnectionKind, ControlToBrain, ControlToShell, DATA_WINDOW,
-    DataToBrain, DataToShell, Deleted, MAX_PENDING_TURNS, MAX_VISIBLE_SCENES, RunId,
+    AppName, AudioSession, ClearChatOutcome, ConnectionKind, ControlToBrain, ControlToShell,
+    DATA_WINDOW, DataToBrain, DataToShell, Deleted, MAX_PENDING_TURNS, MAX_VISIBLE_SCENES, RunId,
     SceneDescriptor, SceneId, ScreenChoice, SegmentStart, SpeechPcm, ThreadId, Transcript,
 };
 use kumochi_protocol::tap::{Direction, Tapped as _};
@@ -1621,7 +1621,10 @@ impl Brain {
                     continue;
                 }
                 Some(input) = pages.recv(), if !first_pcm_due => input,
-                Some(input) = turns.recv(), if take_turns => input,
+                Some(turn) = turns.recv(), if take_turns => {
+                    self.coordinator.name_app(turn.app);
+                    turn.input
+                }
                 event = hold::next(&mut self.holds) => match event {
                     hold::Event::Typed(event) => match self.typed_event(event, &mut link) {
                         Ok(Some(input)) => input,
@@ -2519,11 +2522,22 @@ fn descriptor(state: &SceneState) -> SceneDescriptor {
 
 /// A typed turn or an ask about a part, in the order the shell sent them: each is numbered and
 /// answered once.
-type Turn = Input;
+#[derive(Debug, PartialEq)]
+struct Turn {
+    /// The app named just before it, and the turn that name is for.
+    app: Option<(u32, AppName)>,
+    input: Input,
+}
 
-/// Queues a turn without waiting for the core; a shell that outruns the queue is broken.
-fn take(turns: &mpsc::Sender<Turn>, turn: Turn) -> Option<Ended> {
-    match turns.try_send(turn) {
+/// Queues a turn, with the app named just before it, without waiting for the core; a shell that
+/// outruns the queue is broken.
+fn take(
+    turns: &mpsc::Sender<Turn>,
+    app: &mut Option<(u32, AppName)>,
+    input: Input,
+) -> Option<Ended> {
+    let app = app.take();
+    match turns.try_send(Turn { app, input }) {
         Ok(()) => None,
         Err(TrySendError::Full(_)) => Some(Ended::Broken("turns sent faster than taken")),
         Err(TrySendError::Closed(_)) => Some(Ended::Lost),
@@ -2554,6 +2568,8 @@ async fn read_data<const WATCH_FATAL: bool>(
 ) -> Ended {
     #[cfg(all(windows, debug_assertions, feature = "test-support"))]
     let probe = audio_fixture::probe();
+    // The app named for the next typed turn.
+    let mut linked = None;
     loop {
         let message = ipc::read_data(pipe).await;
         if kumochi_protocol::constants::SCOPED_GATE
@@ -2665,6 +2681,7 @@ async fn read_data<const WATCH_FATAL: bool>(
                 | DataToBrain::LocalText { .. }
                 | DataToBrain::Repeat { .. }
                 | DataToBrain::RepeatSentOn { .. }
+                | DataToBrain::TaskApp { .. }
                 | DataToBrain::AskAbout { .. }
                 | DataToBrain::ImageBegin { .. }
                 | DataToBrain::ImageChunk { .. }
@@ -2679,7 +2696,7 @@ async fn read_data<const WATCH_FATAL: bool>(
                 ..
             })) => {
                 uploads.lock().close(turn, tokio::time::Instant::now());
-                if let Some(ended) = take(turns, Input::ScreenTurn { turn, thread }) {
+                if let Some(ended) = take(turns, &mut linked, Input::ScreenTurn { turn, thread }) {
                     return ended;
                 }
             }
@@ -2702,7 +2719,7 @@ async fn read_data<const WATCH_FATAL: bool>(
                     release,
                     sent_on,
                 };
-                if let Some(ended) = take(turns, Input::TypedScreen(typed)) {
+                if let Some(ended) = take(turns, &mut linked, Input::TypedScreen(typed)) {
                     return ended;
                 }
             }
@@ -2727,7 +2744,7 @@ async fn read_data<const WATCH_FATAL: bool>(
                     sent_on,
                     image,
                 };
-                if let Some(ended) = take(turns, Input::Attached(attached)) {
+                if let Some(ended) = take(turns, &mut linked, Input::Attached(attached)) {
                     return ended;
                 }
             }
@@ -2764,7 +2781,7 @@ async fn read_data<const WATCH_FATAL: bool>(
                 text,
             })) => {
                 uploads.lock().close(turn, tokio::time::Instant::now());
-                if let Some(ended) = take(turns, Input::Turn { turn, thread, text }) {
+                if let Some(ended) = take(turns, &mut linked, Input::Turn { turn, thread, text }) {
                     return ended;
                 }
             }
@@ -2783,7 +2800,7 @@ async fn read_data<const WATCH_FATAL: bool>(
                     sent_on,
                     text,
                 };
-                if let Some(ended) = take(turns, input) {
+                if let Some(ended) = take(turns, &mut linked, input) {
                     return ended;
                 }
             }
@@ -2796,6 +2813,7 @@ async fn read_data<const WATCH_FATAL: bool>(
                 uploads.lock().close(turn, tokio::time::Instant::now());
                 if let Some(ended) = take(
                     turns,
+                    &mut linked,
                     Input::ReplaceTask {
                         turn,
                         target,
@@ -2816,6 +2834,7 @@ async fn read_data<const WATCH_FATAL: bool>(
                 uploads.lock().close(turn, tokio::time::Instant::now());
                 if let Some(ended) = take(
                     turns,
+                    &mut linked,
                     Input::Repeat {
                         turn,
                         thread,
@@ -2845,9 +2864,12 @@ async fn read_data<const WATCH_FATAL: bool>(
                     working,
                     sent_on: Some(sent_on),
                 };
-                if let Some(ended) = take(turns, input) {
+                if let Some(ended) = take(turns, &mut linked, input) {
                     return ended;
                 }
+            }
+            Ok(Some(DataToBrain::TaskApp { turn, app })) => {
+                linked = Some((turn, app));
             }
             Ok(Some(DataToBrain::AskAbout {
                 turn,
@@ -2857,6 +2879,7 @@ async fn read_data<const WATCH_FATAL: bool>(
                 uploads.lock().close(turn, tokio::time::Instant::now());
                 if let Some(ended) = take(
                     turns,
+                    &mut linked,
                     Input::Ask {
                         turn,
                         scene,

@@ -11,7 +11,7 @@ use kumochi_protocol::message::{
     PageEventKind, Phase, RepeatHow, RunId, SceneId, ScreenRecipient, SettingsView, TaskRun,
     TaskRunOutcome, ThreadId, ThreadRow, WorkingTask,
 };
-use kumochi_shell_core::custody::Veto;
+use kumochi_shell_core::custody::{Heard, Veto};
 use kumochi_shell_core::link::{LinkEvent, PageSend, Session, policy};
 use kumochi_shell_core::presence::wanted::{Generation, Tab};
 use kumochi_shell_core::runs::{Applied, Runs, ScreenTarget, Shown, Target};
@@ -569,9 +569,11 @@ impl Chat {
     ) -> Option<(String, ScreenRecipient)> {
         let m = self.0.borrow();
         let asked = (m.compose.repeat_line.as_ref()).filter(|asked| asked.event == event)?;
-        let line = match asked.how {
-            RepeatHow::TryAgain => Text::ChatTryAgainWrittenForLocal,
-            RepeatHow::AskAgain => Text::ChatAskAgainWrittenForLocal,
+        let line = match (asked.how, m.member().0.fell_back(event)) {
+            (RepeatHow::TryAgain, false) => Text::ChatTryAgainWrittenForLocal,
+            (RepeatHow::AskAgain, false) => Text::ChatAskAgainWrittenForLocal,
+            (RepeatHow::TryAgain, true) => Text::ChatTryAgainFellBack,
+            (RepeatHow::AskAgain, true) => Text::ChatAskAgainFellBack,
         };
         Some((strings.with_model(line, &asked.model), asked.to.clone()))
     }
@@ -1349,6 +1351,22 @@ impl Shell {
                     .filter(|s| s.generation() == *generation)?;
                 let reading = m.reading();
                 m.previews.settle(reading, *request, result.clone());
+            }
+            &LinkEvent::TurnKept {
+                generation,
+                run,
+                kept,
+            } => {
+                self.session
+                    .as_ref()
+                    .filter(|s| s.generation() == generation)?;
+                if kept {
+                    let pair = generation;
+                    m.box_heard(Some(Heard::Kept { pair, run }), None);
+                } else {
+                    m.runs.turn_unkept(run);
+                }
+                return None;
             }
             &LinkEvent::RunState {
                 generation,

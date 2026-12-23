@@ -159,7 +159,7 @@ fn active_on(
     })
     .unwrap();
     let effects = core.handle(Input::TurnStored { run: R }).unwrap();
-    let [Effect::Store(StoreOp::BuildContext(build))] = effects.as_slice() else {
+    let [_, Effect::Store(StoreOp::BuildContext(build))] = effects.as_slice() else {
         panic!("build: {effects:?}");
     };
     let key = build.key;

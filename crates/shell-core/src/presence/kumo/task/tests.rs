@@ -29,6 +29,7 @@ fn row(thread: ThreadId, run: u64, state: TaskState, outcome: TaskRunOutcome) ->
             state,
         }),
         last_line: String::new(),
+        app: None,
     }
 }
 

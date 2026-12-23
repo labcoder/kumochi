@@ -1,4 +1,4 @@
-// Modified for Kumochi: input write stamps; sensitive inputs; window resize anchoring; focus rings in scroll views; a video's open file (docs/development/shell-nsh.md).
+// Modified for Kumochi: input write stamps; sensitive inputs; window resize anchoring; owned file selection; focus rings in scroll views; a video's open file (docs/development/shell-nsh.md).
 use std::cell::Cell;
 
 use super::*;
@@ -26125,7 +26125,7 @@ mod components {
                 desktop::{WindowRef, current_window, main_window, window},
                 pick_path_for,
             },
-            file_dialog::{FileRequest, PickBackend, PickTicket},
+            file_dialog::{FileFilter, FileRequest, OpenDialog, PickBackend, PickTicket},
         };
         use std::{
             sync::{Arc, mpsc},
@@ -26159,13 +26159,13 @@ mod components {
         fn enable(c: &mut Core<FakeEngine>) -> (PickBackend, mpsc::Receiver<EventPayload>) {
             let (tx, rx) = mpsc::channel();
             let backend: PickBackend = Arc::new(move |event| drop(tx.send(event)));
-            c.components.pick_backend = Some(backend.clone());
+            c.set_pick_backend(backend.clone());
             (backend, rx)
         }
 
         fn ask(c: &mut Core<FakeEngine>, window: &WindowRef) -> (OwnedPath, u32, PickTicket) {
             let _entered = c.components.runtime.enter();
-            let pick = pick_path_for(window);
+            let pick = pick_path_for(window, OpenDialog::files());
             c.apply_actions();
             let mut items = file_requests(c.commit().unwrap().items);
             assert_eq!(items.len(), 1);
@@ -26189,7 +26189,7 @@ mod components {
         fn refuses_without_a_backend_or_the_original_mounted_window() {
             let (mut c, window) = mounted();
             let _entered = c.components.runtime.enter();
-            let mut unsupported = pick_path_for(&window);
+            let mut unsupported = pick_path_for(&window, OpenDialog::files());
             c.apply_actions();
             assert_eq!(
                 poll_once(&mut unsupported),
@@ -26199,7 +26199,7 @@ mod components {
             let (_backend, _rx) = enable(&mut c);
             let (_other, foreign) = mounted();
             let refuse = |invalid: WindowRef| {
-                let mut choice = pick_path_for(&invalid);
+                let mut choice = pick_path_for(&invalid, OpenDialog::files());
                 assert_eq!(
                     poll_once(&mut choice),
                     Poll::Ready(Err("file selection needs a mounted window".into()))
@@ -26221,7 +26221,7 @@ mod components {
             let (backend, rx) = enable(&mut c);
             {
                 let _entered = c.components.runtime.enter();
-                drop(pick_path_for(&window));
+                drop(pick_path_for(&window, OpenDialog::files()));
             }
             c.apply_actions();
             assert!(file_requests(c.commit().map(|b| b.items).unwrap_or_default()).is_empty());
@@ -26234,6 +26234,28 @@ mod components {
             assert!(held.start(&backend, || panic!()).is_none());
             drop(held);
             deliver(&mut c, &rx, id);
+        }
+
+        /// Mutation: pass the caller's dialog on as it is.
+        #[test]
+        fn a_ticket_carries_its_title_and_types_and_asks_for_one_file() {
+            let (mut c, window) = mounted();
+            let (_backend, _rx) = enable(&mut c);
+            let images = FileFilter::new("Images", ["png", "jpg"]);
+            let asked = OpenDialog::folders()
+                .multiple(true)
+                .title("Choose an image")
+                .filter(images.clone());
+            let _entered = c.components.runtime.enter();
+            let pick = pick_path_for(&window, asked);
+            c.apply_actions();
+            let (_, request) = file_requests(c.commit().unwrap().items).pop().unwrap();
+            let FileRequest::OwnedOpen(ticket) = request else {
+                panic!()
+            };
+            let one = OpenDialog::files().title("Choose an image").filter(images);
+            assert_eq!(ticket.dialog(), &one);
+            drop(pick);
         }
 
         #[test]
@@ -26396,6 +26418,19 @@ mod components {
             assert_eq!(poll_once(&mut pick), Poll::Ready(Ok(None)));
         }
 
+        /// What a platform reads just before it shows a dialog it has already started.
+        #[test]
+        fn a_window_that_closes_after_the_start_revokes_its_choice() {
+            let (mut c, window) = mounted();
+            let (backend, _rx) = enable(&mut c);
+            let (_pick, _, ticket) = ask(&mut c, &window);
+            let _running = ticket.start(&backend, || {}).unwrap();
+            assert!(!ticket.control().revoked());
+            c.detach_id(ticket.owner());
+            c.commit();
+            assert!(ticket.control().revoked());
+        }
+
         #[test]
         fn a_first_ask_under_a_retained_detached_host_is_refused() {
             let (mut c, window) = mounted();
@@ -26408,7 +26443,7 @@ mod components {
             c.detach_id(c.nodes[host as usize].id);
             c.commit();
             assert!(!c.in_tree(key));
-            let mut pick = pick_path_for(&window);
+            let mut pick = pick_path_for(&window, OpenDialog::files());
             c.apply_actions();
             assert_eq!(
                 poll_once(&mut pick),
@@ -26432,7 +26467,7 @@ mod components {
             deliver(&mut c, &rx, id);
             assert_eq!(poll_once(&mut held), Poll::Ready(Ok(None)));
             let _entered = c.components.runtime.enter();
-            let mut fresh = pick_path_for(&window);
+            let mut fresh = pick_path_for(&window, OpenDialog::files());
             c.apply_actions();
             assert_eq!(
                 poll_once(&mut fresh),
@@ -26584,7 +26619,7 @@ mod components {
             c.commit().unwrap();
             let control = {
                 let _entered = c.components.runtime.enter();
-                let pick = pick_path_for(&WINDOW.take().unwrap());
+                let pick = pick_path_for(&WINDOW.take().unwrap(), OpenDialog::files());
                 let control = pick.control();
                 waiter.replace(Some(pick));
                 control
@@ -26600,7 +26635,7 @@ mod components {
             let (_backend, rx) = enable(&mut c);
             let mut pick = {
                 let _entered = c.components.runtime.enter();
-                pick_path_for(&window)
+                pick_path_for(&window, OpenDialog::files())
             };
             let id = c.components.next_file_request;
             let root = c.slots.remove(ROOT_ID as usize).unwrap();
@@ -26828,7 +26863,7 @@ mod components {
             {
                 let _entered = c.components.runtime.enter();
                 let asked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    drop(pick_path_for(&window));
+                    drop(pick_path_for(&window, OpenDialog::files()));
                 }));
                 assert!(asked.is_err());
             }

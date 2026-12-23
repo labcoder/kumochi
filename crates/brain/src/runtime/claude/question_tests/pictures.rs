@@ -78,6 +78,7 @@ async fn start_screen_picture(brain: &mut Brain) -> (LeaseId, Vec<Effect>) {
             .send(StoreOp::BeginTurn {
                 thread: request.thread,
                 title: None,
+                app: None,
                 run: request.run,
                 text: "words".into(),
                 screen: Some(kumochi_protocol::message::HeldScreen::Screen),
@@ -555,6 +556,7 @@ async fn a_bound_find_keeps_the_round_until_its_picture_settles_unsent() {
             .send(StoreOp::BeginTurn {
                 thread: request.thread,
                 title: None,
+                app: None,
                 run: request.run,
                 text: "words".into(),
                 screen: Some(kumochi_protocol::message::HeldScreen::Attached),

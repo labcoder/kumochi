@@ -75,6 +75,8 @@ Done, Earlier and Sleeping.
 - Within a group, cards sort by last activity, newest first, with the higher thread id first on a tie.
 - A working card's line is the run's live phase (`Attention::working_phase`). Any other card's
   line is the row's `last_line`, when there is one.
+- An open task's head says "Linked to Notes" under its state when the row has an `app`. It has no
+  button: once a task is sent, only deleting it removes the link.
 - A card is Deleting while `Runs` holds its delete slot, or DeleteFailed when it is the task whose
   delete the shell last saw answered with nothing changed. Outside a search, a Deleting card and
   the DeleteFailed one, with Try again, stay even when the page read since doesn't hold them; the

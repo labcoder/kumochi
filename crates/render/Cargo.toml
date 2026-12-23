@@ -22,8 +22,8 @@ wgpu = { version = "=29.0.4", default-features = false, features = ["std", "park
 [target.'cfg(windows)'.dependencies]
 wgpu = { version = "=29.0.4", default-features = false, features = ["dx12"] }
 # The compositor visual a surface presents to, the Direct3D reads and removal the device tests
-# make, the stage thread's host window, wake and timer, and the label raster's Direct2D target on
-# a WIC page, at the version wgpu already locks.
+# make, the stage thread's host window, wake and timer, the heaps' give-back, and the label
+# raster's Direct2D target on a WIC page, at the version wgpu already locks.
 windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_Graphics_Direct2D",
@@ -39,8 +39,10 @@ windows = { version = "0.62", features = [
     "Win32_Security",
     "Win32_System_Com",
     "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
     "Win32_System_Performance",
     "Win32_System_SystemInformation",
+    "Win32_System_SystemServices",
     "Win32_System_Threading",
     "Win32_UI_HiDpi",
     "Win32_UI_WindowsAndMessaging",

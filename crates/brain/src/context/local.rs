@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 use kumochi_protocol::message::{ConnectionKind, RunId, ThreadId, ThreadKind};
 
 use super::bound::{fixed_bytes, item_bytes};
-use super::build::{append_drawings, local_instructions, render, runs};
+use super::build::{append_app, append_drawings, local_instructions, render, runs};
 use super::{
     Body, BuildError, Built, ConnectionTag, InputItem, ModelRequest, Origin, PictureRecipient,
     RunSnapshot,
@@ -100,6 +100,9 @@ fn assemble(
         if at == 0 && !tools.is_empty() {
             let unseen = drawings.line_on(run.connection);
             append_drawings(&mut input, drawings, picture, unseen);
+        }
+        if at == 0 {
+            append_app(&mut input, snapshot, thread, Reader::Local(run.connection))?;
         }
         let bytes = input.iter().map(item_bytes).sum::<usize>();
         if total + bytes > bound {

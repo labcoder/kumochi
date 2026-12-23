@@ -1,4 +1,4 @@
-// Modified for Kumochi: ordered native reader scroll samples; sensitive inputs (docs/development/shell-nsh.md).
+// Modified for Kumochi: ordered native reader scroll samples; sensitive inputs; owned file selection (docs/development/shell-nsh.md).
 //! Rust components in the core ([`crate::element`]): creating instances,
 //! expanding their views into nodes (once: what changes later comes as
 //! patches, [`super::views`]), placing JS children and slots, and routing
@@ -2216,6 +2216,12 @@ impl<M: TextEngine> Core<M> {
         self.system_dark = environment.dark;
         environment.dark = self.shown_dark();
         self.apply_environment(environment);
+    }
+
+    /// The platform shows `pick_path_for`'s dialogs and answers them through `backend`. Without
+    /// one they are refused.
+    pub fn set_pick_backend(&mut self, backend: crate::file_dialog::PickBackend) {
+        self.components.pick_backend = Some(backend);
     }
 
     /// Whether the platform's performance monitor measures
