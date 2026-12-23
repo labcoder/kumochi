@@ -14,7 +14,7 @@ use std::time::Duration;
 use kumochi_protocol::Secret;
 use kumochi_protocol::message::{
     AccountOp, AccountRecovery, AccountView, Action, ConnectionKind, ControlToShell, ErrorKey,
-    FallbackReason, ModelInfo, PlanState, SettingsOp, UserError,
+    FallbackReason, LocalModelList, ModelInfo, PlanState, SettingsOp, UserError,
 };
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::{AbortHandle, JoinHandle};
@@ -133,6 +133,11 @@ pub(crate) enum Event {
             (crate::connections::local::catalog::Listed, Option<u32>),
             crate::connections::local::Failure,
         >,
+    },
+    /// The model list Settings asked for under `generation` was read, or wasn't.
+    LocalListed {
+        generation: u64,
+        result: Result<LocalModelList, UserError>,
     },
 }
 
@@ -501,7 +506,7 @@ impl Accounts {
             }
             Event::Connection(event) => return self.connection_event(event),
             // The brain takes these first; one drained here, at shutdown, counts for nothing.
-            Event::LocalChecked { .. } => return Vec::new(),
+            Event::LocalChecked { .. } | Event::LocalListed { .. } => return Vec::new(),
             Event::Machine(input) => input,
             Event::AudioRepaired => {
                 self.catalog.unsent |= self.catalog.listing.is_some();
@@ -1000,6 +1005,9 @@ impl Brain {
         let event = input.into();
         if let Event::LocalChecked { generation, result } = event {
             return self.local_checked(generation, result, link);
+        }
+        if let Event::LocalListed { generation, result } = event {
+            return self.local_listed(generation, result, link);
         }
         // A stale check's answer reaches neither the account nor anything after it here.
         if let Event::Proof {

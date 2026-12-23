@@ -722,7 +722,7 @@ impl Brain {
     ) -> Pin<Box<dyn Future<Output = Shutdown> + Send>> {
         Box::pin(async move {
             self.settings_owed = Some(settings::Owed::default());
-            self.local.cancel_check();
+            self.local.stop();
             let owned_erase = self.profile.custody().is_some() && self.erase_ended().is_some();
             self.claude.stop();
             self.offline(Input::ShellLost);
@@ -809,7 +809,7 @@ impl Brain {
     pub(crate) fn close(mut self) -> Pin<Box<dyn Future<Output = Shutdown> + Send>> {
         Box::pin(async move {
             self.settings_owed = Some(settings::Owed::default());
-            self.local.cancel_check();
+            self.local.stop();
             let deadline = Instant::now() + close_wait();
             self.voice_quit();
             self.pump_settings_offline();

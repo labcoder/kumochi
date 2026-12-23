@@ -585,7 +585,9 @@ and `None` removes it. The address is a `LoopbackAddress`, so a message naming a
 port of zero, doesn't decode. Once the file is written the brain checks the saved server; a removed one
 is retired in the same step. While `LOCAL_CHAT` is off a save is refused as `LocalOff` and nothing is
 written, though a removal still works. `CheckLocalServer` appends tag 25: it checks the saved server
-again and writes nothing. No screen sends either yet.
+again and writes nothing. `ListLocalModels(address)` appends tag 26: it reads what the server at that
+address lists, to pick from, and writes nothing either ([engines](engines.md#the-local-servers-check)).
+No screen sends any of them yet.
 
 **Names** follow one rule, checked by `AssistantName` and `UserName` in `crates/protocol` on
 both sides: trimmed, 1–24 Unicode scalar values, one line, with no control characters and no

@@ -1,6 +1,8 @@
 //! The chat models Kumochi suggests for this computer, from lightest to strongest, and which of them
 //! its memory holds (docs/development/engines.md, "The local tiers").
 
+use serde::{Deserialize, Serialize};
+
 const MIB: u64 = 1 << 20;
 const GIB: u64 = 1 << 30;
 
@@ -8,7 +10,7 @@ const GIB: u64 = 1 << 30;
 const DESKTOP: u64 = 1_557 * MIB;
 
 /// One suggested chat model.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum LocalTier {
     /// LFM3-VL-2B (`Q4_K_M`), which runs on the processor.
     Light,
@@ -20,7 +22,7 @@ pub enum LocalTier {
 
 /// The memory a computer has for a model: what's installed, not what's free now, so a suggestion
 /// doesn't move while another app uses some.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Memory {
     /// The bytes on its largest graphics card, or 0 without one.
     Graphics(u64),
@@ -33,6 +35,35 @@ pub enum Memory {
 impl LocalTier {
     /// Every tier, lightest first.
     const ALL: [Self; 3] = [Self::Light, Self::Balanced, Self::Strong];
+
+    /// The tier whose model a server shows as `name`, in any case: the measured file's name, its
+    /// Hugging Face name, or a name Ollama lists the same quantization under. The name is all that's
+    /// compared, never the file.
+    #[must_use]
+    pub fn named(name: &str) -> Option<Self> {
+        let name = name.strip_prefix("hf.co/").unwrap_or(name);
+        Self::ALL.into_iter().find(|tier| {
+            let names: &[&str] = match tier {
+                Self::Light => &[
+                    "LFM3-VL-2B-Q4_K_M.gguf",
+                    "LiquidAI/LFM3-VL-2B-GGUF:Q4_K_M",
+                    "lfm3-vl:2b",
+                    "lfm3-vl:2b-q4_K_M",
+                ],
+                Self::Balanced => &[
+                    "gemma-4-12b-it-Q4_K_M.gguf",
+                    "unsloth/gemma-4-12b-it-GGUF:Q4_K_M",
+                    "gemma4:12b",
+                    "gemma4:12b-it-q4_K_M",
+                ],
+                Self::Strong => &[
+                    "Inkling-2-Mini-UD-Q2_K_XL.gguf",
+                    "unsloth/Inkling-2-Mini-GGUF:UD-Q2_K_XL",
+                ],
+            };
+            names.iter().any(|known| known.eq_ignore_ascii_case(name))
+        })
+    }
 
     /// Whether `memory` holds this tier's model at a 32K context beside the desktop.
     const fn fits(self, memory: Memory) -> bool {
@@ -84,6 +115,31 @@ mod tests {
         ];
         for (memory, offered) in cases {
             assert_eq!(fitting(memory), offered, "{memory:?}");
+        }
+    }
+
+    #[test]
+    fn a_tier_is_known_by_its_exact_names_in_any_case() {
+        for (name, tier) in [
+            ("LFM3-VL-2B-Q4_K_M.gguf", Some(Light)),
+            ("hf.co/LiquidAI/LFM3-VL-2B-GGUF:Q4_K_M", Some(Light)),
+            ("lfm3-vl:2b", Some(Light)),
+            ("gemma4:12b", Some(Balanced)),
+            ("hf.co/unsloth/gemma-4-12b-it-gguf:q4_k_m", Some(Balanced)),
+            ("unsloth/gemma-4-12b-it-GGUF:Q4_K_M", Some(Balanced)),
+            ("inkling-2-mini-ud-q2_k_xl.gguf", Some(Strong)),
+            ("hf.co/unsloth/Inkling-2-Mini-GGUF:UD-Q2_K_XL", Some(Strong)),
+            ("", None),
+            ("hf.co/", None),
+            ("gemma4", None),
+            ("gemma4:12b-it-q8_0", None),
+            ("someone/gemma4:12b", None),
+            ("gemma-4-12b-it-Q8_0.gguf", None),
+            ("inkling-2-mini", None),
+            ("inkling-2-mini:latest", None),
+            ("Inkling-2-Mini-UD-Q4_K_XL.gguf", None),
+        ] {
+            assert_eq!(LocalTier::named(name), tier, "{name}");
         }
     }
 }

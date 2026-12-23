@@ -480,6 +480,7 @@ pub(crate) fn welcome(control: &mut impl Read) -> Result<IssueSession, LinkError
             | ControlToShell::ScreenHolds(_)
             | ControlToShell::ScreenOfferAnswered(_)
             | ControlToShell::LocalServer(_)
+            | ControlToShell::LocalModels { .. }
             | ControlToShell::FixtureEngineActive
             | ControlToShell::ShellTuning { .. }
             | ControlToShell::HoldScreen { .. }

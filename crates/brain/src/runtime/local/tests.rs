@@ -1063,3 +1063,166 @@ async fn a_server_is_saved_checked_again_and_removed_from_settings() {
     assert!(brain.config.local_server().is_none());
     brain.close().await;
 }
+
+fn row(model: &str) -> kumochi_protocol::message::LocalModelRow {
+    kumochi_protocol::message::LocalModelRow {
+        model: id(model),
+        name: super::shown(&id(model)),
+        text_only: false,
+        remote: false,
+        tier: super::LocalTier::named(super::shown(&id(model)).as_str()),
+    }
+}
+
+/// Handles events until no list is being read.
+async fn read_out(brain: &mut Brain, link: &mut crate::runtime::Link<'_, '_>) {
+    timeout(BOUND, async {
+        while brain.local.list.is_some() {
+            let event = brain.account.next().await;
+            brain.account_input(event, Some(link)).expect("handled");
+        }
+    })
+    .await
+    .expect("the list was read");
+}
+
+/// Settings reads a server's models without saving anything. A newer request closes the one before
+/// it, and only the last is answered, to the connection that made it. While the switch is off nothing is contacted.
+#[tokio::test]
+async fn settings_lists_a_servers_models_and_saves_nothing() {
+    use std::cell::RefCell;
+
+    use kumochi_protocol::message::{ControlToShell, LocalModelList, LoopbackAddress, SettingsOp};
+    use tokio::sync::{Notify, mpsc};
+
+    use crate::runtime::Link;
+    use crate::runtime::data::DataQueue;
+
+    let scratch = Scratch::new("local-list");
+    let mut brain = test_support::brain(&scratch, "");
+    let (out, mut frames) = mpsc::channel(32);
+    let queue = RefCell::new(DataQueue::new(crate::runtime::window()));
+    let ready = Notify::new();
+    let mut tap = crate::tap::Tap::from_env();
+    let mut link = Link::new(&out, &queue, &ready, &mut tap);
+    let address = |endpoint: LoopbackEndpoint| {
+        LoopbackAddress::new(&endpoint.to_string()).expect("an address")
+    };
+    let list = |endpoint| SettingsOp::ListLocalModels(address(endpoint));
+    let (listener, endpoint) = bound().await;
+
+    change(&mut brain, &mut link, list(endpoint)).await;
+    assert_eq!(
+        told(&mut frames),
+        [ControlToShell::Error(ErrorKey::LocalOff.into())]
+    );
+    assert!(brain.local.list.is_none());
+    assert!(timeout(QUIET, listener.accept()).await.is_err());
+
+    brain.local.endpoint = LoopbackEndpoint::switched_on;
+    // The recorded list, then a refusal: `llama-server` knows no `/api/tags`.
+    tokio::spawn(async move {
+        for answer in [LLAMA, b"HTTP/1.1 404 X\r\nContent-Length: 0\r\n\r\n"] {
+            let (mut stream, _) = listener.accept().await.expect("accept");
+            crate::connections::local::tests::read_request(&mut stream).await;
+            stream.write_all(answer).await.expect("write");
+        }
+    });
+    let (silent, replaced) = bound().await;
+    change(&mut brain, &mut link, list(replaced)).await;
+    let (mut asking, _) = timeout(BOUND, silent.accept())
+        .await
+        .expect("asked")
+        .expect("accept");
+    crate::connections::local::tests::read_request(&mut asking).await;
+    change(&mut brain, &mut link, list(endpoint)).await;
+    let closed = timeout(BOUND, asking.read(&mut [0; 8])).await;
+    assert_eq!(closed.expect("closed").unwrap_or(0), 0, "the replaced one");
+    read_out(&mut brain, &mut link).await;
+    let only = kumochi_protocol::message::LocalModelRow {
+        text_only: true,
+        ..row("local-model")
+    };
+    assert_eq!(
+        told(&mut frames),
+        [ControlToShell::LocalModels {
+            address: address(endpoint),
+            result: Ok(LocalModelList {
+                rows: vec![only],
+                more: false,
+                memory: crate::platform::installed_memory(),
+            }),
+        }]
+    );
+    assert!(brain.config.local_server().is_none());
+    assert_eq!(
+        now(&brain),
+        Availability::Unavailable(ErrorKey::LocalOff.into())
+    );
+
+    let (_held, off) = crate::connections::local::tests::unheard();
+    change(&mut brain, &mut link, list(off)).await;
+    read_out(&mut brain, &mut link).await;
+    let unheard = ControlToShell::LocalModels {
+        address: address(off),
+        result: Err(ErrorKey::LocalNotAnswering.into()),
+    };
+    assert_eq!(told(&mut frames), [unheard]);
+
+    change(&mut brain, &mut link, list(off)).await;
+    let replaced = Event::LocalListed {
+        generation: brain.local.generation - 1,
+        result: Err(ErrorKey::LocalOff.into()),
+    };
+    brain
+        .account_input(replaced, Some(&mut link))
+        .expect("handled");
+    assert!(brain.local.list.is_some(), "the newer one is still out");
+    assert_eq!(told(&mut frames), []);
+
+    brain.epoch += 1;
+    read_out(&mut brain, &mut link).await;
+    assert_eq!(told(&mut frames), [], "another connection asked");
+    brain.close().await;
+}
+
+/// A long list is cut to what Settings is sent, keeping the saved and suggested models, and one of
+/// long ids to what one frame holds, so an answer always arrives.
+#[test]
+fn a_long_model_list_keeps_the_saved_and_suggested_models() {
+    use kumochi_protocol::frame::{self, Pipe};
+    use kumochi_protocol::message::{ControlToShell, LocalModelList, LoopbackAddress};
+
+    let address = LoopbackAddress::new("127.0.0.1:9").expect("an address");
+    let cut = |models: &[String], saved: Option<&str>| {
+        let list = LocalModelList {
+            rows: models.iter().map(|model| row(model)).collect(),
+            more: false,
+            memory: super::Memory::Unknown,
+        };
+        let message = super::cut(address, list, saved.map(id).as_ref());
+        frame::encode(&message, Pipe::Control).expect("one frame holds it");
+        let ControlToShell::LocalModels {
+            result: Ok(list), ..
+        } = message
+        else {
+            panic!("a list");
+        };
+        let rows = list.rows.iter().map(|row| row.model.as_str().to_owned());
+        (rows.collect::<Vec<_>>(), list.more)
+    };
+    let mut models: Vec<String> = (0..64).map(|n| format!("m{n}")).collect();
+    assert_eq!(cut(&models, Some("m63")), (models.clone(), false));
+    models.push("gemma4:12b".to_owned());
+    let mut kept = vec!["m63".to_owned(), "gemma4:12b".to_owned()];
+    kept.extend_from_slice(&models[..62]);
+    assert_eq!(cut(&models, Some("m63")), (kept, true));
+
+    let long = |n: usize| format!("{n:04}{}", "l".repeat(1_020));
+    let models: Vec<String> = (0..64).map(long).collect();
+    let (rows, more) = cut(&models, Some(&models[63]));
+    assert!(more);
+    assert_eq!(rows[0], models[63]);
+    assert!(rows.len() > 50, "{}", rows.len());
+    assert_eq!(rows[1..], models[..rows.len() - 1]);
+}

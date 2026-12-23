@@ -576,8 +576,8 @@ impl Config {
             | SettingsOp::LoadSpeechInput
             | SettingsOp::RemoveVoice(_)
             | SettingsOp::CancelVoiceInstall => return Err(ConfigError::VoiceUnavailable),
-            // Taken before it's staged: a check writes nothing.
-            SettingsOp::CheckLocalServer => {}
+            // Taken before they're staged: neither writes anything.
+            SettingsOp::CheckLocalServer | SettingsOp::ListLocalModels(_) => {}
         }
         let view = view_of(&table, self.view.main_thread, self.in_use);
         Ok(Pending { path, table, view })
