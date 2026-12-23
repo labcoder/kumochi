@@ -131,6 +131,7 @@ struct Page {
     alias: Option<AnswerHandoff>,
     tail: Tail,
     older: bool,
+    newer: bool,
     assistant: String,
     writing: bool,
     card: Option<Card>,
@@ -213,19 +214,19 @@ impl Conversation {
     }
 
     fn page(chat: &Chat) -> Page {
-        let (mapping, rows, tail, older, assistant) = chat.read(|threads, rows, _| {
+        let (mapping, rows, tail, older, newer, assistant) = chat.read(|threads, rows, _| {
             let tail = threads.chat_tail();
+            let ready = !threads.reading()
+                && !rows
+                    .rows()
+                    .iter()
+                    .any(|(k, _)| matches!(k, RowKey::Notice(Notice::ReadFailed(_), _)));
             (
                 rows.mapping(),
                 rows.rows().to_vec(),
                 tail,
-                tail != Tail::Unknown
-                    && threads.before.is_some()
-                    && !threads.reading()
-                    && !rows
-                        .rows()
-                        .iter()
-                        .any(|(k, _)| matches!(k, RowKey::Notice(Notice::ReadFailed(_), _))),
+                ready && tail != Tail::Unknown && threads.before.is_some(),
+                ready && tail == Tail::Evicted,
                 threads
                     .settings
                     .as_ref()
@@ -239,6 +240,7 @@ impl Conversation {
             rows,
             tail,
             older,
+            newer,
             assistant,
             alias: chat.handoff(),
             writing: chat.writing(),
@@ -485,6 +487,12 @@ enum Viewport {
     OffsetNotInstalled,
 }
 
+#[derive(Default)]
+struct ListViewport {
+    measured: Option<(u64, Viewport)>,
+    paged: Option<(u64, Mapping)>,
+}
+
 #[derive(Clone, Copy)]
 struct List {
     conversation: Conversation,
@@ -496,7 +504,7 @@ struct List {
     height: Signal<Points>,
     active: Memo<bool>,
     visit: Memo<Option<u64>>,
-    viewport: Stored<Option<(u64, Viewport)>>,
+    viewport: Stored<ListViewport>,
     delta_basis: Stored<Option<(RowLayout, RowPlace)>>,
     tag: Memo<String>,
     cursor: Signal<Option<RowKey>>,
@@ -566,12 +574,14 @@ impl List {
 
     fn observe_layout(self, mapping: Memo<Mapping>) {
         let conversation = self.conversation;
+        let can_page = computed(move || conversation.page.with(|p| p.older || p.newer));
         effect(move || {
             let active = self.active.get();
             let visit = self.visit.get();
             let width = self.width.get();
             let height = self.height.get();
             let mapping = mapping.get();
+            can_page.get();
             let layout = visit.map(|visit| RowLayout {
                 visit,
                 mapping,
@@ -599,7 +609,7 @@ impl List {
                         let reading = conversation.reading.get_untracked();
                         match self
                             .viewport
-                            .get()
+                            .with(|state| state.measured)
                             .filter(|(v, _)| Some(*v) == visit)
                             .map(|(_, state)| state)
                         {
@@ -610,7 +620,10 @@ impl List {
                             {
                                 self.remeasure();
                             }
-                            _ => self.restore(),
+                            _ => {
+                                self.restore();
+                                self.check_edge(visit);
+                            }
                         }
                     }
                 });
@@ -741,42 +754,56 @@ impl List {
                 })
             })
             .focus_visible(focus_ring)
-            .capture_keys(KeyCapture::keys(
-                [
-                    Key::Up,
-                    Key::Down,
-                    Key::Home,
-                    Key::End,
-                    Key::PageUp,
-                    Key::PageDown,
-                ]
-                .map(|key| Keystroke {
-                    key,
-                    modifiers: Modifiers::default(),
-                }),
-            ))
-            .on_key_down(move |key: &KeyEvent| {
-                if self.accepts(visit) {
-                    self.move_cursor(key);
-                }
-            })
-            .on_reader_scroll(visit, move |event: &ReaderScrollEvent| {
-                if Some(event.scope) == visit {
-                    self.scrolled(event);
-                }
-            })
             .on_layout(move |bounds: &Bounds<Points>| {
                 if self.visit.get_untracked() == visit {
                     self.height.set(bounds.size.height);
                     self.width.set(bounds.size.width);
                 }
             });
+            let list = self.list_input(list, visit);
             // Rows scrolled under the top fade out over its inset; at rest the fade covers no row.
             view().size_full().child(list).mask_linear(
                 deg(180.0),
                 [(transparent_black(), px(0.0)), (black(), px(LIST_TOP))],
             )
         })
+    }
+
+    fn list_input(
+        self,
+        list: nsh_core::element::List,
+        visit: Option<u64>,
+    ) -> nsh_core::element::List {
+        let on_edge = move |(): &()| self.check_edge(visit);
+        list.capture_keys(KeyCapture::keys(
+            [
+                Key::Up,
+                Key::Down,
+                Key::Home,
+                Key::End,
+                Key::PageUp,
+                Key::PageDown,
+            ]
+            .map(|key| Keystroke {
+                key,
+                modifiers: Modifiers::default(),
+            }),
+        ))
+        .on_key_down(move |key: &KeyEvent| {
+            if self.accepts(visit) {
+                self.move_cursor(key);
+            }
+        })
+        .on_reader_scroll(visit, move |event: &ReaderScrollEvent| {
+            if Some(event.scope) == visit {
+                self.scrolled(event);
+            }
+        })
+        .load_more_at_start_threshold(0.0)
+        .load_more_threshold(0.0)
+        .on_load_more_at_start(on_edge)
+        .on_load_more(on_edge)
+        .on_wheel(move |event: &nsh_core::WheelEvent| self.wheel(visit, event))
     }
     fn observe_cursor(self) {
         let life = stored(self.conversation.life.get_untracked());
@@ -839,7 +866,7 @@ pub(crate) fn content(
         height: signal(px(0.0)),
         active,
         visit,
-        viewport: stored(None),
+        viewport: stored(ListViewport::default()),
         delta_basis: stored(None),
         tag: computed(move || {
             format!(

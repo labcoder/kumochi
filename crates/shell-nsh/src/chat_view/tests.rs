@@ -93,6 +93,7 @@ enum Change {
 enum Frames {
     Advance,
     Hold,
+    ReaderSample,
 }
 
 #[derive(Clone, Copy)]
@@ -307,6 +308,7 @@ struct Mounted {
     content_sizes: HashMap<NodeId, Size<Points>>,
     saw_latest: bool,
     applied: HashMap<NodeId, u32>,
+    pending_edge_events: Vec<JsEvent>,
     chat: Chat,
     changes: Sender<Change>,
     inputs: Receiver<Input>,
@@ -378,6 +380,7 @@ impl Mounted {
             content_sizes: HashMap::new(),
             saw_latest: false,
             applied: HashMap::new(),
+            pending_edge_events: Vec::new(),
             chat,
             changes,
             inputs,
@@ -403,6 +406,9 @@ impl Mounted {
             self.core.run_component_tasks();
             let batch = self.core.commit();
             let mut events = Vec::new();
+            if frames != Frames::ReaderSample {
+                events.append(&mut self.pending_edge_events);
+            }
             self.core.take_events(&mut events);
             if batch.is_none()
                 && events.is_empty()
@@ -472,26 +478,35 @@ impl Mounted {
                 }
             }
             for event in events {
-                match event {
-                    JsEvent::Event(id, kind, payload) => {
-                        self.core.component_event(id, kind, &payload);
-                    }
-                    JsEvent::LayoutListener {
-                        host,
-                        id,
-                        listener,
-                        frame,
-                    } => {
-                        self.core.component_layout(host, id, &listener, frame);
-                    }
-                    _ => {}
-                }
+                self.deliver_event(event, frames);
             }
-            if frames == Frames::Advance && self.core.wants_frame() {
+            if frames != Frames::Hold && self.core.wants_frame() {
                 self.core.run_frame(nsh_core::time::now());
             }
         }
         panic!("conversation did not settle");
+    }
+
+    fn deliver_event(&mut self, event: JsEvent, frames: Frames) {
+        match event {
+            event @ JsEvent::Event(_, EventKind::LoadMore | EventKind::LoadMoreAtStart, _)
+                if frames == Frames::ReaderSample =>
+            {
+                self.pending_edge_events.push(event);
+            }
+            JsEvent::Event(id, kind, payload) => {
+                self.core.component_event(id, kind, &payload);
+            }
+            JsEvent::LayoutListener {
+                host,
+                id,
+                listener,
+                frame,
+            } => {
+                self.core.component_layout(host, id, &listener, frame);
+            }
+            _ => {}
+        }
     }
 
     fn change(&mut self, change: Change) {
@@ -609,7 +624,7 @@ impl Mounted {
     fn sample_to(&mut self, y: f32) -> ReaderScrollEvent {
         let prior = self.physical_sample().offset.y;
         self.move_to(y);
-        self.settle();
+        self.flush(Frames::ReaderSample);
         let mut sample = self.physical_sample();
         sample.delta.y = sample.offset.y - prior;
         sample
@@ -2119,7 +2134,11 @@ fn leaving_before_the_next_frame_keeps_the_reader_and_a_later_clamp_cannot_resum
     ]);
     m.core.component_event(list, EventKind::Scroll, &ordinary);
     m.settle();
-    assert!(m.inputs.is_empty(), "a platform clamp is not reader intent");
+    assert!(matches!(
+        m.inputs.try_recv().expect("the shorter view requests one page"),
+        Input::Scrolled(_, Reading::At(saved), HistoryEdge::Older) if saved == at
+    ));
+    assert!(m.inputs.is_empty(), "the clamp preserves reader intent");
     m.core.set_viewport(Size::new(Points(216.0), Points(240.0)));
     m.settle();
     m.assert_at(at);
@@ -2356,7 +2375,7 @@ fn a_held_chat_thumb_survives_a_row_arriving() {
 fn a_held_chat_thumb_follows_a_new_row_as_the_full_window_rotates() {
     let mut m = Mounted::ending_at(4, 1199);
     assert_eq!(m.window(), (1000, 1199));
-    m.move_to(0.0);
+    m.move_to(1.0);
     m.settle();
     assert!(m.tall_row_height() > 82.0);
     let thumb = hold_thumb_at_end(&mut m);
@@ -2994,6 +3013,151 @@ fn apply_reader_inputs(m: &mut Mounted) {
     while let Ok(input) = m.inputs.try_recv() {
         m.chat.fixture_input(&input);
     }
+}
+
+#[test]
+fn the_measured_older_edge_requests_history_without_direction_from_the_receipt() {
+    let mut m = Mounted::new(1);
+    m.scroll(0.0);
+    apply_reader_inputs(&mut m);
+    let mut in_flight = 0;
+    m.chat
+        .fixture_update(|threads, _| in_flight = request(threads, &older(Some(201))));
+    m.change(Change::Publish);
+    m.chat
+        .fixture_update(|threads, _| receive_history(threads, in_flight, 151..=200, Some(151)));
+    m.change(Change::Publish);
+    assert_eq!(m.window(), (151, 250));
+    m.chat.read(|threads, _, _| {
+        assert_eq!(threads.before, Some(EventId(151)));
+        assert!(!threads.reading());
+    });
+
+    let mut sample = m.sample_to(0.0);
+    assert_eq!(
+        sample.offset.y,
+        px(0.0),
+        "the mounted viewport reached zero"
+    );
+    assert!(sample.delta.y.0 < 0.0);
+    sample.size.height -= px(1.0);
+    m.native_reader(sample);
+    apply_reader_inputs(&mut m);
+
+    let wheel = scroll_host(&m.physical_sample());
+    scroll::wheel(&wheel, point(px(0.0), px(-110.0)));
+    assert_eq!(wheel.state.borrow().y, px(0.0), "a repeat cannot move");
+    m.chat.fixture_update(|threads, _| {
+        let _ = request(threads, &older(Some(151)));
+    });
+}
+
+#[test]
+fn entering_the_measured_newer_edge_loads_history_without_a_reader_receipt() {
+    let mut m = Mounted::new(4);
+    m.scroll(560.0);
+    m.reading(HistoryEdge::Inside);
+    m.chat.fixture_update(|threads, _| {
+        threads.older_events();
+        reply(threads, &older(Some(51)), 50..=50, Some(50));
+    });
+    m.change(Change::Publish);
+    assert_eq!(m.window(), (50, 249));
+    m.move_to(m.end() - 400.0);
+    apply_reader_inputs(&mut m);
+    m.chat.read(|threads, _, _| assert!(!threads.reading()));
+    m.move_to(m.end());
+    apply_reader_inputs(&mut m);
+    m.chat.fixture_update(|threads, _| {
+        let _ = request(
+            threads,
+            &PageOf::EventsAfter {
+                thread: MAIN,
+                after: EventId(249),
+            },
+        );
+    });
+}
+
+#[test]
+fn mounting_a_history_shorter_than_the_viewport_loads_at_most_one_extra_page() {
+    let mut m = Mounted::new(0);
+    m.core.set_viewport(Size::new(px(480.0), px(480.0)));
+    m.settle();
+    m.chat
+        .fixture_update(|threads, _| reply(threads, &older(None), 250..=250, Some(250)));
+    m.change(Change::Publish);
+    apply_reader_inputs(&mut m);
+    assert!(m.end() < 0.0, "the entire initial page fits");
+    assert_eq!(m.physical_sample().offset.y, px(0.0));
+    let mut in_flight = 0;
+    m.chat
+        .fixture_update(|threads, _| in_flight = request(threads, &older(Some(250))));
+    m.change(Change::Publish);
+    m.chat
+        .fixture_update(|threads, _| receive_history(threads, in_flight, 249..=249, Some(249)));
+    m.change(Change::Publish);
+    apply_reader_inputs(&mut m);
+    assert!(m.end() < 0.0, "the extra page still fits");
+    m.move_to(0.0);
+    apply_reader_inputs(&mut m);
+    assert_eq!(m.physical_sample().offset.y, px(0.0));
+    m.chat.fixture_update(|threads, _| {
+        assert_eq!(threads.before, Some(EventId(249)));
+        assert!(
+            threads.requests().is_empty(),
+            "a short chat cannot chain reads"
+        );
+    });
+
+    let wheel = nsh_core::WheelEvent::new(
+        point(px(10.0), px(10.0)),
+        point(px(10.0), px(10.0)),
+        nsh_core::WheelDelta::Lines(point(0.0, -1.0)),
+        nsh_core::keymap::Modifiers::default(),
+    );
+    assert!(
+        m.core
+            .component_event(m.list(), EventKind::Wheel, &EventPayload::Wheel(wheel)),
+        "the clamped viewport still receives a wheel action"
+    );
+    apply_reader_inputs(&mut m);
+    assert_eq!(m.physical_sample().offset.y, px(0.0));
+    m.chat.fixture_update(|threads, _| {
+        let _ = request(threads, &older(Some(249)));
+    });
+}
+
+#[test]
+fn restoring_a_saved_position_that_now_fits_loads_at_most_one_extra_page() {
+    let mut m = Mounted::new(1);
+    m.scroll(80.0);
+    let anchor = m.reading(HistoryEdge::Inside);
+    m.assert_at(anchor);
+    m.change(Change::Open(false));
+    m.core.set_viewport(Size::new(px(480.0), px(12_000.0)));
+    m.change(Change::Open(true));
+    apply_reader_inputs(&mut m);
+    assert!(
+        m.end() < 0.0,
+        "the restored viewport contains the whole page"
+    );
+    let mut in_flight = 0;
+    m.chat
+        .fixture_update(|threads, _| in_flight = request(threads, &older(Some(201))));
+    m.change(Change::Publish);
+    m.chat
+        .fixture_update(|threads, _| receive_history(threads, in_flight, 200..=200, Some(200)));
+    m.change(Change::Publish);
+    apply_reader_inputs(&mut m);
+    assert!(m.end() < 0.0, "the added history also fits");
+    m.chat.fixture_update(|threads, _| {
+        assert_eq!(threads.before, Some(EventId(200)));
+        assert!(
+            threads.requests().is_empty(),
+            "restoring an anchor cannot chain reads"
+        );
+    });
 }
 
 #[test]

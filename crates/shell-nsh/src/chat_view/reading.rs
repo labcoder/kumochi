@@ -4,9 +4,9 @@ use kumochi_shell_core::threads::{
     HistoryEdge,
     chat::{Mapping, Reading, Row, RowKey, Tail},
 };
-use nsh_core::element::{ElementRef, ReaderScrollEvent, px, spawn};
+use nsh_core::element::{ElementRef, ReaderScrollEvent, px, request_animation_frame, spawn};
 use nsh_core::geometry::{Points, Size, percentage};
-use nsh_core::{KeyEvent, ListScrollPosition, keymap::Modifiers};
+use nsh_core::{KeyEvent, ListScrollPosition, WheelEvent, keymap::Modifiers};
 
 use super::{
     Input, LIST_BOTTOM, LIST_SIDE, LIST_TOP, List, Passage, RowLayout, RowPlace, Viewport,
@@ -21,23 +21,31 @@ fn keeps_local_inset(key: RowKey) -> bool {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ScrollIntent {
+    CheckEdge,
     Read(HistoryEdge),
     FollowAtEnd,
 }
 
+#[derive(Clone, Copy)]
+struct Edges {
+    start: bool,
+    end: bool,
+}
+
 impl ScrollIntent {
-    fn for_motion(delta: Points) -> Self {
-        if delta.0 < 0.0 {
-            Self::Read(HistoryEdge::Older)
-        } else {
+    fn after_motion(delta: Points) -> Self {
+        if delta.0 > 0.0 {
             Self::FollowAtEnd
+        } else {
+            Self::Read(HistoryEdge::Inside)
         }
     }
 
-    fn edge(self) -> HistoryEdge {
+    fn preferred(self) -> HistoryEdge {
         match self {
-            Self::Read(edge) => edge,
             Self::FollowAtEnd => HistoryEdge::Newer,
+            Self::Read(edge) => edge,
+            Self::CheckEdge => HistoryEdge::Inside,
         }
     }
 }
@@ -73,11 +81,13 @@ impl List {
                     Viewport::Measured
                 };
                 let viewport = self.visit.get_untracked().map(|visit| (visit, state));
-                let anchored = newest && viewport.is_some() && self.viewport.get() == viewport;
+                let anchored = newest
+                    && viewport.is_some()
+                    && self.viewport.with(|state| state.measured) == viewport;
                 self.remember_end();
                 if !anchored {
                     self.element.scroll_to_end(false);
-                    self.viewport.replace(viewport);
+                    self.viewport.with(|state| state.measured = viewport);
                 }
             }
             Reading::Paused => {}
@@ -183,40 +193,41 @@ impl List {
         if !event.offset_installed {
             self.pause(current);
             self.track_viewport(Viewport::OffsetNotInstalled);
+            self.check_edge(Some(event.scope));
             return;
         }
         let same_layout =
             current == mapping && self.tag.with_untracked(|tag| event.host.as_str() == tag);
+        if same_layout {
+            self.rearm_edge(mapping);
+        }
         let size = Size::new(self.width.get_untracked(), self.height.get_untracked());
         if !event.geometry_available || !same_layout || event.size != size {
-            let intent = if same_layout
+            let compatible = same_layout
                 && !event.geometry_available
-                && (event.size == Size::default() || event.size == size)
-            {
+                && (event.size == Size::default() || event.size == size);
+            if compatible {
                 self.advance_within_row(basis, event.delta.y);
-                ScrollIntent::for_motion(event.delta.y)
-            } else {
-                ScrollIntent::Read(HistoryEdge::Inside)
-            };
+            }
             self.pause(current);
-            self.read_after(intent);
+            let delta = if compatible {
+                event.delta.y
+            } else {
+                Points::ZERO
+            };
+            self.read_after(ScrollIntent::after_motion(delta));
             return;
         }
-        let end = event.delta.y.0 > 0.0
-            && event.offset.y.0 >= (event.content_size.height.0 - event.size.height.0).max(0.0);
-        let edge = if event.delta.y.0 < 0.0 && event.offset.y.0 <= 0.0 {
-            HistoryEdge::Older
-        } else if end {
-            HistoryEdge::Newer
-        } else {
-            HistoryEdge::Inside
-        };
-        if end && tail == Tail::Newest {
-            self.track_viewport(Viewport::FollowingEnd(event.size));
-            self.confirm_depth(self.height.get_untracked());
-            c.reading.set(Reading::Following);
-            c.passage.replace(None);
-            self.send(Input::Scrolled(mapping, Reading::Following, edge));
+        let end = event.offset.y.0 >= (event.content_size.height.0 - event.size.height.0).max(0.0);
+        let edge = self.page_edge(
+            Edges {
+                start: event.offset.y.0 <= 0.0,
+                end,
+            },
+            ScrollIntent::after_motion(event.delta.y).preferred(),
+        );
+        if end && event.delta.y.0 > 0.0 && tail == Tail::Newest && edge != HistoryEdge::Older {
+            self.follow_measured_end(mapping);
             return;
         }
         let index = event.row.as_deref().and_then(|tag| {
@@ -311,19 +322,98 @@ impl List {
         self.read_after(ScrollIntent::Read(HistoryEdge::Inside));
     }
 
-    fn read_after(self, intent: ScrollIntent) {
-        self.at_viewport(intent.edge(), move |mapping, pos, height, edge| {
-            let c = self.conversation;
-            self.delta_basis.replace(None);
-            if intent == ScrollIntent::FollowAtEnd
-                && edge == HistoryEdge::Newer
-                && c.page.with_untracked(|p| p.tail == Tail::Newest)
+    fn rearm_edge(self, mapping: Mapping) -> bool {
+        self.viewport.with(|state| {
+            if state.paged.is_some_and(|(_, served)| served != mapping) {
+                state.paged = None;
+                true
+            } else {
+                false
+            }
+        })
+    }
+
+    pub(super) fn wheel(self, visit: Option<u64>, event: &WheelEvent) {
+        let (x, y) = event.delta.xy();
+        if self.accepts(visit)
+            && !event.modifiers.ctrl
+            && !event.modifiers.shift
+            && y.abs() > x.abs()
+            && let Some(mapping) = self.current_mapping()
+            && self.rearm_edge(mapping)
+        {
+            self.check_edge(visit);
+        }
+    }
+
+    pub(super) fn check_edge(self, visit: Option<u64>) {
+        if self.accepts(visit)
+            && self
+                .viewport
+                .with(|state| state.paged.map(|(visit, _)| visit))
+                != visit
+            && self
+                .conversation
+                .page
+                .with_untracked(|p| p.older || p.newer)
+        {
+            let serial = self.serial.get();
+            request_animation_frame(move |_| {
+                if self.accepts(visit) && self.serial.get() == serial {
+                    self.read_after(ScrollIntent::CheckEdge);
+                }
+            });
+        }
+    }
+
+    fn page_edge(self, edges: Edges, preferred: HistoryEdge) -> HistoryEdge {
+        let Some(visit) = self.visit.get_untracked() else {
+            return HistoryEdge::Inside;
+        };
+        if (!edges.start && !edges.end)
+            || self
+                .viewport
+                .with(|state| state.paged.is_some_and(|(served, _)| served == visit))
+        {
+            return HistoryEdge::Inside;
+        }
+        let c = self.conversation;
+        let (edge, mapping) = c.page.with_untracked(|p| {
+            let older = edges.start && p.older;
+            let newer = edges.end && p.newer;
+            let edge = if older && (!newer || preferred != HistoryEdge::Newer) {
+                HistoryEdge::Older
+            } else if newer {
+                HistoryEdge::Newer
+            } else {
+                HistoryEdge::Inside
+            };
+            (edge, p.mapping)
+        });
+        if edge != HistoryEdge::Inside {
+            if c.chat
+                .with(|chat| chat.read(|threads, _, _| threads.reading()))
             {
-                self.track_viewport(self.followed_viewport());
-                self.confirm_depth(self.height.get_untracked());
-                c.passage.replace(None);
-                c.reading.set(Reading::Following);
-                self.send(Input::Scrolled(mapping, Reading::Following, edge));
+                return HistoryEdge::Inside;
+            }
+            self.viewport
+                .with(|state| state.paged = Some((visit, mapping)));
+        }
+        edge
+    }
+
+    fn read_after(self, intent: ScrollIntent) {
+        let extent = if !matches!(intent, ScrollIntent::Read(_))
+            || self.conversation.page.with_untracked(|p| p.newer)
+        {
+            HistoryEdge::Newer
+        } else {
+            HistoryEdge::Inside
+        };
+        self.at_viewport(extent, move |mapping, pos, height, end| {
+            let c = self.conversation;
+            let start = pos.is_some_and(|pos| pos.index == 0 && pos.offset.0 <= -LIST_TOP);
+            if intent == ScrollIntent::CheckEdge && !start && !end {
                 return;
             }
             let anchor = pos.and_then(|pos| {
@@ -338,6 +428,28 @@ impl List {
                     })
                 })
             });
+            if intent == ScrollIntent::CheckEdge && anchor.is_none() {
+                return;
+            }
+            let edge = self.page_edge(Edges { start, end }, intent.preferred());
+            if intent == ScrollIntent::CheckEdge {
+                if edge == HistoryEdge::Inside {
+                    return;
+                }
+                if start && end {
+                    self.send(Input::Scrolled(mapping, c.reading.get_untracked(), edge));
+                    return;
+                }
+            }
+            self.delta_basis.replace(None);
+            if intent == ScrollIntent::FollowAtEnd
+                && end
+                && edge != HistoryEdge::Older
+                && c.page.with_untracked(|p| p.tail == Tail::Newest)
+            {
+                self.follow_measured_end(mapping);
+                return;
+            }
             if let Some(a) = anchor {
                 self.track_viewport(Viewport::Measured);
                 c.passage.replace(self.sizes.with(|sizes| {
@@ -378,6 +490,7 @@ impl List {
             return;
         };
         self.invalidate();
+        self.viewport.with(|state| state.paged = None);
         self.delta_basis.replace(None);
         if !(intent == ScrollIntent::FollowAtEnd && self.following_newest()) {
             self.pause(current);
@@ -419,12 +532,24 @@ impl List {
         ))
     }
 
+    fn follow_measured_end(self, mapping: Mapping) {
+        self.track_viewport(self.followed_viewport());
+        self.confirm_depth(self.height.get_untracked());
+        self.conversation.passage.replace(None);
+        self.conversation.reading.set(Reading::Following);
+        self.send(Input::Scrolled(
+            mapping,
+            Reading::Following,
+            HistoryEdge::Newer,
+        ));
+    }
+
     fn track_viewport(self, state: Viewport) {
         if matches!(state, Viewport::Measured | Viewport::FollowingEnd(_)) {
             self.conversation.known_end.replace(None);
         }
         self.viewport
-            .replace(self.visit.get_untracked().map(|v| (v, state)));
+            .with(|viewport| viewport.measured = self.visit.get_untracked().map(|v| (v, state)));
     }
 
     fn following_newest(self) -> bool {
@@ -457,7 +582,7 @@ impl List {
     fn at_viewport(
         self,
         toward: HistoryEdge,
-        act: impl FnOnce(Mapping, Option<ListScrollPosition>, Points, HistoryEdge) + 'static,
+        act: impl FnOnce(Mapping, Option<ListScrollPosition>, Points, bool) + 'static,
     ) {
         if !self.active.get_untracked() {
             return;
@@ -474,27 +599,13 @@ impl List {
             (toward == HistoryEdge::Newer).then(|| (self.element.measure(), self.bottom.measure()));
         spawn(async move {
             let position = measured.await;
-            let edge = if let Some((viewport, bottom)) = end {
-                let (Some(viewport), Some(bottom)) = (viewport.await, bottom.await) else {
-                    return;
-                };
-                if height.0 <= 0.0
-                    || viewport.frame.size.height != height
-                    || bottom.frame.size.height.0 <= 0.0
-                {
-                    return;
-                }
-                if bottom.page.y + bottom.frame.size.height <= viewport.page.y + height {
-                    HistoryEdge::Newer
-                } else {
-                    HistoryEdge::Inside
-                }
-            } else if toward == HistoryEdge::Older
-                && position.is_some_and(|pos| pos.index == 0 && pos.offset.0 <= -LIST_TOP)
-            {
-                HistoryEdge::Older
+            let end = if let Some((viewport, bottom)) = end {
+                matches!((viewport.await, bottom.await), (Some(viewport), Some(bottom))
+                    if height.0 > 0.0 && viewport.frame.size.height == height
+                        && bottom.frame.size.height.0 > 0.0
+                        && bottom.page.y + bottom.frame.size.height <= viewport.page.y + height)
             } else {
-                HistoryEdge::Inside
+                false
             };
             if self.active.get_untracked()
                 && self.visit.get_untracked() == visit
@@ -505,7 +616,7 @@ impl List {
                 && c.page.with_untracked(|p| p.mapping) == mapping
                 && self.current_mapping() == Some(mapping)
             {
-                act(mapping, position, height, edge);
+                act(mapping, position, height, end);
             }
         });
     }
@@ -516,6 +627,9 @@ impl List {
             if !c.page.with_untracked(|p| p.older) {
                 return;
             }
+            self.viewport.with(|state| {
+                state.paged = self.visit.get_untracked().map(|visit| (visit, mapping));
+            });
             let anchor = position.and_then(|position| {
                 c.chat.with(|chat| {
                     chat.read(|threads, rows, _| {
@@ -540,14 +654,14 @@ impl List {
     }
 
     fn page_by(self, intent: ScrollIntent) {
-        let down = intent.edge() == HistoryEdge::Newer;
-        let check = if down && self.following_newest() {
+        let down = intent == ScrollIntent::FollowAtEnd;
+        let extent = if down && self.following_newest() {
             HistoryEdge::Newer
         } else {
             HistoryEdge::Inside
         };
-        self.at_viewport(check, move |_, position, height, edge| {
-            if down && edge == HistoryEdge::Newer && self.following_newest() {
+        self.at_viewport(extent, move |_, position, height, end| {
+            if down && end && self.following_newest() {
                 return;
             }
             let distance = if down { height.0 } else { -height.0 };
@@ -607,14 +721,14 @@ impl List {
             }
             .map(|(i, &(key, _))| (i, key))
         });
-        let toward = if down {
+        let intent = ScrollIntent::Read(if down {
             HistoryEdge::Newer
         } else {
             HistoryEdge::Older
-        };
+        });
         if let Some((i, key)) = target {
             self.cursor.set(Some(key));
-            self.keyboard_scroll(ScrollIntent::Read(toward), move |list| {
+            self.keyboard_scroll(intent, move |list| {
                 list.scroll_to_index(
                     u32::try_from(i).expect("bounded chat rows"),
                     percentage(0.0),
@@ -629,7 +743,7 @@ impl List {
                 p.older
             }
         }) {
-            self.keyboard_scroll(ScrollIntent::Read(toward), move |list| {
+            self.keyboard_scroll(intent, move |list| {
                 if down {
                     list.scroll_to_end(false);
                 } else {

@@ -4934,13 +4934,14 @@ row; it never consults a newer engine layout. Both backends find that row with t
 `scroll::check_reader_rows` holds the cases each backend's `reader_rows_pass_the_shared_cases`
 runs on its own views; CI runs the Windows backend's (OSC-1715), and on a Mac
 `cargo test -p nsh-platform-macos --lib reader_rows` runs the Mac backend's. The engine rejects an obsolete visit before
-changing the viewport. A stale mapping carries only direction; a partial mount cannot
-authorize paging. The handler may measure the offset only when the engine installed it and
-no newer command superseded it. If the current list's offset was installed but row geometry
-was unavailable, Chat carries the reader's direction into a fresh viewport measurement.
-Only that measurement can confirm an edge and ask for an older or newer page. A stale
-mapping or viewport size cannot supply edge intent. Page Up and Home likewise check the
-measured older edge; further motion at a native clamp need not produce another sample.
+changing the viewport. A stale mapping or superseded command cannot supply the offset for
+a page request. Chat can use a complete installed sample for the current layout, or measure
+the active list after restoration, a list edge notification or a wheel action. The measured
+edge, available cursor and absence of a pending read authorize paging, not the last motion's
+direction. Direction still distinguishes a reader returning to follow the newest message from
+a layout clamp. A visit can request one page passively; new reader movement or a wheel action
+on a subsequent mapping can continue, as can explicit history navigation. A page reply by
+itself never re-arms the request, so opening or restoring a short view cannot cascade.
 The ordinary coalesced `on_scroll` is unchanged.
 
 The open part of the active assistant reply binds its append-only preview to a raw text node.
