@@ -721,6 +721,17 @@ flushes it before the connection opens. The grant allows 24 per account, 48 in a
 run: a failed, cut or repeated request counts, nothing is refunded, and `--budget` can only lower
 what one run spends. The vault's session lock keeps a second run out.
 
+**The key's calls stop at 1 USD, across every run.** The price is Anthropic's published one for
+`claude-sonnet-5-6`, per million tokens: $2 of uncached input, $2.50 written to the five-minute
+cache, $0.10 read from it and $10 of output. A key request's line in the count file also holds the
+most that call can cost: its body's size in bytes charged as input at the cache-write price, since
+a token is at least a byte, and 4,096 tokens of output. When the answer reports its counts, a
+`cost` line after it holds what it did cost; an answer that reports none stays charged at its worst
+case. A key question isn't started unless both its calls fit under the limit at their worst. The
+first one that doesn't ends the key's half of that run, its questions print
+`result=not-run reason=key-limit`, and ChatGPT's half carries on. ChatGPT's calls are on the plan
+and aren't charged.
+
 Nothing is retried. A refused account, a failed connection, a reply over two minutes or any other
 provider refusal ends the run, and the questions left print `result=not-run`; send those later with
 `--only`. So does the runner's 30-minute limit, which keeps the lines, drawings and count so far. A
@@ -749,10 +760,13 @@ A run with a budget prints the last two lines, then:
 
 ```text
 case=group account=chatgpt tool=file starts=1 input=212 cached=3712 written=0 output=418 draws=1 ms=6120 result=pass
-case=group account=anthropic-key tool=file starts=1 input=190 cached=0 written=3650 output=377 draws=1 ms=4010 result=fail missing=links
+case=group account=anthropic-key tool=file starts=1 input=190 cached=0 written=3650 output=377 draws=1 ms=4010 key-usd=0.0132750 result=fail missing=links
 summary account=chatgpt tool=file pairs=8 passed=8 starts=8
-summary approval chatgpt=16/24 anthropic-key=16/24 total=32/48
+summary approval chatgpt=16/24 anthropic-key=16/24 total=32/48 key-usd=0.2990000/1.0000000
 ```
+
+`key-usd` is what the key's calls have cost so far in every run, with any unanswered one at its
+worst case.
 
 Exit 0 means every question was worked through, not that every answer passed. 10–17 are the
 preflight, 13 also when either account isn't connected, 18 a tool file or body that couldn't be
@@ -794,7 +808,7 @@ anything else; `compare/decide.rs` holds the list.
 
 Its grant and count are `%LOCALAPPDATA%\kumochi-dev-draw-decide.ledger`, apart from the eight
 questions' file, and its grant allows 36 per account, 72 in all: each question once per tool and
-account, and half as many again for repeats.
+account, and half as many again for repeats. The key's 1 USD is counted in that file too.
 
 ## `voice-fetch`
 

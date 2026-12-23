@@ -36,7 +36,7 @@ use tokio::sync::Notify;
 use zeroize::Zeroizing;
 
 use self::cases::{CASES, Case, Given, SAVED, SAVED_ASK, Want};
-use self::ledger::{Grant, Ledger, PER_ACCOUNT, Refused};
+use self::ledger::{Grant, Ledger, PER_ACCOUNT, Refused, usd};
 use self::seen::{Painted, Seen, Stage};
 use super::{EFFORT, INSTRUCTIONS, REFUSED, STOPPED, UNBUILT};
 use crate::connections::anthropic::error::{Failure as KeyFailure, Kind};
@@ -242,6 +242,37 @@ fn tools(file: &str, route: Route) -> Option<[ToolSchema; 2]> {
 enum Body {
     ChatGpt(ResponsesBody),
     Key(messages::MessagesBody),
+}
+
+/// Anthropic's published prices for [`KEY_MODEL`], in ten-millionths of a dollar a token: $2 a
+/// million tokens of uncached input, $2.50 written to the five-minute cache, $0.10 read from it
+/// and $10 of output.
+const INPUT: u64 = 20;
+const WRITTEN: u64 = 25;
+const CACHED: u64 = 1;
+const OUTPUT: u64 = 100;
+
+/// What an answer on the key cost, from the counts it reported.
+fn cost(tokens: &Tokens) -> u64 {
+    u64::from(tokens.input) * INPUT
+        + u64::from(tokens.cache_write) * WRITTEN
+        + u64::from(tokens.cache_read) * CACHED
+        + u64::from(tokens.output) * OUTPUT
+}
+
+impl Body {
+    /// The most this call can cost. The plan's calls aren't charged. On the key, a token is at
+    /// least one byte of the body, so its size bounds the input, priced at the dearest input
+    /// rate, and the answer stops at [`ANSWER_TOKENS`].
+    fn worst(&self) -> u64 {
+        match self {
+            Self::ChatGpt(_) => 0,
+            Self::Key(body) => u64::try_from(body.len())
+                .unwrap_or(u64::MAX)
+                .saturating_mul(WRITTEN)
+                .saturating_add(ANSWER_TOKENS * OUTPUT),
+        }
+    }
 }
 
 /// One question on one account, with each tool's request in [`ARMS`] order.
@@ -544,7 +575,7 @@ impl<C: Connect, A: AnthropicConnect> Session<C, A> {
                 let Some(bearer) = (self.bearer)() else {
                     return Ok((answer, End::Unsent("sign-in-stale")));
                 };
-                if !self.ledger.start(route)? {
+                if !self.ledger.start(route, 0)? {
                     return Ok((answer, End::NotRun));
                 }
                 let (mut round, mut read) = (Round::default(), 0);
@@ -582,17 +613,17 @@ impl<C: Connect, A: AnthropicConnect> Session<C, A> {
                     Ok(Some(result)) => End::chatgpt(result),
                 }
             }
-            Body::Key(body) => {
+            Body::Key(sent) => {
                 let Some(key) = &self.key else {
                     return Ok((answer, End::Unsent("no-key")));
                 };
-                if !self.ledger.start(route)? {
+                if !self.ledger.start(route, body.worst())? {
                     return Ok((answer, End::NotRun));
                 }
                 let mut mapper = Mapper::default();
                 let sent = messages::stream(
                     &self.anthropic,
-                    body,
+                    sent,
                     key,
                     std::future::ready(Some(Generated)),
                     &once,
@@ -621,6 +652,10 @@ impl<C: Connect, A: AnthropicConnect> Session<C, A> {
                 }
             }
         };
+        // Only a whole answer reports counts; any other stays charged at its worst case.
+        if let (Body::Key(_), Some(tokens)) = (body, &answer.tokens) {
+            self.ledger.settle(cost(tokens))?;
+        }
         Ok((answer, end))
     }
 
@@ -640,7 +675,8 @@ impl<C: Connect, A: AnthropicConnect> Session<C, A> {
         for pair in pairs {
             let tally = &mut tally[pair.route.index()];
             let first = usize::from(!self.ledger.pairs(pair.route).is_multiple_of(2));
-            let room = self.ledger.has_pair(pair.route);
+            let worst = pair.bodies.iter().map(Body::worst).sum();
+            let room = self.ledger.has_pair(pair.route, worst);
             let mut finished = [None; ARMS.len()];
             for arm in [first, 1 - first] {
                 let label = pair.label(arm);
@@ -653,7 +689,9 @@ impl<C: Connect, A: AnthropicConnect> Session<C, A> {
                 let ms = start.elapsed().as_millis();
                 let result = match end {
                     End::NotRun => {
-                        writeln!(out, "{label} starts=0 result=not-run")?;
+                        let limit = pair.route == Route::AnthropicKey && self.ledger.over();
+                        let why = if limit { " reason=key-limit" } else { "" };
+                        writeln!(out, "{label} starts=0 result=not-run{why}")?;
                         continue;
                     }
                     End::Unsent(why) => {
@@ -682,9 +720,13 @@ impl<C: Connect, A: AnthropicConnect> Session<C, A> {
                     }
                 };
                 tally.starts[arm] += 1;
+                let spent = match pair.route {
+                    Route::ChatGpt => String::new(),
+                    Route::AnthropicKey => format!(" key-usd={}", usd(self.ledger.spent())),
+                };
                 writeln!(
                     out,
-                    "{label} starts=1 {} draws={} ms={ms} result={result}",
+                    "{label} starts=1 {} draws={} ms={ms}{spent} result={result}",
                     answer.counts(),
                     answer.draws.len()
                 )?;

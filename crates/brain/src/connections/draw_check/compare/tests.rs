@@ -234,7 +234,7 @@ async fn a_right_answer_to_every_question_passes_on_both_accounts_and_costs_one_
             "summary account=chatgpt tool=file pairs=8 passed=8 starts=8",
             "summary account=anthropic-key tool=built-in pairs=8 passed=8 starts=8",
             "summary account=anthropic-key tool=file pairs=8 passed=8 starts=8",
-            "summary approval chatgpt=16/24 anthropic-key=16/24 total=32/48",
+            "summary approval chatgpt=16/24 anthropic-key=16/24 total=32/48 key-usd=0.0120400/1.0000000",
         ]
     );
     for request in &key.0.lock().expect("peer").requests {
@@ -289,8 +289,13 @@ async fn a_right_answer_to_every_question_passes_on_both_accounts_and_costs_one_
     assert_eq!(
         written
             .lines()
-            .filter(|line| *line == "anthropic-key")
+            .filter(|line| line.starts_with("anthropic-key "))
             .count(),
+        16
+    );
+    // 70 uncached, 5 written, 2,000 read and 40 out, at the key's prices.
+    assert_eq!(
+        written.lines().filter(|line| *line == "cost 7525").count(),
         16
     );
     assert_eq!(page.matches("<figure>").count(), 32);
@@ -543,28 +548,28 @@ fn the_count_outlives_a_restart_and_the_start_past_each_cap_is_refused() {
     };
     for start in 1..=24 {
         let mut ledger = open(&path, TOTAL).expect("as the last run left it");
-        assert!(ledger.start(Route::ChatGpt).expect("counted"), "{start}");
+        assert!(ledger.start(Route::ChatGpt, 0).expect("counted"), "{start}");
         assert_eq!(count(), start);
     }
     let mut ledger = open(&path, TOTAL).expect("as the last run left it");
-    assert!(!ledger.start(Route::ChatGpt).expect("no write"));
+    assert!(!ledger.start(Route::ChatGpt, 0).expect("no write"));
     assert_eq!(count(), 24, "a refused start isn't one");
     for start in 1..=24 {
         assert!(
-            ledger.start(Route::AnthropicKey).expect("counted"),
+            ledger.start(Route::AnthropicKey, 0).expect("counted"),
             "{start}"
         );
     }
-    assert!(!ledger.start(Route::AnthropicKey).expect("no write"));
+    assert!(!ledger.start(Route::AnthropicKey, 0).expect("no write"));
     drop(ledger);
     let mut ledger = open(&path, TOTAL).expect("as the last run left it");
     for route in Route::ALL {
-        assert!(!ledger.start(route).expect("no write"));
+        assert!(!ledger.start(route, 0).expect("no write"));
     }
     assert_eq!(count(), 48);
     assert_eq!(
         ledger.words(),
-        "chatgpt=24/24 anthropic-key=24/24 total=48/48"
+        "chatgpt=24/24 anthropic-key=24/24 total=48/48 key-usd=0.0000000/1.0000000"
     );
 }
 
@@ -573,11 +578,14 @@ fn a_spent_budget_a_damaged_ledger_and_a_grant_missing_or_for_another_run_start_
     let dir = scratch::dir("draw-compare-ledger");
     let path = granted(dir.join("starts.ledger"));
     let mut ledger = open(&path, 1).expect("a new ledger");
-    assert!(!ledger.has_pair(Route::ChatGpt), "one start isn't a pair");
-    assert!(ledger.start(Route::ChatGpt).expect("counted"));
+    assert!(
+        !ledger.has_pair(Route::ChatGpt, 0),
+        "one start isn't a pair"
+    );
+    assert!(ledger.start(Route::ChatGpt, 0).expect("counted"));
     assert!(
         !ledger
-            .start(Route::ChatGpt)
+            .start(Route::ChatGpt, 0)
             .expect("the run's one start is spent")
     );
     drop(ledger);
@@ -601,6 +609,13 @@ fn a_spent_budget_a_damaged_ledger_and_a_grant_missing_or_for_another_run_start_
         "chatgpt\nother\n",
         "chatgpt\n\n",
         "chatgpt",
+        "chatgpt 5\n",
+        "anthropic-key\n",
+        "anthropic-key five\n",
+        "anthropic-key 5\ncost\n",
+        "anthropic-key 5\ncost 5",
+        "cost 5\n",
+        "anthropic-key 5\ncost 5\ncost 5\n",
     ] {
         std::fs::write(&path, format!("{GRANT}{torn}")).expect("a damaged ledger");
         assert_eq!(open(&path, 1).expect_err(torn), Refused::Unreadable);
@@ -688,7 +703,7 @@ async fn a_start_is_on_disk_before_it_connects_and_a_failed_one_still_counts_and
         assert_eq!(
             lines[36],
             format!(
-                "summary approval chatgpt={run_number}/24 anthropic-key=0/24 total={run_number}/48"
+                "summary approval chatgpt={run_number}/24 anthropic-key=0/24 total={run_number}/48 key-usd=0.0000000/1.0000000"
             )
         );
     }
@@ -706,7 +721,7 @@ async fn an_account_without_room_for_both_tools_isn_t_connected_to() {
     let dir = scratch::dir("draw-compare-spent");
     let path = granted(dir.join("starts.ledger"));
     for (spent, ran) in [(22, 2), (23, 0)] {
-        let before = format!("{GRANT}{}", "anthropic-key\n".repeat(spent));
+        let before = format!("{GRANT}{}", "anthropic-key 0\n".repeat(spent));
         std::fs::write(&path, before).expect("an almost spent ledger");
         let no = || answered(Route::AnthropicKey, "No.", None);
         let key = peer([no(), no()]);

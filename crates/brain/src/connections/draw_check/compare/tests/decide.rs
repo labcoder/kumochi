@@ -5,7 +5,7 @@ use std::collections::VecDeque;
 use std::ffi::OsString;
 
 use super::super::decide::{CASES, PER_ACCOUNT};
-use super::super::ledger::{Grant, Ledger};
+use super::super::ledger::{Grant, KEY_LIMIT, Ledger};
 use super::super::{Answer, Ask, Route, dry, judge, offers, picks, prepare};
 use super::{PARABOLA, answered, granted, peer, run, session};
 use crate::scratch;
@@ -95,7 +95,7 @@ async fn a_right_answer_to_each_decision_question_passes_with_each_account_on_it
             "summary account=chatgpt tool=file pairs=12 passed=12 starts=12",
             "summary account=anthropic-key tool=built-in pairs=12 passed=12 starts=12",
             "summary account=anthropic-key tool=file pairs=12 passed=12 starts=12",
-            "summary approval chatgpt=24/36 anthropic-key=24/36 total=48/72",
+            "summary approval chatgpt=24/36 anthropic-key=24/36 total=48/72 key-usd=0.0180600/1.0000000",
         ]
     );
     // The first words of the full tool and of the short one, and each account's tool in the file.
@@ -123,6 +123,26 @@ async fn a_right_answer_to_each_decision_question_passes_with_each_account_on_it
         assert_eq!(carried, ["built-in", "file", "file", "built-in"].repeat(6));
     }
     assert_eq!(page.matches("<figure>").count(), 48);
+    // Each key answer is 70 uncached, 5 written, 2,000 read and 40 out: 0.0007525 USD.
+    let key_lines: Vec<_> = lines[..48]
+        .iter()
+        .filter(|line| line.contains(" account=anthropic-key "))
+        .collect();
+    assert!(
+        key_lines[0].contains(" key-usd=0.0007525 "),
+        "{}",
+        key_lines[0]
+    );
+    assert!(
+        key_lines[23].contains(" key-usd=0.0180600 "),
+        "{}",
+        key_lines[23]
+    );
+    assert!(
+        lines[..48]
+            .iter()
+            .all(|line| { line.contains(" account=anthropic-key ") == line.contains(" key-usd=") })
+    );
 }
 
 #[test]
@@ -241,13 +261,13 @@ fn the_decision_count_stops_each_account_at_thirty_six_starts() {
     let mut ledger = Ledger::open(&path, &grant, 72, PER_ACCOUNT).expect("a new ledger");
     for route in Route::ALL {
         for start in 1..=36 {
-            assert!(ledger.start(route).expect("counted"), "{start}");
+            assert!(ledger.start(route, 0).expect("counted"), "{start}");
         }
-        assert!(!ledger.start(route).expect("no write"));
+        assert!(!ledger.start(route, 0).expect("no write"));
     }
     assert_eq!(
         ledger.words(),
-        "chatgpt=36/36 anthropic-key=36/36 total=72/72"
+        "chatgpt=36/36 anthropic-key=36/36 total=72/72 key-usd=0.0000000/1.0000000"
     );
 }
 
@@ -278,4 +298,122 @@ fn a_dry_run_plans_every_request_and_sizes_each_accounts_two_tools() {
         "the key's own tool is the short one: {short}, {full}"
     );
     assert_eq!(lines[3], "summary place=unknown tool=one");
+}
+
+fn grant() -> Grant {
+    Grant {
+        place: "here".to_owned(),
+        tool: "one".to_owned(),
+    }
+}
+
+#[test]
+fn the_keys_cost_outlives_a_run_and_an_answer_without_counts_stays_at_its_worst() {
+    let dir = scratch::dir("draw-decide-cost");
+    let path = granted(dir.join("starts.ledger"));
+    let key = Route::AnthropicKey;
+    let mut ledger = Ledger::open(&path, &grant(), 72, PER_ACCOUNT).expect("a new ledger");
+    assert!(ledger.start(key, 300_000).expect("counted"));
+    assert_eq!(ledger.spent(), 300_000, "its worst case until it answers");
+    ledger.settle(7_525).expect("written");
+    assert_eq!(ledger.spent(), 7_525);
+    assert!(ledger.start(key, 300_000).expect("counted"));
+    drop(ledger);
+    let written = std::fs::read_to_string(&path).expect("the ledger");
+    assert_eq!(
+        written.lines().skip(1).collect::<Vec<_>>(),
+        ["anthropic-key 300000", "cost 7525", "anthropic-key 300000"]
+    );
+    // A later run, as a repeat is: the answer that never reported its counts is still charged.
+    let mut ledger =
+        Ledger::open(&path, &grant(), 72, PER_ACCOUNT).expect("as the last run left it");
+    assert_eq!(ledger.spent(), 307_525);
+    assert_eq!(
+        ledger.words(),
+        "chatgpt=0/36 anthropic-key=2/36 total=2/72 key-usd=0.0307525/1.0000000"
+    );
+    let room = KEY_LIMIT - 307_525;
+    assert!(ledger.has_pair(key, room), "exactly a dollar is within it");
+    assert!(!ledger.start(key, room + 1).expect("no write"));
+    assert!(!ledger.has_pair(key, room + 1), "one ten-millionth over");
+    assert!(ledger.over());
+    assert!(
+        !ledger.has_pair(key, 0),
+        "the key's half is over for this run"
+    );
+    assert!(
+        ledger.has_pair(Route::ChatGpt, u64::MAX),
+        "the plan isn't charged"
+    );
+    assert_eq!(ledger.spent(), 307_525, "a refused start costs nothing");
+}
+
+#[tokio::test]
+async fn a_key_question_that_could_pass_a_dollar_isnt_asked_and_chatgpt_carries_on() {
+    let dir = scratch::dir("draw-decide-limit");
+    let path = granted(dir.join("starts.ledger"));
+    // An earlier run's key start that never reported its counts, charged 0.999 USD.
+    std::fs::write(&path, format!("{}anthropic-key 9990000\n", super::GRANT)).expect("the ledger");
+    let ledger = Ledger::open(&path, &grant(), 72, PER_ACCOUNT).expect("as the last run left it");
+    let replies = |name: &str| {
+        let (_, text, draw) = RIGHT
+            .into_iter()
+            .find(|(known, ..)| *known == name)
+            .expect("a right answer");
+        [
+            answered(Route::ChatGpt, text, draw),
+            answered(Route::ChatGpt, text, draw),
+        ]
+    };
+    let chatgpt: VecDeque<_> = [replies("capital"), replies("dark-mode")]
+        .into_iter()
+        .flatten()
+        .collect();
+    let (chatgpt, key) = (peer(chatgpt), peer(VecDeque::new()));
+    let mut session = session(ledger, chatgpt.clone(), key.clone());
+    let offers = offers(EACH).expect("a tool for each account");
+    let only = "chatgpt/capital,anthropic-key/capital,anthropic-key/dark-mode,chatgpt/dark-mode";
+    let picks = picks(Some(only), &CASES).expect("known picks");
+    let pairs = prepare(&offers, &picks).expect("every body builds");
+    let (code, lines, _) = run(&mut session, &pairs).await;
+    assert_eq!(code, 0);
+    let results: Vec<_> = lines[..8]
+        .iter()
+        .map(|line| line.split_once(" starts=").expect("a result line"))
+        .map(|(label, rest)| {
+            let (_, result) = rest.split_once(" result=").expect("its result");
+            (
+                label
+                    .replace(" tool=built-in", "")
+                    .replace(" tool=file", ""),
+                result,
+            )
+        })
+        .collect();
+    let (asked, unasked) = ("pass", "not-run reason=key-limit");
+    assert_eq!(
+        results,
+        [
+            ("case=capital account=chatgpt".to_owned(), asked),
+            ("case=capital account=chatgpt".to_owned(), asked),
+            ("case=capital account=anthropic-key".to_owned(), unasked),
+            ("case=capital account=anthropic-key".to_owned(), unasked),
+            ("case=dark-mode account=anthropic-key".to_owned(), unasked),
+            ("case=dark-mode account=anthropic-key".to_owned(), unasked),
+            ("case=dark-mode account=chatgpt".to_owned(), asked),
+            ("case=dark-mode account=chatgpt".to_owned(), asked),
+        ]
+    );
+    assert_eq!(
+        lines.last().map(String::as_str),
+        Some(
+            "summary approval chatgpt=4/36 anthropic-key=1/36 total=5/72 key-usd=0.9990000/1.0000000"
+        )
+    );
+    assert_eq!(
+        key.0.lock().expect("peer").requests.len(),
+        0,
+        "nothing reached the key"
+    );
+    assert_eq!(chatgpt.0.lock().expect("peer").requests.len(), 4);
 }

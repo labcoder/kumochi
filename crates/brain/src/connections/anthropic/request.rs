@@ -67,6 +67,12 @@ impl MessagesBody {
         Ok(Self(Secret::new(bytes), self.1))
     }
 
+    /// The body's size, which bounds its input tokens for a live check's cost limit.
+    #[cfg(debug_assertions)]
+    pub(crate) fn len(&self) -> usize {
+        self.bytes().len()
+    }
+
     /// Whether the body carries a picture, which only a lease with a picture grant may write.
     pub(super) fn pictured(&self) -> bool {
         self.1
