@@ -33,8 +33,8 @@ use nsh_core::scroll::{self, ScrollHost, ScrollState};
 use nsh_core::tailwind::state;
 use nsh_core::{
     AccessibilityRole, AttributedText, Command, Core, EventKind, EventPayload, Gradient,
-    GradientKind, KeyEvent, ListScrollPosition, MountItem, NodeId, PayloadValue, PointerEvents,
-    Points, PressEvent, Size, ViewProps,
+    GradientKind, KeyEvent, ListScrollPosition, LiveRegion, MountItem, NodeId, PayloadValue,
+    PointerEvents, Points, PressEvent, Size, ViewProps,
 };
 use nsh_platform_windows::DWriteTextEngine;
 
@@ -4503,6 +4503,57 @@ fn a_turn_that_fell_back_shows_why_and_who_answered() {
     assert!(m.words().contains(
         &"Your ChatGPT plan is used up for now. I moved this one to Qwen3 8B on this computer."
     ));
+}
+
+/// The line for a slow turn on the model on this computer changes a text that was mounted before
+/// it, once, so a screen reader hears it once. A reader at the end stays there as it comes and
+/// goes, and one above it isn't moved. Mutations: mount the line as it comes; follow a reader who
+/// scrolled up.
+#[test]
+fn a_slow_turns_line_is_heard_once_and_moves_no_one() {
+    const LINE: &str = "The model on this computer hasn't started answering yet. This can take \
+                        several minutes.";
+    for above in [false, true] {
+        let mut m = Mounted::new(1);
+        let at = above.then(|| {
+            m.scroll(m.end() - 120.0);
+            m.reading(HistoryEdge::Inside)
+        });
+        let mounted: Vec<_> = m.text.keys().copied().collect();
+        let end = m.end();
+        let mut said = Vec::new();
+        for _ in 0..2 {
+            m.chat.fixture_slow(MAIN, RunId(7));
+            m.changes.try_send(Change::Publish).expect("mounted");
+            m.flush_with_mounts(Frames::Advance, |item| {
+                if let MountItem::Text { id, text, .. } = item
+                    && text.text == LINE
+                {
+                    said.push(*id);
+                }
+            });
+        }
+        let [line] = said[..] else {
+            panic!("said once: {said:?}");
+        };
+        assert!(mounted.contains(&line), "mounted before it was said");
+        assert!(m.above(line).iter().any(|id| {
+            m.props
+                .get(id)
+                .is_some_and(|p| p.accessibility.live_region == LiveRegion::Polite)
+        }));
+        assert!(m.end() > end, "the line takes its own room");
+        let check = |m: &Mounted| match at {
+            Some(at) => m.assert_at(at),
+            None => assert_eq!(m.physical_sample().offset.y.0, m.end(), "at the end"),
+        };
+        check(&m);
+        m.chat.fixture_ended(Answer::Stopped);
+        m.change(Change::Publish);
+        assert!(!m.words().contains(&LINE));
+        assert_eq!(m.end(), end);
+        check(&m);
+    }
 }
 
 /// A held-back repeat's row shows its line and stays pressable, and the press says which model that

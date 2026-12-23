@@ -597,6 +597,7 @@ model-changed = Now on { $model }
 model-changed-default = Now on the default model
 model-changed-local = Now on a model on this computer
 chat-older-left-out = Your older messages don't fit in this model's memory any more, so it answers without them.
+chat-local-slow = The model on this computer hasn't started answering yet. This can take several minutes.
 chat-turns-left-out = This model can't see your earlier messages with the model on this computer. They stay here.
 chat-fell-back = { $why } I moved this one to { $model } on this computer.
 fell-back-sign-in-unusable = I couldn't use my ChatGPT sign-in.

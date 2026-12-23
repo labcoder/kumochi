@@ -1,7 +1,7 @@
 //! The line that says a model on this computer took a turn its cloud model couldn't, and why.
 
 use kumochi_protocol::message::{
-    ConnectionKind, EventId, FallbackReason, ModelName, PageEventKind,
+    ConnectionKind, EventId, FallbackReason, ModelName, PageEventKind, RunId,
 };
 
 use super::Threads;
@@ -65,8 +65,14 @@ impl Threads {
         let run = (self.events.iter())
             .find(|kept| kept.id == event)
             .and_then(|kept| kept.run);
-        run.is_some()
-            && (self.events.iter())
-                .any(|kept| kept.run == run && matches!(kept.kind, PageEventKind::FellBack { .. }))
+        run.is_some_and(|run| self.moved(run))
+    }
+
+    /// Whether the history says the model on this computer took `run` instead of its cloud model.
+    #[must_use]
+    pub fn moved(&self, run: RunId) -> bool {
+        (self.events.iter()).any(|kept| {
+            kept.run == Some(run) && matches!(kept.kind, PageEventKind::FellBack { .. })
+        })
     }
 }

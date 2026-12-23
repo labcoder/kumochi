@@ -525,6 +525,7 @@ texts! {
     ModelChangedLocal => "model-changed-local",
     ChatTurnsLeftOut => "chat-turns-left-out",
     ChatOlderLeftOut => "chat-older-left-out",
+    ChatLocalSlow => "chat-local-slow",
     ChatFellBack => "chat-fell-back",
     FellBackSignInUnusable => "fell-back-sign-in-unusable",
     FellBackNoAnthropicKey => "fell-back-no-anthropic-key",

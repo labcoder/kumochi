@@ -9,7 +9,8 @@ use kumochi_protocol::message::{
     ConnectionKind, DataToBrain, ErrorKey, LocalModelId, Phase, RunId, ScreenChoice, ThreadId,
 };
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::oneshot;
 use tokio::time::timeout;
 
 use super::{PATIENCE, duplex};
@@ -209,6 +210,8 @@ struct Ollama {
     calls: Mutex<Option<String>>,
     /// The size `/api/ps` gives the model once it's loaded.
     loaded: Mutex<u32>,
+    /// Takes the next load's connection, which then goes unanswered.
+    loading: Mutex<Option<oneshot::Sender<TcpStream>>>,
     asked: Mutex<Vec<String>>,
 }
 
@@ -221,6 +224,7 @@ fn ollama(listener: TcpListener, loaded: u32, entries: [&str; 2]) -> Arc<Ollama>
         entries: entries.map(|entry| Mutex::new(entry.to_owned())),
         calls: Mutex::default(),
         loaded: Mutex::new(loaded),
+        loading: Mutex::default(),
         asked: Mutex::default(),
     });
     let kept = Arc::clone(&server);
@@ -247,6 +251,11 @@ fn ollama(listener: TcpListener, loaded: u32, entries: [&str; 2]) -> Arc<Ollama>
                 let models = if ready { &model } else { "" };
                 ("application/json", format!(r#"{{"models":[{models}]}}"#))
             } else if request.starts_with("POST /api/chat ") {
+                if let Some(loading) = kept.loading.lock().expect("kept").take() {
+                    kept.asked.lock().expect("kept").push(request);
+                    loading.send(stream).expect("held");
+                    continue;
+                }
                 ("application/json", r#"{"done":true}"#.to_owned())
             } else if let Some(after) = kept.calls.lock().expect("kept").take() {
                 *kept.entries[1].lock().expect("kept") = after;
@@ -407,6 +416,59 @@ async fn the_first_turn_already_fits_the_context_the_model_is_loaded_with() {
         }
         brain.close().await;
     }
+}
+
+/// Stop while the server is still loading the model closes the load's connection, and the message
+/// is never sent, then or with the next turn.
+#[tokio::test]
+async fn a_stop_during_the_load_closes_it_and_never_sends_the_message() {
+    let scratch = Scratch::new("local-turn-stop-load");
+    let (mut brain, server) = on_ollama(&scratch, 32_768).await;
+    let (hold, loading) = oneshot::channel();
+    *server.loading.lock().expect("kept") = Some(hold);
+    brain.offline(Input::Turn {
+        turn: 1,
+        thread: Some(TASK),
+        text: "stopped words".into(),
+    });
+    let mut stream = timeout(PATIENCE, async {
+        tokio::select! {
+            () = brain.idle() => panic!("idle never ends"),
+            stream = loading => stream.expect("held"),
+        }
+    })
+    .await
+    .expect("the server is loading");
+    brain.offline(Input::Stop {
+        run: RunId(1),
+        revealed: Vec::new(),
+    });
+    let closed = timeout(PATIENCE, async {
+        tokio::select! {
+            () = brain.idle() => panic!("idle never ends"),
+            closed = async { stream.read(&mut [0; 1]).await } => closed,
+        }
+    });
+    assert!(matches!(closed.await.expect("closed"), Ok(0) | Err(_)));
+    timeout(PATIENCE, async {
+        while count(
+            &scratch,
+            "SELECT count(*) FROM runs WHERE state = 'interrupted'",
+        ) == 0
+        {
+            let settling = timeout(std::time::Duration::from_millis(5), brain.idle());
+            settling.await.expect_err("idle never ends");
+        }
+    })
+    .await
+    .expect("the turn ends as stopped");
+    assert_eq!(turns(&server), [] as [String; 0]);
+    answered(&mut brain, &scratch, 2, "again").await;
+    let [sent] = &turns(&server)[..] else {
+        panic!("only the next turn is sent");
+    };
+    assert!(sent.contains("again"));
+    brain.close().await;
 }
 
 /// A size the server's list gave is the one a turn is fitted to, and nothing is loaded to learn it.

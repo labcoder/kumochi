@@ -3651,6 +3651,146 @@ next"
         }
     }
 
+    const TEN: Duration = Duration::from_secs(10);
+    const NONE: [Instant; 0] = [];
+
+    /// Settles at `now` and returns the wakes it asked for.
+    fn wakes_at(opened: &mut Opened, now: Instant) -> Vec<Instant> {
+        opened.shell.chat_settle(now);
+        (opened.shell.owed.drain(..))
+            .filter_map(|owed| match owed {
+                Owed::Next(Next::Wake(at)) => Some(at),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Kumo's chat with `default` saved, its page read, and turn 1 Thinking as run 5.
+    fn thinking(default: ModelChoice) -> Opened {
+        let mut opened = offered(default);
+        opened.stored(PageEventKind::User);
+        let _ = opened.send("my words");
+        let _ = wakes_at(&mut opened, Instant::now());
+        let _ = opened.shell.apply(stop::typed_state(5, 1, Phase::Thinking));
+        opened
+    }
+
+    /// A turn on the model on this computer says it's slow once ten seconds pass without a word,
+    /// on one wake, and stops saying so at the first word and however the turn ends. Mutations:
+    /// ask for the wake again; show it early; keep it past any of these.
+    #[test]
+    fn a_slow_local_turn_says_so_after_ten_seconds_until_it_answers_or_ends() {
+        use kumochi_protocol::message::ClearChatOutcome;
+        use kumochi_shell_core::link::LinkState;
+
+        let run = RunId(5);
+        let word = || LinkEvent::Data {
+            generation: 1,
+            message: DataToShell::AssistantText {
+                run,
+                delta: "Hi".into(),
+            },
+            bytes: 2,
+        };
+        let state = |phase| stop::typed_state(5, 1, phase);
+        let clear = |opened: &mut Opened| {
+            let sent = (opened.shell.chat.runs_mut()).confirm_clear_main_chat(|_| true);
+            assert_eq!(sent, Ok(()));
+            let _ = opened.shell.apply(LinkEvent::MainChatCleared {
+                generation: 1,
+                request: 1,
+                thread: KUMO,
+                outcome: ClearChatOutcome::CleanupPending {
+                    last_run: Some(run),
+                },
+            });
+        };
+        let ends: [(&str, &dyn Fn(&mut Opened)); 8] = [
+            ("word", &|o| drop(o.shell.apply(word()))),
+            ("answering", &|o| {
+                drop(o.shell.apply(state(Phase::Answering)));
+            }),
+            ("done", &|o| drop(o.shell.apply(state(Phase::Done)))),
+            ("failed", &|o| drop(o.shell.apply(state(Phase::Failed)))),
+            ("interrupted", &|o| {
+                drop(o.shell.apply(state(Phase::Interrupted)));
+            }),
+            ("stop", &|o| {
+                let stop = o.stop_press();
+                o.ask(stop);
+            }),
+            ("lost", &|o| {
+                drop(o.shell.apply(LinkEvent::State(LinkState::Reconnecting)));
+            }),
+            ("clear", &clear),
+        ];
+        for (name, end) in ends {
+            let t0 = Instant::now();
+            let mut opened = thinking(choice("here", Low, ConnectionKind::LocalChat));
+            assert_eq!(wakes_at(&mut opened, t0), [t0 + TEN], "{name}");
+            for early in [Duration::ZERO, TEN - Duration::from_millis(1)] {
+                assert_eq!(wakes_at(&mut opened, t0 + early), NONE, "{name}: one wake");
+                assert!(!opened.shell.chat.slow(), "{name}: early");
+            }
+            for later in [TEN, TEN * 2] {
+                assert_eq!(wakes_at(&mut opened, t0 + later), NONE, "{name}: one wake");
+                assert!(opened.shell.chat.slow(), "{name}: slow");
+            }
+            end(&mut opened);
+            opened.shell.chat_settle(t0 + TEN * 2);
+            assert!(!opened.shell.chat.slow(), "{name}: over");
+            opened.shell.chat_settle(t0 + TEN * 4);
+            assert!(!opened.shell.chat.slow(), "{name}: stays over");
+        }
+    }
+
+    /// A cloud turn asks for no wake and never says so, even when the pick moves to the model on
+    /// this computer under it, until its history says the turn itself moved there. Mutations: read
+    /// the choice again after it named a cloud model; pass over the move.
+    #[test]
+    fn a_cloud_turn_is_never_slow_unless_it_moves_to_this_computer() {
+        use kumochi_protocol::message::FallbackReason;
+
+        let t0 = Instant::now();
+        let mut opened = thinking(choice("gpt-a", High, ChatGpt));
+        assert_eq!(wakes_at(&mut opened, t0), NONE);
+        let here = choice("here", Low, ConnectionKind::LocalChat);
+        let _ = opened.shell.apply(defaulting(here));
+        assert_eq!(wakes_at(&mut opened, t0), NONE);
+        assert_eq!(wakes_at(&mut opened, t0 + TEN * 2), NONE);
+        assert!(!opened.shell.chat.slow());
+
+        let event = |id, kind| PageEvent {
+            id: EventId(id),
+            created_ms: 0,
+            run: Some(RunId(5)),
+            kind,
+            text: String::new(),
+            cut: false,
+        };
+        let moved = PageEventKind::FellBack {
+            why: FallbackReason::Outage,
+            from: ChatGpt,
+            model: ModelName::new("Qwen").expect("name"),
+        };
+        let _ = opened.shell.apply(LinkEvent::Data {
+            generation: 1,
+            message: DataToShell::EventsChanged { thread: KUMO },
+            bytes: 1,
+        });
+        assert_eq!(wakes_at(&mut opened, t0 + TEN * 2), NONE);
+        opened.read =
+            std::iter::from_fn(|| opened.sent.try_recv().ok()).find_map(|frame| match frame {
+                DataToBrain::PageRequest { request, .. } => Some(request),
+                _ => None,
+            });
+        opened.paged(vec![event(2, moved), event(1, PageEventKind::User)]);
+        assert_eq!(wakes_at(&mut opened, t0 + TEN * 2), [t0 + TEN * 3]);
+        assert!(!opened.shell.chat.slow());
+        assert_eq!(wakes_at(&mut opened, t0 + TEN * 3), NONE);
+        assert!(opened.shell.chat.slow());
+    }
+
     /// A send let go for the local model waits for speech to end, and the default moves to a cloud
     /// one meanwhile: it isn't written, and the next press gets the line. Mutation: write the frame
     /// whoever would read it now.

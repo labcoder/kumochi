@@ -133,6 +133,7 @@ struct Page {
     older: bool,
     assistant: String,
     writing: bool,
+    slow: bool,
     card: Option<Card>,
 }
 
@@ -243,6 +244,7 @@ impl Conversation {
             assistant,
             alias: chat.handoff(),
             writing: chat.writing(),
+            slow: tail == Tail::Newest && chat.slow(),
             card: chat.card(),
         }
     }
@@ -747,7 +749,7 @@ impl List {
             .estimated_item_size(px(82.0))
             .content_padding_x(px(LIST_SIDE))
             .content_padding_top(px(LIST_TOP))
-            .footer(view().h(px(LIST_BOTTOM)).element_ref(&self.bottom))
+            .footer(row::footer(self))
             .follow_end_while(move || follow.get().then_some(px(1.0)))
             .size_full()
             .role(AccessibilityRole::List)

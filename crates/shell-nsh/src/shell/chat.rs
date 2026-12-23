@@ -11,7 +11,7 @@ use kumochi_protocol::message::{
     PageEventKind, Phase, RepeatHow, RunId, SceneId, ScreenRecipient, SettingsView, TaskRun,
     TaskRunOutcome, ThreadId, ThreadRow, WorkingTask,
 };
-use kumochi_shell_core::custody::{Heard, Veto};
+use kumochi_shell_core::custody::{Heard, Reader, Veto};
 use kumochi_shell_core::link::{LinkEvent, PageSend, Session, policy};
 use kumochi_shell_core::presence::wanted::{Generation, Tab};
 use kumochi_shell_core::runs::{Applied, Runs, ScreenTarget, Shown, Target};
@@ -220,6 +220,20 @@ impl fmt::Debug for Chat {
     }
 }
 
+/// How long the model on this computer goes without starting its answer before Chat says so.
+const SLOW: Duration = Duration::from_secs(10);
+
+/// Where a Thinking turn is, and when Chat says the model on this computer is slow to start it.
+#[derive(Clone, Copy, PartialEq)]
+enum Wait {
+    /// The choice it was sent under isn't read yet.
+    Unread,
+    /// It may still move to this computer.
+    Cloud,
+    Until(Instant),
+    Slow,
+}
+
 struct Model {
     threads: Threads,
     /// The task list and the open task's history, sharing the read slots with `threads`.
@@ -227,6 +241,8 @@ struct Model {
     tasks: Option<Visit>,
     runs: Runs,
     phase: Option<LiveAnswer>,
+    /// The newest run's wait, until it answers or ends.
+    wait: Option<(RunId, Wait)>,
     day_at: fn(i64) -> Day,
     rows: ChatRows,
     /// Browse's rows, while the conversation shows a task.
@@ -502,6 +518,7 @@ impl Chat {
             drawing: None,
             runs: Runs::for_chat_history(),
             phase: None,
+            wait: None,
             day_at,
             rows: ChatRows::default(),
             task_rows: ChatRows::default(),
@@ -709,6 +726,19 @@ impl Chat {
         model
             .answer()
             .is_some_and(|a| a.answer == Answer::Writing && Some(a.thread) == model.member().0.open)
+    }
+
+    /// Whether the conversation's newest turn still waits for the model on this computer, past
+    /// `SLOW`.
+    pub(crate) fn slow(&self) -> bool {
+        let model = self.0.borrow();
+        model.answer().is_none()
+            && model.phase.is_some_and(|live| {
+                live.answer == Answer::Writing
+                    && !model.runs.main_run_cleared(live.run, live.thread)
+                    && model.member().0.open == Some(live.thread)
+                    && model.wait == Some((live.run, Wait::Slow))
+            })
     }
 
     pub(crate) fn handoff(&self) -> Option<AnswerHandoff> {
@@ -1000,6 +1030,20 @@ impl Chat {
             .collect()
     }
 
+    /// `run` of `thread` waits for the model on this computer, past `SLOW`.
+    #[cfg(test)]
+    pub(crate) fn fixture_slow(&self, thread: ThreadId, run: RunId) {
+        let mut m = self.0.borrow_mut();
+        m.phase = Some(LiveAnswer {
+            thread,
+            run,
+            created_ms: 0,
+            answer: Answer::Writing,
+        });
+        m.wait = Some((run, Wait::Slow));
+        m.refresh();
+    }
+
     /// Ends the live answer as the brain's terminal phase would.
     #[cfg(test)]
     pub(crate) fn fixture_ended(&self, answer: Answer) {
@@ -1070,6 +1114,32 @@ impl Shell {
             && let Some(at) = at
         {
             self.owed.push(Owed::Next(Next::Wake(at)));
+        }
+    }
+
+    /// Asks for one wake, `SLOW` after a turn is known to be with the model on this computer.
+    fn settle_wait(&mut self, now: Instant) {
+        let mut m = self.chat.0.borrow_mut();
+        let (Some((run, wait)), Some(live)) = (m.wait, m.phase) else {
+            return;
+        };
+        let due = now + SLOW;
+        let next = match wait {
+            Wait::Until(at) if now >= at => Wait::Slow,
+            Wait::Until(_) | Wait::Slow => return,
+            _ if m.threads.moved(run) => Wait::Until(due),
+            Wait::Cloud => return,
+            Wait::Unread => match self.reader(&m, boxed::Route::Card(live.thread)) {
+                Reader::Local => Wait::Until(due),
+                Reader::Cloud(_) => Wait::Cloud,
+                Reader::Unknown { .. } => return,
+            },
+        };
+        m.wait = Some((run, next));
+        match next {
+            Wait::Until(at) => self.owed.push(Owed::Next(Next::Wake(at))),
+            Wait::Slow => m.refresh(),
+            Wait::Unread | Wait::Cloud => {}
         }
     }
 
@@ -1230,6 +1300,7 @@ impl Shell {
         self.send_preview_cancels();
         self.follow_drawn();
         self.settle_answer(now);
+        self.settle_wait(now);
         // A host lost this turn moves the target first, so custody follows where input is now.
         let hosts = {
             let m = self.chat.0.borrow();
@@ -1393,6 +1464,7 @@ impl Shell {
                     m.browse.settled(thread, run);
                 }
                 if applied.visible && m.phase.is_none_or(|a| a.run <= run) {
+                    m.wait = (phase == Phase::Thinking).then_some((run, Wait::Unread));
                     let answer = match phase {
                         Phase::Done => Answer::Done,
                         Phase::Interrupted => Answer::Stopped,

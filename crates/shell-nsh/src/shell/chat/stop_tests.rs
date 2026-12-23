@@ -9,7 +9,7 @@ use crate::platform::shell::chat::{Input as ChatInput, PreviewShown};
 
 impl Opened {
     /// The box's Stop as its button posts it now, through the shared handoff.
-    fn stop_press(&mut self) -> Input {
+    pub(super) fn stop_press(&mut self) -> Input {
         self.shell.chat_settle(Instant::now());
         let shown = self
             .shell
