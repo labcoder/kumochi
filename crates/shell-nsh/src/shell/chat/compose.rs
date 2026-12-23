@@ -306,8 +306,11 @@ pub(super) struct Compose {
     pub(super) attached: attach::Attachments,
     /// The screen check, ticked under the offer it stands for.
     pub(super) screen: Option<ScreenCheck>,
-    /// Why the check was dropped, until the box ticks again, unticks or sends.
-    pub(super) screen_gone: Option<Text>,
+    /// The conversation whose message the check was last ticked for.
+    pub(super) screen_at: Option<SlotKey>,
+    /// Conversations whose message lost its check, each until its own box ticks, unticks or sends:
+    /// the check can go while no box shows, and the person hears it once back there.
+    pub(super) screen_gone: Vec<SlotKey>,
     /// Tests offer typed messages the screen; production reads `TYPED_SCREEN`.
     #[cfg(test)]
     pub(super) typed_screen: bool,
@@ -670,7 +673,6 @@ impl Shell {
         }
         if m.visit.is_none() {
             m.compose.picker = None;
-            m.compose.screen_gone = None;
         }
         m.box_settle(self.session.as_ref().map(Session::generation));
         m.canned_settle();

@@ -238,8 +238,7 @@ typed-screen-setting = Your screen can't be included until your screen setting i
 typed-screen-window = Your screen can't be included while Chat is open as a window.
 typed-screen-image = Remove the image first to include your screen.
 typed-screen-other = Your screen was added or removed as you sent. Check it, then send again. Nothing was sent.
-typed-screen-removed-changed = Your screen was removed because the chat, model, account or settings changed. Include it again to send it.
-typed-screen-removed-reconnected = Your screen was removed because the background process disconnected. Include it again to send it.
+typed-screen-removed = Your screen was removed from this message. To send it, include it again.
 # A press while the box holds an attached image that can't go with it.
 attach-not-ready = The image isn't ready to send yet. Nothing was sent.
 attach-picking = Finish choosing an image first. Nothing was sent.

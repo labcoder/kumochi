@@ -68,7 +68,7 @@ pub(crate) struct ScreenShown {
     pub(crate) offer: Result<ScreenCheck, ScreenWhy>,
     /// The check the next message, or the one being covered, includes the screen under.
     pub(crate) included: Option<ScreenCheck>,
-    /// Why the screen it included no longer goes.
+    /// The screen this conversation's message included was dropped.
     pub(crate) gone: Option<Text>,
 }
 
@@ -137,7 +137,9 @@ impl Model {
                 }
             }),
             included: self.compose.included(),
-            gone: self.compose.screen_gone,
+            gone: slot
+                .is_some_and(|slot| self.compose.screen_gone.contains(&slot))
+                .then_some(Text::TypedScreenRemoved),
         })
     }
 }
@@ -200,10 +202,12 @@ impl Shell {
             }
         };
         let mut m = self.chat.0.borrow_mut();
+        let slot = m.compose.boxes.custody.box_slot();
         m.compose.screen = check;
-        m.compose.screen_gone = None;
+        m.compose.screen_at = slot;
+        m.compose.screen_gone.retain(|gone| Some(*gone) != slot);
         if check != included
-            && let Some(slot) = m.compose.boxes.custody.box_slot()
+            && let Some(slot) = slot
         {
             m.attach_changed(slot);
         }
@@ -383,7 +387,7 @@ impl Shell {
         }
     }
 
-    /// The check stands only under a current offer in the context it was ticked in, and a covering
+    /// The check stands only under the very offer it was ticked under, and a covering
     /// send only while its visit and pair do and its image doesn't change.
     pub(super) fn screen_settle(&mut self) {
         let m = self.chat.0.borrow();
@@ -399,15 +403,10 @@ impl Shell {
         let pair = self.open_session().map(|session| session.generation());
         let ended = {
             let mut m = self.chat.0.borrow_mut();
-            let stands = |check: &ScreenCheck| {
-                offered.is_some_and(|offer| offer.is_ok_and(|now| check.stands(now)))
-            };
-            if let Some(check) = m.compose.screen.take_if(|check| !stands(check)) {
-                m.compose.screen_gone = Some(match offered {
-                    _ if pair != Some(check.pair) => Text::TypedScreenRemovedReconnected,
-                    Some(Err(why @ ScreenWhy::Window)) => why.text(),
-                    _ => Text::TypedScreenRemovedChanged,
-                });
+            let dropped = (m.compose.screen).take_if(|check| offered != Some(Ok(*check)));
+            if dropped.is_some() {
+                let at = m.compose.screen_at;
+                m.compose.screen_gone.extend(at);
             }
             let visit = m.visit.clone();
             (m.compose.covering.as_ref())

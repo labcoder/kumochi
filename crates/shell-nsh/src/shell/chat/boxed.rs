@@ -644,7 +644,7 @@ impl Model {
             _ => is.press,
         };
         if route == Route::Box && !matches!(press, Press::Kept(_)) {
-            self.compose.screen_gone = None;
+            self.compose.screen_gone.retain(|gone| Some(*gone) != slot);
         }
         let text = match (route, press) {
             (Route::Box, Press::Plain) if self.compose.screen.is_some() => {

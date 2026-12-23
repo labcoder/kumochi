@@ -3677,8 +3677,9 @@ hands back the offer the button was drawn for, and the pump ticks it only while 
 offer. A message carries at most one picture, so no screen is offered beside an image or while one is
 being chosen; nor is it while Chat is open as a window, which no capture covers yet.
 
-A settle drops the check once the offer goes or its target, pair or choice moves, and keeps the line
-that says so until the next tick or send. A committed clear of Kumo's chat drops it the same way while
+A settle drops the check once the offer it was ticked under is no longer the offer, a new revision for the
+same model included. One line says so, whatever the cause. It stays with its conversation until that
+box ticks, unticks or sends, so a check dropped while Settings shows is still told on return. A committed clear of Kumo's chat drops it the same way while
 that chat is selected, and takes back a send being covered (`Shell::screen_cleared`). The check counts
 its chat's clears (`Runs::chat_clears`), so a button drawn before the clear and pressed after it ticks
 nothing. A press carries the check its box showed (`Seen`), so one

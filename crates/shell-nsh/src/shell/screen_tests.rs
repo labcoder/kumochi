@@ -4113,7 +4113,7 @@ fn clearing_the_chat_drops_the_screen_from_the_message_being_written() {
             });
             assert_eq!(typed.shell.covering(), covering && kept);
             let shown = typed.screen(now).expect("a button");
-            let gone = (!kept).then_some(Text::TypedScreenRemovedChanged);
+            let gone = (!kept).then_some(Text::TypedScreenRemoved);
             assert_eq!((shown.included.is_some(), shown.gone), (kept, gone));
         }
         assert_eq!(typed.turns(), []);
@@ -4175,7 +4175,7 @@ fn a_dropped_check_says_why_until_the_next_send() {
     assert!(typed.shell.chat.runs_mut().select_thread(None));
     assert!(typed.shell.chat.runs_mut().select_thread(Some(ThreadId(1))));
     let shown = typed.screen(now).expect("a button");
-    let changed = Some(Text::TypedScreenRemovedChanged);
+    let changed = Some(Text::TypedScreenRemoved);
     assert_eq!((shown.included, shown.gone), (None, changed));
     assert_eq!(typed.screen(now).and_then(|shown| shown.gone), changed);
     typed.press(WORDS, now);
@@ -4188,12 +4188,106 @@ fn a_dropped_check_says_why_until_the_next_send() {
         }]
     ));
 
-    let mut lost = typed_ready(now);
-    let _ = lost.field(now);
-    lost.tick(now);
-    lost.shell.session = None;
-    let gone = lost.screen(now).and_then(|shown| shown.gone);
-    assert_eq!(gone, Some(Text::TypedScreenRemovedReconnected));
+    // Whatever drops it, an offer restamped for the same model too.
+    let restamped = |typed: &mut Typed| {
+        let mut state = on();
+        if let ScreenHolds::On { revision, .. } = &mut state {
+            *revision = revision.next();
+        }
+        typed.shell.apply(LinkEvent::ScreenHolds {
+            generation: 1,
+            state,
+        });
+    };
+    let causes: [fn(&mut Typed); 2] = [
+        |typed| typed.shell.session = None,
+        |typed| typed.shell.watch_failed = true,
+    ];
+    for cause in causes
+        .iter()
+        .map(|cause| cause as &dyn Fn(&mut Typed))
+        .chain([&restamped as _])
+    {
+        let mut typed = typed_ready(now);
+        let _ = typed.field(now);
+        typed.tick(now);
+        cause(&mut typed);
+        let shown = typed.screen(now).expect("a button");
+        assert_eq!((shown.included, shown.gone), (None, changed));
+    }
+}
+
+/// A check dropped while no box shows, as in Settings, still says so once the person is back.
+/// Mutation: forget the line while nothing shows.
+#[test]
+fn a_check_dropped_away_from_the_chat_says_so_on_return() {
+    use kumochi_protocol::message::ClearChatOutcome;
+
+    let now = Instant::now();
+    let causes: [fn(&mut Typed, Instant); 3] = [
+        |typed, _| {
+            let sent = typed
+                .shell
+                .chat
+                .runs_mut()
+                .confirm_clear_main_chat(|_| true);
+            assert_eq!(sent, Ok(()));
+            typed.shell.apply(LinkEvent::MainChatCleared {
+                generation: 1,
+                request: 1,
+                thread: ThreadId(1),
+                outcome: ClearChatOutcome::CleanupPending { last_run: None },
+            });
+        },
+        |typed, now| {
+            let session = typed.shell.session.take();
+            drop(typed.told_box(now));
+            typed.shell.session = session;
+        },
+        |typed, now| {
+            assert!(typed.shell.chat.runs_mut().select_thread(None));
+            drop(typed.told_box(now));
+            assert!(typed.shell.chat.runs_mut().select_thread(Some(ThreadId(1))));
+        },
+    ];
+    for (n, cause) in causes.into_iter().enumerate() {
+        let mut typed = typed_ready(now);
+        let _ = typed.field(now);
+        typed.tick(now);
+        let visit = typed.visit.clone();
+        let go = |typed: &mut Typed, input| {
+            let event = NativeEvent::Chat(visit.clone(), input);
+            assert!(typed.shell.native(event, now).is_none());
+            drop(typed.told_box(now));
+        };
+        go(&mut typed, chat::Input::Leave);
+        assert!(typed.checked(), "{n}: leaving alone keeps it");
+        cause(&mut typed, now);
+        drop(typed.told_box(now));
+        assert!(!typed.checked(), "{n}");
+        go(&mut typed, chat::Input::Enter);
+        let shown = typed.screen(now).expect("a button");
+        let gone = Some(Text::TypedScreenRemoved);
+        assert_eq!((shown.included, shown.gone), (None, gone), "{n}");
+    }
+}
+
+/// The line stays with the message that lost its screen: another chat never shows it, and
+/// including the screen there leaves it. Mutations: show it in any chat; clear it from any chat.
+#[test]
+fn a_dropped_checks_line_stays_with_its_own_chat() {
+    let now = Instant::now();
+    let mut typed = typed_ready(now);
+    let _ = typed.field(now);
+    typed.tick(now);
+    assert!(typed.shell.chat.runs_mut().select_thread(None));
+    assert_eq!(typed.screen(now).expect("a button").gone, None);
+    typed.tick(now);
+    assert!(typed.checked(), "the other chat includes it");
+    assert!(typed.shell.chat.runs_mut().select_thread(Some(ThreadId(1))));
+    let shown = typed.screen(now).expect("a button");
+    let gone = Some(Text::TypedScreenRemoved);
+    assert_eq!((shown.included, shown.gone), (None, gone));
 }
 
 /// Taking the screen off a message that is being covered, or that waits for Kumo's speech, takes
