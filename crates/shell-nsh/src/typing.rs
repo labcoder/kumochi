@@ -1175,6 +1175,7 @@ pub(crate) fn replace_question(
 #[cfg(test)]
 mod tests {
     use crate::platform::TextEngine;
+    use kumochi_protocol::message::ErrorKey;
     use nsh_core::element::{Component, Environment, NoEvent, Root, Scope, element_ref, signal};
     use nsh_core::{Core, MountItem, Points, Size as Extent};
 
@@ -2602,6 +2603,33 @@ mod tests {
         }
     }
 
+    /// What the draft says, the unsent item with the brain's reason, and the line that shows.
+    type Unsent = (Option<Said>, Option<(Why, Option<ErrorKey>)>, &'static str);
+
+    const UNSENT: [Unsent; 4] = [
+        (
+            Some(Said::Text(Text::HoldLostRestored)),
+            None,
+            "Not sent. Your words are in the box.",
+        ),
+        (
+            Some(Said::Error(ErrorKey::LocalUnsent)),
+            None,
+            "The model changed, so this wasn't sent. You wrote it for the model on this computer.",
+        ),
+        (
+            None,
+            Some((Why::NotSent, None)),
+            "Not sent. Your message is kept.",
+        ),
+        (
+            None,
+            Some((Why::NotSent, Some(ErrorKey::LocalUnsent))),
+            "Not sent. Your message is kept. The model changed, so this wasn't sent. You wrote \
+             it for the model on this computer.",
+        ),
+    ];
+
     /// What is said of words that came back, and of an unsent item, stands in full between the
     /// conversation and the field, in a text mounted before it so its change is announced. Coming
     /// back to its conversation it shows again and isn't announced again. The draft's line goes
@@ -2610,7 +2638,7 @@ mod tests {
     /// the edit.
     #[test]
     fn words_that_came_back_unsent_say_so_beside_the_field_and_are_announced_once() {
-        use kumochi_protocol::message::{ErrorKey, ThreadId};
+        use kumochi_protocol::message::ThreadId;
         use kumochi_shell_core::custody::{Custody, SlotKey};
 
         let on = |slot, given_back, held: Option<(Why, Option<ErrorKey>)>| compose::Composer {
@@ -2620,28 +2648,7 @@ mod tests {
             held_for: held.and_then(|(_, reason)| reason),
             ..compose::Composer::default()
         };
-        let line = Some(Text::HoldLostRestored.into());
-        let unsent = ErrorKey::LocalUnsent;
-        for (given_back, held, copy) in [
-            (line, None, "Not sent. Your words are in the box."),
-            (
-                Some(Said::Error(unsent)),
-                None,
-                "The model changed, so this wasn't sent. You wrote it for the model on this \
-                 computer.",
-            ),
-            (
-                None,
-                Some((Why::NotSent, None)),
-                "Not sent. Your message is kept.",
-            ),
-            (
-                None,
-                Some((Why::NotSent, Some(unsent))),
-                "Not sent. Your message is kept. The model changed, so this wasn't sent. You \
-                 wrote it for the model on this computer.",
-            ),
-        ] {
+        for (given_back, held, copy) in UNSENT {
             let (send, updates) = async_channel::unbounded();
             PROJECTED.set(Some(updates));
             let mut core = Core::new(
