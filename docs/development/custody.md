@@ -405,6 +405,9 @@ A New draft can be linked to an app, by the app's name alone ([ipc](ipc.md#the-a
 - **It goes with the words, and comes back with them.** A sent link leaves the box. It shows again only
   if those words come home, refused or rolled back from a named task. Nothing comes home from a deleted
   task or after an erase, so neither does the link.
+- **A hold with no box showing takes none.** Once the panel or window that showed New closes, or the window
+  is minimized, input is for Kumo's chat, and so is a hold. The link stays on New. A window open on New
+  counts as showing even while another app covers it or it is on another desktop.
 - **A hold takes it as its keys come up**, so a link removed or replaced while the hold listens is what
   counts. The box hides it from then on. It's the draft's again if the hold ends before a run is named, or
   if its words come home after.
