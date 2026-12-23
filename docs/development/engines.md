@@ -209,8 +209,9 @@ sequenceDiagram
   spent, a connect failure, its deadline while connecting, and a final head or EOF read before
   the first write all leave it unsent. The Messages transport reads the same flag on the same
   connection type, so the same cases leave it unsent. The Claude Code stdin pump marks a
-  text send as it admits its first chunk, and one with a held grant after that grant's final check
-  and just before its first write attempt.
+  text send as it admits the first chunk of its seed, and one with a held grant after that grant's
+  final check and just before its first write attempt. A control line never marks one, though it can
+  be let through while the launch holds the send.
 - **Write admission.** The Responses transport asks the lease to admit each poll of the request's
   writer, every write and the flush, and holds that admission for the one poll. The Messages
   transport admits its polls the same way, and refuses a pictured body before connecting when the
