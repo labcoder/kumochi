@@ -4437,7 +4437,8 @@ within its range only when the content's size changed, so a footer scrolled to i
 came back with its box scrolled out of view (OSC-1942). With the patches, `scroll::resized` applies
 the same rule when a scroll view's own frame changes size: an offset past the end goes back to it on
 the next frame, after the rest of the batch. An offset within the range doesn't move, so a reader
-stays in place while a page hides and returns.
+stays in place while a page hides and returns. The Mac case opens a small window, so it's a
+main-thread target: `cargo test -p nsh-platform-macos --test scroll_range`.
 
 `nsh-core`, `nsh-engine`, `nsh-gpu`, `nsh-platform-windows` and `nsh-platform-macos` are carried under
 `vendor/`. Their published 0.9.0 packages identify source revision `82eb033`, whose sources of these

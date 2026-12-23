@@ -237,10 +237,6 @@ jobs:
             | tee "$RUNNER_TEMP/reader-rows.log"
           grep -qE 'running [1-9][0-9]* tests?' "$RUNNER_TEMP/reader-rows.log"
           cargo test --locked --offline -p nsh-platform-macos --lib \
-            scroll::tests::a_viewport_that_changes_height 2>&1 \
-            | tee "$RUNNER_TEMP/scroll-range.log"
-          grep -qE 'running [1-9][0-9]* tests?' "$RUNNER_TEMP/scroll-range.log"
-          cargo test --locked --offline -p nsh-platform-macos --lib \
             text_input::sensitive::tests::an_ordinary_held_return 2>&1 \
             | tee "$RUNNER_TEMP/held-return.log"
           grep -qE 'running [1-9][0-9]* tests?' "$RUNNER_TEMP/held-return.log"
@@ -252,6 +248,10 @@ jobs:
       # (OSC-1820) need the app in front, which the runner refuses; they run at a desk by name.
       - name: NativeShell macOS backend hidden window popup test
         run: cargo test --locked --offline -p nsh-platform-macos --test hidden_window_popups
+      # A scroll view whose height changes over the same content stays within it (OSC-1942). Also a
+      # main-thread target with a small window.
+      - name: NativeShell macOS backend scroll range test
+        run: cargo test --locked --offline -p nsh-platform-macos --test scroll_range
       - name: Mac bundle task tests (offline, ad-hoc signing only)
         run: |
           set -o pipefail
