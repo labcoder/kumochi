@@ -19,6 +19,10 @@ pub(super) enum Consent {
 
 impl Consent {
     /// By the user's switch, and whether typed messages may ask at all.
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "the caller supplies the user's switch and the release's"
+    )]
     pub(super) const fn new(switch: bool, typed: bool) -> Self {
         match (switch, typed) {
             (true, _) => Self::Standing,
@@ -28,6 +32,10 @@ impl Consent {
     }
 }
 
+#[expect(
+    clippy::fn_params_excessive_bools,
+    reason = "the caller supplies the platform's capture"
+)]
 pub(super) fn picture_gate(
     coordinator: &Coordinator,
     recipient: Option<(ConnectionKind, &ModelSlug)>,
