@@ -2302,7 +2302,7 @@ impl ScrollHost for ThumbHost {
     fn start_ticking(&self) {}
 }
 
-fn scroll_host(m: &mut Mounted) -> ThumbHost {
+fn scroll_host(m: &Mounted) -> ThumbHost {
     let sample = m.physical_sample();
     let mut state = ScrollState::default();
     state.behavior.clone_from(&m.scroll_behavior[&m.list()]);
@@ -2319,7 +2319,7 @@ fn scroll_host(m: &mut Mounted) -> ThumbHost {
 #[test]
 fn revealing_keyboard_focus_above_the_viewport_pauses_following() {
     let mut m = Mounted::new(1);
-    let host = scroll_host(&mut m);
+    let host = scroll_host(&m);
     assert_eq!(scroll::reveal(&host, px(32.0), px(20.0)), px(0.0));
     assert_eq!(host.reader.take(), None);
     let moved = scroll::reveal(&host, px(-150.0), px(20.0));
