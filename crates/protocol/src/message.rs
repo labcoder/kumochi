@@ -772,6 +772,16 @@ pub enum ControlToBrain {
         /// The turn on this connection.
         turn: u32,
     },
+    /// The app that the new task of hold `gesture`'s words is linked to, sent as the keys come up,
+    /// before the hold's [`Self::KeyUp`]. It's only a name and permits nothing. The brain drops it
+    /// unless that hold is the pending one and is for a new thread; a second one replaces the
+    /// first. Never answered. Appended.
+    HoldApp {
+        /// The released gesture.
+        gesture: GestureId,
+        /// The app's own name.
+        app: AppName,
+    },
 }
 
 /// The requested change to the local Settings audition.

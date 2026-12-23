@@ -107,6 +107,7 @@ impl Tapped for ControlToBrain {
             Self::DismissDrawing { .. } => "DismissDrawing",
             Self::ClearScenes { .. } => "ClearScenes",
             Self::WithdrawAttached { .. } => "WithdrawAttached",
+            Self::HoldApp { .. } => "HoldApp",
         }
     }
 

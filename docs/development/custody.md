@@ -375,6 +375,9 @@ A New draft can be linked to an app, by the app's name alone ([ipc](ipc.md#the-a
 - **It goes with the words, and comes back with them.** A sent link leaves the box. It shows again only
   if those words come home, refused or rolled back from a named task. Nothing comes home from a deleted
   task or after an erase, so neither does the link.
+- **A hold takes it as its keys come up**, so a link removed or replaced while the hold listens is what
+  counts. The box hides it from then on. It's the draft's again if the hold ends before a run is named, or
+  if its words come home after.
 - **Setting one takes a waiting send back**, since it was pressed before the box showed the link. Removing
   one doesn't: the send goes on without it.
 - A New draft that holds only a link isn't empty, so a draft that comes back waits behind it.

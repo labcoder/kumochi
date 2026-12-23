@@ -1170,6 +1170,21 @@ fn withdraw_attached_appends_control_tag_fifty_one_and_is_tapped_in_full() {
     );
 }
 
+/// A held task's app appends control tag 52, and neither Debug nor the tap shows the name. Mutations:
+/// a tag other than 52; list it as content-free.
+#[test]
+fn a_held_tasks_app_appends_control_tag_fifty_two_and_its_name_is_never_shown() {
+    let named = ControlToBrain::HoldApp {
+        gesture: GestureId(4),
+        app: super::AppName::new("Notes").unwrap(),
+    };
+    let bytes = [52, 4, 5, b'N', b'o', b't', b'e', b's'];
+    assert_eq!(postcard::to_allocvec(&named).unwrap(), bytes);
+    assert_eq!(frame::decode::<ControlToBrain>(&bytes).unwrap(), named);
+    redacted(&named, Direction::ToBrain, "HoldApp", bytes.len());
+    assert!(!format!("{named:?}").contains("Notes"));
+}
+
 /// B8. The ask for a hold's screen offer appends control tag 45 after `CancelPictured`'s 44, the
 /// largest ask fits a control frame, and the tap keeps only its op. Mutation: insert the variant
 /// before `CancelPictured`.

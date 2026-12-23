@@ -6,8 +6,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use kumochi_protocol::message::{
-    ConnectionKind, Content, ControlToShell, GestureId, HeldScreen, HoldFailure, ModelChoice,
-    ModelSlug, RunOrigin, ScreenClass, ThreadId, WorkingTask,
+    AppName, ConnectionKind, Content, ControlToShell, GestureId, HeldScreen, HoldFailure,
+    ModelChoice, ModelSlug, RunOrigin, ScreenClass, ThreadId, WorkingTask,
 };
 
 use super::availability::Arrived;
@@ -148,6 +148,8 @@ pub struct HoldSnapshot {
     /// The sign-in each kind had ready when the hold began; the hold answers on its choice's.
     pub(crate) arrived: Arrived,
     pub(crate) cancel: Arc<AtomicBool>,
+    /// The app named for the hold's new task as its keys came up.
+    pub(crate) app: Option<AppName>,
 }
 
 impl HoldSnapshot {
@@ -183,6 +185,7 @@ impl PartialEq for HoldSnapshot {
             && self.generation == other.generation
             && self.defaults == other.defaults
             && self.arrived == other.arrived
+            && self.app == other.app
     }
 }
 impl Eq for HoldSnapshot {}
@@ -394,6 +397,7 @@ impl Coordinator {
                 defaults,
                 arrived,
                 cancel,
+                app: None,
             },
         }))
     }

@@ -782,7 +782,13 @@ pub(in crate::platform::shell) fn thinking_in_chat(shell: &mut Shell) {
 /// Hold 1 listened, was released and is sent, with no run named for it yet.
 pub(in crate::platform::shell) fn sent(shell: &mut Shell) {
     let now = Instant::now();
-    let Join { mut mic, token, .. } = listening(shell, G1, now);
+    let join = listening(shell, G1, now);
+    let_go(shell, join, now);
+}
+
+/// `join`'s keys release hold 1, and its microphone's receipt sends it.
+pub(in crate::platform::shell) fn let_go(shell: &mut Shell, join: Join, now: Instant) {
+    let Join { mut mic, token, .. } = join;
     shell.link.microphone_gate().release(G1);
     key(
         shell,
