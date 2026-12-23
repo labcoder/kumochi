@@ -3,12 +3,12 @@
 
 use nsh_base::{dialog, theme};
 use nsh_core::element::{
-    AccessibilityRole, Accessible, Element, Interactive, IntoElement, Length, ParentElement,
-    Styled, element_ref, px, scroll, signal, view, watch_scroll, window,
+    AccessibilityRole, Accessible, Element, Interactive, IntoElement, ParentElement, Styled,
+    element_ref, px, relative, scroll, signal, view, watch_scroll,
 };
 
 use super::button::{Kind, action};
-use super::control::focus_ring;
+use super::control::{RING_REACH, focus_ring};
 use super::setting::large_text;
 use super::text::heading;
 use super::theme::{Size, length};
@@ -43,17 +43,23 @@ pub(crate) fn question(
         // Cancel takes the focus first, so Enter or Space alone never confirms.
         .on_open(move || cancel.focus())
         .child(
+            // As large as the window the question is in, the dock or the pop-out: `window()` is
+            // only ever the dock's. In a row the card can be narrower than its content.
             view()
                 .size_full()
+                .flex_row()
                 .items_center()
                 .justify_center()
+                .py(px(16.0))
                 .bg(|| theme().background.opacity(0.6))
                 .child(
-                    // At most the window's height, less a margin: the body scrolls and the
+                    // At most the window's height, less that margin: the body scrolls and the
                     // buttons stay in reach however the copy wraps.
                     view()
+                        .flex_shrink(1.0)
+                        .min_w(px(0.0))
                         .max_w(px(460.0))
-                        .max_h(|| Length::from(window().height - px(32.0)))
+                        .max_h(relative(1.0))
                         .p(|| px(length(Size::PadPanel, 20.0)))
                         .gap(|| px(length(Size::GapGroupHeader, 8.0)))
                         .rounded(|| px(length(Size::RadiusPopover, 14.0)))
@@ -71,7 +77,8 @@ pub(crate) fn question(
                                 .keep_content_mounted()
                                 .flex_shrink(1.0)
                                 .min_h(px(0.0))
-                                .child(body),
+                                .mx(px(-RING_REACH))
+                                .child(view().px(px(RING_REACH)).child(body)),
                         )
                         .child(
                             view()
