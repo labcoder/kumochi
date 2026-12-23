@@ -920,7 +920,8 @@ chord, a saved custom one or the default (`Binding::named`), and only while the 
 is the glance row: the voice word, with a `primary` dot while voice is on, then the default model, each its own reader stop; a long
 model name truncates. While the talk keys are down and a task runs, whether it shows Thinking or
 Working, it reads "Task still running" instead. `Attention::working` says a task runs, not the
-mood, since Kumo's own chat thinks with the same face.
+mood, since Kumo's own chat thinks with the same face. While a run that moved to the model on this
+computer goes on ([runs.md](runs.md#falling-back)), it reads "Qwen3 8B on this computer is answering."
 
 The root owns three values:
 
@@ -2392,7 +2393,9 @@ flowchart LR
   room too, that card alone reads its code, as if Show code were pressed. If nothing is that far
   away, a card with no picture yet stays code until another goes.
 - **A refusal** (the check, the worker, its deadline or its start) is remembered by the hash
-  of the source and its language, so scrolling never tries again. A drawing that found the worker's slot still taken is asked
+  of the source and its language, so scrolling never tries again. A drawing that ran out of time is
+  drawn once more first, with the same time again, unless the conversation has been left: the time
+  counts the worker's start, which can be slow the first time. A drawing that found the worker's slot still taken is asked
   for again; after three in a row, what isn't drawn stays code while the conversation is open.
 - **Chat with the real worker** is checked on Windows by two ignored tests, which CI runs after
   building `kumochid` (`pictures_worker_tests.rs`). An answer's SVG and chart become pictures, and
@@ -2797,8 +2800,8 @@ image never makes the field again. Nothing shows while the pump offers no image.
   the first turn sent without the chat's oldest ones: `chat-older-left-out`.
 - **The line of a turn that fell back.** A stored `FellBack` event ([runs.md](runs.md#falling-back))
   is a centred caption between the turn and its answer, live or stored: why the cloud model couldn't
-  take it, then "I moved this one to Qwen3 8B on this computer." shell-core's `fell_back_line` writes
-  it. The words don't claim an answer, since the line stays when the turn is stopped before the model
+  take it, then "I moved this one to Qwen3 8B on this computer.", which ends "on this computer, without
+  your screenshot." when a spoken message lost its picture. shell-core's `fell_back_line` writes it. The words don't claim an answer, since the line stays when the turn is stopped before the model
   got it, or when that model fails.
 
 shortcut: no + menu yet, since + has nothing to offer before "Include my screen"

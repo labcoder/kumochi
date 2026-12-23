@@ -152,7 +152,7 @@ pub struct HoldSnapshot {
 
 impl HoldSnapshot {
     /// The kind the hold answers on: its choice's, else `ChatGPT`'s.
-    fn kind(&self) -> ConnectionKind {
+    pub(super) fn kind(&self) -> ConnectionKind {
         self.defaults
             .choice
             .as_ref()
@@ -413,12 +413,15 @@ impl Coordinator {
             return Err(());
         }
         let screen = if let Some(screen) = screen {
-            let Ok(route) = self.route_for(&snapshot.arrived, snapshot.defaults.choice.as_ref())
-            else {
-                // An admitted hold answers, so its route resolves.
-                snapshot.cancel.store(true, Ordering::SeqCst);
-                return Err(());
-            };
+            let choice = snapshot.defaults.choice.as_ref();
+            // An admitted hold whose model was out when it began has no route, now or later: it
+            // moves without its picture, or ends.
+            let route = self
+                .route_for(&snapshot.arrived, choice)
+                .unwrap_or_else(|_| crate::context::Route {
+                    kind: snapshot.kind(),
+                    tag: snapshot.arrived.replay(choice),
+                });
             Some(RunScreen {
                 screen,
                 origin: PictureOrigin::Hold(snapshot.key),
@@ -554,9 +557,11 @@ impl Coordinator {
     }
 
     /// Whether `hold` can still answer: its kind's sign-in from when it began is still ready, and
-    /// that kind's catalog lists its choice. A `ChatGPT` hold also replays under that sign-in.
+    /// that kind's catalog lists its choice. A `ChatGPT` hold also replays under that sign-in. One
+    /// whose model is known to be out answers on this computer instead, when it may.
     fn answers(&self, hold: &HoldSnapshot) -> bool {
         self.answers_on(&hold.arrived, &hold.defaults)
+            || self.hold_moves(hold, self.availability_of(hold.kind()))
     }
 
     /// Whether a read that took `arrived` and `defaults` still answers on its sign-in now.
@@ -579,7 +584,8 @@ impl Coordinator {
     }
 
     /// Whether `kind` becoming `now` fails a pending hold: a real change to the hold's own kind, or
-    /// to any kind while its read, and so its kind, is still out.
+    /// to any kind while its read, and so its kind, is still out. A model going out doesn't when the
+    /// hold may be answered on this computer.
     pub(crate) fn hold_availability_changes(
         &self,
         kind: ConnectionKind,
@@ -587,7 +593,7 @@ impl Coordinator {
         hold: Option<&HoldSnapshot>,
     ) -> bool {
         now.differs_beyond_pictures(self.availability_of(kind))
-            && hold.is_none_or(|hold| hold.kind() == kind)
+            && hold.is_none_or(|hold| hold.kind() == kind && !self.hold_moves(hold, now))
     }
 
     /// Cancels only the real run transferred from this exact hold.
@@ -638,8 +644,8 @@ impl Coordinator {
             }
             Input::Engines(
                 kind,
-                super::Availability::Unavailable(_) | super::Availability::Finding,
-            ) => *kind == hold.kind(),
+                now @ (super::Availability::Unavailable(_) | super::Availability::Finding),
+            ) => *kind == hold.kind() && !self.hold_moves(hold, now),
             Input::ShellLost => true,
             _ => false,
         };
