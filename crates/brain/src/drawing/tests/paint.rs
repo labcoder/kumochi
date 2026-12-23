@@ -114,7 +114,7 @@ fn the_paint_limit_never_clears_hidden_drawings_for_a_compact_call() {
             build: BuildKey { run: RunId(2), round: 1, attempt: 2 },
             call: CallId::new("own").unwrap(),
             targets: Vec::new(),
-            args: br#"{"alt":"Dots","shapes":[{"kind":"circle","position":"left"},{"kind":"circle","position":"right"}]}"#.to_vec(),
+            args: br#"{"alt":"Route","links":[{"from":"A","to":"B"},{"from":"B","to":"C"},{"from":"C","to":"D"},{"from":"D","to":"E"}]}"#.to_vec(),
         },
     );
     assert_eq!(trace(&out), ["lookup"]);
